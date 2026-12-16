@@ -1,9 +1,8 @@
 package player
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Share plays tracks as a 一起听 room has them: order is the queue's
@@ -11,7 +10,7 @@ import (
 // how it plays on, and the track at queue index start plays from from,
 // playing or paused. The track playing, when it is that one, plays on
 // where it is rather than loading again: the room changed only its list.
-func (p *Player) Share(tracks []netease.Track, order []int, mode PlayMode, start int, from time.Duration, play bool) {
+func (p *Player) Share(tracks []model.Track, order []int, mode PlayMode, start int, from time.Duration, play bool) {
 	if len(tracks) == 0 {
 		return
 	}
@@ -26,7 +25,7 @@ func (p *Player) Share(tracks []netease.Track, order []int, mode PlayMode, start
 	if !keep {
 		p.endRadio()
 	}
-	p.queue = append([]netease.Track(nil), tracks...)
+	p.queue = append([]model.Track(nil), tracks...)
 	p.order = append([]int(nil), order...)
 	p.shuffle = mode == ModeShuffle
 	switch mode {

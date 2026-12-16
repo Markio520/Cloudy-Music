@@ -3,11 +3,10 @@ package download
 import (
 	"context"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Layout is how downloads are put in the download folder: Folder, the
@@ -42,7 +41,7 @@ const maxRel = 160
 // folders and file name, joined by the system's separator. A template that
 // says nothing of the song, or leaves a path too long, falls back to the
 // folder itself and DefaultName.
-func (l Layout) RelPath(tr netease.Track, ext string) string {
+func (l Layout) RelPath(tr model.Track, ext string) string {
 	ext = strings.TrimPrefix(strings.ToLower(ext), ".")
 	name := strings.TrimSpace(l.Name)
 	if name == "" {
@@ -71,7 +70,7 @@ func (l Layout) RelPath(tr netease.Track, ext string) string {
 
 // fill is a template filled with tr's details, made a name a file system
 // takes: "" if nothing of the song is in it.
-func fill(tmpl string, tr netease.Track, folder bool) string {
+func fill(tmpl string, tr model.Track, folder bool) string {
 	artist := strings.TrimSpace(tr.ArtistNames())
 	if folder && len(tr.Artists) > 0 {
 		artist = strings.TrimSpace(tr.Artists[0].Name)
@@ -87,7 +86,7 @@ func fill(tmpl string, tr netease.Track, folder bool) string {
 	if album == "" {
 		album = "未知专辑"
 	}
-	num := func(n netease.Num) string {
+	num := func(n model.Num) string {
 		if n <= 0 {
 			return ""
 		}
@@ -126,6 +125,6 @@ func tidy(s string) string {
 }
 
 // FetchAs is Fetch, the song put in dir as l lays it out.
-func FetchAs(ctx context.Context, tr netease.Track, level, dir string, l Layout, progress Progress) (Item, error) {
+func FetchAs(ctx context.Context, tr model.Track, level, dir string, l Layout, progress Progress) (Item, error) {
 	return fetch(ctx, tr, level, dir, l, progress)
 }

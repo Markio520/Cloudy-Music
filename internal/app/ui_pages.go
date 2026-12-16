@@ -2,12 +2,12 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -132,7 +132,7 @@ func (a *app) chartsPage(c *ui.Context) {
 
 // playlistCard is a square cover with the playlist's name below: it lifts
 // under the pointer, where a play button shows on it.
-func (a *app) playlistCard(c *ui.Context, pl *netease.Playlist) {
+func (a *app) playlistCard(c *ui.Context, pl *model.Playlist) {
 	if a.coverCard(c, pl.Name, pl.Cover(), pl.PlayCount, pl.UpdateFreq, func() { a.loadPlaylist(pl.ID, true) }) {
 		a.open(route{page: pagePlaylist, id: pl.ID})
 	}
@@ -243,7 +243,7 @@ func (a *app) coverPlay(c *ui.Context, shown bool, size float32, label string, r
 }
 
 // chartCard shows a chart with its top three songs beside its cover.
-func (a *app) chartCard(c *ui.Context, pl *netease.Playlist) {
+func (a *app) chartCard(c *ui.Context, pl *model.Playlist) {
 	p := a.pal
 	card := ui.ButtonBase(c).Gap(14).Padding(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(pl.Name)
 	hovered := card.Hovered()
@@ -296,7 +296,7 @@ func (a *app) playlistPage(c *ui.Context) {
 	a.toolRows(c, pl.Tracks, true, func(c *ui.Context) { a.playlistHeader(c, pl) })
 }
 
-func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
+func (a *app) playlistHeader(c *ui.Context, pl *model.Playlist) {
 	p := a.pal
 	head := ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 26, 0)
 	head.Children(func() {
@@ -399,13 +399,13 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 
 // trackRows lists tracks under a header, which scrolls with them; a click
 // plays the list from the track clicked.
-func (a *app) trackRows(c *ui.Context, tracks []netease.Track, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
+func (a *app) trackRows(c *ui.Context, tracks []model.Track, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
 	a.trackRowsGrouped(c, tracks, nil, covers, header, footer...)
 }
 
 // trackRowsGrouped lists tracks as trackRows does, each of groups, the
 // albums of a list sorted by album, under a title of its own.
-func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []albumGroup, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
+func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []albumGroup, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
 	p := a.pal
 	// What each row of the list is, after the header: a song, by where it
 	// is in tracks, or the title of an album, as -1 - which.
@@ -487,7 +487,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	ordering := own != nil && a.ordering(own.ID)
 	// What can be done with a song, in its row as it is looked at (#245).
 	actsFit := !batch && !ordering && rowActsFit(a.pageWidth(c))
-	cells := func(c *ui.Context, row ui.Element, tr *netease.Track, at int, hovered bool) {
+	cells := func(c *ui.Context, row ui.Element, tr *model.Track, at int, hovered bool) {
 		playing := cur != nil && cur.ID == tr.ID
 		selected := batch && a.batch.selected[tr.ID]
 		length, faint := clock(tr.Length()), p.faint
@@ -778,7 +778,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	a.listBox = list.LayoutBounds()
 	a.listFloats(c, listBottom, grid)
 	a.orderGlides(c, top)
-	a.songCard(c, own, top, h-listBottom, func(c *ui.Context, card ui.Element, tr *netease.Track, at int, lift float32) {
+	a.songCard(c, own, top, h-listBottom, func(c *ui.Context, card ui.Element, tr *model.Track, at int, lift float32) {
 		// The row it comes to be, chosen or playing, shows as its pane goes.
 		rest := float32(0)
 		switch {

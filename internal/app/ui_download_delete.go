@@ -2,23 +2,23 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 type downloadDelete struct {
 	open  bool
-	track netease.Track
+	track model.Track
 	path  string
 	items []download.Item
 }
 
 // confirmDeleteDownload asks before a file the listener downloaded leaves
 // the disk. A file playing is left until another song is chosen.
-func (a *app) confirmDeleteDownload(tr netease.Track) {
+func (a *app) confirmDeleteDownload(tr model.Track) {
 	path := tr.LocalPath
 	if path == "" {
 		a.loadDownloads(false)

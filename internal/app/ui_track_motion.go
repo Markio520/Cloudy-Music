@@ -1,15 +1,15 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo/ui"
 )
 
 type trackRowLayout struct {
 	route     route
-	first     *netease.Track
+	first     *model.Track
 	rows      int
 	keys      []any
 	positions []float32
@@ -17,8 +17,8 @@ type trackRowLayout struct {
 
 // Cache the identities and content positions, rather than rebuilding a
 // map of a long favorite list on every animation frame.
-func (a *app) movingTrackRows(tracks []netease.Track, items []int, groups []albumGroup, rows int) []float32 {
-	var first *netease.Track
+func (a *app) movingTrackRows(tracks []model.Track, items []int, groups []albumGroup, rows int) []float32 {
+	var first *model.Track
 	if len(tracks) > 0 {
 		first = &tracks[0]
 	}

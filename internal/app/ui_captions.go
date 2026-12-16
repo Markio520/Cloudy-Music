@@ -2,19 +2,19 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/speech"
 )
 
 // captionsPane shows the episode playing's captions as lyrics show, in
 // Now Playing: written down on the device as it plays. Without the model,
 // it offers to download it.
-func (a *app) captionsPane(c *ui.Context, tr *netease.Track, h float32) {
+func (a *app) captionsPane(c *ui.Context, tr *model.Track, h float32) {
 	pl := a.pl
 	cs := &a.captions
 	if !a.modelReady() {

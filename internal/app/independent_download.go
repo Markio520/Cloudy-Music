@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
 	"net/http"
 	"os"
@@ -15,14 +16,13 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
 // Only the window thread touches the set of songs in progress.
 type independentDownloadState map[int64]bool
 
-func (a *app) downloadIndependent(t netease.Track) {
+func (a *app) downloadIndependent(t model.Track) {
 	const key = "download"
 	if t.LocalPath != "" || t.ID <= 0 || !t.Downloadable {
 		a.say(key, "这首歌不可下载")
@@ -51,7 +51,7 @@ func (a *app) downloadIndependent(t netease.Track) {
 	}()
 }
 
-func (a *app) finishIndependentDownload(t netease.Track, dir string, err error) {
+func (a *app) finishIndependentDownload(t model.Track, dir string, err error) {
 	const key = "download"
 	delete(a.offline, t.ID)
 	if err != nil {
@@ -147,7 +147,7 @@ func openIndependentAudio(ctx, attempt context.Context, r customsource.Result) (
 	return a, nil
 }
 
-func saveIndependent(ctx context.Context, m *customsource.Manager, t netease.Track, dir string) error {
+func saveIndependent(ctx context.Context, m *customsource.Manager, t model.Track, dir string) error {
 	q := customsource.Track{ID: t.ID, Title: t.Name, Album: t.Album.Name, DurationMS: t.Duration, Downloadable: t.Downloadable, SourceID: t.SourceID, Key: t.SourceKey, Candidates: t.Candidates, PinnedSource: t.PinnedSource}
 	for _, artist := range t.Artists {
 		q.Artists = append(q.Artists, artist.Name)

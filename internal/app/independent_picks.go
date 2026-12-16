@@ -2,11 +2,10 @@ package app
 
 import (
 	"cmp"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The catalog, local scan and downloads each publish fresh slices when
@@ -14,13 +13,13 @@ import (
 // the listener edits a playlist, likes or plays something.
 type localPicks struct {
 	day    int
-	source [3]*netease.Track
+	source [3]*model.Track
 	sizes  [3]int
-	tracks []netease.Track
+	tracks []model.Track
 }
 
-func (a *app) localRecommendations() []netease.Track {
-	sources := [3][]netease.Track{a.lib.tracks, a.downloadTracks(), a.catalog.tracks}
+func (a *app) localRecommendations() []model.Track {
+	sources := [3][]model.Track{a.lib.tracks, a.downloadTracks(), a.catalog.tracks}
 	key := localPicks{day: time.Now().YearDay()}
 	for i, s := range sources {
 		if len(s) > 0 {
@@ -42,16 +41,16 @@ func (a *app) localRecommendations() []netease.Track {
 
 // Prefer unheard recordings by artists the listener returns to. A daily
 // rotation breaks ties without sending any of the history to a service.
-func rankLocalSongs(day int, likes, recent []netease.Track, groups [][]netease.Track) []netease.Track {
+func rankLocalSongs(day int, likes, recent []model.Track, groups [][]model.Track) []model.Track {
 	affinity := map[string]int{}
 	known := map[string]bool{}
-	artist := func(t *netease.Track) string {
+	artist := func(t *model.Track) string {
 		if len(t.Artists) == 0 {
 			return ""
 		}
 		return strings.ToLower(strings.TrimSpace(t.Artists[0].Name))
 	}
-	for i, list := range [][]netease.Track{likes, recent} {
+	for i, list := range [][]model.Track{likes, recent} {
 		for j := range list {
 			s := &list[j]
 			known[historyKey(s)] = true
@@ -65,7 +64,7 @@ func rankLocalSongs(day int, likes, recent []netease.Track, groups [][]netease.T
 		}
 	}
 	type pick struct {
-		t     *netease.Track
+		t     *model.Track
 		score int
 		tie   uint64
 	}
@@ -97,7 +96,7 @@ func rankLocalSongs(day int, likes, recent []netease.Track, groups [][]netease.T
 	slices.SortFunc(picks, func(a, b pick) int {
 		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.tie, b.tie))
 	})
-	out := make([]netease.Track, 0, min(30, len(picks)))
+	out := make([]model.Track, 0, min(30, len(picks)))
 	for _, p := range picks[:cap(out)] {
 		out = append(out, *p.t)
 	}

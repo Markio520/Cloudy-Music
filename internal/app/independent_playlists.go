@@ -1,12 +1,11 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 type libraryEditor struct {
@@ -34,7 +33,7 @@ func (a *app) localListActions(id int64) []menuAction {
 	}
 }
 
-func (a *app) localAddMenu(tracks []netease.Track) [][]menuAction {
+func (a *app) localAddMenu(tracks []model.Track) [][]menuAction {
 	groups := [][]menuAction{{{label: "新建歌单…", icon: iconPlus, do: func() {
 		a.editLibrary(libraryCommand{kind: "create", tracks: tracks})
 	}}}}
@@ -50,14 +49,14 @@ func (a *app) localAddMenu(tracks []netease.Track) [][]menuAction {
 	return groups
 }
 
-func (a *app) localPlaylistActions(t netease.Track) []menuAction {
-	tracks := []netease.Track{t}
+func (a *app) localPlaylistActions(t model.Track) []menuAction {
+	tracks := []model.Track{t}
 	actions := []menuAction{{label: "添加到歌单", icon: iconListPlus, sub: a.localAddMenu(tracks)}}
 	if a.route.page == pagePlaylist && a.route.id > 0 {
 		id := a.route.id
 		pl := a.localPlaylist(id)
 		key := historyKey(&t)
-		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s netease.Track) bool { return key == historyKey(&s) }) {
+		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return key == historyKey(&s) }) {
 			actions = append(actions, menuAction{label: "从歌单中移除", icon: iconTrash, danger: true,
 				do: func() { a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks}) }})
 		}

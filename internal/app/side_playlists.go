@@ -3,13 +3,12 @@ package app
 import (
 	"cmp"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"math"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 const sidePlaylistGap = 4
@@ -59,7 +58,7 @@ func (a *app) sideRowShift(row ui.Element, top, part float32, order uint64, foll
 }
 
 // sideOrderPrint tells one order of playlists from another.
-func sideOrderPrint(lists []netease.Playlist) uint64 {
+func sideOrderPrint(lists []model.Playlist) uint64 {
 	h := uint64(14695981039346656037)
 	for _, pl := range lists {
 		h = (h ^ uint64(pl.ID)) * 1099511628211
@@ -68,7 +67,7 @@ func sideOrderPrint(lists []netease.Playlist) uint64 {
 }
 
 // orderedMine keeps the sidebar's local order independent of the main page.
-func (a *app) orderedMine(lists []netease.Playlist) []netease.Playlist {
+func (a *app) orderedMine(lists []model.Playlist) []model.Playlist {
 	if a.profile == nil {
 		return lists
 	}
@@ -79,8 +78,8 @@ func (a *app) orderedMine(lists []netease.Playlist) []netease.Playlist {
 	if len(order) == 0 {
 		return lists
 	}
-	byID := make(map[int64]netease.Playlist, len(lists))
-	out := make([]netease.Playlist, 0, len(lists))
+	byID := make(map[int64]model.Playlist, len(lists))
+	out := make([]model.Playlist, 0, len(lists))
 	for _, pl := range lists {
 		if pl.SpecialType == 5 {
 			out = append(out, pl)
@@ -102,7 +101,7 @@ func (a *app) orderedMine(lists []netease.Playlist) []netease.Playlist {
 	return out
 }
 
-func (a *app) minePlaylistRows(c *ui.Context, rows ui.Element, lists []netease.Playlist) {
+func (a *app) minePlaylistRows(c *ui.Context, rows ui.Element, lists []model.Playlist) {
 	lists = a.orderedMine(lists)
 	expanded := a.settings.SidebarAll
 	if a.mineSidebar.expanded != nil {
@@ -124,7 +123,7 @@ func (a *app) minePlaylistRows(c *ui.Context, rows ui.Element, lists []netease.P
 	from, dy := -1, float32(0)
 	d.to = -1
 	if d.drag != 0 && a.profile != nil && shown-first > 1 {
-		from = slices.IndexFunc(lists[:shown], func(pl netease.Playlist) bool { return pl.ID == d.drag })
+		from = slices.IndexFunc(lists[:shown], func(pl model.Playlist) bool { return pl.ID == d.drag })
 	}
 	if from >= first {
 		dy = a.mineDragAt(from, first, shown, step)
@@ -175,7 +174,7 @@ func (a *app) mineDragAt(from, first, shown int, step float32) float32 {
 // minePlaylistRow is a row of the listener's own playlists in the sidebar,
 // laid out at top, moved part off it; lifted, out of the list's flow and
 // in the pointer's hand, on a pane over the rows it passes.
-func (a *app) minePlaylistRow(c *ui.Context, pl *netease.Playlist, sortable bool, top, part float32, order uint64, lifted bool) {
+func (a *app) minePlaylistRow(c *ui.Context, pl *model.Playlist, sortable bool, top, part float32, order uint64, lifted bool) {
 	row := ui.Box(c.Key(pl.ID)).Height(a.side().row)
 	if lifted {
 		row.Absolute().Left(0).Right(0).Top(top)
@@ -249,7 +248,7 @@ func (a *app) minePlaylistFooter(c *ui.Context, total int, expanded bool) {
 	})
 }
 
-func (a *app) minePlaylistGrip(c *ui.Context, pl *netease.Playlist, button ui.Element) {
+func (a *app) minePlaylistGrip(c *ui.Context, pl *model.Playlist, button ui.Element) {
 	drag := &a.mineSidebar
 	grip := ui.Box(c.Key("grip")).Absolute().Right(2).Top(0).Bottom(0).Width(24).
 		Label("拖动排序 " + pl.Name).Cursor(ui.CursorGrab)
@@ -281,12 +280,12 @@ func (a *app) minePlaylistGrip(c *ui.Context, pl *netease.Playlist, button ui.El
 	}
 }
 
-func (a *app) finishMinePlaylistDrag(c *ui.Context, rows ui.Element, lists []netease.Playlist, first, shown int) {
+func (a *app) finishMinePlaylistDrag(c *ui.Context, rows ui.Element, lists []model.Playlist, first, shown int) {
 	drag := &a.mineSidebar
 	if drag.drag == 0 {
 		return
 	}
-	from := slices.IndexFunc(lists[:shown], func(pl netease.Playlist) bool { return pl.ID == drag.drag })
+	from := slices.IndexFunc(lists[:shown], func(pl model.Playlist) bool { return pl.ID == drag.drag })
 	if a.profile == nil || from < first || shown-first < 2 {
 		drag.drag, drag.released = 0, false
 		return
@@ -330,7 +329,7 @@ func (a *app) finishMinePlaylistDrag(c *ui.Context, rows ui.Element, lists []net
 	}
 }
 
-func (a *app) keepMinePlaylistOrder(lists []netease.Playlist, from, to int) {
+func (a *app) keepMinePlaylistOrder(lists []model.Playlist, from, to int) {
 	order := make([]int64, len(lists))
 	for i, pl := range lists {
 		order[i] = pl.ID
@@ -350,17 +349,17 @@ func (a *app) keepMinePlaylistOrder(lists []netease.Playlist, from, to int) {
 // latest first (#195): the one the queue plays now, then those left, as
 // where each was left says (resume.go); those never played after, in their
 // own order. 我喜欢的音乐 stays at the top.
-func (a *app) recentMine(lists []netease.Playlist) []netease.Playlist {
+func (a *app) recentMine(lists []model.Playlist) []model.Playlist {
 	a.loadResume()
 	r := &a.resume
-	when := func(pl netease.Playlist) int64 {
+	when := func(pl model.Playlist) int64 {
 		if pl.ID == r.from && r.from != 0 {
 			return math.MaxInt64
 		}
 		return r.spots[pl.ID].When
 	}
 	out := slices.Clone(lists)
-	slices.SortStableFunc(out, func(x, y netease.Playlist) int {
+	slices.SortStableFunc(out, func(x, y model.Playlist) int {
 		if lx, ly := x.SpecialType == 5, y.SpecialType == 5; lx != ly {
 			if lx {
 				return -1

@@ -2,12 +2,12 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 func (a *app) librarySearchField(c *ui.Context) {
@@ -99,7 +99,7 @@ func (a *app) sourceShortcut(c *ui.Context) {
 
 func (a *app) independentContent(c *ui.Context) {
 	r := a.route
-	var tracks []netease.Track
+	var tracks []model.Track
 	title, sub, empty := "音乐库", "我的音乐", ""
 	var req *catalogRequest
 	switch r.page {
@@ -110,7 +110,7 @@ func (a *app) independentContent(c *ui.Context) {
 		title, sub = r.query, "搜索结果"
 		tracks = a.catalogTracks(r.query)
 		if id := a.catalog.filter; id != "" {
-			var filtered []netease.Track
+			var filtered []model.Track
 			for _, t := range tracks {
 				if id == "local" && t.LocalPath != "" {
 					filtered = append(filtered, t)

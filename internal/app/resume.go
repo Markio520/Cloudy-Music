@@ -2,14 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Where each playlist was left (#145): a playlist played, then left for
@@ -159,7 +158,7 @@ func (a *app) findResumeList() {
 	}
 	if a.route.page == pagePlaylist {
 		pl := a.playlists[a.route.id]
-		sameSong := func(x, y netease.Track) bool { return x.ID == y.ID }
+		sameSong := func(x, y model.Track) bool { return x.ID == y.ID }
 		if pl != nil && slices.EqualFunc(a.pl.Queue(), pl.Tracks, sameSong) {
 			r.from, r.songs = pl.ID, songIDs(pl.Tracks)
 			return
@@ -171,7 +170,7 @@ func (a *app) findResumeList() {
 }
 
 // queueHolds reports whether all of songs are in the queue still.
-func queueHolds(queue []netease.Track, songs map[int64]bool) bool {
+func queueHolds(queue []model.Track, songs map[int64]bool) bool {
 	found := 0
 	seen := map[int64]bool{}
 	for i := range queue {
@@ -184,7 +183,7 @@ func queueHolds(queue []netease.Track, songs map[int64]bool) bool {
 	return found > 0 && found == len(songs)
 }
 
-func songIDs(tracks []netease.Track) map[int64]bool {
+func songIDs(tracks []model.Track) map[int64]bool {
 	ids := make(map[int64]bool, len(tracks))
 	for i := range tracks {
 		if tracks[i].ID != 0 {
@@ -209,7 +208,7 @@ func (a *app) noteSpot() {
 // resumeAt is where pl goes on from, if it was left: the song, as where
 // it is in pl's songs, and how far into it. A playlist that plays, or was
 // left at its start or its end, has none.
-func (a *app) resumeAt(pl *netease.Playlist) (int, time.Duration, bool) {
+func (a *app) resumeAt(pl *model.Playlist) (int, time.Duration, bool) {
 	if pl == nil || a.resume.from == pl.ID {
 		return 0, 0, false
 	}
@@ -223,8 +222,8 @@ func (a *app) resumeAt(pl *netease.Playlist) (int, time.Duration, bool) {
 
 // spotIn finds s in tracks: a song nearly over goes on with the next that
 // plays, and none is left at the first song's start.
-func spotIn(tracks []netease.Track, s listSpot) (int, time.Duration, bool) {
-	i := slices.IndexFunc(tracks, func(t netease.Track) bool { return t.ID == s.Song })
+func spotIn(tracks []model.Track, s listSpot) (int, time.Duration, bool) {
+	i := slices.IndexFunc(tracks, func(t model.Track) bool { return t.ID == s.Song })
 	if i < 0 {
 		return 0, 0, false
 	}
@@ -251,6 +250,6 @@ func spotIn(tracks []netease.Track, s listSpot) (int, time.Duration, bool) {
 }
 
 // resumeList plays pl from where it was left, as the mode is.
-func (a *app) resumeList(pl *netease.Playlist, i int, at time.Duration) {
+func (a *app) resumeList(pl *model.Playlist, i int, at time.Duration) {
 	a.pl.PlayQueueAt(pl.Tracks, i, at)
 }

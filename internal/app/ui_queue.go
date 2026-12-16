@@ -2,12 +2,11 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // queueLook is how the rows of the queue are colored: white over Now
@@ -165,7 +164,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			} else {
 				// It may play now, a membership renewed: the player takes
 				// the answer by ID.
-				a.playGrey([]netease.Track{*tr}, 0, func() { pl.Jump(i) })
+				a.playGrey([]model.Track{*tr}, 0, func() { pl.Jump(i) })
 			}
 		}
 	}).Grow(1).Padding(8, 0, 40, 0).Gap(2)
@@ -286,7 +285,7 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 
 // ownLists is the listener's own playlists, the liked songs first, each
 // with the name the queue shows it by.
-func (a *app) ownLists() (lists []*netease.Playlist, names []string) {
+func (a *app) ownLists() (lists []*model.Playlist, names []string) {
 	if independent {
 		if len(a.localLikes()) > 0 {
 			lists = append(lists, &a.library.likes)
@@ -307,7 +306,7 @@ func (a *app) ownLists() (lists []*netease.Playlist, names []string) {
 	for i := range a.mine {
 		pl := &a.mine[i]
 		if pl.SpecialType == 5 {
-			lists = append([]*netease.Playlist{pl}, lists...)
+			lists = append([]*model.Playlist{pl}, lists...)
 			names = append([]string{"我喜欢的音乐"}, names...)
 		} else {
 			lists = append(lists, pl)
@@ -381,7 +380,7 @@ func (a *app) queuePlaylist(id int64) {
 
 // queueGhost draws the row of tr, a song just taken out of the queue, as
 // it was as it was taken out: under the pointer, its ✕ showing.
-func (a *app) queueGhost(c *ui.Context, tr *netease.Track, look queueLook, rowH, coverSize float32) {
+func (a *app) queueGhost(c *ui.Context, tr *model.Track, look queueLook, rowH, coverSize float32) {
 	ui.Row(c).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Background(look.hover).Children(func() {
 		a.cover(c, tr.Album.PicURL, 96, coverSize, 8)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {

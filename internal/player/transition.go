@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
 	"math"
 	"slices"
@@ -11,7 +12,6 @@ import (
 	"github.com/egoist/mygo/audio"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // A smart transition goes from one song to the next by how the one ends and
@@ -643,7 +643,7 @@ func sungUntil(lines []lyrics.Line) time.Duration {
 }
 
 // nextOnAlbum reports whether next follows t on the album both are on.
-func nextOnAlbum(t, next *netease.Track) bool {
+func nextOnAlbum(t, next *model.Track) bool {
 	return t.Album.ID != 0 && t.Album.ID == next.Album.ID && t.No > 0 && next.No == t.No+1 && t.Cd == next.Cd
 }
 

@@ -1,16 +1,15 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // likeEdit keeps a song in its old position if an unlike is refused. Rapid
 // clicks change desired while the requests for this song run in order.
 type likeEdit struct {
-	track                    netease.Track
+	track                    model.Track
 	confirmed, desired, busy bool
 	positions                map[int64]int
 	timer                    *time.Timer
@@ -21,17 +20,17 @@ const (
 	likeRequestGap = time.Second
 )
 
-func (a *app) newLikeEdit(tr *netease.Track) *likeEdit {
+func (a *app) newLikeEdit(tr *model.Track) *likeEdit {
 	e := &likeEdit{track: *tr, confirmed: a.liked[tr.ID], positions: map[int64]int{}}
 	for id, pl := range a.playlists {
 		if a.isLikedPlaylist(id) {
-			e.positions[id] = slices.IndexFunc(pl.Tracks, func(t netease.Track) bool { return t.ID == tr.ID })
+			e.positions[id] = slices.IndexFunc(pl.Tracks, func(t model.Track) bool { return t.ID == tr.ID })
 		}
 	}
 	return e
 }
 
-func (a *app) editLike(tr *netease.Track) {
+func (a *app) editLike(tr *model.Track) {
 	if a.likeEdits == nil {
 		a.likeEdits = map[int64]*likeEdit{}
 	}
@@ -129,7 +128,7 @@ func (a *app) applyLike(e *likeEdit, like bool) {
 			continue
 		}
 		oldCount := max(pl.TrackCount, len(pl.Tracks))
-		at := slices.IndexFunc(pl.Tracks, func(t netease.Track) bool { return t.ID == id })
+		at := slices.IndexFunc(pl.Tracks, func(t model.Track) bool { return t.ID == id })
 		if like && at < 0 {
 			pos, known := e.positions[pid]
 			if !known || pos < 0 {

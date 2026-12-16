@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"math"
 	"time"
 
@@ -8,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The wall lays the queue out as a wall of its covers, under the song
@@ -96,7 +96,7 @@ func (l wallLayout) shows(i int, off ui.Point, w, h, top, foot float32) bool {
 
 // wallPane fills Now Playing with the wall, the song playing over it and
 // the controls along its foot.
-func (a *app) wallPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool) {
+func (a *app) wallPane(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool) {
 	// The song starts under the tabs, which are over its left.
 	top := topBar(c) + npTabsHeight
 	songH := min(max(h*0.36, 200), 320)
@@ -136,7 +136,7 @@ func (a *app) wallPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui
 // wallSong is the song playing, over the wall: its cover, which breathes
 // as Now Playing's does, its name, and the line of its lyrics sung, with
 // the next.
-func (a *app) wallSong(c *ui.Context, tr *netease.Track, art *artwork, top, h float32) {
+func (a *app) wallSong(c *ui.Context, tr *model.Track, art *artwork, top, h float32) {
 	pl := a.pl
 	ui.Row(c.Key("wall-song")).Absolute().Top(top).Left(0).Right(0).Height(h).Padding(0, 72).Gap(36).
 		Justify(ui.Center).AlignItems(ui.Center).Children(func() {
@@ -370,7 +370,7 @@ type wallLook struct {
 }
 
 // wallTile is the cover of the i-th song of the queue, tr, x along its row.
-func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, look wallLook) {
+func (a *app) wallTile(c *ui.Context, tr *model.Track, i int, x float32, look wallLook) {
 	playing, ring := look.playing, float32(0.9)
 	if look.dim {
 		ring = 0.35 // what is found stands out, not what plays

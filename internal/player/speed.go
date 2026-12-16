@@ -1,13 +1,12 @@
 package player
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // speedOf is how fast t plays: an episode at PodcastSpeed, a song as it is.
-func (p *Player) speedOf(t *netease.Track) float64 {
+func (p *Player) speedOf(t *model.Track) float64 {
 	if t == nil || t.ProgramID == 0 || p.PodcastSpeed <= 0 {
 		return 1
 	}

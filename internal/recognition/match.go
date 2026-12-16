@@ -1,13 +1,13 @@
 package recognition
 
 import (
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 )
 
 // Result is a catalog track and where the captured clip starts in it, if known.
 type Result struct {
-	Track   netease.Track
+	Track   model.Track
 	Start   *time.Duration
 	HeardAt time.Time // when the clip began to sound, if it was heard just now
 }

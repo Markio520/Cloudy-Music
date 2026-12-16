@@ -4,11 +4,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 
 	_ "modernc.org/sqlite"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
@@ -41,12 +41,12 @@ type libraryCommand struct {
 	kind   string
 	id     int64
 	name   string
-	tracks []netease.Track
+	tracks []model.Track
 }
 
 // libraryRows returns all lists at startup, or just the changed list on a
 // write. The UI keeps the old slices until a transaction has committed.
-func libraryRows(tx *sql.Tx, id int64) ([]netease.Playlist, error) {
+func libraryRows(tx *sql.Tx, id int64) ([]model.Playlist, error) {
 	query := "SELECT p.id,p.name,e.track FROM playlists p LEFT JOIN entries e ON p.id=e.playlist"
 	var args []any
 	if id != 0 {
@@ -58,7 +58,7 @@ func libraryRows(tx *sql.Tx, id int64) ([]netease.Playlist, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var lists []netease.Playlist
+	var lists []model.Playlist
 	for rows.Next() {
 		var listID int64
 		var name string
@@ -67,10 +67,10 @@ func libraryRows(tx *sql.Tx, id int64) ([]netease.Playlist, error) {
 			return nil, err
 		}
 		if len(lists) == 0 || lists[len(lists)-1].ID != listID {
-			lists = append(lists, netease.Playlist{ID: listID, Name: name})
+			lists = append(lists, model.Playlist{ID: listID, Name: name})
 		}
 		if data != nil {
-			var t netease.Track
+			var t model.Track
 			if err := json.Unmarshal(data, &t); err != nil {
 				return nil, err
 			}
@@ -97,7 +97,7 @@ func libraryRows(tx *sql.Tx, id int64) ([]netease.Playlist, error) {
 // transactLibrary applies one gesture, including all songs of a new list,
 // atomically. Toggles read the database so two fast presses cancel out even
 // when the main thread hasn't yet seen the first update.
-func transactLibrary(db *sql.DB, c libraryCommand) ([]netease.Playlist, error) {
+func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	if c.kind == "sync" {
 		return syncLibrary(db, c.device)
 	}
@@ -178,7 +178,7 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]netease.Playlist, error) {
 
 // A single writer reads and commits in gesture order, never blocking a
 // frame on SQLite. Closing commands drains any pending writes before quit.
-func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{}, deliver func(libraryCommand, []netease.Playlist, error)) {
+func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{}, deliver func(libraryCommand, []model.Playlist, error)) {
 	defer close(done)
 	db, err := sql.Open("sqlite", path)
 	if err == nil {

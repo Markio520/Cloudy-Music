@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"math"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/recognition"
 )
 
@@ -187,8 +187,8 @@ const recognitionDetailWait = 4 * time.Second
 // recognizedTracks is the songs of results as the listener has them, with
 // their privileges, or as the match gave them where NetEase does not answer
 // in time.
-func recognizedTracks(ctx context.Context, results []recognition.Result) []netease.Track {
-	tracks := make([]netease.Track, len(results))
+func recognizedTracks(ctx context.Context, results []recognition.Result) []model.Track {
+	tracks := make([]model.Track, len(results))
 	ids := make([]int64, len(results))
 	for i, r := range results {
 		tracks[i], ids[i] = r.Track, r.Track.ID
@@ -196,12 +196,12 @@ func recognizedTracks(ctx context.Context, results []recognition.Result) []netea
 	if len(ids) == 0 {
 		return tracks
 	}
-	got := make(chan []netease.Track, 1)
+	got := make(chan []model.Track, 1)
 	go func() {
 		songs, _ := privilegeDetails(ids) // as many as came
 		got <- songs
 	}()
-	var songs []netease.Track
+	var songs []model.Track
 	select {
 	case songs = <-got:
 	case <-ctx.Done():
@@ -289,7 +289,7 @@ func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result,
 // playRecognized plays a song found, from where it was heard: one that looks
 // unplayable is asked about again first, as a greyed song of a list is.
 func (a *app) playRecognized(result recognition.Result) {
-	play := func(t netease.Track) {
+	play := func(t model.Track) {
 		a.closeSongRecognition()
 		if at, ok := result.Position(time.Now()); ok {
 			a.pl.PlayNowAt(t, at)
@@ -297,7 +297,7 @@ func (a *app) playRecognized(result recognition.Result) {
 			a.pl.PlayNow(t)
 		}
 	}
-	tracks := []netease.Track{result.Track}
+	tracks := []model.Track{result.Track}
 	if tracks[0].Playable() {
 		play(tracks[0])
 		return

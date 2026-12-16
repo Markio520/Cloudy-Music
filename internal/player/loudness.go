@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"encoding/json"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
 	"math"
 	"os"
@@ -13,8 +14,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/audio"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Many songs come from NetEase without their loudness: gain 0, and only
@@ -46,7 +45,7 @@ type loudness struct {
 
 // streamLoudness returns what NetEase says of a stream's loudness, if it
 // measured it. Gain 0 is what it sends of songs it did not.
-func streamLoudness(st *netease.Stream) (loudness, bool) {
+func streamLoudness(st *model.Stream) (loudness, bool) {
 	if st == nil || st.Gain == 0 {
 		return loudness{}, false
 	}
@@ -176,7 +175,7 @@ func writeLoudnessFile(path string, b []byte) {
 // loudKey names a track among those whose loudness is kept: a NetEase
 // song or episode by its id, a file of the listener's by its path, size
 // and time, so that a file changed is measured again. "" for none.
-func loudKey(t netease.Track, path string) string {
+func loudKey(t model.Track, path string) string {
 	if path != "" {
 		info, err := os.Stat(path)
 		if err != nil {

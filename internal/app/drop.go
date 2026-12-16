@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,7 +10,6 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/local"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // mostDropped is the most songs a drop plays: a whole disk dropped by
@@ -35,7 +35,7 @@ func (a *app) listenForDrops() {
 
 // droppedTracks reads the songs at paths, files or folders, in the order
 // they were dropped, and counts the files that are no songs it plays.
-func droppedTracks(paths []string, artDir string) (tracks []netease.Track, other int) {
+func droppedTracks(paths []string, artDir string) (tracks []model.Track, other int) {
 	add := func(path string) {
 		if independent && !losslessPath(path) {
 			other++
@@ -80,7 +80,7 @@ func droppedTracks(paths []string, artDir string) (tracks []netease.Track, other
 // playDropped plays the songs dropped at once, after the song playing,
 // and keeps what was queued after them: in place of the queue, a song
 // dropped alone was all there was to skip to, and played again.
-func (a *app) playDropped(tracks []netease.Track, other int) {
+func (a *app) playDropped(tracks []model.Track, other int) {
 	if len(tracks) == 0 {
 		a.toast = "没有找到支持的音频文件"
 		if independent {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo"
 	"sync/atomic"
 	"time"
@@ -8,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The app's state, grouped by what it is for.
@@ -19,7 +19,7 @@ type downloadState struct {
 	items     []download.Item
 	loaded    bool
 	err       string
-	queue     jobQueue[netease.Track, songKey]
+	queue     jobQueue[model.Track, songKey]
 	fixed     bool   // the downloads without tags were looked at
 	artDir    string // where covers found in the folder are kept
 	index     string // where the index of downloaded songs is kept
@@ -38,7 +38,7 @@ type downloadState struct {
 	// rev counts the changes to items; tracks are they as the player
 	// queues them, made once for tracksRev, not each frame.
 	rev, tracksRev int
-	tracks         []netease.Track
+	tracks         []model.Track
 }
 
 // scanCount is how many of how many songs a scan has read, as it reads.

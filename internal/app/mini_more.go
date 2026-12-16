@@ -2,12 +2,11 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The mini window's panel: a window of its own beside it, as the desktop
@@ -262,7 +261,7 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 }
 
 // miniQueueRow is a song of the panel's queue, the i-th of the queue.
-func (a *app) miniQueueRow(c *ui.Context, tr *netease.Track, i int, playing bool, lamp ui.Color) {
+func (a *app) miniQueueRow(c *ui.Context, tr *model.Track, i int, playing bool, lamp ui.Color) {
 	row := ui.ButtonBase(c.Key(tr.ID)).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 	bg := white.Alpha(0)
 	switch {
@@ -294,7 +293,7 @@ func (a *app) miniQueueRow(c *ui.Context, tr *netease.Track, i int, playing bool
 		if tr.Playable() {
 			a.pl.Jump(i)
 		} else {
-			a.playGrey([]netease.Track{*tr}, 0, func() { a.pl.Jump(i) })
+			a.playGrey([]model.Track{*tr}, 0, func() { a.pl.Jump(i) })
 		}
 	}
 }

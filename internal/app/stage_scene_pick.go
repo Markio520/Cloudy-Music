@@ -1,10 +1,10 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"math"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/scene"
 )
 
@@ -36,7 +36,7 @@ type scenePickKey struct {
 // else what its features suit. What the features suit can change as they
 // come in (its wiki, its loudness, its cover); the change shows at the
 // next section, not in the middle of one.
-func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, plan *scenePlan, t float64) (group, from int) {
+func (a *app) sceneGroup(tr *model.Track, lines []lyrics.Line, art *artwork, plan *scenePlan, t float64) (group, from int) {
 	if tr == nil {
 		return 0, 0
 	}
@@ -101,7 +101,7 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 
 // sceneOwnGroup is the group the listener chose for song tr, or for its
 // first artist.
-func (a *app) sceneOwnGroup(tr *netease.Track) (int, bool) {
+func (a *app) sceneOwnGroup(tr *model.Track) (int, bool) {
 	if g, ok := a.settings.SceneSong[tr.ID]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
 		return g, true
 	}

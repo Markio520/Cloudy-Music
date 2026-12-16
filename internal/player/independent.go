@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/local"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // SourcesChanged runs on the main thread after publishing the new manager.
@@ -46,7 +46,7 @@ func (p *Player) SourcesChanged() {
 	p.sync()
 }
 
-func (p *Player) openCustom(ctx context.Context, t netease.Track, level string) (*netease.Stream, stream, error) {
+func (p *Player) openCustom(ctx context.Context, t model.Track, level string) (*model.Stream, stream, error) {
 	m := p.CustomSources.Load()
 	if m == nil {
 		return nil, nil, errors.New("请先在设置中添加并启用自定义音源")
@@ -70,7 +70,7 @@ func (p *Player) openCustom(ctx context.Context, t netease.Track, level string) 
 	}
 }
 
-func openLosslessFile(path string, durationMS int64) (*netease.Stream, stream, error) {
+func openLosslessFile(path string, durationMS int64) (*model.Stream, stream, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, errors.New("无法打开本地音频文件")
@@ -169,7 +169,7 @@ func decodeSource(ctx context.Context, s stream) (int64, error) {
 }
 
 // trackCover never sends a restored URL to an origin outside the active library.
-func (p *Player) trackCover(ctx context.Context, t netease.Track) ([]byte, error) {
+func (p *Player) trackCover(ctx context.Context, t model.Track) ([]byte, error) {
 	if !p.Independent {
 		return fetchCover(t)
 	}

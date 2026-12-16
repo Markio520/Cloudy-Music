@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -8,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The download layout's presets as the settings name them, in the order of
@@ -25,8 +25,8 @@ type downloadLayoutView struct {
 }
 
 // downloadLayoutSample is the song the settings show a path of.
-var downloadLayoutSample = netease.Track{
-	Name: "晴天", Artists: []netease.Artist{{Name: "周杰伦"}}, Album: netease.Album{Name: "叶惠美"}, No: 3, Cd: 1,
+var downloadLayoutSample = model.Track{
+	Name: "晴天", Artists: []model.Artist{{Name: "周杰伦"}}, Album: model.Album{Name: "叶惠美"}, No: 3, Cd: 1,
 }
 
 // downloadLayoutRows are the settings of how downloads go in the download

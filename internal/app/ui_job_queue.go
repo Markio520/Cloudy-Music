@@ -2,11 +2,10 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The windows over the download queue and the upload list are one window,
@@ -137,7 +136,7 @@ func (a *app) openDownloadQueue() {
 }
 
 func (a *app) downloadQueueEntries() []queueEntry {
-	return queueEntries(&a.dl.queue, func(tr netease.Track) queueEntry {
+	return queueEntries(&a.dl.queue, func(tr model.Track) queueEntry {
 		return queueEntry{title: tr.Name, sub: tr.ArtistNames(), cover: tr.Album.PicURL}
 	})
 }

@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // A failed request may include a signed URL. Keep its type for retryWait
@@ -30,14 +30,14 @@ func (d *download) logHost() string {
 
 // CanFallback leaves local files, podcasts and private cloud uploads out of
 // the metadata sent to a resolver. It never changes a song's privileges.
-func (p *Player) CanFallback(t netease.Track) bool {
+func (p *Player) CanFallback(t model.Track) bool {
 	return p.CustomSources.Load() != nil && t.ID > 0 && t.ProgramID == 0 &&
 		t.LocalPath == "" && (t.Privilege == nil || !t.Privilege.Cs)
 }
 
 // Leave eight seconds of a normal twenty-second load for the other sources
 // even if the address service stalls. A preload has a longer deadline.
-func (p *Player) playbackURL(ctx context.Context, t netease.Track, level string) (*netease.Stream, error) {
+func (p *Player) playbackURL(ctx context.Context, t model.Track, level string) (*model.Stream, error) {
 	if deadline, ok := ctx.Deadline(); ok && p.CanFallback(t) && time.Until(deadline) > 8*time.Second {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-8*time.Second))
@@ -46,7 +46,7 @@ func (p *Player) playbackURL(ctx context.Context, t netease.Track, level string)
 	return songURL(ctx, t.ID, level)
 }
 
-func (p *Player) openFallback(ctx context.Context, t netease.Track, level string, original error) (*netease.Stream, stream, error) {
+func (p *Player) openFallback(ctx context.Context, t model.Track, level string, original error) (*model.Stream, stream, error) {
 	m := p.CustomSources.Load()
 	if m == nil || !p.CanFallback(t) || errors.Is(original, context.Canceled) {
 		return nil, nil, original
@@ -101,8 +101,8 @@ func ProbeSourceAudio(ctx context.Context, r customsource.Result) (int64, error)
 	return s.Len() * 1000 / int64(s.SampleRate()), ctx.Err()
 }
 
-func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.Track) (*netease.Stream, stream, error) {
-	var info *netease.Stream
+func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.Track) (*model.Stream, stream, error) {
+	var info *model.Stream
 	var s stream
 	err := m.Try(ctx, q, func(attempt context.Context, result customsource.Result) error {
 		// Never install a fallback under the original ID's cache key. The
@@ -144,15 +144,15 @@ func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.T
 
 var errQuality = errors.New("custom source: unsupported quality or duration mismatch")
 
-func openLossless(dl *download, durationMS int64) (*netease.Stream, stream, error) {
+func openLossless(dl *download, durationMS int64) (*model.Stream, stream, error) {
 	return openSourceAudio(dl, durationMS, 0)
 }
 
-func openSourceAudio(dl *download, durationMS int64, minKbps int) (*netease.Stream, stream, error) {
+func openSourceAudio(dl *download, durationMS int64, minKbps int) (*model.Stream, stream, error) {
 	return openSourceAudioWithMinDur(dl, durationMS, minKbps, 0)
 }
 
-func openSourceAudioWithMinDur(dl *download, durationMS int64, minKbps int, minDurationMS int64) (*netease.Stream, stream, error) {
+func openSourceAudioWithMinDur(dl *download, durationMS int64, minKbps int, minDurationMS int64) (*model.Stream, stream, error) {
 	off := id3Size(dl)
 	if !dl.waitAt(off, 12) {
 		return nil, nil, io.ErrUnexpectedEOF
@@ -213,10 +213,10 @@ func openSourceAudioWithMinDur(dl *download, durationMS int64, minKbps int, minD
 		level = "hires"
 	}
 	quality := fmt.Sprintf("%s %d bit / %d Hz", strings.ToUpper(kind), bits, rate)
-	return &netease.Stream{Size: dl.totalSize(), Type: kind, Level: level, SourceQuality: quality}, s, nil
+	return &model.Stream{Size: dl.totalSize(), Type: kind, Level: level, SourceQuality: quality}, s, nil
 }
 
-func openSourceAAC(dl *download, durationMS, minDurationMS int64, label string) (*netease.Stream, stream, error) {
+func openSourceAAC(dl *download, durationMS, minDurationMS int64, label string) (*model.Stream, stream, error) {
 	s, err := openStream(dl, durationMS)
 	if err != nil {
 		return nil, nil, err
@@ -231,7 +231,7 @@ func openSourceAAC(dl *download, durationMS, minDurationMS int64, label string) 
 		s.Close()
 		return nil, nil, errQuality
 	}
-	return &netease.Stream{Size: dl.totalSize(), Type: "m4a", Level: "standard", SourceQuality: label}, s, nil
+	return &model.Stream{Size: dl.totalSize(), Type: "m4a", Level: "standard", SourceQuality: label}, s, nil
 }
 
 func matchesDuration(actual, expected int64) bool {
@@ -249,7 +249,7 @@ func matchesDuration(actual, expected int64) bool {
 	return actual-expected <= tol && expected-actual <= tol
 }
 
-func sourceTrack(t netease.Track, level string) customsource.Track {
+func sourceTrack(t model.Track, level string) customsource.Track {
 	q := customsource.Track{
 		ID: t.ID, Title: t.Name, Album: t.Album.Name, DurationMS: t.Duration, Quality: level, SourceID: t.SourceID,
 		Key: t.SourceKey, Candidates: t.Candidates, PinnedSource: t.PinnedSource,

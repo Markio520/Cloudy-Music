@@ -1,12 +1,11 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // localIndex is what the player looks a NetEase song up in, to play it from
@@ -42,7 +41,7 @@ func (a *app) noteLocalFiles() {
 	}
 	if a.settings.PreferLocal {
 		idx.byName = map[string][]localCandidate{}
-		add := func(tr netease.Track, path string) {
+		add := func(tr model.Track, path string) {
 			if tr.ID > 0 || path == "" {
 				return // a NetEase song's file is found by its ID
 			}
@@ -64,7 +63,7 @@ func (a *app) noteLocalFiles() {
 // download of it, a file of the local music folders that says it is the
 // song, or, with PreferLocal, one by its title and first artist and as
 // long. It is safe on any goroutine.
-func (a *app) localFileFor(t netease.Track) string {
+func (a *app) localFileFor(t model.Track) string {
 	if path := a.downloadedFile(t.ID); path != "" {
 		return path
 	}
@@ -89,7 +88,7 @@ func (a *app) localFileFor(t netease.Track) string {
 // localMatchKey is a song's title and first artist, as a file's tags and
 // NetEase may each write them: in any case, full-width or not, spaced
 // anyhow. "" without either.
-func localMatchKey(t netease.Track) string {
+func localMatchKey(t model.Track) string {
 	artist := ""
 	if len(t.Artists) > 0 {
 		artist = t.Artists[0].Name

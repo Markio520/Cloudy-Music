@@ -1,12 +1,11 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"path/filepath"
 	"slices"
 
 	"github.com/egoist/mygo"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The window reads these snapshots only. A write replaces one list, never
@@ -14,8 +13,8 @@ import (
 type independentLibrary struct {
 	commands      chan libraryCommand
 	done          chan struct{}
-	likes, recent netease.Playlist
-	lists         []netease.Playlist
+	likes, recent model.Playlist
+	lists         []model.Playlist
 	hearts        map[string]bool
 	edit          libraryEditor
 	picks         localPicks
@@ -35,7 +34,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 	l.commands = make(chan libraryCommand, 64)
 	l.done = make(chan struct{})
 	l.commands <- libraryCommand{kind: "load"}
-	go runLibrary(path, l.commands, l.done, func(c libraryCommand, lists []netease.Playlist, err error) {
+	go runLibrary(path, l.commands, l.done, func(c libraryCommand, lists []model.Playlist, err error) {
 		post(func() {
 			if c.kind == "sync" {
 				a.privateCloud.busy = false
@@ -84,7 +83,7 @@ func (a *app) changeLibrary(c libraryCommand) {
 	}
 }
 
-func (a *app) localPlaylist(id int64) *netease.Playlist {
+func (a *app) localPlaylist(id int64) *model.Playlist {
 	switch id {
 	case likedCollection:
 		return &a.library.likes
@@ -99,15 +98,15 @@ func (a *app) localPlaylist(id int64) *netease.Playlist {
 	return nil
 }
 
-func (a *app) localLikes() []netease.Track        { return a.library.likes.Tracks }
-func (a *app) localPlaylists() []netease.Playlist { return a.library.lists }
-func (a *app) localRecent() []netease.Track       { return a.library.recent.Tracks }
+func (a *app) localLikes() []model.Track        { return a.library.likes.Tracks }
+func (a *app) localPlaylists() []model.Playlist { return a.library.lists }
+func (a *app) localRecent() []model.Track       { return a.library.recent.Tracks }
 
-func (a *app) recordLocalPlay(t netease.Track) {
-	a.changeLibrary(libraryCommand{kind: "play", id: recentCollection, tracks: []netease.Track{t}})
+func (a *app) recordLocalPlay(t model.Track) {
+	a.changeLibrary(libraryCommand{kind: "play", id: recentCollection, tracks: []model.Track{t}})
 }
 
-func (a *app) applyLibraryWrite(c libraryCommand, lists []netease.Playlist) {
+func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 	l := &a.library
 	l.picks = localPicks{}
 	var added int
@@ -128,7 +127,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []netease.Playlist) {
 				added = pl.TrackCount - prev.TrackCount
 				*prev = pl
 			} else {
-				l.lists = append([]netease.Playlist{pl}, l.lists...)
+				l.lists = append([]model.Playlist{pl}, l.lists...)
 			}
 		}
 	}
@@ -136,7 +135,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []netease.Playlist) {
 	case "play":
 		t := c.tracks[0]
 		key := historyKey(&t)
-		recent := make([]netease.Track, 1, min(historyLimit, len(l.recent.Tracks)+1))
+		recent := make([]model.Track, 1, min(historyLimit, len(l.recent.Tracks)+1))
 		recent[0] = t
 		for i := range l.recent.Tracks {
 			if len(recent) == historyLimit {
@@ -154,7 +153,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []netease.Playlist) {
 	case "rename":
 		a.say("library", "已重命名歌单")
 	case "delete":
-		l.lists = slices.DeleteFunc(l.lists, func(pl netease.Playlist) bool { return pl.ID == c.id })
+		l.lists = slices.DeleteFunc(l.lists, func(pl model.Playlist) bool { return pl.ID == c.id })
 		gone := func(r route) bool { return r.page == pagePlaylist && r.id == c.id }
 		a.history = slices.DeleteFunc(a.history, gone)
 		a.forward = slices.DeleteFunc(a.forward, gone)

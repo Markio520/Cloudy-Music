@@ -1,10 +1,9 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // How many pages of each kind the app keeps loaded, those shown least
@@ -72,7 +71,7 @@ func (a *app) trimPageCaches() {
 	}
 	showing := func(page pageKind, id int64) bool { return a.route.page == page && a.route.id == id }
 	before := len(a.playlists)
-	trimMap(a.playlists, maxCachedPlaylists, seen(pagePlaylist), func(id int64, _ *netease.Playlist) bool {
+	trimMap(a.playlists, maxCachedPlaylists, seen(pagePlaylist), func(id int64, _ *model.Playlist) bool {
 		return showing(pagePlaylist, id) || a.isLikedPlaylist(id) || a.loadingPl[id] || a.batch.on && a.batch.playlist == id
 	})
 	if len(a.playlists) != before {

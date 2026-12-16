@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"math"
 	"time"
 	"unicode"
@@ -9,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/scene"
 )
 
@@ -222,7 +222,7 @@ func (a *app) sceneOn(lines []lyrics.Line) bool {
 // bar.
 // art is the song's own cover, nil while it loads, which the group is
 // chosen by; shown is the cover showing, perhaps still the last song's.
-func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, accent ui.Color) {
+func (a *app) sceneStage(c *ui.Context, tr *model.Track, art, shown *artwork, accent ui.Color) {
 	lines, _ := a.shownLyrics()
 	dur := a.pl.Duration()
 	ui.Box(c.Key("scene")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
@@ -275,7 +275,7 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, 
 // scenePlanFor returns the plan of the song playing, with lines, made
 // again when they change. The sections up to t keep their roles when the
 // loudness comes: only those to come change.
-func (a *app) scenePlanFor(tr *netease.Track, lines []lyrics.Line, dur time.Duration, t float64) *scenePlan {
+func (a *app) scenePlanFor(tr *model.Track, lines []lyrics.Line, dur time.Duration, t float64) *scenePlan {
 	var head *lyrics.Line
 	if len(lines) > 0 {
 		head = &lines[0]

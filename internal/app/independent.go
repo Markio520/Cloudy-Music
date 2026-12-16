@@ -15,7 +15,6 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -66,11 +65,11 @@ func (a *app) fetchIndependentCover(raw string, limit int64) ([]byte, error) {
 type independentCatalog struct {
 	filter                                     string
 	initialized                                bool
-	tracks, matches                            []netease.Track
+	tracks, matches                            []model.Track
 	listing, searching                         catalogRequest
-	last                                       *netease.Track
-	results                                    []netease.Track
-	cachedRemote, cachedFiles, cachedDownloads *netease.Track
+	last                                       *model.Track
+	results                                    []model.Track
+	cachedRemote, cachedFiles, cachedDownloads *model.Track
 	cachedQuery                                string
 	sizes                                      [3]int
 }
@@ -136,7 +135,7 @@ func (a *app) noteIndependentPlay() {
 
 // A signed URL can stop working between a successful probe and a click.
 // Drop only those candidates for this search, including in later replies.
-func (r *catalogRequest) reject(song netease.Track) bool {
+func (r *catalogRequest) reject(song model.Track) bool {
 	if r.rejected == nil {
 		r.rejected = make(map[[2]string]bool)
 	}
@@ -149,11 +148,11 @@ func (r *catalogRequest) reject(song netease.Track) bool {
 	return len(r.rejected) > before
 }
 
-func (r *catalogRequest) remaining(songs []netease.Track) []netease.Track {
+func (r *catalogRequest) remaining(songs []model.Track) []model.Track {
 	if len(r.rejected) == 0 {
 		return songs
 	}
-	out := make([]netease.Track, 0, len(songs))
+	out := make([]model.Track, 0, len(songs))
 	for _, song := range songs {
 		candidates := song.Candidates
 		song.Candidates = nil
@@ -195,19 +194,19 @@ func (a *app) loadIndependent(r route) {
 }
 
 // independentLookup is also used by the automation worker.
-func (a *app) independentLookup(ctx context.Context, query string) ([]netease.Track, error) {
+func (a *app) independentLookup(ctx context.Context, query string) ([]model.Track, error) {
 	return lookupSource(ctx, a.pl.CustomSources.Load(), query)
 }
 
-func lookupSource(ctx context.Context, m *customsource.Manager, query string) ([]netease.Track, error) {
+func lookupSource(ctx context.Context, m *customsource.Manager, query string) ([]model.Track, error) {
 	results, err := m.SearchPlayable(ctx, query, player.ProbeSourceAudio, nil)
 	if err != nil {
 		return nil, err
 	}
 	return catalogSongs(results), nil
 }
-func catalogSongs(results []customsource.Track) []netease.Track {
-	tracks := make([]netease.Track, 0, len(results))
+func catalogSongs(results []customsource.Track) []model.Track {
+	tracks := make([]model.Track, 0, len(results))
 	for _, v := range results {
 		tracks = append(tracks, model.FromSourceTrack(v))
 	}
@@ -269,7 +268,7 @@ func losslessPath(path string) bool {
 	return false
 }
 
-func firstTrack(tracks []netease.Track) *netease.Track {
+func firstTrack(tracks []model.Track) *model.Track {
 	if len(tracks) == 0 {
 		return nil
 	}
@@ -278,7 +277,7 @@ func firstTrack(tracks []netease.Track) *netease.Track {
 
 // The three inputs are immutable snapshots. Merge when a scan or request
 // finishes, not every frame, and match local metadata without sending it.
-func (a *app) catalogTracks(query string) []netease.Track {
+func (a *app) catalogTracks(query string) []model.Track {
 	c := &a.catalog
 	remote := c.tracks
 	if query != "" {
@@ -291,11 +290,11 @@ func (a *app) catalogTracks(query string) []netease.Track {
 	}
 	c.cachedRemote, c.cachedFiles, c.cachedDownloads = firstTrack(remote), firstTrack(files), firstTrack(downloads)
 	c.cachedQuery, c.sizes = query, sizes
-	result := make([]netease.Track, 0, len(remote)+len(files)+len(downloads))
+	result := make([]model.Track, 0, len(remote)+len(files)+len(downloads))
 	result = append(result, remote...)
 	needle := strings.ToLower(strings.TrimSpace(query))
 	seen := make(map[string]bool)
-	for _, items := range [][]netease.Track{files, downloads} {
+	for _, items := range [][]model.Track{files, downloads} {
 		for _, t := range items {
 			if !losslessPath(t.LocalPath) || seen[t.LocalPath] {
 				continue
@@ -319,7 +318,7 @@ func (a *app) listMenu(id int64) [][]menuAction {
 	return [][]menuAction{actions[:1], actions[1:]}
 }
 
-func (a *app) independentSongActions(song netease.Track) [][]menuAction {
+func (a *app) independentSongActions(song model.Track) [][]menuAction {
 	play := a.nextActions(song)
 	label, heart := "喜欢", iconHeart
 	if a.isLiked(&song) {

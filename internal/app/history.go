@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,8 +11,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // What the listener played in Cloudy on this computer is kept in
@@ -21,8 +20,8 @@ import (
 
 // playedSong is a song played, and when it was last.
 type playedSong struct {
-	Track netease.Track `json:"track"`
-	At    int64         `json:"at"` // Unix milliseconds
+	Track model.Track `json:"track"`
+	At    int64       `json:"at"` // Unix milliseconds
 }
 
 // historyLimit is how many songs are kept, and historyAfter how long one
@@ -43,7 +42,7 @@ var historyPath = func() (string, error) {
 
 // historyKey tells songs apart: by NetEase's id, an episode by its
 // program's, and a song only on this computer by its file.
-func historyKey(t *netease.Track) string {
+func historyKey(t *model.Track) string {
 	if t.ID == 0 && t.ProgramID == 0 {
 		return "file:" + t.LocalPath
 	}
@@ -52,7 +51,7 @@ func historyKey(t *netease.Track) string {
 
 // addPlayed puts t at the head of played, taking it out from further down,
 // and keeps the list to historyLimit.
-func addPlayed(played []playedSong, t netease.Track, at time.Time) []playedSong {
+func addPlayed(played []playedSong, t model.Track, at time.Time) []playedSong {
 	key := historyKey(&t)
 	out := make([]playedSong, 0, min(len(played)+1, historyLimit))
 	out = append(out, playedSong{Track: t, At: at.UnixMilli()})
@@ -90,7 +89,7 @@ func (a *app) loadHistory() {
 
 // remember adds a song the listener moved on from, or heard to its end, to
 // the songs played, if they heard enough of it.
-func (a *app) remember(t netease.Track, played time.Duration, ended bool) {
+func (a *app) remember(t model.Track, played time.Duration, ended bool) {
 	if !ended && played < historyAfter {
 		return
 	}
@@ -142,10 +141,10 @@ func (a *app) saveHistory() {
 
 // recentSongs are the songs the 最近播放 page lists: the one playing,
 // though it has not counted yet, then those played.
-func (a *app) recentSongs() []netease.Track {
+func (a *app) recentSongs() []model.Track {
 	a.loadHistory()
 	played := a.recent.played
-	out := make([]netease.Track, 0, len(played)+1)
+	out := make([]model.Track, 0, len(played)+1)
 	cur := a.pl.Current()
 	if cur != nil {
 		out = append(out, *cur)

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,7 +12,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/recognition"
 )
 
@@ -61,7 +61,7 @@ func (a *app) loadRecognized() {
 }
 
 // rememberRecognized adds a song recognized at at.
-func (a *app) rememberRecognized(t netease.Track, at time.Time) {
+func (a *app) rememberRecognized(t model.Track, at time.Time) {
 	a.loadRecognized()
 	songs := addPlayed(a.recognized.songs, t, at)
 	a.recognized.songs = songs[:min(len(songs), recognizedLimit)]
@@ -118,7 +118,7 @@ func (a *app) recognizedList(c *ui.Context, ink paneInk) {
 		})
 		return
 	}
-	tracks := make([]netease.Track, len(songs))
+	tracks := make([]model.Track, len(songs))
 	for i := range songs {
 		tracks[i] = songs[i].Track
 	}

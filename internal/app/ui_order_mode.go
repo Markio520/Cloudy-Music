@@ -1,11 +1,10 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The order mode of the listener's own playlist, from its three dots: its
@@ -14,7 +13,7 @@ import (
 // 完成 or Escape only leaves.
 
 // startOrder enters the order mode of pl, its songs in view.
-func (a *app) startOrder(pl *netease.Playlist) {
+func (a *app) startOrder(pl *model.Playlist) {
 	a.batch = batchSelection{on: true, order: true, playlist: pl.ID, selected: map[int64]bool{}}
 	// In the playlist's own order, all of it.
 	v := &a.plView
@@ -71,7 +70,7 @@ func songGrip(c *ui.Context, p palette, held bool) {
 
 // orderBar is the row over the player bar in the order mode: what to do, or
 // how many are chosen, and 完成.
-func (a *app) orderBar(c *ui.Context, pl *netease.Playlist, foreground float32) {
+func (a *app) orderBar(c *ui.Context, pl *model.Playlist, foreground float32) {
 	pal := a.pal
 	n := a.batchCount(pl)
 	bar := a.floatBar(c.Key("order-bar")).Opacity(foreground)

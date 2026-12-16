@@ -2,11 +2,10 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // An album of a list sorted by album — the local music's, the downloads',
@@ -113,7 +112,7 @@ func (a *app) albumHeadIn(c *ui.Context, e ui.Element) {
 
 // albumHead heads the album open: back to the albums, its cover, name and
 // what it holds, and what plays it.
-func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []netease.Track) {
+func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []model.Track) {
 	p := a.pal
 	// It slides in with the rows under it (the list's head, albumSlideIn).
 	head := ui.Column(c.Key("album-open-"+g.key)).Gap(14).Padding(0, 0, 26, 0)

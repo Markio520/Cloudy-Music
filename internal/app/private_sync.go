@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
@@ -30,7 +30,7 @@ type sharedList struct {
 	Deleted bool
 }
 
-func shareSong(t netease.Track) cloud.Song {
+func shareSong(t model.Track) cloud.Song {
 	s := cloud.Song{Source: t.SourceID, Key: t.SourceKey, Title: t.Name, Album: t.Album.Name, Artist: t.ArtistNames(), Duration: t.Duration}
 	if t.LocalPath != "" || s.Source == "" || s.Key == "" {
 		// Device-local files retain an opaque key, never a path or file URL.
@@ -73,7 +73,7 @@ func (r *replica) apply(c cloud.Change) {
 func (r *replica) queue(kind, id, name string, s cloud.Song) {
 	r.Pending = append(r.Pending, cloud.Change{ID: cloud.ID(), Kind: kind, List: id, Name: name, Song: s})
 }
-func (r *replica) capture(lists []netease.Playlist) {
+func (r *replica) capture(lists []model.Playlist) {
 	// Compare against the projection including any previous unacknowledged
 	// edits. Never treat an empty, newly paired device as a request to erase.
 	before := r.Lists
@@ -143,7 +143,7 @@ func saveReplica(tx *sql.Tx, r *replica) error {
 	_, err = tx.Exec("INSERT OR REPLACE INTO cloud_state VALUES(1,?)", data)
 	return err
 }
-func prepareReplica(db *sql.DB, library string) (*replica, []netease.Playlist, error) {
+func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -176,7 +176,7 @@ func prepareReplica(db *sql.DB, library string) (*replica, []netease.Playlist, e
 
 // syncLibrary runs only on the serialized library worker. Network operations
 // hold no SQLite transaction. The final merge and cursor advance are atomic.
-func syncLibrary(db *sql.DB, d cloud.Device) ([]netease.Playlist, error) {
+func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	r, lists, err := prepareReplica(db, d.Library)
 	if err != nil {
 		return nil, err
@@ -211,7 +211,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]netease.Playlist, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	local := map[[2]string]netease.Track{}
+	local := map[[2]string]model.Track{}
 	for _, pl := range lists {
 		for _, t := range pl.Tracks {
 			s := shareSong(t)
@@ -244,7 +244,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]netease.Playlist, error) {
 		for _, s := range l.Songs {
 			t, ok := local[[2]string{s.Source, s.Key}]
 			if !ok {
-				t = netease.Track{ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key, Name: s.Title, Duration: s.Duration, Album: netease.Album{Name: s.Album}, Artists: []netease.Artist{{Name: s.Artist}}, Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source}
+				t = model.Track{ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key, Name: s.Title, Duration: s.Duration, Album: model.Album{Name: s.Album}, Artists: []model.Artist{{Name: s.Artist}}, Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source}
 			}
 			raw, err := json.Marshal(t)
 			if err != nil {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/local"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // localLibrary is the listener's own music, in the folders they chose
@@ -19,7 +19,7 @@ import (
 // again as the folders change.
 type localLibrary struct {
 	items  []download.Item
-	tracks []netease.Track // items as the player queues them
+	tracks []model.Track // items as the player queues them
 	loaded bool
 	err    string
 	// The folders being read: scanning is the scan's number while it runs,
@@ -78,7 +78,7 @@ func (a *app) setLibrary(items []download.Item) {
 	sortDownloads(items)
 	a.applyOwnCovers(items)
 	a.lib.items = items
-	tracks := make([]netease.Track, 0, len(items))
+	tracks := make([]model.Track, 0, len(items))
 	for _, it := range items {
 		tr := it.Track
 		tr.LocalPath, tr.Privilege, tr.Fee, tr.ProgramID, tr.Reason = it.Path, nil, 0, 0, ""

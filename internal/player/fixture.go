@@ -1,19 +1,19 @@
 package player
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"time"
 
 	"github.com/egoist/mygo/audio"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // These set a player up as it would be after loading, without loading
 // anything, for the tests of the views that show it.
 
 // Cue makes tracks the queue, in order, with the first current.
-func (p *Player) Cue(tracks []netease.Track) {
+func (p *Player) Cue(tracks []model.Track) {
 	p.queue = tracks
 	p.order = make([]int, len(tracks))
 	for i := range p.order {
@@ -42,4 +42,4 @@ func (p *Player) Attach(out *audio.Player) {
 }
 
 // SetStream makes st what the current track streams.
-func (p *Player) SetStream(st *netease.Stream) { p.info = st }
+func (p *Player) SetStream(st *model.Stream) { p.info = st }

@@ -3,11 +3,10 @@ package songmatch
 
 import (
 	"context"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Query describes the track to find. Artist and Duration may be left empty.
@@ -30,16 +29,16 @@ const (
 // starting with the selected track. Track is nil for NotFound.
 type Match struct {
 	Query      Query
-	Track      *netease.Track
+	Track      *model.Track
 	Confidence Confidence
-	Candidates []netease.Track
+	Candidates []model.Track
 }
 
 // Search returns up to limit NetEase tracks for the given search terms.
-type Search func(query string, limit int) ([]netease.Track, error)
+type Search func(query string, limit int) ([]model.Track, error)
 
 // Details looks up NetEase tracks by ID.
-type Details func(ids []int64) ([]netease.Track, error)
+type Details func(ids []int64) ([]model.Track, error)
 
 const (
 	searchLimit    = 30
@@ -120,14 +119,14 @@ func Find(ctx context.Context, q Query, search Search, details Details) (Match, 
 }
 
 type candidate struct {
-	track       netease.Track
+	track       model.Track
 	artists     []string
 	score       int
 	exactTitle  bool
 	artistMatch bool
 }
 
-func rank(ctx context.Context, tracks []netease.Track, title string, versions version, artists []string, duration time.Duration, details Details) []candidate {
+func rank(ctx context.Context, tracks []model.Track, title string, versions version, artists []string, duration time.Duration, details Details) []candidate {
 	var ranked []candidate
 	seen := make(map[int64]bool)
 	votes := make(map[int64]int)
@@ -184,7 +183,7 @@ func rank(ctx context.Context, tracks []netease.Track, title string, versions ve
 	return ranked
 }
 
-func scoreTrack(track netease.Track, title string, versions version, artists []string, duration time.Duration) (candidate, bool) {
+func scoreTrack(track model.Track, title string, versions version, artists []string, duration time.Duration) (candidate, bool) {
 	name, trackVersions := titleParts(track.Name)
 	titleScore := compareTitles(title, name)
 	if titleScore == 0 {

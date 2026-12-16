@@ -2,11 +2,10 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The songs of a list leave quietly too (list_leave.go), however they go:
@@ -24,7 +23,7 @@ type trackKey struct {
 	path        string
 }
 
-func keyOfTrack(tr *netease.Track) trackKey {
+func keyOfTrack(tr *model.Track) trackKey {
 	k := trackKey{id: tr.ID, program: tr.ProgramID}
 	if tr.ID == 0 && tr.ProgramID == 0 {
 		k.path = tr.LocalPath
@@ -41,22 +40,22 @@ const trackLeaveMost = 20
 // rows were built, as they were, and the song whose row was held.
 type trackSeen struct {
 	view   string
-	first  *netease.Track
+	first  *model.Track
 	n      int
 	rows   []trackKey
 	titles []bool
 	items  []int
-	built  map[trackKey]netease.Track
+	built  map[trackKey]model.Track
 	held   trackKey
 }
 
 // trackRowsLeaving notes the songs gone from the list of tracks, shown as
 // items, since the frame before, and returns the rows on their way out of
 // it. A grid of albums shows no rows.
-func (a *app) trackRowsLeaving(c *ui.Context, tracks []netease.Track, items []int, grid bool) []*rowLeave {
+func (a *app) trackRowsLeaving(c *ui.Context, tracks []model.Track, items []int, grid bool) []*rowLeave {
 	s := &a.trackSeen
 	view := fmt.Sprint(a.route, "|", a.plView.asked, "|", a.plView.sort, "|", a.plView.album, "|", grid)
-	var first *netease.Track
+	var first *model.Track
 	if len(tracks) > 0 {
 		first = &tracks[0]
 	}
@@ -86,14 +85,14 @@ func (a *app) trackRowsLeaving(c *ui.Context, tracks []netease.Track, items []in
 		}
 		a.rowsLeave("tracks", c.Now(), leave...)
 	}
-	*s = trackSeen{view: view, first: first, n: len(items), rows: rows, titles: titles, items: slices.Clone(items), built: map[trackKey]netease.Track{}, held: s.held}
+	*s = trackSeen{view: view, first: first, n: len(items), rows: rows, titles: titles, items: slices.Clone(items), built: map[trackKey]model.Track{}, held: s.held}
 	return a.leavingRows(c, "tracks")
 }
 
 // trackGhost is a song leaving a list as its row was: held, under the
 // pointer or its menu open, or not.
 type trackGhost struct {
-	track netease.Track
+	track model.Track
 	held  bool
 	at    int // where it was among the songs
 }
@@ -119,10 +118,10 @@ func trackRowsGone(was []trackKey, wasTitle []bool, is []trackKey, isTitle []boo
 
 // trackRowBuilt notes the row of tr built, held or not, for it to leave as
 // it was.
-func (a *app) trackRowBuilt(tr *netease.Track, held bool) {
+func (a *app) trackRowBuilt(tr *model.Track, held bool) {
 	s := &a.trackSeen
 	if s.built == nil {
-		s.built = map[trackKey]netease.Track{}
+		s.built = map[trackKey]model.Track{}
 	}
 	k := keyOfTrack(tr)
 	s.built[k] = *tr

@@ -4,9 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // A Xing or Info frame is metadata. Its own bitrate can be quite different
@@ -112,11 +111,11 @@ func probeMP3(dl *download, start, size int64, full bool) (mp3Quality, error) {
 	return q, nil
 }
 
-func openSourceMP3(dl *download, off, durationMS int64, minKbps int) (*netease.Stream, stream, error) {
+func openSourceMP3(dl *download, off, durationMS int64, minKbps int) (*model.Stream, stream, error) {
 	return openSourceMP3WithMinDur(dl, off, durationMS, minKbps, 0)
 }
 
-func openSourceMP3WithMinDur(dl *download, off, durationMS int64, minKbps int, minDurationMS int64) (*netease.Stream, stream, error) {
+func openSourceMP3WithMinDur(dl *download, off, durationMS int64, minKbps int, minDurationMS int64) (*model.Stream, stream, error) {
 	size := dl.totalSize()
 	q, err := probeMP3(dl, off, size, false)
 	if err != nil {
@@ -134,7 +133,7 @@ func openSourceMP3WithMinDur(dl *download, off, durationMS int64, minKbps int, m
 					return nil, nil, errQuality
 				}
 			}
-			return &netease.Stream{Size: size, Type: "mp3", Level: "standard", SourceQuality: "MP3"}, s, nil
+			return &model.Stream{Size: size, Type: "mp3", Level: "standard", SourceQuality: "MP3"}, s, nil
 		}
 		return nil, nil, err
 	}
@@ -165,5 +164,5 @@ func openSourceMP3WithMinDur(dl *download, off, durationMS int64, minKbps int, m
 	} else if q.kbps < 192 {
 		level = "standard"
 	}
-	return &netease.Stream{Size: size, Type: "mp3", Level: level, SourceQuality: q.label()}, s, nil
+	return &model.Stream{Size: size, Type: "mp3", Level: level, SourceQuality: q.label()}, s, nil
 }

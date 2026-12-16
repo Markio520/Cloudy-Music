@@ -1,13 +1,13 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // The stage shows lyrics as Folia's classic visualizer does: one line at a
@@ -91,7 +91,7 @@ func spaceWords(shapes []wordShape, widths []float32, gap float32) {
 }
 
 // stage shows the lyrics of tr on the whole stage.
-func (a *app) stage(c *ui.Context, tr *netease.Track, accent ui.Color) {
+func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 	pl := a.pl
 	lines, loaded := a.shownLyrics()
 	w, h := c.Size()
