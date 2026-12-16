@@ -1,0 +1,20 @@
+identical type, including tags: Artist
+identical type, including tags: Album
+identical type, including tags: Track
+identical type, including tags: Playlist
+identical type, including tags: Stream
+identical type, including tags: Privilege
+identical type, including tags: ChartLine
+identical type, including tags: Num
+*Album.Explicit body identical: true
+*Album.URL body identical: false
+*Num.UnmarshalJSON body identical: true
+*Playlist.Cover body identical: true
+*Playlist.URL body identical: false
+*Track.ArtistNames body identical: true
+*Track.Explicit body identical: true
+*Track.Length body identical: true
+*Track.Playable body identical: true
+*Track.Thread body identical: false
+*Track.URL body identical: false
+57 normalized Go files match after import sorting and netease -> model

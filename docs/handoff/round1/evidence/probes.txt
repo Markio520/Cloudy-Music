@@ -1,0 +1,19 @@
+=== RUN   TestCodexReviewIdentity
+    codex_identity_review_test.go:37: unchanged source and key; history key changed=true; after toggling twice there are 2 favorites
+--- FAIL: TestCodexReviewIdentity (0.02s)
+=== RUN   TestCodexReviewPending
+    codex_review_test.go:34: after first fixture: 请检查授权、配对有效期和同步内容
+    codex_review_test.go:41: pending 3 retry 请检查授权、配对有效期和同步内容
+    codex_review_test.go:44: valid later favorite never reached server even after removing incompatible item
+--- FAIL: TestCodexReviewPending (0.06s)
+=== RUN   TestCodexReviewPinned
+    codex_review_test.go:49: pinned "b" -> ""
+--- FAIL: TestCodexReviewPinned (0.00s)
+=== RUN   TestCodexReviewCover
+    codex_review_test.go:57: temporary cover signature persisted in entries.track
+--- FAIL: TestCodexReviewCover (0.01s)
+=== RUN   TestCodexReviewSharePaths
+--- PASS: TestCodexReviewSharePaths (0.00s)
+FAIL
+FAIL	github.com/Markio520/Cloudy-Music/internal/app	0.370s
+FAIL
