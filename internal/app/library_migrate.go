@@ -30,6 +30,14 @@ func migrateLibrary(db *sql.DB, path string) (string, error) {
 	if version != 0 {
 		return "", fmt.Errorf("不支持的本地音乐库版本 %d", version)
 	}
+	var entries0 int
+	if err := db.QueryRow("SELECT COUNT(*) FROM entries").Scan(&entries0); err != nil {
+		return "", err
+	}
+	if entries0 == 0 {
+		_, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", librarySchemaVersion))
+		return "", err
+	}
 	backup := path + ".v1-backup-" + time.Now().Format("20060102-150405.000000000") + ".sqlite"
 	if _, err := db.Exec("VACUUM INTO ?", backup); err != nil {
 		return "", fmt.Errorf("备份本地音乐库失败: %w", err)
