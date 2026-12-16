@@ -1,0 +1,19 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+android {
+    namespace 'music.cloudy.probe'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'music.cloudy.probe'
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+    }
+}
+dependencies {
+    implementation files('gio.aar')
+    implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-session:1.6.1'
+}
