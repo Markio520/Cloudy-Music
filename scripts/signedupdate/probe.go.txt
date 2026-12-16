@@ -1,0 +1,52 @@
+package app
+
+import (
+	"context"
+	"crypto/x509"
+	"os"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+// Only copied into the temporary test builds. Never open a window.
+func init() {
+	result := os.Getenv("PROBE_RESULT")
+	finish := func(s string) {
+		if os.WriteFile(result, []byte(mygo.App.Version()+" "+s), 0600) != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	if err := prepareIsolatedProfile(); err != nil {
+		finish(err.Error())
+	}
+	if loadSettings().Volume != 0.37 {
+		finish("lost settings")
+	}
+	disableImplicitNetwork()
+	der, err := os.ReadFile(os.Getenv("PROBE_CA"))
+	if err != nil {
+		finish(err.Error())
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		finish(err.Error())
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	x509.SetFallbackRoots(pool)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	up, err := mygo.Updater.Check(ctx)
+	if err != nil {
+		finish(err.Error())
+	}
+	if up == nil {
+		finish("current")
+	}
+	if err = up.Install(ctx, nil); err != nil {
+		finish(err.Error())
+	}
+	finish("installed " + up.Version)
+}
