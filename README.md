@@ -1,3 +1,27 @@
 # Cloudy Music
 
 基于 Cloudy / Cloudy Independent（Markio520/Cloudy，fea60e9）独立维护的本地音乐播放器。保留原作和各贡献者版权，沿用 GNU AGPL 第三版，见 LICENSE。Markio520 于 2026 年 12 月修改了客户端身份、音源管理与更新机制。本仓库不分发音源。
+
+## Windows 本地验收
+
+新安装不带在线音源。可直接添加本机 WAV 或 FLAC 文件。设置中的「音源管理」支持手动添加 HTTP 接口、导入兼容 JSON 或核对签名后安装声明式音源包。每个包默认停用。软件更新、音源包更新和私人云分别控制。
+
+- [用户指南与验收记录](docs/acceptance.md)
+- [私人云、设备配对和备份](docs/private-cloud.md)
+- [音源包格式和签发工具](docs/sourcepack.md)
+- [迁移旧库副本](docs/migration.md)
+- [签名软件更新](docs/updates.md)
+- [架构与多端计划](docs/architecture.md) · [Android 验证](docs/android.md)
+- [来源和许可](docs/credits.md) · [适配器审查](docs/adapter-audit.md)
+
+使用 Go 1.27.5，在本仓库根目录执行。内嵌服务默认为关闭，常规构建不内置更新渠道。
+
+~~~powershell
+go vet ./internal/... ./cmd/... ./scripts/...
+go tool mygo vet .
+go test ./cmd/... ./scripts/... ./internal/customsource ./internal/sourcepack ./internal/privatecloud
+go run ./scripts/testshard
+go tool mygo build -platform windows/amd64 -o build/review
+~~~
+
+客户端默认数据目录为 %APPDATA%\Cloudy Music。安装和启动不会读取旧播放器的曲库或音源配置。使用迁移工具前请先看迁移说明，已有目标曲库不会被覆盖。私人服务器命令在 cmd/cloudyd，移动端在 mobile 独立模块。GitHub 的 Test 仅允许手动运行。

@@ -38,4 +38,3 @@ try {
 } finally {
     $env:GOWORK = $oldWork
 }
-
