@@ -27,8 +27,8 @@ func legacyTracks(t *testing.T) []model.Track {
 
 func TestLegacyTrackJSONCompatibility(t *testing.T) {
 	tracks := legacyTracks(t)
-	if len(tracks) != 6 {
-		t.Fatalf("got %d tracks, want 6", len(tracks))
+	if len(tracks) != 7 {
+		t.Fatalf("got %d tracks, want 7", len(tracks))
 	}
 
 	first := tracks[0]
@@ -84,6 +84,17 @@ func TestLegacyTrackJSONCompatibility(t *testing.T) {
 
 	if tracks[5].Downloadable {
 		t.Fatal("track without download permission became downloadable")
+	}
+
+	program := tracks[6]
+	if program.ProgramID != 12345 || program.PodcastID != 999 || program.Description != "节目说明" {
+		t.Fatalf("program fields lost: %+v", program)
+	}
+	if program.No != 1 || program.Cd != 1 {
+		t.Fatalf("Num fields from string/ratio lost: %+v %+v", program.No, program.Cd)
+	}
+	if program.SourceKey == "" || len(program.Candidates) != 0 {
+		t.Fatalf("program source fields lost: %+v", program)
 	}
 }
 

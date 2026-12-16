@@ -175,6 +175,42 @@ func TestStableIdentitySurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestLegacyFixtureReadAndResave(t *testing.T) {
+	raw, err := os.ReadFile("../model/testdata/legacy_tracks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures []model.Track
+	if err := json.Unmarshal(raw, &fixtures); err != nil || len(fixtures) < 1 {
+		t.Fatal(err)
+	}
+	db, path := round2DB(t)
+	b, _ := json.Marshal(fixtures[0])
+	if _, err := db.Exec("INSERT INTO entries(seq,playlist,track_key,track) VALUES(1,-1,'1330348068/0',?)", b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrateLibrary(db, path); err != nil {
+		t.Fatal(err)
+	}
+	lists, err := transactLibrary(db, libraryCommand{kind: "load"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *model.Track
+	for i := range lists {
+		if lists[i].ID == likedCollection && len(lists[i].Tracks) == 1 {
+			got = &lists[i].Tracks[0]
+		}
+	}
+	if got == nil || got.SourceKey != fixtures[0].SourceKey || got.Duration != fixtures[0].Duration || got.Name != fixtures[0].Name {
+		t.Fatalf("legacy fixture read lost: %+v", got)
+	}
+	out, _ := json.Marshal(got)
+	if !json.Valid(out) {
+		t.Fatal("resaved track invalid JSON")
+	}
+}
+
 func TestLibraryIdentityMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.sqlite")
 	db, err := sql.Open("sqlite", path)

@@ -85,5 +85,23 @@
     "sourceId": "local-a",
     "sourceKey": "local-a:2000000003",
     "downloadable": false
+  },
+  {
+    "id": 3000000001,
+    "name": "节目一",
+    "ar": [{"id": 8, "name": "主播"}],
+    "al": {"id": 14, "name": "节目专辑", "picUrl": ""},
+    "dt": 60000,
+    "fee": 0,
+    "no": "01",
+    "cd": "1/2",
+    "alia": [],
+    "reason": "",
+    "programId": 12345,
+    "podcastId": 999,
+    "description": "节目说明",
+    "sourceId": "local-a",
+    "sourceKey": "local-a:3000000001",
+    "downloadable": false
   }
 ]
