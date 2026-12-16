@@ -120,3 +120,37 @@ func TestFromSourceTrack(t *testing.T) {
 		t.Fatalf("conversion lost artist/album: %+v", got)
 	}
 }
+
+func TestFromSourceTrackPinnedSource(t *testing.T) {
+	in := customsource.Track{
+		ID: 22, SourceID: "a", Key: "2", PinnedSource: "b",
+		Candidates: []customsource.Candidate{{SourceID: "a", Key: "2"}, {SourceID: "b", Key: "3"}},
+	}
+	if got := model.FromSourceTrack(in); got.PinnedSource != "b" {
+		t.Fatalf("pinned source lost: %q", got.PinnedSource)
+	}
+	in.PinnedSource = "not-a-candidate"
+	if got := model.FromSourceTrack(in); got.PinnedSource != "" {
+		t.Fatalf("unknown pinned source trusted: %q", got.PinnedSource)
+	}
+	in.PinnedSource = ""
+	if got := model.FromSourceTrack(in); got.PinnedSource != "" {
+		t.Fatalf("empty pin became %q", got.PinnedSource)
+	}
+	if got := model.FromSourceTrack(customsource.Track{SourceID: "a", Key: "2", PinnedSource: "a"}); got.PinnedSource != "a" {
+		t.Fatalf("own source pin lost without candidate list: %q", got.PinnedSource)
+	}
+}
+
+func TestFromSourceTrackOwnsCandidates(t *testing.T) {
+	in := customsource.Track{
+		ID: 3, SourceID: "a", Key: "3",
+		Candidates: []customsource.Candidate{{SourceID: "a", Key: "3"}},
+	}
+	got := model.FromSourceTrack(in)
+	in.Candidates[0].SourceID = "changed"
+	in.Candidates[0].Key = "changed"
+	if got.Candidates[0].SourceID != "a" || got.Candidates[0].Key != "3" {
+		t.Fatalf("conversion shares the input candidate slice: %+v", got.Candidates[0])
+	}
+}

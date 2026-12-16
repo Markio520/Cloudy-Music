@@ -7,6 +7,7 @@
 package model
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -242,9 +243,34 @@ func (t *Track) Key() (SourceKey, bool) {
 	return SourceKey{SourceID: t.SourceID, Key: t.SourceKey}, true
 }
 
+// ValidPinnedSource reports whether source is a source this track can play
+// from: a listed candidate, or its own source when no candidate list was
+// supplied. A pin naming any other source is not a constraint the track can
+// honour.
+func (t *Track) ValidPinnedSource(source string) bool {
+	if source == "" {
+		return false
+	}
+	if len(t.Candidates) == 0 {
+		return t.SourceID == source
+	}
+	for _, c := range t.Candidates {
+		if c.SourceID == source {
+			return true
+		}
+	}
+	return false
+}
+
 // FromSourceTrack converts one search result of a custom source to the
 // shared model. It is the one explicit bridge between the source layer and
 // the song model.
+//
+// The returned track owns its Candidates slice: changing the input after the
+// call cannot change it. PinnedSource is a host-set playback constraint, not
+// data a remote catalogue may choose: it is kept only when it names a source
+// this track can actually use (a candidate, or its own source without a
+// candidate list); an unknown source is dropped rather than trusted.
 func FromSourceTrack(v customsource.Track) Track {
 	t := Track{
 		ID:           v.ID,
@@ -254,11 +280,14 @@ func FromSourceTrack(v customsource.Track) Track {
 		Downloadable: v.Downloadable,
 		SourceID:     v.SourceID,
 		SourceKey:    v.Key,
-		Candidates:   v.Candidates,
+		Candidates:   slices.Clone(v.Candidates),
 	}
 	t.Album = Album{Name: v.Album, PicURL: v.CoverURL}
 	for _, artist := range v.Artists {
 		t.Artists = append(t.Artists, Artist{Name: artist})
+	}
+	if v.PinnedSource != "" && t.ValidPinnedSource(v.PinnedSource) {
+		t.PinnedSource = v.PinnedSource
 	}
 	return t
 }
