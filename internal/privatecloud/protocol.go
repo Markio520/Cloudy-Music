@@ -10,12 +10,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Song struct {
@@ -45,21 +48,65 @@ func validBase(raw string) bool {
 	ip, _ := netip.ParseAddr(u.Hostname())
 	return u.Scheme == "https" || u.Scheme == "http" && ip.IsLoopback()
 }
-func (c Change) valid() bool {
-	if !validID(c.ID) || c.List != "likes" && !validID(c.List) || len(c.Name) > 1024 {
-		return false
+func (c Change) Validate() error {
+	if !validID(c.ID) {
+		return fmt.Errorf("操作 ID 无效")
+	}
+	if c.List != "likes" && !validID(c.List) {
+		return fmt.Errorf("歌单 ID 无效")
+	}
+	if len(c.Name) > 1024 {
+		return fmt.Errorf("歌单名称过长")
 	}
 	switch c.Kind {
 	case "create", "rename":
-		return c.List != "likes" && c.Name != "" && c.Song == (Song{})
+		if c.List == "likes" || c.Name == "" || c.Song != (Song{}) {
+			return fmt.Errorf("歌单操作不完整")
+		}
 	case "delete":
-		return c.List != "likes" && c.Song == (Song{})
+		if c.List == "likes" || c.Song != (Song{}) {
+			return fmt.Errorf("歌单操作不完整")
+		}
 	case "add", "remove":
 		s := c.Song
-		return s.Source != "" && s.Key != "" && len(s.Key) <= 512 && len(s.Source) <= 128 && !strings.ContainsAny(s.Source+s.Key, ":?\\#") && len(s.Artist)+len(s.Title)+len(s.Album) <= 4096 && s.Duration >= 0
+		if s.Source == "" || s.Key == "" {
+			return fmt.Errorf("曲目缺少来源标识或来源内键")
+		}
+		if len(s.Source) > 128 {
+			return fmt.Errorf("来源标识过长（最多 128 字节）")
+		}
+		if len(s.Key) > 512 {
+			return fmt.Errorf("来源内曲目键过长（最多 512 字节）")
+		}
+		if strings.ContainsAny(s.Source+s.Key, "?\\#") || strings.Contains(s.Source+s.Key, "://") {
+			return fmt.Errorf("来源标识含有不支持的字符")
+		}
+		for _, v := range []string{s.Source, s.Key, s.Title, s.Artist, s.Album} {
+			if !utf8.ValidString(v) || strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) >= 0 {
+				return fmt.Errorf("来源键或元数据含控制字符")
+			}
+		}
+		if len(s.Artist)+len(s.Title)+len(s.Album) > 4096 || s.Duration < 0 {
+			return fmt.Errorf("曲目元数据过长或时长无效")
+		}
+	default:
+		return fmt.Errorf("未知的同步操作")
 	}
-	return false
+	return nil
 }
+
+// ValidateChange is the single validation rule shared by the client (before a
+// change enters the pending queue) and the server (before it stores a batch).
+// It returns a readable reason so callers can tell the listener what is wrong.
+func ValidateChange(c Change) error { return c.Validate() }
+
+func (c Change) valid() bool { return c.Validate() == nil }
+
+// 授权与数据错误分开报告，客户端可据此显示不同的提示并决定是否重试。
+var (
+	ErrUnauthorized  = errors.New("授权已失效或配对已过期")
+	ErrInvalidChange = errors.New("同步内容不合法")
+)
 
 var client = &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 8 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
@@ -83,7 +130,14 @@ func (d Device) post(ctx context.Context, path string, body, out any) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return errors.New("请检查授权、配对有效期和同步内容")
+		switch res.StatusCode {
+		case 400:
+			return fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
+		case 401, 403:
+			return fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
+		default:
+			return fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
+		}
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil || len(b) > 4<<20 {
@@ -112,8 +166,8 @@ func (d Device) Exchange(ctx context.Context, in Batch) (Batch, error) {
 		return Batch{}, errors.New("同步版本有误")
 	}
 	for _, op := range out.Changes {
-		if !op.valid() {
-			return Batch{}, errors.New("无效的同步变更")
+		if err := op.Validate(); err != nil {
+			return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
 		}
 	}
 	return out, nil

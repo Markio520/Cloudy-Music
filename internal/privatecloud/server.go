@@ -153,7 +153,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.exchange(hash, b)
 	if err != nil {
-		w.WriteHeader(403)
+		switch {
+		case errors.Is(err, ErrUnauthorized):
+			w.WriteHeader(401)
+		case errors.Is(err, ErrInvalidChange):
+			w.WriteHeader(400)
+		default:
+			w.WriteHeader(500)
+		}
 		return
 	}
 	json.NewEncoder(w).Encode(out)
@@ -166,6 +173,9 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 	defer tx.Rollback()
 	var auth int
 	if err = tx.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Batch{}, ErrUnauthorized
+		}
 		return Batch{}, err
 	}
 	var head int64
@@ -173,8 +183,8 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 		return Batch{}, errors.New("服务器记录早于本地同步版本")
 	}
 	for _, op := range b.Changes {
-		if !op.valid() {
-			return Batch{}, fmt.Errorf("invalid operation")
+		if err := op.Validate(); err != nil {
+			return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
 		}
 		data, err := json.Marshal(op)
 		if err != nil {

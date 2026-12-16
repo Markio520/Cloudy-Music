@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"path/filepath"
 	"slices"
@@ -39,6 +40,14 @@ func (a *app) startLibrary(path string, post func(func())) {
 			if c.kind == "sync" {
 				a.privateCloud.busy = false
 				if err != nil {
+					var blocked *syncBlockedError
+					if errors.As(err, &blocked) {
+						a.library.lists = nil
+						c.kind = "load"
+						a.say("cloud", blocked.Error())
+						a.applyLibraryWrite(c, lists)
+						return
+					}
 					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
 					return
 				}

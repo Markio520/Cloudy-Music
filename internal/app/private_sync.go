@@ -22,6 +22,21 @@ type replica struct {
 	Revision int64
 	Lists    map[string]*sharedList
 	Pending  []cloud.Change
+	// Blocked holds local records that cannot enter the sync protocol. They
+	// stay in the local library; they are never sent and never block the
+	// rest of the queue.
+	Blocked []blockedChange `json:",omitempty"`
+}
+type blockedChange struct {
+	Kind   string
+	List   string
+	Source string
+	Key    string
+	Title  string
+	Reason string
+	// Sticky marks a change that was already in an old Pending queue: it has
+	// no current local row to keep it company, so it is not pruned.
+	Sticky bool
 }
 type sharedList struct {
 	Local   int64
@@ -70,8 +85,50 @@ func (r *replica) apply(c cloud.Change) {
 		}
 	}
 }
+func (r *replica) block(c cloud.Change, err error) {
+	for i := range r.Blocked {
+		b := &r.Blocked[i]
+		if b.Kind == c.Kind && b.List == c.List && b.Source == c.Song.Source && b.Key == c.Song.Key {
+			b.Reason = err.Error()
+			return
+		}
+	}
+	r.Blocked = append(r.Blocked, blockedChange{Kind: c.Kind, List: c.List, Source: c.Song.Source, Key: c.Song.Key, Title: c.Song.Title, Reason: err.Error()})
+}
+
 func (r *replica) queue(kind, id, name string, s cloud.Song) {
-	r.Pending = append(r.Pending, cloud.Change{ID: cloud.ID(), Kind: kind, List: id, Name: name, Song: s})
+	c := cloud.Change{ID: cloud.ID(), Kind: kind, List: id, Name: name, Song: s}
+	if err := cloud.ValidateChange(c); err != nil {
+		r.block(c, err)
+		return
+	}
+	r.Pending = append(r.Pending, c)
+}
+
+// quarantinePending moves invalid changes that older versions already queued
+// into Blocked. The failed operations remain recorded with their reason; the
+// rest of the queue is free to sync. New changes go through queue's check.
+func (r *replica) quarantinePending() int {
+	if len(r.Pending) == 0 {
+		return 0
+	}
+	kept := make([]cloud.Change, 0, len(r.Pending))
+	n := 0
+	for _, op := range r.Pending {
+		if err := cloud.ValidateChange(op); err != nil {
+			r.block(op, err)
+			for i := range r.Blocked {
+				if r.Blocked[i].Source == op.Song.Source && r.Blocked[i].Key == op.Song.Key && r.Blocked[i].Kind == op.Kind {
+					r.Blocked[i].Sticky = true
+				}
+			}
+			n++
+			continue
+		}
+		kept = append(kept, op)
+	}
+	r.Pending = kept
+	return n
 }
 func (r *replica) capture(lists []model.Playlist) {
 	// Compare against the projection including any previous unacknowledged
@@ -133,6 +190,20 @@ func (r *replica) capture(lists []model.Playlist) {
 			r.queue("delete", k, "", cloud.Song{})
 		}
 	}
+	live := map[[2]string]bool{}
+	for _, pl := range lists {
+		for _, t := range pl.Tracks {
+			s := shareSong(t)
+			live[[2]string{s.Source, s.Key}] = true
+		}
+	}
+	kept := r.Blocked[:0]
+	for _, b := range r.Blocked {
+		if b.Sticky || live[[2]string{b.Source, b.Key}] {
+			kept = append(kept, b)
+		}
+	}
+	r.Blocked = kept
 	r.Lists = before
 }
 func saveReplica(tx *sql.Tx, r *replica) error {
@@ -163,6 +234,7 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, err
 	}
+	r.quarantinePending()
 	lists, err := libraryRows(tx, 0)
 	if err != nil {
 		return nil, nil, err
@@ -189,6 +261,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	}
 	for {
 		n := min(100, len(r.Pending))
+		before := r.Revision
 		out, err := d.Exchange(ctx, cloud.Batch{After: r.Revision, Changes: r.Pending[:n]})
 		if err != nil {
 			return nil, err
@@ -199,6 +272,12 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		}
 		r.Pending = r.Pending[n:]
 		r.Revision = out.After
+		if out.After == before && len(out.Changes) == 0 {
+			if len(r.Pending) == 0 {
+				break
+			}
+			return nil, errors.New("同步没有进展，请稍后重试")
+		}
 		if len(r.Pending) == 0 && len(out.Changes) < 100 {
 			break
 		}
@@ -217,6 +296,10 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 			s := shareSong(t)
 			local[[2]string{s.Source, s.Key}] = t
 		}
+	}
+	blockedKey := map[[2]string]bool{}
+	for _, b := range r.Blocked {
+		blockedKey[[2]string{b.Source, b.Key}] = true
 	}
 	for _, l := range r.Lists {
 		if l.Deleted {
@@ -254,6 +337,26 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 				return nil, err
 			}
 		}
+		// A blocked local record is not part of the shared replica: put it
+		// back with its local metadata so the library does not lose it.
+		for _, pl := range lists {
+			if pl.ID != l.Local {
+				continue
+			}
+			for _, t := range pl.Tracks {
+				s := shareSong(t)
+				if !blockedKey[[2]string{s.Source, s.Key}] || songIndex(l.Songs, s) >= 0 {
+					continue
+				}
+				raw, err := json.Marshal(persistentTrack(t))
+				if err != nil {
+					return nil, err
+				}
+				if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?)", l.Local, historyKey(&t), raw); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	if err = saveReplica(tx, r); err != nil {
 		return nil, err
@@ -262,5 +365,26 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	if err != nil {
 		return nil, err
 	}
-	return updated, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if len(r.Blocked) > 0 {
+		return updated, &syncBlockedError{Count: len(r.Blocked), Reason: r.Blocked[0].Reason}
+	}
+	return updated, nil
+}
+
+// syncBlockedError says some local records cannot be expressed in the sync
+// protocol. They stay in the local library; the rest of the queue synced.
+type syncBlockedError struct {
+	Count  int
+	Reason string
+}
+
+func (e *syncBlockedError) Error() string {
+	s := fmt.Sprintf("有 %d 条本地记录无法同步，已保留在本地", e.Count)
+	if e.Reason != "" {
+		s += "：" + e.Reason
+	}
+	return s
 }
