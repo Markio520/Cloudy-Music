@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
 	"net/http"
 	"net/url"
@@ -27,79 +27,24 @@ const UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/6
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
-type Artist struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-}
+// The shared data model lives in internal/model. These aliases keep the
+// many callers of the old package compiling while they migrate in small
+// steps; they are temporary and must not gain behaviour of their own.
+type Artist = model.Artist
 
-type Album struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	PicURL string `json:"picUrl"`
-	// Mark is NetEase's flags of the album; markExplicit among them. The
-	// lists of an artist's albums carry it, an album's own page often 0.
-	Mark int64 `json:"mark,omitempty"`
-	// TagArtist is the album artist a file's tags name (TPE2, ALBUMARTIST),
-	// for files only: it keeps an album of songs with guests one (#347).
-	TagArtist string `json:"tagArtist,omitempty"`
-}
+type Album = model.Album
 
-// markExplicit is the flag of mark NetEase sets on a song, or an album, of
-// explicit content: the clean version of the same album has it not (#87).
-const markExplicit = 1 << 20
+type Track = model.Track
 
-// Explicit reports whether NetEase marks the album explicit.
-func (al *Album) Explicit() bool { return al.Mark&markExplicit != 0 }
+type Privilege = model.Privilege
 
-type Track struct {
-	SourceKey    string                   `json:"sourceKey,omitempty"`
-	Candidates   []customsource.Candidate `json:"candidates,omitempty"`
-	PinnedSource string                   `json:"pinnedSource,omitempty"`
-	CustomLyrics string                   `json:"customLyrics,omitempty"`
-	SourceID     string                   `json:"sourceId,omitempty"`
-	Downloadable bool                     `json:"downloadable,omitempty"`
-	ID           int64                    `json:"id"`
-	Name         string                   `json:"name"`
-	Artists      []Artist                 `json:"ar"`
-	Album        Album                    `json:"al"`
-	Duration     int64                    `json:"dt"` // milliseconds
-	Fee          int                      `json:"fee"`
-	// Mark is NetEase's flags of the song, a 64-bit number; markExplicit
-	// among them.
-	Mark int64 `json:"mark,omitempty"`
-	// No and Cd are where the track sits in its album: its number, and
-	// the disc's; 0 where unknown.
-	No    Num      `json:"no,omitempty"`
-	Cd    Num      `json:"cd,omitempty"`
-	Alias []string `json:"alia"`
-	// Reason says why a daily recommendation was picked.
-	Reason string `json:"reason"`
-	// Privilege is what the listener may do with the track, if known.
-	Privilege *Privilege `json:"privilege"`
-	// A podcast's episode plays as a track of its audio, ID, with the
-	// episode's ProgramID, the PodcastID it is in, and what it is about.
-	ProgramID   int64  `json:"programId,omitempty"`
-	PodcastID   int64  `json:"podcastId,omitempty"`
-	Description string `json:"description,omitempty"`
-	// LocalPath is where a downloaded or otherwise local song is, rather
-	// than streamed from NetEase: its cover is a file too, in PicURL.
-	LocalPath string `json:"localPath,omitempty"`
-	// Origin is the song this one covers, where NetEase knows it (#484).
-	Origin *struct {
-		ID int64 `json:"songId"`
-	} `json:"originSongSimpleData,omitempty"`
-}
+type Playlist = model.Playlist
 
-// Privilege is what NetEase lets the listener signed in, or nobody, do
-// with a track.
-type Privilege struct {
-	ID int64 `json:"id"`
-	St int   `json:"st"` // below 0: taken down
-	Pl int   `json:"pl"` // the best bit rate the listener may play; 0 for none
-	// Cs is whether the listener uploaded the track to their cloud drive,
-	// which they play from whatever its rights.
-	Cs bool `json:"cs"`
-}
+type ChartLine = model.ChartLine
+
+type Stream = model.Stream
+
+type Num = model.Num
 
 // withPrivileges gives tracks their privileges, matched by ID.
 func withPrivileges(tracks []Track, privileges []Privilege) {
@@ -112,110 +57,6 @@ func withPrivileges(tracks []Track, privileges []Privilege) {
 			tracks[i].Privilege = p
 		}
 	}
-}
-
-// Explicit reports whether NetEase marks the song explicit (#87).
-func (t *Track) Explicit() bool { return t.Mark&markExplicit != 0 }
-
-// ArtistNames joins the track's artists as the credits read.
-func (t *Track) ArtistNames() string {
-	names := make([]string, len(t.Artists))
-	for i, a := range t.Artists {
-		names[i] = a.Name
-	}
-	return strings.Join(names, ", ")
-}
-
-// Playable reports whether the listener can play the whole track: as their
-// privilege says, or else as its fee does for anyone, VIP songs (1) and
-// paid albums (4) giving only a preview.
-func (t *Track) Playable() bool {
-	if t.ProgramID > 0 {
-		// An episode's audio has no privilege: whether it streams, as a
-		// paid one bought, is up to its stream.
-		return true
-	}
-	if t.Privilege != nil {
-		if t.Privilege.Cs {
-			return true
-		}
-		return t.Privilege.St >= 0 && t.Privilege.Pl > 0
-	}
-	return t.Fee != 1 && t.Fee != 4
-}
-
-func (t *Track) Length() time.Duration { return time.Duration(t.Duration) * time.Millisecond }
-
-// URL is the track's page on the NetEase website.
-func (t *Track) URL() string {
-	if t.ProgramID > 0 {
-		return apiBase + "/program?id=" + strconv.FormatInt(t.ProgramID, 10)
-	}
-	return apiBase + "/song?id=" + strconv.FormatInt(t.ID, 10)
-}
-
-// Thread names the track's comments, and what NetEase likes it by, for an
-// episode: the episode's, not its audio's.
-func (t *Track) Thread() string {
-	if t.ProgramID > 0 {
-		return programThread(t.ProgramID)
-	}
-	return "R_SO_4_" + strconv.FormatInt(t.ID, 10)
-}
-
-type Playlist struct {
-	ID          int64   `json:"id"`
-	Name        string  `json:"name"`
-	CoverURL    string  `json:"coverImgUrl"`
-	PicURL      string  `json:"picUrl"`
-	Description string  `json:"description"`
-	PlayCount   float64 `json:"playCount"`
-	TrackCount  int     `json:"trackCount"`
-	UpdateFreq  string  `json:"updateFrequency"`
-	SpecialType int     `json:"specialType"` // 5: the listener's liked songs
-	Privacy     int     `json:"privacy"`     // 10: only its creator sees it
-	Subscribed  bool    `json:"subscribed"`  // the listener saved it
-	// How many saved it, commented on it and shared it, on its page.
-	SubscribedCount int `json:"subscribedCount"`
-	CommentCount    int `json:"commentCount"`
-	ShareCount      int `json:"shareCount"`
-	Creator         struct {
-		UserID   int64  `json:"userId"`
-		Nickname string `json:"nickname"`
-	} `json:"creator"`
-	Tracks   []Track `json:"tracks"`
-	TrackIDs []struct {
-		ID int64 `json:"id"`
-	} `json:"trackIds"`
-	// Preview holds a chart's top songs, as its card shows them.
-	Preview []ChartLine `json:"-"`
-}
-
-// ChartLine is a song at the top of a chart: its name and its artist.
-type ChartLine struct {
-	First  string `json:"first"`
-	Second string `json:"second"`
-}
-
-// PlaylistCover, if set, gives the cover the listener chose in Cloudy for
-// the playlist with id, or "" for its own.
-var PlaylistCover func(id int64) string
-
-func (p *Playlist) Cover() string {
-	if PlaylistCover != nil {
-		if own := PlaylistCover(p.ID); own != "" {
-			return own
-		}
-	}
-	if p.CoverURL != "" {
-		return p.CoverURL
-	}
-	return p.PicURL
-}
-
-// URL is the playlist's page on the NetEase site.
-func (p *Playlist) URL() string {
-	return apiBase + "/playlist?id=" + strconv.FormatInt(p.ID, 10)
 }
 
 type apiError struct {
@@ -566,26 +407,6 @@ func (e *StreamError) Error() string {
 }
 
 func (e *StreamError) Unwrap() error { return e.Cause }
-
-// Stream is where a track streams from, and what it is.
-type Stream struct {
-	SourceName    string `json:"-"`
-	SourceQuality string `json:"-"`
-	URL           string `json:"-"`
-	// Path is the file the song plays from, a downloaded or the
-	// listener's own, or "" for a stream of NetEase's.
-	Path string `json:"-"`
-	Size int64  `json:"size"` // in bytes
-	// Type is the format: mp3, or flac for the lossless levels.
-	Type string `json:"type"`
-	// Level is the level served, which may be below the one asked for.
-	Level string `json:"level"`
-	// Gain is how many dB to change the track by to sound as loud as
-	// others, and Peak its loudest sample, 1 at full scale, or 0 if
-	// unknown.
-	Gain float64 `json:"gain"`
-	Peak float64 `json:"peak"`
-}
 
 // Levels are the stream levels, from the lowest.
 var Levels = []string{"standard", "higher", "exhigh", "lossless", "hires", "jymaster"}

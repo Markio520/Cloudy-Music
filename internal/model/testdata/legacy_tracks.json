@@ -1,0 +1,89 @@
+[
+  {
+    "id": 1330348068,
+    "name": "起风了",
+    "ar": [
+      {"id": 1, "name": "买辣椒也用券"},
+      {"id": 2, "name": "周深"}
+    ],
+    "al": {"id": 10, "name": "起风了", "picUrl": "http://127.0.0.1:1/pic/1.jpg"},
+    "dt": 325000,
+    "fee": 0,
+    "alia": ["起风了（Live）"],
+    "reason": "每日推荐",
+    "sourceId": "local-a",
+    "sourceKey": "local-a:1330348068",
+    "customLyrics": "[00:00.00]起风了",
+    "downloadable": true,
+    "candidates": [
+      {"sourceId": "local-a", "key": "local-a:1330348068", "codec": "flac", "bitrate": 900},
+      {"sourceId": "local-b", "key": "local-b:1330348068", "codec": "mp3", "bitrate": 320, "downloadable": true}
+    ]
+  },
+  {
+    "id": 1330348069,
+    "name": "起风了",
+    "ar": [{"id": 3, "name": "买辣椒也用券"}],
+    "al": {"id": 0, "name": "", "picUrl": ""},
+    "dt": 325000,
+    "fee": 1,
+    "alia": [],
+    "reason": "",
+    "sourceId": "local-b",
+    "sourceKey": "local-b:1330348069",
+    "downloadable": false,
+    "candidates": []
+  },
+  {
+    "id": 9007199254740993,
+    "name": "超过 JavaScript 安全整数的曲目",
+    "ar": [{"id": 4, "name": "测试歌手"}],
+    "al": {"id": 11, "name": "大 ID 专辑", "picUrl": ""},
+    "dt": 1234567,
+    "fee": 0,
+    "alia": [],
+    "reason": "",
+    "sourceId": "local-a",
+    "sourceKey": "local-a:9007199254740993",
+    "downloadable": false
+  },
+  {
+    "id": 2000000001,
+    "name": "无来源的本地文件",
+    "ar": [{"id": 5, "name": "未知艺术家"}],
+    "al": {"id": 0, "name": "", "picUrl": ""},
+    "dt": 180000,
+    "fee": 0,
+    "alia": [],
+    "reason": "",
+    "localPath": "D:/Music/本地录音.wav",
+    "downloadable": false
+  },
+  {
+    "id": 2000000002,
+    "name": "已停用音源的残留曲目",
+    "ar": [{"id": 6, "name": "旧来源"}],
+    "al": {"id": 12, "name": "旧来源专辑", "picUrl": ""},
+    "dt": 210000,
+    "fee": 0,
+    "alia": [],
+    "reason": "",
+    "sourceId": "retired-source",
+    "sourceKey": "retired-source:2000000002",
+    "downloadable": false,
+    "candidates": []
+  },
+  {
+    "id": 2000000003,
+    "name": "无下载权限的在线曲目",
+    "ar": [{"id": 7, "name": "授权曲库"}],
+    "al": {"id": 13, "name": "授权专辑", "picUrl": "http://127.0.0.1:1/pic/3.jpg"},
+    "dt": 240000,
+    "fee": 0,
+    "alia": [],
+    "reason": "",
+    "sourceId": "local-a",
+    "sourceKey": "local-a:2000000003",
+    "downloadable": false
+  }
+]

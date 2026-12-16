@@ -26,11 +26,6 @@ func AlbumThread(id int64) string    { return "R_AL_3_" + strconv.FormatInt(id, 
 func PlaylistThread(id int64) string { return "A_PL_0_" + strconv.FormatInt(id, 10) }
 func PodcastThread(id int64) string  { return "A_DR_14_" + strconv.FormatInt(id, 10) }
 
-// URL is the album's page on the NetEase site.
-func (al *Album) URL() string {
-	return apiBase + "/album?id=" + strconv.FormatInt(al.ID, 10)
-}
-
 // URL is the podcast's page on the NetEase site.
 func (p *Podcast) URL() string {
 	return apiBase + "/djradio?id=" + strconv.FormatInt(p.ID, 10)

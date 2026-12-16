@@ -15,7 +15,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The listener may give their own playlists and the songs whose files are
@@ -88,7 +88,7 @@ func (a *app) saveOwnCovers() {
 
 // useOwnCovers has playlists show the covers chosen for them.
 func (a *app) useOwnCovers() {
-	netease.PlaylistCover = func(id int64) string {
+	model.PlaylistCover = func(id int64) string {
 		if oc, ok := a.ownCoverMap()[ownPlaylistKey(id)]; ok {
 			return oc.Path
 		}

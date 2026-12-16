@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -65,7 +66,7 @@ func TestOwnCoverForPlaylist(t *testing.T) {
 	a.settings = defaultSettings()
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	a.useOwnCovers()
-	defer func() { netease.PlaylistCover = nil }()
+	defer func() { model.PlaylistCover = nil }()
 	pl := &netease.Playlist{ID: 42, CoverURL: "https://p1.music.126.net/x.jpg"}
 	if err := a.setOwnCover(ownPlaylistKey(42), "", testPNG(t), ".png"); err != nil {
 		t.Fatal(err)

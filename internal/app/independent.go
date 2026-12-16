@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
@@ -208,12 +209,7 @@ func lookupSource(ctx context.Context, m *customsource.Manager, query string) ([
 func catalogSongs(results []customsource.Track) []netease.Track {
 	tracks := make([]netease.Track, 0, len(results))
 	for _, v := range results {
-		t := netease.Track{ID: v.ID, Name: v.Title, Duration: v.DurationMS, CustomLyrics: v.Lyrics, Downloadable: v.Downloadable, SourceID: v.SourceID, SourceKey: v.Key, Candidates: v.Candidates}
-		t.Album = netease.Album{Name: v.Album, PicURL: v.CoverURL}
-		for _, artist := range v.Artists {
-			t.Artists = append(t.Artists, netease.Artist{Name: artist})
-		}
-		tracks = append(tracks, t)
+		tracks = append(tracks, model.FromSourceTrack(v))
 	}
 	return tracks
 }
