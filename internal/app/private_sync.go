@@ -34,9 +34,6 @@ type blockedChange struct {
 	Key    string
 	Title  string
 	Reason string
-	// Sticky marks a change that was already in an old Pending queue: it has
-	// no current local row to keep it company, so it is not pruned.
-	Sticky bool
 }
 type sharedList struct {
 	Local   int64
@@ -117,11 +114,6 @@ func (r *replica) quarantinePending() int {
 	for _, op := range r.Pending {
 		if err := cloud.ValidateChange(op); err != nil {
 			r.block(op, err)
-			for i := range r.Blocked {
-				if r.Blocked[i].Source == op.Song.Source && r.Blocked[i].Key == op.Song.Key && r.Blocked[i].Kind == op.Kind {
-					r.Blocked[i].Sticky = true
-				}
-			}
 			n++
 			continue
 		}
@@ -199,7 +191,7 @@ func (r *replica) capture(lists []model.Playlist) {
 	}
 	kept := r.Blocked[:0]
 	for _, b := range r.Blocked {
-		if b.Sticky || live[[2]string{b.Source, b.Key}] {
+		if live[[2]string{b.Source, b.Key}] {
 			kept = append(kept, b)
 		}
 	}

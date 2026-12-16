@@ -124,6 +124,7 @@ func TestRound2ExistingBadPendingQuarantined(t *testing.T) {
 	db, _ := round2DB(t)
 	_, dev := round2Cloud(t)
 	round2Like(t, db, model.Track{ID: 9, Name: "正常", SourceID: "demo", SourceKey: "9"})
+	round2Like(t, db, model.Track{ID: 8, Name: "旧异常", SourceID: "demo", SourceKey: strings.Repeat("z", 600)})
 	if _, _, err := prepareReplica(db, dev.Library); err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +218,60 @@ func TestRound2RevokedDeviceRefused(t *testing.T) {
 	}
 	if _, err := syncLibrary(db, dev); !errors.Is(err, cloud.ErrUnauthorized) {
 		t.Fatalf("revoked device: %v", err)
+	}
+}
+
+func TestRound2PendingSurvivesRestart(t *testing.T) {
+	db, path := round2DB(t)
+	_, dev := round2Cloud(t)
+	round2Like(t, db, model.Track{ID: 44, Name: "重启", SourceID: "demo", SourceKey: "44"})
+	if _, _, err := prepareReplica(db, dev.Library); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db2, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	db2.SetMaxOpenConns(1)
+	if _, err := syncLibrary(db2, dev); err != nil {
+		t.Fatal(err)
+	}
+	if !round2HasKey(round2Changes(t, dev), "44") {
+		t.Fatal("pending did not survive restart")
+	}
+}
+
+func TestRound2SecondDeviceReceivesLaterNormalSong(t *testing.T) {
+	srv, devA := round2Cloud(t)
+	inv, err := srv.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	devB, err := cloud.Pair(context.Background(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, _ := round2DB(t)
+	round2Like(t, db, model.Track{ID: 55, Name: "第二台", SourceID: "demo", SourceKey: "55"})
+	if _, err := syncLibrary(db, devA); err != nil {
+		t.Fatal(err)
+	}
+	if !round2HasKey(round2Changes(t, devB), "55") {
+		t.Fatal("second device did not get the later normal song")
+	}
+}
+
+func TestRound2BoundaryKeyAcrossTransactAndSync(t *testing.T) {
+	db, _ := round2DB(t)
+	_, dev := round2Cloud(t)
+	key := strings.Repeat("k", 512)
+	round2Like(t, db, model.Track{ID: 66, Name: "边界", SourceID: strings.Repeat("s", 128), SourceKey: key})
+	if _, err := syncLibrary(db, dev); err != nil {
+		t.Fatal(err)
+	}
+	if !round2HasKey(round2Changes(t, dev), key) {
+		t.Fatal("boundary-length key did not sync")
 	}
 }
