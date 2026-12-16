@@ -1,0 +1,98 @@
+# Run manually from Actions → Test → Run workflow. Windows checks formatting,
+# go vet and tests.
+# internal/app, most of the suite's time, runs in shards side by side. The
+# code is also built and vetted, tests included, for macOS and Linux, which
+# would show in a release otherwise. The "test" job is the result of all the
+# others.
+name: Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # Windows runners check out with CRLF line endings, which gofmt would
+      # report in every file.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "Run gofmt -w on:"
+            echo "$out"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./internal/... ./scripts/... ./cmd/...
+      - name: go test, but for internal/app
+        run: go test $(go list ./internal/... ./scripts/... ./cmd/... | grep -v '/internal/app$')
+
+  app:
+    name: app ${{ matrix.shard }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go test internal/app
+        run: go run ./scripts/testshard -n ${{ strategy.job-total }} -i ${{ matrix.shard }} -times
+
+  # Built on Linux for them both: neither needs cgo.
+  platforms:
+    name: build ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, darwin]
+    env:
+      CGO_ENABLED: 0
+      GOOS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go build amd64
+        run: GOARCH=amd64 go build ./...
+      - name: go build arm64
+        run: GOARCH=arm64 go build ./...
+      - name: go vet
+        run: GOARCH=amd64 go vet ./internal/... ./scripts/... ./cmd/...
+
+  test:
+    needs: [check, app, platforms]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All of it passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done
