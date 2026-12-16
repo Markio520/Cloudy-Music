@@ -1,0 +1,24 @@
+{
+  "name": "Cloudy Music",
+  "identifier": "com.markio520.cloudymusic",
+  "slug": "cloudy-music",
+  "version": "1.0.0",
+  "out": "build",
+  "fileAssociations": [
+    { "ext": ["wav"], "name": "WAV 音频", "mimeType": "audio/wav", "role": "Viewer" },
+    { "ext": ["flac"], "name": "FLAC 音频", "mimeType": "audio/flac", "role": "Viewer" }
+  ],
+  "macos": {
+    "icon": "icon/AppIcon.icon",
+    "minimumSystemVersion": "13.0"
+  },
+  "linux": {
+    "comment": "独立无损音乐播放器",
+    "categories": [
+      "AudioVideo",
+      "Audio",
+      "Player"
+    ],
+    "webview": false
+  }
+}

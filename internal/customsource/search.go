@@ -1,0 +1,283 @@
+package customsource
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+const (
+	searchLimit = 200
+	searchBytes = 4 << 20
+)
+
+func (s *httpSource) Search(ctx context.Context, query string) ([]Track, error) {
+	var response struct {
+		// A fixed array bounds allocations even if a server ignores limit.
+		Tracks *[searchLimit]Track `json:"tracks"`
+	}
+	if err := post(ctx, s.search, map[string]any{"query": query, "limit": searchLimit}, &response, searchBytes); err != nil {
+		return nil, err
+	}
+	if response.Tracks == nil {
+		return nil, errors.New("expected a tracks array")
+	}
+	var tracks []Track
+	for _, tr := range response.Tracks {
+		tr.Title = strings.TrimSpace(tr.Title)
+		if tr.ID <= 0 || tr.Title == "" || tr.DurationMS < 0 || tr.DurationMS > 24*60*60*1000 {
+			continue
+		}
+		if tr.CoverURL != "" && s.sameOrigin(tr.CoverURL) == nil {
+			tr.CoverURL = ""
+		}
+		// Only the listener's settings may choose a requested quality.
+		tr.Quality = ""
+		tr.Key = strconv.FormatInt(tr.ID, 10)
+		tr.Attribution = ""
+		tr.SourceID = s.ID()
+		tracks = append(tracks, tr)
+	}
+	return tracks, nil
+}
+
+// GlobalID is a positive surrogate for existing queue and SQLite keys.
+// SourceID and Key are always persisted as the authoritative pair.
+func GlobalID(source, key string) int64 {
+	sum := sha256.Sum256([]byte(source + "\x00" + key))
+	return int64(binary.BigEndian.Uint64(sum[:])&((1<<62)-1)) | 1<<62
+}
+
+func normalized(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(s))), " ")
+}
+func matching(a, b Track) bool {
+	if a.SourceID == b.SourceID {
+		return false
+	}
+	if strings.Contains(a.Key, "|") && a.Key == b.Key {
+		return true
+	}
+	if len(a.Artists) == 0 || len(b.Artists) == 0 {
+		return false
+	}
+	if a.DurationMS > 0 && b.DurationMS > 0 {
+		d := a.DurationMS - b.DurationMS
+		if d < -2000 || d > 2000 {
+			return false
+		}
+	}
+	return normalized(a.Title) == normalized(b.Title) &&
+		normalized(a.Artists[0]) != "" && normalized(strings.Join(a.Artists, "\x00")) == normalized(strings.Join(b.Artists, "\x00")) &&
+		(a.Album == "" || b.Album == "" || normalized(a.Album) == normalized(b.Album))
+}
+
+func (m *Manager) merge(replies [][]Track) []Track {
+	var out []Track
+	seen := map[[2]string]bool{}
+	titles := map[string][]int{}
+	for i, tracks := range replies {
+		for _, t := range tracks {
+			t.SourceID = m.sources[i].ID()
+			if t.Key == "" && t.ID > 0 {
+				t.Key = strconv.FormatInt(t.ID, 10)
+			}
+			if t.Key == "" || t.Title == "" || strings.Contains(t.Key, "://") || strings.ContainsAny(t.Key, "\x00") {
+				continue
+			}
+			if strings.EqualFold(t.Codec, "mp3") && (m.minKbps == 0 || t.Bitrate > 0 && t.Bitrate < m.minKbps) {
+				continue
+			}
+			ref := [2]string{t.SourceID, t.Key}
+			if seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			c := Candidate{t.SourceID, t.Key, t.Codec, t.Bitrate, t.Downloadable, t.Attribution}
+			t.Candidates = []Candidate{c}
+			t.ID = GlobalID(t.SourceID, t.Key)
+			title := normalized(t.Title)
+			merged := false
+			for _, j := range titles[title] {
+				a := &out[j]
+				if !matching(*a, t) {
+					continue
+				}
+				duplicate := false
+				for _, v := range a.Candidates {
+					if v.SourceID == t.SourceID {
+						duplicate = true
+					}
+				}
+				if duplicate {
+					continue
+				}
+				a.Candidates = append(a.Candidates, c)
+				a.ID = min(a.ID, t.ID)
+				a.Downloadable = a.Downloadable || t.Downloadable
+				a.Original = a.Original || t.Original
+				if strings.TrimSpace(a.Lyrics) == "" {
+					a.Lyrics = t.Lyrics
+				}
+				if a.DurationMS == 0 && t.DurationMS > 0 {
+					a.DurationMS = t.DurationMS
+				}
+				if a.CoverURL == "" && t.CoverURL != "" {
+					a.CoverURL = t.CoverURL
+				}
+				if a.Album == "" && t.Album != "" {
+					a.Album = t.Album
+				}
+				merged = true
+				break
+			}
+			if !merged && len(out) < 1000 {
+				titles[title] = append(titles[title], len(out))
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Manager) Search(ctx context.Context, q string) ([]Track, error) {
+	tracks, err := m.SearchProgress(ctx, q, nil)
+	if m != nil && err == nil {
+		m.mu.Lock()
+		m.recent = tracks
+		m.mu.Unlock()
+	}
+	return tracks, err
+}
+
+// Recent finds a global ID without sending an internal hash to a remote API.
+func (m *Manager) Recent(id int64) (Track, bool) {
+	if m != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, t := range m.recent {
+			if t.ID == id {
+				return t, true
+			}
+		}
+	}
+	return Track{}, false
+}
+
+// Keep explicit original credits even if a different catalogue supplied
+// the playable release. Never promote a different title on credit alone.
+func (m *Manager) ranked(replies [][]Track, q string) []Track {
+	tracks := m.merge(replies)
+	if q != "" {
+		needle := normalized(q)
+		originals := map[string]bool{}
+		for _, t := range tracks {
+			if t.Original && len(t.Artists) > 0 {
+				title, _, _ := strings.Cut(normalized(t.Title), "-《")
+				if title == needle || strings.HasPrefix(title, needle+" (") {
+					originals[normalized(t.Artists[0])] = true
+				}
+			}
+		}
+		rank := func(t Track) int {
+			title := normalized(t.Title)
+			if title == needle || strings.HasPrefix(title, needle+"-《") {
+				if t.Original {
+					return 0
+				}
+				if len(t.Artists) > 0 && originals[normalized(t.Artists[0])] {
+					return 1
+				}
+				return 2
+			}
+			if strings.Contains(title, needle) {
+				return 3
+			}
+			return 4
+		}
+		slices.SortStableFunc(tracks, func(a, b Track) int { return rank(a) - rank(b) })
+	}
+	return tracks
+}
+
+// SearchProgress publishes immutable snapshots in priority order as replies arrive.
+func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]Track)) ([]Track, error) {
+	if m == nil || len(m.sources) == 0 {
+		return nil, errors.New("no enabled sources")
+	}
+	all, cancel := context.WithTimeout(ctx, m.total)
+	defer cancel()
+	type reply struct {
+		i   int
+		t   []Track
+		err error
+	}
+	ch := make(chan reply, len(m.sources))
+	jobs := make(chan int, len(m.sources))
+	for i := range m.sources {
+		jobs <- i
+	}
+	close(jobs)
+	for range min(4, len(m.sources)) {
+		go func() {
+			for i := range jobs {
+				if all.Err() != nil {
+					return
+				}
+				s := m.sources[i]
+				sub, stop := context.WithTimeout(all, m.deadline(s))
+				err := m.waitSearch(sub, s)
+				var tracks []Track
+				if err == nil {
+					tracks, err = s.Search(sub, strings.TrimSpace(q))
+				}
+				if sub.Err() != nil {
+					err = sub.Err()
+				}
+				stop()
+				ch <- reply{i, tracks, err}
+			}
+		}()
+	}
+	replies := make([][]Track, len(m.sources))
+	var last error
+	var ok bool
+	for range m.sources {
+		select {
+		case <-all.Done():
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if ok {
+				return m.ranked(replies, q), nil
+			}
+			return nil, all.Err()
+		case r := <-ch:
+			if r.err != nil {
+				last = r.err
+				if m.logf != nil {
+					m.logf("[customsource] source=%d search failed", r.i+1)
+				}
+				continue
+			}
+			ok = true
+			replies[r.i] = r.t
+			if progress != nil && ctx.Err() == nil {
+				progress(m.ranked(replies, q))
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if !ok {
+		return nil, last
+	}
+	return m.ranked(replies, q), nil
+}

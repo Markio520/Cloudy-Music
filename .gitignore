@@ -1,0 +1,16 @@
+/build/
+/.mygo/
+mygo_windows_*.syso
+/Cloudy-Music
+/node_modules/
+.DS_Store
+
+*.exe
+*.key
+*.pem
+*.sqlite*
+*.cloudysource
+/custom-sources.json
+/sourcepacks.json
+/cloud-device.json
+.env*

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "enabled": false,
+  "sources": [
+    {
+      "name": "本机曲库 · JSON 映射",
+      "type": "mapped",
+      "enabled": false,
+      "endpoint": "http://127.0.0.1:8080/resolve",
+      "searchEndpoint": "http://127.0.0.1:8080/search",
+      "healthEndpoint": "http://127.0.0.1:8080/health",
+      "mapping": {
+        "search": {
+          "method": "POST",
+          "headers": {"Accept": "application/json"},
+          "params": {"query": "{query}", "limit": "{limit}"},
+          "path": "tracks",
+          "fields": {
+            "id": "id", "title": "title", "artists": "artists", "album": "album",
+            "durationMs": "durationMs", "coverUrl": "coverUrl", "lyrics": "lyrics",
+            "codec": "codec", "bitrate": "bitrate", "attribution": "attribution",
+            "downloadable": "downloadable", "preview": "preview"
+          }
+        },
+        "resolve": {
+          "method": "POST",
+          "params": {"id": "{numericId}", "quality": "{quality}"},
+          "fields": {
+            "url": "url", "format": "format", "size": "size", "durationMs": "durationMs",
+            "downloadable": "downloadable", "preview": "preview"
+          }
+        }
+      }
+    }
+  ]
+}

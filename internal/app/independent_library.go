@@ -1,0 +1,180 @@
+package app
+
+import (
+	"path/filepath"
+	"slices"
+
+	"github.com/egoist/mygo"
+
+	"github.com/Markio520/Cloudy-Music/internal/netease"
+)
+
+// The window reads these snapshots only. A write replaces one list, never
+// touching an older slice that may still be playing or on screen.
+type independentLibrary struct {
+	commands      chan libraryCommand
+	done          chan struct{}
+	likes, recent netease.Playlist
+	lists         []netease.Playlist
+	hearts        map[string]bool
+	edit          libraryEditor
+	picks         localPicks
+}
+
+func (a *app) initLibrary() {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		a.say("library", "无法打开本地音乐库")
+		return
+	}
+	a.startLibrary(filepath.Join(dir, "library.sqlite"), a.post)
+}
+
+func (a *app) startLibrary(path string, post func(func())) {
+	l := &a.library
+	l.commands = make(chan libraryCommand, 64)
+	l.done = make(chan struct{})
+	l.commands <- libraryCommand{kind: "load"}
+	go runLibrary(path, l.commands, l.done, func(c libraryCommand, lists []netease.Playlist, err error) {
+		post(func() {
+			if c.kind == "sync" {
+				a.privateCloud.busy = false
+				if err != nil {
+					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
+					return
+				}
+				a.library.lists = nil
+				c.kind = "load"
+				a.say("cloud", "收藏和歌单已同步")
+			}
+			if err != nil {
+				if c.kind == "load" {
+					a.say("library", "无法读取本地音乐库")
+				} else {
+					a.say("library", "本地音乐库保存失败，请检查磁盘空间和权限")
+				}
+				return
+			}
+			a.applyLibraryWrite(c, lists)
+		})
+	})
+}
+
+func (a *app) flushLibrary() {
+	l := &a.library
+	if l.commands != nil {
+		close(l.commands)
+		l.commands = nil
+		<-l.done
+	}
+}
+
+func (a *app) changeLibrary(c libraryCommand) {
+	l := &a.library
+	select {
+	case <-l.done:
+		a.say("library", "本地音乐库不可用")
+		return
+	default:
+	}
+	select {
+	case l.commands <- c:
+	default:
+		a.say("library", "音乐库正忙，请稍后重试")
+	}
+}
+
+func (a *app) localPlaylist(id int64) *netease.Playlist {
+	switch id {
+	case likedCollection:
+		return &a.library.likes
+	case recentCollection:
+		return &a.library.recent
+	}
+	for i := range a.library.lists {
+		if a.library.lists[i].ID == id {
+			return &a.library.lists[i]
+		}
+	}
+	return nil
+}
+
+func (a *app) localLikes() []netease.Track        { return a.library.likes.Tracks }
+func (a *app) localPlaylists() []netease.Playlist { return a.library.lists }
+func (a *app) localRecent() []netease.Track       { return a.library.recent.Tracks }
+
+func (a *app) recordLocalPlay(t netease.Track) {
+	a.changeLibrary(libraryCommand{kind: "play", id: recentCollection, tracks: []netease.Track{t}})
+}
+
+func (a *app) applyLibraryWrite(c libraryCommand, lists []netease.Playlist) {
+	l := &a.library
+	l.picks = localPicks{}
+	var added int
+	for _, pl := range lists {
+		switch pl.ID {
+		case likedCollection:
+			l.likes = pl
+			l.hearts = make(map[string]bool, len(pl.Tracks))
+			for i := range pl.Tracks {
+				l.hearts[historyKey(&pl.Tracks[i])] = true
+			}
+		case recentCollection:
+			l.recent = pl
+		default:
+			if c.kind == "load" {
+				l.lists = append(l.lists, pl)
+			} else if prev := a.localPlaylist(pl.ID); prev != nil {
+				added = pl.TrackCount - prev.TrackCount
+				*prev = pl
+			} else {
+				l.lists = append([]netease.Playlist{pl}, l.lists...)
+			}
+		}
+	}
+	switch c.kind {
+	case "play":
+		t := c.tracks[0]
+		key := historyKey(&t)
+		recent := make([]netease.Track, 1, min(historyLimit, len(l.recent.Tracks)+1))
+		recent[0] = t
+		for i := range l.recent.Tracks {
+			if len(recent) == historyLimit {
+				break
+			}
+			if historyKey(&l.recent.Tracks[i]) != key {
+				recent = append(recent, l.recent.Tracks[i])
+			}
+		}
+		l.recent.Tracks, l.recent.TrackCount = recent, len(recent)
+		l.recent.CoverURL = t.Album.PicURL
+	case "create":
+		a.open(route{page: pagePlaylist, id: lists[0].ID})
+		a.say("library", "已创建歌单")
+	case "rename":
+		a.say("library", "已重命名歌单")
+	case "delete":
+		l.lists = slices.DeleteFunc(l.lists, func(pl netease.Playlist) bool { return pl.ID == c.id })
+		gone := func(r route) bool { return r.page == pagePlaylist && r.id == c.id }
+		a.history = slices.DeleteFunc(a.history, gone)
+		a.forward = slices.DeleteFunc(a.forward, gone)
+		if gone(a.route) {
+			a.show(route{page: pageHome})
+		}
+		a.say("library", "已删除歌单")
+	case "like":
+		if a.isLiked(&c.tracks[0]) {
+			a.say("like", "已添加到我喜欢的音乐")
+		} else {
+			a.say("like", "已取消喜欢")
+		}
+	case "add":
+		if added == 0 {
+			a.say("library", "歌曲已在歌单中")
+		} else {
+			a.say("library", "已添加到歌单")
+		}
+	case "remove":
+		a.say("library", "已从歌单移除")
+	}
+}

@@ -1,0 +1,211 @@
+package player
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/local"
+	"github.com/Markio520/Cloudy-Music/internal/netease"
+)
+
+// SourcesChanged runs on the main thread after publishing the new manager.
+// Drop even a paused remote decoder, otherwise Play would resume the old URL.
+// Keep the selection and position for the next explicit Play.
+func (p *Player) SourcesChanged() {
+	if n := p.pre; n != nil {
+		p.pre = nil
+		n.discard()
+	}
+	p.disarm()
+	p.cutTail()
+	p.fadeInNext, p.crossNext, p.startAt = 0, nil, 0
+	if p.track != nil && p.track.LocalPath != "" {
+		if p.endFade == p.gen {
+			p.endFade = 0
+			if p.playing {
+				p.fade.fade(1, fadeIn, nil)
+			}
+		}
+		return
+	}
+	p.pending = p.Position()
+	p.stop()
+	p.playing, p.err, p.retries = false, "", 0
+	p.crossing = nil
+	p.sync()
+}
+
+func (p *Player) openCustom(ctx context.Context, t netease.Track, level string) (*netease.Stream, stream, error) {
+	m := p.CustomSources.Load()
+	if m == nil {
+		return nil, nil, errors.New("请先在设置中添加并启用自定义音源")
+	}
+	// The manager owns the quality preference in independent mode.
+	if level != "hires" {
+		level = ""
+	}
+	info, s, err := resolveAudio(ctx, m, sourceTrack(t, level))
+	switch {
+	case err == nil:
+		return info, s, nil
+	case errors.Is(err, context.Canceled):
+		return nil, nil, context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, nil, errors.New("自定义音源响应超时，请检查连接后重试")
+	case errors.Is(err, errQuality):
+		return nil, nil, errors.New("未能获取符合音质和时长要求的音频，可在音质菜单中调整码率档位")
+	default:
+		return nil, nil, errors.New("当前音源暂无法播放此歌曲，请切换其他音源或换一首歌")
+	}
+}
+
+func openLosslessFile(path string, durationMS int64) (*netease.Stream, stream, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, errors.New("无法打开本地音频文件")
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errors.New("无法读取本地音频文件")
+	}
+	dl := opened(f, st.Size())
+	info, s, err := openLossless(dl, durationMS)
+	if err != nil {
+		dl.Close()
+		return nil, nil, errors.New("仅支持完整且时长匹配的 FLAC 或 WAV 无损音频（至少 16 位、44100 Hz）")
+	}
+	info.Path, info.SourceName = path, "本地音乐"
+	return info, s, nil
+}
+
+// CheckLosslessFile verifies the decoded frame count too. A truncated FLAC
+// can still have a valid header, duration and first frame.
+func CheckLosslessFile(path string, durationMS int64) error {
+	_, s, err := openLosslessFile(path, durationMS)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	_, err = decodeSource(context.Background(), s)
+	return err
+}
+
+// CheckFullSource decodes a recording without an audio device. Only opening
+// uses the resolver deadline. The caller's context bounds the entire check.
+func CheckFullSource(ctx context.Context, m *customsource.Manager, q customsource.Track) (string, error) {
+	info, s, err := resolveAudio(ctx, m, q)
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	dl, _ := s.source()
+	stop := context.AfterFunc(ctx, dl.cancel)
+	defer stop()
+	// A silent decoder runs much faster than playback. Let the temporary
+	// spool fill first so the player's starvation watch won't reconnect a
+	// healthy stream merely because this check outran the connection.
+	size := dl.waitFor(math.MaxInt64)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if dl.errSnapshot() != nil || size < dl.totalSize() {
+		return "", errors.New("音频传输不完整")
+	}
+	frames, err := decodeSource(ctx, s)
+	if err != nil {
+		return "", err
+	}
+	ms := frames * 1000 / int64(s.SampleRate())
+	if !matchesDuration(ms, q.DurationMS) {
+		return "", errQuality
+	}
+	if mp3, ok := s.(*mp3Stream); ok {
+		actual, err := probeMP3(dl, mp3.start, size, true)
+		if err != nil || actual.frames != frames || actual.kbps < mp3.minKbps {
+			return "", errors.New("MP3 帧不完整或实际码率过低")
+		}
+		info.SourceQuality = actual.label()
+	}
+	return fmt.Sprintf("%s · %s · %d ms", info.SourceName, info.SourceQuality, ms), nil
+}
+
+func decodeSource(ctx context.Context, s stream) (int64, error) {
+	buf := make([]float32, 8192)
+	var frames int64
+	// Untagged CBR length is an estimate. The full check compares each
+	// encoded frame with the PCM count once all bytes are in.
+	var tolerance int64
+	if _, mp3 := s.(*mp3Stream); mp3 {
+		tolerance = 2 * int64(s.SampleRate())
+	}
+	for ctx.Err() == nil {
+		n, err := s.Read(buf)
+		for _, sample := range buf[:n] {
+			if math.IsNaN(float64(sample)) || math.IsInf(float64(sample), 0) {
+				return 0, errors.New("解码得到无效采样值")
+			}
+		}
+		frames += int64(n / s.Channels())
+		if err == io.EOF && frames > 0 && frames >= s.Len()-tolerance && frames <= s.Len()+tolerance {
+			return frames, nil
+		}
+		if err != nil || n == 0 || frames > s.Len()+tolerance {
+			return 0, errors.New("音频损坏或下载不完整")
+		}
+	}
+	return 0, ctx.Err()
+}
+
+// trackCover never sends a restored URL to an origin outside the active library.
+func (p *Player) trackCover(ctx context.Context, t netease.Track) ([]byte, error) {
+	if !p.Independent {
+		return fetchCover(t)
+	}
+	if t.LocalPath != "" {
+		song, err := local.Read(t.LocalPath)
+		if err != nil {
+			return nil, err
+		}
+		return song.Picture, nil
+	}
+	raw := t.Album.PicURL
+	if !p.CustomSources.Load().AllowsURL(raw) {
+		return nil, os.ErrNotExist
+	}
+	client := customsource.AudioClient()
+	client.Timeout = 8 * time.Second
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, errors.New("封面地址无效")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("无法获取封面")
+	}
+	defer resp.Body.Close()
+	const limit = 8 << 20
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > limit {
+		return nil, errors.New("封面不可用")
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(b) > limit {
+		return nil, errors.New("无法读取封面")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 24<<20 {
+		return nil, errors.New("无效的封面图片")
+	}
+	return b, nil
+}

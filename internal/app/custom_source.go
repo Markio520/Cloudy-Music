@@ -1,0 +1,355 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/player"
+)
+
+// The editor owns a draft. Playback sees only a validated snapshot after its
+// file has been replaced successfully. No changes leak out on Cancel.
+type sourceSettings struct {
+	packs                    packSettings
+	config                   customsource.Config
+	path                     string
+	post                     func(func())
+	loading, invalid, saving bool
+
+	open, removing, listOpen bool
+	index                    int
+	draft                    customsource.SourceConfig
+	fields                   [4]ui.Handle
+	message                  string
+	failed                   bool
+
+	cancel        context.CancelFunc
+	checkingDraft bool
+	status        map[int]string
+}
+
+func (a *app) initSources() {
+	s := &a.sources
+	s.post = a.post
+	path, err := settingsPath()
+	if err != nil {
+		s.invalid = true
+		a.sourcesChanged()
+		return
+	}
+	s.path = filepath.Join(filepath.Dir(path), "custom-sources.json")
+	a.reloadSources()
+}
+
+func readSources(path string) (customsource.Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return customsource.Config{}, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return customsource.Config{}, err
+	}
+	return customsource.Parse(b)
+}
+
+func (a *app) reloadSources() {
+	s := &a.sources
+	if s.saving || s.loading {
+		return
+	}
+	store := s.packStore()
+	s.loading = true
+	path, post := s.path, s.post
+	go func() {
+		cfg, err := readSources(path)
+		if errors.Is(err, os.ErrNotExist) {
+			cfg, err = customsource.DefaultConfig(), nil
+			cfg.MinKbps, cfg.TimeoutMS, cfg.TotalTimeoutMS = 1, 20000, 30000
+		}
+		entries, packErr := store.List()
+		m, validationErr := customsource.New(withPacks(cfg, entries), netease.DiagNote)
+		post(func() {
+			s.loading, s.invalid = false, err != nil
+			s.packs.entries, s.packs.invalid = entries, packErr != nil
+			if s.invalid {
+				netease.DiagNote("[customsource] cannot load custom-sources.json")
+				a.sourcesChanged()
+				return
+			}
+			if validationErr != nil {
+				// Preserve the entries so the listener can repair their addresses.
+				cfg.Enabled = false
+				m, _ = customsource.New(withPacks(cfg, entries), netease.DiagNote)
+				a.say("sources", "音源地址有误，请在音源管理中修改后启用")
+			}
+			a.publishSources(cfg, m)
+		})
+	}()
+}
+
+func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
+	s := &a.sources
+	s.stopTest()
+	changed := cfg.MinKbps != s.config.MinKbps || cfg.PreferLossy != s.config.PreferLossy || s.config.Version == 0 || cfg.Enabled != s.config.Enabled ||
+		cfg.PreferHiRes != s.config.PreferHiRes || cfg.DisableFailover != s.config.DisableFailover ||
+		!slices.Equal(cfg.Sources, s.config.Sources)
+	s.config = cfg
+	a.pl.CustomSources.Store(m)
+	if changed {
+		s.status = nil
+		a.sourcesChanged()
+	}
+}
+
+func (s *sourceSettings) copyConfig() customsource.Config {
+	cfg := s.config
+	cfg.Sources = slices.Clone(cfg.Sources)
+	return cfg
+}
+
+func (a *app) saveSources(cfg customsource.Config) {
+	a.saveSourceConfig(cfg, "")
+}
+
+func writeSources(path string, cfg customsource.Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if len(data)+1 > 1<<20 {
+		return errors.New("source configuration exceeds 1 MiB")
+	}
+	return writeFileAtomic(path, append(data, '\n'), 0o600)
+}
+
+func (a *app) saveSourceConfig(cfg customsource.Config, notice string) {
+	s := &a.sources
+	if s.saving || s.invalid || s.loading {
+		return
+	}
+	m, err := customsource.New(withPacks(cfg, s.packs.entries), netease.DiagNote)
+	if err != nil {
+		a.say("sources", "音源地址有误，请先修改再启用")
+		return
+	}
+	s.stopTest()
+	s.saving = true
+	path, post := s.path, s.post
+	go func() {
+		err := writeSources(path, cfg)
+		post(func() {
+			s.saving = false
+			if err != nil {
+				if s.open {
+					s.message, s.failed = "保存失败，请检查文件大小和目录写入权限", true
+				} else {
+					a.say("sources", "保存音源失败，已保留上次的配置")
+				}
+				return
+			}
+			s.open = false
+			a.publishSources(cfg, m)
+			if notice != "" {
+				a.say("sources", notice)
+			}
+		})
+	}()
+}
+
+func (s *sourceSettings) edit(index int, remove bool) {
+	if s.saving {
+		return
+	}
+	s.stopTest()
+	s.packs.dialog = packDialog{}
+	s.open, s.index, s.removing = true, index, remove
+	s.message, s.failed = "", false
+	s.fields = [4]ui.Handle{}
+	s.draft = customsource.SourceConfig{Type: "http", Enabled: true}
+	if index >= 0 {
+		s.draft = s.config.Sources[index]
+	}
+}
+
+func (s *sourceSettings) validated() (customsource.SourceConfig, bool) {
+	d := s.draft
+	d.Name, d.Endpoint = strings.TrimSpace(d.Name), strings.TrimSpace(d.Endpoint)
+	d.HealthEndpoint, d.SearchEndpoint = strings.TrimSpace(d.HealthEndpoint), strings.TrimSpace(d.SearchEndpoint)
+	if d.Type == "" {
+		d.Type = "http"
+	}
+	switch {
+	case d.Name == "":
+		s.message = "请填写音源名称"
+	case len([]rune(d.Name)) > 48:
+		s.message = "音源名称最多 48 个字符"
+	case d.Endpoint == "":
+		s.message = "请填写解析地址"
+	case customsource.ValidateSource(d) != nil:
+		s.message = "请使用同一服务的 HTTPS 地址，本机可使用 HTTP"
+	default:
+		s.failed = false
+		return d, true
+	}
+	s.failed = true
+	return d, false
+}
+
+func (a *app) saveSourceDraft() {
+	s := &a.sources
+	cfg := s.copyConfig()
+	i := s.index
+	if s.removing {
+		cfg.Sources = slices.Delete(cfg.Sources, i, i+1)
+		if len(cfg.Sources) == 0 {
+			cfg.Enabled = false
+		}
+	} else {
+		d, ok := s.validated()
+		if !ok {
+			return
+		}
+		if s.packs.conflict(d, "") {
+			s.message, s.failed = "此名称或解析地址已被音源包使用", true
+			return
+		}
+		for j, other := range cfg.Sources {
+			if j != i && (strings.EqualFold(d.Name, other.Name) || d.Endpoint == other.Endpoint) {
+				s.message, s.failed = "此名称或解析地址已在音源列表中", true
+				return
+			}
+		}
+		if i < 0 {
+			if !slices.ContainsFunc(cfg.Sources, func(v customsource.SourceConfig) bool { return v.Enabled }) {
+				cfg.Enabled = true
+			}
+			cfg.Sources = append(cfg.Sources, d)
+		} else {
+			cfg.Sources[i] = d
+		}
+	}
+	a.saveSources(cfg)
+}
+
+func (s *sourceSettings) stopTest() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+		s.checkingDraft = false
+	}
+}
+
+// A check of the draft never publishes it or sends track information.
+// Editing the form or replacing the configuration invalidates late replies.
+func (s *sourceSettings) check(index int) {
+	specs := s.config.Sources
+	draft := s.open
+	if draft {
+		d, ok := s.validated()
+		if !ok {
+			return
+		}
+		specs = []customsource.SourceConfig{d}
+		s.message = "正在测试连接…"
+	} else {
+		s.status = make(map[int]string)
+	}
+	s.stopTest()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.checkingDraft = draft
+	timeout, post := s.config.TimeoutMS, s.post
+	go func() {
+		for i, spec := range specs {
+			if !draft && (index >= 0 && i != index || index < 0 && !spec.Enabled) {
+				continue
+			}
+			start := time.Now()
+			err := customsource.CheckSource(ctx, spec, timeout)
+			if ctx.Err() != nil {
+				return
+			}
+			text := fmt.Sprintf("连接正常 · %d ms", max(1, time.Since(start).Milliseconds()))
+			if err != nil {
+				text = "连接失败"
+				if errors.Is(err, context.DeadlineExceeded) {
+					text = "连接超时"
+				} else if strings.HasPrefix(err.Error(), "HTTP ") {
+					text += " · " + err.Error()
+				}
+			}
+			post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				if draft {
+					s.message, s.failed = text, err != nil
+				} else {
+					s.status[i] = text
+				}
+			})
+		}
+		post(func() {
+			if ctx.Err() == nil {
+				s.stopTest()
+			}
+		})
+	}()
+}
+
+func (a *app) checkFull(i int) {
+	s := &a.sources
+	s.stopTest()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	s.cancel = cancel
+	if s.status == nil {
+		s.status = map[int]string{}
+	}
+	s.status[i] = "正在完整解码…"
+	cfg := s.copyConfig()
+	cfg.Sources = []customsource.SourceConfig{cfg.Sources[i]}
+	post := s.post
+	go func() {
+		msg := "曲库读取失败"
+		if m, err := customsource.New(cfg, nil); err == nil && m != nil {
+			if tracks, err := m.Search(ctx, ""); err == nil {
+				msg = "无可测曲目"
+				for _, tr := range tracks {
+					if tr.DurationMS > 600000 || tr.DurationMS > 0 && tr.DurationMS < 30000 {
+						continue
+					}
+					_, err := player.CheckFullSource(ctx, m, tr)
+					msg = "未通过完整解码"
+					if err == nil {
+						msg = "已完整解码 1 首"
+					}
+					break
+				}
+			}
+		}
+		post(func() {
+			if ctx.Err() == context.Canceled {
+				return
+			}
+			if ctx.Err() != nil {
+				msg = "解码超时"
+			}
+			s.status[i] = msg
+			s.stopTest()
+		})
+	}()
+}

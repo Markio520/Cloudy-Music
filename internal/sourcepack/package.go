@@ -1,0 +1,222 @@
+package sourcepack
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+)
+
+const MaxSize = 1 << 20
+const ClientVersion = "1.0.0"
+const domain = "cloudymusic.source.v1\x00"
+
+type Manifest struct {
+	Format      int                       `json:"format"`
+	ID          string                    `json:"id"`
+	Version     string                    `json:"version"`
+	MinClient   string                    `json:"minClient"`
+	Origin      string                    `json:"origin"`
+	Permissions []string                  `json:"permissions"`
+	Source      customsource.SourceConfig `json:"source"`
+}
+
+type envelope struct {
+	Payload   []byte `json:"payload"`
+	PublicKey []byte `json:"publicKey"`
+	Signature []byte `json:"signature"`
+}
+
+type Preview struct {
+	Manifest
+	Fingerprint, Subscription string
+	raw                       []byte
+}
+
+var validID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+
+// Both operands have already passed versionPattern.
+func compare(a, b string) int {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range x {
+		if len(x[i]) != len(y[i]) {
+			return len(x[i]) - len(y[i])
+		}
+		if d := strings.Compare(x[i], y[i]); d != 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func origin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#\\") || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return ""
+		}
+	}
+	if strings.IndexFunc(u.Host, func(r rune) bool { return r >= 128 }) >= 0 {
+		return ""
+	}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (ip.IsLoopback() || u.Hostname() == "localhost")) {
+		return ""
+	}
+	if strings.ContainsAny(u.Path, "\\%") || slices.Contains(strings.Split(u.Path, "/"), "..") || strings.IndexFunc(u.Path, unicode.IsControl) >= 0 {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (m Manifest) validate() error {
+	switch {
+	case m.Format != 1 || !validID.MatchString(m.ID):
+		return errors.New("音源包格式或标识无效")
+	case !versionPattern.MatchString(m.Version) || !versionPattern.MatchString(m.MinClient):
+		return errors.New("版本号应为三段数字")
+	case compare(m.MinClient, ClientVersion) > 0:
+		return errors.New("请先升级客户端")
+	case !slices.Equal(m.Permissions, []string{"network"}):
+		return errors.New("仅支持同源网络权限")
+	}
+	s := m.Source
+	if m.Origin == "" || origin(s.Endpoint) != m.Origin || s.SearchEndpoint != "" && origin(s.SearchEndpoint) != m.Origin || s.HealthEndpoint != "" && origin(s.HealthEndpoint) != m.Origin {
+		return errors.New("音源接口须使用同源 HTTPS 或本机回环 HTTP")
+	}
+	if strings.ContainsFunc(s.Name+s.Description, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) {
+		return errors.New("音源名称和说明不能含控制字符")
+	}
+	if s.Enabled || s.Icon != "" || len(s.Name) > 160 || len(s.Description) > 1024 || (s.Type != "http" && s.Type != "mapped") || (s.Mapping != nil && (s.Mapping.Bearer || s.Type != "mapped")) {
+		return errors.New("音源包仅允许默认停用、无凭据和图标的 HTTP 或 mapped 音源")
+	}
+	return customsource.ValidateSource(s)
+}
+
+func decode(data []byte, out any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if len(data) > MaxSize || !utf8.Valid(data) || d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("音源包 JSON 无效、超长或含未知字段")
+	}
+	return nil
+}
+
+// Sign validates the publisher's input and signs the exact compact representation.
+func Sign(data []byte, key ed25519.PrivateKey) ([]byte, error) {
+	var m Manifest
+	if err := decode(data, &m); err != nil {
+		return nil, err
+	}
+	if err := m.validate(); err != nil {
+		return nil, err
+	}
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, errors.New("无效的签名密钥")
+	}
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(envelope{payload, key.Public().(ed25519.PublicKey), ed25519.Sign(key, append([]byte(domain), payload...))})
+	if err != nil || len(b) > MaxSize {
+		return nil, errors.New("签名包超过 1 MiB")
+	}
+	return b, nil
+}
+
+func verify(raw []byte, sub string) (Preview, error) {
+	var e envelope
+	if err := decode(raw, &e); err != nil {
+		return Preview{}, err
+	}
+	wire, err := json.Marshal(e)
+	if err != nil || !bytes.Equal(wire, bytes.TrimSpace(raw)) {
+		return Preview{}, errors.New("音源包编码不规范")
+	}
+	raw = wire
+	if len(e.PublicKey) != ed25519.PublicKeySize || !ed25519.Verify(e.PublicKey, append([]byte(domain), e.Payload...), e.Signature) {
+		return Preview{}, errors.New("音源包签名无效")
+	}
+	var m Manifest
+	if err := decode(e.Payload, &m); err != nil {
+		return Preview{}, err
+	}
+	canonical, err := json.Marshal(m)
+	if err != nil || !bytes.Equal(e.Payload, canonical) {
+		return Preview{}, errors.New("清单编码不规范")
+	}
+	if err = m.validate(); err != nil {
+		return Preview{}, err
+	}
+	if sub != "" && origin(sub) == "" {
+		return Preview{}, errors.New("订阅地址无效")
+	}
+	return Preview{m, fmt.Sprintf("%x", sha256.Sum256(e.PublicKey)), sub, raw}, nil
+}
+
+func read(r io.Reader, sub string) (Preview, error) {
+	b, err := io.ReadAll(io.LimitReader(r, MaxSize+1))
+	if err != nil {
+		return Preview{}, errors.New("读取音源包失败")
+	}
+	return verify(b, sub)
+}
+
+// Parse validates a package received over an authenticated transport.
+func Parse(raw []byte) (Preview, error) { return verify(raw, "") }
+
+func ReadFile(path string) (Preview, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Preview{}, errors.New("打开音源包失败")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return Preview{}, errors.New("请选择普通文件")
+	}
+	return read(f, "")
+}
+
+func Fetch(ctx context.Context, rawURL string) (Preview, error) {
+	if origin(rawURL) == "" {
+		return Preview{}, errors.New("订阅须使用 HTTPS 或本机回环 HTTP，不含凭据、参数或片段")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return Preview{}, errors.New("订阅地址无效")
+	}
+	resp, err := customsource.AudioClient().Do(req)
+	if err != nil {
+		return Preview{}, errors.New("下载音源包失败")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Preview{}, fmt.Errorf("订阅请求失败 HTTP %d", resp.StatusCode)
+	}
+	return read(resp.Body, rawURL)
+}

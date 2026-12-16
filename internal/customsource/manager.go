@@ -1,0 +1,309 @@
+package customsource
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// Manager is an immutable source snapshot. mu protects recent results, health and cooldowns.
+type Manager struct {
+	recent          []Track
+	limits          map[string]time.Duration
+	minKbps         int
+	preferLossy     bool
+	health          map[string]health
+	sources         []Source
+	preferHiRes     bool
+	disableFailover bool
+	timeout, total  time.Duration
+	logf            func(string, ...any)
+
+	mu     sync.Mutex
+	failed map[int64]time.Time
+}
+
+// Check probes each service independently, without disclosing a track.
+func (m *Manager) Check(ctx context.Context, report func(string, error)) error {
+	var first error
+	for _, source := range m.sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, m.deadline(source))
+		err := source.Check(attempt)
+		if attempt.Err() != nil {
+			err = attempt.Err()
+		}
+		cancel()
+		if report != nil {
+			report(source.Name(), err)
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// Try tries each service until open accepts the audio. The attempt's
+// deadline covers resolving and opening, then the stream lives on its own.
+func (m *Manager) Try(ctx context.Context, track Track, open func(context.Context, Result) error) error {
+	return m.try(ctx, track, false, open)
+}
+
+// TryDownload requires an opt-in both in the catalogue and from the
+// individual service returning the file. A failed save must not block playback.
+func (m *Manager) TryDownload(ctx context.Context, track Track, open func(context.Context, Result) error) error {
+	if !track.Downloadable {
+		return errors.New("track is unavailable for download")
+	}
+	return m.try(ctx, track, true, open)
+}
+
+func (m *Manager) try(ctx context.Context, track Track, download bool, open func(context.Context, Result) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !download && track.PinnedSource == "" && m.cooling(track.ID) {
+		return errors.New("recently failed to resolve this track")
+	}
+	// Resolve only known recording candidates. Legacy saved tracks keep their
+	// original numeric ID, and manual CLI lookups can still name a mirror ID.
+	type attemptSpec struct {
+		i int
+		c Candidate
+	}
+	var choices []attemptSpec
+	for i, source := range m.sources {
+		id := source.ID()
+		if track.PinnedSource != "" && track.PinnedSource != id {
+			continue
+		}
+		if track.PinnedSource == "" && m.disableFailover && (track.SourceID != "" && id != track.SourceID || track.SourceID == "" && i != 0) {
+			continue
+		}
+		if !m.available(id) {
+			continue
+		}
+		if len(track.Candidates) == 0 {
+			if track.SourceID != "" && track.SourceID != id {
+				continue
+			}
+			choices = append(choices, attemptSpec{i, Candidate{SourceID: id, Key: track.Key, Downloadable: track.Downloadable}})
+		} else {
+			for _, c := range track.Candidates {
+				if c.SourceID == id && (!download || c.Downloadable) {
+					choices = append(choices, attemptSpec{i, c})
+					break
+				}
+			}
+		}
+	}
+	if len(choices) == 0 && (download || m.disableFailover || track.PinnedSource != "" || track.Title == "" || len(track.Artists) == 0) {
+		return errors.New("no matching source enabled")
+	}
+	slices.SortStableFunc(choices, func(a, b attemptSpec) int { return m.score(b.c) - m.score(a.c) })
+	origTitle, origArtists, origDuration := track.Title, track.Artists, track.DurationMS
+	allowSearchFallback := !download && !m.disableFailover && track.PinnedSource == "" && origTitle != "" && len(origArtists) > 0
+	all, stop := context.WithTimeout(ctx, m.total)
+	defer stop()
+	tried := make(map[string]bool, len(choices))
+	var last error
+	for _, choice := range choices[:min(len(choices), 8)] {
+		i, c := choice.i, choice.c
+		source := m.sources[i]
+		tried[source.ID()] = true
+		if all.Err() != nil {
+			break
+		}
+		q := m.candidateQuery(track, c, download)
+		attempt, cancel := context.WithTimeout(all, m.deadline(source))
+		r, err := source.Resolve(attempt, q)
+		r.SourceName, r.MinKbps = source.Name(), m.minKbps
+		if err == nil && download && !r.Downloadable {
+			err = errors.New("source did not authorize download")
+		}
+		if err == nil && attempt.Err() == nil {
+			// Errors from the stream may include its signed URL.
+			if open(attempt, r) != nil {
+				err = errors.New("audio validation failed")
+			} else {
+				cancel()
+				m.record(source.ID(), true)
+				if m.logf != nil {
+					m.logf("[customsource] source=%d opened", i+1)
+				}
+				return nil
+			}
+		}
+		if attempt.Err() != nil {
+			err = attempt.Err()
+		}
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if m.logf != nil {
+			m.logf("[customsource] source=%d failed", i+1)
+		}
+		if !download {
+			m.record(source.ID(), false)
+		}
+		last = err
+	}
+	if allowSearchFallback && all.Err() == nil && ctx.Err() == nil {
+		fbErr := m.trySearchFallback(all, origTitle, origArtists, origDuration, track, tried, open)
+		if fbErr == nil {
+			return nil
+		}
+		if last == nil {
+			last = fbErr
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !download && track.PinnedSource == "" {
+		m.noteFailure(track.ID)
+	}
+	if all.Err() != nil {
+		return all.Err()
+	}
+	if last == nil {
+		last = errors.New("no matching source enabled")
+	}
+	return last
+}
+
+// Search probes and playback must request the same quality and provider ID.
+func (m *Manager) candidateQuery(q Track, c Candidate, download bool) Track {
+	q.SourceID, q.Candidates, q.PinnedSource = "", nil, ""
+	q.CoverURL, q.Lyrics, q.Downloadable = "", "", false
+	q.Key, q.Codec, q.Bitrate, q.Attribution = c.Key, c.Codec, c.Bitrate, c.Attribution
+	if c.Key != "" {
+		q.ID, _ = strconv.ParseInt(c.Key, 10, 64)
+	}
+	if q.Quality == "" && m.preferHiRes {
+		q.Quality = "hires"
+	}
+	if q.Quality != "hires" {
+		q.Quality = "lossless"
+	}
+	if !download && m.minKbps > 0 && (m.preferLossy || c.Codec == "mp3") {
+		q.Quality = "high"
+	}
+	return q
+}
+
+// A player's retry of the original API error shouldn't immediately repeat
+// every failed custom request. A cancelled selection must be free to retry.
+func (m *Manager) cooling(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return time.Now().Before(m.failed[id])
+}
+
+func (m *Manager) noteFailure(id int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failed == nil {
+		m.failed = make(map[int64]time.Time)
+	}
+	if len(m.failed) >= 128 {
+		var oldest int64
+		for k, until := range m.failed {
+			if m.failed[oldest].IsZero() || until.Before(m.failed[oldest]) {
+				oldest = k
+			}
+		}
+		delete(m.failed, oldest)
+	}
+	m.failed[id] = time.Now().Add(10 * time.Second)
+}
+
+// trySearchFallback searches other enabled sources by title + primary artist
+// when all direct candidates for a track failed (e.g. stale queue entry or VIP trial).
+func (m *Manager) trySearchFallback(ctx context.Context, title string, artists []string, durationMS int64, base Track, tried map[string]bool, open func(context.Context, Result) error) error {
+	var others []Source
+	for _, s := range m.sources {
+		if tried[s.ID()] || !m.available(s.ID()) {
+			continue
+		}
+		others = append(others, s)
+	}
+	if len(others) == 0 {
+		return errors.New("no fallback sources")
+	}
+	query := title + " " + artists[0]
+	wantTitle := normalized(title)
+	wantArtist := normalized(artists[0])
+
+	type found struct {
+		src   Source
+		track Track
+	}
+	ch := make(chan found, len(others))
+	var wg sync.WaitGroup
+	for _, s := range others {
+		wg.Add(1)
+		go func(src Source) {
+			defer wg.Done()
+			sctx, cancel := context.WithTimeout(ctx, min(m.deadline(src), 6*time.Second))
+			defer cancel()
+			tracks, err := src.Search(sctx, query)
+			if err != nil {
+				return
+			}
+			for _, tr := range tracks {
+				if normalized(tr.Title) != wantTitle || len(tr.Artists) == 0 {
+					continue
+				}
+				if wantArtist == "" || normalized(tr.Artists[0]) != wantArtist {
+					continue
+				}
+				if durationMS > 0 && tr.DurationMS > 0 {
+					d := tr.DurationMS - durationMS
+					if d < -2000 || d > 2000 {
+						continue
+					}
+				}
+				ch <- found{src: src, track: tr}
+				return
+			}
+		}(s)
+	}
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+
+	var last error = errors.New("no fallback match")
+	for f := range ch {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		q := m.candidateQuery(base, Candidate{Key: f.track.Key, Codec: f.track.Codec, Bitrate: f.track.Bitrate, Attribution: f.track.Attribution}, false)
+		if q.DurationMS == 0 {
+			q.DurationMS = f.track.DurationMS
+		}
+		attempt, cancel := context.WithTimeout(ctx, m.deadline(f.src))
+		r, err := f.src.Resolve(attempt, q)
+		r.SourceName, r.MinKbps = f.src.Name(), m.minKbps
+		if err == nil && attempt.Err() == nil {
+			if open(attempt, r) == nil {
+				cancel()
+				m.record(f.src.ID(), true)
+				return nil
+			}
+			err = errors.New("audio validation failed")
+		}
+		cancel()
+		m.record(f.src.ID(), false)
+		last = err
+	}
+	return last
+}

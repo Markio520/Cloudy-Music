@@ -1,0 +1,162 @@
+package customsource
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+func matchingDuration(ms, want int64) bool {
+	return ms > 0 && ms <= 86400000 && (want == 0 || (ms >= want-2000 && ms <= want+2000))
+}
+
+// SearchPlayable publishes only recordings and source choices whose first
+// audio frame was decoded. Catalogue-only clients can still call Search.
+// Probe failures must not cool down unrelated songs or trigger more searches.
+func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(context.Context, Result) (int64, error), progress func([]Track)) ([]Track, error) {
+	if m == nil || len(m.sources) == 0 {
+		return nil, errors.New("no enabled sources")
+	}
+	all, cancel := context.WithTimeout(ctx, m.total)
+	defer cancel()
+	sources := map[string]Source{}
+	for _, s := range m.sources {
+		sources[s.ID()] = s
+	}
+	updates := make(chan []Track)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := m.SearchProgress(all, query, func(tracks []Track) {
+			select {
+			case updates <- tracks:
+			case <-all.Done():
+			}
+		})
+		finished <- err
+	}()
+
+	// A later reply may add a duration to an untagged recording. Check that
+	// stricter constraint too, without probing unchanged candidates again.
+	type ref struct {
+		source, key string
+		duration    int64
+	}
+	type result struct {
+		ref
+		ms int64
+	}
+	const parallel = 4
+	checked := map[ref]int64{}
+	busy := map[string]bool{}
+	done := make(chan result, parallel)
+	var ranked, visible []Track
+	publish := func() {
+		visible = nil
+		for _, t := range ranked {
+			candidates := t.Candidates
+			t.Candidates = nil
+			t.Downloadable = false
+			for _, c := range candidates {
+				if m.disableFailover && c.SourceID != t.SourceID {
+					continue
+				}
+				if ms := checked[ref{c.SourceID, c.Key, t.DurationMS}]; ms > 0 {
+					if t.DurationMS == 0 && len(t.Candidates) > 0 {
+						first := t.Candidates[0]
+						if !matchingDuration(ms, checked[ref{first.SourceID, first.Key, 0}]) {
+							continue
+						}
+					}
+					t.Candidates = append(t.Candidates, c)
+					t.Downloadable = t.Downloadable || c.Downloadable
+				}
+			}
+			if len(t.Candidates) == 0 {
+				continue
+			}
+			first := t.Candidates[0]
+			if t.DurationMS == 0 {
+				t.DurationMS = checked[ref{first.SourceID, first.Key, 0}]
+			}
+			t.SourceID, t.Key, t.Codec, t.Bitrate, t.Attribution = first.SourceID, first.Key, first.Codec, first.Bitrate, first.Attribution
+			visible = append(visible, t)
+		}
+		m.mu.Lock()
+		for _, t := range visible {
+			delete(m.failed, t.ID)
+		}
+		m.mu.Unlock()
+		if progress != nil && ctx.Err() == nil {
+			progress(visible)
+		}
+	}
+	for all.Err() == nil {
+		// Prefer the best-ranked songs and keep at most one request per service
+		// in flight, so one slow provider cannot occupy all the workers.
+		for _, t := range ranked {
+			if len(busy) >= parallel {
+				break
+			}
+			for _, c := range t.Candidates {
+				id := ref{c.SourceID, c.Key, t.DurationMS}
+				if _, seen := checked[id]; seen || busy[c.SourceID] || m.disableFailover && c.SourceID != t.SourceID {
+					continue
+				}
+				checked[id] = 0
+				busy[c.SourceID] = true
+				go func() {
+					s := sources[c.SourceID]
+					attempt, stop := context.WithTimeout(all, min(m.deadline(s), 6*time.Second))
+					defer stop()
+					q := m.candidateQuery(t, c, false)
+					r, err := s.Resolve(attempt, q)
+					r.MinKbps = m.minKbps
+					if r.DurationMS == 0 {
+						r.DurationMS = t.DurationMS
+					}
+					var ms int64
+					if err == nil && attempt.Err() == nil {
+						ms, err = open(attempt, r)
+					}
+					if err != nil || attempt.Err() != nil {
+						ms = 0
+					}
+					done <- result{id, ms}
+				}()
+				if len(busy) >= parallel {
+					break
+				}
+			}
+		}
+		if finished == nil && len(busy) == 0 {
+			break
+		}
+		select {
+		case <-all.Done():
+		case err := <-finished:
+			if err != nil && all.Err() == nil {
+				return nil, err
+			}
+			finished = nil
+		case ranked = <-updates:
+			publish()
+		case r := <-done:
+			delete(busy, r.source)
+			if r.ms > 0 {
+				checked[r.ref] = r.ms
+				m.record(r.source, true)
+				publish()
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if len(visible) == 0 && all.Err() != nil {
+		return nil, all.Err()
+	}
+	m.mu.Lock()
+	m.recent = visible
+	m.mu.Unlock()
+	return visible, nil
+}
