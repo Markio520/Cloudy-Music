@@ -253,6 +253,7 @@ func countsAsSong(t *netease.Track) bool {
 
 // keptTrack is t as the ledger keeps it, without what changes or is long.
 func keptTrack(t netease.Track) netease.Track {
+	t = persistentTrack(t)
 	t.Privilege, t.Reason, t.Description = nil, "", ""
 	return t
 }

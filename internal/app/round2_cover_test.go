@@ -182,3 +182,21 @@ func TestCoverSignatureNotPersistedInHistorySession(t *testing.T) {
 		t.Fatal("in-memory URL was changed")
 	}
 }
+
+func TestListenLedgerKeepsNoCoverSignature(t *testing.T) {
+	item := catalogSongs([]customsource.Track{{
+		ID: 2, Title: "test", SourceID: "demo", Key: "k",
+		CoverURL: "https://example.invalid/cover?signature=REVIEW_FAKE_TOKEN",
+	}})[0]
+	kept := keptTrack(item)
+	b, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("REVIEW_FAKE_TOKEN")) {
+		t.Fatal("cover signature persisted in listening ledger")
+	}
+	if !strings.HasPrefix(kept.Album.PicURL, model.CoverRefPrefix) {
+		t.Fatalf("ledger cover not a ref: %q", kept.Album.PicURL)
+	}
+}
