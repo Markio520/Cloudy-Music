@@ -1,0 +1,244 @@
+package app
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func checkEdge(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func edgePair(t *testing.T, s *cloud.Server) cloud.Device {
+	t.Helper()
+	inv, err := s.Invite()
+	checkEdge(t, err)
+	d, err := cloud.Pair(t.Context(), inv)
+	checkEdge(t, err)
+	return d
+}
+func edgeTrack(k string) model.Track {
+	return model.Track{ID: customsource.GlobalID("demo", k), Name: "example", SourceID: "demo", SourceKey: k}
+}
+
+// A locally accepted list must not disappear from the second device after fixing its name.
+func TestEdgePlaylistRepair(t *testing.T) {
+	a, _ := round2DB(t)
+	b, _ := round2DB(t)
+	s, dev := round2Cloud(t)
+	second := edgePair(t, s)
+	made, e := transactLibrary(a, libraryCommand{kind: "create", name: strings.Repeat("歌", 342), tracks: []model.Track{edgeTrack("x")}})
+	if e != nil {
+		t.Log("rejected before write:", e)
+		return
+	}
+	_, e = syncLibrary(a, dev)
+	t.Log("initial sync", e)
+	if e == nil {
+		t.Error("reported success for oversized name without a remote create")
+	}
+	_, e = transactLibrary(a, libraryCommand{kind: "rename", id: made[0].ID, name: "fixed"})
+	checkEdge(t, e)
+	_, e = syncLibrary(a, dev)
+	checkEdge(t, e)
+	for _, op := range round2Changes(t, dev) {
+		t.Log("server operation:", op.Kind)
+	}
+	other, e := syncLibrary(b, second)
+	checkEdge(t, e)
+	for _, p := range other {
+		if p.Name == "fixed" && len(p.Tracks) == 1 && p.Tracks[0].SourceKey == "x" {
+			return
+		}
+	}
+	t.Error("second device missing corrected list and song")
+}
+
+// An invalid edit must neither overwrite the local value nor claim success.
+func TestEdgeRename(t *testing.T) {
+	a, _ := round2DB(t)
+	_, dev := round2Cloud(t)
+	made, e := transactLibrary(a, libraryCommand{kind: "create", name: "original"})
+	checkEdge(t, e)
+	_, e = syncLibrary(a, dev)
+	checkEdge(t, e)
+	name := strings.Repeat("歌", 342)
+	_, e = transactLibrary(a, libraryCommand{kind: "rename", id: made[0].ID, name: name})
+	if e != nil {
+		return
+	}
+	_, e = syncLibrary(a, dev)
+	if e == nil {
+		t.Error("reported success for invalid rename")
+	}
+	var stored string
+	checkEdge(t, a.QueryRow("SELECT name FROM playlists WHERE id=?", made[0].ID).Scan(&stored))
+	if stored != name {
+		t.Error("local name was overwritten during sync, now", stored)
+	}
+}
+
+// Recent history alone must not keep an unliked item in Blocked.
+func TestEdgeRecent(t *testing.T) {
+	db, _ := round2DB(t)
+	_, d := round2Cloud(t)
+	tr := edgeTrack(strings.Repeat("x", 513))
+	_, e := transactLibrary(db, libraryCommand{kind: "play", id: recentCollection, tracks: []model.Track{tr}})
+	checkEdge(t, e)
+	round2Like(t, db, tr)
+	_, e = syncLibrary(db, d)
+	var blocked *syncBlockedError
+	if !errors.As(e, &blocked) {
+		t.Fatal("missing quarantine", e)
+	}
+	round2Like(t, db, tr)
+	_, e = syncLibrary(db, d)
+	if e != nil {
+		t.Errorf("removed from likes but still blocked: %v", e)
+	}
+}
+
+// A corrected record with the same key should no longer be marked as failed.
+func TestEdgeMetadataRepair(t *testing.T) {
+	db, _ := round2DB(t)
+	_, d := round2Cloud(t)
+	tr := edgeTrack("repair")
+	tr.Name = strings.Repeat("x", 4097)
+	round2Like(t, db, tr)
+	_, e := syncLibrary(db, d)
+	if e == nil {
+		t.Fatal("expected quarantine")
+	}
+	round2Like(t, db, tr)
+	tr.Name = "valid"
+	round2Like(t, db, tr)
+	_, e = syncLibrary(db, d)
+	if e != nil {
+		t.Errorf("after correction: %v, server has key=%t", e, round2HasKey(round2Changes(t, d), "repair"))
+	}
+}
+
+// A legacy server accepted newlines in plain titles. Simulate opening its database after upgrade.
+func TestEdgeLegacyServer(t *testing.T) {
+	dir := t.TempDir()
+	s, e := cloud.Start(dir, "127.0.0.1:0", "")
+	checkEdge(t, e)
+	s.Close()
+	old, e := sql.Open("sqlite", filepath.Join(dir, "server.sqlite"))
+	checkEdge(t, e)
+	defer old.Close()
+	for _, key := range []string{"one", "two"} {
+		op := cloud.Change{ID: cloud.ID(), List: "likes", Kind: "add", Song: cloud.Song{Source: "demo", Key: key, Title: "example"}}
+		if key == "one" {
+			op.Song.Title = "first\nsecond"
+		}
+		raw, e := json.Marshal(op)
+		checkEdge(t, e)
+		_, e = old.Exec("INSERT INTO changes(id,data) VALUES(?,?)", op.ID, raw)
+		checkEdge(t, e)
+	}
+	checkEdge(t, old.Close())
+	s, e = cloud.Start(dir, "127.0.0.1:0", "")
+	checkEdge(t, e)
+	defer s.Close()
+	d := edgePair(t, s)
+	db, _ := round2DB(t)
+	for i := 0; i < 2; i++ {
+		_, e = syncLibrary(db, d)
+		t.Log("sync", i, e, "revision", round2State(t, db).Revision)
+	}
+	if round2LikedN(t, db) != 2 {
+		t.Errorf("legacy title blocked remote history: %d/2 received", round2LikedN(t, db))
+	}
+}
+
+// Old rows already have the temporary URL. Check the live database and ordinary backup after migration.
+func TestEdgeLegacyCover(t *testing.T) {
+	db, path := round2DB(t)
+	tr := edgeTrack("1")
+	tr.Album.PicURL = "https://example.invalid/pic?signature=FAKE_LEGACY_SIG"
+	raw, e := json.Marshal(tr)
+	checkEdge(t, e)
+	_, e = db.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(-1,'123/0',?)", raw)
+	checkEdge(t, e)
+	rollback, e := migrateLibrary(db, path)
+	checkEdge(t, e)
+	checkEdge(t, db.QueryRow("SELECT track FROM entries WHERE playlist=-1").Scan(&raw))
+	if bytes.Contains(raw, []byte("FAKE_LEGACY_SIG")) {
+		t.Error("active database still stores legacy cover signature")
+	}
+	checkEdge(t, db.Close())
+	normal, e := backupLibrary(filepath.Dir(path))
+	checkEdge(t, e)
+	for kind, file := range map[string]string{"rollback": rollback, "ordinary": normal} {
+		if file == "" {
+			continue
+		}
+		data, e := os.ReadFile(file)
+		checkEdge(t, e)
+		if bytes.Contains(data, []byte("FAKE_LEGACY_SIG")) {
+			if kind == "ordinary" {
+				t.Error("ordinary backup re-exported legacy signature")
+			} else {
+				t.Log("pre-migration rollback contains original signature")
+			}
+		}
+	}
+}
+
+// A borrowed cover belongs to the secondary source even while the primary supplies audio.
+func TestEdgeBorrowedCover(t *testing.T) {
+	var img bytes.Buffer
+	checkEdge(t, png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	makeSource := func(name string, art bool) customsource.SourceConfig {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/art" && art {
+				w.Write(img.Bytes())
+				return
+			}
+			item := map[string]any{"id": 5, "title": "test", "artists": []string{"singer"}, "durationMs": 50000}
+			if art {
+				item["coverUrl"] = "http://" + r.Host + "/art?signature=EXAMPLE"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"tracks": []any{item}})
+		}))
+		t.Cleanup(srv.Close)
+		return customsource.SourceConfig{Name: name, Type: "http", Endpoint: srv.URL + "/resolve", Enabled: true}
+	}
+	cfg := customsource.DefaultConfig()
+	cfg.Enabled = true
+	cfg.Sources = []customsource.SourceConfig{makeSource("A", false), makeSource("B", true)}
+	m, e := customsource.New(cfg, nil)
+	checkEdge(t, e)
+	a := newTestApp()
+	a.pl.CustomSources.Store(m)
+	hits, e := m.Search(t.Context(), "test")
+	checkEdge(t, e)
+	if len(hits) != 1 || len(hits[0].Candidates) != 2 || hits[0].CoverURL == "" {
+		t.Fatal("bad test setup")
+	}
+	live := catalogSongs(hits)[0]
+	_, e = a.fetchIndependentCover(live.Album.PicURL, 2000)
+	checkEdge(t, e)
+	saved := persistentTrack(live)
+	_, e = a.fetchIndependentCover(saved.Album.PicURL, 2000)
+	if e != nil {
+		t.Error("borrowed cover worked before persistence but failed after:", e)
+	}
+}

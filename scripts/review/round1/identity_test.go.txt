@@ -1,0 +1,38 @@
+package app
+
+import (
+ "context"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+ "github.com/Markio520/Cloudy-Music/internal/customsource"
+)
+
+// If a second source starts returning the same recording, the primary
+// source/key still match. Clicking an existing favorite should remove it.
+func TestCodexReviewIdentity(t *testing.T) {
+ srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
+    w.Header().Set("Content-Type","application/json")
+    if r.URL.Path!="/search" {w.Write([]byte(`{"url":"http://`+r.Host+`/example.wav"}`));return}
+    w.Write([]byte(`{"tracks":[{"id":3,"title":"demo","artists":["test"],"durationMs":123000}]}`))
+ }))
+ defer srv.Close()
+ mk:=func(name string) customsource.SourceConfig {return customsource.SourceConfig{Name:name, Type:"http",Enabled:true,Endpoint:srv.URL+"/resolve/"+name}}
+ search:=func(specs ...customsource.SourceConfig) customsource.Track {
+   cfg:=customsource.DefaultConfig();cfg.Enabled=true;cfg.Sources=specs
+   m,e:=customsource.New(cfg,nil);mustReview(t,e)
+   tracks,e:=m.SearchPlayable(t.Context(),"demo",func(ctx context.Context, r customsource.Result)(int64,error){return 123000,nil},nil)
+   mustReview(t,e);if len(tracks)!=1{t.Fatalf("expected one result, got %d",len(tracks))};return tracks[0]
+ }
+ a,b:=mk("A"),mk("B")
+ x,y:=search(a),search(b)
+ if x.ID<y.ID {a,b=b,a;x=y}
+ z:=search(a,b)
+ if z.SourceID!=x.SourceID || z.Key!=x.Key || len(z.Candidates)!=2 {t.Fatal("bad fixture: same primary source and two candidates required")}
+ pair:=catalogSongs([]customsource.Track{x,z})
+ db:=reviewDB(t)
+ reviewLike(t,db,pair[0]);reviewLike(t,db,pair[1])
+ var count int
+ mustReview(t,db.QueryRow("SELECT COUNT(*) FROM entries WHERE playlist=-1").Scan(&count))
+ if count!=0{t.Errorf("unchanged source and key; history key changed=%v; after toggling twice there are %d favorites",historyKey(&pair[0])!=historyKey(&pair[1]),count)}
+}

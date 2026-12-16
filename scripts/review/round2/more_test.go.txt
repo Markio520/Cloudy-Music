@@ -1,0 +1,71 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	"strings"
+	"testing"
+)
+
+// An isolated row keeps its position relative to its neighbours on an otherwise idle sync.
+func TestEdgeOrder(t *testing.T) {
+	db, _ := round2DB(t)
+	_, d := round2Cloud(t)
+	rows := []model.Track{edgeTrack("before"), edgeTrack(strings.Repeat("x", 513)), edgeTrack("after")}
+	_, e := transactLibrary(db, libraryCommand{kind: "create", name: "order", tracks: rows})
+	checkEdge(t, e)
+	lists, e := syncLibrary(db, d)
+	if e == nil {
+		t.Fatal("expected a blocked item")
+	}
+	for _, pl := range lists {
+		if pl.Name == "order" {
+			if len(pl.Tracks) != 3 || pl.Tracks[1].SourceKey != rows[1].SourceKey {
+				t.Error("blocked row moved away from its neighbours")
+			}
+			return
+		}
+	}
+	t.Fatal("missing list")
+}
+
+// Two devices that saved overlapping candidate sets with different primary sources should not display duplicates.
+func TestEdgeTwoPrimaries(t *testing.T) {
+	a, _ := round2DB(t)
+	b, _ := round2DB(t)
+	s, d := round2Cloud(t)
+	other := edgePair(t, s)
+	x := edgeTrack("x")
+	y := edgeTrack("y")
+	y.SourceID = "another"
+	y.ID = customsource.GlobalID(y.SourceID, y.SourceKey)
+	x.Candidates = []customsource.Candidate{{SourceID: x.SourceID, Key: x.SourceKey}, {SourceID: y.SourceID, Key: y.SourceKey}}
+	y.Candidates = []customsource.Candidate{x.Candidates[1], x.Candidates[0]}
+	if !x.SameRecording(&y) {
+		t.Fatal("setup")
+	}
+	round2Like(t, a, x)
+	round2Like(t, b, y)
+	_, e := syncLibrary(a, d)
+	checkEdge(t, e)
+	_, e = syncLibrary(b, other)
+	checkEdge(t, e)
+	_, e = syncLibrary(a, d)
+	checkEdge(t, e)
+	if n, m := round2LikedN(t, a), round2LikedN(t, b); n != 1 || m != 1 {
+		t.Errorf("same recording, different primary: device likes A=%d B=%d", n, m)
+	}
+}
+
+// A syntactically unusual query must not become public by being dropped by URL.Query.
+func TestEdgeCoverQuery(t *testing.T) {
+	tr := edgeTrack("1")
+	tr.Album.PicURL = "https://example.invalid/file?signature=FAKE_QUERY_SIG;v=1"
+	raw, e := json.Marshal(persistentTrack(tr))
+	checkEdge(t, e)
+	if bytes.Contains(raw, []byte("FAKE_QUERY_SIG")) {
+		t.Error("signed query persisted unchanged")
+	}
+}

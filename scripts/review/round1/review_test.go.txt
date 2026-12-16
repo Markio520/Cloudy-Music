@@ -1,0 +1,65 @@
+package app
+import (
+ "bytes"
+ "database/sql"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "testing"
+ "github.com/Markio520/Cloudy-Music/internal/customsource"
+ "github.com/Markio520/Cloudy-Music/internal/model"
+ cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+)
+func mustReview(t *testing.T, err error){t.Helper(); if err!=nil {t.Fatal(err)}}
+func reviewDB(t *testing.T) *sql.DB {
+ db,err:=sql.Open("sqlite",filepath.Join(t.TempDir(),"test.sqlite"));mustReview(t,err)
+ t.Cleanup(func(){db.Close()}); db.SetMaxOpenConns(1)
+ _,err=db.Exec(librarySchema);mustReview(t,err); return db
+}
+func reviewLike(t *testing.T,db *sql.DB,s model.Track){
+ _,err:=transactLibrary(db,libraryCommand{kind:"like",id:likedCollection,tracks:[]model.Track{s}});mustReview(t,err)
+}
+// A source-specific key must not poison the pending operation queue for other tracks.
+func TestCodexReviewPending(t *testing.T) {
+ db:=reviewDB(t)
+ srv,err:=cloud.Start(t.TempDir(),"127.0.0.1:0","");mustReview(t,err);defer srv.Close()
+ invite,err:=srv.Invite();mustReview(t,err)
+ dev,err:=cloud.Pair(t.Context(),invite);mustReview(t,err)
+ ok:=model.Track{ID:101,Name:"OK",SourceID:"demo",SourceKey:"101"}
+ reviewLike(t,db,ok)
+ _,err=syncLibrary(db,dev); mustReview(t,err)
+ raw,err:=os.ReadFile("../model/testdata/legacy_tracks.json");mustReview(t,err)
+ var ts []model.Track;mustReview(t,json.Unmarshal(raw,&ts))
+ reviewLike(t,db,ts[0])
+ _,err=syncLibrary(db,dev); t.Log("after first fixture:",err)
+ reviewLike(t,db,ts[0])
+ ok.ID=102;ok.SourceKey="102";reviewLike(t,db,ok)
+ _,retryErr:=syncLibrary(db,dev)
+ var b []byte
+ mustReview(t,db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&b))
+ var rep replica; mustReview(t,json.Unmarshal(b,&rep))
+ t.Log("pending",len(rep.Pending),"retry",retryErr)
+ cloudBatch,err:=dev.Exchange(t.Context(),cloud.Batch{});mustReview(t,err)
+ for _,op:=range cloudBatch.Changes {if op.Song.Key=="102" {return}}
+ t.Error("valid later favorite never reached server even after removing incompatible item")
+}
+// The new conversion helper must preserve explicit playback constraints.
+func TestCodexReviewPinned(t *testing.T){
+ in:=customsource.Track{ID:22,SourceID:"a",Key:"2",PinnedSource:"b",Candidates:[]customsource.Candidate{{SourceID:"a",Key:"2"},{SourceID:"b",Key:"3"}}}
+ if got:=model.FromSourceTrack(in);got.PinnedSource!=in.PinnedSource {t.Errorf("pinned %q -> %q",in.PinnedSource,got.PinnedSource)}
+}
+// A temporary cover signature should not be written into the persisted library snapshot.
+func TestCodexReviewCover(t *testing.T){
+ db:=reviewDB(t)
+ item:=catalogSongs([]customsource.Track{{ID:2,Title:"test",SourceID:"demo",Key:"k",CoverURL:"https://example.invalid/cover?signature=REVIEW_FAKE_TOKEN"}})[0]
+ reviewLike(t,db,item)
+ var raw []byte;mustReview(t,db.QueryRow("SELECT track FROM entries WHERE playlist=-1").Scan(&raw))
+ if bytes.Contains(raw,[]byte("REVIEW_FAKE_TOKEN")) {t.Error("temporary cover signature persisted in entries.track")}
+}
+// The migrated endpoints keep their baseline relative paths.
+func TestCodexReviewSharePaths(t *testing.T){
+ tr:=model.Track{ID:99};al:=model.Album{ID:3};pl:=model.Playlist{ID:7}
+ if tr.URL()!="/song?id=99" || al.URL()!="/album?id=3" || pl.URL()!="/playlist?id=7" || tr.Thread()!="R_SO_4_99" {t.Fatal("track or list paths changed")}
+ tr.ProgramID=12
+ if tr.URL()!="/program?id=12" || tr.Thread()!="A_DJ_1_12"{t.Fatal("episode paths changed")}
+}
