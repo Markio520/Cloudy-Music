@@ -5,7 +5,6 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,26 +39,21 @@ var historyPath = func() (string, error) {
 	return filepath.Join(dir, "history.json"), nil
 }
 
-// historyKey tells songs apart: by NetEase's id, an episode by its
-// program's, and a song only on this computer by its file.
-func historyKey(t *model.Track) string {
-	if t.ID == 0 && t.ProgramID == 0 {
-		return "file:" + t.LocalPath
-	}
-	return strconv.FormatInt(t.ID, 10) + "/" + strconv.FormatInt(t.ProgramID, 10)
-}
+// historyKey tells songs apart by their stable identity: the source identity
+// plus its source-local track key for a source track; a local file by path;
+// an old numeric id keeps its old Key for compatibility.
+func historyKey(t *model.Track) string { return t.IdentityKey() }
 
 // addPlayed puts t at the head of played, taking it out from further down,
 // and keeps the list to historyLimit.
 func addPlayed(played []playedSong, t model.Track, at time.Time) []playedSong {
-	key := historyKey(&t)
 	out := make([]playedSong, 0, min(len(played)+1, historyLimit))
 	out = append(out, playedSong{Track: t, At: at.UnixMilli()})
 	for _, p := range played {
 		if len(out) == historyLimit {
 			break
 		}
-		if historyKey(&p.Track) != key {
+		if !p.Track.SameRecording(&t) {
 			out = append(out, p)
 		}
 	}
@@ -150,7 +144,7 @@ func (a *app) recentSongs() []model.Track {
 		out = append(out, *cur)
 	}
 	for i := range played {
-		if cur != nil && historyKey(&played[i].Track) == historyKey(cur) {
+		if cur != nil && played[i].Track.SameRecording(cur) {
 			continue
 		}
 		out = append(out, played[i].Track)

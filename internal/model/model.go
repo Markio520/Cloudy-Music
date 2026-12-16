@@ -227,22 +227,6 @@ type Stream struct {
 	Peak float64 `json:"peak"`
 }
 
-// SourceKey is the stable identity of a track inside a source. It does not
-// depend on a list position, an expiring URL or a device path.
-type SourceKey struct {
-	SourceID string
-	Key      string
-}
-
-// Key returns the track's stable source key. ok is false for a track that
-// has no source identity yet (a local file, for example).
-func (t *Track) Key() (SourceKey, bool) {
-	if t.SourceID == "" || t.SourceKey == "" {
-		return SourceKey{}, false
-	}
-	return SourceKey{SourceID: t.SourceID, Key: t.SourceKey}, true
-}
-
 // ValidPinnedSource reports whether source is a source this track can play
 // from: a listed candidate, or its own source when no candidate list was
 // supplied. A pin naming any other source is not a constraint the track can

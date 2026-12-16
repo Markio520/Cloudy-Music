@@ -55,8 +55,7 @@ func (a *app) localPlaylistActions(t model.Track) []menuAction {
 	if a.route.page == pagePlaylist && a.route.id > 0 {
 		id := a.route.id
 		pl := a.localPlaylist(id)
-		key := historyKey(&t)
-		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return key == historyKey(&s) }) {
+		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return s.SameRecording(&t) }) {
 			actions = append(actions, menuAction{label: "从歌单中移除", icon: iconTrash, danger: true,
 				do: func() { a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks}) }})
 		}

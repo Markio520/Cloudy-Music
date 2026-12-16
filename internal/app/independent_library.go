@@ -116,7 +116,9 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 			l.likes = pl
 			l.hearts = make(map[string]bool, len(pl.Tracks))
 			for i := range pl.Tracks {
-				l.hearts[historyKey(&pl.Tracks[i])] = true
+				for _, key := range pl.Tracks[i].IdentityKeys() {
+					l.hearts[key] = true
+				}
 			}
 		case recentCollection:
 			l.recent = pl
@@ -134,14 +136,13 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 	switch c.kind {
 	case "play":
 		t := c.tracks[0]
-		key := historyKey(&t)
 		recent := make([]model.Track, 1, min(historyLimit, len(l.recent.Tracks)+1))
 		recent[0] = t
 		for i := range l.recent.Tracks {
 			if len(recent) == historyLimit {
 				break
 			}
-			if historyKey(&l.recent.Tracks[i]) != key {
+			if !l.recent.Tracks[i].SameRecording(&t) {
 				recent = append(recent, l.recent.Tracks[i])
 			}
 		}

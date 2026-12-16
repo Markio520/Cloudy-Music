@@ -69,7 +69,12 @@ func heartless(tr *netease.Track) bool {
 
 func (a *app) isLiked(tr *netease.Track) bool {
 	if independent {
-		return a.library.hearts[historyKey(tr)]
+		for _, key := range tr.IdentityKeys() {
+			if a.library.hearts[key] {
+				return true
+			}
+		}
+		return false
 	}
 	if tr.ProgramID != 0 {
 		return a.likedPrograms[tr.ProgramID]

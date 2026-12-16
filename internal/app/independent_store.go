@@ -126,18 +126,24 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	case "delete":
 		_, err = tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", id)
 	case "like", "play", "remove", "add", "create":
-		for _, t := range c.tracks {
+		for i := range c.tracks {
+			t := c.tracks[i]
 			key := historyKey(&t)
 			if c.kind == "like" || c.kind == "remove" || c.kind == "play" {
-				r, err := tx.Exec("DELETE FROM entries WHERE playlist=? AND track_key=?", id, key)
-				if err != nil {
-					return nil, err
-				}
-				n, err := r.RowsAffected()
+				n, err := deleteLibraryIdentities(tx, id, &t)
 				if err != nil {
 					return nil, err
 				}
 				if c.kind == "remove" || c.kind == "like" && n > 0 {
+					continue
+				}
+			}
+			if c.kind == "add" || c.kind == "create" || c.kind == "like" {
+				exists, err := libraryIdentityExists(tx, id, &t)
+				if err != nil {
+					return nil, err
+				}
+				if exists {
 					continue
 				}
 			}
@@ -185,6 +191,9 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		defer db.Close()
 		db.SetMaxOpenConns(1)
 		_, err = db.Exec(librarySchema)
+		if err == nil {
+			_, err = migrateLibrary(db, path)
+		}
 	}
 	if err != nil {
 		deliver(libraryCommand{kind: "load"}, nil, err)

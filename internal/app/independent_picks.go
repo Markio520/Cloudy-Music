@@ -53,7 +53,7 @@ func rankLocalSongs(day int, likes, recent []model.Track, groups [][]model.Track
 	for i, list := range [][]model.Track{likes, recent} {
 		for j := range list {
 			s := &list[j]
-			known[historyKey(s)] = true
+			markIdentity(known, s)
 			if name := artist(s); name != "" && name != "未知歌手" {
 				if i == 0 {
 					affinity[name] += 3
@@ -77,12 +77,18 @@ func rankLocalSongs(day int, likes, recent []model.Track, groups [][]model.Track
 				continue
 			}
 			key := historyKey(s)
-			if seen[key] {
+			if identitySeen(seen, s) {
 				continue
 			}
-			seen[key] = true
 			score := min(affinity[artist(s)], 20)
-			if !known[key] {
+			knownKey := false
+			for _, k := range s.IdentityKeys() {
+				if known[k] {
+					knownKey = true
+					break
+				}
+			}
+			if !knownKey {
 				score += 4
 			}
 			// Mix a different daily seed into a stable song identity.
