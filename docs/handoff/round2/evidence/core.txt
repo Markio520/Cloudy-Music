@@ -1,0 +1,3 @@
+ok  	github.com/Markio520/Cloudy-Music/internal/model	1.343s
+ok  	github.com/Markio520/Cloudy-Music/internal/privatecloud	0.231s
+ok  	github.com/Markio520/Cloudy-Music/internal/customsource	1.867s

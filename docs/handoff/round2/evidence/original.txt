@@ -1,0 +1,62 @@
+=== RUN   TestCodexReviewIdentity
+--- PASS: TestCodexReviewIdentity (0.02s)
+=== RUN   TestCodexReviewPending
+    codex_review_test.go:34: after first fixture: <nil>
+    codex_review_test.go:41: pending 0 retry <nil>
+--- PASS: TestCodexReviewPending (0.06s)
+=== RUN   TestCodexReviewPinned
+--- PASS: TestCodexReviewPinned (0.00s)
+=== RUN   TestCodexReviewCover
+--- PASS: TestCodexReviewCover (0.01s)
+=== RUN   TestCodexReviewSharePaths
+--- PASS: TestCodexReviewSharePaths (0.00s)
+=== RUN   TestCodexReviewIdentity
+--- PASS: TestCodexReviewIdentity (0.02s)
+=== RUN   TestCodexReviewPending
+    codex_review_test.go:34: after first fixture: <nil>
+    codex_review_test.go:41: pending 0 retry <nil>
+--- PASS: TestCodexReviewPending (0.05s)
+=== RUN   TestCodexReviewPinned
+--- PASS: TestCodexReviewPinned (0.00s)
+=== RUN   TestCodexReviewCover
+--- PASS: TestCodexReviewCover (0.01s)
+=== RUN   TestCodexReviewSharePaths
+--- PASS: TestCodexReviewSharePaths (0.00s)
+=== RUN   TestCodexReviewIdentity
+--- PASS: TestCodexReviewIdentity (0.02s)
+=== RUN   TestCodexReviewPending
+    codex_review_test.go:34: after first fixture: <nil>
+    codex_review_test.go:41: pending 0 retry <nil>
+--- PASS: TestCodexReviewPending (0.06s)
+=== RUN   TestCodexReviewPinned
+--- PASS: TestCodexReviewPinned (0.00s)
+=== RUN   TestCodexReviewCover
+--- PASS: TestCodexReviewCover (0.01s)
+=== RUN   TestCodexReviewSharePaths
+--- PASS: TestCodexReviewSharePaths (0.00s)
+=== RUN   TestCodexReviewIdentity
+--- PASS: TestCodexReviewIdentity (0.02s)
+=== RUN   TestCodexReviewPending
+    codex_review_test.go:34: after first fixture: <nil>
+    codex_review_test.go:41: pending 0 retry <nil>
+--- PASS: TestCodexReviewPending (0.05s)
+=== RUN   TestCodexReviewPinned
+--- PASS: TestCodexReviewPinned (0.00s)
+=== RUN   TestCodexReviewCover
+--- PASS: TestCodexReviewCover (0.01s)
+=== RUN   TestCodexReviewSharePaths
+--- PASS: TestCodexReviewSharePaths (0.00s)
+=== RUN   TestCodexReviewIdentity
+--- PASS: TestCodexReviewIdentity (0.02s)
+=== RUN   TestCodexReviewPending
+    codex_review_test.go:34: after first fixture: <nil>
+    codex_review_test.go:41: pending 0 retry <nil>
+--- PASS: TestCodexReviewPending (0.06s)
+=== RUN   TestCodexReviewPinned
+--- PASS: TestCodexReviewPinned (0.00s)
+=== RUN   TestCodexReviewCover
+--- PASS: TestCodexReviewCover (0.01s)
+=== RUN   TestCodexReviewSharePaths
+--- PASS: TestCodexReviewSharePaths (0.00s)
+PASS
+ok  	github.com/Markio520/Cloudy-Music/internal/app	0.704s

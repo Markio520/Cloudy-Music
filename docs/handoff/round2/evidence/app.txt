@@ -1,0 +1,312 @@
+=== RUN   TestStableIdentityCandidateChanges
+=== RUN   TestStableIdentityCandidateChanges/single_source_favourite
+=== RUN   TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id
+=== RUN   TestStableIdentityCandidateChanges/swap_the_preferred_source
+=== RUN   TestStableIdentityCandidateChanges/disable_backup_then_remove_primary
+=== RUN   TestStableIdentityCandidateChanges/re-enable_primary
+=== RUN   TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state
+--- PASS: TestStableIdentityCandidateChanges (0.09s)
+    --- PASS: TestStableIdentityCandidateChanges/single_source_favourite (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/swap_the_preferred_source (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/disable_backup_then_remove_primary (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/re-enable_primary (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state (0.01s)
+=== RUN   TestStableIdentityKeepsVersionsApart
+--- PASS: TestStableIdentityKeepsVersionsApart (0.00s)
+=== RUN   TestStableIdentitySurvivesRestart
+--- PASS: TestStableIdentitySurvivesRestart (0.01s)
+=== RUN   TestLegacyFixtureReadAndResave
+--- PASS: TestLegacyFixtureReadAndResave (0.03s)
+=== RUN   TestLibraryIdentityMigration
+--- PASS: TestLibraryIdentityMigration (0.02s)
+=== RUN   TestRound2SyncColonKeyAndNormal
+--- PASS: TestRound2SyncColonKeyAndNormal (0.04s)
+=== RUN   TestRound2OverlongKeyBlocked
+--- PASS: TestRound2OverlongKeyBlocked (0.04s)
+=== RUN   TestRound2ExistingBadPendingQuarantined
+--- PASS: TestRound2ExistingBadPendingQuarantined (0.04s)
+=== RUN   TestRound2BlockedThenCancelAndRetry
+--- PASS: TestRound2BlockedThenCancelAndRetry (0.04s)
+=== RUN   TestRound2LostResponseRetry
+--- PASS: TestRound2LostResponseRetry (0.04s)
+=== RUN   TestRound2PagingCounts
+=== RUN   TestRound2PagingCounts/99
+=== RUN   TestRound2PagingCounts/100
+=== RUN   TestRound2PagingCounts/101
+=== RUN   TestRound2PagingCounts/201
+--- PASS: TestRound2PagingCounts (1.62s)
+    --- PASS: TestRound2PagingCounts/99 (0.34s)
+    --- PASS: TestRound2PagingCounts/100 (0.25s)
+    --- PASS: TestRound2PagingCounts/101 (0.34s)
+    --- PASS: TestRound2PagingCounts/201 (0.69s)
+=== RUN   TestRound2RevokedDeviceRefused
+--- PASS: TestRound2RevokedDeviceRefused (0.03s)
+=== RUN   TestRound2PendingSurvivesRestart
+--- PASS: TestRound2PendingSurvivesRestart (0.04s)
+=== RUN   TestRound2SecondDeviceReceivesLaterNormalSong
+--- PASS: TestRound2SecondDeviceReceivesLaterNormalSong (0.04s)
+=== RUN   TestRound2BoundaryKeyAcrossTransactAndSync
+--- PASS: TestRound2BoundaryKeyAcrossTransactAndSync (0.04s)
+=== RUN   TestTemporaryCoverURLClassification
+--- PASS: TestTemporaryCoverURLClassification (0.00s)
+=== RUN   TestPersistentTrackCoverReference
+--- PASS: TestPersistentTrackCoverReference (0.00s)
+=== RUN   TestCoverReferenceReresolvesAfterRestart
+--- PASS: TestCoverReferenceReresolvesAfterRestart (0.00s)
+=== RUN   TestCoverSignatureNotPersistedOrBackedUp
+--- PASS: TestCoverSignatureNotPersistedOrBackedUp (0.02s)
+=== RUN   TestCoverSignatureNotPersistedInHistorySession
+--- PASS: TestCoverSignatureNotPersistedInHistorySession (0.00s)
+=== RUN   TestListenLedgerKeepsNoCoverSignature
+--- PASS: TestListenLedgerKeepsNoCoverSignature (0.00s)
+=== RUN   TestStableIdentityCandidateChanges
+=== RUN   TestStableIdentityCandidateChanges/single_source_favourite
+=== RUN   TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id
+=== RUN   TestStableIdentityCandidateChanges/swap_the_preferred_source
+=== RUN   TestStableIdentityCandidateChanges/disable_backup_then_remove_primary
+=== RUN   TestStableIdentityCandidateChanges/re-enable_primary
+=== RUN   TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state
+--- PASS: TestStableIdentityCandidateChanges (0.07s)
+    --- PASS: TestStableIdentityCandidateChanges/single_source_favourite (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/swap_the_preferred_source (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/disable_backup_then_remove_primary (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/re-enable_primary (0.01s)
+    --- PASS: TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state (0.01s)
+=== RUN   TestStableIdentityKeepsVersionsApart
+--- PASS: TestStableIdentityKeepsVersionsApart (0.00s)
+=== RUN   TestStableIdentitySurvivesRestart
+--- PASS: TestStableIdentitySurvivesRestart (0.01s)
+=== RUN   TestLegacyFixtureReadAndResave
+--- PASS: TestLegacyFixtureReadAndResave (0.01s)
+=== RUN   TestLibraryIdentityMigration
+--- PASS: TestLibraryIdentityMigration (0.01s)
+=== RUN   TestRound2SyncColonKeyAndNormal
+--- PASS: TestRound2SyncColonKeyAndNormal (0.07s)
+=== RUN   TestRound2OverlongKeyBlocked
+--- PASS: TestRound2OverlongKeyBlocked (0.12s)
+=== RUN   TestRound2ExistingBadPendingQuarantined
+--- PASS: TestRound2ExistingBadPendingQuarantined (0.09s)
+=== RUN   TestRound2BlockedThenCancelAndRetry
+--- PASS: TestRound2BlockedThenCancelAndRetry (0.08s)
+=== RUN   TestRound2LostResponseRetry
+--- PASS: TestRound2LostResponseRetry (0.06s)
+=== RUN   TestRound2PagingCounts
+=== RUN   TestRound2PagingCounts/99
+=== RUN   TestRound2PagingCounts/100
+=== RUN   TestRound2PagingCounts/101
+=== RUN   TestRound2PagingCounts/201
+--- PASS: TestRound2PagingCounts (2.45s)
+    --- PASS: TestRound2PagingCounts/99 (0.62s)
+    --- PASS: TestRound2PagingCounts/100 (0.43s)
+    --- PASS: TestRound2PagingCounts/101 (0.48s)
+    --- PASS: TestRound2PagingCounts/201 (0.93s)
+=== RUN   TestRound2RevokedDeviceRefused
+--- PASS: TestRound2RevokedDeviceRefused (0.04s)
+=== RUN   TestRound2PendingSurvivesRestart
+--- PASS: TestRound2PendingSurvivesRestart (0.05s)
+=== RUN   TestRound2SecondDeviceReceivesLaterNormalSong
+--- PASS: TestRound2SecondDeviceReceivesLaterNormalSong (0.06s)
+=== RUN   TestRound2BoundaryKeyAcrossTransactAndSync
+--- PASS: TestRound2BoundaryKeyAcrossTransactAndSync (0.05s)
+=== RUN   TestTemporaryCoverURLClassification
+--- PASS: TestTemporaryCoverURLClassification (0.00s)
+=== RUN   TestPersistentTrackCoverReference
+--- PASS: TestPersistentTrackCoverReference (0.00s)
+=== RUN   TestCoverReferenceReresolvesAfterRestart
+--- PASS: TestCoverReferenceReresolvesAfterRestart (0.00s)
+=== RUN   TestCoverSignatureNotPersistedOrBackedUp
+--- PASS: TestCoverSignatureNotPersistedOrBackedUp (0.03s)
+=== RUN   TestCoverSignatureNotPersistedInHistorySession
+--- PASS: TestCoverSignatureNotPersistedInHistorySession (0.00s)
+=== RUN   TestListenLedgerKeepsNoCoverSignature
+--- PASS: TestListenLedgerKeepsNoCoverSignature (0.00s)
+=== RUN   TestStableIdentityCandidateChanges
+=== RUN   TestStableIdentityCandidateChanges/single_source_favourite
+=== RUN   TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id
+=== RUN   TestStableIdentityCandidateChanges/swap_the_preferred_source
+=== RUN   TestStableIdentityCandidateChanges/disable_backup_then_remove_primary
+=== RUN   TestStableIdentityCandidateChanges/re-enable_primary
+=== RUN   TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state
+--- PASS: TestStableIdentityCandidateChanges (0.14s)
+    --- PASS: TestStableIdentityCandidateChanges/single_source_favourite (0.03s)
+    --- PASS: TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/swap_the_preferred_source (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/disable_backup_then_remove_primary (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/re-enable_primary (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state (0.03s)
+=== RUN   TestStableIdentityKeepsVersionsApart
+--- PASS: TestStableIdentityKeepsVersionsApart (0.00s)
+=== RUN   TestStableIdentitySurvivesRestart
+--- PASS: TestStableIdentitySurvivesRestart (0.02s)
+=== RUN   TestLegacyFixtureReadAndResave
+--- PASS: TestLegacyFixtureReadAndResave (0.02s)
+=== RUN   TestLibraryIdentityMigration
+--- PASS: TestLibraryIdentityMigration (0.02s)
+=== RUN   TestRound2SyncColonKeyAndNormal
+--- PASS: TestRound2SyncColonKeyAndNormal (0.05s)
+=== RUN   TestRound2OverlongKeyBlocked
+--- PASS: TestRound2OverlongKeyBlocked (0.07s)
+=== RUN   TestRound2ExistingBadPendingQuarantined
+--- PASS: TestRound2ExistingBadPendingQuarantined (0.06s)
+=== RUN   TestRound2BlockedThenCancelAndRetry
+--- PASS: TestRound2BlockedThenCancelAndRetry (0.06s)
+=== RUN   TestRound2LostResponseRetry
+--- PASS: TestRound2LostResponseRetry (0.06s)
+=== RUN   TestRound2PagingCounts
+=== RUN   TestRound2PagingCounts/99
+=== RUN   TestRound2PagingCounts/100
+=== RUN   TestRound2PagingCounts/101
+=== RUN   TestRound2PagingCounts/201
+--- PASS: TestRound2PagingCounts (2.49s)
+    --- PASS: TestRound2PagingCounts/99 (0.42s)
+    --- PASS: TestRound2PagingCounts/100 (0.44s)
+    --- PASS: TestRound2PagingCounts/101 (0.45s)
+    --- PASS: TestRound2PagingCounts/201 (1.18s)
+=== RUN   TestRound2RevokedDeviceRefused
+--- PASS: TestRound2RevokedDeviceRefused (0.05s)
+=== RUN   TestRound2PendingSurvivesRestart
+--- PASS: TestRound2PendingSurvivesRestart (0.06s)
+=== RUN   TestRound2SecondDeviceReceivesLaterNormalSong
+--- PASS: TestRound2SecondDeviceReceivesLaterNormalSong (0.39s)
+=== RUN   TestRound2BoundaryKeyAcrossTransactAndSync
+--- PASS: TestRound2BoundaryKeyAcrossTransactAndSync (0.06s)
+=== RUN   TestTemporaryCoverURLClassification
+--- PASS: TestTemporaryCoverURLClassification (0.00s)
+=== RUN   TestPersistentTrackCoverReference
+--- PASS: TestPersistentTrackCoverReference (0.00s)
+=== RUN   TestCoverReferenceReresolvesAfterRestart
+--- PASS: TestCoverReferenceReresolvesAfterRestart (0.00s)
+=== RUN   TestCoverSignatureNotPersistedOrBackedUp
+--- PASS: TestCoverSignatureNotPersistedOrBackedUp (0.03s)
+=== RUN   TestCoverSignatureNotPersistedInHistorySession
+--- PASS: TestCoverSignatureNotPersistedInHistorySession (0.00s)
+=== RUN   TestListenLedgerKeepsNoCoverSignature
+--- PASS: TestListenLedgerKeepsNoCoverSignature (0.00s)
+=== RUN   TestStableIdentityCandidateChanges
+=== RUN   TestStableIdentityCandidateChanges/single_source_favourite
+=== RUN   TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id
+=== RUN   TestStableIdentityCandidateChanges/swap_the_preferred_source
+=== RUN   TestStableIdentityCandidateChanges/disable_backup_then_remove_primary
+=== RUN   TestStableIdentityCandidateChanges/re-enable_primary
+=== RUN   TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state
+--- PASS: TestStableIdentityCandidateChanges (0.13s)
+    --- PASS: TestStableIdentityCandidateChanges/single_source_favourite (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/swap_the_preferred_source (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/disable_backup_then_remove_primary (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/re-enable_primary (0.03s)
+    --- PASS: TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state (0.02s)
+=== RUN   TestStableIdentityKeepsVersionsApart
+--- PASS: TestStableIdentityKeepsVersionsApart (0.00s)
+=== RUN   TestStableIdentitySurvivesRestart
+--- PASS: TestStableIdentitySurvivesRestart (0.02s)
+=== RUN   TestLegacyFixtureReadAndResave
+--- PASS: TestLegacyFixtureReadAndResave (0.03s)
+=== RUN   TestLibraryIdentityMigration
+--- PASS: TestLibraryIdentityMigration (0.03s)
+=== RUN   TestRound2SyncColonKeyAndNormal
+--- PASS: TestRound2SyncColonKeyAndNormal (0.07s)
+=== RUN   TestRound2OverlongKeyBlocked
+--- PASS: TestRound2OverlongKeyBlocked (0.07s)
+=== RUN   TestRound2ExistingBadPendingQuarantined
+--- PASS: TestRound2ExistingBadPendingQuarantined (0.07s)
+=== RUN   TestRound2BlockedThenCancelAndRetry
+--- PASS: TestRound2BlockedThenCancelAndRetry (0.06s)
+=== RUN   TestRound2LostResponseRetry
+--- PASS: TestRound2LostResponseRetry (0.06s)
+=== RUN   TestRound2PagingCounts
+=== RUN   TestRound2PagingCounts/99
+=== RUN   TestRound2PagingCounts/100
+=== RUN   TestRound2PagingCounts/101
+=== RUN   TestRound2PagingCounts/201
+--- PASS: TestRound2PagingCounts (2.39s)
+    --- PASS: TestRound2PagingCounts/99 (0.46s)
+    --- PASS: TestRound2PagingCounts/100 (0.43s)
+    --- PASS: TestRound2PagingCounts/101 (0.45s)
+    --- PASS: TestRound2PagingCounts/201 (1.05s)
+=== RUN   TestRound2RevokedDeviceRefused
+--- PASS: TestRound2RevokedDeviceRefused (0.05s)
+=== RUN   TestRound2PendingSurvivesRestart
+--- PASS: TestRound2PendingSurvivesRestart (0.06s)
+=== RUN   TestRound2SecondDeviceReceivesLaterNormalSong
+--- PASS: TestRound2SecondDeviceReceivesLaterNormalSong (0.07s)
+=== RUN   TestRound2BoundaryKeyAcrossTransactAndSync
+--- PASS: TestRound2BoundaryKeyAcrossTransactAndSync (0.05s)
+=== RUN   TestTemporaryCoverURLClassification
+--- PASS: TestTemporaryCoverURLClassification (0.00s)
+=== RUN   TestPersistentTrackCoverReference
+--- PASS: TestPersistentTrackCoverReference (0.00s)
+=== RUN   TestCoverReferenceReresolvesAfterRestart
+--- PASS: TestCoverReferenceReresolvesAfterRestart (0.00s)
+=== RUN   TestCoverSignatureNotPersistedOrBackedUp
+--- PASS: TestCoverSignatureNotPersistedOrBackedUp (0.03s)
+=== RUN   TestCoverSignatureNotPersistedInHistorySession
+--- PASS: TestCoverSignatureNotPersistedInHistorySession (0.00s)
+=== RUN   TestListenLedgerKeepsNoCoverSignature
+--- PASS: TestListenLedgerKeepsNoCoverSignature (0.00s)
+=== RUN   TestStableIdentityCandidateChanges
+=== RUN   TestStableIdentityCandidateChanges/single_source_favourite
+=== RUN   TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id
+=== RUN   TestStableIdentityCandidateChanges/swap_the_preferred_source
+=== RUN   TestStableIdentityCandidateChanges/disable_backup_then_remove_primary
+=== RUN   TestStableIdentityCandidateChanges/re-enable_primary
+=== RUN   TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state
+--- PASS: TestStableIdentityCandidateChanges (0.13s)
+    --- PASS: TestStableIdentityCandidateChanges/single_source_favourite (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/add_second_candidate_with_smaller_id (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/swap_the_preferred_source (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/disable_backup_then_remove_primary (0.02s)
+    --- PASS: TestStableIdentityCandidateChanges/re-enable_primary (0.03s)
+    --- PASS: TestStableIdentityCandidateChanges/two_fast_clicks_return_to_the_original_state (0.02s)
+=== RUN   TestStableIdentityKeepsVersionsApart
+--- PASS: TestStableIdentityKeepsVersionsApart (0.00s)
+=== RUN   TestStableIdentitySurvivesRestart
+--- PASS: TestStableIdentitySurvivesRestart (0.02s)
+=== RUN   TestLegacyFixtureReadAndResave
+--- PASS: TestLegacyFixtureReadAndResave (0.03s)
+=== RUN   TestLibraryIdentityMigration
+--- PASS: TestLibraryIdentityMigration (0.03s)
+=== RUN   TestRound2SyncColonKeyAndNormal
+--- PASS: TestRound2SyncColonKeyAndNormal (0.06s)
+=== RUN   TestRound2OverlongKeyBlocked
+--- PASS: TestRound2OverlongKeyBlocked (0.06s)
+=== RUN   TestRound2ExistingBadPendingQuarantined
+--- PASS: TestRound2ExistingBadPendingQuarantined (0.06s)
+=== RUN   TestRound2BlockedThenCancelAndRetry
+--- PASS: TestRound2BlockedThenCancelAndRetry (0.06s)
+=== RUN   TestRound2LostResponseRetry
+--- PASS: TestRound2LostResponseRetry (0.05s)
+=== RUN   TestRound2PagingCounts
+=== RUN   TestRound2PagingCounts/99
+=== RUN   TestRound2PagingCounts/100
+=== RUN   TestRound2PagingCounts/101
+=== RUN   TestRound2PagingCounts/201
+--- PASS: TestRound2PagingCounts (2.63s)
+    --- PASS: TestRound2PagingCounts/99 (0.43s)
+    --- PASS: TestRound2PagingCounts/100 (0.44s)
+    --- PASS: TestRound2PagingCounts/101 (0.45s)
+    --- PASS: TestRound2PagingCounts/201 (1.31s)
+=== RUN   TestRound2RevokedDeviceRefused
+--- PASS: TestRound2RevokedDeviceRefused (0.05s)
+=== RUN   TestRound2PendingSurvivesRestart
+--- PASS: TestRound2PendingSurvivesRestart (0.06s)
+=== RUN   TestRound2SecondDeviceReceivesLaterNormalSong
+--- PASS: TestRound2SecondDeviceReceivesLaterNormalSong (0.06s)
+=== RUN   TestRound2BoundaryKeyAcrossTransactAndSync
+--- PASS: TestRound2BoundaryKeyAcrossTransactAndSync (0.05s)
+=== RUN   TestTemporaryCoverURLClassification
+--- PASS: TestTemporaryCoverURLClassification (0.00s)
+=== RUN   TestPersistentTrackCoverReference
+--- PASS: TestPersistentTrackCoverReference (0.00s)
+=== RUN   TestCoverReferenceReresolvesAfterRestart
+--- PASS: TestCoverReferenceReresolvesAfterRestart (0.00s)
+=== RUN   TestCoverSignatureNotPersistedOrBackedUp
+--- PASS: TestCoverSignatureNotPersistedOrBackedUp (0.03s)
+=== RUN   TestCoverSignatureNotPersistedInHistorySession
+--- PASS: TestCoverSignatureNotPersistedInHistorySession (0.00s)
+=== RUN   TestListenLedgerKeepsNoCoverSignature
+--- PASS: TestListenLedgerKeepsNoCoverSignature (0.00s)
+PASS
+ok  	github.com/Markio520/Cloudy-Music/internal/app	15.813s

@@ -1,0 +1,14 @@
+=== RUN   TestPackaged
+    packaged_test.go:145: isolated version 1.0.0
+    packaged_test.go:147: muted playback ms 262
+    packaged_test.go:163: isolated version 1.0.0
+    packaged_test.go:170: muted playback ms 261
+    packaged_test.go:180: isolated version 1.0.0
+    packaged_test.go:185: queue and favorite restored, direct requests 9
+--- PASS: TestPackaged (5.00s)
+PASS
+ok  	github.com/Markio520/Cloudy-Music/scripts/acceptance	6.504s
+=== RUN   TestHeadlessBinary
+--- PASS: TestHeadlessBinary (0.18s)
+PASS
+ok  	github.com/Markio520/Cloudy-Music/cmd/cloudyd	0.338s

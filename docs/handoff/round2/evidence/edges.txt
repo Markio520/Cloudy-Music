@@ -1,0 +1,120 @@
+=== RUN   TestEdgePlaylistRepair
+    codex_d5863ce_test.go:51: initial sync <nil>
+    codex_d5863ce_test.go:53: reported success for oversized name without a remote create
+    codex_d5863ce_test.go:60: server operation: add
+    codex_d5863ce_test.go:60: server operation: rename
+    codex_d5863ce_test.go:69: second device missing corrected list and song
+--- FAIL: TestEdgePlaylistRepair (0.08s)
+=== RUN   TestEdgeRename
+    codex_d5863ce_test.go:87: reported success for invalid rename
+    codex_d5863ce_test.go:92: local name was overwritten during sync, now original
+--- FAIL: TestEdgeRename (0.05s)
+=== RUN   TestEdgeRecent
+    codex_d5863ce_test.go:112: removed from likes but still blocked: 有 1 条本地记录无法同步，已保留在本地：来源内曲目键过长（最多 512 字节）
+--- FAIL: TestEdgeRecent (0.04s)
+=== RUN   TestEdgeMetadataRepair
+    codex_d5863ce_test.go:132: after correction: 有 1 条本地记录无法同步，已保留在本地：曲目元数据过长或时长无效, server has key=true
+--- FAIL: TestEdgeMetadataRepair (0.05s)
+=== RUN   TestEdgeLegacyServer
+    codex_d5863ce_test.go:163: sync 0 同步内容不合法: 来源键或元数据含控制字符 revision 0
+    codex_d5863ce_test.go:163: sync 1 同步内容不合法: 来源键或元数据含控制字符 revision 0
+    codex_d5863ce_test.go:166: legacy title blocked remote history: 0/2 received
+--- FAIL: TestEdgeLegacyServer (0.04s)
+=== RUN   TestEdgeLegacyCover
+    codex_d5863ce_test.go:183: active database still stores legacy cover signature
+    codex_d5863ce_test.go:198: pre-migration rollback contains original signature
+    codex_d5863ce_test.go:196: ordinary backup re-exported legacy signature
+--- FAIL: TestEdgeLegacyCover (0.04s)
+=== RUN   TestEdgeBorrowedCover
+    codex_d5863ce_test.go:242: borrowed cover worked before persistence but failed after: 封面不可用
+--- FAIL: TestEdgeBorrowedCover (0.00s)
+=== RUN   TestEdgeOrder
+    codex_extra_d5863ce_test.go:26: blocked row moved away from its neighbours
+--- FAIL: TestEdgeOrder (0.04s)
+=== RUN   TestEdgeTwoPrimaries
+    codex_extra_d5863ce_test.go:58: same recording, different primary: device likes A=2 B=2
+--- FAIL: TestEdgeTwoPrimaries (0.07s)
+=== RUN   TestEdgeCoverQuery
+    codex_extra_d5863ce_test.go:69: signed query persisted unchanged
+--- FAIL: TestEdgeCoverQuery (0.00s)
+=== RUN   TestEdgePlaylistRepair
+    codex_d5863ce_test.go:51: initial sync <nil>
+    codex_d5863ce_test.go:53: reported success for oversized name without a remote create
+    codex_d5863ce_test.go:60: server operation: add
+    codex_d5863ce_test.go:60: server operation: rename
+    codex_d5863ce_test.go:69: second device missing corrected list and song
+--- FAIL: TestEdgePlaylistRepair (0.07s)
+=== RUN   TestEdgeRename
+    codex_d5863ce_test.go:87: reported success for invalid rename
+    codex_d5863ce_test.go:92: local name was overwritten during sync, now original
+--- FAIL: TestEdgeRename (0.04s)
+=== RUN   TestEdgeRecent
+    codex_d5863ce_test.go:112: removed from likes but still blocked: 有 1 条本地记录无法同步，已保留在本地：来源内曲目键过长（最多 512 字节）
+--- FAIL: TestEdgeRecent (0.04s)
+=== RUN   TestEdgeMetadataRepair
+    codex_d5863ce_test.go:132: after correction: 有 1 条本地记录无法同步，已保留在本地：曲目元数据过长或时长无效, server has key=true
+--- FAIL: TestEdgeMetadataRepair (0.05s)
+=== RUN   TestEdgeLegacyServer
+    codex_d5863ce_test.go:163: sync 0 同步内容不合法: 来源键或元数据含控制字符 revision 0
+    codex_d5863ce_test.go:163: sync 1 同步内容不合法: 来源键或元数据含控制字符 revision 0
+    codex_d5863ce_test.go:166: legacy title blocked remote history: 0/2 received
+--- FAIL: TestEdgeLegacyServer (0.05s)
+=== RUN   TestEdgeLegacyCover
+    codex_d5863ce_test.go:183: active database still stores legacy cover signature
+    codex_d5863ce_test.go:198: pre-migration rollback contains original signature
+    codex_d5863ce_test.go:196: ordinary backup re-exported legacy signature
+--- FAIL: TestEdgeLegacyCover (0.03s)
+=== RUN   TestEdgeBorrowedCover
+    codex_d5863ce_test.go:242: borrowed cover worked before persistence but failed after: 封面不可用
+--- FAIL: TestEdgeBorrowedCover (0.00s)
+=== RUN   TestEdgeOrder
+    codex_extra_d5863ce_test.go:26: blocked row moved away from its neighbours
+--- FAIL: TestEdgeOrder (0.04s)
+=== RUN   TestEdgeTwoPrimaries
+    codex_extra_d5863ce_test.go:58: same recording, different primary: device likes A=2 B=2
+--- FAIL: TestEdgeTwoPrimaries (0.08s)
+=== RUN   TestEdgeCoverQuery
+    codex_extra_d5863ce_test.go:69: signed query persisted unchanged
+--- FAIL: TestEdgeCoverQuery (0.00s)
+=== RUN   TestEdgePlaylistRepair
+    codex_d5863ce_test.go:51: initial sync <nil>
+    codex_d5863ce_test.go:53: reported success for oversized name without a remote create
+    codex_d5863ce_test.go:60: server operation: add
+    codex_d5863ce_test.go:60: server operation: rename
+    codex_d5863ce_test.go:69: second device missing corrected list and song
+--- FAIL: TestEdgePlaylistRepair (0.07s)
+=== RUN   TestEdgeRename
+    codex_d5863ce_test.go:87: reported success for invalid rename
+    codex_d5863ce_test.go:92: local name was overwritten during sync, now original
+--- FAIL: TestEdgeRename (0.05s)
+=== RUN   TestEdgeRecent
+    codex_d5863ce_test.go:112: removed from likes but still blocked: 有 1 条本地记录无法同步，已保留在本地：来源内曲目键过长（最多 512 字节）
+--- FAIL: TestEdgeRecent (0.05s)
+=== RUN   TestEdgeMetadataRepair
+    codex_d5863ce_test.go:132: after correction: 有 1 条本地记录无法同步，已保留在本地：曲目元数据过长或时长无效, server has key=true
+--- FAIL: TestEdgeMetadataRepair (0.05s)
+=== RUN   TestEdgeLegacyServer
+    codex_d5863ce_test.go:163: sync 0 同步内容不合法: 来源键或元数据含控制字符 revision 0
+    codex_d5863ce_test.go:163: sync 1 同步内容不合法: 来源键或元数据含控制字符 revision 0
+    codex_d5863ce_test.go:166: legacy title blocked remote history: 0/2 received
+--- FAIL: TestEdgeLegacyServer (0.04s)
+=== RUN   TestEdgeLegacyCover
+    codex_d5863ce_test.go:183: active database still stores legacy cover signature
+    codex_d5863ce_test.go:198: pre-migration rollback contains original signature
+    codex_d5863ce_test.go:196: ordinary backup re-exported legacy signature
+--- FAIL: TestEdgeLegacyCover (0.02s)
+=== RUN   TestEdgeBorrowedCover
+    codex_d5863ce_test.go:242: borrowed cover worked before persistence but failed after: 封面不可用
+--- FAIL: TestEdgeBorrowedCover (0.00s)
+=== RUN   TestEdgeOrder
+    codex_extra_d5863ce_test.go:26: blocked row moved away from its neighbours
+--- FAIL: TestEdgeOrder (0.04s)
+=== RUN   TestEdgeTwoPrimaries
+    codex_extra_d5863ce_test.go:58: same recording, different primary: device likes A=2 B=2
+--- FAIL: TestEdgeTwoPrimaries (0.06s)
+=== RUN   TestEdgeCoverQuery
+    codex_extra_d5863ce_test.go:69: signed query persisted unchanged
+--- FAIL: TestEdgeCoverQuery (0.00s)
+FAIL
+FAIL	github.com/Markio520/Cloudy-Music/internal/app	1.387s
+FAIL
