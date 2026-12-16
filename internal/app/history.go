@@ -111,7 +111,7 @@ var (
 
 // saveHistory writes the songs played, off the main thread.
 func (a *app) saveHistory() {
-	b, err := json.Marshal(a.recent.played)
+	b, err := json.Marshal(persistentPlayed(a.recent.played))
 	if err != nil {
 		return
 	}

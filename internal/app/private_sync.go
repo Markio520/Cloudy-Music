@@ -246,7 +246,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 			if !ok {
 				t = model.Track{ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key, Name: s.Title, Duration: s.Duration, Album: model.Album{Name: s.Album}, Artists: []model.Artist{{Name: s.Artist}}, Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source}
 			}
-			raw, err := json.Marshal(t)
+			raw, err := json.Marshal(persistentTrack(t))
 			if err != nil {
 				return nil, err
 			}

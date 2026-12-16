@@ -48,6 +48,7 @@ func (a *app) saveSession() {
 		return
 	}
 	snapshot := playbackSession{Session: s}
+	snapshot.Session.Queue = persistentTracks(s.Queue)
 	if r := &a.resume; s.Radio == "" && r.from > 0 && r.gen == a.pl.RadioGeneration() {
 		snapshot.Playlist = &resumeSource{ID: r.from, Songs: r.songs}
 	}

@@ -147,7 +147,7 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 					continue
 				}
 			}
-			b, err := json.Marshal(t)
+			b, err := json.Marshal(persistentTrack(t))
 			if err != nil {
 				return nil, err
 			}

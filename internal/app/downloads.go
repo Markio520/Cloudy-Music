@@ -422,7 +422,7 @@ func pathWithin(dir, path string) bool {
 
 // saveDownloads keeps the index, and says whether it could.
 func (a *app) saveDownloads() error {
-	return a.downloadStore().Save(a.dl.items)
+	return a.downloadStore().Save(persistentDownloadItems(a.dl.items))
 }
 
 // downloadTracks are the downloaded songs as the player queues them: each

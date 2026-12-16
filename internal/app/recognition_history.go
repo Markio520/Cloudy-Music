@@ -86,7 +86,7 @@ var (
 
 // saveRecognized writes the songs recognized, off the main thread.
 func (a *app) saveRecognized() {
-	b, err := json.Marshal(a.recognized.songs)
+	b, err := json.Marshal(persistentPlayed(a.recognized.songs))
 	if err != nil {
 		return
 	}

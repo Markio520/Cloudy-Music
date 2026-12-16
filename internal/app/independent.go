@@ -35,6 +35,19 @@ func disableImplicitNetwork() { http.DefaultTransport = offlineTransport{} }
 // Images use the configured origin unchanged, including any URL signature.
 // Check the dimensions before giving bytes to the image cache and GPU.
 func (a *app) fetchIndependentCover(raw string, limit int64) ([]byte, error) {
+	if ref, ok := model.DecodeCoverRef(raw); ok {
+		m := a.pl.CustomSources.Load()
+		if m == nil {
+			return nil, errors.New("未启用此封面来源")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		fresh, err := m.CoverFor(ctx, ref.SourceID, ref.SourceKey, ref.Title, ref.Artist)
+		if err != nil {
+			return nil, errors.New("封面不可用")
+		}
+		raw = fresh
+	}
 	if !a.pl.CustomSources.Load().AllowsURL(raw) {
 		return nil, errors.New("未启用此封面来源")
 	}

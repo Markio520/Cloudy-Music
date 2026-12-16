@@ -202,9 +202,9 @@ func (a *app) downloadQueuePath() string {
 func (a *app) saveDownloadQueue() {
 	var failed []failedDownload
 	for _, f := range a.dl.queue.failed {
-		failed = append(failed, failedDownload{f.item, f.reason})
+		failed = append(failed, failedDownload{persistentTrack(f.item), f.reason})
 	}
-	saveQueueFile(a.downloadQueuePath(), a.dl.queue.kept(), failed)
+	saveQueueFile(a.downloadQueuePath(), persistentTracks(a.dl.queue.kept()), failed)
 }
 
 // restoreDownloadQueue picks the queue up where the app left it, once the
