@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // 听歌周报: the listener's weeks, Sunday to Saturday by NetEase's (Beijing's)
@@ -175,7 +175,7 @@ func (a *app) weekSheet(c *ui.Context, back bool) {
 
 // weekTop is the week's first three songs, their covers numbered, each
 // playing the week's songs from it.
-func (a *app) weekTop(c *ui.Context, r *weekReport, tracks []netease.Track, ours bool) {
+func (a *app) weekTop(c *ui.Context, r *weekReport, tracks []model.Track, ours bool) {
 	cur := a.pl.Current()
 	playing := a.pl.Playing()
 	ui.Row(c.Key("top")).Gap(14).Shrink(0).AlignItems(ui.Start).Children(func() {
@@ -245,7 +245,7 @@ func weekBars(c *ui.Context, days [7]int, today int) {
 
 // weekMosaic is the week's first four covers, two by two, where the page
 // is narrow.
-func (a *app) weekMosaic(c *ui.Context, tracks []netease.Track, hovered bool, size float32) {
+func (a *app) weekMosaic(c *ui.Context, tracks []model.Track, hovered bool, size float32) {
 	box := ui.Box(c.Key("mosaic")).Size(size, size).Shrink(0).Radius(14).ClipY().Shadow(0, 10, 24, -6, ui.RGBA(0, 0, 0, 0.45)).Margin(0, 12, 0, 0)
 	pose := ui.Pose{}
 	if hovered {
@@ -388,7 +388,7 @@ func (a *app) weekNote(c *ui.Context, text string) {
 
 // weekPlayButtons are the buttons that play the week's songs, in order or
 // shuffled.
-func (a *app) weekPlayButtons(c *ui.Context, tracks []netease.Track) {
+func (a *app) weekPlayButtons(c *ui.Context, tracks []model.Track) {
 	p := a.pal
 	ui.Row(c.Key("buttons")).Gap(10).Wrap().Margin(0, 0, 18, 0).Children(func() {
 		if pillButton(c.Key("play"), iconPlay, "播放全部", p.accent, p.onAccent).Clicked() {
@@ -534,7 +534,7 @@ func (a *app) weekStrip(c *ui.Context, weeks []time.Time, pick time.Time) {
 
 // weekPicker is the week shown, the buttons to the ones beside it, and
 // what can be done with it.
-func (a *app) weekPicker(c *ui.Context, weeks []time.Time, pick time.Time, r *weekReport, tracks []netease.Track) {
+func (a *app) weekPicker(c *ui.Context, weeks []time.Time, pick time.Time, r *weekReport, tracks []model.Track) {
 	at := 0
 	for i, w := range weeks {
 		if w.Equal(pick) {
@@ -755,7 +755,7 @@ func weekChip(c *ui.Context, p palette, text string) {
 
 // weekRanks is the week's first ten songs as bars as long as they were
 // played, each playing the week from it; its singers and its albums.
-func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []netease.Track) {
+func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []model.Track) {
 	p := a.pal
 	a.weekSection(c, "最常听的歌", "次数 · 听了多久")
 	top := max(1, r.songs[0].Plays)
@@ -928,7 +928,7 @@ func (a *app) weekFact(c *ui.Context, key string, icon *ui.SVG, label, value, no
 func (a *app) allListenPage(c *ui.Context, now time.Time) {
 	l := a.ledger()
 	a.loadAllListening()
-	tracks := make([]netease.Track, len(l.all))
+	tracks := make([]model.Track, len(l.all))
 	for i := range l.all {
 		tracks[i] = l.all[i].Track
 	}
@@ -1072,7 +1072,7 @@ func (a *app) allCalendar(c *ui.Context, days map[int64]int, since int64, now ti
 
 // allRanks is NetEase's all-time first eight as bars, and the singers its
 // hundred add up to.
-func (a *app) allRanks(c *ui.Context, l *listenState, tracks []netease.Track) {
+func (a *app) allRanks(c *ui.Context, l *listenState, tracks []model.Track) {
 	p := a.pal
 	if len(l.all) == 0 {
 		if l.allLoading {
