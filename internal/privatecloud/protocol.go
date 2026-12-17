@@ -56,7 +56,7 @@ func (c Change) Validate() error {
 		return fmt.Errorf("歌单 ID 无效")
 	}
 	if len(c.Name) > 1024 {
-		return fmt.Errorf("歌单名称过长")
+		return fmt.Errorf("歌单名称过长（最多 1024 字节），请改短")
 	}
 	switch c.Kind {
 	case "create", "rename":
@@ -101,6 +101,59 @@ func (c Change) Validate() error {
 func ValidateChange(c Change) error { return c.Validate() }
 
 func (c Change) valid() bool { return c.Validate() == nil }
+
+// replayChange makes a change read from existing server history readable by
+// the strict new-write validation. Only plain presentation metadata (title,
+// artist, album) may contain the newline or tab characters allowed by an old
+// server: they become a space. Operation id, kind, playlist id, source key,
+// duration and order are never changed.
+func replayChange(c Change) (Change, bool) {
+	if c.Validate() == nil {
+		return c, true
+	}
+	if c.Kind != "add" && c.Kind != "remove" {
+		return c, false
+	}
+	clean := func(v string) (string, bool) {
+		changed := false
+		for _, r := range v {
+			switch r {
+			case '\n', '\r', '\t':
+				changed = true
+			default:
+				if unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) {
+					return "", false
+				}
+			}
+		}
+		if !changed {
+			return v, true
+		}
+		return strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\r' || r == '\t' {
+				return ' '
+			}
+			return r
+		}, v), true
+	}
+	title, ok := clean(c.Song.Title)
+	if !ok {
+		return c, false
+	}
+	artist, ok := clean(c.Song.Artist)
+	if !ok {
+		return c, false
+	}
+	album, ok := clean(c.Song.Album)
+	if !ok {
+		return c, false
+	}
+	c.Song.Title, c.Song.Artist, c.Song.Album = title, artist, album
+	if c.Validate() != nil {
+		return c, false
+	}
+	return c, true
+}
 
 // 授权与数据错误分开报告，客户端可据此显示不同的提示并决定是否重试。
 var (
@@ -165,9 +218,14 @@ func (d Device) Exchange(ctx context.Context, in Batch) (Batch, error) {
 	if out.After < in.After || int64(len(out.Changes)) != out.After-in.After {
 		return Batch{}, errors.New("同步版本有误")
 	}
-	for _, op := range out.Changes {
+	for i := range out.Changes {
+		op := out.Changes[i]
 		if err := op.Validate(); err != nil {
-			return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
+			fixed, ok := replayChange(op)
+			if !ok {
+				return Batch{}, fmt.Errorf("%w: 第 %d 条历史同步记录无法读取: %v", ErrInvalidChange, i+1, err)
+			}
+			out.Changes[i] = fixed
 		}
 	}
 	return out, nil
