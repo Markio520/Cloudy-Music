@@ -20,6 +20,9 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 	all, stop := context.WithTimeout(ctx, m.total)
 	defer stop()
 	for _, s := range m.sources {
+		if !supports(s, CapSearch|CapDownload|CapResolve) {
+			continue
+		}
 		if t.PinnedSource != "" && s.ID() != t.PinnedSource || t.PinnedSource == "" && m.disableFailover && t.SourceID != s.ID() {
 			continue
 		}
@@ -35,7 +38,7 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 						if tr.Key == "" && tr.ID > 0 {
 							tr.Key = strconv.FormatInt(tr.ID, 10)
 						}
-						if tr.Key == c.Key && tr.Downloadable && normalized(tr.Title) == normalized(t.Title) {
+						if !tr.Preview && tr.Key == c.Key && tr.Downloadable && normalized(tr.Title) == normalized(t.Title) {
 							c.Codec, c.Bitrate, c.Attribution = tr.Codec, tr.Bitrate, tr.Attribution
 							t.Candidates = append(t.Candidates, c)
 							break

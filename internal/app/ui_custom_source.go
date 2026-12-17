@@ -92,42 +92,41 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 	})
 	a.packRows(k)
 	k.group("音质与切换", func() {
-		k.row("首选音质", "优先尝试对应音质；设为非“仅无损”时不会默认拒绝低码率可播音频", func() {
-			mode := 1
-			if cfg.MinKbps == 0 {
-				mode = 0
-			} else if cfg.PreferLossy {
-				mode = 2
-			}
-			if k.pick("source-quality", "首选音质", &mode, "仅无损", "无损优先", "有损优先") {
-				cfg.PreferLossy = mode == 2
-				if mode == 0 {
-					cfg.MinKbps = 0
-				} else if cfg.MinKbps == 0 {
-					cfg.MinKbps = 1
-				}
-				a.saveSources(cfg)
-			}
-		})
-		if cfg.MinKbps > 0 {
-			k.row("码率档位", "默认不限码率（不拒绝可播音频）；选择具体档位后仅播放不低于该码率的音频", func() {
-				rates := []int{1, 64, 128, 192, 256, 320}
-				labels := []string{"不限（默认）", "64k+", "128k+", "192k+", "256k+", "320k"}
-				cur := labels[0]
-				for idx, r := range rates {
-					if cfg.MinKbps == r {
-						cur = labels[idx]
-						break
-					}
-				}
-				k.choose("source-kbps", "码率档位", cur, labels, func(i int) {
-					cfg.MinKbps = rates[i]
-					a.saveSources(cfg)
-				})
-			})
+		if cfg.MinKbps == 0 {
+			cfg.MinKbps = 1
+			cfg.StrictLossless = true
 		}
-		toggle("source-hires", "优先 Hi-Res", "优先向服务请求高解析度音频，最低仍为无损音质", &cfg.PreferHiRes, false)
-		k.row("自动切换音源", "原音源连接失败或音质不达标时，按列表顺序尝试其他已启用的音源", func() {
+		toggle("source-strict", "仅无损", "只接受经检查的 FLAC 和 WAV，保留其他音质偏好", &cfg.StrictLossless, false)
+		if !cfg.StrictLossless {
+			k.row("首选音质", "优先尝试对应音质，不改变最低码率", func() {
+				mode := 0
+				if cfg.PreferLossy {
+					mode = 1
+				}
+				if k.pick("source-quality", "首选音质", &mode, "无损优先", "有损优先") {
+					cfg.PreferLossy = mode == 1
+					a.saveSources(cfg)
+				}
+			})
+			floor := func(key, label string, value *int) {
+				k.row(label, "不限时保留兼容性。设定下限后跳过低于该档或无法确定码率的音频", func() {
+					rates := []int{1, 64, 128, 192, 256, 320}
+					labels := []string{"不限", "64 kbps", "128 kbps", "192 kbps", "256 kbps", "320 kbps"}
+					cur := labels[0]
+					for i, v := range rates {
+						if *value == v {
+							cur = labels[i]
+						}
+					}
+					k.choose(key, label, cur, labels, func(i int) { *value = rates[i]; a.saveSources(cfg) })
+				})
+			}
+			floor("source-kbps", "MP3 最低码率", &cfg.MinKbps)
+			floor("source-aac", "AAC 最低码率", &cfg.MinAACKbps)
+			toggle("source-unknown", "跳过未知码率", "即使未设下限也跳过无法确定码率的有损音频", &cfg.RejectUnknown, false)
+		}
+		toggle("source-hires", "优先 Hi-Res", "优先向服务请求高解析度音频", &cfg.PreferHiRes, false)
+		k.row("自动切换音源", "原音源连接失败或音质不达标时，按音质偏好尝试匹配的来源，共最多八次。指定来源时不切换", func() {
 			on := !cfg.DisableFailover
 			if settingSwitch(k.context().Key("source-failover"), &on).Label("自动切换音源开关").Disabled(s.saving).Changed() {
 				cfg.DisableFailover = !on
@@ -211,7 +210,17 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 	if u, err := url.Parse(source.Endpoint); err == nil {
 		host = u.Host
 	}
-	k.rowOf(settingRow{label: label, desc: state, keep: true, tip: strings.TrimSpace(source.Name + "\n" + host + "\n点击右侧菜单可编辑、测试和排序")}, func() {
+	caps := customsource.Describe(source).Capabilities
+	var names []string
+	for _, item := range []struct {
+		cap  customsource.Capability
+		name string
+	}{{customsource.CapSearch, "搜索"}, {customsource.CapResolve, "解析"}, {customsource.CapCover, "封面"}, {customsource.CapLyrics, "歌词"}, {customsource.CapDownload, "下载"}} {
+		if caps&item.cap != 0 {
+			names = append(names, item.name)
+		}
+	}
+	k.rowOf(settingRow{label: label, desc: state, keep: true, tip: strings.TrimSpace(source.Name + "\n" + host + "\n" + strings.Join(names, " · ") + "\n点击右侧菜单可编辑、测试和排序")}, func() {
 		k.menu(fmt.Sprintf("source-%d", i), fmt.Sprintf("管理%d. %s", i+1, source.Name), "管理", actions, func(choice int) {
 			if s.saving {
 				return

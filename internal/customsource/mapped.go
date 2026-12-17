@@ -100,7 +100,7 @@ func newMapped(spec SourceConfig) (Source, error) {
 		if search && (r.Fields["id"] == "" || r.Fields["title"] == "") || !search && r.Fields["url"] == "" {
 			return nil, errors.New("expected mapped id, title and playback url")
 		}
-		allowed := " id title artists album durationMs coverUrl lyrics downloadable codec bitrate attribution preview "
+		allowed := " id title artists album durationMs coverUrl lyrics downloadable codec bitrate attribution preview original "
 		if !search {
 			allowed = " url format size durationMs downloadable preview "
 		}
@@ -256,7 +256,7 @@ func (s *mappedSource) Search(ctx context.Context, query string) ([]Track, error
 		}
 		field := r.fields(item)
 		t := Track{
-			SourceID: s.ID(), Key: mappedString(field("id")), Title: mappedString(field("title")),
+			Original: field("original") == true, SourceID: s.ID(), Key: mappedString(field("id")), Title: mappedString(field("title")),
 			Album: mappedString(field("album")), DurationMS: mappedInt(field("durationMs")),
 			Codec: strings.ToLower(mappedString(field("codec"))), Bitrate: int(mappedInt(field("bitrate"))),
 			Lyrics: mappedString(field("lyrics")), Attribution: mappedString(field("attribution")),

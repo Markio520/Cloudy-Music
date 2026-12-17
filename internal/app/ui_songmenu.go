@@ -140,10 +140,13 @@ func (a *app) independentQualityAction() menuAction {
 		{"标准（128k）", "128k", 128, true, false},
 		{"流畅（64k）", "64k", 64, true, false},
 	}
-	note := "不限"
+	note := "自定义"
 	levels := make([]menuAction, 0, len(tiers))
 	for _, t := range tiers {
-		on := cfg.MinKbps == t.minKbps && (t.minKbps == 0 || t.minKbps == 1 || cfg.PreferLossy == t.preferLossy)
+		on := cfg.MinKbps == t.minKbps && !cfg.StrictLossless && cfg.PreferLossy == t.preferLossy && max(1, cfg.MinAACKbps) == t.minKbps && !cfg.RejectUnknown
+		if t.minKbps == 0 {
+			on = cfg.MinKbps == 0 || cfg.StrictLossless
+		}
 		if on {
 			note = t.short
 		}
@@ -152,7 +155,11 @@ func (a *app) independentQualityAction() menuAction {
 			checked: on,
 			do: func() {
 				next := a.sources.config
-				next.MinKbps = t.minKbps
+				next.StrictLossless = t.minKbps == 0
+				if !next.StrictLossless {
+					next.MinKbps, next.MinAACKbps = t.minKbps, t.minKbps
+					next.RejectUnknown = false
+				}
 				next.PreferLossy = t.preferLossy
 				next.PreferHiRes = t.preferHiRes
 				a.saveSources(next)

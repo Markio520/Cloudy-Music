@@ -17,7 +17,8 @@ type Candidate struct {
 
 // Track.Key is stable within its source. The manager assigns a queue ID.
 type Track struct {
-	Original     bool        `json:"-"`
+	Preview      bool        `json:"preview,omitempty"`
+	Original     bool        `json:"original,omitempty"`
 	Key          string      `json:"key,omitempty"`
 	Codec        string      `json:"codec,omitempty"`
 	Bitrate      int         `json:"bitrate,omitempty"`
@@ -43,7 +44,10 @@ type Track struct {
 // Result describes a candidate. The player checks the audio itself before
 // accepting it. URLs can carry signatures and must never go in logs.
 type Result struct {
+	Preview       bool         `json:"preview,omitempty"`
 	Client        *http.Client `json:"-"`
+	MinAACKbps    int          `json:"-"`
+	RejectUnknown bool         `json:"-"`
 	MinKbps       int          `json:"-"`
 	MinDurationMS int64        `json:"-"`
 	SourceName    string       `json:"-"`

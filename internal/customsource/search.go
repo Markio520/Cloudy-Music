@@ -31,7 +31,7 @@ func (s *httpSource) Search(ctx context.Context, query string) ([]Track, error) 
 	var tracks []Track
 	for _, tr := range response.Tracks {
 		tr.Title = strings.TrimSpace(tr.Title)
-		if tr.ID <= 0 || tr.Title == "" || tr.DurationMS < 0 || tr.DurationMS > 24*60*60*1000 {
+		if tr.Preview || tr.ID <= 0 || tr.Title == "" || tr.DurationMS < 0 || tr.DurationMS > 24*60*60*1000 {
 			continue
 		}
 		if tr.CoverURL != "" && s.sameOrigin(tr.CoverURL) == nil {
@@ -61,9 +61,6 @@ func matching(a, b Track) bool {
 	if a.SourceID == b.SourceID {
 		return false
 	}
-	if strings.Contains(a.Key, "|") && a.Key == b.Key {
-		return true
-	}
 	if len(a.Artists) == 0 || len(b.Artists) == 0 {
 		return false
 	}
@@ -84,14 +81,24 @@ func (m *Manager) merge(replies [][]Track) []Track {
 	titles := map[string][]int{}
 	for i, tracks := range replies {
 		for _, t := range tracks {
-			t.SourceID = m.sources[i].ID()
+			src := m.sources[i]
+			if t.Preview || !supports(src, CapSearch) {
+				continue
+			}
+			if !supports(src, CapCover) {
+				t.CoverURL = ""
+			}
+			if !supports(src, CapLyrics) {
+				t.Lyrics = ""
+			}
+			if !supports(src, CapDownload) {
+				t.Downloadable = false
+			}
+			t.SourceID = src.ID()
 			if t.Key == "" && t.ID > 0 {
 				t.Key = strconv.FormatInt(t.ID, 10)
 			}
 			if t.Key == "" || t.Title == "" || strings.Contains(t.Key, "://") || strings.ContainsAny(t.Key, "\x00") {
-				continue
-			}
-			if strings.EqualFold(t.Codec, "mp3") && (m.minKbps == 0 || t.Bitrate > 0 && t.Bitrate < m.minKbps) {
 				continue
 			}
 			ref := [2]string{t.SourceID, t.Key}
@@ -153,13 +160,26 @@ func (m *Manager) merge(replies [][]Track) []Track {
 }
 
 func (m *Manager) Search(ctx context.Context, q string) ([]Track, error) {
+	if m == nil {
+		return nil, errors.New("no enabled sources")
+	}
+	gen := m.beginSearch()
 	tracks, err := m.SearchProgress(ctx, q, nil)
 	if m != nil && err == nil {
 		m.mu.Lock()
-		m.recent = tracks
+		if gen == m.searchGen {
+			m.recent = tracks
+		}
 		m.mu.Unlock()
 	}
 	return tracks, err
+}
+
+func (m *Manager) beginSearch() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.searchGen++
+	return m.searchGen
 }
 
 // Recent finds a global ID without sending an internal hash to a remote API.
@@ -226,8 +246,14 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 	}
 	ch := make(chan reply, len(m.sources))
 	jobs := make(chan int, len(m.sources))
-	for i := range m.sources {
-		jobs <- i
+	for i, s := range m.sources {
+		if supports(s, CapSearch) {
+			jobs <- i
+		}
+	}
+	count := len(jobs)
+	if count == 0 {
+		return nil, errors.New("no searchable sources")
 	}
 	close(jobs)
 	for range min(4, len(m.sources)) {
@@ -254,7 +280,7 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 	replies := make([][]Track, len(m.sources))
 	var last error
 	var ok bool
-	for range m.sources {
+	for range count {
 		select {
 		case <-all.Done():
 			if ctx.Err() != nil {

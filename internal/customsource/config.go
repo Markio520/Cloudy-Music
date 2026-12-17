@@ -14,6 +14,9 @@ import (
 
 // Config is the editable, versioned JSON document shared by Cloudy and the checker.
 type Config struct {
+	StrictLossless  bool           `json:"strictLossless,omitempty"`
+	MinAACKbps      int            `json:"minAacKbps,omitempty"`
+	RejectUnknown   bool           `json:"rejectUnknownBitrate,omitempty"`
 	MinKbps         int            `json:"minKbps,omitempty"`
 	PreferLossy     bool           `json:"preferLossy,omitempty"`
 	Version         int            `json:"version"`
@@ -89,6 +92,11 @@ func Parse(b []byte) (Config, error) {
 }
 
 func (cfg Config) checkOptions() error {
+	switch cfg.MinAACKbps {
+	case 0, 1, 64, 128, 192, 256, 320:
+	default:
+		return errors.New("invalid minimum AAC bitrate")
+	}
 	switch cfg.MinKbps {
 	case 0, 1, 64, 128, 192, 256, 320:
 	default:
@@ -118,11 +126,14 @@ func New(cfg Config, logf func(string, ...any)) (*Manager, error) {
 		cfg.TotalTimeoutMS = DefaultConfig().TotalTimeoutMS
 	}
 	m := &Manager{
-		minKbps: cfg.MinKbps, preferLossy: cfg.PreferLossy, limits: make(map[string]time.Duration),
+		minKbps: cfg.MinKbps, minAACKbps: cfg.MinAACKbps, rejectUnknown: cfg.RejectUnknown, preferLossy: cfg.PreferLossy, limits: make(map[string]time.Duration),
 		timeout:         time.Duration(cfg.TimeoutMS) * time.Millisecond,
 		total:           time.Duration(cfg.TotalTimeoutMS) * time.Millisecond,
 		preferHiRes:     cfg.PreferHiRes,
 		disableFailover: cfg.DisableFailover,
+	}
+	if cfg.StrictLossless {
+		m.minKbps = 0
 	}
 	if cfg.LogEnabled {
 		m.logf = logf

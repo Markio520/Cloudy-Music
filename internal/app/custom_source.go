@@ -104,7 +104,7 @@ func (a *app) reloadSources() {
 func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
 	s := &a.sources
 	s.stopTest()
-	changed := cfg.MinKbps != s.config.MinKbps || cfg.PreferLossy != s.config.PreferLossy || s.config.Version == 0 || cfg.Enabled != s.config.Enabled ||
+	changed := cfg.MinAACKbps != s.config.MinAACKbps || cfg.StrictLossless != s.config.StrictLossless || cfg.RejectUnknown != s.config.RejectUnknown || cfg.MinKbps != s.config.MinKbps || cfg.PreferLossy != s.config.PreferLossy || s.config.Version == 0 || cfg.Enabled != s.config.Enabled ||
 		cfg.PreferHiRes != s.config.PreferHiRes || cfg.DisableFailover != s.config.DisableFailover ||
 		!slices.Equal(cfg.Sources, s.config.Sources)
 	s.config = cfg

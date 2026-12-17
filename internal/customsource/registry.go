@@ -175,7 +175,7 @@ func (m *Manager) score(c Candidate) int {
 		}
 		return 1000
 	case "mp3", "aac", "opus":
-		return max(2, c.Bitrate)
+		return min(999, max(2, c.Bitrate))
 	}
 	return 0
 }

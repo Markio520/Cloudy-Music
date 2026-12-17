@@ -336,6 +336,30 @@ func (s *mfStream) readFormat() error {
 	return nil
 }
 
+// Read the encoded audio stream, never the PCM output format or total file
+// size (which includes tags, artwork and potentially other tracks).
+func (s *mfStream) aacBitrate() (int, bool) {
+	var mt *comObject
+	if hr := s.reader.call(5, mfFirstAudioStream, 0, uintptr(unsafe.Pointer(&mt))); failed(hr) || mt == nil {
+		return 0, false
+	}
+	defer mt.release()
+	var subtype guid
+	if failed(mt.call(10, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&subtype)))) {
+		return 0, false
+	}
+	// MFAudioFormat_AAC and MFAudioFormat_ADTS.
+	if subtype.d1 != 0x1610 && subtype.d1 != 0x1600 {
+		return 0, false
+	}
+	avg := guid{0x1aab75c8, 0xcfef, 0x451c, [8]byte{0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31}}
+	var bytesPerSecond uint32
+	if failed(mt.call(7, uintptr(unsafe.Pointer(&avg)), uintptr(unsafe.Pointer(&bytesPerSecond)))) {
+		return 0, true
+	}
+	return int(bytesPerSecond / 125), true
+}
+
 func (s *mfStream) SampleRate() int { return s.rate }
 func (s *mfStream) Channels() int   { return 2 }
 

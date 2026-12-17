@@ -17,7 +17,7 @@ func (m *Manager) CoverFor(ctx context.Context, sourceID, key, title, artist str
 		return "", errors.New("no cover source")
 	}
 	for _, s := range m.sources {
-		if s.ID() != sourceID || !m.available(sourceID) {
+		if !supports(s, CapCover|CapSearch) || s.ID() != sourceID || !m.available(sourceID) {
 			continue
 		}
 		queries := []string{strings.TrimSpace(title + " " + artist), strings.TrimSpace(title)}

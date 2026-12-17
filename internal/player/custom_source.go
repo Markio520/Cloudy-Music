@@ -88,7 +88,7 @@ func ProbeSourceAudio(ctx context.Context, r customsource.Result) (int64, error)
 	defer dl.Close()
 	stop := context.AfterFunc(ctx, dl.cancel)
 	defer stop()
-	_, s, err := openSourceAudioWithMinDur(dl, r.DurationMS, r.MinKbps, r.MinDurationMS)
+	_, s, err := openCandidate(dl, r.DurationMS, r)
 	if err != nil {
 		return 0, err
 	}
@@ -115,7 +115,14 @@ func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.T
 		dl := startDownloadWithClient(result.URL, result.Size, part, nil, nil, client)
 		stop := context.AfterFunc(attempt, dl.cancel)
 		var err error
-		info, s, err = openSourceAudioWithMinDur(dl, cmp.Or(result.DurationMS, q.DurationMS), result.MinKbps, result.MinDurationMS)
+		info, s, err = openCandidate(dl, cmp.Or(result.DurationMS, q.DurationMS), result)
+		if err == nil {
+			var samples [512]float32
+			n, readErr := s.Read(samples[:])
+			if n < s.Channels() || readErr != nil && readErr != io.EOF || s.SetPosition(0) != nil {
+				err = errQuality
+			}
+		}
 		if err == nil {
 			info.SourceName = result.SourceName
 		}
@@ -128,7 +135,11 @@ func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.T
 			}
 		}
 		if err != nil {
-			dl.Close()
+			if s != nil {
+				s.Close()
+			} else {
+				dl.Close()
+			}
 			info, s = nil, nil
 		}
 		return err
@@ -149,10 +160,11 @@ func openLossless(dl *download, durationMS int64) (*model.Stream, stream, error)
 }
 
 func openSourceAudio(dl *download, durationMS int64, minKbps int) (*model.Stream, stream, error) {
-	return openSourceAudioWithMinDur(dl, durationMS, minKbps, 0)
+	return openCandidate(dl, durationMS, customsource.Result{MinKbps: minKbps})
 }
 
-func openSourceAudioWithMinDur(dl *download, durationMS int64, minKbps int, minDurationMS int64) (*model.Stream, stream, error) {
+func openCandidate(dl *download, durationMS int64, r customsource.Result) (*model.Stream, stream, error) {
+	minKbps, minDurationMS := r.MinKbps, r.MinDurationMS
 	off := id3Size(dl)
 	if !dl.waitAt(off, 12) {
 		return nil, nil, io.ErrUnexpectedEOF
@@ -164,11 +176,19 @@ func openSourceAudioWithMinDur(dl *download, durationMS int64, minKbps int, minD
 	kind := "flac"
 	if string(head[:4]) != "fLaC" {
 		if minKbps > 0 && frameSize(head) > 0 {
-			return openSourceMP3WithMinDur(dl, off, durationMS, minKbps, minDurationMS)
+			info, s, err := openSourceMP3WithMinDur(dl, off, durationMS, minKbps, minDurationMS)
+			if err == nil && s.(*mp3Stream).minKbps == 0 {
+				if r.RejectUnknown {
+					s.Close()
+					return nil, nil, errQuality
+				}
+				info.SourceQuality = "MP3 · 码率未知"
+			}
+			return info, s, err
 		}
 		other := otherFormat(head)
 		if minKbps > 0 && (other == "AAC (M4A)" || other == "AAC") {
-			return openSourceAAC(dl, durationMS, minDurationMS, other)
+			return openSourceAAC(dl, durationMS, minDurationMS, other, r)
 		}
 		if other != "WAV" {
 			return nil, nil, errQuality
@@ -216,7 +236,7 @@ func openSourceAudioWithMinDur(dl *download, durationMS int64, minKbps int, minD
 	return &model.Stream{Size: dl.totalSize(), Type: kind, Level: level, SourceQuality: quality}, s, nil
 }
 
-func openSourceAAC(dl *download, durationMS, minDurationMS int64, label string) (*model.Stream, stream, error) {
+func openSourceAAC(dl *download, durationMS, minDurationMS int64, label string, r customsource.Result) (*model.Stream, stream, error) {
 	s, err := openStream(dl, durationMS)
 	if err != nil {
 		return nil, nil, err
@@ -230,6 +250,23 @@ func openSourceAAC(dl *download, durationMS, minDurationMS int64, label string) 
 	if (minDurationMS > 0 && actual < minDurationMS) || !matchesDuration(actual, durationMS) {
 		s.Close()
 		return nil, nil, errQuality
+	}
+	encoded, ok := s.(interface{ aacBitrate() (int, bool) })
+	if !ok {
+		s.Close()
+		return nil, nil, errQuality
+	}
+	kbps, aac := encoded.aacBitrate()
+	if !aac || r.MinAACKbps > 1 && kbps < r.MinAACKbps || r.RejectUnknown && kbps == 0 {
+		s.Close()
+		return nil, nil, errQuality
+	}
+	if r.SourceName != "" {
+		if kbps == 0 {
+			label += " · 码率未知"
+		} else {
+			label += fmt.Sprintf(" %d kbps", kbps)
+		}
 	}
 	return &model.Stream{Size: dl.totalSize(), Type: "m4a", Level: "standard", SourceQuality: label}, s, nil
 }

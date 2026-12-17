@@ -175,10 +175,10 @@ func (p *Player) startLyrics(t model.Track) *lyricsLoad {
 		if p.Independent {
 			l.lines = ownLyrics(t)
 			if len(l.lines) == 0 {
-				l.lines = lyrics.FromText(t.CustomLyrics)
+				l.lines = fileLyrics(t)
 			}
 			if len(l.lines) == 0 {
-				l.lines = fileLyrics(t)
+				l.lines = lyrics.FromText(t.CustomLyrics)
 			}
 			if len(l.lines) == 0 && t.LocalPath == "" && m != nil {
 				l.lines = lyrics.FromText(m.Lyrics(ctx, sourceTrack(t, "")))

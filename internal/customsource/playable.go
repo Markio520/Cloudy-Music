@@ -17,6 +17,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 	if m == nil || len(m.sources) == 0 {
 		return nil, errors.New("no enabled sources")
 	}
+	gen := m.beginSearch()
 	all, cancel := context.WithTimeout(ctx, m.total)
 	defer cancel()
 	sources := map[string]Source{}
@@ -84,7 +85,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 		}
 		m.mu.Lock()
 		for _, t := range visible {
-			delete(m.failed, t.ID)
+			delete(m.failed, t.cooldownID())
 		}
 		m.mu.Unlock()
 		if progress != nil && ctx.Err() == nil {
@@ -100,7 +101,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 			}
 			for _, c := range t.Candidates {
 				id := ref{c.SourceID, c.Key, t.DurationMS}
-				if _, seen := checked[id]; seen || busy[c.SourceID] || m.disableFailover && c.SourceID != t.SourceID {
+				if _, seen := checked[id]; seen || !supports(sources[c.SourceID], CapResolve) || busy[c.SourceID] || m.disableFailover && c.SourceID != t.SourceID {
 					continue
 				}
 				checked[id] = 0
@@ -111,12 +112,13 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 					defer stop()
 					q := m.candidateQuery(t, c, false)
 					r, err := s.Resolve(attempt, q)
-					r.MinKbps = m.minKbps
+					m.applyQuality(&r, r.SourceName)
 					if r.DurationMS == 0 {
 						r.DurationMS = t.DurationMS
 					}
 					var ms int64
-					if err == nil && attempt.Err() == nil {
+					// The opener verifies decoded duration against r.DurationMS. Check resolver metadata against the catalogue first.
+					if err == nil && !r.Preview && (r.DurationMS == 0 || matchingDuration(r.DurationMS, t.DurationMS)) && attempt.Err() == nil {
 						ms, err = open(attempt, r)
 					}
 					if err != nil || attempt.Err() != nil {
@@ -157,7 +159,9 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 		return nil, all.Err()
 	}
 	m.mu.Lock()
-	m.recent = visible
+	if gen == m.searchGen {
+		m.recent = visible
+	}
 	m.mu.Unlock()
 	return visible, nil
 }

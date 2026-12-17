@@ -25,7 +25,7 @@ func (m *Manager) Lyrics(ctx context.Context, track Track) string {
 		}
 		for _, s := range m.sources {
 			p, ok := s.(LyricsProvider)
-			if !ok || s.ID() != c.SourceID {
+			if !ok || !supports(s, CapLyrics) || s.ID() != c.SourceID {
 				continue
 			}
 			sub, stop := context.WithTimeout(ctx, min(m.deadline(s), 4*time.Second))

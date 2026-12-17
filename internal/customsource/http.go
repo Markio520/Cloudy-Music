@@ -29,7 +29,7 @@ var sourceTransport = http.DefaultTransport.(*http.Transport).Clone()
 func (m *Manager) AllowsURL(raw string) bool {
 	if m != nil {
 		for _, src := range m.sources {
-			if s, ok := src.(interface{ sameOrigin(string) *url.URL }); ok && s.sameOrigin(raw) != nil {
+			if s, ok := src.(interface{ sameOrigin(string) *url.URL }); ok && supports(src, CapCover) && s.sameOrigin(raw) != nil {
 				return true
 			}
 		}
@@ -160,11 +160,11 @@ func (s *httpSource) Resolve(ctx context.Context, track Track) (Result, error) {
 	if err := post(ctx, s.endpoint, track, &r, 64<<10); err != nil {
 		return Result{}, err
 	}
-	if s.sameOrigin(r.URL) == nil {
+	if r.Preview || s.sameOrigin(r.URL) == nil {
 		return Result{}, errors.New("missing or invalid same-origin audio URL")
 	}
 	r.Format = strings.ToLower(r.Format)
-	if r.Format != "" && r.Format != "flac" && r.Format != "wav" && !(r.Format == "mp3" && track.Quality == "high") {
+	if r.Format != "" && r.Format != "flac" && r.Format != "wav" && !((r.Format == "mp3" || r.Format == "aac" || r.Format == "m4a") && track.Quality == "high") {
 		return Result{}, errors.New("expected FLAC or WAV")
 	}
 	if r.Size < 0 || r.DurationMS < 0 {

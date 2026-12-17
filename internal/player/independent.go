@@ -155,6 +155,11 @@ func decodeSource(ctx context.Context, s stream) (int64, error) {
 	// Untagged CBR length is an estimate. The full check compares each
 	// encoded frame with the PCM count once all bytes are in.
 	var tolerance int64
+	// AAC access units are 1024 frames. The decoder can deliver the
+	// encoder delay and final padding outside the container's edit list.
+	if _, ok := s.(interface{ aacBitrate() (int, bool) }); ok {
+		tolerance = 2048
+	}
 	if _, mp3 := s.(*mp3Stream); mp3 {
 		tolerance = 2 * int64(s.SampleRate())
 	}
