@@ -55,10 +55,17 @@ type sharedList struct {
 
 func shareSong(t model.Track) cloud.Song {
 	s := cloud.Song{Source: t.SourceID, Key: t.SourceKey, Title: t.Name, Album: t.Album.Name, Artist: t.ArtistNames(), Duration: t.Duration}
-	if t.LocalPath != "" || s.Source == "" || s.Key == "" {
+	if t.LocalPath != "" {
 		// Device-local files retain an opaque key, never a path or file URL.
 		s.Source = "device-file"
 		s.Key = fmt.Sprintf("%x", sha256.Sum256([]byte(t.LocalPath+"\x00"+t.Name)))
+	} else if s.Source == "" || s.Key == "" {
+		// Old numeric identities are stable inside the old library: keep
+		// them apart instead of hashing the title into one device-file key.
+		if t.ID != 0 || t.ProgramID != 0 {
+			s.Source = "legacy-id"
+			s.Key = t.IdentityKey()
+		}
 	}
 	return s
 }
