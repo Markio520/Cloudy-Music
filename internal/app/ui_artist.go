@@ -60,18 +60,17 @@ func (a *app) openPage(r route) {
 // openArtist opens an artist's page in the main window.
 func (a *app) openArtist(id int64) { a.openPage(route{page: pageArtist, id: id}) }
 
-// These load an artist, their songs, albums and events from NetEase, and
+// These load an artist, their songs, albums from NetEase, and
 // follow them; tests replace them.
 var (
 	artistDetail      = netease.ArtistDetail
 	artistLatestSongs = netease.ArtistLatestSongs
 	albumsBy          = netease.ArtistAlbums
-	accountEvents     = netease.Events
 	followArtist      = netease.FollowArtist
 )
 
 // artistData is what the app has of an artist: who they are, with their
-// most popular songs, and their newest songs, albums and events once
+// most popular songs, and their newest songs, albums once
 // asked for.
 type artistData struct {
 	profile       *netease.ArtistProfile
@@ -84,27 +83,22 @@ type artistData struct {
 	latestTotal   int   // how many songs NetEase says they have, 0 unknown
 	albums        []netease.AlbumProfile
 	albumsPage    paged
-	events        []netease.Event
-	eventsPage    paged
-	eventsBefore  int64 // the time of the last event loaded, the next page's start
-	following     bool  // a follow or unfollow is on its way
+	following     bool // a follow or unfollow is on its way
 }
 
 // What an artist's page lists: their songs, the most popular or the
-// newest, their albums, or their events.
+// newest, or their albums.
 const (
 	artistHot = iota
 	artistLatest
 	artistAlbums
-	artistEvents
 )
 
-// latestCount, albumsPage and eventsPage are how many of an artist's
-// newest songs, albums and events load at a time.
+// latestCount, and albumsPage are how many of an artist's
+// newest songs, albums load at a time.
 const (
 	latestCount = 100
 	albumsPage  = 30
-	eventsPage  = 20
 )
 
 func (a *app) artist(id int64) *artistData {
@@ -128,9 +122,6 @@ func (a *app) loadArtist(id int64) {
 		}
 	}
 	if d.profile != nil || d.loading {
-		if a.artistTab == artistEvents && !d.eventsPage.loaded {
-			a.loadEvents(id)
-		}
 		return
 	}
 	d.loading, d.err = true, ""
@@ -143,10 +134,6 @@ func (a *app) loadArtist(id int64) {
 				return
 			}
 			d.profile = ar
-			// Their events are their account's, which their profile names.
-			if a.artistTab == artistEvents && a.route == (route{page: pageArtist, id: id}) {
-				a.loadEvents(id)
-			}
 		})
 	}()
 }
@@ -244,35 +231,6 @@ func (a *app) loadAlbums(id int64) {
 	}()
 }
 
-// loadEvents loads the next page of an artist's events, once their profile
-// says whose they are.
-func (a *app) loadEvents(id int64) {
-	d := a.artist(id)
-	if d.profile == nil || d.profile.AccountID == 0 || d.eventsPage.loading {
-		return
-	}
-	d.eventsPage.loading, d.eventsPage.err = true, ""
-	uid, before := d.profile.AccountID, d.eventsBefore
-	if !d.eventsPage.loaded {
-		before = -1
-	}
-	go func() {
-		events, last, more, err := accountEvents(uid, eventsPage, before)
-		a.post(func() {
-			d.eventsPage.loading = false
-			if err != nil {
-				d.eventsPage.err = "动态加载失败"
-				return
-			}
-			d.events = append(d.events, events...)
-			d.eventsPage.loaded = true
-			// A page that starts no earlier would load forever.
-			d.eventsPage.more = more && len(events) > 0 && (before == -1 || last < before)
-			d.eventsBefore = last
-		})
-	}()
-}
-
 // toggleFollow follows an artist, or unfollows them, at once, going back if
 // NetEase refuses. Signed out, it asks the listener to sign in.
 func (a *app) toggleFollow(id int64) {
@@ -305,7 +263,7 @@ func (a *app) toggleFollow(id int64) {
 }
 
 // artistPage shows who an artist is over their songs, the most popular or
-// the newest, their albums or their events.
+// the newest, or their albums.
 func (a *app) artistPage(c *ui.Context) {
 	id := a.route.id
 	d := a.artist(id)
@@ -328,12 +286,6 @@ func (a *app) artistPage(c *ui.Context) {
 			if d.albumsPage.loaded && len(d.albums) == 0 {
 				a.empty(c, "暂无专辑")
 			}
-		})
-		return
-	case artistEvents:
-		a.scrollPage(c, func() {
-			header(c)
-			a.artistEvents(c, d)
 		})
 		return
 	}
@@ -442,13 +394,13 @@ func (a *app) artistHeader(c *ui.Context, d *artistData) {
 	ui.Row(c).AlignItems(ui.Center).Margin(34, 0, 14, 0).Children(func() {
 		ui.Text(c, artistTabTitles[a.artistTab]).FontSize(19).FontWeight(700).LetterSpacing(-0.3)
 		ui.Spacer(c)
-		if a.segmented(c.Key("tab"), &a.artistTab, "热门", "最新", "专辑", "动态") {
+		if a.segmented(c.Key("tab"), &a.artistTab, "热门", "最新", "专辑") {
 			a.loadArtist(ar.ID)
 		}
 	})
 }
 
-var artistTabTitles = [...]string{"歌曲", "歌曲", "专辑", "动态"}
+var artistTabTitles = [...]string{"歌曲", "歌曲", "专辑"}
 
 func (a *app) artistHeaderSkeleton(c *ui.Context, s shimmer) {
 	ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 8, 0).Children(func() {

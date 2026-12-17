@@ -1,7 +1,7 @@
 package app
 
 // playRequest is what the listener asked to play before its songs had
-// loaded: a radio, a playlist, a podcast, a song shared or looked up. It
+// loaded: a radio, a playlist, a song shared or looked up. It
 // belongs to one login and to the last choice: whatever is asked for or
 // chosen since, even the same thing again, takes its place.
 type playRequest struct{ gen, choice, account int }

@@ -138,7 +138,7 @@ func (a *app) playlistCard(c *ui.Context, pl *model.Playlist) {
 	}
 }
 
-// coverCard is a playlist's card, or a podcast's: its cover, with how many
+// coverCard is a playlist's card: its cover, with how many
 // times it was played on it, over its name and a line under that. The
 // button on the cover calls play; it reports whether the rest was clicked.
 func (a *app) coverCard(c *ui.Context, name, cover string, playCount float64, sub string, play func()) bool {
@@ -210,7 +210,7 @@ func (a *app) coverFillBox(c *ui.Context, key any, url string, px, fallbackPx in
 	box.Children(func() { artImage(c, bmp, radius, in) })
 }
 
-// coverPlayButton plays a playlist or a podcast from its card, without
+// coverPlayButton plays a playlist from its card, without
 // opening it.
 func (a *app) coverPlayButton(c *ui.Context, shown bool, play func()) {
 	b := a.coverPlay(c.Key("play"), shown, 38, "播放", false).Absolute().Bottom(10).Right(10)
@@ -369,7 +369,6 @@ func (a *app) playlistHeader(c *ui.Context, pl *model.Playlist) {
 							a.startHeartMode()
 						}
 					}
-					a.commentPill(c, pl.CommentCount, fit)
 					if pl.Privacy != privatePlaylist {
 						// Nobody else can open a private one's link.
 						a.sharePill(c, "歌单", pl.Name, pl.URL(), pl.ShareCount, fit)

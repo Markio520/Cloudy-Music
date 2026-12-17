@@ -87,7 +87,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.restoreDownloadQueue()
 	a.uploadsFor(prof)
 	a.mine, a.saved, a.recPlaylists, a.daily, a.liked = nil, nil, nil, nil, nil
-	a.likeEdits, a.redCounts, a.playlistAt = nil, nil, nil
+	a.likeEdits, a.playlistAt = nil, nil
 	a.orderEdits = nil
 	a.likeRevision++
 	a.likeBatches = 0
@@ -642,3 +642,14 @@ func accountAtBoot() *netease.Profile {
 
 // accountOf is netease.Account; tests replace it.
 var accountOf = netease.Account
+
+// avatar shows a listener's picture, round, over empty while it loads.
+func (a *app) avatar(c *ui.Context, url string, size float32, empty ui.Color) {
+	bmp := bitmap(a.art.get(coverfile.Sized(url, int(size*3)), false))
+	box := ui.Box(c).Size(size, size).Radius(size / 2).Shrink(0)
+	in := artIn(box, bmp)
+	if in < 1 {
+		box.Background(empty)
+	}
+	box.Children(func() { artImage(c, bmp, size/2, in) })
+}

@@ -502,7 +502,7 @@ const (
 
 // sweepRate is how often the line sung is drawn again while it plays.
 func (a *app) sweepRate() float32 {
-	if a.npCommentsOut() || a.dialogsUp > 0 || a.menu.open {
+	if a.dialogsUp > 0 || a.menu.open {
 		return sweepCoveredFPS
 	}
 	return sweepFPS

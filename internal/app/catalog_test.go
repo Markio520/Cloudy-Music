@@ -384,21 +384,16 @@ func TestSuggestionOpensPage(t *testing.T) {
 	}
 }
 
-// An artist's 专辑 and 动态 load their first page as they are chosen, the
-// events from the artist's own account; an album opens its page.
-func TestArtistAlbumsAndEvents(t *testing.T) {
-	albums, events := make(chan int, 4), make(chan [2]int64, 4)
+// Choosing an artist’s albums loads them once and opens the selected album.
+func TestArtistAlbums(t *testing.T) {
+	albums := make(chan int, 4)
 	albumsBy = func(id int64, _, offset int) ([]netease.AlbumProfile, bool, error) {
 		albums <- offset
 		return nil, false, errors.New("offline")
 	}
-	accountEvents = func(uid int64, _ int, before int64) ([]netease.Event, int64, bool, error) {
-		events <- [2]int64{uid, before}
-		return nil, 0, false, errors.New("offline")
-	}
 	albumDetail = func(int64) (*netease.AlbumProfile, error) { return nil, errors.New("offline") }
 	defer func() {
-		albumsBy, accountEvents, albumDetail = netease.ArtistAlbums, netease.Events, netease.AlbumDetail
+		albumsBy, albumDetail = netease.ArtistAlbums, netease.AlbumDetail
 	}()
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -427,13 +422,6 @@ func TestArtistAlbumsAndEvents(t *testing.T) {
 
 	tt.Key(0, ui.KeyBack)
 	tt.Frame()
-	if err := tt.Click("动态"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if got := wait(t, events, "the events"); got != [2]int64{99, -1} {
-		t.Fatalf("events of %d before %d", got[0], got[1])
-	}
 	if len(albums) > 0 {
 		t.Error("the albums were asked for again")
 	}
@@ -508,11 +496,6 @@ func catalogApp() *app {
 	a.artists[7] = &artistData{
 		profile: &netease.ArtistProfile{Artist: band, Alias: []string{"マイゴ"}, MusicSize: 38, AlbumSize: 9, BriefDesc: "迷いながらでも、前へ。", AccountID: 70, Songs: songs},
 		albums:  albums, albumsPage: paged{loaded: true},
-		events: []netease.Event{
-			{ID: 1, Time: day, User: netease.User{Nickname: "MyGO!!!!!"}, Content: netease.EventContent{Msg: "新专辑《迷跡波》上线了！", Album: &albums[0]}},
-			{ID: 2, Time: day - 86400000, User: netease.User{Nickname: "MyGO!!!!!"}, Content: netease.EventContent{Msg: "谢谢大家来看演出", Forwarded: "听歌的人：现场太好了"}},
-		},
-		eventsPage: paged{loaded: true},
 	}
 	a.albums[8] = &albumData{album: &netease.AlbumProfile{Album: al, Artists: []netease.Artist{band}, PublishTime: day, Description: "MyGO!!!!! 的第一张专辑。", Songs: songs}}
 	user := netease.User{UserID: 9, Nickname: "听歌的人", Signature: "在音乐里，寻找同路的人。", Follows: 12, Followeds: 24}
@@ -543,7 +526,6 @@ var catalogScenes = []struct {
 	{"search-users", route{page: pageSearch, query: "MyGO", kind: netease.SearchUsers}, 0},
 	{"artist", route{page: pageArtist, id: 7}, artistHot},
 	{"artist-albums", route{page: pageArtist, id: 7}, artistAlbums},
-	{"artist-events", route{page: pageArtist, id: 7}, artistEvents},
 	{"album", route{page: pageAlbum, id: 8}, 0},
 	{"user", route{page: pageUser, id: 9}, 0},
 }

@@ -1552,7 +1552,7 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 		k.group("更新", func() {
 			last := "尚未检查"
 			if s.UpdateChecked > 0 {
-				last = commentTime(time.Unix(s.UpdateChecked, 0), time.Now())
+				last = relativeTime(time.Unix(s.UpdateChecked, 0), time.Now())
 			}
 			k.stateRow("上次检查", last, func() {})
 			k.row("自动检查更新", "启动后及运行期间每天检查一次新版本", func() {

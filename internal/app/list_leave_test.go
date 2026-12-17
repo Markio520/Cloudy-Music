@@ -212,45 +212,6 @@ func TestPlaylistSongLeaveFrames(t *testing.T) {
 	}
 }
 
-// The listener's comment deleted leaves where it was, the next closing up.
-func TestDeletedCommentLeaves(t *testing.T) {
-	asked := make(chan int64, 2)
-	deleteComment = func(thread string, id int64) error { asked <- id; return nil }
-	defer func() { deleteComment = netease.DeleteComment }()
-	a, tt, _ := coverApp(t)
-	tt.SetPreferences(ui.Preferences{})
-	a.profile = &netease.Profile{UserID: 1}
-	other := netease.Comment{ID: 8, Content: "好听"}
-	other.User.ID, other.User.Nickname = 2, "别人"
-	own := netease.Comment{ID: 9, Content: "我的"}
-	own.User.ID, own.User.Nickname = 1, "我"
-	a.comments = commentState{track: 2, thread: "R_SO_4_2", loaded: true, total: 2,
-		latest: []netease.Comment{own, other}}
-	a.comments.newest = true
-	a.npComments = true
-	tt.Frame()
-	tt.Advance(time.Second)
-	tt.Frame()
-	was, _ := tt.Find("我的")
-	tt.Click("删除评论")
-	tt.Frame()
-	if err := tt.Click("确认删除评论"); err != nil {
-		t.Fatal(err)
-	}
-	wait(t, asked, "the delete")
-	tt.Frame()
-	if ls := a.leaves["comments:R_SO_4_2"]; len(ls) != 1 || ls[0].key != int64(9) {
-		t.Fatalf("leaving %v", ls)
-	}
-	for range 10 {
-		tt.Advance(40 * time.Millisecond)
-		tt.Frame()
-	}
-	if now, _ := tt.Find("好听"); len(a.leaves["comments:R_SO_4_2"]) != 0 || now.Y > was.Y+30 {
-		t.Errorf("after: leaving %d, the next comment's text at %v, the one gone's was at %v", len(a.leaves["comments:R_SO_4_2"]), now.Y, was.Y)
-	}
-}
-
 // From the bar's queue pane, a song's menu takes it out at once and the pane
 // stays: with motion off the pane used to close on the press on the menu,
 // and the song stayed queued until the pane opened again (#305).

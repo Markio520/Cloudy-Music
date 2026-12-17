@@ -47,8 +47,8 @@ func (a *app) songActionsNext(tr *model.Track, pid int64, withNext bool) [][]men
 	}
 	if tr.ProgramID != 0 {
 		groups := a.programActions(tr)
-		if first := a.withComments(next, song); len(first) > 0 {
-			groups = append([][]menuAction{first}, groups...)
+		if len(next) > 0 {
+			groups = append([][]menuAction{next}, groups...)
 		}
 		return a.withCoverAction(groups, tr)
 	}
@@ -70,8 +70,8 @@ func (a *app) songActionsNext(tr *model.Track, pid int64, withNext bool) [][]men
 			{label: "复制链接", icon: iconLink, do: func() { copyText(tr.URL()) }},
 		},
 	}
-	if first := a.withComments(next, song); len(first) > 0 {
-		groups = append([][]menuAction{first}, groups...)
+	if len(next) > 0 {
+		groups = append([][]menuAction{next}, groups...)
 	}
 	if tr.LocalPath != "" {
 		groups = append(groups, []menuAction{
@@ -117,7 +117,7 @@ func (a *app) songActionsNext(tr *model.Track, pid int64, withNext bool) [][]men
 	return groups
 }
 
-// nextActions is 下一首播放 for song, under 一起听 (the user, 2026-12-03),
+// nextActions is 下一首播放 for song,
 // or, for the song playing, 再听一遍: it plays once more as it ends, and a
 // second press takes that back.
 func (a *app) nextActions(song model.Track) []menuAction {

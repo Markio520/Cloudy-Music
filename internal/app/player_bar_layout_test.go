@@ -26,8 +26,6 @@ func playerBarLayoutApp() *app {
 	a.pl.Cue([]netease.Track{song})
 	a.pl.Seek(84 * time.Second)
 	a.pl.SetLyrics(nil)
-	a.redCounts = map[int64]*redCountState{7: {known: true, value: netease.RedCount{Count: 230000, Description: "23w+"}}}
-	a.comments = commentState{track: 7, loaded: true, total: 9999}
 	a.art.add("bar-cover", &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
 	return a
 }
@@ -76,7 +74,6 @@ func TestPlayerBarKeepsReadableCredits(t *testing.T) {
 			title := barElement(t, tt, "播放栏歌名")
 			artist := barElement(t, tt, "播放栏歌手")
 			heart := barElement(t, tt, "喜欢")
-			comments := barElement(t, tt, "评论")
 			prev := barElement(t, tt, "上一首")
 			play := barElement(t, tt, "播放/暂停")
 			next := barElement(t, tt, "下一首")
@@ -87,10 +84,9 @@ func TestPlayerBarKeepsReadableCredits(t *testing.T) {
 				t.Fatalf("credits squeezed: title=%+v artist=%+v", title, artist)
 			}
 			if title.X < cover.X+cover.W+10*z || title.X+title.W > info.X+info.W+0.5 ||
-				artist.Y < title.Y+title.H || info.X+info.W > heart.X || heart.X+heart.W > comments.X ||
-				comments.X+comments.W > prev.X || prev.X+prev.W > play.X || play.X+play.W > next.X ||
+				artist.Y < title.Y+title.H || info.X+info.W > heart.X || heart.X+heart.W > prev.X || prev.X+prev.W > play.X || play.X+play.W > next.X ||
 				next.X+next.W > more.X || more.X+more.W > float32(tc.width)-12*z || progress.W < 48*z {
-				t.Fatalf("overlapping or clipped bar: info=%+v title=%+v heart=%+v comments=%+v prev=%+v play=%+v next=%+v progress=%+v more=%+v", info, title, heart, comments, prev, play, next, progress, more)
+				t.Fatalf("overlapping or clipped bar: info=%+v title=%+v heart=%+v prev=%+v play=%+v next=%+v progress=%+v more=%+v", info, title, heart, prev, play, next, progress, more)
 			}
 			// The credits remain a useful target, not just painted text.
 			tt.ClickAt(title.X+title.W/2, title.Y+title.H/2)
@@ -98,35 +94,6 @@ func TestPlayerBarKeepsReadableCredits(t *testing.T) {
 				t.Fatal("clicking the title did not open Now Playing")
 			}
 		})
-	}
-}
-
-// Resizing puts counts in tooltips without losing their values, and
-// widening restores the visible badges without another network reply.
-func TestPlayerBarCompactCounts(t *testing.T) {
-	a := playerBarLayoutApp()
-	tt := playerBarTester(a, 1180)
-	if !tt.HasText("230000 人喜欢") || !tt.HasText("999+") {
-		t.Fatalf("wide bar lost counts: %q", tt.Texts())
-	}
-	tt.SetSize(880, 780)
-	tt.Frame()
-	if tt.HasText("230000 人喜欢") || tt.HasText("999+") {
-		t.Fatal("narrow bar still spends space on badges")
-	}
-	for _, tip := range []struct{ button, text string }{{"喜欢", "230000 人喜欢"}, {"评论", "9999 条评论"}} {
-		r := barElement(t, tt, tip.button)
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
-		tt.Advance(time.Second)
-		if !tt.HasText(tip.text) {
-			t.Fatalf("hovering %s did not reveal its count: %q", tip.button, tt.Texts())
-		}
-	}
-	tt.Move(800, 100)
-	tt.SetSize(1180, 780)
-	tt.Frame()
-	if !tt.HasText("230000 人喜欢") || !tt.HasText("999+") {
-		t.Fatal("widening did not restore counts")
 	}
 }
 
@@ -148,9 +115,7 @@ func TestPlayerBarCentered(t *testing.T) {
 	}
 }
 
-// The compact menu retains mode selection and playlist actions; its
-// visible comment button still opens the current song's comments, over
-// the page.
+// The compact menu retains mode selection and playlist actions.
 func TestPlayerBarCompactActions(t *testing.T) {
 	a := playerBarLayoutApp()
 	a.profile = &netease.Profile{UserID: 1}
@@ -184,14 +149,6 @@ func TestPlayerBarCompactActions(t *testing.T) {
 	if !a.naming.open || a.naming.add == nil || a.naming.add.ID != 7 {
 		t.Fatal("playlist action lost the current song")
 	}
-	a.naming.open = false
-	tt.Frame()
-	if err := tt.Click("评论"); err != nil {
-		t.Fatal(err)
-	}
-	if a.nowPlaying || !a.songCommentsOut(7) {
-		t.Fatal("comment button no longer opens comments over the page")
-	}
 }
 
 // With NM_FRAMES set, save the real wide and compact bars, including a
@@ -224,18 +181,13 @@ func TestPlayerBarResponsiveFrames(t *testing.T) {
 	}
 }
 
-// The heart and the comments stand in slots of one width, counts or not
-// (a viewer, 1.3.2-test.1). The queue belongs just after Add to Playlist
+// The queue belongs just after Add to Playlist
 // and before Volume, even as the wide bar becomes compact.
 func TestPlayerBarEvenSteps(t *testing.T) {
 	for _, width := range []int{1180, 1440} {
 		a := playerBarLayoutApp()
 		tt := playerBarTester(a, width)
-		heart, comments := barElement(t, tt, "喜欢"), barElement(t, tt, "评论")
 		add, queue, volume := barElement(t, tt, "添加到歌单"), barElement(t, tt, "播放列表"), barElement(t, tt, "音量")
-		if d := comments.X - heart.X - countSlot(16, true) - 4; d > 0.5 || d < -0.5 {
-			t.Fatalf("%d: heart=%+v comments=%+v not one slot apart", width, heart, comments)
-		}
 		if gap := queue.X - (add.X + add.W); gap < 0 || gap > 5 || queue.X+queue.W > volume.X {
 			t.Fatalf("%d: want add, queue, volume adjacent, got %+v %+v %+v", width, add, queue, volume)
 		}
@@ -248,9 +200,6 @@ func TestPlayerBarEvenSteps(t *testing.T) {
 			if r := barElement(t, tt, name); r.W < minW {
 				t.Fatalf("%d: %q still has its old size: %+v", width, name, r)
 			}
-		}
-		if !tt.HasText("999+") {
-			t.Fatalf("%d: roomy bar lost its comment count", width)
 		}
 	}
 	a := playerBarLayoutApp()

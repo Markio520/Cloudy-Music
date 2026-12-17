@@ -89,32 +89,17 @@ var (
 )
 
 var (
-	iconRadio   = strokeIcon(`<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/>`)
-	iconTrash   = strokeIcon(`<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>`)
-	iconThumb   = strokeIcon(`<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>`)
-	iconComment = strokeIcon(`<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>`)
-
-	// The heart and the comments with their upper right left open for a
-	// count, as NetEase's apps have them: the notch is a circle about
-	// (20, 3.6), r 6.6 (countNotch), the same on both. The outlines end in
-	// round caps and the filled heart is stroked round, so no edge of the
-	// notch is sharp.
-	iconHeartNotch     = strokeIcon(`<path d="M13.52 4.66C12.95 5.05 12.44 5.55 12 6.15 10.9 4.65 9.35 3.75 7.55 3.75 4.75 3.75 2.5 5.95 2.5 8.85c0 4.2 4.6 7.85 8.52 11.28.28.25.63.37.98.37s.7-.12.98-.37C16.51 17.04 20.59 13.78 21.37 10.09"/>`)
-	iconHeartNotchFill = roundFillIcon(`<path d="M13.52 4.66C12.95 5.05 12.44 5.55 12 6.15 10.9 4.65 9.35 3.75 7.55 3.75 4.75 3.75 2.5 5.95 2.5 8.85c0 4.2 4.6 7.85 8.52 11.28.28.25.63.37.98.37s.7-.12.98-.37C16.51 17.04 20.59 13.78 21.37 10.09A6.6 6.6 0 0 1 13.52 4.66Z"/>`)
-	iconCommentNotch   = strokeIcon(`<path d="M13.46 3.12A9 9 0 0 0 4 16.1L2 22l5.9-2A9 9 0 0 0 20.81 10.18"/>`)
-	iconPlus           = strokeIcon(`<path d="M12 5v14"/><path d="M5 12h14"/>`)
-	iconCheck          = strokeIcon(`<path d="m5 12 4 4L19 6"/>`)
-	iconX              = strokeIcon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
-	iconMore           = fillIcon(`<circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>`)
-	iconCopy           = strokeIcon(`<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
-	iconLink           = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>`)
-	iconShare          = strokeIcon(`<path d="m14 5 7 6.5-7 6.5v-4c-5 0-8.5 1.4-11 5 .6-6 4.2-9.3 11-10z"/>`)
-	iconAlbum          = strokeIcon(`<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.5"/>`)
+	iconRadio = strokeIcon(`<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/>`)
+	iconTrash = strokeIcon(`<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>`)
+	iconPlus  = strokeIcon(`<path d="M12 5v14"/><path d="M5 12h14"/>`)
+	iconCheck = strokeIcon(`<path d="m5 12 4 4L19 6"/>`)
+	iconX     = strokeIcon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
+	iconMore  = fillIcon(`<circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>`)
+	iconCopy  = strokeIcon(`<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
+	iconLink  = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>`)
+	iconShare = strokeIcon(`<path d="m14 5 7 6.5-7 6.5v-4c-5 0-8.5 1.4-11 5 .6-6 4.2-9.3 11-10z"/>`)
+	iconAlbum = strokeIcon(`<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.5"/>`)
 )
-
-// iconThumbFill is iconThumb filled, its cuff and hand apart as the outline
-// draws them.
-var iconThumbFill = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M2.9 10.9h2.3v10.2H2.9z"/><path d="M9 10.4 12 2a3.13 3.13 0 0 1 3 3.88L14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H9z"/></svg>`))
 
 var (
 	iconReload   = strokeIcon(`<path d="M20 7v5h-5"/><path d="M20 12a8 8 0 1 0-2.3 5.7"/>`)

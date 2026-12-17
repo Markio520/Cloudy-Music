@@ -138,10 +138,6 @@ func (a *app) interludeDots(c *ui.Context, d *lyricDots, on bool, pos time.Durat
 		c.After(interludeBreath - time.Duration(c.Now().UnixMilli())*time.Millisecond%interludeBreath + 10*time.Millisecond)
 	}
 	fade := open
-	if st.quiet {
-		// Under a hot comment, with the lines.
-		fade *= quietFaded
-	}
 	justify := ui.Start
 	if st.center {
 		justify = ui.Center

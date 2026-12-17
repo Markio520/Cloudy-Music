@@ -300,8 +300,6 @@ func (a *app) pageMotion(page ui.Element) {
 			in.Y = 10
 		}
 	}
-	// Its size follows the window and the comments' drawer at once: eased
-	// again, the page ran behind the drawer it makes room for.
 	page.Transition(ui.ElementTransition{Animation: &motionPage, Colors: true, Enter: in})
 }
 
@@ -484,7 +482,7 @@ func (a *app) landBack(c *ui.Context, e ui.Element, url string) {
 }
 
 // How long a cover takes, and how long it waits for a place to land: a page
-// without one, as a podcast's, leaves its cover where it is.
+// without one leaves its cover where it is.
 const (
 	coverFlightTime = 460 * time.Millisecond
 	coverFlightWait = 300 * time.Millisecond

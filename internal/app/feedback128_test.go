@@ -124,57 +124,6 @@ func TestLoginDialogCookieFace(t *testing.T) {
 	}
 }
 
-// In 热评模式 the hot comments show all along, through the singing too;
-// only in the quiet parts, the singing keeps its lyrics.
-func TestHotCommentsAllAlong(t *testing.T) {
-	a, tr, lines := quietApp(0)
-	if cm, _ := a.quietComment(&tr, lines, true, 22*time.Second); cm != nil {
-		t.Fatalf("quiet parts only, showed %q in the singing", cm.Content)
-	}
-	a.settings.HotAll = true
-	cm, next := a.quietComment(&tr, lines, true, 22*time.Second)
-	if cm == nil || next <= 0 {
-		t.Fatalf("all along, showed %v in the singing, next in %v", cm, next)
-	}
-	// They take turns, about one a slot.
-	if later, _ := a.quietComment(&tr, lines, true, 22*time.Second+next); later == nil || later.ID == cm.ID {
-		t.Fatalf("after %v, still %v", next, later)
-	}
-}
-
-// 仅在间奏时显示热评 shows under 热评模式 once that is on, which turned on
-// shows them all along.
-func TestHotCommentsSettings(t *testing.T) {
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.settingsView.open, a.settingsView.tab = true, settingsLyrics
-	tt := ui.NewTester(a.view, 1100, 760)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Advance(time.Second)
-	toggle := func(label, desc string) {
-		t.Helper()
-		_ = desc
-		title, ok1 := tt.Find(label)
-		pane, ok3 := tt.Find("歌词设置项")
-		if !ok1 || !ok3 {
-			t.Fatalf("no %s control: %v %v", label, ok1, ok3)
-		}
-		tt.ClickAt(pane.X+pane.W-30-14-22, title.Y+title.H/2)
-		tt.Advance(time.Second)
-	}
-	if !tt.HasText("热评模式") || tt.HasText("仅在间奏时显示热评") {
-		t.Fatal("want 热评模式 alone while off")
-	}
-	toggle("热评模式", "歌词处换成这首歌的热门评论，一条接一条地轮换")
-	if !a.settings.HotComments || !a.settings.HotAll || !tt.HasText("仅在间奏时显示热评") {
-		t.Fatalf("on: hot %v all %v", a.settings.HotComments, a.settings.HotAll)
-	}
-	toggle("仅在间奏时显示热评", "只在前奏、间奏与尾奏时显示热评，有歌词的地方照常显示歌词")
-	if !a.settings.HotComments || a.settings.HotAll {
-		t.Fatalf("quiet parts only: hot %v all %v", a.settings.HotComments, a.settings.HotAll)
-	}
-}
-
 // The radars have a section of their own on the home page, a row that
 // unfolds to all of them, each opening its playlist; 私人雷达 leaves the
 // day's playlists above it.

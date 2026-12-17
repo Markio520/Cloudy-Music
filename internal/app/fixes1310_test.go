@@ -16,43 +16,6 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
-// Deleting the listener's own comment, first of the latest as new ones are, takes it out
-// of the list as the rows are built: the rows go on over the list as it was,
-// where they read past its new end and crashed the app (1.3.9, every time).
-func TestDeleteOwnCommentKeepsTheApp(t *testing.T) {
-	asked := make(chan int64, 2)
-	deleteComment = func(thread string, id int64) error { asked <- id; return nil }
-	defer func() { deleteComment = netease.DeleteComment }()
-	a, tt, _ := coverApp(t)
-	a.profile = &netease.Profile{UserID: 1}
-	other := netease.Comment{ID: 8, Content: "好听"}
-	other.User.ID, other.User.Nickname = 2, "别人"
-	own := netease.Comment{ID: 9, Content: "我的"}
-	own.User.ID, own.User.Nickname = 1, "我"
-	a.comments = commentState{track: 2, thread: "R_SO_4_2", loaded: true, total: 2,
-		hot: []netease.Comment{other}, latest: []netease.Comment{own, other}}
-	// Among the latest, chosen over the best (2026-12-01).
-	a.comments.newest = true
-	a.npComments = true
-	tt.Frame()
-	tt.Advance(time.Second)
-	tt.Frame()
-	if err := tt.Click("删除评论"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("确认删除评论"); err != nil {
-		t.Fatal(err)
-	}
-	if id := wait(t, asked, "the delete"); id != 9 {
-		t.Errorf("asked NetEase to delete %d", id)
-	}
-	tt.Frame()
-	if len(a.comments.latest) != 1 || a.comments.latest[0].ID != 8 || len(a.comments.hot) != 1 || a.comments.total != 1 {
-		t.Errorf("left latest %v, hot %v, total %d", a.comments.latest, a.comments.hot, a.comments.total)
-	}
-}
-
 // A queue kept from a run while the membership had lapsed says its VIP
 // songs may not be played: restored, NetEase is asked again about those,
 // and what it answers now lets them play (1.3.9: renewed, they stayed grey).

@@ -3,124 +3,19 @@ package app
 import (
 	"fmt"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
-// An album's, a playlist's and a podcast's page say how many saved it,
-// commented on it and shared it, as NetEase's own apps do, each number on
-// the button that does it (#115); the comments come out in the drawer of
-// Now Playing's, beside the songs they speak of.
+// Keep the existing spring as header buttons adapt to the window width.
+var headerMove = ui.Animation{Spring: ui.SpringOptions{Duration: 480 * time.Millisecond, Bounce: 0.06}}
 
-// albumCounts loads how many saved an album, and the like; tests replace it.
-var albumCounts = netease.AlbumCounts
-
-// pageSocial is the comments' drawer over the pages, and the numbers on the
-// buttons of the page shown, as they roll.
 type pageSocial struct {
-	out     bool
-	at      route        // the page the comments are of
-	cs      commentState // the comments, kept as the drawer goes back
-	gen     int          // the login they were loaded for
-	k       float32      // how far out the drawer is, eased, 0 to 1
-	lift    float32      // how far up its foot is, over the bar of a batch
-	head    rollState    // the count over the comments
 	rolls   map[string]*rollState
 	rollsOf route // the page rolls are of
-	// stackOf is the page whose covers showed beside it, and in which frame.
-	stackOf    route
-	stackFrame uint64
-	// song is the song whose comments are out in place of the page's, from
-	// its row's button (#245); songOn, whether they are.
-	song   netease.Track
-	songOn bool
-}
-
-// drawerThread names the comments the drawer over the page holds: a
-// song's, or those of what the page is about.
-func (a *app) drawerThread() string {
-	if s := &a.more.social; s.songOn {
-		return s.song.Thread()
-	}
-	return a.pageThread()
-}
-
-// songCommentsOut reports whether the comments of the song id are out over
-// the page.
-func (a *app) songCommentsOut(id int64) bool {
-	s := &a.more.social
-	return a.pageCommentsOut() && s.songOn && s.song.ID == id
-}
-
-// toggleSongComments brings the comments of tr out over the page, beside
-// its songs, without playing it, or puts them away (#245).
-func (a *app) toggleSongComments(tr netease.Track) {
-	s := &a.more.social
-	if a.songCommentsOut(tr.ID) {
-		s.out = false
-		return
-	}
-	s.out, s.at, s.song, s.songOn = true, a.route, tr, true
-	a.loadDrawerComments()
-}
-
-// loadDrawerComments loads the comments the drawer holds, unless they are
-// those loaded, for the login signed in.
-func (a *app) loadDrawerComments() {
-	s := &a.more.social
-	thread := a.drawerThread()
-	if s.cs.thread != thread || s.gen != a.accountGen {
-		s.cs, s.gen = commentState{thread: thread}, a.accountGen
-		a.loadComments(&s.cs)
-	}
-}
-
-// pageThread names the comments of what the page shown is about, or "" if
-// it has none.
-func (a *app) pageThread() string {
-	id := a.route.id
-	switch a.route.page {
-	case pageAlbum:
-		return netease.AlbumThread(id)
-	case pagePlaylist:
-		return netease.PlaylistThread(id)
-	}
-	return ""
-}
-
-// pageCommentsOut reports whether the drawer of comments is out over the
-// page shown: its own, or a song's of it.
-func (a *app) pageCommentsOut() bool {
-	return a.more.social.out && a.more.social.at == a.route && a.drawerThread() != ""
-}
-
-// ownCommentsOut reports whether the comments of the page shown are out,
-// not a song's.
-func (a *app) ownCommentsOut() bool { return a.pageCommentsOut() && !a.more.social.songOn }
-
-// togglePageComments brings the comments of the page shown out, in place
-// of a song's, or puts them away.
-func (a *app) togglePageComments() {
-	s := &a.more.social
-	if a.ownCommentsOut() {
-		s.out = false
-		return
-	}
-	s.out, s.at, s.songOn = true, a.route, false
-	a.loadDrawerComments()
-}
-
-// pageCommentCount is how many comments the page shown has: as many as
-// NetEase said with the page, or as its comments said since.
-func (a *app) pageCommentCount(n int) int {
-	if cs := &a.more.social.cs; cs.loaded && cs.thread == a.pageThread() && a.more.social.gen == a.accountGen {
-		return cs.total
-	}
-	return n
 }
 
 // socialWide is how wide a page is, at least, for the buttons of its header
@@ -150,7 +45,7 @@ func headFitFor(w float32, tight bool) headFit {
 // eased is fit as the buttons of row come to it.
 func (fit headFit) eased(a *app, row ui.Element) headFit {
 	if a.motion == motionFull {
-		fit.pad, fit.gap = row.AnimateTo("pad", fit.pad, npDrawerMove), row.AnimateTo("gap", fit.gap, npDrawerMove)
+		fit.pad, fit.gap = row.AnimateTo("pad", fit.pad, headerMove), row.AnimateTo("gap", fit.gap, headerMove)
 	}
 	return fit
 }
@@ -190,7 +85,7 @@ func (a *app) countPill(c *ui.Context, icon *ui.SVG, label string, n int, words 
 	b := pillBase(c, p.hover.Over(p.bg), p.text).Gap(0).Label(name)
 	k := b2f(words)
 	if a.motion == motionFull {
-		k = b.AnimateTo("words", k, npDrawerMove)
+		k = b.AnimateTo("words", k, headerMove)
 	}
 	b.PaddingX(lerp(11, 18, k))
 	if !words {
@@ -253,119 +148,22 @@ func wordPillText(label string) float32 { return float32(utf8.RuneCountInString(
 // privatePlaylist is the Privacy of a playlist only its creator sees.
 const privatePlaylist = 10
 
-// pageDrawerFrom is how wide a page is, at least, to make room for the
-// drawer: in a narrower one it goes over the songs.
-const pageDrawerFrom = 1200
-
-// pageDrawerWidth is how wide the drawer is over a page w wide.
-func pageDrawerWidth(w float32) float32 { return min(npDrawerW, w-32) }
-
-// pageDrawerGap is between the page, its scroll bar at its edge, and the
-// drawer, which is 16 from the window's.
-const pageDrawerGap = 8
-
-// pageRoom is how much of a page w wide the drawer takes from its right, k
-// of the way out.
-func pageRoom(w, k float32) float32 {
-	if w < pageDrawerFrom {
-		return 0
-	}
-	return k * (pageDrawerWidth(w) + 16 + pageDrawerGap)
-}
-
-// pageRoomNow is the room the drawer takes as it moves: none from another
-// page than its own, which it leaves over.
-func (a *app) pageRoomNow(w float32) float32 {
-	if a.more.social.at != a.route {
-		return 0
-	}
-	if a.motion == motionLite {
-		// It only fades: the songs make room at once.
-		return pageRoom(w, b2f(a.pageCommentsOut()))
-	}
-	return pageRoom(w, a.more.social.k)
-}
-
-// pageWidth is how wide the page is, beside the sidebar and the drawer, as
-// it will be once the drawer has come to rest: what shows for a width
-// changes as the drawer starts, not somewhere on its way.
+// pageWidth excludes the sidebar.
 func (a *app) pageWidth(c *ui.Context) float32 {
 	w, _ := c.Size()
 	w -= a.sideWidth(w)
-	return w - pageRoom(w, b2f(a.pageCommentsOut()))
+	return w
 }
 
-// stackFits reports whether the covers beside a playlist have room: those
-// showing stay while the drawer moves, others come once it made room.
-func (a *app) stackFits(c *ui.Context) bool {
-	s := &a.more.social
-	to := a.pageWidth(c)
-	if to < playlistStack {
-		return false
-	}
-	w, _ := c.Size()
-	w -= a.sideWidth(w)
-	kept := s.stackOf == a.route && s.stackFrame+1 >= a.mk.frame
-	if !kept && w-a.pageRoomNow(w) < to-60 {
-		return false
-	}
-	s.stackOf, s.stackFrame = a.route, a.mk.frame
-	return true
-}
-
-// pageDrawerStep moves the drawer, on main, the box of the page.
-func (a *app) pageDrawerStep(main ui.Element) {
-	s := &a.more.social
-	to := b2f(a.pageCommentsOut())
-	switch a.motion {
-	case motionOff:
-		s.k = to
-	case motionLite:
-		s.k = main.AnimateTo("page-comments", to, motionFade)
-	default:
-		s.k = main.AnimateTo("page-comments", to, npDrawerMove)
-	}
-	if to == 0 && s.k < 0.001 {
-		s.k = 0
-	}
-	// Above the bar of a batch, too.
-	s.lift = b2f(a.batch.on) * 60
-	if a.motion == motionFull {
-		s.lift = main.AnimateTo("page-comments-lift", s.lift, motionPane)
-	}
-}
-
-// pageDrawer is the drawer of the page's comments, over the page and under
-// the player's bar.
-func (a *app) pageDrawer(c *ui.Context, foreground float32) {
-	s := &a.more.social
-	if s.k <= 0.001 || foreground == 0 {
-		return
-	}
-	out := a.pageCommentsOut()
-	w, _ := c.Size()
-	a.drawComments(c, commentDrawerLook{
-		key: "page-comments", k: s.k, opacity: foreground, out: out,
-		w: pageDrawerWidth(w - a.sideWidth(w)), top: topBar(c) + 4, bottom: playerBarHeight + 12 + s.lift,
-		still: a.motion == motionLite,
-		cs:    &s.cs, count: s.cs.total, roll: &s.head, close: func() { s.out = false },
-		about: a.drawerAbout(),
-	})
-	if out && !a.nowPlaying && !a.menu.open && !a.batch.on {
-		c.OnShortcut(0, ui.KeyEscape, func() { s.out = false })
-	}
-}
+func (a *app) stackFits(c *ui.Context) bool { return a.pageWidth(c) >= playlistStack }
 
 // socialPill is a button of a page's header with how many did what it does:
 // the label where none did, or NetEase has not said, or its icon alone
 // where bare. what is said of the number as the pointer rests on it, as
 // 人收藏.
-func (a *app) socialPill(c *ui.Context, key string, icon *ui.SVG, label string, bare bool, n int, what string, fg ui.Color, on bool, fit headFit) ui.Element {
+func (a *app) socialPill(c *ui.Context, key string, icon *ui.SVG, label string, bare bool, n int, what string, fg ui.Color, fit headFit) ui.Element {
 	p, s := a.pal, &a.more.social
 	bg := p.hover.Over(p.bg)
-	if on {
-		bg = p.press.Over(p.bg)
-	}
 	if s.rolls == nil || s.rollsOf != a.route {
 		s.rolls, s.rollsOf = map[string]*rollState{}, a.route
 	}
@@ -411,16 +209,9 @@ func grouped(n int) string {
 	return s
 }
 
-// commentPill brings out the comments of the page, n of them.
-func (a *app) commentPill(c *ui.Context, n int, fit headFit) {
-	if a.socialPill(c, "comments", iconComment, "评论", false, a.pageCommentCount(n), "条评论", a.pal.text, a.ownCommentsOut(), fit).Clicked() {
-		a.togglePageComments()
-	}
-}
-
 // sharePill offers the link of a page, of kind, named name, shared n times.
 func (a *app) sharePill(c *ui.Context, kind, name, url string, n int, fit headFit) {
-	b := a.socialPill(c, "share", iconShare, "分享", true, n, "次分享", a.pal.text, false, fit)
+	b := a.socialPill(c, "share", iconShare, "分享", true, n, "次分享", a.pal.text, fit)
 	if b.Clicked() {
 		a.menuBelow(b, false, [][]menuAction{a.linkActions(kind, name, url)}, nil)
 	}
@@ -432,7 +223,7 @@ func (a *app) savePill(c *ui.Context, saved bool, n int, fit headFit) ui.Element
 	if saved {
 		label, icon, color, what = "已收藏", iconHeartFill, a.pal.accent, "人收藏，你已收藏"
 	}
-	return a.socialPill(c, "save", icon, label, false, n, what, color, false, fit)
+	return a.socialPill(c, "save", icon, label, false, n, what, color, fit)
 }
 
 // linkActions are what there is to do with the link of a kind of page, as
@@ -452,54 +243,3 @@ func (a *app) linkActions(kind, name, url string) []menuAction {
 // savedBy says how many saved a playlist of the listener's own, who cannot
 // save it themselves and so has no button that says it.
 func savedBy(n int) string { return fmt.Sprintf("%s 人收藏", count(n)) }
-
-// loadAlbumCounts asks how many saved album id and the like, anew each
-// time its page shows.
-func (a *app) loadAlbumCounts(id int64) {
-	d := a.albums[id]
-	if d == nil || d.counting {
-		return
-	}
-	d.counting = true
-	rev := d.countsRev
-	go func() {
-		n, err := albumCounts(id)
-		a.post(func() { d.countsCame(n, rev, err) })
-	}()
-}
-
-// countsCame takes n, the numbers asked for at rev: not those from before
-// the listener saved the album, or unsaved it.
-func (d *albumData) countsCame(n netease.Counts, rev int, err error) {
-	d.counting = false
-	if err == nil && rev == d.countsRev {
-		d.counts = n
-	}
-}
-
-// savedCounted counts the listener in among those who saved the album, or
-// out.
-func (d *albumData) savedCounted(saved bool) {
-	d.countsRev++
-	if d.counts.Saved == 0 && !saved {
-		return
-	}
-	if saved {
-		d.counts.Saved++
-	} else {
-		d.counts.Saved--
-	}
-}
-
-// drawerAbout is the song the drawer's comments are of, under its title,
-// or "" for the page's own.
-func (a *app) drawerAbout() string {
-	s := &a.more.social
-	if !s.songOn {
-		return ""
-	}
-	if artists := s.song.ArtistNames(); artists != "" {
-		return s.song.Name + " · " + artists
-	}
-	return s.song.Name
-}

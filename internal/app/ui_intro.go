@@ -8,7 +8,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
-// The introduction of an artist, an album, a playlist or a podcast shows
+// The introduction of an artist, an album or a playlist shows
 // two lines in its page's header; a click on them shows all of it in a
 // dialog, its paragraphs as they were written. An artist's has more than
 // its page says, which the dialog asks NetEase for.

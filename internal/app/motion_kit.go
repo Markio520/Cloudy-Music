@@ -37,7 +37,6 @@ type motionKit struct {
 	gear     ui.Rect   // where the settings' gear is, for the motion scene
 	cards    int       // the cards built so far in the frame, which come in one after another
 	frame    uint64    // the views built so far, to tell a pane open again from one open all along
-	comments time.Time // when the comments last showed a skeleton, which what comes fades in over
 	fullAt   time.Time // when a segmented control last saw full motion (segmentedControl)
 	segAt    ui.Rect   // the segment chosen last, for what grows out of it (themeReveal)
 	lens     uint64    // the view that last built a lens (liquidLens)
@@ -505,20 +504,6 @@ func (a *app) cardIn(el ui.Element, press float32) {
 	if press > 0 && a.motion == motionFull {
 		el.AnimatePose(ui.Pose{}, motionPress)
 	}
-}
-
-// commentIn fades a comment in, a little after the one above it, as it
-// comes in place of the comments' skeleton, or under the skeleton of more:
-// only then, not as the comments show again with nothing loading.
-func (a *app) commentIn(el ui.Element) {
-	n := a.mk.cards
-	a.mk.cards++
-	if time.Since(a.mk.comments) > 2*time.Second {
-		return
-	}
-	anim := motionLand
-	anim.Delay = time.Duration(min(n, 8)) * 30 * time.Millisecond
-	a.enterAfterPaint(el, ui.Pose{Fade: 1, Y: 6}, anim)
 }
 
 // growGhost builds, as the pane key goes back into from, k of the way, the

@@ -12,16 +12,15 @@ import (
 // sceneG draws a frame of 换景: the stage W by H, at t seconds into the
 // song.
 type sceneG struct {
-	p     *ui.Painter
-	W, H  float64
-	t     float64
-	a     float64 // the opacity of what is drawn, multiplied in
-	still bool    // reduced motion: words fade in where they stand, the sets still
-	off   bool    // no motion: words and sets cut in
-	plan  *scenePlan
-	group int
-	from  int // the group the section before was shown in
-	// lyricA is how much the words show: little, under a hot comment.
+	p      *ui.Painter
+	W, H   float64
+	t      float64
+	a      float64 // the opacity of what is drawn, multiplied in
+	still  bool    // reduced motion: words fade in where they stand, the sets still
+	off    bool    // no motion: words and sets cut in
+	plan   *scenePlan
+	group  int
+	from   int // the group the section before was shown in
 	lyricA float64
 	pal    scenePal
 	art    *artwork

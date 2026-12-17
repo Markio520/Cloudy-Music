@@ -1,9 +1,11 @@
 package app
 
 import (
-	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/egoist/mygo/ui"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // programPane is what the episode playing is about, in Now Playing, in

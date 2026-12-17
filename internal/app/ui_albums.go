@@ -130,9 +130,6 @@ func (a *app) setAlbumSaved(al netease.AlbumProfile, saved bool) {
 		}
 		a.myAlbums = slices.DeleteFunc(a.myAlbums, func(x netease.AlbumProfile) bool { return x.ID == al.ID })
 	}
-	if d := a.albums[al.ID]; d != nil {
-		d.savedCounted(saved)
-	}
 	a.redraw()
 }
 

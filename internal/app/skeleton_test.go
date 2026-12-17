@@ -33,14 +33,6 @@ var skeletonScenes = []struct {
 		a.searches[a.route] = &searchData{page: paged{loading: true}}
 	}},
 	{"login", func(a *app) { a.login = loginState{open: true} }},
-	{"comments", func(a *app) {
-		a.nowPlaying, a.npComments = true, true
-		a.comments = commentState{track: 1, loading: true}
-	}},
-	{"more-comments", func(a *app) {
-		a.nowPlaying, a.npComments = true, true
-		a.comments = commentState{track: 1, loading: true, loaded: true, total: 1, latest: []netease.Comment{{ID: 1, Content: "好听"}}}
-	}},
 	{"lyrics", func(a *app) { a.nowPlaying, a.npPane = true, paneLyrics }},
 	{"stage", func(a *app) { a.nowPlaying, a.npPane = true, paneStage }},
 }

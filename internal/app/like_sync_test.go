@@ -3,9 +3,6 @@ package app
 import (
 	"errors"
 	"fmt"
-	"image/png"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -177,36 +174,5 @@ func TestCachedPlaylistRefreshKeepsContent(t *testing.T) {
 	a.loadPlaylist(99, false)
 	if a.loadingPl[99] {
 		t.Fatal("immediate re-entry ignored the short throttle")
-	}
-}
-
-// With NM_FRAMES set, draw the new count in the bar and playback page in both appearances.
-func TestRedCountFrames(t *testing.T) {
-	dir := os.Getenv("NM_FRAMES")
-	if dir == "" {
-		t.Skip("set NM_FRAMES to inspect count placement")
-	}
-	for _, dark := range []bool{false, true} {
-		for _, expanded := range []bool{false, true} {
-			a := newTestApp()
-			a.settings = defaultSettings()
-			a.pl.Cue([]netease.Track{{ID: 186016, Name: "红心人数显示预览", Artists: []netease.Artist{{Name: "Cloudy"}}, Duration: 200000}})
-			a.redCounts = map[int64]*redCountState{186016: {known: true, value: netease.RedCount{Count: 6822849, Description: "100w+"}}}
-			a.nowPlaying = expanded
-			tt := ui.NewTester(a.view, 1200, 800)
-			tt.SetDark(dark)
-			tt.Frame()
-			tt.Advance(time.Second)
-			tt.Frame()
-			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("red-count-dark-%v-expanded-%v.png", dark, expanded)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = png.Encode(f, tt.Image())
-			f.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 }

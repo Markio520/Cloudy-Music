@@ -305,17 +305,6 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 		k.row("隐藏制作信息", "不显示作词、作曲、编曲等行", func() {
 			k.toggle("hide-credits", "隐藏制作信息", &s.HideCredits, false, nil)
 		})
-		if !independent {
-			k.row("热评模式", "歌词处换成这首歌的热门评论，一条接一条地轮换", func() {
-				// Turned on, it shows them all along; those who had them in
-				// the quiet parts only keep that.
-				k.toggle("hot-comments", "热评模式", &s.HotComments, false, func() { s.HotAll = s.HotComments })
-			})
-			k.sub("仅在间奏时显示热评", "只在前奏、间奏与尾奏时显示热评，有歌词的地方照常显示歌词", s.HotComments, func() {
-				quiet := !s.HotAll
-				k.toggle("hot-quiet", "仅在间奏时显示热评", &quiet, false, func() { s.HotAll = !quiet })
-			})
-		}
 		k.row("高清动态文字", "提升流光、云阶歌词放大和旋转时的清晰度，可能略微增加资源占用", func() {
 			k.toggle("stage-hires", "高清动态文字", &s.StageHiRes, false, nil)
 		})

@@ -22,10 +22,10 @@ func (a *app) fontRows(c *ui.Context, k *settingsKit) {
 		}
 		k.choose("font-lang", "字体语言", fontLangs[*lang].label, labels, func(i int) { *lang = i })
 	})
-	uiDesc := "界面与评论使用的字体"
+	uiDesc := "界面使用的字体"
 	lyricDesc := "播放页歌词与桌面歌词使用的字体，默认跟随界面字体"
 	if *lang != langChinese {
-		uiDesc = "界面与评论里" + fontLangs[*lang].label + "使用的字体，默认跟随中文"
+		uiDesc = "界面里" + fontLangs[*lang].label + "使用的字体，默认跟随中文"
 		lyricDesc = "歌词里" + fontLangs[*lang].label + "使用的字体，默认跟随歌词的中文字体"
 	}
 	k.sub("界面字体", uiDesc, true, func() {

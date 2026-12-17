@@ -632,13 +632,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	compact := available < 840
 	// The play mode goes into the menu only well under that.
 	noMode := available < barNoModeWidth
-	// The controls and the progress keep the middle, between sides that
-	// share what is left, as up to 1.2.12: in 1.3.0 the song took a fixed
-	// share with the counts beside its heart, which squeezed the progress
-	// and pushed the controls off center. The counts sit in notches of the
-	// icons now, and a compact bar keeps them in the tooltips.
-	// The song side keeps its cover, a readable title (96), the heart and
-	// the comments. The queue always sits with the tools on the other side.
+	// Keep the controls centered while leaving room for the title and heart.
 	const toolIcon, toolGap = 18, 4
 	const toolButton = toolIcon + 16 // icon and the padding of roundButton
 	// What the tools draw in their room: 16 in a 2-point stroke (crisp),
@@ -646,14 +640,10 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	const toolGlyph = 16
 	gap := float32(20)
 	tools := float32(6*toolButton + 5*toolGap)
-	songMin := 48 + 12 + 96 + 2*(countSlot(16, true)+4)
+	songMin := float32(48 + 12 + 96 + 32 + 4)
 	if compact {
 		gap = 12
 		tools = 4*toolButton + 3*toolGap // translation, the queue, the speaker, the details
-		songMin = 48 + 12 + 96 + 2*(countSlot(16, false)+4)
-	}
-	if independent {
-		songMin = 48 + 12 + 96 + 32 + 4 // cover, title and heart
 	}
 	// Sides of one width keep the controls centered when that leaves the
 	// middle a long progress; short of it, the sides keep only what they
@@ -680,7 +670,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 		bar.Left(0).Right(0).Bottom(0).Height(playerBarHeight).PaddingX(20)
 	}
 	bar.Children(func() {
-		// What plays, with the heart and the comments.
+		// What plays, with the heart.
 		ui.Row(c.Key("song-info")).Grow(sideGrow).Basis(0).MinWidth(songMin).Gap(4).AlignItems(ui.Center).Opacity(foreground).Children(func() {
 			if tr == nil {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -752,12 +742,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			if info.Clicked() {
 				a.nowPlaying = true
 			}
-			// Each in a slot of one width, so that they stand at even
-			// steps; roomy, the counts sit in notches of their icons.
-			a.countedHeart(c.Key("like"), tr, 16, muted, !compact).Shrink(0)
-			if !independent {
-				a.barCommentButton(c.Key("comment-count"), tr, 16, muted, !compact).Shrink(0)
-			}
+			a.likeButton(c.Key("like"), tr, 16, muted).Shrink(0)
 		})
 
 		// Controls over the progress.

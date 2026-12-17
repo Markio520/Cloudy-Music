@@ -18,11 +18,6 @@ type albumData struct {
 	album   *netease.AlbumProfile
 	loading bool
 	err     string
-	// counts are how many saved it and the like; countsRev counts the
-	// listener saving it or not since, for numbers from before to go.
-	counts    netease.Counts
-	counting  bool
-	countsRev int
 }
 
 func (a *app) loadAlbum(id int64) {
@@ -96,11 +91,10 @@ func (a *app) albumHeader(c *ui.Context, d *albumData) {
 				if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 					a.playList(al.Songs, false)
 				}
-				if a.savePill(c, a.albumSaved(al.ID), d.counts.Saved, fit).Clicked() {
+				if a.savePill(c, a.albumSaved(al.ID), 0, fit).Clicked() {
 					a.toggleAlbum(*al)
 				}
-				a.commentPill(c, d.counts.Comments, fit)
-				a.sharePill(c, "专辑", al.Name, al.URL(), d.counts.Shares, fit)
+				a.sharePill(c, "专辑", al.Name, al.URL(), 0, fit)
 				// The whole album at once (#86). It says 已下载 once every
 				// song it may download is on the disk, and still downloads
 				// again one deleted by hand since.

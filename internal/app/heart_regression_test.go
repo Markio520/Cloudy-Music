@@ -134,30 +134,6 @@ func TestLikeRequestOwnershipAndSpacing(t *testing.T) {
 	a.likeAnswered(a.accountGen, y.ID, false, nil)
 }
 
-// A successful heart click and even a failed count refresh keep the last visible number.
-func TestRedCountDoesNotDisappearDuringInteraction(t *testing.T) {
-	a, pl := likedTestPage()
-	tr := pl.Tracks[10]
-	s := &redCountState{known: true, value: netease.RedCount{Count: 270001, Description: "27w+"}, at: time.Unix(1, 0)}
-	a.redCounts = map[int64]*redCountState{tr.ID: s}
-	e := a.newLikeEdit(&tr)
-	e.desired, e.busy = false, true
-	a.likeEdits = map[int64]*likeEdit{tr.ID: e}
-	a.applyLike(e, false)
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
-	if a.redCounts[tr.ID] != s || !s.known || s.value.Description != "27w+" {
-		t.Fatal("heart response removed its visible count")
-	}
-	a.redCountAnswered(tr.ID, s, netease.RedCount{}, errors.New("offline"))
-	if !s.known || s.value.Count != 270001 {
-		t.Fatal("failed refresh blanked the last count")
-	}
-	a.redCountAnswered(tr.ID, s, netease.RedCount{Count: 270002, Description: "27w+"}, nil)
-	if !s.known || s.value.Count != 270002 {
-		t.Fatal("fresh count did not replace the stale value")
-	}
-}
-
 // Removing a favorite moves its surviving neighbor over time instead of snapping to its final position.
 func TestUnlikeRowsGlideIntoGap(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
@@ -220,15 +196,11 @@ func TestHeartReferenceFrames(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.liked = map[int64]bool{1: true}
-	a.redCounts = map[int64]*redCountState{
-		1: {known: true, value: netease.RedCount{Count: 270000, Description: "27w+"}},
-		2: {known: true, value: netease.RedCount{Count: 270000, Description: "27w+"}},
-	}
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		ui.Row(c).Fill().Center().Gap(100).Background(ui.Hex("#180006")).Children(func() {
-			a.likeCountButton(c.Key("liked"), &netease.Track{ID: 1}, 56, ui.Hex("#c4b9bd"))
-			a.likeCountButton(c.Key("unliked"), &netease.Track{ID: 2}, 56, ui.Hex("#c4b9bd"))
+			a.likeButton(c.Key("liked"), &netease.Track{ID: 1}, 56, ui.Hex("#c4b9bd"))
+			a.likeButton(c.Key("unliked"), &netease.Track{ID: 2}, 56, ui.Hex("#c4b9bd"))
 		})
 	}, 600, 220)
 	tt.SetDark(true)

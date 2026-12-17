@@ -205,7 +205,6 @@ type scenePlan struct {
 
 // sceneState is what 换景 keeps between frames.
 type sceneState struct {
-	dim  float32 // how far a hot comment has come over the words
 	plan *scenePlan
 	// The cover, procedural window and sprites, made once.
 	sprites sceneSprites
@@ -247,15 +246,11 @@ func (a *app) sceneStage(c *ui.Context, tr *model.Track, art, shown *artwork, ac
 			plan := a.scenePlanFor(tr, lines, dur, t)
 			plan.size(float64(r.W), float64(r.H), a.lyricFamily(), a.stageAmp())
 			group, from := a.sceneGroup(tr, lines, art, plan, t)
-			lyricA := 1 - (1-quietFaded)*float64(a.scene.dim)
-			if a.scene.dim > 0.98 {
-				lyricA = 0
-			}
 			g := &sceneG{
 				p: p, W: float64(r.W), H: float64(r.H), a: 1,
 				t:     t,
 				still: a.motion != motionFull, off: a.motion == motionOff,
-				plan: plan, group: group, from: from, lyricA: lyricA, pal: scenePalette(accent),
+				plan: plan, group: group, from: from, lyricA: 1, pal: scenePalette(accent),
 				art: shown, sp: &a.scene.sprites, beat: 1,
 			}
 			// The clip outside the move: a clip moved is drawn through a

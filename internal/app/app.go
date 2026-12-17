@@ -142,7 +142,6 @@ type app struct {
 	orderRevision  int // counts the moves of songs
 	librarySync    librarySync
 	playlistAt     map[int64]time.Time
-	redCounts      map[int64]*redCountState
 	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
 	queueTakeOut   []netease.Track        // songs to take out of the queue as it is built next
 	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
@@ -173,7 +172,7 @@ type app struct {
 	loadingPl   map[int64]bool
 	plErr       map[int64]string
 	artists     map[int64]*artistData
-	artistTab   int // what an artist's page lists: artistHot, artistLatest, artistAlbums or artistEvents
+	artistTab   int // what an artist's page lists: artistHot, artistLatest, or artistAlbums
 	albums      map[int64]*albumData
 	users       map[int64]*userData
 	trackList   ui.ListState
@@ -222,10 +221,6 @@ type app struct {
 	npChangedAt time.Time  // when it last opened or closed
 	mem         memRelease // memory given back when the app is quiet (releaseSoon)
 	npPane      int        // paneLyrics, paneQueue, paneStage, paneAnalysis, paneProgram, paneCaptions, paneWall or paneWiki
-	// npComments is whether the comments are out, in their drawer at
-	// the right of Now Playing (ui_comment_drawer.go).
-	npComments bool
-	npDrawer   float32 // how far out the drawer is, eased, 0 to 1
 	// an is the analysis pane's state (ui_analysis.go), anScrub its
 	// progress bar's.
 	an           anView
@@ -267,8 +262,6 @@ type app struct {
 	cloud         cloudState  // the listener's music cloud drive
 	up            uploadState // the songs going up to the cloud drive
 	outputList    outputList  // the audio outputs, as last listed
-	comments      commentState
-	tabCount      rollState // the count on the comments' tab, as it rolls
 
 	fmMode        int // the FM mode chosen, in fmModes
 	fmCoversState fmCoverStack
@@ -354,7 +347,6 @@ type app struct {
 	npArt                 *artwork     // the cover whose colors Now Playing shows
 	npCoverState          coverState   // the cover of Now Playing, as it is tilted and flicked
 	wallState             wallState    // the wall of the queue's covers, as it is dragged
-	quiet                 quietState   // the quiet parts of the song playing, for its hot comments
 	captions              captionState // the episode playing's captions, and the model that writes them
 	automix               automixState // the models of smart transitions, and the helper running them
 	sig                   playerSig

@@ -106,28 +106,21 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 		})
 		return
 	}
-	// In a quiet part a hot comment takes the middle, the lyrics nearly
-	// gone under it (ui_quiet.go).
-	dim, quiet := a.quietShown(c, box, tr, lines, loaded)
-	a.scene.dim = dim
 	if len(lines) == 0 {
 		box.Children(func() {
-			quietUnder(ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center(), dim).Children(func() {
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 				if !loaded {
 					stageSkeleton(c, npShimmer(c), f, w)
 					return
 				}
 				ui.Text(c, "纯音乐，请欣赏").FontSize(28).FontWeight(800).TextColor(white.Alpha(0.4))
 			})
-			a.stageQuiet(c, dim, f, w)
 		})
 		return
 	}
 	pos := a.lyricPos()
 	cur := lyrics.Index(lines, pos)
-	// Under a hot comment there is nothing to move: the quiet asks for
-	// the frame where it ends.
-	if pl.Playing() && !(quiet && dim > 0.98) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
+	if pl.Playing() && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
 		// 倾诉 shows a part of a line a little before it is sung.
 		lead := 80 * time.Millisecond
 		switch a.settings.StageStyle {
@@ -144,8 +137,7 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 	}
 
 	box.Children(func() {
-		defer a.stageQuiet(c, dim, f, w)
-		quietUnder(ui.Box(c.Key("sung")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough(), dim).Children(func() {
+		ui.Box(c.Key("sung")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Children(func() {
 			// 云阶 stacks a line in rows, tall: they keep above the foot,
 			// which is kept for whether a translation may show, not whether
 			// this line has one, for the rows not to jump from line to line
