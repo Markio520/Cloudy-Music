@@ -48,6 +48,17 @@ func validBase(raw string) bool {
 	ip, _ := netip.ParseAddr(u.Hostname())
 	return u.Scheme == "https" || u.Scheme == "http" && ip.IsLoopback()
 }
+
+// Check both Windows and Unix paths on every host. Opaque catalogue keys
+// such as "catalog:123" have no drive root and remain valid.
+func devicePath(value string) bool {
+	v := strings.TrimSpace(value)
+	if strings.HasPrefix(v, "/") || strings.HasPrefix(strings.ToLower(v), "file:/") {
+		return true
+	}
+	return len(v) >= 3 && v[1:3] == ":/" && (v[0] >= 'A' && v[0] <= 'Z' || v[0] >= 'a' && v[0] <= 'z')
+}
+
 func (c Change) Validate() error {
 	if !validID(c.ID) {
 		return fmt.Errorf("操作 ID 无效")
@@ -78,7 +89,7 @@ func (c Change) Validate() error {
 		if len(s.Key) > 512 {
 			return fmt.Errorf("来源内曲目键过长（最多 512 字节）")
 		}
-		if strings.ContainsAny(s.Source+s.Key, "?\\#") || strings.Contains(s.Source+s.Key, "://") {
+		if devicePath(s.Source) || devicePath(s.Key) || strings.ContainsAny(s.Source+s.Key, "?\\#") || strings.Contains(s.Source+s.Key, "://") {
 			return fmt.Errorf("来源标识含有不支持的字符")
 		}
 		for _, v := range []string{s.Source, s.Key, s.Title, s.Artist, s.Album} {
