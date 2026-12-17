@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func settleRetries(ch chan func()) {
@@ -33,11 +33,11 @@ func TestRetryOutageKeepsLoading(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
 		calls := 0
-		songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+		source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 			calls++
 			return nil, context.DeadlineExceeded
 		}
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+		p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}, {ID: 3}})
 		p.Next()
 		settleRetries(ch)
 		for i, delay := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second} {
@@ -62,11 +62,11 @@ func TestRetryPauseCancels(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				quietNavigation(t)
 				calls := 0
-				songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+				source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 					calls++
 					return nil, context.DeadlineExceeded
 				}
-				p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}})
+				p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}})
 				p.Next()
 				settleRetries(ch)
 				if posted {
@@ -97,14 +97,14 @@ func TestRetryNavigationCancels(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				quietNavigation(t)
 				var asked []int64
-				songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+				source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 					asked = append(asked, id)
 					if id == 2 {
 						return nil, context.DeadlineExceeded
 					}
-					return nil, &netease.StreamError{Code: 301}
+					return nil, &StreamError{Code: 301}
 				}
-				p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+				p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
 				p.Jump(1)
 				settleRetries(ch)
 				time.Sleep(500 * time.Millisecond)
@@ -143,11 +143,11 @@ func TestRetryInterruptedAudioResumes(t *testing.T) {
 			quietNavigation(t)
 			st := retryAudio(t)
 			calls := 0
-			songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+			source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 				calls++
 				return st, nil
 			}
-			p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 5000}, {ID: 2}})
+			p, ch := navigationPlayer(t, []model.Track{{ID: 1, Duration: 5000}, {ID: 2}})
 			dl := downloaded(nil)
 			dl.err = io.ErrUnexpectedEOF
 			s := &checkedStream{stream: &mp3Stream{dl: dl, drop: dl.Close}}
@@ -176,15 +176,15 @@ func TestRetryErrorPolicy(t *testing.T) {
 		want    bool
 	}{
 		{"cancelled", context.Canceled, 0, false},
-		{"unavailable", netease.ErrUnavailable, 0, false},
-		{"login_like", &netease.StreamError{Code: 301}, 20, true},
-		{"unknown", &netease.StreamError{Code: 400}, 20, true},
-		{"missing_code", &netease.StreamError{Code: 0}, 20, true},
-		{"empty_address", &netease.StreamError{Code: 200}, 20, true},
-		{"negative_code", &netease.StreamError{Code: -460}, 20, true},
-		{"parse_failure", &netease.StreamError{Cause: errors.New("invalid response")}, 20, true},
-		{"service", &netease.StreamError{Code: 503}, 20, true},
-		{"limited", &netease.StreamError{Code: 429}, 20, true},
+		{"unavailable", ErrUnavailable, 0, false},
+		{"login_like", &StreamError{Code: 301}, 20, true},
+		{"unknown", &StreamError{Code: 400}, 20, true},
+		{"missing_code", &StreamError{Code: 0}, 20, true},
+		{"empty_address", &StreamError{Code: 200}, 20, true},
+		{"negative_code", &StreamError{Code: -460}, 20, true},
+		{"parse_failure", &StreamError{Cause: errors.New("invalid response")}, 20, true},
+		{"service", &StreamError{Code: 503}, 20, true},
+		{"limited", &StreamError{Code: 429}, 20, true},
 		{"timeout", context.DeadlineExceeded, 20, true},
 		{"truncated", io.ErrUnexpectedEOF, 20, true},
 		{"cdn", &streamHTTPError{code: 503}, 20, true},
@@ -200,7 +200,7 @@ func TestRetryErrorPolicy(t *testing.T) {
 	}
 }
 
-func retryAudio(t *testing.T) *netease.Stream {
+func retryAudio(t *testing.T) *model.Stream {
 	t.Helper()
 	b, err := os.ReadFile("testdata/seek.mp3")
 	if err != nil {
@@ -214,7 +214,7 @@ func retryAudio(t *testing.T) *netease.Stream {
 		return transport.RoundTrip(r)
 	})
 	t.Cleanup(func() { http.DefaultTransport = transport })
-	return &netease.Stream{URL: "https://audio.test/song", Size: int64(len(b)), Type: "mp3", Level: "exhigh"}
+	return &model.Stream{URL: "https://audio.test/song", Size: int64(len(b)), Type: "mp3", Level: "exhigh"}
 }
 
 // A brief failed request must reload the same song and play without another click.
@@ -222,7 +222,7 @@ func TestRetryNetworkRecoversWithoutInput(t *testing.T) {
 	quietNavigation(t)
 	st := retryAudio(t)
 	calls := 0
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+	source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 		calls++
 		if id != 2 {
 			t.Errorf("retry asked for song %d", id)
@@ -232,7 +232,7 @@ func TestRetryNetworkRecoversWithoutInput(t *testing.T) {
 		}
 		return st, nil
 	}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2, Duration: 5000}, {ID: 3}})
+	p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2, Duration: 5000}, {ID: 3}})
 	p.Next()
 	finishNavigation(t, p, ch)
 	if calls != 2 || !p.Ready() || p.Loading() || !p.Playing() || p.Current().ID != 2 {
@@ -306,8 +306,8 @@ func TestRetryDownloadServiceErrorRecovers(t *testing.T) {
 		return transport.RoundTrip(r)
 	})
 	t.Cleanup(func() { http.DefaultTransport = transport })
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) { return st, nil }
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2, Duration: 5000}, {ID: 3}})
+	source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) { return st, nil }
+	p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2, Duration: 5000}, {ID: 3}})
 	p.Next()
 	finishNavigation(t, p, ch)
 	if requests != 2 || !p.Ready() || !p.Playing() || p.Current().ID != 2 {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A song from the listener's folder opens from its file, MP3 or FLAC,
@@ -22,7 +22,7 @@ func TestLocalFileOpens(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &Player{}
-		st, s, err := p.open(netease.Track{LocalPath: path, Duration: 1000}, "exhigh")
+		st, s, err := p.open(model.Track{LocalPath: path, Duration: 1000}, "exhigh")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

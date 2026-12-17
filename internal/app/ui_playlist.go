@@ -322,7 +322,7 @@ func (a *app) sortShown(tracks []model.Track) {
 	case 3:
 		slices.SortStableFunc(tracks, func(x, y model.Track) int { return int(y.Length() - x.Length()) })
 	case sortAlbum:
-		a.numberTracks(tracks)
+
 		joinKnownAlbums(tracks) // tracks are the list's copies
 		slices.SortStableFunc(tracks, byAlbum)
 	}

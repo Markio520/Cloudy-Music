@@ -6,8 +6,6 @@ import (
 	"io"
 	"net"
 	"time"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // retryLoad keeps the listener's selection loading until a temporary outage
@@ -43,21 +41,21 @@ const songRetries = 3
 // player goes on to the next, rather than an outage stopping it.
 func unplayable(err error) bool {
 	var format *UnsupportedError
-	if errors.Is(err, netease.ErrUnavailable) || errors.As(err, &format) {
+	if errors.Is(err, ErrUnavailable) || errors.As(err, &format) {
 		return true
 	}
-	var api *netease.StreamError
+	var api *StreamError
 	return errors.As(err, &api) && api.Song
 }
 
 func retryWait(err error, retries int) (time.Duration, bool) {
 	var format *UnsupportedError
-	if errors.Is(err, context.Canceled) || errors.Is(err, netease.ErrUnavailable) || errors.As(err, &format) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrUnavailable) || errors.As(err, &format) {
 		return 0, false
 	}
 	var network net.Error
 	temporary := errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF)
-	var api *netease.StreamError
+	var api *StreamError
 	if errors.As(err, &api) {
 		// A response code or a missing address alone cannot establish a
 		// permanent failure: the next request can return a playable URL.

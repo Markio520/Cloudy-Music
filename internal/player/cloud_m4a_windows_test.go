@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The cloud drive's AAC plays as it downloads, its index (moov) at the
@@ -25,7 +25,7 @@ func TestCloudAACStreams(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := NewCache(t.TempDir(), 1<<30)
-			dl := c.download(7, &netease.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: tc.typ})
+			dl := c.download(7, &model.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: tc.typ})
 			s, err := openStream(dl, 2000)
 			if err != nil {
 				t.Fatal(err)

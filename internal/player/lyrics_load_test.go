@@ -5,21 +5,21 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // lyricsFixture is a player of a song whose posts the test runs, its lyrics
-// timed by line on NetEase.
+// timed by line on the provider.
 func lyricsFixture(t *testing.T) (*Player, func()) {
 	t.Helper()
-	own, more, of := OwnLyrics, MoreWords, lyricsOf
-	t.Cleanup(func() { OwnLyrics, MoreWords, lyricsOf = own, more, of })
+	own, more, of := OwnLyrics, MoreWords, source.lyrics
+	t.Cleanup(func() { OwnLyrics, MoreWords, source.lyrics = own, more, of })
 	OwnLyrics, MoreWords = nil, nil
-	lyricsOf = func(int64) (netease.LyricTexts, error) {
-		return netease.LyricTexts{LRC: "[00:01]line one\n[00:05]line two"}, nil
+	source.lyrics = func(int64) (LyricTexts, error) {
+		return LyricTexts{LRC: "[00:01]line one\n[00:05]line two"}, nil
 	}
 	posts := make(chan func(), 8)
-	p := &Player{track: &netease.Track{ID: 7}, post: func(f func()) { posts <- f }}
+	p := &Player{track: &model.Track{ID: 7}, post: func(f func()) { posts <- f }}
 	return p, func() {
 		t.Helper()
 		select {
@@ -31,7 +31,7 @@ func lyricsFixture(t *testing.T) (*Player, func()) {
 	}
 }
 
-func every(netease.Track) bool { return true }
+func every(model.Track) bool { return true }
 
 // later holds back what fetch gives until the returned function is called:
 // lyrics that are there as they are asked for show at once, with no post.
@@ -48,9 +48,9 @@ func words(text string) []lyrics.Line { return []lyrics.Line{{Text: text}} }
 // Going back to a song's own lyrics looks for words elsewhere again (#139).
 func TestReloadedLyricsLookForWords(t *testing.T) {
 	p, run := lyricsFixture(t)
-	MoreWords = func(netease.Track) []lyrics.Line { return words("word by word") }
+	MoreWords = func(model.Track) []lyrics.Line { return words("word by word") }
 	var let func()
-	OwnLyrics, let = later(func(netease.Track) []lyrics.Line { return nil })
+	OwnLyrics, let = later(func(model.Track) []lyrics.Line { return nil })
 	p.ReloadLyrics(every)
 	let()
 	run()
@@ -86,18 +86,18 @@ func TestLateLyricsKeepNewer(t *testing.T) {
 func TestLateWordsKeepOwnLyrics(t *testing.T) {
 	p, run := lyricsFixture(t)
 	asked, found := make(chan struct{}), make(chan struct{})
-	MoreWords = func(netease.Track) []lyrics.Line {
+	MoreWords = func(model.Track) []lyrics.Line {
 		close(asked)
 		<-found
 		return words("found late")
 	}
 	var let func()
-	OwnLyrics, let = later(func(netease.Track) []lyrics.Line { return nil })
+	OwnLyrics, let = later(func(model.Track) []lyrics.Line { return nil })
 	p.showLyrics(*p.track, p.startLyrics(*p.track))
 	let()
 	run()
 	<-asked
-	OwnLyrics, let = later(func(netease.Track) []lyrics.Line { return words("own") })
+	OwnLyrics, let = later(func(model.Track) []lyrics.Line { return words("own") })
 	p.ReloadLyrics(every)
 	let()
 	run()
@@ -112,16 +112,16 @@ func TestLateWordsKeepOwnLyrics(t *testing.T) {
 // (#141).
 func TestPreloadTakesOwnLyrics(t *testing.T) {
 	p, _ := lyricsFixture(t)
-	next := netease.Track{ID: 8}
+	next := model.Track{ID: 8}
 	p.pre = &preload{id: 8, track: next, words: p.startLyrics(next)}
 	<-p.pre.words.done
-	OwnLyrics = func(t netease.Track) []lyrics.Line {
+	OwnLyrics = func(t model.Track) []lyrics.Line {
 		if t.ID == 8 {
 			return words("own")
 		}
 		return nil
 	}
-	p.ReloadLyrics(func(t netease.Track) bool { return t.ID == 8 })
+	p.ReloadLyrics(func(t model.Track) bool { return t.ID == 8 })
 	<-p.pre.words.done
 	if lines := p.pre.words.lines; len(lines) != 1 || lines[0].Text != "own" {
 		t.Fatalf("next plays with %+v", lines)
@@ -134,7 +134,7 @@ func TestPreloadTakesOwnLyrics(t *testing.T) {
 // A song that comes in preloaded looks for words elsewhere as any other.
 func TestPreloadedLyricsLookForWords(t *testing.T) {
 	p, run := lyricsFixture(t)
-	MoreWords = func(netease.Track) []lyrics.Line { return words("word by word") }
+	MoreWords = func(model.Track) []lyrics.Line { return words("word by word") }
 	load := p.startLyrics(*p.track)
 	<-load.done
 	p.showLyrics(*p.track, load)

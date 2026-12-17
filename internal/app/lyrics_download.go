@@ -13,20 +13,20 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
 type lyricDownloadState struct {
 	open, saving bool
-	song         netease.Track
+	song         model.Track
 	timestamps   bool
 	translations bool
 	separate     bool
 	format       string
 }
 
-func (a *app) openLyricDownload(song netease.Track) {
+func (a *app) openLyricDownload(song model.Track) {
 	if a.lyricDownload.saving {
 		a.toast = "正在保存歌词，请稍候"
 		return
@@ -131,7 +131,7 @@ func (a *app) lyricDownloadDialog(c *ui.Context) {
 // A request keeps the song, options and cached lyrics from the UI thread.
 // Changing tracks while a file dialog or network request is open cannot change it.
 type lyricDownloadRequest struct {
-	song         netease.Track
+	song         model.Track
 	lines        []lyrics.Line
 	loaded       bool
 	format       string
@@ -141,9 +141,10 @@ type lyricDownloadRequest struct {
 	parent       *mygo.Window
 }
 
-func (a *app) lyricDownloadRequest(song netease.Track, format string, translations bool) lyricDownloadRequest {
+func (a *app) lyricDownloadRequest(song model.Track, format string, translations bool) lyricDownloadRequest {
 	r := lyricDownloadRequest{song: song, format: format, translations: translations, separate: translations && a.lyricDownload.separate, folder: a.downloadFolder(), parent: a.win}
-	if current := a.pl.Current(); current != nil && current.ID == song.ID && current.LocalPath == song.LocalPath {
+	if current := a.pl.Current(); current != nil && current.ID == song.ID && current.LocalPath == song.LocalPath &&
+		current.SourceID == song.SourceID && current.SourceKey == song.SourceKey {
 		lines, loaded := a.pl.Lyrics()
 		r.lines, r.loaded = append([]lyrics.Line(nil), lines...), loaded
 	}
@@ -151,7 +152,7 @@ func (a *app) lyricDownloadRequest(song netease.Track, format string, translatio
 }
 
 // Tests replace the network and native save dialog; file writes remain real.
-var downloadLyricsOf = netease.LyricsWithRoman
+var downloadLyricsOf = player.UnavailableLyrics
 var chooseLyricPath = mygo.Dialog.Save
 var chooseLyricFolder = mygo.Dialog.Open
 var confirmLyricOverwrite = mygo.Dialog.Message

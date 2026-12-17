@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Cache keeps the songs played on disk, so that they play again at once,
@@ -88,7 +87,7 @@ func cacheKey(id int64, level string) string { return fmt.Sprintf("%d-%s", id, l
 // keepable reports whether a song of level and type ext may be kept: they
 // name its file, so only those known, which keep it in the cache's folder.
 func keepable(level, ext string) bool {
-	return slices.Contains(netease.Levels, level) && slices.Contains(netease.StreamTypes, ext)
+	return slices.Contains(model.Levels, level) && slices.Contains(model.StreamTypes, ext)
 }
 
 // lookup returns a song kept at level or a better one, open to read, with
@@ -98,8 +97,8 @@ func (c *Cache) lookup(id int64, level string) (*download, *model.Stream, bool) 
 		return nil, nil, false
 	}
 	dir := c.Dir()
-	at := max(slices.Index(netease.Levels, level), 0)
-	for _, lv := range netease.Levels[at:] {
+	at := max(slices.Index(model.Levels, level), 0)
+	for _, lv := range model.Levels[at:] {
 		key := cacheKey(id, lv)
 		meta, err := os.ReadFile(filepath.Join(dir, key+".json"))
 		if err != nil {
@@ -242,7 +241,7 @@ func songsIn(dir string) []cachedSong {
 	var out []cachedSong
 	for _, e := range entries {
 		ext := strings.TrimPrefix(filepath.Ext(e.Name()), ".")
-		if !slices.Contains(netease.StreamTypes, ext) {
+		if !slices.Contains(model.StreamTypes, ext) {
 			continue
 		}
 		info, err := e.Info()

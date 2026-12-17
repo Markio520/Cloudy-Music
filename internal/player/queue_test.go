@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // queued returns a player with tracks of ids queued, the one at at playing,
@@ -12,7 +12,7 @@ import (
 func queued(at int, ids ...int64) *Player {
 	p := New(func(func()) {})
 	for i, id := range ids {
-		p.queue = append(p.queue, netease.Track{ID: id})
+		p.queue = append(p.queue, model.Track{ID: id})
 		p.order = append(p.order, i)
 	}
 	p.at = at
@@ -34,7 +34,7 @@ func playOrder(p *Player) []int64 {
 // one already queued moves there rather than playing twice.
 func TestPlayNext(t *testing.T) {
 	p := queued(1, 1, 2, 3, 4)
-	n := p.PlayNext([]netease.Track{{ID: 9}, {ID: 4}, {ID: 2}})
+	n := p.PlayNext([]model.Track{{ID: 9}, {ID: 4}, {ID: 2}})
 	if n != 2 {
 		t.Errorf("placed %d, want 2: the song playing stays where it is", n)
 	}

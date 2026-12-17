@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func TestFrameSize(t *testing.T) {
@@ -139,7 +139,7 @@ func TestFLACSeekStartsNearTarget(t *testing.T) {
 
 // A FLAC whose metadata block is of a length with bit 2 set plays from its
 // first frame. The block's length was ORed into the 4 bytes of its header
-// rather than added to them, so most of NetEase's lossless songs started 4
+// rather than added to them, so most of the provider's lossless songs started 4
 // bytes early, failed to decode and were skipped.
 func TestFLACMetadataLength(t *testing.T) {
 	b, err := os.ReadFile("testdata/seek.flac")
@@ -201,7 +201,7 @@ func TestStreamIntoCache(t *testing.T) {
 	c := NewCache(dir, 1<<30)
 	ref := decodeAll(t, b)
 
-	st := &netease.Stream{URL: srv.URL + "/whole", Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
+	st := &model.Stream{URL: srv.URL + "/whole", Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
 	s, err := openStream(c.download(1, st), int64(len(ref)/2)*1000/44100)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +225,7 @@ func TestStreamIntoCache(t *testing.T) {
 		dl.Close()
 	}
 
-	cut := c.download(2, &netease.Stream{URL: srv.URL + "/cut", Size: int64(len(b)), Level: "exhigh", Type: "mp3"})
+	cut := c.download(2, &model.Stream{URL: srv.URL + "/cut", Size: int64(len(b)), Level: "exhigh", Type: "mp3"})
 	cut.waitFor(int64(len(b) / 2))
 	cut.Close()
 	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(10 * time.Millisecond) {
@@ -266,7 +266,7 @@ func TestSharedStream(t *testing.T) {
 		}
 	}
 
-	dl := c.download(1, &netease.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"})
+	dl := c.download(1, &model.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"})
 	playing, err := openStream(dl, ms)
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +314,7 @@ func TestCacheKeepsOnlyKnownLevels(t *testing.T) {
 	dir := filepath.Join(root, "cache")
 	c := NewCache(dir, 1<<30)
 
-	dl := c.download(1, &netease.Stream{URL: srv.URL, Size: int64(len(b)), Level: "/../../pwned", Type: "mp3"})
+	dl := c.download(1, &model.Stream{URL: srv.URL, Size: int64(len(b)), Level: "/../../pwned", Type: "mp3"})
 	dl.waitFor(int64(len(b)))
 	dl.Close()
 	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(10 * time.Millisecond) {

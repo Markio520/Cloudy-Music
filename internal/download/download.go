@@ -16,27 +16,27 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Item is a song saved on disk, and what the app knew of it when it was.
 type Item struct {
-	Track netease.Track `json:"track"`
-	Path  string        `json:"path"`
-	Level string        `json:"level,omitempty"`
-	Size  int64         `json:"size,omitempty"`
-	At    time.Time     `json:"at"`
-	// Tagged says its file carries its title, cover, lyrics and NetEase ID,
+	Track model.Track `json:"track"`
+	Path  string      `json:"path"`
+	Level string      `json:"level,omitempty"`
+	Size  int64       `json:"size,omitempty"`
+	At    time.Time   `json:"at"`
+	// Tagged says its file carries its title, cover, lyrics and legacy ID,
 	// which Cloudy wrote into it.
 	Tagged bool `json:"tagged,omitempty"`
 	// Matched says a file the listener put in the folder was found on
-	// NetEase: the index knows its song, and the file is left as it is.
+	// a catalog: the index knows its song, and the file is left as it is.
 	Matched bool `json:"matched,omitempty"`
 	// Numbered says the file's track and disc numbers were read into
 	// Track (No, Cd), which indexes before 1.2.13 lack: such a file is
 	// read once more.
 	Numbered bool `json:"numbered,omitempty"`
-	// Keyed says the file was read for the song NetEase's own app wrote
+	// Keyed says the file was read for the song a previous app wrote
 	// into its comment ("163 key"), which indexes before 1.4.1 did not:
 	// such a file is read once more (#84).
 	Keyed bool `json:"keyed,omitempty"`
@@ -110,26 +110,32 @@ func (s Store) Save(items []Item) error {
 // expected when that is known.
 type Progress func(done, total int64)
 
-// These let tests keep a download off the network.
+// An unscoped ID cannot authorize a download. Only tests inject a resolver.
 var (
-	songURL = netease.SongURLContext
-	client  = &http.Client{Timeout: 2 * time.Hour}
+	resolveDownload func(context.Context, int64, string) (*model.Stream, error)
+	client          = &http.Client{Timeout: 2 * time.Hour}
 )
 
 // Fetch downloads tr at level into dir, and returns what was saved. A file
 // that is not the audio it claims to be is thrown away rather than kept.
-func Fetch(ctx context.Context, tr netease.Track, level, dir string, progress Progress) (Item, error) {
+func Fetch(ctx context.Context, tr model.Track, level, dir string, progress Progress) (Item, error) {
 	return fetch(ctx, tr, level, dir, Layout{}, progress)
 }
 
-func fetch(ctx context.Context, tr netease.Track, level, dir string, l Layout, progress Progress) (Item, error) {
+func fetch(ctx context.Context, tr model.Track, level, dir string, l Layout, progress Progress) (Item, error) {
 	if tr.LocalPath != "" {
 		return Item{}, fmt.Errorf("这首歌已经是本地文件")
 	}
 	if tr.ProgramID != 0 {
 		return Item{}, fmt.Errorf("播客节目不能作为歌曲下载")
 	}
-	st, err := songURL(ctx, tr.ID, level)
+	if err := ctx.Err(); err != nil {
+		return Item{}, err
+	}
+	if resolveDownload == nil {
+		return Item{}, model.ErrUnavailable
+	}
+	st, err := resolveDownload(ctx, tr.ID, level)
 	if err != nil {
 		return Item{}, err
 	}
@@ -175,7 +181,7 @@ func fetch(ctx context.Context, tr netease.Track, level, dir string, l Layout, p
 	if err != nil {
 		return Item{}, err
 	}
-	req.Header.Set("User-Agent", netease.UserAgent)
+	req.Header.Set("User-Agent", model.UserAgent)
 
 	// The progress is of the file, not of a compressed stream of it.
 	req.Header.Set("Accept-Encoding", "identity")
@@ -239,7 +245,7 @@ func fetch(ctx context.Context, tr netease.Track, level, dir string, l Layout, p
 
 // FileName is what a song is called on disk: its artist, then its title, with
 // what a file system cannot hold taken out.
-func FileName(tr netease.Track, ext string) string {
+func FileName(tr model.Track, ext string) string {
 	artist := strings.TrimSpace(tr.ArtistNames())
 	if artist == "" {
 		artist = "未知歌手"
@@ -257,7 +263,7 @@ func FileName(tr netease.Track, ext string) string {
 }
 
 // LyricFileName names one half of a split lyric export using the song's title.
-func LyricFileName(tr netease.Track, part, ext string) string {
+func LyricFileName(tr model.Track, part, ext string) string {
 	title := strings.Trim(clean(strings.TrimSpace(tr.Name)), " ._")
 	if title == "" {
 		title = "未知歌曲"

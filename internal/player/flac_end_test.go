@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/audio"
 )
 
@@ -37,8 +37,8 @@ func TestFLACTrailingTagEndsNaturally(t *testing.T) {
 		}
 	}
 	quietNavigation(t)
-	cloud := &netease.Privilege{ID: 1, Pl: 320000, Cs: true}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 600000, Privilege: cloud}, {ID: 2, Duration: 5000}})
+	cloud := &model.Privilege{ID: 1, Pl: 320000, Cs: true}
+	p, ch := navigationPlayer(t, []model.Track{{ID: 1, Duration: 600000, Privilege: cloud}, {ID: 2, Duration: 5000}})
 	cacheNavigationTrack(t, p, 2)
 	p.stream, p.out, p.playing = checked, audio.NewPlayer(silence{}), true
 	p.finish(checked)

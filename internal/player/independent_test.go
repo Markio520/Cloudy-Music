@@ -17,34 +17,34 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Loading, preloading and refreshing a restored song must stay offline without a service, even with a matching cached ID.
 func TestIndependentOffline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		oldURL, oldLyrics, oldCover, oldMore, oldTransport := songURL, lyricsOf, fetchCover, MoreWords, http.DefaultTransport
+		oldURL, oldLyrics, oldCover, oldMore, oldTransport := source.stream, source.lyrics, fetchCover, MoreWords, http.DefaultTransport
 		defer func() {
-			songURL, lyricsOf, fetchCover, MoreWords, http.DefaultTransport = oldURL, oldLyrics, oldCover, oldMore, oldTransport
+			source.stream, source.lyrics, fetchCover, MoreWords, http.DefaultTransport = oldURL, oldLyrics, oldCover, oldMore, oldTransport
 		}()
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) {
+		source.stream = func(context.Context, int64, string) (*model.Stream, error) {
 			t.Error("native URL lookup")
 			return nil, context.Canceled
 		}
-		lyricsOf = func(int64) (netease.LyricTexts, error) {
+		source.lyrics = func(int64) (LyricTexts, error) {
 			t.Error("native lyrics")
-			return netease.LyricTexts{}, context.Canceled
+			return LyricTexts{}, context.Canceled
 		}
-		fetchCover = func(netease.Track) ([]byte, error) { t.Error("native cover"); return nil, context.Canceled }
-		MoreWords = func(netease.Track) []lyrics.Line { t.Error("external lyrics"); return nil }
+		fetchCover = func(model.Track) ([]byte, error) { t.Error("native cover"); return nil, context.Canceled }
+		MoreWords = func(model.Track) []lyrics.Line { t.Error("external lyrics"); return nil }
 		http.DefaultTransport = navigationTransport(func(r *http.Request) (*http.Response, error) {
 			t.Errorf("unexpected request to %s", r.URL.Host)
 			return nil, context.Canceled
 		})
-		tr := netease.Track{ID: 7, CustomLyrics: "[00:01]line", Album: netease.Album{PicURL: "https://p1.music.126.net/cover"}}
-		p, ch := navigationPlayer(t, []netease.Track{tr})
+		tr := model.Track{ID: 7, CustomLyrics: "[00:01]line", Album: model.Album{PicURL: "https://example.invalid/cover"}}
+		p, ch := navigationPlayer(t, []model.Track{tr})
 		p.Independent = true
-		p.LocalFile = func(netease.Track) string { t.Error("legacy ID match"); return "" }
+		p.LocalFile = func(model.Track) string { t.Error("legacy ID match"); return "" }
 		cacheNavigationTrack(t, p, tr.ID)
 		p.startPreload(0)
 		n := p.pre
@@ -89,13 +89,13 @@ func TestIndependentLibrary(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	p := fallbackPlayer(t, netease.ErrUnavailable, srv.URL+"/resolve")
+	p := fallbackPlayer(t, ErrUnavailable, srv.URL+"/resolve")
 	p.Independent = true
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) {
+	source.stream = func(context.Context, int64, string) (*model.Stream, error) {
 		t.Fatal("native URL lookup")
 		return nil, nil
 	}
-	tr := netease.Track{ID: 5, Name: "test", Album: netease.Album{PicURL: srv.URL + "/cover"}}
+	tr := model.Track{ID: 5, Name: "test", Album: model.Album{PicURL: srv.URL + "/cover"}}
 	st, s, err := p.open(tr, "exhigh")
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestIndependentFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "song.lrc"), []byte("[00:03]local"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tr := netease.Track{ID: 44, LocalPath: path, Duration: 1000}
+	tr := model.Track{ID: 44, LocalPath: path, Duration: 1000}
 	words := p.startLyrics(tr)
 	<-words.done
 	if len(words.lines) != 1 || words.lines[0].Text != "local" || words.lines[0].At != 3*time.Second {
@@ -143,7 +143,7 @@ func TestIndependentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range []string{"testdata/seek.mp3", path} {
-		if _, _, err := p.open(netease.Track{LocalPath: f}, "standard"); err == nil || CheckLosslessFile(f, 0) == nil {
+		if _, _, err := p.open(model.Track{LocalPath: f}, "standard"); err == nil || CheckLosslessFile(f, 0) == nil {
 			t.Fatal("accepted low quality file")
 		}
 	}
@@ -172,7 +172,7 @@ func TestIndependentFiles(t *testing.T) {
 // An already posted retry must not resume an old selection after changing services.
 func TestIndependentSourcesChanged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}})
+		p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}})
 		p.playing = true
 		if !p.retryLoad(0, 1, context.DeadlineExceeded) {
 			t.Fatal("missing retry")
@@ -214,9 +214,9 @@ func TestIndependentCancelPreload(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer close(cleanup)
-	p := fallbackPlayer(t, netease.ErrUnavailable, srv.URL+"/resolve")
+	p := fallbackPlayer(t, ErrUnavailable, srv.URL+"/resolve")
 	p.Independent = true
-	p.Cue([]netease.Track{{ID: 1}, {ID: 2, Album: netease.Album{PicURL: srv.URL + "/cover"}}})
+	p.Cue([]model.Track{{ID: 1}, {ID: 2, Album: model.Album{PicURL: srv.URL + "/cover"}}})
 	p.startPreload(1)
 	n := p.pre
 	defer func() {

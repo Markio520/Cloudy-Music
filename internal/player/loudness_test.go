@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func TestLoudGain(t *testing.T) {
@@ -32,15 +32,15 @@ func TestLoudGain(t *testing.T) {
 	}
 }
 
-// Gain 0 is what NetEase sends of a song it did not measure, peak or not:
+// Gain 0 is what the provider sends of a song it did not measure, peak or not:
 // it is not taken for a song measured at 0 dB.
 func TestStreamLoudnessUnknown(t *testing.T) {
-	for _, st := range []*netease.Stream{nil, {}, {Peak: 0.98}} {
+	for _, st := range []*model.Stream{nil, {}, {Peak: 0.98}} {
 		if _, ok := streamLoudness(st); ok {
 			t.Errorf("%+v taken as measured", st)
 		}
 	}
-	if l, ok := streamLoudness(&netease.Stream{Gain: -9.2, Peak: 0.97}); !ok || l.Gain != -9.2 || l.Peak != 0.97 {
+	if l, ok := streamLoudness(&model.Stream{Gain: -9.2, Peak: 0.97}); !ok || l.Gain != -9.2 || l.Peak != 0.97 {
 		t.Errorf("measured stream: %+v %v", l, ok)
 	}
 }
@@ -196,23 +196,23 @@ func TestLoudnessKept(t *testing.T) {
 }
 
 // A song starts at its known gain or the gain of most songs, and
-// NetEase's gain is kept by id for a later download.
+// the provider's gain is kept by id for a later download.
 func TestStartGain(t *testing.T) {
 	p := New(func(func()) {})
 	p.Loud = OpenLoudness("")
 	keys := [2]string{"", "n7"}
-	if g := p.startGain(&netease.Stream{Peak: 0.9}, keys); math.Abs(g-loudGain(loudness{Gain: unknownGain})) > 1e-9 {
+	if g := p.startGain(&model.Stream{Peak: 0.9}, keys); math.Abs(g-loudGain(loudness{Gain: unknownGain})) > 1e-9 {
 		t.Errorf("unknown: %v", g)
 	}
 	p.Loud.put("n7", loudness{Gain: -2, Peak: 0.5})
-	if g := p.startGain(&netease.Stream{}, keys); math.Abs(g-loudGain(loudness{Gain: -2, Peak: 0.5})) > 1e-9 {
+	if g := p.startGain(&model.Stream{}, keys); math.Abs(g-loudGain(loudness{Gain: -2, Peak: 0.5})) > 1e-9 {
 		t.Errorf("measured before: %v", g)
 	}
-	if g := p.startGain(&netease.Stream{Gain: -10, Peak: 1}, [2]string{"", "n8"}); math.Abs(g-loudGain(loudness{Gain: -10, Peak: 1})) > 1e-9 {
-		t.Errorf("NetEase's: %v", g)
+	if g := p.startGain(&model.Stream{Gain: -10, Peak: 1}, [2]string{"", "n8"}); math.Abs(g-loudGain(loudness{Gain: -10, Peak: 1})) > 1e-9 {
+		t.Errorf("the provider's: %v", g)
 	}
 	if v, ok := p.Loud.get("n8"); !ok || v.Gain != -10 {
-		t.Errorf("NetEase's not kept: %+v %v", v, ok)
+		t.Errorf("the provider's not kept: %+v %v", v, ok)
 	}
 }
 

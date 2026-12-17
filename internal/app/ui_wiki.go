@@ -13,6 +13,7 @@ import (
 // The 百科 pane of Now Playing: what NetEase's song wiki says of the song
 // playing, as its app shows it, with the songs and playlists like it.
 
+var trackDetails = netease.SongDetails
 var fetchSongWiki = netease.SongWikiOf
 
 // wikiState is the wiki of one song, as it loads.

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A download folder whose setting cannot be written is not switched to:
@@ -52,7 +52,7 @@ func TestDownloadsWaitForFolder(t *testing.T) {
 	if _, running := dlRunning(a); running || len(dlWaiting(a)) != 0 || len(dlFailed(a)) != 3 {
 		t.Fatalf("running %v, waiting %v, failed %v", running, dlWaiting(a), dlFailed(a))
 	}
-	if kept, ok := readQueueFile[netease.Track, failedDownload](a.downloadQueuePath()); !ok || len(kept.Failed) != 3 {
+	if kept, ok := readQueueFile[model.Track, failedDownload](a.downloadQueuePath()); !ok || len(kept.Failed) != 3 {
 		t.Fatalf("kept %+v", kept)
 	}
 

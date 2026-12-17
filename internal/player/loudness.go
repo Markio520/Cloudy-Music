@@ -16,19 +16,19 @@ import (
 	"github.com/egoist/mygo/audio"
 )
 
-// Many songs come from NetEase without their loudness: gain 0, and only
+// Many songs come from the provider without their loudness: gain 0, and only
 // the peak, lossless ones above all. Taken as measured at 0 dB, they played
 // some 4 dB louder than the songs it measured, and not evened out among
 // themselves; songs played from files had no gain at all. The player now
 // measures those itself, the way ReplayGain 2 does (EBU R128's integrated
 // loudness, against -18 LUFS), and keeps what it measured.
 
-// loudRef is the loudness ReplayGain 2 brings tracks to, as NetEase does:
+// loudRef is the loudness ReplayGain 2 brings tracks to, as the provider does:
 // a track's gain is loudRef less its integrated loudness.
 const loudRef = -18.0
 
 // unknownGain is the gain a track is given until its loudness is known:
-// about what NetEase measures of most songs, which are mastered loud, so an
+// about what the provider measures of most songs, which are mastered loud, so an
 // unmeasured one plays about as loud as the others meanwhile.
 const unknownGain = -8.0
 
@@ -43,7 +43,7 @@ type loudness struct {
 	Peak float64
 }
 
-// streamLoudness returns what NetEase says of a stream's loudness, if it
+// streamLoudness returns what the provider says of a stream's loudness, if it
 // measured it. Gain 0 is what it sends of songs it did not.
 func streamLoudness(st *model.Stream) (loudness, bool) {
 	if st == nil || st.Gain == 0 {
@@ -172,7 +172,7 @@ func writeLoudnessFile(path string, b []byte) {
 	}
 }
 
-// loudKey names a track among those whose loudness is kept: a NetEase
+// loudKey names a track among those whose loudness is kept: a catalog
 // song or episode by its id, a file of the listener's by its path, size
 // and time, so that a file changed is measured again. "" for none.
 func loudKey(t model.Track, path string) string {

@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // An unknown URL error code must keep loading beyond the old three-attempt fallback.
@@ -14,11 +14,11 @@ func TestAddressFailuresKeepRetrying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
 		calls := 0
-		songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+		source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 			calls++
-			return nil, &netease.StreamError{Code: 400}
+			return nil, &StreamError{Code: 400}
 		}
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+		p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}, {ID: 3}})
 		p.Next()
 		settleRetries(ch)
 		for _, delay := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second} {
@@ -39,21 +39,21 @@ func TestAddressRefusedSongIsSkipped(t *testing.T) {
 		err   func() error
 		calls int
 	}{
-		{"song_code", func() error { return netease.ErrUnavailable }, 1},
-		{"no_address", func() error { return &netease.StreamError{Code: 200, Song: true} }, 1 + songRetries},
+		{"song_code", func() error { return ErrUnavailable }, 1},
+		{"no_address", func() error { return &StreamError{Code: 200, Song: true} }, 1 + songRetries},
 	} {
 		t.Run(refusal.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				quietNavigation(t)
 				calls := 0
-				songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+				source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 					if id == 2 {
 						calls++
 						return nil, refusal.err()
 					}
-					return nil, &netease.StreamError{Code: 400}
+					return nil, &StreamError{Code: 400}
 				}
-				p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+				p, ch := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}, {ID: 3}})
 				p.Next()
 				for range 6 {
 					settleRetries(ch)

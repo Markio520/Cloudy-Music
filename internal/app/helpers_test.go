@@ -27,7 +27,6 @@ func newTestApp() *app {
 	a.pl = player.New(func(func()) {})
 	a.pl.SetVolume(0.5)
 	tagDownload = func(download.Item) bool { return true }
-	a.dl.fixed = true
 	// The songs played on this computer are none, not the developer's.
 	a.recent.loaded = true
 	a.recognized.loaded = true

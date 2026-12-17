@@ -6,18 +6,18 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A cloud drive's song of a type the player cannot take is said so, and
 // skipped: it stopped playback on "unsupported format ape" (#88).
 func TestCloudUnsupportedTypeSkipped(t *testing.T) {
-	old := songURL
-	defer func() { songURL = old }()
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
-		return nil, &netease.UnsupportedFormatError{Type: "ape"}
+	old := source.stream
+	defer func() { source.stream = old }()
+	source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
+		return nil, &UnsupportedFormatError{Type: "ape"}
 	}
-	_, _, err := (&Player{}).openContext(context.Background(), netease.Track{ID: 1}, "exhigh")
+	_, _, err := (&Player{}).openContext(context.Background(), model.Track{ID: 1}, "exhigh")
 	var format *UnsupportedError
 	if !errors.As(err, &format) || format.Format != "APE" {
 		t.Fatalf("%v, want APE unsupported", err)
@@ -32,12 +32,12 @@ func TestCloudUnsupportedTypeSkipped(t *testing.T) {
 
 // What the cache keeps, it finds again when it prunes.
 func TestCacheKeepsStreamTypes(t *testing.T) {
-	for _, typ := range netease.StreamTypes {
+	for _, typ := range model.StreamTypes {
 		if !keepable("exhigh", typ) {
 			t.Errorf("%s not kept", typ)
 		}
 	}
-	if keepable("exhigh", "ape") || slices.Contains(netease.StreamTypes, "") {
+	if keepable("exhigh", "ape") || slices.Contains(model.StreamTypes, "") {
 		t.Error("kept what the player cannot take")
 	}
 }

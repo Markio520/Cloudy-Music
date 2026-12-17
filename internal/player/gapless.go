@@ -10,9 +10,10 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
+	"github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // preloadLead is how long before a track's end the next one starts
@@ -26,12 +27,12 @@ const preloadLead = 20 * time.Second
 type preload struct {
 	at     int
 	id     int64
-	track  netease.Track
+	track  model.Track
 	level  string
 	cancel context.CancelFunc
 
 	audio chan struct{}
-	info  *netease.Stream
+	info  *model.Stream
 	s     stream
 	err   error
 
@@ -158,7 +159,7 @@ func (l *lyricsLoad) stop() {
 	}
 }
 
-func (p *Player) startLyrics(t netease.Track) *lyricsLoad {
+func (p *Player) startLyrics(t model.Track) *lyricsLoad {
 	l := &lyricsLoad{done: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	l.cancel = cancel
@@ -187,7 +188,7 @@ func (p *Player) startLyrics(t netease.Track) *lyricsLoad {
 // showLyrics shows the lyrics of t, what plays, as from has them, then ones
 // sung word by word in their place if another source has them: unless t
 // plays no more, or its lyrics are asked for again meanwhile.
-func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
+func (p *Player) showLyrics(t model.Track, from *lyricsLoad) {
 	p.currentLyrics.stop()
 	p.currentLyrics = from
 	p.lyricsGen++
@@ -222,7 +223,7 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 		}
 		if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
 			// Lyrics found of another song or version are left out:
-			// their words and NetEase's translations would not agree (#221).
+			// their words and existing translations would not agree (#221).
 			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
 				show(lyrics.KeepTranslations(more, lines), true)
 			}
@@ -233,7 +234,7 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 // ReloadLyrics fetches again the lyrics of what plays, and of what is loaded
 // to play next, if changed says so of them: the listener chose lyrics of
 // their own for it or put them away.
-func (p *Player) ReloadLyrics(changed func(netease.Track) bool) {
+func (p *Player) ReloadLyrics(changed func(model.Track) bool) {
 	if n := p.pre; n != nil && changed(n.track) {
 		n.words.stop()
 		n.words = p.startLyrics(n.track)
@@ -243,25 +244,26 @@ func (p *Player) ReloadLyrics(changed func(netease.Track) bool) {
 	}
 }
 
-// fetchLyrics fetches a track's lyrics, or none.
-func fetchLyrics(t netease.Track) []lyrics.Line {
-	lines, _ := FetchLyrics(t, lyricsOf)
+func fetchLyrics(t model.Track) []lyrics.Line {
+	lines, _ := FetchLyrics(t, source.lyrics)
 	return lines
 }
 
-// FetchLyrics fetches a track's lyrics, as they play and as they are saved:
-// those the listener chose for it, before any other. A downloaded song is
-// still NetEase's, whose lyrics of gives; a file put in the folder by hand
-// has only the .lrc beside it, if any, or those written into it, which is
-// also what a downloaded song falls back to offline, or when NetEase has
-// none. The error is of's, where nothing else has any.
-func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error)) ([]lyrics.Line, error) {
+// FetchLyrics prefers user-selected lyrics and source text. A missing
+// or failed lookup falls back to sidecar and embedded lyrics.
+func FetchLyrics(t model.Track, of func(id int64) (LyricTexts, error)) ([]lyrics.Line, error) {
 	if lines := ownLyrics(t); len(lines) > 0 {
+		return lines, nil
+	}
+	if lines := lyrics.FromText(t.CustomLyrics); len(lines) > 0 {
 		return lines, nil
 	}
 	var err error
 	if t.ID > 0 {
-		var got netease.LyricTexts
+		if of == nil {
+			of = UnavailableLyrics
+		}
+		var got LyricTexts
 		if got, err = of(t.ID); err == nil {
 			if lines := lyrics.AddRoman(lyrics.Build(got.LRC, got.Translation, got.YRC), got.Roman); len(lines) > 0 {
 				return lines, nil
@@ -274,7 +276,7 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 	return nil, err
 }
 
-func fileLyrics(t netease.Track) []lyrics.Line {
+func fileLyrics(t model.Track) []lyrics.Line {
 	if t.LocalPath != "" {
 		if b, e := os.ReadFile(strings.TrimSuffix(t.LocalPath, filepath.Ext(t.LocalPath)) + ".lrc"); e == nil {
 			if lines := lyrics.FromText(string(b)); len(lines) > 0 {
@@ -292,9 +294,9 @@ func fileLyrics(t netease.Track) []lyrics.Line {
 // OwnLyrics, if set, returns the lyrics the listener chose for t, an .lrc
 // file of their own (1.4.0): they go before any other, and are not swapped
 // for words found elsewhere. None if none was chosen.
-var OwnLyrics func(t netease.Track) []lyrics.Line
+var OwnLyrics func(t model.Track) []lyrics.Line
 
-func ownLyrics(t netease.Track) []lyrics.Line {
+func ownLyrics(t model.Track) []lyrics.Line {
 	if OwnLyrics == nil {
 		return nil
 	}
@@ -302,19 +304,19 @@ func ownLyrics(t netease.Track) []lyrics.Line {
 }
 
 // MoreWords, if set, finds word-timed lyrics of t elsewhere, for songs
-// NetEase has only line-timed lyrics of; none if it finds none.
-var MoreWords func(t netease.Track) []lyrics.Line
+// with only line-timed lyrics; none if it finds none.
+var MoreWords func(t model.Track) []lyrics.Line
 
 // wantsMoreWords reports whether lines of t are timed only by line, their
 // words running at one pace, and so worth looking for elsewhere.
-func wantsMoreWords(t netease.Track, lines []lyrics.Line) bool {
+func wantsMoreWords(t model.Track, lines []lyrics.Line) bool {
 	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines) && len(ownLyrics(t)) == 0
 }
 
 // wantsFoundLyrics reports whether t, a song of the listener's cloud drive
-// with no lyrics on NetEase, neither in the catalog nor in the drive, is
+// with no lyrics in the catalog or the drive, is
 // worth looking for elsewhere by its name, artists and length.
-func wantsFoundLyrics(t netease.Track, lines []lyrics.Line) bool {
+func wantsFoundLyrics(t model.Track, lines []lyrics.Line) bool {
 	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) == 0 && t.Privilege != nil && t.Privilege.Cs
 }
 
@@ -329,23 +331,19 @@ func anyTimed(lines []lyrics.Line) bool {
 
 // CoverSize is how many pixels across the cover the system's media
 // controls get is (Windows' SMTC, and the wallpapers and widgets that read
-// it): 0 as NetEase keeps it, which may be thousands across.
+// it): 0 for original size, which may be thousands across.
 var CoverSize atomic.Int32
 
 func init() { CoverSize.Store(600) }
 
 // coverURL is where the cover of t for the media controls is, at CoverSize.
-func coverURL(t netease.Track) string {
-	pic := t.Album.PicURL
-	if n := int(CoverSize.Load()); n > 0 {
-		return netease.Sized(pic, n)
-	}
-	return strings.Replace(pic, "http://", "https://", 1)
+func coverURL(t model.Track) string {
+	return cover.Sized(t.Album.PicURL, int(CoverSize.Load()))
 }
 
 // fetchCover fetches a track's cover; tests keep it off the network.
-var fetchCover = func(t netease.Track) ([]byte, error) {
-	return netease.Fetch(coverURL(t))
+var fetchCover = func(t model.Track) ([]byte, error) {
+	return cover.Fetch(coverURL(t))
 }
 
 // watchEnd tells nearEnd, while out plays its last stretch, how much of it

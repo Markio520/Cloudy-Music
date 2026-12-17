@@ -43,7 +43,7 @@ func (p *Player) playbackURL(ctx context.Context, t model.Track, level string) (
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-8*time.Second))
 		defer cancel()
 	}
-	return songURL(ctx, t.ID, level)
+	return source.resolve(ctx, t.ID, level)
 }
 
 func (p *Player) openFallback(ctx context.Context, t model.Track, level string, original error) (*model.Stream, stream, error) {

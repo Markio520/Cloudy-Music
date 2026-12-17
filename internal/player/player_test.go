@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func TestPlayEmptyQueue(t *testing.T) {
@@ -23,8 +23,8 @@ func TestPlayEmptyQueue(t *testing.T) {
 // Adding to the queue keeps what plays and leaves out songs already in it.
 func TestAddToQueueKeepsCurrent(t *testing.T) {
 	p := &Player{at: -1}
-	p.Cue([]netease.Track{{ID: 1}, {ID: 2}})
-	if added := p.AddToQueue([]netease.Track{{ID: 2}, {ID: 3}}); added != 1 {
+	p.Cue([]model.Track{{ID: 1}, {ID: 2}})
+	if added := p.AddToQueue([]model.Track{{ID: 2}, {ID: 3}}); added != 1 {
 		t.Fatalf("added %d, want 1", added)
 	}
 	if q := p.Queue(); len(q) != 3 || q[2].ID != 3 {
@@ -38,9 +38,9 @@ func TestAddToQueueKeepsCurrent(t *testing.T) {
 // The next cover must use the same order as Next and disappear at a radio's end.
 func TestNextIndexUsesPlayOrder(t *testing.T) {
 	p := &Player{at: -1}
-	p.Cue([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+	p.Cue([]model.Track{{ID: 1}, {ID: 2}, {ID: 3}})
 	p.order = []int{0, 2, 1}
-	p.AttachRadio("fm:DEFAULT", func(func([]netease.Track)) {})
+	p.AttachRadio("fm:DEFAULT", func(func([]model.Track)) {})
 	if got := p.NextIndex(); got != 2 {
 		t.Fatalf("next index = %d, want 2", got)
 	}
@@ -68,7 +68,7 @@ func (silence) Read(b []float32) (int, error) { clear(b); return len(b), nil }
 func posted() (chan func(), *Player) {
 	ch := make(chan func(), 16)
 	p := New(func(fn func()) { ch <- fn })
-	p.Cue([]netease.Track{{ID: 1, Name: "一", Duration: 600000}})
+	p.Cue([]model.Track{{ID: 1, Name: "一", Duration: 600000}})
 	out := audio.NewPlayer(silence{})
 	out.SetVolume(0)
 	out.Play()
@@ -167,11 +167,11 @@ func TestSeekTwicePlaysOn(t *testing.T) {
 // in it already.
 func TestRadioRefills(t *testing.T) {
 	p := &Player{at: -1}
-	p.Cue([]netease.Track{{ID: 1}, {ID: 2}})
+	p.Cue([]model.Track{{ID: 1}, {ID: 2}})
 	asked := 0
-	p.AttachRadio("fm:DEFAULT", func(got func([]netease.Track)) {
+	p.AttachRadio("fm:DEFAULT", func(got func([]model.Track)) {
 		asked++
-		got([]netease.Track{{ID: 2}, {ID: 3}})
+		got([]model.Track{{ID: 2}, {ID: 3}})
 	})
 	if asked != 1 || len(p.Queue()) != 3 || p.Queue()[2].ID != 3 {
 		t.Fatalf("asked %d, queue %v", asked, p.Queue())
@@ -191,7 +191,7 @@ func TestRadioRefills(t *testing.T) {
 func TestCache(t *testing.T) {
 	dir := t.TempDir()
 	c := NewCache(dir, 400)
-	store := func(id int64, st *netease.Stream, n int) {
+	store := func(id int64, st *model.Stream, n int) {
 		f := c.part(st)
 		f.Write(make([]byte, n))
 		f.Close()
@@ -199,7 +199,7 @@ func TestCache(t *testing.T) {
 			c.settled(path)
 		}
 	}
-	store(1, &netease.Stream{Level: "lossless", Type: "flac", Gain: -3}, 100)
+	store(1, &model.Stream{Level: "lossless", Type: "flac", Gain: -3}, 100)
 	dl, st, ok := c.lookup(1, "exhigh")
 	if !ok || dl.size != 100 || st.Type != "flac" || st.Gain != -3 {
 		t.Fatalf("lookup: %v %+v", ok, st)
@@ -210,10 +210,10 @@ func TestCache(t *testing.T) {
 	}
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(dir, "1-lossless.flac"), old, old)
-	store(2, &netease.Stream{Level: "exhigh", Type: "mp3"}, 100)
-	store(3, &netease.Stream{Level: "exhigh", Type: "mp3"}, 100)
-	store(4, &netease.Stream{Level: "exhigh", Type: "mp3"}, 100)
-	store(5, &netease.Stream{Level: "exhigh", Type: "mp3"}, 100)
+	store(2, &model.Stream{Level: "exhigh", Type: "mp3"}, 100)
+	store(3, &model.Stream{Level: "exhigh", Type: "mp3"}, 100)
+	store(4, &model.Stream{Level: "exhigh", Type: "mp3"}, 100)
+	store(5, &model.Stream{Level: "exhigh", Type: "mp3"}, 100)
 	// Prune runs aside, so the oldest song is gone once it finishes.
 	deadline := time.Now().Add(2 * time.Second)
 	oldSong := filepath.Join(dir, "1-lossless.flac")
@@ -277,7 +277,7 @@ func TestKeepReturnsBeforePrune(t *testing.T) {
 	})
 	done := make(chan struct{})
 	go func() {
-		c.keep(2, &netease.Stream{Level: "exhigh", Type: "mp3"}, part, 200)
+		c.keep(2, &model.Stream{Level: "exhigh", Type: "mp3"}, part, 200)
 		close(done)
 	}()
 	select {
@@ -349,7 +349,7 @@ func TestPruneKeepsSongsKeptTogether(t *testing.T) {
 		if err := os.WriteFile(part, make([]byte, 200), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := c.keep(id, &netease.Stream{Level: "exhigh", Type: "mp3"}, part, 200); !ok {
+		if _, ok := c.keep(id, &model.Stream{Level: "exhigh", Type: "mp3"}, part, 200); !ok {
 			t.Fatalf("song %d was not kept", id)
 		}
 	}
@@ -393,7 +393,7 @@ func TestSetLimitDropsBeforeReturn(t *testing.T) {
 	if err := os.WriteFile(part, make([]byte, 100), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, ok := c.keep(1, &netease.Stream{Level: "exhigh", Type: "mp3"}, part, 100)
+	path, ok := c.keep(1, &model.Stream{Level: "exhigh", Type: "mp3"}, part, 100)
 	if !ok {
 		t.Fatal("not kept")
 	}
@@ -445,7 +445,7 @@ func TestPruneSeesFileSettledDuringScan(t *testing.T) {
 	if err := os.WriteFile(part, make([]byte, 200), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, ok := c.keep(2, &netease.Stream{Level: "exhigh", Type: "mp3"}, part, 200)
+	path, ok := c.keep(2, &model.Stream{Level: "exhigh", Type: "mp3"}, part, 200)
 	if !ok {
 		t.Fatal("not kept")
 	}
@@ -473,7 +473,7 @@ func TestPruneWaitsWhileSongIsUnopened(t *testing.T) {
 	if err := os.WriteFile(part, make([]byte, 200), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, ok := c.keep(1, &netease.Stream{Level: "exhigh", Type: "mp3"}, part, 200)
+	path, ok := c.keep(1, &model.Stream{Level: "exhigh", Type: "mp3"}, part, 200)
 	if !ok {
 		t.Fatal("not kept")
 	}
@@ -495,7 +495,7 @@ func TestPruneProtectsOverlappingHandOffs(t *testing.T) {
 		t.Run(map[bool]string{false: "opened", true: "rename-failed"}[failed], func(t *testing.T) {
 			dir := t.TempDir()
 			c := NewCache(dir, 1000)
-			st := &netease.Stream{Level: "exhigh", Type: "mp3"}
+			st := &model.Stream{Level: "exhigh", Type: "mp3"}
 			part := filepath.Join(dir, "first.part")
 			if err := os.WriteFile(part, make([]byte, 100), 0o600); err != nil {
 				t.Fatal(err)
@@ -536,10 +536,10 @@ func TestPruneProtectsOverlappingHandOffs(t *testing.T) {
 // it queued after, and asks it for no more.
 func TestEndRadio(t *testing.T) {
 	p := &Player{at: -1}
-	p.Cue([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+	p.Cue([]model.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
 	p.at, p.track = 1, &p.queue[1]
 	asked := 0
-	p.AttachRadio("heart", func(got func([]netease.Track)) { asked++ })
+	p.AttachRadio("heart", func(got func([]model.Track)) { asked++ })
 	p.EndRadio()
 	if p.Radio() != "" || p.Current().ID != 2 {
 		t.Fatalf("radio %q, current %v", p.Radio(), p.Current())

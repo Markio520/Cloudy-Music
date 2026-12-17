@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A level chosen while a song plays takes at once: the song loads again at
@@ -14,14 +14,14 @@ func TestRequalityReloadsWhatPlaysAtOnce(t *testing.T) {
 	quietNavigation(t)
 	st := retryAudio(t)
 	var asked []string
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+	source.stream = func(ctx context.Context, id int64, level string) (*model.Stream, error) {
 		asked = append(asked, level)
 		s := *st
 		s.Level = level
 		return &s, nil
 	}
 	level := "exhigh"
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 5000}, {ID: 2}})
+	p, ch := navigationPlayer(t, []model.Track{{ID: 1, Duration: 5000}, {ID: 2}})
 	p.Quality = func() string { return level }
 	p.Jump(0)
 	finishNavigation(t, p, ch)

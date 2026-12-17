@@ -19,9 +19,6 @@ type moreState struct {
 	social pageSocial
 	// rowActs is the song whose row's buttons opened the menu open (#245).
 	rowActs int64
-	// numbers are the album places of NetEase songs whose copies lacked
-	// them, as songs kept before 1.2.13 do (album_numbers.go).
-	numbers numberCache
 	// switchedAt is when the songs sorted by album last switched between
 	// the list and the grid, and gridCols how many cards a line of the
 	// grid held (ui_album_grid.go).

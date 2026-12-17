@@ -12,7 +12,7 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/local"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func offlineWAV(rate uint32) []byte {
@@ -71,7 +71,7 @@ func TestIndependentDownload(t *testing.T) {
 	if err := os.WriteFile(old, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tr := netease.Track{ID: 17, Name: "歌曲", Artists: []netease.Artist{{Name: "作者"}}, Duration: 1000, Downloadable: true}
+	tr := model.Track{ID: 17, Name: "歌曲", Artists: []model.Artist{{Name: "作者"}}, Duration: 1000, Downloadable: true}
 	if err := saveIndependent(t.Context(), m, tr, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestIndependentDownloadRejected(t *testing.T) {
 					t.Error("followed redirect")
 				}
 			})
-			tr := netease.Track{ID: 17, Duration: 1000, Downloadable: tc != "catalogue"}
+			tr := model.Track{ID: 17, Duration: 1000, Downloadable: tc != "catalogue"}
 			if tc == "duration" {
 				tr.Duration = 30000
 			}
@@ -146,11 +146,11 @@ func TestIndependentDownloadGuards(t *testing.T) {
 		t.Error("unexpected request")
 	}))
 	a.offline = independentDownloadState{7: true}
-	a.downloadIndependent(netease.Track{ID: 7, Downloadable: true})
-	a.downloadIndependent(netease.Track{ID: 8, Downloadable: true, LocalPath: "local.wav"})
-	a.downloadIndependent(netease.Track{ID: 9})
+	a.downloadIndependent(model.Track{ID: 7, Downloadable: true})
+	a.downloadIndependent(model.Track{ID: 8, Downloadable: true, LocalPath: "local.wav"})
+	a.downloadIndependent(model.Track{ID: 9})
 	a.pl.CustomSources.Store(nil)
-	a.downloadIndependent(netease.Track{ID: 10, Downloadable: true})
+	a.downloadIndependent(model.Track{ID: 10, Downloadable: true})
 	if len(a.offline) != 1 || !a.offline[7] {
 		t.Fatalf("unexpected downloads: %v", a.offline)
 	}
@@ -170,7 +170,7 @@ func TestIndependentDownloadFLAC(t *testing.T) {
 		w.Write(data)
 	})
 	dir := t.TempDir()
-	tr := netease.Track{ID: 18, Name: "录音", Downloadable: true}
+	tr := model.Track{ID: 18, Name: "录音", Downloadable: true}
 	if err := saveIndependent(t.Context(), m, tr, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestIndependentDownloadRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.offline = independentDownloadState{17: true}
-	a.finishIndependentDownload(netease.Track{ID: 17, Name: "Local"}, dir, nil)
+	a.finishIndependentDownload(model.Track{ID: 17, Name: "Local"}, dir, nil)
 	tracks := a.downloadTracks()
 	if a.offline[17] || len(tracks) != 1 || tracks[0].ID != downloadFileID(path) || tracks[0].LocalPath != path {
 		t.Fatalf("pending %v, tracks %+v", a.offline, tracks)

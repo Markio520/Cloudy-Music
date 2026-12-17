@@ -5,13 +5,13 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // One button goes through the modes in order: in order, round, the one
 // song, shuffled, and back; shuffled always goes round.
 func TestPlayModeCycles(t *testing.T) {
-	p, _ := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+	p, _ := navigationPlayer(t, []model.Track{{ID: 1}, {ID: 2}, {ID: 3}})
 	want := []PlayMode{ModeLoop, ModeOne, ModeShuffle, ModeOrder}
 	for _, m := range want {
 		if got := p.CycleMode(); got != m || p.Mode() != m {
@@ -33,11 +33,11 @@ func TestPlayModeCycles(t *testing.T) {
 }
 
 // A cloud drive's song, all come in, ends where its file does, even short
-// of the length NetEase gives the song it matched: one song over plays it
+// of the length the provider gives the song it matched: one song over plays it
 // again, rather than calling it cut off.
 func TestCloudSongShorterThanItsDetailsRepeats(t *testing.T) {
-	cloud := &netease.Privilege{ID: 1, Pl: 320000, Cs: true}
-	p, _ := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 600000, Privilege: cloud}, {ID: 2}})
+	cloud := &model.Privilege{ID: 1, Pl: 320000, Cs: true}
+	p, _ := navigationPlayer(t, []model.Track{{ID: 1, Duration: 600000, Privilege: cloud}, {ID: 2}})
 	p.SetMode(ModeOne)
 	dl := downloaded(nil)
 	s := &checkedStream{stream: &mp3Stream{dl: dl, drop: dl.Close, rate: 48000, frames: 48000 * 600}}

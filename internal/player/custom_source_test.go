@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The audio frames, not the URL or the first frame alone, set the quality.
@@ -62,7 +62,7 @@ func TestSourceMP3Quality(t *testing.T) {
 				t.Fatal(err)
 			}
 			measured, err := probeMP3(dl, id3Size(dl), dl.totalSize(), true)
-			if err != nil || measured.frames != frames || measured.kbps < tc.minimum || info.Type != "mp3" || netease.Lossless(info.Level) {
+			if err != nil || measured.frames != frames || measured.kbps < tc.minimum || info.Type != "mp3" || model.Lossless(info.Level) {
 				t.Fatalf("info=%+v decoded=%d measured=%+v err=%v", info, frames, measured, err)
 			}
 		}
@@ -114,7 +114,7 @@ func TestCheckFullSource(t *testing.T) {
 			}
 			w.Write(data)
 		}))
-		p := fallbackPlayer(t, netease.ErrUnavailable, srv.URL+"/resolve")
+		p := fallbackPlayer(t, ErrUnavailable, srv.URL+"/resolve")
 		m := p.CustomSources.Load()
 		q := customsource.Track{ID: 32}
 		if _, err := CheckCustomSource(t.Context(), m, q); err != nil {
@@ -130,9 +130,9 @@ func TestCheckFullSource(t *testing.T) {
 
 func fallbackPlayer(t *testing.T, original error, endpoints ...string) *Player {
 	t.Helper()
-	prev := songURL
-	t.Cleanup(func() { songURL = prev })
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, original }
+	prev := source.stream
+	t.Cleanup(func() { source.stream = prev })
+	source.stream = func(context.Context, int64, string) (*model.Stream, error) { return nil, original }
 	var sources []string
 	for _, endpoint := range endpoints {
 		sources = append(sources, fmt.Sprintf(`{"type":"http","enabled":true,"name":"Test","endpoint":%q}`, endpoint))
@@ -154,12 +154,12 @@ func fallbackPlayer(t *testing.T, original error, endpoints ...string) *Player {
 // A preview, missing rights or failed lookup uses the first valid lossless file and leaves the native cache alone.
 func TestCustomSourceOpensFallback(t *testing.T) {
 	audio := wavFile(2, 24, false, true, 96000)
-	for _, original := range []error{netease.ErrUnavailable, netease.ErrNoCopyright, &netease.StreamError{Song: true}, &netease.StreamError{Cause: context.DeadlineExceeded}} {
+	for _, original := range []error{ErrUnavailable, ErrNoCopyright, &StreamError{Song: true}, &StreamError{Cause: context.DeadlineExceeded}} {
 		t.Run(original.Error(), func(t *testing.T) {
 			var attempts atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.UserAgent() == netease.UserAgent {
-					t.Error("sent NetEase headers")
+				if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.UserAgent() == model.UserAgent {
+					t.Error("sent shared player headers")
 				}
 				switch r.URL.Path {
 				case "/one", "/two":
@@ -179,7 +179,7 @@ func TestCustomSourceOpensFallback(t *testing.T) {
 			}))
 			defer srv.Close()
 			p := fallbackPlayer(t, original, srv.URL+"/one", srv.URL+"/two")
-			track := netease.Track{ID: 72, Name: "歌曲", Artists: []netease.Artist{{Name: "甲"}, {Name: "乙"}}, Album: netease.Album{Name: "专辑"}, Duration: 1000}
+			track := model.Track{ID: 72, Name: "歌曲", Artists: []model.Artist{{Name: "甲"}, {Name: "乙"}}, Album: model.Album{Name: "专辑"}, Duration: 1000}
 			ctx, cancel := context.WithCancel(t.Context())
 			info, s, err := p.openContext(ctx, track, "exhigh")
 			cancel()
@@ -260,15 +260,15 @@ func TestCustomSourceNoDisclosure(t *testing.T) {
 		w.WriteHeader(404)
 	}))
 	defer srv.Close()
-	p := fallbackPlayer(t, netease.ErrUnavailable, srv.URL)
-	for _, tr := range []netease.Track{{ID: 1, ProgramID: 7}, {ID: 2, Privilege: &netease.Privilege{Cs: true}}, {ID: -1}, {ID: 3, LocalPath: filepath.Join(t.TempDir(), "missing.wav")}} {
+	p := fallbackPlayer(t, ErrUnavailable, srv.URL)
+	for _, tr := range []model.Track{{ID: 1, ProgramID: 7}, {ID: 2, Privilege: &model.Privilege{Cs: true}}, {ID: -1}, {ID: 3, LocalPath: filepath.Join(t.TempDir(), "missing.wav")}} {
 		if _, _, err := p.open(tr, "standard"); err == nil {
 			t.Fatal("unexpected playable file")
 		}
 	}
-	tr := netease.Track{ID: 5}
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) {
-		return &netease.Stream{URL: srv.URL + "/native", Type: "wav", Level: "lossless"}, nil
+	tr := model.Track{ID: 5}
+	source.stream = func(context.Context, int64, string) (*model.Stream, error) {
+		return &model.Stream{URL: srv.URL + "/native", Type: "wav", Level: "lossless"}, nil
 	}
 	_, s, err := p.open(tr, "standard")
 	if err != nil {
@@ -276,13 +276,13 @@ func TestCustomSourceNoDisclosure(t *testing.T) {
 	}
 	s.Close()
 	tr.ID++
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.Canceled }
+	source.stream = func(context.Context, int64, string) (*model.Stream, error) { return nil, context.Canceled }
 	if _, _, err = p.open(tr, "standard"); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	p.CustomSources.Store(nil)
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, netease.ErrUnavailable }
-	if _, _, err = p.open(tr, "standard"); err != netease.ErrUnavailable {
+	source.stream = func(context.Context, int64, string) (*model.Stream, error) { return nil, ErrUnavailable }
+	if _, _, err = p.open(tr, "standard"); err != ErrUnavailable {
 		t.Fatal(err)
 	}
 	if called.Load() != 0 {
@@ -304,9 +304,9 @@ func TestCustomSourceKeepsOriginalError(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	original := &netease.StreamError{Code: 503}
+	original := &StreamError{Code: 503}
 	p := fallbackPlayer(t, original, srv.URL+"/resolve")
-	if _, _, err := p.open(netease.Track{ID: 1}, "standard"); err != original || followed.Load() {
+	if _, _, err := p.open(model.Track{ID: 1}, "standard"); err != original || followed.Load() {
 		t.Fatalf("error %v, redirected=%v", err, followed.Load())
 	}
 }
@@ -327,11 +327,11 @@ func TestCustomSourceCancelAudio(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	p := fallbackPlayer(t, netease.ErrUnavailable, srv.URL+"/resolve", srv.URL+"/next")
+	p := fallbackPlayer(t, ErrUnavailable, srv.URL+"/resolve", srv.URL+"/next")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, _, err := p.openContext(ctx, netease.Track{ID: 7}, "lossless"); done <- err }()
+	go func() { _, _, err := p.openContext(ctx, model.Track{ID: 7}, "lossless"); done <- err }()
 	select {
 	case <-started:
 		cancel()
@@ -363,12 +363,12 @@ func TestCustomSourceRedactsTransportErrors(t *testing.T) {
 
 // The original service's own timeout could otherwise exhaust the whole load deadline.
 func TestCustomSourceReserveTime(t *testing.T) {
-	p := fallbackPlayer(t, netease.ErrUnavailable, "http://127.0.0.1:8080/resolve")
+	p := fallbackPlayer(t, ErrUnavailable, "http://127.0.0.1:8080/resolve")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		songURL = func(c context.Context, _ int64, _ string) (*netease.Stream, error) { <-c.Done(); return nil, c.Err() }
-		_, err := p.playbackURL(ctx, netease.Track{ID: 1}, "standard")
+		source.stream = func(c context.Context, _ int64, _ string) (*model.Stream, error) { <-c.Done(); return nil, c.Err() }
+		_, err := p.playbackURL(ctx, model.Track{ID: 1}, "standard")
 		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 			t.Fatal("no time left for resolver")
 		}

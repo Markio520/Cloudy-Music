@@ -9,13 +9,13 @@ import (
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // What the download and upload queues hold, read the same way before and
 // after the queues share their code.
 
-func dlRunning(a *app) (netease.Track, bool) { return a.dl.queue.current() }
+func dlRunning(a *app) (model.Track, bool) { return a.dl.queue.current() }
 
 func dlWaiting(a *app) []int64 {
 	var ids []int64
@@ -58,7 +58,7 @@ func queueDownloadApp(t *testing.T) *app {
 	a := testDownloadApp(t)
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
@@ -66,8 +66,8 @@ func queueDownloadApp(t *testing.T) *app {
 	return a
 }
 
-func qsong(id int64, name string) netease.Track {
-	return netease.Track{ID: id, Name: name, Duration: 200000}
+func qsong(id int64, name string) model.Track {
+	return model.Track{ID: id, Name: name, Duration: 200000}
 }
 
 func sameIDs(a, b []int64) bool {
@@ -86,7 +86,7 @@ func sameIDs(a, b []int64) bool {
 // the next starts, and trying again queues it at the end.
 func TestDownloadQueueFailAndRetry(t *testing.T) {
 	a := queueDownloadApp(t)
-	for _, tr := range []netease.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三")} {
+	for _, tr := range []model.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三")} {
 		a.startDownload(tr)
 	}
 	if tr, ok := dlRunning(a); !ok || tr.ID != 1 || !sameIDs(dlWaiting(a), []int64{2, 3}) {
@@ -99,7 +99,7 @@ func TestDownloadQueueFailAndRetry(t *testing.T) {
 	if tr, _ := dlRunning(a); tr.ID != 2 || !sameIDs(dlWaiting(a), []int64{3}) {
 		t.Fatalf("next not started: running %d waiting %v", tr.ID, dlWaiting(a))
 	}
-	a.finishDownload(download.Item{}, netease.ErrUnavailable)
+	a.finishDownload(download.Item{}, model.ErrUnavailable)
 	if dlFailed(a)[2] != "没有下载权限" {
 		t.Fatalf("failed %v", dlFailed(a))
 	}
@@ -126,7 +126,7 @@ func TestDownloadQueueFailAndRetry(t *testing.T) {
 // starts, one waiting leaves the queue, one that failed is forgotten.
 func TestDownloadQueueRemove(t *testing.T) {
 	a := queueDownloadApp(t)
-	for _, tr := range []netease.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三"), qsong(4, "四")} {
+	for _, tr := range []model.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三"), qsong(4, "四")} {
 		a.startDownload(tr)
 	}
 	a.finishDownload(download.Item{}, errors.New("x")) // 1 fails, 2 starts

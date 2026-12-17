@@ -7,19 +7,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func gaplessPlayer(t *testing.T) (*Player, chan func()) {
 	t.Helper()
 	quietNavigation(t)
 	oldCover := fetchCover
-	fetchCover = func(netease.Track) ([]byte, error) { return nil, errors.New("no cover") }
+	fetchCover = func(model.Track) ([]byte, error) { return nil, errors.New("no cover") }
 	t.Cleanup(func() { fetchCover = oldCover })
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) {
+	source.stream = func(context.Context, int64, string) (*model.Stream, error) {
 		return nil, errors.New("songs come from the cache")
 	}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 60000}, {ID: 2, Duration: 60000}})
+	p, ch := navigationPlayer(t, []model.Track{{ID: 1, Duration: 60000}, {ID: 2, Duration: 60000}})
 	cacheNavigationTrack(t, p, 1)
 	cacheNavigationTrack(t, p, 2)
 	// What closes later — a preload, a tail — closes before the cache goes.

@@ -1,68 +1,58 @@
 package app
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/local"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
-// A file downloaded before Cloudy wrote tags is found again on NetEase by
-// its title, an artist and its length; a cover version or a live take of
-// another length is not taken for it.
-func TestMatchDownload(t *testing.T) {
-	old := searchSongs
-	defer func() { searchSongs = old }()
-	searchSongs = func(q string, limit int) ([]netease.Track, error) {
-		return []netease.Track{
-			{ID: 1, Name: "Terranova", Artists: []netease.Artist{{Name: "Someone Else"}}, Duration: 233000},
-			{ID: 2, Name: "Terranova (Live)", Artists: []netease.Artist{{Name: "Janina"}}, Duration: 233000},
-			{ID: 3, Name: "terranova", Artists: []netease.Artist{{Name: "Janina"}}, Duration: 260000},
-			{ID: 4, Name: "Terranova", Artists: []netease.Artist{{Name: "Janina"}}, Duration: 234500},
-		}, nil
+// A scan must leave listener files untouched and never assign another catalog's ID.
+func TestFixDownloadLeavesListenersFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "artist - song.wav")
+	data := offlineWAV(44100)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
 	}
-	file := netease.Track{ID: -5, Name: "Terranova", Artists: []netease.Artist{{Name: "Janina"}}, Duration: 233000}
-	got, ok := matchDownload(file)
-	if !ok || got.ID != 4 {
-		t.Fatalf("matched %v %v, want song 4", got.ID, ok)
+	items, err := scanDownloadFolder(dir, nil, t.TempDir(), nil)
+	if err != nil || len(items) != 1 || items[0].Matched || items[0].Track.ID != downloadFileID(path) {
+		t.Fatalf("items %v, %v", items, err)
 	}
-	file.Artists = []netease.Artist{{Name: "未知歌手"}}
-	if _, ok := matchDownload(file); ok {
-		t.Error("matched a file whose artist is unknown")
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("scan changed file: %v", err)
 	}
 }
 
-// A file the listener put in the folder is never written to when it is
-// found on NetEase: it keeps its own cover and names, and takes the song's
-// ID for its lyrics. Cloudy's own download, untagged, is tagged.
-func TestFixDownloadLeavesListenersFiles(t *testing.T) {
-	oldSearch, oldTag := searchSongs, tagDownload
-	defer func() { searchSongs, tagDownload = oldSearch, oldTag }()
-	searchSongs = func(q string, limit int) ([]netease.Track, error) {
-		return []netease.Track{{ID: 7, Name: "Espresso", Artists: []netease.Artist{{Name: "Sabrina Carpenter"}},
-			Album: netease.Album{Name: "Espresso", PicURL: "https://p1.music.126.net/x.jpg"}, Duration: 175000}}, nil
+// Tagging preserves track and disc, embeds supplied lyrics and leaves an existing sidecar alone.
+func TestDownloadTagsAndSidecar(t *testing.T) {
+	b, err := os.ReadFile("../player/testdata/seek.flac")
+	if err != nil {
+		t.Fatal(err)
 	}
-	var tagged []string
-	tagDownload = func(it download.Item) bool { tagged = append(tagged, it.Path); return true }
-
-	own := download.Item{Path: `D:\music\espresso.mp3`, Track: netease.Track{ID: -3, Name: "Espresso",
-		Artists: []netease.Artist{{Name: "Sabrina Carpenter"}}, Album: netease.Album{Name: "未知专辑", PicURL: `C:\covers\mine.jpg`}, Duration: 175200}}
-	got, ok := fixDownload(own)
-	if !ok || !got.Matched || got.Tagged || got.Track.ID != 7 {
-		t.Fatalf("own file: ok %v matched %v tagged %v id %d", ok, got.Matched, got.Tagged, got.Track.ID)
+	path := filepath.Join(t.TempDir(), "track.flac")
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
 	}
-	if got.Track.Album.PicURL != `C:\covers\mine.jpg` || got.Track.Album.Name != "Espresso" {
-		t.Errorf("own file shows cover %q album %q, want its own cover and NetEase's album name", got.Track.Album.PicURL, got.Track.Album.Name)
+	item := download.Item{Path: path, Track: model.Track{ID: 123, No: 4, Cd: 2, Name: "song", CustomLyrics: "[00:01]first"}}
+	if !writeDownloadTags(item) {
+		t.Fatal("tagging failed")
 	}
-	if len(tagged) != 0 {
-		t.Fatalf("wrote tags into the listener's file: %v", tagged)
+	item.Track.CustomLyrics = "[00:02]second"
+	if !writeDownloadTags(item) {
+		t.Fatal("retagging failed")
 	}
-
-	mine := download.Item{Path: `D:\Cloudy\a.mp3`, Level: "exhigh", Track: netease.Track{ID: 9, Name: "A"}}
-	if got, ok := fixDownload(mine); !ok || !got.Tagged || len(tagged) != 1 {
-		t.Fatalf("Cloudy's download: ok %v tagged %v writes %v", ok, got.Tagged, tagged)
+	s, err := local.Read(path)
+	if err != nil || s.Track != 4 || s.Disc != 2 || s.Title != "song" || s.NeteaseID != 0 || local.LyricsOf(path) != item.Track.CustomLyrics {
+		t.Fatalf("tags %v, %v", s, err)
 	}
-	if _, ok := fixDownload(download.Item{Path: `D:\x.mp3`, Track: netease.Track{ID: 9}}); ok || len(tagged) != 1 {
-		t.Error("touched a file with a NetEase ID that Cloudy did not download")
+	got, err := os.ReadFile(download.LyricsPath(path))
+	if err != nil || string(got) != "[00:01]first" {
+		t.Fatalf("sidecar %q, %v", got, err)
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A reader that jumped near the end of a song still coming in ends there,
@@ -46,7 +46,7 @@ func TestJumpToTailEndsWithoutHead(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewCache(t.TempDir(), 1<<30)
-	dl := c.download(14, &netease.Stream{URL: srv.URL, Size: int64(len(body)), Level: "exhigh", Type: "mp3"})
+	dl := c.download(14, &model.Stream{URL: srv.URL, Size: int64(len(body)), Level: "exhigh", Type: "mp3"})
 	defer dl.Close()
 	if !dl.waitAt(0, 4096) {
 		t.Fatal("head brought nothing in")

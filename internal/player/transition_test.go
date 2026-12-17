@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // shapedDecoder is a tone of 8 kHz mono, as loud at each moment as level
@@ -129,11 +129,11 @@ func TestSungUntil(t *testing.T) {
 }
 
 func TestNextOnAlbum(t *testing.T) {
-	on := func(album int64, no, cd int) *netease.Track {
-		return &netease.Track{Album: netease.Album{ID: album}, No: netease.Num(no), Cd: netease.Num(cd)}
+	on := func(album int64, no, cd int) *model.Track {
+		return &model.Track{Album: model.Album{ID: album}, No: model.Num(no), Cd: model.Num(cd)}
 	}
 	for _, c := range []struct {
-		a, b *netease.Track
+		a, b *model.Track
 		want bool
 	}{
 		{on(7, 3, 1), on(7, 4, 1), true},
@@ -230,7 +230,7 @@ func TestSmartRoundAgain(t *testing.T) {
 	p, _ := smartPlayer(t, songEnd{quiet: time.Second, end: time.Second, length: 60 * time.Second}, true)
 	p.repeat = RepeatOne
 	told := 0
-	p.Listened = func(netease.Track, time.Duration, bool) { told++ }
+	p.Listened = func(model.Track, time.Duration, bool) { told++ }
 	at(p, 2*time.Second)
 	if p.Current().ID != 1 || p.Position() > time.Second || told != 1 {
 		t.Fatalf("id %d at %v, told %d", p.Current().ID, p.Position(), told)

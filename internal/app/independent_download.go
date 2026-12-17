@@ -59,7 +59,6 @@ func (a *app) finishIndependentDownload(t model.Track, dir string, err error) {
 		return
 	}
 	if downloadPathKey(dir) == downloadPathKey(a.downloadFolder()) {
-		a.dl.fixed = true // Never look up file tags on the legacy service.
 		a.loadDownloads(true)
 		a.say(key, "已下载："+t.Name)
 	} else {

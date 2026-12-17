@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func testDownloadApp(t *testing.T) *app {
@@ -27,12 +27,12 @@ func testDownloadApp(t *testing.T) *app {
 // could no longer stream it.
 func TestDownloadedTracksPlayLocally(t *testing.T) {
 	a := newTestApp()
-	tr := netease.Track{
+	tr := model.Track{
 		ID:        7,
 		Name:      "下载测试",
-		Artists:   []netease.Artist{{Name: "测试歌手"}},
+		Artists:   []model.Artist{{Name: "测试歌手"}},
 		Fee:       1,
-		Privilege: &netease.Privilege{St: 0, Pl: 0},
+		Privilege: &model.Privilege{St: 0, Pl: 0},
 	}
 	a.dl.items = []download.Item{{Track: tr, Path: filepath.Join("C:", "Music", "下载测试.mp3")}}
 	tracks := a.downloadTracks()
@@ -47,10 +47,10 @@ func TestDownloadedTracksPlayLocally(t *testing.T) {
 // A song without the right to play it all is not downloaded.
 func TestDownloadWithoutPermission(t *testing.T) {
 	a := testDownloadApp(t)
-	a.startDownload(netease.Track{
+	a.startDownload(model.Track{
 		ID:        8,
 		Name:      "会员歌曲",
-		Privilege: &netease.Privilege{St: 0, Pl: 0},
+		Privilege: &model.Privilege{St: 0, Pl: 0},
 	})
 	if a.dl.queue.running != nil || len(a.dl.queue.waiting) != 0 {
 		t.Fatal("queued a song without permission")
@@ -65,14 +65,14 @@ func TestDownloadWithoutPermission(t *testing.T) {
 func TestDownloadFromSongMenu(t *testing.T) {
 	a := testDownloadApp(t)
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
 	defer func() { fetchDownload = old }()
 
-	a.playlists[42] = &netease.Playlist{ID: 42, Name: "测试歌单", Tracks: []netease.Track{{
-		ID: 2, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000,
+	a.playlists[42] = &model.Playlist{ID: 42, Name: "测试歌单", Tracks: []model.Track{{
+		ID: 2, Name: "宝船", Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000,
 	}}}
 	a.route = route{page: pagePlaylist, id: 42}
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -86,7 +86,7 @@ func TestDownloadFromSongMenu(t *testing.T) {
 	if a.dl.queue.running == nil || a.dl.queue.running.ID != 2 {
 		t.Fatalf("job %+v, toast %q, queue %+v, downloads %+v", a.dl.queue.running, a.toast, a.dl.queue.waiting, a.dl.items)
 	}
-	a.startDownload(netease.Track{ID: 2, Name: "宝船"})
+	a.startDownload(model.Track{ID: 2, Name: "宝船"})
 	if a.toast != "这首歌正在下载" {
 		t.Errorf("toast %q", a.toast)
 	}
@@ -102,11 +102,11 @@ func TestDownloadedSongPlays(t *testing.T) {
 	}
 	a := testDownloadApp(t)
 	a.dl.items = []download.Item{{
-		Track: netease.Track{
+		Track: model.Track{
 			ID: 9, Name: "下载测试", Duration: 1000,
-			Artists:   []netease.Artist{{Name: "测试歌手"}},
+			Artists:   []model.Artist{{Name: "测试歌手"}},
 			Fee:       1,
-			Privilege: &netease.Privilege{St: 0, Pl: 0},
+			Privilege: &model.Privilege{St: 0, Pl: 0},
 		},
 		Path: path,
 		At:   time.Now(),
@@ -225,7 +225,7 @@ func TestDownloadedSongMenu(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr := netease.Track{ID: 7, Name: "已经下载"}
+	tr := model.Track{ID: 7, Name: "已经下载"}
 	a.dl.items = []download.Item{{Track: tr, Path: path}}
 	check := func(groups [][]menuAction) (download, remove bool) {
 		for _, group := range groups {
@@ -256,7 +256,7 @@ func TestDeleteDownload(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr := netease.Track{ID: 8, Name: "要删除"}
+	tr := model.Track{ID: 8, Name: "要删除"}
 	a.dl.items = []download.Item{{Track: tr, Path: path}}
 	a.confirmDeleteDownload(tr)
 	if !a.dl.deletion.open {
@@ -284,7 +284,7 @@ func TestDownloadsBatchDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 		paths = append(paths, path)
-		a.dl.items = append(a.dl.items, download.Item{Track: netease.Track{ID: int64(i + 1), Name: name}, Path: path})
+		a.dl.items = append(a.dl.items, download.Item{Track: model.Track{ID: int64(i + 1), Name: name}, Path: path})
 	}
 	a.open(route{page: pageDownloads})
 	tt := ui.NewTester(a.view, 1200, 800)
