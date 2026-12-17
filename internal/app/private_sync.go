@@ -51,6 +51,9 @@ type sharedList struct {
 	// server (or the server snapshot itself). A plain local mapping is not
 	// proof that the playlist exists on the server.
 	Confirmed bool `json:"confirmed,omitempty"`
+	// Only this replica knows which numeric row originally used an old
+	// device-file key. Never upload this association or share it across lists.
+	LegacyKeys map[string]string `json:",omitempty"`
 }
 
 func shareSong(t model.Track) cloud.Song {
@@ -81,10 +84,85 @@ func songKeyString(s cloud.Song) string {
 // trackSongKeys lists every identity a local track is known by for sync
 // comparison: its primary (or synthetic device-file) song key plus the
 // candidate identities the aggregator already confirmed as the same recording.
-func trackSongKeys(t model.Track) []string {
-	out := []string{songKeyString(shareSong(t))}
+func (l *sharedList) trackSongKeys(t model.Track) []string {
+	s := shareSong(t)
+	out := []string{songKeyString(s)}
+	if key := l.LegacyKeys[t.IdentityKey()]; s.Source == "legacy-id" && key != "" {
+		out = append(out, songKeyString(cloud.Song{Source: "device-file", Key: key}))
+	}
 	out = append(out, t.IdentityKeys()...)
 	return out
+}
+
+func oldNumericKey(title string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("\x00"+title)))
+}
+
+// Match only against the pre-exchange snapshot, including pending adds.
+// A newly downloaded song with the same title is not evidence of ownership.
+// Keep a binding even if its local row is gone: that is an actual removal.
+func (l *sharedList) bindNumericRows(tracks []model.Track, remote map[string]bool) map[string]string {
+	old := make(map[string]cloud.Song)
+	for _, s := range l.Songs {
+		if s.Source == "device-file" && s.Key == oldNumericKey(s.Title) {
+			old[s.Key] = s
+		}
+	}
+	for id, key := range l.LegacyKeys {
+		if _, ok := old[key]; !ok {
+			delete(l.LegacyKeys, id)
+		} else {
+			delete(old, key)
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	// A receiving device already has the opaque source key on its row.
+	for _, t := range tracks {
+		if t.SourceID == "device-file" {
+			delete(old, t.SourceKey)
+		}
+	}
+	candidates := make(map[string][]cloud.Song)
+	for _, t := range tracks {
+		if _, hasSource := t.Key(); hasSource || t.LocalPath != "" || (t.ID == 0 && t.ProgramID == 0) {
+			continue
+		}
+		key := oldNumericKey(t.Name)
+		if _, ok := old[key]; !ok {
+			continue
+		}
+		s := shareSong(t)
+		if l.LegacyKeys[s.Key] == "" && !remote[songKeyString(s)] {
+			candidates[key] = append(candidates[key], s)
+		}
+	}
+	var ambiguous map[string]string
+	for key, group := range candidates {
+		var matches []string
+		for _, s := range group {
+			id := s.Key
+			s.Source, s.Key = "device-file", key
+			if s == old[key] {
+				matches = append(matches, id)
+			}
+		}
+		if len(matches) == 1 {
+			if l.LegacyKeys == nil {
+				l.LegacyKeys = make(map[string]string)
+			}
+			l.LegacyKeys[matches[0]] = key
+			continue
+		}
+		if ambiguous == nil {
+			ambiguous = make(map[string]string)
+		}
+		for _, s := range group {
+			ambiguous[s.Key] = key
+		}
+	}
+	return ambiguous
 }
 
 func (r *replica) apply(c cloud.Change) {
@@ -277,11 +355,19 @@ func (r *replica) capture(lists []model.Playlist) {
 			remote[songKeyString(s)] = true
 		}
 		present := make(map[string]bool, len(tracks))
+		ambiguous := old.bindNumericRows(tracks, remote)
+		// Persist the local bindings, but never the unacknowledged projection.
+		before[id].LegacyKeys = old.LegacyKeys
 		for _, t := range tracks {
 			matched := false
-			for _, key := range trackSongKeys(t) {
+			for _, key := range old.trackSongKeys(t) {
 				present[key] = true
 				matched = matched || remote[key]
+			}
+			if key := ambiguous[t.IdentityKey()]; !matched && key != "" {
+				present[songKeyString(cloud.Song{Source: "device-file", Key: key})] = true
+				r.block(cloud.Change{Kind: "legacy", List: id, Song: shareSong(t)}, errors.New("无法确认旧曲库中的同名曲目，请核对后再同步"))
+				continue
 			}
 			if !matched {
 				r.queue("add", id, "", shareSong(t))
@@ -440,16 +526,27 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 
 // Reconcile one playlist at a time. The local row owns its lyrics and
 // playback choice. Multiple confirmed aliases may refer to this same row.
-func mergePlaylistSongs(songs []cloud.Song, local []model.Track, blocked []blockedChange) []model.Track {
+func (l *sharedList) mergePlaylistSongs(local []model.Track, blocked []blockedChange) []model.Track {
 	byKey := make(map[string]*model.Track, len(local))
 	for i := range local {
-		for _, k := range trackSongKeys(local[i]) {
+		for _, k := range l.trackSongKeys(local[i]) {
 			byKey[k] = &local[i]
 		}
 	}
-	server := make([]model.Track, 0, len(songs))
+	// Ambiguous old entries remain in the snapshot. Keep the local rows
+	// below without introducing a third, synthetic copy from the server.
+	held := make(map[string]bool)
+	for _, b := range blocked {
+		if b.Kind == "legacy" {
+			held[oldNumericKey(b.Title)] = true
+		}
+	}
+	server := make([]model.Track, 0, len(l.Songs))
 	positions := make(map[*model.Track]int)
-	for _, s := range songs {
+	for _, s := range l.Songs {
+		if s.Source == "device-file" && held[s.Key] {
+			continue
+		}
 		if t := byKey[songKeyString(s)]; t != nil {
 			if _, seen := positions[t]; !seen {
 				positions[t] = len(server)
@@ -477,7 +574,7 @@ func mergePlaylistSongs(songs []cloud.Song, local []model.Track, blocked []block
 			continue
 		}
 		if slices.ContainsFunc(blocked, func(b blockedChange) bool {
-			return b.Kind == "add" && byKey[songKeyString(cloud.Song{Source: b.Source, Key: b.Key})] == t
+			return (b.Kind == "add" || b.Kind == "legacy") && byKey[songKeyString(cloud.Song{Source: b.Source, Key: b.Key})] == t
 		}) {
 			gaps[gap] = append(gaps[gap], *t)
 		}
@@ -589,7 +686,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 				slices.Reverse(localOrder)
 			}
 		}
-		final := mergePlaylistSongs(l.Songs, localOrder, blockedHere[id])
+		final := l.mergePlaylistSongs(localOrder, blockedHere[id])
 		for _, t := range final {
 			raw, err := json.Marshal(persistentTrack(t))
 			if err != nil {
@@ -620,7 +717,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		// recording was satisfied by that valid alias and must clear too.
 		if pl := byLocal[l.Local]; pl != nil {
 			for i := range pl.Tracks {
-				keys := trackSongKeys(pl.Tracks[i])
+				keys := l.trackSongKeys(pl.Tracks[i])
 				if !slices.Contains(keys, songKeyString(cloud.Song{Source: b.Source, Key: b.Key})) {
 					continue
 				}
