@@ -314,12 +314,12 @@ func TestPrivateInboxSameMsTargetCoverage(t *testing.T) {
 		tt.Frame()
 		chat.history.ScrollToEnd()
 		tt.Frame()
-		if chat.read.attempt != nil {
-			a.privateReadAnswered(a.accountGen, user.UserID, *chat.read.attempt, nil)
+		// Wait for the initial A@300 request. Its goroutine can publish to
+		// reads after an empty-channel check, long after the next snapshot.
+		if got := receivePrivateRequest(t, backend.reads); got != user.UserID || chat.read.attempt == nil {
+			t.Fatalf("unexpected initial read for %d", got)
 		}
-		for len(backend.reads) > 0 {
-			<-backend.reads
-		}
+		a.privateReadAnswered(a.accountGen, user.UserID, *chat.read.attempt, nil)
 
 		// Baseline C@300 -> C@400 unread=1 queues History.
 		a.privateInboxAnswered(in, a.accountGen, in.gen, privateInboxChange{},
@@ -339,6 +339,9 @@ func TestPrivateInboxSameMsTargetCoverage(t *testing.T) {
 			t.Fatalf("older O@200 did not merge cleanly or unblocked Read early: msgs=%d blocked=%t", len(chat.messages), a.privateHasPendingTarget(user.UserID))
 		}
 		tt.Frame()
+		if chat.read.busy {
+			t.Fatal("older history scheduled a read before the pending target arrived")
+		}
 		select {
 		case <-backend.reads:
 			t.Fatal("O@200 unlocked whole-conversation Read before B@400 arrived")
@@ -358,6 +361,9 @@ func TestPrivateInboxSameMsTargetCoverage(t *testing.T) {
 			t.Fatalf("self@300 did not merge or unblocked Read early: msgs=%d blocked=%t", len(chat.messages), a.privateHasPendingTarget(user.UserID))
 		}
 		tt.Frame()
+		if chat.read.busy {
+			t.Fatal("a self message scheduled a read before the pending target arrived")
+		}
 		select {
 		case <-backend.reads:
 			t.Fatal("self@300 unlocked Read before peer B@400 arrived")
