@@ -31,7 +31,6 @@ func (a *app) setNpFull(v bool) {
 // does not come back covering the screen.
 func (a *app) hideMain() {
 	a.closeSongRecognition()
-	a.closePrivateMessages()
 	a.setNpFull(false)
 	if a.win != nil {
 		a.win.Hide()

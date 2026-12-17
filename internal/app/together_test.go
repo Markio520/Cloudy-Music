@@ -351,8 +351,6 @@ func TestTogetherFrames(t *testing.T) {
 			a.pl.Hold(41 * time.Second)
 			tg := &a.together
 			tg.s = together.New(nil, 1, time.Now)
-			tg.friends = []netease.MessageUser{{UserID: 11, Nickname: "阿梨"}, {UserID: 12, Nickname: "鲸落不语"}}
-			tg.asked, tg.invited = true, map[int64]bool{12: true}
 			tg.since, tg.songs = time.Now().Add(-18*time.Minute), 7
 			switch state {
 			case "start":

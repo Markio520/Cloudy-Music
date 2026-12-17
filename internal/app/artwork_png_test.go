@@ -3,17 +3,15 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
 	"testing"
-	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // CDN APNGs can include palette transparency despite already storing alpha per pixel.
-func TestPrivateStickerAPNGWithExtraTransparency(t *testing.T) {
+func TestCoverAPNGWithExtraTransparency(t *testing.T) {
 	red := color.NRGBA{R: 255, A: 128}
 	green := color.NRGBA{G: 255, A: 255}
 	blue := color.NRGBA{B: 255, A: 255}
@@ -48,21 +46,6 @@ func TestPrivateStickerAPNGWithExtraTransparency(t *testing.T) {
 	if err != nil || bmp == nil || color.NRGBAModel.Convert(thumbnail.At(0, 0)) != red {
 		t.Fatalf("thumbnail lost the first frame or its alpha: %v", err)
 	}
-	art, err := decodeStickerArt(data)
-	if err != nil || art.sticker == nil || len(art.sticker.frames) != 3 || art.sticker.plays != 1 {
-		t.Fatalf("history did not retain the APNG sequence and loop count: %v", err)
-	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Size(3, 1).Draw(art.sticker.paint)
-	}, 3, 1)
-	for _, want := range []color.NRGBA{green, blue, green, green} {
-		got := tt.Image().RGBAAt(1, 0)
-		if got != (color.RGBA{R: want.R, G: want.G, B: want.B, A: want.A}) {
-			t.Fatalf("APNG pixel = %v, want %v", got, want)
-		}
-		tt.Advance(90 * time.Millisecond)
-	}
-
 	corrupt := bytes.Clone(data)
 	corrupt[transparencyOffset+12] ^= 1
 	if _, _, err := decodeArt(corrupt); err == nil {
@@ -71,7 +54,7 @@ func TestPrivateStickerAPNGWithExtraTransparency(t *testing.T) {
 }
 
 // Palette PNGs still need their valid tRNS chunk for transparency.
-func TestPrivateStickerPNGPaletteTransparency(t *testing.T) {
+func TestCoverPNGPaletteTransparency(t *testing.T) {
 	var encoded bytes.Buffer
 	img := image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.Transparent, color.White})
 	if err := png.Encode(&encoded, img); err != nil {
@@ -115,4 +98,12 @@ func apngTestControl(sequence, width, x uint32, dispose, blend byte) []byte {
 	binary.BigEndian.PutUint16(frame[22:], 100)
 	frame[24], frame[25] = dispose, blend
 	return frame[:]
+}
+
+func appendPNGChunk(dst []byte, kind string, payload []byte) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(payload)))
+	start := len(dst)
+	dst = append(dst, kind...)
+	dst = append(dst, payload...)
+	return binary.BigEndian.AppendUint32(dst, crc32.ChecksumIEEE(dst[start:]))
 }

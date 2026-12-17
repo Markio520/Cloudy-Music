@@ -76,7 +76,6 @@ func (a *app) openSettings() {
 	if settingsTabs()[a.settingsView.tab].label == "" {
 		a.settingsView.tab = settingsAccount
 	}
-	a.closePrivateMessages()
 	a.measureCache()
 	a.measureOtherCache()
 	a.dl.pathDraft = a.downloadFolder()

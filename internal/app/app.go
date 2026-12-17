@@ -129,10 +129,9 @@ type app struct {
 	myAlbumsErr    string
 	myAlbumsBusy   bool
 	login          loginState
-	accountOpen    bool      // the dropdown of the account row shows
-	accountMenuH   float32   // the account menu's full height, as last laid out
-	accountShut    time.Time // when a press outside put the account menu away
-	dm             privateMessagesState
+	accountOpen    bool           // the dropdown of the account row shows
+	accountMenuH   float32        // the account menu's full height, as last laid out
+	accountShut    time.Time      // when a press outside put the account menu away
 	naming         nameDialog     // the name of a playlist asked for
 	deleting       deleteDialog   // whether to delete a playlist, asked
 	signingOut     bool           // whether to sign out, asked
@@ -632,19 +631,13 @@ func Run() error {
 		})
 		a.win.OnHide(func() {
 			a.syncDock()
-			a.privateWindowPaused()
 			a.releaseHidden(true)
 		})
 		a.win.OnBlur(func() {
-			a.privateWindowBlur(time.Now())
 			a.releaseAfter(blurDelay, eventWorth)
 		})
 		a.win.OnMinimize(func() {
-			a.privateWindowPaused()
 			a.releaseHidden(false)
-		})
-		a.win.OnRestore(func() {
-			a.privateWindowRestored(time.Now())
 		})
 		a.listenForDrops()
 		a.watchQuiet()
@@ -681,7 +674,6 @@ func Run() error {
 				return
 			}
 			e.PreventDefault()
-			a.closePrivateMessages()
 			if !a.settings.CloseQuits && (runtime.GOOS == "darwin" || a.tray != nil) {
 				a.hideMain()
 			} else {
@@ -706,7 +698,6 @@ func Run() error {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.stopAutomation()
 		a.closeSongRecognition()
-		a.closePrivateMessages()
 		// Out of full screen before the window's state is kept, or the
 		// next run opens in it.
 		a.setNpFull(false)
@@ -719,7 +710,6 @@ func Run() error {
 	mygo.App.OnQuit(func() {
 		if !a.quitting {
 			a.closeSongRecognition()
-			a.closePrivateMessages()
 			a.quitting = true
 			keep()
 		}

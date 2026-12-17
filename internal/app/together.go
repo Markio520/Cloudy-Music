@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"hash/fnv"
 	"net/http"
@@ -61,8 +60,6 @@ type togetherState struct {
 	linkBox ui.Handle
 	link    string // what was typed or pasted in it
 	clip    string // an invitation found on the clipboard as it opened
-	friends []netease.MessageUser
-	asked   bool // whether friends were asked for, this account
 	invited map[int64]bool
 
 	// The dialog that says the room ended.
@@ -841,59 +838,7 @@ func (a *app) openTogether(tr *netease.Track) {
 			}
 		}
 	}
-	a.loadTogetherFriends()
 	a.redraw()
-}
-
-// loadTogetherFriends asks for those the listener has private messages
-// with, to invite: NetEase has no list of friends to ask for.
-func (a *app) loadTogetherFriends() {
-	t := &a.together
-	if t.asked || a.profile == nil {
-		return
-	}
-	t.asked = true
-	if len(a.dm.contacts) > 0 {
-		t.friends = friendsOf(a.dm.contacts)
-		return
-	}
-	gen, me := t.gen, a.profile.UserID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		page, err := newPrivateMessageBackend(me).Conversations(ctx, 0)
-		if err != nil {
-			return
-		}
-		a.post(func() {
-			if gen == a.together.gen {
-				a.together.friends = friendsOf(page.Items)
-			}
-		})
-	}()
-}
-
-// friendsOf is the people of conversations, the latest first, up to four,
-// without NetEase's own accounts.
-func friendsOf(convs []netease.PrivateConversation) []netease.MessageUser {
-	var out []netease.MessageUser
-	for _, c := range convs {
-		u := c.User
-		if u.UserID <= 0 || u.Nickname == "" || officialAccount(u.UserID) {
-			continue
-		}
-		out = append(out, u)
-		if len(out) == 4 {
-			break
-		}
-	}
-	return out
-}
-
-// officialAccount reports whether id is one of NetEase's accounts that send
-// notices, which cannot listen.
-func officialAccount(id int64) bool {
-	return id == 1 || id == 9003 || id < 10000
 }
 
 // togetherSmart reports whether songs go into each other by how they end

@@ -163,9 +163,6 @@ func (a *app) view(c *ui.Context) {
 		a.sourceDialog(c)
 		a.libraryDialog(c)
 	}
-	if !independent {
-		a.privateMessagesPanel(c)
-	}
 	a.globalGlassDialog(c)
 	if !independent {
 		a.automixDownloadDialog(c)
@@ -191,7 +188,7 @@ func (a *app) view(c *ui.Context) {
 	// A retained Handle may stay focused after its input is omitted. Check
 	// this build, after the page and foreground panels have bound their inputs.
 	editing := independent && (a.sources.open || a.library.edit.open)
-	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.mineView.box, a.settingsView.searchBox, a.dm.searchBox, a.dm.composer, a.comments.draft.box, a.more.social.cs.draft.box, a.wallState.find.box} {
+	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.mineView.box, a.settingsView.searchBox, a.comments.draft.box, a.more.social.cs.draft.box, a.wallState.find.box} {
 		if c.Focused(field) && c.Resolve(field).Valid() {
 			editing = true
 		}

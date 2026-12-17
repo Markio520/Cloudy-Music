@@ -61,7 +61,6 @@ func (a *app) togetherStartView(c *ui.Context, ink paneInk) {
 				}
 			})
 		}
-		a.togetherFriends(c, ink)
 		menuLine(c.Key("line"), ink)
 		if row := a.menuRow(c, menuAction{label: "复制邀请链接", icon: iconLink}, false, true, ink); row.Clicked() && t.busy == "" {
 			a.togetherCreate(t.song, 0)
@@ -92,30 +91,6 @@ func (a *app) togetherStartView(c *ui.Context, ink paneInk) {
 // togetherBusy says what is on its way.
 func togetherBusy(c *ui.Context, ink paneInk, msg string) {
 	ui.Text(c.Key("busy"), msg).FontSize(12).TextColor(ink.muted).Padding(8, 10, 0, 10)
-}
-
-// togetherFriends lists those the listener talks to in private messages,
-// to invite: NetEase sends them the invitation.
-func (a *app) togetherFriends(c *ui.Context, ink paneInk) {
-	t := &a.together
-	if len(t.friends) == 0 {
-		return
-	}
-	ui.Text(c.Key("friends"), "邀请好友").FontSize(12.5).FontWeight(600).TextColor(ink.muted).Padding(6, 10, 4, 10)
-	for _, u := range t.friends {
-		row := ui.Row(c.Key(u.UserID)).Height(44).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center)
-		row.Children(func() {
-			a.avatar(c, u.AvatarURL, 28, ink.hover)
-			ui.Text(c, u.Nickname).FontSize(13).Grow(1).Shrink(1).MinWidth(0).SingleLine()
-			label, done := "邀请", t.invited[u.UserID]
-			if done {
-				label = "已邀请"
-			}
-			if settingAction(c.Key("invite"), ink, a.pal.accent, label, nil, done || t.busy != "", false).Clicked() {
-				a.togetherInvite(u.UserID)
-			}
-		})
-	}
 }
 
 // togetherSeats is the two of a room, side by side, or one by the other's
@@ -157,7 +132,6 @@ func (a *app) togetherWaitView(c *ui.Context, ink paneInk) {
 			}
 		})
 		ui.Box(c).Height(8)
-		a.togetherFriends(c, ink)
 		menuLine(c.Key("line"), ink)
 		if row := a.menuRow(c, menuAction{label: "取消", icon: iconX, danger: true}, false, true, ink); row.Clicked() {
 			a.togetherLeave()
