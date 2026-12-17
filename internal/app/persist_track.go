@@ -16,6 +16,45 @@ var publicCoverParams = map[string]bool{
 	"x-oss-process": true,
 }
 
+// coverSecretWords 是查询参数名里表示短时授权的词根，命中即按临时封面处理。
+var coverSecretWords = []string{"sign", "sig", "token", "auth", "expire", "credential", "secret", "access", "key", "policy"}
+
+// looksLikeHTTPURL 只在 url.Parse 失败时用来判断这段文本是否像 HTTP 地址：
+// 像地址的坏字符串也要按临时封面处理，本地路径则保持原样。
+func looksLikeHTTPURL(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// publicCoverValue 判断公开尺寸参数的值是否仍然像一个普通尺寸值：数字类
+// 参数要全是数字，其他参数只允许尺寸值里的常见字符；过长或带控制字符的
+// 值不能当成公开参数放行。错误文本中不出现原始地址。
+func publicCoverValue(name, v string) bool {
+	if v == "" {
+		return true
+	}
+	if len(v) > 64 {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.,/:*", r) {
+			return false
+		}
+	}
+	switch name {
+	case "w", "h", "width", "height", "quality", "q":
+		for _, r := range v {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // temporaryCoverURL reports whether raw is a cover URL whose query grants
 // short-lived access instead of naming a public image. A URL with user info
 // is always private. Unknown query parameters count as grants unless they
@@ -26,16 +65,25 @@ func temporaryCoverURL(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil {
+		// 解析不了的内容不再默认当成公开封面：像 URL 就按临时封面处理。
+		return looksLikeHTTPURL(raw)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") && !(u.Scheme == "" && u.Host != "") {
 		return false
 	}
 	if u.User != nil {
 		return true
 	}
-	q := u.Query()
+	// URL.Query 会静默丢掉 ParseQuery 的错误（分号分隔、损坏的百分号转义
+	// 等），被丢掉的参数可能正是签名。解析出错一律保守当成临时封面。
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return true
+	}
 	for name, values := range q {
 		lower := strings.ToLower(name)
-		for _, word := range []string{"sign", "sig", "token", "auth", "expire", "credential", "secret", "access", "key", "policy"} {
+		for _, word := range coverSecretWords {
 			if strings.Contains(lower, word) {
 				return true
 			}
@@ -44,7 +92,7 @@ func temporaryCoverURL(raw string) bool {
 			return true
 		}
 		for _, v := range values {
-			if len(v) >= 16 && !publicCoverParams[lower] {
+			if !publicCoverValue(lower, v) {
 				return true
 			}
 		}
@@ -62,7 +110,13 @@ func persistentTrack(t model.Track) model.Track {
 	if !temporaryCoverURL(t.Album.PicURL) {
 		return t
 	}
-	if t.SourceID == "" || t.SourceKey == "" {
+	// 聚合时封面可能来自另一个来源（音频主源没有图）；优先用实际供图
+	// 来源及其曲目键生成引用，旧数据没有这两个字段时退回音频主源。
+	sourceID, sourceKey := t.SourceID, t.SourceKey
+	if t.Album.CoverSourceID != "" && t.Album.CoverKey != "" {
+		sourceID, sourceKey = t.Album.CoverSourceID, t.Album.CoverKey
+	}
+	if sourceID == "" || sourceKey == "" {
 		t.Album.PicURL = ""
 		return t
 	}
@@ -71,7 +125,7 @@ func persistentTrack(t model.Track) model.Track {
 		artist = t.Artists[0].Name
 	}
 	t.Album.PicURL = model.EncodeCoverRef(model.CoverRef{
-		SourceID: t.SourceID, SourceKey: t.SourceKey, Title: t.Name, Artist: artist,
+		SourceID: sourceID, SourceKey: sourceKey, Title: t.Name, Artist: artist,
 	})
 	return t
 }
