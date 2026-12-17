@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"strconv"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -127,7 +128,7 @@ func (a *app) downloadQueueEntries() []queueEntry {
 		if name := a.pl.CustomSources.Load().Name(source); name != "" {
 			sub += " · " + name
 		}
-		e := queueEntry{key: offlineKey(tr), title: tr.Name, sub: sub, active: j.cancel != nil, done: j.done, size: j.size, failed: j.failed}
+		e := queueEntry{key: offlineKey(tr), title: tr.Name, sub: sub, active: j.cancel != nil, done: j.done.Load(), size: j.size.Load(), failed: j.failed}
 		if !e.active && e.failed == "" {
 			waiting++
 			e.pos = waiting
@@ -220,6 +221,9 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 		default:
 			waiting++
 		}
+	}
+	if active > 0 && len(a.offline) > 0 {
+		c.After(150 * time.Millisecond)
 	}
 	sub := fmt.Sprintf("正在下载 %d 首 · 等待 %d 首", active, waiting)
 	if active == 0 {

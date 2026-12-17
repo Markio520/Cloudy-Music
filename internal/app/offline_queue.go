@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
@@ -25,7 +26,7 @@ type independentDownloadState map[string]*offlineJob
 type offlineJob struct {
 	track              model.Track
 	dir, token, failed string
-	done, size         int64
+	done, size         atomic.Int64
 	order              int
 	cancel             context.CancelFunc
 	gate               sync.Mutex
@@ -230,6 +231,9 @@ func (a *app) downloadIndependent(t model.Track) {
 }
 
 func (a *app) pumpOffline() {
+	if a.quitting {
+		return
+	}
 	active := 0
 	for _, j := range a.offline {
 		if j.cancel != nil {
@@ -253,19 +257,17 @@ func (a *app) pumpOffline() {
 		j.cancel = cancel
 		j.stopped = make(chan struct{})
 		key := offlineKey(j.track)
-		progress := a.postQuiet(a.downloadProgressShown)
+		// Quit drains transfers on the main thread. A progress callback must
+		// never wait for that thread (postQuiet uses RunOnMain synchronously).
 		go func() {
 			defer cancel()
 			err := j.run(ctx, m, func(n, size int64) {
-				progress(func() {
-					if a.offline[key] == j && j.cancel != nil {
-						j.done, j.size = n, size
-					}
-				})
+				j.size.Store(size)
+				j.done.Store(n)
 			})
 			close(j.stopped)
 			a.post(func() {
-				if a.offline[key] != j {
+				if a.quitting || a.offline[key] != j {
 					return
 				}
 				j.cancel = nil

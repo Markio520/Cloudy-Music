@@ -168,7 +168,9 @@ func TestOfflineSelectedRetry(t *testing.T) {
 	a.offline = make(independentDownloadState)
 	for i, s := range []string{"a", "b", "c"} {
 		tr := model.Track{SourceID: s, SourceKey: "same", Name: "same", ID: 77, Downloadable: true}
-		j := &offlineJob{track: tr, dir: a.downloadFolder(), order: i, done: int64(i + 1), size: 9, failed: "断线"}
+		j := &offlineJob{track: tr, dir: a.downloadFolder(), order: i, failed: "断线"}
+		j.done.Store(int64(i + 1))
+		j.size.Store(9)
 		a.offline[offlineKey(tr)] = j
 	}
 	rows := a.downloadQueueEntries()
@@ -256,8 +258,8 @@ func TestOfflineWindow(t *testing.T) {
 		j := &offlineJob{track: tr, order: i, dir: a.downloadFolder()}
 		if i == 0 {
 			j.cancel = func() { t.Error("canceled the wrong job") }
-			j.done = 1 << 20
-			j.size = 2 << 20
+			j.done.Store(1 << 20)
+			j.size.Store(2 << 20)
 		}
 		if i == 1 {
 			j.failed = "下载中断，请重试"
