@@ -18,7 +18,7 @@ pwsh -NoProfile -File scripts/review/check.ps1 -Mode Inspect
 pwsh -NoProfile -File scripts/review/verify.ps1 -Count 1
 ~~~
 
-首次下载依赖需要网络。探针使用临时目录、虚构数据和本机回环。最后一条命令应退出 0，第一组通过 5 项，第二组通过 10 项，无跳过。日志位于 `build/ds-round2b/probes`。新电脑没有旧打包文件，Inspect 可跳过本地历史文件的哈希核验。
+首次下载依赖需要网络。探针使用临时目录、虚构数据和本机回环。最后一条命令应退出 0，三组分别通过 5、10、13 项，共 28 项，无跳过。日志位于 `build/ds-round2-final/probes`。新电脑没有旧打包文件，Inspect 可跳过本地历史文件的哈希核验。
 
 ## 接下来的工作
 
@@ -53,4 +53,4 @@ pwsh -NoProfile -File scripts/review/check.ps1 -Mode Desktop -Mcp ../Cloudy/mcp
 | 第二轮返修 | b4fb99f | 歌单与收藏同步、旧库兼容、跨源封面 |
 | 复审修复 | f75cc82 | 历史回放、同键冲突、路径保护、备份脱敏与播放封面 |
 
-历史报告保留原机路径和当时的使用说明。当前操作以本页为准。两轮 DS 交付记录在各自的 ds 目录，独立测试摘要在 evidence 目录，两个外部测试集在 [scripts/review](../../scripts/review)。旧版 overlay 包含旧机器绝对路径，现在每次按克隆目录重新生成。原始二进制、截图、完整构建目录、私人音源包、用户数据库、登录信息和私钥均不随本次交接上传。
+历史报告保留原机路径和当时的使用说明。当前操作以本页为准。两轮 DS 交付记录在各自的 ds 目录，独立测试摘要在 evidence 目录，三组独立测试集在 [scripts/review](../../scripts/review)。旧版 overlay 包含旧机器绝对路径，现在每次按克隆目录重新生成。原始二进制、截图、完整构建目录、私人音源包、用户数据库、登录信息和私钥均不随本次交接上传。
