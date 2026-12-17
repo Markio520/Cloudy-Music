@@ -1,0 +1,98 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+)
+
+// Ordinary backups requested after a failed migration must fail closed or be sanitized.
+func TestIndependentR2BBackupAfterRollback(t *testing.T) {
+	db, path := round2DB(t)
+	cover2bSetVersion(t, db, 2)
+	raw := []byte(`{"name":"example","sourceId":"demo","sourceKey":"one","al":{"picUrl":"https://example.invalid/a?signature=SYNTHETIC_ONLY"}}`)
+	if _, err := db.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(-1,'one',?)", raw); err != nil {
+		t.Fatal(err)
+	}
+	libraryMigrationHook = func() error { return errors.New("injected failure") }
+	defer func() { libraryMigrationHook = nil }()
+	if _, e := migrateLibrary(db, path); e == nil {
+		t.Fatal("migration unexpectedly succeeded")
+	}
+	if e := db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	normal, e := backupLibrary(filepath.Dir(path))
+	if e != nil {
+		return
+	}
+	blob, e := os.ReadFile(normal)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if bytes.Contains(blob, []byte("SYNTHETIC_ONLY")) {
+		t.Fatal("normal backup after failed migration still carries marker")
+	}
+}
+
+// Both directions of simultaneous edits must respect the user's choices without producing new operations while idle.
+func TestIndependentR2BReverseAndIdle(t *testing.T) {
+	a, _ := round2DB(t)
+	b, _ := round2DB(t)
+	s, da := round2Cloud(t)
+	db := round2bPair(t, s)
+	x, y := round2bAliasTracks()
+	x.PinnedSource = y.SourceID
+	y.PinnedSource = x.SourceID
+	round2Like(t, a, x)
+	round2Like(t, b, y)
+	for range 3 {
+		pa, e := syncLibrary(b, db)
+		if e != nil {
+			t.Fatal(e)
+		}
+		pb, e := syncLibrary(a, da)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, pl := range pa {
+			if pl.ID == -1 && (len(pl.Tracks) != 1 || pl.Tracks[0].PinnedSource != y.PinnedSource) {
+				t.Fatal("B lost lock")
+			}
+		}
+		for _, pl := range pb {
+			if pl.ID == -1 && (len(pl.Tracks) != 1 || pl.Tracks[0].PinnedSource != x.PinnedSource) {
+				t.Fatal("A lost lock")
+			}
+		}
+	}
+	if len(round2Changes(t, da)) != 2 {
+		t.Fatal("idle sync changed log")
+	}
+}
+
+// A synthetic absolute device path must not reach even the loopback server.
+func TestIndependentR2BPathEndToEnd(t *testing.T) {
+	db, _ := round2DB(t)
+	_, d := round2Cloud(t)
+	tr := round2bTrack("C:/Music/synthetic-sample.wav")
+	round2Like(t, db, tr)
+	_, err := syncLibrary(db, d)
+	var blocked *syncBlockedError
+	if err != nil && !errors.As(err, &blocked) {
+		t.Fatal(err)
+	}
+	batch, e := d.Exchange(t.Context(), cloud.Batch{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, op := range batch.Changes {
+		if op.Song.Key == tr.SourceKey {
+			t.Fatal("loopback service stored synthetic device path")
+		}
+	}
+}

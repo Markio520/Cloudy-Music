@@ -1,0 +1,255 @@
+package app
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func rvMust(t *testing.T, e error) {
+	t.Helper()
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+func rvMake(t *testing.T, db *sql.DB, name string, tracks ...model.Track) int64 {
+	t.Helper()
+	p, e := transactLibrary(db, libraryCommand{kind: "create", name: name, tracks: tracks})
+	rvMust(t, e)
+	return p[0].ID
+}
+func rvState(t *testing.T, db *sql.DB, dev cloud.Device, rev int64, id string, list *sharedList) {
+	t.Helper()
+	_, e := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)")
+	rvMust(t, e)
+	r := replica{Library: dev.Library, Revision: rev, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Name: "我喜欢的音乐"}}}
+	if list != nil {
+		r.Lists[id] = list
+	}
+	round2StateWrite(t, db, r)
+}
+func rvSynced(t *testing.T, db *sql.DB, d cloud.Device) []model.Playlist {
+	t.Helper()
+	p, e := syncLibrary(db, d)
+	rvMust(t, e)
+	return p
+}
+func rvList(t *testing.T, p []model.Playlist, id int64) model.Playlist {
+	t.Helper()
+	for _, v := range p {
+		if v.ID == id {
+			return v
+		}
+	}
+	t.Fatalf("missing list %d", id)
+	return model.Playlist{}
+}
+
+// d5863ce already applied orphan adds to the local snapshot. A second device has not.
+func TestIndependentPhantomReceiver(t *testing.T) {
+	id := cloud.ID()
+	tr := round2bTrack("song")
+	op := cloud.Change{ID: cloud.ID(), Kind: "add", List: id, Song: shareSong(tr)}
+	s := round2bServerWithHistory(t, op)
+	da := round2bPair(t, s)
+	db := round2bPair(t, s)
+	a, _ := round2DB(t)
+	b, _ := round2DB(t)
+	lid := rvMake(t, a, "fixed", tr)
+	rvState(t, a, da, 1, id, &sharedList{Local: lid, Name: "fixed", Songs: []cloud.Song{op.Song}})
+	for range 2 {
+		rvSynced(t, a, da)
+		rvSynced(t, b, db)
+	}
+	for _, c := range round2Changes(t, da) {
+		t.Log("server operation", c.Kind)
+	}
+	p := round2bFindList(rvSynced(t, b, db), "fixed")
+	if p == nil {
+		t.Fatal("missing playlist")
+	}
+	if len(p.Tracks) != 1 {
+		t.Fatalf("repaired list on device B: %d/1 songs", len(p.Tracks))
+	}
+}
+
+// A previously mapped list can still have an invalid name when upgraded.
+// A locally added unsynced song must survive a reported blocked create.
+func TestIndependentBlockedCreateKeepsNewSong(t *testing.T) {
+	id := cloud.ID()
+	tr := round2bTrack("old")
+	op := cloud.Change{ID: cloud.ID(), Kind: "add", List: id, Song: shareSong(tr)}
+	s := round2bServerWithHistory(t, op)
+	d := round2bPair(t, s)
+	a, _ := round2DB(t)
+	name := strings.Repeat("歌", 342)
+	lid := rvMake(t, a, name, tr, round2bTrack("offline"))
+	rvState(t, a, d, 1, id, &sharedList{Local: lid, Name: name, Songs: []cloud.Song{op.Song}})
+	_, e := syncLibrary(a, d)
+	var blocked *syncBlockedError
+	if !errors.As(e, &blocked) {
+		t.Fatal("expected blocked create", e)
+	}
+	var n int
+	rvMust(t, a.QueryRow("SELECT count(*) FROM entries WHERE playlist=?", lid).Scan(&n))
+	if n != 2 {
+		t.Fatalf("after blocked create only %d/2 songs remain in local SQLite", n)
+	}
+}
+
+// Disconnected client B can have rejected local metadata while A posts valid metadata for that same key.
+func TestIndependentBlockedMeetsRemote(t *testing.T) {
+	s, da := round2Cloud(t)
+	db := round2bPair(t, s)
+	a, _ := round2DB(t)
+	b, _ := round2DB(t)
+	good := round2bTrack("shared")
+	bad := good
+	bad.Name = strings.Repeat("x", 4097)
+	round2Like(t, a, good)
+	round2Like(t, b, bad)
+	rvSynced(t, a, da)
+	for i := 1; i <= 2; i++ {
+		_, e := syncLibrary(b, db)
+		var blocked *syncBlockedError
+		if e != nil && !errors.As(e, &blocked) {
+			t.Errorf("sync %d failed: %v; cursor=%d", i, e, round2State(t, b).Revision)
+		}
+		if i == 1 {
+			round2Like(t, a, round2bTrack("next"))
+			rvSynced(t, a, da)
+		}
+	}
+	if got := round2LikedN(t, b); got != 2 {
+		t.Errorf("subsequent valid song not received: %d/2", got)
+	}
+}
+
+// Saving the same source key in two playlists must preserve each playlist's local information.
+func TestIndependentPlaylistIsolation(t *testing.T) {
+	_, d := round2Cloud(t)
+	db, _ := round2DB(t)
+	x, y := round2bAliasTracks()
+	x.PinnedSource = x.SourceID
+	x.CustomLyrics = "local-A"
+	second := x
+	second.PinnedSource = y.SourceID
+	second.CustomLyrics = "local-B"
+	id := rvMake(t, db, "one", x)
+	rvMake(t, db, "two", second)
+	got := rvList(t, rvSynced(t, db, d), id).Tracks[0]
+	if got.CustomLyrics != x.CustomLyrics || got.PinnedSource != x.PinnedSource {
+		t.Fatalf("playlist one replaced with playlist two: lyrics=%s pin=%s", got.CustomLyrics, got.PinnedSource)
+	}
+}
+
+// A user with a pre-upgrade cursor can remove a song accepted by the old server.
+func TestIndependentLegacyCursorRemove(t *testing.T) {
+	op := round2bLegacyAdd("one", "first\nsecond")
+	s := round2bServerWithHistory(t, op)
+	d := round2bPair(t, s)
+	a, _ := round2DB(t)
+	rvState(t, a, d, 1, "", nil)
+	r := round2State(t, a)
+	r.Lists["likes"].Songs = []cloud.Song{op.Song}
+	round2StateWrite(t, a, r)
+	// Local entries already empty after offline unlike. The confirmed old state still has that song.
+	_, e := syncLibrary(a, d)
+	t.Logf("sync error=%v; changes=%d", e, len(round2Changes(t, d)))
+	if n := round2LikedN(t, a); n != 0 {
+		t.Fatalf("deleted legacy song reappeared in likes (%d)", n)
+	}
+}
+
+// A failed pairing with a different library must leave the old cloud state untouched.
+func TestIndependentWrongLibraryAudit(t *testing.T) {
+	_, da := round2Cloud(t)
+	_, db := round2Cloud(t)
+	a, _ := round2DB(t)
+	rvState(t, a, da, 0, "", nil)
+	_, e := syncLibrary(a, db)
+	if e == nil {
+		t.Fatal("accepted wrong library")
+	}
+	if r := round2State(t, a); r.State != 0 {
+		t.Fatalf("wrong-library sync was rejected but audit version advanced to %d", r.State)
+	}
+}
+
+// Synthetic device path forms must not be sent to a private cloud.
+func TestIndependentPathValidation(t *testing.T) {
+	for _, key := range []string{"C:/Music/example.wav", "/storage/emulated/0/Music/example.wav"} {
+		op := round2bLegacyAdd(key, "track")
+		if op.Validate() == nil {
+			t.Error("accepted an absolute device path as a source key")
+		}
+	}
+	if round2bLegacyAdd("catalog:123", "track").Validate() != nil {
+		t.Fatal("ordinary colon key rejected")
+	}
+}
+
+// A failed version check in the normal worker must not initialize or modify a future DB.
+func TestIndependentFutureWorker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "library.sqlite")
+	db, e := sql.Open("sqlite", path)
+	rvMust(t, e)
+	_, e = db.Exec("PRAGMA user_version=42; CREATE TABLE future_data (value TEXT)")
+	rvMust(t, e)
+	rvMust(t, db.Close())
+	c := make(chan libraryCommand)
+	close(c)
+	var failed bool
+	runLibrary(path, c, make(chan struct{}), func(_ libraryCommand, _ []model.Playlist, err error) { failed = err != nil })
+	if !failed {
+		t.Fatal("future database not refused")
+	}
+	db, e = sql.Open("sqlite", path)
+	rvMust(t, e)
+	defer db.Close()
+	var n int
+	rvMust(t, db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('playlists','entries','playlist_order')").Scan(&n))
+	if n != 0 {
+		t.Fatalf("worker wrote %d schema objects to unsupported database before refusing it", n)
+	}
+}
+
+// Go accepts picURL as picUrl. Migration should not copy such an active signature into a normal backup.
+func TestIndependentCoverCaseMigration(t *testing.T) {
+	db, path := round2DB(t)
+	tr := round2bTrack("one")
+	tr.Album.PicURL = "https://example.invalid/picture?signature=SYNTHETIC_REVIEW_MARKER"
+	raw, e := json.Marshal(tr)
+	rvMust(t, e)
+	raw = bytes.ReplaceAll(raw, []byte("picUrl"), []byte("picURL"))
+	var read model.Track
+	rvMust(t, json.Unmarshal(raw, &read))
+	if read.Album.PicURL != tr.Album.PicURL {
+		t.Fatal("fixture not readable")
+	}
+	_, e = db.Exec("PRAGMA user_version=2")
+	rvMust(t, e)
+	_, e = db.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(-1,?,?)", tr.IdentityKey(), raw)
+	rvMust(t, e)
+	_, e = migrateLibrary(db, path)
+	rvMust(t, e)
+	rvMust(t, db.QueryRow("SELECT track FROM entries WHERE playlist=-1").Scan(&raw))
+	if bytes.Contains(raw, []byte("SYNTHETIC_REVIEW_MARKER")) {
+		t.Error("active v3 row retained synthetic marker")
+	}
+	rvMust(t, db.Close())
+	f, e := backupLibrary(filepath.Dir(path))
+	rvMust(t, e)
+	blob, e := os.ReadFile(f)
+	rvMust(t, e)
+	if bytes.Contains(blob, []byte("SYNTHETIC_REVIEW_MARKER")) {
+		t.Error("ordinary backup retained synthetic marker")
+	}
+}

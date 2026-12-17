@@ -16,6 +16,8 @@ pwsh -NoProfile -File "$Kit\check.ps1" -Mode Quick
 
 一次执行一行。检查 $LASTEXITCODE 为 0、日志中确有预期的测试、没有意外的跳过。Inspect 核对基线、差异、依赖、旧包清单，打印 REVIEW 时必须人工说明。Quick 跑关键模块与 7 项原应用回归各 5 次，不包含新加的所有测试。每次代码修改后另行运行受影响测试。测试名发生合理变化需记录原名、新名和等价覆盖，由审查者核对。
 
+`scripts/review/verify.ps1` 统一运行三个独立测试集，共 28 项：round1 5 项（`TestCodexReview*`）、round2 10 项（`TestEdge*`）、review 13 项（`TestIndependent*`）。review 组是第二轮返修独立复审的 13 项探针，原样整理在 `scripts/review/review/`，来源为 `build/codex-review-b4fb99f` 的 `extra.go.txt`、`more.go.txt`、`player.go.txt`（说明见 `scripts/review/README.md`）。`-Count 5` 时三组应分别为 25/25、50/50、65/65，合计 140/140，无跳过。脚本按实际测试名单精确匹配，自动识别失败、跳过、零匹配和执行异常，不以宽前缀或只数总数代替逐项确认。换机、不同项目路径和含空格路径都从 `$PSScriptRoot` 重新生成 overlay，不依赖原机路径。
+
 最终提交本地功能代码后，再按下面顺序分别运行。完整回归可能需要较长时间，实际进程未结束不能当作失败或成功。若命令超时先查进程和日志，不要重复启动。
 
 ~~~powershell

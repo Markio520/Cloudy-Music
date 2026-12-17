@@ -22,7 +22,7 @@ pwsh -NoProfile -File scripts/review/verify.ps1 -Count 1
 
 ## 接下来的工作
 
-1. 独立复核 `f75cc82`。按[验收矩阵](TESTS.md)检查旧库迁移、两台设备的离线编辑、丢响应后重试、跨源封面恢复及备份脱敏。上一轮追加的 13 项独立探针只保存在原机，应先整理成可换机复跑的测试，再开始下一阶段。
+1. 独立复核 `f75cc82`。按[验收矩阵](TESTS.md)检查旧库迁移、两台设备的离线编辑、丢响应后重试、跨源封面恢复及备份脱敏。上一轮追加的 13 项独立探针已整理到 [scripts/review/review](../../scripts/review/review)，与原有 15 项一起由 [scripts/review/verify.ps1](../../scripts/review/verify.ps1) 统一运行（28 项，`-Count 5` 为 140/140）。
 2. 复核通过后，按[实施计划 B](ROADMAP.md)拆除旧平台依赖。当前有 91 个非测试 Go 文件直接导入旧包，其中 app 84、player 5、download 1、together 1。先区分共享模型和平台调用，逐组迁移播放、下载并验证本地播放、歌词、收藏和队列恢复。
 3. 随后按[统一架构](../unified-architecture.md)完善播放和音源验证、签名音源包独立更新、受控脚本兼容和私人云同步。Windows 界面与升级验收通过后再评估发布。Android 暂时保留现状。
 

@@ -1,0 +1,62 @@
+package player
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
+)
+
+// The player media cover path must also be able to use a saved cross-source reference.
+func TestIndependentR2BPlayerArt(t *testing.T) {
+	var imageBytes bytes.Buffer
+	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	src := func(name string, id int, cover bool) customsource.SourceConfig {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/art" && cover {
+				w.Write(imageBytes.Bytes())
+				return
+			}
+			pic := ""
+			if cover {
+				pic = "http://" + r.Host + "/art?signature=TEST_ONLY"
+			}
+			fmt.Fprintf(w, `{"tracks":[{"id":%d,"title":"sample","artists":["singer"],"durationMs":50000,"coverUrl":%q}]}`, id, pic)
+		}))
+		t.Cleanup(s.Close)
+		return customsource.SourceConfig{Name: name, Type: "http", Endpoint: s.URL + "/resolve", Enabled: true}
+	}
+	cfg := customsource.DefaultConfig()
+	cfg.Enabled = true
+	cfg.Sources = []customsource.SourceConfig{src("A", 10, false), src("B", 77, true)}
+	m, e := customsource.New(cfg, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	hits, e := m.Search(t.Context(), "sample")
+	if e != nil || len(hits) != 1 || hits[0].CoverKey != "77" {
+		t.Fatalf("fixture: %v", e)
+	}
+	tr := model.FromSourceTrack(hits[0])
+	p := &Player{Independent: true}
+	p.CustomSources.Store(m)
+	if raw, e := p.trackCover(t.Context(), tr); e != nil || !bytes.Equal(raw, imageBytes.Bytes()) {
+		t.Fatal("live cover failed")
+	}
+	ref := model.CoverRef{SourceID: tr.Album.CoverSourceID, SourceKey: tr.Album.CoverKey, Title: tr.Name, Artist: "singer"}
+	if _, e = m.CoverFor(t.Context(), ref.SourceID, ref.SourceKey, ref.Title, ref.Artist); e != nil {
+		t.Fatal("manager did not resolve reference")
+	}
+	tr.Album.PicURL = model.EncodeCoverRef(ref)
+	if raw, e := p.trackCover(t.Context(), tr); e != nil || !bytes.Equal(raw, imageBytes.Bytes()) {
+		t.Fatalf("player cannot open saved reference despite working cover resolver: %v", e)
+	}
+}
