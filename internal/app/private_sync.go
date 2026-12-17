@@ -7,13 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
+
+// replicaStateVersion marks cloud_state written by this version. Snapshots
+// from older versions (no state field) are audited against server history
+// once before they are trusted.
+const replicaStateVersion = 1
 
 // The revision, playlist mapping and unacknowledged operations share the
 // library transaction. A failed upload can be retried with the same IDs.
@@ -26,10 +31,14 @@ type replica struct {
 	// stay in the local library; they are never sent and never block the
 	// rest of the queue.
 	Blocked []blockedChange `json:",omitempty"`
+	// State separates snapshots that know about confirmed creates from the
+	// one-time audited state left by older versions.
+	State int `json:"state,omitempty"`
 }
 type blockedChange struct {
 	Kind   string
 	List   string
+	Local  int64 `json:",omitempty"`
 	Source string
 	Key    string
 	Title  string
@@ -40,6 +49,10 @@ type sharedList struct {
 	Name    string
 	Songs   []cloud.Song
 	Deleted bool
+	// Confirmed is true only after a create for this list was seen from the
+	// server (or the server snapshot itself). A plain local mapping is not
+	// proof that the playlist exists on the server.
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 func shareSong(t model.Track) cloud.Song {
@@ -55,11 +68,64 @@ func sameSharedSong(a, b cloud.Song) bool { return a.Source == b.Source && a.Key
 func songIndex(songs []cloud.Song, s cloud.Song) int {
 	return slices.IndexFunc(songs, func(x cloud.Song) bool { return sameSharedSong(x, s) })
 }
+
+func songKeyString(s cloud.Song) string {
+	return model.SourceKey{SourceID: s.Source, Key: s.Key}.String()
+}
+
+// trackSongKeys lists every identity a local track is known by for sync
+// comparison: its primary (or synthetic device-file) song key plus the
+// candidate identities the aggregator already confirmed as the same recording.
+func trackSongKeys(t model.Track) []string {
+	out := []string{songKeyString(shareSong(t))}
+	out = append(out, t.IdentityKeys()...)
+	return out
+}
+
+func trackHasSong(t model.Track, s cloud.Song) bool {
+	key := songKeyString(s)
+	for _, k := range trackSongKeys(t) {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+func songsHaveTrack(songs []cloud.Song, t model.Track) bool {
+	for _, s := range songs {
+		if trackHasSong(t, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func tracksHaveSong(tracks []model.Track, s cloud.Song) bool {
+	for _, t := range tracks {
+		if trackHasSong(t, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func tracksSameIdentity(a, b model.Track) bool {
+	for _, ka := range trackSongKeys(a) {
+		for _, kb := range trackSongKeys(b) {
+			if ka == kb {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (r *replica) apply(c cloud.Change) {
 	l := r.Lists[c.List]
 	if l == nil {
 		if c.Kind == "create" {
-			r.Lists[c.List] = &sharedList{Name: c.Name}
+			r.Lists[c.List] = &sharedList{Name: c.Name, Confirmed: true}
 		}
 		return
 	}
@@ -67,6 +133,11 @@ func (r *replica) apply(c cloud.Change) {
 		return
 	}
 	switch c.Kind {
+	case "create":
+		l.Confirmed = true
+		if c.Name != "" {
+			l.Name = c.Name
+		}
 	case "rename":
 		l.Name = c.Name
 	case "delete":
@@ -87,19 +158,41 @@ func (r *replica) block(c cloud.Change, err error) {
 		b := &r.Blocked[i]
 		if b.Kind == c.Kind && b.List == c.List && b.Source == c.Song.Source && b.Key == c.Song.Key {
 			b.Reason = err.Error()
+			b.Title = c.Song.Title
 			return
 		}
 	}
 	r.Blocked = append(r.Blocked, blockedChange{Kind: c.Kind, List: c.List, Source: c.Song.Source, Key: c.Song.Key, Title: c.Song.Title, Reason: err.Error()})
 }
 
-func (r *replica) queue(kind, id, name string, s cloud.Song) {
+// queue admits one change only if it is valid for the shared protocol. It
+// reports whether the change entered Pending; a rejected change gets a
+// blocked record so the caller can tell the listener what to fix.
+func (r *replica) queue(kind, id, name string, s cloud.Song) bool {
 	c := cloud.Change{ID: cloud.ID(), Kind: kind, List: id, Name: name, Song: s}
 	if err := cloud.ValidateChange(c); err != nil {
 		r.block(c, err)
-		return
+		return false
 	}
 	r.Pending = append(r.Pending, c)
+	return true
+}
+
+func (r *replica) hasPendingCreate(list string) bool {
+	for _, op := range r.Pending {
+		if op.Kind == "create" && op.List == list {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *replica) markBlockLocal(kind, list string, local int64) {
+	for i := range r.Blocked {
+		if r.Blocked[i].Kind == kind && r.Blocked[i].List == list {
+			r.Blocked[i].Local = local
+		}
+	}
 }
 
 // quarantinePending moves invalid changes that older versions already queued
@@ -122,9 +215,12 @@ func (r *replica) quarantinePending() int {
 	r.Pending = kept
 	return n
 }
+
 func (r *replica) capture(lists []model.Playlist) {
 	// Compare against the projection including any previous unacknowledged
 	// edits. Never treat an empty, newly paired device as a request to erase.
+	previousBlocked := r.Blocked
+	r.Blocked = nil
 	before := r.Lists
 	r.Lists = make(map[string]*sharedList)
 	for k, l := range before {
@@ -141,21 +237,60 @@ func (r *replica) capture(lists []model.Playlist) {
 			continue
 		}
 		id := ""
+		tombstone := false
 		for k, l := range r.Lists {
-			if l.Local == pl.ID && !l.Deleted {
-				id = k
-				break
+			if l.Local != pl.ID {
+				continue
 			}
+			if l.Deleted {
+				tombstone = true
+				continue
+			}
+			id = k
+			break
 		}
+		if tombstone {
+			continue
+		}
+		created := false
 		if id == "" {
-			id = cloud.ID()
-			r.queue("create", id, pl.Name, cloud.Song{})
+			// Keep the same list id across retries of a rejected create.
+			for _, b := range previousBlocked {
+				if b.Kind == "create" && b.Local == pl.ID && b.List != "" {
+					id = b.List
+					break
+				}
+			}
+			if id == "" {
+				id = cloud.ID()
+			}
+			if !r.queue("create", id, pl.Name, cloud.Song{}) {
+				r.markBlockLocal("create", id, pl.ID)
+				continue
+			}
 			before[id] = &sharedList{Local: pl.ID, Name: pl.Name}
 			r.Lists[id] = before[id]
+			seen[id] = true
+			created = true
+		} else {
+			seen[id] = true
+			l := r.Lists[id]
+			if id != "likes" && !l.Confirmed && !r.hasPendingCreate(id) {
+				// A mapping without a confirmed create is a state left by an
+				// older version. Repair it by sending create for the same
+				// stable id (server history was audited first).
+				if !r.queue("create", id, pl.Name, cloud.Song{}) {
+					r.markBlockLocal("create", id, pl.ID)
+					continue
+				}
+				created = true
+			}
 		}
-		seen[id] = true
 		old := r.Lists[id]
-		if old.Name != pl.Name && pl.ID > 0 {
+		if old == nil {
+			continue
+		}
+		if !created && old.Name != pl.Name && pl.ID > 0 {
 			r.queue("rename", id, pl.Name, cloud.Song{})
 		}
 		tracks := pl.Tracks
@@ -163,16 +298,13 @@ func (r *replica) capture(lists []model.Playlist) {
 			tracks = slices.Clone(tracks)
 			slices.Reverse(tracks)
 		}
-		var now []cloud.Song
 		for _, t := range tracks {
-			s := shareSong(t)
-			now = append(now, s)
-			if songIndex(old.Songs, s) < 0 {
-				r.queue("add", id, "", s)
+			if !songsHaveTrack(old.Songs, t) {
+				r.queue("add", id, "", shareSong(t))
 			}
 		}
 		for _, s := range old.Songs {
-			if songIndex(now, s) < 0 {
+			if !tracksHaveSong(tracks, s) {
 				r.queue("remove", id, "", s)
 			}
 		}
@@ -182,20 +314,6 @@ func (r *replica) capture(lists []model.Playlist) {
 			r.queue("delete", k, "", cloud.Song{})
 		}
 	}
-	live := map[[2]string]bool{}
-	for _, pl := range lists {
-		for _, t := range pl.Tracks {
-			s := shareSong(t)
-			live[[2]string{s.Source, s.Key}] = true
-		}
-	}
-	kept := r.Blocked[:0]
-	for _, b := range r.Blocked {
-		if live[[2]string{b.Source, b.Key}] {
-			kept = append(kept, b)
-		}
-	}
-	r.Blocked = kept
 	r.Lists = before
 }
 func saveReplica(tx *sql.Tx, r *replica) error {
@@ -206,6 +324,78 @@ func saveReplica(tx *sql.Tx, r *replica) error {
 	_, err = tx.Exec("INSERT OR REPLACE INTO cloud_state VALUES(1,?)", data)
 	return err
 }
+
+// auditReplicaState reads a cloud_state written before this version and
+// asks the server history which mapped lists really exist. It sets Confirmed
+// for lists whose create is in history and marks server-deleted lists so they
+// are not blindly recreated. Lists never created by the server stay
+// unconfirmed: capture then retries create for the same stable id.
+func auditReplicaState(db *sql.DB, d cloud.Device) error {
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return err
+	}
+	var raw []byte
+	err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var probe struct {
+		State int `json:"state"`
+	}
+	if json.Unmarshal(raw, &probe) != nil || probe.State >= replicaStateVersion {
+		return nil
+	}
+	var r replica
+	if json.Unmarshal(raw, &r) != nil || r.Lists == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ever := map[string]bool{}
+	alive := map[string]bool{}
+	after := int64(0)
+	for {
+		out, err := d.Exchange(ctx, cloud.Batch{After: after})
+		if err != nil {
+			return err
+		}
+		for _, op := range out.Changes {
+			switch op.Kind {
+			case "create":
+				ever[op.List] = true
+				alive[op.List] = true
+			case "delete":
+				alive[op.List] = false
+			}
+		}
+		after = out.After
+		if len(out.Changes) < 100 {
+			break
+		}
+	}
+	for id, l := range r.Lists {
+		if id == "likes" || l == nil {
+			continue
+		}
+		if alive[id] {
+			l.Confirmed = true
+		} else if ever[id] {
+			l.Deleted = true
+			l.Songs = nil
+		}
+	}
+	r.State = replicaStateVersion
+	data, err := json.Marshal(&r)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("UPDATE cloud_state SET data=? WHERE id=1", data)
+	return err
+}
+
 func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -216,13 +406,14 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 	if err != nil {
 		return nil, nil, err
 	}
-	r := &replica{Library: library, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Name: "我喜欢的音乐"}}}
+	r := &replica{Library: library, State: replicaStateVersion, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Name: "我喜欢的音乐", Confirmed: true}}}
 	var raw []byte
 	err = tx.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
 	if err == nil {
 		if json.Unmarshal(raw, &r) != nil || r == nil || r.Library != library || r.Lists["likes"] == nil {
 			return nil, nil, errors.New("本地曲库与云端不匹配")
 		}
+		r.Lists["likes"].Confirmed = true
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, err
 	}
@@ -238,9 +429,50 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 	return r, lists, tx.Commit()
 }
 
+// insertBlocked places locally quarantined tracks back at their original
+// relative position among the server-ordered tracks of the same playlist.
+func insertBlocked(server []model.Track, localOrder []model.Track, blocked []blockedChange) []model.Track {
+	isBlocked := func(t model.Track) bool {
+		for _, b := range blocked {
+			if b.Kind != "add" && b.Kind != "remove" {
+				continue
+			}
+			if trackHasSong(t, cloud.Song{Source: b.Source, Key: b.Key}) {
+				return true
+			}
+		}
+		return false
+	}
+	gaps := make([][]model.Track, len(server)+1)
+	anchor := -1
+	for _, t := range localOrder {
+		if isBlocked(t) {
+			gaps[anchor+1] = append(gaps[anchor+1], t)
+			continue
+		}
+		for i := range server {
+			if tracksSameIdentity(server[i], t) {
+				anchor = i
+				break
+			}
+		}
+	}
+	out := make([]model.Track, 0, len(server))
+	for i := 0; i <= len(server); i++ {
+		out = append(out, gaps[i]...)
+		if i < len(server) {
+			out = append(out, server[i])
+		}
+	}
+	return out
+}
+
 // syncLibrary runs only on the serialized library worker. Network operations
 // hold no SQLite transaction. The final merge and cursor advance are atomic.
 func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
+	if err := auditReplicaState(db, d); err != nil {
+		return nil, err
+	}
 	r, lists, err := prepareReplica(db, d.Library)
 	if err != nil {
 		return nil, err
@@ -282,18 +514,31 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	local := map[[2]string]model.Track{}
+	local := map[string]model.Track{}
 	for _, pl := range lists {
 		for _, t := range pl.Tracks {
-			s := shareSong(t)
-			local[[2]string{s.Source, s.Key}] = t
+			for _, k := range trackSongKeys(t) {
+				if _, ok := local[k]; !ok {
+					local[k] = t
+				}
+			}
 		}
 	}
-	blockedKey := map[[2]string]bool{}
-	for _, b := range r.Blocked {
-		blockedKey[[2]string{b.Source, b.Key}] = true
+	byLocal := map[int64]*model.Playlist{}
+	for i := range lists {
+		byLocal[lists[i].ID] = &lists[i]
 	}
-	for _, l := range r.Lists {
+	blockedRename := map[string]bool{}
+	for _, b := range r.Blocked {
+		if b.Kind == "rename" {
+			blockedRename[b.List] = true
+		}
+	}
+	blockedHere := map[string][]blockedChange{}
+	for _, b := range r.Blocked {
+		blockedHere[b.List] = append(blockedHere[b.List], b)
+	}
+	for id, l := range r.Lists {
 		if l.Deleted {
 			if _, err = tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", l.Local); err != nil {
 				return nil, err
@@ -308,7 +553,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 			if l.Local, err = x.LastInsertId(); err != nil {
 				return nil, err
 			}
-		} else {
+		} else if !blockedRename[id] {
 			if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=?", l.Name, l.Local); err != nil {
 				return nil, err
 			}
@@ -316,37 +561,44 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
 			return nil, err
 		}
+		server := make([]model.Track, 0, len(l.Songs))
+		seen := map[string]bool{}
 		for _, s := range l.Songs {
-			t, ok := local[[2]string{s.Source, s.Key}]
+			t, ok := local[songKeyString(s)]
 			if !ok {
 				t = model.Track{ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key, Name: s.Title, Duration: s.Duration, Album: model.Album{Name: s.Album}, Artists: []model.Artist{{Name: s.Artist}}, Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source}
 			}
+			duplicate := false
+			for _, k := range trackSongKeys(t) {
+				if seen[k] {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+			for _, k := range trackSongKeys(t) {
+				seen[k] = true
+			}
+			server = append(server, t)
+		}
+		var localOrder []model.Track
+		if pl := byLocal[l.Local]; pl != nil {
+			localOrder = pl.Tracks
+			if l.Local < 0 {
+				localOrder = slices.Clone(pl.Tracks)
+				slices.Reverse(localOrder)
+			}
+		}
+		final := insertBlocked(server, localOrder, blockedHere[id])
+		for _, t := range final {
 			raw, err := json.Marshal(persistentTrack(t))
 			if err != nil {
 				return nil, err
 			}
 			if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?)", l.Local, historyKey(&t), raw); err != nil {
 				return nil, err
-			}
-		}
-		// A blocked local record is not part of the shared replica: put it
-		// back with its local metadata so the library does not lose it.
-		for _, pl := range lists {
-			if pl.ID != l.Local {
-				continue
-			}
-			for _, t := range pl.Tracks {
-				s := shareSong(t)
-				if !blockedKey[[2]string{s.Source, s.Key}] || songIndex(l.Songs, s) >= 0 {
-					continue
-				}
-				raw, err := json.Marshal(persistentTrack(t))
-				if err != nil {
-					return nil, err
-				}
-				if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?)", l.Local, historyKey(&t), raw); err != nil {
-					return nil, err
-				}
 			}
 		}
 	}
