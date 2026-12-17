@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -166,59 +167,129 @@ func marshalCoverJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
-// Rewrite exactly the fields accepted by the case-insensitive JSON decoder.
-// Preserve unknown fields as raw JSON, including integers larger than 2^53.
-func clearLegacyCoverSignature(data []byte) ([]byte, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(data, &top); err != nil {
+// coverJSONMember is one member of a JSON object in source order. Duplicate
+// member names stay separate: a map decode keeps only the last of them and
+// can completely miss a shadowed signed cover.
+type coverJSONMember struct {
+	name  string
+	value json.RawMessage
+}
+
+func decodeCoverJSONObject(data []byte) ([]coverJSONMember, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
 		return nil, err
 	}
-	changed := false
-	for key, raw := range top {
-		if !strings.EqualFold(key, "al") {
-			continue
-		}
-		var album map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &album); err != nil {
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, errors.New("封面字段不是 JSON 对象")
+	}
+	var members []coverJSONMember
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
 			return nil, err
 		}
+		name, ok := tok.(string)
+		if !ok {
+			return nil, errors.New("封面字段名不是字符串")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		members = append(members, coverJSONMember{name: name, value: value})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("封面字段后有多余 JSON")
+		}
+		return nil, err
+	}
+	return members, nil
+}
+
+func encodeCoverJSONObject(members []coverJSONMember) ([]byte, error) {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, m := range members {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		name, err := marshalCoverJSON(m.name)
+		if err != nil {
+			return nil, err
+		}
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(m.value)
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
+}
+
+// Rewrite exactly the fields accepted by the case-insensitive JSON decoder.
+// Preserve duplicate members, source order and unknown fields as raw JSON,
+// including integers larger than 2^53. Every EqualFold("al") member and
+// every EqualFold("picUrl") value is inspected; a malformed or ambiguous
+// structure is refused instead of being silently left behind.
+func clearLegacyCoverSignature(data []byte) ([]byte, error) {
+	top, err := decodeCoverJSONObject(data)
+	if err != nil {
+		return nil, fmt.Errorf("曲库封面字段存在歧义或无法无损清理: %w", err)
+	}
+	changed := false
+	for i := range top {
+		if !strings.EqualFold(top[i].name, "al") {
+			continue
+		}
+		if bytes.Equal(bytes.TrimSpace(top[i].value), []byte("null")) {
+			continue
+		}
+		album, err := decodeCoverJSONObject(top[i].value)
+		if err != nil {
+			return nil, fmt.Errorf("曲库封面字段存在歧义或无法无损清理: %w", err)
+		}
 		updated := false
-		for field, value := range album {
-			if !strings.EqualFold(field, "picUrl") {
+		for j := range album {
+			if !strings.EqualFold(album[j].name, "picUrl") {
 				continue
 			}
 			var pic string
-			if err := json.Unmarshal(value, &pic); err != nil {
-				return nil, err
+			if err := json.Unmarshal(album[j].value, &pic); err != nil {
+				return nil, fmt.Errorf("曲库封面字段存在歧义或无法无损清理: %w", err)
 			}
 			if !temporaryCoverURL(pic) {
 				continue
 			}
 			var t model.Track
 			if err := json.Unmarshal(data, &t); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("曲库封面字段存在歧义或无法无损清理: %w", err)
 			}
 			t.Album.PicURL = pic
 			next, err := json.Marshal(persistentTrack(t).Album.PicURL)
 			if err != nil {
 				return nil, err
 			}
-			album[field] = next
+			album[j].value = next
 			updated = true
 		}
 		if updated {
-			b, err := marshalCoverJSON(album)
+			value, err := encodeCoverJSONObject(album)
 			if err != nil {
 				return nil, err
 			}
-			top[key] = b
+			top[i].value = value
 			changed = true
 		}
 	}
 	if !changed {
 		return nil, nil
 	}
-	return marshalCoverJSON(top)
+	return encodeCoverJSONObject(top)
 }
 
 type coverUpdate struct {
@@ -250,7 +321,7 @@ func coverUpdates(q interface {
 		}
 		next, err := clearLegacyCoverSignature(raw)
 		if err != nil {
-			return nil, errors.New("无法检查曲库封面数据")
+			return nil, fmt.Errorf("无法检查曲库封面数据: %w", err)
 		}
 		if next != nil {
 			changes = append(changes, coverUpdate{seq, next})
