@@ -313,6 +313,21 @@ func saveReplica(tx *sql.Tx, r *replica) error {
 	return err
 }
 
+// validateReplicaListMap rejects a damaged replica before any code dereferences
+// a playlist mapping. A JSON null entry decodes to a nil *sharedList and
+// would otherwise panic in capture. Every state version goes through this.
+func validateReplicaListMap(r *replica) error {
+	if r == nil || r.Lists == nil {
+		return errors.New("本地歌单映射损坏：缺少歌单映射")
+	}
+	for id, l := range r.Lists {
+		if l == nil {
+			return fmt.Errorf("本地歌单映射损坏：歌单 %q 的映射为空", id)
+		}
+	}
+	return nil
+}
+
 // Replay only the confirmed prefix. Later edits must pass through the usual
 // exchange so that a remote addition isn't mistaken for a local removal.
 func auditReplicaState(db *sql.DB, d cloud.Device) error {
@@ -328,7 +343,13 @@ func auditReplicaState(db *sql.DB, d cloud.Device) error {
 		return err
 	}
 	var r replica
-	if json.Unmarshal(raw, &r) != nil || r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > replicaStateVersion {
+	if json.Unmarshal(raw, &r) != nil {
+		return errors.New("本地曲库与云端不匹配")
+	}
+	if err := validateReplicaListMap(&r); err != nil {
+		return err
+	}
+	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > replicaStateVersion {
 		return errors.New("本地曲库与云端不匹配")
 	}
 	if r.State == replicaStateVersion {
@@ -392,7 +413,13 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 	var raw []byte
 	err = tx.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
 	if err == nil {
-		if json.Unmarshal(raw, &r) != nil || r == nil || r.Library != library || r.Lists["likes"] == nil {
+		if json.Unmarshal(raw, &r) != nil || r == nil {
+			return nil, nil, errors.New("本地曲库与云端不匹配")
+		}
+		if err := validateReplicaListMap(r); err != nil {
+			return nil, nil, err
+		}
+		if r.Library != library || r.Lists["likes"] == nil {
 			return nil, nil, errors.New("本地曲库与云端不匹配")
 		}
 		r.Lists["likes"].Confirmed = true
