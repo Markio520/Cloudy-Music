@@ -5,18 +5,18 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
 // Shuffling a list starts from any of its songs that play, not always the
 // first, and never from one that does not.
 func TestShuffleStartsAnywhere(t *testing.T) {
-	tracks := make([]netease.Track, 20)
+	tracks := make([]model.Track, 20)
 	for i := range tracks {
-		tracks[i] = netease.Track{ID: int64(i + 1)}
+		tracks[i] = model.Track{ID: int64(i + 1)}
 	}
-	tracks[0].Privilege = &netease.Privilege{St: -200} // taken down
+	tracks[0].Privilege = &model.Privilege{St: -200} // taken down
 	starts := map[int]bool{}
 	for range 200 {
 		at := randomPlayable(tracks)
@@ -44,7 +44,7 @@ func TestShuffleStartsAnywhere(t *testing.T) {
 func TestModeToastsReplaceEachOther(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}, {ID: 2, Name: "two", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "song", Duration: 200000}, {ID: 2, Name: "two", Duration: 200000}})
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	for range 2 {

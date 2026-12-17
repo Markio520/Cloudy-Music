@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Dragging the progress bar seeks once, where it is let go: not as the
@@ -16,8 +16,8 @@ import (
 func TestScrubSeeksOnRelease(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 7, Name: "宝船", Duration: 200000}
-	a.pl.Cue([]netease.Track{tr, {ID: 8, Name: "下一首"}})
+	tr := model.Track{ID: 7, Name: "宝船", Duration: 200000}
+	a.pl.Cue([]model.Track{tr, {ID: 8, Name: "下一首"}})
 	a.pl.SetLyrics(nil)
 	out := audio.NewPlayer(&silence{})
 	out.SetVolume(0)

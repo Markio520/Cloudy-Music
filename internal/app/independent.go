@@ -33,6 +33,7 @@ func (a *app) fetchIndependentCover(raw string, limit int64) ([]byte, error) {
 }
 
 type independentCatalog struct {
+	original                                   *model.Track
 	filter                                     string
 	initialized                                bool
 	tracks, matches                            []model.Track
@@ -275,6 +276,10 @@ func (a *app) catalogTracks(query string) []model.Track {
 			seen[t.LocalPath] = true
 			result = append(result, t)
 		}
+	}
+	c.original = nil
+	if needle != "" {
+		c.original = originalFirst(result)
 	}
 	c.results = result
 	return result

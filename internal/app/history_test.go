@@ -5,23 +5,23 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The side buttons of a mouse go back and forward between pages.
 func TestBackAndForward(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.playlists[42] = &netease.Playlist{ID: 42, Name: "飙升榜", Tracks: []netease.Track{{ID: 1, Name: "一张相片"}}}
+	a.library.lists = []model.Playlist{{ID: 42, Name: "飙升榜", Tracks: []model.Track{{ID: 1, Name: "一张相片"}}}}
 	tt := ui.NewTester(a.view, 1200, 800)
-	charts, list := route{page: pageCharts}, route{page: pagePlaylist, id: 42}
-	a.open(charts)
+	daily, list := route{page: pageDaily}, route{page: pagePlaylist, id: 42}
+	a.open(daily)
 	a.open(list)
 	tt.Frame()
 
 	tt.Key(0, ui.KeyBack)
 	tt.Frame()
-	if a.route != charts {
+	if a.route != daily {
 		t.Fatalf("back went to %+v", a.route)
 	}
 	tt.Key(0, ui.KeyForward)
@@ -31,7 +31,7 @@ func TestBackAndForward(t *testing.T) {
 	}
 
 	// Back closes Now Playing before it leaves the page under it.
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一张相片"}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "一张相片"}})
 	a.nowPlaying = true
 	tt.Frame()
 	tt.Key(0, ui.KeyBack)

@@ -10,8 +10,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // With NM_SHOTS set to a directory, the app walks through its views and
@@ -27,6 +25,9 @@ func init() {
 		a.settings.path = ""
 		go func() {
 			shot := func(name string, w *mygo.Window) {
+				if w == nil {
+					return
+				}
 				png, err := w.CapturePage()
 				if err == nil {
 					os.WriteFile(filepath.Join(dir, name+".png"), png, 0o644)
@@ -51,22 +52,15 @@ func init() {
 					// NM_SMOKE=0 and NM_NOTCH=0 turn them off, to measure them.
 					a.settings.Smoke = os.Getenv("NM_SMOKE") != "0"
 					a.settings.Notch = os.Getenv("NM_NOTCH") != "0"
-					a.notch.setEnabled(a.settings.Notch)
-				})
-				for range 40 {
-					var n int
-					mygo.RunOnMain(func() { n = len(a.daily) })
-					if n > 0 {
-						break
+					if a.notch != nil {
+						a.notch.setEnabled(a.settings.Notch)
 					}
-					time.Sleep(250 * time.Millisecond)
-				}
-				step(0, func() { a.volume = 0; a.pl.SetVolume(0); a.pl.PlayQueue(a.daily, 0) })
+				})
+				waitForSceneTrack(a)
 				time.Sleep(4 * time.Second)
 				if os.Getenv("NM_DAILY") != "" {
-					// The home page, its daily card's record turning, for a
-					// while; then another page, without it, loaded first.
-					step(0, func() { a.open(route{page: pageCharts}) })
+					// Compare the library and daily recommendations.
+					step(0, func() { a.open(route{page: pageDaily}) })
 					time.Sleep(6 * time.Second)
 					step(0, func() { a.open(route{page: pageHome}) })
 					time.Sleep(2 * time.Second)
@@ -80,8 +74,8 @@ func init() {
 					}
 					mark("home")
 					time.Sleep(10 * time.Second)
-					mark("charts")
-					step(0, func() { a.open(route{page: pageCharts}) })
+					mark("daily")
+					step(0, func() { a.open(route{page: pageDaily}) })
 					time.Sleep(10 * time.Second)
 					mark("end")
 					mygo.RunOnMain(mygo.App.Quit)
@@ -95,7 +89,7 @@ func init() {
 						panes = panes[1:]
 					}
 					for _, pane := range panes {
-						step(0, func() { a.nowPlaying, a.npPane = true, pane })
+						step(0, func() { a.nowPlaying, a.npPane = a.pl.Current() != nil, pane })
 						for i := range 4 {
 							mark(fmt.Sprint("pane", pane, "-", i))
 							time.Sleep(5 * time.Second)
@@ -118,7 +112,7 @@ func init() {
 						}
 					}
 					mark(fmt.Sprint("open", round))
-					step(0, func() { a.nowPlaying, a.npPane = true, paneLyrics })
+					step(0, func() { a.nowPlaying, a.npPane = a.pl.Current() != nil, paneLyrics })
 					time.Sleep(3 * time.Second)
 					mark(fmt.Sprint("close", round))
 					step(0, func() { a.nowPlaying = false })
@@ -137,7 +131,7 @@ func init() {
 						}
 					}
 					mark(fmt.Sprint("stage", round))
-					step(0, func() { a.nowPlaying, a.npPane = true, paneStage })
+					step(0, func() { a.nowPlaying, a.npPane = a.pl.Current() != nil, paneStage })
 					time.Sleep(4 * time.Second)
 					mark(fmt.Sprint("shut", round))
 					step(0, func() { a.nowPlaying = false })
@@ -163,7 +157,7 @@ func init() {
 					}
 				})
 				openNP := func() {
-					a.nowPlaying, a.npPane = true, paneLyrics
+					a.nowPlaying, a.npPane = a.pl.Current() != nil, paneLyrics
 					if window == "full" {
 						a.setNpFull(true)
 					}
@@ -177,16 +171,7 @@ func init() {
 					runtime.ReadMemStats(&m)
 					println("mem", time.Now().Format("15:04:05"), s, "inuse", m.HeapInuse>>20, "idle", m.HeapIdle>>20, "released", m.HeapReleased>>20, "sys", m.Sys>>20, "gc", m.NumGC)
 				}
-				for range 80 {
-					var playing bool
-					mygo.RunOnMain(func() { playing = a.pl.Current() != nil })
-					if playing {
-						break
-					}
-					time.Sleep(250 * time.Millisecond)
-				}
-				time.Sleep(3 * time.Second)
-				step(0, func() { a.volume = 0.02; a.pl.SetVolume(0.02) })
+				waitForSceneTrack(a)
 				memMark("start")
 				for round := range 6 {
 					step(0, openNP)
@@ -246,12 +231,7 @@ func init() {
 				}
 			}
 			if os.Getenv("NM_SCENE") == "browse" {
-				// Browsing only, Now Playing never opened, as the music
-				// plays: the listener's playlists, the charts, the artists
-				// of what plays and a few searches, each scrolled to its
-				// foot, then left on the home page for four minutes, the Go
-				// heap and the releases marked on stderr. Above other
-				// windows, focused, so that nothing but browsing stops.
+				// Browse library pages and searches while recording heap usage.
 				mygo.RunOnMain(func() {
 					a.win.SetAlwaysOnTop(true)
 					a.win.Show()
@@ -261,21 +241,12 @@ func init() {
 					runtime.ReadMemStats(&m)
 					var pages, released int
 					mygo.RunOnMain(func() {
-						pages = len(a.playlists) + len(a.artists) + len(a.albums) + len(a.searches)
+						pages = len(a.localPlaylists())
 						released = a.mem.count
 					})
 					println("mem", time.Now().Format("15:04:05"), s, "inuse", m.HeapInuse>>20, "idle", m.HeapIdle>>20, "released", m.HeapReleased>>20, "sys", m.Sys>>20, "gc", m.NumGC, "pages", pages, "freed", released)
 				}
-				for range 80 {
-					var ready bool
-					mygo.RunOnMain(func() { ready = a.pl.Current() != nil && a.profile != nil && len(a.mine) > 0 })
-					if ready {
-						break
-					}
-					time.Sleep(250 * time.Millisecond)
-				}
-				time.Sleep(3 * time.Second)
-				step(0, func() { a.volume = 0.02; a.pl.SetVolume(0.02) })
+				waitForSceneTrack(a)
 				memMark("start")
 				visit := func(r route) {
 					step(0, func() { a.open(r) })
@@ -283,21 +254,10 @@ func init() {
 					step(0, func() { a.pageScroll.ScrollTo(0, 100000, ui.Smooth) })
 					time.Sleep(1500 * time.Millisecond)
 				}
-				var routes []route
+				routes := []route{{page: pageDaily}, {page: pageLocal}, {page: pageDownloads}, {page: pageRecent}, {page: pagePlaylist, id: likedCollection}}
 				mygo.RunOnMain(func() {
-					for _, pl := range a.mine {
+					for _, pl := range a.localPlaylists() {
 						routes = append(routes, route{page: pagePlaylist, id: pl.ID})
-					}
-					for _, pl := range a.charts {
-						routes = append(routes, route{page: pagePlaylist, id: pl.ID})
-					}
-					for _, t := range a.daily {
-						if len(t.Artists) > 0 {
-							routes = append(routes, route{page: pageArtist, id: t.Artists[0].ID})
-						}
-						if t.Album.ID != 0 {
-							routes = append(routes, route{page: pageAlbum, id: t.Album.ID})
-						}
 					}
 				})
 				routes = routes[:min(len(routes), 70)]
@@ -308,7 +268,7 @@ func init() {
 					}
 				}
 				for i, q := range []string{"周杰伦", "陈奕迅", "林俊杰", "邓紫棋", "五月天", "钢琴", "lofi", "爵士"} {
-					step(0, func() { a.searchFor(route{page: pageSearch, query: q, kind: netease.SearchSongs}) })
+					step(0, func() { a.search(q) })
 					time.Sleep(3 * time.Second)
 					step(0, func() { a.pageScroll.ScrollTo(0, 100000, ui.Smooth) })
 					time.Sleep(1500 * time.Millisecond)
@@ -327,71 +287,39 @@ func init() {
 				step(0, func() { a.open(route{page: pageDaily}) })
 				time.Sleep(2 * time.Second)
 				shot("q-daily", a.win)
-				step(0, func() { a.pl.PlayQueue(a.daily, 0); a.volume = 0.15; a.pl.SetVolume(0.15) })
+				waitForSceneTrack(a)
 				time.Sleep(4 * time.Second)
-				step(0, func() { a.nowPlaying = true })
+				step(0, func() { a.nowPlaying = a.pl.Current() != nil })
 				time.Sleep(4 * time.Second)
 				shot("q-np", a.win)
 				mygo.RunOnMain(mygo.App.Quit)
 				return
 			}
-			if os.Getenv("NM_SCENE") == "artist" {
-				// Now Playing, then the page of the artist it credits first,
-				// as their name opens it, its songs the most popular and the newest.
-				time.Sleep(5 * time.Second)
-				step(0, func() { a.volume = 0; a.pl.SetVolume(0); a.pl.PlayQueue(a.daily, 0) })
-				time.Sleep(3 * time.Second)
-				step(0, func() { a.nowPlaying, a.npPane = true, paneLyrics })
-				time.Sleep(3 * time.Second)
-				shot("a-np", a.win)
-				step(0, func() { a.openArtist(a.pl.Current().Artists[0].ID) })
-				time.Sleep(150 * time.Millisecond)
-				shot("a-loading", a.win)
-				time.Sleep(4 * time.Second)
-				shot("a-artist", a.win)
-				step(0, func() { a.artistTab = artistLatest; a.loadLatest(a.route.id) })
-				time.Sleep(3 * time.Second)
-				shot("a-latest", a.win)
-				mygo.RunOnMain(mygo.App.Quit)
-				return
-			}
-			if os.Getenv("NM_SCENE") == "profile" {
-				time.Sleep(4 * time.Second)
-				step(0, func() { a.open(route{page: pageUser, id: a.profile.UserID}) })
-				time.Sleep(4 * time.Second)
-				shot("p-profile", a.win)
-				step(0, func() { a.pageScroll.ScrollTo(0, 100000, ui.Smooth) })
-				time.Sleep(2 * time.Second)
-				shot("p-follows", a.win)
-				mygo.RunOnMain(mygo.App.Quit)
-				return
-			}
 			time.Sleep(5 * time.Second)
+			var notchWin *mygo.Window
 			mygo.RunOnMain(func() {
-				x, y, w, h := windowFrame(a.notch.win.NativeHandle())
-				println("notch frame", int(x), int(y), int(w), int(h))
+				if a.notch != nil {
+					notchWin = a.notch.win
+				}
 			})
 			shot("1-home", a.win)
-			shot("1-notch-idle", a.notch.win)
-			step(0, func() { a.open(route{page: pageCharts}) })
+			shot("1-notch-idle", notchWin)
+			step(0, func() { a.open(route{page: pageDaily}) })
 			time.Sleep(time.Second)
-			shot("2-charts", a.win)
-			step(0, func() { a.open(route{page: pagePlaylist, id: a.charts[1].ID}) })
+			shot("2-daily", a.win)
+			step(0, func() { a.open(route{page: pagePlaylist, id: likedCollection}) })
 			time.Sleep(4 * time.Second)
 			shot("3-playlist", a.win)
-			step(0, func() {
-				pl := a.playlists[a.charts[1].ID]
-				a.volume = 0.15
-				a.pl.SetVolume(a.volume)
-				a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
-			})
+			waitForSceneTrack(a)
 			time.Sleep(5 * time.Second)
 			shot("4-playing", a.win)
-			shot("4-notch-compact", a.notch.win)
-			step(0, func() { a.notch.open = true; a.notch.lastInside = time.Now().Add(time.Hour) })
-			time.Sleep(2 * time.Second)
-			shot("5-notch-open", a.notch.win)
-			step(0, func() { a.nowPlaying = true })
+			if notchWin != nil {
+				shot("4-notch-compact", notchWin)
+				step(0, func() { a.notch.open = true; a.notch.lastInside = time.Now().Add(time.Hour) })
+				time.Sleep(2 * time.Second)
+				shot("5-notch-open", notchWin)
+			}
+			step(0, func() { a.nowPlaying = a.pl.Current() != nil })
 			time.Sleep(4 * time.Second)
 			shot("6-now-playing", a.win)
 			step(0, func() { a.npPane = paneQueue })
@@ -402,5 +330,36 @@ func init() {
 			shot("8-search", a.win)
 			mygo.RunOnMain(mygo.App.Quit)
 		}()
+	}
+}
+
+// A scene can use an existing queue, local files or already configured
+// sources. An empty profile still supports navigation and screenshots.
+func waitForSceneTrack(a *app) {
+	for range 40 {
+		ready := false
+		mygo.RunOnMain(func() {
+			a.volume = 0
+			a.pl.SetVolume(0)
+			if a.pl.Current() != nil {
+				if !a.pl.Playing() {
+					a.pl.TogglePlay()
+				}
+				ready = true
+				return
+			}
+			tracks := a.catalogTracks("")
+			if len(tracks) == 0 {
+				tracks = a.localLikes()
+			}
+			if len(tracks) > 0 {
+				a.pl.PlayQueue(tracks, 0)
+				ready = true
+			}
+		})
+		if ready {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 }

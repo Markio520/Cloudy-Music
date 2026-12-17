@@ -1,19 +1,20 @@
 package app
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // What the ledger tells of a week, and of all of it.
 
 // songStat is a song of a week, and how often and long it was heard.
 type songStat struct {
-	Track netease.Track
+	Track model.Track
 	Plays int
 	Secs  int
 }
@@ -28,10 +29,10 @@ type nameStat struct {
 	Cover string
 }
 
-// weekReport is one week of the ledger, Monday to Sunday by Beijing's
+// weekReport is one week of the ledger, Sunday to Saturday by Beijing's
 // clock.
 type weekReport struct {
-	start time.Time // Monday, Beijing's midnight
+	start time.Time // Sunday, Beijing's midnight
 	plays []listenEntry
 
 	secs  int // heard, all told
@@ -56,19 +57,19 @@ type weekReport struct {
 	partial bool
 }
 
-// end is the Monday after the week.
+// end is the Sunday after the week.
 func (r *weekReport) end() time.Time { return r.start.AddDate(0, 0, 7) }
 
 // tracks is the week's songs, the most played first.
-func (r *weekReport) tracks() []netease.Track {
-	out := make([]netease.Track, len(r.songs))
+func (r *weekReport) tracks() []model.Track {
+	out := make([]model.Track, len(r.songs))
 	for i := range r.songs {
 		out[i] = r.songs[i].Track
 	}
 	return out
 }
 
-// isPhone reports whether NetEase's device name is a phone's or a tablet's.
+// isPhone reports whether a device name is a phone's or a tablet's.
 func isPhone(dev string) bool {
 	switch dev {
 	case "phone", "android", "iphone", "ios", "ipad", "harmony", "harmonyos", "wp", "aphone":
@@ -77,8 +78,8 @@ func isPhone(dev string) bool {
 	return false
 }
 
-// playKey tells songs apart in a report: by NetEase's id, or a file's path.
-func playKey(t *netease.Track) string {
+// playKey tells songs apart in a report: by a stored ID, or a file's path.
+func playKey(t *model.Track) string {
 	if t.ID > 0 {
 		return "id:" + idText(t.ID)
 	}
@@ -259,7 +260,7 @@ func (r *weekReport) secsUntil(at time.Time) int {
 // report is the week starting at start, worked out once per change of the
 // ledger.
 func (a *app) report(start time.Time) *weekReport {
-	l := a.ledger()
+	l := &a.listen
 	if l.reports == nil || l.repGen != l.gen {
 		l.reports, l.repGen = map[int64]*weekReport{}, l.gen
 	}
@@ -329,28 +330,99 @@ func longestStreak(days map[int64]int) int {
 	return best
 }
 
-// rankedArtists adds up NetEase's ranking by singer, the most played first.
-func rankedArtists(songs []netease.Ranked) []nameStat {
-	byName := map[string]*nameStat{}
-	var out []nameStat
+// weekLength says seconds heard as "2 小时 47 分" or "35 分钟".
+func weekLength(secs int) string {
+	m := secs / 60
+	switch {
+	case m < 60:
+		return fmt.Sprintf("%d 分钟", m)
+	case m%60 == 0:
+		return fmt.Sprintf("%d 小时", m/60)
+	}
+	return fmt.Sprintf("%d 小时 %d 分", m/60, m%60)
+}
+
+// weekRange names the week starting at start, as "11.23 – 11.29".
+func weekRange(start time.Time) string {
+	s := start.In(beijing)
+	e := s.AddDate(0, 0, 6)
+	return fmt.Sprintf("%d.%02d – %d.%02d", s.Month(), s.Day(), e.Month(), e.Day())
+}
+
+// weekNumber is the ISO week of the year the week from start is mostly in:
+// that of its Monday, the week starting the Sunday before.
+func weekNumber(start time.Time) int {
+	_, n := start.In(beijing).AddDate(0, 0, 1).ISOWeek()
+	return n
+}
+
+var weekdays = [7]string{"日", "一", "二", "三", "四", "五", "六"}
+
+// weekdayOf is t's day of the week, 0 for Sunday, by Beijing's clock.
+func weekdayOf(t time.Time) int {
+	return int(t.In(beijing).Weekday())
+}
+
+// topArtists names the singers of r, the most played first, n of them at
+// most.
+func topArtists(r *weekReport, n int) string {
 	var names []string
-	for _, s := range songs {
-		if len(s.Track.Artists) == 0 || s.Track.Artists[0].Name == "" {
-			continue
-		}
-		ar := s.Track.Artists[0]
-		n := byName[ar.Name]
-		if n == nil {
-			n = &nameStat{ID: ar.ID, Name: ar.Name, Cover: s.Track.Album.PicURL}
-			byName[ar.Name] = n
-			names = append(names, ar.Name)
-		}
-		n.Plays += max(1, s.Plays)
-		n.Songs++
+	for i := range r.artists[:min(n, len(r.artists))] {
+		names = append(names, r.artists[i].Name)
 	}
-	for _, name := range names {
-		out = append(out, *byName[name])
+	return strings.Join(names, "、")
+}
+
+// percentChange says how secs compares with before, as "+18%", or "" when
+// there is nothing to compare with.
+func percentChange(secs, before int) string {
+	if before <= 0 {
+		return ""
 	}
-	slices.SortStableFunc(out, func(x, y nameStat) int { return y.Plays - x.Plays })
-	return out
+	p := (secs - before) * 100 / before
+	if p >= 0 {
+		return fmt.Sprintf("+%d%%", p)
+	}
+	return fmt.Sprintf("%d%%", p)
+}
+
+// devicesLine says how a week's plays split between phones and computers.
+func devicesLine(r *weekReport) string {
+	n := r.phone + r.computer
+	switch {
+	case n == 0:
+		return ""
+	case r.phone == 0:
+		return "全在电脑上听"
+	case r.computer == 0:
+		return "全在手机上听"
+	}
+	p := (r.phone*100 + n/2) / n
+	return fmt.Sprintf("手机 %d%% · 电脑 %d%%", p, 100-p)
+}
+
+// groupDigits writes n with commas, as 10,016.
+func groupDigits(n int) string {
+	s := fmt.Sprint(n)
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// weekdayShort names t's day of the week in one character, 一 to 日.
+func weekdayShort(t time.Time) string {
+	return weekdays[t.Weekday()]
+}
+
+// sameSpanChange compares the elapsed part of this week with last week's.
+func sameSpanChange(r, last *weekReport, now time.Time) string {
+	if d := percentChange(r.secsUntil(now), last.secsUntil(now.AddDate(0, 0, -7))); d != "" {
+		return "比上周同期 " + d
+	}
+	return ""
 }

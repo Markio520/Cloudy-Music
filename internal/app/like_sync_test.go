@@ -1,52 +1,35 @@
 package app
 
 import (
-	"errors"
 	"fmt"
-	"slices"
+	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
 
-func likedTestPage() (*app, *netease.Playlist) {
-	a := newTestApp()
+func likedTestPage(t *testing.T) (*app, *model.Playlist, func()) {
+	t.Helper()
+	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
+	next()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	pl := &netease.Playlist{ID: 99, Name: "我喜欢的音乐", SpecialType: 5, TrackCount: 80}
-	pl.Creator.UserID = 1
-	a.liked = map[int64]bool{}
-	for i := 1; i <= 80; i++ {
-		pl.Tracks = append(pl.Tracks, netease.Track{ID: int64(i), Name: fmt.Sprintf("歌曲%03d", i), Duration: 200000})
-		a.liked[int64(i)] = true
+	a.restored = true
+	var tracks []model.Track
+	for i := 80; i > 0; i-- {
+		tracks = append(tracks, model.Track{ID: int64(i), Name: fmt.Sprintf("歌曲%03d", i), Duration: 200000})
 	}
-	a.mine = []netease.Playlist{*pl}
-	a.playlists[99] = pl
-	a.playlistAt = map[int64]time.Time{99: time.Now()}
-	a.route = route{page: pagePlaylist, id: 99}
-	return a, pl
+	a.likeAll(tracks)
+	next()
+	a.route = route{page: pagePlaylist, id: likedCollection}
+	return a, &a.library.likes, next
 }
 
-func flushTestLike(a *app, id int64) {
-	if e := a.likeEdits[id]; e != nil {
-		now := time.Unix(1700000000, 0)
-		if a.likeNext.After(now) {
-			now = a.likeNext
-		}
-		a.flushLike(id, e, now)
-	}
-}
-
-// Unliking a visible song used to clear the page; it now removes only that row and rolls it back in place on failure.
+// Removing one local favorite preserves the list, viewport, search and sort.
 func TestUnlikeKeepsPlaylistAndScroll(t *testing.T) {
-	old := likeSong
-	calls := make(chan int64, 2)
-	likeSong = func(id int64, like bool) error { calls <- id; return nil }
-	defer func() { likeSong = old }()
-	a, pl := likedTestPage()
-	original := slices.Clone(pl.Tracks)
+	a, pl, next := likedTestPage(t)
+	var removed model.Track
 	a.plView = plView{route: a.route, query: "歌曲", sort: 1}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -65,6 +48,7 @@ func TestUnlikeKeepsPlaylistAndScroll(t *testing.T) {
 			// The first virtual row can be under the sticky heading. Use a
 			// visible row's heart, beside its duration column.
 			tt.ClickAt(r.X+r.W-86, r.Y+r.H/2)
+			removed = pl.Tracks[i-1]
 			clicked = true
 			break
 		}
@@ -72,107 +56,66 @@ func TestUnlikeKeepsPlaylistAndScroll(t *testing.T) {
 	if !clicked {
 		t.Fatal("no visible song to unlike")
 	}
-	for id := range a.likeEdits {
-		flushTestLike(a, id)
-	}
-	id := wait(t, calls, "the unlike")
+	next()
 	tt.Frame()
 	after, _ := a.trackList.Visible()
-	if a.playlists[99] != pl || a.loadingPl[99] || len(pl.Tracks) != 79 || a.liked[id] {
+	if a.localPlaylist(likedCollection) != pl || len(pl.Tracks) != 79 || a.isLiked(&removed) {
 		t.Fatal("unlike emptied or reloaded the page instead of removing one row")
 	}
 	if after < first-1 || after > first+1 || a.plView.query != "歌曲" || a.plView.sort != 1 {
 		t.Fatalf("lost scroll/search/sort: before=%d after=%d", first, after)
 	}
-	a.likeAnswered(a.accountGen, id, false, errors.New("offline"))
-	tt.Frame()
-	if a.playlists[99] != pl || !slices.EqualFunc(original, pl.Tracks, func(x, y netease.Track) bool { return x.ID == y.ID }) || a.mine[0].TrackCount != 80 {
-		t.Fatal("failed unlike did not restore just that song in its old position")
-	}
 }
 
 // Likes edited in a page must not shorten the queue that was started from its old slice.
 func TestUnlikeKeepsPlaybackQueue(t *testing.T) {
-	a, pl := likedTestPage()
+	a, pl, next := likedTestPage(t)
 	a.pl.Cue(pl.Tracks)
-	e := a.newLikeEdit(&pl.Tracks[10])
-	a.applyLike(e, false)
+	a.toggleLike(&pl.Tracks[10])
+	next()
 	session, ok := a.pl.Session()
 	if !ok || len(session.Queue) != 80 || session.Queue[10].ID != 11 || len(pl.Tracks) != 79 {
 		t.Fatal("removing a favorite also changed playback queue")
 	}
 }
 
-// Rapid clicks keep their immediate state while like requests for the same song run in order.
+// Two fast toggles serialize through SQLite even before the UI receives the first update.
 func TestLikeRapidClicksSerialize(t *testing.T) {
-	old := likeSong
-	calls := make(chan bool, 4)
-	likeSong = func(_ int64, like bool) error { calls <- like; return nil }
-	defer func() { likeSong = old }()
-	a, pl := likedTestPage()
-	tr := pl.Tracks[20]
+	a, pl, next := likedTestPage(t)
+	tr := pl.Tracks[3]
 	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
-	if wait(t, calls, "unlike") {
-		t.Fatal("first request was not an unlike")
-	}
 	a.toggleLike(&tr)
-	if !a.liked[tr.ID] || len(pl.Tracks) != 80 || len(calls) != 0 {
-		t.Fatal("rapid like was not immediate or started a parallel request")
+	next()
+	if a.isLiked(&tr) || len(pl.Tracks) != 79 {
+		t.Fatal("first toggle lost")
 	}
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
-	flushTestLike(a, tr.ID)
-	if !wait(t, calls, "like after unlike reply") {
-		t.Fatal("latest desired like was not sent")
-	}
-	a.likeAnswered(a.accountGen, tr.ID, true, nil)
-	if !a.liked[tr.ID] || len(a.likeEdits) != 0 || a.playlists[99] != pl {
-		t.Fatal("latest like did not settle in place")
+	next()
+	if !a.isLiked(&tr) || len(pl.Tracks) != 80 {
+		t.Fatal("later toggle lost")
 	}
 }
 
-// A background response may sync another device, but must never overwrite a later local click or another login.
-func TestLibrarySyncRejectsStaleReplies(t *testing.T) {
-	a, pl := likedTestPage()
-	r := libraryReply{liked: []int64{999}, made: []netease.Playlist{{ID: 99, SpecialType: 5, TrackCount: 1}}}
-	a.likeRevision = 4
-	a.libraryAnswered(a.accountGen, 3, r)
-	if !a.liked[1] || a.liked[999] {
-		t.Fatal("old refresh overwrote local edits")
+// A snapshot returned by a private sync must precede the local edits queued behind it.
+func TestPrivateLibrarySyncKeepsLaterEdits(t *testing.T) {
+	_, device := round2Cloud(t)
+	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
+	next()
+	tr := model.Track{ID: 55, Name: "Test", SourceID: "demo", SourceKey: "55"}
+	a.toggleLike(&tr)
+	next()
+	a.changeLibrary(libraryCommand{kind: "sync", device: device})
+	a.toggleLike(&tr)
+	next()
+	if !a.isLiked(&tr) || !round2HasKey(round2Changes(t, device), "55") {
+		t.Fatal("first sync did not include the like")
 	}
-	a.libraryAnswered(a.accountGen-1, 4, r)
-	if a.liked[999] {
-		t.Fatal("another login's refresh was accepted")
+	next()
+	if a.isLiked(&tr) {
+		t.Fatal("sync overwrote a later unlike")
 	}
-	a.libraryAnswered(a.accountGen, 4, r)
-	if a.liked[1] || !a.liked[999] || a.mine[0].TrackCount != 1 || a.playlists[99] != pl {
-		t.Fatal("current refresh did not update personal data without emptying the page")
-	}
-}
-
-// Re-entering a stale cached playlist requests fresh data while retaining its old content during the request.
-func TestCachedPlaylistRefreshKeepsContent(t *testing.T) {
-	old := fetchPlaylist
-	calls := make(chan int64, 2)
-	fetchPlaylist = func(id int64) (*netease.Playlist, error) { calls <- id; return nil, errors.New("offline") }
-	defer func() { fetchPlaylist = old }()
-	a, pl := likedTestPage()
-	a.playlistAt[99] = time.Now().Add(-time.Minute)
-	a.loadPlaylist(99, false)
-	if wait(t, calls, "playlist refresh") != 99 || !a.loadingPl[99] || a.playlists[99] != pl {
-		t.Fatal("cached page was not refreshed in the background")
-	}
-	a.playlistAnswered(a.accountGen, 99, nil, errors.New("offline"))
-	if a.playlists[99] != pl || a.loadingPl[99] {
-		t.Fatal("failed refresh discarded readable content")
-	}
-	next := &netease.Playlist{ID: 99, Tracks: []netease.Track{{ID: 999}}}
-	a.playlistAnswered(a.accountGen, 99, next, nil)
-	if a.playlists[99] != next {
-		t.Fatal("fresh playlist was not applied")
-	}
-	a.loadPlaylist(99, false)
-	if a.loadingPl[99] {
-		t.Fatal("immediate re-entry ignored the short throttle")
+	a.changeLibrary(libraryCommand{kind: "sync", device: device})
+	next()
+	if a.isLiked(&tr) {
+		t.Fatal("later sync revived a removed favorite")
 	}
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func solidImage(c color.RGBA) *image.RGBA {
@@ -36,10 +36,18 @@ func writeSolidPNG(t *testing.T, dir, name string, c color.RGBA) string {
 	return path
 }
 
-// Switching back to a playlist triggers a background refresh after 5s; if the
-// refresh returns a new uncached cover URL for the same track ID, both the
-// track row thumbnail and the header's stacked cover card must keep showing the
-// old cover until the replacement image finishes loading.
+// Exercise both the real playlist rows and cover stack with local snapshots.
+func playlistCoverView(a *app) func(*ui.Context) {
+	return func(c *ui.Context) {
+		a.pal = paletteFor(c.Theme())
+		pl := a.localPlaylist(a.route.id)
+		ui.Column(c).Fill().Children(func() {
+			a.trackRows(c, pl.Tracks, true, func(c *ui.Context) { a.coverStack(c, pl) })
+		})
+	}
+}
+
+// Changing a song's cover during refresh keeps both sizes until their replacements load.
 func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -52,9 +60,9 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	green := color.RGBA{G: 220, A: 255}
 	blue := color.RGBA{B: 220, A: 255}
 	red := color.RGBA{R: 220, A: 255}
-	oldURL := "https://p1.music.126.net/old-track-cover.jpg"
-	otherURL1 := "https://p1.music.126.net/other-track-cover-1.jpg"
-	otherURL2 := "https://p1.music.126.net/other-track-cover-2.jpg"
+	oldURL := "old-track-cover.jpg"
+	otherURL1 := "other-track-cover-1.jpg"
+	otherURL2 := "other-track-cover-2.jpg"
 	newPath := writeSolidPNG(t, t.TempDir(), "new-track-cover.png", red)
 
 	for _, px := range []int{96, 240} {
@@ -62,38 +70,23 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 		a.art.add(coverfile.Sized(otherURL1, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 		a.art.add(coverfile.Sized(otherURL2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 	}
-	tracksWith := func(firstURL string) []netease.Track {
-		return []netease.Track{
-			{ID: 101, Name: "Song One", Duration: 200000, Album: netease.Album{ID: 10, Name: "Alb 1", PicURL: firstURL}},
-			{ID: 102, Name: "Song Two", Duration: 200000, Album: netease.Album{ID: 11, Name: "Alb 2", PicURL: otherURL1}},
-			{ID: 103, Name: "Song Three", Duration: 200000, Album: netease.Album{ID: 12, Name: "Alb 3", PicURL: otherURL2}},
+	tracksWith := func(firstURL string) []model.Track {
+		return []model.Track{
+			{ID: 101, Name: "Song One", Duration: 200000, Album: model.Album{ID: 10, Name: "Alb 1", PicURL: firstURL}},
+			{ID: 102, Name: "Song Two", Duration: 200000, Album: model.Album{ID: 11, Name: "Alb 2", PicURL: otherURL1}},
+			{ID: 103, Name: "Song Three", Duration: 200000, Album: model.Album{ID: 12, Name: "Alb 3", PicURL: otherURL2}},
 		}
 	}
-	a.playlists[1] = &netease.Playlist{ID: 1, Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(oldURL)}
-	a.playlists[2] = &netease.Playlist{
-		ID: 2, Name: "Playlist B", TrackCount: 1,
-		Tracks: []netease.Track{{ID: 202, Name: "Song B", Duration: 200000}},
+	a.library.lists = []model.Playlist{
+		{ID: 1, Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(oldURL)},
+		{ID: 2, Name: "Playlist B", TrackCount: 1, Tracks: []model.Track{{ID: 202, Name: "Song B", Duration: 200000}}},
 	}
-	a.playlistAt = map[int64]time.Time{
-		1: time.Now().Add(-personalRefreshGap - time.Second),
-		2: time.Now(),
-	}
-
-	fetched := make(chan *netease.Playlist, 1)
-	origFetch := fetchPlaylist
-	defer func() { fetchPlaylist = origFetch }()
-	fetchPlaylist = func(id int64) (*netease.Playlist, error) {
-		pl := &netease.Playlist{ID: id, Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(newPath)}
-		fetched <- pl
-		return pl, nil
-	}
-
 	a.route = route{page: pagePlaylist, id: 1}
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := ui.NewTester(playlistCoverView(a), 1200, 760)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
-	// Switch A -> B -> A; returning to A renders cached data and starts refresh.
+	// Switch A -> B -> A; returning to A renders cached data before a local refresh.
 	a.open(route{page: pagePlaylist, id: 2})
 	tt.Frame()
 	a.open(route{page: pagePlaylist, id: 1})
@@ -129,13 +122,7 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	checkColor("before refresh", green)
 
 	// Apply background playlist refresh that swaps Song One's cover URL.
-	var refreshed *netease.Playlist
-	select {
-	case refreshed = <-fetched:
-	case <-time.After(5 * time.Second):
-		t.Fatal("background playlist refresh did not run")
-	}
-	a.playlistAnswered(a.accountGen, 1, refreshed, nil)
+	a.applyLibraryWrite(libraryCommand{kind: "add", id: 1}, []model.Playlist{{ID: 1, Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(newPath)}})
 	tt.Frame()
 	checkColor("while replacement loads", green)
 
@@ -152,24 +139,24 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	checkColor("after replacement loads", red)
 }
 
-// A different song ID, account switch, or empty cover URL must never inherit
+// A different song ID, source change, or empty cover URL must never inherit
 // the previous song's displayed cover.
 func TestTrackCoverKeepsImageOnlyForSameIdentity(t *testing.T) {
 	green := color.RGBA{G: 220, A: 255}
 	for _, tc := range []struct {
 		name   string
-		mutate func(a *app, tr *netease.Track)
+		mutate func(a *app, tr *model.Track)
 	}{
-		{"different track", func(a *app, tr *netease.Track) { tr.ID++; tr.Album.PicURL = "waiting-cover" }},
-		{"different account", func(a *app, tr *netease.Track) { a.accountGen++; tr.Album.PicURL = "waiting-cover" }},
-		{"empty url", func(a *app, tr *netease.Track) { tr.Album.PicURL = "" }},
+		{"different track", func(a *app, tr *model.Track) { tr.ID++; tr.Album.PicURL = "waiting-cover" }},
+		{"different source", func(a *app, tr *model.Track) { tr.SourceID = "second"; tr.Album.PicURL = "waiting-cover" }},
+		{"empty url", func(a *app, tr *model.Track) { tr.Album.PicURL = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
 			a.art.add("loaded-cover", &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
 			a.art.add("waiting-cover", &artwork{failed: true, retryAt: time.Now().Add(time.Hour)})
-			tr := netease.Track{ID: 42, Album: netease.Album{PicURL: "loaded-cover"}}
+			tr := model.Track{ID: 42, Album: model.Album{PicURL: "loaded-cover"}}
 			tt := ui.NewTester(func(c *ui.Context) {
 				a.pal = paletteFor(c.Theme())
 				ui.Row(c).Children(func() {
@@ -205,8 +192,8 @@ func TestCoverStackUsesCachedThumbnailWhileFullSizeLoads(t *testing.T) {
 	red := color.RGBA{R: 220, A: 255}
 	dir := t.TempDir()
 	cover1 := writeSolidPNG(t, dir, "cover1.png", red)
-	cover2 := "https://p1.music.126.net/stack-other-2.jpg"
-	cover3 := "https://p1.music.126.net/stack-other-3.jpg"
+	cover2 := "stack-other-2.jpg"
+	cover3 := "stack-other-3.jpg"
 
 	// Only the 96px thumbnail for cover1 is cached; its 240px copy is not ready.
 	a.art.add(coverfile.Sized(cover1, 96), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
@@ -214,19 +201,17 @@ func TestCoverStackUsesCachedThumbnailWhileFullSizeLoads(t *testing.T) {
 		a.art.add(coverfile.Sized(cover2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 		a.art.add(coverfile.Sized(cover3, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 	}
-	a.playlists[1] = &netease.Playlist{
+	a.library.lists = []model.Playlist{{
 		ID: 1, Name: "Playlist A", TrackCount: 3,
-		Tracks: []netease.Track{
-			{ID: 101, Name: "Song One", Duration: 200000, Album: netease.Album{ID: 10, Name: "Alb 1", PicURL: cover1}},
-			{ID: 102, Name: "Song Two", Duration: 200000, Album: netease.Album{ID: 11, Name: "Alb 2", PicURL: cover2}},
-			{ID: 103, Name: "Song Three", Duration: 200000, Album: netease.Album{ID: 12, Name: "Alb 3", PicURL: cover3}},
+		Tracks: []model.Track{
+			{ID: 101, Name: "Song One", Duration: 200000, Album: model.Album{ID: 10, Name: "Alb 1", PicURL: cover1}},
+			{ID: 102, Name: "Song Two", Duration: 200000, Album: model.Album{ID: 11, Name: "Alb 2", PicURL: cover2}},
+			{ID: 103, Name: "Song Three", Duration: 200000, Album: model.Album{ID: 12, Name: "Alb 3", PicURL: cover3}},
 		},
-	}
-	a.playlists[2] = &netease.Playlist{ID: 2, Name: "Playlist B"}
-	a.playlistAt = map[int64]time.Time{1: time.Now(), 2: time.Now()}
-
+	},
+		{ID: 2, Name: "Playlist B"}}
 	a.route = route{page: pagePlaylist, id: 2}
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := ui.NewTester(playlistCoverView(a), 1200, 760)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 

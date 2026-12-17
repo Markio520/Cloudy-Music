@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // deskScrollApp plays text as a line too long for the room, sung from 0 to
@@ -18,7 +18,7 @@ func deskScrollApp(text string) *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.DeskLyrics = true
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "x", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "x", Duration: 200000}})
 	a.pl.SetLyrics([]lyrics.Line{{Text: text, End: 90 * time.Second}, {At: 100 * time.Second, Text: "And I wake up kind of tired"}})
 	return a
 }
@@ -219,7 +219,7 @@ func TestDeskStandingLatinShows(t *testing.T) {
 		a.settings.DeskScale = scale
 		a.motion = motionOff
 		a.desk.vertical = true
-		a.pl.Cue([]netease.Track{{ID: 1, Name: "歌", Duration: 200000}})
+		a.pl.Cue([]model.Track{{ID: 1, Name: "歌", Duration: 200000}})
 		a.pl.SetLyrics([]lyrics.Line{{At: 0, End: 8 * time.Second, Text: "I just wanna hold you tight tonight", Translation: "我只想今晚紧紧抱着你"}, {At: 100 * time.Second, Text: "b"}})
 		tt := ui.NewTester(a.deskView, deskVW, deskVH)
 		a.pl.Hold(3 * time.Second)

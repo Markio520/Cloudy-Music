@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -23,7 +23,7 @@ func isolateResumePath(t *testing.T) string {
 // A legacy From can belong to a later queue, even if the two playlists share the current song.
 func TestSessionRestoreIgnoresLegacyFrom(t *testing.T) {
 	session, resume := isolateSessionPath(t), isolateResumePath(t)
-	x := netease.Track{ID: -1, Duration: 200000, LocalPath: filepath.Join(t.TempDir(), "shared.mp3")}
+	x := model.Track{ID: -1, Duration: 200000, LocalPath: filepath.Join(t.TempDir(), "shared.mp3")}
 	write := func(path string, value any) {
 		t.Helper()
 		b, err := json.Marshal(value)
@@ -34,7 +34,7 @@ func TestSessionRestoreIgnoresLegacyFrom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(session, player.Session{Queue: []netease.Track{x}, Order: []int{0}, Position: 23000})
+	write(session, player.Session{Queue: []model.Track{x}, Order: []int{0}, Position: 23000})
 	spot := listSpot{Song: x.ID, At: 85000, When: time.Now().Add(-time.Hour).Unix()}
 	write(resume, map[string]any{"from": 2, "spots": map[int64]listSpot{2: spot}})
 
@@ -57,11 +57,11 @@ func TestSessionKeepsPlaylistSourceWhenSaveInterrupted(t *testing.T) {
 	path := isolateSessionPath(t)
 	resume := isolateResumePath(t)
 	dir := t.TempDir()
-	old := &netease.Playlist{ID: 1, Tracks: []netease.Track{{ID: -1, Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}}}
-	next := &netease.Playlist{ID: 2, Tracks: []netease.Track{{ID: -2, Duration: 200000, LocalPath: filepath.Join(dir, "b.mp3")}}}
+	old := &model.Playlist{ID: 1, Tracks: []model.Track{{ID: -1, Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}}}
+	next := &model.Playlist{ID: 2, Tracks: []model.Track{{ID: -2, Duration: 200000, LocalPath: filepath.Join(dir, "b.mp3")}}}
 	a := newTestApp()
-	choose := func(pl *netease.Playlist, at time.Duration) {
-		a.playlists[pl.ID] = pl
+	choose := func(pl *model.Playlist, at time.Duration) {
+		a.library.lists = append(a.library.lists, *pl)
 		a.route = route{page: pagePlaylist, id: pl.ID}
 		a.pl.PlayQueueAt(pl.Tracks, 0, at)
 	}
@@ -143,11 +143,11 @@ func TestSessionRestoresPlaylistMembership(t *testing.T) {
 	isolateSessionPath(t)
 	isolateResumePath(t)
 	dir := t.TempDir()
-	x := netease.Track{ID: -1, Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}
-	extra := netease.Track{ID: -2, Duration: 200000, LocalPath: filepath.Join(dir, "extra.mp3")}
-	pl := &netease.Playlist{ID: 1, Tracks: []netease.Track{x}}
+	x := model.Track{ID: -1, Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}
+	extra := model.Track{ID: -2, Duration: 200000, LocalPath: filepath.Join(dir, "extra.mp3")}
+	pl := &model.Playlist{ID: 1, Tracks: []model.Track{x}}
 	a := newTestApp()
-	a.playlists[pl.ID] = pl
+	a.library.lists = append(a.library.lists, *pl)
 	a.route = route{page: pagePlaylist, id: pl.ID}
 	a.pl.PlayQueueAt(pl.Tracks, 0, 20*time.Second)
 	a.followResume()
@@ -165,10 +165,10 @@ func TestSessionRestoresPlaylistMembership(t *testing.T) {
 	}
 }
 
-func resumeTracks(n int) []netease.Track {
-	tracks := make([]netease.Track, n)
+func resumeTracks(n int) []model.Track {
+	tracks := make([]model.Track, n)
 	for i := range tracks {
-		tracks[i] = netease.Track{ID: int64(100 + i), Name: string(rune('A' + i)), Duration: 200000}
+		tracks[i] = model.Track{ID: int64(100 + i), Name: string(rune('A' + i)), Duration: 200000}
 	}
 	return tracks
 }
@@ -205,8 +205,8 @@ func TestSpotInPlaylist(t *testing.T) {
 func TestPlaylistResumesWhereLeft(t *testing.T) {
 	isolateResumePath(t)
 	a := newTestApp()
-	pl := &netease.Playlist{ID: 9, Name: "通勤", Tracks: resumeTracks(5)}
-	a.playlists[pl.ID] = pl
+	pl := &model.Playlist{ID: 9, Name: "通勤", Tracks: resumeTracks(5)}
+	a.library.lists = append(a.library.lists, *pl)
 	a.route = route{page: pagePlaylist, id: pl.ID}
 	a.pl.Cue(pl.Tracks)
 	a.resume.gen = -1
@@ -245,7 +245,7 @@ func TestPlaylistResumesWhereLeft(t *testing.T) {
 // and says nothing of where in it playback is.
 func TestSongPlayedNowKeepsPlaylist(t *testing.T) {
 	songs := songIDs(resumeTracks(3))
-	queue := append(resumeTracks(3), netease.Track{ID: 7})
+	queue := append(resumeTracks(3), model.Track{ID: 7})
 	if !queueHolds(queue, songs) {
 		t.Error("a song put in the playlist's queue made it another's")
 	}

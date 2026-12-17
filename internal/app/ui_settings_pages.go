@@ -653,35 +653,6 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 	})
 }
 
-func (a *app) settingsHomePage(k *settingsKit) {
-	s := &a.settings
-	a.deckSettings(k)
-	k.group("侧边栏", func() {
-		a.sideSettings(k)
-		k.rowOf(settingRow{label: "侧边栏大小", desc: "歌单、专辑的封面和文字大小",
-			tip: "拖动侧边栏右边缘可以调整宽度，双击边缘恢复"}, func() {
-			labels := make([]string, len(sidebarSizes))
-			i := 0
-			for j, sz := range sidebarSizes {
-				labels[j] = sz.label
-				if sz.id == s.SidebarSize {
-					i = j
-				}
-			}
-			if k.pick("sidebar-size", "侧边栏大小", &i, labels...) {
-				s.SidebarSize = sidebarSizes[i].id
-				a.changed()
-			}
-		})
-		k.row("列出全部歌单", "关闭时每组只列出前 8 个，其余在「我的主页」里", func() {
-			k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, func() { a.mineSidebar.expanded = nil })
-		})
-		k.row("歌单按最近播放排序", "「我喜欢的音乐」固定在最前，其余按在这台电脑上最近播放的先后排列；打开时不能拖动调整顺序", func() {
-			k.toggle("sidebar-recent", "侧边栏歌单按最近播放排序", &s.SidebarRecent, false, nil)
-		})
-	})
-}
-
 // opens is a row, label over desc, that opens what is under it, as the
 // calendar's contents: all of it a button called name, its chevron at the
 // end turning down as it opens. toggle opens or closes it.

@@ -91,7 +91,7 @@ type menuAction struct {
 	title, note string
 	icon        *ui.SVG
 	checked     bool
-	tag         string // the membership it needs, marked as NetEase marks it: "VIP" or "SVIP"
+
 	// locked, if set, says why it cannot be chosen: it shows dimmed, and a
 	// press says so, keeping the menu open.
 	locked string
@@ -578,9 +578,7 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 			ui.Box(c.Key("no-icon")).Size(slot, menuIcon).Shrink(0)
 		}
 		ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(words)
-		if act.tag != "" {
-			vipTag(c, act.tag, act.tag == "SVIP")
-		}
+
 		if act.note != "" {
 			ui.Text(c, act.note).FontSize(12).TextColor(ink.faint).Shrink(0)
 		}
@@ -635,7 +633,7 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 		sel.Trigger.MinWidth(0).MaxWidth(320).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(label).Tooltip(*selected).
 			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
 			font(ui.Text(c, *selected).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(ink.muted), *selected)
-			needsTag(c, *selected)
+
 			ui.Icon(c, iconDown).Size(12, 12).Shrink(0).TextColor(ink.faint).Rotate(sel.Trigger.AnimateTo("turn", turn, motionHover))
 		})
 	} else {
@@ -646,7 +644,7 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 		sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).FocusRing(false).Label(label).
 			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
 			font(ui.Text(c, *selected).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(ink.text), *selected)
-			needsTag(c, *selected)
+
 			ui.Icon(c, iconUpDown).Size(13, 13).Shrink(0).TextColor(ink.faint)
 		})
 	}
@@ -665,7 +663,7 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 					row := item(o).Height(rowH).PaddingX(10).Gap(8).Radius(14).AlignItems(ui.Center)
 					row.Children(func() {
 						font(ui.Text(c, o).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0), o)
-						needsTag(c, o)
+
 						if o == *selected {
 							ui.Icon(c, iconCheck).Size(14, 14).Shrink(0).TextColor(a.pal.accent)
 						}

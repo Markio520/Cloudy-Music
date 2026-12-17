@@ -6,7 +6,7 @@ import (
 	"time"
 	"weak"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,7 +14,7 @@ import (
 func TestNowPlayingReleasesBackdrop(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "song", Duration: 200000}})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(a.view, 900, 600)
 	a.nowPlaying = true
@@ -45,7 +45,7 @@ func TestNowPlayingReleasesBackdrop(t *testing.T) {
 // An intermediate redraw must preserve the frame that settles the transition.
 func TestNowPlayingSettleSurvivesRedraw(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 1}})
+	a.pl.Cue([]model.Track{{ID: 1}})
 	a.nowPlaying = true
 	closed := false
 	tt := ui.NewTester(func(c *ui.Context) {

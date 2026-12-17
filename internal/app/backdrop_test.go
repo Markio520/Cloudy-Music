@@ -11,8 +11,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -63,16 +61,8 @@ func TestBackdropDriftFrames(t *testing.T) {
 	}
 	const w, h = 300, 420
 	var rows []*image.RGBA
-	for _, q := range []string{"春日影 MyGO", "晴天 周杰伦", "夜に駆ける"} {
-		hits, err := netease.Search(q, 1)
-		if err != nil || len(hits) == 0 {
-			t.Fatal(q, err)
-		}
-		img, err := fetchImage(coverfile.Sized(hits[0].Album.PicURL, 600))
-		if err != nil {
-			t.Fatal(err)
-		}
-		art := &artwork{tint: dominantColor(img)}
+	for _, tint := range []ui.Color{ui.RGB(220, 80, 120), ui.RGB(60, 120, 200), ui.RGB(50, 140, 90)} {
+		art := &artwork{tint: tint}
 		shots := []struct{ drift, bass float32 }{{0, 0}, {2, 0}, {4, 0}, {4, 0.9}}
 		row := image.NewRGBA(image.Rect(0, 0, w*len(shots), h))
 		for i, s := range shots {

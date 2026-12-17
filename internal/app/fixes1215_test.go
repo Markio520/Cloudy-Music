@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The downloads page asks for its songs every frame: they are made once
@@ -12,13 +12,13 @@ import (
 // search and the sort of the page keep their cache.
 func TestDownloadTracksKept(t *testing.T) {
 	a := newTestApp()
-	a.dl.items = []download.Item{{Track: netease.Track{ID: 1, Name: "一"}, Path: `C:\m\1.mp3`}}
+	a.dl.items = []download.Item{{Track: model.Track{ID: 1, Name: "一"}, Path: `C:\m\1.mp3`}}
 	a.noteDownloads()
 	first := a.downloadTracks()
 	if again := a.downloadTracks(); &again[0] != &first[0] {
 		t.Fatal("made again with nothing changed")
 	}
-	a.dl.items = append(a.dl.items, download.Item{Track: netease.Track{ID: 2, Name: "二"}, Path: `C:\m\2.mp3`})
+	a.dl.items = append(a.dl.items, download.Item{Track: model.Track{ID: 2, Name: "二"}, Path: `C:\m\2.mp3`})
 	a.noteDownloads()
 	if got := a.downloadTracks(); len(got) != 2 || got[1].LocalPath != `C:\m\2.mp3` {
 		t.Fatalf("after a download: %+v", got)
@@ -31,12 +31,12 @@ func TestDownloadTracksKept(t *testing.T) {
 	}
 }
 
-// The progress of a download or an upload redraws the window only where
+// The progress of a download redraws the window only where
 // it shows: its page, under no Now Playing, or its queue's window.
 func TestJobProgressShown(t *testing.T) {
 	a := newTestApp()
 	a.route.page = pageDownloads
-	if !a.downloadProgressShown() || a.uploadProgressShown() {
+	if !a.downloadProgressShown() {
 		t.Error("on the downloads page")
 	}
 	a.nowPlaying = true
@@ -48,8 +48,8 @@ func TestJobProgressShown(t *testing.T) {
 		t.Error("in the queue's window")
 	}
 	a.nowPlaying, a.dl.view.open = false, false
-	a.route.page = pageCloud
-	if a.downloadProgressShown() || !a.uploadProgressShown() {
-		t.Error("on the cloud drive's page")
+	a.route.page = pageHome
+	if a.downloadProgressShown() {
+		t.Error("on the home page")
 	}
 }

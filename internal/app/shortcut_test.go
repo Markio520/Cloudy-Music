@@ -126,8 +126,8 @@ func TestHolderOf(t *testing.T) {
 		want  string
 	}{
 		{[]string{"explorer.exe", "Cloudy.exe"}, "另一个 Cloudy"},
-		{[]string{"cloudmusic.exe", "Cloudy Test.exe"}, "另一个 Cloudy"},
-		{[]string{"cloudmusic.exe", "cloudy-dev-mcp.exe"}, "网易云音乐"},
+		{[]string{"unrelated.exe", "Cloudy Test.exe"}, "另一个 Cloudy"},
+		{[]string{"unrelated.exe", "cloudy-dev-mcp.exe"}, ""},
 		{[]string{"cloudy-dev-mcp.exe", "wpscloudsvr.exe"}, ""},
 	} {
 		if got := holderOf(c.names); got != c.want {

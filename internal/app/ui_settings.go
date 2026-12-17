@@ -36,25 +36,15 @@ type settingsTab struct {
 }
 
 var settingsCategories = [...]settingsTab{
-	{"账号", false, iconUser},
+	{"音源管理", false, iconWave},
 	{"播放", false, iconHeadset},
 	{"播放页", false, iconSparkles},
 	{"歌词", false, iconLyrics},
 	{"外观", true, iconSun},
-	{"首页与侧栏", false, iconHome},
-	{"下载与缓存", true, iconDownload},
+	{"私人云与同步", false, iconCloud},
+	{"本地与存储", false, iconLibrary},
 	{"快捷键与窗口", false, iconKeyboard},
 	{"关于", true, iconInfo},
-}
-
-func settingsTabs() [settingsCategoryCount]settingsTab {
-	tabs := settingsCategories
-	if independent {
-		tabs[settingsAccount] = settingsTab{"音源管理", false, iconWave}
-		tabs[settingsHome] = settingsTab{"私人云与同步", false, iconCloud}
-		tabs[settingsStorage] = settingsTab{"本地与存储", false, iconLibrary}
-	}
-	return tabs
 }
 
 var (
@@ -73,7 +63,7 @@ var dangerColor = ui.Hex("#e5484d")
 // openSettings shows the settings over the main window, where its glass has
 // the app to show through: a window of its own would have nothing under it.
 func (a *app) openSettings() {
-	if settingsTabs()[a.settingsView.tab].label == "" {
+	if settingsCategories[a.settingsView.tab].label == "" {
 		a.settingsView.tab = settingsAccount
 	}
 	a.measureCache()
@@ -204,25 +194,18 @@ func (a *app) settingsSidebar(c *ui.Context) {
 	})
 }
 
-// settingsNavItems are the categories: who listens first, as a card,
-// then the rest, each with its icon on a small square, the accent's
-// where it is the one chosen.
+// settingsNavItems highlights the selected category with the accent.
 func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
-	for i, category := range settingsTabs() {
+	for i, category := range settingsCategories {
 		if category.label == "" {
 			continue
 		}
 		selected := a.settingsView.tab == settingsCategory(i) && !searching
-		account := !independent && settingsCategory(i) == settingsAccount
 		button := ui.ButtonBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			FocusRing(false).Label("设置分类：" + category.label).Selected(selected)
-		if account {
-			button.Padding(8, 10).Radius(14).Margin(0, 0, 12, 0)
-		} else {
-			button.Height(36).PaddingX(8).Radius(8)
-			if category.gap {
-				button.Margin(12, 0, 0, 0)
-			}
+		button.Height(36).PaddingX(8).Radius(8)
+		if category.gap {
+			button.Margin(12, 0, 0, 0)
 		}
 		bg, weight := ui.Transparent, 400
 		if selected {
@@ -233,22 +216,6 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		// At once, as the page it names changes at once.
 		button.Background(bg).TextColor(ink.text)
 		button.Children(func() {
-			if account {
-				name, sub := "未登录", "登录网易云账号"
-				if a.profile != nil {
-					name, sub = a.profile.Nickname, "网易云账号"
-					a.avatar(c, a.profile.AvatarURL, 42, ink.press)
-				} else {
-					ui.Box(c).Size(42, 42).Radius(999).Center().Shrink(0).Background(ink.press).Children(func() {
-						ui.Icon(c, iconUser).Size(20, 20).TextColor(ink.muted)
-					})
-				}
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, name).FontSize(15).FontWeight(600).SingleLine()
-					ui.Text(c, sub).FontSize(12).TextColor(ink.muted).SingleLine()
-				})
-				return
-			}
 			// One color in the whole list: the accent, on the one chosen.
 			tile, glyph := ink.hover, ink.muted
 			if selected {
@@ -729,7 +696,7 @@ func (k *settingsKit) toggle(key, label string, on *bool, disabled bool, then fu
 // settingsBody shows one category, keeping its scroll position between
 // visits, or while the listener searches, what matches in all of them.
 func (a *app) settingsBody(c *ui.Context) {
-	tabs := settingsTabs()
+	tabs := settingsCategories
 	k := &settingsKit{a: a, context: func() *ui.Context { return c }, ink: a.inkOn(false), plain: true, query: strings.ToLower(strings.TrimSpace(a.settingsView.query))}
 	// Row callbacks may outlive this pass. Release the build context on return.
 	defer func() { k.context = nil }()
@@ -815,11 +782,7 @@ func (a *app) settingsBody(c *ui.Context) {
 func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 	switch category {
 	case settingsAccount:
-		if independent {
-			a.settingsSourcesPage(k)
-			return
-		}
-		a.settingsAccountPage(k)
+		a.settingsSourcesPage(k)
 	case settingsPlayback:
 		a.settingsPlaybackPage(k)
 	case settingsNowPlaying:
@@ -829,11 +792,7 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 	case settingsAppearance:
 		a.settingsAppearancePage(k)
 	case settingsHome:
-		if independent {
-			a.cloudSettings(k)
-		} else {
-			a.settingsHomePage(k)
-		}
+		a.cloudSettings(k)
 	case settingsStorage:
 		a.settingsStoragePage(k)
 	case settingsSystem:
@@ -843,92 +802,10 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 	}
 }
 
-func (a *app) settingsAccountPage(k *settingsKit) {
-	c, ink := k.context(), k.ink
-	// The account and what it is told of the plays: one card.
-	k.group("网易云账号", func() {
-		defer a.scrobbleRow(k)
-		if a.profile == nil {
-			k.row("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
-				if ui.PrimaryButton(c.Key("login"), "扫码登录").Clicked() {
-					a.settingsView.open = false
-					a.openLogin()
-				}
-			})
-			return
-		}
-		prof := a.profile
-		k.block("账号 登录 头像 昵称 退出登录 "+prof.Nickname, func() {
-			ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
-				a.avatar(c, prof.AvatarURL, 52, ink.press)
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, prof.Nickname).FontSize(16).FontWeight(700).SingleLine()
-					if len(a.vip) == 0 {
-						ui.Text(c, "已登录网易云音乐").FontSize(12.5).TextColor(ink.muted)
-					}
-					for i, m := range a.vip {
-						ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center).Children(func() {
-							memberTag(c, m, false)
-							ui.Text(c, m.Expires.Format("2006.01.02")+" 到期").FontSize(12).TextColor(ink.muted).SingleLine()
-						})
-					}
-				})
-				if b := k.button("logout", "退出登录", iconSignOut, false, true); b.Clicked() {
-					a.growFrom("sign-out", b, 14)
-					a.askSignOut()
-				}
-			})
-		})
-	})
-}
-
-// scrobbleRow is whether the plays count on NetEase, under the account.
-func (a *app) scrobbleRow(k *settingsKit) {
-	c, s := k.context(), &a.settings
-	if !scrobbleWorks {
-		// Shown, but not to be turned on, while NetEase counts none of
-		// the plays told it: off whatever 1.2.0 kept.
-		k.rowOf(settingRow{label: "计入网易云听歌记录", badge: "未开放", desc: "网易云目前不会计入第三方客户端发来的听歌记录，修好后再开放",
-			tip: "把听完或听满 30 秒的歌计入账号的听歌时长和排行"}, func() {
-			off := false
-			settingSwitch(c.Key("scrobble"), &off).Label("计入网易云听歌记录（未开放）").Disabled(true)
-		})
-		return
-	}
-	row := settingRow{label: "计入网易云听歌记录", desc: "以网易云 Mac 客户端的身份上报，理论上有账号风险，社区暂无封号案例",
-		tip: "听完或听满 30 秒的歌会计入最近播放、听歌排行和累计听歌，网易云几分钟后才显示。这是网易云未公开的接口，以官方 Mac 客户端的身份发送：理论上存在账号风险，目前社区里还没有因此被封号的案例；网易云也可能随时不再计入。默认关闭", warn: true}
-	if scrobbleNCBL() {
-		row.desc = "以网易云 Windows 客户端的身份上报，理论上有账号风险，社区暂无封号案例"
-		row.tip = "每首歌开始和结束时，像官方 Windows 客户端一样上传加密的播放日志，计入最近播放、听歌足迹和累计听歌，不足 30 秒的由网易云自己标出。这是网易云未公开的接口：理论上存在账号风险，目前社区里还没有因此被封号的案例；网易云也可能随时不再计入。默认关闭"
-	}
-	k.rowOf(row, func() {
-		k.toggle("scrobble", "计入网易云听歌记录", &s.Scrobble, a.profile == nil, nil)
-	})
-}
-
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.context(), &a.settings
 	k.group("音质与声音", func() {
-		if !independent {
-			k.rowOf(settingRow{label: "播放音质", desc: "无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
-				tip: "会员不够时，播放所能播放的最高音质"}, func() {
-				labels := make([]string, len(qualityLevels))
-				chosen := qualityLevels[2].label
-				for i, q := range qualityLevels {
-					labels[i] = q.label
-					if q.level == s.Quality {
-						chosen = q.label
-					}
-				}
-				k.choose("quality", "播放音质", chosen, labels, func(i int) {
-					if why := a.levelLocked(qualityLevels[i].level); why != "" {
-						a.toast = why
-						return
-					}
-					a.setQuality(qualityLevels[i].level)
-				})
-			})
-		}
+
 		k.row("音量均衡", "根据歌曲响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
 		})
@@ -950,6 +827,7 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.useAutomix()
 			}
 		})
+
 		if !independent {
 			a.automixRow(k, s.transition() == transitionSmart)
 			k.sub("使用完全体", "打开后，换歌前后约两分钟，后台会额外占用 400 MB～1 GB 内存", s.transition() == transitionSmart && a.automixReady(), func() {
@@ -1220,29 +1098,12 @@ func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool,
 func (a *app) settingsStoragePage(k *settingsKit) {
 	s := &a.settings
 	k.group("下载", func() {
-		if independent {
-			k.stateRow("下载格式", "原始无损音频", func() {})
-		} else {
-			k.row("下载音质", "可以和播放音质不同；无损、Hi-Res 与超清母带占用的空间大得多", func() {
-				labels := make([]string, len(downloadLevels))
-				chosen := downloadLevels[0].label
-				for i, d := range downloadLevels {
-					labels[i] = d.label
-					if d.level == s.DownloadQuality {
-						chosen = d.label
-					}
-				}
-				k.choose("download-quality", "下载音质", chosen, labels, func(i int) {
-					s.DownloadQuality = downloadLevels[i].level
-					a.changed()
-				})
-			})
-		}
+
+		k.stateRow("下载格式", "原始无损音频", func() {})
+
 		folder := a.downloadFolder()
 		tip := "下载文件夹：" + folder
-		if !independent {
-			tip += "\n歌曲会写入歌名、歌手、封面和歌词"
-		}
+
 		k.row("存放位置", tip, func() {
 			k.menu("download-folder", "下载文件夹", shortPath(folder), []string{"在资源管理器中打开", "更改位置…"}, func(i int) {
 				if i == 0 {
@@ -1252,9 +1113,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 				}
 			})
 		})
-		if !independent {
-			a.downloadLayoutRows(k)
-		}
+
 	})
 	k.group("本地音乐", func() {
 		for _, dir := range s.LocalFolders {
@@ -1269,110 +1128,17 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		}
 		k.addRow("local-add", "添加文件夹", a.pickLibraryFolder)
-		if !independent {
-			k.row("优先播放本地同名歌曲", "在线歌曲和本地音乐、下载文件夹里的文件歌名、歌手相同且时长相差 2 秒以内时，直接播放本地文件。网易云客户端下载的文件不用打开也能认出", func() {
-				k.toggle("prefer-local", "优先播放本地同名歌曲", &s.PreferLocal, false, a.noteLocalFiles)
-			})
-		}
-		if independent {
-			k.stateRow("可播放格式", "FLAC / WAV · 无损", func() {})
-			return
-		}
-		if canRegisterOpenWith {
-			if a.openWithOn == nil {
-				on := openWithRegistered()
-				a.openWithOn = &on
-			}
-			k.row("用 Cloudy 打开音乐文件", "加入 MP3、FLAC 的「打开方式」；要设为默认播放器，请在系统的默认应用设置里选择 Cloudy", func() {
-				value, first := "未加入", "加入打开方式"
-				if *a.openWithOn {
-					value, first = "已加入", "从打开方式移除"
-				}
-				k.menu("open-with", "用 Cloudy 打开音乐文件", value, []string{first, "系统默认应用设置"}, func(i int) {
-					switch {
-					case i == 1:
-						mygo.Shell.OpenExternal("ms-settings:defaultapps")
-						return
-					case *a.openWithOn:
-						if err := unregisterOpenWith(); err != nil {
-							a.toast = "移除失败：" + err.Error()
-						} else {
-							a.toast = "已移除；如果 Cloudy 是默认播放器，请在系统的默认应用设置里换一个"
-						}
-					default:
-						if err := registerOpenWith(); err != nil {
-							a.toast = "添加失败：" + err.Error()
-						} else {
-							a.toast = "已添加：在音乐文件上右键「打开方式」就能选择 Cloudy"
-						}
-					}
-					on := openWithRegistered()
-					a.openWithOn = &on
-				})
-			})
-		}
+
+		k.stateRow("可播放格式", "FLAC / WAV · 无损", func() {})
+
 	})
 	k.group("缓存", func() {
-		if independent {
-			k.stateRow("在线播放", "临时缓冲，播放后自动清理", func() {})
-			if a.art.disk != nil {
-				k.cacheMeter("other-cache", "图片", a.otherUsed, s.OtherCacheMB, k.ink.muted, a.clearOtherCache)
-			}
-			return
-		}
-		k.cacheMeter("song-cache", "歌曲", a.cacheUsed, s.CacheMB, k.a.pal.accent, a.clearCache)
+
+		k.stateRow("在线播放", "临时缓冲，播放后自动清理", func() {})
 		if a.art.disk != nil {
 			k.cacheMeter("other-cache", "图片", a.otherUsed, s.OtherCacheMB, k.ink.muted, a.clearOtherCache)
 		}
-		k.row("歌曲缓存上限", "听过的歌保存在本机，再听不用等也不耗流量；满了先删最久没听的，下载的歌不算在里面", func() {
-			labels := make([]string, len(cacheLimits))
-			chosen := cacheLimits[2].label
-			for i, l := range cacheLimits {
-				labels[i] = l.label
-				if l.mb == s.CacheMB {
-					chosen = l.label
-				}
-			}
-			k.choose("cache", "歌曲缓存上限", chosen, labels, func(i int) {
-				s.CacheMB = cacheLimits[i].mb
-				a.changed()
-				a.applyCacheLimit()
-			})
-		})
-		if a.art.disk != nil {
-			k.row("图片缓存上限", "专辑封面、头像等图片保存在本机，翻页和下次启动时不用重新下载", func() {
-				labels := make([]string, len(otherCacheLimits))
-				chosen := otherCacheLimits[2].label
-				for i, l := range otherCacheLimits {
-					labels[i] = l.label
-					if l.mb == s.OtherCacheMB {
-						chosen = l.label
-					}
-				}
-				k.choose("other-cache", "图片缓存上限", chosen, labels, func(i int) {
-					s.OtherCacheMB = otherCacheLimits[i].mb
-					a.changed()
-					a.applyOtherCacheLimit()
-				})
-			})
-		}
-		where := songCacheDir(s.CacheFolder)
-		k.row("存放位置", "缓存文件夹："+where+"；换位置时原来的缓存会被清除", func() {
-			actions := []string{"在资源管理器中打开", "更改位置…"}
-			if s.CacheFolder != "" {
-				actions = append(actions, "恢复默认位置")
-			}
-			k.menu("cache-folder", "缓存文件夹", shortPath(where), actions, func(i int) {
-				switch i {
-				case 0:
-					a.openCacheFolder()
-				case 1:
-					a.pickCacheFolder()
-				case 2:
-					a.setCacheFolder("")
-				}
-			})
-		})
+
 	})
 }
 

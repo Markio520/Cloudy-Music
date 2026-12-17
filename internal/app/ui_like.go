@@ -6,93 +6,39 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
-var likeSong = netease.Like
-
-// toggleLike likes a song or an episode, or unlikes it, at once in the app
-// and then with NetEase, which may refuse: the heart goes back then. Signed
-// out, it asks the listener to sign in.
-func (a *app) toggleLike(tr *netease.Track) {
-	if independent {
-		a.changeLibrary(libraryCommand{kind: "like", id: likedCollection, tracks: []netease.Track{*tr}})
-		return
-	}
-	if heartless(tr) {
-		return
-	}
-	if a.profile == nil {
-		a.showMain()
-		a.openLogin()
-		return
-	}
-	if a.liked == nil {
-		a.liked = map[int64]bool{}
-	}
-	a.editLike(tr)
+func (a *app) toggleLike(tr *model.Track) {
+	a.changeLibrary(libraryCommand{kind: "like", id: likedCollection, tracks: []model.Track{*tr}})
 }
 
-// heartless reports whether tr is a file NetEase knows no song of, which
-// has no heart there: one put in a folder by hand. A song downloaded, or a
-// file found on NetEase, is NetEase's song still, and can be liked, as in
-// NetEase's own apps (1.3.9 gave no heart to any file).
-func heartless(tr *netease.Track) bool {
-	return !independent && tr.LocalPath != "" && tr.ID <= 0
-}
+func heartless(tr *model.Track) bool { return tr == nil }
+func (a *app) isLiked(tr *model.Track) bool {
 
-func (a *app) isLiked(tr *netease.Track) bool {
-	if independent {
-		for _, key := range tr.IdentityKeys() {
-			if a.library.hearts[key] {
-				return true
-			}
+	for _, key := range tr.IdentityKeys() {
+		if a.library.hearts[key] {
+			return true
 		}
-		return false
 	}
-	return a.liked[tr.ID]
+	return false
+
 }
 
-// likeCurrent likes the song or episode playing, or unlikes it, from the
-// keyboard (⌘D), which shows no heart: a toast says which it did.
 func (a *app) likeCurrent() {
-	tr := a.pl.Current()
-	if tr == nil || heartless(tr) {
-		return
-	}
-	a.toggleLike(tr)
-	switch {
-	case independent:
-		return // The local write reports its result.
-	case a.profile == nil:
-		return // asked to sign in
-	case !a.isLiked(tr):
-		a.say("like", "已取消喜欢")
-	default:
-		a.say("like", "已添加到我喜欢的音乐")
-	}
-}
-
-func (a *app) setLiked(id int64, like bool) {
-	if like {
-		if a.liked == nil {
-			a.liked = map[int64]bool{}
-		}
-		a.liked[id] = true
-	} else {
-		delete(a.liked, id)
+	if tr := a.pl.Current(); tr != nil {
+		a.toggleLike(tr)
 	}
 }
 
 // likeButton is a heart that likes tr: filled in red once liked. Liking
 // pops it in on a spring while a ring swells around it and confetti flies
 // out; unliking lets it give a little.
-func (a *app) likeButton(c *ui.Context, tr *netease.Track, size float32, color ui.Color) ui.Element {
+func (a *app) likeButton(c *ui.Context, tr *model.Track, size float32, color ui.Color) ui.Element {
 	return a.heartButton(c, tr, size, color, a.pal.accent, iconHeart, iconHeartFill)
 }
 
-func (a *app) heartButton(c *ui.Context, tr *netease.Track, size float32, color, likedColor ui.Color, outline, filled *ui.SVG) ui.Element {
-	// A file NetEase knows nothing of has no heart there.
+func (a *app) heartButton(c *ui.Context, tr *model.Track, size float32, color, likedColor ui.Color, outline, filled *ui.SVG) ui.Element {
 	if heartless(tr) {
 		return ui.Box(c).Size(size+16, size+16)
 	}
@@ -110,7 +56,6 @@ func (a *app) heartButton(c *ui.Context, tr *netease.Track, size float32, color,
 	burst := ui.Local(wrap, "burst", func() time.Time { return time.Time{} })
 	if b.Clicked() {
 		switch {
-		case !independent && a.profile == nil:
 		case liked:
 			b.Jump("pop", 0.8)
 		default:
@@ -178,45 +123,4 @@ func drawBurst(p *ui.Painter, r ui.Rect, size float32, elapsed time.Duration, ac
 		}
 	}
 	return true
-}
-
-// likeAnswered applies a reply only to the login that requested it.
-func (a *app) likeAnswered(gen int, id int64, like bool, err error) {
-	if gen != a.accountGen || a.profile == nil {
-		return
-	}
-	e := a.likeEdits[id]
-	if e == nil {
-		if err != nil {
-			a.setLiked(id, !like)
-			a.toast = likeFailed(err, "操作失败，请稍后再试")
-		}
-		return
-	}
-	e.busy = false
-	if err == nil {
-		e.confirmed = like
-		a.heartMade(id, like, time.Now())
-	} else if e.desired == like {
-		e.desired = e.confirmed
-		a.applyLike(e, e.confirmed)
-		a.say("like", likeFailed(err, "操作失败，已恢复原状态，请稍后重试"))
-	}
-	if err != nil {
-		a.likeNext = time.Now().Add(2 * time.Second)
-	}
-	a.sendLike(id, e)
-	if len(a.likeEdits) == 0 && a.route.page == pagePlaylist && a.playlists[a.route.id] == nil {
-		a.loadPlaylist(a.route.id, false)
-	}
-}
-
-// likeFailed is what a heart NetEase refused says: its reason when it gives
-// one, as the liked songs being full (#234), which "try again later" would
-// only mislead about; otherwise fallback.
-func likeFailed(err error, fallback string) string {
-	if r := netease.Reason(err); r != "" {
-		return "操作失败：" + r
-	}
-	return fallback
 }

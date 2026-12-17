@@ -2,12 +2,10 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,45 +13,23 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
-// A playlist's three dots hold its batch actions and share links.
+// Managing a local playlist opens the editor for the selected playlist only.
 func TestPlaylistDetailsMenu(t *testing.T) {
 	a := newTestApp()
-	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "nya"}
-	pl := &netease.Playlist{
-		ID: 42, Name: "热歌榜", TrackCount: 2,
-		Tracks: []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}},
+	a.library.lists = []model.Playlist{{ID: 42, Name: "First"}, {ID: 43, Name: "Second"}}
+	groups := a.listMenu(43)
+	for _, g := range groups {
+		for _, act := range g {
+			if act.label == "重命名…" {
+				act.do()
+			}
+		}
 	}
-	pl.Creator.UserID, pl.Creator.Nickname = 99, "网易云音乐"
-	a.playlists[42] = pl
-	a.route = route{page: pagePlaylist, id: 42}
-	tt := ui.NewTester(a.view, 1200, 800)
-	tt.Frame()
-	if err := tt.Click("歌单详情"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("批量操作") || !tt.HasText("分享") {
-		t.Fatalf("details menu: %q", tt.Texts())
-	}
-	settle(tt)
-	if err := chooseItem(tt, "批量操作"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.batch.on || a.batch.playlist != 42 {
-		t.Fatalf("batch did not start: %+v", a.batch)
-	}
-	a.cancelBatch()
-	settle(tt)
-	// Beside the dots, with how many shared it.
-	if err := chooseItem(tt, "分享"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("复制歌单链接") || !tt.HasText("在浏览器中打开") {
-		t.Fatalf("share menu: %q", tt.Texts())
+	if !a.library.edit.open || a.library.edit.command.id != 43 || a.library.edit.command.name != "Second" {
+		t.Fatalf("editor %+v", a.library.edit)
 	}
 }
 
@@ -62,20 +38,14 @@ func TestPlaylistDetailsMenu(t *testing.T) {
 func TestPlaylistBatchInPage(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	pl := &netease.Playlist{ID: 42, Name: "热歌榜", TrackCount: 2, Tracks: []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}}}
-	pl.Creator.UserID, pl.Creator.Nickname = 99, "网易云音乐"
-	a.playlists[42] = pl
+	pl := &model.Playlist{ID: 42, Name: "热歌榜", TrackCount: 2, Tracks: []model.Track{{ID: 1, Name: "一", Downloadable: true}, {ID: 2, Name: "二"}}}
+	a.library.lists = []model.Playlist{*pl}
+	a.restored = true
 	a.route = route{page: pagePlaylist, id: 42}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
-	if err := tt.Click("歌单详情"); err != nil {
-		t.Fatal(err)
-	}
+	a.startBatch(pl)
 	settle(tt)
-	if err := chooseItem(tt, "批量操作"); err != nil {
-		t.Fatal(err)
-	}
 	if !a.batch.on || a.batchCount(pl) != 0 {
 		t.Fatalf("batch on %v, chosen %d", a.batch.on, a.batchCount(pl))
 	}
@@ -112,95 +82,38 @@ func TestPlaylistBatchInPage(t *testing.T) {
 	}
 }
 
-// The batch removes just the chosen songs after confirmation, and can
-// retry the same choice if NetEase refuses.
+// A batch removal asks first and only removes the chosen songs from the local list.
 func TestPlaylistBatchRemove(t *testing.T) {
-	a := editTestApp()
-	a.settings.SidebarWidth = 280
-	pl := a.playlists[10]
-	pl.Tracks = append(pl.Tracks, netease.Track{ID: 3, Name: "留下的歌"})
-	type call struct {
-		pid int64
-		ids []int64
+	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
+	next()
+	a.settings = defaultSettings()
+	a.restored = true
+	a.changeLibrary(libraryCommand{kind: "create", name: "通勤", tracks: []model.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}}})
+	next()
+	pl := a.localPlaylist(a.route.id)
+	if pl == nil {
+		t.Fatal("missing local list")
 	}
-	calls := make(chan call, 2)
-	replies := make(chan error, 2)
-	posted := make(chan func(), 2)
-	oldRemove, oldPost, oldFetch := removeFromPlaylist, postPlaylistRemoval, fetchPersonalPlaylists
-	removeFromPlaylist = func(pid int64, ids ...int64) error {
-		calls <- call{pid, ids}
-		return <-replies
-	}
-	postPlaylistRemoval = func(_ *app, fn func()) { posted <- fn }
-	fetchPersonalPlaylists = func(int64) ([]netease.Playlist, []netease.Playlist, error) {
-		return nil, nil, os.ErrNotExist
-	}
-	defer func() {
-		close(replies)
-		removeFromPlaylist, postPlaylistRemoval, fetchPersonalPlaylists = oldRemove, oldPost, oldFetch
-	}()
-
-	tt := ui.NewTester(a.view, 880, 800)
-	tt.Frame()
 	a.startBatch(pl)
+	tt := ui.NewTester(a.view, 1200, 800)
 	settle(tt)
-	click := func(label string) {
+	click := func(name string) {
 		t.Helper()
-		if err := tt.Click(label); err != nil {
+		if err := tt.Click(name); err != nil {
 			t.Fatal(err)
 		}
 		settle(tt)
 	}
-	click("一张相片")
-	click("宝船")
+	click("一")
+	click("二")
 	click("移除")
-	if !a.deleting.open || a.deleting.busy || len(calls) != 0 || len(pl.Tracks) != 3 {
-		t.Fatal("the first click must ask before removing anything")
+	if !a.batch.confirmRemove || len(pl.Tracks) != 3 {
+		t.Fatal("removed without asking")
 	}
-	for _, err := range []error{errors.New("refused"), nil} {
-		click("确认移除")
-		got := wait(t, calls, "the playlist removal")
-		if got.pid != pl.ID || !slices.Equal(got.ids, []int64{1, 2}) {
-			t.Fatalf("removed %+v, want songs 1 and 2 from playlist %d", got, pl.ID)
-		}
-		if !a.deleting.busy || !a.batch.on || len(pl.Tracks) != 3 {
-			t.Fatal("the choice and songs must stay while NetEase answers")
-		}
-		replies <- err
-		wait(t, posted, "the removal result")()
-		if err != nil && (!a.batch.on || len(pl.Tracks) != 3 || a.toast != "移除失败，请稍后再试") {
-			t.Fatalf("failed removal: batch %v, tracks %v, toast %q", a.batch.on, pl.Tracks, a.toast)
-		}
-		if err == nil && a.toast != "已从歌单移除 2 首" {
-			t.Fatalf("success toast %q", a.toast)
-		}
-		tt.Frame()
-	}
-	if a.batch.on || len(pl.Tracks) != 1 || pl.Tracks[0].ID != 3 || len(calls) != 0 {
-		t.Fatalf("after removal: batch %v, tracks %v, extra calls %d", a.batch.on, pl.Tracks, len(calls))
-	}
-	settle(tt)
-	if tt.HasText("一张相片") || tt.HasText("宝船") || !tt.HasText("留下的歌") {
-		t.Fatalf("after removal the page shows %q", tt.Texts())
-	}
-}
-
-// A listener can choose songs in someone else's playlist but cannot remove them.
-func TestPlaylistBatchRemoveUnavailable(t *testing.T) {
-	a := editTestApp()
-	pl := a.playlists[10]
-	a.mine = nil
-	pl.Creator.UserID = 99
-	tt := ui.NewTester(a.view, 1200, 800)
-	tt.Frame()
-	a.startBatch(pl)
-	settle(tt)
-	if err := tt.Click("一张相片"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !a.batch.selected[1] || tt.HasText("移除") {
-		t.Fatalf("another listener's playlist batch shows %q", tt.Texts())
+	click("确认移除")
+	next()
+	if got := a.localPlaylist(pl.ID); a.batch.on || len(got.Tracks) != 1 || got.Tracks[0].ID != 3 {
+		t.Fatalf("remaining %+v", got)
 	}
 }
 
@@ -210,14 +123,13 @@ func TestPlaylistBatchRemoveUnavailable(t *testing.T) {
 func TestPlaylistBatchShiftRange(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
 	names := []string{"一", "二", "三", "四", "五", "六"}
-	pl := &netease.Playlist{ID: 42, Name: "热歌榜", TrackCount: len(names)}
+	pl := &model.Playlist{ID: 42, Name: "热歌榜", TrackCount: len(names)}
 	for i, n := range names {
-		pl.Tracks = append(pl.Tracks, netease.Track{ID: int64(i + 1), Name: n})
+		pl.Tracks = append(pl.Tracks, model.Track{ID: int64(i + 1), Name: n})
 	}
-	pl.Creator.UserID = 99
-	a.playlists[42] = pl
+	a.library.lists = []model.Playlist{*pl}
+	a.restored = true
 	a.route = route{page: pagePlaylist, id: 42}
 	tt := ui.NewTester(a.view, 1200, 900)
 	tt.Frame()
@@ -268,26 +180,20 @@ func TestPlaylistBatchShiftRange(t *testing.T) {
 // Choosing songs in the playlist and then Download downloads just those.
 func TestPlaylistBatchInlineDownload(t *testing.T) {
 	a := testDownloadApp(t)
-	a.profile = &netease.Profile{UserID: 1}
-	pl := &netease.Playlist{ID: 42, Name: "热歌榜", TrackCount: 2, Tracks: []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}}}
-	pl.Creator.UserID = 99
-	a.playlists[42] = pl
+	pl := &model.Playlist{ID: 42, Name: "热歌榜", TrackCount: 2, Tracks: []model.Track{{ID: 1, Name: "一", Downloadable: true}, {ID: 2, Name: "二"}}}
+	a.library.lists = []model.Playlist{*pl}
+	a.restored = true
 	a.route = route{page: pagePlaylist, id: 42}
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
 	defer func() { fetchDownload = old }()
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
-	if err := tt.Click("歌单详情"); err != nil {
-		t.Fatal(err)
-	}
+	a.startBatch(pl)
 	settle(tt)
-	if err := chooseItem(tt, "批量操作"); err != nil {
-		t.Fatal(err)
-	}
 	if err := tt.Click("一"); err != nil {
 		t.Fatal(err)
 	}
@@ -321,14 +227,14 @@ func TestBatchDownloadConfirmSkipsDownloaded(t *testing.T) {
 	if err := os.WriteFile(have, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a.dl.items = []download.Item{{Track: netease.Track{ID: 2, Name: "二"}, Path: have}}
+	a.dl.items = []download.Item{{Track: model.Track{ID: 2, Name: "二"}, Path: have}}
 	gone := filepath.Join(t.TempDir(), "四.mp3") // deleted by hand: not downloaded any more
-	a.dl.items = append(a.dl.items, download.Item{Track: netease.Track{ID: 4, Name: "四"}, Path: gone})
-	a.dl.queue.add(netease.Track{ID: 3, Name: "三"})
+	a.dl.items = append(a.dl.items, download.Item{Track: model.Track{ID: 4, Name: "四", Downloadable: true}, Path: gone})
+	a.dl.queue.add(model.Track{ID: 3, Name: "三", Downloadable: true})
 	a.batch = batchSelection{on: true, selected: map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true}}
-	tracks := []netease.Track{
-		{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}, {ID: 4, Name: "四"},
-		{ID: 5, Name: "五", Privilege: &netease.Privilege{St: -200}},
+	tracks := []model.Track{
+		{ID: 1, Name: "一", Downloadable: true}, {ID: 2, Name: "二"}, {ID: 3, Name: "三", Downloadable: true}, {ID: 4, Name: "四", Downloadable: true},
+		{ID: 5, Name: "五", Privilege: &model.Privilege{St: -200}},
 	}
 	a.confirmBatchDownload(a.chosenOf(tracks))
 	d := a.dl.confirm
@@ -347,41 +253,17 @@ func TestBatchDownloadConfirmSkipsDownloaded(t *testing.T) {
 	}
 }
 
-// A batch like sends one request per unliked song and fills their hearts:
-// a downloaded one too, NetEase's song still (1.3.10); a file of the
-// listener's own, which NetEase knows nothing of, not.
+// Repeating a batch like keeps existing likes and adds a local file just once.
 func TestPlaylistBatchLikes(t *testing.T) {
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	a.liked = map[int64]bool{1: true}
-	oldPause, oldLike := batchLikePause, likeSong
-	batchLikePause = 0
-	calls := make(chan int64, 4)
-	likeSong = func(id int64, like bool) error { calls <- id; return nil }
-	defer func() {
-		batchLikePause, likeSong = oldPause, oldLike
-	}()
-	a.likeAll([]netease.Track{{ID: 1}, {ID: 2}, {ID: 2}, {ID: 3}, {ID: 4, LocalPath: `C:\4.mp3`}, {ID: -5, LocalPath: `C:\5.mp3`}})
-	got := make([]int64, 0, 3)
-	for len(got) < 3 {
-		select {
-		case id := <-calls:
-			got = append(got, id)
-		case <-time.After(time.Second):
-			t.Fatalf("liked %v, want 2, 3 and 4", got)
-		}
+	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
+	next()
+	tracks := []model.Track{{ID: 7, SourceID: "catalog", SourceKey: "key"}, {ID: -5, LocalPath: "local.flac"}}
+	for range 2 {
+		a.likeAll(tracks)
+		next()
 	}
-	if got[0] != 2 || got[1] != 3 || got[2] != 4 {
-		t.Fatalf("liked %v, want 2, 3 and 4", got)
-	}
-	select {
-	case id := <-calls:
-		t.Fatalf("liked %d too", id)
-	case <-time.After(50 * time.Millisecond):
-	}
-	if !a.liked[2] || !a.liked[3] || !a.liked[4] || a.liked[-5] {
-		t.Fatalf("liked map %v", a.liked)
+	if len(a.localLikes()) != 2 || !a.isLiked(&tracks[0]) || !a.isLiked(&tracks[1]) {
+		t.Fatal("batch lost or duplicated likes")
 	}
 }
 
@@ -389,23 +271,15 @@ func TestPlaylistBatchLikes(t *testing.T) {
 func TestLikedPlaylistBatch(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	pl := &netease.Playlist{ID: 99, Name: "我喜欢的音乐", SpecialType: 5, TrackCount: 2,
-		Tracks: []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}}}
-	pl.Creator.UserID = 1
-	a.playlists[99] = pl
-	a.liked = map[int64]bool{1: true, 2: true}
-	a.route = route{page: pagePlaylist, id: 99}
+	pl := &model.Playlist{ID: likedCollection, Name: "我喜欢的音乐", SpecialType: 5, TrackCount: 2,
+		Tracks: []model.Track{{ID: 1, Name: "一", Downloadable: true}, {ID: 2, Name: "二"}}}
+	a.library.likes = *pl
+	a.restored = true
+	a.route = route{page: pagePlaylist, id: likedCollection}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
-	if err := tt.Click("歌单详情"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	a.startBatch(pl)
 	settle(tt)
-	if err := chooseItem(tt, "批量操作"); err != nil {
-		t.Fatal(err)
-	}
 	if !a.batch.on {
 		t.Fatal("liked songs did not enter batch")
 	}
@@ -415,30 +289,19 @@ func TestLikedPlaylistBatch(t *testing.T) {
 	a.cancelBatch()
 }
 
-// A batch unlike sends one request per liked song and clears their hearts.
+// Repeating a batch unlike must not turn an absent song into a new like.
 func TestPlaylistBatchUnlike(t *testing.T) {
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	a.liked = map[int64]bool{1: true, 2: true}
-	oldPause, oldLike := batchLikePause, likeSong
-	batchLikePause = 0
-	calls := make(chan bool, 2)
-	likeSong = func(id int64, like bool) error { calls <- like; return nil }
-	defer func() { batchLikePause, likeSong = oldPause, oldLike }()
-	a.unlikeAll([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
-	for i := 0; i < 2; i++ {
-		select {
-		case like := <-calls:
-			if like {
-				t.Fatal("unlike sent a like")
-			}
-		case <-time.After(time.Second):
-			t.Fatal("unlike did not run")
-		}
+	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
+	next()
+	tracks := []model.Track{{ID: 1}, {ID: 2}, {ID: 3}}
+	a.likeAll(tracks[:2])
+	next()
+	for range 2 {
+		a.unlikeAll(tracks[1:])
+		next()
 	}
-	if a.liked[1] || a.liked[2] || a.liked[3] {
-		t.Fatalf("liked map %v", a.liked)
+	if len(a.localLikes()) != 1 || !a.isLiked(&tracks[0]) || a.isLiked(&tracks[1]) || a.isLiked(&tracks[2]) {
+		t.Fatal("batch toggled likes")
 	}
 }
 
@@ -446,15 +309,15 @@ func TestPlaylistBatchUnlike(t *testing.T) {
 func TestPlaylistBatchDownloads(t *testing.T) {
 	a := testDownloadApp(t)
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
 	defer func() { fetchDownload = old }()
-	a.downloadAll([]netease.Track{
-		{ID: 1, Name: "一"},
-		{ID: 2, Name: "二", Privilege: &netease.Privilege{St: 0, Pl: 0}},
-		{ID: 3, Name: "三"},
+	a.downloadAll([]model.Track{
+		{ID: 1, Name: "一", Downloadable: true},
+		{ID: 2, Name: "二", Privilege: &model.Privilege{St: 0, Pl: 0}},
+		{ID: 3, Name: "三", Downloadable: true},
 	})
 	if a.dl.queue.running == nil || a.dl.queue.running.ID != 1 {
 		t.Fatalf("job %+v", a.dl.queue.running)
@@ -473,14 +336,13 @@ func TestPlaylistBatchFrames(t *testing.T) {
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	pl := &netease.Playlist{ID: 42, Name: "热歌榜", TrackCount: 3, Tracks: []netease.Track{
-		{ID: 1, Name: "Hong Kong", Artists: []netease.Artist{{Name: "The Weeknd"}}, Album: netease.Album{Name: "Hong Kong"}, Duration: 217000},
-		{ID: 2, Name: "我不难过", Artists: []netease.Artist{{Name: "孙燕姿"}}, Album: netease.Album{Name: "未完成"}, Duration: 320000},
-		{ID: 3, Name: "明知故犯", Artists: []netease.Artist{{Name: "Max李玄"}}, Album: netease.Album{Name: "失温"}, Duration: 166000},
+	pl := &model.Playlist{ID: 42, Name: "热歌榜", TrackCount: 3, Tracks: []model.Track{
+		{ID: 1, Name: "Hong Kong", Artists: []model.Artist{{Name: "The Weeknd"}}, Album: model.Album{Name: "Hong Kong"}, Duration: 217000},
+		{ID: 2, Name: "我不难过", Artists: []model.Artist{{Name: "孙燕姿"}}, Album: model.Album{Name: "未完成"}, Duration: 320000},
+		{ID: 3, Name: "明知故犯", Artists: []model.Artist{{Name: "Max李玄"}}, Album: model.Album{Name: "失温"}, Duration: 166000},
 	}}
-	pl.Creator.UserID, pl.Creator.Nickname = 99, "网易云音乐"
-	a.playlists[42] = pl
+	a.library.lists = []model.Playlist{*pl}
+	a.restored = true
 	a.open(route{page: pagePlaylist, id: 42})
 	a.startBatch(pl)
 	a.batch.selected[2] = true
@@ -521,14 +383,14 @@ func TestRedownloadReplacesRecord(t *testing.T) {
 	}
 	gone := filepath.Join(dir, "七 (旧).mp3")
 	a.dl.items = []download.Item{
-		{Track: netease.Track{ID: 7, Name: "七"}, Path: gone},
-		{Track: netease.Track{ID: 8, Name: "八"}, Path: kept},
+		{Track: model.Track{ID: 7, Name: "七"}, Path: gone},
+		{Track: model.Track{ID: 8, Name: "八"}, Path: kept},
 	}
 	again := filepath.Join(dir, "七.mp3")
 	if err := os.WriteFile(again, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a.finishDownload(download.Item{Track: netease.Track{ID: 7, Name: "七"}, Path: again}, nil)
+	a.finishDownload(download.Item{Track: model.Track{ID: 7, Name: "七"}, Path: again}, nil)
 	n := 0
 	for _, it := range a.dl.items {
 		if it.Track.ID == 7 {

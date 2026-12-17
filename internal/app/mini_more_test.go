@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Locked, the mini window has no edges to resize it by, and its lock says
@@ -18,7 +18,7 @@ import (
 func TestMiniLock(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Duration: 200000}})
 	tt := ui.NewTester(a.miniView, miniW, miniH)
 	tt.Frame()
 	if _, ok := tt.Find("调整迷你窗口大小"); !ok {
@@ -48,7 +48,7 @@ func TestMiniLock(t *testing.T) {
 func TestMiniDrags(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Duration: 200000}})
 	opened := 0
 	miniRightClick = func(*app) { opened++ }
 	restore := restoreFromMini
@@ -146,7 +146,7 @@ func TestMiniMoreSpot(t *testing.T) {
 func TestMiniMorePanel(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}, {ID: 8, Name: "别回头", Duration: 190000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Duration: 200000}, {ID: 8, Name: "别回头", Duration: 190000}})
 	tt := ui.NewTester(a.miniMoreView, miniMoreW+2*deskMoreEdge, miniMoreH+2*deskMoreEdge)
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -196,9 +196,9 @@ func TestMiniMoreFrames(t *testing.T) {
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	var queue []netease.Track
+	var queue []model.Track
 	for i, name := range []string{"不得不爱", "烟花落", "懒羊羊当大厨", "SPRING BREAK IN MEXICO", "2 days into college", "かたわれ時", "Old Town Road", "宝船"} {
-		queue = append(queue, netease.Track{ID: int64(10 + i), Name: name, Artists: []netease.Artist{{Name: "歌手"}}, Duration: 200000})
+		queue = append(queue, model.Track{ID: int64(10 + i), Name: name, Artists: []model.Artist{{Name: "歌手"}}, Duration: 200000})
 	}
 	a.pl.Cue(queue)
 	for _, l := range []struct {

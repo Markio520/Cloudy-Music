@@ -12,7 +12,7 @@ import (
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 )
 
-// With NM_FRAMES set, saves an album page whose cover fills the top of the
+// With NM_FRAMES set, saves a local library page whose cover fills the top of the
 // window, TopVeil on, in the light and the dark, for the strip over it to be
 // looked at: its scroll edge at rest, in each of the window's looks (PR #40,
 // mengzi0771).
@@ -37,13 +37,14 @@ func TestTopScrimFrames(t *testing.T) {
 			if dark {
 				appearance = "dark"
 			}
-			a := catalogApp()
+			a := transitionPlaylist()
 			look.set(&a.settings)
 			// NM_VEIL_OFF saves the same without the veil, to set beside them.
 			a.settings.TopVeil = os.Getenv("NM_VEIL_OFF") == ""
-			a.albums[8].album.Album.PicURL = url
-			for i := range a.albums[8].album.Songs {
-				a.albums[8].album.Songs[i].Album.PicURL = url
+			a.lib.loaded = true
+			a.lib.tracks = a.library.lists[0].Tracks
+			for i := range a.lib.tracks {
+				a.lib.tracks[i].Album.PicURL = url
 			}
 			a.art.add(coverfile.Sized(url, 600)+"#backdrop", &artwork{
 				backdrop: ui.NewBitmap(cover),
@@ -51,7 +52,8 @@ func TestTopScrimFrames(t *testing.T) {
 				used:     time.Now(),
 				size:     1,
 			})
-			a.open(route{page: pageAlbum, id: 8})
+			a.art.add(coverfile.Sized(url, 600), &artwork{bmp: ui.NewBitmap(cover), used: time.Now(), size: 1})
+			a.open(route{page: pageLocal})
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.SetDark(dark)
 			tt.Advance(2 * time.Second)

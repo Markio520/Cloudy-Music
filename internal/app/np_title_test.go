@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Opening Now Playing from the light theme used to keep the flying title dark
@@ -30,14 +30,14 @@ func TestNowPlayingTitleFlightNoColorOrHandoverFlash(t *testing.T) {
 			art := a.art.peek(coverfile.Sized(url, 120))
 			a.art.add(coverfile.Sized(url, 600)+"#backdrop", art)
 			a.art.add(coverfile.Sized(url, 600), art)
-			tr := netease.Track{
+			tr := model.Track{
 				ID:       101,
 				Name:     "NIB",
 				Duration: 366000,
-				Artists:  []netease.Artist{{ID: 1, Name: "Black Sabbath"}},
-				Album:    netease.Album{ID: 1, Name: "Under Wheels of Confusion", PicURL: url},
+				Artists:  []model.Artist{{ID: 1, Name: "Black Sabbath"}},
+				Album:    model.Album{ID: 1, Name: "Under Wheels of Confusion", PicURL: url},
 			}
-			a.pl.Cue([]netease.Track{tr})
+			a.pl.Cue([]model.Track{tr})
 
 			tt := ui.NewTester(a.view, 1100, 760)
 			tt.SetScale(scale)

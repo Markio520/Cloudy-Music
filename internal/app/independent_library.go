@@ -12,6 +12,7 @@ import (
 // The window reads these snapshots only. A write replaces one list, never
 // touching an older slice that may still be playing or on screen.
 type independentLibrary struct {
+	revision      int
 	commands      chan libraryCommand
 	done          chan struct{}
 	likes, recent model.Playlist
@@ -116,6 +117,7 @@ func (a *app) recordLocalPlay(t model.Track) {
 }
 
 func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
+	a.library.revision++
 	l := &a.library
 	l.picks = localPicks{}
 	var added int

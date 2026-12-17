@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The dots show through an intro and a long interlude, a second after the
@@ -51,7 +51,7 @@ func TestInterludeDotsGiveWay(t *testing.T) {
 			a.settings.NpCalm = false
 			a.settings.Motion = m
 			a.nowPlaying = true
-			a.pl.Cue([]netease.Track{{ID: 1, Name: "x", Duration: 60000}})
+			a.pl.Cue([]model.Track{{ID: 1, Name: "x", Duration: 60000}})
 			// Each line lasts six seconds at most: the sixth ends at 16 s,
 			// and the break runs from 17 s to 30 s, far enough down the
 			// lines for them to scroll to it.

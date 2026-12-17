@@ -32,9 +32,6 @@ type moreState struct {
 	// slideX is where the rows come in from as an album opens or closes
 	// (ui_album_open.go), or 0 as the view switches.
 	slideX float32
-	// intro is the dialog of an introduction; introCache, the artists'.
-	intro      introView
-	introCache map[int64]artistIntro
 	// The mini window's resize under way, when its wheel last turned the
 	// volume, and where its cover was laid out, for the morph to go to.
 	miniResize     miniResize
@@ -44,8 +41,6 @@ type moreState struct {
 	miniHoverAt    time.Time // when the pointer was last over the square
 	// miniMore is the mini window's panel, beside it (mini_more.go).
 	miniMore miniMore
-	// wiki is the 百科 of the song playing, for Now Playing.
-	wiki wikiState
 	// marquees are the titles that slide, by where they show.
 	marquees map[string]*marqueeState
 	// npPaneW is how wide Now Playing's pane beside the cover was laid

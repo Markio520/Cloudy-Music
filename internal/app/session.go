@@ -124,10 +124,4 @@ func (a *app) restoreSession() {
 	if p := s.Playlist; s.Radio == "" && p != nil && p.ID > 0 && len(p.Songs) > 0 {
 		r.from, r.songs = p.ID, p.Songs
 	}
-	// Kept from the last run, the songs say what the listener could play
-	// then: a membership renewed since lets them play more.
-	a.recheckQueue(true)
-	if s.Radio != "" && a.pl.Current() != nil {
-		a.pl.AttachRadio(s.Radio, a.radioFeed(s.Radio))
-	}
 }

@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A long playlist has, at its lower right, a button to the song playing
@@ -15,11 +15,11 @@ import (
 // the top.
 func TestListFloats(t *testing.T) {
 	a := editTestApp()
-	var tracks []netease.Track
+	var tracks []model.Track
 	for i := range 80 {
-		tracks = append(tracks, netease.Track{ID: int64(100 + i), Name: fmt.Sprintf("第%d首", i), Duration: 200000})
+		tracks = append(tracks, model.Track{ID: int64(100 + i), Name: fmt.Sprintf("第%d首", i), Duration: 200000})
 	}
-	a.playlists[10].Tracks = tracks
+	a.localPlaylist(10).Tracks = tracks
 	a.pl.Cue(tracks[60:])
 	tt := ui.NewTester(a.view, 1200, 800)
 	settle := func() {

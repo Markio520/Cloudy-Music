@@ -193,17 +193,17 @@ func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
 }
 
 type trackCoverKey struct {
-	account int
-	id      int64
-	local   string
+	source, key string
+	id          int64
+	local       string
 }
 
 func (a *app) trackCoverIdentity(tr *model.Track) any {
 	if tr.ID != 0 {
-		return trackCoverKey{account: a.accountGen, id: tr.ID}
+		return trackCoverKey{source: tr.SourceID, key: tr.SourceKey, id: tr.ID}
 	}
 	if tr.LocalPath != "" {
-		return trackCoverKey{account: a.accountGen, local: tr.LocalPath}
+		return trackCoverKey{local: tr.LocalPath}
 	}
 	return nil
 }
@@ -603,5 +603,21 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 	_, h := c.Size()
 	if b := foot.Bounds(); pg.more && !pg.loading && pg.err == "" && b.W > 0 && b.Y < 2*h {
 		next()
+	}
+}
+
+func drawer(c *ui.Context, key string, open bool, fn func()) {
+	box := ui.Column(c.Key(key)).Shrink(0)
+	p := box.AnimateTo("open", b2f(open), ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut})
+	if p < 0.001 {
+		return
+	}
+	var inner ui.Element
+	box.Children(func() {
+		inner = ui.Column(c).Shrink(0)
+		inner.Opacity(min(1, p*1.4)).Children(fn)
+	})
+	if p < 1 {
+		box.ClipY().Height(p * inner.Bounds().H)
 	}
 }

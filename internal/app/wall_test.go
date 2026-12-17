@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // wallApp is an app showing the wall of a queue of n songs, the at-th
@@ -20,9 +20,9 @@ import (
 func wallApp(t *testing.T, n, at int) (*app, *ui.Tester) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	var tracks []netease.Track
+	var tracks []model.Track
 	for i := range n {
-		tracks = append(tracks, netease.Track{ID: int64(i + 1), Name: fmt.Sprintf("歌%03d", i), Duration: 200000})
+		tracks = append(tracks, model.Track{ID: int64(i + 1), Name: fmt.Sprintf("歌%03d", i), Duration: 200000})
 	}
 	a.pl.Cue(tracks)
 	if at > 0 {

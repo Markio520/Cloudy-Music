@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func openTestLibrary(t *testing.T, path string) (*app, func()) {
@@ -30,15 +30,15 @@ func TestIndependentCandidateRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.sqlite")
 	a, next := openTestLibrary(t, path)
 	next()
-	song := netease.Track{ID: customsource.GlobalID("a", "55"), Name: "test", SourceID: "a", SourceKey: "55", Candidates: []customsource.Candidate{{SourceID: "a", Key: "55"}, {SourceID: "b", Key: "remote"}}}
+	song := model.Track{ID: customsource.GlobalID("a", "55"), Name: "test", SourceID: "a", SourceKey: "55", Candidates: []customsource.Candidate{{SourceID: "a", Key: "55"}, {SourceID: "b", Key: "remote"}}}
 	a.toggleLike(&song)
 	next()
-	a.changeLibrary(libraryCommand{kind: "create", name: "saved", tracks: []netease.Track{song}})
+	a.changeLibrary(libraryCommand{kind: "create", name: "saved", tracks: []model.Track{song}})
 	next()
 	a.flushLibrary()
 	b, load := openTestLibrary(t, path)
 	load()
-	for _, list := range [][]netease.Track{b.localLikes(), b.localPlaylists()[0].Tracks} {
+	for _, list := range [][]model.Track{b.localLikes(), b.localPlaylists()[0].Tracks} {
 		if len(list) != 1 || list[0].SourceKey != "55" || len(list[0].Candidates) != 2 || list[0].Candidates[1].Key != "remote" {
 			t.Fatalf("lost resolver keys: %+v", list)
 		}
@@ -49,8 +49,8 @@ func TestIndependentCandidateRestart(t *testing.T) {
 func TestIndependentLibraryRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.sqlite")
 	a, _ := openTestLibrary(t, path)
-	song := netease.Track{ID: 55, Name: "曲目", Duration: 189100, CustomLyrics: "[00:01]一句", Downloadable: true, SourceID: "source-1"}
-	file := netease.Track{Name: "本机", LocalPath: "test.flac"}
+	song := model.Track{ID: 55, Name: "曲目", Duration: 189100, CustomLyrics: "[00:01]一句", Downloadable: true, SourceID: "source-1"}
+	file := model.Track{Name: "本机", LocalPath: "test.flac"}
 	a.toggleLike(&song)
 	a.toggleLike(&file)
 	a.toggleLike(&song)
@@ -82,8 +82,8 @@ func TestIndependentLibraryRestart(t *testing.T) {
 func TestIndependentPlaylistDialog(t *testing.T) {
 	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
 	next()
-	file := netease.Track{ID: -123, Name: "曲目", LocalPath: "test.wav", Duration: 180000, Artists: []netease.Artist{{Name: "本地歌手"}}}
-	a.lib.tracks = []netease.Track{file}
+	file := model.Track{ID: -123, Name: "曲目", LocalPath: "test.wav", Duration: 180000, Artists: []model.Artist{{Name: "本地歌手"}}}
+	a.lib.tracks = []model.Track{file}
 	a.settings = defaultSettings()
 	a.restored = true
 	a.route = route{page: pageHome}
@@ -122,7 +122,7 @@ func TestIndependentPlaylistDialog(t *testing.T) {
 	settle(tt)
 	click("喜欢")
 	next()
-	if !a.isLiked(&file) || a.profile != nil {
+	if !a.isLiked(&file) || a.automationState().SignedIn {
 		t.Fatal("heart did not work locally")
 	}
 	menu(file.Name, "添加到歌单", "新建歌单…")
@@ -172,10 +172,10 @@ func TestIndependentPlaylistDialog(t *testing.T) {
 
 // Local suggestions prefer new recordings by liked artists, deduplicate results and ignore lossy files.
 func TestIndependentRecommendations(t *testing.T) {
-	artist := []netease.Artist{{Name: "歌手"}}
-	likes := []netease.Track{{ID: 1, Artists: artist}}
-	library := []netease.Track{{ID: 1, Artists: artist}, {ID: 2}, {ID: 3, Artists: artist}, {ID: -1, Artists: artist, LocalPath: "test.mp3"}}
-	got := rankLocalSongs(1, likes, nil, [][]netease.Track{library, library})
+	artist := []model.Artist{{Name: "歌手"}}
+	likes := []model.Track{{ID: 1, Artists: artist}}
+	library := []model.Track{{ID: 1, Artists: artist}, {ID: 2}, {ID: 3, Artists: artist}, {ID: -1, Artists: artist, LocalPath: "test.mp3"}}
+	got := rankLocalSongs(1, likes, nil, [][]model.Track{library, library})
 	if len(got) != 3 || got[0].ID != 3 {
 		t.Fatalf("recommendations %+v", got)
 	}

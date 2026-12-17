@@ -49,7 +49,7 @@ type plView struct {
 type albumGroup struct {
 	key                 string // albumKey of its songs
 	name, artist, cover string
-	id                  int64 // the album's, when NetEase knows it
+	id                  int64 // the album's, when the source supplies one
 	artistID            int64 // the artist's, for a group of an artist's songs
 	start, n            int
 	length              time.Duration
@@ -98,9 +98,9 @@ func artistGroups(tracks []model.Track) []albumGroup {
 // How a list of songs can be sorted.
 var plSorts = []string{"默认排序", "按歌名", "按歌手", "按时长", "按专辑"}
 
-// albumArtist tells apart albums of one name that NetEase does not know,
+// albumArtist tells apart albums of one name without an ID,
 // as files of the listener's: by their artist, as albumLead names it, in
-// any case. NetEase's own albums are told apart by their ID, and keep
+// any case. Catalog albums are told apart by their ID, and keep
 // their songs of several artists together.
 func albumArtist(t *model.Track) string {
 	if t.Album.ID != 0 {
@@ -118,7 +118,7 @@ func albumLead(t *model.Track) string {
 		return a
 	}
 	if t.LocalPath != "" && len(t.Artists) > 0 && t.Artists[0].ID == 0 {
-		// Named by its tags, not by NetEase, whose artists come apart.
+		// A tag can contain multiple artist names.
 		return leadArtist(firstArtist(t))
 	}
 	return firstArtist(t)
@@ -142,9 +142,7 @@ func leadArtist(names string) string {
 	return strings.TrimSpace(names)
 }
 
-// joinKnownAlbums gives the files of tracks that NetEase knows no album of
-// the album of songs of tracks it does know, of their name and artist: one
-// album's songs found on NetEase and those not were two albums (#347).
+// joinKnownAlbums groups files with a uniquely matching catalog album (#347).
 func joinKnownAlbums(tracks []model.Track) {
 	type known struct {
 		id      int64
@@ -290,9 +288,9 @@ func (a *app) listShown(tracks []model.Track) []model.Track {
 	a.sortShown(out)
 	v.groups, v.all = nil, nil
 	switch {
-	case v.sort == sortAlbum && a.route.page != pageAlbum:
+	case v.sort == sortAlbum:
 		v.all = albumGroups(out)
-	case v.sort == sortArtist && a.route.page != pageArtist:
+	case v.sort == sortArtist:
 		v.all = artistGroups(out)
 	}
 	if v.all != nil {
@@ -363,35 +361,14 @@ func (a *app) pageArt() string {
 	id := a.route.id
 	switch a.route.page {
 	case pagePlaylist:
-		if pl := a.playlists[id]; pl != nil {
+		if pl := a.localPlaylist(id); pl != nil {
 			return pl.Cover()
-		}
-	case pageAlbum:
-		if d := a.albums[id]; d != nil && d.album != nil {
-			return d.album.PicURL
-		}
-	case pageArtist:
-		if d := a.artists[id]; d != nil && d.profile != nil {
-			if d.profile.Avatar != "" {
-				return d.profile.Avatar
-			}
-			return d.profile.PicURL
 		}
 	case pageDownloads:
 		return a.downloadArtURL()
 	case pageLocal:
 		if covers := listCovers(a.lib.tracks); len(covers) > 0 {
 			return covers[0]
-		}
-	case pageCloud:
-		if d := a.cloud.drive; d != nil {
-			if covers := listCovers(d.Songs); len(covers) > 0 {
-				return covers[0]
-			}
-		}
-	case pageStyle:
-		if url := styleCover(a.style.songs.Songs); url != "" {
-			return url
 		}
 	default:
 		return ""
@@ -443,10 +420,6 @@ func (a *app) playPicked(tracks []model.Track, i int) {
 		a.pl.PlayNow(tracks[i])
 		return
 	}
-	if a.heartPick(&tracks[i]) {
-		a.heartFrom(tracks[i])
-		return
-	}
 	a.pl.PlayQueue(tracks, i)
 }
 
@@ -484,7 +457,7 @@ func (a *app) queueShown(tracks []model.Track, i int) ([]model.Track, int) {
 	return tracks, i
 }
 
-// sameSong reports whether x and y are one song: of NetEase, or a file.
+// sameSong reports whether x and y are one song: a catalog entry or a file.
 func sameSong(x, y *model.Track) bool {
 	return x.ID == y.ID && x.ProgramID == y.ProgramID && x.LocalPath == y.LocalPath
 }
@@ -623,10 +596,6 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 			total += counted[i].Length()
 		}
 		line := fmt.Sprintf("共 %d 首 · %s", len(counted), longTime(total))
-		if all, ok := a.artistSongsInAll(tracks); ok && !open {
-			// How long they play is known once all are loaded.
-			line = fmt.Sprintf("共 %d 首 · 已加载 %d 首", all, len(tracks))
-		}
 		if strings.TrimSpace(v.query) != "" {
 			line = fmt.Sprintf("找到 %d 首", len(shown))
 		}
@@ -688,7 +657,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 // in the strip along the window's top, by the back button: a click goes back
 // to the header, and the button plays it.
 func (a *app) playlistTop(c *ui.Context) {
-	pl := a.playlists[a.route.id]
+	pl := a.localPlaylist(a.route.id)
 	if a.route.page != pagePlaylist || pl == nil {
 		return
 	}

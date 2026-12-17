@@ -12,7 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The color chosen is kept, and settings kept before it load as no color.
@@ -74,14 +74,13 @@ func TestSidebarDropsCover(t *testing.T) {
 // accentHome is a home page with something on it, for the frames below.
 func accentHome(a *app) {
 	a.settings = defaultSettings()
-	a.daily = []netease.Track{
-		{ID: 1, Name: "第一首", Duration: 180000, Album: netease.Album{Name: "专辑一"}},
-		{ID: 2, Name: "第二首", Duration: 240000, Album: netease.Album{Name: "专辑二"}},
+	a.catalog.tracks = []model.Track{
+		{ID: 1, Name: "第一首", Duration: 180000, Album: model.Album{Name: "专辑一"}},
+		{ID: 2, Name: "第二首", Duration: 240000, Album: model.Album{Name: "专辑二"}},
 	}
 	for i := range 8 {
-		a.recPlaylists = append(a.recPlaylists, netease.Playlist{ID: int64(10 + i), Name: fmt.Sprintf("推荐歌单 %d", i)})
+		a.library.lists = append(a.library.lists, model.Playlist{ID: int64(10 + i), Name: fmt.Sprintf("本地歌单 %d", i)})
 	}
-	a.charts = []netease.Playlist{{ID: 99, Name: "新歌榜"}}
 }
 
 // With NM_FRAMES set, saves the home page in each color and appearance, and

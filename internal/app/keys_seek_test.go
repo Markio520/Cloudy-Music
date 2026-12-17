@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // ← and → on Now Playing move 5 s, not before the song's start nor onto
@@ -14,7 +14,7 @@ import (
 func TestSeekByKeepsWithinSong(t *testing.T) {
 	a := newTestApp()
 	a.seekBy(seekStep) // nothing plays: nothing happens
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "歌", Duration: 20000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "歌", Duration: 20000}})
 	a.pl.Seek(10 * time.Second)
 	for _, step := range []struct {
 		by, want time.Duration

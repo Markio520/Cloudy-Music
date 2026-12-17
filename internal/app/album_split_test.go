@@ -8,17 +8,17 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // fileSong is a song of a file of the listener's, as its tags name it.
-func fileSong(name, artist, album, albumArtist string) netease.Track {
-	return netease.Track{Name: name, LocalPath: `D:\music\` + name + ".flac", Artists: []netease.Artist{{Name: artist}},
-		Album: netease.Album{Name: album, TagArtist: albumArtist}}
+func fileSong(name, artist, album, albumArtist string) model.Track {
+	return model.Track{Name: name, LocalPath: `D:\music\` + name + ".flac", Artists: []model.Artist{{Name: artist}},
+		Album: model.Album{Name: album, TagArtist: albumArtist}}
 }
 
 // sortedAlbums groups tracks as 按专辑 does.
-func sortedAlbums(tracks []netease.Track) []albumGroup {
+func sortedAlbums(tracks []model.Track) []albumGroup {
 	tracks = slices.Clone(tracks)
 	joinKnownAlbums(tracks)
 	slices.SortStableFunc(tracks, byAlbum)
@@ -30,9 +30,9 @@ func sortedAlbums(tracks []netease.Track) []albumGroup {
 // not (#347).
 func TestOneAlbumOfFilesWithGuests(t *testing.T) {
 	known := fileSong("Headshot", "Lil Tjay", "Destined 2 Win", "")
-	known.Artists = []netease.Artist{{ID: 5, Name: "Lil Tjay"}, {ID: 6, Name: "Polo G"}}
+	known.Artists = []model.Artist{{ID: 5, Name: "Lil Tjay"}, {ID: 6, Name: "Polo G"}}
 	known.Album.ID = 123
-	songs := []netease.Track{
+	songs := []model.Track{
 		fileSong("Calling My Phone", "Lil Tjay / 6LACK", "Destined 2 Win", "Lil Tjay"),
 		fileSong("Born Alone", "Lil Tjay", "Destined 2 Win", ""),
 		fileSong("Move On", "Lil Tjay feat. Saweetie", "Destined 2 Win", ""),
@@ -50,7 +50,7 @@ func TestOneAlbumOfFilesWithGuests(t *testing.T) {
 
 // Albums of one name by different artists stay apart.
 func TestAlbumsOfOneNameStayApart(t *testing.T) {
-	songs := []netease.Track{
+	songs := []model.Track{
 		fileSong("a", "歌手甲", "精选", ""),
 		fileSong("b", "歌手乙", "精选", ""),
 		fileSong("c", "歌手甲 / 歌手丙", "精选", ""),
@@ -68,7 +68,7 @@ func TestAlbumsOfOneNameStayApart(t *testing.T) {
 
 // NetEase's artists are not taken apart by what their names hold.
 func TestAlbumLeadKeepsNetEaseArtists(t *testing.T) {
-	tr := netease.Track{Artists: []netease.Artist{{ID: 1, Name: "AC/DC"}}, Album: netease.Album{ID: 2, Name: "Back in Black"}}
+	tr := model.Track{Artists: []model.Artist{{ID: 1, Name: "AC/DC"}}, Album: model.Album{ID: 2, Name: "Back in Black"}}
 	if got := albumLead(&tr); got != "AC/DC" {
 		t.Errorf("lead %q", got)
 	}
@@ -107,7 +107,7 @@ func TestDownloadScanReadsChangedFiles(t *testing.T) {
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	entry := func(path, name string, at time.Time) download.Item {
 		return download.Item{Path: path, ModTime: at, Numbered: true, Keyed: true, Grouped: true, Matched: true,
-			Track: netease.Track{ID: 7, Name: name, Duration: 1000, Artists: []netease.Artist{{Name: "旧"}}, Album: netease.Album{Name: "旧专辑"}}}
+			Track: model.Track{ID: 7, Name: name, Duration: 1000, Artists: []model.Artist{{Name: "旧"}}, Album: model.Album{Name: "旧专辑"}}}
 	}
 	mine := entry(ours, "下载的歌", old)
 	mine.Level, mine.Matched, mine.Tagged = "exhigh", false, true

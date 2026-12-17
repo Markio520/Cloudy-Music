@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // stillWall is the wall of 300 songs with motion off: its tests are of what
@@ -168,7 +168,7 @@ func TestWallFindFrames(t *testing.T) {
 		for i := range q {
 			url := fmt.Sprintf("art%d", i)
 			q[i].Album.PicURL = url
-			q[i].Artists = []netease.Artist{{Name: "某位歌手"}}
+			q[i].Artists = []model.Artist{{Name: "某位歌手"}}
 			a.art.art[coverfile.Sized(url, 240)] = &artwork{bmp: solidBitmap(colors[i%len(colors)]), tint: colors[i%len(colors)]}
 		}
 		tt.Move(600, 600)

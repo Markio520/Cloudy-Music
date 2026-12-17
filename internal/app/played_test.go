@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // tempHistory keeps the songs played in a file of the test's own.
@@ -20,8 +20,8 @@ func tempHistory(t *testing.T) string {
 	return path
 }
 
-func song(id int64, name string) netease.Track {
-	return netease.Track{ID: id, Name: name, Duration: 200000}
+func song(id int64, name string) model.Track {
+	return model.Track{ID: id, Name: name, Duration: 200000}
 }
 
 // A song played again moves to the head, once, and the list keeps to its
@@ -35,8 +35,8 @@ func TestAddPlayed(t *testing.T) {
 	if len(played) != 2 || played[0].Track.ID != 1 || played[1].Track.ID != 2 {
 		t.Fatalf("played: %+v", played)
 	}
-	played = addPlayed(played, netease.Track{Name: "x", LocalPath: `D:\x.flac`}, now)
-	played = addPlayed(played, netease.Track{Name: "y", LocalPath: `D:\y.flac`}, now)
+	played = addPlayed(played, model.Track{Name: "x", LocalPath: `D:\x.flac`}, now)
+	played = addPlayed(played, model.Track{Name: "y", LocalPath: `D:\y.flac`}, now)
 	if len(played) != 4 {
 		t.Fatalf("two files played came in as %d songs", len(played))
 	}
@@ -87,7 +87,7 @@ func TestRecentPageIsThisComputers(t *testing.T) {
 	a.settings = defaultSettings()
 	a.recent.played = []playedSong{{Track: song(2, "昨天听的")}, {Track: song(3, "前天听的")}}
 	a.route = route{page: pageRecent}
-	tt := ui.NewTester(a.view, 1280, 820)
+	tt := ui.NewTester(a.recentPage, 1280, 820)
 	tt.Frame()
 	if !tt.HasText("昨天听的") || !tt.HasText("在这台电脑上用 Cloudy 听过的 2 首") {
 		t.Fatalf("the page shows %v", tt.Texts())

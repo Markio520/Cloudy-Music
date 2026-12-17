@@ -7,8 +7,20 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
+
+// The independent playlist header is compact. Exercise the shared album grid
+// and navigation directly on the local playlist snapshot.
+func groupedPlaylistView(a *app, c *ui.Context) {
+	a.pal = paletteFor(c.Theme())
+	a.motion = a.motionLevel(c)
+	a.mk.frame++
+	pl := a.localPlaylist(a.route.id)
+	ui.Column(c).Fill().Children(func() {
+		a.toolRows(c, pl.Tracks, true, func(c *ui.Context) { a.heading(c, pl.Name, "") })
+	})
+}
 
 // Sorted by album and shown as a grid, an album opens as a page of its
 // own: its head, back to the albums, and only its songs. Going back, from
@@ -16,15 +28,15 @@ import (
 func TestAlbumOpensAndComesBack(t *testing.T) {
 	a := editTestApp()
 	a.settings.AlbumGrid = true
-	var tracks []netease.Track
+	var tracks []model.Track
 	for i := range 60 {
 		for k := range 2 {
-			tracks = append(tracks, netease.Track{ID: int64(1000 + 2*i + k), Name: fmt.Sprintf("歌%d-%d", i, k),
-				Album: netease.Album{Name: fmt.Sprintf("专辑%02d", i)}, Artists: []netease.Artist{{Name: "歌手"}}, Duration: 180000})
+			tracks = append(tracks, model.Track{ID: int64(1000 + 2*i + k), Name: fmt.Sprintf("歌%d-%d", i, k),
+				Album: model.Album{Name: fmt.Sprintf("专辑%02d", i)}, Artists: []model.Artist{{Name: "歌手"}}, Duration: 180000})
 		}
 	}
-	a.playlists[10].Tracks = tracks
-	tt := ui.NewTester(a.view, 1200, 800)
+	a.localPlaylist(10).Tracks = tracks
+	tt := ui.NewTester(func(c *ui.Context) { groupedPlaylistView(a, c) }, 1200, 800)
 	settle := func() {
 		for range 6 {
 			tt.Advance(time.Second / 4)
@@ -86,10 +98,10 @@ var timeZero time.Time
 func TestAlbumSortAgain(t *testing.T) {
 	a := newTestApp()
 	a.route = route{page: pageDownloads}
-	song := func(name, album string) netease.Track {
-		return netease.Track{Name: name, Album: netease.Album{Name: album}, Artists: []netease.Artist{{Name: "r"}}}
+	song := func(name, album string) model.Track {
+		return model.Track{Name: name, Album: model.Album{Name: album}, Artists: []model.Artist{{Name: "r"}}}
 	}
-	tracks := []netease.Track{song("1", "X"), song("2", "Y"), song("3", "X")}
+	tracks := []model.Track{song("1", "X"), song("2", "Y"), song("3", "X")}
 	a.listShown(tracks)
 	v := &a.plView
 	for _, sort := range []int{sortAlbum, 0, sortAlbum} {

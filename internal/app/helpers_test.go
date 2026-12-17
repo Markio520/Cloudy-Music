@@ -7,22 +7,17 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
 func newTestApp() *app {
 	a := &app{
-		playlists: map[int64]*netease.Playlist{}, loadingPl: map[int64]bool{}, plErr: map[int64]string{},
-		artists: map[int64]*artistData{}, albums: map[int64]*albumData{}, users: map[int64]*userData{},
-		searches: map[route]*searchData{},
-		lyricAt:  -1, queueAt: -1, splashed: true,
+		lyricAt: -1, queueAt: -1, splashed: true,
 		// The F11 bubble showed long ago, not to count in what tests see.
 		fullHintAt: time.Unix(1, 0),
 	}
 	a.art = newArtCache(func(func()) {})
-	// No chorus is asked of NetEase.
-	songChoruses = func([]int64) (map[int64]netease.Chorus, error) { return nil, os.ErrNotExist }
 	a.pl = player.New(func(func()) {})
 	a.pl.SetVolume(0.5)
 	tagDownload = func(download.Item) bool { return true }

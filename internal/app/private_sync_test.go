@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
@@ -46,21 +46,21 @@ func TestPrivateLibrarySync(t *testing.T) {
 		return pc{db, d, dir}
 	}
 	a, b := pair(), pair()
-	edit := func(p pc, kind string, id int64, name string, songs ...netease.Track) {
+	edit := func(p pc, kind string, id int64, name string, songs ...model.Track) {
 		_, err := transactLibrary(p.db, libraryCommand{kind: kind, id: id, name: name, tracks: songs})
 		check(err)
 	}
-	syncPC := func(p pc) map[int64]netease.Playlist {
+	syncPC := func(p pc) map[int64]model.Playlist {
 		lists, err := syncLibrary(p.db, p.d)
 		check(err)
-		out := map[int64]netease.Playlist{}
+		out := map[int64]model.Playlist{}
 		for _, l := range lists {
 			out[l.ID] = l
 		}
 		return out
 	}
-	x := netease.Track{LocalPath: "C:/private-for-test/demo.wav", Name: "test"}
-	y := netease.Track{SourceID: "source", SourceKey: "1", ID: 1, Name: "remote", Album: netease.Album{PicURL: "https://private-for-test.example/cover"}}
+	x := model.Track{LocalPath: "C:/private-for-test/demo.wav", Name: "test"}
+	y := model.Track{SourceID: "source", SourceKey: "1", ID: 1, Name: "remote", Album: model.Album{PicURL: "https://private-for-test.example/cover"}}
 	edit(a, "like", -1, "", x)
 	edit(a, "create", 0, "list", x)
 	syncPC(a)
@@ -68,7 +68,7 @@ func TestPrivateLibrarySync(t *testing.T) {
 		t.Fatal("bad first merge")
 	}
 	edit(a, "add", 1, "", y)
-	edit(b, "add", 1, "", netease.Track{LocalPath: "b.wav", Name: "other"})
+	edit(b, "add", 1, "", model.Track{LocalPath: "b.wav", Name: "other"})
 	edit(b, "rename", 1, "new")
 	edit(b, "like", -1, "", syncPC(b)[-1].Tracks[0])
 	syncPC(a)

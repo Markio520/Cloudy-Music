@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"image/png"
 	"math"
@@ -10,135 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
-
-// Repeated clicks before submission collapse to one final state, including cancelling a whole burst.
-func TestLikeBurstCoalescesBeforeRequest(t *testing.T) {
-	old := likeSong
-	calls := make(chan bool, 8)
-	likeSong = func(_ int64, like bool) error { calls <- like; return nil }
-	defer func() { likeSong = old }()
-	a, pl := likedTestPage()
-	tr := pl.Tracks[10]
-	for range 20 {
-		a.toggleLike(&tr)
-	}
-	if len(a.likeEdits) != 0 || len(calls) != 0 || !a.liked[tr.ID] {
-		t.Fatal("an even click burst did not cancel its unsent request")
-	}
-	for range 21 {
-		a.toggleLike(&tr)
-	}
-	if len(calls) != 0 || a.liked[tr.ID] {
-		t.Fatal("click burst submitted before the quiet interval or lost its final state")
-	}
-	flushTestLike(a, tr.ID)
-	if wait(t, calls, "the final unlike") {
-		t.Fatal("final request was not an unlike")
-	}
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
-	if len(a.likeEdits) != 0 || len(calls) != 0 {
-		t.Fatal("click burst left extra requests or pending state")
-	}
-}
-
-// A failed request releases its edit so a later unlike and like can both succeed.
-func TestLikeFailureDoesNotLockFurtherActions(t *testing.T) {
-	old := likeSong
-	calls := make(chan bool, 4)
-	likeSong = func(_ int64, like bool) error { calls <- like; return nil }
-	defer func() { likeSong = old }()
-	a, pl := likedTestPage()
-	tr := pl.Tracks[10]
-	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
-	if wait(t, calls, "first unlike") {
-		t.Fatal("expected unlike")
-	}
-	a.likeAnswered(a.accountGen, tr.ID, false, errors.New("rate limited"))
-	if len(a.likeEdits) != 0 || !a.liked[tr.ID] {
-		t.Fatal("failed request left the heart locked or failed to restore its state")
-	}
-	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
-	if wait(t, calls, "retry unlike") {
-		t.Fatal("retry was not an unlike")
-	}
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
-	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
-	if !wait(t, calls, "like after retry") {
-		t.Fatal("like could not run after a failure")
-	}
-	a.likeAnswered(a.accountGen, tr.ID, true, nil)
-	if !a.liked[tr.ID] || len(a.likeEdits) != 0 {
-		t.Fatal("heart did not recover after failure")
-	}
-}
-
-// #234: a heart NetEase refuses with a reason, as the liked songs being full,
-// says that reason rather than "try again later"; one without says that still.
-func TestLikeRefusalSaysWhy(t *testing.T) {
-	old := likeSong
-	likeSong = func(int64, bool) error { return nil }
-	defer func() { likeSong = old }()
-	a, pl := likedTestPage()
-	tr := pl.Tracks[10]
-	delete(a.liked, tr.ID)
-	a.toggleLike(&tr)
-	a.likeAnswered(a.accountGen, tr.ID, true, &netease.RefusedError{Op: "like", Code: 400, Msg: "歌单已满"})
-	if a.liked[tr.ID] || a.toast != "操作失败：歌单已满" {
-		t.Fatalf("liked %t, toast %q", a.liked[tr.ID], a.toast)
-	}
-	a.likeEdits = nil
-	a.toggleLike(&tr)
-	a.likeAnswered(a.accountGen, tr.ID, true, errors.New("timeout"))
-	if a.toast != "操作失败，已恢复原状态，请稍后重试" {
-		t.Fatalf("toast %q", a.toast)
-	}
-}
-
-// A cancelled timer must not send through a new edit, and different songs share the request interval.
-func TestLikeRequestOwnershipAndSpacing(t *testing.T) {
-	old := likeSong
-	calls := make(chan int64, 4)
-	likeSong = func(id int64, _ bool) error { calls <- id; return nil }
-	defer func() { likeSong = old }()
-	a, pl := likedTestPage()
-	x, y := pl.Tracks[10], pl.Tracks[20]
-	a.toggleLike(&x)
-	stale := a.likeEdits[x.ID]
-	a.toggleLike(&x)
-	a.toggleLike(&x)
-	now := time.Unix(1700000000, 0)
-	a.flushLike(x.ID, stale, now)
-	if len(calls) != 0 {
-		t.Fatal("cancelled timer submitted a new edit")
-	}
-	a.flushLike(x.ID, a.likeEdits[x.ID], now)
-	if wait(t, calls, "first song") != x.ID {
-		t.Fatal("wrong first song")
-	}
-	a.toggleLike(&y)
-	a.flushLike(y.ID, a.likeEdits[y.ID], now.Add(likeRequestGap/2))
-	if len(calls) != 0 || a.likeEdits[y.ID].busy {
-		t.Fatal("second song ignored the request interval")
-	}
-	a.flushLike(y.ID, a.likeEdits[y.ID], now.Add(likeRequestGap))
-	if wait(t, calls, "second song") != y.ID {
-		t.Fatal("second song did not resume after the interval")
-	}
-	a.likeAnswered(a.accountGen, x.ID, false, nil)
-	a.likeAnswered(a.accountGen, y.ID, false, nil)
-}
 
 // Removing a favorite moves its surviving neighbor over time instead of snapping to its final position.
 func TestUnlikeRowsGlideIntoGap(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reduced-%v", reduced), func(t *testing.T) {
-			a, pl := likedTestPage()
+			a, pl, apply := likedTestPage(t)
 			if reduced {
 				a.settings.Motion = "off"
 			}
@@ -162,8 +41,8 @@ func TestUnlikeRowsGlideIntoGap(t *testing.T) {
 				t.Fatal("no visible test row")
 			}
 			name := pl.Tracks[index+1].Name
-			e := a.newLikeEdit(&pl.Tracks[index])
-			a.applyLike(e, false)
+			a.toggleLike(&pl.Tracks[index])
+			apply()
 			tt.Frame()
 			start, _ := tt.Find(name)
 			tt.Advance(60 * time.Millisecond)
@@ -195,12 +74,12 @@ func TestHeartReferenceFrames(t *testing.T) {
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.liked = map[int64]bool{1: true}
+	a.applyLibraryWrite(libraryCommand{kind: "load"}, []model.Playlist{{ID: likedCollection, Tracks: []model.Track{{ID: 1}}}})
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		ui.Row(c).Fill().Center().Gap(100).Background(ui.Hex("#180006")).Children(func() {
-			a.likeButton(c.Key("liked"), &netease.Track{ID: 1}, 56, ui.Hex("#c4b9bd"))
-			a.likeButton(c.Key("unliked"), &netease.Track{ID: 2}, 56, ui.Hex("#c4b9bd"))
+			a.likeButton(c.Key("liked"), &model.Track{ID: 1}, 56, ui.Hex("#c4b9bd"))
+			a.likeButton(c.Key("unliked"), &model.Track{ID: 2}, 56, ui.Hex("#c4b9bd"))
 		})
 	}, 600, 220)
 	tt.SetDark(true)

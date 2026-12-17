@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The lyrics' tools are those the lyrics showing have use for: none for a
@@ -27,8 +27,8 @@ func TestLyricToolsFollowTheLyrics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
-			tr := netease.Track{ID: 1, Name: "曲", Duration: 180000}
-			a.pl.Cue([]netease.Track{tr})
+			tr := model.Track{ID: 1, Name: "曲", Duration: 180000}
+			a.pl.Cue([]model.Track{tr})
 			a.pl.SetLyrics(tc.lines)
 			var got lyricToolSet
 			tt := ui.NewTester(func(c *ui.Context) { got = a.lyricsPane(c, &tr, 600) }, 600, 600)
@@ -79,7 +79,7 @@ func TestNowPlayingSettingsAtTheCorner(t *testing.T) {
 		a := newTestApp()
 		a.settings = defaultSettings()
 		a.settings.NpCalm = false
-		a.pl.Cue([]netease.Track{{ID: 1, Name: "纯音乐", Duration: 180000}})
+		a.pl.Cue([]model.Track{{ID: 1, Name: "纯音乐", Duration: 180000}})
 		a.pl.SetLyrics(nil)
 		a.nowPlaying = true
 		a.npPane = tc.pane

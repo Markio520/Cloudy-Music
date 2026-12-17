@@ -10,8 +10,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // fakeUpdateCheck swaps the check for one that says it was asked, and an
@@ -73,7 +71,6 @@ func TestCheckForUpdatesFromSettings(t *testing.T) {
 	a.settings = defaultSettings()
 	a.updates = true
 	a.settingsView.tab = settingsAbout
-	a.profile = &netease.Profile{UserID: 1}
 	tt := ui.NewTester(a.settingsBody, 560, 3000)
 	tt.Frame()
 	if err := tt.Click("检查更新"); err != nil {
@@ -257,46 +254,6 @@ func TestUpdatePaneFrames(t *testing.T) {
 	save("update-ready", show(true, updateState{open: true, up: up, ready: true}))
 	save("update-error", show(true, updateState{open: true, checked: true, err: updateError(mygo.ErrUpdatesDisabled)}))
 	save("update-current", show(false, updateState{open: true, checked: true}))
-}
-
-// Cloud-nya's data moves to Cloudy's directory, rather than the data of the
-// name before it, kept beside it too.
-func TestMoveFromCloudNya(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "Cloudy")
-	for name, text := range map[string]string{lastName: "nya", oldName: "older"} {
-		os.MkdirAll(filepath.Join(root, name), 0o700)
-		os.WriteFile(filepath.Join(root, name, "settings.json"), []byte(text), 0o600)
-	}
-	os.MkdirAll(dir, 0o700)
-	moveFromOldNames(dir)
-	if b, _ := os.ReadFile(filepath.Join(dir, "settings.json")); string(b) != "nya" {
-		t.Fatalf("settings %q after moving", b)
-	}
-	if _, err := os.Stat(filepath.Join(root, oldName, "settings.json")); err != nil {
-		t.Fatalf("the older data went too: %v", err)
-	}
-}
-
-// The data kept under the app's old name moves to the directory of its
-// name, which Path made empty, but not over data kept there already.
-func TestMoveOldData(t *testing.T) {
-	root := t.TempDir()
-	old, dir := filepath.Join(root, oldName), filepath.Join(root, "MyGo 云音乐")
-	os.MkdirAll(old, 0o700)
-	os.WriteFile(filepath.Join(old, "settings.json"), []byte("old"), 0o600)
-	os.MkdirAll(dir, 0o700)
-	moveDir(old, dir)
-	if b, _ := os.ReadFile(filepath.Join(dir, "settings.json")); string(b) != "old" {
-		t.Fatalf("settings %q after moving", b)
-	}
-
-	os.MkdirAll(old, 0o700)
-	os.WriteFile(filepath.Join(old, "settings.json"), []byte("older"), 0o600)
-	moveDir(old, dir)
-	if b, _ := os.ReadFile(filepath.Join(dir, "settings.json")); string(b) != "old" {
-		t.Fatalf("settings %q, moved over what was there", b)
-	}
 }
 
 // Closing the disabled updater must return to About without marking a successful check.

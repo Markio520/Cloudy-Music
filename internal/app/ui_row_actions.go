@@ -6,12 +6,12 @@ import (
 )
 
 // A song's row, under the pointer, shows what can be done with it without
-// playing it, after its title, as NetEase's own app does (#245): download
+// playing it, after its title (#245): download
 // it, add it to a playlist, and its menu. They keep
 // their room in the row, which they come into as it is looked at, and stay
 // while a menu one of them opened is open.
 
-// The icons of a row's buttons, drawn round as NetEase draws them.
+// The icons of a row's buttons.
 var (
 	iconRowDownload   = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 7.5v8"/><path d="m8.5 12.5 3.5 3.5 3.5-3.5"/>`)
 	iconRowDownloaded = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.8 2.8 5.2-5.6"/>`)
@@ -38,7 +38,7 @@ func (a *app) rowActsHeld(tr *model.Track) bool {
 }
 
 // rowActs are tr's buttons in its row, listed in pid if set, shown as far
-// as shown says, 0 to 1. A file NetEase knows nothing of has its menu only.
+// as shown says, 0 to 1.
 func (a *app) rowActs(c *ui.Context, row ui.Element, tr *model.Track, pid int64, show bool) {
 	p := a.pal
 	k := b2f(show)
@@ -68,30 +68,18 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *model.Track, pid int64,
 		return b
 	}
 	acts.Children(func() {
-		netEase := tr.ID > 0 && tr.ProgramID == 0
-		if independent || netEase {
-			canDownload := !independent || (tr.Downloadable && tr.LocalPath == "" && tr.ID > 0)
-			if !independent && a.downloadedSong(tr) {
-				done := menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent.Alpha(0.85), "已下载"))
-				done.Tooltip("已下载")
-			} else if canDownload {
-				b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载")
-				if b.Clicked() {
-					if independent {
-						a.downloadIndependent(song)
-					} else {
-						a.startDownload(song)
-					}
-				}
+		canDownload := tr.Downloadable && tr.LocalPath == "" && tr.ID > 0
+		if canDownload {
+			b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载")
+			if b.Clicked() {
+				a.downloadIndependent(song)
 			}
-			add := menu(iconButton(c.Key("add"), iconRowAdd, rowActsSize, ink, "添加到歌单")).Tooltip("添加到歌单")
-			if add.Clicked() {
-				a.rowAddTo(add, song, pid)
-			}
-		} else {
-			// Their room kept, the rows' columns stay in line.
-			ui.Box(c).Size(2*(rowActsSize+12)+2, rowActsSize+12)
 		}
+		add := menu(iconButton(c.Key("add"), iconRowAdd, rowActsSize, ink, "添加到歌单")).Tooltip("添加到歌单")
+		if add.Clicked() {
+			a.rowAddTo(add, song, pid)
+		}
+
 		more := menu(iconButton(c.Key("more"), iconMore, rowActsSize, ink, "更多")).Tooltip("更多")
 		if more.Clicked() {
 			a.more.rowActs = song.ID
@@ -110,13 +98,9 @@ func (a *app) downloadedSong(tr *model.Track) bool {
 }
 
 // rowAddTo opens, under b, the playlists to add tr to, as 添加到歌单 of its
-// menu lists them; signed out, it asks to sign in.
+// menu lists them.
 func (a *app) rowAddTo(b ui.Element, tr model.Track, pid int64) {
-	if !independent && a.profile == nil {
-		a.toast = "登录后才能添加到歌单"
-		a.openLogin()
-		return
-	}
+
 	for _, act := range a.playlistActions(&tr, pid) {
 		if act.sub != nil {
 			a.more.rowActs = tr.ID

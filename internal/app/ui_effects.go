@@ -132,18 +132,12 @@ func (a *app) presetDesc() string {
 		if a.auto.note != "" {
 			return a.auto.note + " · 每首歌自动挑选，切歌时平滑过渡"
 		}
-		if independent {
-			return "根据本机分析的声音特点，自动为每首歌匹配预设"
-		}
-		return "按网易云的曲风，每首歌自动挑选最合适的预设"
+		return "根据本机分析的声音特点，自动为每首歌匹配预设"
 	case moodPreset:
 		if a.auto.note != "" {
 			return a.auto.note
 		}
-		if independent {
-			return "根据歌词和声音特点在本机调音"
-		}
-		return "读取歌曲的情绪标签和歌词，按情绪调音"
+		return "根据歌词和声音特点在本机调音"
 	}
 	return "拖动曲线上的点调整，双击归零"
 }

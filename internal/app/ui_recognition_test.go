@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/recognition"
 )
 
@@ -78,8 +78,8 @@ func TestSongRecognitionChangesSource(t *testing.T) {
 // What Cloudy itself plays, heard, is said to be.
 func TestSongRecognitionHearsCloudy(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 19, Name: "Test song", Duration: 120000}})
-	found := []recognition.Result{{Track: netease.Track{ID: 19}}}
+	a.pl.Cue([]model.Track{{ID: 19, Name: "Test song", Duration: 120000}})
+	found := []recognition.Result{{Track: model.Track{ID: 19}}}
 	a.songRecognized(recognition.System, found, nil, false)
 	if a.songRecognition.note != "" {
 		t.Fatal("a song that does not play was said to")
@@ -97,8 +97,8 @@ func TestSongRecognitionPlaysMatchedPosition(t *testing.T) {
 		t.Skip("system audio capture is available on Windows")
 	}
 	a := newTestApp()
-	track := netease.Track{ID: 19, Name: "Test song", Duration: 120000}
-	a.pl.Cue([]netease.Track{track})
+	track := model.Track{ID: 19, Name: "Test song", Duration: 120000}
+	a.pl.Cue([]model.Track{track})
 	a.pl.Hold(5 * time.Second)
 	at := 45020 * time.Millisecond
 	a.songRecognition.open = true
@@ -117,79 +117,13 @@ func TestSongRecognitionPlaysMatchedPosition(t *testing.T) {
 // Playing a match goes on from where the song has got to since it was heard.
 func TestSongRecognitionCatchesUp(t *testing.T) {
 	a := newTestApp()
-	track := netease.Track{ID: 19, Name: "Test song", Duration: 120000}
-	a.pl.Cue([]netease.Track{track})
+	track := model.Track{ID: 19, Name: "Test song", Duration: 120000}
+	a.pl.Cue([]model.Track{track})
 	a.pl.Hold(5 * time.Second)
 	at := 45 * time.Second
 	a.playRecognized(recognition.Result{Track: track, Start: &at, HeardAt: time.Now().Add(-10 * time.Second)})
 	if p := a.pl.Position(); p < 55*time.Second || p > 57*time.Second {
 		t.Fatalf("position %v, want about 55s", p)
-	}
-}
-
-// A match is asked without the account, so a member's VIP songs came greyed
-// and could not be played (1.4.1): they take what the listener may play.
-func TestSongRecognitionTakesTheListenersPrivileges(t *testing.T) {
-	defer func(f func([]int64) ([]netease.Track, error)) { privilegeDetails = f }(privilegeDetails)
-	privilegeDetails = func(ids []int64) ([]netease.Track, error) {
-		return []netease.Track{{ID: 19, Name: "Full name", Privilege: &netease.Privilege{ID: 19, Pl: 320000}}}, nil
-	}
-	asked := &netease.Privilege{ID: 19}
-	tracks := recognizedTracks(context.Background(), []recognition.Result{
-		{Track: netease.Track{ID: 19, Name: "Short", Fee: 1, Privilege: asked}},
-		{Track: netease.Track{ID: 20, Name: "Not answered"}},
-	})
-	if !tracks[0].Playable() || tracks[0].Name != "Full name" || tracks[1].Name != "Not answered" {
-		t.Fatalf("tracks=%+v", tracks)
-	}
-}
-
-// A found song's cover, name and artists open their pages, the dialog closed.
-func TestSongRecognitionOpensPages(t *testing.T) {
-	if !recognition.Available {
-		t.Skip("system audio capture is available on Windows")
-	}
-	track := netease.Track{ID: 19, Name: "Found song", Duration: 120000,
-		Artists: []netease.Artist{{ID: 5, Name: "Found artist"}}, Album: netease.Album{ID: 7, Name: "Found album"}}
-	for label, want := range map[string]route{
-		"查看专辑 Found album": {page: pageAlbum, id: 7},
-		"Found song":       {page: pageAlbum, id: 7},
-		"Found artist":     {page: pageArtist, id: 5},
-	} {
-		a := newTestApp()
-		a.albums[7] = &albumData{}
-		a.artists[5] = &artistData{}
-		a.songRecognition.open = true
-		a.songRecognition.results = []recognition.Result{{Track: track}}
-		tt := ui.NewTester(a.view, 900, 600)
-		tt.SetScale(0.25)
-		settle(tt)
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err)
-		}
-		if a.songRecognition.open || a.route != want {
-			t.Fatalf("%s: open=%v, route=%+v, want %+v", label, a.songRecognition.open, a.route, want)
-		}
-	}
-}
-
-// A greyed found song can be pressed: NetEase is asked again, and says why
-// it does not play rather than nothing happening.
-func TestSongRecognitionGreyIsAsked(t *testing.T) {
-	if !recognition.Available {
-		t.Skip("system audio capture is available on Windows")
-	}
-	a := newTestApp()
-	a.songRecognition.open = true
-	a.songRecognition.results = []recognition.Result{{Track: netease.Track{ID: 19, Name: "VIP song", Fee: 1}}}
-	tt := ui.NewTester(a.view, 900, 600)
-	tt.SetScale(0.25)
-	settle(tt)
-	if err := tt.Click("播放 VIP song"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.songRecognition.open || !tt.HasText("这首歌需要 VIP 才能播放") {
-		t.Fatalf("open=%v, and no word of why it does not play", a.songRecognition.open)
 	}
 }
 
@@ -201,9 +135,9 @@ func TestRecognizedSongsKept(t *testing.T) {
 	}
 	a := newTestApp()
 	for i := range recognizedLimit + 5 {
-		a.rememberRecognized(netease.Track{ID: int64(i + 1), Name: fmt.Sprintf("Song %d", i+1)}, time.Now())
+		a.rememberRecognized(model.Track{ID: int64(i + 1), Name: fmt.Sprintf("Song %d", i+1)}, time.Now())
 	}
-	a.rememberRecognized(netease.Track{ID: 10, Name: "Song 10"}, time.Now())
+	a.rememberRecognized(model.Track{ID: 10, Name: "Song 10"}, time.Now())
 	songs := a.recognized.songs
 	if len(songs) != recognizedLimit || songs[0].Track.ID != 10 || songs[1].Track.ID != recognizedLimit+5 {
 		t.Fatalf("%d songs, first %+v", len(songs), songs[0].Track)
@@ -255,7 +189,7 @@ func TestRecognitionOpensToListen(t *testing.T) {
 // A found song joins the records as it is found.
 func TestRecognizedSongRemembered(t *testing.T) {
 	a := newTestApp()
-	a.songRecognized(recognition.Microphone, []recognition.Result{{Track: netease.Track{ID: 19}}, {Track: netease.Track{ID: 20}}}, nil, false)
+	a.songRecognized(recognition.Microphone, []recognition.Result{{Track: model.Track{ID: 19}}, {Track: model.Track{ID: 20}}}, nil, false)
 	if songs := a.recognized.songs; len(songs) != 1 || songs[0].Track.ID != 19 {
 		t.Fatalf("songs=%+v", songs)
 	}

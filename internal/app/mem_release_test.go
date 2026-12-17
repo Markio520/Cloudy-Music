@@ -6,101 +6,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
-// Browsing many playlists keeps the ones shown last, the one showing, the
-// liked songs and one loading, and lets the others go.
-func TestTrimPageCachesKeepsRecentAndNeeded(t *testing.T) {
-	a := newTestApp()
-	a.playlistAt = map[int64]time.Time{}
-	a.playlists[1] = &netease.Playlist{ID: 1, SpecialType: 5} // liked, never shown
-	a.loadingPl[2] = true
-	a.playlists[2] = &netease.Playlist{ID: 2}
-	for id := int64(10); id < 10+maxCachedPlaylists+20; id++ {
-		visit(a, route{page: pagePlaylist, id: id})
-		a.playlists[id] = &netease.Playlist{ID: id}
-		a.playlistAt[id] = time.Now()
-		time.Sleep(time.Microsecond)
-	}
-	// The last one shown is put in after its show: once more to trim.
-	a.trimPageCaches()
-	if len(a.playlists) > maxCachedPlaylists {
-		t.Fatalf("kept %d playlists, want at most %d", len(a.playlists), maxCachedPlaylists)
-	}
-	last := int64(10 + maxCachedPlaylists + 19)
-	for _, id := range []int64{1, 2, last, last - 1, last - 5} {
-		if a.playlists[id] == nil {
-			t.Errorf("playlist %d let go", id)
-		}
-	}
-	if a.playlists[10] != nil || a.playlists[11] != nil {
-		t.Error("the playlists shown first were kept")
-	}
-	for id := range a.playlistAt {
-		if a.playlists[id] == nil {
-			t.Errorf("when playlist %d loaded kept after it went", id)
-		}
-	}
-	for r := range a.pageSeen {
-		if r.page == pagePlaylist && a.playlists[r.id] == nil && r != a.route {
-			t.Errorf("seen time of %v kept after it went", r)
-		}
-	}
-}
-
-// Searches go the same way, the one showing and the one the sidebar
-// goes back to staying.
-func TestTrimSearchesKeepsShowing(t *testing.T) {
-	a := newTestApp()
-	var first route
-	for i := range maxCachedSearches + 10 {
-		r := route{page: pageSearch, query: string(rune('a' + i)), kind: netease.SearchSongs}
-		if i == 0 {
-			first = r
-		}
-		visit(a, r)
-		a.searched = r
-		a.searches[r] = &searchData{}
-	}
-	a.trimPageCaches()
-	if len(a.searches) > maxCachedSearches {
-		t.Fatalf("kept %d searches", len(a.searches))
-	}
-	if a.searches[a.route] == nil {
-		t.Error("the search showing went")
-	}
-	if a.searches[first] != nil {
-		t.Error("the first search stayed")
-	}
-}
-
+// Navigation history bounds memory without losing the latest page.
 func TestHistoryBounded(t *testing.T) {
 	a := newTestApp()
 	for id := range int64(maxNavHistory + 30) {
-		a.pushHistory(route{page: pageArtist, id: id + 1})
+		a.pushHistory(route{page: pagePlaylist, id: id + 1})
 	}
 	if len(a.history) != maxNavHistory {
 		t.Fatalf("history has %d pages, want %d", len(a.history), maxNavHistory)
 	}
 	if got := a.history[len(a.history)-1]; got.id != maxNavHistory+30 {
 		t.Fatalf("the last page left is %v", got)
-	}
-}
-
-func TestAutoCacheBounded(t *testing.T) {
-	a := newTestApp()
-	a.auto.cache = map[int64][2][]string{}
-	a.auto.song = 7
-	for id := range int64(maxAutoTagCache + 1) {
-		a.auto.cache[id] = [2][]string{}
-	}
-	a.trimAutoCache()
-	if n := len(a.auto.cache); n > maxAutoTagCache*3/4 {
-		t.Fatalf("kept %d songs' tags", n)
-	}
-	if _, ok := a.auto.cache[7]; !ok {
-		t.Fatal("the playing song's tags went")
 	}
 }
 
@@ -253,17 +172,9 @@ func TestArtCacheSweepsGone(t *testing.T) {
 // list the page cache holds.
 func TestPageChangeDropsShownTracks(t *testing.T) {
 	a := newTestApp()
-	a.shownTracks = []netease.Track{{ID: 1, Name: "song"}}
+	a.shownTracks = []model.Track{{ID: 1, Name: "song"}}
 	a.open(route{page: pageRecent})
 	if a.shownTracks != nil {
 		t.Fatal("the page left kept its songs")
 	}
-}
-
-// visit shows r as show does, without loading what it shows.
-func visit(a *app, r route) {
-	a.route = r
-	a.seePage(r)
-	a.trimPageCaches()
-	time.Sleep(time.Microsecond)
 }

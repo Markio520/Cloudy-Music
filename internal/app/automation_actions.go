@@ -15,7 +15,7 @@ type automationActionInfo struct {
 // does outside the window. TestAutomationActionsListed keeps it in step
 // with automationAction.
 var automationActions = []automationActionInfo{
-	{"navigate", "Open a page: page (one of app.pages), with id for playlist, album, artist and user, or query for search"},
+	{"navigate", "Open a page from app.pages, with query for search or a local playlist id for playlist (-1 for favorites)"},
 	{"back", "Go back a page"},
 	{"forward", "Go forward a page"},
 	{"open_settings", "Open Settings"},
@@ -31,14 +31,13 @@ var automationActions = []automationActionInfo{
 	{"set_desktop_lyrics", "Turn the desktop lyrics on or off (enabled); on puts a window on the desktop"},
 	{"play_files", "Play local audio files (paths, absolute): makes sound, and on the user's Cloudy replaces its queue"},
 	{"play_queue_item", "Play the queue entry at index (of app_state.queue): makes sound"},
-	{"search", "Search NetEase songs by query (with optional args.limit, 1-30) and return matches in app_state.search_results without changing the UI"},
-	{"play_song", "Play a NetEase song by id: makes sound and, on the user's Cloudy, counts in their listening history"},
-	{"play_playlist", "Play a NetEase playlist by id, or by a query naming exactly one of the user's own or saved playlists, with optional args.shuffle: makes sound, and on the user's Cloudy replaces its queue and counts in their listening history. A query naming none or several plays nothing and fails with playlists to pass back as id"},
+	{"search", "Search configured sources by query (optional args.limit, 1-30) without changing the UI. Returns app_state.search_results"},
+	{"play_song", "Play a search result by args.id (exact ID string) or integer id. Makes sound and updates local listening history"},
 	{"pause", "Pause"},
 	{"resume", "Resume: makes sound"},
 	{"next", "Next track: makes sound and, on the user's Cloudy, counts in their listening history"},
 	{"previous", "Previous track: makes sound"},
-	{"set_liked", "When app_state.can_like, like or unlike the current song or episode on the signed-in NetEase account. Pass id (app_state.track.id as an integer) and enabled (true to like, false to unlike). app_state.liked updates immediately and reverts if NetEase refuses"},
+	{"set_liked", "Set the current track's local favorite when can_like. Pass enabled and args.id (exact app_state.track.id string) or integer id. Poll app_state.liked after the local write"},
 	{"set_play_mode", "Set app_state.play_mode to args.mode: order, loop (repeat all), one (repeat current) or shuffle"},
 	{"seek", "Seek the current track to position_ms"},
 	{"set_volume", "Set the volume (volume, 0 to 1)"},
@@ -54,10 +53,8 @@ func automationActionAvailable(name string) bool {
 	switch name {
 	case "hello", "state", "quit", "capture", "ui":
 		return true // Protocol operations, separate from the advertised commands.
-	case "open_sources":
-		return independent
-	case "open_song_recognition", "close_song_recognition", "play_playlist":
-		return !independent
+	case "open_song_recognition", "close_song_recognition":
+		return false
 	}
 	for _, action := range automationActions {
 		if action.Name == name {
@@ -73,18 +70,7 @@ func availableAutomationActions() []automationActionInfo {
 		if !automationActionAvailable(action.Name) {
 			continue
 		}
-		if independent {
-			switch action.Name {
-			case "navigate":
-				action.About = "Open a page from app.pages, with query for search or a local playlist id for playlist (-1 for favorites)"
-			case "search":
-				action.About = "Search configured sources by query (optional args.limit, 1-30) without changing the UI. Returns app_state.search_results"
-			case "play_song":
-				action.About = "Play a search result by args.id (exact ID string) or integer id. Makes sound and updates local listening history"
-			case "set_liked":
-				action.About = "Set the current track's local favorite when can_like. Pass enabled and args.id (exact app_state.track.id string) or integer id. Poll app_state.liked after the local write"
-			}
-		}
+
 		actions = append(actions, action)
 	}
 	return actions
@@ -100,15 +86,11 @@ func automationActionNames() string {
 	return strings.Join(names, ", ")
 }
 
-func automationPageAvailable(page pageKind) bool {
-	return !independent || independentPage(page)
-}
-
 // automationPageNames is the pages navigate opens, without the gaps.
 func automationPageNames() []string {
 	var names []string
-	for i, p := range automationPages {
-		if p != "" && automationPageAvailable(pageKind(i)) {
+	for _, p := range automationPages {
+		if p != "" {
 			names = append(names, p)
 		}
 	}

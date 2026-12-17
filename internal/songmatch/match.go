@@ -1,4 +1,4 @@
-// Package songmatch matches a title and artist credit to a NetEase track.
+// Package songmatch matches a title and artist credit to a catalog track.
 package songmatch
 
 import (
@@ -34,10 +34,10 @@ type Match struct {
 	Candidates []model.Track
 }
 
-// Search returns up to limit NetEase tracks for the given search terms.
+// Search returns up to limit catalog tracks for the given search terms.
 type Search func(query string, limit int) ([]model.Track, error)
 
-// Details looks up NetEase tracks by ID.
+// Details looks up catalog tracks by ID.
 type Details func(ids []int64) ([]model.Track, error)
 
 const (
@@ -63,7 +63,7 @@ const (
 	closeScoreGap = 2 * durationScore
 )
 
-// Find searches NetEase and ranks plausible tracks. Details may be nil to
+// Find searches the supplied catalog and ranks plausible tracks. Details may be nil to
 // skip looking up an original missing from search. Each callback controls
 // its own request lifetime.
 func Find(ctx context.Context, q Query, search Search, details Details) (Match, error) {

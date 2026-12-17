@@ -10,7 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A hover's colors take motionHover, never a time of their own.
@@ -74,7 +74,7 @@ func TestGrowSourceIsFresh(t *testing.T) {
 func TestMenuGrowsOutOfItsButton(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "宝船", Duration: 200000}})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -323,28 +323,25 @@ func TestSelectGrowsWhereItShowsAndGoesBack(t *testing.T) {
 	}
 }
 
-// The calendar's row in the settings opens its drawer wherever it is
-// clicked, not only on its chevron.
+// The entire materials row opens its drawer, including the name.
 func TestSettingsRowOpensAsAWhole(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tt := ui.NewTester(a.view, 1200, 800)
-	a.openSettings()
-	a.settingsView.query = "台历"
-	tt.Frame()
-	tt.Advance(time.Second)
-	tt.Frame()
-	name, ok := tt.Find("台历内容")
+	a.openSettingsAt(settingsAppearance)
+	tt := ui.NewTester(a.settingsBody, 700, 3000)
+	settle(tt)
+	name, ok := tt.Find("自定义材质")
 	if !ok {
-		t.Fatal("no row of the calendar")
+		t.Fatal("no materials row")
 	}
 	tt.ClickAt(name.X+4, name.Y+name.H/2)
 	tt.Frame()
-	if !a.deckDrawer {
+	if !a.settingsView.materialOpen {
 		t.Fatal("a click on its name did not open the drawer")
 	}
-	if _, ok := tt.Find("收起台历内容"); !ok {
-		t.Error("open, the row is not called 收起台历内容")
+	settle(tt)
+	if !tt.HasText("全局液态玻璃") {
+		t.Fatal("material options did not expand")
 	}
 }
 

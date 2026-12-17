@@ -19,6 +19,9 @@ func (a *app) librarySearchField(c *ui.Context) {
 		field.Background(p.hover).Border(1, p.hairline)
 	}
 	field.Children(func() {
+		if !independent {
+			a.songRecognitionButton(c, field)
+		}
 		submit := searchButton(c.Key("submit"), p.muted, strings.TrimSpace(a.query) != "")
 		box := ui.TextInputBase(c.Key("query"), &a.query).Bind(&a.searchBox).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder("搜索歌曲、歌手或专辑")
 		if a.query != "" && iconButton(c.Key("clear"), iconX, 13, p.muted, "清除搜索").Size(24, 28).KeepFocus().Clicked() {
@@ -266,7 +269,7 @@ func (a *app) independentContent(c *ui.Context) {
 func (a *app) emptyCatalog(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
-	title, body := "添加你的音乐", "在音源管理中启用公共曲库，或添加本地 FLAC、WAV 文件夹。"
+	title, body := "添加你的音乐", "添加本地 FLAC、WAV 文件夹，或在音源管理中导入并启用音源。"
 	req := a.catalog.listing
 	active := a.pl.CustomSources.Load() != nil
 	if a.sources.loading || req.cancel != nil {

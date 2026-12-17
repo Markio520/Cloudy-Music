@@ -4,11 +4,11 @@ import (
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The badge under the progress names what plays as the file is, not only
-// as NetEase's level says: its "lossless" 24-bit or 96 kHz is Hi-Res.
+// as the advertised level says: its "lossless" 24-bit or 96 kHz is Hi-Res.
 func TestQualityTier(t *testing.T) {
 	for _, tc := range []struct {
 		level      string
@@ -23,10 +23,9 @@ func TestQualityTier(t *testing.T) {
 		{"lossless", 96000, 24, "Hi-Res"},
 		{"hires", 0, 0, "Hi-Res"},
 		{"hires", 44100, 16, "Hi-Res"},
-		{"jymaster", 44100, 16, "超清母带"},
 		{"hires", 2822400, 1, "Hi-Res"}, // DSD
 	} {
-		got, ink := qualityTier(&netease.Stream{Level: tc.level}, tc.rate, tc.bits)
+		got, ink := qualityTier(&model.Stream{Level: tc.level}, tc.rate, tc.bits)
 		if got != tc.want {
 			t.Errorf("%s %d Hz %d bit: %q, want %q", tc.level, tc.rate, tc.bits, got, tc.want)
 		}
@@ -37,11 +36,10 @@ func TestQualityTier(t *testing.T) {
 	if got, _ := qualityTier(nil, 44100, 16); got != "" {
 		t.Errorf("no stream: %q", got)
 	}
-	_, li := qualityTier(&netease.Stream{Level: "lossless"}, 44100, 16)
-	_, hi := qualityTier(&netease.Stream{Level: "hires"}, 0, 0)
-	_, mi := qualityTier(&netease.Stream{Level: "jymaster"}, 0, 0)
-	if li == hi || hi == mi || li == mi {
-		t.Error("无损, Hi-Res and 超清母带 share a color")
+	_, li := qualityTier(&model.Stream{Level: "lossless"}, 44100, 16)
+	_, hi := qualityTier(&model.Stream{Level: "hires"}, 0, 0)
+	if li == hi {
+		t.Error("无损 and Hi-Res share a color")
 	}
 }
 
@@ -78,7 +76,7 @@ func TestAnalysisFitsSmallestWindow(t *testing.T) {
 func TestBackKeepsPlaylistSearch(t *testing.T) {
 	a := newTestApp()
 	pl := route{page: pagePlaylist, id: 1}
-	ar := route{page: pageArtist, id: 42}
+	ar := route{page: pagePlaylist, id: 42}
 	a.route = pl
 	a.plView = plView{route: pl, query: "周杰伦", sort: 2}
 	a.pageScroll.Y = 120
@@ -111,13 +109,13 @@ func TestBackKeepsPlaylistSearch(t *testing.T) {
 // song, or, asked, one of the same title, artist and length (#84).
 func TestLocalFileFor(t *testing.T) {
 	a := newTestApp()
-	song := netease.Track{ID: 7, Name: "晴天", Artists: []netease.Artist{{Name: "周杰伦"}}, Duration: 269000}
-	other := netease.Track{ID: 8, Name: "稻香", Artists: []netease.Artist{{Name: "周杰伦"}}, Duration: 223000}
+	song := model.Track{ID: 7, Name: "晴天", Artists: []model.Artist{{Name: "周杰伦"}}, Duration: 269000}
+	other := model.Track{ID: 8, Name: "稻香", Artists: []model.Artist{{Name: "周杰伦"}}, Duration: 223000}
 	file := func(name, artist string, ms int64, path string) download.Item {
-		return download.Item{Track: netease.Track{ID: downloadFileID(path), Name: name, Artists: []netease.Artist{{Name: artist}}, Duration: ms}, Path: path}
+		return download.Item{Track: model.Track{ID: downloadFileID(path), Name: name, Artists: []model.Artist{{Name: artist}}, Duration: ms}, Path: path}
 	}
 	a.lib.items = []download.Item{
-		{Track: netease.Track{ID: 8, Name: "稻香"}, Path: `D:\Music\稻香.flac`},
+		{Track: model.Track{ID: 8, Name: "稻香"}, Path: `D:\Music\稻香.flac`},
 		file("晴天", "周杰伦", 270500, `D:\Music\晴天.flac`),
 		file("晴天", "周杰伦", 300000, `D:\Music\晴天 (Live).flac`),
 	}
@@ -145,21 +143,15 @@ func TestLocalFileFor(t *testing.T) {
 	}
 }
 
-// NetEase marks a song, and an album, explicit in a bit of mark; an album
-// without its own mark is explicit as a song of it is (#87).
+// Tracks and albums use the same bit to mark explicit content.
 func TestExplicitMark(t *testing.T) {
-	if !(&netease.Track{Mark: 17181188096}).Explicit() || (&netease.Track{Mark: 17180139520}).Explicit() {
+	if !(&model.Track{Mark: 17181188096}).Explicit() || (&model.Track{Mark: 17180139520}).Explicit() {
 		t.Error("song mark")
 	}
-	al := netease.AlbumProfile{Album: netease.Album{Mark: 8192}}
-	if al.Explicit() {
+	if (&model.Album{Mark: 8192}).Explicit() {
 		t.Error("clean album explicit")
 	}
-	al.Songs = []netease.Track{{Mark: 0}, {Mark: 1 << 20}}
-	if !al.Explicit() {
-		t.Error("album of an explicit song not explicit")
-	}
-	if !(&netease.AlbumProfile{Album: netease.Album{Mark: 1056768}}).Explicit() {
+	if !(&model.Album{Mark: 1056768}).Explicit() {
 		t.Error("album mark")
 	}
 }

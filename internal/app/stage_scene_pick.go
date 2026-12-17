@@ -9,7 +9,7 @@ import (
 )
 
 // scenePick is the group of sets 换景 chose for the song playing, from
-// what is known of it: its wiki's styles, tags and tempo, how loud it is,
+// what is known of it: how loud it is,
 // its cover and how dense its lyrics are.
 type scenePick struct {
 	key    scenePickKey
@@ -24,17 +24,17 @@ type scenePick struct {
 
 // scenePickKey is what the choice was made of.
 type scenePickKey struct {
-	track       int64
-	wiki, curve bool
-	art         *artwork
-	head        *lyrics.Line
-	lines       int
+	track int64
+	curve bool
+	art   *artwork
+	head  *lyrics.Line
+	lines int
 }
 
 // sceneGroup is the group song tr is set in at t seconds, and the one the
 // section before was: the listener's own choice for it or its artist, or
 // else what its features suit. What the features suit can change as they
-// come in (its wiki, its loudness, its cover); the change shows at the
+// come in (its loudness, its cover); the change shows at the
 // next section, not in the middle of one.
 func (a *app) sceneGroup(tr *model.Track, lines []lyrics.Line, art *artwork, plan *scenePlan, t float64) (group, from int) {
 	if tr == nil {
@@ -45,28 +45,16 @@ func (a *app) sceneGroup(tr *model.Track, lines []lyrics.Line, art *artwork, pla
 		pk.asked = tr.ID
 		a.pl.EnsureCurve()
 	}
-	var ws *wikiState
-	if wikiShown(tr) {
-		ws = a.wikiFor(tr)
-	}
 	curve, measured := a.pl.LoudnessCurve()
 	if art != nil && (art.failed || art.bmp == nil) {
 		art = nil
 	}
-	key := scenePickKey{track: tr.ID, wiki: ws != nil && ws.wiki != nil, curve: measured, art: art, lines: len(lines)}
+	key := scenePickKey{track: tr.ID, curve: measured, art: art, lines: len(lines)}
 	if len(lines) > 0 {
 		key.head = &lines[0]
 	}
 	if key != pk.key {
 		f := scene.Features{Energy: math.NaN(), Seed: tr.ID, Density: scene.Density(lines), Instrumental: len(lines) == 0}
-		if key.wiki {
-			facts := map[string][]string{}
-			for _, fact := range ws.wiki.Facts {
-				facts[fact.Label] = fact.Values
-			}
-			f.Styles, f.Moods, f.BPM = scene.Wiki(facts)
-			f.Instrumental = f.Instrumental || scene.Instrumental(facts)
-		}
 		if e, ok := scene.Energy(curve); measured && ok {
 			f.Energy = e
 		}

@@ -9,14 +9,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func TestScrollEdgesFollowContent(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	for i := range 40 {
-		a.featured = append(a.featured, netease.Playlist{ID: int64(i + 1), Name: "歌单"})
+		a.catalog.tracks = append(a.catalog.tracks, model.Track{ID: int64(i + 1), Name: "歌曲"})
 	}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -41,7 +41,7 @@ func TestScrollEdgesFollowContent(t *testing.T) {
 func TestShortPageHasNoEdges(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.featured = []netease.Playlist{{ID: 1, Name: "歌单"}}
+	a.catalog.tracks = []model.Track{{ID: 1, Name: "歌曲"}}
 	tt := ui.NewTester(a.view, 1200, 1400)
 	tt.Frame()
 	if a.underTop || a.underBottom {
@@ -49,16 +49,16 @@ func TestShortPageHasNoEdges(t *testing.T) {
 	}
 }
 
-// Opening or closing the account menu leaves the player's edge as it was:
+// Opening or closing the playlist menu leaves the player's edge as it was:
 // the content's box had no key, so the menu coming or going made it anew,
 // and the edge faded in again from nothing, showing the page bare under
 // the player until something asked for another frame.
-func TestAccountMenuKeepsPlayerEdge(t *testing.T) {
+func TestPlaylistMenuKeepsPlayerEdge(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "小明"}
+	a.library.lists = []model.Playlist{{ID: 1, Name: "临时歌单"}}
 	for i := range 40 {
-		a.featured = append(a.featured, netease.Playlist{ID: int64(i + 1), Name: "歌单"})
+		a.catalog.tracks = append(a.catalog.tracks, model.Track{ID: int64(i + 1), Name: "歌单"})
 	}
 	tt := ui.NewTester(a.view, 1000, 700)
 	tt.Frame()
@@ -75,10 +75,15 @@ func TestAccountMenuKeepsPlayerEdge(t *testing.T) {
 	}
 	want := bar()
 	for _, step := range []string{"open", "close"} {
-		if err := tt.Click("小明"); err != nil {
+		if step == "close" {
+			tt.Key(0, ui.KeyEscape)
+		} else if err := tt.RightClick("临时歌单"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
+		if a.menu.open != (step == "open") {
+			t.Fatalf("menu failed to %s", step)
+		}
 		if !bytes.Equal(bar().Pix, want.Pix) {
 			t.Fatalf("the player's edge changed on %s", step)
 		}

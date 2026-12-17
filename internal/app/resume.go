@@ -157,7 +157,7 @@ func (a *app) findResumeList() {
 		return
 	}
 	if a.route.page == pagePlaylist {
-		pl := a.playlists[a.route.id]
+		pl := a.localPlaylist(a.route.id)
 		sameSong := func(x, y model.Track) bool { return x.ID == y.ID }
 		if pl != nil && slices.EqualFunc(a.pl.Queue(), pl.Tracks, sameSong) {
 			r.from, r.songs = pl.ID, songIDs(pl.Tracks)

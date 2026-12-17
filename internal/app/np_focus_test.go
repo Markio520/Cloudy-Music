@@ -19,7 +19,7 @@ func TestNowPlayingSpaceWithRetainedSearchFocus(t *testing.T) {
 			out.Play()
 			a.pl.Attach(out)
 			defer out.Close()
-			defer a.dismissSuggestions()
+
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.Frame()
 			tt.Advance(time.Second)
@@ -96,20 +96,20 @@ func TestNowPlayingSpaceLeavesForegroundInput(t *testing.T) {
 	a.nowPlaying = true
 	tt.Frame()
 	tt.Advance(time.Second)
-	a.naming.open = true
+	a.createLocalPlaylist()
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
 	if !tt.Focused("歌单名称") {
 		t.Fatal("dialog input not focused")
 	}
-	before := a.naming.name
+	before := a.library.edit.command.name
 	tt.TypeKey(0, ui.KeySpace, " ")
 	tt.Frame()
-	if a.naming.name != before+" " || !a.pl.Playing() {
+	if a.library.edit.command.name != before+" " || !a.pl.Playing() {
 		t.Fatal("dialog Space was intercepted")
 	}
-	a.naming.open = false
+	a.library.edit.open = false
 	tt.Frame()
 	tt.Advance(time.Second)
 	a.openSettingsAt(settingsSystem)

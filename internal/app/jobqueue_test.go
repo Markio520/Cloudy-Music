@@ -12,9 +12,6 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
-// What the download and upload queues hold, read the same way before and
-// after the queues share their code.
-
 func dlRunning(a *app) (model.Track, bool) { return a.dl.queue.current() }
 
 func dlWaiting(a *app) []int64 {
@@ -29,24 +26,6 @@ func dlFailed(a *app) map[int64]string {
 	out := map[int64]string{}
 	for _, f := range a.dl.queue.failed {
 		out[f.item.ID] = f.reason
-	}
-	return out
-}
-
-func upRunning(a *app) (cloudUpload, bool) { return a.up.queue.current() }
-
-func upWaiting(a *app) []string {
-	var out []string
-	for _, u := range a.up.queue.waiting {
-		out = append(out, u.Title)
-	}
-	return out
-}
-
-func upFailed(a *app) map[string]string {
-	out := map[string]string{}
-	for _, f := range a.up.queue.failed {
-		out[f.item.Title] = f.reason
 	}
 	return out
 }
@@ -195,68 +174,4 @@ func TestDownloadQueueFile(t *testing.T) {
 		t.Fatalf("restored twice: %v", dlWaiting(c))
 	}
 	c.clearDownloadQueue()
-}
-
-// The upload queue's file keeps the failed songs with their reason inline,
-// as the earlier versions wrote it, and reads back so.
-func TestUploadQueueFile(t *testing.T) {
-	a := uploadTestApp(t)
-	a.queueUploads([]cloudUpload{
-		{Path: `C:\Music\a.mp3`, Title: "甲", Size: 1},
-		{Path: `C:\Music\b.mp3`, Title: "乙", Size: 2},
-	}, 0)
-	a.finishUpload(errors.New("netease: 太大了"))
-	b, err := os.ReadFile(a.uploadQueuePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var file struct {
-		Queue  []cloudUpload `json:"queue"`
-		Failed []cloudUpload `json:"failed"`
-	}
-	if err := json.Unmarshal(b, &file); err != nil {
-		t.Fatal(err)
-	}
-	if len(file.Queue) != 1 || file.Queue[0].Title != "乙" || len(file.Failed) != 1 || file.Failed[0].Reason != "太大了" {
-		t.Fatalf("kept %s", b)
-	}
-	a.clearUploadQueue()
-
-	old := `{"queue":[{"path":"C:\\Music\\c.mp3","title":"丙","size":3}],"failed":[{"path":"C:\\Music\\d.mp3","title":"丁","reason":"云盘空间不足"}]}`
-	c := uploadTestApp(t)
-	if err := os.WriteFile(c.uploadQueuePath(), []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c.restoreUploadQueue()
-	if u, ok := upRunning(c); !ok || u.Title != "丙" || upFailed(c)["丁"] != "云盘空间不足" {
-		t.Fatalf("restored running %+v failed %v", u, upFailed(c))
-	}
-	c.clearUploadQueue()
-}
-
-// One upload taken out, as one download: cancelled while it goes up, out
-// of the queue while it waits, forgotten once it failed; and the chosen
-// ones go together.
-func TestUploadQueueRemove(t *testing.T) {
-	a := uploadTestApp(t)
-	a.queueUploads([]cloudUpload{
-		{Path: `C:\Music\a.mp3`, Title: "甲"}, {Path: `C:\Music\b.mp3`, Title: "乙"},
-		{Path: `C:\Music\c.mp3`, Title: "丙"}, {Path: `C:\Music\d.mp3`, Title: "丁"},
-	}, 0)
-	a.finishUpload(errors.New("x")) // 甲 fails, 乙 starts
-	a.removeUpload(uploadKey(`C:\Music\C.MP3`))
-	if w := upWaiting(a); len(w) != 1 || w[0] != "丁" || a.toast != "已从上传列表移除：丙" {
-		t.Fatalf("waiting %v toast %q", w, a.toast)
-	}
-	a.removeUpload(uploadKey(`C:\Music\b.mp3`))
-	if u, _ := upRunning(a); u.Title != "丁" || a.toast != "已取消上传" {
-		t.Fatalf("running %+v toast %q", u, a.toast)
-	}
-	a.openUploadQueue()
-	a.up.view.selected[uploadKey(`C:\Music\a.mp3`)] = true
-	a.up.view.selected[uploadKey(`C:\Music\d.mp3`)] = true
-	a.cancelSelectedUploads()
-	if _, ok := upRunning(a); ok || len(upFailed(a)) != 0 || a.toast != "已取消 2 项上传" {
-		t.Fatalf("failed %v toast %q", upFailed(a), a.toast)
-	}
 }

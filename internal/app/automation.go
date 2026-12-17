@@ -18,7 +18,7 @@ import (
 	"github.com/egoist/mygo/audio"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 	"github.com/Markio520/Cloudy-Music/internal/recognition"
 )
@@ -175,8 +175,6 @@ type automationState struct {
 	SongRecognition bool               `json:"song_recognition"`
 	Recognizing     bool               `json:"recognizing,omitempty"`
 	SignedIn        bool               `json:"signed_in"`
-	User            string             `json:"user,omitempty"`
-	UserID          int64              `json:"user_id,omitempty"`
 	Playing         bool               `json:"playing"`
 	Loading         bool               `json:"loading"`
 	Ready           bool               `json:"ready"`
@@ -190,7 +188,6 @@ type automationState struct {
 	Queue           []automationTrack  `json:"queue"`
 	QueueCount      int                `json:"queue_count"`
 	SearchResults   []automationTrack  `json:"search_results,omitempty"`
-	Playlist        string             `json:"playlist,omitempty"`
 	PlaybackError   string             `json:"playback_error,omitempty"`
 	Windows         []automationWindow `json:"windows"`
 	// Output is the format the audio output plays in while it is open.
@@ -215,10 +212,7 @@ var automationPlayModes = [...]string{
 }
 
 var automationPages = [...]string{
-	pageHome: "home", pageDaily: "daily", pageCharts: "charts", pagePlaylist: "playlist",
-	pageSearch: "search", pageFM: "fm", pageArtist: "artist", pageAlbum: "album", pageUser: "user",
-	pageDownloads: "downloads", pageRecent: "recent",
-	pageCloud: "cloud", pageStyle: "style", pageLocal: "local", pageWeek: "week", pageHistoryDaily: "history_daily",
+	pageHome: "home", pageDaily: "daily", pagePlaylist: "playlist", pageSearch: "search", pageDownloads: "downloads", pageRecent: "recent", pageLocal: "local",
 }
 
 // automate answers a request of the MCP server. It runs off the main
@@ -228,9 +222,8 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 	if !automationActionAvailable(req.Action) {
 		return resp, unknownAutomationAction(req.Action)
 	}
-	var tracks []netease.Track
+	var tracks []model.Track
 	var found []automationTrack
-	var playlist string
 	if req.Action == "play_files" {
 		if len(req.Paths) == 0 || len(req.Paths) > 32 {
 			return resp, errors.New("provide 1 to 32 absolute paths to local audio files")
@@ -261,10 +254,6 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 				found = append(found, describeAutomationTrack(tr))
 			}
 		}
-	} else if req.Action == "play_playlist" {
-		if tracks, playlist, err = a.automationPlaylist(req); err != nil {
-			return resp, err
-		}
 	}
 	var capture, uiWin *mygo.Window
 	err = errors.New("Cloudy event loop has stopped")
@@ -291,9 +280,6 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 		case "play_files":
 			a.playList(tracks, false)
 			err = nil
-		case "play_playlist":
-			a.playList(tracks, automationBoolArg(req.Args, "shuffle"))
-			err = nil
 		case "play_song":
 			a.pl.PlayNow(tracks[0])
 			err = nil
@@ -311,7 +297,7 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 		}
 		if err == nil {
 			state := a.automationState()
-			state.SearchResults, state.Playlist = found, playlist
+			state.SearchResults = found
 			resp.State = &state
 		}
 	})
@@ -359,7 +345,7 @@ func (a *app) automationWindow(name string) (*mygo.Window, error) {
 
 // automationSongs runs on the socket worker. A play request must match
 // the exact ID, even if a source also returns titles containing the digits.
-func (a *app) automationSongs(req automationRequest) ([]netease.Track, error) {
+func (a *app) automationSongs(req automationRequest) ([]model.Track, error) {
 	var q string
 	var limit int
 	var id int64
@@ -376,32 +362,28 @@ func (a *app) automationSongs(req automationRequest) ([]netease.Track, error) {
 	if err != nil {
 		return nil, err
 	}
-	var songs []netease.Track
-	if independent {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		if id > 0 {
-			if t, ok := a.pl.CustomSources.Load().Recent(id); ok {
-				return catalogSongs([]customsource.Track{t}), nil
-			}
+	var songs []model.Track
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	if id > 0 {
+		if t, ok := a.pl.CustomSources.Load().Recent(id); ok {
+			return catalogSongs([]customsource.Track{t}), nil
 		}
-		songs, err = a.independentLookup(ctx, q)
-		if id > 0 && err == nil {
-			var match []netease.Track
-			for _, s := range songs {
-				if s.SourceKey == q {
-					match = append(match, s)
-				}
-			}
-			if len(match) == 1 {
-				return match, nil
-			}
-		}
-	} else if req.Action == "search" {
-		songs, err = netease.Search(q, limit)
-	} else {
-		songs, err = netease.SongDetails([]int64{id})
 	}
+	songs, err = a.independentLookup(ctx, q)
+	if id > 0 && err == nil {
+		var match []model.Track
+		for _, s := range songs {
+			if s.SourceKey == q {
+				match = append(match, s)
+			}
+		}
+		if len(match) == 1 {
+			return match, nil
+		}
+	}
+
 	if req.Action == "search" {
 		if err != nil {
 			return nil, fmt.Errorf("search failed: %w", err)
@@ -413,7 +395,7 @@ func (a *app) automationSongs(req automationRequest) ([]netease.Track, error) {
 	}
 	for _, tr := range songs {
 		if tr.ID == id {
-			return []netease.Track{tr}, nil
+			return []model.Track{tr}, nil
 		}
 	}
 	return nil, fmt.Errorf("song %d not found", id)
@@ -422,29 +404,23 @@ func (a *app) automationSongs(req automationRequest) ([]netease.Track, error) {
 // Local path hashes can be negative and exceed JavaScript's safe integer
 // range. Let callers echo the exact string returned by automationTrack.
 func (req automationRequest) trackID() (int64, error) {
-	if independent {
-		if raw, ok := req.Args["id"]; ok {
-			s, _ := raw.(string)
-			id, err := strconv.ParseInt(s, 10, 64)
-			if err != nil || id == 0 || (req.ID != 0 && req.ID != id) {
-				return 0, errors.New("args.id must be the exact track ID string and agree with id")
-			}
-			return id, nil
+	if raw, ok := req.Args["id"]; ok {
+		s, _ := raw.(string)
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || id == 0 || (req.ID != 0 && req.ID != id) {
+			return 0, errors.New("args.id must be the exact track ID string and agree with id")
 		}
-		if req.ID == 0 {
-			return 0, fmt.Errorf("%s requires a nonzero track id", req.Action)
-		}
-	} else if req.ID <= 0 {
-		return 0, fmt.Errorf("%s requires a positive id", req.Action)
+		return id, nil
 	}
+	if req.ID == 0 {
+		return 0, fmt.Errorf("%s requires a nonzero track id", req.Action)
+	}
+
 	return req.ID, nil
 }
 
-func (a *app) automationCanLike(tr *netease.Track) bool {
-	if independent {
-		return tr != nil && tr.ID != 0
-	}
-	return a.profile != nil && tr != nil && tr.ID > 0
+func (a *app) automationCanLike(tr *model.Track) bool {
+	return tr != nil && tr.ID != 0
 }
 
 func (a *app) automationAction(req automationRequest) error {
@@ -457,7 +433,7 @@ func (a *app) automationAction(req automationRequest) error {
 		if err != nil {
 			return err
 		}
-		if independent && r.page == pagePlaylist && a.localPlaylist(r.id) == nil {
+		if r.page == pagePlaylist && a.localPlaylist(r.id) == nil {
 			return errors.New("unknown local playlist")
 		}
 		a.settingsView.open = false
@@ -531,10 +507,7 @@ func (a *app) automationAction(req automationRequest) error {
 			return errors.New("set_liked requires enabled")
 		}
 		if !a.automationCanLike(tr) {
-			if independent {
-				return errors.New("set_liked requires a current track")
-			}
-			return errors.New("set_liked needs a signed-in account and a current NetEase track")
+			return errors.New("set_liked requires a current track")
 		}
 		if id != tr.ID {
 			return errors.New("set_liked id does not match the current track")
@@ -604,13 +577,13 @@ func unknownAutomationAction(action string) error {
 
 func automationRoute(page string, id int64, query string) (route, error) {
 	for i, name := range automationPages {
-		if name == "" || name != page || !automationPageAvailable(pageKind(i)) {
+		if name == "" || name != page {
 			continue
 		}
 		r := route{page: pageKind(i)}
 		switch r.page {
-		case pagePlaylist, pageAlbum, pageArtist, pageUser:
-			if id <= 0 && !(independent && r.page == pagePlaylist && id == likedCollection) {
+		case pagePlaylist:
+			if id <= 0 && id != likedCollection {
 				return route{}, errors.New("invalid page ID")
 			}
 			r.id = id
@@ -625,7 +598,7 @@ func automationRoute(page string, id int64, query string) (route, error) {
 	return route{}, fmt.Errorf("unknown Cloudy page %q", page)
 }
 
-func describeAutomationTrack(tr netease.Track) automationTrack {
+func describeAutomationTrack(tr model.Track) automationTrack {
 	var artists []string
 	for _, artist := range tr.Artists {
 		artists = append(artists, artist.Name)
@@ -642,15 +615,12 @@ func (a *app) automationState() automationState {
 	out := automationState{
 		Page: page, PageID: a.route.id, Search: a.route.query, NowPlaying: a.nowPlaying,
 		NowPlayingCalm: a.nowPlaying && a.more.npCalm.calm,
-		Settings:       a.settingsView.open, QueueOpen: a.nowPlaying && a.npPane == paneQueue, SignedIn: a.profile != nil,
+		Settings:       a.settingsView.open, QueueOpen: a.nowPlaying && a.npPane == paneQueue,
 		SongRecognition: a.songRecognition.open, Recognizing: a.songRecognition.cancel != nil,
 		Playing: a.pl.Playing(), Loading: a.pl.Loading(), Ready: a.pl.Ready(),
 		PlayMode:   automationPlayModes[a.pl.Mode()],
 		PositionMS: a.pl.Position().Milliseconds(), DurationMS: a.pl.Duration().Milliseconds(),
 		Volume: a.volume, PlaybackError: a.pl.Err(), Transition: a.pl.LastJoin(), QueueCount: len(queue), Queue: make([]automationTrack, 0, min(len(queue), 100)),
-	}
-	if a.profile != nil {
-		out.User, out.UserID = a.profile.Nickname, a.profile.UserID
 	}
 	if f, open := audio.OutputFormat(); open {
 		out.Output = &automationOutput{Rate: f.Rate, Bits: f.Bits, Float: f.Float, Channels: f.Channels, Exclusive: f.Exclusive}
@@ -703,86 +673,4 @@ func automationSearchArgs(query string, args map[string]any) (string, int, error
 		limit = 30
 	}
 	return q, limit, nil
-}
-
-func automationBoolArg(args map[string]any, key string) bool {
-	if args == nil {
-		return false
-	}
-	v, _ := args[key].(bool)
-	return v
-}
-
-// automationPlaylist fetches the playlist play_playlist names: by id, or
-// by a query that names one of the user's own or saved playlists. A query
-// that names none of them, or several, plays nothing: the error lists
-// playlists to pass back by id, so a stranger's playlist never replaces
-// the queue on a guess.
-func (a *app) automationPlaylist(req automationRequest) ([]netease.Track, string, error) {
-	id := req.ID
-	if id <= 0 {
-		q := strings.TrimSpace(req.Query)
-		if q == "" || len(q) > 512 {
-			return nil, "", errors.New("play_playlist requires a positive id or a query up to 512 UTF-8 bytes")
-		}
-		var uid int64
-		var lists []netease.Playlist
-		mygo.RunOnMain(func() {
-			if a.profile != nil {
-				uid = a.profile.UserID
-			}
-			lists = append(append(lists, a.mine...), a.saved...)
-		})
-		if len(lists) == 0 && uid > 0 {
-			if made, saved, err := netease.UserPlaylists(uid); err == nil {
-				lists = append(append(lists, made...), saved...)
-			}
-		}
-		matches := matchUserPlaylists(lists, q)
-		if len(matches) != 1 {
-			if len(matches) == 0 {
-				sr, err := netease.SearchPage(q, netease.SearchPlaylists, 5, 0)
-				if err != nil {
-					return nil, "", fmt.Errorf("playlist search failed: %w", err)
-				}
-				matches = sr.Playlists
-			}
-			if len(matches) == 0 {
-				return nil, "", fmt.Errorf("no playlists found for %q", q)
-			}
-			var names []string
-			for _, pl := range matches[:min(len(matches), 8)] {
-				names = append(names, fmt.Sprintf("%d %q", pl.ID, pl.Name))
-			}
-			return nil, "", fmt.Errorf("%q names no single playlist of the user's; pass one of these as id: %s", q, strings.Join(names, ", "))
-		}
-		id = matches[0].ID
-	}
-	detail, err := netease.PlaylistDetail(id)
-	if err != nil {
-		return nil, "", fmt.Errorf("playlist lookup failed: %w", err)
-	}
-	if len(detail.Tracks) == 0 {
-		return nil, "", fmt.Errorf("playlist %d has no tracks", id)
-	}
-	return detail.Tracks, detail.Name, nil
-}
-
-// matchUserPlaylists returns the playlists named query, ignoring case, or
-// if none is, those whose names hold it.
-func matchUserPlaylists(lists []netease.Playlist, query string) []netease.Playlist {
-	var exact, partial []netease.Playlist
-	ql := strings.ToLower(query)
-	for _, pl := range lists {
-		switch {
-		case strings.EqualFold(pl.Name, query):
-			exact = append(exact, pl)
-		case strings.Contains(strings.ToLower(pl.Name), ql):
-			partial = append(partial, pl)
-		}
-	}
-	if len(exact) > 0 {
-		return exact
-	}
-	return partial
 }

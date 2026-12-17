@@ -70,12 +70,12 @@ func TestPageThumbsBoundedOnceClosed(t *testing.T) {
 		g.thumbSeen[path(i)] = now.Add(time.Duration(i) * time.Second)
 	}
 	g.open = true
-	a.trimPageCaches()
+	a.trimPageThumbs()
 	if len(g.thumbs) != maxPageThumbs+10 {
 		t.Fatalf("open: kept %d previews, want all %d", len(g.thumbs), maxPageThumbs+10)
 	}
 	g.open = false
-	a.trimPageCaches()
+	a.trimPageThumbs()
 	if len(g.thumbs) != maxPageThumbs || len(g.thumbSeen) != maxPageThumbs {
 		t.Fatalf("closed: kept %d previews and %d ages, want %d", len(g.thumbs), len(g.thumbSeen), maxPageThumbs)
 	}

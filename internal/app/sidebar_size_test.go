@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Dragging the sidebar's edge widens it, as far as leaves the page its
@@ -56,9 +56,7 @@ func TestSidebarSizeFrames(t *testing.T) {
 		a := newTestApp()
 		a.settings = defaultSettings()
 		a.settings.SidebarSize, a.settings.SidebarWidth = c.size, c.width
-		a.profile = &netease.Profile{UserID: 1, Nickname: "nya_owo"}
-		a.mine = []netease.Playlist{{ID: 1, Name: "nya_owo喜欢的音乐", SpecialType: 5}, {ID: 2, Name: "此生无悔入MC（建造专用BGM合集）"}}
-		a.saved = []netease.Playlist{{ID: 3, Name: "大叔追云彩视频BGM收藏"}, {ID: 4, Name: "网易云欧美热歌榜"}}
+		a.library.lists = []model.Playlist{{ID: 2, Name: "轻音乐与自然声音（长歌单标题示例）"}, {ID: 3, Name: "旅行收藏"}}
 		tt := ui.NewTester(a.view, 1180, 780)
 		tt.SetDark(true)
 		tt.Frame()

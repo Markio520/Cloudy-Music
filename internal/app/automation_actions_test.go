@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -24,7 +23,7 @@ func TestAutomationActionsListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Carried out by the socket itself, after fetching off the main thread.
-	handled := []string{"play_files", "search", "play_song", "play_playlist"}
+	handled := []string{"play_files", "search", "play_song"}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "automationAction" {
@@ -60,46 +59,7 @@ func TestAutomationActionsListed(t *testing.T) {
 	}
 }
 
-// Setting the heart twice keeps the same edit, and a refusal restores it for both the player and MCP.
-func TestAutomationSetLiked(t *testing.T) {
-	old := likeSong
-	defer func() { likeSong = old }()
-	type call struct {
-		id   int64
-		like bool
-	}
-	calls := make(chan call, 2)
-	likeSong = func(id int64, like bool) error { calls <- call{id, like}; return nil }
-	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1}
-	tr := netease.Track{ID: 7, LocalPath: "matched.mp3"}
-	a.pl.Cue([]netease.Track{tr})
-	for _, like := range []bool{true, false} {
-		req := automationRequest{Action: "set_liked", ID: tr.ID, Enabled: &like}
-		for range 2 {
-			if err := a.automationAction(req); err != nil {
-				t.Fatal(err)
-			}
-			if s := a.automationState(); !s.CanLike || s.Liked != like || a.isLiked(&tr) != like {
-				t.Fatalf("set_liked(%t): can_like=%t, liked=%t, heart=%t", like, s.CanLike, s.Liked, a.isLiked(&tr))
-			}
-		}
-		flushTestLike(a, tr.ID)
-		if got := wait(t, calls, "the heart edit"); got != (call{tr.ID, like}) {
-			t.Fatalf("wrong NetEase request: %+v", got)
-		}
-		var err error
-		if !like {
-			err = errors.New("offline")
-		}
-		a.likeAnswered(a.accountGen, tr.ID, like, err)
-	}
-	if !a.automationState().Liked || !a.isLiked(&tr) || len(a.likeEdits) != 0 {
-		t.Fatal("the refused unlike did not restore the heart")
-	}
-}
-
-// A stale or incomplete request, a missing account or an unmatched file must not edit a heart or open login.
+// Stale or incomplete commands cannot edit the current track.
 func TestAutomationLikeGuards(t *testing.T) {
 	a := newTestApp()
 	req := automationRequest{Action: "set_liked", ID: 7, Enabled: new(true)}
@@ -108,30 +68,23 @@ func TestAutomationLikeGuards(t *testing.T) {
 		if s := a.automationState(); s.CanLike != canLike || s.Liked {
 			t.Fatalf("can_like=%t, liked=%t", s.CanLike, s.Liked)
 		}
-		if a.automationAction(req) == nil || a.login.open || len(a.likeEdits) != 0 {
+		if a.automationAction(req) == nil || a.automationState().Liked {
 			t.Fatalf("unsafe heart request: %+v", req)
 		}
 	}
-	a.profile = &netease.Profile{UserID: 1}
 	reject(false)
-	a.pl.Cue([]netease.Track{{ID: -7, LocalPath: "unknown.mp3"}})
-	reject(false)
-	a.pl.Cue([]netease.Track{{ID: 8}})
+	a.pl.Cue([]model.Track{{ID: -7, LocalPath: "unknown.mp3"}})
+	reject(true)
+	a.pl.Cue([]model.Track{{ID: 8}})
 	reject(true) // song changed since the caller read track.id
 	req.ID = 0
 	reject(true)
 	req.ID, req.Enabled = 8, nil
 	reject(true)
-	req.Enabled = new(true)
-	a.profile = nil
-	reject(false)
 }
 
 // Old clients cannot invoke a removed service directly or navigate to one of its pages.
 func TestAutomationIndependentCommands(t *testing.T) {
-	old := independent
-	independent = true
-	defer func() { independent = old }()
 	a := newTestApp()
 	for _, name := range []string{"play_playlist", "open_song_recognition", "close_song_recognition", "together_open", "together_create", "together_join", "together_leave"} {
 		if _, err := a.automate(automationRequest{Action: name}); err == nil || !strings.Contains(err.Error(), "unknown application action") || strings.Contains(automationActionNames(), name) {
@@ -156,7 +109,7 @@ func TestAutomationIndependentLike(t *testing.T) {
 	a, next := openTestLibrary(t, filepath.Join(t.TempDir(), "library.sqlite"))
 	next()
 	const id int64 = -4000000000000000001
-	a.pl.Cue([]netease.Track{{ID: id, Name: "sample", LocalPath: "sample.wav"}})
+	a.pl.Cue([]model.Track{{ID: id, Name: "sample", LocalPath: "sample.wav"}})
 	req := automationRequest{Action: "set_liked", Enabled: new(true), Args: map[string]any{"id": strconv.FormatInt(id, 10)}}
 	req.ID = id + 1
 	if a.automationAction(req) == nil {
@@ -169,7 +122,7 @@ func TestAutomationIndependentLike(t *testing.T) {
 			t.Fatal(err)
 		}
 		next()
-		if s := a.automationState(); !s.CanLike || s.Liked != enabled || s.SignedIn || a.login.open {
+		if s := a.automationState(); !s.CanLike || s.Liked != enabled || s.SignedIn {
 			t.Fatalf("set_liked(%t): can_like=%t liked=%t signed_in=%t", enabled, s.CanLike, s.Liked, s.SignedIn)
 		}
 	}
@@ -178,7 +131,7 @@ func TestAutomationIndependentLike(t *testing.T) {
 // The mode follows the player in both directions and invalid commands leave it alone.
 func TestAutomationPlayMode(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 7}, {ID: 8}})
+	a.pl.Cue([]model.Track{{ID: 7}, {ID: 8}})
 	set := func(mode any) error {
 		return a.automationAction(automationRequest{Action: "set_play_mode", Args: map[string]any{"mode": mode}})
 	}

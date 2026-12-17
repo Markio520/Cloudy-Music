@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,7 +14,7 @@ import (
 func TestVolumeOpensOnHover(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "song", Duration: 200000}})
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	r, ok := tt.Find("音量")

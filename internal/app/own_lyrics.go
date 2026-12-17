@@ -101,9 +101,9 @@ func (a *app) ownLyricsActions(t model.Track) []menuAction {
 	acts := []menuAction{{label: "使用本地歌词文件", icon: iconLyrics, do: func() { a.pickOwnLyrics(t) }}}
 	if a.hasOwnLyrics(t) {
 		back := "恢复在线歌词"
-		if independent || t.ID <= 0 {
-			back = "移除自选歌词"
-		}
+
+		back = "移除自选歌词"
+
 		acts = append(acts, menuAction{label: back, icon: iconBack, do: func() { a.dropOwnLyrics(t) }})
 	}
 	return acts

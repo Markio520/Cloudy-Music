@@ -18,7 +18,7 @@ type downloadConfirm struct {
 	// waiting in the queue and allowed to download.
 	fresh []model.Track
 	// chosen counts the songs chosen; have those downloaded; pending those
-	// in the queue already; locked those NetEase lets no one download.
+	// in the queue already; locked those without download permission.
 	chosen, have, pending, locked int
 }
 
@@ -41,9 +41,9 @@ func (a *app) confirmDownload(chosen []model.Track, album string) {
 		switch {
 		case tr.LocalPath != "" || a.downloaded(tr.ID):
 			d.have++
-		case a.downloadPending(tr.ID):
+		case a.downloadPending(tr.ID) || a.offline[tr.ID]:
 			d.pending++
-		case tr.ProgramID != 0 || !tr.Playable():
+		case tr.ProgramID != 0 || !tr.Playable() || !tr.Downloadable:
 			d.locked++
 		default:
 			d.fresh = append(d.fresh, tr)

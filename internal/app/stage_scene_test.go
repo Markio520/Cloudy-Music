@@ -151,7 +151,7 @@ func TestSceneMenu(t *testing.T) {
 	a, tt, _ := playingApp()
 	a.nowPlaying, a.npPane = true, paneStage
 	a.settings.StageStyle = "scene"
-	a.more.wiki = wikiState{track: 7} // none to fetch
+
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -215,7 +215,7 @@ func BenchmarkSceneFrame(b *testing.B) {
 			a, tt, _ := playingApp()
 			a.nowPlaying, a.npPane = true, paneStage
 			a.settings.StageStyle = style
-			a.more.wiki = wikiState{track: 7} // none to fetch
+
 			a.pl.Seek(12 * time.Second)
 			tt.Frame()
 			tt.Advance(time.Second)

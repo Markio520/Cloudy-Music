@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Global glass takes effect only after confirmation, and can be turned off
@@ -95,7 +93,7 @@ func TestSettingsCategoryNavigation(t *testing.T) {
 	if at <= 0 {
 		t.Fatal("the effects category did not scroll")
 	}
-	choose("账号", settingsAccount)
+	choose("音源管理", settingsAccount)
 	if a.settingsView.scroll[settingsAccount].Y != 0 || a.settings.AccentCover == wasAccent {
 		t.Fatal("switching categories lost the edit or shared the scroll position")
 	}
@@ -118,7 +116,7 @@ func TestSettingsCategoryNavigation(t *testing.T) {
 	if !a.settings.UpdateInstall {
 		t.Fatal("the update preference did not change")
 	}
-	choose("账号", settingsAccount)
+	choose("音源管理", settingsAccount)
 	choose("关于", settingsAbout)
 	if !a.settings.UpdateInstall {
 		t.Fatal("returning to about lost the update preference")
@@ -147,7 +145,6 @@ func TestSettingsCategoryFrames(t *testing.T) {
 			a.settings = defaultSettings()
 			a.settingsView.open, a.updates = true, true
 			a.settingsView.tab = category
-			a.profile = &netease.Profile{UserID: 1, Nickname: "试听者"}
 			tt := ui.NewTester(a.view, size.w, size.h)
 			tt.SetDark(true)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -218,11 +215,11 @@ func TestSettingsSearch(t *testing.T) {
 		tt.Frame()
 	}
 	search("翻译")
-	if !tt.HasText("歌词翻译") || tt.HasText("音量均衡") {
+	if !tt.HasText("原文下方") || tt.HasText("音量均衡") {
 		t.Fatal("searching 翻译 did not find just the translation")
 	}
 	search("缓存")
-	if !tt.HasText("歌曲缓存上限") || !tt.HasText("歌曲") || !tt.HasText("下载与缓存") {
+	if !tt.HasText("在线播放") || !tt.HasText("本地与存储") {
 		t.Fatal("searching 缓存 did not find the cache under its category")
 	}
 	// A group's title shows all its rows.
@@ -296,29 +293,6 @@ func TestSettingsSearchFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.Close()
-	}
-}
-
-// While NetEase counts none of the plays told it, the setting shows as not
-// open yet, its switch off and not to be turned on, whatever was kept.
-func TestScrobbleNotOpen(t *testing.T) {
-	defer func(works bool) { scrobbleWorks = works }(scrobbleWorks)
-	scrobbleWorks = false
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.settings.Scrobble = true
-	a.profile = &netease.Profile{UserID: 1, Nickname: "试听者"}
-	a.settingsView.open, a.settingsView.tab = true, settingsAccount
-	tt := ui.NewTester(a.view, 1000, 700)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Frame()
-	if !tt.HasText("未开放") || !tt.HasText("计入网易云听歌记录") {
-		t.Fatal("the setting is not shown as not open")
-	}
-	_ = tt.Click("计入网易云听歌记录（未开放）")
-	tt.Frame()
-	if !a.settings.Scrobble {
-		t.Fatal("clicking the closed switch changed what was kept")
 	}
 }
 

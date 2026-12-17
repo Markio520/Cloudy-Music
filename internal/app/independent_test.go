@@ -120,7 +120,7 @@ func TestIndependentAutoEffects(t *testing.T) {
 	a.pl.Cue([]model.Track{{ID: 7, Name: "本地分析"}})
 	a.settings.Effects.On, a.settings.EffectsPreset = true, smartPreset
 	a.autoFollow()
-	if a.auto.asked != 0 || a.auto.listen.IsZero() {
+	if a.auto.listen.IsZero() {
 		t.Fatal("automatic effects did not use local audio analysis")
 	}
 }

@@ -1187,12 +1187,6 @@ func (a *app) anLyrics(c *ui.Context, s float32) {
 	a.lyricLines(c, "an-lyric", main, next, 36*s, 4*s, 8*s, true)
 }
 
-// anLevels name NetEase's levels as its app does.
-var anLevels = map[string]string{
-	"standard": "标准", "higher": "较高", "exhigh": "极高", "lossless": "无损", "hires": "Hi-Res",
-	"jyeffect": "高清环绕声", "sky": "沉浸环绕声", "dolby": "杜比全景声", "jymaster": "超清母带",
-}
-
 // anSourceChips are what is known of where tr plays from, a chip each, and
 // whether more is to come (the stream loading, the loudness measured).
 func (a *app) anSourceChips() (chips []string, more bool) {
@@ -1212,10 +1206,10 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 	// What the badge under the progress says, where it says anything.
 	if l, _ := qualityTier(st, rate, bits); l != "" {
 		chips = append(chips, l)
-	} else if l := anLevels[st.Level]; !independent && l != "" && (!model.Lossless(st.Level) || st.Path == "") {
-		chips = append(chips, l)
-	} else if st.Path != "" {
-		chips = append(chips, "本地文件")
+	} else {
+		if st.Path != "" {
+			chips = append(chips, "本地文件")
+		}
 	}
 	switch {
 	case bits == 1 && rate > 0:

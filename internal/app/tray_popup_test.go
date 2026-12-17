@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
@@ -65,8 +65,7 @@ func trayPopupFixture(t *testing.T) (*app, *ui.Tester, *[]*testTrayPopup) {
 // Tray clicks must close before dispatching playback, queue, like and lyrics actions.
 func TestTrayPopupCommands(t *testing.T) {
 	a, tt, windows := trayPopupFixture(t)
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船"}})
-	a.profile = &netease.Profile{UserID: 1}
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", SourceID: "synthetic", SourceKey: "7"}})
 	out := audio.NewPlayer(&silence{})
 	out.SetVolume(0)
 	out.Play()
@@ -137,28 +136,21 @@ func TestTrayPopupCommands(t *testing.T) {
 	(*windows)[len(*windows)-1].flush()
 	tt.Frame()
 
-	realLike := likeSong
-	requests := make(chan bool, 2)
-	likeSong = func(id int64, like bool) error {
-		if id != 7 {
-			t.Errorf("wrong liked song %d", id)
-		}
-		requests <- like
-		return nil
-	}
-	defer func() { likeSong = realLike }()
+	replies := make(chan func(), 8)
+	a.startLibrary(filepath.Join(t.TempDir(), "library.sqlite"), func(f func()) { replies <- f })
+	t.Cleanup(a.flushLibrary)
+	wait(t, replies, "library load")()
 	press("喜欢")
-	flushTestLike(a, 7)
-	if !<-requests || !a.isLiked(a.pl.Current()) {
+	wait(t, replies, "like song")()
+	tt.Frame()
+	if !a.isLiked(a.pl.Current()) {
 		t.Fatal("tray did not like the song")
 	}
-	a.likeAnswered(a.accountGen, 7, true, nil)
 	press("取消喜欢")
-	flushTestLike(a, 7)
-	if <-requests || a.isLiked(a.pl.Current()) {
+	wait(t, replies, "unlike song")()
+	if a.isLiked(a.pl.Current()) {
 		t.Fatal("tray did not unlike the song")
 	}
-	a.likeAnswered(a.accountGen, 7, false, nil)
 	a.closeTrayPopup()
 	(*windows)[len(*windows)-1].flush()
 	tt.Frame()
@@ -179,7 +171,7 @@ func TestTrayPopupCommands(t *testing.T) {
 	// Missing local fixtures keep queue dispatch offline; the current track
 	// changes synchronously before any decoder result is posted.
 	missing := filepath.Join(t.TempDir(), "absent.mp3")
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "first", LocalPath: missing}, {ID: 2, Name: "second", LocalPath: missing}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "first", LocalPath: missing}, {ID: 2, Name: "second", LocalPath: missing}})
 	press("下一首")
 	if a.pl.Current().ID != 2 {
 		t.Fatal("tray did not advance the queue")

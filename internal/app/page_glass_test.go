@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // As the song changes, the cover backgrounds keep the cover before until
@@ -24,9 +24,9 @@ func TestPageGlassKeepsCoverTillNextIsReady(t *testing.T) {
 	}
 	first := cover(ui.RGB(200, 40, 40))
 	a.art.add(coverfile.Sized("https://example.invalid/a.jpg", 600)+"#backdrop", first)
-	a.pl.Cue([]netease.Track{
-		{ID: 1, Name: "a", Duration: 60000, Album: netease.Album{PicURL: "https://example.invalid/a.jpg"}},
-		{ID: 2, Name: "b", Duration: 60000, Album: netease.Album{PicURL: "https://example.invalid/b.jpg"}},
+	a.pl.Cue([]model.Track{
+		{ID: 1, Name: "a", Duration: 60000, Album: model.Album{PicURL: "https://example.invalid/a.jpg"}},
+		{ID: 2, Name: "b", Duration: 60000, Album: model.Album{PicURL: "https://example.invalid/b.jpg"}},
 	})
 	tt := ui.NewTester(func(c *ui.Context) { a.glassPageBackdrop(ui.Box(c).Fill()) }, 200, 100)
 	tt.Frame()

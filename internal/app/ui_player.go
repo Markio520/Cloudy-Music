@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -19,7 +18,7 @@ type scrubState struct {
 	v float64
 	// chorusNamed is the chorus the pointer was last over, named as it
 	// goes (#94).
-	chorusNamed netease.Chorus
+	chorusNamed chorusSegment
 	// flownChoruses is how many choruses the progress flying between the
 	// player bar and Now Playing drew last, for the tests.
 	flownChoruses int
@@ -592,10 +591,6 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	pl := a.pl
 	tr := pl.Current()
 	a.tickTimes(c)
-	if a.picked.id != 0 && (tr == nil || tr.ID != a.picked.id || pl.Playing()) {
-		// Played, or gone: it says what it is again.
-		a.picked = pickedUp{}
-	}
 	liquid := a.settings.playerGlass()
 	// Floating is the bar's shape, glass its material: a capsule may be
 	// plain, where glass is off or the desktop asks for opaque (#69).
@@ -722,14 +717,12 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					var sub string
 					color := muted
 					switch {
-					case a.picked.id == tr.ID:
-						sub = a.picked.heard
 					case pl.Loading():
 						sub = "正在缓冲…"
 					case pl.Err() != "":
 						sub, color = pl.Err(), p.accent
 					}
-					if info := pl.Stream(); independent && sub == "" && info != nil && info.SourceName != "" {
+					if info := pl.Stream(); sub == "" && info != nil && info.SourceName != "" {
 						text := info.SourceName + " · " + info.SourceQuality + " · " + tr.ArtistNames()
 						ui.Text(c, text).FontSize(12).TextColor(muted).SingleLine().Tooltip(text)
 					} else if sub == "" {
@@ -755,10 +748,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 				// Nothing to show the progress of: what to do, where the
 				// times and an empty bar said 0:00 of nothing.
 				ui.Row(c).Height(14).Margin(-4, 0, 0, 0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					hint := "从左侧挑一张歌单，或搜索一首歌开始播放"
-					if independent {
-						hint = "打开本地音乐，或搜索一首歌开始播放"
-					}
+					hint := "打开本地音乐，或搜索一首歌开始播放"
 					ui.Text(c, hint).FontSize(10.5).TextColor(faint).SingleLine()
 				})
 				return
@@ -795,7 +785,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			if iconButton(c.Key("lyric-trans"), crisp(iconTranslate), toolGlyph, trans, "歌词翻译").Size(toolButton, toolButton).Clicked() {
 				a.toggleLyricTrans()
 			}
-			if !compact && tr != nil && tr.ProgramID == 0 && (independent || tr.ID > 0) {
+			if !compact && tr != nil && tr.ProgramID == 0 {
 				add := iconButton(c.Key("add-to-playlist"), crisp(iconBarAdd), toolGlyph, muted, "添加到歌单").Size(toolButton, toolButton)
 				if add.Clicked() {
 					a.addToPlaylistMenu(add, tr)

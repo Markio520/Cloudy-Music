@@ -13,11 +13,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // With NM_FRAMES set, saves the heads of the pages that list songs (本地,
-// 下载, 云盘 and a playlist beside them) in both appearances and at two
+// 下载 and a playlist beside them) in both appearances and at two
 // widths, to see that they are one design.
 func TestListHeadFrames(t *testing.T) {
 	dir := os.Getenv("NM_FRAMES")
@@ -49,11 +49,11 @@ func TestListHeadFrames(t *testing.T) {
 		}
 		f.Close()
 	}
-	song := func(id int64, name, artist string, cover int, ms int64) netease.Track {
-		return netease.Track{ID: id, Name: name, Artists: []netease.Artist{{Name: artist}},
-			Album: netease.Album{Name: "专辑 " + strconv.Itoa(cover+1), PicURL: covers[cover]}, Duration: ms}
+	song := func(id int64, name, artist string, cover int, ms int64) model.Track {
+		return model.Track{ID: id, Name: name, Artists: []model.Artist{{Name: artist}},
+			Album: model.Album{Name: "专辑 " + strconv.Itoa(cover+1), PicURL: covers[cover]}, Duration: ms}
 	}
-	songs := []netease.Track{
+	songs := []model.Track{
 		song(1, "晴天", "测试歌手", 0, 269000),
 		song(2, "夜曲", "测试歌手", 1, 226000),
 		song(3, "江南", "另一个歌手", 2, 258000),
@@ -74,7 +74,7 @@ func TestListHeadFrames(t *testing.T) {
 			a.open(route{page: pageLocal})
 		}},
 		{"downloads", func(a *app) {
-			a.settings.DownloadFolder = filepath.Join("C:", "Users", "26065", "Music", "Cloudy Downloads")
+			a.settings.DownloadFolder = t.TempDir()
 			a.dl.loaded = true
 			for i, tr := range songs {
 				a.dl.items = append(a.dl.items, download.Item{Track: tr, Path: filepath.Join("C:", "Music", tr.Name+".mp3"), Size: 8_400_000, At: time.Now().Add(-time.Duration(i) * time.Hour)})
@@ -82,26 +82,12 @@ func TestListHeadFrames(t *testing.T) {
 			next := songs[3]
 			a.dl.queue.running = &next
 			a.dl.queue.done, a.dl.queue.size = 3_100_000, 8_900_000
-			a.dl.queue.waiting = []netease.Track{songs[0]}
+			a.dl.queue.waiting = []model.Track{songs[0]}
 			a.open(route{page: pageDownloads})
 		}},
-		{"cloud", func(a *app) {
-			a.profile = &netease.Profile{UserID: 1, Nickname: "测试用户"}
-			var drive []netease.Track
-			for _, tr := range songs {
-				tr.Privilege = &netease.Privilege{ID: tr.ID, Pl: 320000, Cs: true}
-				drive = append(drive, tr)
-			}
-			a.cloud.drive = &netease.CloudDrive{Songs: drive, Used: 238 << 20, Max: 60 << 30}
-			a.open(route{page: pageCloud})
-		}},
 		{"playlist", func(a *app) {
-			pl := &netease.Playlist{ID: 77, Name: "测试用户喜欢的音乐", SpecialType: 5, PlayCount: 9347, SubscribedCount: 1,
-				CoverURL: covers[0], Tracks: songs, TrackCount: len(songs)}
-			pl.Creator.UserID, pl.Creator.Nickname = 1, "测试用户"
-			a.profile = &netease.Profile{UserID: 1, Nickname: "测试用户"}
-			a.mine = []netease.Playlist{*pl}
-			a.playlists[pl.ID] = pl
+			pl := model.Playlist{ID: 77, Name: "测试歌单", Tracks: songs}
+			a.library.lists = []model.Playlist{pl}
 			a.open(route{page: pagePlaylist, id: pl.ID})
 		}},
 	}

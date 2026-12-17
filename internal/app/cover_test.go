@@ -9,14 +9,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // coverApp is Now Playing showing the second of three songs.
 func coverApp(t *testing.T) (*app, *ui.Tester, ui.Rect) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}})
 	a.pl.Next()
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
@@ -162,9 +162,9 @@ func TestCoverTiltTransitionsOnNowPlayingToggle(t *testing.T) {
 	markArt(a, url, 120)
 	markArt(a, url, 600)
 	a.art.add(coverfile.Sized(url, 600)+"#backdrop", a.art.peek(coverfile.Sized(url, 120)))
-	tr := netease.Track{ID: 1, Name: "NIB", Duration: 180000}
+	tr := model.Track{ID: 1, Name: "NIB", Duration: 180000}
 	tr.Album.PicURL = url
-	a.pl.Cue([]netease.Track{tr})
+	a.pl.Cue([]model.Track{tr})
 	a.nowPlaying = true
 
 	tt := ui.NewTester(a.view, 1100, 760)

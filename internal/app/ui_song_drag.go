@@ -110,7 +110,10 @@ func (a *app) dropSongs(pl *model.Playlist) {
 		}
 		at++
 	}
-	a.moveSongs(pl.ID, d.ids, before)
+	if reorderTracks(pl, d.ids, before) {
+		a.plView.matched = false
+		a.redraw()
+	}
 }
 
 // part is how many rows up or down the song listed at i moves to make room

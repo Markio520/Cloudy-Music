@@ -8,8 +8,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -157,7 +158,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	pl := a.pl
 	tr := pl.Current()
 	w, h := c.Size()
-	art := a.art.get(netease.Sized(tr.Album.PicURL, 600), true)
+	art := a.art.get(coverfile.Sized(tr.Album.PicURL, 600), true)
 	shown := a.npArt
 	tint := ui.RGB(120, 120, 130)
 	if shown != nil && !shown.failed {
@@ -208,14 +209,14 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	})
 }
 
-func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
+func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
 	a.npSpot = flightSpot{radius: 14, track: white.Alpha(0.18), fill: white.Alpha(0.9), smoke: accent.Mix(white, 0.35)}
 	// An episode has what it is about and its captions in place of lyrics;
 	// a song, lyrics in place of those.
 	switch program := !independent && tr.ProgramID != 0; {
-	case independent && (a.npPane == paneWiki || a.npPane == paneWall):
+	case independent && a.npPane == paneWall:
 		a.npPane = a.lyricsPaneChosen()
-	case program && (a.npPane == paneWall || a.npPane == paneWiki || a.npPane == paneAnalysis):
+	case program && (a.npPane == paneWall || a.npPane == paneAnalysis):
 		a.npPane = paneQueue
 	case program && (a.npPane == paneLyrics || a.npPane == paneStage):
 		a.npPane = paneProgram
@@ -225,8 +226,6 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 	case program && a.npPane == paneCaptions && !a.captionsShown():
 		a.npPane = paneProgram
 	case !program && (a.npPane == paneProgram || a.npPane == paneCaptions):
-		a.npPane = a.lyricsPaneChosen()
-	case a.npPane == paneWiki && !wikiShown(tr):
 		a.npPane = a.lyricsPaneChosen()
 	}
 	if a.npPane != paneQueue {
@@ -544,12 +543,10 @@ const (
 
 // npPaneBody fills Now Playing's pane with the one chosen, and says which of
 // the lyrics' tools it has use for.
-func (a *app) npPaneBody(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
+func (a *app) npPaneBody(c *ui.Context, tr *model.Track, h float32) lyricToolSet {
 	switch a.npPane {
 	case paneLyrics:
 		return a.lyricsPane(c, tr, h)
-	case paneWiki:
-		a.wikiPane(c, tr)
 	case paneProgram:
 		a.programPane(c, tr)
 	case paneCaptions:
@@ -562,10 +559,8 @@ func (a *app) npPaneBody(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 
 // npInfo is what plays, under or beside the cover: the title, and the
 // singers under it.
-func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
-	if r := a.pl.Radio(); !independent && r != "" {
-		a.radioChip(c, r)
-	}
+func (a *app) npInfo(c *ui.Context, tr *model.Track, titleSize float32) {
+
 	_, title := a.marqueeLine(c, "np-title", tr.Name, titleSize, 700, -0.3)
 	a.npSpot.title = title.LayoutBounds()
 	// Match fly-title's grayscale glyph coverage so landing on Windows
@@ -587,7 +582,7 @@ func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
 }
 
 // npActions puts the heart and playlist button by what plays.
-func (a *app) npActions(c *ui.Context, tr *netease.Track, size float32) {
+func (a *app) npActions(c *ui.Context, tr *model.Track, size float32) {
 	a.likeButton(c.Key("like"), tr, size, white.Alpha(0.7))
 	a.npAddButton(c, tr, size, white.Alpha(0.7))
 }
@@ -595,7 +590,7 @@ func (a *app) npActions(c *ui.Context, tr *netease.Track, size float32) {
 // npControls are the progress, the times by it, play and the volume, under
 // what plays; calm, all but the progress fold up. It returns the volume's
 // row, which the lyrics' tools go under.
-func (a *app) npControls(c *ui.Context, tr *netease.Track, accent ui.Color, calm float32) ui.Element {
+func (a *app) npControls(c *ui.Context, tr *model.Track, accent ui.Color, calm float32) ui.Element {
 	pl := a.pl
 	var volume ui.Element
 	scrub := a.scrubber(c.Key("np-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 16, accent.Mix(white, 0.35))
@@ -674,7 +669,6 @@ const (
 	paneProgram
 	paneCaptions
 	paneWall
-	paneWiki
 	paneAnalysis
 )
 
@@ -699,9 +693,6 @@ func (a *app) npTabs() []npTab {
 		return tabs
 	}
 	tabs = append(tabs, npTab{paneWall, "选歌"})
-	if wikiShown(a.pl.Current()) {
-		tabs = append(tabs, npTab{paneWiki, "百科"})
-	}
 	return tabs
 }
 
@@ -740,51 +731,16 @@ func (a *app) choosePane(i int) {
 	}
 }
 
-// radioChip says which radio plays, over the title: a click on it, or on
-// its cross, leaves the radio, playing on the song.
-func (a *app) radioChip(c *ui.Context, name string) {
-	icon, exit := iconRadio, "退出私人 FM"
-	switch {
-	case name == heartRadio:
-		icon, exit = iconHeartFill, "退出心动模式"
-	case isRoam(name):
-		exit = "退出风格漫游"
-	}
-	chip := ui.ButtonBase(c.Key("radio-chip")).Gap(5).Padding(3, 6, 3, 8).Margin(0, 0, 4, -8).Radius(999).
-		AlignItems(ui.Center).AlignSelf(ui.Start).FocusRing(false).Label(exit).Tooltip(exit)
-	bg, fg, cross := ui.Transparent, white.Alpha(0.6), float32(0.5)
-	if chip.Hovered() {
-		bg, fg, cross = white.Alpha(0.12), white.Alpha(0.85), 1
-	}
-	chip.Background(chip.AnimateColor("bg", bg, motionHover)).TextColor(fg)
-	chip.Children(func() {
-		ui.Icon(c, icon).Size(12, 12)
-		ui.Text(c, radioLabel(name)).FontSize(11.5).FontWeight(700).LetterSpacing(0.3)
-		ui.Icon(c, iconX).Size(11, 11).Opacity(cross)
-	})
-	if chip.Clicked() {
-		a.exitRadio()
-	}
-}
-
-// qualityTier is the quality a stream plays at, as the badge under the
-// progress names it, and the badge's color: "" for one under lossless, or a
-// lossless one not yet decoded far enough to tell. NetEase serves a better
-// file than its level says: asked for Hi-Res, it answered "lossless" for
-// every song of a listener's cache, a third of them 24-bit or 96 kHz, where
-// its own lossless goes to 48 kHz/16-bit at most; and a FLAC of the
-// listener's own is "lossless" by its name. So the file decides too: past
-// 48 kHz or 16 bits, Hi-Res. 超清母带 only NetEase can say (1.4.1-test.11).
-func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
+// qualityTier uses the decoded sample rate and bit depth to distinguish
+// Hi-Res audio from ordinary lossless streams.
+func qualityTier(st *model.Stream, rate, bits int) (string, ui.Color) {
 	if st == nil {
 		return "", ui.Color{}
 	}
 	switch {
-	case !independent && st.Level == "jymaster":
-		return "超清母带", ui.Hex("#d8b4ff")
 	case st.Level == "hires" || bits == 1:
 		return "Hi-Res", ui.Hex("#ffb86b")
-	case !netease.Lossless(st.Level) || rate <= 0:
+	case !model.Lossless(st.Level) || rate <= 0:
 		return "", ui.Color{}
 	case bits >= 24 || rate > 48000:
 		return "Hi-Res", ui.Hex("#ffb86b")
@@ -792,7 +748,7 @@ func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
 	return "无损", ui.Hex("#f5d58a")
 }
 
-// qualityBadge marks a lossless stream, Hi-Res or 超清母带, as it plays. It
+// qualityBadge marks a lossless or Hi-Res stream, as it plays. It
 // is as tall as the row of times it sits in: taller, its top was cut off
 // as the row folded open again after Now Playing calmed (1.4.1-test.10).
 func (a *app) qualityBadge(c *ui.Context) {
@@ -809,7 +765,7 @@ func (a *app) qualityBadge(c *ui.Context) {
 
 // stageBar is the slim bar along the foot of the stage: what plays, where
 // it is, and the controls.
-func (a *app) stageBar(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, calm float32) {
+func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, calm float32) {
 	a.tickTimes(c)
 	pl := a.pl
 	ui.Column(c).Padding(0, 48, 28, 48).Gap(10).Children(func() {
@@ -859,7 +815,7 @@ func (a *app) paneTab(c *ui.Context, i int, label string) ui.Element {
 
 // lyricsPane shows the lyrics of tr, and reports which of their tools to
 // show with them.
-func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
+func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet {
 	pl := a.pl
 	lines, loaded := a.shownLyrics()
 	if len(lines) == 0 {

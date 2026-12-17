@@ -224,3 +224,22 @@ func (a *app) imagePageBackdrop(page ui.Element) {
 		p.FillGradient(ui.Rect{X: r.X, Y: r.Y + r.H - foot, W: r.W, H: foot}, ui.LinearGradient{Angle: 180, From: bg.Alpha(0), To: bg.Alpha(0.4)}, 0)
 	})
 }
+
+func meanColor(img image.Image) ui.Color {
+	b := img.Bounds()
+	if b.Empty() {
+		return ui.Transparent
+	}
+	var r, g, bl, al, n uint64
+	for y := range 32 {
+		for x := range 32 {
+			cr, cg, cb, ca := img.At(b.Min.X+(2*x+1)*b.Dx()/64, b.Min.Y+(2*y+1)*b.Dy()/64).RGBA()
+			r, g, bl, al, n = r+uint64(cr), g+uint64(cg), bl+uint64(cb), al+uint64(ca), n+1
+		}
+	}
+	if al == 0 {
+		return ui.Transparent
+	}
+	un := func(v uint64) uint8 { return uint8(min(255, v*255/al)) }
+	return ui.RGBA(un(r), un(g), un(bl), float32(al)/float32(0xffff*n))
+}

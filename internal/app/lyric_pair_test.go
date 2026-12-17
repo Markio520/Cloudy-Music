@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Under the line sung, the analysis and the mini window show what 原文下方
@@ -17,8 +17,8 @@ import (
 func TestLyricPairFollowsUnder(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 7, Name: "宝船", Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := model.Track{ID: 7, Name: "宝船", Duration: 200000}
+	a.pl.Cue([]model.Track{tr})
 	a.pl.SetLyrics([]lyrics.Line{
 		{At: 0, Text: "風が吹いた", Translation: "风吹过", Roman: "kaze ga fuita"},
 		{At: 5 * time.Second, Text: ""},
@@ -60,7 +60,7 @@ func TestLyricPairFollowsUnder(t *testing.T) {
 func TestAnalysisLyricsPureMusic(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Duration: 200000}})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(func(c *ui.Context) { a.anLyrics(c, 1) }, 900, 200)
 	tt.Frame()

@@ -81,10 +81,9 @@ func automationSocket() (string, error) {
 	if p := os.Getenv("CLOUDY_AUTOMATION_SOCKET"); p != "" {
 		return p, nil
 	}
-	if independent {
-		return filepath.Join(os.TempDir(), "cloudy-music.sock"), nil
-	}
-	return filepath.Join(os.TempDir(), "cloudy-automation.sock"), nil
+
+	return filepath.Join(os.TempDir(), "cloudy-music.sock"), nil
+
 }
 
 // automationServer is the socket tools operate the app through.

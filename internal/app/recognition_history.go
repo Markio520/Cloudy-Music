@@ -123,7 +123,6 @@ func (a *app) recognizedList(c *ui.Context, ink paneInk) {
 		tracks[i] = songs[i].Track
 	}
 	// What was kept may have become playable since, or not.
-	a.knownPrivileges(tracks)
 	ui.Scroll(c.Key("records")).MaxHeight(max(a.winHeight(c)-300, 150)).Padding(4, 28, 4, 28).Gap(8).Children(func() {
 		for i := range tracks {
 			when := relativeTime(time.UnixMilli(songs[i].At), c.Now())

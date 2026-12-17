@@ -9,7 +9,7 @@ import (
 
 // The order mode of the listener's own playlist, from its three dots: its
 // rows are there to be dragged, a press on one chooses it rather than plays
-// it, and those chosen are dragged together. Each move is kept as it is made;
+// it, and those chosen are dragged together. Each move updates the list;
 // 完成 or Escape only leaves.
 
 // startOrder enters the order mode of pl, its songs in view.
@@ -76,7 +76,7 @@ func (a *app) orderBar(c *ui.Context, pl *model.Playlist, foreground float32) {
 	bar := a.floatBar(c.Key("order-bar")).Opacity(foreground)
 	bar.Children(func() {
 		ui.Icon(c, iconReorder).Size(16, 16).Shrink(0).TextColor(pal.accent)
-		words := "拖动歌曲调整顺序，松手即保存"
+		words := "拖动歌曲调整顺序"
 		if n > 0 {
 			words = "拖动其中一首，选中的会一起移动"
 		}

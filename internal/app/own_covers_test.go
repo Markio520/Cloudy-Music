@@ -10,7 +10,6 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 func testPNG(t *testing.T) []byte {
@@ -29,7 +28,7 @@ func TestOwnCoverForSong(t *testing.T) {
 	song := filepath.Join(dir, "music", "a.mp3")
 	os.MkdirAll(filepath.Dir(song), 0o700)
 	os.WriteFile(song, []byte("audio"), 0o644)
-	a.dl.items = []download.Item{{Path: song, Track: netease.Track{ID: -1, Name: "A", Album: netease.Album{PicURL: "C:/embedded.jpg"}}}}
+	a.dl.items = []download.Item{{Path: song, Track: model.Track{ID: -1, Name: "A", Album: model.Album{PicURL: "C:/embedded.jpg"}}}}
 	key := ownSongKey(song)
 	if err := a.setOwnCover(key, song, testPNG(t), ".png"); err != nil {
 		t.Fatal(err)
@@ -42,7 +41,7 @@ func TestOwnCoverForSong(t *testing.T) {
 		t.Fatal("the song's file was written to")
 	}
 	// Read again from the folder, it shows the listener's still.
-	a.dl.items = []download.Item{{Path: song, Track: netease.Track{ID: -1, Album: netease.Album{PicURL: "C:/embedded.jpg"}}}}
+	a.dl.items = []download.Item{{Path: song, Track: model.Track{ID: -1, Album: model.Album{PicURL: "C:/embedded.jpg"}}}}
 	a.ownCovers = ownCovers{}
 	a.noteDownloads()
 	if a.dl.items[0].Track.Album.PicURL != own {
@@ -67,7 +66,7 @@ func TestOwnCoverForPlaylist(t *testing.T) {
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	a.useOwnCovers()
 	defer func() { model.PlaylistCover = nil }()
-	pl := &netease.Playlist{ID: 42, CoverURL: "https://p1.music.126.net/x.jpg"}
+	pl := &model.Playlist{ID: 42, CoverURL: "https://art.example/x.jpg"}
 	if err := a.setOwnCover(ownPlaylistKey(42), "", testPNG(t), ".png"); err != nil {
 		t.Fatal(err)
 	}

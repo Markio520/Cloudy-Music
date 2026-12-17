@@ -18,9 +18,6 @@ type Tags struct {
 	Title, Artist, Album string
 	Lyrics               string // as LRC
 	Cover                []byte // JPEG or PNG
-	// ID is the NetEase song the file is, so that it is known again
-	// without the index.
-	ID int64
 	// Track and Disc are where the song sits in its album: its number,
 	// and the disc's; 0 where unknown, and then not written.
 	Track, Disc int
@@ -164,10 +161,6 @@ func tagMP3(src []byte, t Tags) []byte {
 	if t.Disc > 0 {
 		text("TPOS", strconv.Itoa(t.Disc))
 	}
-	if t.ID > 0 {
-		// Latin-1, the description, the value.
-		frame(&frames, "TXXX", []byte("\x00NETEASE_ID\x00"+strconv.FormatInt(t.ID, 10)))
-	}
 	if t.Lyrics != "" {
 		// Encoding, language, an empty description, the text.
 		body := append([]byte{1}, "XXX"...)
@@ -270,9 +263,6 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 		add("DISCNUMBER", strconv.Itoa(t.Disc))
 	}
 	add("LYRICS", t.Lyrics)
-	if t.ID > 0 {
-		add("NETEASE_ID", strconv.FormatInt(t.ID, 10))
-	}
 	binary.Write(&comments, binary.LittleEndian, uint32(len(fields)))
 	for _, f := range fields {
 		binary.Write(&comments, binary.LittleEndian, uint32(len(f)))

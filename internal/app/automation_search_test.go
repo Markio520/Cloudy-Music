@@ -4,11 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func TestAutomationSearchArgs(t *testing.T) {
@@ -40,55 +39,12 @@ func TestAutomationSearchArgs(t *testing.T) {
 	}
 }
 
-func TestAutomationBoolArg(t *testing.T) {
-	if automationBoolArg(nil, "shuffle") {
-		t.Fatal("nil args should be false")
-	}
-	if !automationBoolArg(map[string]any{"shuffle": true}, "shuffle") {
-		t.Fatal("expected true")
-	}
-	if automationBoolArg(map[string]any{"shuffle": "yes"}, "shuffle") {
-		t.Fatal("non-bool should be false")
-	}
-}
-
-// An exact name wins over names that only hold the query; several of
-// either come back together, for the caller to refuse rather than guess.
-func TestMatchUserPlaylists(t *testing.T) {
-	lists := []netease.Playlist{
-		{ID: 1, Name: "我的最爱歌单"},
-		{ID: 2, Name: "最爱"},
-		{ID: 3, Name: "跑步歌单"},
-		{ID: 4, Name: "Chill"},
-	}
-	ids := func(pls []netease.Playlist) (out []int64) {
-		for _, pl := range pls {
-			out = append(out, pl.ID)
-		}
-		return out
-	}
-	for _, c := range []struct {
-		query string
-		want  []int64
-	}{
-		{"最爱", []int64{2}},
-		{"chill", []int64{4}},
-		{"跑步", []int64{3}},
-		{"歌单", []int64{1, 3}},
-		{"不存在", nil},
-	} {
-		if got := ids(matchUserPlaylists(lists, c.query)); !slices.Equal(got, c.want) {
-			t.Errorf("matchUserPlaylists(%q) = %v, want %v", c.query, got, c.want)
-		}
-	}
-}
-
 func TestDescribeAutomationTrack(t *testing.T) {
-	got := describeAutomationTrack(netease.Track{
+	got := describeAutomationTrack(model.Track{
 		ID:       42,
 		Name:     "Song",
 		Duration: 180000,
-		Artists:  []netease.Artist{{Name: "A"}, {Name: "B"}},
+		Artists:  []model.Artist{{Name: "A"}, {Name: "B"}},
 	})
 	if got.ID != 42 || got.Name != "Song" || got.Artist != "A / B" || got.Duration != 180000 || got.Local {
 		t.Fatalf("unexpected track description: %+v", got)
@@ -97,9 +53,6 @@ func TestDescribeAutomationTrack(t *testing.T) {
 
 // A configured source may return fuzzy matches before the exact ID, even for play_song.
 func TestAutomationIndependentLookup(t *testing.T) {
-	old := independent
-	independent = true
-	defer func() { independent = old }()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/resolve":
@@ -146,8 +99,5 @@ func TestAutomationActionDescriptions(t *testing.T) {
 	}
 	if !strings.Contains(byName["play_song"], "listening history") {
 		t.Fatalf("play_song description missing listening history: %q", byName["play_song"])
-	}
-	if !strings.Contains(byName["play_playlist"], "replaces its queue") || !strings.Contains(byName["play_playlist"], "listening history") {
-		t.Fatalf("play_playlist description missing queue/history note: %q", byName["play_playlist"])
 	}
 }

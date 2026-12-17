@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // skeletonScenes are the views that load, as they show while they do.
@@ -17,22 +17,11 @@ var skeletonScenes = []struct {
 	name string
 	set  func(a *app)
 }{
-	{"home", func(a *app) {}},
-	{"charts", func(a *app) { a.route = route{page: pageCharts} }},
-	{"daily", func(a *app) { a.route = route{page: pageDaily} }},
-	{"playlist", func(a *app) {
-		a.route = route{page: pagePlaylist, id: 7}
-		a.loadingPl[7] = true
-	}},
+	{"home", func(a *app) { a.catalog.listing.cancel = func() {} }},
 	{"search", func(a *app) {
-		a.route = route{page: pageSearch, query: "春日影", kind: netease.SearchSongs}
-		a.searches[a.route] = &searchData{page: paged{loading: true}}
+		a.route = route{page: pageSearch, query: "春日影"}
+		a.catalog.searching.cancel = func() {}
 	}},
-	{"artists", func(a *app) {
-		a.route = route{page: pageSearch, query: "春日影", kind: netease.SearchArtists}
-		a.searches[a.route] = &searchData{page: paged{loading: true}}
-	}},
-	{"login", func(a *app) { a.login = loginState{open: true} }},
 	{"lyrics", func(a *app) { a.nowPlaying, a.npPane = true, paneLyrics }},
 	{"stage", func(a *app) { a.nowPlaying, a.npPane = true, paneStage }},
 }
@@ -40,8 +29,7 @@ var skeletonScenes = []struct {
 func skeletonApp(set func(a *app)) *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.homeLoading = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "春日影"}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "春日影"}})
 	set(a)
 	return a
 }

@@ -12,7 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -21,9 +21,9 @@ func playerBarLayoutApp() *app {
 	a.settings = defaultSettings()
 	a.dl.loaded = true
 	a.route = route{page: pageRecent}
-	song := netease.Track{ID: 7, Name: "Only Love", Artists: []netease.Artist{{Name: "Ben Howard"}},
-		Album: netease.Album{PicURL: "bar-cover"}, Duration: 249000}
-	a.pl.Cue([]netease.Track{song})
+	song := model.Track{ID: 7, Name: "Only Love", Artists: []model.Artist{{Name: "Ben Howard"}},
+		Album: model.Album{PicURL: "bar-cover"}, Duration: 249000}
+	a.pl.Cue([]model.Track{song})
 	a.pl.Seek(84 * time.Second)
 	a.pl.SetLyrics(nil)
 	a.art.add("bar-cover", &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
@@ -66,8 +66,8 @@ func TestPlayerBarKeepsReadableCredits(t *testing.T) {
 			// Use a title and credits that cannot fit without truncation.
 			tr := *a.pl.Current()
 			tr.Name = strings.Repeat("那些你很冒险的梦 ", 5)
-			tr.Artists = []netease.Artist{{Name: strings.Repeat("林俊杰 JJ Lin ", 4)}}
-			a.pl.Cue([]netease.Track{tr})
+			tr.Artists = []model.Artist{{Name: strings.Repeat("林俊杰 JJ Lin ", 4)}}
+			a.pl.Cue([]model.Track{tr})
 			tt := playerBarTester(a, tc.width)
 			info := barElement(t, tt, "打开正在播放")
 			cover := barElement(t, tt, "播放栏封面")
@@ -118,8 +118,7 @@ func TestPlayerBarCentered(t *testing.T) {
 // The compact menu retains mode selection and playlist actions.
 func TestPlayerBarCompactActions(t *testing.T) {
 	a := playerBarLayoutApp()
-	a.profile = &netease.Profile{UserID: 1}
-	a.mine = []netease.Playlist{{ID: 42, Name: "收藏测试"}}
+	a.library.lists = []model.Playlist{{ID: 42, Name: "收藏测试"}}
 	tt := playerBarTester(a, 880)
 	if err := tt.Click("歌曲详情"); err != nil {
 		t.Fatal(err)
@@ -136,17 +135,11 @@ func TestPlayerBarCompactActions(t *testing.T) {
 	if err := tt.Click("歌曲详情"); err != nil {
 		t.Fatal(err)
 	}
-	// With 再听一遍 the menu is taller than the window has room for: it
-	// scrolls to 添加到歌单, at its foot.
 	tt.Frame()
-	if r, ok := tt.Find("复制链接"); ok {
-		tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 600)
-		tt.Frame()
-	}
 	if err := chooseItem(tt, "添加到歌单", "新建歌单…"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.naming.open || a.naming.add == nil || a.naming.add.ID != 7 {
+	if !a.library.edit.open || len(a.library.edit.command.tracks) != 1 || a.library.edit.command.tracks[0].ID != 7 {
 		t.Fatal("playlist action lost the current song")
 	}
 }

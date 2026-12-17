@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The arc keeps the sung line in the middle of the window and tilted rows still seek after reflow.
@@ -21,7 +21,7 @@ func TestLyricPerspectiveSeeksAfterReflow(t *testing.T) {
 	// Left still it would calm, and a click would only wake it.
 	a.settings.NpCalm = false
 	a.nowPlaying = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "x", Duration: 60000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "x", Duration: 60000}})
 	a.pl.SetLyrics(lyrics.Build("[00:00]第一句歌词\n[00:05]第二句歌词\n[00:10]最后一句歌词", "[00:10]翻译", ""))
 	tt := ui.NewTester(a.view, 1100, 760)
 	tt.SetScale(0.25) // Geometry and input stay in DIPs; render fewer pixels.

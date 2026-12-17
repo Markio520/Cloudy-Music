@@ -39,105 +39,6 @@ func (a *app) sectionLarge(c *ui.Context, title string) ui.Element {
 	return ui.Text(c, title).FontSize(24).FontWeight(700).LetterSpacing(-0.4).Margin(38, 0, 16, 0)
 }
 
-func (a *app) homePage(c *ui.Context) {
-	loading := len(a.featured) == 0 && len(a.charts) == 0
-	if loading && !a.homeLoading {
-		a.centered(c, a.homeErr, a.loadHome)
-		return
-	}
-	now := c.Now()
-	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("home")).TrackScroll(&a.pageScroll).Grow(1).Padding(top+pageGap, pagePad, bottom+48, pagePad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
-		a.startMark(c)
-		defer a.endMark(c)
-		hello := greeting(now)
-		if a.profile != nil {
-			hello += "，" + a.profile.Nickname
-		}
-		a.heading(c, hello, fmt.Sprintf("%d月%d日 %s", now.Month(), now.Day(), weekday(now)))
-		if loading {
-			a.homeSkeleton(c, a.pageShimmer(c))
-			return
-		}
-		a.homeDeck(c, now)
-		// The sections, in the order the listener chose, those hidden
-		// left out (#228).
-		for _, id := range a.settings.homeOrder() {
-			if !a.settings.homeOn(id) {
-				continue
-			}
-			switch id {
-			case "daily":
-				if len(a.recPlaylists) > 0 {
-					a.recommendedGrid(c)
-				}
-			case "radar":
-				a.radarSection(c)
-			case "charts":
-				a.section(c, "官方榜单")
-				official := a.charts[:min(4, len(a.charts))]
-				cols := min(4, max(2, a.columns(c, 260)))
-				ui.Grid(c.Key("home-charts")).Columns(cols).Gap(20).Children(func() {
-					for i := range official {
-						a.chartCard(c.Key(official[i].ID), &official[i])
-					}
-				})
-			case "playlists":
-				a.recommendedPlaylists(c)
-			}
-		}
-	})
-}
-
-func weekday(t time.Time) string {
-	return [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[t.Weekday()]
-}
-
-func (a *app) chartsPage(c *ui.Context) {
-	loading := len(a.charts) == 0
-	if loading && !a.homeLoading {
-		a.centered(c, a.homeErr, a.loadHome)
-		return
-	}
-	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("charts")).TrackScroll(&a.pageScroll).Grow(1).Padding(top+pageGap, pagePad, bottom+48, pagePad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
-		a.startMark(c)
-		defer a.endMark(c)
-		a.heading(c, "排行榜", "每日更新")
-		if loading {
-			s := a.pageShimmer(c)
-			a.chartCardsSkeleton(c, s)
-			a.section(c, "全部榜单")
-			a.playlistCardsSkeleton(c, s, a.columns(c, 150)*2, 150, true)
-			return
-		}
-		official := a.charts[:min(4, len(a.charts))]
-		cols := min(4, max(2, a.columns(c, 260)))
-		ui.Grid(c).Columns(cols).Gap(20).Children(func() {
-			for i := range official {
-				a.chartCard(c.Key(official[i].ID), &official[i])
-			}
-		})
-		if len(a.charts) > 4 {
-			a.section(c, "全部榜单")
-			rest := a.charts[4:]
-			ui.Grid(c).Columns(a.columns(c, 150)).GapX(20).GapY(28).Children(func() {
-				for i := range rest {
-					a.playlistCard(c.Key(rest[i].ID), &rest[i])
-				}
-			})
-		}
-	})
-}
-
-// playlistCard is a square cover with the playlist's name below: it lifts
-// under the pointer, where a play button shows on it.
-func (a *app) playlistCard(c *ui.Context, pl *model.Playlist) {
-	if a.coverCard(c, pl.Name, pl.Cover(), pl.PlayCount, pl.UpdateFreq, func() { a.loadPlaylist(pl.ID, true) }) {
-		a.open(route{page: pagePlaylist, id: pl.ID})
-	}
-}
-
 // coverCard is a playlist's card: its cover, with how many
 // times it was played on it, over its name and a line under that. The
 // button on the cover calls play; it reports whether the rest was clicked.
@@ -242,160 +143,6 @@ func (a *app) coverPlay(c *ui.Context, shown bool, size float32, label string, r
 	return b
 }
 
-// chartCard shows a chart with its top three songs beside its cover.
-func (a *app) chartCard(c *ui.Context, pl *model.Playlist) {
-	p := a.pal
-	card := ui.ButtonBase(c).Gap(14).Padding(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(pl.Name)
-	hovered := card.Hovered()
-	bg := p.hover
-	if hovered {
-		bg = p.press
-	}
-	card.Background(card.AnimateColor("bg", bg, motionHover))
-	a.cardIn(card, 0.98)
-	var artAt ui.Rect
-	card.Children(func() {
-		art := ui.Box(c).Size(84, 84).Radius(8).Shadow(0, 3, 10, -2, p.cardShade)
-		artAt = art.Bounds()
-		a.landBack(c, art, pl.Cover())
-		art.Children(func() { a.coverFill(c, pl.Cover(), 200, 8) })
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(5).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Baseline).Children(func() {
-				ui.Text(c, pl.Name).FontSize(14).FontWeight(700).SingleLine()
-				ui.Text(c, pl.UpdateFreq).FontSize(11).TextColor(p.faint).SingleLine()
-			})
-			for i, line := range pl.Preview {
-				ui.Row(c).Gap(7).Children(func() {
-					ui.Textf(c, "%d", i+1).FontSize(12).FontWeight(700).Width(10).FontFeatures("tnum").TextColor(p.muted)
-					ui.RichText(c,
-						ui.Span{Text: line.First, Weight: 500},
-						ui.Span{Text: "  " + line.Second, Color: p.muted},
-					).FontSize(12).SingleLine().Shrink(1).MinWidth(0)
-				})
-			}
-		})
-	})
-	if card.Clicked() {
-		a.flyFrom(c, pl.Cover(), artAt, 8)
-		a.open(route{page: pagePlaylist, id: pl.ID})
-	}
-}
-
-func (a *app) playlistPage(c *ui.Context) {
-	id := a.route.id
-	pl := a.playlists[id]
-	if pl == nil {
-		if !a.loadingPl[id] {
-			a.centered(c, a.plErr[id], func() { a.loadPlaylist(id, false) })
-			return
-		}
-		s := a.pageShimmer(c)
-		a.trackSkeleton(c, s, true, func(c *ui.Context) { a.playlistHeaderSkeleton(c, s) })
-		return
-	}
-	a.toolRows(c, pl.Tracks, true, func(c *ui.Context) { a.playlistHeader(c, pl) })
-}
-
-func (a *app) playlistHeader(c *ui.Context, pl *model.Playlist) {
-	p := a.pal
-	head := ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 26, 0)
-	head.Children(func() {
-		a.headCover(c, pl.Cover())
-		info := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8)
-		a.loadedIn(info, 0)
-		info.Children(func() {
-			kind := "歌单"
-			if pl.UpdateFreq != "" {
-				kind = "榜单 · " + pl.UpdateFreq
-			}
-			ui.Text(c, kind).FontSize(12).FontWeight(600).TextColor(p.accent)
-			ui.Text(c, pl.Name).FontSize(30).FontWeight(800).LetterSpacing(-0.6).MaxLines(2).LineHeight(1.2)
-			var meta []string
-			if pl.Creator.Nickname != "" {
-				meta = append(meta, pl.Creator.Nickname)
-			}
-			if pl.PlayCount > 0 {
-				meta = append(meta, plays(pl.PlayCount)+" 次播放")
-			}
-			if !a.savable(pl) && pl.SubscribedCount > 0 {
-				meta = append(meta, savedBy(pl.SubscribedCount))
-			}
-			ui.Text(c, strings.Join(meta, " · ")).FontSize(13).TextColor(p.muted)
-			a.introLine(c, "歌单简介", pl.Description, 0)
-			if a.batchActive(pl.ID) {
-				hint := "选择歌曲，完成后在下方选择下载、喜欢、下一首播放或加入队列"
-				if pl.SpecialType == 5 {
-					hint = "选择歌曲，完成后在下方选择下载、取消喜欢或加入队列"
-				}
-				if a.batch.order {
-					hint = "按住歌曲拖到想要的位置；先点选几首，可以一起拖"
-				}
-				ui.Text(c, hint).FontSize(12.5).TextColor(p.muted).Margin(10, 0, 0, 0)
-			} else {
-				// Beside the drawer, or in a narrow window, the buttons
-				// that do without their words do.
-				tight := playlistTight(a.pageWidth(c))
-				buttons, fit := a.headRow(c, a.pageWidth(c), tight)
-				a.loadedIn(buttons, 2)
-				buttons.Children(func() {
-					// Left midway, it goes on from there (#145).
-					if i, at, ok := a.resumeAt(pl); ok {
-						b := pillButton(c.Key("play"), iconPlay, "继续播放", p.accent, p.onAccent).
-							Tooltip("从「" + pl.Tracks[i].Name + "」继续")
-						if b.Clicked() {
-							a.resumeList(pl, i, at)
-						}
-					} else if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
-						a.playList(pl.Tracks, false)
-					}
-					if a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", !tight).Clicked() {
-						a.playList(pl.Tracks, true)
-					}
-					if a.savable(pl) && a.savePill(c, a.isSaved(pl), pl.SubscribedCount, fit).Clicked() {
-						a.toggleSaved(*pl)
-					}
-					switch {
-					case pl.SpecialType != 5:
-					case a.pl.Radio() == heartRadio:
-						if a.wordPill(c.Key("heart"), iconX, "退出心动模式", !tight).Clicked() {
-							a.exitRadio()
-						}
-					default:
-						label := "心动模式"
-						if a.radioStarting == heartRadio {
-							label = "正在开启…"
-						}
-						if a.wordPill(c.Key("heart"), iconHeartFill, label, !tight).Clicked() {
-							a.startHeartMode()
-						}
-					}
-					if pl.Privacy != privatePlaylist {
-						// Nobody else can open a private one's link.
-						a.sharePill(c, "歌单", pl.Name, pl.URL(), pl.ShareCount, fit)
-					}
-					// One ⋯, with what the listener can do to the playlist and
-					// what there is to know of it, rather than two side by side.
-					// The listener's own playlists have them too: they were
-					// left with renaming and deleting alone.
-					mine := a.editable(pl.ID)
-					details := a.savable(pl) || pl.SpecialType == 5 || mine != nil
-					if details {
-						label := "歌单详情"
-						if mine != nil {
-							label = "更多"
-						}
-						more := iconButton(c.Key("more"), iconMore, 18, p.muted, label)
-						if more.Clicked() {
-							a.menuBelow(more, false, a.playlistDetailsMenu(pl), a.playlistDetailsHead(pl))
-						}
-					}
-				})
-			}
-		})
-		a.coverStack(c, pl)
-	})
-}
-
 // trackRows lists tracks under a header, which scrolls with them; a click
 // plays the list from the track clicked.
 func (a *app) trackRows(c *ui.Context, tracks []model.Track, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
@@ -428,8 +175,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 	if a.route.page == pagePlaylist {
 		pid = a.route.id
 	}
-	// An album's page has no column of the album its songs are on.
-	wide := a.pageWidth(c) > 820 && a.route.page != pageAlbum
+	wide := a.pageWidth(c) > 820
 	top, bottom := a.insets(c)
 	listBottom := bottom
 	if batch {
@@ -455,7 +201,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 	}
 	// Stable song identities let a row carry its animation to a new slot.
 	// Keep the viewport offset while neighboring rows close a removed gap.
-	likedRows := !grid && a.route.page == pagePlaylist && a.isLikedPlaylist(a.route.id)
+	likedRows := !grid && a.route.page == pagePlaylist && a.route.id == likedCollection
 	// Songs of their own playlist are dragged to where they should be.
 	own := a.orderable(tracks)
 	if grid || len(groups) > 0 {
@@ -533,15 +279,12 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				if a.route.page == pageSearch && a.isSearchOriginal(tr) {
 					originalBadge(c, p.muted)
 				}
-				if !tr.Playable() {
-					ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(p.accent).Padding(0, 4).Radius(3).Border(1, p.accent.Alpha(0.6))
-				}
 				if batch {
 					ui.Text(c, tr.ArtistNames()).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 				} else {
 					a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
 				}
-				if independent && len(tr.Candidates) > 0 {
+				if len(tr.Candidates) > 0 {
 					candidate := tr.Candidates[0]
 					for _, v := range tr.Candidates {
 						if v.SourceID == tr.PinnedSource {
@@ -579,16 +322,10 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				album.Transition(ui.ElementTransition{Animation: &motionFade, Colors: true, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
 			}
 			album.Children(func() {
-				if batch || tr.Album.ID == 0 {
-					ui.Text(c, tr.Album.Name)
-				} else {
-					a.link(c.Key("album"), tr.Album.Name, shade, p.text, route{page: pageAlbum, id: tr.Album.ID})
-				}
+				ui.Text(c, tr.Album.Name)
 			})
 		}
 		// A liked song's heart shows; the others' as the pointer is on them.
-		// A downloaded song, NetEase's still, has one too (1.3.10); a
-		// file NetEase knows nothing of keeps the room, its row in line.
 		if !batch {
 			ui.Box(c).Size(32, 32).Center().Children(func() {
 				if !heartless(tr) && (a.isLiked(tr) || hovered) {
@@ -700,7 +437,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			case tr.Playable():
 				a.playPicked(a.queueShown(tracks, i))
 			default:
-				// Grey, as it came: it may play now, a membership renewed.
+				// An unavailable track may have become playable.
 				search := a.route.page == pageSearch
 				queue, at := a.queueShown(tracks, i)
 				a.playGrey(tracks, i, func() {

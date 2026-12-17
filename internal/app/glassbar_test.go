@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The bar of glass is on by default, for settings kept before it was there,
@@ -43,7 +43,7 @@ func TestLiquidGlassOffIsKept(t *testing.T) {
 func TestGlassBarOpensNowPlaying(t *testing.T) {
 	a := newTestApp()
 	a.settings.LiquidGlass = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "Echo of You"}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "Echo of You"}})
 	tt := ui.NewTester(a.view, 1100, 700)
 	tt.Frame()
 	if err := tt.Click("打开正在播放"); err != nil {
@@ -59,7 +59,7 @@ func TestGlassBarOpensNowPlaying(t *testing.T) {
 func TestGlassBarIdle(t *testing.T) {
 	a := newTestApp()
 	a.settings.LiquidGlass = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "Echo of You", Duration: 125000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "Echo of You", Duration: 125000}})
 	tt := ui.NewTester(a.view, 1100, 700)
 	tt.Frame()
 	tt.Advance(2 * time.Second)
@@ -79,8 +79,8 @@ func TestGlassBarFrames(t *testing.T) {
 		a := newTestApp()
 		a.settings.LiquidGlass = true
 		a.settings.Smoke = true
-		tr := netease.Track{ID: 1, Name: "Echo of You", Duration: 125000}
-		a.pl.Cue([]netease.Track{tr})
+		tr := model.Track{ID: 1, Name: "Echo of You", Duration: 125000}
+		a.pl.Cue([]model.Track{tr})
 		a.pl.Seek(25 * time.Second)
 		tt := ui.NewTester(a.view, 1180, 700)
 		tt.SetDark(dark)
@@ -108,12 +108,12 @@ func TestBarGlassCompiles(t *testing.T) {
 func TestSidebarSelectionKeepsTextAboveGlass(t *testing.T) {
 	a := newTestApp()
 	a.settings.GlobalGlass = true
-	lists := []netease.Playlist{{ID: 7, Name: "收藏的歌曲"}}
+	lists := []model.Playlist{{ID: 7, Name: "收藏的歌曲"}}
 	a.route = route{page: pagePlaylist, id: lists[0].ID}
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		c.Root().Background(a.pal.bg)
-		ui.Column(c).Fill().Children(func() { a.playlistRows(c, lists, true) })
+		ui.Column(c).Fill().Children(func() { a.navItem(c, iconNote, lists[0].Name, a.route) })
 	}, 220, 80)
 	tt.SetDark(true)
 	tt.Frame()
@@ -136,7 +136,7 @@ func TestGlobalGlassWindowCoverage(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.SidebarGlass, a.settings.MainGlass = false, false
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "Echo of You", Duration: 125000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "Echo of You", Duration: 125000}})
 	tt := ui.NewTester(a.view, 1100, 700)
 	tt.SetDark(true)
 	tt.SetVibrancy(true)
@@ -192,9 +192,9 @@ func TestGlassBackgroundOffIsKept(t *testing.T) {
 func TestGlassBackgroundRests(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 1, Duration: 120000}
+	tr := model.Track{ID: 1, Duration: 120000}
 	tr.Album.PicURL = "cached-cover"
-	a.pl.Cue([]netease.Track{tr})
+	a.pl.Cue([]model.Track{tr})
 	a.art.art[coverfile.Sized(tr.Album.PicURL, 600)+"#backdrop"] = &artwork{
 		backdrop: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 16))),
 		tint:     ui.RGB(90, 120, 210),

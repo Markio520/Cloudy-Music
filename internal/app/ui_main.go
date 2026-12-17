@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // sidebarWidth is the sidebar's width until the listener drags its edge.
@@ -17,12 +17,6 @@ const sidebarWidth = 232
 func (a *app) view(c *ui.Context) {
 	a.mk.frame++
 	a.mk.cards = 0
-	// Poll quietly while the real window is open. Testers do not start
-	// background account requests just by drawing a frame.
-	if a.win != nil && a.profile != nil {
-		a.pollPersonal(c.Now())
-		c.After(30 * time.Second)
-	}
 	// The desktop asking for opaque surfaces makes the app's own glass solid.
 	a.settings.opaque = a.sysOpaque && !a.settings.IgnoreSystemTransparency
 	t := *c.Theme()
@@ -145,47 +139,37 @@ func (a *app) view(c *ui.Context) {
 		a.syncAppIcon(c.Theme().Dark)
 	})
 	a.dialogsUp = 0 // counted as they are built, for the keys after (seekKeys)
-	// Under the dialogs its songs' menus open.
+
 	if !independent {
 		a.songRecognitionDialog(c)
-		a.loginDialog(c)
-		a.playlistNameDialog(c)
-		a.stylePickerDialog(c)
-		a.deletePlaylistDialog(c)
-		a.downloadDeleteDialog(c)
-		a.downloadConfirmDialog(c)
-		a.cloudDeleteDialog(c)
 	}
 	a.settingsPanel(c)
-	if independent {
-		a.sourceDialog(c)
-		a.libraryDialog(c)
-	}
+	a.automixDownloadDialog(c)
+	a.lyricDownloadDialog(c)
+	a.downloadQueueDialog(c)
+	a.downloadConfirmDialog(c)
+	a.removeBatchDialog(c)
+	a.downloadDeleteDialog(c)
+
+	a.sourceDialog(c)
+	a.libraryDialog(c)
+
 	a.globalGlassDialog(c)
-	if !independent {
-		a.automixDownloadDialog(c)
-		a.signOutDialog(c)
-		a.introDialog(c)
-	}
+
 	a.accentDialog(c)
 	a.updateDialog(c)
 	a.whatsNewDialog(c)
 	a.shortcutRecording(c)
 	a.fontPickerDialog(c)
 	a.effectsDialog(c)
-	if !independent {
-		a.lyricDownloadDialog(c)
-	}
+
 	a.menuOverlay(c)
-	if !independent {
-		a.downloadQueueDialog(c)
-		a.uploadQueueDialog(c)
-	}
+
 	a.paneToasts(c)
 	// A retained Handle may stay focused after its input is omitted. Check
 	// this build, after the page and foreground panels have bound their inputs.
-	editing := independent && (a.sources.open || a.library.edit.open)
-	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.mineView.box, a.settingsView.searchBox, a.wallState.find.box} {
+	editing := (a.sources.open || a.library.edit.open)
+	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.settingsView.searchBox, a.wallState.find.box} {
 		if c.Focused(field) && c.Resolve(field).Valid() {
 			editing = true
 		}
@@ -327,7 +311,7 @@ func (g *pageGlass) to(art *artwork) {
 }
 
 func (a *app) shortcuts(c *ui.Context) {
-	if independent && (a.sources.open || a.library.edit.open) {
+	if a.sources.open || a.library.edit.open {
 		c.OnShortcut(0, ui.KeyEscape, func() {
 			if a.sources.open {
 				if !a.sources.saving {
@@ -385,7 +369,7 @@ func (a *app) shortcuts(c *ui.Context) {
 // go opens a page, remembering the one before for the back button, and
 // closes Now Playing over it, though it is the page open.
 func (a *app) open(r route) {
-	if independent && !independentPage(r.page) {
+	if !independentPage(r.page) {
 		return
 	}
 	a.nowPlaying = false
@@ -425,57 +409,19 @@ func (a *app) show(r route) {
 	if r.page == pageSearch {
 		a.query, a.searched = r.query, r
 	}
-	a.seePage(r)
 	a.load(r)
+	a.trimPageThumbs()
 	// Pages shown long ago go, and once browsing stops a while, the
 	// memory the pages left took.
-	a.trimPageCaches()
 	a.releaseAfter(pageDelay, eventWorth)
 }
 
 // load loads what the page of r shows, unless it has.
 func (a *app) load(r route) {
-	if independent {
-		a.loadIndependent(r)
-		return
-	}
-	switch r.page {
-	case pageHome:
-		a.freshenHome()
-	case pagePlaylist:
-		a.refreshLibrary(time.Now())
-		a.loadPlaylist(r.id, false)
-	case pageSearch:
-		a.loadSearch(r, false)
-	case pageArtist:
-		a.loadArtist(r.id)
-	case pageAlbum:
-		a.loadAlbum(r.id)
-	case pageUser:
-		if a.profile != nil && r.id == a.profile.UserID {
-			a.refreshLibrary(time.Now())
-		}
-		a.loadUser(r.id)
-	case pageDownloads:
-		a.loadDownloads(false)
-	case pageRecent:
-		a.recent.sure = false
-	case pageWeek:
-		a.syncListening(false)
-		if a.week.tab == weekTabAll {
-			a.loadAllListening()
-		}
-	case pageHistoryDaily:
-		a.loadHistoryDays()
-	case pageCloud:
-		a.loadCloud(false)
-	case pageLocal:
-		a.loadLibrary(false)
-	case pageStyle:
-		if !a.style.loaded {
-			a.loadStyle()
-		}
-	}
+
+	a.loadIndependent(r)
+	return
+
 }
 
 // back goes to the page before, as the back button of a mouse does, or
@@ -531,17 +477,13 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 	// the title bar it reaches up into would.
 	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow().Opacity(foreground).Children(func() {
 		if foreground == 0 {
-			a.mineSidebar.drag = 0
 			// Keep the sidebar's box and window drag region, but not its
 			// fully transparent controls. Scroll and collapsed groups live
 			// in app state, as when Now Playing covers the entire page.
 			return
 		}
-		if independent {
-			a.librarySearchField(c)
-		} else {
-			a.searchField(c)
-		}
+
+		a.librarySearchField(c)
 
 		// The scroll reaches into the sidebar's margin at the right, as far
 		// as its bar is wide, the rows where they were: the bar, wider under
@@ -556,36 +498,29 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 				nav.Effect(scrollEdgeFade{depth: 34, top: top, bottom: bottom})
 			}
 			nav.Children(func() {
-				if independent {
-					a.libraryNavigation(c)
-				} else {
-					a.sideList(c)
-				}
+
+				a.libraryNavigation(c)
+
 			})
 		})
 		// A right press where nothing of the sidebar's own takes it: to
 		// edit what it shows.
-		if !independent {
-			a.contextMenu(nav, false, func() [][]menuAction { return a.sideMenu("") }, nil)
-		}
 
 		// What plays, as a card at the foot of the sidebar, over who listens.
 		// Not with the bar of glass, which says as much, and more, beside it.
 		if tr := a.pl.Current(); tr != nil && !a.settings.barFloats() {
 			a.sidebarNowPlaying(c, tr)
 		}
-		if independent {
-			a.sourceShortcut(c)
-		} else {
-			a.accountRow(c)
-		}
+
+		a.sourceShortcut(c)
+
 	})
 }
 
 func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	p := a.pal
 	selected := a.route.page == r.page && !a.nowPlaying
-	if independent && r.page == pagePlaylist {
+	if r.page == pagePlaylist {
 		selected = selected && a.route.id == r.id
 	}
 	d := a.side()
@@ -609,16 +544,14 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	if b.Clicked() {
 		a.open(r)
 	}
-	if independent {
-		if r.page == pagePlaylist {
-			a.contextMenu(b, false, func() [][]menuAction { return a.listMenu(r.id) }, nil)
-		}
-	} else {
-		a.contextMenu(b, false, func() [][]menuAction { return a.sideMenu(label) }, nil)
+
+	if r.page == pagePlaylist {
+		a.contextMenu(b, false, func() [][]menuAction { return a.listMenu(r.id) }, nil)
 	}
+
 }
 
-func (a *app) sidebarNowPlaying(c *ui.Context, tr *netease.Track) {
+func (a *app) sidebarNowPlaying(c *ui.Context, tr *model.Track) {
 	p := a.pal
 	card := ui.ButtonBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("正在播放")
 	bg := p.hover
@@ -778,9 +711,7 @@ func (a *app) pageTop(c *ui.Context, foreground float32) {
 			if len(a.forward) > 0 && iconButton(c.Key("forward"), iconForward, 18, a.pal.muted, "前进").Clicked() {
 				a.goForward()
 			}
-			if !independent {
-				a.playlistTop(c)
-			}
+
 		})
 	}
 }
@@ -813,44 +744,10 @@ func (a *app) content(c *ui.Context, foreground float32) {
 		a.pageAura(page, url)
 	}
 	page.Children(func() {
-		if independent {
-			a.independentContent(c)
-			return
-		}
-		switch a.route.page {
-		case pageHome:
-			a.homePage(c)
-		case pageDaily:
-			a.dailyPage(c)
-		case pageCharts:
-			a.chartsPage(c)
-		case pagePlaylist:
-			a.playlistPage(c)
-		case pageSearch:
-			a.searchPage(c)
-		case pageFM:
-			a.fmPage(c)
-		case pageArtist:
-			a.artistPage(c)
-		case pageAlbum:
-			a.albumPage(c)
-		case pageUser:
-			a.userPage(c)
-		case pageDownloads:
-			a.downloadsPage(c)
-		case pageRecent:
-			a.recentPage(c)
-		case pageCloud:
-			a.cloudPage(c)
-		case pageLocal:
-			a.localPage(c)
-		case pageStyle:
-			a.stylePage(c)
-		case pageWeek:
-			a.weekPage(c)
-		case pageHistoryDaily:
-			a.historyPage(c)
-		}
+
+		a.independentContent(c)
+		return
+
 	})
 }
 
@@ -867,175 +764,17 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 	})
 }
 
-// Loading what the pages show.
-
-func (a *app) loadHome() {
-	a.homeLoading, a.homeErr = true, ""
-	a.style.loaded = false
-	a.loadStyle()
-	a.radar.lists = nil
-	a.loadRadars()
-	a.syncListening(false)
-	a.filteredPlaylists = [len(playlistFilters)]*playlistBrowseData{}
-	signedIn := a.profile != nil
-	at := time.Now()
-	a.homeGen++
-	gen := a.homeGen
-	go func() {
-		r := fetchHome(signedIn)
-		a.post(func() { a.homeAnswered(gen, at, r) })
-	}()
-}
-
-// homeReply is what the home page shows, as NetEase answered, and err if
-// none of it came.
-type homeReply struct {
-	featured, charts, rec []netease.Playlist
-	daily                 []netease.Track
-	err                   error
-}
-
-// fetchHome asks NetEase for the home page; tests replace it.
-var fetchHome = func(signedIn bool) homeReply {
-	var r homeReply
-	var err1, err2 error
-	r.featured, err1 = netease.FeaturedPlaylists(30)
-	r.charts, err2 = netease.Charts()
-	r.daily, _ = netease.DailySongs()
-	if signedIn {
-		r.rec, _ = netease.RecommendedPlaylists()
-	}
-	if err1 != nil && err2 != nil {
-		r.err = err1
-	}
-	return r
-}
-
-// homeAnswered shows the home page asked for at at, unless it was asked for
-// again since, as another listener signed in or out.
-func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
-	if gen != a.homeGen {
-		return
-	}
-	a.homeLoading = false
-	if r.err != nil {
-		// Loading the new day's again, what shows stays, to try
-		// once more.
-		if len(a.featured) == 0 && len(a.charts) == 0 {
-			a.homeErr = "无法连接网易云音乐，请检查网络"
-		}
-		return
-	}
-	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
-	a.homeAt = at
-}
-
-// freshenHome loads the home page again once NetEase has picked the day's
-// songs anew since it last did: the app may stay open overnight.
-func (a *app) freshenHome() {
-	if !a.homeLoading && !a.homeAt.IsZero() && dailyRenewed(a.homeAt, time.Now()) {
-		a.loadHome()
-	}
-}
-
-// beijing is NetEase's time, without daylight saving.
 var beijing = time.FixedZone("CST", 8*60*60)
 
-// dailyRenewed reports whether NetEase has picked new daily songs between
-// loaded and now. It does at 6:00, Beijing time.
-func dailyRenewed(loaded, now time.Time) bool {
-	b := now.In(beijing)
-	six := time.Date(b.Year(), b.Month(), b.Day(), 6, 0, 0, 0, beijing)
-	if b.Before(six) {
-		six = six.AddDate(0, 0, -1)
-	}
-	return loaded.Before(six)
-}
-
-func (a *app) loadPlaylist(id int64, thenPlay bool) {
-	if thenPlay {
-		a.playlistPlay = &playlistPlay{id, a.requestPlay()}
-		if a.playlists[id] != nil {
-			a.playWanted(id)
-			return
-		}
-	}
-	a.askPlaylist(id)
-}
-
-// askPlaylist asks for playlist id, unless it is on its way or came a moment
-// ago.
-func (a *app) askPlaylist(id int64) {
-	if a.isLikedPlaylist(id) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(id) {
-		return
-	}
-	if a.playlists[id] != nil && time.Since(a.playlistAt[id]) < personalRefreshGap {
-		return
-	}
-	if a.loadingPl[id] {
-		return
-	}
-	a.loadingPl[id] = true
-	delete(a.plErr, id)
-	gen := a.accountGen
-	revision, order := a.likeRevision, a.orderRevision
-	go func() {
-		pl, err := fetchPlaylist(id)
-		a.post(func() {
-			if gen == a.accountGen && a.playlists[id] != nil && (order != a.orderRevision || a.orderEdits[id] != nil) {
-				// Songs moved meanwhile: what came may be from before.
-				delete(a.loadingPl, id)
-				a.playWanted(id)
-				return
-			}
-			if gen == a.accountGen && revision != a.likeRevision && a.isLikedPlaylist(id) {
-				delete(a.loadingPl, id)
-				// Keep a local edit on screen; an initial load can ask again.
-				if a.playlists[id] == nil {
-					a.askPlaylist(id)
-				} else {
-					a.playWanted(id)
-				}
-				return
-			}
-			a.playlistAnswered(gen, id, pl, err)
-		})
-	}()
-}
-
-// say shows msg as a toast saying the state of what, a switch turned or a
-// mode chosen: turned again, the next toast takes the place of the last
-// one about it, rather than stacking over it.
 func (a *app) say(what, msg string) {
 	a.toast, a.toastAs = msg, "state:"+what
 }
 
-func firstPlayable(tracks []netease.Track) int {
+func firstPlayable(tracks []model.Track) int {
 	for i := range tracks {
 		if tracks[i].Playable() {
 			return i
 		}
 	}
 	return 0
-}
-
-// playlistAnswered applies a reply only to the login that requested it.
-func (a *app) playlistAnswered(gen int, id int64, pl *netease.Playlist, err error) {
-	if gen != a.accountGen {
-		return
-	}
-	delete(a.loadingPl, id)
-	if err != nil {
-		if a.wantsPlaylist(id) {
-			a.playlistPlay = nil
-		}
-		a.plErr[id] = "歌单加载失败"
-		return
-	}
-	a.playlists[id] = pl
-	if a.playlistAt == nil {
-		a.playlistAt = map[int64]time.Time{}
-	}
-	a.playlistAt[id] = time.Now()
-	a.playWanted(id)
 }

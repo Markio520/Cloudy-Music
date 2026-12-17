@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // On 云阶 a long line stacked in many rows keeps above the translation and
@@ -30,7 +30,7 @@ func TestPartitaKeepsAboveTranslation(t *testing.T) {
 				a.motion = motionFull
 				a.nowPlaying = true
 				a.npPane = paneStage
-				a.pl.Cue([]netease.Track{{ID: 1, Name: "曲", Duration: 180000}})
+				a.pl.Cue([]model.Track{{ID: 1, Name: "曲", Duration: 180000}})
 				at := time.Duration(10+seed) * time.Second
 				l := lyrics.Line{Text: text, At: at, End: at + 4*time.Second, Translation: "翻译翻译翻译翻译翻译"}
 				var words []string

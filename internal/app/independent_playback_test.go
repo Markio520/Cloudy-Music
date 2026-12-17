@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Independent playback finds repeated lyrics without querying NetEase for a source's song ID.
@@ -17,8 +17,8 @@ func TestIndependentPlaybackChorus(t *testing.T) {
 	a.settings.ChorusMarks = true
 	a.pl.SetLyrics(chorusLyrics())
 	segs, _ := a.choruses(time.Unix(10, 0))
-	if len(segs) != 3 || len(a.chorus.asked) != 0 {
-		t.Fatalf("got %d lyric segments and %d remote lookups", len(segs), len(a.chorus.asked))
+	if len(segs) != 3 {
+		t.Fatalf("got %d lyric segments", len(segs))
 	}
 }
 
@@ -29,8 +29,8 @@ func TestIndependentPlaybackQueue(t *testing.T) {
 	defer func() { independent = before }()
 
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 7}})
-	a.library.lists = []netease.Playlist{{ID: 11, Tracks: []netease.Track{
+	a.pl.Cue([]model.Track{{ID: 7}})
+	a.library.lists = []model.Playlist{{ID: 11, Tracks: []model.Track{
 		{ID: -1, LocalPath: "local.flac"}, {ID: 8}, {ID: 7},
 	}}}
 	a.queuePlaylist(11)

@@ -259,7 +259,7 @@ func (a *app) growPane(c *ui.Context, s growSpec, fill func(body ui.Element)) (s
 		shape.Opacity(f)
 	}
 	shape.Children(func() {
-		shown := accountShown(s.k, s.open)
+		shown := paneContentOpacity(s.k, s.open)
 		body = ui.Column(c.Key(s.key + "-body")).Absolute().Left(full.X - rect.X).Top(full.Y - rect.Y).Width(full.W)
 		if s.full.H > 0 && s.rest > full.H {
 			body.Top(full.Y + full.H - s.rest - rect.Y).Height(s.rest).Justify(ui.End)
@@ -468,7 +468,7 @@ func (a *app) growInside(c *ui.Context, panel ui.Element, key string, k float32,
 			if full.W > 0 {
 				body.Absolute().Left(-dx).Top(-dy)
 			}
-			shown := accountShown(k, open)
+			shown := paneContentOpacity(k, open)
 			if shown < 1 {
 				body.Opacity(shown)
 			}
@@ -574,4 +574,11 @@ func (a *app) liquidLens(c *ui.Context, key string, r ui.Rect, lift, growW, grow
 // motion, and glass, as not saving power.
 func (a *app) liquidOK() bool {
 	return a.motion == motionFull && !a.settings.PowerSaver && !a.settings.opaque
+}
+
+func paneContentOpacity(k float32, open bool) float32 {
+	if open {
+		return smoothstep(0.3, 0.85, k)
+	}
+	return smoothstep(0.5, 0.9, k)
 }

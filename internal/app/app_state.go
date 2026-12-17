@@ -43,15 +43,6 @@ type downloadState struct {
 // scanCount is how many of how many songs a scan has read, as it reads.
 type scanCount struct{ done, all atomic.Int64 }
 
-// uploadState is the songs going up to the cloud drive, as downloads come
-// down.
-type uploadState struct {
-	queue    jobQueue[cloudUpload, fileKey]
-	user     int64 // the account the queue goes up for, 0 for none
-	sentSome bool  // a song went up since the drive was last read
-	view     queueWindow
-}
-
 // sleepState is the timer that pauses the music once the time set is up.
 type sleepState struct {
 	timer   *time.Timer

@@ -10,7 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The rows of a list with rows leaving are its items and those, each
@@ -45,10 +45,10 @@ func TestLeaveRowOrder(t *testing.T) {
 // queueApp is an app playing the first of n songs, its queue shown.
 func queueApp(n int) (*app, *ui.Tester) {
 	a := playerBarLayoutApp()
-	var songs []netease.Track
+	var songs []model.Track
 	for i := range n {
-		songs = append(songs, netease.Track{ID: int64(100 + i), Name: fmt.Sprintf("第 %d 首", i+1), Artists: []netease.Artist{{Name: "某人"}},
-			Album: netease.Album{PicURL: "bar-cover"}, Duration: 200000})
+		songs = append(songs, model.Track{ID: int64(100 + i), Name: fmt.Sprintf("第 %d 首", i+1), Artists: []model.Artist{{Name: "某人"}},
+			Album: model.Album{PicURL: "bar-cover"}, Duration: 200000})
 	}
 	a.pl.Cue(songs)
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -132,12 +132,10 @@ func TestQueueRowLeaveFrames(t *testing.T) {
 // A song taken out of the listener's playlist leaves its row where it
 // was, the songs after it closing up; the list sorted again simply shows.
 func TestPlaylistSongLeaves(t *testing.T) {
-	removeFromPlaylist = func(int64, ...int64) error { return nil }
-	defer func() { removeFromPlaylist = netease.RemoveFromPlaylist }()
 	a := editTestApp()
-	pl := a.playlists[10]
+	pl := a.localPlaylist(10)
 	for i := range 5 {
-		pl.Tracks = append(pl.Tracks, netease.Track{ID: int64(30 + i), Name: fmt.Sprintf("歌 %d", i+1), Duration: 200000})
+		pl.Tracks = append(pl.Tracks, model.Track{ID: int64(30 + i), Name: fmt.Sprintf("歌 %d", i+1), Duration: 200000})
 	}
 	a.motion = motionFull
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -148,7 +146,10 @@ func TestPlaylistSongLeaves(t *testing.T) {
 		t.Fatal("no row of 宝船")
 	}
 	next, _ := tt.Find("歌 1")
-	a.removeFrom(10, &pl.Tracks[1])
+	updated := *pl
+	updated.Tracks = append([]model.Track{pl.Tracks[0]}, pl.Tracks[2:]...)
+	updated.TrackCount = len(updated.Tracks)
+	a.applyLibraryWrite(libraryCommand{kind: "remove", id: 10}, []model.Playlist{updated})
 	tt.Frame()
 	if ls := a.leaves["tracks"]; len(ls) != 1 || ls[0].item.(trackGhost).track.ID != 2 {
 		t.Fatalf("leaving %v", ls)
@@ -180,13 +181,11 @@ func TestPlaylistSongLeaveFrames(t *testing.T) {
 		t.Skip("NM_FRAMES not set")
 	}
 	os.MkdirAll(dir, 0o755)
-	removeFromPlaylist = func(int64, ...int64) error { return nil }
-	defer func() { removeFromPlaylist = netease.RemoveFromPlaylist }()
 	for _, dark := range []bool{false, true} {
 		a := editTestApp()
-		pl := a.playlists[10]
+		pl := a.localPlaylist(10)
 		for i := range 6 {
-			pl.Tracks = append(pl.Tracks, netease.Track{ID: int64(30 + i), Name: fmt.Sprintf("歌 %d", i+1), Artists: []netease.Artist{{Name: "某人"}}, Duration: 200000})
+			pl.Tracks = append(pl.Tracks, model.Track{ID: int64(30 + i), Name: fmt.Sprintf("歌 %d", i+1), Artists: []model.Artist{{Name: "某人"}}, Duration: 200000})
 		}
 		a.motion = motionFull
 		tt := ui.NewTester(func(c *ui.Context) {
@@ -200,7 +199,10 @@ func TestPlaylistSongLeaveFrames(t *testing.T) {
 		tt.Move(r.X+r.W/2, r.Y+r.H/2)
 		tt.Advance(200 * time.Millisecond)
 		tt.Frame()
-		a.removeFrom(10, &pl.Tracks[1])
+		updated := *pl
+		updated.Tracks = append([]model.Track{pl.Tracks[0]}, pl.Tracks[2:]...)
+		updated.TrackCount = len(updated.Tracks)
+		a.applyLibraryWrite(libraryCommand{kind: "remove", id: 10}, []model.Playlist{updated})
 		theme := map[bool]string{false: "light", true: "dark"}[dark]
 		for i := range 12 {
 			tt.Frame()
@@ -220,9 +222,9 @@ func TestQueuePaneMenuRemoves(t *testing.T) {
 		t.Run(motion, func(t *testing.T) {
 			a := editTestApp()
 			a.settings.Motion = motion
-			var songs []netease.Track
+			var songs []model.Track
 			for i := range 6 {
-				songs = append(songs, netease.Track{ID: int64(100 + i), Name: fmt.Sprintf("第 %d 首", i+1), Duration: 200000})
+				songs = append(songs, model.Track{ID: int64(100 + i), Name: fmt.Sprintf("第 %d 首", i+1), Duration: 200000})
 			}
 			a.pl.PlayQueue(songs, 0)
 			tt := ui.NewTester(a.view, 1200, 800)
@@ -263,9 +265,9 @@ func TestQueuePaneMenuRemoves(t *testing.T) {
 // frame, and only once.
 func TestQueueTakeOutWithoutRows(t *testing.T) {
 	a := newTestApp()
-	var songs []netease.Track
+	var songs []model.Track
 	for i := range 4 {
-		songs = append(songs, netease.Track{ID: int64(100 + i), Duration: 200000})
+		songs = append(songs, model.Track{ID: int64(100 + i), Duration: 200000})
 	}
 	a.pl.PlayQueue(songs, 0)
 	a.queueTakeOut = append(a.queueTakeOut, songs[2])
@@ -273,7 +275,7 @@ func TestQueueTakeOutWithoutRows(t *testing.T) {
 	if n := len(a.pl.Queue()); n != 3 || len(a.queueTakeOut) != 0 {
 		t.Fatalf("%d songs, %d waiting", n, len(a.queueTakeOut))
 	}
-	a.pl.AddToQueue([]netease.Track{songs[2]})
+	a.pl.AddToQueue([]model.Track{songs[2]})
 	a.settleQueueTakeOut()
 	if n := len(a.pl.Queue()); n != 4 {
 		t.Fatalf("added back, %d songs, want 4", n)

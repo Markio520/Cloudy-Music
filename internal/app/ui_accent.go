@@ -17,7 +17,7 @@ import (
 // clay Claude is known by, and common ones. The last color is their own,
 // which the picker takes.
 var accentColors = []struct{ id, label, hex string }{
-	{"", "网易云红", ""},
+	{"", "经典红", ""},
 	{"clay", "陶土", "#D97757"},
 	{"amber", "琥珀", "#E0A526"},
 	{"green", "青草", "#4E9E60"},

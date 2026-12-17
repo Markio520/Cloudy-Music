@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Save the hovered playlist row in both themes.
@@ -39,13 +39,13 @@ func TestRowActsFrames(t *testing.T) {
 		}
 		a := newTestApp()
 		a.settings = defaultSettings()
-		var tracks []netease.Track
+		var tracks []model.Track
 		for i, name := range []string{"不得不爱", "烟花落", "懒羊羊当大厨", "SPRING BREAK IN MEXICO", "2 days into college", "かたわれ時"} {
-			tracks = append(tracks, netease.Track{ID: int64(10 + i), Name: name, Artists: []netease.Artist{{Name: "歌手"}},
-				Album: netease.Album{ID: int64(90 + i), Name: name}, Duration: 200000})
+			tracks = append(tracks, model.Track{ID: int64(10 + i), Name: name, Artists: []model.Artist{{Name: "歌手"}},
+				Album: model.Album{ID: int64(90 + i), Name: name}, Duration: 200000})
 		}
-		a.playlists[42] = &netease.Playlist{ID: 42, Name: "喜欢的音乐", Tracks: tracks}
-		a.pl.Cue([]netease.Track{{ID: 9999, Name: "一张相片"}})
+		a.library.lists = append(a.library.lists, model.Playlist{ID: 42, Name: "喜欢的音乐", Tracks: tracks})
+		a.pl.Cue([]model.Track{{ID: 9999, Name: "一张相片"}})
 		tt := ui.NewTester(a.view, 1280, 820)
 		tt.SetDark(dark)
 		a.open(route{page: pagePlaylist, id: 42})

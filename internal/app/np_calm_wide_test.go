@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A wide window at its least height keeps the progress in it as Now
@@ -31,7 +31,7 @@ func TestNowPlayingCalmKeepsProgressInNarrowerWindow(t *testing.T) {
 func checkCalmKeepsProgress(t *testing.T, w, h int) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "Copines", Duration: 200000, Artists: []netease.Artist{{Name: "Aya Nakamura"}}, Album: netease.Album{Name: "NAKAMURA (Deluxe Edition)"}}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "Copines", Duration: 200000, Artists: []model.Artist{{Name: "Aya Nakamura"}}, Album: model.Album{Name: "NAKAMURA (Deluxe Edition)"}}})
 	var lines []lyrics.Line
 	for i := 0; i < 20; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: fmt.Sprintf("第 %d 句歌词在这里", i)})

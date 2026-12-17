@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func TestSongMenuCopies(t *testing.T) {
@@ -18,8 +18,8 @@ func TestSongMenuCopies(t *testing.T) {
 
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 1859245776, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}, {Name: "小明"}}, Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := model.Track{ID: 1859245776, Name: "宝船", Artists: []model.Artist{{Name: "DOUDOU"}, {Name: "小明"}}, Duration: 200000}
+	a.pl.Cue([]model.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -29,7 +29,6 @@ func TestSongMenuCopies(t *testing.T) {
 	for _, c := range []struct{ item, want string }{
 		{"复制歌名", "宝船"},
 		{"复制歌名和歌手", "宝船 - DOUDOU, 小明"},
-		{"复制链接", "/song?id=1859245776"},
 	} {
 		if err := tt.Click("更多"); err != nil {
 			t.Fatal(err)
@@ -53,10 +52,9 @@ func TestSongMenuCopies(t *testing.T) {
 func TestSongMenuPlaylists(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	a.mine = []netease.Playlist{{ID: 7, Name: "钢琴曲"}}
-	tr := netease.Track{ID: 1, Name: "宝船", Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	a.library.lists = []model.Playlist{{ID: 7, Name: "钢琴曲"}}
+	tr := model.Track{ID: 1, Name: "宝船", Duration: 200000}
+	a.pl.Cue([]model.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -66,15 +64,14 @@ func TestSongMenuPlaylists(t *testing.T) {
 		t.Fatal(err)
 	}
 	settle(tt)
-	// The menu's row, under 下载歌词: by the heart, Now Playing has a
-	// button of the same name (#403), which comes first.
-	above, ok1 := tt.Find("下载到本机")
-	lyrics, ok2 := tt.Find("下载歌词")
-	if !ok1 || !ok2 {
-		t.Fatalf("the menu shows %q", tt.Texts())
+	// The Now Playing button has the same label as the submenu. Select the
+	// menu item directly below the quality group.
+	quality, ok := tt.Find("音质")
+	if !ok {
+		t.Fatal("quality row not mounted")
 	}
-	tt.ClickAt(lyrics.X+lyrics.W/2, lyrics.Y+lyrics.H/2+(lyrics.Y-above.Y))
-	tt.Frame()
+	tt.ClickAt(quality.X+quality.W/2, quality.Y+quality.H/2+menuRowHeight+menuLineHeight)
+	settle(tt)
 	if !tt.HasText("钢琴曲") || tt.HasText("复制歌名") {
 		t.Errorf("the playlists are not all it shows: %q", tt.Texts())
 	}
@@ -95,10 +92,10 @@ func TestSongMenuOnRightClick(t *testing.T) {
 
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.playlists[42] = &netease.Playlist{ID: 42, Name: "飙升榜", Tracks: []netease.Track{
-		{ID: 1, Name: "一张相片", Artists: []netease.Artist{{Name: "林宥嘉"}}, Duration: 200000},
-		{ID: 2, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000},
-	}}
+	a.library.lists = []model.Playlist{{ID: 42, Name: "飙升榜", Tracks: []model.Track{
+		{ID: 1, Name: "一张相片", Artists: []model.Artist{{Name: "林宥嘉"}}, Duration: 200000},
+		{ID: 2, Name: "宝船", Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000},
+	}}}
 	a.route = route{page: pagePlaylist, id: 42}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -107,16 +104,16 @@ func TestSongMenuOnRightClick(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, label := range []string{"复制歌名", "复制歌名和歌手", "复制链接"} {
+	for _, label := range []string{"复制歌名", "复制歌名和歌手", "下载歌词"} {
 		if !slices.Contains(tt.Texts(), label) {
 			t.Fatalf("the menu has no %s: %q", label, tt.Texts())
 		}
 	}
-	if err := chooseItem(tt, "复制链接"); err != nil {
+	if err := chooseItem(tt, "复制歌名和歌手"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if want := "/song?id=2"; copied != want {
+	if want := "宝船 - DOUDOU"; copied != want {
 		t.Errorf("copied %q, want %q", copied, want)
 	}
 	if a.pl.Current() != nil {
@@ -128,14 +125,14 @@ func TestSongMenuOnRightClick(t *testing.T) {
 func TestPlayerBarDetailsMenu(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Downloadable: true, Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("歌曲详情"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, label := range []string{"复制歌名", "复制歌名和歌手", "下载到本机", "复制链接"} {
+	for _, label := range []string{"复制歌名", "复制歌名和歌手", "下载到本机", "下载歌词"} {
 		if !slices.Contains(tt.Texts(), label) {
 			t.Fatalf("the details menu has no %s: %q", label, tt.Texts())
 		}
@@ -147,7 +144,7 @@ func TestPlayerBarDetailsMenu(t *testing.T) {
 func TestPlayerBarDetailsMenuTakesTheTheme(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Downloadable: true, Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if a.pal.dark {
@@ -175,7 +172,7 @@ func TestPlayerBarDetailsMenuTakesTheTheme(t *testing.T) {
 func TestMenuFollowsWindowResize(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Downloadable: true, Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("歌曲详情"); err != nil {

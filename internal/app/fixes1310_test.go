@@ -13,48 +13,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
-
-// A queue kept from a run while the membership had lapsed says its VIP
-// songs may not be played: restored, NetEase is asked again about those,
-// and what it answers now lets them play (1.3.9: renewed, they stayed grey).
-func TestRestoredQueueAsksAgainWhatPlays(t *testing.T) {
-	isolateSessionPath(t)
-	vip := netease.Track{ID: 7, Name: "会员歌", Duration: 200000, Privilege: &netease.Privilege{ID: 7, Pl: 0}}
-	free := netease.Track{ID: 8, Name: "免费歌", Duration: 200000, Privilege: &netease.Privilege{ID: 8, Pl: 320000}}
-	a := newTestApp()
-	a.pl.Cue([]netease.Track{free, vip})
-	a.saveSession()
-
-	asked := make(chan []int64, 1)
-	privilegeDetails = func(ids []int64) ([]netease.Track, error) {
-		asked <- ids
-		return []netease.Track{{ID: 7, Privilege: &netease.Privilege{ID: 7, Pl: 320000}}}, nil
-	}
-	defer func() { privilegeDetails = netease.SongDetails }()
-	b := newTestApp()
-	b.profile = &netease.Profile{UserID: 1}
-	b.restoreSession()
-	ids := wait(t, asked, "the privileges")
-	if len(ids) != 1 || ids[0] != 7 {
-		t.Fatalf("asked about %v, not just the grey song", ids)
-	}
-	// What the answer does on the main thread, which tests have none of.
-	b.privilegesCame(b.accountGen, nil, map[int64]netease.Privilege{7: {ID: 7, Pl: 320000}}, nil)
-	for _, tr := range b.pl.Queue() {
-		if !tr.Playable() {
-			t.Errorf("%s still grey", tr.Name)
-		}
-	}
-	// Signed in as someone else since, an answer is not theirs.
-	c := newTestApp()
-	c.pl.Cue([]netease.Track{vip})
-	c.privilegesCame(c.accountGen+1, nil, map[int64]netease.Privilege{7: {ID: 7, Pl: 320000}}, nil)
-	if c.pl.Queue()[0].Playable() {
-		t.Error("took another login's answer")
-	}
-}
 
 // A cover kept on disk comes back from there, without the network; the
 // pool keeps within its limit, those used least recently going first, and
@@ -67,7 +27,7 @@ func TestCoversKeptOnDisk(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	var buf bytes.Buffer
 	png.Encode(&buf, img)
-	url := "https://p1.music.126.net/never-fetched.jpg?param=96y96"
+	url := "https://fixture.invalid/never-fetched.jpg"
 	d.write(url, buf.Bytes())
 	a, err := loadArtVia(d, url, false)
 	if err != nil || a == nil || a.bmp == nil {
@@ -121,86 +81,12 @@ func TestCoversKeptOnDisk(t *testing.T) {
 	}
 }
 
-// The sidebar lists what the listener chose, in their order: hidden from
-// its own menu, the entry goes; 为你推荐 cannot be; an order saved before
-// an entry was added keeps it, where it comes by default.
-func TestSidebarAsChosen(t *testing.T) {
-	a := newTestApp()
-	a.settings = defaultSettings()
-	tt := ui.NewTester(a.view, 1200, 800)
-	tt.Frame()
-	if _, ok := tt.Find("排行榜"); !ok {
-		t.Fatal("no 排行榜 to start with")
-	}
-	if err := tt.RightClick("排行榜"); err != nil {
-		t.Fatal(err)
-	}
-	if err := chooseItem(tt, "从侧栏隐藏「排行榜」"); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if _, ok := tt.Find("排行榜"); ok || a.settings.sideOn("charts") {
-		t.Error("排行榜 still shown")
-	}
-	a.setSideShown("home", false)
-	if !a.settings.sideOn("home") {
-		t.Error("为你推荐 hidden")
-	}
-	// Its menu offers no hiding, only editing, which opens the settings
-	// with the list open.
-	tt.Frame()
-	if err := tt.RightClick("为你推荐"); err != nil {
-		t.Fatal(err)
-	}
-	if err := chooseItem(tt, "编辑侧栏…"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.settingsView.open || a.settingsView.tab != settingsHome || !a.sideDrawer {
-		t.Errorf("settings open %v at %d, list open %v", a.settingsView.open, a.settingsView.tab, a.sideDrawer)
-	}
-
-	// An order kept from before 我的专辑 was known puts it after 收藏的歌单.
-	s := settings{SideOrder: []string{"recent", "home", "mine", "saved", "fm"}}
-	order := s.sideOrder()
-	if len(order) != len(sideItems) || order[0] != "recent" || slices.Index(order, "albums") != slices.Index(order, "saved")+1 {
-		t.Errorf("order %v", order)
-	}
-
-	// Reordered, the hidden stay where they were.
-	b := newTestApp()
-	b.settings = defaultSettings()
-	b.settings.SideHidden = []string{"downloads"}
-	shown := []string{}
-	for _, id := range b.settings.sideOrder() {
-		if b.settings.sideOn(id) {
-			shown = append(shown, id)
-		}
-	}
-	shown[0], shown[1] = shown[1], shown[0] // 私人 FM over 为你推荐
-	b.sideReorder(shown)
-	got := b.settings.sideOrder()
-	if got[0] != "fm" || got[1] != "home" || got[3] != "downloads" {
-		t.Errorf("reordered %v", got)
-	}
-
-	// Folded by default, a group starts folded.
-	b.setSideFolded("mine", true)
-	c := newTestApp()
-	c.settings = b.settings
-	c.sideFold()
-	if !c.mineCollapsed || c.savedCollapsed {
-		t.Errorf("folded mine %v, saved %v", c.mineCollapsed, c.savedCollapsed)
-	}
-}
-
-// A song downloaded, or a file found on NetEase, has its heart; a file
-// NetEase knows nothing of has none.
+// Downloaded and local files both support favorites, including files without a numeric ID.
 func TestDownloadedSongsHaveHearts(t *testing.T) {
-	if heartless(&netease.Track{ID: 5, LocalPath: `D:\Music\a.mp3`}) {
-		t.Error("a downloaded song has no heart")
-	}
-	if !heartless(&netease.Track{ID: -3, LocalPath: `D:\Music\b.mp3`}) || !heartless(&netease.Track{LocalPath: `D:\Music\c.mp3`}) {
-		t.Error("a file of the listener's own has a heart")
+	for _, id := range []int64{5, -3, 0} {
+		if heartless(&model.Track{ID: id, LocalPath: "test.flac"}) {
+			t.Errorf("no heart for local track %d", id)
+		}
 	}
 }
 

@@ -78,10 +78,9 @@ func (a *app) defaultDownloadFolder() string {
 	if dir == "" {
 		dir = "."
 	}
-	if independent {
-		return filepath.Join(dir, "Cloudy Music Downloads")
-	}
-	return filepath.Join(dir, "Cloudy Downloads")
+
+	return filepath.Join(dir, "Cloudy Music Downloads")
+
 }
 
 // downloadFolder is where downloaded songs are kept.

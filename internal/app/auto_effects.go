@@ -5,14 +5,10 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
-// Effects that choose themselves, for each song: 智能音效 by its genre,
-// 情绪调音 by its mood, as NetEase's song wiki tags them, and else by what
-// its lyrics say or how it sounds. What is chosen glides in over a couple
-// of seconds, as the song starts.
+// Automatic effects analyze lyrics and sound locally.
 
 // The presets that choose for each song.
 const (
@@ -20,18 +16,13 @@ const (
 	moodPreset  = "mood"
 )
 
-// songTags reads a song's genres and moods; tests replace it.
-var songTags = netease.SongTags
-
 // autoState is what was chosen for the song playing.
 type autoState struct {
 	song   int64           // the song it was chosen for
 	fx     *player.Effects // what was chosen, nil until it was
 	note   string          // what it was chosen by, as the pane says it
-	asked  int64           // the song whose tags are being read
-	cache  map[int64][2][]string
-	listen time.Time // when the sound began to be listened to, for want of tags
-	heard  []float32 // the sound's levels as it was listened to
+	listen time.Time       // when the sound began to be listened to, for want of tags
+	heard  []float32       // the sound's levels as it was listened to
 }
 
 // autoOn reports whether the effects choose themselves.
@@ -52,8 +43,7 @@ func (a *app) currentEffects() player.Effects {
 	return chosen
 }
 
-// autoFollow chooses effects for a song that started, while they choose
-// themselves: at once from what is known of it, or once its tags come.
+// autoFollow starts local analysis when the song changes.
 func (a *app) autoFollow() {
 	if !a.autoOn() {
 		return
@@ -64,34 +54,12 @@ func (a *app) autoFollow() {
 		return
 	}
 	a.auto.song, a.auto.heard, a.auto.listen = tr.ID, nil, time.Time{}
-	if independent || tr.ID <= 0 || tr.ProgramID != 0 {
-		a.autoChoose(nil, nil, tr)
-		return
-	}
-	if t, ok := a.auto.cache[tr.ID]; ok {
-		a.autoChoose(t[0], t[1], tr)
-		return
-	}
-	a.auto.asked = tr.ID
-	id, song := tr.ID, *tr
-	go func() {
-		genres, moods, _ := songTags(id)
-		a.post(func() {
-			if a.auto.cache == nil {
-				a.auto.cache = map[int64][2][]string{}
-			}
-			a.auto.cache[id] = [2][]string{genres, moods}
-			a.trimAutoCache()
-			if a.auto.song == id && a.autoOn() {
-				a.autoChoose(genres, moods, &song)
-			}
-		})
-	}()
+	a.autoChoose(nil, nil)
 }
 
 // autoChoose chooses the song's effects from its genres and moods, else
 // from its lyrics, else, a few seconds in, from how it sounds.
-func (a *app) autoChoose(genres, moods []string, tr *netease.Track) {
+func (a *app) autoChoose(genres, moods []string) {
 	var fx player.Effects
 	var note string
 	if a.settings.EffectsPreset == smartPreset {
@@ -121,7 +89,7 @@ func (a *app) autoApply(fx player.Effects, note string) {
 	a.redraw()
 }
 
-// autoListen, for a song NetEase says nothing of, listens to its first
+// autoListen, when no tags or lyrics match, listens to its first
 // seconds, then chooses by how it sounds: much bass, a voice to the fore,
 // bright highs, or none of these.
 func (a *app) autoListen() {
@@ -163,7 +131,7 @@ func presetByID(id string) effectPreset {
 	return effectPresets[0]
 }
 
-// genrePresets are the words of NetEase's genres, as "摇滚-另类摇滚", and
+// genrePresets are the words of genre labels, as "摇滚-另类摇滚", and
 // the preset each calls for, the first of them found.
 var genrePresets = []struct {
 	words  []string
@@ -234,7 +202,7 @@ func bandShare(heard []float32) (low, mid, high float64) {
 // mood is a feeling a song has, and how it is tuned for it.
 type mood struct {
 	label string
-	tags  []string // NetEase's words for it
+	tags  []string // mood labels
 	words []string // what its lyrics say of it
 	fx    player.Effects
 }
@@ -261,7 +229,7 @@ var moods = []mood{
 		player.Effects{Bands: [10]float64{2, 1.5, 1, 1, 0, 1, 2, 2.5, 2.5, 2}, Bass: 0.2, Treble: 0.2, Width: 0.25}},
 }
 
-// moodOf is a song's mood: the first NetEase tags it with, else the one
+// moodOf is a song's mood: its first recognized tag, else the one
 // its lyrics speak of most; and what it was known by.
 func moodOf(tags []string, lines []lyrics.Line) (*mood, string) {
 	for _, t := range tags {

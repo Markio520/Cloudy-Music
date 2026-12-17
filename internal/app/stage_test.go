@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The stage scales its motion only when full motion is on.
@@ -37,7 +37,7 @@ func TestStageAmp(t *testing.T) {
 // Choosing an intensity in any style saves it and checks it in the next menu.
 func TestStageIntensityMenu(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 7}})
+	a.pl.Cue([]model.Track{{ID: 7}})
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Row(c).Children(func() { a.stageStyleButton(c) })

@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/recognition"
 )
 
@@ -53,7 +53,7 @@ func TestCustomSourceGreySong(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := customSourceApp(t, tc.config)
-			tracks := []netease.Track{{ID: 1, Fee: 1}, {ID: 2, Privilege: &netease.Privilege{St: -1}}}
+			tracks := []model.Track{{ID: 1, Fee: 1}, {ID: 2, Privilege: &model.Privilege{St: -1}}}
 			for i := range tracks {
 				calls := 0
 				a.playGrey(tracks, i, func() { calls++ })
@@ -65,25 +65,14 @@ func TestCustomSourceGreySong(t *testing.T) {
 	}
 }
 
-// A permission reply from an earlier login must not send the song to a configured service.
-func TestCustomSourceStalePrivilegeReply(t *testing.T) {
-	a := customSourceApp(t, testCustomSources)
-	tracks := []netease.Track{{ID: 1, Fee: 1}}
-	gen := a.accountGen
-	a.accountGen++
-	a.privilegesCame(gen, tracks, nil, func() {
-		a.playGrey(tracks, 0, func() { t.Fatal("played after account switch") })
-	})
-}
-
 // Pressing a grey match seeks to its recognized point without changing the song's permissions.
 func TestCustomSourceGreyMatchClick(t *testing.T) {
 	if !recognition.Available {
 		t.Skip("system audio capture is available on Windows")
 	}
 	a := customSourceApp(t, testCustomSources)
-	tr := netease.Track{ID: 19, Name: "Test song", Duration: 120000, Fee: 1}
-	a.pl.Cue([]netease.Track{tr})
+	tr := model.Track{ID: 19, Name: "Test song", Duration: 120000, Fee: 1}
+	a.pl.Cue([]model.Track{tr})
 	a.pl.Hold(5 * time.Second)
 	at := 45 * time.Second
 	a.songRecognition.open = true

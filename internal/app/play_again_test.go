@@ -3,17 +3,17 @@ package app
 import (
 	"testing"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A song's menu plays it next; for the song playing that would do nothing,
 // so it offers 再听一遍 instead, which a second press takes back. The player
-// bar's menu has it under 音质, not again among the song's actions.
+// bar and the playlist use the same actions.
 func TestPlayAgainInTheMenus(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	cur, other := netease.Track{ID: 1, Name: "一"}, netease.Track{ID: 2, Name: "二"}
-	a.pl.Cue([]netease.Track{cur, other})
+	cur, other := model.Track{ID: 1, Name: "一"}, model.Track{ID: 2, Name: "二"}
+	a.pl.Cue([]model.Track{cur, other})
 	if acts := a.nextActions(other); len(acts) != 1 || acts[0].label != "下一首播放" {
 		t.Fatalf("another song offers %v", acts)
 	}
@@ -45,14 +45,8 @@ func TestPlayAgainInTheMenus(t *testing.T) {
 	if n := count(a.songActions(&cur, 0)); n != 1 {
 		t.Fatalf("the song menu has it %d times", n)
 	}
-	if n := count(a.songActionsNext(&cur, 0, false)); n != 0 {
-		t.Fatalf("the bar's song actions have it %d times", n)
-	}
-	file := netease.Track{Name: "文件", LocalPath: "x.mp3"}
+	file := model.Track{Name: "文件", LocalPath: "x.mp3"}
 	if g := a.songActions(&file, 0); g[0][0].label != "下一首播放" {
 		t.Fatalf("a file's menu starts %q", g[0][0].label)
-	}
-	if n := count(a.songActionsNext(&file, 0, false)); n != 0 {
-		t.Fatalf("the bar's actions for a file have it %d times", n)
 	}
 }

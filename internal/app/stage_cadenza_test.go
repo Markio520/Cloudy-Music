@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // cadenzaTestLine is text as a word-timed line from at, a word for each
@@ -110,7 +110,7 @@ func cadenzaStage(lines []lyrics.Line) *app {
 	a.motion = motionFull
 	a.nowPlaying = true
 	a.npPane = paneStage
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "曲", Duration: 180000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "曲", Duration: 180000}})
 	a.pl.SetLyrics(lines)
 	return a
 }

@@ -1,9 +1,5 @@
 // Package model is the shared, UI-independent data model of Cloudy Music.
-//
-// These are the long-term home of the song, artist, album, playlist and
-// stream types. The old netease package keeps temporary type aliases to the
-// types below so that its many callers can migrate in small steps; nothing
-// in this package refers back to that package or to any specific service.
+
 package model
 
 import (

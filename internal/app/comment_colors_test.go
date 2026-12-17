@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Plain panes take the chosen accent in both themes.
@@ -31,9 +31,9 @@ func TestPlainPanesTakeTheChosenColor(t *testing.T) {
 func TestFollowingTheCoverLeavesTheSurfaces(t *testing.T) {
 	a, tt, _ := coverApp(t)
 	url := "http://cover/2.jpg"
-	a.pl.Cue([]netease.Track{
+	a.pl.Cue([]model.Track{
 		{ID: 1, Name: "一"},
-		{ID: 2, Name: "二", Album: netease.Album{PicURL: url}},
+		{ID: 2, Name: "二", Album: model.Album{PicURL: url}},
 	})
 	a.pl.Next()
 	warm := ui.Hex("#E0A526")

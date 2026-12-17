@@ -189,30 +189,8 @@ const recognitionDetailWait = 4 * time.Second
 // in time.
 func recognizedTracks(ctx context.Context, results []recognition.Result) []model.Track {
 	tracks := make([]model.Track, len(results))
-	ids := make([]int64, len(results))
 	for i, r := range results {
-		tracks[i], ids[i] = r.Track, r.Track.ID
-	}
-	if len(ids) == 0 {
-		return tracks
-	}
-	got := make(chan []model.Track, 1)
-	go func() {
-		songs, _ := privilegeDetails(ids) // as many as came
-		got <- songs
-	}()
-	var songs []model.Track
-	select {
-	case songs = <-got:
-	case <-ctx.Done():
-	case <-time.After(recognitionDetailWait):
-	}
-	for _, song := range songs {
-		for i := range tracks {
-			if tracks[i].ID == song.ID {
-				tracks[i] = song
-			}
-		}
+		tracks[i] = r.Track
 	}
 	return tracks
 }
@@ -227,14 +205,7 @@ func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result,
 	anim.Delay = time.Duration(min(order, 6)) * 40 * time.Millisecond
 	a.enterAfterPaint(row, ui.Pose{Fade: 1, Y: 4}, anim)
 	row.Children(func() {
-		album := track.Album.ID != 0
-		cover := ui.ButtonBase(c.Key("album-cover")).Size(40, 40).Radius(8).FocusRing(false).Label("查看专辑 " + track.Album.Name).Disabled(!album)
-		cover.Children(func() { a.coverBox(c, "cover", track.Album.PicURL, 96, 40, 8) })
-		if album {
-			cover.Tooltip("查看专辑：" + track.Album.Name)
-			a.pressPose(cover, 0.97)
-			cover.OnClick(func() { a.openPage(route{page: pageAlbum, id: track.Album.ID}) })
-		}
+		cover := a.cover(c, track.Album.PicURL, 96, 40, 8)
 		words := ui.Column(c).Grow(1).MinWidth(0).Gap(2)
 		if !playable {
 			cover.Opacity(0.42)
@@ -244,11 +215,8 @@ func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result,
 			// In a row, the link is as wide as its words.
 			ui.Row(c.Key("title")).MinWidth(0).Children(func() {
 				ui.RichText(c).SingleLine().FontSize(14).FontWeight(600).Shrink(1).MinWidth(0).Children(func() {
-					if album {
-						a.link(c.Key("name"), track.Name, ink.text, a.pal.accent, route{page: pageAlbum, id: track.Album.ID})
-					} else {
-						ui.Text(c, track.Name)
-					}
+
+					ui.Text(c, track.Name)
 				})
 			})
 			ui.Row(c.Key("by")).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {

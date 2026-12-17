@@ -9,14 +9,14 @@ import (
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Expanding lyric export options must stop requesting frames once the dialog has settled.
 func TestLyricDownloadStopsAnimating(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.openLyricDownload(netease.Track{Name: "song"})
+	a.openLyricDownload(model.Track{Name: "song"})
 	tt := ui.NewTester(func(c *ui.Context) { a.pal = paletteFor(c.Theme()); a.motion = motionFull; a.lyricDownloadDialog(c) }, 600, 620)
 	tt.SetScale(0.3)
 	for _, control := range []string{"切换歌词时间戳", "切换歌词翻译", "切换歌词翻译", "切换分离翻译", "切换歌词时间戳", "切换分离翻译"} {
@@ -37,12 +37,12 @@ func transitionPlaylist() *app {
 	a.settings = defaultSettings()
 	a.settings.GlobalGlass = true
 	a.settings.BarSpin = false
-	tracks := make([]netease.Track, 200)
+	tracks := make([]model.Track, 200)
 	for i := range tracks {
-		tracks[i] = netease.Track{ID: int64(i + 1), Name: fmt.Sprintf("Track %03d", i+1), Duration: 200000}
+		tracks[i] = model.Track{ID: int64(i + 1), Name: fmt.Sprintf("Track %03d", i+1), Duration: 200000}
 	}
 	a.route = route{page: pagePlaylist, id: 7}
-	a.playlists[7] = &netease.Playlist{ID: 7, Name: "Playlist", Tracks: tracks, TrackCount: len(tracks)}
+	a.library.lists = []model.Playlist{{ID: 7, Name: "Playlist", Tracks: tracks, TrackCount: len(tracks)}}
 	a.pl.Cue(tracks[:2])
 	a.pl.SetLyrics(nil)
 	return a
@@ -140,8 +140,8 @@ func TestNowPlayingRestoresHiddenPlaylist(t *testing.T) {
 func playingApp() (*app, *ui.Tester, *int) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := model.Track{ID: 7, Name: "宝船", Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000}
+	a.pl.Cue([]model.Track{tr})
 	// A line every 10 seconds, sung over the first 5 of them.
 	var lrc string
 	for i := range 12 {
@@ -255,43 +255,35 @@ func TestBackdropFadeEnds(t *testing.T) {
 	}
 }
 
-// The FM stack stops requesting frames after its covers have changed places.
-func TestFMCoverRestFrames(t *testing.T) {
-	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
-	a.pl.AttachRadio(fmRadio(netease.FMDefault), func(func([]netease.Track)) {})
-	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
-	tt.Frame()
-	a.pl.Next()
-	tt.Frame()
-	tt.Advance(3 * time.Second)
-	tt.Frame()
-	for range 10 {
-		tt.Advance(100 * time.Millisecond)
-		if tt.FramePending() {
-			t.Fatal("the resting FM stack still asks for frames")
-		}
-	}
-}
-
-// The category capsule asks for no frames once it has reached its selected label.
-func TestPlaylistFilterRestFrames(t *testing.T) {
+// The source filter does not keep requesting frames after the selection settles.
+func TestIndependentFilterRestFrames(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.motion = motionFull
-	a.featured = []netease.Playlist{{ID: 1}}
+	a.lib.loaded = true
+	a.lib.tracks = []model.Track{{ID: 1, Name: "Local", LocalPath: "sample.flac"}}
+	a.open(route{page: pageSearch, query: "Local"})
+	// Build the search pane without the sidebar's duplicate 本地音乐 action.
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
-		a.recommendedPlaylists(c)
+		a.motion = motionFull
+		a.content(c, 1)
+		a.menuOverlay(c)
 	}, 1180, 700)
-	tt.Frame()
+	settle(tt)
+	if err := chooseItem(tt, "全部音源", "本地音乐"); err != nil {
+		t.Fatal(err)
+	}
+	if a.catalog.filter != "local" {
+		t.Fatal("local filter not applied")
+	}
+	tt.Move(0, 0)
 	tt.Frame()
 	tt.Advance(3 * time.Second)
 	tt.Frame()
 	for range 10 {
 		tt.Advance(100 * time.Millisecond)
 		if tt.FramePending() {
-			t.Fatal("the settled category capsule still asks for frames")
+			t.Fatal("the settled filter still asks for frames")
 		}
 	}
 }

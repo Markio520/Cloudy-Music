@@ -16,7 +16,7 @@ import (
 // With NM_SCENE=motion, the app goes through what moves, for the frame log
 // of MYGO_FRAME_STATS and the memory sampled outside: the sidebar's pages,
 // playlists scrolled to their foot, the settings and their categories, the
-// queue, the volume, a menu and the account menu, each a few times, then
+// queue, the volume, a menu, each a few times, then
 // the home page left alone a minute. Marks on stderr tell where each part
 // begins, with the Go heap. The same scene builds without the motion of
 // 1.3.5-motion (sceneFrom), for A/B.
@@ -48,18 +48,8 @@ func motionScene(a *app) {
 		a.win.Show()
 		a.win.Focus()
 	})
-	for range 120 {
-		var ready bool
-		mygo.RunOnMain(func() { ready = a.profile != nil && len(a.mine) > 0 })
-		if ready {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	time.Sleep(3 * time.Second)
-	// The same song over and over, on both builds, for the bar to move
-	// alike as music plays.
-	step(0, func() { a.volume = 0.02; a.pl.SetVolume(0.02); a.pl.SetMode(player.ModeOne) })
+	waitForSceneTrack(a)
+	step(0, func() { a.pl.SetMode(player.ModeOne) })
 	mark("start")
 	want := func(part string) bool { return xParts == "" || strings.Contains(xParts, part) }
 	// NM_LOOP=n goes through it all n times, for what stays behind.
@@ -71,7 +61,7 @@ func motionScene(a *app) {
 		}
 
 		if want("pages") {
-			pages := []route{{page: pageHome}, {page: pageDaily}, {page: pageCharts}, {page: pageRecent}, {page: pageDownloads}, {page: pageCloud}, {page: pageLocal}}
+			pages := []route{{page: pageHome}, {page: pageDaily}, {page: pageRecent}, {page: pageDownloads}, {page: pageLocal}}
 			for range 3 {
 				for _, r := range pages {
 					step(0, func() { a.open(r) })
@@ -84,7 +74,8 @@ func motionScene(a *app) {
 		if want("lists") {
 			var lists []route
 			mygo.RunOnMain(func() {
-				for _, pl := range a.mine[:min(len(a.mine), 8)] {
+				playlists := a.localPlaylists()
+				for _, pl := range playlists[:min(len(playlists), 8)] {
 					lists = append(lists, route{page: pagePlaylist, id: pl.ID})
 				}
 			})
@@ -134,7 +125,7 @@ func motionScene(a *app) {
 		mark("volume")
 
 		if want("menu") {
-			groups := [][]menuAction{{{label: "下一首播放"}, {label: "复制歌名"}, {label: "复制链接"}}, {{label: "下载到本机"}, {label: "添加到歌单"}}}
+			groups := [][]menuAction{{{label: "下一首播放"}, {label: "复制歌名"}, {label: "复制歌名和歌手"}}, {{label: "下载到本机"}, {label: "添加到歌单"}}}
 			for range 6 {
 				step(0, func() { a.openMenu(420, 300, 300, false, groups, nil) })
 				time.Sleep(800 * time.Millisecond)
@@ -144,19 +135,9 @@ func motionScene(a *app) {
 		}
 		mark("menu")
 
-		if want("account") {
-			for range 5 {
-				step(0, func() { a.accountOpen = true })
-				time.Sleep(800 * time.Millisecond)
-				step(0, func() { a.accountOpen = false })
-				time.Sleep(600 * time.Millisecond)
-			}
-		}
-		mark("account")
-
 		if want("np") {
 			for range 4 {
-				step(0, func() { a.nowPlaying = true })
+				step(0, func() { a.nowPlaying = a.pl.Current() != nil })
 				time.Sleep(2500 * time.Millisecond)
 				step(0, func() { a.nowPlaying = false })
 				time.Sleep(1500 * time.Millisecond)

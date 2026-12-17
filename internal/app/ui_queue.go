@@ -81,19 +81,13 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 				add.Background(look.hover)
 			}
 			if add.Clicked() {
-				if independent {
-					if lists, _ := a.ownLists(); len(lists) == 0 {
-						a.say("library", "还没有包含歌曲的歌单")
-					} else {
-						a.queueAdding = !a.queueAdding
-					}
-				} else if a.profile == nil {
-					a.more.queue.open = false
-					a.toast = "登录后才能添加歌单"
-					a.openLogin()
+
+				if lists, _ := a.ownLists(); len(lists) == 0 {
+					a.say("library", "还没有包含歌曲的歌单")
 				} else {
 					a.queueAdding = !a.queueAdding
 				}
+
 			}
 			if pillButton(c.Key("clear-queue"), nil, "清空待播", look.pill, look.text).Tooltip("清空整个播放列表，正在播放的歌曲也会停止").Clicked() {
 				a.queueAdding = false
@@ -131,7 +125,6 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			bg = look.hover
 		}
 		row.Background(row.AnimateColor("bg", bg, motionHover))
-		// In a room, what cannot be shared is skipped there (#185).
 		if !tr.Playable() {
 			row.Opacity(0.4)
 		}
@@ -158,8 +151,6 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			if tr.Playable() {
 				pl.Jump(i)
 			} else {
-				// It may play now, a membership renewed: the player takes
-				// the answer by ID.
 				a.playGrey([]model.Track{*tr}, 0, func() { pl.Jump(i) })
 			}
 		}
@@ -228,8 +219,7 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 	})
 }
 
-// queueEmpty is the queue's pane with nothing queued: says so, and, signed
-// in, lists the listener's own playlists, the liked songs first, each
+// queueEmpty is the queue's pane with nothing queued: says so, and lists the listener's own playlists, the liked songs first, each
 // playing all its songs from the start when clicked.
 func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 	lists, names := a.ownLists()
@@ -254,25 +244,19 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 					bg = ink.hover
 				}
 				b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
-				loading := a.loadingPl[id]
 				b.Children(func() {
 					ui.Box(c).Size(38, 38).Radius(8).Shrink(0).Children(func() { a.coverFill(c, pl.Cover(), 120, 8) })
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Text(c, name).FontSize(13.5).FontWeight(600).TextColor(ink.text).SingleLine()
 						sub := fmt.Sprintf("%d 首", pl.TrackCount)
-						if loading {
-							sub = "正在载入…"
-						}
 						ui.Text(c, sub).FontSize(12).TextColor(ink.muted).SingleLine()
 					})
 					ui.Icon(c, iconPlay).Size(14, 14).TextColor(ink.muted.Alpha(b.AnimateTo("play", b2f(b.Hovered()), ui.Snappy))).Shrink(0)
 				})
 				if b.Clicked() {
-					if independent {
-						a.pl.PlayQueue(pl.Tracks, 0)
-					} else {
-						a.loadPlaylist(id, true)
-					}
+
+					a.pl.PlayQueue(pl.Tracks, 0)
+
 				}
 			}
 		})
@@ -282,41 +266,27 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 // ownLists is the listener's own playlists, the liked songs first, each
 // with the name the queue shows it by.
 func (a *app) ownLists() (lists []*model.Playlist, names []string) {
-	if independent {
-		if len(a.localLikes()) > 0 {
-			lists = append(lists, &a.library.likes)
-			names = append(names, a.library.likes.Name)
-		}
-		for i := range a.library.lists {
-			pl := &a.library.lists[i]
-			if len(pl.Tracks) > 0 {
-				lists = append(lists, pl)
-				names = append(names, pl.Name)
-			}
-		}
-		return lists, names
+
+	if len(a.localLikes()) > 0 {
+		lists = append(lists, &a.library.likes)
+		names = append(names, a.library.likes.Name)
 	}
-	if a.profile == nil {
-		return nil, nil
-	}
-	for i := range a.mine {
-		pl := &a.mine[i]
-		if pl.SpecialType == 5 {
-			lists = append([]*model.Playlist{pl}, lists...)
-			names = append([]string{"我喜欢的音乐"}, names...)
-		} else {
+	for i := range a.library.lists {
+		pl := &a.library.lists[i]
+		if len(pl.Tracks) > 0 {
 			lists = append(lists, pl)
 			names = append(names, pl.Name)
 		}
 	}
 	return lists, names
+
 }
 
 // queueAddDrawer is the listener's playlists, under the queue's head while
 // they add one to the queue: the liked songs first, then the others; the
 // one chosen goes onto the end of the queue, and the drawer closes.
 func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
-	drawer(c, "queue-add", a.queueAdding && (independent || a.profile != nil), func() {
+	drawer(c, "queue-add", a.queueAdding, func() {
 		lists, names := a.ownLists()
 		ui.Column(c).Padding(2, 6, 8, 6).Gap(2).Children(func() {
 			ui.Text(c, "添加歌单到播放列表").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
@@ -344,34 +314,14 @@ func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 	})
 }
 
-// queuePlaylist puts the playlist id's songs onto the end of the queue,
-// loading the playlist first if it has not been.
+// queuePlaylist puts the playlist id's songs onto the end of the queue.
 func (a *app) queuePlaylist(id int64) {
-	if independent {
-		if pl := a.localPlaylist(id); pl != nil {
-			a.addAllToQueue(pl.Tracks)
-		}
-		return
-	}
-	if pl := a.playlists[id]; pl != nil && len(pl.Tracks) > 0 {
+
+	if pl := a.localPlaylist(id); pl != nil {
 		a.addAllToQueue(pl.Tracks)
-		return
 	}
-	a.toast = "正在载入歌单…"
-	gen := a.accountGen
-	go func() {
-		pl, err := fetchPlaylist(id)
-		a.post(func() {
-			if gen != a.accountGen {
-				return
-			}
-			if err != nil || pl == nil {
-				a.toast = "歌单载入失败，请稍后再试"
-				return
-			}
-			a.addAllToQueue(pl.Tracks)
-		})
-	}()
+	return
+
 }
 
 // queueGhost draws the row of tr, a song just taken out of the queue, as

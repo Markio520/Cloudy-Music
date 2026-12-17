@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // With NM_FRAMES set, saves 添加到歌单 of a song's menu, its playlists with
@@ -43,7 +43,7 @@ func TestMenuCoverFrames(t *testing.T) {
 		}
 		return path
 	}
-	mine := []netease.Playlist{
+	mine := []model.Playlist{
 		{ID: 5, Name: "小明喜欢的音乐", SpecialType: 5},
 		{ID: 10, Name: "通勤"},
 		{ID: 11, Name: "peaceful familiar melody", CoverURL: cover("a", color.RGBA{250, 196, 120, 255}, color.RGBA{230, 90, 110, 255})},
@@ -64,8 +64,8 @@ func TestMenuCoverFrames(t *testing.T) {
 			a := editTestApp()
 			posts := make(chan func(), 64)
 			a.art = newArtCache(func(f func()) { posts <- f })
-			a.mine = mine
-			a.mineCollapsed = true
+			mine[1].Tracks = a.localPlaylist(10).Tracks
+			a.library.lists = mine
 			a.settings.GlassPanels = glass
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.SetDark(dark)
@@ -96,7 +96,7 @@ func TestMenuCoverFrames(t *testing.T) {
 	// The player bar's, with many: it searches, and scrolls.
 	many := slices.Clone(mine)
 	for i := range 12 {
-		pl := netease.Playlist{ID: int64(20 + i), Name: fmt.Sprintf("歌单 %d", i+1)}
+		pl := model.Playlist{ID: int64(20 + i), Name: fmt.Sprintf("歌单 %d", i+1)}
 		if i%3 != 2 {
 			pl.CoverURL = cover(fmt.Sprint("m", i), color.RGBA{uint8(60 + 15*i), 140, uint8(220 - 12*i), 255}, color.RGBA{40, uint8(40 + 10*i), 90, 255})
 		}
@@ -106,8 +106,7 @@ func TestMenuCoverFrames(t *testing.T) {
 		a := playerBarLayoutApp()
 		posts := make(chan func(), 64)
 		a.art = newArtCache(func(f func()) { posts <- f })
-		a.profile = &netease.Profile{UserID: 1, Nickname: "小明"}
-		a.mine = many
+		a.library.lists = many
 		tt := playerBarTester(a, 1200)
 		tt.SetDark(dark)
 		add := barElement(t, tt, "添加到歌单")
@@ -146,8 +145,8 @@ func shot(t *testing.T, path string, tt *ui.Tester) {
 // their icons, for all the names to start in one line.
 func TestAddToPlaylistShowsCovers(t *testing.T) {
 	a := editTestApp()
-	a.mine[2].CoverURL = "https://p1.music.126.net/sleep.jpg"
-	tr := &netease.Track{ID: 2, Name: "宝船"}
+	a.library.lists[1].CoverURL = "sleep.jpg"
+	tr := &model.Track{ID: 2, Name: "宝船"}
 	acts := a.playlistActions(tr, 10)
 	sub := acts[0].sub
 	var rows []menuAction
@@ -164,7 +163,7 @@ func TestAddToPlaylistShowsCovers(t *testing.T) {
 		if !r.pictured {
 			t.Errorf("%s shows no cover", r.label)
 		}
-		if r.label == "睡前" && r.cover != "https://p1.music.126.net/sleep.jpg" {
+		if r.label == "睡前" && r.cover != "sleep.jpg" {
 			t.Errorf("睡前's cover %q", r.cover)
 		}
 	}

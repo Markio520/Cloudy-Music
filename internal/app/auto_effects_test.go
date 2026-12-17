@@ -4,10 +4,9 @@ import (
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
-// A genre as NetEase says it picks its preset, the first known of several;
+// A supplied genre picks its preset, the first known of several;
 // one it does not know picks none.
 func TestPresetForGenres(t *testing.T) {
 	for _, c := range []struct {
@@ -30,7 +29,7 @@ func TestPresetForGenres(t *testing.T) {
 	}
 }
 
-// A mood comes from NetEase's tags first, else from what the lyrics say
+// A mood comes from provided tags first, else from what the lyrics say
 // over and over; lyrics that say little of any pick none.
 func TestMoodOf(t *testing.T) {
 	if m, _ := moodOf([]string{"思念", "浪漫", "治愈"}, nil); m == nil || m.label != "伤感" {
@@ -52,9 +51,7 @@ func TestAutoChooses(t *testing.T) {
 	a.settings = defaultSettings()
 	a.settings.Effects.On, a.settings.Effects.Spatial = true, "360"
 	a.settings.EffectsPreset = smartPreset
-	tr := netease.Track{ID: 5, Name: "song"}
-	a.pl.Cue([]netease.Track{tr})
-	a.autoChoose([]string{"摇滚-硬摇滚"}, nil, &tr)
+	a.autoChoose([]string{"摇滚-硬摇滚"}, nil)
 	e := a.currentEffects()
 	if e.Bands != presetByID("rock").bands || e.Spatial != "360" || !e.On {
 		t.Errorf("chose %+v", e)

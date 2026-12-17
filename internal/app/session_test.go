@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func isolateSessionPath(t *testing.T) string {
@@ -32,7 +32,7 @@ func TestSessionRestsWhilePaused(t *testing.T) {
 
 	a := newTestApp()
 	a.pl.Changed = a.keepSession
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "宝船", Duration: 200000}})
 	out := audio.NewPlayer(&silence{})
 	out.SetVolume(0)
 	out.Play()
@@ -68,7 +68,7 @@ func TestSessionClearInvalidatesSavedSession(t *testing.T) {
 	t.Cleanup(func() { sessionAfter = oldAfter })
 
 	dir := t.TempDir()
-	tracks := []netease.Track{
+	tracks := []model.Track{
 		{ID: -1, Name: "第一首", Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")},
 		{ID: -2, Name: "第二首", Duration: 180000, LocalPath: filepath.Join(dir, "b.mp3")},
 	}
@@ -164,9 +164,9 @@ func TestSessionClearGuardsAndFailureRetry(t *testing.T) {
 	sessionAfter = func(_ time.Duration, fn func()) {}
 	t.Cleanup(func() { sessionAfter = oldAfter })
 
-	tr := netease.Track{ID: -3, Name: "旧歌", Duration: 150000, LocalPath: filepath.Join(t.TempDir(), "old.mp3")}
+	tr := model.Track{ID: -3, Name: "旧歌", Duration: 150000, LocalPath: filepath.Join(t.TempDir(), "old.mp3")}
 	seed := newTestApp()
-	seed.pl.Cue([]netease.Track{tr})
+	seed.pl.Cue([]model.Track{tr})
 	seed.saveSession()
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("seed session missing: %v", err)

@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The glass of the panes is on by default, for settings kept before it was
@@ -40,13 +40,13 @@ func TestSettingsOverTheWindow(t *testing.T) {
 	tt.Frame()
 	a.openSettings()
 	tt.Frame()
-	if _, ok := tt.Find("设置分类：账号"); !ok {
+	if !a.settingsView.open || !a.settingsView.drawn {
 		t.Fatalf("the settings did not open: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(time.Second)
 	tt.Frame()
-	if _, ok := tt.Find("设置分类：账号"); a.settingsView.open || ok {
+	if a.settingsView.open || a.settingsView.drawn {
 		t.Error("Escape did not close the settings")
 	}
 }
@@ -79,7 +79,7 @@ func TestMenuStaysInTheWindow(t *testing.T) {
 func TestMenuClosesOnPressOutside(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "宝船", Duration: 200000}})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -106,7 +106,7 @@ func TestMenuClosesOnPressOutside(t *testing.T) {
 func TestNowPlayingGrowsFromTheBar(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]model.Track{{ID: 1, Name: "宝船", Duration: 200000}})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -141,12 +141,8 @@ func TestNowPlayingGrowsFromTheBar(t *testing.T) {
 // A cover flies from its card to its page and lands, and doesn't hang there
 // for a page that takes its time to load.
 func TestCoverFlight(t *testing.T) {
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.playlists[7] = &netease.Playlist{ID: 7, Name: "钢琴曲", CoverURL: "https://example.com/7.jpg"}
-	tt := ui.NewTester(a.view, 1200, 800)
-	tt.Frame()
-	a.flight = coverFlight{url: a.playlists[7].Cover(), from: ui.Rect{X: 300, Y: 300, W: 200, H: 200}, asked: tt.Now()}
+	a, tt, url := flightApp()
+	a.flight = coverFlight{url: url, from: ui.Rect{X: 300, Y: 300, W: 200, H: 200}, asked: tt.Now()}
 	a.route = route{page: pagePlaylist, id: 7}
 	tt.Frame()
 	tt.Frame()
@@ -158,7 +154,7 @@ func TestCoverFlight(t *testing.T) {
 	if a.flight.url != "" {
 		t.Error("the cover did not land")
 	}
-	a.route = route{page: pageCharts}
+	a.route = route{page: pageDaily}
 	tt.Frame()
 	a.flight = coverFlight{url: "nowhere", from: ui.Rect{W: 100, H: 100}, asked: tt.Now()}
 	tt.Frame()
@@ -174,7 +170,7 @@ func TestCoverFlight(t *testing.T) {
 func TestPageDirections(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.open(route{page: pageCharts})
+	a.open(route{page: pageDaily})
 	if a.pageDir != 0 {
 		t.Errorf("across the sidebar's pages, the way is %d", a.pageDir)
 	}
@@ -204,9 +200,9 @@ func TestOpenMotionFrames(t *testing.T) {
 	url := "https://example.com/album.jpg"
 	markArt(a, url, 120)
 	a.art.add(coverfile.Sized(url, 600)+"#backdrop", a.art.peek(coverfile.Sized(url, 120)))
-	tr := netease.Track{ID: 1, Name: "被神明写的歌", Duration: 180000}
+	tr := model.Track{ID: 1, Name: "被神明写的歌", Duration: 180000}
 	tr.Album.PicURL = url
-	a.pl.Cue([]netease.Track{tr})
+	a.pl.Cue([]model.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.pl.Seek(60 * time.Second)
 	tt := ui.NewTester(a.view, 1100, 760)

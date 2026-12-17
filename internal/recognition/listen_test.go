@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // listenTo has Recognize hear seconds of sound after quiet seconds of
@@ -44,7 +44,7 @@ func TestListensOnUntilKnown(t *testing.T) {
 		if heard < 12*time.Second {
 			return nil, nil
 		}
-		return []Result{{Track: netease.Track{ID: 19}}}, nil
+		return []Result{{Track: model.Track{ID: 19}}}, nil
 	})
 	before := time.Now()
 	results, err := Recognize(context.Background(), System, nil)
@@ -82,7 +82,7 @@ func TestListensThroughAFailure(t *testing.T) {
 		if n++; n == 1 {
 			return nil, errors.New("offline")
 		}
-		return []Result{{Track: netease.Track{ID: 19}}}, nil
+		return []Result{{Track: model.Track{ID: 19}}}, nil
 	})
 	if results, err := Recognize(context.Background(), System, nil); err != nil || len(results) != 1 || n < 2 {
 		t.Fatalf("results=%v, err=%v after %d asks", results, err, n)
@@ -108,7 +108,7 @@ func TestListeningFailures(t *testing.T) {
 func TestPositionGoesOn(t *testing.T) {
 	at := 75 * time.Second
 	heard := time.Now()
-	r := Result{Track: netease.Track{Duration: 100_000}, Start: &at, HeardAt: heard}
+	r := Result{Track: model.Track{Duration: 100_000}, Start: &at, HeardAt: heard}
 	if p, ok := r.Position(heard.Add(10 * time.Second)); !ok || p != 85*time.Second {
 		t.Fatalf("position %v", p)
 	}

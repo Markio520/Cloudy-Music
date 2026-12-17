@@ -1,7 +1,7 @@
 package app
 
 import (
-	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,16 +64,14 @@ func TestDownloadWithoutPermission(t *testing.T) {
 // queued twice.
 func TestDownloadFromSongMenu(t *testing.T) {
 	a := testDownloadApp(t)
-	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
-		<-ctx.Done()
-		return download.Item{}, ctx.Err()
-	}
-	defer func() { fetchDownload = old }()
-
-	a.playlists[42] = &model.Playlist{ID: 42, Name: "测试歌单", Tracks: []model.Track{{
-		ID: 2, Name: "宝船", Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000,
-	}}}
+	requests := make(chan struct{}, 2)
+	m := offlineManager(t, func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		http.Error(w, "offline", http.StatusForbidden)
+	})
+	a.pl.CustomSources.Store(m)
+	song := model.Track{ID: 2, Name: "宝船", Artists: []model.Artist{{Name: "DOUDOU"}}, Duration: 200000, Downloadable: true}
+	a.library.lists = []model.Playlist{{ID: 42, Name: "测试歌单", Tracks: []model.Track{song}}}
 	a.route = route{page: pagePlaylist, id: 42}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -83,14 +81,14 @@ func TestDownloadFromSongMenu(t *testing.T) {
 	if err := chooseItem(tt, "下载到本机"); err != nil {
 		t.Fatal(err)
 	}
-	if a.dl.queue.running == nil || a.dl.queue.running.ID != 2 {
-		t.Fatalf("job %+v, toast %q, queue %+v, downloads %+v", a.dl.queue.running, a.toast, a.dl.queue.waiting, a.dl.items)
+	wait(t, requests, "authorized resolver request")
+	if !a.offline[song.ID] {
+		t.Fatal("download not marked pending")
 	}
-	a.startDownload(model.Track{ID: 2, Name: "宝船"})
+	a.downloadIndependent(song)
 	if a.toast != "这首歌正在下载" {
-		t.Errorf("toast %q", a.toast)
+		t.Fatalf("duplicate request not rejected: %s", a.toast)
 	}
-	a.cancelDownload()
 }
 
 // A click on a downloaded song plays its file, and the page shows the songs
@@ -236,7 +234,7 @@ func TestDownloadedSongMenu(t *testing.T) {
 		}
 		return
 	}
-	if download, remove := check(a.songActions(&tr, 0)); download || !remove {
+	if download, remove := check(a.songActions(&tr, 0)); download || remove {
 		t.Fatalf("online menu: download %v, delete %v", download, remove)
 	}
 	local := tr
@@ -287,7 +285,12 @@ func TestDownloadsBatchDelete(t *testing.T) {
 		a.dl.items = append(a.dl.items, download.Item{Track: model.Track{ID: int64(i + 1), Name: name}, Path: path})
 	}
 	a.open(route{page: pageDownloads})
-	tt := ui.NewTester(a.view, 1200, 800)
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.downloadsPage(c)
+		a.batchBar(c, 1)
+		a.downloadDeleteDialog(c)
+		a.menuOverlay(c)
+	}, 1200, 800)
 	tt.Frame()
 	if err := chooseItem(tt, "更多", "批量删除"); err != nil {
 		t.Fatal(err)

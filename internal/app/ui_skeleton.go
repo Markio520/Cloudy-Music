@@ -95,29 +95,6 @@ func boneWidth(i int) float32 { return boneWidths[i%len(boneWidths)] }
 // Skeletons of the pages, shaped as homePage, chartsPage, trackRows and
 // the cards they show.
 
-func (a *app) homeSkeleton(c *ui.Context, s shimmer) {
-	s.bone(c.Key("daily"), dailyRadius).Height(dailyHeight).Margin(0, 0, deckPeek+deckBoard, 0)
-	cards := a.columns(c, 168)
-	// In the order of the page to come, those it hides left out (#228).
-	for _, id := range a.settings.homeOrder() {
-		if !a.settings.homeOn(id) {
-			continue
-		}
-		switch id {
-		case "daily":
-			if a.profile != nil {
-				a.section(c, "今日为你推荐")
-				a.playlistCardsSkeleton(c.Key("rec"), s, cards, 168, false)
-			}
-		case "charts":
-			a.section(c, "官方榜单")
-			a.chartCardsSkeleton(c, s)
-		case "playlists":
-			a.recommendedPlaylists(c)
-		}
-	}
-}
-
 func (a *app) chartCardsSkeleton(c *ui.Context, s shimmer) {
 	cols := min(4, max(2, a.columns(c, 260)))
 	ui.Grid(c).Columns(cols).Gap(20).Children(func() {

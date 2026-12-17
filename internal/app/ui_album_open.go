@@ -148,9 +148,7 @@ func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []model.Track) {
 					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
 						a.playList(tracks, true)
 					}
-					if g.id > 0 && pillButton(c.Key("netease"), iconAlbum, "网易云专辑页", p.hover.Over(p.bg), p.text).Clicked() {
-						a.open(route{page: pageAlbum, id: g.id})
-					}
+
 				})
 			})
 		})

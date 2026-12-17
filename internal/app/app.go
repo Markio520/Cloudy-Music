@@ -10,8 +10,8 @@ import (
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/diag"
-	"github.com/Markio520/Cloudy-Music/internal/discord"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -20,51 +20,34 @@ type pageKind int
 const (
 	pageHome pageKind = iota
 	pageDaily
-	pageCharts
 	pagePlaylist
 	pageSearch
-	pageFM
-	pageArtist
 	pageAlbum
-	pageUser
 	pageDownloads
 	pageRecent
-	pageCloud
-	pageStyle // the day's songs in the styles picked
 	pageLocal // the listener's own music, in the folders they chose
-	pageWeek  // 本周听歌排行, the songs played most in the last seven days
-	// pageHistoryDaily shows the past daily recommendations NetEase keeps.
-	pageHistoryDaily
 )
 
 type route struct {
 	page pageKind
-	// id is the playlist, artist, album or user the page shows.
+	// id identifies a local playlist.
 	id int64
-	// query and kind are what a search page searched for.
+	// query is the search text.
 	query string
-	kind  netease.SearchType
 }
 
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	sources sourceSettings
-	library independentLibrary
-	offline independentDownloadState
-	catalog independentCatalog
-	// scrobbleStart is the song whose start NetEase was told, for its end
-	// to follow (scrobble.go); zero when none.
-	scrobbleStart netease.ScrobblePlay
-
+	sources     sourceSettings
+	library     independentLibrary
+	offline     independentDownloadState
+	catalog     independentCatalog
 	savingCover bool // a cover fetch or save dialog is already in progress
 
 	// automation is the socket tools on this computer operate the app
 	// through, always (automation_server.go).
 	automation *automationServer
-
-	// presence shows on Discord what plays (presence.go), nil without.
-	presence *discord.Client
 
 	win   *mygo.Window
 	notch *notch
@@ -95,55 +78,13 @@ type app struct {
 	history []route
 	forward []route // the pages gone back from, the last first to go to
 
-	profile    *netease.Profile
-	accountGen int // rejects results from an earlier login, including the same account
-	// loginDone is closed as another login takes the place of the one in
-	// accountGen: work sent in steps stops, not to go on as another account.
-	loginDone chan struct{}
-	// privAsked is when NetEase was last asked what may be played of a
-	// song, and queueRechecked when the queue was (playable_recheck.go).
-	privAsked map[int64]time.Time
-	// privKnown is what NetEase last said may be played of songs, by ID,
-	// for lists kept without it (the listening ledger).
-	privKnown map[int64]netease.Privilege
-	// vip is the memberships of who is signed in, the highest first
-	// (vip_tags.go).
-	vip []netease.Membership
-	// vipKnown is whether vip is what NetEase said for this sign-in, rather
-	// than not asked yet or not answered: only then are levels locked.
-	vipKnown bool
 	// openWithOn is whether Cloudy is among the apps that open songs, as
 	// the settings last asked the system; nil, not asked yet.
 	openWithOn     *bool
-	queueRechecked time.Time
-	mine, saved    []netease.Playlist // the listener's playlists: made, and saved
-	savingPl       map[int64]bool     // the playlists whose saving or its end is on its way
-	recPlaylists   []netease.Playlist // the day's playlists picked for the listener
-	recOpen        bool               // 今日为你推荐 shows all of them
-	myAlbums       []netease.AlbumProfile
-	myAlbumsErr    string
-	myAlbumsBusy   bool
-	login          loginState
-	accountOpen    bool           // the dropdown of the account row shows
-	accountMenuH   float32        // the account menu's full height, as last laid out
-	accountShut    time.Time      // when a press outside put the account menu away
-	naming         nameDialog     // the name of a playlist asked for
-	deleting       deleteDialog   // whether to delete a playlist, asked
-	signingOut     bool           // whether to sign out, asked
-	liked          map[int64]bool // the songs the listener likes
-	likeEdits      map[int64]*likeEdit
-	likeNext       time.Time            // earliest next individual song request
-	hearts         []madeHeart          // given here lately, nil until read
-	likeRevision   int                  // local edits newer than a personal-data request
-	likeBatches    int                  // bulk requests still being sent
-	orderEdits     map[int64]*orderEdit // the moves of songs in playlists on their way
 	songDrag       songDrag
-	orderGlide     int // frames until the list glides to its songs, to be ordered
-	orderRevision  int // counts the moves of songs
-	librarySync    librarySync
-	playlistAt     map[int64]time.Time
+	orderGlide     int                    // frames until the list glides to its songs, to be ordered
 	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
-	queueTakeOut   []netease.Track        // songs to take out of the queue as it is built next
+	queueTakeOut   []model.Track          // songs to take out of the queue as it is built next
 	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
 	trackSeen      trackSeen              // what the list of songs showed last (track_leave.go)
 	tracksLeaving  bool                   // songs are leaving the list of songs
@@ -152,34 +93,11 @@ type app struct {
 	cadenza        cadenzaState           // 心象's layouts and choruses (ui_stage_cadenza.go)
 	toast          string                 // a message to show once
 	toastAs        string                 // what the toast says the state of, to take the place of the last
-	picked         pickedUp               // the song a login picked up, waiting to play
-
-	daily             []netease.Track
-	dailySpin         spinState // the record on the daily card
-	dailyBars         barState  // the bars on its play button
-	pickBars          barState  // the bars by the song playing on it, or on the style card
-	featured          []netease.Playlist
-	playlistFilter    int
-	playlistPill      ui.Rect
-	filteredPlaylists [len(playlistFilters)]*playlistBrowseData
-	charts            []netease.Playlist
-	homeErr           string
-	homeLoading       bool
-	homeGen           int       // counts loads of the home page, to drop what an old one gives
-	homeAt            time.Time // when what the home page shows was asked for
-
-	playlists   map[int64]*netease.Playlist
-	loadingPl   map[int64]bool
-	plErr       map[int64]string
-	artists     map[int64]*artistData
-	artistTab   int // what an artist's page lists: artistHot, artistLatest, or artistAlbums
-	albums      map[int64]*albumData
-	users       map[int64]*userData
-	trackList   ui.ListState
-	trackLayout trackRowLayout
-	trackRow    []int // the row of trackList each song shown is at
-	groupRow    []int // the row of trackList each album's title is at, sorted by album
-	batch       batchSelection
+	trackList      ui.ListState
+	trackLayout    trackRowLayout
+	trackRow       []int // the row of trackList each song shown is at
+	groupRow       []int // the row of trackList each album's title is at, sorted by album
+	batch          batchSelection
 	// Where the page and the sidebar are scrolled, kept while Now Playing
 	// covers them, unbuilt.
 	pageScroll ui.ScrollState
@@ -195,19 +113,10 @@ type app struct {
 	navScroll  ui.ScrollState
 	scrolled   route // the page trackList and pageScroll are of
 
-	mineCollapsed, savedCollapsed bool
-	mineSidebar                   mineSidebar
-	albumsCollapsed               bool
-	mineView                      mineView // the search on the listener's page, and the kinds opened on it
-
-	query        string
-	searchBox    ui.Handle
-	filterBox    ui.Handle             // the search among a playlist's songs
-	searches     map[route]*searchData // the results of each search, by its page
-	pageSeen     map[route]time.Time   // when each page kept loaded last showed (trimPageCaches)
-	searched     route                 // the search last shown, which the sidebar goes back to
-	suggestions  suggestState          // what the search field's query may be after
-	suggestShown suggestShown          // what the search field's popup showed last, as it goes
+	query     string
+	searchBox ui.Handle
+	filterBox ui.Handle // the search among a playlist's songs
+	searched  route     // the search last shown, which the sidebar goes back to
 
 	songRecognition recognitionView
 	recognized      recognizedSongs
@@ -252,22 +161,14 @@ type app struct {
 	// sweepPosFixed is where the music is, for lyricNow, in tests without a player.
 	sweepPosFixed time.Duration
 	queueList     ui.ListState
-	queueAt       int             // the row of the queue pane last scrolled to, -1 while it is hidden
-	more          moreState       // what 1.2.13's additions keep (more_state.go)
-	loginKnown    *bool           // whether the app starts at login, once asked
-	sideDragging  bool            // the sidebar's edge is being dragged
-	shownTracks   []netease.Track // the songs the page lists now, for choosing among them
-	recent        recentState     // the songs played on this computer
+	queueAt       int           // the row of the queue pane last scrolled to, -1 while it is hidden
+	more          moreState     // what 1.2.13's additions keep (more_state.go)
+	loginKnown    *bool         // whether the app starts at login, once asked
+	sideDragging  bool          // the sidebar's edge is being dragged
+	shownTracks   []model.Track // the songs the page lists now, for choosing among them
+	recent        recentState   // the songs played on this computer
 	privateCloud  privateCloudState
-	cloud         cloudState  // the listener's music cloud drive
-	up            uploadState // the songs going up to the cloud drive
-	outputList    outputList  // the audio outputs, as last listed
-
-	fmMode        int // the FM mode chosen, in fmModes
-	fmCoversState fmCoverStack
-	radioStarting string        // the radio asked for its first songs, or ""
-	playGen       int           // counts what was asked to play once loaded (play_request.go)
-	playlistPlay  *playlistPlay // the playlist to play once it has loaded, if one is
+	outputList    outputList // the audio outputs, as last listed
 
 	volume      float64
 	volumeOpen  bool        // the volume popover of the player bar shows
@@ -300,7 +201,6 @@ type app struct {
 	playFlies             func(ui.Element)   // what hides the play button being built as it flies
 	pageDir               int                // the way the page last changed: 1 in, -1 back, 0 across
 	feedback              feedbackState      // the message being written, in the settings
-	roam                  *roamer            // what deals the songs of styles
 	deskWin, miniWin      *mygo.Window       // the windows that float, once opened
 	splashed              bool               // the record has come in, as the app started
 	splashAt              time.Time          // when it started to
@@ -376,20 +276,8 @@ type app struct {
 	sessionDue   bool        // a save of the session is due
 	resume       resumeState // where playlists were left (#145)
 
-	style         styleState   // the day's songs in the styles picked
-	deck          deckState    // the home page's calendar of the daily and style cards
-	week          weekState    // what 听歌周报 shows: its tab, and the past week picked
-	listen        listenState  // 听歌账本: every play, by week (listen_log.go)
-	hist          historyDaily // the past daily recommendations NetEase keeps
-	deckDrawer    bool         // the settings' drawer of what the calendar holds is open
-	deckSort      deckSort     // a page dragged to a new place in that drawer
-	deckSwap      deckSwap     // a page on its way between its lists there
-	sideDrawer    bool         // the settings' drawer of what the sidebar shows is open
-	sideSort      sideSort     // an item dragged to a new place in it
-	homeDrawer    bool         // the settings' drawer of the home page's sections is open
-	homeSort      sideSort     // a section dragged to a new place in it
-	queueAdding   bool         // the queue's drawer of playlists to add it to is open
-	radar         radarState   // NetEase's radars on the home page
+	listen        listenState // 听歌账本: every play, by week (listen_log.go)
+	queueAdding   bool        // the queue's drawer of playlists to add it to is open
 	lyricDownload lyricDownloadState
 	progressAt    progressShown // what the taskbar button last showed of the song
 }
@@ -474,13 +362,6 @@ func Run() error {
 		return err
 	}
 	a := &app{
-		playlists: map[int64]*netease.Playlist{},
-		loadingPl: map[int64]bool{},
-		plErr:     map[int64]string{},
-		artists:   map[int64]*artistData{},
-		albums:    map[int64]*albumData{},
-		users:     map[int64]*userData{},
-		searches:  map[route]*searchData{},
 		lyricAt:   -1,
 		queueAt:   -1,
 		cacheUsed: -1,
@@ -506,12 +387,10 @@ func Run() error {
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		a.updates = true
-		a.settings.Scrobble = false
 		if isolatedProfile {
 			a.settings.GlobalKeys = false
 			a.settings.Volume = isolatedVolume()
 		}
-		a.sideFold()
 		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
 			diag.Start(dir)
 		}
