@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 )
@@ -19,11 +20,19 @@ type Entry struct {
 	Preview
 	Enabled, CanRollback bool
 	PreviousSource       customsource.SourceConfig
+	Alternate            []Child
+	Auto, RolledBack     bool
+	LastSuccess          int64
+	highest              Preview
 }
 type record struct {
 	Latest, Previous    []byte
 	Subscription        string
 	Enabled, RolledBack bool
+	Auto                bool            `json:",omitempty"`
+	LastSuccess         int64           `json:",omitempty"`
+	Order               []string        `json:",omitempty"`
+	Switches            map[string]bool `json:",omitempty"`
 }
 
 func (r record) active() []byte {
@@ -94,27 +103,7 @@ func (s Store) List() ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []Entry
-	for _, r := range rows {
-		p, err := verify(r.active(), r.Subscription)
-		if err != nil {
-			return nil, err
-		}
-		entry := Entry{Preview: p, Enabled: r.Enabled, CanRollback: !r.RolledBack && len(r.Previous) > 0}
-		if len(r.Previous) > 0 {
-			other := r.Previous
-			if r.RolledBack {
-				other = r.Latest
-			}
-			alternate, err := verify(other, r.Subscription)
-			if err != nil || alternate.ID != p.ID || alternate.Fingerprint != p.Fingerprint || alternate.Origin != p.Origin {
-				return nil, errors.New("音源包历史版本校验失败")
-			}
-			entry.PreviousSource = alternate.Source
-		}
-		entries = append(entries, entry)
-	}
-	return entries, nil
+	return snapshot(rows)
 }
 
 var missing = errors.New("未安装此音源包")
@@ -147,12 +136,17 @@ func (s Store) change(id string, edit func(*record, Preview) error) error {
 
 func (s Store) Uninstall(id string) error { return s.change(id, nil) }
 func (s Store) SetEnabled(id string, on bool) error {
-	return s.change(id, func(r *record, _ Preview) error { r.Enabled = on; return nil })
+	return s.change(id, func(r *record, p Preview) error {
+		for _, c := range p.Sources {
+			r.set(c.ID, on)
+		}
+		return nil
+	})
 }
 func (s Store) Rollback(id string) error {
 	return s.change(id, func(r *record, p Preview) error {
 		old, err := verify(r.Previous, r.Subscription)
-		if r.RolledBack || err != nil || old.ID != id || old.Fingerprint != p.Fingerprint || old.Origin != p.Origin || compare(old.Version, p.Version) >= 0 {
+		if r.RolledBack || err != nil || !samePublisher(old, p) || compare(old.Version, p.Version) >= 0 {
 			return errors.New("没有可回滚版本")
 		}
 		r.RolledBack = true
@@ -161,10 +155,16 @@ func (s Store) Rollback(id string) error {
 }
 
 func (s Store) Install(p Preview, confirmedFingerprint string) error {
-	return s.install(p, confirmedFingerprint, nil)
+	return s.install(context.Background(), p, confirmedFingerprint, nil, false)
 }
 
-func (s Store) install(p Preview, confirmed string, expected *Preview) error {
+// Update commits exactly the preview compared to the entry the user reviewed.
+// A vanished subscription is never created by an update.
+func (s Store) Update(ctx context.Context, e Entry, p Preview, approve bool) error {
+	return s.install(ctx, p, "", &e, approve)
+}
+
+func (s Store) install(ctx context.Context, p Preview, confirmed string, expected *Entry, approve bool) error {
 	p, err := verify(p.raw, p.Subscription)
 	if err != nil {
 		return err
@@ -175,57 +175,39 @@ func (s Store) install(p Preview, confirmed string, expected *Preview) error {
 	if err != nil {
 		return err
 	}
+	entries, err := snapshot(rows)
+	if err != nil {
+		return err
+	}
 	found := false
-	for i, r := range rows {
-		active, err := verify(r.active(), r.Subscription)
-		if err != nil {
-			return err
-		}
-		if active.ID != p.ID {
-			for _, raw := range [][]byte{r.Latest, r.Previous} {
-				if len(raw) == 0 {
-					continue
-				}
-				other, err := verify(raw, r.Subscription)
-				if err != nil {
-					return err
-				}
-				if other.Source.Endpoint == p.Source.Endpoint {
-					return errors.New("解析地址已被其他包使用")
-				}
+	for i, e := range entries {
+		if e.ID != p.ID {
+			if conflict(p.Sources, e.Sources) || conflict(p.Sources, e.Alternate) {
+				return errors.New("名称或解析地址已被其他包使用")
 			}
 			continue
 		}
 		found = true
-		if expected != nil && (!bytes.Equal(active.raw, expected.raw) || active.Subscription != expected.Subscription) {
+		r := &rows[i]
+		if expected != nil && (!bytes.Equal(e.raw, expected.raw) || e.Subscription != expected.Subscription || e.Auto != expected.Auto || !bytes.Equal(e.highest.raw, expected.highest.raw)) {
 			return errors.New("订阅已变化，请重新刷新")
 		}
-		if active.Fingerprint != p.Fingerprint || active.Origin != p.Origin {
-			return errors.New("更新的签名公钥或来源已变化")
-		}
-		if p.Subscription != "" && r.Subscription != "" && r.Subscription != p.Subscription {
-			return errors.New("订阅地址已变化")
-		}
-		latest, err := verify(r.Latest, r.Subscription)
-		if err != nil {
+		if err := e.ValidateUpdate(p); err != nil {
 			return err
 		}
-		if compare(p.Version, latest.Version) <= 0 {
-			if bytes.Equal(r.Latest, p.raw) {
-				if p.Subscription != "" {
-					rows[i].Subscription = p.Subscription
-				}
-				rows[i].RolledBack = false
-				continue
-			}
-			return errors.New("版本未高于已安装的最高版本")
+		if len(p.Changes(e.Preview)) > 0 && !approve {
+			return errors.New("请先确认新增的子源、主机或权限")
 		}
-		rows[i].Previous = r.active()
-		rows[i].Latest = p.raw
-		rows[i].RolledBack = false
+		if !bytes.Equal(r.Latest, p.raw) {
+			r.Previous = r.active()
+			r.Latest = p.raw
+		}
+		r.RolledBack = false
 		if p.Subscription != "" {
-			rows[i].Subscription = p.Subscription
+			r.Subscription = p.Subscription
+			r.LastSuccess = time.Now().Unix()
 		}
+		r.reconcile(e.Sources, p.Sources)
 	}
 	if !found {
 		if expected != nil {
@@ -234,7 +216,14 @@ func (s Store) install(p Preview, confirmed string, expected *Preview) error {
 		if p.Fingerprint != confirmed {
 			return errors.New("请核对发布者完整 SHA-256 公钥指纹")
 		}
-		rows = append(rows, record{Latest: p.raw, Subscription: p.Subscription})
+		r := record{Latest: p.raw, Subscription: p.Subscription}
+		if p.Subscription != "" {
+			r.LastSuccess = time.Now().Unix()
+		}
+		rows = append(rows, r)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return s.save(rows)
 }
@@ -258,7 +247,7 @@ func (s Store) Refresh(ctx context.Context, id string) error {
 		if p.ID != id {
 			return errors.New("订阅返回了不同的音源包")
 		}
-		return s.install(p, "", &e.Preview)
+		return s.Update(ctx, e, p, false)
 	}
 	return missing
 }

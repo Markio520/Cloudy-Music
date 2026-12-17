@@ -30,16 +30,17 @@ type Config struct {
 }
 
 type SourceConfig struct {
-	Mapping        *Mapping `json:"mapping,omitempty"`
-	Description    string   `json:"description,omitempty"`
-	Icon           string   `json:"icon,omitempty"`
-	TimeoutMS      int      `json:"timeoutMs,omitempty"`
-	Name           string   `json:"name"`
-	Type           string   `json:"type"`
-	Enabled        bool     `json:"enabled"`
-	Endpoint       string   `json:"endpoint"`
-	HealthEndpoint string   `json:"healthEndpoint,omitempty"`
-	SearchEndpoint string   `json:"searchEndpoint,omitempty"`
+	Pack           *Descriptor `json:"-"` // Verified in-memory restrictions only.
+	Mapping        *Mapping    `json:"mapping,omitempty"`
+	Description    string      `json:"description,omitempty"`
+	Icon           string      `json:"icon,omitempty"`
+	TimeoutMS      int         `json:"timeoutMs,omitempty"`
+	Name           string      `json:"name"`
+	Type           string      `json:"type"`
+	Enabled        bool        `json:"enabled"`
+	Endpoint       string      `json:"endpoint"`
+	HealthEndpoint string      `json:"healthEndpoint,omitempty"`
+	SearchEndpoint string      `json:"searchEndpoint,omitempty"`
 }
 
 func DefaultConfig() Config {

@@ -43,6 +43,14 @@ func TestDevicePackages(t *testing.T) {
 	check(err)
 	store := sourcepack.Store{Dir: t.TempDir()}
 	check(store.Install(p, p.Fingerprint))
+	multi, err := sourcepack.Sign([]byte(`{"format":2,"id":"group","version":"2.0.0","minClient":"1.0.0","sources":[{"id":"one","origin":"https://example.invalid","permissions":["network","resolve"],"codecs":["WAV"],"source":{"name":"One","type":"http","endpoint":"https://example.invalid/one"}},{"id":"two","origin":"https://example.invalid","permissions":["network","search","resolve"],"codecs":["FLAC"],"source":{"name":"Two","type":"http","endpoint":"https://example.invalid/two"}}]}`), key)
+	check(err)
+	check(os.WriteFile(filepath.Join(srv.PackageDir(), "group.cloudysource"), multi, 0600))
+	group, err := d.Package(t.Context(), "group")
+	check(err)
+	if len(group.Sources) != 2 || group.Subscription != "" || group.Fingerprint != p.Fingerprint {
+		t.Fatal("v2 package changed in transit")
+	}
 	check(srv.Revoke(digest(d.Token)))
 	if _, err = d.Package(t.Context(), ids[0]); err == nil {
 		t.Fatal("revocation ignored")

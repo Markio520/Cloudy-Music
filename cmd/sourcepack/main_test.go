@@ -33,4 +33,18 @@ func TestPublish(t *testing.T) {
 	if err != nil || p.Source.Mapping.Search.Fields["id"] != "id" {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(manifest, []byte(`{"format":2,"id":"demo","version":"1.0.0","minClient":"1.0.0","sources":[{"id":"a","origin":"https://example.invalid","permissions":["network","resolve"],"codecs":["WAV"],"source":{"name":"A","type":"http","endpoint":"https://example.invalid/a"}},{"id":"b","origin":"https://example.invalid","permissions":["network","search","resolve"],"codecs":["FLAC"],"source":{"name":"B","type":"http","endpoint":"https://example.invalid/b"}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(dir, "v2.cloudysource")
+	if err := run([]string{"sign", key, manifest, second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"verify", second}); err != nil {
+		t.Fatal(err)
+	}
+	group, err := sourcepack.ReadFile(second)
+	if err != nil || len(group.Sources) != 2 || group.Fingerprint != p.Fingerprint {
+		t.Fatal("multi-source publication failed")
+	}
 }

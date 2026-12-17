@@ -46,6 +46,7 @@ type envelope struct {
 
 type Preview struct {
 	Manifest
+	Sources                   []Child
 	Fingerprint, Subscription string
 	raw                       []byte
 }
@@ -125,21 +126,14 @@ func decode(data []byte, out any) error {
 
 // Sign validates the publisher's input and signs the exact compact representation.
 func Sign(data []byte, key ed25519.PrivateKey) ([]byte, error) {
-	var m Manifest
-	if err := decode(data, &m); err != nil {
-		return nil, err
-	}
-	if err := m.validate(); err != nil {
+	payload, prefix, err := signingInput(data)
+	if err != nil {
 		return nil, err
 	}
 	if len(key) != ed25519.PrivateKeySize {
 		return nil, errors.New("无效的签名密钥")
 	}
-	payload, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	b, err := json.Marshal(envelope{payload, key.Public().(ed25519.PublicKey), ed25519.Sign(key, append([]byte(domain), payload...))})
+	b, err := json.Marshal(envelope{payload, key.Public().(ed25519.PublicKey), ed25519.Sign(key, append([]byte(prefix), payload...))})
 	if err != nil || len(b) > MaxSize {
 		return nil, errors.New("签名包超过 1 MiB")
 	}
@@ -156,24 +150,46 @@ func verify(raw []byte, sub string) (Preview, error) {
 		return Preview{}, errors.New("音源包编码不规范")
 	}
 	raw = wire
-	if len(e.PublicKey) != ed25519.PublicKeySize || !ed25519.Verify(e.PublicKey, append([]byte(domain), e.Payload...), e.Signature) {
+	if len(e.PublicKey) != ed25519.PublicKeySize {
 		return Preview{}, errors.New("音源包签名无效")
 	}
-	var m Manifest
-	if err := decode(e.Payload, &m); err != nil {
-		return Preview{}, err
-	}
-	canonical, err := json.Marshal(m)
-	if err != nil || !bytes.Equal(e.Payload, canonical) {
-		return Preview{}, errors.New("清单编码不规范")
-	}
-	if err = m.validate(); err != nil {
-		return Preview{}, err
+	var p Preview
+	if ed25519.Verify(e.PublicKey, append([]byte(domain), e.Payload...), e.Signature) {
+		var m Manifest
+		if err := decode(e.Payload, &m); err != nil {
+			return Preview{}, err
+		}
+		canonical, err := json.Marshal(m)
+		if err != nil || !bytes.Equal(e.Payload, canonical) {
+			return Preview{}, errors.New("清单编码不规范")
+		}
+		if err = m.validate(); err != nil {
+			return Preview{}, err
+		}
+		p.Manifest = m
+		p.Sources = []Child{legacy(m)}
+	} else if ed25519.Verify(e.PublicKey, append([]byte(domainV2), e.Payload...), e.Signature) {
+		var m ManifestV2
+		if err := decode(e.Payload, &m); err != nil {
+			return Preview{}, err
+		}
+		canonical, err := json.Marshal(m)
+		if err != nil || !bytes.Equal(e.Payload, canonical) {
+			return Preview{}, errors.New("清单编码不规范")
+		}
+		if err = m.validate(); err != nil {
+			return Preview{}, err
+		}
+		p.Manifest = Manifest{Format: 2, ID: m.ID, Version: m.Version, MinClient: m.MinClient}
+		p.Sources = m.Sources
+	} else {
+		return Preview{}, errors.New("音源包签名无效")
 	}
 	if sub != "" && origin(sub) == "" {
 		return Preview{}, errors.New("订阅地址无效")
 	}
-	return Preview{m, fmt.Sprintf("%x", sha256.Sum256(e.PublicKey)), sub, raw}, nil
+	p.Fingerprint, p.Subscription, p.raw = fmt.Sprintf("%x", sha256.Sum256(e.PublicKey)), sub, raw
+	return p, nil
 }
 
 func read(r io.Reader, sub string) (Preview, error) {

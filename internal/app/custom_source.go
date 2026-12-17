@@ -71,6 +71,7 @@ func (a *app) reloadSources() {
 	if s.saving || s.loading {
 		return
 	}
+	s.packs.stop()
 	store := s.packStore()
 	s.loading = true
 	path, post := s.path, s.post
@@ -97,6 +98,7 @@ func (a *app) reloadSources() {
 				a.say("sources", "音源地址有误，请在音源管理中修改后启用")
 			}
 			a.publishSources(cfg, m)
+			a.schedulePacks()
 		})
 	}()
 }
@@ -312,6 +314,9 @@ func (s *sourceSettings) check(index int) {
 }
 
 func (a *app) checkFull(i int) {
+	a.checkFullSpec(i, a.sources.config.Sources[i])
+}
+func (a *app) checkFullSpec(i int, spec customsource.SourceConfig) {
 	s := &a.sources
 	s.stopTest()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
@@ -321,7 +326,8 @@ func (a *app) checkFull(i int) {
 	}
 	s.status[i] = "正在完整解码…"
 	cfg := s.copyConfig()
-	cfg.Sources = []customsource.SourceConfig{cfg.Sources[i]}
+	cfg.Enabled = true
+	cfg.Sources = []customsource.SourceConfig{spec}
 	post := s.post
 	go func() {
 		msg := "曲库读取失败"

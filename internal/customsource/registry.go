@@ -60,7 +60,11 @@ func registeredSource(c SourceConfig) (Source, error) {
 	if f == nil {
 		return nil, errors.New("unknown source type")
 	}
-	return f(c)
+	s, err := f(c)
+	if err == nil && c.Pack != nil {
+		s = &packSource{s, *c.Pack}
+	}
+	return s, err
 }
 
 func Describe(c SourceConfig) Descriptor {

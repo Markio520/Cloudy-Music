@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -14,9 +16,12 @@ import (
 )
 
 type packSettings struct {
-	entries []sourcepack.Entry
-	invalid bool
-	dialog  packDialog
+	entries       []sourcepack.Entry
+	invalid       bool
+	dialog        packDialog
+	timer         *time.Timer
+	checks        map[string]*subscriptionCheck
+	cancelPreview context.CancelFunc
 }
 
 type packDialog struct {
@@ -35,8 +40,15 @@ func overlapsSource(a, b customsource.SourceConfig) bool {
 
 func (p *packSettings) conflict(src customsource.SourceConfig, except string) bool {
 	for _, e := range p.entries {
-		if e.ID != except && (overlapsSource(src, e.Source) || e.PreviousSource.Endpoint != "" && overlapsSource(src, e.PreviousSource)) {
-			return true
+		if e.ID == except {
+			continue
+		}
+		for _, children := range [][]sourcepack.Child{e.Sources, e.Alternate} {
+			for _, c := range children {
+				if overlapsSource(src, c.Source) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -51,22 +63,51 @@ func manualConflict(cfg customsource.Config, src customsource.SourceConfig) bool
 	return false
 }
 
+func manualPackConflict(cfg customsource.Config, children []sourcepack.Child) bool {
+	for _, c := range children {
+		if manualConflict(cfg, c.Source) {
+			return true
+		}
+	}
+	return false
+}
+func (s *sourceSettings) packProblem(p sourcepack.Preview) string {
+	if manualPackConflict(s.config, p.Sources) {
+		return "与手动音源名称或解析地址冲突"
+	}
+	for _, c := range p.Sources {
+		if s.packs.conflict(c.Source, p.ID) {
+			return "与其他音源包名称或解析地址冲突"
+		}
+	}
+	for _, e := range s.packs.entries {
+		if e.ID == p.ID {
+			if err := e.ValidateUpdate(p); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
+}
+
 // Only this disposable snapshot reaches playback. Never write package contents
 // into the portable JSON or activate a paused manual list alongside a package.
 func withPacks(cfg customsource.Config, entries []sourcepack.Entry) customsource.Config {
 	manual := cfg
 	cfg.Sources = cfg.Sources[:len(cfg.Sources):len(cfg.Sources)]
 	for _, e := range entries {
-		if !e.Enabled || manualConflict(manual, e.Source) {
+		if !e.Enabled || manualPackConflict(manual, e.Sources) {
 			continue
 		}
 		if !cfg.Enabled {
 			cfg.Sources = nil
 			cfg.Enabled = true
 		}
-		spec := e.Source
-		spec.Enabled = true
-		cfg.Sources = append(cfg.Sources, spec)
+		for _, c := range e.Sources {
+			if c.Source.Enabled {
+				cfg.Sources = append(cfg.Sources, c.Source)
+			}
+		}
 	}
 	return cfg
 }
@@ -88,6 +129,11 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 	if s.saving {
 		return
 	}
+	if check := s.packs.checks[expectedID]; check != nil && check.cancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.packs.cancelPreview = cancel
 	s.saving = true
 	win, post := a.win, s.post
 	go func() {
@@ -102,11 +148,13 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 				p, err = sourcepack.ReadFile(paths[0])
 			}
 		} else {
-			p, err = sourcepack.Fetch(context.Background(), strings.TrimSpace(address))
+			p, err = sourcepack.Fetch(ctx, strings.TrimSpace(address))
 		}
 		post(func() {
 			s.saving = false
-			if cancelled || !a.settingsView.open || (!local && expectedID == "" && !s.open) {
+			s.packs.cancelPreview = nil
+			defer cancel()
+			if ctx.Err() != nil || cancelled || !a.settingsView.open || (!local && expectedID == "" && !s.open) {
 				return
 			}
 			msg := ""
@@ -115,8 +163,8 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 				msg = "请检查音源包、签名或订阅地址"
 			case expectedID != "" && p.ID != expectedID:
 				msg = "订阅返回了不同的音源包"
-			case manualConflict(s.config, p.Source) || s.packs.conflict(p.Source, p.ID):
-				msg = "名称或解析地址已被其他音源使用"
+			default:
+				msg = s.packProblem(p)
 			}
 			if msg != "" {
 				if s.open {
@@ -132,12 +180,18 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 }
 
 func (a *app) changePack(change func(sourcepack.Store) error, notice string) {
+	a.commitPack(change, notice, "")
+}
+func (a *app) commitPack(change func(sourcepack.Store) error, notice, backgroundID string) {
 	s := &a.sources
 	if s.saving || s.loading || s.invalid || s.packs.invalid {
 		return
 	}
 	s.saving = true
-	store, post, cfg := s.packStore(), s.post, s.config
+	store, post, cfg, old := s.packStore(), s.post, s.config, s.runtimeConfig()
+	for _, c := range s.packs.checks {
+		c.stop()
+	}
 	go func() {
 		err := change(store)
 		var entries []sourcepack.Entry
@@ -145,12 +199,19 @@ func (a *app) changePack(change func(sourcepack.Store) error, notice string) {
 		if err == nil {
 			entries, err = store.List()
 		}
-		if err == nil {
+		changed := err == nil && !reflect.DeepEqual(old, withPacks(cfg, entries))
+		if changed {
 			manager, err = customsource.New(withPacks(cfg, entries), diag.Note)
 		}
 		post(func() {
 			s.saving = false
 			if err != nil {
+				if backgroundID != "" {
+					if c := s.packs.checks[backgroundID]; c != nil {
+						c.failure(time.Now())
+					}
+					return
+				}
 				msg := "操作失败，请检查版本、签名、来源和写入权限"
 				if s.open {
 					s.message, s.failed = msg, true
@@ -159,12 +220,20 @@ func (a *app) changePack(change func(sourcepack.Store) error, notice string) {
 				}
 				return
 			}
-			s.stopTest()
-			s.open = false
+			if backgroundID == "" {
+				s.open = false
+			}
 			s.packs.entries = entries
-			a.pl.CustomSources.Store(manager)
-			a.sourcesChanged()
-			a.say("sources", notice)
+			a.schedulePacks()
+			if changed {
+				s.stopTest()
+				s.status = nil
+				a.pl.CustomSources.Store(manager)
+				a.sourcesChanged()
+			}
+			if notice != "" {
+				a.say("sources", notice)
+			}
 		})
 	}()
 }

@@ -538,6 +538,7 @@ func Run() error {
 	})
 	a.followProgress()
 	keep := func() {
+		a.sources.packs.stop()
 		a.shutdownOffline()
 		a.flushLibrary()
 		if srv := a.privateCloud.server; srv != nil {

@@ -68,7 +68,10 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s %s %q %q %v\nSHA-256 %s\n", p.ID, p.Version, p.Source.Name, p.Origin, p.Permissions, p.Fingerprint)
+		fmt.Printf("%s %s · v%d\nSHA-256 %s\n", p.ID, p.Version, p.Format, p.Fingerprint)
+		for _, child := range p.Sources {
+			fmt.Printf("%s %q %q %v %v\n", child.ID, child.Source.Name, child.Origin, child.Permissions, child.Codecs)
+		}
 	default:
 		return errors.New("sourcepack keygen KEY | sign KEY MANIFEST OUT.cloudysource | verify FILE.cloudysource")
 	}
