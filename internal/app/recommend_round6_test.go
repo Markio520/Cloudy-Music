@@ -1,7 +1,9 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -301,5 +303,89 @@ func TestRound6PrivateFMInteractionsAndOfflineExhaustion(t *testing.T) {
 	settle(tt)
 	if a.fm.exhausted || a.fmCurrent() == nil {
 		t.Fatal("reset did not restore FM candidates")
+	}
+}
+
+func TestRound6ExportReport(t *testing.T) {
+	outDir := os.Getenv("CLOUDY_REC_REPORT")
+	if outDir == "" {
+		return
+	}
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Construct a realistic 30-track pool across 7 artists, 2 sources, Live/Cover versions & duplicates.
+	var pool []model.Track
+	artists := []string{"陈奕迅", "林俊杰", "周杰伦", "孙燕姿", "王菲", "告五人", "草东没有派对"}
+	id := int64(1)
+	for ai, art := range artists {
+		for k := 1; k <= 4; k++ {
+			title := fmt.Sprintf("%s-单曲%d", art, k)
+			if ai == 0 && k == 3 {
+				title = "陈奕迅-单曲1 (Live)"
+			}
+			pool = append(pool, testRecTrack(id, title, art, fmt.Sprintf("%s专辑%d", art, (k+1)/2), "s1", fmt.Sprintf("k-%d-%d", ai, k)))
+			id++
+		}
+	}
+	// Heavy recent plays of 陈奕迅 (artist index 0) and duplicate copy.
+	var recent []model.Track
+	for range 10 {
+		recent = append(recent, pool[0])
+	}
+	recent = append(recent, pool[1])
+	pool = append(pool, testRecTrack(99, "陈奕迅-单曲1", "陈奕迅", "陈奕迅专辑1", "s2", "k-dup-0-1"))
+
+	likesA := []model.Track{testRecTrack(201, "喜欢A", "周杰伦", "周杰伦专辑1", "s1", "like-jay")}
+	likesB := []model.Track{testRecTrack(202, "喜欢B", "王菲", "王菲专辑1", "s1", "like-faye")}
+
+	cold, mc := rankRecommendations(recommendOptions{Day: 2026351, Likes: nil, Recent: recent, Groups: [][]model.Track{pool}, Limit: 12})
+	aPicks, ma := rankRecommendations(recommendOptions{Day: 2026351, Likes: likesA, Recent: recent, Groups: [][]model.Track{pool}, Limit: 12})
+	bPicks, mb := rankRecommendations(recommendOptions{Day: 2026351, Likes: likesB, Recent: recent, Groups: [][]model.Track{pool}, Limit: 12})
+
+	type item struct {
+		Rank   int    `json:"rank"`
+		Name   string `json:"name"`
+		Artist string `json:"artist"`
+		Reason string `json:"reason"`
+	}
+	toItems := func(ts []model.Track) []item {
+		res := make([]item, 0, len(ts))
+		for i, tr := range ts {
+			res = append(res, item{Rank: i + 1, Name: tr.Name, Artist: tr.ArtistNames(), Reason: tr.Reason})
+		}
+		return res
+	}
+	payload := map[string]any{
+		"cold_start":        map[string]any{"metrics": mc, "picks": toItems(cold)},
+		"likes_jay_heavy_eason_recent":  map[string]any{"metrics": ma, "picks": toItems(aPicks)},
+		"likes_faye_heavy_eason_recent": map[string]any{"metrics": mb, "picks": toItems(bPicks)},
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "ab-comparison.json"), raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var md strings.Builder
+	md.WriteString("# 个性化推荐 A/B 与冷启动实测报告\n\n")
+	md.WriteString("- 候选池规模: 29 首（含 7 位歌手、1 首同名 Live 版本、1 首跨源重复曲目）\n")
+	md.WriteString("- 干扰信号: 近期高频播放「陈奕迅-单曲1」10 次 + 「陈奕迅-单曲2」1 次\n\n")
+	md.WriteString(fmt.Sprintf("## 1. 冷启动（0 收藏）\n- ColdStart=%v, TotalCandidates=%d, Deduped=%d, UniqueArtists=%d, Returned=%d\n", mc.ColdStart, mc.TotalCandidates, mc.Deduped, mc.UniqueArtists, len(cold)))
+	for _, it := range toItems(cold)[:min(6, len(cold))] {
+		md.WriteString(fmt.Sprintf("  %d. %s — %s (`%s`)\n", it.Rank, it.Name, it.Artist, it.Reason))
+	}
+	md.WriteString(fmt.Sprintf("\n## 2. 实验组 A（收藏「周杰伦」vs 高频近期「陈奕迅」）\n- TotalCandidates=%d, UniqueArtists=%d, Returned=%d\n", ma.TotalCandidates, ma.UniqueArtists, len(aPicks)))
+	for _, it := range toItems(aPicks)[:min(8, len(aPicks))] {
+		md.WriteString(fmt.Sprintf("  %d. %s — %s (`%s`)\n", it.Rank, it.Name, it.Artist, it.Reason))
+	}
+	md.WriteString(fmt.Sprintf("\n## 3. 对照组 B（切换收藏为「王菲」，其余条件完全一致）\n- TotalCandidates=%d, UniqueArtists=%d, Returned=%d\n", mb.TotalCandidates, mb.UniqueArtists, len(bPicks)))
+	for _, it := range toItems(bPicks)[:min(8, len(bPicks))] {
+		md.WriteString(fmt.Sprintf("  %d. %s — %s (`%s`)\n", it.Rank, it.Name, it.Artist, it.Reason))
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "report.md"), []byte(md.String()), 0644); err != nil {
+		t.Fatal(err)
 	}
 }

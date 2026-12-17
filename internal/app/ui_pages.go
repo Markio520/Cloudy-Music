@@ -292,16 +292,23 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 						}
 					}
 					label := a.pl.CustomSources.Load().Name(candidate.SourceID)
+					if label == "" && a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
+						label = "来源未启用或已移除"
+					}
 					if candidate.Codec != "" {
 						label += " · " + strings.ToUpper(candidate.Codec)
 					}
 					if len(tr.Candidates) > 1 {
 						label += fmt.Sprintf(" +%d", len(tr.Candidates)-1)
 					}
-					ui.Text(c, label).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).Tooltip(candidate.Attribution)
+					if label != "" {
+						ui.Text(c, label).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
+					}
+				} else if a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
+					ui.Text(c, "本机缺少文件或来源").FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 				}
 				if tr.Reason != "" {
-					ui.Text(c, tr.Reason).FontSize(10.5).FontWeight(600).TextColor(p.accent).Padding(1, 6).Radius(999).Background(p.accent.Alpha(0.1)).SingleLine()
+					ui.Text(c, tr.Reason).FontSize(10.5).FontWeight(600).TextColor(p.accent).Padding(1, 6).Radius(999).Background(p.accent.Alpha(0.1)).SingleLine().Shrink(1).MinWidth(0)
 				}
 			})
 		})

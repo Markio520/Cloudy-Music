@@ -1332,6 +1332,16 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 
 		})
 	}
+	k.group("版本与兼容范围", func() {
+		k.stateRow("桌面客户端", mygo.App.Version()+" · 候选测试版", func() {})
+		k.stateRow("私人云服务", "cloudyd 1.1.0 · 兼容客户端 ≥ 1.0.0", func() {})
+		k.stateRow("音源扩展包", "sourcepack v1 / v2 · minClient ≤ 1.0.0", func() {})
+		bridgeVer := "按需本机管理 (http-v1)"
+		if a.bridge.version != "" {
+			bridgeVer = "cloudy-sources-bridge " + a.bridge.version + " (http-v1)"
+		}
+		k.stateRow("本机桥接组件", bridgeVer, func() {})
+	})
 }
 
 // settingSlider is a slider of a setting, from 0 to 1, with how far it is
