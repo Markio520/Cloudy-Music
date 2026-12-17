@@ -1,0 +1,207 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/player"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
+)
+
+// 同号异源或异键的录音以前会互相占用下载任务。
+func TestOfflineQueueCollision(t *testing.T) {
+	a := testDownloadApp(t)
+	release := make(chan struct{})
+	defer close(release)
+	a.pl.CustomSources.Store(offlineManager(t, func(http.ResponseWriter, *http.Request) { <-release }))
+	for _, pair := range [][2]string{{"first", "a"}, {"second", "a"}, {"first", "b"}, {"first", "a"}} {
+		a.downloadIndependent(model.Track{ID: 9, Name: "same", SourceID: pair[0], SourceKey: pair[1], Downloadable: true})
+	}
+	defer a.offline.cancelAll()
+	if len(a.offline) != 3 {
+		t.Fatalf("got %d independent tasks, want 3", len(a.offline))
+	}
+}
+
+// A truncated response can only be joined to a byte-exact range of the same entity.
+func TestOfflineResume(t *testing.T) {
+	for _, mode := range []string{"resume", "etag", "bad range", "no range", "tampered", "weak", "catalogue", "resolver"} {
+		t.Run(mode, func(t *testing.T) {
+			data := offlineWAV(44100)
+			const cut = 16384
+			var hits, ranges, resolves atomic.Int32
+			var source string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/search":
+					fmt.Fprintf(w, `{"tracks":[{"id":17,"title":"track","downloadable":%t}]}`, mode != "catalogue")
+				case "/resolve":
+					n := resolves.Add(1)
+					json.NewEncoder(w).Encode(customsource.Result{URL: "http://" + r.Host + "/audio?secret=ephemeral", Size: int64(len(data)), Downloadable: n == 1 || mode != "resolver"})
+				case "/audio":
+					n := hits.Add(1)
+					tag := `"v1"`
+					if mode == "weak" {
+						tag = "W/" + tag
+					}
+					body := bytes.Clone(data)
+					if n > 1 && mode == "etag" {
+						tag = `"v2"`
+						body[99] = 88
+					}
+					w.Header().Set("ETag", tag)
+					if n == 1 {
+						w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+						w.Write(body[:cut])
+						return
+					}
+					if v := r.Header.Get("Range"); v != "" {
+						ranges.Add(1)
+						if v != "bytes=16384-" {
+							t.Errorf("wrong range %s", v)
+						}
+						if mode != "no range" {
+							start := cut
+							if mode == "bad range" {
+								start++
+							}
+							w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(body)-1, len(body)))
+							w.Header().Set("Content-Length", fmt.Sprint(len(body)-cut))
+							w.WriteHeader(206)
+							w.Write(body[cut:])
+							return
+						}
+					}
+					w.Write(body)
+				default:
+					t.Error("unexpected path")
+				}
+			})
+			m := offlineManager(t, handler)
+			hitsList, err := m.Search(t.Context(), "track")
+			if err != nil || len(hitsList) != 1 {
+				t.Fatal(err)
+			}
+			source = hitsList[0].SourceID
+			tr := model.Track{ID: 123, Name: "track", SourceID: source, SourceKey: "17", PinnedSource: source, Downloadable: true, CustomLyrics: "do-not-save"}
+			tr.Album.PicURL = "http://private/test"
+			dir := t.TempDir()
+			a := testDownloadApp(t)
+			a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+			a.settings.DownloadFolder = dir
+			j := &offlineJob{track: tr, token: strings.Repeat("a", 32), dir: dir}
+			a.offline = independentDownloadState{offlineKey(tr): j}
+			if !a.saveOffline() {
+				t.Fatal("queue save")
+			}
+			if err := j.run(t.Context(), m, func(int64, int64) {}); err == nil {
+				t.Fatal("truncated download succeeded")
+			}
+			if mode == "tampered" {
+				if err := os.WriteFile(j.partial(), make([]byte, cut), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range []string{a.offlinePath(), j.partial() + ".json"} {
+				b, err := os.ReadFile(path)
+				if err != nil && !(mode == "weak" && path != a.offlinePath()) {
+					t.Fatal(err)
+				}
+				for _, v := range []string{"http:", "secret", "ephemeral", "do-not-save", "private", "123,"} {
+					if bytes.Contains(b, []byte(v)) {
+						t.Fatal("leaked transient data")
+					}
+				}
+			}
+			b := testDownloadApp(t)
+			b.settings = a.settings
+			b.pl.CustomSources.Store(m)
+			b.restoreOffline()
+			restored := b.offline[offlineKey(tr)]
+			if restored == nil || restored.track.PinnedSource != source || restored.track.ID == 123 {
+				t.Fatal("lost identity")
+			}
+			<-restored.stopped
+			if mode == "catalogue" || mode == "resolver" {
+				if restored.published || hits.Load() != 1 || mode == "catalogue" && resolves.Load() != 1 {
+					t.Fatal("permission lost but requested media")
+				}
+				return
+			}
+			wantRange := mode != "weak" && mode != "tampered"
+			if (ranges.Load() == 1) != wantRange {
+				t.Fatalf("range count %d", ranges.Load())
+			}
+			if mode == "resume" && hits.Load() != 2 {
+				t.Fatal("redownloaded a valid prefix")
+			}
+			if mode == "etag" {
+				data[99] = 88
+			}
+			out, _ := os.ReadDir(dir)
+			if !restored.published || len(out) != 1 || filepath.Ext(out[0].Name()) != ".wav" {
+				t.Fatalf("unexpected publication %v / %v", restored.published, out)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, out[0].Name()))
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatal("different bytes")
+			}
+		})
+	}
+}
+
+// Cancel and retry act on stable identities even when the global IDs collide.
+func TestOfflineSelectedRetry(t *testing.T) {
+	a := testDownloadApp(t)
+	a.dl.view.reset()
+	a.offline = make(independentDownloadState)
+	for i, s := range []string{"a", "b", "c"} {
+		tr := model.Track{SourceID: s, SourceKey: "same", Name: "same", ID: 77, Downloadable: true}
+		j := &offlineJob{track: tr, dir: a.downloadFolder(), order: i, done: int64(i + 1), size: 9, failed: "断线"}
+		a.offline[offlineKey(tr)] = j
+	}
+	rows := a.downloadQueueEntries()
+	if len(rows) != 3 || rows[1].done != 2 || rows[0].done != 1 {
+		t.Fatal("mixed progress")
+	}
+	a.dl.view.toggle(rows[0].key)
+	a.cancelSelectedDownloads()
+	a.retryOffline(rows[1].key)
+	if len(a.offline) != 2 || a.offline[rows[0].key] != nil || !a.offline[rows[1].key].recheck || a.offline[rows[2].key].recheck {
+		t.Fatal("mixed cancel/retry")
+	}
+}
+
+// Cancellation before the publish gate or during verification must leave no final file.
+func TestOfflineCancelBeforePublish(t *testing.T) {
+	dir := t.TempDir()
+	data := offlineWAV(44100)
+	m := offlineManager(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/resolve" {
+			json.NewEncoder(w).Encode(customsource.Result{URL: "http://" + r.Host + "/audio", Downloadable: true})
+			return
+		}
+		w.Write(data)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	j := &offlineJob{track: model.Track{ID: 1, Downloadable: true}, dir: dir, cancel: cancel}
+	err := j.run(ctx, m, func(n, total int64) {
+		if n == int64(len(data)) {
+			j.stop(true)
+		}
+	})
+	files, _ := os.ReadDir(dir)
+	if err != context.Canceled || len(files) != 0 || player.CheckLosslessFileContext(ctx, "missing", 0) != context.Canceled {
+		t.Fatal("cancellation ignored")
+	}
+}

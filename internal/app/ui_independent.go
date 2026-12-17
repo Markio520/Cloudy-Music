@@ -241,6 +241,10 @@ func (a *app) independentContent(c *ui.Context) {
 						}
 					}
 				case pageDownloads:
+					if b := a.countPill(c.Key("queue"), iconQueue, "下载队列", len(a.offline), true); b.Clicked() {
+						a.growFrom("download-queue", b, 14)
+						a.openDownloadQueue()
+					}
 					if a.wordPill(c.Key("folder"), iconFolder, "打开文件夹", true).Clicked() {
 						a.openDownloadFolder()
 					}

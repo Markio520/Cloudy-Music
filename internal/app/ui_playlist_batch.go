@@ -20,7 +20,7 @@ func (a *app) downloadAll(tracks []model.Track) {
 			have++
 			continue
 		}
-		if tr.ProgramID != 0 || !tr.Playable() || a.downloadPending(tr.ID) || a.offline[tr.ID] != nil || !canDownloadTrack(tr) {
+		if tr.ProgramID != 0 || !tr.Playable() || a.downloadPending(tr.ID) || a.offline[offlineKey(tr)] != nil || !canDownloadTrack(tr) {
 			skipped++
 			continue
 		}

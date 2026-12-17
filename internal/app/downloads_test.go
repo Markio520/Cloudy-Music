@@ -82,7 +82,7 @@ func TestDownloadFromSongMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, requests, "authorized resolver request")
-	if a.offline[song.ID] == nil {
+	if a.offline[offlineKey(song)] == nil {
 		t.Fatal("download not marked pending")
 	}
 	a.downloadIndependent(song)

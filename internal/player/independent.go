@@ -93,12 +93,20 @@ func openLosslessFile(path string, durationMS int64) (*model.Stream, stream, err
 // CheckLosslessFile verifies the decoded frame count too. A truncated FLAC
 // can still have a valid header, duration and first frame.
 func CheckLosslessFile(path string, durationMS int64) error {
+	return CheckLosslessFileContext(context.Background(), path, durationMS)
+}
+
+// CheckLosslessFileContext interrupts validation between decoded blocks.
+func CheckLosslessFileContext(ctx context.Context, path string, durationMS int64) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	_, s, err := openLosslessFile(path, durationMS)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	_, err = decodeSource(context.Background(), s)
+	_, err = decodeSource(ctx, s)
 	return err
 }
 

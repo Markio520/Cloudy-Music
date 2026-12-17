@@ -69,7 +69,14 @@ func (r *catalogRequest) clear() {
 // Invalidate old requests and preloads before starting the first request
 // for the new source set. Restoring a saved queue must wait for config.
 func (a *app) sourcesChanged() {
-	a.offline.cancelAll()
+	for _, j := range a.offline {
+		if j.stop(false) && j.cancel == nil && j.failed == "" {
+			j.failed = "音源已变更，请重试"
+		}
+	}
+	if len(a.offline) > 0 {
+		a.saveOffline()
+	}
 	if a.win == nil {
 		return
 	}
@@ -81,6 +88,7 @@ func (a *app) sourcesChanged() {
 	if !cat.initialized {
 		cat.initialized = true
 		a.restoreSession()
+		a.restoreOffline()
 	} else {
 		a.pl.SourcesChanged()
 	}
@@ -335,7 +343,15 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 		var sources []menuAction
 		for _, candidate := range song.Candidates {
 			if name := a.pl.CustomSources.Load().Name(candidate.SourceID); name != "" {
-				sources = append(sources, menuAction{icon: iconHeadset, label: "用 " + name + " 播放", do: func() { t := song; t.PinnedSource = candidate.SourceID; a.pl.PlayNow(t) }})
+				sources = append(sources, menuAction{icon: iconHeadset, label: "用 " + name + " 播放", do: func() {
+					t := song
+					t.PinnedSource = candidate.SourceID
+					if j := a.offline[offlineKey(t)]; j != nil && j.track.PinnedSource != t.PinnedSource {
+						a.removeOffline(offlineKey(t))
+						a.saveOffline()
+					}
+					a.pl.PlayNow(t)
+				}})
 			}
 		}
 		if len(sources) > 0 {

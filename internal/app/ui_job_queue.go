@@ -113,9 +113,28 @@ func (a *app) openDownloadQueue() {
 }
 
 func (a *app) downloadQueueEntries() []queueEntry {
-	return queueEntries(&a.dl.queue, func(tr model.Track) queueEntry {
+	entries := queueEntries(&a.dl.queue, func(tr model.Track) queueEntry {
 		return queueEntry{title: tr.Name, sub: tr.ArtistNames(), cover: tr.Album.PicURL}
 	})
+	waiting := 0
+	for _, j := range a.offline.ordered() {
+		tr := j.track
+		source := tr.PinnedSource
+		if source == "" {
+			source = tr.SourceID
+		}
+		sub := tr.ArtistNames()
+		if name := a.pl.CustomSources.Load().Name(source); name != "" {
+			sub += " · " + name
+		}
+		e := queueEntry{key: offlineKey(tr), title: tr.Name, sub: sub, active: j.cancel != nil, done: j.done, size: j.size, failed: j.failed}
+		if !e.active && e.failed == "" {
+			waiting++
+			e.pos = waiting
+		}
+		entries = append(entries, e)
+	}
+	return entries
 }
 
 // cancelSelectedDownloads takes the chosen songs out of the queue, cancels
@@ -125,7 +144,17 @@ func (a *app) cancelSelectedDownloads() {
 	if len(a.dl.view.selected) == 0 {
 		return
 	}
-	if n := dropChosen(&a.dl.queue, &a.dl.view, a.cancelDownload); n > 0 {
+	n := 0
+	for key := range a.dl.view.selected {
+		if a.removeOffline(key) {
+			n++
+		}
+	}
+	if n > 0 {
+		a.saveOffline()
+		a.pumpOffline()
+	}
+	if n += dropChosen(&a.dl.queue, &a.dl.view, a.cancelDownload); n > 0 {
 		a.toast = fmt.Sprintf("已取消 %d 项下载", n)
 	}
 	a.saveDownloadQueue()
@@ -133,6 +162,12 @@ func (a *app) cancelSelectedDownloads() {
 }
 
 func (a *app) clearDownloadQueue() {
+	if len(a.offline) > 0 {
+		for k := range a.offline {
+			a.removeOffline(k)
+		}
+		a.saveOffline()
+	}
 	a.dl.view.selected = map[string]bool{}
 	if a.dl.queue.clear() {
 		a.cancelDownload()
@@ -172,12 +207,19 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 	}
 	const id = "download-queue"
 	entries := a.downloadQueueEntries()
-	waiting, failed := len(a.dl.queue.waiting), len(a.dl.queue.failed)
+	waiting, failed := 0, 0
 	ink := a.inkOn(false)
 	w, h := c.Size()
 	active := 0
-	if len(entries) > 0 && entries[0].active {
-		active = 1
+	for _, e := range entries {
+		switch {
+		case e.active:
+			active++
+		case e.failed != "":
+			failed++
+		default:
+			waiting++
+		}
 	}
 	sub := fmt.Sprintf("正在下载 %d 首 · 等待 %d 首", active, waiting)
 	if active == 0 {
@@ -238,7 +280,11 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 			dialogFooter(c, func() {
 				ui.Textf(c, "共 %d 项，已选 %d 项", len(entries), chosen).FontSize(12).TextColor(ink.muted).Grow(1)
 				if failed > 0 && settingButton(c.Key("dq-retry"), ink, "全部重试", iconReload, false, false).Clicked() {
-					a.retryDownloads()
+					if len(a.offline) > 0 {
+						a.retryOffline("")
+					} else {
+						a.retryDownloads()
+					}
 				}
 				label := "全选"
 				if q.all(entries) {
@@ -310,7 +356,11 @@ func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 			}
 		})
 		if e.failed != "" && iconButton(c.Key("retry"), iconReload, 13, ink.muted, "重新下载").Clicked() {
-			a.retryDownloads(songID(e.key))
+			if a.offline[e.key] != nil {
+				a.retryOffline(e.key)
+			} else {
+				a.retryDownloads(songID(e.key))
+			}
 		}
 		label := "移出队列"
 		switch {
@@ -320,7 +370,13 @@ func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 			label = "不再下载"
 		}
 		if iconButton(c.Key("remove"), iconX, 13, ink.muted, label).Clicked() {
-			a.removeDownload(songID(e.key))
+			if a.offline[e.key] != nil {
+				a.removeOffline(e.key)
+				a.saveOffline()
+				a.pumpOffline()
+			} else {
+				a.removeDownload(songID(e.key))
+			}
 		}
 	})
 	if row.Changed() {

@@ -3,7 +3,9 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -18,15 +20,6 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
-
-// Only the window thread touches the set of songs in progress.
-type independentDownloadState map[int64]context.CancelFunc
-
-func (d independentDownloadState) cancelAll() {
-	for _, cancel := range d {
-		cancel()
-	}
-}
 
 // Catalog and resolver permissions are separate. A pin narrows the eligible candidates.
 func canDownloadTrack(t model.Track) bool {
@@ -44,38 +37,9 @@ func canDownloadTrack(t model.Track) bool {
 	return false
 }
 
-func (a *app) downloadIndependent(t model.Track) {
-	const key = "download"
-	if !canDownloadTrack(t) {
-		a.say(key, "这首歌不可下载")
-		return
-	}
-	m := a.pl.CustomSources.Load()
-	if m == nil {
-		a.say(key, "请先启用音源")
-		return
-	}
-	if a.offline[t.ID] != nil {
-		a.say(key, "这首歌正在下载")
-		return
-	}
-	if a.offline == nil {
-		a.offline = make(independentDownloadState)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	a.offline[t.ID] = cancel
-	a.say(key, "正在下载："+t.Name)
-	dir := a.downloadFolder()
-	go func() {
-		defer cancel()
-		err := saveIndependent(ctx, m, t, dir)
-		a.post(func() { a.finishIndependentDownload(t, dir, err) })
-	}()
-}
-
 func (a *app) finishIndependentDownload(t model.Track, dir string, err error) {
 	const key = "download"
-	delete(a.offline, t.ID)
+	delete(a.offline, offlineKey(t))
 	if err != nil {
 		a.say(key, "下载失败："+err.Error())
 		return
@@ -97,17 +61,19 @@ func (a *app) finishIndependentDownload(t model.Track, dir string, err error) {
 var errOfflineAudio = errors.New("未取得可下载的无损音频")
 
 type independentAudio struct {
-	body          io.ReadCloser
-	reader        *bufio.Reader
-	ext           string
-	size, minSize int64
-	duration      int64
-	cancel        context.CancelFunc
+	resource, validator string
+	offset              int64
+	body                io.ReadCloser
+	reader              *bufio.Reader
+	ext                 string
+	size, minSize       int64
+	duration            int64
+	cancel              context.CancelFunc
 }
 
 // Resolve, connect and check the signature within this attempt. Once accepted,
 // the body has the download's own, longer deadline.
-func openIndependentAudio(ctx, attempt context.Context, r customsource.Result) (*independentAudio, error) {
+func openIndependentAudio(ctx, attempt context.Context, r customsource.Result, cp offlineCheckpoint) (*independentAudio, error) {
 	if !r.Downloadable {
 		return nil, errOfflineAudio
 	}
@@ -132,17 +98,41 @@ func openIndependentAudio(ctx, attempt context.Context, r customsource.Result) (
 	if client == nil {
 		client = customsource.AudioClient()
 	}
+	a.resource = digest(r.URL)
+	resume := cp.Resource == a.resource && cp.Offset >= 12 && cp.Offset < cp.Size && (r.Size == 0 || r.Size == cp.Size)
+	if resume {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", cp.Offset))
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, errOfflineAudio
 	}
 	a.body = res.Body
-	if res.StatusCode != http.StatusOK || (r.Size > 0 && res.ContentLength >= 0 && r.Size != res.ContentLength) {
+	if encoding := res.Header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
+		return nil, errOfflineAudio
+	}
+	if tag := res.Header.Get("ETag"); len(tag) > 2 && tag[0] == '"' && tag[len(tag)-1] == '"' && !strings.ContainsAny(tag[1:len(tag)-1], "\" \t") {
+		a.validator = digest(tag)
+	}
+	if resume && res.StatusCode != http.StatusOK {
+		header := fmt.Sprintf("bytes %d-%d/%d", cp.Offset, cp.Size-1, cp.Size)
+		if res.StatusCode != http.StatusPartialContent || res.Header.Get("Content-Range") != header || res.ContentLength != cp.Size-cp.Offset || a.validator == "" || a.validator != cp.Validator {
+			res.Body.Close()
+			return openIndependentAudio(ctx, attempt, r, offlineCheckpoint{})
+		}
+		a.offset, a.size = cp.Offset, cp.Size
+	} else if res.StatusCode != http.StatusOK || (r.Size > 0 && res.ContentLength >= 0 && r.Size != res.ContentLength) {
 		return nil, errOfflineAudio
 	}
 	a.reader = bufio.NewReader(res.Body)
-	head, err := a.reader.Peek(12)
-	if err != nil {
+	if a.size == 0 && res.ContentLength > 0 {
+		a.size = res.ContentLength
+	}
+	head := cp.Head
+	if a.offset == 0 {
+		head, err = a.reader.Peek(12)
+	}
+	if err != nil || len(head) != 12 {
 		return nil, errOfflineAudio
 	}
 	switch string(head[:4]) {
@@ -169,52 +159,23 @@ func openIndependentAudio(ctx, attempt context.Context, r customsource.Result) (
 }
 
 func saveIndependent(ctx context.Context, m *customsource.Manager, t model.Track, dir string) error {
+	return (&offlineJob{track: t, dir: dir}).run(ctx, m, func(int64, int64) {})
+}
+
+func (j *offlineJob) run(ctx context.Context, m *customsource.Manager, progress func(int64, int64)) error {
+	t := j.track
 	q := customsource.Track{ID: t.ID, Title: t.Name, Album: t.Album.Name, DurationMS: t.Duration, Downloadable: t.Downloadable, SourceID: t.SourceID, Key: t.SourceKey, Candidates: t.Candidates, PinnedSource: t.PinnedSource}
-	for _, artist := range t.Artists {
-		q.Artists = append(q.Artists, artist.Name)
+	for _, v := range t.Artists {
+		q.Artists = append(q.Artists, v.Name)
 	}
-	var audio *independentAudio
-	err := m.TryDownload(ctx, q, func(attempt context.Context, r customsource.Result) error {
+	if j.recheck {
 		var err error
-		audio, err = openIndependentAudio(ctx, attempt, r)
-		return err
-	})
-	if err != nil || audio == nil {
-		return errOfflineAudio
+		q, err = m.RecheckDownload(ctx, q)
+		if err != nil {
+			return errors.New("无法重新确认目录下载权限")
+		}
 	}
-	defer audio.cancel()
-	defer audio.body.Close()
-	size := audio.size
-	duration := t.Duration
-	if duration <= 0 {
-		duration = audio.duration
-	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return errors.New("无法创建下载文件夹")
-	}
-	f, err := os.CreateTemp(dir, ".cloudy-*.part")
-	if err != nil {
-		return errors.New("无法创建下载文件")
-	}
-	defer os.Remove(f.Name())
-	var src io.Reader = audio.reader
-	if size > 0 && size < 1<<63-1 {
-		src = io.LimitReader(audio.reader, size+1)
-	}
-	n, err := io.Copy(f, src)
-	if closeErr := f.Close(); err != nil || closeErr != nil || n < audio.minSize || (size > 0 && n != size) {
-		return errors.New("下载不完整")
-	}
-	if player.CheckLosslessFile(f.Name(), duration) != nil {
-		return errors.New("文件不是完整的无损音频")
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err := publishIndependent(f.Name(), filepath.Join(dir, download.FileName(t, audio.ext))); err != nil {
-		return errors.New("无法保存下载文件")
-	}
-	return nil
+	return j.transfer(ctx, m, q, progress)
 }
 
 // Reserve the name exclusively even when two different recordings have the
@@ -248,4 +209,178 @@ func publishIndependent(tmp, path string) error {
 		}
 		return err
 	}
+}
+
+// Only digests of the URL and strong validator go to disk. The prefix is
+// hashed again before reuse, even after a clean shutdown.
+type offlineCheckpoint struct {
+	Resource, Validator, Hash string
+	Offset, Size              int64
+	Head                      []byte `json:"-"`
+}
+
+func (j *offlineJob) partial() string { return filepath.Join(j.dir, ".cloudy-"+j.token+".part") }
+func (j *offlineJob) clean() {
+	if j.token != "" {
+		os.Remove(j.partial())
+		os.Remove(j.partial() + ".json")
+	}
+}
+func (j *offlineJob) checkpoint(ctx context.Context) (cp offlineCheckpoint) {
+	if j.token == "" {
+		return
+	}
+	path := j.partial()
+	fi, err := os.Lstat(path + ".json")
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 2048 {
+		return
+	}
+	data, err := os.ReadFile(path + ".json")
+	if err != nil || json.Unmarshal(data, &cp) != nil || cp.Offset < 12 || cp.Offset >= cp.Size || cp.Validator == "" {
+		return offlineCheckpoint{}
+	}
+	fi, err = os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() < cp.Offset {
+		return offlineCheckpoint{}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return offlineCheckpoint{}
+	}
+	defer f.Close()
+	cp.Head = make([]byte, 12)
+	if _, err = f.ReadAt(cp.Head, 0); err != nil {
+		return offlineCheckpoint{}
+	}
+	h := sha256.New()
+	for n := cp.Offset; n > 0; {
+		if ctx.Err() != nil {
+			return offlineCheckpoint{}
+		}
+		k, err := io.CopyN(h, f, min(n, 256<<10))
+		if err != nil {
+			return offlineCheckpoint{}
+		}
+		n -= k
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != cp.Hash {
+		return offlineCheckpoint{}
+	}
+	return cp
+}
+
+func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q customsource.Track, progress func(int64, int64)) error {
+	cp := j.checkpoint(ctx)
+	var audio *independentAudio
+	err := m.TryDownload(ctx, q, func(attempt context.Context, r customsource.Result) error {
+		var e error
+		audio, e = openIndependentAudio(ctx, attempt, r, cp)
+		return e
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || audio == nil {
+		return errOfflineAudio
+	}
+	defer audio.cancel()
+	defer audio.body.Close()
+	if os.MkdirAll(j.dir, 0755) != nil {
+		return errors.New("无法创建下载文件夹")
+	}
+	f, err := os.CreateTemp(j.dir, ".cloudy-*.part")
+	if err != nil {
+		return errors.New("无法创建下载文件")
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	defer f.Close()
+	h := sha256.New()
+	dest := io.MultiWriter(f, h)
+	if audio.offset > 0 {
+		prev, err := os.Open(j.partial())
+		if err != nil {
+			return errors.New("续传文件不可用")
+		}
+		for n := audio.offset; n > 0 && ctx.Err() == nil; {
+			k, e := io.CopyN(dest, prev, min(n, 256<<10))
+			if e != nil {
+				err = e
+				break
+			}
+			n -= k
+		}
+		prev.Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || fmt.Sprintf("%x", h.Sum(nil)) != cp.Hash {
+			return errors.New("续传文件已变更")
+		}
+	}
+	j.clean()
+	n := audio.offset
+	progress(n, audio.size)
+	last := time.Now()
+	buf := make([]byte, 128<<10)
+	for {
+		k, readErr := audio.reader.Read(buf)
+		if k > 0 {
+			if _, err := dest.Write(buf[:k]); err != nil {
+				return errors.New("下载写入失败")
+			}
+			n += int64(k)
+			if audio.size > 0 && n > audio.size {
+				return errors.New("文件长度不符")
+			}
+			if time.Since(last) > 100*time.Millisecond {
+				progress(n, audio.size)
+				last = time.Now()
+			}
+		}
+		if readErr != nil || ctx.Err() != nil {
+			if readErr == io.EOF && ctx.Err() == nil && (audio.size == 0 || n == audio.size) {
+				break
+			}
+			if j.token != "" && audio.validator != "" && n >= 12 && n < audio.size && f.Sync() == nil && f.Close() == nil {
+				mark := offlineCheckpoint{Resource: audio.resource, Validator: audio.validator, Hash: fmt.Sprintf("%x", h.Sum(nil)), Offset: n, Size: audio.size}
+				data, _ := json.Marshal(mark)
+				j.gate.Lock()
+				if !j.discard && os.Link(path, j.partial()) == nil {
+					if writeFileAtomic(j.partial()+".json", data, 0600) != nil {
+						j.clean()
+					}
+				}
+				j.gate.Unlock()
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("下载中断，请重试")
+		}
+	}
+	if f.Sync() != nil || f.Close() != nil || n < audio.minSize {
+		return errors.New("下载不完整")
+	}
+	progress(n, audio.size)
+	duration := j.track.Duration
+	if duration <= 0 {
+		duration = audio.duration
+	}
+	if err := player.CheckLosslessFileContext(ctx, path, duration); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("文件不是完整的无损音频")
+	}
+	j.gate.Lock()
+	defer j.gate.Unlock()
+	if ctx.Err() != nil || j.discard {
+		return context.Canceled
+	}
+	if publishIndependent(path, filepath.Join(j.dir, download.FileName(j.track, audio.ext))) != nil {
+		return errors.New("无法保存下载文件")
+	}
+	j.published = true
+	return nil
 }
