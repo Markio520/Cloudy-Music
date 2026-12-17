@@ -80,45 +80,6 @@ func trackSongKeys(t model.Track) []string {
 	return out
 }
 
-func trackHasSong(t model.Track, s cloud.Song) bool {
-	key := songKeyString(s)
-	for _, k := range trackSongKeys(t) {
-		if k == key {
-			return true
-		}
-	}
-	return false
-}
-
-func songsHaveTrack(songs []cloud.Song, t model.Track) bool {
-	for _, s := range songs {
-		if trackHasSong(t, s) {
-			return true
-		}
-	}
-	return false
-}
-
-func tracksHaveSong(tracks []model.Track, s cloud.Song) bool {
-	for _, t := range tracks {
-		if trackHasSong(t, s) {
-			return true
-		}
-	}
-	return false
-}
-
-func tracksSameIdentity(a, b model.Track) bool {
-	for _, ka := range trackSongKeys(a) {
-		for _, kb := range trackSongKeys(b) {
-			if ka == kb {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (r *replica) apply(c cloud.Change) {
 	l := r.Lists[c.List]
 	if l == nil {
@@ -304,13 +265,23 @@ func (r *replica) capture(lists []model.Playlist) {
 			tracks = slices.Clone(tracks)
 			slices.Reverse(tracks)
 		}
+		remote := make(map[string]bool, len(old.Songs))
+		for _, s := range old.Songs {
+			remote[songKeyString(s)] = true
+		}
+		present := make(map[string]bool, len(tracks))
 		for _, t := range tracks {
-			if !songsHaveTrack(old.Songs, t) {
+			matched := false
+			for _, key := range trackSongKeys(t) {
+				present[key] = true
+				matched = matched || remote[key]
+			}
+			if !matched {
 				r.queue("add", id, "", shareSong(t))
 			}
 		}
 		for _, s := range old.Songs {
-			if !tracksHaveSong(tracks, s) {
+			if !present[songKeyString(s)] {
 				r.queue("remove", id, "", cloud.Song{Source: s.Source, Key: s.Key})
 			}
 		}
@@ -433,37 +404,53 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 	return r, lists, tx.Commit()
 }
 
-// insertBlocked places locally quarantined tracks back at their original
-// relative position among the server-ordered tracks of the same playlist.
-func insertBlocked(server []model.Track, localOrder []model.Track, blocked []blockedChange) []model.Track {
-	isBlocked := func(t model.Track) bool {
-		for _, b := range blocked {
-			if b.Kind != "add" && b.Kind != "remove" {
-				continue
-			}
-			if trackHasSong(t, cloud.Song{Source: b.Source, Key: b.Key}) {
-				return true
-			}
+// Reconcile one playlist at a time. The local row owns its lyrics and
+// playback choice. Multiple confirmed aliases may refer to this same row.
+func mergePlaylistSongs(songs []cloud.Song, local []model.Track, blocked []blockedChange) []model.Track {
+	byKey := make(map[string]*model.Track, len(local))
+	for i := range local {
+		for _, k := range trackSongKeys(local[i]) {
+			byKey[k] = &local[i]
 		}
-		return false
 	}
-	gaps := make([][]model.Track, len(server)+1)
-	anchor := -1
-	for _, t := range localOrder {
-		if isBlocked(t) {
-			gaps[anchor+1] = append(gaps[anchor+1], t)
+	server := make([]model.Track, 0, len(songs))
+	positions := make(map[*model.Track]int)
+	for _, s := range songs {
+		if t := byKey[songKeyString(s)]; t != nil {
+			if _, seen := positions[t]; !seen {
+				positions[t] = len(server)
+				server = append(server, *t)
+			}
 			continue
 		}
-		for i := range server {
-			if tracksSameIdentity(server[i], t) {
-				anchor = i
-				break
-			}
+		server = append(server, model.Track{
+			ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key,
+			Name: s.Title, Duration: s.Duration, Album: model.Album{Name: s.Album},
+			Artists:    []model.Artist{{Name: s.Artist}},
+			Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source,
+		})
+	}
+	if len(blocked) == 0 {
+		return server
+	}
+	// Reinsert only rows missing on the server, after their previous neighbour.
+	gaps := make([][]model.Track, len(server)+1)
+	gap := 0
+	for i := range local {
+		t := &local[i]
+		if pos, ok := positions[t]; ok {
+			gap = pos + 1
+			continue
+		}
+		if slices.ContainsFunc(blocked, func(b blockedChange) bool {
+			return b.Kind == "add" && byKey[songKeyString(cloud.Song{Source: b.Source, Key: b.Key})] == t
+		}) {
+			gaps[gap] = append(gaps[gap], *t)
 		}
 	}
-	out := make([]model.Track, 0, len(server))
-	for i := 0; i <= len(server); i++ {
-		out = append(out, gaps[i]...)
+	out := make([]model.Track, 0, len(server)+len(blocked))
+	for i, rows := range gaps {
+		out = append(out, rows...)
 		if i < len(server) {
 			out = append(out, server[i])
 		}
@@ -518,16 +505,6 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	local := map[string]model.Track{}
-	for _, pl := range lists {
-		for _, t := range pl.Tracks {
-			for _, k := range trackSongKeys(t) {
-				if _, ok := local[k]; !ok {
-					local[k] = t
-				}
-			}
-		}
-	}
 	byLocal := map[int64]*model.Playlist{}
 	for i := range lists {
 		byLocal[lists[i].ID] = &lists[i]
@@ -570,28 +547,6 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
 			return nil, err
 		}
-		server := make([]model.Track, 0, len(l.Songs))
-		seen := map[string]bool{}
-		for _, s := range l.Songs {
-			t, ok := local[songKeyString(s)]
-			if !ok {
-				t = model.Track{ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key, Name: s.Title, Duration: s.Duration, Album: model.Album{Name: s.Album}, Artists: []model.Artist{{Name: s.Artist}}, Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source}
-			}
-			duplicate := false
-			for _, k := range trackSongKeys(t) {
-				if seen[k] {
-					duplicate = true
-					break
-				}
-			}
-			if duplicate {
-				continue
-			}
-			for _, k := range trackSongKeys(t) {
-				seen[k] = true
-			}
-			server = append(server, t)
-		}
 		var localOrder []model.Track
 		if pl := byLocal[l.Local]; pl != nil {
 			localOrder = pl.Tracks
@@ -600,7 +555,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 				slices.Reverse(localOrder)
 			}
 		}
-		final := insertBlocked(server, localOrder, blockedHere[id])
+		final := mergePlaylistSongs(l.Songs, localOrder, blockedHere[id])
 		for _, t := range final {
 			raw, err := json.Marshal(persistentTrack(t))
 			if err != nil {
@@ -611,6 +566,14 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 			}
 		}
 	}
+	// A concurrent valid add can satisfy a previously blocked local add.
+	r.Blocked = slices.DeleteFunc(r.Blocked, func(b blockedChange) bool {
+		l := r.Lists[b.List]
+		if l == nil {
+			return false
+		}
+		return l.Deleted || b.Kind == "add" && songIndex(l.Songs, cloud.Song{Source: b.Source, Key: b.Key}) >= 0
+	})
 	if err = saveReplica(tx, r); err != nil {
 		return nil, err
 	}

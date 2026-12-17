@@ -162,15 +162,15 @@ func TestRound2bThirdDeviceWithoutCandidatesStaysTwo(t *testing.T) {
 	x, y := round2bAliasTracks()
 	round2Like(t, a, x)
 	round2Like(t, b, y)
-	syncLibrary(a, d)
-	syncLibrary(b, other)
-	syncLibrary(a, d)
+	repairSync(t, a, d)
+	repairSync(t, b, other)
+	repairSync(t, a, d)
 	third := round2bPair(t, s)
 	c, _ := round2DB(t)
 	if _, err := syncLibrary(c, third); err != nil {
 		t.Fatal(err)
 	}
 	if n := round2LikedN(t, c); n != 2 {
-		t.Logf("third device liked rows = %d", n)
+		t.Fatalf("without candidate links, want both independent rows, got %d", n)
 	}
 }
