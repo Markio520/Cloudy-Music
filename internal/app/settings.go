@@ -359,9 +359,6 @@ type settings struct {
 	LocalFolders []string `json:"localFolders,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
-	// RecognizeMic has songs recognized (听歌识曲) from the microphone rather
-	// than from what the computer plays.
-	RecognizeMic bool `json:"recognizeMic,omitempty"`
 	// LyricTrans shows the translation under each line of lyrics. Off is
 	// kept too.
 	LyricTrans bool `json:"lyricTrans"`
@@ -411,10 +408,6 @@ type settings struct {
 	// PlaylistSort is how the listener's page lists playlists: empty for
 	// NetEase's own order, name or songs.
 	PlaylistSort string `json:"playlistSort,omitempty"`
-	// Scrobble tells NetEase of the songs played, for them to count in the
-	// listener's listening: off unless they turn it on, as NetEase does not
-	// document it.
-	Scrobble bool `json:"scrobble,omitempty"`
 	// Effects shape the sound, from the preset EffectsPreset names, or
 	// "custom" once a band moved.
 	Effects       player.Effects `json:"effects"`

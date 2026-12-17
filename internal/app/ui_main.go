@@ -140,9 +140,6 @@ func (a *app) view(c *ui.Context) {
 	})
 	a.dialogsUp = 0 // counted as they are built, for the keys after (seekKeys)
 
-	if !independent {
-		a.songRecognitionDialog(c)
-	}
 	a.settingsPanel(c)
 	a.automixDownloadDialog(c)
 	a.lyricDownloadDialog(c)
@@ -374,7 +371,6 @@ func (a *app) open(r route) {
 	}
 	a.nowPlaying = false
 	// A link in the dialog opens the page it covers.
-	a.closeSongRecognition()
 	if r == a.route {
 		return
 	}

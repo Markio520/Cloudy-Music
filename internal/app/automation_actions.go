@@ -24,8 +24,6 @@ var automationActions = []automationActionInfo{
 	{"open_now_playing", "Open Now Playing (needs a loaded track)"},
 	{"close_now_playing", "Close Now Playing"},
 	{"open_queue", "Open Now Playing on its queue (needs a loaded track)"},
-	{"open_song_recognition", "Open the 听歌识曲 dialog (Windows only). Its 开始识曲 button records the system audio (or the microphone, as its segments say) for up to 15 s and sends fingerprints to NetEase: press it only when the user asked"},
-	{"close_song_recognition", "Close the 听歌识曲 dialog, cancelling a recognition under way"},
 	{"open_mini", "Switch to the mini player: puts a window on the desktop"},
 	{"close_mini", "Leave the mini player for the main window"},
 	{"set_desktop_lyrics", "Turn the desktop lyrics on or off (enabled); on puts a window on the desktop"},
@@ -53,8 +51,6 @@ func automationActionAvailable(name string) bool {
 	switch name {
 	case "hello", "state", "quit", "capture", "ui":
 		return true // Protocol operations, separate from the advertised commands.
-	case "open_song_recognition", "close_song_recognition":
-		return false
 	}
 	for _, action := range automationActions {
 		if action.Name == name {

@@ -6,13 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/Markio520/Cloudy-Music/internal/recognition"
 )
 
 const testCustomSources = `{"version":1,"enabled":true,"sources":[{"name":"Library","type":"http","enabled":true,"endpoint":"http://127.0.0.1:8080/resolve"}]}`
@@ -62,29 +60,6 @@ func TestCustomSourceGreySong(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Pressing a grey match seeks to its recognized point without changing the song's permissions.
-func TestCustomSourceGreyMatchClick(t *testing.T) {
-	if !recognition.Available {
-		t.Skip("system audio capture is available on Windows")
-	}
-	a := customSourceApp(t, testCustomSources)
-	tr := model.Track{ID: 19, Name: "Test song", Duration: 120000, Fee: 1}
-	a.pl.Cue([]model.Track{tr})
-	a.pl.Hold(5 * time.Second)
-	at := 45 * time.Second
-	a.songRecognition.open = true
-	a.songRecognition.results = []recognition.Result{{Track: tr, Start: &at}}
-	tt := ui.NewTester(a.view, 900, 600)
-	tt.SetScale(0.25)
-	settle(tt)
-	if err := tt.Click("从 0:45 播放 Test song"); err != nil {
-		t.Fatal(err)
-	}
-	if a.songRecognition.open || a.pl.Position() != at || a.pl.Current().Playable() {
-		t.Fatalf("open=%v, position=%v, playable=%v", a.songRecognition.open, a.pl.Position(), a.pl.Current().Playable())
 	}
 }
 

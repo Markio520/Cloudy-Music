@@ -118,9 +118,6 @@ type app struct {
 	filterBox ui.Handle // the search among a playlist's songs
 	searched  route     // the search last shown, which the sidebar goes back to
 
-	songRecognition recognitionView
-	recognized      recognizedSongs
-
 	nowPlaying  bool
 	npFull      bool       // Now Playing taking the whole screen
 	fullHintAt  time.Time  // when the bubble telling of F11 first showed in this run
@@ -555,7 +552,6 @@ func Run() error {
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.stopAutomation()
-		a.closeSongRecognition()
 		// Out of full screen before the window's state is kept, or the
 		// next run opens in it.
 		a.setNpFull(false)
@@ -567,7 +563,6 @@ func Run() error {
 	// at every start (a viewer, 1.3.2).
 	mygo.App.OnQuit(func() {
 		if !a.quitting {
-			a.closeSongRecognition()
 			a.quitting = true
 			keep()
 		}
