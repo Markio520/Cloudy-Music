@@ -20,11 +20,33 @@ import (
 )
 
 // Only the window thread touches the set of songs in progress.
-type independentDownloadState map[int64]bool
+type independentDownloadState map[int64]context.CancelFunc
+
+func (d independentDownloadState) cancelAll() {
+	for _, cancel := range d {
+		cancel()
+	}
+}
+
+// Catalog and resolver permissions are separate. A pin narrows the eligible candidates.
+func canDownloadTrack(t model.Track) bool {
+	if t.LocalPath != "" || t.ID <= 0 || !t.Downloadable {
+		return false
+	}
+	if len(t.Candidates) == 0 {
+		return t.PinnedSource == "" || t.PinnedSource == t.SourceID
+	}
+	for _, c := range t.Candidates {
+		if c.Downloadable && (t.PinnedSource == "" || t.PinnedSource == c.SourceID) {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *app) downloadIndependent(t model.Track) {
 	const key = "download"
-	if t.LocalPath != "" || t.ID <= 0 || !t.Downloadable {
+	if !canDownloadTrack(t) {
 		a.say(key, "这首歌不可下载")
 		return
 	}
@@ -33,18 +55,18 @@ func (a *app) downloadIndependent(t model.Track) {
 		a.say(key, "请先启用音源")
 		return
 	}
-	if a.offline[t.ID] {
+	if a.offline[t.ID] != nil {
 		a.say(key, "这首歌正在下载")
 		return
 	}
 	if a.offline == nil {
 		a.offline = make(independentDownloadState)
 	}
-	a.offline[t.ID] = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	a.offline[t.ID] = cancel
 	a.say(key, "正在下载："+t.Name)
 	dir := a.downloadFolder()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 		err := saveIndependent(ctx, m, t, dir)
 		a.post(func() { a.finishIndependentDownload(t, dir, err) })
@@ -185,6 +207,9 @@ func saveIndependent(ctx context.Context, m *customsource.Manager, t model.Track
 	}
 	if player.CheckLosslessFile(f.Name(), duration) != nil {
 		return errors.New("文件不是完整的无损音频")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err := publishIndependent(f.Name(), filepath.Join(dir, download.FileName(t, audio.ext))); err != nil {
 		return errors.New("无法保存下载文件")

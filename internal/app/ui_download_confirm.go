@@ -41,9 +41,9 @@ func (a *app) confirmDownload(chosen []model.Track, album string) {
 		switch {
 		case tr.LocalPath != "" || a.downloaded(tr.ID):
 			d.have++
-		case a.downloadPending(tr.ID) || a.offline[tr.ID]:
+		case a.downloadPending(tr.ID) || a.offline[tr.ID] != nil:
 			d.pending++
-		case tr.ProgramID != 0 || !tr.Playable() || !tr.Downloadable:
+		case tr.ProgramID != 0 || !tr.Playable() || !canDownloadTrack(tr):
 			d.locked++
 		default:
 			d.fresh = append(d.fresh, tr)

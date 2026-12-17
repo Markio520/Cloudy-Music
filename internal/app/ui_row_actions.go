@@ -68,7 +68,7 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *model.Track, pid int64,
 		return b
 	}
 	acts.Children(func() {
-		canDownload := tr.Downloadable && tr.LocalPath == "" && tr.ID > 0
+		canDownload := canDownloadTrack(*tr)
 		if canDownload {
 			b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载")
 			if b.Clicked() {

@@ -145,13 +145,13 @@ func TestIndependentDownloadGuards(t *testing.T) {
 	a.pl.CustomSources.Store(offlineManager(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("unexpected request")
 	}))
-	a.offline = independentDownloadState{7: true}
+	a.offline = independentDownloadState{7: func() {}}
 	a.downloadIndependent(model.Track{ID: 7, Downloadable: true})
 	a.downloadIndependent(model.Track{ID: 8, Downloadable: true, LocalPath: "local.wav"})
 	a.downloadIndependent(model.Track{ID: 9})
 	a.pl.CustomSources.Store(nil)
 	a.downloadIndependent(model.Track{ID: 10, Downloadable: true})
-	if len(a.offline) != 1 || !a.offline[7] {
+	if len(a.offline) != 1 || a.offline[7] == nil {
 		t.Fatalf("unexpected downloads: %v", a.offline)
 	}
 }
@@ -192,10 +192,10 @@ func TestIndependentDownloadRefresh(t *testing.T) {
 	if err := os.WriteFile(path, offlineWAV(44100), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a.offline = independentDownloadState{17: true}
+	a.offline = independentDownloadState{17: func() {}}
 	a.finishIndependentDownload(model.Track{ID: 17, Name: "Local"}, dir, nil)
 	tracks := a.downloadTracks()
-	if a.offline[17] || len(tracks) != 1 || tracks[0].ID != downloadFileID(path) || tracks[0].LocalPath != path {
+	if a.offline[17] != nil || len(tracks) != 1 || tracks[0].ID != downloadFileID(path) || tracks[0].LocalPath != path {
 		t.Fatalf("pending %v, tracks %+v", a.offline, tracks)
 	}
 }

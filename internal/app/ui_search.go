@@ -76,8 +76,7 @@ func (a *app) isSearchOriginal(tr *model.Track) bool {
 	if tr.SourceID == "" || tr.SourceKey == "" {
 		return false
 	}
-	t, ok := a.pl.CustomSources.Load().Recent(tr.ID)
-	return ok && t.Original && t.SourceID == tr.SourceID && t.Key == tr.SourceKey
+	return a.catalog.searching.originals[[2]string{tr.SourceID, tr.SourceKey}]
 }
 
 // searchHistoryLimit is how many searches the history keeps.

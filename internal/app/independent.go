@@ -46,11 +46,12 @@ type independentCatalog struct {
 }
 
 type catalogRequest struct {
-	gen      int
-	cancel   context.CancelFunc
-	query    string
-	failed   bool
-	rejected map[[2]string]bool
+	originals map[[2]string]bool
+	gen       int
+	cancel    context.CancelFunc
+	query     string
+	failed    bool
+	rejected  map[[2]string]bool
 }
 
 func (r *catalogRequest) clear() {
@@ -61,12 +62,14 @@ func (r *catalogRequest) clear() {
 	r.cancel = nil
 	r.failed = false
 	r.rejected = nil
+	r.originals = nil
 	r.query = ""
 }
 
 // Invalidate old requests and preloads before starting the first request
 // for the new source set. Restoring a saved queue must wait for config.
 func (a *app) sourcesChanged() {
+	a.offline.cancelAll()
 	if a.win == nil {
 		return
 	}
@@ -184,6 +187,21 @@ func catalogSongs(results []customsource.Track) []model.Track {
 	return tracks
 }
 
+// Keep credits with this search snapshot. Background lookups also update
+// Manager.Recent, so that cache cannot describe the visible search.
+func searchCredits(found []customsource.Track) map[[2]string]bool {
+	var credits map[[2]string]bool
+	for _, t := range found {
+		if t.Original && t.SourceID != "" && t.Key != "" {
+			if credits == nil {
+				credits = make(map[[2]string]bool)
+			}
+			credits[[2]string{t.SourceID, t.Key}] = true
+		}
+	}
+	return credits
+}
+
 func (a *app) queryCatalog(query string) {
 	c := &a.catalog
 	req, results := &c.listing, &c.tracks
@@ -204,8 +222,10 @@ func (a *app) queryCatalog(query string) {
 		defer cancel()
 		progress := func(part []customsource.Track) {
 			songs := catalogSongs(part)
+			credits := searchCredits(part)
 			a.post(func() {
 				if req.gen == gen && req.cancel != nil {
+					req.originals = credits
 					*results = req.remaining(songs)
 				}
 			})
@@ -218,6 +238,7 @@ func (a *app) queryCatalog(query string) {
 			found, err = m.SearchPlayable(ctx, query, player.ProbeSourceAudio, progress)
 		}
 		tracks := catalogSongs(found)
+		credits := searchCredits(found)
 		a.post(func() {
 			if req.gen != gen {
 				return
@@ -225,6 +246,7 @@ func (a *app) queryCatalog(query string) {
 			req.cancel = nil
 			req.failed = err != nil
 			if err == nil {
+				req.originals = credits
 				*results = req.remaining(tracks)
 			}
 		})
@@ -305,7 +327,7 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 	extra := []menuAction{{label: "复制歌名和歌手", icon: iconCopy, do: func() { copyText(song.Name + " - " + song.ArtistNames()) }}}
 	if song.LocalPath != "" {
 		extra = append(extra, menuAction{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }})
-	} else if song.Downloadable {
+	} else if canDownloadTrack(song) {
 		extra = append(extra, menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.downloadIndependent(song) }})
 	}
 	groups := [][]menuAction{play, lists[:1], extra}
