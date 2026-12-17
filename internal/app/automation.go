@@ -207,7 +207,7 @@ var automationPlayModes = [...]string{
 }
 
 var automationPages = [...]string{
-	pageHome: "home", pageDaily: "daily", pagePlaylist: "playlist", pageSearch: "search", pageDownloads: "downloads", pageRecent: "recent", pageLocal: "local",
+	pageHome: "home", pageDaily: "daily", pageFM: "private_fm", pagePlaylist: "playlist", pageSearch: "search", pageDownloads: "downloads", pageRecent: "recent", pageLocal: "local",
 }
 
 // automate answers a request of the MCP server. It runs off the main

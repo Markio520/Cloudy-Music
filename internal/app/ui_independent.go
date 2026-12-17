@@ -41,6 +41,7 @@ func (a *app) librarySearchField(c *ui.Context) {
 func (a *app) libraryNavigation(c *ui.Context) {
 	a.navItem(c, iconHome, "音乐库", route{page: pageHome})
 	a.navItem(c, iconSparkles, "每日推荐", route{page: pageDaily})
+	a.navItem(c, iconRadio, "私人 FM", route{page: pageFM})
 	if a.searched.query != "" {
 		a.navItem(c, iconSearch, "搜索结果", a.searched)
 	}
@@ -129,9 +130,17 @@ func (a *app) independentContent(c *ui.Context) {
 		req = &a.catalog.searching
 		empty = "没有找到匹配的歌曲，试试其他歌名、歌手或专辑。"
 	case pageDaily:
-		title, sub = "每日推荐", "根据收藏和播放记录在本机生成"
+		title = "每日推荐"
+		if len(a.localLikes()) > 0 {
+			sub = "主要根据「我喜欢的音乐」在本机生成"
+		} else {
+			sub = "暂无收藏 · 本机曲库探索（收藏喜欢的歌曲后会按偏好推荐）"
+		}
 		tracks = a.localRecommendations()
-		empty = "添加歌曲后，这里会每天推荐你可能喜欢的音乐。"
+		empty = "添加本地歌曲或启用音源并收藏几首喜欢的音乐后，这里会生成每日推荐。"
+	case pageFM:
+		a.fmPage(c)
+		return
 	case pageRecent:
 		title, sub = "最近播放", "本机记录"
 		tracks = a.localRecent()
@@ -239,6 +248,10 @@ func (a *app) independentContent(c *ui.Context) {
 						if a.lib.loaded {
 							a.scanLibraryLater()
 						}
+					}
+				case pageDaily:
+					if a.wordPill(c.Key("open-fm"), iconRadio, "私人 FM", true).Clicked() {
+						a.open(route{page: pageFM})
 					}
 				case pageDownloads:
 					if b := a.countPill(c.Key("queue"), iconQueue, "下载队列", len(a.offline), true); b.Clicked() {

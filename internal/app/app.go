@@ -20,6 +20,7 @@ type pageKind int
 const (
 	pageHome pageKind = iota
 	pageDaily
+	pageFM
 	pagePlaylist
 	pageSearch
 	pageAlbum
@@ -41,6 +42,7 @@ type route struct {
 type app struct {
 	sources     sourceSettings
 	bridge      bridgeState
+	fm          fmState
 	library     independentLibrary
 	offline     independentDownloadState
 	catalog     independentCatalog

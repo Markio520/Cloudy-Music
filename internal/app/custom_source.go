@@ -25,6 +25,7 @@ type sourceSettings struct {
 	packs                    packSettings
 	config                   customsource.Config
 	path                     string
+	rev                      int
 	post                     func(func())
 	loading, invalid, saving bool
 
@@ -110,6 +111,7 @@ func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
 		cfg.PreferHiRes != s.config.PreferHiRes || cfg.DisableFailover != s.config.DisableFailover ||
 		!slices.Equal(cfg.Sources, s.config.Sources)
 	s.config = cfg
+	s.rev++
 	a.pl.CustomSources.Store(m)
 	if changed {
 		s.status = nil

@@ -168,7 +168,7 @@ func (r *catalogRequest) remaining(songs []model.Track) []model.Track {
 
 func independentPage(page pageKind) bool {
 	switch page {
-	case pageHome, pageDaily, pagePlaylist, pageLocal, pageRecent, pageDownloads, pageSearch:
+	case pageHome, pageDaily, pageFM, pagePlaylist, pageLocal, pageRecent, pageDownloads, pageSearch:
 		return true
 	}
 	return false
