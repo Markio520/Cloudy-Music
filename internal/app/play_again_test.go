@@ -55,9 +55,4 @@ func TestPlayAgainInTheMenus(t *testing.T) {
 	if n := count(a.songActionsNext(&file, 0, false)); n != 0 {
 		t.Fatalf("the bar's actions for a file have it %d times", n)
 	}
-	// In a room both hear the same: nothing plays again for one.
-	a.together.in = true
-	if acts := a.nextActions(cur); len(acts) != 0 {
-		t.Fatalf("in a room the song playing offers %v", acts)
-	}
 }

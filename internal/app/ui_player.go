@@ -36,9 +36,6 @@ type scrubState struct {
 	// (player.Wave), in Now Playing.
 	wave  bool
 	level barState
-	// drops are the two of a 一起听 room, on Now Playing's bar
-	// (ui_together_drops.go).
-	drops togetherDrops
 }
 
 func secs(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
@@ -135,13 +132,6 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		}
 		y := r.Y + (r.H-thick)/2
 		head, cy := r.X+r.W*frac, r.Y+r.H/2
-		// In a room, the listener's drop, gliding where the song jumped.
-		drops := false
-		if !independent && st == &a.npScrub && !st.active && !pressed {
-			head, drops = a.stepTogetherDrops(p, st, r, head, dur)
-		} else {
-			st.drops.set = false
-		}
 		if st.wave {
 			drawWave(p, r, head, cy, height, thick, pl)
 		}
@@ -176,9 +166,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		} else {
 			p.Fill(played, fill, thick/2)
 		}
-		if drops {
-			a.drawTogetherDrops(p, st, r, cy, fill, knob)
-		} else if st.lens && knob > 0.01 {
+		if st.lens && knob > 0.01 {
 			w, h := 30*knob, 18*knob
 			k := ui.Rect{X: head - w/2, Y: cy - h/2, W: w, H: h}
 			p.Fill(k, white, h/2)
@@ -666,9 +654,6 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	}
 	if independent {
 		songMin = 48 + 12 + 96 + 32 + 4 // cover, title and heart
-	} else if a.inTogether() {
-		// The two of the room, before the tools (togetherAvatars).
-		tools += togetherAvatarsWidth(toolIcon+2) + toolGap
 	}
 	// Sides of one width keep the controls centered when that leaves the
 	// middle a long progress; short of it, the sides keep only what they
@@ -805,10 +790,6 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 
 		// The floating windows, the volume, and the song's details.
 		ui.Row(c.Key("bar-tools")).Grow(sideGrow).Basis(0).MinWidth(tools).Justify(ui.End).AlignItems(ui.Center).Gap(toolGap).Opacity(foreground).Children(func() {
-			if !independent && a.inTogether() {
-				// In a room, the two, first: what opens it.
-				a.togetherAvatars(c.Key("together"), toolIcon+2, p.text, p.bg)
-			}
 			desk := muted
 			if a.settings.DeskLyrics {
 				desk = p.accent

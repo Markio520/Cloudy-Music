@@ -66,9 +66,6 @@ type app struct {
 	// presence shows on Discord what plays (presence.go), nil without.
 	presence *discord.Client
 
-	// together is the 一起听 room the listener is in, if any (together.go).
-	together togetherState
-
 	win   *mygo.Window
 	notch *notch
 	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
@@ -552,8 +549,8 @@ func Run() error {
 		a.useMediaCover(false)
 		a.useOwnCovers()
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
-		a.pl.Crossfade = a.togetherCrossfade
-		a.pl.Smart = a.togetherSmart
+		a.pl.Crossfade = a.crossfade
+		a.pl.Smart = a.smartTransition
 		a.pl.BuildUp = func() bool { return a.settings.BuildUp }
 		a.useAutomix()
 		a.pl.Cache = newSongCache(a.settings.CacheFolder, a.settings.CacheMB)

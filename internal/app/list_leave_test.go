@@ -275,13 +275,12 @@ func TestQueuePaneMenuRemoves(t *testing.T) {
 			}
 			tt.Advance(time.Second)
 			// The rows' ✕ share the item's name: the item is the menu's
-			// first, a row above 一起听…, the first of the song's own.
-			together, ok1 := tt.Find("一起听…")
-			next, ok2 := tt.Find("下一首播放")
-			if !ok1 || !ok2 || !a.menu.open {
+			// first, one group above the song actions.
+			next, ok := tt.Find("下一首播放")
+			if !ok || !a.menu.open {
 				t.Fatalf("no song menu: %q", tt.Texts())
 			}
-			tt.ClickAt(together.X+together.W/2, together.Y-(next.Y-together.Y)+together.H/2)
+			tt.ClickAt(next.X+next.W/2, next.Y+next.H/2-menuRowHeight-menuLineHeight)
 			tt.Frame()
 			for _, tr := range a.pl.Queue() {
 				if tr.ID == 102 {

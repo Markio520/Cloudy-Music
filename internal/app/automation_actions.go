@@ -40,10 +40,6 @@ var automationActions = []automationActionInfo{
 	{"previous", "Previous track: makes sound"},
 	{"set_liked", "When app_state.can_like, like or unlike the current song or episode on the signed-in NetEase account. Pass id (app_state.track.id as an integer) and enabled (true to like, false to unlike). app_state.liked updates immediately and reverts if NetEase refuses"},
 	{"set_play_mode", "Set app_state.play_mode to args.mode: order, loop (repeat all), one (repeat current) or shuffle"},
-	{"together_open", "Open the 一起听 panel, as the song menu's 一起听… row does (signed in)"},
-	{"together_create", "Open a NetEase 一起听 room on the current song and copy its invitation link: acts on the account and writes the clipboard"},
-	{"together_join", "Join the 一起听 room of args.link (a room invitation): acts on the account and replaces the queue with the room's"},
-	{"together_leave", "Leave the 一起听 room, which ends it for the other member too: acts on the account"},
 	{"seek", "Seek the current track to position_ms"},
 	{"set_volume", "Set the volume (volume, 0 to 1)"},
 	{"show", "Show a window (window: main, mini or lyrics), behind what the user works in unless focus"},
@@ -56,13 +52,19 @@ var automationActions = []automationActionInfo{
 // Use the same restrictions for hello and direct requests from older clients.
 func automationActionAvailable(name string) bool {
 	switch name {
+	case "hello", "state", "quit", "capture", "ui":
+		return true // Protocol operations, separate from the advertised commands.
 	case "open_sources":
 		return independent
-	case "open_song_recognition", "close_song_recognition", "play_playlist",
-		"together_open", "together_create", "together_join", "together_leave":
+	case "open_song_recognition", "close_song_recognition", "play_playlist":
 		return !independent
 	}
-	return true
+	for _, action := range automationActions {
+		if action.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func availableAutomationActions() []automationActionInfo {

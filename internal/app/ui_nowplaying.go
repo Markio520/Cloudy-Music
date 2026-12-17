@@ -612,11 +612,6 @@ func (a *app) npActions(c *ui.Context, tr *model.Track, size float32) {
 	if !independent {
 		a.commentCountButton(c.Key("comment-count"), tr, size, white.Alpha(0.7))
 	}
-	if !independent && a.inTogether() {
-		// In a room, the two: what opens it (the song menu's row
-		// does too).
-		a.togetherAvatars(c.Key("together"), size, white, ui.RGB(40, 36, 46))
-	}
 	a.npAddButton(c, tr, size, white.Alpha(0.7))
 }
 

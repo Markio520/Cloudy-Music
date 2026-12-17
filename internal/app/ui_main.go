@@ -177,7 +177,6 @@ func (a *app) view(c *ui.Context) {
 	a.effectsDialog(c)
 	if !independent {
 		a.lyricDownloadDialog(c)
-		a.togetherDialog(c)
 	}
 	a.menuOverlay(c)
 	if !independent {
