@@ -15,10 +15,8 @@ import (
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
-// replicaStateVersion marks cloud_state written by this version. Snapshots
-// from older versions (no state field) are audited against server history
-// once before they are trusted.
-const replicaStateVersion = 1
+// Version 1 checked for a create but still counted earlier orphan adds.
+const replicaStateVersion = 2
 
 // The revision, playlist mapping and unacknowledged operations share the
 // library transaction. A failed upload can be retried with the same IDs.
@@ -129,7 +127,7 @@ func (r *replica) apply(c cloud.Change) {
 		}
 		return
 	}
-	if l.Deleted {
+	if l.Deleted || (!l.Confirmed && c.List != "likes" && c.Kind != "create") {
 		return
 	}
 	switch c.Kind {
@@ -228,9 +226,17 @@ func (r *replica) capture(lists []model.Playlist) {
 		cp.Songs = slices.Clone(l.Songs)
 		r.Lists[k] = &cp
 	}
+	// An old client may have queued songs before a rejected create.
+	// Recompute those edits from the local list after its create instead.
+	kept := r.Pending[:0]
 	for _, op := range r.Pending {
+		if l := r.Lists[op.List]; op.List != "likes" && op.Kind != "create" && (l == nil || !l.Confirmed) {
+			continue
+		}
+		kept = append(kept, op)
 		r.apply(op)
 	}
+	r.Pending = kept
 	seen := map[string]bool{}
 	for _, pl := range lists {
 		if pl.ID == recentCollection {
@@ -305,12 +311,16 @@ func (r *replica) capture(lists []model.Playlist) {
 		}
 		for _, s := range old.Songs {
 			if !tracksHaveSong(tracks, s) {
-				r.queue("remove", id, "", s)
+				r.queue("remove", id, "", cloud.Song{Source: s.Source, Key: s.Key})
 			}
 		}
 	}
 	for k, l := range r.Lists {
 		if !l.Deleted && !seen[k] && l.Local > 0 {
+			if !l.Confirmed {
+				delete(before, k)
+				continue
+			}
 			r.queue("delete", k, "", cloud.Song{})
 		}
 	}
@@ -325,11 +335,8 @@ func saveReplica(tx *sql.Tx, r *replica) error {
 	return err
 }
 
-// auditReplicaState reads a cloud_state written before this version and
-// asks the server history which mapped lists really exist. It sets Confirmed
-// for lists whose create is in history and marks server-deleted lists so they
-// are not blindly recreated. Lists never created by the server stay
-// unconfirmed: capture then retries create for the same stable id.
+// Replay only the confirmed prefix. Later edits must pass through the usual
+// exchange so that a remote addition isn't mistaken for a local removal.
 func auditReplicaState(db *sql.DB, d cloud.Device) error {
 	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
 		return err
@@ -342,48 +349,45 @@ func auditReplicaState(db *sql.DB, d cloud.Device) error {
 	if err != nil {
 		return err
 	}
-	var probe struct {
-		State int `json:"state"`
-	}
-	if json.Unmarshal(raw, &probe) != nil || probe.State >= replicaStateVersion {
-		return nil
-	}
 	var r replica
-	if json.Unmarshal(raw, &r) != nil || r.Lists == nil {
+	if json.Unmarshal(raw, &r) != nil || r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > replicaStateVersion {
+		return errors.New("本地曲库与云端不匹配")
+	}
+	if r.State == replicaStateVersion {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ever := map[string]bool{}
-	alive := map[string]bool{}
-	after := int64(0)
-	for {
-		out, err := d.Exchange(ctx, cloud.Batch{After: after})
+	history := replica{Lists: map[string]*sharedList{"likes": {Confirmed: true}}}
+	for history.Revision < r.Revision {
+		out, err := d.Exchange(ctx, cloud.Batch{After: history.Revision})
 		if err != nil {
 			return err
 		}
-		for _, op := range out.Changes {
-			switch op.Kind {
-			case "create":
-				ever[op.List] = true
-				alive[op.List] = true
-			case "delete":
-				alive[op.List] = false
-			}
+		if len(out.Changes) == 0 {
+			return errors.New("云端历史短于本地同步版本")
 		}
-		after = out.After
-		if len(out.Changes) < 100 {
-			break
+		for _, op := range out.Changes {
+			if history.Revision == r.Revision {
+				break
+			}
+			history.apply(op)
+			history.Revision++
 		}
 	}
 	for id, l := range r.Lists {
-		if id == "likes" || l == nil {
+		if l == nil {
+			return errors.New("本地歌单映射损坏")
+		}
+		if l.Deleted {
 			continue
 		}
-		if alive[id] {
-			l.Confirmed = true
-		} else if ever[id] {
-			l.Deleted = true
+		if h := history.Lists[id]; h != nil {
+			h.Local = l.Local
+			r.Lists[id] = h
+		} else {
+			// Keep the stable mapping, not the orphan actions before create.
+			l.Confirmed = false
 			l.Songs = nil
 		}
 	}
@@ -543,6 +547,11 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 			if _, err = tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", l.Local); err != nil {
 				return nil, err
 			}
+			continue
+		}
+		// No confirmed snapshot exists for a rejected create. Its local
+		// name and entries are the only copy, including any offline edits.
+		if !l.Confirmed && id != "likes" {
 			continue
 		}
 		if l.Local == 0 {
