@@ -277,18 +277,29 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 		audio, e = openIndependentAudio(ctx, attempt, r, cp)
 		return e
 	})
+	if audio != nil {
+		defer audio.cancel()
+		defer audio.body.Close()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil || audio == nil {
 		return errOfflineAudio
 	}
-	defer audio.cancel()
-	defer audio.body.Close()
 	if os.MkdirAll(j.dir, 0755) != nil {
 		return errors.New("无法创建下载文件夹")
 	}
-	f, err := os.CreateTemp(j.dir, ".cloudy-*.part")
+	var f *os.File
+	if j.token == "" {
+		f, err = os.CreateTemp(j.dir, ".cloudy-*.part")
+	} else {
+		// A distinct work name keeps the old prefix intact until it has been
+		// rehashed and copied. Reclaim this job's scratch name after a crash.
+		work := j.partial() + ".work"
+		os.Remove(work)
+		f, err = os.OpenFile(work, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	}
 	if err != nil {
 		return errors.New("无法创建下载文件")
 	}
@@ -320,6 +331,34 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 	}
 	j.clean()
 	n := audio.offset
+	var marked int64
+	linked, keep := false, false
+	defer func() {
+		if linked && !keep {
+			j.clean()
+		}
+	}()
+	checkpoint := func(final bool) {
+		if j.token == "" || audio.validator == "" || n < 12 || n >= audio.size || f.Sync() != nil {
+			return
+		}
+		if !linked {
+			linked = os.Link(path, j.partial()) == nil
+			// Volumes without hard links can still checkpoint on a clean interruption.
+			if !linked && final && f.Close() == nil {
+				linked = os.Rename(path, j.partial()) == nil
+			}
+		}
+		if !linked {
+			return
+		}
+		mark := offlineCheckpoint{Resource: audio.resource, Validator: audio.validator, Hash: fmt.Sprintf("%x", h.Sum(nil)), Offset: n, Size: audio.size}
+		data, _ := json.Marshal(mark)
+		if writeFileAtomic(j.partial()+".json", data, 0600) != nil && marked == 0 {
+			j.clean()
+			linked = false
+		}
+	}
 	progress(n, audio.size)
 	last := time.Now()
 	buf := make([]byte, 128<<10)
@@ -333,6 +372,10 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 			if audio.size > 0 && n > audio.size {
 				return errors.New("文件长度不符")
 			}
+			if n-marked >= 4<<20 && audio.validator != "" && j.token != "" {
+				checkpoint(false)
+				marked = n // Space attempts even on volumes without hard links.
+			}
 			if time.Since(last) > 100*time.Millisecond {
 				progress(n, audio.size)
 				last = time.Now()
@@ -342,17 +385,10 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 			if readErr == io.EOF && ctx.Err() == nil && (audio.size == 0 || n == audio.size) {
 				break
 			}
-			if j.token != "" && audio.validator != "" && n >= 12 && n < audio.size && f.Sync() == nil && f.Close() == nil {
-				mark := offlineCheckpoint{Resource: audio.resource, Validator: audio.validator, Hash: fmt.Sprintf("%x", h.Sum(nil)), Offset: n, Size: audio.size}
-				data, _ := json.Marshal(mark)
-				j.gate.Lock()
-				if !j.discard && os.Link(path, j.partial()) == nil {
-					if writeFileAtomic(j.partial()+".json", data, 0600) != nil {
-						j.clean()
-					}
-				}
-				j.gate.Unlock()
-			}
+			checkpoint(true)
+			j.gate.Lock()
+			keep = linked && !j.discard
+			j.gate.Unlock()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

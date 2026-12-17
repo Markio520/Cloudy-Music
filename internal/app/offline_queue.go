@@ -292,10 +292,16 @@ func (a *app) removeOffline(key string) bool {
 	}
 	delete(a.offline, key)
 	delete(a.dl.view.selected, key)
-	if j.stopped != nil {
-		go func() { <-j.stopped; j.clean() }()
-	} else {
+	cleanup := func() {
 		j.clean()
+		if j.token != "" {
+			os.Remove(j.partial() + ".work")
+		}
+	}
+	if j.stopped != nil {
+		go func() { <-j.stopped; cleanup() }()
+	} else {
+		cleanup()
 	}
 	return true
 }

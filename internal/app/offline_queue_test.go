@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/player"
+	"github.com/egoist/mygo/ui"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
@@ -203,5 +205,86 @@ func TestOfflineCancelBeforePublish(t *testing.T) {
 	files, _ := os.ReadDir(dir)
 	if err != context.Canceled || len(files) != 0 || player.CheckLosslessFileContext(ctx, "missing", 0) != context.Canceled {
 		t.Fatal("cancellation ignored")
+	}
+}
+
+// An abrupt exit cannot run the HTTP error handler. A second process must already have a safe checkpoint.
+func TestOfflineLiveCheckpoint(t *testing.T) {
+	data := offlineWAV(1500000)
+	const cut = 5 << 20
+	m := offlineManager(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/resolve" {
+			json.NewEncoder(w).Encode(customsource.Result{URL: "http://" + r.Host + "/media", Size: int64(len(data)), Downloadable: true})
+			return
+		}
+		w.Header().Set("ETag", `"immutable"`)
+		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+		w.Write(data[:cut])
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	j := &offlineJob{dir: t.TempDir(), track: model.Track{ID: 9, Downloadable: true}, token: strings.Repeat("f", 32)}
+	ctx, cancel := context.WithCancel(t.Context())
+	j.cancel = cancel
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- j.run(ctx, m, func(int64, int64) {}) }()
+	var offset int64
+	for range 500 {
+		if cp := j.checkpoint(t.Context()); cp.Offset > 0 {
+			offset = cp.Offset
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	j.stop(true)
+	if err := <-done; err != context.Canceled || offset < 1<<20 || offset > cut {
+		t.Fatalf("checkpoint=%d, cancellation=%v", offset, err)
+	}
+	files, err := os.ReadDir(j.dir)
+	if err != nil || len(files) != 0 {
+		t.Fatal("discarded transfer left scratch files")
+	}
+}
+
+// Click a failed job in a colliding queue without touching the active one.
+func TestOfflineWindow(t *testing.T) {
+	a := testDownloadApp(t)
+	a.offline = make(independentDownloadState)
+	for i, title := range []string{"相同编号的录音 · 一段用于检查窄窗口截断的很长很长很长很长很长的歌名", "等待重试", "待处理"} {
+		tr := model.Track{ID: 7, SourceID: "studio", SourceKey: fmt.Sprint(i), Name: title, Artists: []model.Artist{{Name: "测试歌手"}}}
+		j := &offlineJob{track: tr, order: i, dir: a.downloadFolder()}
+		if i == 0 {
+			j.cancel = func() { t.Error("canceled the wrong job") }
+			j.done = 1 << 20
+			j.size = 2 << 20
+		}
+		if i == 1 {
+			j.failed = "下载中断，请重试"
+		}
+		a.offline[offlineKey(tr)] = j
+	}
+	// Three active transfers keep the fourth pending even after the failed row is removed.
+	for i := 3; i <= 4; i++ {
+		tr := model.Track{ID: 7, Name: fmt.Sprintf("同号录音 %d", i), SourceID: "studio", SourceKey: fmt.Sprint(i)}
+		a.offline[offlineKey(tr)] = &offlineJob{track: tr, order: i, cancel: func() { t.Error("canceled an unrelated job") }}
+	}
+	a.openDownloadQueue()
+	tt := ui.NewTester(a.view, 1100, 760)
+	settle(tt)
+	saveFixFrame(t, tt, "offline-light.png")
+	tt.SetDark(true)
+	settle(tt)
+	saveFixFrame(t, tt, "offline-dark.png")
+	if err := tt.Click("等待重试"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("取消所选下载"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if rows := a.downloadQueueEntries(); len(rows) != 4 || !rows[0].active || rows[1].pos != 1 || rows[1].title != "待处理" {
+		t.Fatal("wrong task removed")
 	}
 }
