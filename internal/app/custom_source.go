@@ -15,7 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/diag"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -81,19 +81,19 @@ func (a *app) reloadSources() {
 			cfg.MinKbps, cfg.TimeoutMS, cfg.TotalTimeoutMS = 1, 20000, 30000
 		}
 		entries, packErr := store.List()
-		m, validationErr := customsource.New(withPacks(cfg, entries), netease.DiagNote)
+		m, validationErr := customsource.New(withPacks(cfg, entries), diag.Note)
 		post(func() {
 			s.loading, s.invalid = false, err != nil
 			s.packs.entries, s.packs.invalid = entries, packErr != nil
 			if s.invalid {
-				netease.DiagNote("[customsource] cannot load custom-sources.json")
+				diag.Note("[customsource] cannot load custom-sources.json")
 				a.sourcesChanged()
 				return
 			}
 			if validationErr != nil {
 				// Preserve the entries so the listener can repair their addresses.
 				cfg.Enabled = false
-				m, _ = customsource.New(withPacks(cfg, entries), netease.DiagNote)
+				m, _ = customsource.New(withPacks(cfg, entries), diag.Note)
 				a.say("sources", "音源地址有误，请在音源管理中修改后启用")
 			}
 			a.publishSources(cfg, m)
@@ -141,7 +141,7 @@ func (a *app) saveSourceConfig(cfg customsource.Config, notice string) {
 	if s.saving || s.invalid || s.loading {
 		return
 	}
-	m, err := customsource.New(withPacks(cfg, s.packs.entries), netease.DiagNote)
+	m, err := customsource.New(withPacks(cfg, s.packs.entries), diag.Note)
 	if err != nil {
 		a.say("sources", "音源地址有误，请先修改再启用")
 		return

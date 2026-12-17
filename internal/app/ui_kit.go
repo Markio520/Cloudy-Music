@@ -6,7 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -197,7 +198,7 @@ type trackCoverKey struct {
 	local   string
 }
 
-func (a *app) trackCoverIdentity(tr *netease.Track) any {
+func (a *app) trackCoverIdentity(tr *model.Track) any {
 	if tr.ID != 0 {
 		return trackCoverKey{account: a.accountGen, id: tr.ID}
 	}
@@ -212,11 +213,11 @@ func (a *app) trackCoverIdentity(tr *netease.Track) any {
 // nothing is held yet, an already-cached copy at fallbackPx fills in while px
 // loads.
 func (a *app) coverBitmap(box ui.Element, hold bool, url string, px, fallbackPx int) *ui.Bitmap {
-	art := a.art.get(netease.Sized(url, px), false)
+	art := a.art.get(coverfile.Sized(url, px), false)
 	bmp := bitmap(art)
 	if !hold {
 		if bmp == nil && fallbackPx > 0 {
-			bmp = bitmap(a.art.peek(netease.Sized(url, fallbackPx)))
+			bmp = bitmap(a.art.peek(coverfile.Sized(url, fallbackPx)))
 		}
 		return bmp
 	}
@@ -229,7 +230,7 @@ func (a *app) coverBitmap(box ui.Element, hold bool, url string, px, fallbackPx 
 	case bitmap(*held) != nil:
 		bmp = bitmap(*held)
 	case fallbackPx > 0:
-		if small := a.art.peek(netease.Sized(url, fallbackPx)); bitmap(small) != nil {
+		if small := a.art.peek(coverfile.Sized(url, fallbackPx)); bitmap(small) != nil {
 			*held = small
 			bmp = small.bmp
 		}
@@ -244,7 +245,7 @@ func (a *app) cover(c *ui.Context, url string, px int, size, radius float32) ui.
 
 // trackCover shows a song's cover and keeps its last displayed image while a
 // replacement URL for the same song loads.
-func (a *app) trackCover(c *ui.Context, tr *netease.Track, px int, size, radius float32) ui.Element {
+func (a *app) trackCover(c *ui.Context, tr *model.Track, px int, size, radius float32) ui.Element {
 	return a.coverBox(c, a.trackCoverIdentity(tr), tr.Album.PicURL, px, size, radius)
 }
 

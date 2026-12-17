@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -57,9 +58,9 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	newPath := writeSolidPNG(t, t.TempDir(), "new-track-cover.png", red)
 
 	for _, px := range []int{96, 240} {
-		a.art.add(netease.Sized(oldURL, px), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
-		a.art.add(netease.Sized(otherURL1, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
-		a.art.add(netease.Sized(otherURL2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(oldURL, px), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(otherURL1, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(otherURL2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 	}
 	tracksWith := func(firstURL string) []netease.Track {
 		return []netease.Track{
@@ -208,10 +209,10 @@ func TestCoverStackUsesCachedThumbnailWhileFullSizeLoads(t *testing.T) {
 	cover3 := "https://p1.music.126.net/stack-other-3.jpg"
 
 	// Only the 96px thumbnail for cover1 is cached; its 240px copy is not ready.
-	a.art.add(netease.Sized(cover1, 96), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
+	a.art.add(coverfile.Sized(cover1, 96), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
 	for _, px := range []int{96, 240} {
-		a.art.add(netease.Sized(cover2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
-		a.art.add(netease.Sized(cover3, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(cover2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(cover3, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 	}
 	a.playlists[1] = &netease.Playlist{
 		ID: 1, Name: "Playlist A", TrackCount: 3,

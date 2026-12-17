@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -22,7 +23,7 @@ func TestPageGlassKeepsCoverTillNextIsReady(t *testing.T) {
 		return &artwork{bmp: bmp, backdrop: bmp, tint: tint, used: time.Now(), size: 1}
 	}
 	first := cover(ui.RGB(200, 40, 40))
-	a.art.add(netease.Sized("https://example.invalid/a.jpg", 600)+"#backdrop", first)
+	a.art.add(coverfile.Sized("https://example.invalid/a.jpg", 600)+"#backdrop", first)
 	a.pl.Cue([]netease.Track{
 		{ID: 1, Name: "a", Duration: 60000, Album: netease.Album{PicURL: "https://example.invalid/a.jpg"}},
 		{ID: 2, Name: "b", Duration: 60000, Album: netease.Album{PicURL: "https://example.invalid/b.jpg"}},
@@ -38,7 +39,7 @@ func TestPageGlassKeepsCoverTillNextIsReady(t *testing.T) {
 		t.Fatal("the cover before left before the next was ready")
 	}
 	second := cover(ui.RGB(40, 40, 200))
-	a.art.add(netease.Sized("https://example.invalid/b.jpg", 600)+"#backdrop", second)
+	a.art.add(coverfile.Sized("https://example.invalid/b.jpg", 600)+"#backdrop", second)
 	tt.Frame()
 	if a.pageGlass.shown != second || a.pageGlass.before != first {
 		t.Fatalf("the next cover does not fade over the one before: %+v", a.pageGlass)

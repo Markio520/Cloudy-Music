@@ -23,7 +23,8 @@ import (
 	gomp3 "github.com/hajimehoshi/go-mp3"
 
 	"github.com/Markio520/Cloudy-Music/internal/beat"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/diag"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A download fetches a song as it plays: readers wait for the bytes they
@@ -330,7 +331,7 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 		client := d.client
 		if client == nil {
 			client = http.DefaultClient
-			req.Header.Set("User-Agent", netease.UserAgent)
+			req.Header.Set("User-Agent", model.UserAgent)
 		}
 		want := http.StatusOK
 		if at > 0 {
@@ -1025,7 +1026,7 @@ func (d *download) starved(pos int64) {
 	if d.slowCuts >= slowMax || (f == d.head && n > 0 && d.noJump) {
 		if !d.slowGivenUp {
 			d.slowGivenUp = true
-			netease.DiagNote("STREAM slow: %.0f KB/s for a song of %.0f KB/s at %d/%d bytes, host=%s; not reconnecting again", rate/1024, need/1024, pos, d.size, d.logHost())
+			diag.Note("STREAM slow: %.0f KB/s for a song of %.0f KB/s at %d/%d bytes, host=%s; not reconnecting again", rate/1024, need/1024, pos, d.size, d.logHost())
 		}
 		return
 	}
@@ -1039,7 +1040,7 @@ func (d *download) starved(pos int64) {
 	if f != d.head {
 		which = "ahead"
 	}
-	netease.DiagNote("STREAM slow: %.0f KB/s for a song of %.0f KB/s, %d starves in %.1fs at %d/%d bytes, host=%s; reconnecting %s (%d/%d)",
+	diag.Note("STREAM slow: %.0f KB/s for a song of %.0f KB/s, %d starves in %.1fs at %d/%d bytes, host=%s; reconnecting %s (%d/%d)",
 		rate/1024, need/1024, slowStarves, took, pos, d.size, d.logHost(), which, d.slowCuts, slowMax)
 	f.req(errSlowConnection)
 }

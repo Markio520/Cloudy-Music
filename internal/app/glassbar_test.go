@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -194,7 +195,7 @@ func TestGlassBackgroundRests(t *testing.T) {
 	tr := netease.Track{ID: 1, Duration: 120000}
 	tr.Album.PicURL = "cached-cover"
 	a.pl.Cue([]netease.Track{tr})
-	a.art.art[netease.Sized(tr.Album.PicURL, 600)+"#backdrop"] = &artwork{
+	a.art.art[coverfile.Sized(tr.Album.PicURL, 600)+"#backdrop"] = &artwork{
 		backdrop: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 16))),
 		tint:     ui.RGB(90, 120, 210),
 	}

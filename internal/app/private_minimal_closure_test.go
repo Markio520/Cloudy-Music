@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
@@ -132,7 +133,7 @@ func TestPrivateClosureOffscreenAvatars(t *testing.T) {
 	a.dm.contacts[len(a.dm.contacts)-2].User.AvatarURL = "offscreen-cached"
 	last := &a.dm.contacts[len(a.dm.contacts)-1].User
 	last.AvatarURL = path
-	key := netease.Sized(path, 114)
+	key := coverfile.Sized(path, 114)
 	posts := make(chan func(), 1)
 	a.art.post = func(fn func()) { posts <- fn }
 

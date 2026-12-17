@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -22,7 +23,7 @@ func markArt(a *app, url string, px int) {
 	for i := 0; i < len(img.Pix); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 255, 0, 255, 255
 	}
-	a.art.add(netease.Sized(url, px), &artwork{bmp: ui.NewBitmap(img), tint: ui.RGB(120, 60, 120), used: time.Now(), size: 1})
+	a.art.add(coverfile.Sized(url, px), &artwork{bmp: ui.NewBitmap(img), tint: ui.RGB(120, 60, 120), used: time.Now(), size: 1})
 }
 
 // A mark is where that color shows in a frame, in DIPs, and how much of it.
@@ -275,7 +276,7 @@ func TestNowPlayingCoverGoesAndComesBack(t *testing.T) {
 	a.settings.Smoke = false
 	url := "https://example.com/album.jpg"
 	markArt(a, url, 120)
-	a.art.add(netease.Sized(url, 600)+"#backdrop", a.art.peek(netease.Sized(url, 120)))
+	a.art.add(coverfile.Sized(url, 600)+"#backdrop", a.art.peek(coverfile.Sized(url, 120)))
 	tr := netease.Track{ID: 1, Name: "被神明写的歌", Duration: 180000}
 	tr.Album.PicURL = url
 	a.pl.Cue([]netease.Track{tr})
@@ -383,7 +384,7 @@ func TestColorsFollowTheCoverPlaying(t *testing.T) {
 	one, two := "https://example.com/one.jpg", "https://example.com/two.jpg"
 	for _, url := range []string{one, two} {
 		markArt(a, url, 120)
-		a.art.add(netease.Sized(url, 600)+"#backdrop", &artwork{bmp: a.art.peek(netease.Sized(url, 120)).bmp, used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(url, 600)+"#backdrop", &artwork{bmp: a.art.peek(coverfile.Sized(url, 120)).bmp, used: time.Now(), size: 1})
 	}
 	first := netease.Track{ID: 1, Name: "一"}
 	first.Album.PicURL = one

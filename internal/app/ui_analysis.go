@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -479,7 +479,7 @@ func anFloor(s float32) float32 { return min(0.85, 1.4*s) }
 
 // analysisPane fills Now Playing with the analysis of tr playing; calm,
 // its buttons fade.
-func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
+func (a *app) analysisPane(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
 	pl := a.pl
 	top := topBar(c) + npTabsHeight + 16
 	s, tall := analysisScale(w, h, top)
@@ -1212,7 +1212,7 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 	// What the badge under the progress says, where it says anything.
 	if l, _ := qualityTier(st, rate, bits); l != "" {
 		chips = append(chips, l)
-	} else if l := anLevels[st.Level]; !independent && l != "" && (!netease.Lossless(st.Level) || st.Path == "") {
+	} else if l := anLevels[st.Level]; !independent && l != "" && (!model.Lossless(st.Level) || st.Path == "") {
 		chips = append(chips, l)
 	} else if st.Path != "" {
 		chips = append(chips, "本地文件")

@@ -1,0 +1,105 @@
+// Package cover reads artwork from local files and explicitly configured providers.
+package cover
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+)
+
+// Sized marks local artwork for downsampling without rewriting signed URLs.
+func Sized(pic string, n int) string {
+	if _, ok := localPath(pic); ok && n > 0 {
+		return fmt.Sprintf("%s%s%d", pic, localSizeMark, n)
+	}
+	return pic
+}
+
+// localSizeMark parts a local cover's path from the size Sized asked for,
+// which no path holds.
+const localSizeMark = "\x00px="
+
+// LocalSize returns the local cover raw names and the size Sized asked
+// for it at, or 0 when raw is no local cover of a size.
+func LocalSize(raw string) (string, int) {
+	path, size, ok := strings.Cut(raw, localSizeMark)
+	if !ok {
+		return raw, 0
+	}
+	n, _ := strconv.Atoi(size)
+	return path, n
+}
+
+// Fetch reads the original artwork.
+func Fetch(raw string) ([]byte, error) { return FetchLimited(raw, 0) }
+
+var errFetchTooLarge = errors.New("image exceeds byte limit")
+
+// Remote is installed once at startup. Only the provider can authorize a URL.
+var Remote func(string, int64) ([]byte, error)
+
+// FetchLimited uses the same cover source as Fetch with an optional byte
+// limit. A non-positive limit leaves the read unbounded.
+func FetchLimited(raw string, limit int64) ([]byte, error) {
+	raw, _ = LocalSize(raw)
+	if path, ok := localPath(raw); ok {
+		if limit <= 0 {
+			return os.ReadFile(path)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		return readImageBytes(file, limit)
+	}
+	if Remote == nil {
+		return nil, errors.New("no cover provider")
+	}
+	return Remote(raw, limit)
+}
+
+func readImageBytes(r io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return io.ReadAll(r)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) == limit {
+		var extra [1]byte
+		if _, err := io.ReadFull(r, extra[:]); err == nil {
+			return nil, errFetchTooLarge
+		} else if err != io.EOF {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+// localPath returns the file raw names, if it names one rather than a
+// picture on the image CDN.
+func localPath(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "file://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", false
+		}
+		path := u.Path
+		if runtime.GOOS == "windows" {
+			path = strings.TrimPrefix(path, "/")
+		}
+		return filepath.FromSlash(path), true
+	}
+	if strings.Contains(raw, "://") {
+		return "", false
+	}
+	return raw, filepath.IsAbs(raw)
+}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo/ui"
 )
@@ -20,7 +21,7 @@ func (a *app) privateAvatar(c *ui.Context, user netease.MessageUser, size float3
 		return
 	}
 	// The chat header shares the 38px contact row's artwork.
-	art := a.art.get(netease.Sized(user.AvatarURL, max(114, int(size*3))), false)
+	art := a.art.get(coverfile.Sized(user.AvatarURL, max(114, int(size*3))), false)
 	bmp := bitmap(art)
 	// Keep the last displayed image alive through cache eviction and while
 	// a replacement for the same contact loads.

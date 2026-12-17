@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/diag"
 )
 
 // NetEase has taken back hearts given here hours after it took them, with
@@ -95,7 +95,7 @@ func (a *app) heartsGone(liked map[int64]bool, now time.Time) []madeHeart {
 		age := now.Sub(time.Unix(h.At, 0))
 		if h.User == a.profile.UserID && !liked[h.Song] && age >= heartSettle {
 			gone = append(gone, h)
-			netease.DiagNote("LIKE gone: song %d, liked here %s ago", h.Song, age.Round(time.Minute))
+			diag.Note("LIKE gone: song %d, liked here %s ago", h.Song, age.Round(time.Minute))
 			continue
 		}
 		kept = append(kept, h)

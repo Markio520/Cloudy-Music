@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -83,7 +84,7 @@ func TestFollowingTheCoverLeavesTheSurfaces(t *testing.T) {
 	})
 	a.pl.Next()
 	warm := ui.Hex("#E0A526")
-	a.art.add(netease.Sized(url, 600)+"#backdrop", &artwork{tint: warm})
+	a.art.add(coverfile.Sized(url, 600)+"#backdrop", &artwork{tint: warm})
 	a.settings.Accent, a.settings.AccentCover = "#3D7BD9", true
 	tt.SetDark(true)
 	tt.Advance(400 * time.Millisecond)

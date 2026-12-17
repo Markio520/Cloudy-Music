@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -26,9 +27,9 @@ func TestNowPlayingTitleFlightNoColorOrHandoverFlash(t *testing.T) {
 			a.settings.BarSpin = false
 			url := "https://fixture.invalid/nib-title"
 			markArt(a, url, 120)
-			art := a.art.peek(netease.Sized(url, 120))
-			a.art.add(netease.Sized(url, 600)+"#backdrop", art)
-			a.art.add(netease.Sized(url, 600), art)
+			art := a.art.peek(coverfile.Sized(url, 120))
+			a.art.add(coverfile.Sized(url, 600)+"#backdrop", art)
+			a.art.add(coverfile.Sized(url, 600), art)
 			tr := netease.Track{
 				ID:       101,
 				Name:     "NIB",

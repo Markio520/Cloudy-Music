@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -42,7 +43,7 @@ func TestDeckLookFrames(t *testing.T) {
 		cover := func(url string, c [2]string) {
 			img := deckLookCover(ui.Hex(c[0]), ui.Hex(c[1]))
 			art := &artwork{bmp: ui.NewBitmap(img), backdrop: ui.NewBitmap(img), tint: ui.Hex(c[0]), palette: []ui.Color{ui.Hex(c[0]).Mix(ui.Hex(c[1]), 0.4)}, light: meanLight(img), used: time.Now(), size: 1}
-			for _, key := range []string{netease.Sized(url, 600), netease.Sized(url, 600) + "#backdrop"} {
+			for _, key := range []string{coverfile.Sized(url, 600), coverfile.Sized(url, 600) + "#backdrop"} {
 				a.art.add(key, art)
 			}
 		}

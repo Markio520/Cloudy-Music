@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -156,7 +157,7 @@ func TestPlaylistFilterFrames(t *testing.T) {
 						img.SetRGBA(x, y, color.RGBA{uint8(55 + i*12), uint8(80 + y), uint8(110 + x), 255})
 					}
 				}
-				a.art.add(netease.Sized(pl.CoverURL, 400), &artwork{bmp: ui.NewBitmap(img), used: time.Now(), size: 1})
+				a.art.add(coverfile.Sized(pl.CoverURL, 400), &artwork{bmp: ui.NewBitmap(img), used: time.Now(), size: 1})
 				lists = append(lists, pl)
 			}
 			a.filteredPlaylists[3] = &playlistBrowseData{lists: lists}

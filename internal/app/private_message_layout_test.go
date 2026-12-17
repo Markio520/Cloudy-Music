@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo/ui"
 	"strings"
@@ -28,7 +29,7 @@ func TestPrivatePanelTransitionLayout(t *testing.T) {
 	a.settings.GlassPanels, a.settings.GlobalGlass = false, false
 	chat := a.dm.chats[90002]
 	cover := "https://p1.music.126.net/layout-fixture.png"
-	a.art.add(netease.Sized(cover, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
+	a.art.add(coverfile.Sized(cover, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
 	a.dm.media = &privateMediaCache{items: map[privateMediaKey]*privateMediaEntry{{"album", 88}: {media: netease.PrivateMessageMedia{Kind: "album", ID: 88, Title: "首条卡片", CoverURL: cover}}}}
 	for i := range 80 {
 		raw := fmt.Sprintf(`{"msg":"合成消息 %d：固定内容与换行测试。"}`, i)

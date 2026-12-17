@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/diag"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
@@ -146,7 +146,7 @@ func (a *app) changePack(change func(sourcepack.Store) error, notice string) {
 			entries, err = store.List()
 		}
 		if err == nil {
-			manager, err = customsource.New(withPacks(cfg, entries), netease.DiagNote)
+			manager, err = customsource.New(withPacks(cfg, entries), diag.Note)
 		}
 		post(func() {
 			s.saving = false

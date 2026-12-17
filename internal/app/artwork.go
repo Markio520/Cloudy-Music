@@ -17,7 +17,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/scene"
 )
 
@@ -232,7 +232,7 @@ func loadArtVia(disk *artDisk, url string, backdrop, sticker, animate bool) (*ar
 	b, kept := disk.read(url)
 	if !kept {
 		var err error
-		if b, err = netease.FetchLimited(url, limit); err != nil {
+		if b, err = coverfile.FetchLimited(url, limit); err != nil {
 			return nil, err
 		}
 	}
@@ -251,7 +251,7 @@ func artOf(b []byte, url string, backdrop, sticker, animate bool) (*artwork, err
 	if sticker && isWebPSticker(b) {
 		return decodeWebPStickerFrames(b, 1)
 	}
-	if _, n := netease.LocalSize(url); n > 0 {
+	if _, n := coverfile.LocalSize(url); n > 0 {
 		b = thumbnail(b, n)
 	}
 	bmp, img, err := decodeArt(b)
@@ -314,7 +314,7 @@ func decodeArt(b []byte) (*ui.Bitmap, image.Image, error) {
 }
 
 func fetchImage(url string) (image.Image, error) {
-	b, err := netease.Fetch(url)
+	b, err := coverfile.Fetch(url)
 	if err != nil {
 		return nil, err
 	}

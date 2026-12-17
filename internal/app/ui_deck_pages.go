@@ -9,7 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The pages of the home page's calendar beyond the daily card and 风格推荐:
@@ -159,7 +160,7 @@ func (a *app) deckCover(pg deckPage) string {
 func (a *app) deckTint(pg deckPage) ui.Color {
 	var art *artwork
 	if url := a.deckCover(pg); url != "" {
-		art = a.art.get(netease.Sized(url, 600), true)
+		art = a.art.get(coverfile.Sized(url, 600), true)
 	}
 	_, rich, _ := deckColors(art, a.pageTone())
 	return rich
@@ -187,7 +188,7 @@ func (a *app) deckSheet(c *ui.Context, pg deckPage, back bool, cover string, ope
 	}
 	var art *artwork
 	if cover != "" {
-		art = a.art.get(netease.Sized(cover, 600), true)
+		art = a.art.get(coverfile.Sized(cover, 600), true)
 	}
 	still := c.Preferences().ReduceMotion
 	card := ui.ButtonBase(c.Key(deckID(pg))).Height(dailyHeight).Radius(dailyRadius).FocusRing(false).Label(deckName(pg)).TextColor(white)
@@ -256,7 +257,7 @@ func (a *app) deckCoverArt(c *ui.Context, key, url string, icon *ui.SVG, hovered
 }
 
 // fmPlaying is the song the personal FM plays, if it plays.
-func (a *app) fmPlaying() *netease.Track {
+func (a *app) fmPlaying() *model.Track {
 	radio := a.pl.Radio()
 	if strings.HasPrefix(radio, "fm:") || isRoam(radio) {
 		return a.pl.Current()

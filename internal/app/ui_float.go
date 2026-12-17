@@ -9,8 +9,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
 // Windows of their own, over the others: the lyrics on the desktop, and the
@@ -1235,7 +1235,7 @@ func (a *app) startMorph(x, y int, toMini bool) bool {
 	m.square = miniRound >= 26 && disc.W >= mini.W-0.5
 	m.artPx = miniArtPx(disc.W, disc.H)
 	if tr := a.pl.Current(); tr != nil {
-		a.art.get(netease.Sized(tr.Album.PicURL, m.artPx), false) // asked now, there when it lands
+		a.art.get(coverfile.Sized(tr.Album.PicURL, m.artPx), false) // asked now, there when it lands
 	}
 	if !toMini {
 		m.box[0], m.box[1] = m.box[1], m.box[0]

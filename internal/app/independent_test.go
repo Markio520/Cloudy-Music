@@ -11,9 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/download"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A resolver can return HTTP 200 and still serve an error page or a
@@ -51,7 +52,7 @@ func TestIndependentNetworkBoundary(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.UserAgent() == netease.UserAgent {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.UserAgent() == model.UserAgent {
 			t.Error("credentials or native headers on source request")
 		}
 		switch r.URL.Path {
@@ -84,10 +85,10 @@ func TestIndependentNetworkBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.pl.CustomSources.Store(m)
-	old, oldCover := http.DefaultTransport, netease.IndependentCover
-	defer func() { http.DefaultTransport, netease.IndependentCover = old, oldCover }()
+	old, oldCover := http.DefaultTransport, coverfile.Remote
+	defer func() { http.DefaultTransport, coverfile.Remote = old, oldCover }()
 	disableImplicitNetwork()
-	netease.IndependentCover = a.fetchIndependentCover
+	coverfile.Remote = a.fetchIndependentCover
 	if res, err := http.Get(server.URL + "/implicit"); err == nil {
 		res.Body.Close()
 		t.Fatal("implicit request escaped")
@@ -100,12 +101,12 @@ func TestIndependentNetworkBoundary(t *testing.T) {
 	if s.SourceID == "" || s.SourceKey != "72" || s.ID != customsource.GlobalID(s.SourceID, "72") || s.Name != "海浪" || s.Album.Name != "海边" || s.ArtistNames() != "甲, 乙" || s.Duration != 1000 || !s.Downloadable || s.CustomLyrics != "[00:01]风" {
 		t.Fatalf("incomplete song: %+v", s)
 	}
-	url := netease.Sized(s.Album.PicURL, 256)
-	if b, err := netease.FetchLimited(url, 2000); err != nil || !bytes.Equal(b, imageBytes.Bytes()) {
+	url := coverfile.Sized(s.Album.PicURL, 256)
+	if b, err := coverfile.FetchLimited(url, 2000); err != nil || !bytes.Equal(b, imageBytes.Bytes()) {
 		t.Fatalf("cover error: %v", err)
 	}
 	a.pl.CustomSources.Store(nil)
-	if _, err := netease.Fetch(url); err == nil || calls.Load() != 4 {
+	if _, err := coverfile.Fetch(url); err == nil || calls.Load() != 4 {
 		t.Fatal("requests not restricted to configured source")
 	}
 }
@@ -116,7 +117,7 @@ func TestIndependentAutoEffects(t *testing.T) {
 	independent = true
 	defer func() { independent = before }()
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "本地分析"}})
+	a.pl.Cue([]model.Track{{ID: 7, Name: "本地分析"}})
 	a.settings.Effects.On, a.settings.EffectsPreset = true, smartPreset
 	a.autoFollow()
 	if a.auto.asked != 0 || a.auto.listen.IsZero() {
@@ -127,11 +128,11 @@ func TestIndependentAutoEffects(t *testing.T) {
 // A local file also in the download directory appears once and stays searchable without any online source.
 func TestIndependentCatalogSearch(t *testing.T) {
 	a := newTestApp()
-	a.lib.tracks = []netease.Track{
-		{ID: -1, Name: "本地", Artists: []netease.Artist{{Name: "Soundscape"}}, LocalPath: "a.FLAC"},
+	a.lib.tracks = []model.Track{
+		{ID: -1, Name: "本地", Artists: []model.Artist{{Name: "Soundscape"}}, LocalPath: "a.FLAC"},
 		{ID: -2, Name: "小样", LocalPath: "demo.mp3"},
 	}
-	a.catalog.tracks = []netease.Track{{ID: 7, Name: "曲库"}}
+	a.catalog.tracks = []model.Track{{ID: 7, Name: "曲库"}}
 	a.dl.items = []download.Item{{Track: a.lib.tracks[0], Path: "a.FLAC"}}
 	if got := a.catalogTracks(""); len(got) != 2 || got[0].ID != 7 || got[1].ID != -1 {
 		t.Fatalf("unexpected catalog: %+v", got)
@@ -141,7 +142,7 @@ func TestIndependentCatalogSearch(t *testing.T) {
 	if got := a.catalogTracks("SOUND"); len(got) != 1 || got[0].ID != -1 {
 		t.Fatalf("artist filter: %+v", got)
 	}
-	a.lib.tracks = []netease.Track{{ID: -3, Name: "其他", LocalPath: "other.wav"}}
+	a.lib.tracks = []model.Track{{ID: -3, Name: "其他", LocalPath: "other.wav"}}
 	if got := a.catalogTracks("SOUND"); len(got) != 0 {
 		t.Fatal("old result survived a folder rescan")
 	}
@@ -153,19 +154,19 @@ func TestIndependentCatalogSearch(t *testing.T) {
 // A late search reply must not restore an expired candidate or erase a working mirror.
 func TestSearchExpiredCandidate(t *testing.T) {
 	var req catalogRequest
-	song := netease.Track{PinnedSource: "a", Candidates: []customsource.Candidate{{SourceID: "a", Key: "1", Downloadable: true}, {SourceID: "b", Key: "1"}}}
+	song := model.Track{PinnedSource: "a", Candidates: []customsource.Candidate{{SourceID: "a", Key: "1", Downloadable: true}, {SourceID: "b", Key: "1"}}}
 	req.reject(song)
 	song.PinnedSource = ""
-	got := req.remaining([]netease.Track{song})
+	got := req.remaining([]model.Track{song})
 	if len(got) != 1 || got[0].SourceID != "b" || got[0].Downloadable || len(got[0].Candidates) != 1 {
 		t.Fatal(got)
 	}
 	req.reject(got[0])
-	if len(req.remaining([]netease.Track{song})) != 0 {
+	if len(req.remaining([]model.Track{song})) != 0 {
 		t.Fatal("failed recording returned")
 	}
 	req.clear()
-	if len(req.remaining([]netease.Track{song})[0].Candidates) != 2 {
+	if len(req.remaining([]model.Track{song})[0].Candidates) != 2 {
 		t.Fatal("refresh lost candidates")
 	}
 }

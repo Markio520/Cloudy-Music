@@ -40,6 +40,7 @@ func TestPrivateStickerPickerCachesThumbnails(t *testing.T) {
 		w.Write(data)
 	}))
 	defer cdn.Close()
+	useStickerServer(t, cdn.URL)
 
 	a, _ := privateTestApp(t)
 	// The visible small-emoji tab already has an icon in this fixture.

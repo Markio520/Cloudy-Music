@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
@@ -67,7 +68,7 @@ func TestBackdropDriftFrames(t *testing.T) {
 		if err != nil || len(hits) == 0 {
 			t.Fatal(q, err)
 		}
-		img, err := fetchImage(netease.Sized(hits[0].Album.PicURL, 600))
+		img, err := fetchImage(coverfile.Sized(hits[0].Album.PicURL, 600))
 		if err != nil {
 			t.Fatal(err)
 		}

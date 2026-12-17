@@ -136,6 +136,7 @@ func TestPrivateSmallEmojiTabLoadsCoverOnOpen(t *testing.T) {
 		_ = png.Encode(w, img)
 	}))
 	defer server.Close()
+	useStickerServer(t, server.URL)
 	marker := privateSmallEmojiMarkers[0]
 	previous := privateSmallEmojiURLs[marker]
 	privateSmallEmojiURLs[marker] = server.URL

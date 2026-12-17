@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -204,11 +205,11 @@ func TestFMCoverKeepsMovingWhenBackdropLoads(t *testing.T) {
 			for i := range tracks {
 				tracks[i].Album.PicURL = "https://example.com/fm" + tracks[i].Name
 				markArt(a, tracks[i].Album.PicURL, 600)
-				a.art.busy[netease.Sized(tracks[i].Album.PicURL, 600)+"#backdrop"] = true
+				a.art.busy[coverfile.Sized(tracks[i].Album.PicURL, 600)+"#backdrop"] = true
 			}
 			if tc.oldReady {
-				first := a.art.peek(netease.Sized(tracks[0].Album.PicURL, 600))
-				a.art.add(netease.Sized(tracks[0].Album.PicURL, 600)+"#backdrop", &artwork{backdrop: first.bmp})
+				first := a.art.peek(coverfile.Sized(tracks[0].Album.PicURL, 600))
+				a.art.add(coverfile.Sized(tracks[0].Album.PicURL, 600)+"#backdrop", &artwork{backdrop: first.bmp})
 			}
 			a.pl.Cue(tracks)
 			a.pl.Hold(0)
@@ -223,8 +224,8 @@ func TestFMCoverKeepsMovingWhenBackdropLoads(t *testing.T) {
 			if !ok || before.X <= 45 {
 				t.Fatalf("the next cover did not start moving forward: %+v", before)
 			}
-			second := a.art.peek(netease.Sized(tracks[1].Album.PicURL, 600))
-			a.art.add(netease.Sized(tracks[1].Album.PicURL, 600)+"#backdrop", &artwork{backdrop: second.bmp})
+			second := a.art.peek(coverfile.Sized(tracks[1].Album.PicURL, 600))
+			a.art.add(coverfile.Sized(tracks[1].Album.PicURL, 600)+"#backdrop", &artwork{backdrop: second.bmp})
 			tt.Frame()
 			tt.Advance(time.Millisecond)
 			tt.Frame()
@@ -266,8 +267,8 @@ func TestFMPageFrames(t *testing.T) {
 			for i := 0; i < len(img.Pix); i += 4 {
 				img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 60, 180, 110, 255
 			}
-			a.art.add(netease.Sized(url, 600), &artwork{bmp: ui.NewBitmap(img), backdrop: ui.NewBitmap(img), tint: ui.RGB(60, 180, 110), used: time.Now(), size: 1})
-			a.art.add(netease.Sized(url, 600)+"#backdrop", a.art.peek(netease.Sized(url, 600)))
+			a.art.add(coverfile.Sized(url, 600), &artwork{bmp: ui.NewBitmap(img), backdrop: ui.NewBitmap(img), tint: ui.RGB(60, 180, 110), used: time.Now(), size: 1})
+			a.art.add(coverfile.Sized(url, 600)+"#backdrop", a.art.peek(coverfile.Sized(url, 600)))
 			a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Album: netease.Album{PicURL: url}}})
 		}
 		a.pl.AttachRadio(styleRadio("欢快"), func(func([]netease.Track)) {})
@@ -312,7 +313,7 @@ func TestFMCoverFrames(t *testing.T) {
 				img.SetRGBA(x, y, colors[i])
 			}
 		}
-		a.art.add(netease.Sized(tracks[i].Album.PicURL, 600), &artwork{bmp: ui.NewBitmap(img), used: time.Now(), size: 1})
+		a.art.add(coverfile.Sized(tracks[i].Album.PicURL, 600), &artwork{bmp: ui.NewBitmap(img), used: time.Now(), size: 1})
 	}
 	a.pl.Cue(tracks)
 	a.pl.Hold(0)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo/ui"
 )
@@ -56,7 +57,7 @@ func TestPrivateMediaResolvedCover(t *testing.T) {
 	now := time.Unix(200, 0)
 	a.art.now = func() time.Time { return now }
 	art := &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Unix(100, 0), size: 1}
-	a.art.add(netease.Sized(cover, 120), art)
+	a.art.add(coverfile.Sized(cover, 120), art)
 	a.dm.media = &privateMediaCache{items: map[privateMediaKey]*privateMediaEntry{}}
 	chat := a.dm.chats[90002]
 	for i, kind := range []string{"song", "album", "playlist"} {
@@ -103,7 +104,7 @@ func TestPrivateMediaFrames(t *testing.T) {
 		for _, width := range []int{880, 1180} {
 			a := privateCardApp(t)
 			cover := "https://p1.music.126.net/synthetic-card.png"
-			a.art.add(netease.Sized(cover, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
+			a.art.add(coverfile.Sized(cover, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
 			chat := a.dm.chats[90002]
 			chat.messages = []netease.PrivateMessage{
 				{ID: 1, From: chat.user, Raw: `{"song":{"name":"合成歌曲","artists":[{"name":"合成歌手"}],"album":{"picUrl":"` + cover + `"}},"msg":"这是一张离线渲染的歌曲卡片 🎵"}`},

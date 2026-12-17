@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
+	"github.com/Markio520/Cloudy-Music/internal/diag"
 	"github.com/Markio520/Cloudy-Music/internal/discord"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/Markio520/Cloudy-Music/internal/player"
@@ -533,7 +535,7 @@ func Run() error {
 		}
 		a.sideFold()
 		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
-			netease.StartLibraryLog(dir)
+			diag.Start(dir)
 		}
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
 		a.applyOutput()
@@ -548,7 +550,7 @@ func Run() error {
 		}
 		a.pl = player.New(a.post)
 		a.pl.Independent = true
-		netease.IndependentCover = a.fetchIndependentCover
+		coverfile.Remote = a.fetchIndependentCover
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed
 		a.pl.SetEffects(a.currentEffects(), false)
 		a.pl.Quality = func() string {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -327,7 +328,7 @@ func (a *app) fmCard(c *ui.Context) {
 	}
 	var art *artwork
 	if tr != nil {
-		art = a.art.get(netease.Sized(tr.Album.PicURL, 600), true)
+		art = a.art.get(coverfile.Sized(tr.Album.PicURL, 600), true)
 	}
 	card := ui.Box(c.Key("fm-card")).Height(320).Radius(26).Background(ui.Hex("#232328")).TextColor(white).
 		Shadow(0, 18, 44, -16, a.pal.cardShade)

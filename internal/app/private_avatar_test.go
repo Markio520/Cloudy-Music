@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo/ui"
 )
@@ -245,7 +246,7 @@ func TestPrivateAvatarFirstOpenReusesContactImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	user.AvatarURL = path
-	key := netease.Sized(path, 114)
+	key := coverfile.Sized(path, 114)
 	cached := &artwork{bmp: bmp, used: time.Now()}
 	a.art.add(key, cached)
 	delete(a.dm.chats, user.UserID)
@@ -312,7 +313,7 @@ func TestPrivateVisibleAvatarsSurviveCachePressure(t *testing.T) {
 				if err := os.WriteFile(path, data, 0600); err != nil {
 					t.Fatal(err)
 				}
-				key := netease.Sized(path, 114)
+				key := coverfile.Sized(path, 114)
 				keys = append(keys, key)
 				addArt(key)
 				return path

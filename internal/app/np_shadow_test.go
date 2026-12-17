@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -25,8 +26,8 @@ func shadowCover(playing bool) (*app, *ui.Tester, *float32) {
 	a.motion = motionFull
 	url := "https://fixture.invalid/shadow-cover"
 	markArt(a, url, 120)
-	art := a.art.peek(netease.Sized(url, 120))
-	a.art.add(netease.Sized(url, 600)+"#backdrop", art)
+	art := a.art.peek(coverfile.Sized(url, 120))
+	a.art.add(coverfile.Sized(url, 600)+"#backdrop", art)
 	tr := netease.Track{ID: 1, Name: "Shadow", Duration: 180000, Album: netease.Album{PicURL: url}}
 	a.pl.Cue([]netease.Track{tr})
 	if playing {

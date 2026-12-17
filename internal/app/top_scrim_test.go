@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 )
 
 // With NM_FRAMES set, saves an album page whose cover fills the top of the
@@ -45,7 +45,7 @@ func TestTopScrimFrames(t *testing.T) {
 			for i := range a.albums[8].album.Songs {
 				a.albums[8].album.Songs[i].Album.PicURL = url
 			}
-			a.art.add(netease.Sized(url, 600)+"#backdrop", &artwork{
+			a.art.add(coverfile.Sized(url, 600)+"#backdrop", &artwork{
 				backdrop: ui.NewBitmap(cover),
 				tint:     dominantColor(cover),
 				used:     time.Now(),

@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // A song dragged to another place in the listener's own playlist lifts off
@@ -47,7 +47,7 @@ func (d *songDrag) moving() bool { return d.on && !d.settling }
 
 // follow takes the drag of the list's rows as of its last frame: one that
 // began, goes on, or was given up.
-func (a *app) followSongDrag(pl *netease.Playlist, lowest float32) {
+func (a *app) followSongDrag(pl *model.Playlist, lowest float32) {
 	d := &a.songDrag
 	if d.on && (pl == nil || pl.ID != d.pid) {
 		d.on = false
@@ -89,7 +89,7 @@ func (a *app) followSongDrag(pl *netease.Playlist, lowest float32) {
 func (d *songDrag) settle() { d.settling, d.settleAt, d.jumped = true, time.Now(), false }
 
 // dropSongs moves the songs dragged to where the one grabbed would be.
-func (a *app) dropSongs(pl *netease.Playlist) {
+func (a *app) dropSongs(pl *model.Playlist) {
 	d := &a.songDrag
 	if !d.moving() || d.pid != pl.ID {
 		return
@@ -99,7 +99,7 @@ func (a *app) dropSongs(pl *netease.Playlist) {
 		return
 	}
 	// Before the first song from there on that stays.
-	before, at := netease.AtEnd, 0
+	before, at := model.AtEnd, 0
 	for _, tr := range pl.Tracks {
 		if tr.ID == d.id {
 			continue
@@ -145,12 +145,12 @@ func (d *songDrag) noteRow(row ui.Element, i int) {
 // songCard shows the song dragged over the list, with cells, the columns of
 // its row, the place in the list it is at, and how far it is lifted. The room
 // between top and bottom is where the list shows.
-func (a *app) songCard(c *ui.Context, pl *netease.Playlist, top, bottom float32, cells func(c *ui.Context, card ui.Element, tr *netease.Track, at int, lift float32)) {
+func (a *app) songCard(c *ui.Context, pl *model.Playlist, top, bottom float32, cells func(c *ui.Context, card ui.Element, tr *model.Track, at int, lift float32)) {
 	d := &a.songDrag
 	if !d.on || pl == nil {
 		return
 	}
-	at := slices.IndexFunc(pl.Tracks, func(tr netease.Track) bool { return tr.ID == d.id })
+	at := slices.IndexFunc(pl.Tracks, func(tr model.Track) bool { return tr.ID == d.id })
 	if at < 0 || d.settling && a.motion != motionFull {
 		d.on = false
 		a.redraw()

@@ -1,6 +1,9 @@
 package app
 
 import (
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
+	"strings"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +36,7 @@ func TestPrivateStickerCoverRecoversAfterEviction(t *testing.T) {
 		_, _ = w.Write(data)
 	}))
 	defer cdn.Close()
+	useStickerServer(t, cdn.URL)
 	a, _ := privateTestApp(t)
 	posted := make(chan func(), 1)
 	a.art.post = func(fn func()) { posted <- fn }
@@ -575,6 +579,7 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 		_, _ = w.Write(data)
 	}))
 	defer cdn.Close()
+	useStickerServer(t, cdn.URL)
 	a, fake := privateTestApp(t)
 	tabCover, _, err := decodeArt(data)
 	if err != nil {
@@ -695,5 +700,17 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 	tt.Frame()
 	if p.group != "2" || p.pageGroup != "2" || p.page.Cursor != "4" || p.pages["3"].Cursor != "" || len(p.pages["3"].Items) != 31 {
 		t.Fatal("pagination changed the wrong group or lost its cached items")
+	}
+}
+
+// Exercise only the synthetic server installed by the test.
+func useStickerServer(t *testing.T, base string) {
+	old := coverfile.Remote
+	t.Cleanup(func() { coverfile.Remote = old })
+	coverfile.Remote = func(raw string, limit int64) ([]byte, error) {
+		if !strings.HasPrefix(raw, base+"/") && raw != base {
+			return nil, os.ErrPermission
+		}
+		return netease.FetchLimited(raw, limit)
 	}
 }

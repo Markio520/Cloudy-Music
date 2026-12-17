@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -235,7 +236,7 @@ func (a *app) glassPageBackdrop(page ui.Element) {
 	case url == "":
 		g.to(nil)
 	default:
-		if cover := a.art.get(netease.Sized(url, 600), true); cover != nil && cover.failed {
+		if cover := a.art.get(coverfile.Sized(url, 600), true); cover != nil && cover.failed {
 			g.to(nil)
 		} else if cover != nil && cover.backdrop != nil {
 			g.to(cover)

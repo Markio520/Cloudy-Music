@@ -8,8 +8,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -157,7 +158,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	pl := a.pl
 	tr := pl.Current()
 	w, h := c.Size()
-	art := a.art.get(netease.Sized(tr.Album.PicURL, 600), true)
+	art := a.art.get(coverfile.Sized(tr.Album.PicURL, 600), true)
 	shown := a.npArt
 	tint := ui.RGB(120, 120, 130)
 	if shown != nil && !shown.failed {
@@ -215,7 +216,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	})
 }
 
-func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
+func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
 	if !independent {
 		a.commentsFor(tr)
 	}
@@ -560,7 +561,7 @@ const (
 
 // npPaneBody fills Now Playing's pane with the one chosen, and says which of
 // the lyrics' tools it has use for.
-func (a *app) npPaneBody(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
+func (a *app) npPaneBody(c *ui.Context, tr *model.Track, h float32) lyricToolSet {
 	switch a.npPane {
 	case paneLyrics:
 		return a.lyricsPane(c, tr, h)
@@ -580,7 +581,7 @@ func (a *app) npPaneBody(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 
 // npInfo is what plays, under or beside the cover: the title, and the
 // singers under it.
-func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
+func (a *app) npInfo(c *ui.Context, tr *model.Track, titleSize float32) {
 	if r := a.pl.Radio(); !independent && r != "" {
 		a.radioChip(c, r)
 	}
@@ -606,7 +607,7 @@ func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
 
 // npActions are the heart, the comments, in a room the two listening, and
 // 添加到歌单, by what plays.
-func (a *app) npActions(c *ui.Context, tr *netease.Track, size float32) {
+func (a *app) npActions(c *ui.Context, tr *model.Track, size float32) {
 	a.likeCountButton(c.Key("like"), tr, size, white.Alpha(0.7))
 	if !independent {
 		a.commentCountButton(c.Key("comment-count"), tr, size, white.Alpha(0.7))
@@ -622,7 +623,7 @@ func (a *app) npActions(c *ui.Context, tr *netease.Track, size float32) {
 // npControls are the progress, the times by it, play and the volume, under
 // what plays; calm, all but the progress fold up. It returns the volume's
 // row, which the lyrics' tools go under.
-func (a *app) npControls(c *ui.Context, tr *netease.Track, accent ui.Color, calm float32) ui.Element {
+func (a *app) npControls(c *ui.Context, tr *model.Track, accent ui.Color, calm float32) ui.Element {
 	pl := a.pl
 	var volume ui.Element
 	scrub := a.scrubber(c.Key("np-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 16, accent.Mix(white, 0.35))
@@ -810,7 +811,7 @@ func (a *app) radioChip(c *ui.Context, name string) {
 // its own lossless goes to 48 kHz/16-bit at most; and a FLAC of the
 // listener's own is "lossless" by its name. So the file decides too: past
 // 48 kHz or 16 bits, Hi-Res. 超清母带 only NetEase can say (1.4.1-test.11).
-func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
+func qualityTier(st *model.Stream, rate, bits int) (string, ui.Color) {
 	if st == nil {
 		return "", ui.Color{}
 	}
@@ -819,7 +820,7 @@ func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
 		return "超清母带", ui.Hex("#d8b4ff")
 	case st.Level == "hires" || bits == 1:
 		return "Hi-Res", ui.Hex("#ffb86b")
-	case !netease.Lossless(st.Level) || rate <= 0:
+	case !model.Lossless(st.Level) || rate <= 0:
 		return "", ui.Color{}
 	case bits >= 24 || rate > 48000:
 		return "Hi-Res", ui.Hex("#ffb86b")
@@ -844,7 +845,7 @@ func (a *app) qualityBadge(c *ui.Context) {
 
 // stageBar is the slim bar along the foot of the stage: what plays, where
 // it is, and the controls.
-func (a *app) stageBar(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, calm float32) {
+func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, calm float32) {
 	a.tickTimes(c)
 	pl := a.pl
 	ui.Column(c).Padding(0, 48, 28, 48).Gap(10).Children(func() {
@@ -907,7 +908,7 @@ func (a *app) paneTab(c *ui.Context, i int, label string) ui.Element {
 
 // lyricsPane shows the lyrics of tr, and reports which of their tools to
 // show with them.
-func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
+func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet {
 	pl := a.pl
 	lines, loaded := a.shownLyrics()
 	if len(lines) == 0 {

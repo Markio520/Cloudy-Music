@@ -3,8 +3,10 @@ package app
 import (
 	"bytes"
 	"errors"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -216,6 +218,22 @@ func TestFixArtworkRetriesAfterFailure(t *testing.T) {
 		w.Write(pic.Bytes())
 	}))
 	defer server.Close()
+	old := coverfile.Remote
+	t.Cleanup(func() { coverfile.Remote = old })
+	coverfile.Remote = func(raw string, limit int64) ([]byte, error) {
+		if raw != server.URL {
+			return nil, errors.New("unexpected cover URL")
+		}
+		resp, err := server.Client().Get(raw)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, errors.New("offline")
+		}
+		return io.ReadAll(resp.Body)
+	}
 	posted := make(chan func(), 4)
 	c := newArtCache(func(fn func()) { posted <- fn })
 	now := time.Unix(1e9, 0)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
@@ -270,18 +271,18 @@ func TestBackdropFrame(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	for _, size := range []int{600, 120, 96} {
-		img, err := fetchImage(netease.Sized(tr.Album.PicURL, size))
+		img, err := fetchImage(coverfile.Sized(tr.Album.PicURL, size))
 		if err != nil {
 			t.Fatal(err)
 		}
 		art := &artwork{bmp: ui.NewBitmap(img), tint: dominantColor(img)}
 		top, foot := backdropColors(art.tint)
 		t.Logf("tint %v, backdrop %v to %v", art.tint, top, foot)
-		a.art.art[netease.Sized(tr.Album.PicURL, size)] = art
+		a.art.art[coverfile.Sized(tr.Album.PicURL, size)] = art
 		if size == 600 {
 			bd := *art
 			bd.backdrop = ui.NewBitmap(blurImage(img))
-			a.art.art[netease.Sized(tr.Album.PicURL, size)+"#backdrop"] = &bd
+			a.art.art[coverfile.Sized(tr.Album.PicURL, size)+"#backdrop"] = &bd
 		}
 	}
 	a.pl.Cue([]netease.Track{tr})
@@ -313,16 +314,16 @@ func TestSmokeFrames(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	for _, size := range []int{600, 120, 96} {
-		img, err := fetchImage(netease.Sized(tr.Album.PicURL, size))
+		img, err := fetchImage(coverfile.Sized(tr.Album.PicURL, size))
 		if err != nil {
 			t.Fatal(err)
 		}
 		art := &artwork{bmp: ui.NewBitmap(img), tint: dominantColor(img)}
-		a.art.art[netease.Sized(tr.Album.PicURL, size)] = art
+		a.art.art[coverfile.Sized(tr.Album.PicURL, size)] = art
 		if size == 600 {
 			bd := *art
 			bd.backdrop = ui.NewBitmap(blurImage(img))
-			a.art.art[netease.Sized(tr.Album.PicURL, size)+"#backdrop"] = &bd
+			a.art.art[coverfile.Sized(tr.Album.PicURL, size)+"#backdrop"] = &bd
 		}
 	}
 	a.pl.Cue([]netease.Track{tr})

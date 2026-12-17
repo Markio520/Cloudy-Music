@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -92,7 +93,7 @@ func keepable(level, ext string) bool {
 
 // lookup returns a song kept at level or a better one, open to read, with
 // its stream.
-func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool) {
+func (c *Cache) lookup(id int64, level string) (*download, *model.Stream, bool) {
 	if c == nil {
 		return nil, nil, false
 	}
@@ -104,7 +105,7 @@ func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool
 		if err != nil {
 			continue
 		}
-		var st netease.Stream
+		var st model.Stream
 		if json.Unmarshal(meta, &st) != nil || !keepable(lv, st.Type) {
 			continue
 		}
@@ -127,7 +128,7 @@ func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool
 
 // download fetches the song into a file. Songs the cache does not keep use
 // a temporary spool, removed when playback and its readers have finished.
-func (c *Cache) download(id int64, st *netease.Stream) *download {
+func (c *Cache) download(id int64, st *model.Stream) *download {
 	part := c.part(st)
 	if part == nil {
 		part, _ = os.CreateTemp("", streamSpools)
@@ -140,7 +141,7 @@ func (c *Cache) download(id int64, st *netease.Stream) *download {
 // part makes a file for a song of the stream st to come into, or returns
 // nil if the cache would not keep it. Each has a name of its own: the same
 // song played again while it still comes in has another.
-func (c *Cache) part(st *netease.Stream) *os.File {
+func (c *Cache) part(st *model.Stream) *os.File {
 	if c == nil {
 		return nil
 	}
@@ -161,7 +162,7 @@ func (c *Cache) part(st *netease.Stream) *os.File {
 	return f
 }
 
-func (c *Cache) keeper(id int64, st *netease.Stream) (func(string, int64) (string, bool), func(string)) {
+func (c *Cache) keeper(id int64, st *model.Stream) (func(string, int64) (string, bool), func(string)) {
 	return func(part string, n int64) (string, bool) {
 		return c.keep(id, st, part, n)
 	}, c.settled
@@ -177,7 +178,7 @@ func (c *Cache) settled(path string) {
 // keep keeps the song of the stream st, n bytes, from the file part, which
 // is closed. It returns where the song is: kept, or still at part. The
 // caller settles the file once it has opened it.
-func (c *Cache) keep(id int64, st *netease.Stream, part string, n int64) (string, bool) {
+func (c *Cache) keep(id int64, st *model.Stream, part string, n int64) (string, bool) {
 	c.mu.Lock()
 	limit, dir := c.limit, c.dir
 	c.mu.Unlock()

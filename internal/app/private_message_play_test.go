@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 	"github.com/egoist/mygo/ui"
 )
@@ -39,7 +40,7 @@ func TestPrivateCoverPlayInteraction(t *testing.T) {
 	}
 	a := privateCardApp(t)
 	coverURL := "https://p1.music.126.net/synthetic-r6.jpg"
-	a.art.add(netease.Sized(coverURL, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
+	a.art.add(coverfile.Sized(coverURL, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
 	a.dm.chats[90002].messages = []netease.PrivateMessage{{ID: 1, From: netease.MessageUser{UserID: 90002},
 		Raw: `{"album":{"id":88,"name":"合成分享专辑","picUrl":"` + coverURL + `"},"msg":"合成分享附言"}`}}
 	tt := ui.NewTester(a.view, 1180, 780)

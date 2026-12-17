@@ -8,7 +8,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 
-	"github.com/Markio520/Cloudy-Music/internal/netease"
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // The cover of Now Playing is a thing to touch. It tilts toward the
@@ -88,7 +89,7 @@ const swipeRest = 140 * time.Millisecond
 
 // npCover shows the cover of tr, size across, which the pointer tilts,
 // drags and flings.
-func (a *app) npCover(c *ui.Context, tr *netease.Track, art *artwork, size float32) {
+func (a *app) npCover(c *ui.Context, tr *model.Track, art *artwork, size float32) {
 	cs, pl := &a.npCoverState, a.pl
 	far := size * 1.5 // where a cover flies off to
 	fling := func(dir int) {
@@ -248,7 +249,7 @@ func (a *app) npCover(c *ui.Context, tr *netease.Track, art *artwork, size float
 		in := artIn(box, bitmap(art))
 		// The bar's holds its place, for the flight to land on, until the
 		// larger one comes in over it.
-		small := bitmap(a.art.peek(netease.Sized(tr.Album.PicURL, 120)))
+		small := bitmap(a.art.peek(coverfile.Sized(tr.Album.PicURL, 120)))
 		if in < 1 && small == nil {
 			box.Background(white.Alpha(0.08))
 		}

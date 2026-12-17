@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
@@ -160,7 +161,7 @@ func TestCoverTiltTransitionsOnNowPlayingToggle(t *testing.T) {
 	url := "https://example.com/tilt-cover.jpg"
 	markArt(a, url, 120)
 	markArt(a, url, 600)
-	a.art.add(netease.Sized(url, 600)+"#backdrop", a.art.peek(netease.Sized(url, 120)))
+	a.art.add(coverfile.Sized(url, 600)+"#backdrop", a.art.peek(coverfile.Sized(url, 120)))
 	tr := netease.Track{ID: 1, Name: "NIB", Duration: 180000}
 	tr.Album.PicURL = url
 	a.pl.Cue([]netease.Track{tr})
