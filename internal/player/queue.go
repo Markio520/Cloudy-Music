@@ -24,28 +24,43 @@ func (p *Player) PlayNext(tracks []model.Track) int {
 	return placed
 }
 
+// A mirror choice changes how the same queue entry plays. A different
+// source/key or local file can share a numeric ID and needs its own entry.
+type queueKey struct {
+	id, program       int64
+	source, key, path string
+}
+
+func queueIdentity(t *model.Track) queueKey {
+	return queueKey{t.ID, t.ProgramID, t.SourceID, t.SourceKey, t.LocalPath}
+}
+
 // placeNext puts tracks in the queue without starting playback.
 func (p *Player) placeNext(tracks []model.Track) int {
 	if len(tracks) == 0 {
 		return 0
 	}
-	cur := int64(0)
+	var cur queueKey
 	if p.track != nil {
-		cur = p.track.ID
+		cur = queueIdentity(p.track)
 	}
 	placed := 0
 	var picked []int // queue indices, in the order asked
-	seen := map[int64]bool{}
+	seen := map[queueKey]bool{}
 	for _, t := range tracks {
-		if t.ID == cur || seen[t.ID] {
+		key := queueIdentity(&t)
+		if key == cur || seen[key] {
 			continue
 		}
-		seen[t.ID] = true
-		k := slices.IndexFunc(p.queue, func(q model.Track) bool { return q.ID == t.ID })
+		seen[key] = true
+		k := slices.IndexFunc(p.queue, func(q model.Track) bool { return queueIdentity(&q) == key })
 		if k < 0 {
 			p.queue = append(p.queue, t)
 			k = len(p.queue) - 1
 		} else if pos := slices.Index(p.order, k); pos >= 0 {
+			if t.PinnedSource != "" {
+				p.queue[k] = t
+			}
 			p.order = slices.Delete(p.order, pos, pos+1)
 			if pos < p.at {
 				p.at--
@@ -82,7 +97,16 @@ func (p *Player) playNow(t model.Track, from time.Duration) {
 		p.playQueue([]model.Track{t}, 0, max(from, 0))
 		return
 	}
-	if p.track != nil && p.track.ID == t.ID {
+	if p.track != nil && queueIdentity(p.track) == queueIdentity(&t) {
+		// Switching mirrors keeps the queue position and any explicit seek.
+		if t.PinnedSource != "" && t.PinnedSource != p.track.PinnedSource {
+			if from < 0 {
+				from = p.Position()
+			}
+			p.queue[p.order[p.at]] = t
+			p.loadSkipping(p.at, 0, true, from, 1)
+			return
+		}
 		if from >= 0 {
 			if !p.playing && !p.loading && p.out == nil {
 				p.loadSkipping(p.at, 0, true, from, 1)

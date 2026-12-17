@@ -507,13 +507,14 @@ func (p *Player) awaitFeed() {
 
 // appendTracks adds tracks to the end of the queue, but those in it.
 func (p *Player) appendTracks(tracks []model.Track) {
-	in := make(map[int64]bool, len(p.queue))
+	in := make(map[queueKey]bool, len(p.queue))
 	for _, t := range p.queue {
-		in[t.ID] = true
+		in[queueIdentity(&t)] = true
 	}
 	for _, t := range tracks {
-		if !in[t.ID] {
-			in[t.ID] = true
+		key := queueIdentity(&t)
+		if !in[key] {
+			in[key] = true
 			p.order = append(p.order, len(p.queue))
 			p.queue = append(p.queue, t)
 		}
@@ -1084,7 +1085,7 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration, di
 func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, direction, retries int) {
 	// Moving on to another track: how long this one was listened to. A
 	// retry of the same one is no move.
-	if at >= 0 && at < len(p.order) && p.track != nil && p.queue[p.order[at]].ID != p.track.ID {
+	if at >= 0 && at < len(p.order) && p.track != nil && queueIdentity(&p.queue[p.order[at]]) != queueIdentity(p.track) {
 		p.tellListened(false)
 	}
 	level := p.level()

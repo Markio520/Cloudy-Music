@@ -114,6 +114,12 @@ func (p *Player) startPreload(at int) {
 	}()
 }
 
+// Audio, lyrics and artwork were fetched together for this selection.
+func (n *preload) matches(t *model.Track) bool {
+	return n.id == t.ID && n.track.ProgramID == t.ProgramID && n.track.LocalPath == t.LocalPath &&
+		n.track.SourceID == t.SourceID && n.track.SourceKey == t.SourceKey && n.track.PinnedSource == t.PinnedSource
+}
+
 // takePreload returns the preload of the track at order[at], as level,
 // played from its start, and drops any other (or one whose background
 // download already failed).
@@ -123,8 +129,7 @@ func (p *Player) takePreload(at int, level string, from time.Duration, retries i
 	if n == nil {
 		return nil
 	}
-	if n.at == at && at >= 0 && at < len(p.order) && p.queue[p.order[at]].ID == n.id &&
-		(!p.Independent || p.queue[p.order[at]].LocalPath == n.track.LocalPath) &&
+	if n.at == at && at >= 0 && at < len(p.order) && n.matches(&p.queue[p.order[at]]) &&
 		n.level == level && from == 0 && retries == 0 {
 		if n.ready() && n.err == nil && n.s != nil {
 			if dl, _ := n.s.source(); dl != nil && dl.errSnapshot() != nil {
@@ -420,7 +425,7 @@ func (p *Player) nearEnd(left time.Duration) {
 		return
 	}
 	next := p.queue[p.order[at]]
-	if n := p.pre; n == nil || n.at != at || n.id != next.ID || (p.Independent && n.track.LocalPath != next.LocalPath) || n.level != p.level() {
+	if n := p.pre; n == nil || n.at != at || !n.matches(&next) || n.level != p.level() {
 		if n != nil {
 			n.discard()
 		}
@@ -646,7 +651,7 @@ func (p *Player) skipFades(at int) bool {
 		return false
 	}
 	next := p.queue[p.order[at]]
-	return next.ProgramID == 0 && next.ID != p.track.ID
+	return next.ProgramID == 0 && queueIdentity(&next) != queueIdentity(p.track)
 }
 
 // leave takes the track playing from the player as a tail, playing on as
