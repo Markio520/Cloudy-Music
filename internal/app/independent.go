@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
@@ -39,6 +40,7 @@ type independentCatalog struct {
 	tracks, matches                            []model.Track
 	listing, searching                         catalogRequest
 	last                                       *model.Track
+	wasPlaying                                 bool
 	results                                    []model.Track
 	cachedRemote, cachedFiles, cachedDownloads *model.Track
 	cachedQuery                                string
@@ -96,6 +98,9 @@ func (a *app) sourcesChanged() {
 	if a.route.page == pageSearch {
 		a.queryCatalog(a.route.query)
 	}
+	if a.settings.BridgeAutoPrompt && a.hasLoopbackBridgeSource() {
+		a.checkBridgeStatus()
+	}
 }
 
 func (a *app) noteIndependentPlay() {
@@ -105,13 +110,21 @@ func (a *app) noteIndependentPlay() {
 			a.catalog.matches = req.remaining(a.catalog.matches)
 		}
 	}
-	if !a.pl.Ready() || !a.pl.Playing() {
+	playing := a.pl.Ready() && a.pl.Playing()
+	if a.catalog.wasPlaying && !playing && a.settings.CloudSyncProgress {
+		a.syncCloudExtras(true)
+	}
+	a.catalog.wasPlaying = playing
+	if !playing {
 		return
 	}
 	t := a.pl.Current()
 	if t != nil && a.catalog.last != t {
 		a.catalog.last = t
 		a.recordLocalPlay(*t)
+		if a.settings.CloudSyncProgress {
+			a.syncCloudExtras(true)
+		}
 	}
 }
 
@@ -320,7 +333,12 @@ func (a *app) listMenu(id int64) [][]menuAction {
 	if len(actions) < 2 {
 		return nil
 	}
-	return [][]menuAction{actions[:1], actions[1:]}
+	var top []menuAction
+	if pl := a.localPlaylist(id); pl != nil && len(pl.Tracks) > 1 {
+		top = append(top, menuAction{label: "调整顺序", icon: iconReorder, do: func() { a.startOrder(pl) }})
+	}
+	top = append(top, actions[0])
+	return [][]menuAction{top, actions[1:]}
 }
 
 func (a *app) independentSongActions(song model.Track) [][]menuAction {
@@ -337,6 +355,12 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 		extra = append(extra, menuAction{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }})
 	} else if canDownloadTrack(song) {
 		extra = append(extra, menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.downloadIndependent(song) }})
+	}
+	if a.trackSourceMissing(song) {
+		extra = append(extra,
+			menuAction{label: "重新关联本地文件…", icon: iconFolder, do: func() { a.relinkTrackFile(song) }},
+			menuAction{label: "搜索可用音源", icon: iconSearch, do: func() { a.search(song.Name) }},
+		)
 	}
 	groups := [][]menuAction{play, lists[:1], extra}
 	if len(song.Candidates) > 1 {
@@ -365,4 +389,42 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 		groups = append(groups, lists[1:])
 	}
 	return groups
+}
+
+func (a *app) trackSourceMissing(song model.Track) bool {
+	if song.LocalPath != "" {
+		return false
+	}
+	if song.SourceID == "" || song.SourceID == "device-file" || song.SourceID == "legacy-id" {
+		return true
+	}
+	m := a.pl.CustomSources.Load()
+	return m == nil || m.Name(song.SourceID) == ""
+}
+
+func (a *app) relinkTrackFile(song model.Track) {
+	win := a.win
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent: win,
+			Title:  "选择本地音频文件",
+			Filters: []mygo.FileFilter{{
+				Name:       "音频文件",
+				Extensions: []string{"flac", "wav", "mp3", "m4a", "aac"},
+			}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		path := paths[0]
+		s, err := local.Read(path)
+		if err != nil {
+			a.post(func() { a.say("library", "无法读取所选音频文件") })
+			return
+		}
+		updated := downloadFileTrack(*s, a.libraryArt())
+		a.post(func() {
+			a.changeLibrary(libraryCommand{kind: "relink", tracks: []model.Track{song}, relinkTarget: updated})
+		})
+	}()
 }

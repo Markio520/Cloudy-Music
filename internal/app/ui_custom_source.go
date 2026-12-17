@@ -102,6 +102,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		}
 	})
 	a.packRows(k)
+	a.bridgeRows(k)
 	k.group("音质与切换", func() {
 		if cfg.MinKbps == 0 {
 			cfg.MinKbps = 1

@@ -40,6 +40,7 @@ type route struct {
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
 	sources     sourceSettings
+	bridge      bridgeState
 	library     independentLibrary
 	offline     independentDownloadState
 	catalog     independentCatalog
@@ -540,6 +541,11 @@ func Run() error {
 	keep := func() {
 		a.sources.packs.stop()
 		a.shutdownOffline()
+		if a.settings.CloudSyncProgress && a.privateCloud.device.Token != "" {
+			a.syncCloudExtras(true)
+		}
+		a.privateCloud.cancelPending()
+		a.stopManagedBridge()
 		a.flushLibrary()
 		if srv := a.privateCloud.server; srv != nil {
 			srv.Close()

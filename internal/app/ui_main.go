@@ -149,6 +149,7 @@ func (a *app) view(c *ui.Context) {
 	a.downloadDeleteDialog(c)
 
 	a.sourceDialog(c)
+	a.bridgeConfirmDialog(c)
 	a.libraryDialog(c)
 
 	a.globalGlassDialog(c)

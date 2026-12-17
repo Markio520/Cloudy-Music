@@ -1,0 +1,572 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+const defaultBridgeAddr = "127.0.0.1:18100"
+
+type bridgeStatusKind int
+
+const (
+	bridgeUnknown bridgeStatusKind = iota
+	bridgeStopped
+	bridgeRunningExternal
+	bridgeRunningManaged
+	bridgeWrongService
+	bridgeError
+)
+
+type bridgeProc struct {
+	mu  sync.Mutex
+	cmd *exec.Cmd
+	pid int
+}
+
+type bridgeState struct {
+	proc       *bridgeProc
+	status     bridgeStatusKind
+	addr       string
+	version    string
+	protocol   string
+	detail     string
+	checking   bool
+	starting   bool
+	confirm    bool
+	pendingSHA string
+	gen        int
+}
+
+func (b *bridgeState) ensureProc() *bridgeProc {
+	if b.proc == nil {
+		b.proc = &bridgeProc{}
+	}
+	return b.proc
+}
+
+// bridgeHTTP uses an explicit Transport so disableImplicitNetwork() in
+// independent mode never blocks explicit loopback bridge health probes.
+var bridgeHTTP = &http.Client{
+	Transport: &http.Transport{
+		Proxy: nil,
+	},
+	Timeout: 2 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func (a *app) bridgeTargetAddr() string {
+	for _, spec := range a.sources.config.Sources {
+		if addr := loopbackHostPort(spec.Endpoint); addr != "" {
+			return addr
+		}
+	}
+	for _, entry := range a.sources.packs.entries {
+		for _, ch := range entry.Sources {
+			if addr := loopbackHostPort(ch.Origin); addr != "" {
+				return addr
+			}
+		}
+	}
+	return defaultBridgeAddr
+}
+
+func loopbackHostPort(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return ""
+	}
+	h := strings.ToLower(u.Hostname())
+	if h != "127.0.0.1" && h != "localhost" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		return ""
+	}
+	return "127.0.0.1:" + port
+}
+
+func (a *app) hasLoopbackBridgeSource() bool {
+	for _, spec := range a.sources.config.Sources {
+		if spec.Enabled && loopbackHostPort(spec.Endpoint) != "" {
+			return true
+		}
+	}
+	for _, entry := range a.sources.packs.entries {
+		if !entry.Enabled {
+			continue
+		}
+		for _, ch := range entry.Sources {
+			if ch.Source.Enabled && loopbackHostPort(ch.Origin) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func verifyBridgeBinary(path string) (string, error) {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return "", errors.New("未选择桥接组件路径")
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", fmt.Errorf("无法访问桥接程序: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 128<<20 {
+		return "", errors.New("桥接程序不是有效的常规可执行文件")
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, 128<<20)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func probeBridgeHealth(ctx context.Context, addr string) (bridgeStatusKind, string, string, string) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" {
+		return bridgeError, "", "", "仅允许连接本机 127.0.0.1 桥接地址"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/health", nil)
+	if err != nil {
+		return bridgeError, "", "", err.Error()
+	}
+	res, err := bridgeHTTP.Do(req)
+	if err != nil {
+		return bridgeStopped, "", "", "未运行"
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusNoContent || res.Header.Get("X-Cloudy-Bridge") != "cloudy-sources-bridge" {
+		return bridgeWrongService, "", "", fmt.Sprintf("端口 %s 已被其他服务占用（状态 %d）", addr, res.StatusCode)
+	}
+	ver := res.Header.Get("X-Cloudy-Bridge-Version")
+	proto := res.Header.Get("X-Cloudy-Bridge-Protocol")
+	if proto != "" && proto != "http-v1" {
+		return bridgeWrongService, ver, proto, "桥接协议版本不兼容: " + proto
+	}
+	infoReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/bridge-info", nil)
+	if err == nil {
+		if infoRes, err := bridgeHTTP.Do(infoReq); err == nil {
+			defer infoRes.Body.Close()
+			if infoRes.StatusCode == http.StatusOK {
+				var info struct {
+					Component string `json:"component"`
+					Version   string `json:"version"`
+					Protocol  string `json:"protocol"`
+				}
+				if json.NewDecoder(io.LimitReader(infoRes.Body, 32<<10)).Decode(&info) == nil && info.Component == "cloudy-sources-bridge" {
+					ver, proto = info.Version, info.Protocol
+				}
+			}
+		}
+	}
+	return bridgeRunningExternal, ver, proto, "运行中"
+}
+
+func (a *app) checkBridgeStatus() {
+	b := &a.bridge
+	if b.checking || b.starting {
+		return
+	}
+	addr := a.bridgeTargetAddr()
+	b.checking = true
+	b.addr = addr
+	b.gen++
+	gen := b.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		status, ver, proto, detail := probeBridgeHealth(ctx, addr)
+		a.post(func() {
+			if gen != a.bridge.gen {
+				return
+			}
+			b.checking = false
+			p := b.ensureProc()
+			p.mu.Lock()
+			managed := p.cmd != nil && p.pid > 0
+			p.mu.Unlock()
+			if status == bridgeRunningExternal && managed {
+				status = bridgeRunningManaged
+				detail = "运行中（本程序按需启动）"
+			} else if status == bridgeRunningExternal {
+				detail = "运行中（外部实例）"
+			}
+			b.status, b.version, b.protocol, b.detail = status, ver, proto, detail
+		})
+	}()
+}
+
+func (a *app) pickBridgeBinary() {
+	win := a.win
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent: win,
+			Title:  "选择独立桥接组件 cloudy-sources-bridge.exe",
+			Filters: []mygo.FileFilter{{
+				Name:       "可执行程序",
+				Extensions: []string{"exe"},
+			}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		path := paths[0]
+		sum, err := verifyBridgeBinary(path)
+		a.post(func() {
+			if err != nil {
+				a.say("bridge", err.Error())
+				return
+			}
+			a.settings.BridgePath = path
+			a.settings.BridgeSHA256 = sum
+			a.settings.save()
+			a.say("bridge", "已验证并记录桥接程序")
+			a.checkBridgeStatus()
+		})
+	}()
+}
+
+func (a *app) requestBridgeStart() {
+	b := &a.bridge
+	if b.starting || b.checking {
+		return
+	}
+	if a.settings.BridgePath == "" {
+		a.say("bridge", "请先选择本机 cloudy-sources-bridge.exe")
+		return
+	}
+	sum, err := verifyBridgeBinary(a.settings.BridgePath)
+	if err != nil {
+		a.say("bridge", err.Error())
+		return
+	}
+	b.pendingSHA = sum
+	b.addr = a.bridgeTargetAddr()
+	b.confirm = true
+}
+
+func (a *app) startManagedBridgeConfirmed() {
+	b := &a.bridge
+	b.confirm = false
+	if b.starting {
+		return
+	}
+	binPath := a.settings.BridgePath
+	sum, err := verifyBridgeBinary(binPath)
+	if err != nil {
+		b.status, b.detail = bridgeError, err.Error()
+		a.say("bridge", err.Error())
+		return
+	}
+	a.settings.BridgeSHA256 = sum
+	a.settings.save()
+
+	addr := a.bridgeTargetAddr()
+	lrclib := a.settings.BridgeLRCLIB
+	b.starting = true
+	b.addr = addr
+	b.gen++
+	gen := b.gen
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+
+		curStatus, ver, proto, detail := probeBridgeHealth(ctx, addr)
+		if curStatus == bridgeRunningExternal {
+			a.post(func() {
+				if gen != a.bridge.gen {
+					return
+				}
+				b.starting = false
+				b.status, b.version, b.protocol, b.detail = bridgeRunningExternal, ver, proto, "运行中（外部实例）"
+				a.say("bridge", "桥接组件已在运行")
+			})
+			return
+		}
+		if curStatus == bridgeWrongService {
+			a.post(func() {
+				if gen != a.bridge.gen {
+					return
+				}
+				b.starting = false
+				b.status, b.detail = bridgeWrongService, detail
+				a.say("bridge", detail)
+			})
+			return
+		}
+
+		dir, err := mygo.App.Path(mygo.PathUserData)
+		if err != nil {
+			dir = filepath.Dir(binPath)
+		}
+		sampleDir := filepath.Join(filepath.Dir(binPath), "samples", "media")
+		if _, stErr := os.Stat(sampleDir); stErr != nil {
+			// Also support running from repo build/round4b/tools -> ../../samples/media.
+			repoSample := filepath.Join(filepath.Dir(binPath), "..", "..", "..", "samples", "media")
+			if _, st2 := os.Stat(repoSample); st2 == nil {
+				sampleDir = repoSample
+			}
+		}
+		indexFile := filepath.Join(dir, "bridge-keys.json")
+		args := []string{"-listen", addr, "-sample-dir", sampleDir, "-index-file", indexFile}
+		if lrclib {
+			args = append(args, "-lrclib=true")
+		}
+		cmd := exec.Command(binPath, args...)
+		hideBridgeWindow(cmd)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			a.post(func() {
+				if gen != a.bridge.gen {
+					return
+				}
+				b.starting = false
+				b.status, b.detail = bridgeError, "启动桥接程序失败"
+				a.say("bridge", b.detail)
+			})
+			return
+		}
+		pid := cmd.Process.Pid
+		exited := make(chan error, 1)
+		go func() {
+			exited <- cmd.Wait()
+		}()
+
+		p := b.ensureProc()
+		p.mu.Lock()
+		p.cmd = cmd
+		p.pid = pid
+		p.mu.Unlock()
+
+		for time.Now().Before(time.Now().Add(5 * time.Second)) {
+			select {
+			case waitErr := <-exited:
+				p.mu.Lock()
+				if p.pid == pid {
+					p.cmd, p.pid = nil, 0
+				}
+				p.mu.Unlock()
+				msg := "桥接程序提前退出"
+				if waitErr != nil && stderr.Len() > 0 {
+					msg += "：" + strings.TrimSpace(stderr.String())
+				}
+				a.post(func() {
+					if gen != a.bridge.gen {
+						return
+					}
+					b.starting = false
+					b.status, b.detail = bridgeError, msg
+					a.say("bridge", "启动桥接组件失败")
+				})
+				return
+			case <-ctx.Done():
+				_ = cmd.Process.Kill()
+				<-exited
+				p.mu.Lock()
+				if p.pid == pid {
+					p.cmd, p.pid = nil, 0
+				}
+				p.mu.Unlock()
+				a.post(func() {
+					if gen != a.bridge.gen {
+						return
+					}
+					b.starting = false
+					b.status, b.detail = bridgeError, "等待桥接组件就绪超时"
+					a.say("bridge", b.detail)
+				})
+				return
+			default:
+			}
+			st, v, pr, _ := probeBridgeHealth(ctx, addr)
+			if st == bridgeRunningExternal {
+				a.post(func() {
+					if gen != a.bridge.gen {
+						return
+					}
+					b.starting = false
+					b.status, b.version, b.protocol, b.detail = bridgeRunningManaged, v, pr, "运行中（本程序按需启动）"
+					a.say("bridge", "桥接组件已就绪")
+				})
+				return
+			}
+			if st == bridgeWrongService {
+				_ = cmd.Process.Kill()
+				<-exited
+				p.mu.Lock()
+				if p.pid == pid {
+					p.cmd, p.pid = nil, 0
+				}
+				p.mu.Unlock()
+				a.post(func() {
+					if gen != a.bridge.gen {
+						return
+					}
+					b.starting = false
+					b.status, b.detail = bridgeWrongService, "端口被其他程序占用"
+					a.say("bridge", b.detail)
+				})
+				return
+			}
+			time.Sleep(120 * time.Millisecond)
+		}
+	}()
+}
+
+// stopManagedBridge terminates ONLY the child process spawned by this Cloudy instance.
+func (a *app) stopManagedBridge() {
+	b := &a.bridge
+	p := b.ensureProc()
+	p.mu.Lock()
+	cmd, pid := p.cmd, p.pid
+	p.cmd, p.pid = nil, 0
+	p.mu.Unlock()
+	if cmd != nil && cmd.Process != nil && pid > 0 && cmd.Process.Pid == pid {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}
+	b.status, b.detail = bridgeStopped, "已停止"
+}
+
+func (a *app) bridgeRows(k *settingsKit) {
+	b := &a.bridge
+	s := &a.settings
+	k.group("本机音源桥接组件", func() {
+		statusText := "未检查"
+		switch b.status {
+		case bridgeRunningManaged:
+			statusText = "运行中（本程序托管）"
+		case bridgeRunningExternal:
+			statusText = "运行中（外部实例）"
+		case bridgeWrongService:
+			statusText = "端口被其他服务占用"
+		case bridgeStopped:
+			statusText = "未运行"
+		case bridgeError:
+			statusText = "异常"
+		}
+		if b.version != "" {
+			statusText += " · " + b.version
+		}
+		if b.checking {
+			statusText = "正在检测…"
+		} else if b.starting {
+			statusText = "正在启动…"
+		}
+		desc := b.detail
+		if desc == "" {
+			desc = "按需管理独立本地桥接组件；音源包不能自动下载或执行任意程序"
+		}
+		k.stateRow("组件状态", statusText, func() {})
+		if b.status == bridgeRunningManaged {
+			k.row("托管实例", "仅停止由当前 Cloudy 启动的实例", func() {
+				if k.button("bridge-stop", "停止", nil, b.starting || b.checking, false).Clicked() {
+					a.stopManagedBridge()
+					a.say("bridge", "已停止本机托管桥接组件")
+				}
+			})
+		} else if s.BridgePath != "" && b.status != bridgeRunningExternal {
+			k.row("按需启动", "经本机确认后在回环端口按需启动", func() {
+				if k.button("bridge-start", "启动…", nil, b.starting || b.checking, false).Clicked() {
+					a.requestBridgeStart()
+				}
+			})
+		}
+		pathTip := "需要从 Cloudy-Sources 获取 cloudy-sources-bridge.exe；如只听本地音乐无需配置"
+		if s.BridgePath == "" {
+			k.row("桥接程序", pathTip, func() {
+				if k.button("bridge-pick", "选择程序…", nil, b.starting, false).Clicked() {
+					a.pickBridgeBinary()
+				}
+			})
+		} else {
+			k.row("桥接程序", s.BridgePath, func() {
+				k.menu("bridge-path", "桥接程序", shortPath(s.BridgePath), []string{"检测状态", "更换程序…", "清除路径"}, func(i int) {
+					switch i {
+					case 0:
+						a.checkBridgeStatus()
+					case 1:
+						a.pickBridgeBinary()
+					case 2:
+						a.stopManagedBridge()
+						s.BridgePath, s.BridgeSHA256 = "", ""
+						s.save()
+					}
+				})
+			})
+		}
+		if b.status == bridgeWrongService {
+			k.rowOf(settingRow{label: "端口冲突", desc: desc, warn: true, keep: true}, func() {})
+		}
+		if s.BridgePath != "" {
+			k.sub("辅助歌词匹配 (LRCLIB)", "仅在桥接启动时附带 -lrclib 参数，默认关闭", true, func() {
+				k.toggle("bridge-lrclib", "辅助歌词匹配", &s.BridgeLRCLIB, b.starting, nil)
+			})
+			k.sub("启用回环音源时自动检测", "开启后在启用 127.0.0.1 音源包时检测组件状态并提示", true, func() {
+				k.toggle("bridge-prompt", "启用回环音源时自动检测", &s.BridgeAutoPrompt, false, nil)
+			})
+		}
+	})
+}
+
+func (a *app) bridgeConfirmDialog(c *ui.Context) {
+	b := &a.bridge
+	if !a.settingsView.open {
+		b.confirm = false
+	}
+	a.dialog(c, "bridge-confirm", 0.3, &b.confirm, func(panel ui.Element) {
+		ink := a.inkOn(false)
+		w, _ := c.Size()
+		panel.Width(min(500, w-40)).TextColor(ink.text).Label("确认启动桥接组件")
+		a.dialogPane(panel, 26, false)
+		panel.Children(func() {
+			dialogHeader(c, ink, "按需启动本机桥接组件？", "仅监听本机回环地址，退出 Cloudy 时将自动停止本次启动的实例。", func() { b.confirm = false })
+			ui.Column(c).Padding(4, 28).Gap(6).Children(func() {
+				ui.Text(c, "程序路径："+a.settings.BridgePath).FontSize(12.5).LineHeight(1.4)
+				ui.Text(c, "监听地址："+b.addr).FontSize(12.5).TextColor(ink.muted)
+				if len(b.pendingSHA) >= 16 {
+					ui.Text(c, "SHA-256："+b.pendingSHA[:32]+"…").FontSize(12).TextColor(ink.muted)
+				}
+			})
+			dialogFooter(c, func() {
+				if settingButton(c.Key("cancel"), ink, "取消", nil, false, false).Clicked() {
+					b.confirm = false
+				}
+				if primaryButton(c.Key("confirm"), "确认启动", nil, a.pal, b.starting).Clicked() {
+					a.startManagedBridgeConfirmed()
+				}
+			})
+		})
+	})
+}
