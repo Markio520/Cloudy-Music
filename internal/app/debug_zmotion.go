@@ -71,7 +71,7 @@ func motionScene(a *app) {
 		}
 
 		if want("pages") {
-			pages := []route{{page: pageHome}, {page: pageDaily}, {page: pageCharts}, {page: pageRecent}, {page: pageDownloads}, {page: pageCloud}, {page: pageLocal}, {page: pagePodcasts}}
+			pages := []route{{page: pageHome}, {page: pageDaily}, {page: pageCharts}, {page: pageRecent}, {page: pageDownloads}, {page: pageCloud}, {page: pageLocal}}
 			for range 3 {
 				for _, r := range pages {
 					step(0, func() { a.open(r) })

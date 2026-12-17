@@ -370,10 +370,6 @@ func (a *app) pageArt() string {
 		if d := a.albums[id]; d != nil && d.album != nil {
 			return d.album.PicURL
 		}
-	case pagePodcast:
-		if d := a.podcasts[id]; d != nil && d.podcast != nil {
-			return d.podcast.PicURL
-		}
 	case pageArtist:
 		if d := a.artists[id]; d != nil && d.profile != nil {
 			if d.profile.Avatar != "" {

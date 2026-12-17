@@ -15,7 +15,7 @@ type automationActionInfo struct {
 // does outside the window. TestAutomationActionsListed keeps it in step
 // with automationAction.
 var automationActions = []automationActionInfo{
-	{"navigate", "Open a page: page (one of app.pages), with id for playlist, album, artist, user and podcast, or query for search"},
+	{"navigate", "Open a page: page (one of app.pages), with id for playlist, album, artist and user, or query for search"},
 	{"back", "Go back a page"},
 	{"forward", "Go forward a page"},
 	{"open_settings", "Open Settings"},

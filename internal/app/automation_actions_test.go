@@ -138,7 +138,7 @@ func TestAutomationIndependentCommands(t *testing.T) {
 			t.Errorf("%s is still available: %v", name, err)
 		}
 	}
-	for _, page := range []string{"album", "user", "fm", "cloud", "podcast", "artist", "charts"} {
+	for _, page := range []string{"album", "user", "fm", "cloud", "artist", "charts"} {
 		if _, err := automationRoute(page, 123, ""); err == nil || slices.Contains(automationPageNames(), page) {
 			t.Errorf("unexpected route %q", page)
 		}

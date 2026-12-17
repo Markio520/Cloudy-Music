@@ -464,10 +464,6 @@ func (a *app) load(r route) {
 			a.refreshLibrary(time.Now())
 		}
 		a.loadUser(r.id)
-	case pagePodcast:
-		a.loadPodcast(r.id)
-	case pagePodcasts:
-		a.loadPodcastTab()
 	case pageDownloads:
 		a.loadDownloads(false)
 	case pageRecent:
@@ -849,10 +845,6 @@ func (a *app) content(c *ui.Context, foreground float32) {
 			a.albumPage(c)
 		case pageUser:
 			a.userPage(c)
-		case pagePodcast:
-			a.podcastPage(c)
-		case pagePodcasts:
-			a.podcastsPage(c)
 		case pageDownloads:
 			a.downloadsPage(c)
 		case pageRecent:

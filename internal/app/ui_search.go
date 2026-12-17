@@ -29,7 +29,6 @@ var searchKinds = []struct {
 	{netease.SearchAlbums, "专辑", "张专辑"},
 	{netease.SearchPlaylists, "歌单", "个歌单"},
 	{netease.SearchUsers, "用户", "位用户"},
-	{netease.SearchPodcasts, "播客", "个播客"},
 }
 
 // searchData is what a search found, as far as its pages have loaded.
@@ -217,10 +216,6 @@ func (a *app) searchPage(c *ui.Context) {
 		case netease.SearchUsers:
 			for i := range res.Users {
 				a.userRow(c.Key(res.Users[i].UserID), &res.Users[i])
-			}
-		case netease.SearchPodcasts:
-			for i := range res.Podcasts {
-				a.podcastRow(c.Key(res.Podcasts[i].ID), &res.Podcasts[i])
 			}
 		}
 		if !d.page.loaded && d.page.loading {

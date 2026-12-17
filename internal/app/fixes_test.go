@@ -27,7 +27,7 @@ func TestFixLikeReplyAfterLogout(t *testing.T) {
 	a.setLiked(7, false)
 	// The state reset by signedIn, without starting account requests.
 	a.accountGen++
-	a.profile, a.liked, a.likedPrograms = nil, nil, nil
+	a.profile, a.liked = nil, nil
 	err := errors.New("offline")
 	a.likeAnswered(gen, 7, false, err)
 	if a.liked != nil || a.toast != "" {
@@ -35,8 +35,7 @@ func TestFixLikeReplyAfterLogout(t *testing.T) {
 	}
 	a.profile = &netease.Profile{UserID: 1} // the same account can sign in again
 	a.likeAnswered(gen, 7, false, err)
-	a.programLikeAnswered(gen, 9, false, err)
-	if a.liked != nil || a.likedPrograms != nil || a.toast != "" {
+	if a.liked != nil || a.toast != "" {
 		t.Fatal("an earlier login's reply changed the current one")
 	}
 	a.likeAnswered(a.accountGen, 7, false, err)

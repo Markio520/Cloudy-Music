@@ -169,15 +169,12 @@ func (a *app) playNext(tracks []model.Track) {
 	a.redraw()
 }
 
-// programActions lists what can be done with an episode: copying its title
-// or the link to its page, or opening its podcast's.
+// programActions copies the title of a saved episode.
 func (a *app) programActions(tr *model.Track) [][]menuAction {
 	return [][]menuAction{
 		{
 			{label: "复制节目名", icon: iconCopy, do: func() { copyText(tr.Name) }},
-			{label: "复制链接", icon: iconLink, do: func() { copyText(tr.URL()) }},
 		},
-		{{label: "查看播客", icon: iconPodcast, do: func() { a.openPage(route{page: pagePodcast, id: tr.PodcastID}) }}},
 	}
 }
 

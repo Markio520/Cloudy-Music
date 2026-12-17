@@ -9,16 +9,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/netease"
 )
 
-// likes are the songs and episodes the listener likes, which hearts show
-// filled.
-
-// These like or unlike a song or an episode with NetEase, and ask which
-// episodes the listener likes; tests replace them.
-var (
-	likeSong      = netease.Like
-	likeProgram   = netease.LikeProgram
-	programsLiked = netease.ProgramsLiked
-)
+var likeSong = netease.Like
 
 // toggleLike likes a song or an episode, or unlikes it, at once in the app
 // and then with NetEase, which may refuse: the heart goes back then. Signed
@@ -36,29 +27,12 @@ func (a *app) toggleLike(tr *netease.Track) {
 		a.openLogin()
 		return
 	}
-	if tr.ProgramID != 0 {
-		a.toggleProgramLike(tr.ProgramID)
-		return
-	}
 	if a.liked == nil {
 		a.liked = map[int64]bool{}
 	}
 	a.editLike(tr)
 }
 
-func (a *app) toggleProgramLike(id int64) {
-	like := !a.likedPrograms[id]
-	gen := a.accountGen
-	a.setProgramLiked(id, like)
-	go func() {
-		err := likeProgram(id, like)
-		a.post(func() {
-			a.programLikeAnswered(gen, id, like, err)
-		})
-	}()
-}
-
-// isLiked reports whether the listener likes tr, a song or an episode.
 // heartless reports whether tr is a file NetEase knows no song of, which
 // has no heart there: one put in a folder by hand. A song downloaded, or a
 // file found on NetEase, is NetEase's song still, and can be liked, as in
@@ -75,9 +49,6 @@ func (a *app) isLiked(tr *netease.Track) bool {
 			}
 		}
 		return false
-	}
-	if tr.ProgramID != 0 {
-		return a.likedPrograms[tr.ProgramID]
 	}
 	return a.liked[tr.ID]
 }
@@ -97,8 +68,6 @@ func (a *app) likeCurrent() {
 		return // asked to sign in
 	case !a.isLiked(tr):
 		a.say("like", "已取消喜欢")
-	case tr.ProgramID != 0:
-		a.say("like", "已喜欢这期节目")
 	default:
 		a.say("like", "已添加到我喜欢的音乐")
 	}
@@ -115,64 +84,6 @@ func (a *app) setLiked(id int64, like bool) {
 	}
 }
 
-// setProgramLiked says the listener likes an episode, or doesn't, over
-// what NetEase may still answer of it.
-func (a *app) setProgramLiked(id int64, like bool) {
-	if a.likedPrograms == nil {
-		a.likedPrograms = map[int64]bool{}
-	}
-	a.likedPrograms[id] = like
-	delete(a.askedPrograms, id)
-}
-
-// askProgramLikes asks NetEase whether the listener likes the episodes
-// ids, those not asked about yet: NetEase lists no episodes they like.
-// An episode it doesn't answer of shows not liked, and isn't asked again.
-func (a *app) askProgramLikes(ids []int64) {
-	if independent || a.profile == nil {
-		return
-	}
-	var ask []int64
-	for _, id := range ids {
-		if _, known := a.likedPrograms[id]; !known && !a.askedPrograms[id] {
-			ask = append(ask, id)
-		}
-	}
-	if len(ask) == 0 {
-		return
-	}
-	if a.askedPrograms == nil {
-		a.askedPrograms = map[int64]bool{}
-	}
-	for _, id := range ask {
-		a.askedPrograms[id] = true
-	}
-	uid := a.profile.UserID
-	gen := a.accountGen
-	go func() {
-		liked, _ := programsLiked(ask)
-		a.post(func() {
-			if gen == a.accountGen {
-				a.programLikesAnswered(uid, ask, liked)
-			}
-		})
-	}()
-}
-
-// programLikesAnswered takes NetEase's answer of whether uid likes the
-// episodes asked about.
-func (a *app) programLikesAnswered(uid int64, asked []int64, liked map[int64]bool) {
-	if a.profile == nil || a.profile.UserID != uid {
-		return
-	}
-	for _, id := range asked {
-		// A heart clicked meanwhile knows better.
-		if a.askedPrograms[id] {
-			a.setProgramLiked(id, liked[id])
-		}
-	}
-}
-
 // likeButton is a heart that likes tr: filled in red once liked. Liking
 // pops it in on a spring while a ring swells around it and confetti flies
 // out; unliking lets it give a little.
@@ -184,9 +95,6 @@ func (a *app) heartButton(c *ui.Context, tr *netease.Track, size float32, color,
 	// A file NetEase knows nothing of has no heart there.
 	if heartless(tr) {
 		return ui.Box(c).Size(size+16, size+16)
-	}
-	if tr.ProgramID != 0 {
-		a.askProgramLikes([]int64{tr.ProgramID})
 	}
 	liked := a.isLiked(tr)
 	icon, label := outline, "喜欢"
@@ -312,15 +220,4 @@ func likeFailed(err error, fallback string) string {
 		return "操作失败：" + r
 	}
 	return fallback
-}
-
-// programLikeAnswered applies a reply only to the login that requested it.
-func (a *app) programLikeAnswered(gen int, id int64, like bool, err error) {
-	if gen != a.accountGen || a.profile == nil {
-		return
-	}
-	if err != nil {
-		a.setProgramLiked(id, !like)
-		a.toast = "操作失败，请稍后再试"
-	}
 }

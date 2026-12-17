@@ -232,7 +232,7 @@ var automationPlayModes = [...]string{
 var automationPages = [...]string{
 	pageHome: "home", pageDaily: "daily", pageCharts: "charts", pagePlaylist: "playlist",
 	pageSearch: "search", pageFM: "fm", pageArtist: "artist", pageAlbum: "album", pageUser: "user",
-	pagePodcast: "podcast", pagePodcasts: "podcasts", pageDownloads: "downloads", pageRecent: "recent",
+	pageDownloads: "downloads", pageRecent: "recent",
 	pageCloud: "cloud", pageStyle: "style", pageLocal: "local", pageWeek: "week", pageHistoryDaily: "history_daily",
 }
 
@@ -643,7 +643,7 @@ func automationRoute(page string, id int64, query string) (route, error) {
 		}
 		r := route{page: pageKind(i)}
 		switch r.page {
-		case pagePlaylist, pageAlbum, pageArtist, pageUser, pagePodcast:
+		case pagePlaylist, pageAlbum, pageArtist, pageUser:
 			if id <= 0 && !(independent && r.page == pagePlaylist && id == likedCollection) {
 				return route{}, errors.New("invalid page ID")
 			}

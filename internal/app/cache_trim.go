@@ -15,7 +15,6 @@ const (
 	maxCachedArtists   = 24
 	maxCachedAlbums    = 32
 	maxCachedUsers     = 16
-	maxCachedPodcasts  = 24
 	maxCachedSearches  = 16
 	maxNavHistory      = 64
 	maxAutoTagCache    = 256
@@ -95,9 +94,6 @@ func (a *app) trimPageCaches() {
 	trimMap(a.users, maxCachedUsers, seen(pageUser), func(id int64, d *userData) bool {
 		return showing(pageUser, id) || a.profile != nil && a.profile.UserID == id || d != nil && (d.loading > 0 || d.subsLoading > 0)
 	})
-	trimMap(a.podcasts, maxCachedPodcasts, seen(pagePodcast), func(id int64, d *podcastData) bool {
-		return showing(pagePodcast, id) || d != nil && (d.loading || d.page.loading)
-	})
 	trimMap(a.searches, maxCachedSearches, func(r route) time.Time { return a.pageSeen[r] }, func(r route, d *searchData) bool {
 		return r == a.route || r == a.searched || d != nil && d.page.loading
 	})
@@ -113,8 +109,6 @@ func (a *app) trimPageCaches() {
 			kept = a.albums[r.id] != nil
 		case pageUser:
 			kept = a.users[r.id] != nil
-		case pagePodcast:
-			kept = a.podcasts[r.id] != nil
 		case pageSearch:
 			kept = a.searches[r] != nil
 		}

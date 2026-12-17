@@ -11,7 +11,7 @@ import (
 
 // What the sidebar lists is the listener's to choose: which of its entries
 // and its groups of playlists show, in what order, and which groups start
-// folded (viewers asked to hide 播客 or 云盘, and to fold 我的歌单, 1.3.x).
+// folded (viewers asked to hide 云盘, and to fold 我的歌单, 1.3.x).
 // 为你推荐 always shows, where the app starts. They are changed from the
 // settings (首页与侧栏 → 侧边栏), or from the sidebar's own menu: a right
 // press on an entry, a group's title, or nothing.
@@ -30,7 +30,6 @@ var sideItems = []sideItem{
 	{id: "home", label: "为你推荐", icon: iconHome, fixed: true},
 	{id: "fm", label: "私人 FM", icon: iconRadio},
 	{id: "charts", label: "排行榜", icon: iconCharts},
-	{id: "podcasts", label: "播客", icon: iconPodcast},
 	{id: "downloads", label: "下载歌曲", icon: iconDownload},
 	{id: "local", label: "本地音乐", icon: iconLibrary},
 	{id: "recent", label: "最近播放", icon: iconHistory},
@@ -163,8 +162,6 @@ func (a *app) sideList(c *ui.Context) {
 			a.navItem(c, it.icon, it.label, route{page: pageFM})
 		case "charts":
 			a.navItem(c, it.icon, it.label, route{page: pageCharts})
-		case "podcasts":
-			a.navItem(c, it.icon, it.label, route{page: pagePodcasts})
 		case "downloads":
 			a.navItem(c, it.icon, it.label, route{page: pageDownloads})
 		case "local":

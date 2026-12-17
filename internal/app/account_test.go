@@ -83,14 +83,13 @@ func TestAccountMenuOpensOwnPage(t *testing.T) {
 	}
 }
 
-// fakeSubscriptions answers for the artists and podcasts the listener
+// fakeSubscriptions answers for the artists the listener
 // follows, and tells on each time they are asked for.
 func fakeSubscriptions(t *testing.T) chan struct{} {
 	asked := make(chan struct{}, 8)
-	ars, pods := followedArtists, subscribedPodcasts
-	t.Cleanup(func() { followedArtists, subscribedPodcasts = ars, pods })
+	ars := followedArtists
+	t.Cleanup(func() { followedArtists = ars })
 	followedArtists = func() ([]netease.ArtistProfile, error) { asked <- struct{}{}; return nil, nil }
-	subscribedPodcasts = func() ([]netease.Podcast, error) { return nil, nil }
 	return asked
 }
 
@@ -101,14 +100,10 @@ func ownPageApp() *app {
 	a.profile = &netease.Profile{UserID: 9, Nickname: "听歌的人"}
 	user := netease.User{UserID: 9, Nickname: "听歌的人", Signature: "在音乐里，寻找同路的人。", Follows: 12, Followeds: 24}
 	a.users[9] = &userData{
-		user:      &user,
-		playlists: []netease.Playlist{{ID: 30, Name: "通勤路上", TrackCount: 40}},
-		artists:   []netease.ArtistProfile{{Artist: netease.Artist{ID: 7, Name: "MyGO!!!!!"}}, {Artist: netease.Artist{ID: 10, Name: "Ave Mujica"}}},
-		podcasts: []netease.Podcast{
-			{ID: 5, Name: "夜航电台", DJ: netease.User{Nickname: "主播"}, ProgramCount: 120, Description: "每晚陪你说说话。"},
-			{ID: 6, Name: "通勤十分钟", ProgramCount: 48},
-		},
-		artistsShown: true, podcastsShown: true,
+		user:         &user,
+		playlists:    []netease.Playlist{{ID: 30, Name: "通勤路上", TrackCount: 40}},
+		artists:      []netease.ArtistProfile{{Artist: netease.Artist{ID: 7, Name: "MyGO!!!!!"}}, {Artist: netease.Artist{ID: 10, Name: "Ave Mujica"}}},
+		artistsShown: true,
 	}
 	return a
 }

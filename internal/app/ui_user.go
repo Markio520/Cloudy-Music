@@ -9,30 +9,25 @@ import (
 )
 
 // userDetail and userPlaylists load a user and their playlists from
-// NetEase, and followedArtists and subscribedPodcasts what the listener
-// follows; tests replace them.
+// NetEase. Tests replace these calls.
 var (
-	userDetail         = netease.UserDetail
-	userPlaylists      = netease.UserPlaylists
-	followedArtists    = netease.FollowedArtists
-	subscribedPodcasts = netease.SubscribedPodcasts
+	userDetail      = netease.UserDetail
+	userPlaylists   = netease.UserPlaylists
+	followedArtists = netease.FollowedArtists
 )
 
 // userData is what the app has of a user: who they are, and the playlists
 // they made that anyone may see. Of the listener's own page, it has the
-// artists they follow and the podcasts they subscribe to too, which
-// NetEase shows no one else.
+// artists they follow.
 type userData struct {
 	user      *netease.User
 	playlists []netease.Playlist
 	loading   int // how many of the two are on their way
 	err       string
 
-	artists       []netease.ArtistProfile
-	podcasts      []netease.Podcast
-	artistsShown  bool // whether artists has loaded once
-	podcastsShown bool
-	subsLoading   int
+	artists      []netease.ArtistProfile
+	artistsShown bool // whether artists has loaded once
+	subsLoading  int
 }
 
 func (a *app) loadUser(id int64) {
@@ -74,30 +69,18 @@ func (a *app) loadUser(id int64) {
 	}()
 }
 
-// loadSubscriptions loads the artists the listener follows and the
-// podcasts they subscribe to, each time their page shows: they follow and
-// subscribe on other pages, and these keep up. What they had shows while
-// the lists are on their way.
+// loadSubscriptions refreshes the artists the listener follows.
 func (a *app) loadSubscriptions(d *userData) {
 	if d.subsLoading > 0 {
 		return
 	}
-	d.subsLoading = 2
+	d.subsLoading = 1
 	go func() {
 		ars, err := followedArtists()
 		a.post(func() {
 			d.subsLoading--
 			if err == nil {
 				d.artists, d.artistsShown = ars, true
-			}
-		})
-	}()
-	go func() {
-		pods, err := subscribedPodcasts()
-		a.post(func() {
-			d.subsLoading--
-			if err == nil {
-				d.podcasts, d.podcastsShown = pods, true
 			}
 		})
 	}()

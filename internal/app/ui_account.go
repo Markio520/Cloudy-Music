@@ -97,14 +97,12 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.radar = radarState{open: a.radar.open}
 	a.myAlbums, a.myAlbumsErr, a.myAlbumsBusy = nil, "", false
 	a.cloud = cloudState{}
-	a.likedPrograms, a.askedPrograms = nil, nil
 	// What the listener may play, and follows, changed: load the pages
 	// again.
 	a.playlists = map[int64]*netease.Playlist{}
 	a.loadingPl = map[int64]bool{}
 	a.plErr = map[int64]string{}
-	a.artists, a.albums, a.users, a.podcasts = map[int64]*artistData{}, map[int64]*albumData{}, map[int64]*userData{}, map[int64]*podcastData{}
-	a.podcastTab = &podcastTab{}
+	a.artists, a.albums, a.users = map[int64]*artistData{}, map[int64]*albumData{}, map[int64]*userData{}
 	a.searches = map[route]*searchData{}
 	a.load(a.route)
 	a.loadHome()

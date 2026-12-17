@@ -11,8 +11,7 @@ import (
 )
 
 // The listener's own page is where they keep what they keep: the playlists
-// they made and saved, the albums they saved, the artists they follow and
-// the podcasts they subscribe to. Each kind shows a row, and the rest as
+// they made and saved, albums and artists. Each kind shows a row, and the rest as
 // it is opened, for there may be hundreds; a search over the page finds in
 // all of them at once, the albums by their artists too. The sidebar lists
 // the first few of its groups, and opens the page for the rest.
@@ -28,8 +27,6 @@ type mineView struct {
 	only int
 }
 
-// mineFilters are the kinds the page may be narrowed to, the podcasts
-// showing only among all.
 var mineFilters = []string{"全部", "歌单", "专辑", "歌手"}
 
 const (
@@ -54,11 +51,10 @@ func (v *mineView) shown(kind string) bool {
 
 // The kinds the page lists, by the keys their opening is kept under.
 const (
-	mineMade     = "made"
-	mineSaved    = "saved"
-	mineAlbums   = "albums"
-	minePodcasts = "podcasts"
-	mineArtists  = "artists"
+	mineMade    = "made"
+	mineSaved   = "saved"
+	mineAlbums  = "albums"
+	mineArtists = "artists"
 )
 
 // playlistSorts are the orders the page may list playlists in.
@@ -221,20 +217,6 @@ func filterArtists(artists []netease.ArtistProfile, q string) []netease.ArtistPr
 	return out
 }
 
-// filterPodcasts returns the podcasts whose name or host has q in it.
-func filterPodcasts(pods []netease.Podcast, q string) []netease.Podcast {
-	if q == "" {
-		return pods
-	}
-	var out []netease.Podcast
-	for _, pod := range pods {
-		if strings.Contains(strings.ToLower(pod.Name), q) || strings.Contains(strings.ToLower(pod.DJ.Nickname), q) {
-			out = append(out, pod)
-		}
-	}
-	return out
-}
-
 // mineSearch is the search over the listener's page, under who they are.
 func (a *app) mineSearch(c *ui.Context) {
 	v := &a.mineView
@@ -257,7 +239,7 @@ func (a *app) mineField(c *ui.Context) {
 	} else {
 		field.Background(p.hover).Border(1, p.hairline)
 	}
-	hint := [...]string{"搜索歌单、专辑、歌手和播客", "搜索歌单名或创建者", "搜索专辑名或歌手名", "搜索歌手名"}[v.only]
+	hint := [...]string{"搜索歌单、专辑和歌手", "搜索歌单名或创建者", "搜索专辑名或歌手名", "搜索歌手名"}[v.only]
 	field.Children(func() {
 		ui.Icon(c, iconSearch).Size(13, 13).TextColor(p.muted)
 		ui.TextInputBase(c.Key("mine-filter"), &v.query).Bind(&v.box).Grow(1).MinWidth(0).
@@ -452,24 +434,8 @@ func (a *app) minePage(c *ui.Context, d *userData) {
 		}
 	}
 
-	if d.podcastsShown && a.mineView.shown(minePodcasts) {
-		pods := filterPodcasts(d.podcasts, q)
-		if shows(len(pods)) {
-			cols := a.columns(c, 340)
-			open := a.foldHead(c, minePodcasts, "订阅的播客", len(pods), cols, nil)
-			if len(d.podcasts) == 0 {
-				a.empty(c, "还没有订阅播客")
-			}
-			a.foldGrid(c, minePodcasts, open, len(pods), cols, 4, func(c *ui.Context) ui.Element {
-				return ui.Grid(c).Columns(cols).GapX(8).GapY(4).Margin(0, -12)
-			}, func(c *ui.Context, i int) {
-				a.podcastRow(c.Key(pods[i].ID), &pods[i])
-			})
-		}
-	}
-
 	if q != "" && found == 0 {
-		what := [...]string{"歌单、专辑、歌手或播客", "歌单", "专辑", "歌手"}[a.mineView.only]
+		what := [...]string{"歌单、专辑或歌手", "歌单", "专辑", "歌手"}[a.mineView.only]
 		a.empty(c, fmt.Sprintf("没有找到包含「%s」的%s", strings.TrimSpace(a.mineView.query), what))
 	}
 }

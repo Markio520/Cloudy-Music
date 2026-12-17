@@ -35,13 +35,10 @@ func playlistIDs(lists []netease.Playlist) []int64 {
 // mineApp is the listener signed in on their own page, with what NetEase
 // would send of it already there.
 func mineApp(t *testing.T, made int) *app {
-	ars, pods := followedArtists, subscribedPodcasts
-	t.Cleanup(func() { followedArtists, subscribedPodcasts = ars, pods })
+	ars := followedArtists
+	t.Cleanup(func() { followedArtists = ars })
 	followedArtists = func() ([]netease.ArtistProfile, error) {
 		return []netease.ArtistProfile{{Artist: netease.Artist{ID: 7, Name: "Gamma"}}}, nil
-	}
-	subscribedPodcasts = func() ([]netease.Podcast, error) {
-		return []netease.Podcast{{ID: 8, Name: "夜谈", DJ: netease.User{Nickname: "主播"}}}, nil
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -52,8 +49,7 @@ func mineApp(t *testing.T, made int) *app {
 	a.myAlbums = savedAlbums()
 	a.users[1] = &userData{user: &netease.User{UserID: 1, Nickname: "nya_owo"}}
 	a.users[1].artists, _ = followedArtists()
-	a.users[1].podcasts, _ = subscribedPodcasts()
-	a.users[1].artistsShown, a.users[1].podcastsShown = true, true
+	a.users[1].artistsShown = true
 	return a
 }
 
@@ -105,18 +101,14 @@ func TestFilterAlbums(t *testing.T) {
 	}
 }
 
-// Artists are found by a name they go by too, and podcasts by their host.
-func TestFilterArtistsAndPodcasts(t *testing.T) {
+// Artists are found by a name they go by too.
+func TestFilterArtists(t *testing.T) {
 	artists := []netease.ArtistProfile{
 		{Artist: netease.Artist{ID: 1, Name: "長崎そよ"}, Alias: []string{"Soyo"}},
 		{Artist: netease.Artist{ID: 2, Name: "Other"}},
 	}
 	if got := filterArtists(artists, mineQuery("soyo")); len(got) != 1 || got[0].ID != 1 {
 		t.Errorf("searching soyo found %+v", got)
-	}
-	pods := []netease.Podcast{{ID: 1, Name: "夜谈", DJ: netease.User{Nickname: "主播"}}, {ID: 2, Name: "早安"}}
-	if got := filterPodcasts(pods, mineQuery("主播")); len(got) != 1 || got[0].ID != 1 {
-		t.Errorf("searching the host found %+v", got)
 	}
 }
 
@@ -199,7 +191,6 @@ func TestOpenMineNarrows(t *testing.T) {
 		{mineSaved, onlyPlaylists},
 		{mineAlbums, onlyAlbums},
 		{mineArtists, onlyArtists},
-		{minePodcasts, onlyAll},
 	}
 	for _, tc := range cases {
 		a.mineView.query = "stale"
@@ -241,7 +232,7 @@ func TestMinePageFolds(t *testing.T) {
 	if a.mineView.open[mineMade] || tt.HasText("歌单 14") {
 		t.Error("closed again, the page still shows the rest")
 	}
-	if !tt.HasText("收藏的专辑") || !tt.HasText("关注的歌手") || !tt.HasText("订阅的播客") {
+	if !tt.HasText("收藏的专辑") || !tt.HasText("关注的歌手") {
 		t.Errorf("the page leaves out a kind: %v", tt.Texts())
 	}
 }
@@ -255,7 +246,7 @@ func TestMinePageSearches(t *testing.T) {
 	tt.Frame()
 	a.mineView.query = "gam"
 	tt.Frame()
-	if tt.HasText("创建的歌单") || tt.HasText("订阅的播客") || !tt.HasText("收藏的专辑") || !tt.HasText("关注的歌手") {
+	if tt.HasText("创建的歌单") || !tt.HasText("收藏的专辑") || !tt.HasText("关注的歌手") {
 		t.Errorf("searching gam shows %v", tt.Texts())
 	}
 	a.mineView.query = "歌单 1"
@@ -266,7 +257,7 @@ func TestMinePageSearches(t *testing.T) {
 	}
 	a.mineView.query = "nothing"
 	tt.Frame()
-	if !tt.HasText("没有找到包含「nothing」的歌单、专辑、歌手或播客") {
+	if !tt.HasText("没有找到包含「nothing」的歌单、专辑或歌手") {
 		t.Errorf("searching what is not there shows %v", tt.Texts())
 	}
 }
