@@ -41,8 +41,40 @@ func backupLibrary(dir string) (string, error) {
 	}
 	defer db.Close()
 	path := filepath.Join(target, "library-"+time.Now().Format("20060102-150405.000000000")+".sqlite")
-	_, err = db.Exec("VACUUM INTO ?", path)
-	return path, err
+	// Stage outside the ordinary backup directory. A failed migration
+	// leaves the active database intact, possibly with private cover URLs.
+	if _, err := libraryVersion(db); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(dir, ".snapshot-")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(stage)
+	tmp := filepath.Join(stage, "library.sqlite")
+	defer os.Remove(tmp)
+	if _, err = db.Exec("VACUUM INTO ?", tmp); err != nil {
+		return "", err
+	}
+	snapshot, err := sql.Open("sqlite", tmp)
+	if err != nil {
+		return "", err
+	}
+	dirty, err := hasTemporaryCovers(snapshot)
+	closeErr := snapshot.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if dirty {
+		return "", fmt.Errorf("曲库封面尚未完成清理，已取消备份")
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (a *app) cloudSettings(k *settingsKit) {

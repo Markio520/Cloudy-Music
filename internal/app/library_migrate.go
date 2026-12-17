@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -27,24 +29,30 @@ var libraryMigrationBackup = func(db *sql.DB, target string) error {
 	return err
 }
 
-// migrateLibrary 把旧版本的本地音乐库迁到当前版本：
-//   - 版本 0：把 track_key 改成稳定身份（sourceId + key）；
-//   - 版本 2：清理旧 entries.track 里遗留的临时封面签名；
-//   - 版本 3：当前版本，直接返回。
-//
-// 迁移前先用 VACUUM INTO 生成可恢复的私有回滚副本（文件名 pre-v3-backup），
-// 再在单个事务里完成所有改动和 user_version 更新，失败时整体回滚。
-// 返回回滚副本的路径（没有需要迁移的内容时为 ""）。
-func migrateLibrary(db *sql.DB, path string) (string, error) {
+// Check before initializing any tables, including on the worker startup path.
+func libraryVersion(db *sql.DB) (int, error) {
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	if version != 0 && version != 2 && version != librarySchemaVersion {
+		return 0, fmt.Errorf("不支持的本地音乐库版本 %d", version)
+	}
+	return version, nil
+}
+
+// V3 databases written by older builds may still contain signed covers in
+// fields such as picURL. No schema change is needed to finish the cleanup.
+func migrateLibrary(db *sql.DB, path string) (string, error) {
+	version, err := libraryVersion(db)
+	if err != nil {
 		return "", err
 	}
 	if version == librarySchemaVersion {
-		return "", nil
-	}
-	if version != 0 && version != 2 {
-		return "", fmt.Errorf("不支持的本地音乐库版本 %d", version)
+		dirty, err := hasTemporaryCovers(db)
+		if err != nil || !dirty {
+			return "", err
+		}
 	}
 	var entries int
 	if err := db.QueryRow("SELECT COUNT(*) FROM entries").Scan(&entries); err != nil {
@@ -158,95 +166,109 @@ func marshalCoverJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
-// clearLegacyCoverSignature 只改 al.picUrl 这一个字段。整份 JSON 用
-// map[string]json.RawMessage 读写，未知字段、seq、track_key、歌词、
-// 播放状态和 cloud_state 都保持原样，不经过会丢字段的 struct 往返。
-func clearLegacyCoverSignature(data []byte) ([]byte, bool) {
+// Rewrite exactly the fields accepted by the case-insensitive JSON decoder.
+// Preserve unknown fields as raw JSON, including integers larger than 2^53.
+func clearLegacyCoverSignature(data []byte) ([]byte, error) {
 	var top map[string]json.RawMessage
-	if json.Unmarshal(data, &top) != nil {
-		return nil, false
+	if err := json.Unmarshal(data, &top); err != nil {
+		return nil, err
 	}
-	rawAlbum, ok := top["al"]
-	if !ok {
-		return nil, false
-	}
-	var album map[string]json.RawMessage
-	if json.Unmarshal(rawAlbum, &album) != nil {
-		return nil, false
-	}
-	rawPic, ok := album["picUrl"]
-	if !ok {
-		return nil, false
-	}
-	var pic string
-	if json.Unmarshal(rawPic, &pic) != nil || pic == "" || !temporaryCoverURL(pic) {
-		return nil, false
-	}
-	var who struct {
-		SourceID  string         `json:"sourceId"`
-		SourceKey string         `json:"sourceKey"`
-		Name      string         `json:"name"`
-		Artists   []model.Artist `json:"ar"`
-	}
-	_ = json.Unmarshal(data, &who)
-	next := ""
-	if who.SourceID != "" && who.SourceKey != "" {
-		artist := ""
-		if len(who.Artists) > 0 {
-			artist = who.Artists[0].Name
-		}
-		next = model.EncodeCoverRef(model.CoverRef{
-			SourceID: who.SourceID, SourceKey: who.SourceKey, Title: who.Name, Artist: artist,
-		})
-	}
-	picJSON, err := json.Marshal(next)
-	if err != nil {
-		return nil, false
-	}
-	album["picUrl"] = picJSON
-	albumRaw, err := marshalCoverJSON(album)
-	if err != nil {
-		return nil, false
-	}
-	top["al"] = albumRaw
-	out, err := marshalCoverJSON(top)
-	if err != nil {
-		return nil, false
-	}
-	return out, true
-}
-
-// clearLegacyCoverSignatures 在迁移事务内逐行清理旧 entries.track 的临时
-// 封面签名：有来源身份的写成 CoverRef，没有来源身份的清空 PicURL。
-func clearLegacyCoverSignatures(tx *sql.Tx) error {
-	type row struct {
-		seq  int64
-		data []byte
-	}
-	rows, err := tx.Query("SELECT seq, track FROM entries ORDER BY seq")
-	if err != nil {
-		return err
-	}
-	var todo []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.seq, &r.data); err != nil {
-			rows.Close()
-			return err
-		}
-		todo = append(todo, r)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	for _, r := range todo {
-		updated, changed := clearLegacyCoverSignature(r.data)
-		if !changed {
+	changed := false
+	for key, raw := range top {
+		if !strings.EqualFold(key, "al") {
 			continue
 		}
-		if _, err := tx.Exec("UPDATE entries SET track=? WHERE seq=?", updated, r.seq); err != nil {
+		var album map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &album); err != nil {
+			return nil, err
+		}
+		updated := false
+		for field, value := range album {
+			if !strings.EqualFold(field, "picUrl") {
+				continue
+			}
+			var pic string
+			if err := json.Unmarshal(value, &pic); err != nil {
+				return nil, err
+			}
+			if !temporaryCoverURL(pic) {
+				continue
+			}
+			var t model.Track
+			if err := json.Unmarshal(data, &t); err != nil {
+				return nil, err
+			}
+			t.Album.PicURL = pic
+			next, err := json.Marshal(persistentTrack(t).Album.PicURL)
+			if err != nil {
+				return nil, err
+			}
+			album[field] = next
+			updated = true
+		}
+		if updated {
+			b, err := marshalCoverJSON(album)
+			if err != nil {
+				return nil, err
+			}
+			top[key] = b
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, nil
+	}
+	return marshalCoverJSON(top)
+}
+
+type coverUpdate struct {
+	seq  int64
+	data []byte
+}
+
+// Check the actual snapshot to be exported, rather than trusting an earlier
+// read of the live database or its version flag.
+func hasTemporaryCovers(db *sql.DB) (bool, error) {
+	changes, err := coverUpdates(db, true)
+	return len(changes) > 0, err
+}
+
+func coverUpdates(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, firstOnly bool) ([]coverUpdate, error) {
+	rows, err := q.Query("SELECT seq, track FROM entries ORDER BY seq")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var changes []coverUpdate
+	for rows.Next() {
+		var seq int64
+		var raw []byte
+		if err := rows.Scan(&seq, &raw); err != nil {
+			return nil, err
+		}
+		next, err := clearLegacyCoverSignature(raw)
+		if err != nil {
+			return nil, errors.New("无法检查曲库封面数据")
+		}
+		if next != nil {
+			changes = append(changes, coverUpdate{seq, next})
+			if firstOnly {
+				break
+			}
+		}
+	}
+	return changes, rows.Err()
+}
+
+func clearLegacyCoverSignatures(tx *sql.Tx) error {
+	changes, err := coverUpdates(tx, false)
+	if err != nil {
+		return err
+	}
+	for _, r := range changes {
+		if _, err := tx.Exec("UPDATE entries SET track=? WHERE seq=?", r.data, r.seq); err != nil {
 			return err
 		}
 		if libraryMigrationHook != nil {

@@ -190,7 +190,9 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 	if err == nil {
 		defer db.Close()
 		db.SetMaxOpenConns(1)
-		_, err = db.Exec(librarySchema)
+		if _, err = libraryVersion(db); err == nil {
+			_, err = db.Exec(librarySchema)
+		}
 		if err == nil {
 			_, err = migrateLibrary(db, path)
 		}
