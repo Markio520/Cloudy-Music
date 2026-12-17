@@ -34,7 +34,7 @@ func (m *Manager) CoverFor(ctx context.Context, sourceID, key, title, artist str
 					continue
 				}
 				// 只有该来源同源的封面才可用，不接受其他主机的地址。
-				if checker, ok := s.(interface{ sameOrigin(string) *url.URL }); ok && checker.sameOrigin(tr.CoverURL) == nil {
+				if checker, ok := s.(interface{ sameOrigin(string) *url.URL }); !ok || checker.sameOrigin(tr.CoverURL) == nil {
 					continue
 				}
 				return tr.CoverURL, nil

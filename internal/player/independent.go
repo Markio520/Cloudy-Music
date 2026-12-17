@@ -180,9 +180,33 @@ func (p *Player) trackCover(ctx context.Context, t model.Track) ([]byte, error) 
 		}
 		return song.Picture, nil
 	}
-	raw := t.Album.PicURL
-	if !p.CustomSources.Load().AllowsURL(raw) {
-		return nil, os.ErrNotExist
+	return p.FetchSourceCover(ctx, t.Album.PicURL, 0)
+}
+
+// FetchSourceCover shares the resolver, cancellation and image limits used
+// by the catalogue, current media controls and next-track preload.
+func (p *Player) FetchSourceCover(ctx context.Context, raw string, limit int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m := p.CustomSources.Load()
+	if ref, ok := model.DecodeCoverRef(raw); ok {
+		lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
+		fresh, err := m.CoverFor(lookup, ref.SourceID, ref.SourceKey, ref.Title, ref.Artist)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, errors.New("封面不可用")
+		}
+		raw = fresh
+	}
+	if m != p.CustomSources.Load() || !m.AllowsURL(raw) {
+		return nil, errors.New("未启用此封面来源")
+	}
+	if limit <= 0 || limit > 8<<20 {
+		limit = 8 << 20
 	}
 	client := customsource.AudioClient()
 	client.Timeout = 8 * time.Second
@@ -195,12 +219,11 @@ func (p *Player) trackCover(ctx context.Context, t model.Track) ([]byte, error) 
 		return nil, errors.New("无法获取封面")
 	}
 	defer resp.Body.Close()
-	const limit = 8 << 20
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > limit {
 		return nil, errors.New("封面不可用")
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(b) > limit {
+	if err != nil || int64(len(b)) > limit {
 		return nil, errors.New("无法读取封面")
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))

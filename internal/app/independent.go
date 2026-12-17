@@ -1,15 +1,11 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 
@@ -32,47 +28,8 @@ func (offlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func disableImplicitNetwork() { http.DefaultTransport = offlineTransport{} }
 
-// Images use the configured origin unchanged, including any URL signature.
-// Check the dimensions before giving bytes to the image cache and GPU.
 func (a *app) fetchIndependentCover(raw string, limit int64) ([]byte, error) {
-	if ref, ok := model.DecodeCoverRef(raw); ok {
-		m := a.pl.CustomSources.Load()
-		if m == nil {
-			return nil, errors.New("未启用此封面来源")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		fresh, err := m.CoverFor(ctx, ref.SourceID, ref.SourceKey, ref.Title, ref.Artist)
-		if err != nil {
-			return nil, errors.New("封面不可用")
-		}
-		raw = fresh
-	}
-	if !a.pl.CustomSources.Load().AllowsURL(raw) {
-		return nil, errors.New("未启用此封面来源")
-	}
-	if limit <= 0 || limit > 8<<20 {
-		limit = 8 << 20
-	}
-	client := customsource.AudioClient()
-	client.Timeout = 8 * time.Second
-	resp, err := client.Get(raw)
-	if err != nil {
-		return nil, errors.New("封面加载失败")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > limit {
-		return nil, errors.New("封面不可用")
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(b)) > limit {
-		return nil, errors.New("封面读取失败")
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 24<<20 {
-		return nil, errors.New("封面格式或尺寸不受支持")
-	}
-	return b, nil
+	return a.pl.FetchSourceCover(context.Background(), raw, limit)
 }
 
 type independentCatalog struct {
