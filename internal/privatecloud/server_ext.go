@@ -1,0 +1,200 @@
+//go:build !android
+
+package privatecloud
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+)
+
+func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request, hash string) {
+	var auth int
+	if s.db.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth) != nil {
+		w.WriteHeader(403)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{
+		"capabilities": []string{CapOrderV1, CapExtrasV1},
+	})
+}
+
+func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string) {
+	var in OrderBatch
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.After < 0 || len(in.Updates) > 64 {
+		w.WriteHeader(400)
+		return
+	}
+	out, err := s.exchangeOrder(hash, in)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUnauthorized):
+			w.WriteHeader(401)
+		case errors.Is(err, ErrInvalidChange):
+			w.WriteHeader(400)
+		default:
+			w.WriteHeader(500)
+		}
+		return
+	}
+	json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return OrderBatch{}, err
+	}
+	defer tx.Rollback()
+	var auth int
+	if err = tx.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return OrderBatch{}, ErrUnauthorized
+		}
+		return OrderBatch{}, err
+	}
+	var head int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM playlist_orders").Scan(&head); err != nil {
+		return OrderBatch{}, err
+	}
+	if head < in.After {
+		return OrderBatch{}, errors.New("服务器排序记录早于本地版本")
+	}
+	now := time.Now().Unix()
+	for _, u := range in.Updates {
+		if err := u.Validate(); err != nil {
+			return OrderBatch{}, errors.Join(ErrInvalidChange, err)
+		}
+		var seenVer int64
+		if err := tx.QueryRow("SELECT version FROM order_ops WHERE id=?", u.ID).Scan(&seenVer); err == nil {
+			continue
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return OrderBatch{}, err
+		}
+		head++
+		raw, err := json.Marshal(u.Songs)
+		if err != nil {
+			return OrderBatch{}, err
+		}
+		if _, err := tx.Exec(`INSERT INTO playlist_orders(list,version,updated_at,data) VALUES(?,?,?,?)
+			ON CONFLICT(list) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, data=excluded.data`,
+			u.List, head, now, raw); err != nil {
+			return OrderBatch{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO order_ops(id,version) VALUES(?,?)", u.ID, head); err != nil {
+			return OrderBatch{}, err
+		}
+	}
+	rows, err := tx.Query("SELECT list,version,updated_at,data FROM playlist_orders WHERE version>? ORDER BY version LIMIT 100", in.After)
+	if err != nil {
+		return OrderBatch{}, err
+	}
+	defer rows.Close()
+	out := OrderBatch{After: in.After}
+	for rows.Next() {
+		var rec OrderRecord
+		var raw []byte
+		if err := rows.Scan(&rec.List, &rec.Version, &rec.UpdatedAt, &raw); err != nil {
+			return OrderBatch{}, err
+		}
+		if err := json.Unmarshal(raw, &rec.Songs); err != nil {
+			return OrderBatch{}, err
+		}
+		if rec.Version > out.After {
+			out.After = rec.Version
+		}
+		out.Records = append(out.Records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return OrderBatch{}, err
+	}
+	return out, tx.Commit()
+}
+
+func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request, hash string) {
+	var in ExtrasBatch
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.After < 0 || len(in.Items) > 8 {
+		w.WriteHeader(400)
+		return
+	}
+	out, err := s.exchangeExtras(hash, in)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUnauthorized):
+			w.WriteHeader(401)
+		case errors.Is(err, ErrInvalidChange):
+			w.WriteHeader(400)
+		default:
+			w.WriteHeader(500)
+		}
+		return
+	}
+	json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ExtrasBatch{}, err
+	}
+	defer tx.Rollback()
+	var auth int
+	if err = tx.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ExtrasBatch{}, ErrUnauthorized
+		}
+		return ExtrasBatch{}, err
+	}
+	var head int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM extras").Scan(&head); err != nil {
+		return ExtrasBatch{}, err
+	}
+	if head < in.After {
+		return ExtrasBatch{}, errors.New("服务器附加状态版本早于本地版本")
+	}
+	now := time.Now().Unix()
+	for _, item := range in.Items {
+		if err := ValidateExtra(item); err != nil {
+			return ExtrasBatch{}, errors.Join(ErrInvalidChange, err)
+		}
+		head++
+		updatedAt := item.UpdatedAt
+		if updatedAt <= 0 {
+			updatedAt = now
+		}
+		if _, err := tx.Exec(`INSERT INTO extras(kind,version,updated_at,device_hash,data) VALUES(?,?,?,?,?)
+			ON CONFLICT(kind) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, device_hash=excluded.device_hash, data=excluded.data`,
+			item.Kind, head, updatedAt, hash, []byte(item.Payload)); err != nil {
+			return ExtrasBatch{}, err
+		}
+	}
+	rows, err := tx.Query("SELECT kind,version,updated_at,data FROM extras WHERE version>? ORDER BY version", in.After)
+	if err != nil {
+		return ExtrasBatch{}, err
+	}
+	defer rows.Close()
+	out := ExtrasBatch{After: in.After}
+	for rows.Next() {
+		var item ExtraItem
+		var raw []byte
+		if err := rows.Scan(&item.Kind, &item.Version, &item.UpdatedAt, &raw); err != nil {
+			return ExtrasBatch{}, err
+		}
+		item.Payload = json.RawMessage(raw)
+		if item.Version > out.After {
+			out.After = item.Version
+		}
+		out.Items = append(out.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return ExtrasBatch{}, err
+	}
+	return out, tx.Commit()
+}

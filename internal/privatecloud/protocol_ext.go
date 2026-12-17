@@ -1,0 +1,314 @@
+package privatecloud
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	CapOrderV1  = "order-v1"
+	CapExtrasV1 = "extras-v1"
+)
+
+// OrderSong identifies a track inside a playlist order vector without carrying
+// mutable display metadata or device-local paths.
+type OrderSong struct {
+	Source string `json:"source"`
+	Key    string `json:"key"`
+}
+
+// OrderUpdate submits a local playlist order snapshot to the server.
+type OrderUpdate struct {
+	ID          string      `json:"id"`
+	List        string      `json:"list"`
+	BaseVersion int64       `json:"baseVersion"`
+	Songs       []OrderSong `json:"songs"`
+}
+
+// OrderRecord is the server's authoritative order snapshot for one playlist.
+type OrderRecord struct {
+	List      string      `json:"list"`
+	Version   int64       `json:"version"`
+	UpdatedAt int64       `json:"updatedAt"`
+	Songs     []OrderSong `json:"songs"`
+}
+
+// OrderBatch exchanges playlist track order updates since After.
+type OrderBatch struct {
+	After   int64         `json:"after"`
+	Updates []OrderUpdate `json:"updates,omitempty"`
+	Records []OrderRecord `json:"records,omitempty"`
+}
+
+func validSongKey(source, key string) error {
+	if source == "" || key == "" {
+		return errors.New("曲目缺少来源标识或来源内键")
+	}
+	if len(source) > 128 || len(key) > 512 {
+		return errors.New("来源标识或曲目键过长")
+	}
+	if devicePath(source) || devicePath(key) || strings.ContainsAny(source+key, "?\\#") || strings.Contains(source+key, "://") {
+		return errors.New("来源标识含有不支持的字符")
+	}
+	for _, v := range []string{source, key} {
+		if !utf8.ValidString(v) || strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) >= 0 {
+			return errors.New("来源键含控制字符")
+		}
+	}
+	return nil
+}
+
+// Validate checks a playlist order update before queueing or storing.
+func (u OrderUpdate) Validate() error {
+	if !validID(u.ID) {
+		return errors.New("排序操作 ID 无效")
+	}
+	if u.List != "likes" && !validID(u.List) {
+		return errors.New("歌单 ID 无效")
+	}
+	if u.BaseVersion < 0 || len(u.Songs) > 50000 {
+		return errors.New("排序数据超出范围")
+	}
+	seen := make(map[string]struct{}, len(u.Songs))
+	for _, s := range u.Songs {
+		if err := validSongKey(s.Source, s.Key); err != nil {
+			return err
+		}
+		k := s.Source + "\x00" + s.Key
+		if _, dup := seen[k]; dup {
+			return errors.New("排序列表中存在重复曲目")
+		}
+		seen[k] = struct{}{}
+	}
+	return nil
+}
+
+// ExtraItem carries one opt-in user state item (history, progress, queue, lyric_offset).
+// Audio files, local file paths, source credentials, and temp URLs are forbidden.
+type ExtraItem struct {
+	Kind      string          `json:"kind"`
+	Version   int64           `json:"version"`
+	UpdatedAt int64           `json:"updatedAt"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type ExtrasBatch struct {
+	After int64       `json:"after"`
+	Items []ExtraItem `json:"items,omitempty"`
+}
+
+type ProgressExtra struct {
+	Song       Song   `json:"song"`
+	PositionMS int64  `json:"positionMs"`
+	UpdatedAt  int64  `json:"updatedAt"`
+	DeviceName string `json:"deviceName,omitempty"`
+}
+
+type HistoryExtra struct {
+	Songs     []Song `json:"songs"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type QueueExtra struct {
+	Songs      []Song `json:"songs"`
+	Index      int    `json:"index"`
+	PositionMS int64  `json:"positionMs"`
+	UpdatedAt  int64  `json:"updatedAt"`
+}
+
+type LyricOffsetExtra struct {
+	Offsets   map[string]int `json:"offsets"`
+	UpdatedAt int64          `json:"updatedAt"`
+}
+
+func validateExtraSong(s Song) error {
+	if err := validSongKey(s.Source, s.Key); err != nil {
+		return err
+	}
+	for _, v := range []string{s.Title, s.Artist, s.Album} {
+		if !utf8.ValidString(v) || devicePath(v) || strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) >= 0 {
+			return errors.New("附加曲目元数据不合法")
+		}
+	}
+	if len(s.Title)+len(s.Artist)+len(s.Album) > 4096 || s.Duration < 0 {
+		return errors.New("附加曲目元数据过长")
+	}
+	return nil
+}
+
+// ValidateExtra checks an optional extra sync payload so paths, media URLs, and credentials never enter the server.
+func ValidateExtra(item ExtraItem) error {
+	if len(item.Payload) == 0 || len(item.Payload) > 256<<10 {
+		return errors.New("附加同步项大小超出限制")
+	}
+	raw := string(item.Payload)
+	if strings.Contains(raw, "://") || strings.Contains(raw, "file:/") || strings.Contains(raw, "\\\\") {
+		return errors.New("附加同步项禁止包含 URL 或本地路径")
+	}
+	dec := func(out any) error {
+		d := json.NewDecoder(bytes.NewReader(item.Payload))
+		d.DisallowUnknownFields()
+		if err := d.Decode(out); err != nil || d.Decode(new(any)) != io.EOF {
+			return errors.New("附加同步项格式无效")
+		}
+		return nil
+	}
+	switch item.Kind {
+	case "progress":
+		var p ProgressExtra
+		if err := dec(&p); err != nil {
+			return err
+		}
+		if p.PositionMS < 0 || len(p.DeviceName) > 128 || devicePath(p.DeviceName) {
+			return errors.New("播放进度字段无效")
+		}
+		return validateExtraSong(p.Song)
+	case "history":
+		var h HistoryExtra
+		if err := dec(&h); err != nil {
+			return err
+		}
+		if len(h.Songs) > 100 {
+			return errors.New("历史记录超出 100 条上限")
+		}
+		for _, s := range h.Songs {
+			if err := validateExtraSong(s); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "queue":
+		var q QueueExtra
+		if err := dec(&q); err != nil {
+			return err
+		}
+		if len(q.Songs) > 500 || q.PositionMS < 0 || q.Index < -1 || q.Index >= max(1, len(q.Songs)) {
+			return errors.New("播放队列超出范围")
+		}
+		for _, s := range q.Songs {
+			if err := validateExtraSong(s); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "lyric_offset":
+		var l LyricOffsetExtra
+		if err := dec(&l); err != nil {
+			return err
+		}
+		if len(l.Offsets) > 2000 {
+			return errors.New("歌词偏移条数超出上限")
+		}
+		for k, v := range l.Offsets {
+			if len(k) == 0 || len(k) > 640 || devicePath(k) || strings.Contains(k, "://") || v < -600000 || v > 600000 {
+				return errors.New("歌词偏移项无效")
+			}
+		}
+		return nil
+	default:
+		return errors.New("未知的附加同步类型")
+	}
+}
+
+func (d Device) postOptional(ctx context.Context, path string, body, out any) (bool, http.Header, error) {
+	if !validBase(d.Base) || !validID(d.Token) {
+		return false, nil, errors.New("无效的配对信息")
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return false, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", d.Base+"/v1/"+path, bytes.NewReader(data))
+	if err != nil {
+		return false, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+d.Token)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		return false, nil, errors.New("无法连接私人云")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 404 {
+		return false, res.Header, nil
+	}
+	if res.StatusCode != 200 {
+		switch res.StatusCode {
+		case 400:
+			return true, res.Header, fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
+		case 401, 403:
+			return true, res.Header, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
+		default:
+			return true, res.Header, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
+	if err != nil || len(b) > 4<<20 {
+		return true, res.Header, errors.New("同步响应过大")
+	}
+	return true, res.Header, json.Unmarshal(b, out)
+}
+
+// Capabilities queries supported server extensions. Old v1 servers return
+// supported=false (HTTP 404) without error so callers can degrade safely.
+func (d Device) Capabilities(ctx context.Context) ([]string, bool, error) {
+	var reply struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	ok, _, err := d.postOptional(ctx, "capabilities", struct{}{}, &reply)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	return reply.Capabilities, true, nil
+}
+
+// ExchangeOrder exchanges playlist order snapshots with a capable server.
+// If the server is an older v1 server (HTTP 404), supported is false and err is nil.
+func (d Device) ExchangeOrder(ctx context.Context, in OrderBatch) (OrderBatch, bool, error) {
+	var out OrderBatch
+	ok, _, err := d.postOptional(ctx, "order", in, &out)
+	if err != nil || !ok {
+		return OrderBatch{}, ok, err
+	}
+	if out.After < in.After {
+		return OrderBatch{}, true, errors.New("排序同步版本有误")
+	}
+	for _, rec := range out.Records {
+		if rec.List != "likes" && !validID(rec.List) {
+			return OrderBatch{}, true, errors.New("排序记录歌单 ID 无效")
+		}
+		for _, s := range rec.Songs {
+			if err := validSongKey(s.Source, s.Key); err != nil {
+				return OrderBatch{}, true, err
+			}
+		}
+	}
+	return out, true, nil
+}
+
+// ExchangeExtras exchanges opt-in extra state items (history, progress, queue, lyric_offset).
+// Returns supported=false, err=nil when talking to an older v1 server.
+func (d Device) ExchangeExtras(ctx context.Context, in ExtrasBatch) (ExtrasBatch, bool, error) {
+	var out ExtrasBatch
+	ok, _, err := d.postOptional(ctx, "extras", in, &out)
+	if err != nil || !ok {
+		return ExtrasBatch{}, ok, err
+	}
+	if out.After < in.After {
+		return ExtrasBatch{}, true, errors.New("附加同步版本有误")
+	}
+	for _, item := range out.Items {
+		if err := ValidateExtra(item); err != nil {
+			return ExtrasBatch{}, true, err
+		}
+	}
+	return out, true, nil
+}

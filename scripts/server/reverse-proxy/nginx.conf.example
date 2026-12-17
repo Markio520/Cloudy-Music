@@ -1,0 +1,28 @@
+# Nginx HTTPS 反向代理示例（域名使用占位符，与现有站点共存）
+# 将 server_name 替换为你的已解析域名，并配置有效的 TLS 证书。
+
+server {
+    listen 443 ssl http2;
+    server_name music-sync.example.com;
+
+    ssl_certificate     C:/certs/music-sync.example.com.crt;
+    ssl_certificate_key C:/certs/music-sync.example.com.key;
+
+    # 禁止记录含令牌的请求头与请求体
+    access_log off;
+    client_max_body_size 2m;
+
+    location ~ ^/v1/(pair|sync|packages|capabilities|order|extras)$ {
+        proxy_pass http://127.0.0.1:19763;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_read_timeout 30s;
+        proxy_send_timeout 30s;
+    }
+
+    # 切勿开放 /admin 到公网
+    location / {
+        return 404;
+    }
+}

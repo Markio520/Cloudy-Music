@@ -2,13 +2,25 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"syscall"
+
+	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
+)
+
+const (
+	serverVersion    = "1.1.0"
+	minClientVersion = "1.0.0"
+	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1"
 )
 
 func main() {
@@ -17,27 +29,109 @@ func main() {
 	base := flag.String("base", "", "外部 HTTPS 地址")
 	invite := flag.Bool("invite", false, "生成五分钟有效的单次配对链接并写入数据目录")
 	backup := flag.Bool("backup", false, "备份服务器数据后退出")
+	backupKeep := flag.Int("backup-keep", 7, "保留最近备份数量（0 表示不自动清理）")
+	backupInterval := flag.Duration("backup-interval", 0, "后台定时备份间隔（如 12h，0 表示关闭）")
+	verifyBackup := flag.String("verify-backup", "", "校验指定备份快照完整性并退出")
+	restore := flag.String("restore", "", "预览恢复指定备份快照（加 -confirm 执行替换）")
+	confirm := flag.Bool("confirm", false, "确认执行恢复等危险操作")
+	status := flag.Bool("status", false, "查看服务器库标识、设备数与备份状态后退出")
 	devices := flag.Bool("devices", false, "列出设备授权指纹后退出")
 	revoke := flag.String("revoke", "", "撤销设备指纹后退出")
+	enableLog := flag.Bool("log", true, "记录脱敏轮转日志到数据目录 logs/")
+	adminListen := flag.String("admin-listen", "", "可选本机管理页监听地址（默认关闭，仅限 127.0.0.1）")
+	adminPassHash := flag.String("admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
+	memLimitMB := flag.Int("mem-limit", 56, "Go 运行时软内存上限 (MiB)")
+	showVersion := flag.Bool("version", false, "显示版本与协议兼容范围后退出")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("cloudyd %s | 兼容客户端 >= %s | 协议 %s\n", serverVersion, minClientVersion, protocolSummary)
+		return
+	}
+	if *memLimitMB > 0 {
+		debug.SetGCPercent(25)
+		debug.SetMemoryLimit(int64(*memLimitMB) << 20)
+	}
+	if *verifyBackup != "" {
+		info, err := privatecloud.VerifyBackup(*verifyBackup)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("integrity=%s library=%s revision=%d devices=%d changes=%d size=%d\n",
+			info.Integrity, info.Library, info.Revision, info.Devices, info.Changes, info.SizeBytes)
+		return
+	}
 	if *dir == "" {
 		log.Fatal("请指定 -dir")
 	}
-	if *backup || *devices || *revoke != "" {
-		*addr = "127.0.0.1:0"
+	if *restore != "" {
+		info, err := privatecloud.RestoreServerBackup(*dir, *restore, *confirm)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if !*confirm {
+			fmt.Printf("PREVIEW integrity=%s library=%s revision=%d devices=%d changes=%d (加 -confirm 执行恢复)\n",
+				info.Integrity, info.Library, info.Revision, info.Devices, info.Changes)
+			return
+		}
+		fmt.Printf("RESTORED library=%s revision=%d devices=%d changes=%d\n",
+			info.Library, info.Revision, info.Devices, info.Changes)
+		return
 	}
-	srv, err := privatecloud.Start(*dir, *addr, *base)
+
+	oneShot := *backup || *devices || *revoke != "" || *status
+	if oneShot {
+		*addr = "127.0.0.1:0"
+		*adminListen = ""
+		*backupInterval = 0
+		*enableLog = false
+	}
+
+	passHash := strings.TrimSpace(*adminPassHash)
+	if *adminListen != "" && passHash == "" {
+		secret := privatecloud.ID()
+		secretFile := filepath.Join(*dir, "admin-secret.txt")
+		if err := os.MkdirAll(*dir, 0700); err != nil {
+			log.Fatal(err)
+		}
+		if err := os.WriteFile(secretFile, []byte(secret+"\n"), 0600); err != nil {
+			log.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(secret))
+		passHash = hex.EncodeToString(sum[:])
+		fmt.Println("管理页一次性口令已写入", secretFile)
+	}
+
+	srv, err := privatecloud.StartWithOptions(privatecloud.Options{
+		Dir:               *dir,
+		Addr:              *addr,
+		Base:              *base,
+		BackupKeep:        *backupKeep,
+		BackupInterval:    *backupInterval,
+		AdminAddr:         *adminListen,
+		AdminPasswordHash: passHash,
+		EnableLogs:        *enableLog,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer srv.Close()
+
 	switch {
 	case *backup:
-		path, err := srv.Backup()
+		path, err := srv.BackupWithRetention(*backupKeep)
 		if err != nil {
 			log.Fatal(err)
 		}
 		fmt.Println(path)
+		return
+	case *status:
+		devs, err := srv.Devices()
+		if err != nil {
+			log.Fatal(err)
+		}
+		backups, _ := privatecloud.ListBackups(*dir)
+		fmt.Printf("version=%s library=%s devices=%d backups=%d\n", serverVersion, srv.Library, len(devs), len(backups))
 		return
 	case *devices:
 		ids, err := srv.Devices()
@@ -54,6 +148,7 @@ func main() {
 		}
 		return
 	}
+
 	if *invite {
 		text, err := srv.Invite()
 		if err != nil {
@@ -68,6 +163,6 @@ func main() {
 	}
 	fmt.Println("私人云已启动", *addr)
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
 }
