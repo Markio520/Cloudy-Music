@@ -1,6 +1,6 @@
 # Cloudy Music Windows 私人云服务器部署与回滚指南
 
-适用版本：`cloudyd` 1.1.0（兼容客户端 >= 1.0.0，`v1` 协议向后兼容）  
+适用版本：`cloudyd` 1.1.0（兼容客户端 >= 1.0.0，`v1` 协议向后兼容）
 目标环境：Windows Server / Windows 10+（低内存预算：新增进程合计峰值 <= 100 MB）
 
 ## 1. 部署前检查（Preflight）
