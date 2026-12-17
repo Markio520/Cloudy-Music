@@ -3,6 +3,7 @@ package customsource
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 )
 
@@ -29,9 +30,14 @@ func (m *Manager) CoverFor(ctx context.Context, sourceID, key, title, artist str
 				continue
 			}
 			for _, tr := range tracks {
-				if tr.Key == key && tr.CoverURL != "" {
-					return tr.CoverURL, nil
+				if tr.Key != key || tr.CoverURL == "" {
+					continue
 				}
+				// 只有该来源同源的封面才可用，不接受其他主机的地址。
+				if checker, ok := s.(interface{ sameOrigin(string) *url.URL }); ok && checker.sameOrigin(tr.CoverURL) == nil {
+					continue
+				}
+				return tr.CoverURL, nil
 			}
 		}
 	}

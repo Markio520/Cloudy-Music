@@ -32,8 +32,12 @@ type Track struct {
 	Quality      string      `json:"quality,omitempty"`
 	SourceID     string      `json:"sourceId,omitempty"`
 	CoverURL     string      `json:"coverUrl,omitempty"`
-	Lyrics       string      `json:"lyrics,omitempty"`
-	Downloadable bool        `json:"downloadable,omitempty"`
+	// CoverSourceID 与 CoverKey 记录聚合时实际提供封面的来源与其曲目键。
+	// 只由宿主在 merge 时填写，远端 JSON 不能设置。
+	CoverSourceID string `json:"-"`
+	CoverKey      string `json:"-"`
+	Lyrics        string `json:"lyrics,omitempty"`
+	Downloadable  bool   `json:"downloadable,omitempty"`
 }
 
 // Result describes a candidate. The player checks the audio itself before

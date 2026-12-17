@@ -78,6 +78,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 			if t.DurationMS == 0 {
 				t.DurationMS = checked[ref{first.SourceID, first.Key, 0}]
 			}
+			// 这里只换音频主源；CoverSourceID/CoverKey（实际供图来源）保持不变。
 			t.SourceID, t.Key, t.Codec, t.Bitrate, t.Attribution = first.SourceID, first.Key, first.Codec, first.Bitrate, first.Attribution
 			visible = append(visible, t)
 		}

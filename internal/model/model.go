@@ -27,6 +27,10 @@ type Album struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
 	PicURL string `json:"picUrl"`
+	// CoverSourceID 与 CoverKey 记录聚合时实际提供封面的来源及其曲目键：
+	// 音频主源可能没有图，而封面来自另一来源的候选。
+	CoverSourceID string `json:"coverSourceId,omitempty"`
+	CoverKey      string `json:"coverKey,omitempty"`
 	// Mark carries the source's explicit-content flags, markExplicit among
 	// them. The lists of an artist's albums carry it, an album's own page
 	// often 0.
@@ -267,6 +271,10 @@ func FromSourceTrack(v customsource.Track) Track {
 		Candidates:   slices.Clone(v.Candidates),
 	}
 	t.Album = Album{Name: v.Album, PicURL: v.CoverURL}
+	if v.CoverSourceID != "" && v.CoverKey != "" {
+		t.Album.CoverSourceID = v.CoverSourceID
+		t.Album.CoverKey = v.CoverKey
+	}
 	for _, artist := range v.Artists {
 		t.Artists = append(t.Artists, Artist{Name: artist})
 	}

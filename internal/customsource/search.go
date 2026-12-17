@@ -102,6 +102,10 @@ func (m *Manager) merge(replies [][]Track) []Track {
 			c := Candidate{t.SourceID, t.Key, t.Codec, t.Bitrate, t.Downloadable, t.Attribution}
 			t.Candidates = []Candidate{c}
 			t.ID = GlobalID(t.SourceID, t.Key)
+			if t.CoverURL != "" {
+				t.CoverSourceID = t.SourceID
+				t.CoverKey = t.Key
+			}
 			title := normalized(t.Title)
 			merged := false
 			for _, j := range titles[title] {
@@ -130,6 +134,8 @@ func (m *Manager) merge(replies [][]Track) []Track {
 				}
 				if a.CoverURL == "" && t.CoverURL != "" {
 					a.CoverURL = t.CoverURL
+					a.CoverSourceID = t.SourceID
+					a.CoverKey = t.Key
 				}
 				if a.Album == "" && t.Album != "" {
 					a.Album = t.Album
