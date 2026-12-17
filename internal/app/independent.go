@@ -395,7 +395,10 @@ func (a *app) trackSourceMissing(song model.Track) bool {
 	if song.LocalPath != "" {
 		return false
 	}
-	if song.SourceID == "" || song.SourceID == "device-file" || song.SourceID == "legacy-id" {
+	if song.SourceID == "" && song.SourceKey == "" {
+		return false
+	}
+	if song.SourceID == "device-file" || song.SourceID == "legacy-id" || song.SourceID == "" {
 		return true
 	}
 	m := a.pl.CustomSources.Load()

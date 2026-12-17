@@ -102,7 +102,6 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		}
 	})
 	a.packRows(k)
-	a.bridgeRows(k)
 	k.group("音质与切换", func() {
 		if cfg.MinKbps == 0 {
 			cfg.MinKbps = 1
@@ -172,6 +171,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		timeout("source-timeout", "单个音源超时", "等待单个音源解析和打开音频的最长时间", &cfg.TimeoutMS, defaults.TimeoutMS, []int{3, 5, 8, 10, 15, 20, 30})
 		timeout("sources-timeout", "总等待时间", "尝试所有音源的最长时间，包含每次切换前的等待", &cfg.TotalTimeoutMS, defaults.TotalTimeoutMS, []int{5, 8, 10, 15, 20, 30, 45})
 	})
+	a.bridgeRows(k)
 	k.group("配置与诊断", func() {
 		k.row("导入音源", "从 JSON 文件添加音源，默认停用，已有音源和设置不变", func() {
 			if k.button("sources-import", "导入…", nil, s.saving, false).Clicked() {

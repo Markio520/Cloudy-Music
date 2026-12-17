@@ -122,11 +122,12 @@ type recommendMetrics struct {
 // running the likes-first recommendation engine.
 func rankLocalSongs(day int, likes, recent []model.Track, groups [][]model.Track) []model.Track {
 	return rankLocalSongsWithOptions(recommendOptions{
-		Day:    day,
-		Likes:  likes,
-		Recent: recent,
-		Groups: groups,
-		Limit:  30,
+		Day:            day,
+		Likes:          likes,
+		Recent:         recent,
+		Groups:         groups,
+		StrictLossless: true,
+		Limit:          30,
 	})
 }
 
