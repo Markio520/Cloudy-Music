@@ -21,10 +21,12 @@ const replicaStateVersion = 2
 // The revision, playlist mapping and unacknowledged operations share the
 // library transaction. A failed upload can be retried with the same IDs.
 type replica struct {
-	Library  string
-	Revision int64
-	Lists    map[string]*sharedList
-	Pending  []cloud.Change
+	Library       string
+	Revision      int64
+	OrderRevision int64               `json:",omitempty"`
+	Lists         map[string]*sharedList
+	Pending       []cloud.Change
+	PendingOrders []cloud.OrderUpdate `json:",omitempty"`
 	// Blocked holds local records that cannot enter the sync protocol. They
 	// stay in the local library; they are never sent and never block the
 	// rest of the queue.
@@ -283,6 +285,14 @@ func (r *replica) capture(lists []model.Playlist) {
 		r.apply(op)
 	}
 	r.Pending = kept
+	keptOrders := r.PendingOrders[:0]
+	for _, u := range r.PendingOrders {
+		if l := r.Lists[u.List]; l != nil && !l.Deleted && (u.List == "likes" || l.Confirmed) {
+			reorderSharedList(l, u.Songs)
+			keptOrders = append(keptOrders, u)
+		}
+	}
+	r.PendingOrders = keptOrders
 	seen := map[string]bool{}
 	for _, pl := range lists {
 		if pl.ID == recentCollection {
@@ -378,6 +388,17 @@ func (r *replica) capture(lists []model.Playlist) {
 				r.queue("remove", id, "", cloud.Song{Source: s.Source, Key: s.Key})
 			}
 		}
+		if !created && (id == "likes" || old.Confirmed) {
+			if fullOrder, changed := orderListDiffers(old, tracks); changed {
+				r.PendingOrders = slices.DeleteFunc(r.PendingOrders, func(u cloud.OrderUpdate) bool { return u.List == id })
+				r.PendingOrders = append(r.PendingOrders, cloud.OrderUpdate{
+					ID:          cloud.ID(),
+					List:        id,
+					BaseVersion: r.OrderRevision,
+					Songs:       fullOrder,
+				})
+			}
+		}
 	}
 	for k, l := range r.Lists {
 		if !l.Deleted && !seen[k] && l.Local > 0 {
@@ -385,6 +406,7 @@ func (r *replica) capture(lists []model.Playlist) {
 				delete(before, k)
 				continue
 			}
+			r.PendingOrders = slices.DeleteFunc(r.PendingOrders, func(u cloud.OrderUpdate) bool { return u.List == k })
 			r.queue("delete", k, "", cloud.Song{})
 		}
 	}
@@ -592,6 +614,10 @@ func (l *sharedList) mergePlaylistSongs(local []model.Track, blocked []blockedCh
 // syncLibrary runs only on the serialized library worker. Network operations
 // hold no SQLite transaction. The final merge and cursor advance are atomic.
 func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
+	return syncLibraryCtx(context.Background(), db, d)
+}
+
+func syncLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	if err := auditReplicaState(db, d); err != nil {
 		return nil, err
 	}
@@ -599,11 +625,15 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	awaiting := make(map[string]bool)
+	conflictedLocal := make(map[string]bool)
 	for _, op := range r.Pending {
 		awaiting[op.ID] = true
+		if op.List != "likes" && (op.Kind == "add" || op.Kind == "rename") {
+			conflictedLocal[op.List] = true
+		}
 	}
 	for {
 		n := min(100, len(r.Pending))
@@ -631,11 +661,43 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	if len(awaiting) > 0 {
 		return nil, errors.New("云端尚未确认本地更改")
 	}
+	// Exchange playlist order snapshots when the server supports order-v1.
+	// Older v1 servers return HTTP 404 (supported=false) and degrade cleanly.
+	for {
+		n := min(64, len(r.PendingOrders))
+		var batch []cloud.OrderUpdate
+		if n > 0 {
+			batch = r.PendingOrders[:n]
+		}
+		orderOut, supported, err := d.ExchangeOrder(ctx, cloud.OrderBatch{After: r.OrderRevision, Updates: batch})
+		if err != nil {
+			return nil, err
+		}
+		if !supported {
+			r.PendingOrders = nil
+			break
+		}
+		for _, rec := range orderOut.Records {
+			if l := r.Lists[rec.List]; l != nil && !l.Deleted {
+				reorderSharedList(l, rec.Songs)
+			}
+		}
+		r.PendingOrders = r.PendingOrders[n:]
+		r.OrderRevision = orderOut.After
+		if len(r.PendingOrders) == 0 && len(orderOut.Records) < 100 {
+			break
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS conflict_copies (
+		id TEXT PRIMARY KEY, list_id TEXT NOT NULL, name TEXT NOT NULL,
+		created_at INTEGER NOT NULL, reason TEXT NOT NULL, tracks BLOB NOT NULL)`); err != nil {
+		return nil, err
+	}
 	byLocal := map[int64]*model.Playlist{}
 	for i := range lists {
 		byLocal[lists[i].ID] = &lists[i]
@@ -652,6 +714,11 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	}
 	for id, l := range r.Lists {
 		if l.Deleted {
+			if pl := byLocal[l.Local]; pl != nil && conflictedLocal[id] {
+				if err := saveConflictCopyTx(tx, id, pl.Name, "歌单在另一台设备被删除，已保留本地编辑副本", pl.Tracks); err != nil {
+					return nil, err
+				}
+			}
 			if _, err = tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", l.Local); err != nil {
 				return nil, err
 			}

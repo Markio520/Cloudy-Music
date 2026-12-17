@@ -417,6 +417,23 @@ type settings struct {
 	PowerSaver  bool          `json:"powerSaver,omitempty"`
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
+	// Private cloud opt-in sync options (all default off).
+	CloudAutoSync        bool `json:"cloudAutoSync,omitempty"`
+	CloudSyncHistory     bool `json:"cloudSyncHistory,omitempty"`
+	CloudSyncProgress    bool `json:"cloudSyncProgress,omitempty"`
+	CloudSyncQueue       bool `json:"cloudSyncQueue,omitempty"`
+	CloudSyncLyricOffset bool `json:"cloudSyncLyricOffset,omitempty"`
+
+	// On-demand local source bridge component (explicitly chosen and verified).
+	BridgePath       string `json:"bridgePath,omitempty"`
+	BridgeSHA256     string `json:"bridgeSha256,omitempty"`
+	BridgeAutoPrompt bool   `json:"bridgeAutoPrompt,omitempty"`
+	BridgeLRCLIB     bool   `json:"bridgeLrclib,omitempty"`
+
+	// Local-only negative feedback for Daily Picks and Private FM.
+	DislikedTracks  []string `json:"dislikedTracks,omitempty"`
+	DislikedArtists []string `json:"dislikedArtists,omitempty"`
+
 	path    string // where they were loaded from, and are saved to
 	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults
 	loaded  bool

@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -14,11 +18,14 @@ import (
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
 type privateCloudState struct {
 	mode     int
+	gen      int
+	cancel   context.CancelFunc
 	server   *cloud.Server
 	device   cloud.Device
 	invite   string
@@ -27,6 +34,34 @@ type privateCloudState struct {
 	packages []string
 	summary  string
 	busy     bool
+
+	lastSuccess      time.Time
+	lastError        string
+	pendingOps       int
+	conflictCopies   []conflictCopy
+	libraryMismatch  bool
+	pendingBind      bool
+	backups          []localBackupInfo
+	restorePreview   *localBackupInfo
+	pendingResume    *cloud.ProgressExtra
+	extrasAfter      int64
+	autoSyncTimer    *time.Timer
+	autoSyncFailures int
+	autoSyncQueued   bool
+}
+
+func (s *privateCloudState) cancelPending() {
+	s.gen++
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	if s.autoSyncTimer != nil {
+		s.autoSyncTimer.Stop()
+		s.autoSyncTimer = nil
+	}
+	s.autoSyncQueued = false
+	s.busy = false
 }
 
 // SQLite takes a consistent snapshot even when playback history is being written.
@@ -71,39 +106,59 @@ func backupLibrary(dir string) (string, error) {
 	if dirty {
 		return "", fmt.Errorf("曲库封面尚未完成清理，已取消备份")
 	}
+	if _, err := inspectLocalBackup(tmp); err != nil {
+		return "", err
+	}
 	if err = os.Rename(tmp, path); err != nil {
 		return "", err
 	}
+	pruneLocalBackups(dir, 10)
 	return path, nil
+}
+
+func isLoopbackBase(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func (a *app) cloudSettings(k *settingsKit) {
 	s := &a.privateCloud
+	dir, dirErr := mygo.App.Path(mygo.PathUserData)
 	k.group("音乐库", func() {
 		k.row("使用方式", "仅在主动连接或启动后使用私人云", func() {
 			k.choose("cloud-mode", "选择使用方式", []string{"本地模式", "连接服务器", "创建服务器"}[s.mode], []string{"本地模式", "连接服务器", "创建服务器"}, func(i int) {
-				if !s.busy && i != s.mode {
+				if i != s.mode {
+					s.cancelPending()
 					if s.server != nil {
 						srv := s.server
 						s.server = nil
 						go srv.Close()
 					}
-					*s = privateCloudState{mode: i}
+					*s = privateCloudState{mode: i, gen: s.gen}
 				}
 			})
 		})
 		k.row("备份音乐库", "保存歌单、收藏与最近播放的 SQLite 快照，不包含音频文件", func() {
 			if k.button("backup-library", "立即备份", nil, s.busy, false).Clicked() {
-				dir, err := mygo.App.Path(mygo.PathUserData)
-				if err != nil {
+				if dirErr != nil {
 					a.say("cloud", "无法打开数据目录")
 					return
 				}
 				s.busy = true
+				gen := s.gen
 				go func() {
 					file, err := backupLibrary(dir)
+					list, _ := listLocalBackups(dir)
 					a.post(func() {
+						if gen != a.privateCloud.gen {
+							return
+						}
 						s.busy = false
+						s.backups = list
 						if err != nil {
 							a.say("cloud", "备份失败")
 							return
@@ -113,13 +168,66 @@ func (a *app) cloudSettings(k *settingsKit) {
 				}()
 			}
 		})
+		k.row("恢复备份", "先校验完整性并预览内容，确认后先备份当前曲库再替换", func() {
+			if k.button("preview-restore", "检查并预览", nil, s.busy || dirErr != nil, false).Clicked() {
+				s.busy = true
+				gen := s.gen
+				go func() {
+					list, err := listLocalBackups(dir)
+					var preview *localBackupInfo
+					if err == nil && len(list) > 0 {
+						if info, iErr := restoreLocalBackup(dir, list[0].Path, false); iErr == nil {
+							preview = &info
+						} else {
+							err = iErr
+						}
+					} else if err == nil {
+						err = errors.New("没有找到可恢复的本地备份")
+					}
+					a.post(func() {
+						if gen != a.privateCloud.gen {
+							return
+						}
+						s.busy = false
+						s.backups = list
+						s.restorePreview = preview
+						if err != nil {
+							s.lastError = err.Error()
+							a.say("cloud", err.Error())
+						}
+					})
+				}()
+			}
+		})
+		if p := s.restorePreview; p != nil {
+			desc := fmt.Sprintf("%s · %d 首收藏 · %d 张歌单 · 完整性正常", filepath.Base(p.Path), p.Likes, p.Playlists)
+			k.row("待恢复快照", desc, func() {
+				k.confirm("confirm-restore", "先备份并恢复", s.busy, func() {
+					target := p.Path
+					s.busy = true
+					gen := s.gen
+					go func() {
+						_, err := restoreLocalBackup(dir, target, true)
+						a.post(func() {
+							if gen != a.privateCloud.gen {
+								return
+							}
+							s.busy = false
+							s.restorePreview = nil
+							if err != nil {
+								a.say("cloud", err.Error())
+								return
+							}
+							a.say("cloud", "已从备份恢复，正在重载曲库")
+							a.changeLibrary(libraryCommand{kind: "reload_all"})
+						})
+					}()
+				})
+			})
+		}
 	})
 
-	if s.mode == 0 {
-		return
-	}
-	dir, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
+	if s.mode == 0 || dirErr != nil {
 		return
 	}
 	button := func(key, label, desc, action string, fn func()) {
@@ -130,18 +238,33 @@ func (a *app) cloudSettings(k *settingsKit) {
 		})
 	}
 	// A worker builds the next immutable view. While busy no other action
-	// or mode switch may overwrite the result.
-	run := func(job func(*privateCloudState) error) {
+	// or mode switch may overwrite the result; stale replies drop via gen.
+	run := func(job func(context.Context, *privateCloudState) error) {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		s.cancel = cancel
+		gen := s.gen
 		next := *s
 		s.busy = true
 		go func() {
-			err := job(&next)
+			err := job(ctx, &next)
+			cancel()
 			a.post(func() {
+				if gen != a.privateCloud.gen {
+					return
+				}
 				s.busy = false
+				s.cancel = nil
 				if err != nil {
+					s.lastError = err.Error()
 					a.say("cloud", "操作失败，请检查地址、授权或目录权限")
 					return
 				}
+				next.busy = false
+				next.cancel = nil
+				next.lastError = ""
 				*s = next
 			})
 		}()
@@ -156,8 +279,14 @@ func (a *app) cloudSettings(k *settingsKit) {
 			k.stateRow("监听地址", status, func() {})
 			if srv == nil {
 				button("start", "本机服务", "仅监听本机。跨设备需另行配置 HTTPS 反向代理", "创建并启动", func() {
-					run(func(n *privateCloudState) error {
-						host, err := cloud.Start(filepath.Join(dir, "private-cloud"), "127.0.0.1:19763", os.Getenv("CLOUDY_MUSIC_PUBLIC_BASE"))
+					run(func(_ context.Context, n *privateCloudState) error {
+						host, err := cloud.StartWithOptions(cloud.Options{
+							Dir:        filepath.Join(dir, "private-cloud"),
+							Addr:       "127.0.0.1:19763",
+							Base:       os.Getenv("CLOUDY_MUSIC_PUBLIC_BASE"),
+							BackupKeep: 7,
+							EnableLogs: true,
+						})
 						if err != nil {
 							return err
 						}
@@ -168,10 +297,12 @@ func (a *app) cloudSettings(k *settingsKit) {
 				return
 			}
 			button("stop", "本机服务", "停止后保留已授权设备和音乐库", "停止", func() {
-				run(func(n *privateCloudState) error { srv.Close(); *n = privateCloudState{mode: 2}; return nil })
+				s.cancelPending()
+				srv.Close()
+				*s = privateCloudState{mode: 2, gen: s.gen}
 			})
 			button("pair", "授权新设备", "二维码和邀请链接仅可用一次，五分钟内有效。重新生成将使上次邀请失效", "生成配对码", func() {
-				run(func(n *privateCloudState) error {
+				run(func(_ context.Context, n *privateCloudState) error {
 					link, err := srv.Invite()
 					if err != nil {
 						return err
@@ -182,6 +313,9 @@ func (a *app) cloudSettings(k *settingsKit) {
 				})
 			})
 			if code := s.code; code != nil {
+				if isLoopbackBase(s.invite) {
+					k.rowOf(settingRow{label: "回环邀请仅限同机", desc: "当前地址为本机回环，其他设备无法直连；跨设备请配置 HTTPS 反向代理后重设入口地址", warn: true, keep: true}, func() {})
+				}
 				k.block("配对二维码", func() {
 					ui.Row(k.context()).Center().Padding(10).Children(func() {
 						ui.Box(k.context()).Size(200, 200).Radius(14).Background(white).Draw(func(p *ui.Painter, r ui.Rect) { drawQR(p, r, code, 14) })
@@ -194,12 +328,12 @@ func (a *app) cloudSettings(k *settingsKit) {
 				})
 			}
 			button("devices", "授权设备", "刷新设备列表，可按设备指纹撤销授权", "刷新列表", func() {
-				run(func(n *privateCloudState) error { list, err := srv.Devices(); n.devices = list; return err })
+				run(func(_ context.Context, n *privateCloudState) error { list, err := srv.Devices(); n.devices = list; return err })
 			})
 			for _, hash := range s.devices {
-				k.row("设备 "+hash[:12], "撤销后该设备需重新配对", func() {
+				k.row("设备 "+hash[:min(12, len(hash))], "撤销后该设备需重新配对", func() {
 					k.confirm("revoke"+hash, "撤销授权", s.busy, func() {
-						run(func(n *privateCloudState) error {
+						run(func(_ context.Context, n *privateCloudState) error {
 							if err := srv.Revoke(hash); err != nil {
 								return err
 							}
@@ -212,7 +346,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 			}
 			button("package-dir", "分发音源包", "放入以包标识命名的签名文件，仅授权设备能下载", "打开目录", func() { go mygo.Shell.OpenPath(srv.PackageDir()) })
 			button("server-backup", "云端数据", "生成包含授权记录与变更历史的服务器快照", "备份", func() {
-				run(func(n *privateCloudState) error {
+				run(func(_ context.Context, n *privateCloudState) error {
 					path, err := srv.Backup()
 					if err == nil {
 						a.post(func() { mygo.Shell.ShowItemInFolder(path) })
@@ -224,46 +358,76 @@ func (a *app) cloudSettings(k *settingsKit) {
 	}
 	if s.mode == 1 || s.server != nil {
 		k.group("收藏与歌单", func() {
-			saved := filepath.Join(dir, "cloud-device.json")
 			if s.device.Token == "" {
 				if srv := s.server; srv != nil {
 					button("self", "此电脑", "为当前电脑创建一份独立授权", "授权本机", func() {
-						run(func(n *privateCloudState) error {
+						run(func(ctx context.Context, n *privateCloudState) error {
 							link, err := srv.Invite()
 							if err != nil {
 								return err
 							}
 							n.invite = ""
 							n.code = nil
-							return n.pair(saved, link)
+							return n.pair(ctx, dir, link)
 						})
 					})
 				} else {
-					button("paste", "配对设备", "从剪贴板读取受信任服务器的一次性邀请链接", "粘贴邀请并配对", func() {
+					button("paste", "配对设备", "从剪贴板读取可信 HTTPS 根地址或同机回环的一次性邀请链接", "粘贴邀请并配对", func() {
 						b, err := mygo.Clipboard.ReadFormat(transfer.Text)
 						if err != nil {
 							a.say("cloud", "无法读取剪贴板")
 							return
 						}
-						run(func(n *privateCloudState) error { return n.pair(saved, string(b)) })
+						run(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, string(b)) })
 					})
 				}
-				button("load", "已有授权", "仅从本机读取上次配对的设备凭据", "读取授权", func() {
-					run(func(n *privateCloudState) error {
-						b, err := os.ReadFile(saved)
+				button("load", "已有授权", "从 Windows 系统凭据保护读取上次配对的设备凭据（支持旧文件迁移）", "读取授权", func() {
+					run(func(ctx context.Context, n *privateCloudState) error {
+						d, ok, err := loadProtectedDevice(dir)
 						if err != nil {
 							return err
 						}
-						return json.Unmarshal(b, &n.device)
+						if !ok {
+							return errors.New("未找到已保存的设备凭据")
+						}
+						n.device = d
+						if summary, pErr := previewCloudCtx(ctx, d); pErr == nil {
+							n.summary = summary
+						}
+						return nil
 					})
 				})
 				return
 			}
 			k.stateRow("已授权服务器", s.device.Base, func() {})
 			k.stateRow("本地内容", fmt.Sprintf("%d 首收藏 · %d 张歌单", len(a.library.likes.Tracks), len(a.library.lists)), func() {})
+			if s.summary != "" {
+				k.stateRow("云端内容", s.summary, func() {})
+			}
+			lastText := "尚未同步"
+			if !s.lastSuccess.IsZero() {
+				lastText = s.lastSuccess.Format("2006-01-02 15:04:05")
+			}
+			k.stateRow("上次成功", lastText, func() {})
+			k.stateRow("待提交更改", fmt.Sprintf("%d 项", s.pendingOps), func() {})
+			if s.lastError != "" {
+				k.rowOf(settingRow{label: "同步提示", desc: s.lastError, warn: true, keep: true}, func() {
+					if k.button("retry-sync", "重试", nil, s.busy, false).Clicked() {
+						a.startLibrarySync(dir, false)
+					}
+				})
+			}
+			k.row("自动同步", "默认关闭；开启后在修改收藏、歌单或联网恢复时合并同步", func() {
+				k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
+					if !a.settings.CloudAutoSync && s.autoSyncTimer != nil {
+						s.autoSyncTimer.Stop()
+						s.autoSyncTimer = nil
+					}
+				})
+			})
 			button("packages", "私人音源包", "仅下载你选择的包。搜索和播放由本机直连音源", "获取列表", func() {
-				run(func(n *privateCloudState) error {
-					ids, err := n.device.Packages(context.Background())
+				run(func(ctx context.Context, n *privateCloudState) error {
+					ids, err := n.device.Packages(ctx)
 					n.packages = ids
 					if err == nil && len(ids) == 0 {
 						a.post(func() { a.say("cloud", "服务器没有可用音源包") })
@@ -279,9 +443,13 @@ func (a *app) cloudSettings(k *settingsKit) {
 					}
 					device := s.device
 					s.busy = true
+					gen := s.gen
 					go func() {
 						p, err := device.Package(context.Background(), id)
 						a.post(func() {
+							if gen != a.privateCloud.gen {
+								return
+							}
 							s.busy = false
 							if err != nil || manualConflict(a.sources.config, p.Source) || a.sources.packs.conflict(p.Source, p.ID) {
 								a.say("cloud", "包校验失败或音源冲突")
@@ -295,45 +463,305 @@ func (a *app) cloudSettings(k *settingsKit) {
 				})
 			}
 			button("preview", "云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
-				run(func(n *privateCloudState) error {
-					summary, err := previewCloud(n.device)
+				run(func(ctx context.Context, n *privateCloudState) error {
+					summary, err := previewCloudCtx(ctx, n.device)
 					n.summary = summary
 					return err
 				})
 			})
-			if s.summary != "" {
-				k.stateRow("上次预览", s.summary, func() {})
+			syncLabel, syncAction := "合并收藏和歌单", "立即同步"
+			if s.pendingBind {
+				syncLabel, syncAction = "首次绑定预览", "先备份并确认绑定"
 			}
-			button("sync", "合并收藏和歌单", "先备份，再同步音乐库元数据。音频文件不上传", "立即同步", func() {
-				if a.library.commands == nil {
-					return
-				}
-				s.busy = true
-				go func() {
-					_, err := backupLibrary(dir)
-					a.post(func() {
-						if err != nil {
-							s.busy = false
-							a.say("cloud", "无法备份，已取消同步")
-							return
-						}
-						select {
-						case <-a.library.done:
-							s.busy = false
-						case a.library.commands <- libraryCommand{kind: "sync", device: s.device}:
-						default:
-							s.busy = false
-							a.say("cloud", "音乐库正忙")
-						}
+			button("sync", syncLabel, "先备份，再同步音乐库元数据。音频文件不上传", syncAction, func() {
+				a.startLibrarySync(dir, false)
+			})
+			if s.libraryMismatch {
+				k.row("切换云端库", "本地已绑定另一云端库；先备份当前库，再绑定当前服务器", func() {
+					k.confirm("switch-cloud-lib", "备份并切换库", s.busy, func() {
+						a.startLibrarySync(dir, true)
 					})
-				}()
+				})
+			}
+			button("disconnect", "断开设备授权", "取消当前连接并移除本机受保护凭据", "断开", func() {
+				s.cancelPending()
+				clearProtectedDevice(dir)
+				mode, srv := s.mode, s.server
+				*s = privateCloudState{mode: mode, gen: s.gen, server: srv}
+				a.say("cloud", "已断开当前设备授权")
 			})
 		})
+
+		if len(s.conflictCopies) > 0 {
+			k.group("删除冲突恢复副本", func() {
+				for _, cp := range s.conflictCopies {
+					copyItem := cp
+					desc := fmt.Sprintf("%d 首歌曲 · %s", len(copyItem.Tracks), copyItem.Reason)
+					k.row(copyItem.Name, desc, func() {
+						k.menu("conflict-"+copyItem.ID, "处理冲突副本", "保留中", []string{"恢复为新歌单", "忽略副本"}, func(i int) {
+							if i == 0 {
+								a.changeLibrary(libraryCommand{kind: "restore_conflict", conflictID: copyItem.ID})
+							} else {
+								a.changeLibrary(libraryCommand{kind: "dismiss_conflict", conflictID: copyItem.ID})
+							}
+						})
+					})
+				}
+			})
+		}
+
+		if s.device.Token != "" {
+			k.group("可选同步范围", func() {
+				k.row("同步播放历史", "默认关闭；仅传曲目标识，不传本地路径", func() {
+					k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, nil)
+				})
+				k.row("同步播放进度", "默认关闭；仅在暂停、切歌、退出时合并，由接收端确认续播", func() {
+					k.toggle("cloud-sync-progress", "同步播放进度", &a.settings.CloudSyncProgress, s.busy, nil)
+				})
+				k.row("同步播放队列", "默认关闭；不传输音频文件和临时播放链接", func() {
+					k.toggle("cloud-sync-queue", "同步播放队列", &a.settings.CloudSyncQueue, s.busy, nil)
+				})
+				k.row("同步歌词偏移", "默认关闭；按稳定曲目身份保存偏移毫秒数", func() {
+					k.toggle("cloud-sync-lyric-offset", "同步歌词偏移", &a.settings.CloudSyncLyricOffset, s.busy, nil)
+				})
+				if r := s.pendingResume; r != nil {
+					desc := fmt.Sprintf("%s · %s", r.Song.Title, clock(time.Duration(r.PositionMS)*time.Millisecond))
+					button("confirm-resume", "另一台设备的播放进度", desc, "确认续播", func() {
+						a.confirmRemoteResume(*r)
+						s.pendingResume = nil
+					})
+				}
+			})
+		}
 	}
 }
 
+func (a *app) startLibrarySync(dir string, switchLib bool) {
+	s := &a.privateCloud
+	if a.library.commands == nil || s.device.Token == "" || s.busy {
+		return
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	s.cancel = cancel
+	s.busy = true
+	gen := s.gen
+	dev := s.device
+	kind := "sync"
+	if switchLib {
+		kind = "switch_library"
+	}
+	go func() {
+		_, err := backupLibrary(dir)
+		a.post(func() {
+			if gen != a.privateCloud.gen {
+				cancel()
+				return
+			}
+			if err != nil {
+				cancel()
+				s.cancel = nil
+				s.busy = false
+				a.say("cloud", "无法备份，已取消同步")
+				return
+			}
+			select {
+			case <-a.library.done:
+				cancel()
+				s.cancel = nil
+				s.busy = false
+			case a.library.commands <- libraryCommand{kind: kind, device: dev, ctx: ctx, cloudGen: gen}:
+			default:
+				cancel()
+				s.cancel = nil
+				s.busy = false
+				a.say("cloud", "音乐库正忙")
+			}
+		})
+	}()
+}
+
+func (a *app) triggerAutoSyncDebounced() {
+	s := &a.privateCloud
+	if !a.settings.CloudAutoSync || s.device.Token == "" || s.pendingBind || s.libraryMismatch {
+		return
+	}
+	if s.busy {
+		s.autoSyncQueued = true
+		return
+	}
+	if s.autoSyncTimer != nil {
+		s.autoSyncTimer.Stop()
+	}
+	gen := s.gen
+	s.autoSyncTimer = time.AfterFunc(1500*time.Millisecond, func() {
+		a.post(func() {
+			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || s.device.Token == "" {
+				return
+			}
+			if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+				a.startLibrarySync(dir, false)
+			}
+		})
+	})
+}
+
+func (a *app) scheduleAutoSyncRetry(syncErr error) {
+	s := &a.privateCloud
+	if !a.settings.CloudAutoSync || s.device.Token == "" || errors.Is(syncErr, cloud.ErrUnauthorized) || s.libraryMismatch {
+		return
+	}
+	if s.autoSyncFailures >= 5 {
+		return
+	}
+	delays := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+	delay := delays[min(s.autoSyncFailures, len(delays)-1)]
+	s.autoSyncFailures++
+	gen := s.gen
+	if s.autoSyncTimer != nil {
+		s.autoSyncTimer.Stop()
+	}
+	s.autoSyncTimer = time.AfterFunc(delay, func() {
+		a.post(func() {
+			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || s.device.Token == "" {
+				return
+			}
+			if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+				a.startLibrarySync(dir, false)
+			}
+		})
+	})
+}
+
+func (a *app) syncCloudExtras(pushProgressOnly bool) {
+	s := &a.privateCloud
+	if s.device.Token == "" {
+		return
+	}
+	if !a.settings.CloudSyncHistory && !a.settings.CloudSyncProgress && !a.settings.CloudSyncQueue && !a.settings.CloudSyncLyricOffset {
+		return
+	}
+	var items []cloud.ExtraItem
+	now := time.Now().Unix()
+	if a.settings.CloudSyncProgress {
+		if cur := a.pl.Current(); cur != nil {
+			if song, ok := buildSafeExtraSong(*cur); ok {
+				p := cloud.ProgressExtra{
+					Song:       song,
+					PositionMS: a.pl.Position().Milliseconds(),
+					UpdatedAt:  now,
+				}
+				if raw, err := json.Marshal(p); err == nil {
+					items = append(items, cloud.ExtraItem{Kind: "progress", UpdatedAt: now, Payload: raw})
+				}
+			}
+		}
+	}
+	if !pushProgressOnly {
+		if a.settings.CloudSyncHistory {
+			var songs []cloud.Song
+			for _, tr := range a.localRecent() {
+				if sg, ok := buildSafeExtraSong(tr); ok {
+					songs = append(songs, sg)
+					if len(songs) >= 100 {
+						break
+					}
+				}
+			}
+			if raw, err := json.Marshal(cloud.HistoryExtra{Songs: songs, UpdatedAt: now}); err == nil {
+				items = append(items, cloud.ExtraItem{Kind: "history", UpdatedAt: now, Payload: raw})
+			}
+		}
+		if a.settings.CloudSyncQueue {
+			var songs []cloud.Song
+			for _, tr := range a.pl.Queue() {
+				if sg, ok := buildSafeExtraSong(tr); ok {
+					songs = append(songs, sg)
+					if len(songs) >= 500 {
+						break
+					}
+				}
+			}
+			queueAt := -1
+			if sess, ok := a.pl.Session(); ok {
+				queueAt = sess.At
+			}
+			if raw, err := json.Marshal(cloud.QueueExtra{Songs: songs, Index: queueAt, PositionMS: a.pl.Position().Milliseconds(), UpdatedAt: now}); err == nil {
+				items = append(items, cloud.ExtraItem{Kind: "queue", UpdatedAt: now, Payload: raw})
+			}
+		}
+		if a.settings.CloudSyncLyricOffset && len(a.settings.LyricShift) > 0 {
+			offsets := make(map[string]int)
+			for _, tr := range append(slices.Clone(a.localLikes()), a.localRecent()...) {
+				if off, ok := a.settings.LyricShift[tr.ID]; ok && off != 0 {
+					if sg, ok := buildSafeExtraSong(tr); ok {
+						offsets[sg.Source+"\x00"+sg.Key] = off
+					}
+				}
+			}
+			if len(offsets) > 0 {
+				if raw, err := json.Marshal(cloud.LyricOffsetExtra{Offsets: offsets, UpdatedAt: now}); err == nil {
+					items = append(items, cloud.ExtraItem{Kind: "lyric_offset", UpdatedAt: now, Payload: raw})
+				}
+			}
+		}
+	}
+	dev, after, gen := s.device, s.extrasAfter, s.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := exchangeCloudExtras(ctx, dev, after, items)
+		if err != nil || !res.Supported {
+			return
+		}
+		a.post(func() {
+			if gen != a.privateCloud.gen {
+				return
+			}
+			a.privateCloud.extrasAfter = res.After
+			if a.settings.CloudSyncProgress && res.Progress != nil {
+				cur := a.pl.Current()
+				if cur == nil || cur.SourceID != res.Progress.Song.Source || cur.SourceKey != res.Progress.Song.Key {
+					a.privateCloud.pendingResume = res.Progress
+				}
+			}
+		})
+	}()
+}
+
+func (a *app) confirmRemoteResume(p cloud.ProgressExtra) {
+	tr := model.Track{
+		ID:        int64(len(p.Song.Key)) + 1,
+		Name:      p.Song.Title,
+		Duration:  p.Song.Duration,
+		SourceID:  p.Song.Source,
+		SourceKey: p.Song.Key,
+		Album:     model.Album{Name: p.Song.Album},
+		Artists:   []model.Artist{{Name: p.Song.Artist}},
+	}
+	for _, list := range append([][]model.Track{a.localLikes(), a.localRecent(), a.lib.tracks, a.downloadTracks()}, a.catalog.tracks) {
+		for _, cand := range list {
+			if cand.SourceID == p.Song.Source && cand.SourceKey == p.Song.Key {
+				tr = cand
+				break
+			}
+		}
+	}
+	a.pl.PlayNow(tr)
+	if p.PositionMS > 0 {
+		a.pl.Seek(time.Duration(p.PositionMS) * time.Millisecond)
+	}
+	a.say("cloud", "已按确认位置续播")
+}
+
 func previewCloud(device cloud.Device) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	return previewCloudCtx(context.Background(), device)
+}
+
+func previewCloudCtx(parent context.Context, device cloud.Device) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	r := replica{Lists: map[string]*sharedList{"likes": {}}}
 	for {
@@ -358,18 +786,18 @@ func previewCloud(device cloud.Device) (string, error) {
 	return fmt.Sprintf("%d 首收藏 · %d 张歌单", len(r.Lists["likes"].Songs), count), nil
 }
 
-func (s *privateCloudState) pair(path, link string) error {
-	d, err := cloud.Pair(context.Background(), link)
+func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
+	d, err := cloud.Pair(ctx, link)
 	if err != nil {
 		return err
 	}
-	b, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	if err = writeFileAtomic(path, b, 0600); err != nil {
+	if err := saveProtectedDevice(dir, d); err != nil {
 		return err
 	}
 	s.device = d
+	s.pendingBind = true
+	if summary, err := previewCloudCtx(ctx, d); err == nil {
+		s.summary = summary
+	}
 	return nil
 }

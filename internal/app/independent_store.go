@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -34,14 +35,28 @@ CREATE TABLE IF NOT EXISTS entries (
   UNIQUE(playlist, track_key)
 );
 CREATE INDEX IF NOT EXISTS playlist_order ON entries(playlist, seq);
+CREATE TABLE IF NOT EXISTS conflict_copies (
+  id TEXT PRIMARY KEY,
+  list_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  tracks BLOB NOT NULL
+);
 INSERT OR IGNORE INTO playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放');`
 
 type libraryCommand struct {
-	device privatecloud.Device
-	kind   string
-	id     int64
-	name   string
-	tracks []model.Track
+	device       privatecloud.Device
+	ctx          context.Context
+	kind         string
+	id           int64
+	name         string
+	tracks       []model.Track
+	conflictID   string
+	cloudGen     int
+	relinkTarget model.Track
+	pendingOut   int
+	conflictsOut []conflictCopy
 }
 
 // libraryRows returns all lists at startup, or just the changed list on a
@@ -99,7 +114,30 @@ func libraryRows(tx *sql.Tx, id int64) ([]model.Playlist, error) {
 // when the main thread hasn't yet seen the first update.
 func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	if c.kind == "sync" {
-		return syncLibrary(db, c.device)
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return syncLibraryCtx(ctx, db, c.device)
+	}
+	if c.kind == "switch_library" {
+		if err := resetReplicaState(db); err != nil {
+			return nil, err
+		}
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return syncLibraryCtx(ctx, db, c.device)
+	}
+	if c.kind == "restore_conflict" {
+		return restoreConflictCopyTx(db, c.conflictID)
+	}
+	if c.kind == "dismiss_conflict" {
+		if _, err := db.Exec("DELETE FROM conflict_copies WHERE id=?", c.conflictID); err != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -108,6 +146,9 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	defer tx.Rollback()
 	id := c.id
 	if c.kind == "load" {
+		return libraryRows(tx, 0)
+	}
+	if c.kind == "reload_all" {
 		return libraryRows(tx, 0)
 	}
 	if c.kind == "create" {
@@ -125,6 +166,68 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		_, err = tx.Exec("UPDATE playlists SET name=? WHERE id=? AND id>0", c.name, id)
 	case "delete":
 		_, err = tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", id)
+	case "reorder":
+		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", id); err != nil {
+			return nil, err
+		}
+		order := slices.Clone(c.tracks)
+		if id < 0 {
+			slices.Reverse(order)
+		}
+		for i := range order {
+			t := order[i]
+			b, err := json.Marshal(persistentTrack(t))
+			if err != nil {
+				return nil, err
+			}
+			if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, historyKey(&t), b); err != nil {
+				return nil, err
+			}
+		}
+	case "relink":
+		if len(c.tracks) == 1 {
+			oldTrack := c.tracks[0]
+			newTrack := persistentTrack(c.relinkTarget)
+			b, mErr := json.Marshal(newTrack)
+			if mErr != nil {
+				return nil, mErr
+			}
+			rows, qErr := tx.Query("SELECT seq,playlist,track FROM entries")
+			if qErr != nil {
+				return nil, qErr
+			}
+			type rowEdit struct {
+				seq      int64
+				playlist int64
+			}
+			var edits []rowEdit
+			for rows.Next() {
+				var seq, pid int64
+				var raw []byte
+				if sErr := rows.Scan(&seq, &pid, &raw); sErr != nil {
+					rows.Close()
+					return nil, sErr
+				}
+				var cur model.Track
+				if json.Unmarshal(raw, &cur) == nil && cur.SameRecording(&oldTrack) {
+					edits = append(edits, rowEdit{seq: seq, playlist: pid})
+				}
+			}
+			rows.Close()
+			newKey := historyKey(&newTrack)
+			for _, ed := range edits {
+				var dup int
+				if tx.QueryRow("SELECT 1 FROM entries WHERE playlist=? AND track_key=? AND seq<>?", ed.playlist, newKey, ed.seq).Scan(&dup) == nil {
+					_, err = tx.Exec("DELETE FROM entries WHERE seq=?", ed.seq)
+				} else {
+					_, err = tx.Exec("UPDATE entries SET track_key=?, track=? WHERE seq=?", newKey, b, ed.seq)
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
+			id = 0
+		}
 	case "like", "play", "remove", "add", "create":
 		for i := range c.tracks {
 			t := c.tracks[i]
@@ -203,6 +306,10 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 	}
 	for c := range commands {
 		lists, err := transactLibrary(db, c)
+		c.pendingOut = pendingSyncCount(db)
+		if copies, cErr := listConflictCopies(db); cErr == nil {
+			c.conflictsOut = copies
+		}
 		deliver(c, lists, err)
 		if c.kind == "load" && err != nil {
 			return

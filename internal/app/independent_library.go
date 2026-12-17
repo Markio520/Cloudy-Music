@@ -5,6 +5,8 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -38,33 +40,72 @@ func (a *app) startLibrary(path string, post func(func())) {
 	l.commands <- libraryCommand{kind: "load"}
 	go runLibrary(path, l.commands, l.done, func(c libraryCommand, lists []model.Playlist, err error) {
 		post(func() {
-			if c.kind == "sync" {
+			a.privateCloud.pendingOps = c.pendingOut
+			a.privateCloud.conflictCopies = c.conflictsOut
+			if c.kind == "sync" || c.kind == "switch_library" {
+				if c.cloudGen != 0 && c.cloudGen != a.privateCloud.gen {
+					return
+				}
 				a.privateCloud.busy = false
+				a.privateCloud.cancel = nil
 				if err != nil {
 					var blocked *syncBlockedError
 					if errors.As(err, &blocked) {
 						a.library.lists = nil
 						c.kind = "load"
+						a.privateCloud.lastSuccess = time.Now()
+						a.privateCloud.lastError = blocked.Error()
+						a.privateCloud.libraryMismatch = false
+						a.privateCloud.pendingBind = false
+						a.privateCloud.autoSyncFailures = 0
 						a.say("cloud", blocked.Error())
 						a.applyLibraryWrite(c, lists)
 						return
 					}
+					a.privateCloud.lastError = err.Error()
+					a.privateCloud.libraryMismatch = strings.Contains(err.Error(), "本地曲库与云端不匹配")
 					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
+					a.scheduleAutoSyncRetry(err)
 					return
 				}
 				a.library.lists = nil
 				c.kind = "load"
+				a.privateCloud.lastSuccess = time.Now()
+				a.privateCloud.lastError = ""
+				a.privateCloud.libraryMismatch = false
+				a.privateCloud.pendingBind = false
+				a.privateCloud.autoSyncFailures = 0
 				a.say("cloud", "收藏和歌单已同步")
+				a.syncCloudExtras(false)
 			}
 			if err != nil {
-				if c.kind == "load" {
+				if c.kind == "load" || c.kind == "reload_all" {
 					a.say("library", "无法读取本地音乐库")
 				} else {
 					a.say("library", "本地音乐库保存失败，请检查磁盘空间和权限")
 				}
 				return
 			}
+			if c.kind == "restore_conflict" {
+				a.library.lists = nil
+				c.kind = "load"
+				a.say("cloud", "已恢复冲突副本为新歌单")
+			} else if c.kind == "dismiss_conflict" {
+				a.say("cloud", "已清理冲突副本")
+				return
+			} else if c.kind == "relink" {
+				a.library.lists = nil
+				c.kind = "load"
+				a.say("library", "已重新关联歌曲来源")
+			} else if c.kind == "reload_all" {
+				a.library.lists = nil
+				c.kind = "load"
+			}
 			a.applyLibraryWrite(c, lists)
+			switch c.kind {
+			case "like", "create", "rename", "delete", "add", "remove", "reorder":
+				a.triggerAutoSyncDebounced()
+			}
 		})
 	})
 }

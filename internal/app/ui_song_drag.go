@@ -112,6 +112,7 @@ func (a *app) dropSongs(pl *model.Playlist) {
 	}
 	if reorderTracks(pl, d.ids, before) {
 		a.plView.matched = false
+		a.changeLibrary(libraryCommand{kind: "reorder", id: pl.ID, tracks: slices.Clone(pl.Tracks)})
 		a.redraw()
 	}
 }
