@@ -71,6 +71,17 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 		}
 		k.addRow("source-add", "添加音源…", func() { s.edit(-1, false) })
+		k.row("私人曲库", "连接自己的服务器，凭据由本机环境提供，添加后默认停用", func() {
+			protocols := customsource.LibraryProtocols()
+			k.menu("library-kind", "添加私人曲库", "选择协议", protocols, func(i int) {
+				if s.saving {
+					return
+				}
+				s.edit(-1, false)
+				s.draft.Type = strings.ToLower(protocols[i])
+				s.draft.Enabled = false
+			})
+		})
 		if len(cfg.Sources) > 0 {
 			status := fmt.Sprintf("已启用 %d 个", enabled)
 			if !cfg.Enabled {
@@ -267,9 +278,13 @@ func (a *app) sourceDialog(c *ui.Context) {
 			return
 		}
 		closeDialog := func() { s.open = false }
+		library := customsource.LibraryName(s.draft.Type)
 		title := "编辑音源"
 		if s.index < 0 {
 			title = "添加音源"
+		}
+		if library != "" {
+			title += " · " + library
 		}
 		if s.removing {
 			title = "删除音源？"
@@ -282,8 +297,16 @@ func (a *app) sourceDialog(c *ui.Context) {
 				ui.Text(c, s.draft.Name).Margin(0, 28).FontSize(14).FontWeight(600).SingleLine()
 			} else {
 				dialogHeader(c, ink, title, "填写曲库服务的接口地址。支持 HTTPS 和本机 HTTP。", closeDialog)
-				ui.Scroll(c.Key("source-fields")).Height(min(198, max(h-226, 96))).Padding(4, 28).Gap(10).Children(func() {
+				height := float32(198)
+				if library != "" {
+					height = 100
+				}
+				ui.Scroll(c.Key("source-fields")).Height(min(height, max(h-226, 96))).Padding(4, 28).Gap(10).Children(func() {
 					a.sourceField(c, ink, 0, "名称", "音源名称", "我的曲库", &s.draft.Name)
+					if library != "" {
+						a.sourceField(c, ink, 1, "服务地址", "曲库地址", "https://music.example/", &s.draft.Endpoint)
+						return
+					}
 					a.sourceField(c, ink, 1, "解析接口", "解析地址", "https://music.example/resolve", &s.draft.Endpoint)
 					a.sourceField(c, ink, 2, "搜索接口", "搜索地址", "选填，默认使用同一服务的 /search", &s.draft.SearchEndpoint)
 					a.sourceField(c, ink, 3, "健康检查", "检测地址", "选填，默认直接测试解析地址", &s.draft.HealthEndpoint)
@@ -292,7 +315,10 @@ func (a *app) sourceDialog(c *ui.Context) {
 			if !s.removing || s.message != "" {
 				text, color := s.message, ink.muted
 				if text == "" {
-					text = "仅接受 FLAC 或 WAV，最低 16 位 / 44.1 kHz"
+					text = "播放按音质偏好筛选，下载仅保存无损原文件。"
+					if library != "" {
+						text = "凭据从本机 CLOUDY_MUSIC_SOURCE_CREDENTIALS 读取，按协议和地址匹配。请勿在地址中填写密码。"
+					}
 				}
 				if s.failed {
 					color = dangerColor

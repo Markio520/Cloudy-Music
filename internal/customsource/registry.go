@@ -48,8 +48,12 @@ type ArtistProvider interface {
 type factory func(SourceConfig) (Source, error)
 
 var adapters = map[string]factory{
-	"http":   func(c SourceConfig) (Source, error) { return newHTTPSource(c) },
-	"mapped": newMapped,
+	"http":      func(c SourceConfig) (Source, error) { return newHTTPSource(c) },
+	"mapped":    newMapped,
+	"webdav":    newPrivateSource,
+	"jellyfin":  newPrivateSource,
+	"navidrome": newPrivateSource,
+	"openlist":  newPrivateSource,
 }
 
 func registeredSource(c SourceConfig) (Source, error) {

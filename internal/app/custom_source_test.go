@@ -300,3 +300,37 @@ func TestCustomSourceEmptyRestart(t *testing.T) {
 		}
 	}
 }
+
+// Creating a private library must not enable requests or save credentials with the source.
+func TestPrivateLibraryEditor(t *testing.T) {
+	a, tt, posts := sourceTester(t, "", 1100, 830)
+	t.Setenv("CLOUDY_MUSIC_SOURCE_CREDENTIALS", "[]")
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+	}
+	click("添加私人曲库")
+	click("WebDAV")
+	click("音源名称")
+	tt.Type("自建音乐库")
+	click("曲库地址")
+	tt.Type("https://example.invalid/dav/")
+	click("测试连接")
+	for a.sources.cancel != nil {
+		wait(t, posts, "test library")()
+	}
+	if !a.sources.failed {
+		t.Fatal("no credentials")
+	}
+	settle(tt)
+	saveFixFrame(t, tt, "library-failure.png")
+	click("保存")
+	wait(t, posts, "save library")()
+	cfg, err := readSources(a.sources.path)
+	if err != nil || len(cfg.Sources) != 1 || cfg.Sources[0].Type != "webdav" || cfg.Sources[0].Enabled || a.pl.CustomSources.Load() != nil {
+		t.Fatal("library published without opt-in")
+	}
+}
