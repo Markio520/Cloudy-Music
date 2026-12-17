@@ -572,7 +572,32 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 		if l == nil {
 			return false
 		}
-		return l.Deleted || b.Kind == "add" && songIndex(l.Songs, cloud.Song{Source: b.Source, Key: b.Key}) >= 0
+		if l.Deleted {
+			return true
+		}
+		if b.Kind != "add" {
+			return false
+		}
+		if songIndex(l.Songs, cloud.Song{Source: b.Source, Key: b.Key}) >= 0 {
+			return true
+		}
+		// The server snapshot carries only one source identity. A local
+		// track whose candidate list knows the blocked identity as the same
+		// recording was satisfied by that valid alias and must clear too.
+		if pl := byLocal[l.Local]; pl != nil {
+			for i := range pl.Tracks {
+				keys := trackSongKeys(pl.Tracks[i])
+				if !slices.Contains(keys, songKeyString(cloud.Song{Source: b.Source, Key: b.Key})) {
+					continue
+				}
+				for _, s := range l.Songs {
+					if slices.Contains(keys, songKeyString(s)) {
+						return true
+					}
+				}
+			}
+		}
+		return false
 	})
 	if err = saveReplica(tx, r); err != nil {
 		return nil, err
