@@ -309,10 +309,15 @@ func TestRepairGroup2SilentAutoPullReceivesPeerChange(t *testing.T) {
 		fn()
 	}
 
+	loaded := make(chan struct{}, 1)
 	gotTrack := make(chan bool, 1)
 	b.startLibrary(filepath.Join(dirB, "library.sqlite"), func(fn func()) {
 		mu.Lock()
 		fn()
+		select {
+		case loaded <- struct{}{}:
+		default:
+		}
 		found := false
 		for _, tr := range b.localLikes() {
 			if tr.SourceKey == "from-A-auto" {
@@ -332,6 +337,11 @@ func TestRepairGroup2SilentAutoPullReceivesPeerChange(t *testing.T) {
 		b.flushLibrary()
 	}()
 
+	select {
+	case <-loaded:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial library load timed out")
+	}
 	b.scheduleAutoSyncPoll()
 	select {
 	case <-gotTrack:

@@ -645,6 +645,9 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 				s.cancel = nil
 				s.busy = false
 				a.say("cloud", "无法备份，已取消同步")
+				if a.settings.CloudAutoSync && a.privateCloud.canUpload() {
+					a.scheduleAutoSyncPoll()
+				}
 				return
 			}
 			select {

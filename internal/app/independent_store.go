@@ -447,9 +447,10 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			exErr := executeSyncPlan(ctx, plan)
 			syncDoneCh <- asyncSyncDone{cmd: c, plan: plan, err: exErr}
 		}()
-		// Allow fast local exchanges to preserve strict gesture order while
-		// ensuring slow or stalled networks never block subsequent local writes.
-		timer := time.NewTimer(25 * time.Millisecond)
+		// Allow fast local exchanges (even under heavy CPU contention) to preserve
+		// strict gesture order while ensuring slow or stalled networks never block
+		// subsequent local writes.
+		timer := time.NewTimer(200 * time.Millisecond)
 		select {
 		case res := <-syncDoneCh:
 			timer.Stop()
