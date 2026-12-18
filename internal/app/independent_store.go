@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -446,6 +447,15 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			exErr := executeSyncPlan(ctx, plan)
 			syncDoneCh <- asyncSyncDone{cmd: c, plan: plan, err: exErr}
 		}()
+		// Allow fast local exchanges to preserve strict gesture order while
+		// ensuring slow or stalled networks never block subsequent local writes.
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case res := <-syncDoneCh:
+			timer.Stop()
+			finishSync(res)
+		case <-timer.C:
+		}
 	}
 
 	cmdCh := commands
