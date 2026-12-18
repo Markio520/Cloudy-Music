@@ -57,6 +57,74 @@ func GlobalID(source, key string) int64 {
 func normalized(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(s))), " ")
 }
+
+// sameArtists reports whether both credit the same performers: the same names
+// in any order, each folded as a name is. One name fewer, one name more or a
+// different name is a different recording's credit, and stays apart.
+func sameArtists(a, b []string) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	folded := func(names []string) ([]string, bool) {
+		out := make([]string, 0, len(names))
+		for _, name := range names {
+			f := normalized(name)
+			if f == "" {
+				return nil, false
+			}
+			out = append(out, f)
+		}
+		slices.Sort(out)
+		return out, true
+	}
+	left, ok := folded(a)
+	if !ok {
+		return false
+	}
+	right, ok := folded(b)
+	if !ok {
+		return false
+	}
+	return slices.Equal(left, right)
+}
+
+// withinSlack reports whether two durations are as close as one recording
+// reported by two catalogues gets: the two seconds search.go has always used.
+func withinSlack(a, b int64) bool {
+	d := a - b
+	return d >= -2000 && d <= 2000
+}
+
+// recordingDurationFits reports whether b's duration fits the recording a
+// names: within the slack of a's own duration, or of any candidate the group
+// already holds. A side that did not say is no judgement, as before.
+//
+// The candidates are what makes this right: a group keeps the duration of the
+// first source that named the recording, and a second source may report it a
+// few hundred milliseconds longer. Judging that second source by the group's
+// duration alone would reject a candidate the two-second rule accepts.
+func recordingDurationFits(a *Track, b Track) bool {
+	if b.DurationMS <= 0 {
+		return true
+	}
+	if a.DurationMS <= 0 && len(a.Candidates) == 0 {
+		return true
+	}
+	if a.DurationMS > 0 && withinSlack(a.DurationMS, b.DurationMS) {
+		return true
+	}
+	for _, c := range a.Candidates {
+		if c.DurationMS <= 0 {
+			// This member never said how long it plays: nothing to judge by.
+			return true
+		}
+		if withinSlack(c.DurationMS, b.DurationMS) {
+			return true
+		}
+	}
+	return false
+}
+
 func matching(a, b Track) bool {
 	if a.SourceID == b.SourceID {
 		return false
@@ -64,14 +132,11 @@ func matching(a, b Track) bool {
 	if len(a.Artists) == 0 || len(b.Artists) == 0 {
 		return false
 	}
-	if a.DurationMS > 0 && b.DurationMS > 0 {
-		d := a.DurationMS - b.DurationMS
-		if d < -2000 || d > 2000 {
-			return false
-		}
+	if !recordingDurationFits(&a, b) {
+		return false
 	}
 	return normalized(a.Title) == normalized(b.Title) &&
-		normalized(a.Artists[0]) != "" && normalized(strings.Join(a.Artists, "\x00")) == normalized(strings.Join(b.Artists, "\x00")) &&
+		sameArtists(a.Artists, b.Artists) &&
 		(a.Album == "" || b.Album == "" || normalized(a.Album) == normalized(b.Album))
 }
 
@@ -106,7 +171,11 @@ func (m *Manager) merge(replies [][]Track) []Track {
 				continue
 			}
 			seen[ref] = true
-			c := Candidate{t.SourceID, t.Key, t.Codec, t.Bitrate, t.Downloadable, t.Attribution}
+			// Each candidate keeps its own source's duration: the aggregate's
+			// duration is the first source's, and judging another source by it
+			// would reject a take the two-second rule accepts.
+			c := Candidate{SourceID: t.SourceID, Key: t.Key, Codec: t.Codec, Bitrate: t.Bitrate,
+				Downloadable: t.Downloadable, Attribution: t.Attribution, DurationMS: t.DurationMS}
 			t.Candidates = []Candidate{c}
 			t.ID = GlobalID(t.SourceID, t.Key)
 			if t.CoverURL != "" {

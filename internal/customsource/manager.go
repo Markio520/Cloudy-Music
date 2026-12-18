@@ -375,7 +375,11 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			m.recordSuccess(src.ID(), epoch)
 			for _, tr := range tracks {
 				tr.SourceID = src.ID()
-				if tr.Preview || tr.Key == "" || tr.DurationMS <= 0 || base.DurationMS <= 0 || !matching(base, tr) || sctx.Err() != nil {
+				// Whether a duration can be judged is matching's call: it
+				// compares only when both sides said, as the acceptance rules
+				// do. Rejecting a source that did not report one here would
+				// drop a candidate the same recording rules accept.
+				if tr.Preview || tr.Key == "" || !matching(base, tr) || sctx.Err() != nil {
 					continue
 				}
 				ch <- found{src: src, track: tr}
