@@ -18,6 +18,8 @@ type fmState struct {
 	queue       []model.Track
 	index       int
 	seen        map[string]bool
+	active      bool
+	playerQueue []model.Track
 	exhausted   bool
 	searching   bool
 	gen         int
@@ -25,6 +27,36 @@ type fmState struct {
 	lastLibRev  int
 	lastSrcRev  int
 	lastDislike int
+}
+
+func (a *app) fmPlayQueueFromIndex() {
+	if a.fm.index < 0 || a.fm.index >= len(a.fm.queue) {
+		return
+	}
+	tracks := slices.Clone(a.fm.queue[a.fm.index:])
+	a.fm.active = true
+	a.fm.playerQueue = slices.Clone(tracks)
+	a.playList(tracks, false)
+}
+
+func (a *app) fmPlayerFollowing() bool {
+	if !a.fm.active || len(a.fm.playerQueue) == 0 {
+		return false
+	}
+	pq := a.pl.Queue()
+	if len(pq) != len(a.fm.playerQueue) {
+		a.fm.active = false
+		a.fm.playerQueue = nil
+		return false
+	}
+	for i := range pq {
+		if !pq[i].SameRecording(&a.fm.playerQueue[i]) {
+			a.fm.active = false
+			a.fm.playerQueue = nil
+			return false
+		}
+	}
+	return true
 }
 
 func (a *app) fmMarkSeen(t model.Track) {
@@ -66,7 +98,7 @@ func (a *app) fmCandidates(seedOffset int) []model.Track {
 
 func (a *app) fmSyncWithPlayer() {
 	f := &a.fm
-	if f.exhausted || len(f.queue) == 0 {
+	if f.exhausted || len(f.queue) == 0 || !a.fmPlayerFollowing() {
 		return
 	}
 	cur := a.pl.Current()
@@ -205,12 +237,14 @@ func (a *app) fmPlayCurrent() {
 	if cur == nil {
 		return
 	}
-	if playing := a.pl.Current(); playing != nil && playing.SameRecording(cur) {
-		a.pl.TogglePlay()
-		return
+	if a.fmPlayerFollowing() {
+		if playing := a.pl.Current(); playing != nil && playing.SameRecording(cur) {
+			a.pl.TogglePlay()
+			return
+		}
 	}
 	a.fmMarkSeen(*cur)
-	a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
+	a.fmPlayQueueFromIndex()
 }
 
 func (a *app) fmNext() {
@@ -225,7 +259,7 @@ func (a *app) fmNext() {
 		a.fmEnsure()
 	}
 	if next := a.fmCurrent(); next != nil {
-		a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
+		a.fmPlayQueueFromIndex()
 	}
 }
 
@@ -249,7 +283,7 @@ func (a *app) fmDislikeCurrent() {
 	a.fm.lastDislike = -1
 	a.fmEnsure()
 	if next := a.fmCurrent(); next != nil {
-		a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
+		a.fmPlayQueueFromIndex()
 	}
 }
 
@@ -274,12 +308,14 @@ func (a *app) fmLessArtistCurrent() {
 	a.fm.lastLibRev = -1
 	a.fmEnsure()
 	if next := a.fmCurrent(); next != nil {
-		a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
+		a.fmPlayQueueFromIndex()
 	}
 }
 
 func (a *app) fmResetSession() {
 	a.fm.seen = make(map[string]bool)
+	a.fm.active = false
+	a.fm.playerQueue = nil
 	a.fm.exhausted = false
 	a.fm.gen++
 	a.fm.lastLibRev = -1
