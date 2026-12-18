@@ -272,6 +272,7 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 				}
 				s := m.sources[i]
 				sub, stop := context.WithTimeout(all, m.deadline(s))
+				epoch := m.beginHealth(s.ID())
 				err := m.waitSearch(sub, s)
 				var tracks []Track
 				if err == nil {
@@ -282,7 +283,7 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 				}
 				stop()
 				if err == nil {
-					m.record(s.ID(), nil)
+					m.recordSuccess(s.ID(), epoch)
 				} else if !parentCanceled(ctx) {
 					m.record(s.ID(), err)
 				}

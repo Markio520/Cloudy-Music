@@ -47,6 +47,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 		ms            int64
 		err           error
 		recordFailure bool
+		epoch         uint64
 	}
 	const parallel = 4
 	checked := map[ref]int64{}
@@ -112,6 +113,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 					s := sources[c.SourceID]
 					attempt, stop := context.WithTimeout(all, min(m.deadline(s), 6*time.Second))
 					defer stop()
+					epoch := m.beginHealth(c.SourceID)
 					q := m.candidateQuery(t, c, false)
 					r, err := s.Resolve(attempt, q)
 					m.applyQuality(&r, r.SourceName)
@@ -139,7 +141,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 						}
 						ms = 0
 					}
-					done <- result{id, ms, err, recordFailure}
+					done <- result{id, ms, err, recordFailure, epoch}
 				}()
 				if len(busy) >= parallel {
 					break
@@ -162,7 +164,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 			delete(busy, r.source)
 			if r.ms > 0 {
 				checked[r.ref] = r.ms
-				m.record(r.source, nil)
+				m.recordSuccess(r.source, r.epoch)
 				publish()
 			} else if r.recordFailure && !parentCanceled(ctx) {
 				m.record(r.source, r.err)

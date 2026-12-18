@@ -107,3 +107,43 @@ func TestBadAudioDoesNotCoolSource(t *testing.T) {
 		t.Fatalf("good song blocked after bad audio: %v opened=%v", err, opened)
 	}
 }
+
+// A late success from a request started before a newer 429 must not clear
+// the newer cooldown (Codex round 2).
+func TestLateSuccessDoesNotClearNewerCooldown(t *testing.T) {
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	src := searchFixture{recordingSource{"s", func(context.Context, Track) (Result, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return Result{}, nil
+		}
+		return Result{}, &statusError{Code: 429, RetryAfter: time.Hour}
+	}}, nil}
+	m := Manager{sources: []Source{src}, timeout: time.Second, total: 3 * time.Second, backoffBase: time.Minute}
+	open := func(context.Context, Result) error { return nil }
+	done := make(chan error, 1)
+	go func() {
+		done <- m.Try(t.Context(), Track{SourceID: "s", Key: "1", Title: "One", Artists: []string{"A"}, PinnedSource: "s"}, open)
+	}()
+	<-entered
+	if err := m.Try(t.Context(), Track{SourceID: "s", Key: "2", Title: "One", Artists: []string{"A"}, PinnedSource: "s"}, open); err == nil {
+		t.Fatal("429 request unexpectedly succeeded")
+	}
+	if m.available("s") {
+		t.Fatal("429 did not cool source")
+	}
+	close(release)
+	<-done
+	if m.available("s") {
+		t.Fatal("late success cleared newer 429 cooldown")
+	}
+	if err := m.Try(t.Context(), Track{SourceID: "s", Key: "3", Title: "One", Artists: []string{"A"}, PinnedSource: "s"}, open); err == nil {
+		t.Fatal("third request should be blocked while cooling")
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("cooling source issued %d resolves, want 2", calls.Load())
+	}
+}

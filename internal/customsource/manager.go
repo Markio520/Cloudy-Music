@@ -53,13 +53,14 @@ func (m *Manager) Check(ctx context.Context, report func(string, error)) error {
 			continue
 		}
 		attempt, cancel := context.WithTimeout(ctx, m.deadline(source))
+		epoch := m.beginHealth(source.ID())
 		err := source.Check(attempt)
 		if attempt.Err() != nil {
 			err = attempt.Err()
 		}
 		cancel()
 		if err == nil {
-			m.record(source.ID(), nil)
+			m.recordSuccess(source.ID(), epoch)
 		} else if !parentCanceled(ctx) {
 			m.record(source.ID(), err)
 		}
@@ -160,6 +161,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		}
 		q := m.candidateQuery(track, c, download)
 		attempt, cancel := context.WithTimeout(all, m.deadline(source))
+		epoch := m.beginHealth(source.ID())
 		r, err := source.Resolve(attempt, q)
 		m.applyQuality(&r, source.Name())
 		openFailed := false
@@ -176,7 +178,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 				openFailed = true
 			} else {
 				cancel()
-				m.record(source.ID(), nil)
+				m.recordSuccess(source.ID(), epoch)
 				if m.logf != nil {
 					m.logf("[customsource] source=%d opened", i+1)
 				}
@@ -325,6 +327,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			}
 			sctx, cancel := context.WithTimeout(ctx, min(m.deadline(src), 6*time.Second))
 			defer cancel()
+			epoch := m.beginHealth(src.ID())
 			if err := m.waitSearch(sctx, src); err != nil {
 				if !parentCanceled(ctx) {
 					m.record(src.ID(), err)
@@ -338,7 +341,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 				}
 				return
 			}
-			m.record(src.ID(), nil)
+			m.recordSuccess(src.ID(), epoch)
 			for _, tr := range tracks {
 				tr.SourceID = src.ID()
 				if tr.Preview || tr.Key == "" || tr.DurationMS <= 0 || base.DurationMS <= 0 || !matching(base, tr) || sctx.Err() != nil {
@@ -364,6 +367,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			q.DurationMS = f.track.DurationMS
 		}
 		attempt, cancel := context.WithTimeout(ctx, m.deadline(f.src))
+		epoch := m.beginHealth(f.src.ID())
 		r, err := f.src.Resolve(attempt, q)
 		m.applyQuality(&r, f.src.Name())
 		if err == nil && r.Preview {
@@ -372,7 +376,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 		if err == nil && attempt.Err() == nil {
 			if open(attempt, r) == nil {
 				cancel()
-				m.record(f.src.ID(), nil)
+				m.recordSuccess(f.src.ID(), epoch)
 				return nil
 			}
 			err = errors.New("audio validation failed")

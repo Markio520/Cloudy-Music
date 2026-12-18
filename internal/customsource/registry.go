@@ -122,6 +122,7 @@ func (m *Manager) deadline(s Source) time.Duration {
 
 type health struct {
 	failures    int
+	epoch       uint64
 	until, next time.Time
 }
 
@@ -166,6 +167,7 @@ func (m *Manager) record(id string, err error) {
 		h.until = time.Time{}
 	} else {
 		h.failures++
+		h.epoch++
 		var se *statusError
 		immediate := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &se) && (se.Code == 429 || se.Code >= 500)
 		attempt := h.failures - healthFailureThreshold + 1
@@ -173,9 +175,36 @@ func (m *Manager) record(id string, err error) {
 			attempt = h.failures
 		}
 		if attempt >= 1 {
-			h.until = time.Now().Add(m.failureDelay(attempt, err))
+			next := time.Now().Add(m.failureDelay(attempt, err))
+			if next.After(h.until) {
+				h.until = next
+			}
 		}
 	}
+	m.health[id] = h
+}
+
+// beginHealth snapshots the source's failure generation before a request.
+// A late success may only clear the health record if no newer failure was
+// recorded while the request was in flight.
+func (m *Manager) beginHealth(id string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.health[id].epoch
+}
+
+func (m *Manager) recordSuccess(id string, epoch uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.health[id]
+	if h.epoch != epoch {
+		return
+	}
+	if m.health == nil {
+		m.health = map[string]health{}
+	}
+	h.failures = 0
+	h.until = time.Time{}
 	m.health[id] = h
 }
 
