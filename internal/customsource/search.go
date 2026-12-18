@@ -271,6 +271,12 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 					return
 				}
 				s := m.sources[i]
+				if !m.available(s.ID()) {
+					// The source may have been cooled while this request was
+					// queued; report it as unavailable without hitting upstream.
+					ch <- reply{i, nil, errors.New("sources temporarily unavailable")}
+					continue
+				}
 				sub, stop := context.WithTimeout(all, m.deadline(s))
 				epoch := m.beginHealth(s.ID())
 				err := m.waitSearch(sub, s)

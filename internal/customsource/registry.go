@@ -224,6 +224,7 @@ func sourceFailure(err error) bool {
 	}
 	switch err.Error() {
 	case "audio validation failed",
+		"download save failed",
 		"preview unavailable",
 		"duration mismatch",
 		"missing or invalid same-origin audio URL",

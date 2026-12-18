@@ -19,6 +19,7 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 	t.Candidates = nil
 	all, stop := context.WithTimeout(ctx, m.total)
 	defer stop()
+	cooling := false
 	for _, s := range m.sources {
 		if !supports(s, CapSearch|CapDownload|CapResolve) {
 			continue
@@ -30,10 +31,23 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 			if !c.Downloadable || c.SourceID != s.ID() || c.Key == "" {
 				continue
 			}
+			if !m.available(s.ID()) {
+				// Refreshing consent is still an upstream request; respect the
+				// source's cooldown instead of hitting a rate-limited service.
+				cooling = true
+				break
+			}
 			sub, cancel := context.WithTimeout(all, m.deadline(s))
-			if m.waitSearch(sub, s) == nil {
-				hits, err := s.Search(sub, t.Title)
-				if err == nil && sub.Err() == nil {
+			epoch := m.beginHealth(s.ID())
+			err := m.waitSearch(sub, s)
+			if err == nil && m.available(s.ID()) {
+				var hits []Track
+				hits, err = s.Search(sub, t.Title)
+				if err == nil && sub.Err() != nil {
+					err = sub.Err()
+				}
+				if err == nil {
+					m.recordSuccess(s.ID(), epoch)
 					for _, tr := range hits {
 						if tr.Key == "" && tr.ID > 0 {
 							tr.Key = strconv.FormatInt(tr.ID, 10)
@@ -46,11 +60,17 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 					}
 				}
 			}
+			if err != nil && !parentCanceled(ctx) && sourceFailure(err) {
+				m.record(s.ID(), err)
+			}
 			cancel()
 			break
 		}
 	}
 	if len(t.Candidates) == 0 {
+		if cooling && ctx.Err() == nil {
+			return Track{}, errors.New("sources temporarily unavailable")
+		}
 		return Track{}, errors.New("catalogue no longer permits download")
 	}
 	return t, ctx.Err()

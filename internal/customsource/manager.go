@@ -152,11 +152,21 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 	for _, choice := range choices[:direct] {
 		i, c := choice.i, choice.c
 		source := m.sources[i]
-		tried[source.ID()] = true
+		id := source.ID()
+		// A repeated entry for the same source in one call keeps its retry
+		// semantics; an externally recorded cooldown is still honoured.
+		repeated := tried[id]
+		tried[id] = true
 		if all.Err() != nil {
 			break
 		}
-		if blocked[source.ID()] {
+		if blocked[id] {
+			continue
+		}
+		if !repeated && !m.available(id) {
+			// Another request may have cooled this source after the candidate
+			// list was built; do not touch the upstream while it is cooling.
+			coolingSkipped = true
 			continue
 		}
 		q := m.candidateQuery(track, c, download)
@@ -174,7 +184,13 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		if err == nil && attempt.Err() == nil {
 			// Errors from the stream may include its signed URL.
 			if open(attempt, r) != nil {
-				err = errors.New("audio validation failed")
+				if download {
+					// A failed save is local to this download: it must not
+					// cool the source for other songs.
+					err = errors.New("download save failed")
+				} else {
+					err = errors.New("audio validation failed")
+				}
 				openFailed = true
 			} else {
 				cancel()
@@ -189,7 +205,10 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			err = attempt.Err()
 		}
 		cancel()
-		if !download && !parentCanceled(ctx) && (!openFailed || errors.Is(err, context.DeadlineExceeded)) && sourceFailure(err) {
+		// Downloads honour the same upstream cooldown as playback for resolve
+		// rejections, timeouts and transport errors. A local save failure is
+		// never a source failure.
+		if !parentCanceled(ctx) && sourceFailure(err) && (!openFailed || !download && errors.Is(err, context.DeadlineExceeded)) {
 			m.record(source.ID(), err)
 		}
 		var se *statusError
@@ -226,6 +245,9 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		return all.Err()
 	}
 	if last == nil {
+		if coolingSkipped {
+			return errors.New("sources temporarily unavailable")
+		}
 		last = errors.New("no matching source enabled")
 	}
 	return last
@@ -325,6 +347,11 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			case <-ctx.Done():
 				return
 			}
+			if !m.available(src.ID()) {
+				// The source may have been cooled while this worker waited
+				// for a slot; never issue an upstream request during cooldown.
+				return
+			}
 			sctx, cancel := context.WithTimeout(ctx, min(m.deadline(src), 6*time.Second))
 			defer cancel()
 			epoch := m.beginHealth(src.ID())
@@ -361,6 +388,10 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 	for f := range ch {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if !m.available(f.src.ID()) {
+			last = errors.New("sources temporarily unavailable")
+			continue
 		}
 		q := m.candidateQuery(base, Candidate{Key: f.track.Key, Codec: f.track.Codec, Bitrate: f.track.Bitrate, Attribution: f.track.Attribution}, false)
 		if q.DurationMS == 0 {
