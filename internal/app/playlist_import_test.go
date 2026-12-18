@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -153,8 +154,11 @@ func TestPlaylistMatchStatusesAndNoFirstPick(t *testing.T) {
 	next()
 
 	queries := map[string]int{}
+	var queriesMu sync.Mutex
 	a.playlistImport.search = func(ctx context.Context, q string) ([]customsource.Track, error) {
+		queriesMu.Lock()
 		queries[q]++
+		queriesMu.Unlock()
 		switch {
 		case strings.Contains(q, "晴天"):
 			return []customsource.Track{playlistImportTestHit("a", "1", "晴天", []string{"周杰伦"}, "叶惠美", 269000)}, nil
@@ -251,9 +255,12 @@ func TestPlaylistMatchRetryUnresolvedOnly(t *testing.T) {
 	next()
 	var calls int32
 	seen := map[string]bool{}
+	var seenMu sync.Mutex
 	a.playlistImport.search = func(ctx context.Context, q string) ([]customsource.Track, error) {
 		atomic.AddInt32(&calls, 1)
+		seenMu.Lock()
 		seen[q] = true
+		seenMu.Unlock()
 		return nil, nil
 	}
 	a.playlistImportBeginMatch(playlistImportRematchable(a.playlistImport.rows))
