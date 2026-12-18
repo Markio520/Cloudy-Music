@@ -16,12 +16,17 @@ import (
 // librarySchemaVersion 是持久化音乐库身份方案的版本，存放在 SQLite 的
 // PRAGMA user_version 中。版本 2 把 track_key 从 "id/program" 数字改为稳定
 // 来源身份（sourceId + key）；版本 3 清理旧 entries.track 里遗留的临时
-// 封面签名（Album.PicURL）。
-const librarySchemaVersion = 3
+// 封面签名（Album.PicURL）。版本 4 把 entries 的 UNIQUE(playlist, track_key)
+// 换成 imported 列 + 部分唯一索引（普通歌单仍去重，导入歌单的重复条目不再
+// 被静默丢弃），并新增 playlist_import* 三张表。
+const librarySchemaVersion = 4
 
 // libraryMigrationHook 是包内测试用的失败注入钩子：封面清理事务每改完一行
 // 就调用一次，返回错误即回滚整个事务。正常运行时为 nil。
 var libraryMigrationHook func() error
+
+// libraryImportMigrationHook 是版本 4 的 entries 表重建钩子的测试注入点。
+var libraryImportMigrationHook func() error
 
 // libraryMigrationBackup 正常实现是 VACUUM INTO。测试可替换它来验证备份
 // 失败时不会开始事务。
@@ -36,7 +41,7 @@ func libraryVersion(db *sql.DB) (int, error) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return 0, err
 	}
-	if version != 0 && version != 2 && version != librarySchemaVersion {
+	if version != 0 && version != 2 && version != 3 && version != librarySchemaVersion {
 		return 0, fmt.Errorf("不支持的本地音乐库版本 %d", version)
 	}
 	return version, nil
@@ -60,10 +65,27 @@ func migrateLibrary(db *sql.DB, path string) (string, error) {
 		return "", err
 	}
 	if entries == 0 {
+		if version < librarySchemaVersion {
+			tx, err := db.Begin()
+			if err != nil {
+				return "", err
+			}
+			defer tx.Rollback()
+			if err := migratePlaylistImportSchema(tx); err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", librarySchemaVersion)); err != nil {
+				return "", err
+			}
+			if err := tx.Commit(); err != nil {
+				return "", err
+			}
+			return "", nil
+		}
 		_, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", librarySchemaVersion))
 		return "", err
 	}
-	backup := path + ".pre-v3-backup-" + time.Now().Format("20060102-150405.000000000") + ".sqlite"
+	backup := path + ".pre-v4-backup-" + time.Now().Format("20060102-150405.000000000") + ".sqlite"
 	if err := libraryMigrationBackup(db, backup); err != nil {
 		return "", fmt.Errorf("备份本地音乐库失败: %w", err)
 	}
@@ -80,6 +102,9 @@ func migrateLibrary(db *sql.DB, path string) (string, error) {
 	if err := clearLegacyCoverSignatures(tx); err != nil {
 		return backup, err
 	}
+	if err := migratePlaylistImportSchema(tx); err != nil {
+		return backup, err
+	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", librarySchemaVersion)); err != nil {
 		return backup, err
 	}
@@ -87,6 +112,64 @@ func migrateLibrary(db *sql.DB, path string) (string, error) {
 		return backup, err
 	}
 	return backup, nil
+}
+
+// migratePlaylistImportSchema 是版本 4 的迁移：entries 重建为带 imported 列
+// 的新表，去掉整表的 UNIQUE(playlist, track_key) 约束，换成只约束普通歌单
+// （imported=0）的部分唯一索引。导入的重复条目 imported=1，可以按原序保留。
+func migratePlaylistImportSchema(tx *sql.Tx) error {
+	has, err := tableHasColumn(tx, "entries", "imported")
+	if err != nil {
+		return err
+	}
+	if !has {
+		steps := []string{
+			`CREATE TABLE entries_v4 (
+				seq INTEGER PRIMARY KEY,
+				playlist INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+				track_key TEXT NOT NULL,
+				track BLOB NOT NULL,
+				imported INTEGER NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO entries_v4(seq,playlist,track_key,track) SELECT seq,playlist,track_key,track FROM entries`,
+			`DROP TABLE entries`,
+			`ALTER TABLE entries_v4 RENAME TO entries`,
+			`CREATE INDEX IF NOT EXISTS playlist_order ON entries(playlist, seq)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS entries_unique ON entries(playlist, track_key) WHERE imported = 0`,
+		}
+		for _, s := range steps {
+			if _, err := tx.Exec(s); err != nil {
+				return err
+			}
+			if libraryImportMigrationHook != nil {
+				if err := libraryImportMigrationHook(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // migrateIdentityKeys 把版本 0 的旧 track_key（id/program 数字）改成

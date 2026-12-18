@@ -44,6 +44,45 @@ CREATE TABLE IF NOT EXISTS conflict_copies (
   reason TEXT NOT NULL,
   tracks BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS playlist_import (
+  playlist INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  origin_id TEXT NOT NULL DEFAULT '',
+  imported_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS playlist_import_entries (
+  playlist INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL,
+  entry_seq INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  artists TEXT NOT NULL DEFAULT '',
+  album TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  source_id TEXT NOT NULL DEFAULT '',
+  source_key TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'unmatched',
+  locked INTEGER NOT NULL DEFAULT 0,
+  chosen_source_id TEXT NOT NULL DEFAULT '',
+  chosen_source_key TEXT NOT NULL DEFAULT '',
+  playable INTEGER NOT NULL DEFAULT 0,
+  manual INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (playlist, pos)
+);
+CREATE TABLE IF NOT EXISTS playlist_import_candidates (
+  playlist INTEGER NOT NULL,
+  pos INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  source_id TEXT NOT NULL,
+  source_key TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  artists TEXT NOT NULL DEFAULT '',
+  album TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  playable INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (playlist, pos, idx)
+);
 INSERT OR IGNORE INTO playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放');`
 
 type libraryCommand struct {
@@ -61,6 +100,7 @@ type libraryCommand struct {
 	restoreSHA   string
 	pendingOut   int
 	conflictsOut []conflictCopy
+	importCmd    *playlistImportCommand
 }
 
 // libraryRows returns all lists at startup, or just the changed list on a
@@ -163,6 +203,16 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	if c.kind == "reload_all" {
 		return libraryRows(tx, 0)
 	}
+	if c.kind == "playlist_import" {
+		lists, err := transactPlaylistImport(tx, c.importCmd)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return lists, nil
+	}
 	if c.kind == "create" {
 		r, err := tx.Exec("INSERT INTO playlists(name) VALUES(?)", c.name)
 		if err != nil {
@@ -182,6 +232,16 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", id); err != nil {
 			return nil, err
 		}
+		imported := 0
+		if yes, ierr := playlistImportIsImported(tx, id); ierr != nil {
+			return nil, ierr
+		} else if yes {
+			imported = 1
+		}
+		hasImported, herr := tableHasColumn(tx, "entries", "imported")
+		if herr != nil {
+			return nil, herr
+		}
 		order := slices.Clone(c.tracks)
 		if id < 0 {
 			slices.Reverse(order)
@@ -192,7 +252,12 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, historyKey(&t), b); err != nil {
+			if hasImported {
+				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", id, historyKey(&t), b, imported)
+			} else {
+				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, historyKey(&t), b)
+			}
+			if err != nil {
 				return nil, err
 			}
 		}

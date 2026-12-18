@@ -176,7 +176,7 @@ func TestRound2FinalDuplicateCoverFieldsSafe(t *testing.T) {
 		if _, err := db.Exec("INSERT INTO entries(seq,playlist,track_key,track) VALUES(1,?,'src:4:demo:4',?)", likedCollection, raw); err != nil {
 			t.Fatal(err)
 		}
-		cover2bSetVersion(t, db, 3)
+		cover2bSetVersion(t, db, librarySchemaVersion) // 当前版本：无脏数据时 migrate 是空操作
 		snap, err := backupLibrary(filepath.Dir(path))
 		if err != nil {
 			t.Fatalf("public cover backup failed: %v", err)

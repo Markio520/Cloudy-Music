@@ -55,7 +55,10 @@ func (a *app) libraryNavigation(c *ui.Context) {
 		add := iconButton(c.Key("new-list"), iconPlus, 14, a.pal.muted, "新建歌单").Tooltip("新建歌单")
 		if add.Clicked() {
 			a.growFrom("local-playlist", add, 14)
-			a.createLocalPlaylist()
+			a.menuBelow(add, false, [][]menuAction{{
+				{label: "新建歌单…", icon: iconPlus, do: func() { a.createLocalPlaylist() }},
+				{label: "导入歌单…", icon: iconDownload, do: func() { a.openPlaylistImport() }},
+			}}, nil)
 		}
 	})
 	for _, pl := range a.localPlaylists() {

@@ -40,13 +40,14 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	sources     sourceSettings
-	bridge      bridgeState
-	fm          fmState
-	library     independentLibrary
-	offline     independentDownloadState
-	catalog     independentCatalog
-	savingCover bool // a cover fetch or save dialog is already in progress
+	sources        sourceSettings
+	bridge         bridgeState
+	fm             fmState
+	library        independentLibrary
+	offline        independentDownloadState
+	catalog        independentCatalog
+	playlistImport playlistImportState
+	savingCover    bool // a cover fetch or save dialog is already in progress
 
 	// automation is the socket tools on this computer operate the app
 	// through, always (automation_server.go).

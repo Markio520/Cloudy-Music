@@ -71,6 +71,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 				if c.kind == "switch_library" {
 					a.privateCloud.resetExtrasState()
+					a.playlistImportInvalidate()
 				}
 				a.library.lists = nil
 				c.kind = "load"
@@ -208,6 +209,22 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 				*prev = pl
 			} else {
 				l.lists = append([]model.Playlist{pl}, l.lists...)
+			}
+		}
+	}
+	if c.kind == "playlist_import" && c.importCmd != nil && c.importCmd.Out != nil {
+		out := c.importCmd.Out
+		switch c.importCmd.Op {
+		case "create":
+			a.playlistImportAfterConfirm(out)
+		case "read":
+			a.playlistImport.playlistID = out.Playlist
+			a.playlistImport.rows = out.Rows
+			a.playlistImport.candidates = out.Candidates
+		default:
+			if a.playlistImport.playlistID == out.Playlist {
+				a.playlistImport.rows = out.Rows
+				a.playlistImport.candidates = out.Candidates
 			}
 		}
 	}

@@ -45,6 +45,11 @@ func (a *app) setMenu() {
 				a.nowPlaying = false
 				a.createLocalPlaylist()
 			})},
+			{Label: "导入歌单…", Click: run(func() {
+				a.showMain()
+				a.nowPlaying = false
+				a.openPlaylistImport()
+			})},
 		}},
 		{Label: "编辑", Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleUndo, Label: "撤销"},

@@ -151,6 +151,7 @@ func (a *app) view(c *ui.Context) {
 	a.sourceDialog(c)
 	a.bridgeConfirmDialog(c)
 	a.libraryDialog(c)
+	a.playlistImportDialog(c)
 
 	a.globalGlassDialog(c)
 
@@ -166,7 +167,7 @@ func (a *app) view(c *ui.Context) {
 	a.paneToasts(c)
 	// A retained Handle may stay focused after its input is omitted. Check
 	// this build, after the page and foreground panels have bound their inputs.
-	editing := (a.sources.open || a.library.edit.open)
+	editing := (a.sources.open || a.library.edit.open || a.playlistImport.open)
 	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.settingsView.searchBox, a.wallState.find.box} {
 		if c.Focused(field) && c.Resolve(field).Valid() {
 			editing = true
@@ -309,14 +310,16 @@ func (g *pageGlass) to(art *artwork) {
 }
 
 func (a *app) shortcuts(c *ui.Context) {
-	if a.sources.open || a.library.edit.open {
+	if a.sources.open || a.library.edit.open || a.playlistImport.open {
 		c.OnShortcut(0, ui.KeyEscape, func() {
 			if a.sources.open {
 				if !a.sources.saving {
 					a.sources.open = false
 				}
-			} else {
+			} else if a.library.edit.open {
 				a.library.edit.open = false
+			} else {
+				a.playlistImport.open = false
 			}
 		})
 		return
