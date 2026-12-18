@@ -431,6 +431,7 @@ type settings struct {
 	BridgePath       string `json:"bridgePath,omitempty"`
 	BridgeSHA256     string `json:"bridgeSha256,omitempty"`
 	BridgeAutoPrompt bool   `json:"bridgeAutoPrompt,omitempty"`
+	BridgeAutoStart  bool   `json:"bridgeAutoStart,omitempty"`
 	BridgeLRCLIB     bool   `json:"bridgeLrclib,omitempty"`
 
 	// Local-only negative feedback for Daily Picks and Private FM.

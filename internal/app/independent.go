@@ -98,8 +98,12 @@ func (a *app) sourcesChanged() {
 	if a.route.page == pageSearch {
 		a.queryCatalog(a.route.query)
 	}
-	if a.settings.BridgeAutoPrompt && a.hasLoopbackBridgeSource() {
-		a.checkBridgeStatus()
+	if a.hasLoopbackBridgeSource() {
+		if a.settings.BridgeAutoStart && a.settings.BridgeSHA256 != "" {
+			a.maybeAutoStartBridge()
+		} else if a.settings.BridgeAutoPrompt {
+			a.checkBridgeStatus()
+		}
 	}
 }
 

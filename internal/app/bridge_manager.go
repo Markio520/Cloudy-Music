@@ -43,17 +43,18 @@ type bridgeProc struct {
 }
 
 type bridgeState struct {
-	proc       *bridgeProc
-	status     bridgeStatusKind
-	addr       string
-	version    string
-	protocol   string
-	detail     string
-	checking   bool
-	starting   bool
-	confirm    bool
-	pendingSHA string
-	gen        int
+	proc        *bridgeProc
+	status      bridgeStatusKind
+	addr        string
+	version     string
+	protocol    string
+	detail      string
+	checking    bool
+	starting    bool
+	confirm     bool
+	pendingPath string
+	pendingSHA  string
+	gen         int
 }
 
 func (b *bridgeState) ensureProc() *bridgeProc {
@@ -246,10 +247,14 @@ func (a *app) pickBridgeBinary() {
 				a.say("bridge", err.Error())
 				return
 			}
+			a.stopManagedBridge()
 			a.settings.BridgePath = path
-			a.settings.BridgeSHA256 = sum
+			a.settings.BridgeSHA256 = ""
+			a.settings.BridgeAutoStart = false
 			a.settings.save()
-			a.say("bridge", "已验证并记录桥接程序")
+			a.bridge.pendingPath = path
+			a.bridge.pendingSHA = sum
+			a.say("bridge", "已选择桥接程序，请核对完整指纹并确认启动以完成授权")
 			a.checkBridgeStatus()
 		})
 	}()
@@ -266,12 +271,42 @@ func (a *app) requestBridgeStart() {
 	}
 	sum, err := verifyBridgeBinary(a.settings.BridgePath)
 	if err != nil {
+		b.status, b.detail = bridgeError, err.Error()
 		a.say("bridge", err.Error())
 		return
 	}
+	b.pendingPath = a.settings.BridgePath
 	b.pendingSHA = sum
 	b.addr = a.bridgeTargetAddr()
 	b.confirm = true
+}
+
+// maybeAutoStartBridge starts the already-authorized bridge binary on demand
+// ONLY when BridgeAutoStart is enabled and the current binary's full SHA-256
+// matches the previously user-confirmed BridgeSHA256.
+func (a *app) maybeAutoStartBridge() {
+	b := &a.bridge
+	if b.starting || b.checking || !a.settings.BridgeAutoStart {
+		return
+	}
+	if a.settings.BridgePath == "" || a.settings.BridgeSHA256 == "" {
+		return
+	}
+	sum, err := verifyBridgeBinary(a.settings.BridgePath)
+	if err != nil {
+		b.status, b.detail = bridgeError, "桥接组件缺失或不可读，已取消自动启动"
+		a.say("bridge", b.detail)
+		return
+	}
+	if sum != a.settings.BridgeSHA256 {
+		b.status, b.detail = bridgeError, "桥接组件文件已变化，指纹不匹配，请重新核对并手动确认"
+		a.settings.BridgeAutoStart = false
+		a.settings.BridgeSHA256 = ""
+		a.settings.save()
+		a.say("bridge", b.detail)
+		return
+	}
+	a.launchVerifiedBridge(a.settings.BridgePath, sum)
 }
 
 func (a *app) startManagedBridgeConfirmed() {
@@ -281,14 +316,42 @@ func (a *app) startManagedBridgeConfirmed() {
 		return
 	}
 	binPath := a.settings.BridgePath
+	if binPath == "" || b.pendingPath == "" || binPath != b.pendingPath || b.pendingSHA == "" {
+		b.status, b.detail = bridgeError, "桥接程序路径已变更，请重新检查并确认完整指纹"
+		a.say("bridge", b.detail)
+		return
+	}
 	sum, err := verifyBridgeBinary(binPath)
 	if err != nil {
 		b.status, b.detail = bridgeError, err.Error()
 		a.say("bridge", err.Error())
 		return
 	}
+	if sum != b.pendingSHA {
+		b.status, b.detail = bridgeError, "桥接程序哈希与已确认指纹不一致，已拒绝启动"
+		a.settings.BridgeSHA256 = ""
+		a.settings.BridgeAutoStart = false
+		a.settings.save()
+		a.say("bridge", b.detail)
+		return
+	}
 	a.settings.BridgeSHA256 = sum
 	a.settings.save()
+	a.launchVerifiedBridge(binPath, sum)
+}
+
+func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
+	b := &a.bridge
+	if b.starting {
+		return
+	}
+	// Re-verify right before spawn so a file swap cannot slip past confirmation.
+	actualSHA, err := verifyBridgeBinary(binPath)
+	if err != nil || actualSHA != expectedSHA {
+		b.status, b.detail = bridgeError, "启动前指纹校验失败，已拒绝启动"
+		a.say("bridge", b.detail)
+		return
+	}
 
 	addr := a.bridgeTargetAddr()
 	lrclib := a.settings.BridgeLRCLIB
@@ -369,7 +432,8 @@ func (a *app) startManagedBridgeConfirmed() {
 		p.pid = pid
 		p.mu.Unlock()
 
-		for time.Now().Before(time.Now().Add(5 * time.Second)) {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
 			select {
 			case waitErr := <-exited:
 				p.mu.Lock()
@@ -521,6 +585,7 @@ func (a *app) bridgeRows(k *settingsKit) {
 					case 2:
 						a.stopManagedBridge()
 						s.BridgePath, s.BridgeSHA256 = "", ""
+						s.BridgeAutoStart = false
 						s.save()
 					}
 				})
@@ -530,11 +595,17 @@ func (a *app) bridgeRows(k *settingsKit) {
 			k.rowOf(settingRow{label: "端口冲突", desc: desc, warn: true, keep: true}, func() {})
 		}
 		if s.BridgePath != "" {
+			if s.BridgeSHA256 != "" {
+				k.stateRow("已授权 SHA-256", s.BridgeSHA256, func() {})
+			}
 			k.sub("辅助歌词匹配 (LRCLIB)", "仅在桥接启动时附带 -lrclib 参数，默认关闭", true, func() {
 				k.toggle("bridge-lrclib", "辅助歌词匹配", &s.BridgeLRCLIB, b.starting, nil)
 			})
 			k.sub("启用回环音源时自动检测", "开启后在启用 127.0.0.1 音源包时检测组件状态并提示", true, func() {
 				k.toggle("bridge-prompt", "启用回环音源时自动检测", &s.BridgeAutoPrompt, false, nil)
+			})
+			k.sub("已授权组件按需自动启动", "仅在二进制完整 SHA-256 与已确认指纹完全一致时自动启动，默认关闭", s.BridgeSHA256 != "", func() {
+				k.toggle("bridge-autostart", "已授权组件按需自动启动", &s.BridgeAutoStart, b.starting || s.BridgeSHA256 == "", nil)
 			})
 		}
 	})
@@ -553,10 +624,10 @@ func (a *app) bridgeConfirmDialog(c *ui.Context) {
 		panel.Children(func() {
 			dialogHeader(c, ink, "按需启动本机桥接组件？", "仅监听本机回环地址，退出 Cloudy 时将自动停止本次启动的实例。", func() { b.confirm = false })
 			ui.Column(c).Padding(4, 28).Gap(6).Children(func() {
-				ui.Text(c, "程序路径："+a.settings.BridgePath).FontSize(12.5).LineHeight(1.4)
+				ui.Text(c, "程序路径："+b.pendingPath).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "监听地址："+b.addr).FontSize(12.5).TextColor(ink.muted)
-				if len(b.pendingSHA) >= 16 {
-					ui.Text(c, "SHA-256："+b.pendingSHA[:32]+"…").FontSize(12).TextColor(ink.muted)
+				if b.pendingSHA != "" {
+					ui.Text(c, "完整 SHA-256："+b.pendingSHA).FontSize(11.5).Font("Cascadia Mono, Consolas, monospace").TextColor(ink.muted).LineHeight(1.4)
 				}
 			})
 			dialogFooter(c, func() {

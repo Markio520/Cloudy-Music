@@ -153,6 +153,32 @@ func isLoopbackBase(raw string) bool {
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
+func validateCloudPublicBase(raw string) (string, error) {
+	clean := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if clean == "" {
+		return "", nil
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Host == "" {
+		return "", errors.New("请输入有效的 HTTPS 根地址，例如 https://music.example.com")
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		if strings.EqualFold(u.Scheme, "http") && isLoopbackBase(clean) {
+			return clean, nil
+		}
+		return "", errors.New("跨设备入口仅允许使用可信 HTTPS 根地址 (https://...)")
+	}
+	return clean, nil
+}
+
+func (a *app) effectiveCloudPublicBase() (string, error) {
+	raw := strings.TrimSpace(a.settings.CloudPublicBase)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("CLOUDY_MUSIC_PUBLIC_BASE"))
+	}
+	return validateCloudPublicBase(raw)
+}
+
 func (a *app) cloudSettings(k *settingsKit) {
 	s := &a.privateCloud
 	dir, dirErr := mygo.App.Path(mygo.PathUserData)
@@ -298,12 +324,30 @@ func (a *app) cloudSettings(k *settingsKit) {
 			}
 			k.stateRow("监听地址", status, func() {})
 			if srv == nil {
+				k.row("外部 HTTPS 根地址", "跨设备配对时填写反向代理的可信 https:// 根地址；留空则仅限本机回环使用", func() {
+					box := ui.Row(k.context().Key("cloud-public-base")).Width(260).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover)
+					box.Children(func() {
+						in := ui.TextInputBase(k.context().Key("input"), &a.settings.CloudPublicBase).Grow(1).MinWidth(0).FontSize(12.5).
+							Font("Cascadia Mono, Consolas, monospace").Label("外部 HTTPS 根地址").Placeholder("https://music.example.com")
+						if in.Changed() {
+							a.changed()
+						}
+					})
+				})
+				if strings.TrimSpace(a.settings.CloudPublicBase) == "" && strings.TrimSpace(os.Getenv("CLOUDY_MUSIC_PUBLIC_BASE")) == "" {
+					k.rowOf(settingRow{label: "回环提示", desc: "当前未配置外部 HTTPS 地址，生成的邀请链接仅限本机回环使用", warn: true, keep: true}, func() {})
+				}
 				button("start", "本机服务", "仅监听本机。跨设备需另行配置 HTTPS 反向代理", "创建并启动", func() {
+					pubBase, baseErr := a.effectiveCloudPublicBase()
+					if baseErr != nil {
+						a.say("cloud", baseErr.Error())
+						return
+					}
 					run(func(_ context.Context, n *privateCloudState) error {
 						host, err := cloud.StartWithOptions(cloud.Options{
 							Dir:        filepath.Join(dir, "private-cloud"),
 							Addr:       "127.0.0.1:19763",
-							Base:       os.Getenv("CLOUDY_MUSIC_PUBLIC_BASE"),
+							Base:       pubBase,
 							BackupKeep: 7,
 							EnableLogs: true,
 						})

@@ -64,20 +64,64 @@ func (a *app) fmCandidates(seedOffset int) []model.Track {
 	return tracks
 }
 
+func (a *app) fmSyncWithPlayer() {
+	f := &a.fm
+	if f.exhausted || len(f.queue) == 0 {
+		return
+	}
+	cur := a.pl.Current()
+	if cur == nil {
+		return
+	}
+	if f.index >= 0 && f.index < len(f.queue) && f.queue[f.index].SameRecording(cur) {
+		return
+	}
+	for i := f.index + 1; i < len(f.queue); i++ {
+		if f.queue[i].SameRecording(cur) {
+			for j := f.index; j < i; j++ {
+				a.fmMarkSeen(f.queue[j])
+			}
+			f.index = i
+			return
+		}
+	}
+}
+
 func (a *app) fmEnsure() {
 	f := &a.fm
+	a.fmSyncWithPlayer()
 	dislikes := len(a.settings.DislikedTracks) + len(a.settings.DislikedArtists)
-	stale := f.lastLibRev != a.library.revision || f.lastSrcRev != a.sources.rev || f.lastDislike != dislikes
+	dislikeChanged := f.lastDislike != dislikes
+	stale := f.lastLibRev != a.library.revision || f.lastSrcRev != a.sources.rev || dislikeChanged
 	if f.queue == nil && !f.exhausted {
 		stale = true
 	}
 	if !stale && f.index < len(f.queue) {
 		return
 	}
+	// Preserve the currently displayed/playing FM track when only library/source
+	// metadata changed (e.g., user liked the current track) and it isn't disliked.
+	var keepCurrent *model.Track
+	if !dislikeChanged && f.index >= 0 && f.index < len(f.queue) {
+		cand := f.queue[f.index]
+		if !slices.Contains(a.settings.DislikedTracks, trackRecKey(&cand)) {
+			keepCurrent = &cand
+		}
+	}
 	f.lastLibRev = a.library.revision
 	f.lastSrcRev = a.sources.rev
 	f.lastDislike = dislikes
 	next := a.fmCandidates(f.gen)
+	if keepCurrent != nil {
+		filtered := make([]model.Track, 0, len(next)+1)
+		filtered = append(filtered, *keepCurrent)
+		for _, tr := range next {
+			if !tr.SameRecording(keepCurrent) {
+				filtered = append(filtered, tr)
+			}
+		}
+		next = filtered
+	}
 	f.queue = next
 	f.index = 0
 	f.exhausted = len(next) == 0
@@ -181,7 +225,6 @@ func (a *app) fmNext() {
 		a.fmEnsure()
 	}
 	if next := a.fmCurrent(); next != nil {
-		a.fmMarkSeen(*next)
 		a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
 	}
 }
@@ -202,7 +245,12 @@ func (a *app) fmDislikeCurrent() {
 	a.settings.save()
 	a.library.picks = localPicks{}
 	a.say("fm", "已跳过并减少此类推荐")
-	a.fmNext()
+	// Force re-rank excluding the disliked track; index 0 is already the next candidate.
+	a.fm.lastDislike = -1
+	a.fmEnsure()
+	if next := a.fmCurrent(); next != nil {
+		a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
+	}
 }
 
 func (a *app) fmLessArtistCurrent() {
@@ -219,9 +267,15 @@ func (a *app) fmLessArtistCurrent() {
 	}
 	a.settings.save()
 	a.library.picks = localPicks{}
-	a.fm.lastLibRev = -1
 	a.say("fm", "后续将减少该歌手的推荐")
-	a.fmNext()
+	// Force re-rank excluding the current track and deprioritizing the artist;
+	// index 0 is already the next candidate.
+	a.fm.lastDislike = -1
+	a.fm.lastLibRev = -1
+	a.fmEnsure()
+	if next := a.fmCurrent(); next != nil {
+		a.playList(slices.Clone(a.fm.queue[a.fm.index:]), false)
+	}
 }
 
 func (a *app) fmResetSession() {
