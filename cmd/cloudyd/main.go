@@ -37,6 +37,7 @@ func main() {
 	status := flag.Bool("status", false, "查看服务器库标识、设备数与备份状态后退出")
 	devices := flag.Bool("devices", false, "列出设备授权指纹后退出")
 	revoke := flag.String("revoke", "", "撤销设备指纹后退出")
+	stopRunning := flag.Bool("stop", false, "优雅停止正在运行的本机实例后退出")
 	enableLog := flag.Bool("log", true, "记录脱敏轮转日志到数据目录 logs/")
 	adminListen := flag.String("admin-listen", "", "可选本机管理页监听地址（默认关闭，仅限 127.0.0.1）")
 	adminPassHash := flag.String("admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
@@ -79,6 +80,57 @@ func main() {
 		return
 	}
 
+	if *stopRunning {
+		ok, err := privatecloud.CallLocalShutdown(*dir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if !ok {
+			fmt.Println("未发现正在运行的本机实例")
+			return
+		}
+		fmt.Println("已发送优雅停止请求")
+		return
+	}
+
+	// For one-shot management commands against a running server, route through the
+	// authenticated local control channel so we never open a second SQLite instance.
+	switch {
+	case *backup:
+		if path, ok, err := privatecloud.CallLocalBackup(*dir, *backupKeep); ok {
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(path)
+			return
+		}
+	case *status:
+		if st, ok, err := privatecloud.CallLocalStatus(*dir); ok {
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Printf("version=%s library=%s devices=%d backups=%d\n", serverVersion, st.Library, st.Devices, st.Backups)
+			return
+		}
+	case *devices:
+		if ids, ok, err := privatecloud.CallLocalDevices(*dir); ok {
+			if err != nil {
+				log.Fatal(err)
+			}
+			for _, id := range ids {
+				fmt.Println(id)
+			}
+			return
+		}
+	case *revoke != "":
+		if ok, err := privatecloud.CallLocalRevoke(*dir, *revoke); ok {
+			if err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+	}
+
 	oneShot := *backup || *devices || *revoke != "" || *status
 	if oneShot {
 		*addr = "127.0.0.1:0"
@@ -103,14 +155,15 @@ func main() {
 	}
 
 	srv, err := privatecloud.StartWithOptions(privatecloud.Options{
-		Dir:               *dir,
-		Addr:              *addr,
-		Base:              *base,
-		BackupKeep:        *backupKeep,
-		BackupInterval:    *backupInterval,
-		AdminAddr:         *adminListen,
-		AdminPasswordHash: passHash,
-		EnableLogs:        *enableLog,
+		Dir:                *dir,
+		Addr:               *addr,
+		Base:               *base,
+		BackupKeep:         *backupKeep,
+		BackupInterval:     *backupInterval,
+		AdminAddr:          *adminListen,
+		AdminPasswordHash:  passHash,
+		EnableLogs:         *enableLog,
+		EnableLocalControl: !oneShot,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -164,5 +217,8 @@ func main() {
 	fmt.Println("私人云已启动", *addr)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	<-stop
+	select {
+	case <-stop:
+	case <-srv.ShutdownCh():
+	}
 }

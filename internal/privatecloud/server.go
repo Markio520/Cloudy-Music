@@ -35,14 +35,16 @@ type Options struct {
 	LogMaxBytes       int64
 	LogKeep           int
 	MaxSyncWorkers    int
-	MaxPackageWorkers int
-	EnableLogs        bool
+	MaxPackageWorkers  int
+	EnableLogs         bool
+	EnableLocalControl bool
 }
 
 type Server struct {
 	db            *sql.DB
 	http          *http.Server
 	admin         *adminServer
+	control       *localControl
 	logger        *rotatingLogger
 	Base, Library string
 	dir           string
@@ -54,9 +56,11 @@ type Server struct {
 	pkgMu    sync.Mutex
 	pkgCache map[string]pkgMeta
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	lastFree atomic.Int64
+	stopOnce     sync.Once
+	stopCh       chan struct{}
+	shutdownOnce sync.Once
+	shutdownCh   chan struct{}
+	lastFree     atomic.Int64
 }
 
 func openServerDB(path string) (*sql.DB, error) {
@@ -131,6 +135,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		pkgSem:     make(chan struct{}, opts.MaxPackageWorkers),
 		pkgCache:   make(map[string]pkgMeta),
 		stopCh:     make(chan struct{}),
+		shutdownCh: make(chan struct{}),
 	}
 	if opts.EnableLogs {
 		if l, err := newRotatingLogger(opts.Dir, opts.LogMaxBytes, opts.LogKeep); err == nil {
@@ -163,6 +168,19 @@ func StartWithOptions(opts Options) (*Server, error) {
 			return nil, err
 		}
 		s.admin = adm
+	}
+	if opts.EnableLocalControl {
+		lc, err := startLocalControl(s)
+		if err != nil {
+			if s.admin != nil {
+				s.admin.Close()
+			}
+			_ = ln.Close()
+			_ = db.Close()
+			s.logger.Close()
+			return nil, err
+		}
+		s.control = lc
 	}
 	s.http = &http.Server{Handler: s, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	go s.http.Serve(ln)
@@ -205,9 +223,23 @@ func (s *Server) backupLoop(interval time.Duration) {
 	}
 }
 
+// ShutdownCh is closed when a graceful shutdown is requested via the local control channel.
+func (s *Server) ShutdownCh() <-chan struct{} {
+	return s.shutdownCh
+}
+
+func (s *Server) requestShutdown() {
+	s.shutdownOnce.Do(func() {
+		close(s.shutdownCh)
+	})
+}
+
 func (s *Server) Close() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
+		if s.control != nil {
+			s.control.Close()
+		}
 		if s.admin != nil {
 			s.admin.Close()
 		}
