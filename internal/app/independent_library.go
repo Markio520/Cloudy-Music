@@ -79,6 +79,12 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.rememberBoundLibrary(c.device.Library)
 				a.say("cloud", "收藏和歌单已同步")
 				a.syncCloudExtras(false)
+				if a.privateCloud.autoSyncQueued {
+					a.privateCloud.autoSyncQueued = false
+					a.triggerAutoSyncDebounced()
+				} else if a.settings.CloudAutoSync {
+					a.scheduleAutoSyncPoll()
+				}
 			}
 			if c.kind == "restore_backup" {
 				if c.cloudGen != 0 && c.cloudGen != a.privateCloud.gen {

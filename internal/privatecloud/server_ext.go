@@ -164,6 +164,21 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		if err := ValidateExtra(item); err != nil {
 			return ExtrasBatch{}, errors.Join(ErrInvalidChange, err)
 		}
+		var existVer int64
+		var existRaw []byte
+		existErr := tx.QueryRow("SELECT version,data FROM extras WHERE kind=?", item.Kind).Scan(&existVer, &existRaw)
+		if existErr != nil && !errors.Is(existErr, sql.ErrNoRows) {
+			return ExtrasBatch{}, existErr
+		}
+		hasExisting := existErr == nil && !isEmptyExtraPayload(item.Kind, existRaw)
+		if hasExisting && isEmptyExtraPayload(item.Kind, item.Payload) {
+			// A blank/newly paired receiver or an unconfirmed empty payload must
+			// never wipe existing server state unless explicitly marked Clear
+			// from a client that has already observed the current version.
+			if !item.Clear || in.After < existVer {
+				continue
+			}
+		}
 		head++
 		updatedAt := item.UpdatedAt
 		if updatedAt <= 0 {
@@ -197,4 +212,23 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		return ExtrasBatch{}, err
 	}
 	return out, tx.Commit()
+}
+
+func isEmptyExtraPayload(kind string, payload []byte) bool {
+	if len(payload) == 0 {
+		return true
+	}
+	switch kind {
+	case "history":
+		var h HistoryExtra
+		return json.Unmarshal(payload, &h) == nil && len(h.Songs) == 0
+	case "queue":
+		var q QueueExtra
+		return json.Unmarshal(payload, &q) == nil && len(q.Songs) == 0
+	case "lyric_offset":
+		var l LyricOffsetExtra
+		return json.Unmarshal(payload, &l) == nil && len(l.Offsets) == 0
+	default:
+		return false
+	}
 }

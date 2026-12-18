@@ -128,6 +128,19 @@ func pendingSyncCount(db *sql.DB) int {
 	if json.Unmarshal(raw, &r) != nil {
 		return 0
 	}
+	if err := validateReplicaListMap(&r); err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	lists, err := libraryRows(tx, 0)
+	_ = tx.Rollback()
+	if err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	r.capture(lists)
 	return len(r.Pending) + len(r.PendingOrders)
 }
 
@@ -729,19 +742,46 @@ func exchangeCloudExtras(ctx context.Context, d cloud.Device, after int64, items
 	return res, nil
 }
 
+// resolvedOrderSong resolves a track to the confirmed server identity in l
+// (reusing LegacyKeys / existing server song identity when present).
+func (l *sharedList) resolvedOrderSong(t model.Track, byKey map[string]cloud.Song) (cloud.OrderSong, bool) {
+	if l != nil && len(byKey) > 0 {
+		for _, k := range l.trackSongKeys(t) {
+			if s, ok := byKey[k]; ok {
+				op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{{Source: s.Source, Key: s.Key}}}
+				if op.Validate() == nil {
+					return cloud.OrderSong{Source: s.Source, Key: s.Key}, true
+				}
+			}
+		}
+	}
+	if l != nil && len(l.LegacyKeys) > 0 {
+		if key := l.LegacyKeys[t.IdentityKey()]; key != "" {
+			osong := cloud.OrderSong{Source: "device-file", Key: key}
+			op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{osong}}
+			if op.Validate() == nil {
+				return osong, true
+			}
+		}
+	}
+	return trackOrderSong(t)
+}
+
 func orderListDiffers(l *sharedList, tracks []model.Track) ([]cloud.OrderSong, bool) {
 	if l == nil || len(tracks) < 2 || len(l.Songs) < 2 {
 		return nil, false
 	}
 	oldSet := make(map[string]bool, len(l.Songs))
+	oldByKey := make(map[string]cloud.Song, len(l.Songs))
 	for _, s := range l.Songs {
 		oldSet[s.Source+"\x00"+s.Key] = true
+		oldByKey[songKeyString(s)] = s
 	}
 	newSet := make(map[string]bool, len(tracks))
 	var full []cloud.OrderSong
 	var newOverlap []cloud.OrderSong
 	for _, t := range tracks {
-		osong, ok := trackOrderSong(t)
+		osong, ok := l.resolvedOrderSong(t, oldByKey)
 		if !ok {
 			continue
 		}

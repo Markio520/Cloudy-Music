@@ -97,6 +97,7 @@ type ExtraItem struct {
 	Kind      string          `json:"kind"`
 	Version   int64           `json:"version"`
 	UpdatedAt int64           `json:"updatedAt"`
+	Clear     bool            `json:"clear,omitempty"`
 	Payload   json.RawMessage `json:"payload"`
 }
 

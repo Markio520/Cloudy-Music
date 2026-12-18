@@ -423,8 +423,9 @@ type settings struct {
 	CloudSyncProgress    bool     `json:"cloudSyncProgress,omitempty"`
 	CloudSyncQueue       bool     `json:"cloudSyncQueue,omitempty"`
 	CloudSyncLyricOffset bool     `json:"cloudSyncLyricOffset,omitempty"`
-	CloudBoundLibraries  []string `json:"cloudBoundLibraries,omitempty"`
-	CloudPublicBase      string   `json:"cloudPublicBase,omitempty"`
+	CloudBoundLibraries  []string       `json:"cloudBoundLibraries,omitempty"`
+	CloudPublicBase      string         `json:"cloudPublicBase,omitempty"`
+	CloudLyricOffsets    map[string]int `json:"cloudLyricOffsets,omitempty"`
 
 	// On-demand local source bridge component (explicitly chosen and verified).
 	BridgePath       string `json:"bridgePath,omitempty"`

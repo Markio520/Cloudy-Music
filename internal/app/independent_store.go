@@ -199,10 +199,6 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		if len(c.tracks) == 1 {
 			oldTrack := c.tracks[0]
 			newTrack := persistentTrack(c.relinkTarget)
-			b, mErr := json.Marshal(newTrack)
-			if mErr != nil {
-				return nil, mErr
-			}
 			rows, qErr := tx.Query("SELECT seq,playlist,track FROM entries")
 			if qErr != nil {
 				return nil, qErr
@@ -210,6 +206,7 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 			type rowEdit struct {
 				seq      int64
 				playlist int64
+				cur      model.Track
 			}
 			var edits []rowEdit
 			for rows.Next() {
@@ -221,17 +218,39 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 				}
 				var cur model.Track
 				if json.Unmarshal(raw, &cur) == nil && cur.SameRecording(&oldTrack) {
-					edits = append(edits, rowEdit{seq: seq, playlist: pid})
+					edits = append(edits, rowEdit{seq: seq, playlist: pid, cur: cur})
 				}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				rows.Close()
+				return nil, rErr
 			}
 			rows.Close()
 			newKey := historyKey(&newTrack)
 			for _, ed := range edits {
-				var dup int
-				if tx.QueryRow("SELECT 1 FROM entries WHERE playlist=? AND track_key=? AND seq<>?", ed.playlist, newKey, ed.seq).Scan(&dup) == nil {
+				merged := mergeRelinkTrack(ed.cur, newTrack)
+				var dupSeq int64
+				var dupRaw []byte
+				dupErr := tx.QueryRow("SELECT seq,track FROM entries WHERE playlist=? AND track_key=? AND seq<>?", ed.playlist, newKey, ed.seq).Scan(&dupSeq, &dupRaw)
+				if dupErr == nil {
+					var dupTrack model.Track
+					if json.Unmarshal(dupRaw, &dupTrack) == nil {
+						preserved := mergeRelinkTrack(ed.cur, dupTrack)
+						if pb, mErr := json.Marshal(preserved); mErr == nil {
+							if _, err = tx.Exec("UPDATE entries SET track=? WHERE seq=?", pb, dupSeq); err != nil {
+								return nil, err
+							}
+						}
+					}
 					_, err = tx.Exec("DELETE FROM entries WHERE seq=?", ed.seq)
-				} else {
+				} else if errors.Is(dupErr, sql.ErrNoRows) {
+					b, mErr := json.Marshal(merged)
+					if mErr != nil {
+						return nil, mErr
+					}
 					_, err = tx.Exec("UPDATE entries SET track_key=?, track=? WHERE seq=?", newKey, b, ed.seq)
+				} else {
+					return nil, dupErr
 				}
 				if err != nil {
 					return nil, err
@@ -239,6 +258,27 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 			}
 			id = 0
 		}
+	case "merge_recent":
+		// Insert remote history entries into recentCollection without losing local metadata.
+		for i := len(c.tracks) - 1; i >= 0; i-- {
+			t := c.tracks[i]
+			exists, eErr := libraryIdentityExists(tx, recentCollection, &t)
+			if eErr != nil {
+				return nil, eErr
+			}
+			if exists {
+				continue
+			}
+			b, mErr := json.Marshal(persistentTrack(t))
+			if mErr != nil {
+				return nil, mErr
+			}
+			if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", recentCollection, historyKey(&t), b); err != nil {
+				return nil, err
+			}
+		}
+		_, err = tx.Exec("DELETE FROM entries WHERE seq IN (SELECT seq FROM entries WHERE playlist=? ORDER BY seq DESC LIMIT -1 OFFSET ?)", recentCollection, historyLimit)
+		id = recentCollection
 	case "like", "play", "remove", "add", "create":
 		for i := range c.tracks {
 			t := c.tracks[i]
@@ -296,8 +336,35 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	return lists, nil
 }
 
+// mergeRelinkTrack keeps per-row user overrides (custom lyrics, local path,
+// and valid pinned source) when relinking an entry to a new target recording.
+func mergeRelinkTrack(existing, target model.Track) model.Track {
+	merged := persistentTrack(target)
+	if merged.CustomLyrics == "" && existing.CustomLyrics != "" {
+		merged.CustomLyrics = existing.CustomLyrics
+	}
+	if merged.LocalPath == "" && existing.LocalPath != "" {
+		merged.LocalPath = existing.LocalPath
+	}
+	if existing.PinnedSource != "" && merged.PinnedSource == "" {
+		if merged.SourceID == existing.PinnedSource {
+			merged.PinnedSource = existing.PinnedSource
+		} else {
+			for _, cand := range merged.Candidates {
+				if cand.SourceID == existing.PinnedSource {
+					merged.PinnedSource = existing.PinnedSource
+					break
+				}
+			}
+		}
+	}
+	return merged
+}
+
 // A single writer reads and commits in gesture order, never blocking a
-// frame on SQLite. Closing commands drains any pending writes before quit.
+// frame on SQLite. Sync network exchanges run off the writer loop so slow
+// networks never stall local writes; the final merge preserves edits made
+// while the network exchange was in flight.
 func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{}, deliver func(libraryCommand, []model.Playlist, error)) {
 	defer close(done)
 	db, err := sql.Open("sqlite", path)
@@ -315,15 +382,98 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		deliver(libraryCommand{kind: "load"}, nil, err)
 		return
 	}
-	for c := range commands {
-		lists, err := transactLibrary(db, c)
+
+	type asyncSyncDone struct {
+		cmd  libraryCommand
+		plan *syncPlan
+		err  error
+	}
+	syncDoneCh := make(chan asyncSyncDone, 1)
+	var syncInFlight bool
+	var writeGen int64
+
+	finishSync := func(res asyncSyncDone) {
+		syncInFlight = false
+		c := res.cmd
+		var lists []model.Playlist
+		err := res.err
+		if err == nil && res.plan != nil {
+			lists, err = commitSyncPlan(db, res.plan, writeGen != res.plan.prepGen)
+		}
 		c.pendingOut = pendingSyncCount(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
 		}
 		deliver(c, lists, err)
-		if c.kind == "load" && err != nil {
+	}
+
+	startAsyncSync := func(c libraryCommand) {
+		if syncInFlight {
+			deliver(c, nil, errors.New("已有同步任务正在进行"))
 			return
+		}
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := ctx.Err(); err != nil {
+			c.pendingOut = pendingSyncCount(db)
+			deliver(c, nil, err)
+			return
+		}
+		plan, err := prepareSyncPlan(db, c.device, c.kind == "switch_library", writeGen)
+		if err != nil {
+			c.pendingOut = pendingSyncCount(db)
+			deliver(c, nil, err)
+			return
+		}
+		if plan.needAudit {
+			// Rare one-time v1->v2 migration audit: run synchronously before exchange.
+			if aErr := auditReplicaState(db, c.device); aErr != nil {
+				c.pendingOut = pendingSyncCount(db)
+				deliver(c, nil, aErr)
+				return
+			}
+			plan, err = prepareSyncPlan(db, c.device, false, writeGen)
+			if err != nil {
+				c.pendingOut = pendingSyncCount(db)
+				deliver(c, nil, err)
+				return
+			}
+		}
+		syncInFlight = true
+		go func() {
+			exErr := executeSyncPlan(ctx, plan)
+			syncDoneCh <- asyncSyncDone{cmd: c, plan: plan, err: exErr}
+		}()
+	}
+
+	cmdCh := commands
+	for cmdCh != nil || syncInFlight {
+		select {
+		case res := <-syncDoneCh:
+			finishSync(res)
+		case c, ok := <-cmdCh:
+			if !ok {
+				cmdCh = nil
+				continue
+			}
+			if c.kind == "sync" || c.kind == "switch_library" {
+				startAsyncSync(c)
+				continue
+			}
+			lists, err := transactLibrary(db, c)
+			if err == nil && c.kind != "load" && c.kind != "reload_all" && c.kind != "play" {
+				writeGen++
+			}
+			c.pendingOut = pendingSyncCount(db)
+			if copies, cErr := listConflictCopies(db); cErr == nil {
+				c.conflictsOut = copies
+			}
+			deliver(c, lists, err)
+			if c.kind == "load" && err != nil {
+				return
+			}
 		}
 	}
 }

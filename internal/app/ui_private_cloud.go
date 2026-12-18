@@ -18,9 +18,13 @@ import (
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/player"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
+
+var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
 	mode         int
@@ -47,8 +51,19 @@ type privateCloudState struct {
 	pendingResume    *cloud.ProgressExtra
 	extrasAfter      int64
 	autoSyncTimer    *time.Timer
+	autoPullTimer    *time.Timer
 	autoSyncFailures int
 	autoSyncQueued   bool
+	dataDirOverride  string
+	postOverride     func(func())
+}
+
+func (a *app) cloudPost(fn func()) {
+	if a.privateCloud.postOverride != nil {
+		a.privateCloud.postOverride(fn)
+		return
+	}
+	a.post(fn)
 }
 
 func (s *privateCloudState) canUpload() bool {
@@ -68,6 +83,10 @@ func (s *privateCloudState) cancelPending() {
 	if s.autoSyncTimer != nil {
 		s.autoSyncTimer.Stop()
 		s.autoSyncTimer = nil
+	}
+	if s.autoPullTimer != nil {
+		s.autoPullTimer.Stop()
+		s.autoPullTimer = nil
 	}
 	s.autoSyncQueued = false
 	s.busy = false
@@ -428,9 +447,17 @@ func (a *app) cloudSettings(k *settingsKit) {
 			}
 			k.row("自动同步", "默认关闭；开启后在修改收藏、歌单或联网恢复时合并同步", func() {
 				k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
-					if !a.settings.CloudAutoSync && s.autoSyncTimer != nil {
-						s.autoSyncTimer.Stop()
-						s.autoSyncTimer = nil
+					if !a.settings.CloudAutoSync {
+						if s.autoSyncTimer != nil {
+							s.autoSyncTimer.Stop()
+							s.autoSyncTimer = nil
+						}
+						if s.autoPullTimer != nil {
+							s.autoPullTimer.Stop()
+							s.autoPullTimer = nil
+						}
+					} else {
+						a.scheduleAutoSyncPoll()
 					}
 				})
 			})
@@ -564,7 +591,7 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 	}
 	go func() {
 		_, err := backupLibrary(dir)
-		a.post(func() {
+		a.cloudPost(func() {
 			if gen != a.privateCloud.gen {
 				cancel()
 				return
@@ -602,6 +629,13 @@ func (a *app) rememberBoundLibrary(libID string) {
 	}
 }
 
+func (a *app) cloudDataDir() (string, error) {
+	if a.privateCloud.dataDirOverride != "" {
+		return a.privateCloud.dataDirOverride, nil
+	}
+	return mygo.App.Path(mygo.PathUserData)
+}
+
 func (a *app) triggerAutoSyncDebounced() {
 	s := &a.privateCloud
 	if !a.settings.CloudAutoSync || !s.canUpload() {
@@ -616,11 +650,40 @@ func (a *app) triggerAutoSyncDebounced() {
 	}
 	gen := s.gen
 	s.autoSyncTimer = time.AfterFunc(1500*time.Millisecond, func() {
-		a.post(func() {
+		a.cloudPost(func() {
 			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
 				return
 			}
-			if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+			if dir, err := a.cloudDataDir(); err == nil {
+				a.startLibrarySync(dir, false)
+			}
+		})
+	})
+}
+
+func (a *app) scheduleAutoSyncPoll() {
+	s := &a.privateCloud
+	if !a.settings.CloudAutoSync || !s.canUpload() {
+		return
+	}
+	if s.autoPullTimer != nil {
+		s.autoPullTimer.Stop()
+	}
+	gen := s.gen
+	interval := autoSyncPollInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	s.autoPullTimer = time.AfterFunc(interval, func() {
+		a.cloudPost(func() {
+			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
+				return
+			}
+			if a.privateCloud.busy {
+				a.privateCloud.autoSyncQueued = true
+				return
+			}
+			if dir, err := a.cloudDataDir(); err == nil {
 				a.startLibrarySync(dir, false)
 			}
 		})
@@ -643,11 +706,11 @@ func (a *app) scheduleAutoSyncRetry(syncErr error) {
 		s.autoSyncTimer.Stop()
 	}
 	s.autoSyncTimer = time.AfterFunc(delay, func() {
-		a.post(func() {
+		a.cloudPost(func() {
 			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
 				return
 			}
-			if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+			if dir, err := a.cloudDataDir(); err == nil {
 				a.startLibrarySync(dir, false)
 			}
 		})
@@ -689,8 +752,10 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					}
 				}
 			}
-			if raw, err := json.Marshal(cloud.HistoryExtra{Songs: songs, UpdatedAt: now}); err == nil {
-				items = append(items, cloud.ExtraItem{Kind: "history", UpdatedAt: now, Payload: raw})
+			if len(songs) > 0 {
+				if raw, err := json.Marshal(cloud.HistoryExtra{Songs: songs, UpdatedAt: now}); err == nil {
+					items = append(items, cloud.ExtraItem{Kind: "history", UpdatedAt: now, Payload: raw})
+				}
 			}
 		}
 		if a.settings.CloudSyncQueue {
@@ -703,17 +768,24 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					}
 				}
 			}
-			queueAt := -1
-			if sess, ok := a.pl.Session(); ok {
-				queueAt = sess.At
-			}
-			if raw, err := json.Marshal(cloud.QueueExtra{Songs: songs, Index: queueAt, PositionMS: a.pl.Position().Milliseconds(), UpdatedAt: now}); err == nil {
-				items = append(items, cloud.ExtraItem{Kind: "queue", UpdatedAt: now, Payload: raw})
+			if len(songs) > 0 {
+				queueAt := -1
+				if sess, ok := a.pl.Session(); ok {
+					queueAt = sess.At
+				}
+				if raw, err := json.Marshal(cloud.QueueExtra{Songs: songs, Index: queueAt, PositionMS: a.pl.Position().Milliseconds(), UpdatedAt: now}); err == nil {
+					items = append(items, cloud.ExtraItem{Kind: "queue", UpdatedAt: now, Payload: raw})
+				}
 			}
 		}
-		if a.settings.CloudSyncLyricOffset && len(a.settings.LyricShift) > 0 {
+		if a.settings.CloudSyncLyricOffset {
 			offsets := make(map[string]int)
-			for _, tr := range append(slices.Clone(a.localLikes()), a.localRecent()...) {
+			for k, v := range a.settings.CloudLyricOffsets {
+				if v != 0 {
+					offsets[k] = v
+				}
+			}
+			for _, tr := range a.allLocalTracksForExtras() {
 				if off, ok := a.settings.LyricShift[tr.ID]; ok && off != 0 {
 					if sg, ok := buildSafeExtraSong(tr); ok {
 						offsets[sg.Source+"\x00"+sg.Key] = off
@@ -744,14 +816,109 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 				return
 			}
 			a.privateCloud.extrasAfter = res.After
-			if a.settings.CloudSyncProgress && res.Progress != nil {
-				cur := a.pl.Current()
-				if cur == nil || cur.SourceID != res.Progress.Song.Source || cur.SourceKey != res.Progress.Song.Key {
-					a.privateCloud.pendingResume = res.Progress
-				}
-			}
+			a.applyCloudExtrasResult(res)
 		})
 	}()
+}
+
+func (a *app) allLocalTracksForExtras() []model.Track {
+	out := append(slices.Clone(a.localLikes()), a.localRecent()...)
+	for _, pl := range a.localPlaylists() {
+		out = append(out, pl.Tracks...)
+	}
+	return out
+}
+
+func (a *app) trackFromCloudSong(s cloud.Song) model.Track {
+	for _, list := range append([][]model.Track{a.localLikes(), a.localRecent(), a.lib.tracks, a.downloadTracks()}, a.catalog.tracks) {
+		for _, cand := range list {
+			if cand.SourceID == s.Source && cand.SourceKey == s.Key {
+				return cand
+			}
+		}
+	}
+	for _, pl := range a.localPlaylists() {
+		for _, cand := range pl.Tracks {
+			if cand.SourceID == s.Source && cand.SourceKey == s.Key {
+				return cand
+			}
+		}
+	}
+	return model.Track{
+		ID:           customsource.GlobalID(s.Source, s.Key),
+		Name:         s.Title,
+		Duration:     s.Duration,
+		SourceID:     s.Source,
+		SourceKey:    s.Key,
+		Album:        model.Album{Name: s.Album},
+		Artists:      []model.Artist{{Name: s.Artist}},
+		Candidates:   []customsource.Candidate{{SourceID: s.Source, Key: s.Key}},
+		PinnedSource: s.Source,
+	}
+}
+
+func (a *app) applyCloudExtrasResult(res extrasSyncResult) {
+	if a.settings.CloudSyncProgress && res.Progress != nil {
+		cur := a.pl.Current()
+		if cur == nil || cur.SourceID != res.Progress.Song.Source || cur.SourceKey != res.Progress.Song.Key {
+			a.privateCloud.pendingResume = res.Progress
+		}
+	}
+	if a.settings.CloudSyncHistory && res.History != nil && len(res.History.Songs) > 0 {
+		tracks := make([]model.Track, 0, len(res.History.Songs))
+		for _, sg := range res.History.Songs {
+			tracks = append(tracks, a.trackFromCloudSong(sg))
+		}
+		if a.library.commands != nil {
+			a.changeLibrary(libraryCommand{kind: "merge_recent", id: recentCollection, tracks: tracks})
+		} else {
+			a.library.recent.Tracks = tracks
+			a.library.recent.TrackCount = len(tracks)
+		}
+	}
+	if a.settings.CloudSyncQueue && res.Queue != nil && len(res.Queue.Songs) > 0 {
+		if !a.pl.Playing() {
+			tracks := make([]model.Track, 0, len(res.Queue.Songs))
+			order := make([]int, 0, len(res.Queue.Songs))
+			for i, sg := range res.Queue.Songs {
+				tracks = append(tracks, a.trackFromCloudSong(sg))
+				order = append(order, i)
+			}
+			at := res.Queue.Index
+			if at < 0 || at >= len(tracks) {
+				at = 0
+			}
+			if a.pl.Restore(player.Session{Queue: tracks, Order: order, At: at}) {
+				a.saveSession()
+			}
+		}
+	}
+	if a.settings.CloudSyncLyricOffset && res.LyricOffset != nil && len(res.LyricOffset.Offsets) > 0 {
+		if a.settings.CloudLyricOffsets == nil {
+			a.settings.CloudLyricOffsets = make(map[string]int, len(res.LyricOffset.Offsets))
+		}
+		if a.settings.LyricShift == nil {
+			a.settings.LyricShift = make(map[int64]int)
+		}
+		changed := false
+		for k, v := range res.LyricOffset.Offsets {
+			if a.settings.CloudLyricOffsets[k] != v {
+				a.settings.CloudLyricOffsets[k] = v
+				changed = true
+			}
+		}
+		for _, tr := range a.allLocalTracksForExtras() {
+			if sg, ok := buildSafeExtraSong(tr); ok {
+				if off, ok := a.settings.CloudLyricOffsets[sg.Source+"\x00"+sg.Key]; ok && a.settings.LyricShift[tr.ID] != off {
+					a.settings.LyricShift[tr.ID] = off
+					changed = true
+				}
+			}
+		}
+		if changed {
+			a.settings.save()
+		}
+	}
 }
 
 func (a *app) confirmRemoteResume(p cloud.ProgressExtra) {
