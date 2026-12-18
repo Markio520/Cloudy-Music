@@ -888,8 +888,10 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 
 	var items []cloud.ExtraItem
 	sentHashes := make(map[string]string)
+	cursors := make(map[string]int64, len(activeKinds))
 	sentDirtyGen := make(map[string]uint64, len(activeKinds))
 	for _, kind := range activeKinds {
+		cursors[kind] = s.extraAfter[kind]
 		sentDirtyGen[kind] = s.extraDirtyGen[kind]
 	}
 	now := time.Now().Unix()
@@ -1021,7 +1023,7 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	dev, gen, reqSeq := s.device, s.gen, s.extrasReqSeq
 	go func() {
 		defer cancel()
-		res, err := exchangeCloudExtras(ctx, dev, after, items)
+		res, err := exchangeCloudExtrasSince(ctx, dev, after, items, cursors)
 		if err != nil || !res.Supported {
 			return
 		}

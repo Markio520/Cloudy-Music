@@ -710,12 +710,21 @@ type extrasSyncResult struct {
 }
 
 func exchangeCloudExtras(ctx context.Context, d cloud.Device, after int64, items []cloud.ExtraItem) (extrasSyncResult, error) {
+	return exchangeCloudExtrasSince(ctx, d, after, items, nil)
+}
+
+func exchangeCloudExtrasSince(ctx context.Context, d cloud.Device, after int64, items []cloud.ExtraItem, cursors map[string]int64) (extrasSyncResult, error) {
 	out, ok, err := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: after, Items: items})
 	if err != nil || !ok {
 		return extrasSyncResult{After: after, Supported: ok}, err
 	}
 	res := extrasSyncResult{After: out.After, Supported: true}
 	for _, it := range out.Items {
+		// A newly enabled kind can rewind the shared cursor. Replaying an
+		// already applied item would discard edits deferred during catch-up.
+		if cursor, active := cursors[it.Kind]; active && it.Version <= cursor {
+			continue
+		}
 		switch it.Kind {
 		case "history":
 			var h cloud.HistoryExtra

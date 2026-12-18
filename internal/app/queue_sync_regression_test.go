@@ -292,3 +292,50 @@ func TestPerKindEnableLaterReenableAndDisabledInFlight(t *testing.T) {
 		t.Fatalf("after library switch reset, fresh pull failed: len=%d", len(a.pl.Queue()))
 	}
 }
+
+// Catching up history must preserve deferred queue edits unless the peer actually changed the queue.
+func TestQueueCatchUpRespectsItemVersion(t *testing.T) {
+	for _, op := range []string{"append", "clear", "newer-peer"} {
+		t.Run(op, func(t *testing.T) {
+			srv, dev := round2Cloud(t)
+			a, peer := syncTestApp(t), syncTestApp(t)
+			a.privateCloud.device, peer.privateCloud.device = dev, round2bPair(t, srv)
+			a.settings.CloudSyncQueue, peer.settings.CloudSyncQueue = true, true
+			peer.pl.Restore(player.Session{Queue: []model.Track{syncTestTrack("base")}, Order: []int{0}, At: 0})
+			runSyncExtras(t, peer)
+			runSyncExtras(t, a)
+			if len(a.pl.Queue()) != 1 {
+				t.Fatal("missing base queue")
+			}
+			want := "local"
+			if op == "clear" {
+				a.pl.Clear()
+				a.markCloudExtraDirty("queue")
+			} else {
+				a.addAllToQueue([]model.Track{syncTestTrack(want)})
+			}
+			if op == "newer-peer" {
+				want = "peer"
+				peer.addAllToQueue([]model.Track{syncTestTrack(want)})
+				runSyncExtras(t, peer)
+			}
+			a.settings.CloudSyncHistory = true
+			runSyncExtras(t, a)
+			if a.privateCloud.extraDirty["queue"] != (op != "newer-peer") {
+				t.Fatal("incorrect pending edit after catch-up")
+			}
+			runSyncExtras(t, a)
+			runSyncExtras(t, peer)
+			for _, client := range []*app{a, peer} {
+				q := client.pl.Queue()
+				if op == "clear" {
+					if len(q) != 0 {
+						t.Fatal("clear was reverted")
+					}
+				} else if len(q) != 2 || q[1].SourceKey != syncTestTrack(want).SourceKey {
+					t.Fatalf("queue did not converge on %s", want)
+				}
+			}
+		})
+	}
+}
