@@ -382,6 +382,7 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 						a.removeOffline(offlineKey(t))
 						a.saveOffline()
 					}
+					a.markCloudExtraDirty("queue")
 					a.pl.PlayNow(t)
 				}})
 			}

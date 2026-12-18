@@ -40,7 +40,10 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	// Keyed by the song: removing one shifts the indices of those after it.
 	list.Key = func(row int) any { return queue[order[row]].ID }
 	// Dragged, the rows move in the play order; the song playing plays on.
-	list.Reorder = func(rows []int, to int) { pl.Reorder(rows, to) }
+	list.Reorder = func(rows []int, to int) {
+		pl.Reorder(rows, to)
+		a.markCloudExtraDirty("queue")
+	}
 	// Taken out, a song's row leaves where it was as those after it close
 	// up (list_leave.go): the rows of the list are the songs and those.
 	leaving := a.leavingRows(c, "queue")
@@ -58,6 +61,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 				at, _ = leaveRow(leaving, to+1)
 			}
 			pl.Reorder(songs, max(at, 0))
+			a.markCloudExtraDirty("queue")
 		}
 	}
 	now := c.Now()
@@ -92,6 +96,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			if pillButton(c.Key("clear-queue"), nil, "清空待播", look.pill, look.text).Tooltip("清空整个播放列表，正在播放的歌曲也会停止").Clicked() {
 				a.queueAdding = false
 				pl.Clear()
+				a.markCloudExtraDirty("queue")
 				a.toast = "已清空播放列表"
 			}
 		})
@@ -149,9 +154,13 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		})
 		if row.Clicked() && !playing {
 			if tr.Playable() {
+				a.markCloudExtraDirty("queue")
 				pl.Jump(i)
 			} else {
-				a.playGrey([]model.Track{*tr}, 0, func() { pl.Jump(i) })
+				a.playGrey([]model.Track{*tr}, 0, func() {
+					a.markCloudExtraDirty("queue")
+					pl.Jump(i)
+				})
 			}
 		}
 	}).Grow(1).Padding(8, 0, 40, 0).Gap(2)
@@ -255,6 +264,7 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 				})
 				if b.Clicked() {
 
+					a.markCloudExtraDirty("queue")
 					a.pl.PlayQueue(pl.Tracks, 0)
 
 				}
@@ -349,6 +359,7 @@ func (a *app) takeOutOfQueue(now time.Time, rowH float32, look queueLook, coverS
 		if at < 0 || !pl.RemoveAt(at) {
 			continue
 		}
+		a.markCloudExtraDirty("queue")
 		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: gone.ID, draw: func(c *ui.Context) {
 			a.queueGhost(c, &gone, look, rowH, coverSize)
 		}})
@@ -370,7 +381,9 @@ func (a *app) settleQueueTakeOut() {
 		order, _ := pl.PlayOrder()
 		q := pl.Queue()
 		if at := slices.IndexFunc(order, func(i int) bool { return q[i].ID == gone.ID && q[i].ProgramID == gone.ProgramID }); at >= 0 {
-			pl.RemoveAt(at)
+			if pl.RemoveAt(at) {
+				a.markCloudExtraDirty("queue")
+			}
 		}
 	}
 	a.queueTakeOut = a.queueTakeOut[:0]

@@ -276,6 +276,7 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 			a.playList(tracks, false)
 			err = nil
 		case "play_song":
+			a.markCloudExtraDirty("queue")
 			a.pl.PlayNow(tracks[0])
 			err = nil
 		case "search":

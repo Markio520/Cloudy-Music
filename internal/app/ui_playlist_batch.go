@@ -74,6 +74,9 @@ func (a *app) addAllToQueue(tracks []model.Track) {
 		}
 	}
 	added := a.pl.AddToQueue(add)
+	if added > 0 {
+		a.markCloudExtraDirty("queue")
+	}
 	switch {
 	case added == 0:
 		a.toast = "这些歌曲已经在播放队列里"

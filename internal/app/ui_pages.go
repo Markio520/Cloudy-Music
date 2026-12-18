@@ -440,6 +440,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			case tr.Playable() && a.route.page == pageSearch:
 				// A song searched for joins what plays, after the one
 				// playing, rather than the results replacing the queue.
+				a.markCloudExtraDirty("queue")
 				a.pl.PlayNow(*tr)
 			case tr.Playable():
 				a.playPicked(a.queueShown(tracks, i))
@@ -449,6 +450,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				queue, at := a.queueShown(tracks, i)
 				a.playGrey(tracks, i, func() {
 					if search {
+						a.markCloudExtraDirty("queue")
 						a.pl.PlayNow(tracks[i])
 					} else {
 						queue[at] = tracks[i] // as it is now

@@ -47,6 +47,9 @@ func (a *app) withCoverAction(groups [][]menuAction, tr *model.Track) [][]menuAc
 // playNext puts tracks right after the song playing, and says so.
 func (a *app) playNext(tracks []model.Track) {
 	n := a.pl.PlayNext(tracks)
+	if n > 0 {
+		a.markCloudExtraDirty("queue")
+	}
 	switch {
 	case n == 0:
 		a.toast = "已经是下一首了"

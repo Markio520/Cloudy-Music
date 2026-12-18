@@ -416,6 +416,7 @@ func longTime(d time.Duration) string {
 // the queue, or, as the settings choose, the song alone after the one
 // playing, as a song searched for always does.
 func (a *app) playPicked(tracks []model.Track, i int) {
+	a.markCloudExtraDirty("queue")
 	if a.settings.ClickAdds {
 		a.pl.PlayNow(tracks[i])
 		return

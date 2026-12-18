@@ -53,8 +53,11 @@ type privateCloudState struct {
 	pendingResume      *cloud.ProgressExtra
 	pendingRemoteQueue *cloud.QueueExtra
 	extrasAfter        int64
+	extraAfter         map[string]int64
 	extraDirty         map[string]bool
+	extraDirtyGen      map[string]uint64
 	extraSyncedHash    map[string]string
+	extrasReqSeq       uint64
 	autoSyncTimer      *time.Timer
 	autoPullTimer    *time.Timer
 	autoSyncFailures int
@@ -99,17 +102,62 @@ func (s *privateCloudState) cancelPending() {
 
 func (s *privateCloudState) resetExtrasState() {
 	s.extrasAfter = 0
+	s.extraAfter = nil
 	s.pendingResume = nil
 	s.pendingRemoteQueue = nil
 	s.extraDirty = nil
+	s.extraDirtyGen = nil
 	s.extraSyncedHash = nil
+	s.extrasReqSeq++
 }
 
 func (a *app) markCloudExtraDirty(kind string) {
 	if a.privateCloud.extraDirty == nil {
 		a.privateCloud.extraDirty = make(map[string]bool)
 	}
+	if a.privateCloud.extraDirtyGen == nil {
+		a.privateCloud.extraDirtyGen = make(map[string]uint64)
+	}
 	a.privateCloud.extraDirty[kind] = true
+	a.privateCloud.extraDirtyGen[kind]++
+	if kind == "queue" {
+		a.privateCloud.pendingRemoteQueue = nil
+	}
+}
+
+func (a *app) cloudExtraEnabled(kind string) bool {
+	switch kind {
+	case "history":
+		return a.settings.CloudSyncHistory
+	case "progress":
+		return a.settings.CloudSyncProgress
+	case "queue":
+		return a.settings.CloudSyncQueue
+	case "lyric_offset":
+		return a.settings.CloudSyncLyricOffset
+	default:
+		return false
+	}
+}
+
+func (a *app) resetCloudExtraKind(kind string) {
+	s := &a.privateCloud
+	delete(s.extraAfter, kind)
+	delete(s.extraDirty, kind)
+	delete(s.extraSyncedHash, kind)
+	if kind == "queue" {
+		s.pendingRemoteQueue = nil
+	}
+	if kind == "progress" {
+		s.pendingResume = nil
+	}
+}
+
+func (a *app) onCloudExtraToggle(kind string, enabled bool) {
+	a.resetCloudExtraKind(kind)
+	if enabled && a.privateCloud.canUpload() {
+		a.syncCloudExtras(false)
+	}
 }
 
 func extraPayloadHash(v any) string {
@@ -622,16 +670,24 @@ func (a *app) cloudSettings(k *settingsKit) {
 		if s.device.Token != "" {
 			k.group("可选同步范围", func() {
 				k.row("同步播放历史", "默认关闭；仅传曲目标识，不传本地路径", func() {
-					k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, nil)
+					k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, func() {
+						a.onCloudExtraToggle("history", a.settings.CloudSyncHistory)
+					})
 				})
 				k.row("同步播放进度", "默认关闭；仅在暂停、切歌、退出时合并，由接收端确认续播", func() {
-					k.toggle("cloud-sync-progress", "同步播放进度", &a.settings.CloudSyncProgress, s.busy, nil)
+					k.toggle("cloud-sync-progress", "同步播放进度", &a.settings.CloudSyncProgress, s.busy, func() {
+						a.onCloudExtraToggle("progress", a.settings.CloudSyncProgress)
+					})
 				})
 				k.row("同步播放队列", "默认关闭；不传输音频文件和临时播放链接", func() {
-					k.toggle("cloud-sync-queue", "同步播放队列", &a.settings.CloudSyncQueue, s.busy, nil)
+					k.toggle("cloud-sync-queue", "同步播放队列", &a.settings.CloudSyncQueue, s.busy, func() {
+						a.onCloudExtraToggle("queue", a.settings.CloudSyncQueue)
+					})
 				})
 				k.row("同步歌词偏移", "默认关闭；按稳定曲目身份保存偏移毫秒数", func() {
-					k.toggle("cloud-sync-lyric-offset", "同步歌词偏移", &a.settings.CloudSyncLyricOffset, s.busy, nil)
+					k.toggle("cloud-sync-lyric-offset", "同步歌词偏移", &a.settings.CloudSyncLyricOffset, s.busy, func() {
+						a.onCloudExtraToggle("lyric_offset", a.settings.CloudSyncLyricOffset)
+					})
 				})
 				if r := s.pendingResume; r != nil {
 					desc := fmt.Sprintf("%s · %s", r.Song.Title, clock(time.Duration(r.PositionMS)*time.Millisecond))
@@ -798,18 +854,57 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	if !s.canUpload() {
 		return
 	}
-	if !a.settings.CloudSyncHistory && !a.settings.CloudSyncProgress && !a.settings.CloudSyncQueue && !a.settings.CloudSyncLyricOffset {
-		return
+	allKinds := []string{"history", "progress", "queue", "lyric_offset"}
+	for _, kind := range allKinds {
+		if !a.cloudExtraEnabled(kind) {
+			a.resetCloudExtraKind(kind)
+		}
 	}
+	var activeKinds []string
+	if pushProgressOnly {
+		if !a.settings.CloudSyncProgress {
+			return
+		}
+		activeKinds = []string{"progress"}
+	} else {
+		for _, kind := range allKinds {
+			if a.cloudExtraEnabled(kind) {
+				activeKinds = append(activeKinds, kind)
+			}
+		}
+		if len(activeKinds) == 0 {
+			return
+		}
+	}
+	if s.extraAfter == nil {
+		s.extraAfter = make(map[string]int64)
+	}
+	after := s.extraAfter[activeKinds[0]]
+	for _, kind := range activeKinds[1:] {
+		if v := s.extraAfter[kind]; v < after {
+			after = v
+		}
+	}
+
 	var items []cloud.ExtraItem
 	sentHashes := make(map[string]string)
+	sentDirtyGen := make(map[string]uint64, len(activeKinds))
+	for _, kind := range activeKinds {
+		sentDirtyGen[kind] = s.extraDirtyGen[kind]
+	}
 	now := time.Now().Unix()
 
 	shouldSend := func(kind, hash string, nonEmpty bool) (send bool, clear bool) {
+		kindAfter := s.extraAfter[kind]
+		// If another newly-enabled kind forced after < kindAfter, defer uploading
+		// this kind until the catch-up pull finishes so server OCC won't drop it.
+		if after < kindAfter {
+			return false, false
+		}
 		dirty := s.extraDirty[kind]
 		if dirty {
 			if !nonEmpty {
-				if s.extrasAfter > 0 && s.extraSyncedHash[kind] != "" {
+				if kindAfter > 0 && s.extraSyncedHash[kind] != "" {
 					return true, true
 				}
 				return false, false
@@ -819,7 +914,12 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			}
 			return true, false
 		}
-		// Never upload unchanged state once this device has a server cursor (extrasAfter > 0).
+		// Never upload unchanged state once this kind has a server cursor.
+		if kindAfter > 0 {
+			return false, false
+		}
+		// If this device already synced other kinds (extrasAfter > 0) and just enabled
+		// this kind later, pull remote state first instead of pushing stale local data.
 		if s.extrasAfter > 0 {
 			return false, false
 		}
@@ -830,7 +930,7 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 		return false, false
 	}
 
-	if a.settings.CloudSyncProgress && (pushProgressOnly || s.extraDirty["progress"]) {
+	if a.settings.CloudSyncProgress && (pushProgressOnly || s.extraDirty["progress"]) && after >= s.extraAfter["progress"] {
 		if cur := a.pl.Current(); cur != nil {
 			if song, ok := buildSafeExtraSong(*cur); ok {
 				p := cloud.ProgressExtra{
@@ -917,7 +1017,8 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	s.extrasCancel = cancel
-	dev, after, gen := s.device, s.extrasAfter, s.gen
+	s.extrasReqSeq++
+	dev, gen, reqSeq := s.device, s.gen, s.extrasReqSeq
 	go func() {
 		defer cancel()
 		res, err := exchangeCloudExtras(ctx, dev, after, items)
@@ -925,18 +1026,33 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			return
 		}
 		a.cloudPost(func() {
-			if gen != a.privateCloud.gen || !a.privateCloud.canUpload() || a.privateCloud.device.Library != dev.Library {
+			if gen != a.privateCloud.gen || reqSeq != a.privateCloud.extrasReqSeq || !a.privateCloud.canUpload() || a.privateCloud.device.Library != dev.Library {
 				return
 			}
 			if a.privateCloud.extraSyncedHash == nil {
 				a.privateCloud.extraSyncedHash = make(map[string]string)
 			}
-			for k, h := range sentHashes {
-				a.privateCloud.extraSyncedHash[k] = h
-				delete(a.privateCloud.extraDirty, k)
+			if a.privateCloud.extraAfter == nil {
+				a.privateCloud.extraAfter = make(map[string]int64)
 			}
-			a.privateCloud.extrasAfter = res.After
-			a.applyCloudExtrasResult(res)
+			for k, h := range sentHashes {
+				if !a.cloudExtraEnabled(k) {
+					continue
+				}
+				if a.privateCloud.extraDirtyGen[k] == sentDirtyGen[k] {
+					a.privateCloud.extraSyncedHash[k] = h
+					delete(a.privateCloud.extraDirty, k)
+				}
+			}
+			if res.After > a.privateCloud.extrasAfter {
+				a.privateCloud.extrasAfter = res.After
+			}
+			for _, k := range activeKinds {
+				if a.cloudExtraEnabled(k) && res.After > a.privateCloud.extraAfter[k] {
+					a.privateCloud.extraAfter[k] = res.After
+				}
+			}
+			a.applyCloudExtrasResultWithGen(res, sentDirtyGen, pushProgressOnly)
 		})
 	}()
 }
@@ -1015,17 +1131,40 @@ func (a *app) applyPendingRemoteQueueIfIdle() {
 }
 
 func (a *app) applyCloudExtrasResult(res extrasSyncResult) {
+	a.applyCloudExtrasResultWithGen(res, nil, false)
+}
+
+func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen map[string]uint64, progressOnly bool) {
 	if a.privateCloud.extraSyncedHash == nil {
 		a.privateCloud.extraSyncedHash = make(map[string]string)
 	}
-	if a.settings.CloudSyncProgress && res.Progress != nil {
+	if a.privateCloud.extraAfter == nil {
+		a.privateCloud.extraAfter = make(map[string]int64)
+	}
+	markKindAfter := func(kind string) {
+		if res.After > a.privateCloud.extraAfter[kind] {
+			a.privateCloud.extraAfter[kind] = res.After
+		}
+	}
+	unchangedDuringSync := func(kind string) bool {
+		if sentDirtyGen == nil {
+			return true
+		}
+		return a.privateCloud.extraDirtyGen[kind] == sentDirtyGen[kind]
+	}
+	if a.settings.CloudSyncProgress && res.Progress != nil && unchangedDuringSync("progress") {
+		markKindAfter("progress")
 		a.privateCloud.extraSyncedHash["progress"] = extraPayloadHash(cloud.ProgressExtra{Song: res.Progress.Song, PositionMS: res.Progress.PositionMS})
 		cur := a.pl.Current()
 		if cur == nil || cur.SourceID != res.Progress.Song.Source || cur.SourceKey != res.Progress.Song.Key {
 			a.privateCloud.pendingResume = res.Progress
 		}
 	}
-	if a.settings.CloudSyncHistory && res.History != nil {
+	if progressOnly {
+		return
+	}
+	if a.settings.CloudSyncHistory && res.History != nil && unchangedDuringSync("history") {
+		markKindAfter("history")
 		a.privateCloud.extraSyncedHash["history"] = extraPayloadHash(cloud.HistoryExtra{Songs: res.History.Songs})
 		delete(a.privateCloud.extraDirty, "history")
 		if len(res.History.Songs) == 0 {
@@ -1048,7 +1187,8 @@ func (a *app) applyCloudExtrasResult(res extrasSyncResult) {
 			}
 		}
 	}
-	if a.settings.CloudSyncQueue && res.Queue != nil {
+	if a.settings.CloudSyncQueue && res.Queue != nil && unchangedDuringSync("queue") {
+		markKindAfter("queue")
 		if a.pl.Playing() {
 			qCopy := *res.Queue
 			a.privateCloud.pendingRemoteQueue = &qCopy
@@ -1056,7 +1196,8 @@ func (a *app) applyCloudExtrasResult(res extrasSyncResult) {
 			a.applyRemoteQueue(*res.Queue)
 		}
 	}
-	if a.settings.CloudSyncLyricOffset && res.LyricOffset != nil {
+	if a.settings.CloudSyncLyricOffset && res.LyricOffset != nil && unchangedDuringSync("lyric_offset") {
+		markKindAfter("lyric_offset")
 		a.privateCloud.extraSyncedHash["lyric_offset"] = extraPayloadHash(cloud.LyricOffsetExtra{Offsets: res.LyricOffset.Offsets})
 		delete(a.privateCloud.extraDirty, "lyric_offset")
 		if len(res.LyricOffset.Offsets) == 0 {
@@ -1118,6 +1259,7 @@ func (a *app) confirmRemoteResume(p cloud.ProgressExtra) {
 			}
 		}
 	}
+	a.markCloudExtraDirty("queue")
 	a.pl.PlayNow(tr)
 	if p.PositionMS > 0 {
 		a.pl.Seek(time.Duration(p.PositionMS) * time.Millisecond)

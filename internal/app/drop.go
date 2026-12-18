@@ -92,6 +92,7 @@ func (a *app) playDropped(tracks []model.Track, other int) {
 	if a.pl.Current() != nil && a.pl.Radio() == "" && len(a.pl.Queue()) > 0 {
 
 		if a.pl.PlayNext(tracks) > 0 {
+			a.markCloudExtraDirty("queue")
 			a.pl.Next()
 		}
 	} else {
