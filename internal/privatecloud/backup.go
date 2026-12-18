@@ -91,7 +91,7 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 	if _, err := s.db.Exec("VACUUM INTO ?", tmp); err != nil {
 		return "", err
 	}
-	if _, err := VerifyBackup(tmp); err != nil {
+	if err := s.verifyAttachedBackup(tmp); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, final); err != nil {
@@ -101,8 +101,47 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 		_ = pruneBackups(s.dir, keep)
 	}
 	s.logf("backup created file=%s keep=%d", filepath.Base(final), keep)
-	s.maybeReleaseMem()
+	s.releaseMemNow()
 	return final, nil
+}
+
+// verifyAttachedBackup validates tmp via ATTACH on the existing SQLite connection
+// to avoid opening a second SQLite driver instance during live server backups.
+func (s *Server) verifyAttachedBackup(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Size() == 0 {
+		return errors.New("备份文件为空")
+	}
+	if _, err := s.db.Exec("ATTACH DATABASE ? AS bak_verify", path); err != nil {
+		return fmt.Errorf("挂载备份快照校验失败: %w", err)
+	}
+	defer func() {
+		_, _ = s.db.Exec("DETACH DATABASE bak_verify")
+		_, _ = s.db.Exec("PRAGMA shrink_memory")
+	}()
+	var integrity string
+	if err := s.db.QueryRow("PRAGMA bak_verify.integrity_check").Scan(&integrity); err != nil {
+		return fmt.Errorf("备份完整性校验失败: %w", err)
+	}
+	if !strings.EqualFold(integrity, "ok") {
+		return fmt.Errorf("备份损坏: %s", integrity)
+	}
+	var libID string
+	if err := s.db.QueryRow("SELECT id FROM bak_verify.library LIMIT 1").Scan(&libID); err != nil {
+		return fmt.Errorf("备份缺少曲库标识: %w", err)
+	}
+	var rev int64
+	var changes, devices int
+	if err := s.db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM bak_verify.changes").Scan(&rev, &changes); err != nil {
+		return fmt.Errorf("备份变更记录不可读: %w", err)
+	}
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM bak_verify.devices").Scan(&devices); err != nil {
+		return fmt.Errorf("备份设备列表不可读: %w", err)
+	}
+	return nil
 }
 
 // ListBackups returns backup-*.sqlite files ordered newest first.

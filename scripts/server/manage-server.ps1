@@ -10,7 +10,7 @@ param(
     [string]$BackupFile = '',
     [int]$BackupKeep = 7,
     [string]$BackupInterval = '12h',
-    [int]$MemLimitMB = 56,
+    [int]$MemLimitMB = 10,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -242,8 +242,19 @@ switch ($Action) {
             exit 0
         }
 
-        # Prefer graceful shutdown via authenticated local control channel.
-        if (Test-Path -LiteralPath $resolvedExe) {
+        # Prefer graceful shutdown via authenticated local control channel (no extra cloudyd process).
+        $ctrlPath = Join-Path $resolvedData 'control.json'
+        $stoppedViaControl = $false
+        if (Test-Path -LiteralPath $ctrlPath) {
+            try {
+                $desc = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($desc.addr -match '^127\.0\.0\.1:\d+$' -and $desc.token) {
+                    Invoke-RestMethod -Method Post -Uri ("http://{0}/control/shutdown" -f $desc.addr) -Headers @{ 'X-Cloudy-Control-Token' = $desc.token } -TimeoutSec 5 | Out-Null
+                    $stoppedViaControl = $true
+                }
+            } catch {}
+        }
+        if (-not $stoppedViaControl -and (Test-Path -LiteralPath $resolvedExe)) {
             try {
                 & $resolvedExe -dir $resolvedData -stop | Out-Null
             } catch {}
@@ -286,7 +297,27 @@ switch ($Action) {
         }
     }
     'backup' {
-        & $ServerExe -dir $DataDir -backup -backup-keep $BackupKeep
+        $resolvedData = Resolve-FullPathSafe $DataDir
+        $ctrlPath = Join-Path $resolvedData 'control.json'
+        $doneViaControl = $false
+        if (Test-Path -LiteralPath $ctrlPath) {
+            try {
+                $desc = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($desc.addr -match '^127\.0\.0\.1:\d+$' -and $desc.token) {
+                    $body = (@{ keep = $BackupKeep } | ConvertTo-Json -Compress)
+                    $resp = Invoke-RestMethod -Method Post -Uri ("http://{0}/control/backup" -f $desc.addr) -Headers @{ 'X-Cloudy-Control-Token' = $desc.token } -ContentType 'application/json' -Body $body -TimeoutSec 45
+                    if ($resp.path) {
+                        Write-Output $resp.path
+                        $doneViaControl = $true
+                    }
+                }
+            } catch {
+                # Fall back to offline CLI backup only if server is not listening.
+            }
+        }
+        if (-not $doneViaControl) {
+            & $ServerExe -dir $DataDir -backup -backup-keep $BackupKeep
+        }
     }
     'verify' {
         if ($BackupFile -eq '') { throw '请通过 -BackupFile 指定待校验的 .sqlite 备份路径' }

@@ -3,8 +3,8 @@
 package privatecloud
 
 import (
+	"bufio"
 	"bytes"
-	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -123,6 +125,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		lc.srv.releaseMemNow()
 		path, err := lc.srv.BackupWithRetention(req.Keep)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -202,36 +205,63 @@ func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
 			return true, err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+desc.Addr+endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return false, nil
-	}
-	req.Header.Set("X-Cloudy-Control-Token", desc.Token)
-	req.Header.Set("Content-Type", "application/json")
-	hc := &http.Client{
-		Transport: &http.Transport{Proxy: nil},
-		Timeout:   45 * time.Second,
-	}
-	res, err := hc.Do(req)
+	conn, err := net.DialTimeout("tcp", desc.Addr, 2*time.Second)
 	if err != nil {
 		// Server is not listening on the stale control descriptor; allow offline fallback.
 		return false, nil
 	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+
+	var reqBuf bytes.Buffer
+	reqBuf.WriteString("POST ")
+	reqBuf.WriteString(endpoint)
+	reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
+	reqBuf.WriteString(desc.Addr)
+	reqBuf.WriteString("\r\nConnection: close\r\nContent-Type: application/json\r\nX-Cloudy-Control-Token: ")
+	reqBuf.WriteString(desc.Token)
+	reqBuf.WriteString("\r\nContent-Length: ")
+	reqBuf.WriteString(strconv.Itoa(len(payload)))
+	reqBuf.WriteString("\r\n\r\n")
+	reqBuf.Write(payload)
+	if _, err := conn.Write(reqBuf.Bytes()); err != nil {
+		return false, nil
+	}
+
+	br := bufio.NewReaderSize(conn, 4096)
+	statusLine, err := br.ReadString('\n')
 	if err != nil {
 		return true, err
 	}
-	if res.StatusCode != http.StatusOK {
+	parts := strings.SplitN(strings.TrimSpace(statusLine), " ", 3)
+	if len(parts) < 2 {
+		return true, errors.New("本机管理通道响应格式无效")
+	}
+	statusCode, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return true, err
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return true, err
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(br, 1<<20))
+	if err != nil {
+		return true, err
+	}
+	if statusCode != http.StatusOK {
 		var errBody struct {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &errBody) == nil && errBody.Error != "" {
 			return true, errors.New(errBody.Error)
 		}
-		return true, fmt.Errorf("本机管理通道返回状态 %d", res.StatusCode)
+		return true, fmt.Errorf("本机管理通道返回状态 %d", statusCode)
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {

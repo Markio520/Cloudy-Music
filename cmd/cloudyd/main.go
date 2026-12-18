@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -22,6 +23,19 @@ const (
 	minClientVersion = "1.0.0"
 	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1"
 )
+
+func init() {
+	for _, arg := range os.Args[1:] {
+		if arg == "-backup" || arg == "-status" || arg == "-devices" || arg == "-revoke" || arg == "-stop" ||
+			strings.HasPrefix(arg, "-revoke=") {
+			runtime.GOMAXPROCS(1)
+			debug.SetGCPercent(5)
+			debug.SetMemoryLimit(6 << 20)
+			debug.FreeOSMemory()
+			return
+		}
+	}
+}
 
 func main() {
 	dir := flag.String("dir", "", "专用数据目录")
@@ -41,7 +55,7 @@ func main() {
 	enableLog := flag.Bool("log", true, "记录脱敏轮转日志到数据目录 logs/")
 	adminListen := flag.String("admin-listen", "", "可选本机管理页监听地址（默认关闭，仅限 127.0.0.1）")
 	adminPassHash := flag.String("admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
-	memLimitMB := flag.Int("mem-limit", 56, "Go 运行时软内存上限 (MiB)")
+	memLimitMB := flag.Int("mem-limit", 10, "Go 运行时软内存上限 (MiB)")
 	showVersion := flag.Bool("version", false, "显示版本与协议兼容范围后退出")
 	flag.Parse()
 
@@ -50,7 +64,7 @@ func main() {
 		return
 	}
 	if *memLimitMB > 0 {
-		debug.SetGCPercent(25)
+		debug.SetGCPercent(10)
 		debug.SetMemoryLimit(int64(*memLimitMB) << 20)
 	}
 	if *verifyBackup != "" {
@@ -95,6 +109,11 @@ func main() {
 
 	// For one-shot management commands against a running server, route through the
 	// authenticated local control channel so we never open a second SQLite instance.
+	if *backup || *status || *devices || *revoke != "" || *stopRunning {
+		runtime.GOMAXPROCS(1)
+		debug.SetGCPercent(5)
+		debug.FreeOSMemory()
+	}
 	switch {
 	case *backup:
 		if path, ok, err := privatecloud.CallLocalBackup(*dir, *backupKeep); ok {

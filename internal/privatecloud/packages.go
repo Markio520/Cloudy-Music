@@ -3,6 +3,7 @@
 package privatecloud
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -104,23 +105,50 @@ func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 			return
 		}
 		defer root.Close()
-		file, err := root.Open(query.ID + ".cloudysource")
+		name := query.ID + ".cloudysource"
+		file, err := root.Open(name)
 		if err != nil {
 			w.WriteHeader(404)
 			return
 		}
-		raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
-		_ = file.Close()
-		if err != nil || len(raw) > sourcepack.MaxSize {
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > sourcepack.MaxSize {
 			w.WriteHeader(404)
 			return
 		}
-		p, err := sourcepack.Parse(raw)
-		if err != nil || p.ID != query.ID {
-			w.WriteHeader(404)
-			return
+		sz, mt := info.Size(), info.ModTime().UnixNano()
+		s.pkgMu.Lock()
+		cached, hit := s.pkgCache[name]
+		s.pkgMu.Unlock()
+		valid := hit && cached.size == sz && cached.modTime == mt && cached.valid
+		if !valid {
+			raw, rErr := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
+			if rErr != nil || len(raw) > sourcepack.MaxSize {
+				w.WriteHeader(404)
+				return
+			}
+			p, pErr := sourcepack.Parse(raw)
+			valid = pErr == nil && p.ID == query.ID
+			s.pkgMu.Lock()
+			s.pkgCache[name] = pkgMeta{size: sz, modTime: mt, valid: valid}
+			s.pkgMu.Unlock()
+			if !valid {
+				w.WriteHeader(404)
+				return
+			}
+			if _, sErr := file.Seek(0, io.SeekStart); sErr != nil {
+				w.WriteHeader(500)
+				return
+			}
 		}
-		_ = json.NewEncoder(w).Encode(raw)
+		// Stream JSON base64 string directly without holding a second 5.3 MiB buffer in heap.
+		_, _ = w.Write([]byte{'"'})
+		enc := base64.NewEncoder(base64.StdEncoding, w)
+		var buf [32 << 10]byte
+		_, _ = io.CopyBuffer(enc, io.LimitReader(file, sourcepack.MaxSize), buf[:])
+		_ = enc.Close()
+		_, _ = w.Write([]byte("\"\n"))
 		return
 	}
 	names, err := s.listValidPackageIDs()

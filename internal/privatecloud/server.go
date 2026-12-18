@@ -72,12 +72,12 @@ func openServerDB(path string) (*sql.DB, error) {
 	db.SetMaxIdleConns(1)
 	pragmas := `
 PRAGMA busy_timeout=5000;
-PRAGMA cache_size=-512;
+PRAGMA cache_size=-256;
 PRAGMA temp_store=FILE;
 PRAGMA mmap_size=0;
 PRAGMA journal_mode=WAL;
-PRAGMA wal_autocheckpoint=200;
-PRAGMA journal_size_limit=2097152;
+PRAGMA wal_autocheckpoint=100;
+PRAGMA journal_size_limit=1048576;
 PRAGMA synchronous=NORMAL;`
 	if _, err := db.Exec(pragmas); err != nil {
 		_ = db.Close()
@@ -124,7 +124,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		opts.MaxSyncWorkers = 4
 	}
 	if opts.MaxPackageWorkers <= 0 {
-		opts.MaxPackageWorkers = 2
+		opts.MaxPackageWorkers = 1
 	}
 	s := &Server{
 		Base:       base,
@@ -197,17 +197,20 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
+func (s *Server) releaseMemNow() {
+	_, _ = s.db.Exec("PRAGMA shrink_memory")
+	runtime.GC()
+	debug.FreeOSMemory()
+	s.lastFree.Store(time.Now().UnixMilli())
+}
+
 func (s *Server) maybeReleaseMem() {
 	now := time.Now().UnixMilli()
 	prev := s.lastFree.Load()
-	if now-prev < 2000 || !s.lastFree.CompareAndSwap(prev, now) {
+	if now-prev < 250 || !s.lastFree.CompareAndSwap(prev, now) {
 		return
 	}
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	if ms.HeapInuse > 18<<20 || ms.HeapReleased < ms.HeapIdle/2 {
-		debug.FreeOSMemory()
-	}
+	s.releaseMemNow()
 }
 
 func (s *Server) backupLoop(interval time.Duration) {
