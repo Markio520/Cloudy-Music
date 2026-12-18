@@ -4,6 +4,7 @@ param(
     [ValidateSet('preflight','start','stop','restart','status','backup','verify','restore-preview','install-autostart','uninstall-autostart')]
     [string]$Action = 'preflight',
     [string]$ServerExe = (Join-Path $PSScriptRoot 'cloudyd.exe'),
+    [string]$CtlExe = '',
     [string]$DataDir = (Join-Path $env:LOCALAPPDATA 'Cloudy Music Server'),
     [string]$Listen = '127.0.0.1:19763',
     [string]$PublicBase = '',
@@ -17,6 +18,30 @@ $ErrorActionPreference = 'Stop'
 $taskName = 'CloudyMusicPrivateServer'
 $pidMetaFile = Join-Path $DataDir 'cloudyd.pid.json'
 $legacyPidFile = Join-Path $DataDir 'cloudyd.pid'
+if ($CtlExe -eq '') {
+    $CtlExe = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $ServerExe -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Select-Object -First 1) -ErrorAction SilentlyContinue) 'cloudyd-ctl.exe' 2>$null
+    if (-not $CtlExe) { $CtlExe = Join-Path $PSScriptRoot 'cloudyd-ctl.exe' }
+}
+
+function Invoke-LocalControl([string]$ResolvedDataDir, [string]$Endpoint, [string]$JsonBody = '', [int]$TimeoutSec = 15) {
+    $ctrlPath = Join-Path $ResolvedDataDir 'control.json'
+    if (!(Test-Path -LiteralPath $ctrlPath)) { return $null }
+    $desc = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($desc.addr -notmatch '^127\.0\.0\.1:\d+$' -or -not $desc.token) {
+        throw "本机管理通道配置无效: $ctrlPath"
+    }
+    $params = @{
+        Method      = 'Post'
+        Uri         = ("http://{0}{1}" -f $desc.addr, $Endpoint)
+        Headers     = @{ 'X-Cloudy-Control-Token' = $desc.token }
+        TimeoutSec  = $TimeoutSec
+    }
+    if ($JsonBody -ne '') {
+        $params['ContentType'] = 'application/json'
+        $params['Body'] = $JsonBody
+    }
+    return Invoke-RestMethod @params
+}
 
 function Test-LoopbackListen([string]$Addr) {
     return $Addr -match '^(127\.0\.0\.1|\[::1\]):(\d+)$'
@@ -242,21 +267,15 @@ switch ($Action) {
             exit 0
         }
 
-        # Prefer graceful shutdown via authenticated local control channel (no extra cloudyd process).
-        $ctrlPath = Join-Path $resolvedData 'control.json'
+        # Prefer graceful shutdown via authenticated local control channel (never spawn a second cloudyd.exe while running).
         $stoppedViaControl = $false
-        if (Test-Path -LiteralPath $ctrlPath) {
+        try {
+            $r = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/shutdown' -TimeoutSec 5
+            if ($null -ne $r) { $stoppedViaControl = $true }
+        } catch {}
+        if (-not $stoppedViaControl -and (Test-Path -LiteralPath $CtlExe)) {
             try {
-                $desc = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($desc.addr -match '^127\.0\.0\.1:\d+$' -and $desc.token) {
-                    Invoke-RestMethod -Method Post -Uri ("http://{0}/control/shutdown" -f $desc.addr) -Headers @{ 'X-Cloudy-Control-Token' = $desc.token } -TimeoutSec 5 | Out-Null
-                    $stoppedViaControl = $true
-                }
-            } catch {}
-        }
-        if (-not $stoppedViaControl -and (Test-Path -LiteralPath $resolvedExe)) {
-            try {
-                & $resolvedExe -dir $resolvedData -stop | Out-Null
+                & $CtlExe -dir $resolvedData -stop | Out-Null
             } catch {}
         }
         $exited = $false
@@ -282,42 +301,73 @@ switch ($Action) {
         & $PSCommandPath -Action start -ServerExe $ServerExe -DataDir $DataDir -Listen $Listen -PublicBase $PublicBase -BackupKeep $BackupKeep -BackupInterval $BackupInterval -MemLimitMB $MemLimitMB
     }
     'status' {
+        $resolvedData = Resolve-FullPathSafe $DataDir
         $live = Get-VerifiedManagedProcess
         if ($null -ne $live) {
             $p = $live.Process
             $p.Refresh()
             Write-Host ("运行中 PID={0} WorkingSet={1}B Private={2}B" -f $p.Id, $p.WorkingSet64, $p.PrivateMemorySize64)
+            # Never spawn a second cloudyd.exe when the server is running; query local control channel directly.
+            try {
+                $st = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/status' -TimeoutSec 10
+                if ($null -ne $st) {
+                    Write-Host ("library={0} devices={1} backups={2}" -f $st.library, $st.devices, $st.backups)
+                }
+            } catch {
+                if (Test-Path -LiteralPath $CtlExe) {
+                    & $CtlExe -dir $resolvedData -status
+                } else {
+                    Write-Warning ("本机管理通道查询状态失败: {0}" -f $_.Exception.Message)
+                }
+            }
         } elseif ((Test-Path -LiteralPath $pidMetaFile) -or (Test-Path -LiteralPath $legacyPidFile)) {
             Write-Host "未运行（PID 记录已失效或进程身份不匹配）"
+            if (Test-Path -LiteralPath (Join-Path $resolvedData 'server.sqlite')) {
+                & $ServerExe -dir $resolvedData -status
+            }
         } else {
             Write-Host "未运行"
-        }
-        if (Test-Path -LiteralPath (Join-Path $DataDir 'server.sqlite')) {
-            & $ServerExe -dir $DataDir -status
+            if (Test-Path -LiteralPath (Join-Path $resolvedData 'server.sqlite')) {
+                & $ServerExe -dir $resolvedData -status
+            }
         }
     }
     'backup' {
         $resolvedData = Resolve-FullPathSafe $DataDir
+        $live = Get-VerifiedManagedProcess
         $ctrlPath = Join-Path $resolvedData 'control.json'
-        $doneViaControl = $false
-        if (Test-Path -LiteralPath $ctrlPath) {
+        $serverRunning = ($null -ne $live)
+        if (-not $serverRunning -and (Test-Path -LiteralPath $ctrlPath)) {
             try {
                 $desc = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($desc.addr -match '^127\.0\.0\.1:\d+$' -and $desc.token) {
-                    $body = (@{ keep = $BackupKeep } | ConvertTo-Json -Compress)
-                    $resp = Invoke-RestMethod -Method Post -Uri ("http://{0}/control/backup" -f $desc.addr) -Headers @{ 'X-Cloudy-Control-Token' = $desc.token } -ContentType 'application/json' -Body $body -TimeoutSec 45
-                    if ($resp.path) {
-                        Write-Output $resp.path
-                        $doneViaControl = $true
-                    }
+                if ($desc.pid -and (Get-Process -Id ([int]$desc.pid) -ErrorAction SilentlyContinue)) {
+                    $serverRunning = $true
+                }
+            } catch {}
+        }
+        if ($serverRunning) {
+            # Online hot backup MUST NOT fall back to spawning a second cloudyd.exe while the server is alive.
+            $body = (@{ keep = $BackupKeep } | ConvertTo-Json -Compress)
+            try {
+                $resp = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/backup' -JsonBody $body -TimeoutSec 45
+                if ($null -ne $resp -and $resp.path) {
+                    Write-Output $resp.path
+                    exit 0
                 }
             } catch {
-                # Fall back to offline CLI backup only if server is not listening.
+                if (Test-Path -LiteralPath $CtlExe) {
+                    $outPath = & $CtlExe -dir $resolvedData -backup -backup-keep $BackupKeep
+                    if ($LASTEXITCODE -eq 0 -and $outPath) {
+                        Write-Output $outPath
+                        exit 0
+                    }
+                }
+                throw ("在线热备份失败（服务运行中，已拒绝拉起第二个 cloudyd.exe 实例）: {0}" -f $_.Exception.Message)
             }
+            throw "在线热备份未返回有效快照路径（服务运行中，已拒绝拉起第二个 cloudyd.exe 实例）"
         }
-        if (-not $doneViaControl) {
-            & $ServerExe -dir $DataDir -backup -backup-keep $BackupKeep
-        }
+        # Server is confirmed offline: safe to run standalone offline SQLite backup.
+        & $ServerExe -dir $resolvedData -backup -backup-keep $BackupKeep
     }
     'verify' {
         if ($BackupFile -eq '') { throw '请通过 -BackupFile 指定待校验的 .sqlite 备份路径' }
