@@ -153,7 +153,9 @@ func (m *Manager) failureDelay(failures int, err error) time.Duration {
 }
 
 func (m *Manager) record(id string, err error) {
-	if err != nil && errors.Is(err, context.Canceled) {
+	// A local cooldown skip is not an upstream failure: recording it would
+	// extend the very cooldown that caused it.
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, errSourceCooling)) {
 		return
 	}
 	m.mu.Lock()
@@ -215,6 +217,9 @@ func sourceFailure(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
+	if errors.Is(err, errSourceCooling) {
+		return false
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
@@ -243,6 +248,11 @@ func (m *Manager) available(id string) bool {
 	defer m.mu.Unlock()
 	return !time.Now().Before(m.health[id].until)
 }
+
+// errSourceCooling means the source was cooled while a request waited for its
+// search slot. It is a local skip, never an upstream failure.
+var errSourceCooling = errors.New("sources temporarily unavailable")
+
 func (m *Manager) waitSearch(ctx context.Context, s Source) error {
 	interval := 150 * time.Millisecond
 	if d, ok := s.(Described); ok && d.Descriptor().IntervalMS > 0 {
@@ -256,6 +266,12 @@ func (m *Manager) waitSearch(ctx context.Context, s Source) error {
 		h := m.health[s.ID()]
 		wait := time.Until(h.next)
 		if wait <= 0 {
+			// The slot is granted now: re-check the cooldown in the same lock so
+			// a 429 recorded while this request waited is never bypassed.
+			if time.Now().Before(h.until) {
+				m.mu.Unlock()
+				return errSourceCooling
+			}
 			h.next = time.Now().Add(interval)
 			m.health[s.ID()] = h
 		}

@@ -40,7 +40,13 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 			sub, cancel := context.WithTimeout(all, m.deadline(s))
 			epoch := m.beginHealth(s.ID())
 			err := m.waitSearch(sub, s)
-			if err == nil && m.available(s.ID()) {
+			if errors.Is(err, errSourceCooling) || (err == nil && !m.available(s.ID())) {
+				// Cooled while this request waited for its throttle slot.
+				cooling = true
+				cancel()
+				break
+			}
+			if err == nil {
 				var hits []Track
 				hits, err = s.Search(sub, t.Title)
 				if err == nil && sub.Err() != nil {

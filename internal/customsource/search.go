@@ -282,6 +282,14 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 				err := m.waitSearch(sub, s)
 				var tracks []Track
 				if err == nil {
+					if !m.available(s.ID()) {
+						// A concurrent request may have cooled the source while
+						// this worker waited for its throttle slot; never issue
+						// an upstream request during cooldown.
+						stop()
+						ch <- reply{i, nil, errors.New("sources temporarily unavailable")}
+						continue
+					}
 					tracks, err = s.Search(sub, strings.TrimSpace(q))
 				}
 				if sub.Err() != nil {

@@ -361,6 +361,10 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 				}
 				return
 			}
+			if !m.available(src.ID()) {
+				// Cooled while this worker waited for its throttle slot.
+				return
+			}
 			tracks, err := src.Search(sctx, query)
 			if err != nil {
 				if !parentCanceled(ctx) {
