@@ -170,12 +170,20 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		if existErr != nil && !errors.Is(existErr, sql.ErrNoRows) {
 			return ExtrasBatch{}, existErr
 		}
-		hasExisting := existErr == nil && !isEmptyExtraPayload(item.Kind, existRaw)
-		if hasExisting && isEmptyExtraPayload(item.Kind, item.Payload) {
-			// A blank/newly paired receiver or an unconfirmed empty payload must
-			// never wipe existing server state unless explicitly marked Clear
-			// from a client that has already observed the current version.
-			if !item.Clear || in.After < existVer {
+		if existErr == nil {
+			// Optimistic concurrency control per kind: a client whose cursor
+			// is behind this kind's server version must pull the newer state
+			// first instead of silently overwriting it with stale data.
+			if in.After < existVer {
+				continue
+			}
+			// Even when up-to-date, an implicit empty payload without Clear=true
+			// must not wipe existing non-empty state (protects older/uninitialized clients).
+			if !isEmptyExtraPayload(item.Kind, existRaw) && isEmptyExtraPayload(item.Kind, item.Payload) && !item.Clear {
+				continue
+			}
+			// Skip redundant no-op writes when payload content is unchanged.
+			if bytesEqualExtra(item.Kind, existRaw, item.Payload) {
 				continue
 			}
 		}
@@ -228,6 +236,51 @@ func isEmptyExtraPayload(kind string, payload []byte) bool {
 	case "lyric_offset":
 		var l LyricOffsetExtra
 		return json.Unmarshal(payload, &l) == nil && len(l.Offsets) == 0
+	default:
+		return false
+	}
+}
+
+// bytesEqualExtra compares two extra payloads ignoring volatile UpdatedAt timestamps
+// so identical re-submissions never create spurious version bumps.
+func bytesEqualExtra(kind string, a, b []byte) bool {
+	switch kind {
+	case "history":
+		var x, y HistoryExtra
+		if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+			return false
+		}
+		x.UpdatedAt, y.UpdatedAt = 0, 0
+		xb, _ := json.Marshal(x)
+		yb, _ := json.Marshal(y)
+		return string(xb) == string(yb)
+	case "queue":
+		var x, y QueueExtra
+		if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+			return false
+		}
+		x.UpdatedAt, y.UpdatedAt = 0, 0
+		xb, _ := json.Marshal(x)
+		yb, _ := json.Marshal(y)
+		return string(xb) == string(yb)
+	case "lyric_offset":
+		var x, y LyricOffsetExtra
+		if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+			return false
+		}
+		x.UpdatedAt, y.UpdatedAt = 0, 0
+		xb, _ := json.Marshal(x)
+		yb, _ := json.Marshal(y)
+		return string(xb) == string(yb)
+	case "progress":
+		var x, y ProgressExtra
+		if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+			return false
+		}
+		x.UpdatedAt, y.UpdatedAt = 0, 0
+		xb, _ := json.Marshal(x)
+		yb, _ := json.Marshal(y)
+		return string(xb) == string(yb)
 	default:
 		return false
 	}

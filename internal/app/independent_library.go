@@ -69,6 +69,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.scheduleAutoSyncRetry(err)
 					return
 				}
+				if c.kind == "switch_library" {
+					a.privateCloud.resetExtrasState()
+				}
 				a.library.lists = nil
 				c.kind = "load"
 				a.privateCloud.lastSuccess = time.Now()
@@ -176,6 +179,7 @@ func (a *app) localPlaylists() []model.Playlist { return a.library.lists }
 func (a *app) localRecent() []model.Track       { return a.library.recent.Tracks }
 
 func (a *app) recordLocalPlay(t model.Track) {
+	a.markCloudExtraDirty("history")
 	a.changeLibrary(libraryCommand{kind: "play", id: recentCollection, tracks: []model.Track{t}})
 }
 

@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,9 +50,12 @@ type privateCloudState struct {
 	pendingBind      bool
 	backups          []localBackupInfo
 	restorePreview   *localBackupInfo
-	pendingResume    *cloud.ProgressExtra
-	extrasAfter      int64
-	autoSyncTimer    *time.Timer
+	pendingResume      *cloud.ProgressExtra
+	pendingRemoteQueue *cloud.QueueExtra
+	extrasAfter        int64
+	extraDirty         map[string]bool
+	extraSyncedHash    map[string]string
+	autoSyncTimer      *time.Timer
 	autoPullTimer    *time.Timer
 	autoSyncFailures int
 	autoSyncQueued   bool
@@ -90,6 +95,30 @@ func (s *privateCloudState) cancelPending() {
 	}
 	s.autoSyncQueued = false
 	s.busy = false
+}
+
+func (s *privateCloudState) resetExtrasState() {
+	s.extrasAfter = 0
+	s.pendingResume = nil
+	s.pendingRemoteQueue = nil
+	s.extraDirty = nil
+	s.extraSyncedHash = nil
+}
+
+func (a *app) markCloudExtraDirty(kind string) {
+	if a.privateCloud.extraDirty == nil {
+		a.privateCloud.extraDirty = make(map[string]bool)
+	}
+	a.privateCloud.extraDirty[kind] = true
+}
+
+func extraPayloadHash(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // SQLite takes a consistent snapshot even when playback history is being written.
@@ -773,8 +802,35 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 		return
 	}
 	var items []cloud.ExtraItem
+	sentHashes := make(map[string]string)
 	now := time.Now().Unix()
-	if a.settings.CloudSyncProgress {
+
+	shouldSend := func(kind, hash string, nonEmpty bool) (send bool, clear bool) {
+		dirty := s.extraDirty[kind]
+		if dirty {
+			if !nonEmpty {
+				if s.extrasAfter > 0 && s.extraSyncedHash[kind] != "" {
+					return true, true
+				}
+				return false, false
+			}
+			if hash != "" && hash == s.extraSyncedHash[kind] {
+				return false, false
+			}
+			return true, false
+		}
+		// Never upload unchanged state once this device has a server cursor (extrasAfter > 0).
+		if s.extrasAfter > 0 {
+			return false, false
+		}
+		// First sync with non-empty local data (server OCC still protects newer remote state).
+		if nonEmpty && hash != "" && hash != s.extraSyncedHash[kind] {
+			return true, false
+		}
+		return false, false
+	}
+
+	if a.settings.CloudSyncProgress && (pushProgressOnly || s.extraDirty["progress"]) {
 		if cur := a.pl.Current(); cur != nil {
 			if song, ok := buildSafeExtraSong(*cur); ok {
 				p := cloud.ProgressExtra{
@@ -782,8 +838,12 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					PositionMS: a.pl.Position().Milliseconds(),
 					UpdatedAt:  now,
 				}
-				if raw, err := json.Marshal(p); err == nil {
-					items = append(items, cloud.ExtraItem{Kind: "progress", UpdatedAt: now, Payload: raw})
+				h := extraPayloadHash(cloud.ProgressExtra{Song: song, PositionMS: p.PositionMS})
+				if h != s.extraSyncedHash["progress"] {
+					if raw, err := json.Marshal(p); err == nil {
+						items = append(items, cloud.ExtraItem{Kind: "progress", UpdatedAt: now, Payload: raw})
+						sentHashes["progress"] = h
+					}
 				}
 			}
 		}
@@ -799,9 +859,11 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					}
 				}
 			}
-			if len(songs) > 0 {
+			h := extraPayloadHash(cloud.HistoryExtra{Songs: songs})
+			if send, clr := shouldSend("history", h, len(songs) > 0); send {
 				if raw, err := json.Marshal(cloud.HistoryExtra{Songs: songs, UpdatedAt: now}); err == nil {
-					items = append(items, cloud.ExtraItem{Kind: "history", UpdatedAt: now, Payload: raw})
+					items = append(items, cloud.ExtraItem{Kind: "history", UpdatedAt: now, Clear: clr, Payload: raw})
+					sentHashes["history"] = h
 				}
 			}
 		}
@@ -815,13 +877,15 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					}
 				}
 			}
-			if len(songs) > 0 {
-				queueAt := -1
-				if sess, ok := a.pl.Session(); ok {
-					queueAt = sess.At
-				}
+			queueAt := -1
+			if sess, ok := a.pl.Session(); ok {
+				queueAt = sess.At
+			}
+			h := extraPayloadHash(cloud.QueueExtra{Songs: songs, Index: queueAt})
+			if send, clr := shouldSend("queue", h, len(songs) > 0); send {
 				if raw, err := json.Marshal(cloud.QueueExtra{Songs: songs, Index: queueAt, PositionMS: a.pl.Position().Milliseconds(), UpdatedAt: now}); err == nil {
-					items = append(items, cloud.ExtraItem{Kind: "queue", UpdatedAt: now, Payload: raw})
+					items = append(items, cloud.ExtraItem{Kind: "queue", UpdatedAt: now, Clear: clr, Payload: raw})
+					sentHashes["queue"] = h
 				}
 			}
 		}
@@ -839,9 +903,11 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					}
 				}
 			}
-			if len(offsets) > 0 {
+			h := extraPayloadHash(cloud.LyricOffsetExtra{Offsets: offsets})
+			if send, clr := shouldSend("lyric_offset", h, len(offsets) > 0); send {
 				if raw, err := json.Marshal(cloud.LyricOffsetExtra{Offsets: offsets, UpdatedAt: now}); err == nil {
-					items = append(items, cloud.ExtraItem{Kind: "lyric_offset", UpdatedAt: now, Payload: raw})
+					items = append(items, cloud.ExtraItem{Kind: "lyric_offset", UpdatedAt: now, Clear: clr, Payload: raw})
+					sentHashes["lyric_offset"] = h
 				}
 			}
 		}
@@ -858,9 +924,16 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 		if err != nil || !res.Supported {
 			return
 		}
-		a.post(func() {
+		a.cloudPost(func() {
 			if gen != a.privateCloud.gen || !a.privateCloud.canUpload() || a.privateCloud.device.Library != dev.Library {
 				return
+			}
+			if a.privateCloud.extraSyncedHash == nil {
+				a.privateCloud.extraSyncedHash = make(map[string]string)
+			}
+			for k, h := range sentHashes {
+				a.privateCloud.extraSyncedHash[k] = h
+				delete(a.privateCloud.extraDirty, k)
 			}
 			a.privateCloud.extrasAfter = res.After
 			a.applyCloudExtrasResult(res)
@@ -904,66 +977,125 @@ func (a *app) trackFromCloudSong(s cloud.Song) model.Track {
 	}
 }
 
+func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
+	if a.privateCloud.extraSyncedHash == nil {
+		a.privateCloud.extraSyncedHash = make(map[string]string)
+	}
+	if len(q.Songs) == 0 {
+		a.pl.Clear()
+		a.saveSession()
+		a.privateCloud.extraSyncedHash["queue"] = extraPayloadHash(cloud.QueueExtra{Songs: nil, Index: -1})
+		delete(a.privateCloud.extraDirty, "queue")
+		return
+	}
+	tracks := make([]model.Track, 0, len(q.Songs))
+	order := make([]int, 0, len(q.Songs))
+	for i, sg := range q.Songs {
+		tracks = append(tracks, a.trackFromCloudSong(sg))
+		order = append(order, i)
+	}
+	at := q.Index
+	if at < 0 || at >= len(tracks) {
+		at = 0
+	}
+	if a.pl.Restore(player.Session{Queue: tracks, Order: order, At: at}) {
+		a.saveSession()
+		a.privateCloud.extraSyncedHash["queue"] = extraPayloadHash(cloud.QueueExtra{Songs: q.Songs, Index: at})
+		delete(a.privateCloud.extraDirty, "queue")
+	}
+}
+
+func (a *app) applyPendingRemoteQueueIfIdle() {
+	if a.privateCloud.pendingRemoteQueue == nil || a.pl.Playing() {
+		return
+	}
+	q := *a.privateCloud.pendingRemoteQueue
+	a.privateCloud.pendingRemoteQueue = nil
+	a.applyRemoteQueue(q)
+}
+
 func (a *app) applyCloudExtrasResult(res extrasSyncResult) {
+	if a.privateCloud.extraSyncedHash == nil {
+		a.privateCloud.extraSyncedHash = make(map[string]string)
+	}
 	if a.settings.CloudSyncProgress && res.Progress != nil {
+		a.privateCloud.extraSyncedHash["progress"] = extraPayloadHash(cloud.ProgressExtra{Song: res.Progress.Song, PositionMS: res.Progress.PositionMS})
 		cur := a.pl.Current()
 		if cur == nil || cur.SourceID != res.Progress.Song.Source || cur.SourceKey != res.Progress.Song.Key {
 			a.privateCloud.pendingResume = res.Progress
 		}
 	}
-	if a.settings.CloudSyncHistory && res.History != nil && len(res.History.Songs) > 0 {
-		tracks := make([]model.Track, 0, len(res.History.Songs))
-		for _, sg := range res.History.Songs {
-			tracks = append(tracks, a.trackFromCloudSong(sg))
-		}
-		if a.library.commands != nil {
-			a.changeLibrary(libraryCommand{kind: "merge_recent", id: recentCollection, tracks: tracks})
+	if a.settings.CloudSyncHistory && res.History != nil {
+		a.privateCloud.extraSyncedHash["history"] = extraPayloadHash(cloud.HistoryExtra{Songs: res.History.Songs})
+		delete(a.privateCloud.extraDirty, "history")
+		if len(res.History.Songs) == 0 {
+			if a.library.commands != nil {
+				a.changeLibrary(libraryCommand{kind: "clear_recent", id: recentCollection})
+			} else {
+				a.library.recent.Tracks = nil
+				a.library.recent.TrackCount = 0
+			}
 		} else {
-			a.library.recent.Tracks = tracks
-			a.library.recent.TrackCount = len(tracks)
-		}
-	}
-	if a.settings.CloudSyncQueue && res.Queue != nil && len(res.Queue.Songs) > 0 {
-		if !a.pl.Playing() {
-			tracks := make([]model.Track, 0, len(res.Queue.Songs))
-			order := make([]int, 0, len(res.Queue.Songs))
-			for i, sg := range res.Queue.Songs {
+			tracks := make([]model.Track, 0, len(res.History.Songs))
+			for _, sg := range res.History.Songs {
 				tracks = append(tracks, a.trackFromCloudSong(sg))
-				order = append(order, i)
 			}
-			at := res.Queue.Index
-			if at < 0 || at >= len(tracks) {
-				at = 0
-			}
-			if a.pl.Restore(player.Session{Queue: tracks, Order: order, At: at}) {
-				a.saveSession()
+			if a.library.commands != nil {
+				a.changeLibrary(libraryCommand{kind: "merge_recent", id: recentCollection, tracks: tracks})
+			} else {
+				a.library.recent.Tracks = tracks
+				a.library.recent.TrackCount = len(tracks)
 			}
 		}
 	}
-	if a.settings.CloudSyncLyricOffset && res.LyricOffset != nil && len(res.LyricOffset.Offsets) > 0 {
-		if a.settings.CloudLyricOffsets == nil {
-			a.settings.CloudLyricOffsets = make(map[string]int, len(res.LyricOffset.Offsets))
+	if a.settings.CloudSyncQueue && res.Queue != nil {
+		if a.pl.Playing() {
+			qCopy := *res.Queue
+			a.privateCloud.pendingRemoteQueue = &qCopy
+		} else {
+			a.applyRemoteQueue(*res.Queue)
 		}
-		if a.settings.LyricShift == nil {
-			a.settings.LyricShift = make(map[int64]int)
-		}
-		changed := false
-		for k, v := range res.LyricOffset.Offsets {
-			if a.settings.CloudLyricOffsets[k] != v {
-				a.settings.CloudLyricOffsets[k] = v
-				changed = true
+	}
+	if a.settings.CloudSyncLyricOffset && res.LyricOffset != nil {
+		a.privateCloud.extraSyncedHash["lyric_offset"] = extraPayloadHash(cloud.LyricOffsetExtra{Offsets: res.LyricOffset.Offsets})
+		delete(a.privateCloud.extraDirty, "lyric_offset")
+		if len(res.LyricOffset.Offsets) == 0 {
+			if len(a.settings.CloudLyricOffsets) > 0 {
+				for _, tr := range a.allLocalTracksForExtras() {
+					if sg, ok := buildSafeExtraSong(tr); ok {
+						if _, had := a.settings.CloudLyricOffsets[sg.Source+"\x00"+sg.Key]; had {
+							delete(a.settings.LyricShift, tr.ID)
+						}
+					}
+				}
+				a.settings.CloudLyricOffsets = nil
+				a.settings.save()
 			}
-		}
-		for _, tr := range a.allLocalTracksForExtras() {
-			if sg, ok := buildSafeExtraSong(tr); ok {
-				if off, ok := a.settings.CloudLyricOffsets[sg.Source+"\x00"+sg.Key]; ok && a.settings.LyricShift[tr.ID] != off {
-					a.settings.LyricShift[tr.ID] = off
+		} else {
+			if a.settings.CloudLyricOffsets == nil {
+				a.settings.CloudLyricOffsets = make(map[string]int, len(res.LyricOffset.Offsets))
+			}
+			if a.settings.LyricShift == nil {
+				a.settings.LyricShift = make(map[int64]int)
+			}
+			changed := false
+			for k, v := range res.LyricOffset.Offsets {
+				if a.settings.CloudLyricOffsets[k] != v {
+					a.settings.CloudLyricOffsets[k] = v
 					changed = true
 				}
 			}
-		}
-		if changed {
-			a.settings.save()
+			for _, tr := range a.allLocalTracksForExtras() {
+				if sg, ok := buildSafeExtraSong(tr); ok {
+					if off, ok := a.settings.CloudLyricOffsets[sg.Source+"\x00"+sg.Key]; ok && a.settings.LyricShift[tr.ID] != off {
+						a.settings.LyricShift[tr.ID] = off
+						changed = true
+					}
+				}
+			}
+			if changed {
+				a.settings.save()
+			}
 		}
 	}
 }

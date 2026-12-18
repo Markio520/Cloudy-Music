@@ -464,6 +464,7 @@ func sameSong(x, y *model.Track) bool {
 
 // playList plays tracks from the first that can, shuffled or not.
 func (a *app) playList(tracks []model.Track, shuffled bool) {
+	a.markCloudExtraDirty("queue")
 	if shuffled {
 		// Shuffled, from any song that plays: not always the first.
 		a.pl.SetMode(player.ModeShuffle)

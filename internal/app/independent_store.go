@@ -280,6 +280,9 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		}
 		_, err = tx.Exec("DELETE FROM entries WHERE seq IN (SELECT seq FROM entries WHERE playlist=? ORDER BY seq DESC LIMIT -1 OFFSET ?)", recentCollection, historyLimit)
 		id = recentCollection
+	case "clear_recent":
+		_, err = tx.Exec("DELETE FROM entries WHERE playlist=?", recentCollection)
+		id = recentCollection
 	case "like", "play", "remove", "add", "create":
 		for i := range c.tracks {
 			t := c.tracks[i]

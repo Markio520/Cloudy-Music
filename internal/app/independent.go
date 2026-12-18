@@ -115,11 +115,15 @@ func (a *app) noteIndependentPlay() {
 		}
 	}
 	playing := a.pl.Ready() && a.pl.Playing()
-	if a.catalog.wasPlaying && !playing && a.settings.CloudSyncProgress && a.privateCloud.canUpload() {
-		a.syncCloudExtras(true)
+	if a.catalog.wasPlaying && !playing {
+		a.applyPendingRemoteQueueIfIdle()
+		if a.settings.CloudSyncProgress && a.privateCloud.canUpload() {
+			a.syncCloudExtras(true)
+		}
 	}
 	a.catalog.wasPlaying = playing
 	if !playing {
+		a.applyPendingRemoteQueueIfIdle()
 		return
 	}
 	t := a.pl.Current()
