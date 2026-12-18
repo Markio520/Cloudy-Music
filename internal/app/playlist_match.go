@@ -54,6 +54,28 @@ func sameFoldSet(a, b []string) bool {
 
 func versionKey(s string) string { return strings.Join(playlistimport.VersionTags(s), ",") }
 
+// playlistImportSourceOrder 是听者配置的音源顺序（runtimeConfig 的 Sources
+// 次序，含已启用音源包的子源）。并列时靠前的音源先选：同分候选不能只按
+// SourceID 的字典序决定。
+func (a *app) playlistImportSourceOrder() map[string]int {
+	order := map[string]int{}
+	for i, spec := range a.sources.runtimeConfig().Sources {
+		if id := customsource.Describe(spec).ID; id != "" {
+			if _, seen := order[id]; !seen {
+				order[id] = i
+			}
+		}
+	}
+	return order
+}
+
+func playlistImportSourceRank(order map[string]int, sourceID string) int {
+	if r, ok := order[sourceID]; ok {
+		return r
+	}
+	return len(order) + 1
+}
+
 // playlistImportScore 给一个候选打分；ok=false 表示这条候选必须拒绝
 // （同名异人、不同版本、时长差出 2 秒）。
 func playlistImportScore(e playlistimport.Entry, c playlistImportCandidate) (int, bool) {
@@ -125,7 +147,7 @@ func playlistImportCandidatesFromHits(hits []customsource.Track) []playlistImpor
 // playlistImportClassify 决定一条导入条目的状态：唯一可信 → matched；
 // 多个不同录音或证据不足 → pending；找不到 → unmatched。绝不取搜索首项
 // 充数。
-func playlistImportClassify(e playlistimport.Entry, hits []customsource.Track) (string, []playlistImportCandidate) {
+func playlistImportClassify(e playlistimport.Entry, hits []customsource.Track, srcOrder map[string]int) (string, []playlistImportCandidate) {
 	if strings.TrimSpace(e.Title) == "" {
 		return playlistImportUnmatched, nil
 	}
@@ -144,6 +166,9 @@ func playlistImportClassify(e playlistimport.Entry, hits []customsource.Track) (
 	sort.SliceStable(accepted, func(i, j int) bool {
 		if accepted[i].Score != accepted[j].Score {
 			return accepted[i].Score > accepted[j].Score
+		}
+		if ri, rj := playlistImportSourceRank(srcOrder, accepted[i].SourceID), playlistImportSourceRank(srcOrder, accepted[j].SourceID); ri != rj {
+			return ri < rj
 		}
 		if accepted[i].SourceID != accepted[j].SourceID {
 			return accepted[i].SourceID < accepted[j].SourceID
@@ -294,10 +319,11 @@ func (a *app) playlistImportMatchOutcomes(ctx context.Context, playlist int64, r
 	}
 	results := make([]playlistImportOutcome, len(positions))
 	done := make([]bool, len(positions))
+	order := a.playlistImportSourceOrder()
 	// 先本地：已有曲库里能唯一确认的，就不再发网络请求。
 	for i, pos := range positions {
 		e := byPos[pos]
-		if st, cands := playlistImportClassify(e, a.playlistImportLocalHits(playlist, e)); st == playlistImportMatched {
+		if st, cands := playlistImportClassify(e, a.playlistImportLocalHits(playlist, e), order); st == playlistImportMatched {
 			cs, ck, playable := playlistImportChosen(st, cands)
 			results[i] = playlistImportOutcome{Pos: pos, Status: st, Candidates: cands,
 				ChosenSourceID: cs, ChosenSourceKey: ck, Playable: playable}
@@ -342,7 +368,7 @@ func (a *app) playlistImportMatchOutcomes(ctx context.Context, playlist int64, r
 			results[i] = playlistImportOutcome{Pos: pos, Status: playlistImportQueryFailed}
 			continue
 		}
-		status, candidates := playlistImportClassify(e, r.hits)
+		status, candidates := playlistImportClassify(e, r.hits, order)
 		cs, ck, playable := playlistImportChosen(status, candidates)
 		results[i] = playlistImportOutcome{Pos: pos, Status: status, Candidates: candidates,
 			ChosenSourceID: cs, ChosenSourceKey: ck, Playable: playable}

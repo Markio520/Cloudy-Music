@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
@@ -30,6 +31,8 @@ type playlistImportState struct {
 	playlistID int64
 	rows       []playlistImportRow
 	candidates map[int][]playlistImportCandidate
+	// reimport 非 0 时，这次预览是在重导这张已导入的歌单：确认前先显示差异。
+	reimport int64
 
 	gen      int
 	cloudGen int
@@ -320,6 +323,54 @@ func (a *app) playlistImportLoad(playlist int64) {
 	}})
 }
 
+// playlistImportStartMatch 把一次匹配放到后台（界面不卡在几千条搜索上）。
+// 先取当时的 rows 快照与 generation；结果经 a.post 回主线程，generation 变
+// 了（切库、切换账号、重新打开）就丢弃。取消走同一份 s.cancel。
+func (a *app) playlistImportStartMatch(positions []int) {
+	s := &a.playlistImport
+	if s.playlistID == 0 || len(positions) == 0 || s.matching {
+		return
+	}
+	if !a.playlistImportHasSources() {
+		s.notice = "没有已启用的可搜索音源，歌单已保存，可稍后重新匹配"
+		return
+	}
+	gen := s.gen
+	cloudGen := a.privateCloud.gen
+	s.cloudGen = cloudGen
+	s.matching = true
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	playlist := s.playlistID
+	rows := append([]playlistImportRow(nil), s.rows...)
+	go func() {
+		out := a.playlistImportMatchOutcomes(ctx, playlist, rows, positions)
+		a.post(func() {
+			if gen != s.gen {
+				return
+			}
+			s.matching = false
+			a.playlistImportApplyOutcomes(gen, cloudGen, out)
+		})
+	}()
+}
+
+// playlistImportStartRetryUnresolved / playlistImportStartRematch 是界面按钮
+// 用的后台版本：只算该算的那一部分。
+func (a *app) playlistImportStartRetryUnresolved() {
+	s := &a.playlistImport
+	pos := playlistImportUnresolved(s.rows)
+	if len(pos) == 0 {
+		s.notice = "没有未解决的条目"
+		return
+	}
+	a.playlistImportStartMatch(pos)
+}
+
+func (a *app) playlistImportStartRematch() {
+	a.playlistImportStartMatch(playlistImportRematchable(a.playlistImport.rows))
+}
+
 // playlistImportChoose 人工改选一条候选作为该位置的结果。
 func (a *app) playlistImportChoose(pos int, sourceID, sourceKey string) {
 	s := &a.playlistImport
@@ -425,6 +476,34 @@ func (a *app) playlistImportReimport(playlist int64, entries []playlistimport.En
 	a.changeLibrary(libraryCommand{kind: "playlist_import", importCmd: &playlistImportCommand{
 		Op: "reimport", Playlist: playlist, Entries: entries,
 	}})
+}
+
+// playlistImportStartReimport 从状态页进入重导：回到输入步，但记住要重导的
+// 歌单（s.reimport），预览时给它看差异，确认时走 reimport 事务。
+func (a *app) playlistImportStartReimport() {
+	s := &a.playlistImport
+	if s.playlistID == 0 {
+		return
+	}
+	s.reimport = s.playlistID
+	s.step = 0
+	s.previewErr = ""
+	s.text = ""
+	s.path = ""
+	s.preview = playlistimport.Preview{}
+}
+
+// playlistImportReimportConfirm 用预览的条目重导当前歌单（差异已在预览里）。
+func (a *app) playlistImportReimportConfirm() {
+	s := &a.playlistImport
+	if s.reimport == 0 || s.step != 1 || len(s.preview.Entries) == 0 {
+		return
+	}
+	d := playlistImportDiffOf(s.rows, s.preview.Entries)
+	s.notice = "已重新导入：新增 " + strconv.Itoa(len(d.Added)) + "，删除 " +
+		strconv.Itoa(len(d.Removed)) + "，变化 " + strconv.Itoa(len(d.Changed)) +
+		"，保留 " + strconv.Itoa(d.Kept)
+	a.playlistImportReimport(s.reimport, s.preview.Entries)
 }
 
 // playlistImportRetryUnresolved 只重试未解决项（待确认/未匹配/查询失败），

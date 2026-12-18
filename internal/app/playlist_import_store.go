@@ -533,3 +533,47 @@ func foldStrings(ns []string) []string {
 	}
 	return out
 }
+
+// playlistImportSyncFinal keeps an imported playlist's local order whole when
+// a cloud sync rewrites its entries: the cloud song list has no way to carry
+// the same key twice (OrderUpdate rejects a duplicate), so the local list,
+// duplicates included, stays the base and only cloud-only songs are appended.
+func playlistImportSyncFinal(local, merged []model.Track) []model.Track {
+	if len(local) == 0 {
+		return merged
+	}
+	seen := make(map[string]bool, len(local)+len(merged))
+	out := make([]model.Track, 0, len(local)+len(merged))
+	for _, t := range local {
+		out = append(out, t)
+		seen[historyKey(&t)] = true
+	}
+	for _, t := range merged {
+		if k := historyKey(&t); !seen[k] {
+			seen[k] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// playlistImportRelinkEntrySeq 把 playlist_import_entries.entry_seq 重新指到
+// 同步重写后的 entries.seq（同序，第 i 条对第 i 条）。不是导入歌单就什么都
+// 不做。
+func playlistImportRelinkEntrySeq(tx *sql.Tx, playlist int64) {
+	rows, err := tx.Query("SELECT seq FROM entries WHERE playlist=? AND imported=1 ORDER BY seq", playlist)
+	if err != nil {
+		return
+	}
+	var seqs []int64
+	for rows.Next() {
+		var seq int64
+		if rows.Scan(&seq) == nil {
+			seqs = append(seqs, seq)
+		}
+	}
+	rows.Close()
+	for i, seq := range seqs {
+		_, _ = tx.Exec("UPDATE playlist_import_entries SET entry_seq=? WHERE playlist=? AND pos=?", seq, playlist, i+1)
+	}
+}

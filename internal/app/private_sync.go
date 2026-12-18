@@ -888,6 +888,10 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 				return nil, err
 			}
 		}
+		importedPlaylist := false
+		if yes, ierr := playlistImportIsImported(tx, l.Local); ierr == nil && yes {
+			importedPlaylist = true
+		}
 		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
 			return nil, err
 		}
@@ -903,14 +907,31 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 		if concurrentEdits {
 			final = preserveConcurrentTrackEdits(final, prepByLocal[l.Local], curByLocal[l.Local], l.Local < 0)
 		}
+		// An imported playlist may hold the same recording more than once
+		// (the cloud song list cannot: OrderUpdate rejects duplicate keys).
+		// Keep the local order whole, duplicates included; append whatever
+		// the cloud has that local lacks.
+		if importedPlaylist {
+			final = playlistImportSyncFinal(localOrder, final)
+		}
 		for _, t := range final {
 			raw, err := json.Marshal(persistentTrack(t))
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", l.Local, historyKey(&t), raw); err != nil {
+			if importedPlaylist {
+				// imported=1 so the partial unique index lets the duplicates
+				// through; the plain (imported=0) index still guards the rest.
+				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", l.Local, historyKey(&t), raw)
+			} else {
+				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", l.Local, historyKey(&t), raw)
+			}
+			if err != nil {
 				return nil, err
 			}
+		}
+		if importedPlaylist {
+			playlistImportRelinkEntrySeq(tx, l.Local)
 		}
 	}
 

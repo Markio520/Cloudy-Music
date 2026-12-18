@@ -118,6 +118,12 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 	}
 	dialogHeader(c, ink, title, sub, func() { s.open = false })
 	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
+		if s.reimport != 0 {
+			d := playlistImportDiffOf(s.rows, p.Entries)
+			ui.Text(c, fmt.Sprintf("重导差异：新增 %d · 删除 %d · 变化 %d · 保留 %d",
+				len(d.Added), len(d.Removed), len(d.Changed), d.Kept)).FontSize(12.5).TextColor(ink.muted)
+			ui.Text(c, "锁定与人工改选过的条目会保留，不会被覆盖。").FontSize(11.5).TextColor(ink.faint)
+		}
 		if p.Partial && p.LimitNote != "" {
 			ui.Text(c, p.LimitNote).FontSize(12.5).TextColor(ink.muted)
 		}
@@ -174,8 +180,16 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 		if settingButton(c.Key("back"), ink, "返回", nil, false, false).Clicked() {
 			s.step = 0
 		}
-		if primaryButton(c.Key("confirm"), fmt.Sprintf("确认导入 %d 首", p.Count()), nil, a.pal, p.Count() == 0).Clicked() && p.Count() > 0 {
-			a.playlistImportConfirm()
+		confirmLabel := fmt.Sprintf("确认导入 %d 首", p.Count())
+		if s.reimport != 0 {
+			confirmLabel = fmt.Sprintf("确认重导 %d 首", p.Count())
+		}
+		if primaryButton(c.Key("confirm"), confirmLabel, nil, a.pal, p.Count() == 0).Clicked() && p.Count() > 0 {
+			if s.reimport != 0 {
+				a.playlistImportReimportConfirm()
+			} else {
+				a.playlistImportConfirm()
+			}
 		}
 	})
 }
@@ -238,10 +252,13 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 	})
 	dialogFooter(c, func() {
 		if settingButton(c.Key("import-retry"), ink, "仅重试未解决项", nil, false, false).Clicked() {
-			a.playlistImportRetryUnresolved()
+			a.playlistImportStartRetryUnresolved()
 		}
 		if settingButton(c.Key("import-rematch"), ink, "重新匹配", nil, false, false).Clicked() {
-			a.playlistImportRematch()
+			a.playlistImportStartRematch()
+		}
+		if settingButton(c.Key("import-reimport"), ink, "重新导入…", nil, false, false).Clicked() {
+			a.playlistImportStartReimport()
 		}
 		if settingButton(c.Key("import-cancel-match"), ink, "取消匹配", nil, false, false).Clicked() {
 			a.playlistImportCancelMatch()
