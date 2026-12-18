@@ -3,6 +3,8 @@
 适用版本：`cloudyd` 1.1.0（兼容客户端 >= 1.0.0，`v1` 协议向后兼容）
 目标环境：Windows Server / Windows 10+（低内存预算：新增进程合计峰值 <= 100 MB）
 
+> **在线低内存管理建议**：服务运行期间执行热备份或管理命令时，请优先使用 `manage-server.ps1 -Action backup`（直连本机 `control.json`，单进程峰值约 50–60 MB）或超轻量在线控制命令行 `cloudyd-ctl.exe -dir <数据目录> -backup`（服务端 + `cloudyd-ctl` 合计私有提交约 68 MB，远低于 100 MB 上限），或启用服务端内置 `-backup-interval 12h` 定时热备份。服务停止后的离线维护继续使用 `cloudyd.exe -dir <数据目录> -backup`、`-verify-backup`、`-restore`。
+
 ## 1. 部署前检查（Preflight）
 
 在服务器目录解压本部署包后，先运行预检（不注册服务、不改防火墙、不写入数据）：
