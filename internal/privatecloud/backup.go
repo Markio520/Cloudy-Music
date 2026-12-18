@@ -76,6 +76,45 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	}, nil
 }
 
+// backupStateFingerprint captures committed live DB state across all core tables
+// so snapshot verification can detect stale or partial backups, not just changes.seq.
+type backupStateFingerprint struct {
+	Library       string
+	ChangeMaxSeq  int64
+	ChangeCount   int64
+	DevicesCount  int64
+	DevicesDigest string
+	OrdersCount   int64
+	OrdersDigest  string
+	OrderOpsCount int64
+	OrderOpsMax   int64
+	ExtrasCount   int64
+	ExtrasDigest  string
+}
+
+func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, error) {
+	var fp backupStateFingerprint
+	if err := db.QueryRow("SELECT id FROM " + schema + ".library LIMIT 1").Scan(&fp.Library); err != nil {
+		return fp, fmt.Errorf("缺少曲库标识: %w", err)
+	}
+	if err := db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM " + schema + ".changes").Scan(&fp.ChangeMaxSeq, &fp.ChangeCount); err != nil {
+		return fp, fmt.Errorf("变更记录不可读: %w", err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(hash, ','), '') FROM (SELECT hash FROM " + schema + ".devices ORDER BY hash)").Scan(&fp.DevicesCount, &fp.DevicesDigest); err != nil {
+		return fp, fmt.Errorf("设备列表不可读: %w", err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(list || ':' || version || ':' || updated_at || ':' || LENGTH(data), ','), '') FROM (SELECT list, version, updated_at, data FROM " + schema + ".playlist_orders ORDER BY list)").Scan(&fp.OrdersCount, &fp.OrdersDigest); err != nil {
+		return fp, fmt.Errorf("排序表不可读: %w", err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(MAX(version),0) FROM " + schema + ".order_ops").Scan(&fp.OrderOpsCount, &fp.OrderOpsMax); err != nil {
+		return fp, fmt.Errorf("排序操作表不可读: %w", err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(kind || ':' || version || ':' || updated_at || ':' || device_hash || ':' || LENGTH(data), ','), '') FROM (SELECT kind, version, updated_at, device_hash, data FROM " + schema + ".extras ORDER BY kind)").Scan(&fp.ExtrasCount, &fp.ExtrasDigest); err != nil {
+		return fp, fmt.Errorf("附加状态表不可读: %w", err)
+	}
+	return fp, nil
+}
+
 // BackupWithRetention creates an integrity-checked SQLite snapshot and prunes
 // oldest backups beyond keep when keep > 0.
 func (s *Server) BackupWithRetention(keep int) (string, error) {
@@ -89,38 +128,56 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 	_ = os.Remove(tmp)
 	defer os.Remove(tmp)
 
-	// Pause concurrent DB writes briefly, checkpoint WAL into the main DB file,
-	// and stream-copy with a 32 KiB buffer to avoid VACUUM INTO's multi-MiB B-tree rebuild.
-	copyErr := func() error {
+	// Pause concurrent DB writes briefly, record the committed state fingerprint,
+	// checkpoint WAL into the main DB file, and stream-copy with a 32 KiB buffer
+	// when WAL is completely flushed. If WAL checkpoint reports busy or uncheckpointed
+	// frames (e.g. an external read transaction pins old WAL frames), fall back to
+	// SQLite VACUUM INTO which snapshots the latest committed WAL state consistently.
+	snapErr := func() error {
 		s.dbRW.Lock()
 		defer s.dbRW.Unlock()
-		if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-			return err
-		}
-		src, err := os.Open(filepath.Join(s.dir, "server.sqlite"))
+
+		expected, err := readStateFingerprint(s.db, "main")
 		if err != nil {
-			return err
+			return fmt.Errorf("读取当前库状态失败: %w", err)
 		}
-		defer src.Close()
-		dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-		if err != nil {
-			return err
+
+		var busy, logFrames, checkpointed int
+		chkErr := s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
+		walFullyFlushed := chkErr == nil && busy == 0 && (logFrames <= 0 || checkpointed == logFrames)
+
+		if walFullyFlushed {
+			src, err := os.Open(filepath.Join(s.dir, "server.sqlite"))
+			if err != nil {
+				return err
+			}
+			defer src.Close()
+			dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+			if err != nil {
+				return err
+			}
+			var buf [32 << 10]byte
+			_, cErr := io.CopyBuffer(dst, src, buf[:])
+			if syncErr := dst.Sync(); cErr == nil {
+				cErr = syncErr
+			}
+			if closeErr := dst.Close(); cErr == nil {
+				cErr = closeErr
+			}
+			if cErr != nil {
+				return cErr
+			}
+		} else {
+			_ = os.Remove(tmp)
+			if _, vacErr := s.db.Exec("VACUUM INTO ?", tmp); vacErr != nil {
+				return fmt.Errorf("热备份忙且一致快照失败 (busy=%d log=%d checkpointed=%d): %w", busy, logFrames, checkpointed, vacErr)
+			}
 		}
-		var buf [32 << 10]byte
-		_, cErr := io.CopyBuffer(dst, src, buf[:])
-		if syncErr := dst.Sync(); cErr == nil {
-			cErr = syncErr
-		}
-		if closeErr := dst.Close(); cErr == nil {
-			cErr = closeErr
-		}
-		return cErr
+
+		return s.verifyAttachedBackupLocked(tmp, expected)
 	}()
-	if copyErr != nil {
-		return "", copyErr
-	}
-	if err := s.verifyAttachedBackup(tmp); err != nil {
-		return "", err
+	if snapErr != nil {
+		return "", snapErr
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		return "", err
@@ -133,9 +190,9 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 	return final, nil
 }
 
-// verifyAttachedBackup validates tmp via ATTACH on the existing SQLite connection
-// to avoid opening a second SQLite driver instance during live server backups.
-func (s *Server) verifyAttachedBackup(path string) error {
+// verifyAttachedBackupLocked validates tmp via ATTACH on the existing SQLite connection
+// (caller must hold s.dbRW.Lock) and ensures the snapshot matches the live DB fingerprint.
+func (s *Server) verifyAttachedBackupLocked(path string, expected backupStateFingerprint) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -157,17 +214,17 @@ func (s *Server) verifyAttachedBackup(path string) error {
 	if !strings.EqualFold(integrity, "ok") {
 		return fmt.Errorf("备份损坏: %s", integrity)
 	}
-	var libID string
-	if err := s.db.QueryRow("SELECT id FROM bak_verify.library LIMIT 1").Scan(&libID); err != nil {
-		return fmt.Errorf("备份缺少曲库标识: %w", err)
+	actual, err := readStateFingerprint(s.db, "bak_verify")
+	if err != nil {
+		return fmt.Errorf("备份状态校验失败: %w", err)
 	}
-	var rev int64
-	var changes, devices int
-	if err := s.db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM bak_verify.changes").Scan(&rev, &changes); err != nil {
-		return fmt.Errorf("备份变更记录不可读: %w", err)
-	}
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM bak_verify.devices").Scan(&devices); err != nil {
-		return fmt.Errorf("备份设备列表不可读: %w", err)
+	if actual != expected {
+		return fmt.Errorf("备份快照内容过旧或不一致: rev %d/%d changes %d/%d devices %d/%d orders %d/%d extras %d/%d",
+			actual.ChangeMaxSeq, expected.ChangeMaxSeq,
+			actual.ChangeCount, expected.ChangeCount,
+			actual.DevicesCount, expected.DevicesCount,
+			actual.OrdersCount, expected.OrdersCount,
+			actual.ExtrasCount, expected.ExtrasCount)
 	}
 	return nil
 }
