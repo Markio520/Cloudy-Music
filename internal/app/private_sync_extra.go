@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,6 +133,7 @@ func pendingSyncCount(db *sql.DB) int {
 
 type localBackupInfo struct {
 	Path      string
+	SHA256    string
 	Library   string
 	Version   int
 	Likes     int
@@ -139,13 +143,92 @@ type localBackupInfo struct {
 	CreatedAt time.Time
 }
 
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func sqliteTableExists(db *sql.DB, schema, table string) (bool, error) {
+	var name string
+	q := "SELECT name FROM sqlite_master WHERE type='table' AND name=?"
+	if schema != "" && schema != "main" {
+		q = fmt.Sprintf("SELECT name FROM %s.sqlite_master WHERE type='table' AND name=?", schema)
+	}
+	err := db.QueryRow(q, table).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return name == table, nil
+}
+
+func sqliteTableHasColumns(db *sql.DB, table string, required []string) error {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	have := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		have[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range required {
+		if !have[strings.ToLower(col)] {
+			return fmt.Errorf("曲库结构不完整：表 %s 缺少字段 %s", table, col)
+		}
+	}
+	return nil
+}
+
+func sqliteForeignKeyCheck(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, schema string) error {
+	stmt := "PRAGMA foreign_key_check"
+	if schema != "" {
+		stmt = fmt.Sprintf("PRAGMA %s.foreign_key_check", schema)
+	}
+	rows, err := q.Query(stmt)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return errors.New("曲库外键一致性校验失败")
+	}
+	return rows.Err()
+}
+
 func inspectLocalBackup(path string) (localBackupInfo, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return localBackupInfo{}, err
 	}
-	if st.Size() == 0 {
-		return localBackupInfo{}, errors.New("备份文件为空")
+	if st.IsDir() || st.Size() == 0 {
+		return localBackupInfo{}, errors.New("备份文件为空或无效")
+	}
+	sum, err := fileSHA256(path)
+	if err != nil {
+		return localBackupInfo{}, err
 	}
 	db, err := sql.Open("sqlite", path+"?mode=ro")
 	if err != nil {
@@ -153,6 +236,7 @@ func inspectLocalBackup(path string) (localBackupInfo, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	_, _ = db.Exec("PRAGMA busy_timeout=3000")
 
 	var integrity string
 	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil || !strings.EqualFold(integrity, "ok") {
@@ -162,20 +246,105 @@ func inspectLocalBackup(path string) (localBackupInfo, error) {
 	if err != nil {
 		return localBackupInfo{}, err
 	}
-	var likes, playlists, tracks int
-	_ = db.QueryRow("SELECT COUNT(*) FROM entries WHERE playlist=?", likedCollection).Scan(&likes)
-	_ = db.QueryRow("SELECT COUNT(*) FROM playlists WHERE id>0").Scan(&playlists)
-	_ = db.QueryRow("SELECT COUNT(*) FROM entries WHERE playlist>0 OR playlist=?", likedCollection).Scan(&tracks)
-	var libID string
-	var raw []byte
-	if db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw) == nil {
-		var r replica
-		if json.Unmarshal(raw, &r) == nil {
-			libID = r.Library
+	for table, cols := range map[string][]string{
+		"playlists": {"id", "name"},
+		"entries":   {"seq", "playlist", "track_key", "track"},
+	} {
+		ok, err := sqliteTableExists(db, "main", table)
+		if err != nil {
+			return localBackupInfo{}, err
+		}
+		if !ok {
+			return localBackupInfo{}, fmt.Errorf("不是有效的 Cloudy 音乐库：缺少表 %s", table)
+		}
+		if err := sqliteTableHasColumns(db, table, cols); err != nil {
+			return localBackupInfo{}, err
 		}
 	}
+	if err := sqliteForeignKeyCheck(db, ""); err != nil {
+		return localBackupInfo{}, err
+	}
+	var likes, playlists, tracks int
+	if err := db.QueryRow("SELECT COUNT(*) FROM entries WHERE playlist=?", likedCollection).Scan(&likes); err != nil {
+		return localBackupInfo{}, fmt.Errorf("读取收藏数量失败: %w", err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM playlists WHERE id>0").Scan(&playlists); err != nil {
+		return localBackupInfo{}, fmt.Errorf("读取歌单数量失败: %w", err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM entries WHERE playlist>0 OR playlist=?", likedCollection).Scan(&tracks); err != nil {
+		return localBackupInfo{}, fmt.Errorf("读取曲目数量失败: %w", err)
+	}
+	// Verify every persisted track entry is valid JSON decodable into model.Track.
+	entryRows, err := db.Query("SELECT track FROM entries")
+	if err != nil {
+		return localBackupInfo{}, fmt.Errorf("校验曲目记录失败: %w", err)
+	}
+	for entryRows.Next() {
+		var raw []byte
+		if err := entryRows.Scan(&raw); err != nil {
+			entryRows.Close()
+			return localBackupInfo{}, fmt.Errorf("读取曲目记录失败: %w", err)
+		}
+		var tr model.Track
+		if err := json.Unmarshal(raw, &tr); err != nil {
+			entryRows.Close()
+			return localBackupInfo{}, fmt.Errorf("曲目记录已损坏，无法解码: %w", err)
+		}
+	}
+	if err := entryRows.Err(); err != nil {
+		entryRows.Close()
+		return localBackupInfo{}, err
+	}
+	entryRows.Close()
+
+	var libID string
+	if hasCloud, err := sqliteTableExists(db, "main", "cloud_state"); err != nil {
+		return localBackupInfo{}, err
+	} else if hasCloud {
+		var raw []byte
+		err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
+		if err == nil {
+			var r replica
+			if err := json.Unmarshal(raw, &r); err != nil {
+				return localBackupInfo{}, fmt.Errorf("云端同步状态损坏: %w", err)
+			}
+			if err := validateReplicaListMap(&r); err != nil {
+				return localBackupInfo{}, err
+			}
+			libID = r.Library
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return localBackupInfo{}, fmt.Errorf("读取云端同步状态失败: %w", err)
+		}
+	}
+	if hasConflicts, err := sqliteTableExists(db, "main", "conflict_copies"); err != nil {
+		return localBackupInfo{}, err
+	} else if hasConflicts {
+		cRows, err := db.Query("SELECT tracks FROM conflict_copies")
+		if err != nil {
+			return localBackupInfo{}, fmt.Errorf("校验冲突副本失败: %w", err)
+		}
+		for cRows.Next() {
+			var raw []byte
+			if err := cRows.Scan(&raw); err != nil {
+				cRows.Close()
+				return localBackupInfo{}, err
+			}
+			var trs []model.Track
+			if err := json.Unmarshal(raw, &trs); err != nil {
+				cRows.Close()
+				return localBackupInfo{}, fmt.Errorf("冲突副本数据损坏: %w", err)
+			}
+		}
+		if err := cRows.Err(); err != nil {
+			cRows.Close()
+			return localBackupInfo{}, err
+		}
+		cRows.Close()
+	}
+
 	return localBackupInfo{
 		Path:      path,
+		SHA256:    sum,
 		Library:   libID,
 		Version:   ver,
 		Likes:     likes,
@@ -234,11 +403,19 @@ func pruneLocalBackups(dir string, keep int) {
 
 // restoreLocalBackup previews or safely restores a backup onto dir/library.sqlite.
 // When confirm is false, it returns the verified preview without modifying live files.
-// When confirm is true, it takes a fresh backup of the current live library first.
+// When confirm is true, it takes a fresh backup of the current live library first
+// and restores inside a SQLite transaction without touching active WAL/SHM files.
 func restoreLocalBackup(dir, backupPath string, confirm bool) (localBackupInfo, error) {
+	return restoreLocalBackupExpected(dir, backupPath, "", confirm)
+}
+
+func restoreLocalBackupExpected(dir, backupPath, expectedSHA string, confirm bool) (localBackupInfo, error) {
 	info, err := inspectLocalBackup(backupPath)
 	if err != nil {
 		return localBackupInfo{}, err
+	}
+	if expectedSHA != "" && info.SHA256 != expectedSHA {
+		return localBackupInfo{}, errors.New("备份文件在预览后已发生变化，请重新检查并预览")
 	}
 	livePath := filepath.Join(dir, "library.sqlite")
 	if cur, err := inspectLocalBackup(livePath); err == nil {
@@ -269,15 +446,172 @@ func restoreLocalBackup(dir, backupPath string, confirm bool) (localBackupInfo, 
 	if vacErr != nil {
 		return info, vacErr
 	}
-	if _, err := inspectLocalBackup(tmp); err != nil {
+	stagedInfo, err := inspectLocalBackup(tmp)
+	if err != nil {
 		return info, err
 	}
-	_ = os.Remove(livePath + "-wal")
-	_ = os.Remove(livePath + "-shm")
-	if err := os.Rename(tmp, livePath); err != nil {
+	liveDB, err := sql.Open("sqlite", livePath)
+	if err != nil {
 		return info, err
 	}
-	return info, nil
+	liveDB.SetMaxOpenConns(1)
+	applyErr := applyStagedBackupToDB(liveDB, tmp, stagedInfo.Version)
+	closeErr := liveDB.Close()
+	if applyErr != nil {
+		return info, applyErr
+	}
+	if closeErr != nil {
+		return info, closeErr
+	}
+	verified, err := inspectLocalBackup(livePath)
+	if err != nil {
+		return info, fmt.Errorf("恢复后校验曲库失败: %w", err)
+	}
+	return verified, nil
+}
+
+func restoreLocalBackupOnDB(db *sql.DB, dir, backupPath, expectedSHA string) (localBackupInfo, error) {
+	info, err := inspectLocalBackup(backupPath)
+	if err != nil {
+		return localBackupInfo{}, err
+	}
+	if expectedSHA != "" && info.SHA256 != expectedSHA {
+		return localBackupInfo{}, errors.New("备份文件在预览后已发生变化，请重新检查并预览")
+	}
+	livePath := filepath.Join(dir, "library.sqlite")
+	if cur, err := inspectLocalBackup(livePath); err == nil {
+		if cur.Library != "" && info.Library != "" && cur.Library != info.Library {
+			return info, errors.New("备份属于另一云端库，已拒绝直接覆盖")
+		}
+	}
+	if _, err := os.Stat(livePath); err == nil {
+		if _, err := backupLibrary(dir); err != nil {
+			return info, fmt.Errorf("恢复前备份当前曲库失败，已中止: %w", err)
+		}
+	}
+	stage, err := os.MkdirTemp(dir, ".restore-")
+	if err != nil {
+		return info, err
+	}
+	defer os.RemoveAll(stage)
+	tmp := filepath.Join(stage, "library.sqlite")
+	srcDB, err := sql.Open("sqlite", backupPath+"?mode=ro")
+	if err != nil {
+		return info, err
+	}
+	_, vacErr := srcDB.Exec("VACUUM INTO ?", tmp)
+	_ = srcDB.Close()
+	if vacErr != nil {
+		return info, vacErr
+	}
+	stagedInfo, err := inspectLocalBackup(tmp)
+	if err != nil {
+		return info, err
+	}
+	if err := applyStagedBackupToDB(db, tmp, stagedInfo.Version); err != nil {
+		return info, err
+	}
+	verified, err := inspectLocalBackup(livePath)
+	if err != nil {
+		return info, fmt.Errorf("恢复后校验曲库失败: %w", err)
+	}
+	return verified, nil
+}
+
+func applyStagedBackupToDB(db *sql.DB, stagedPath string, version int) error {
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(context.Background(), "PRAGMA busy_timeout=5000"); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(context.Background(), librarySchema); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(context.Background(), "PRAGMA foreign_keys=OFF"); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys=ON")
+	}()
+
+	if _, err := conn.ExecContext(context.Background(), "ATTACH DATABASE ? AS restore_src", stagedPath); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), "DETACH DATABASE restore_src")
+	}()
+
+	hasCloud := false
+	var tname string
+	if err := conn.QueryRowContext(context.Background(), "SELECT name FROM restore_src.sqlite_master WHERE type='table' AND name='cloud_state'").Scan(&tname); err == nil {
+		hasCloud = true
+	}
+	hasConflicts := false
+	if err := conn.QueryRowContext(context.Background(), "SELECT name FROM restore_src.sqlite_master WHERE type='table' AND name='conflict_copies'").Scan(&tname); err == nil {
+		hasConflicts = true
+	}
+
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	for _, stmt := range []string{
+		"DELETE FROM main.entries",
+		"DELETE FROM main.playlists",
+		"DELETE FROM main.cloud_state",
+		"DELETE FROM main.conflict_copies",
+		"INSERT INTO main.playlists(id,name) SELECT id,name FROM restore_src.playlists",
+		"INSERT INTO main.entries(seq,playlist,track_key,track) SELECT seq,playlist,track_key,track FROM restore_src.entries",
+		"INSERT OR IGNORE INTO main.playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放')",
+	} {
+		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
+			return err
+		}
+	}
+	if hasCloud {
+		if _, err := conn.ExecContext(context.Background(), "INSERT INTO main.cloud_state(id,data) SELECT id,data FROM restore_src.cloud_state"); err != nil {
+			return err
+		}
+	}
+	if hasConflicts {
+		if _, err := conn.ExecContext(context.Background(), "INSERT INTO main.conflict_copies(id,list_id,name,created_at,reason,tracks) SELECT id,list_id,name,created_at,reason,tracks FROM restore_src.conflict_copies"); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA main.user_version = %d", version)); err != nil {
+		return err
+	}
+	rows, err := conn.QueryContext(context.Background(), "PRAGMA main.foreign_key_check")
+	if err != nil {
+		return err
+	}
+	hasFKViolation := rows.Next()
+	fkErr := rows.Err()
+	rows.Close()
+	if fkErr != nil {
+		return fkErr
+	}
+	if hasFKViolation {
+		return errors.New("恢复后的曲库存在外键冲突，已回滚")
+	}
+	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // trackOrderSong converts a model.Track into a protocol-safe OrderSong if valid.

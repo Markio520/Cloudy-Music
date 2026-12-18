@@ -813,6 +813,179 @@ func syncLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model
 	return updated, nil
 }
 
+// switchLibraryCtx switches the local library binding to a new remote library d.
+// It verifies connectivity and authorization against d before uploading anything,
+// and never clears or alters the existing cloud_state until the final atomic commit.
+func switchLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+
+	// Step 1: verify new server connectivity and authorization read-only before
+	// touching local state or sending any local tracks.
+	r := &replica{
+		Library: d.Library,
+		State:   replicaStateVersion,
+		Lists:   map[string]*sharedList{"likes": {Local: likedCollection, Name: "我喜欢的音乐", Confirmed: true}},
+	}
+	for {
+		out, err := d.Exchange(ctx, cloud.Batch{After: r.Revision})
+		if err != nil {
+			return nil, err
+		}
+		for _, op := range out.Changes {
+			r.apply(op)
+		}
+		r.Revision = out.After
+		if len(out.Changes) < 100 {
+			break
+		}
+	}
+
+	// Step 2: read current local library without modifying cloud_state.
+	readTx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	lists, err := libraryRows(readTx, 0)
+	_ = readTx.Rollback()
+	if err != nil {
+		return nil, err
+	}
+	r.capture(lists)
+
+	// Step 3: upload local additions to the verified target library.
+	awaiting := make(map[string]bool, len(r.Pending))
+	for _, op := range r.Pending {
+		awaiting[op.ID] = true
+	}
+	for len(r.Pending) > 0 {
+		n := min(100, len(r.Pending))
+		before := r.Revision
+		out, err := d.Exchange(ctx, cloud.Batch{After: r.Revision, Changes: r.Pending[:n]})
+		if err != nil {
+			return nil, err
+		}
+		for _, op := range out.Changes {
+			r.apply(op)
+			delete(awaiting, op.ID)
+		}
+		r.Pending = r.Pending[n:]
+		r.Revision = out.After
+		if out.After == before && len(out.Changes) == 0 {
+			return nil, errors.New("同步没有进展，请稍后重试")
+		}
+	}
+	if len(awaiting) > 0 {
+		return nil, errors.New("云端尚未确认本地更改")
+	}
+
+	// Step 4: pull any order snapshots from the new server.
+	for {
+		n := min(64, len(r.PendingOrders))
+		var batch []cloud.OrderUpdate
+		if n > 0 {
+			batch = r.PendingOrders[:n]
+		}
+		orderOut, supported, err := d.ExchangeOrder(ctx, cloud.OrderBatch{After: r.OrderRevision, Updates: batch})
+		if err != nil {
+			return nil, err
+		}
+		if !supported {
+			r.PendingOrders = nil
+			break
+		}
+		for _, rec := range orderOut.Records {
+			if l := r.Lists[rec.List]; l != nil && !l.Deleted {
+				reorderSharedList(l, rec.Songs)
+			}
+		}
+		r.PendingOrders = r.PendingOrders[n:]
+		r.OrderRevision = orderOut.After
+		if len(r.PendingOrders) == 0 && len(orderOut.Records) < 100 {
+			break
+		}
+	}
+
+	// Step 5: atomically merge playlists and replace cloud_state.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS conflict_copies (
+		id TEXT PRIMARY KEY, list_id TEXT NOT NULL, name TEXT NOT NULL,
+		created_at INTEGER NOT NULL, reason TEXT NOT NULL, tracks BLOB NOT NULL)`); err != nil {
+		return nil, err
+	}
+	byLocal := map[int64]*model.Playlist{}
+	for i := range lists {
+		byLocal[lists[i].ID] = &lists[i]
+	}
+	blockedHere := map[string][]blockedChange{}
+	for _, b := range r.Blocked {
+		blockedHere[b.List] = append(blockedHere[b.List], b)
+	}
+	for id, l := range r.Lists {
+		if l.Deleted || (!l.Confirmed && id != "likes") {
+			continue
+		}
+		if l.Local == 0 {
+			x, err := tx.Exec("INSERT INTO playlists(name) VALUES(?)", l.Name)
+			if err != nil {
+				return nil, err
+			}
+			if l.Local, err = x.LastInsertId(); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=?", l.Name, l.Local); err != nil {
+				return nil, err
+			}
+		}
+		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
+			return nil, err
+		}
+		var localOrder []model.Track
+		if pl := byLocal[l.Local]; pl != nil {
+			localOrder = pl.Tracks
+			if l.Local < 0 {
+				localOrder = slices.Clone(pl.Tracks)
+				slices.Reverse(localOrder)
+			}
+		}
+		final := l.mergePlaylistSongs(localOrder, blockedHere[id])
+		for _, t := range final {
+			raw, err := json.Marshal(persistentTrack(t))
+			if err != nil {
+				return nil, err
+			}
+			if _, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?)", l.Local, historyKey(&t), raw); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err = saveReplica(tx, r); err != nil {
+		return nil, err
+	}
+	updated, err := libraryRows(tx, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if len(r.Blocked) > 0 {
+		return updated, &syncBlockedError{Count: len(r.Blocked), Reason: r.Blocked[0].Reason}
+	}
+	return updated, nil
+}
+
 // syncBlockedError says some local records cannot be expressed in the sync
 // protocol. They stay in the local library; the rest of the queue synced.
 type syncBlockedError struct {

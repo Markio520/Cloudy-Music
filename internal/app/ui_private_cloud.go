@@ -23,10 +23,11 @@ import (
 )
 
 type privateCloudState struct {
-	mode     int
-	gen      int
-	cancel   context.CancelFunc
-	server   *cloud.Server
+	mode         int
+	gen          int
+	cancel       context.CancelFunc
+	extrasCancel context.CancelFunc
+	server       *cloud.Server
 	device   cloud.Device
 	invite   string
 	code     *qr.Code
@@ -50,11 +51,19 @@ type privateCloudState struct {
 	autoSyncQueued   bool
 }
 
+func (s *privateCloudState) canUpload() bool {
+	return s.device.Token != "" && s.device.Library != "" && !s.pendingBind && !s.libraryMismatch
+}
+
 func (s *privateCloudState) cancelPending() {
 	s.gen++
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
+	}
+	if s.extrasCancel != nil {
+		s.extrasCancel()
+		s.extrasCancel = nil
 	}
 	if s.autoSyncTimer != nil {
 		s.autoSyncTimer.Stop()
@@ -204,24 +213,16 @@ func (a *app) cloudSettings(k *settingsKit) {
 			k.row("待恢复快照", desc, func() {
 				k.confirm("confirm-restore", "先备份并恢复", s.busy, func() {
 					target := p.Path
+					targetSHA := p.SHA256
 					s.busy = true
-					gen := s.gen
-					go func() {
-						_, err := restoreLocalBackup(dir, target, true)
-						a.post(func() {
-							if gen != a.privateCloud.gen {
-								return
-							}
-							s.busy = false
-							s.restorePreview = nil
-							if err != nil {
-								a.say("cloud", err.Error())
-								return
-							}
-							a.say("cloud", "已从备份恢复，正在重载曲库")
-							a.changeLibrary(libraryCommand{kind: "reload_all"})
-						})
-					}()
+					s.restorePreview = nil
+					a.changeLibrary(libraryCommand{
+						kind:        "restore_backup",
+						restoreDir:  dir,
+						restorePath: target,
+						restoreSHA:  targetSHA,
+						cloudGen:    s.gen,
+					})
 				})
 			})
 		}
@@ -382,6 +383,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 					})
 				}
 				button("load", "已有授权", "从 Windows 系统凭据保护读取上次配对的设备凭据（支持旧文件迁移）", "读取授权", func() {
+					boundLibs := slices.Clone(a.settings.CloudBoundLibraries)
 					run(func(ctx context.Context, n *privateCloudState) error {
 						d, ok, err := loadProtectedDevice(dir)
 						if err != nil {
@@ -391,6 +393,13 @@ func (a *app) cloudSettings(k *settingsKit) {
 							return errors.New("未找到已保存的设备凭据")
 						}
 						n.device = d
+						confirmed := slices.Contains(boundLibs, d.Library)
+						if !confirmed {
+							if live, lErr := inspectLocalBackup(filepath.Join(dir, "library.sqlite")); lErr == nil && live.Library != "" && live.Library == d.Library {
+								confirmed = true
+							}
+						}
+						n.pendingBind = !confirmed
 						if summary, pErr := previewCloudCtx(ctx, d); pErr == nil {
 							n.summary = summary
 						}
@@ -583,9 +592,19 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 	}()
 }
 
+func (a *app) rememberBoundLibrary(libID string) {
+	if libID == "" {
+		return
+	}
+	if !slices.Contains(a.settings.CloudBoundLibraries, libID) {
+		a.settings.CloudBoundLibraries = append(a.settings.CloudBoundLibraries, libID)
+		a.settings.save()
+	}
+}
+
 func (a *app) triggerAutoSyncDebounced() {
 	s := &a.privateCloud
-	if !a.settings.CloudAutoSync || s.device.Token == "" || s.pendingBind || s.libraryMismatch {
+	if !a.settings.CloudAutoSync || !s.canUpload() {
 		return
 	}
 	if s.busy {
@@ -598,7 +617,7 @@ func (a *app) triggerAutoSyncDebounced() {
 	gen := s.gen
 	s.autoSyncTimer = time.AfterFunc(1500*time.Millisecond, func() {
 		a.post(func() {
-			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || s.device.Token == "" {
+			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
 				return
 			}
 			if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
@@ -610,7 +629,7 @@ func (a *app) triggerAutoSyncDebounced() {
 
 func (a *app) scheduleAutoSyncRetry(syncErr error) {
 	s := &a.privateCloud
-	if !a.settings.CloudAutoSync || s.device.Token == "" || errors.Is(syncErr, cloud.ErrUnauthorized) || s.libraryMismatch {
+	if !a.settings.CloudAutoSync || !s.canUpload() || errors.Is(syncErr, cloud.ErrUnauthorized) {
 		return
 	}
 	if s.autoSyncFailures >= 5 {
@@ -625,7 +644,7 @@ func (a *app) scheduleAutoSyncRetry(syncErr error) {
 	}
 	s.autoSyncTimer = time.AfterFunc(delay, func() {
 		a.post(func() {
-			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || s.device.Token == "" {
+			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
 				return
 			}
 			if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
@@ -637,7 +656,7 @@ func (a *app) scheduleAutoSyncRetry(syncErr error) {
 
 func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	s := &a.privateCloud
-	if s.device.Token == "" {
+	if !s.canUpload() {
 		return
 	}
 	if !a.settings.CloudSyncHistory && !a.settings.CloudSyncProgress && !a.settings.CloudSyncQueue && !a.settings.CloudSyncLyricOffset {
@@ -708,16 +727,20 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			}
 		}
 	}
+	if s.extrasCancel != nil {
+		s.extrasCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	s.extrasCancel = cancel
 	dev, after, gen := s.device, s.extrasAfter, s.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		res, err := exchangeCloudExtras(ctx, dev, after, items)
 		if err != nil || !res.Supported {
 			return
 		}
 		a.post(func() {
-			if gen != a.privateCloud.gen {
+			if gen != a.privateCloud.gen || !a.privateCloud.canUpload() || a.privateCloud.device.Library != dev.Library {
 				return
 			}
 			a.privateCloud.extrasAfter = res.After

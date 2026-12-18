@@ -58,6 +58,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 						a.privateCloud.libraryMismatch = false
 						a.privateCloud.pendingBind = false
 						a.privateCloud.autoSyncFailures = 0
+						a.rememberBoundLibrary(c.device.Library)
 						a.say("cloud", blocked.Error())
 						a.applyLibraryWrite(c, lists)
 						return
@@ -75,8 +76,23 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.privateCloud.libraryMismatch = false
 				a.privateCloud.pendingBind = false
 				a.privateCloud.autoSyncFailures = 0
+				a.rememberBoundLibrary(c.device.Library)
 				a.say("cloud", "收藏和歌单已同步")
 				a.syncCloudExtras(false)
+			}
+			if c.kind == "restore_backup" {
+				if c.cloudGen != 0 && c.cloudGen != a.privateCloud.gen {
+					return
+				}
+				a.privateCloud.busy = false
+				if err != nil {
+					a.privateCloud.lastError = err.Error()
+					a.say("cloud", err.Error())
+					return
+				}
+				a.library.lists = nil
+				c.kind = "load"
+				a.say("cloud", "已从备份恢复曲库")
 			}
 			if err != nil {
 				if c.kind == "load" || c.kind == "reload_all" {

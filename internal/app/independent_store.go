@@ -55,6 +55,9 @@ type libraryCommand struct {
 	conflictID   string
 	cloudGen     int
 	relinkTarget model.Track
+	restoreDir   string
+	restorePath  string
+	restoreSHA   string
 	pendingOut   int
 	conflictsOut []conflictCopy
 }
@@ -121,14 +124,22 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		return syncLibraryCtx(ctx, db, c.device)
 	}
 	if c.kind == "switch_library" {
-		if err := resetReplicaState(db); err != nil {
-			return nil, err
-		}
 		ctx := c.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		return syncLibraryCtx(ctx, db, c.device)
+		return switchLibraryCtx(ctx, db, c.device)
+	}
+	if c.kind == "restore_backup" {
+		if _, err := restoreLocalBackupOnDB(db, c.restoreDir, c.restorePath, c.restoreSHA); err != nil {
+			return nil, err
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		return libraryRows(tx, 0)
 	}
 	if c.kind == "restore_conflict" {
 		return restoreConflictCopyTx(db, c.conflictID)

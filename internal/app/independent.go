@@ -111,7 +111,7 @@ func (a *app) noteIndependentPlay() {
 		}
 	}
 	playing := a.pl.Ready() && a.pl.Playing()
-	if a.catalog.wasPlaying && !playing && a.settings.CloudSyncProgress {
+	if a.catalog.wasPlaying && !playing && a.settings.CloudSyncProgress && a.privateCloud.canUpload() {
 		a.syncCloudExtras(true)
 	}
 	a.catalog.wasPlaying = playing
@@ -122,7 +122,7 @@ func (a *app) noteIndependentPlay() {
 	if t != nil && a.catalog.last != t {
 		a.catalog.last = t
 		a.recordLocalPlay(*t)
-		if a.settings.CloudSyncProgress {
+		if a.settings.CloudSyncProgress && a.privateCloud.canUpload() {
 			a.syncCloudExtras(true)
 		}
 	}

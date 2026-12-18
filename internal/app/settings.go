@@ -418,11 +418,13 @@ type settings struct {
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
 	// Private cloud opt-in sync options (all default off).
-	CloudAutoSync        bool `json:"cloudAutoSync,omitempty"`
-	CloudSyncHistory     bool `json:"cloudSyncHistory,omitempty"`
-	CloudSyncProgress    bool `json:"cloudSyncProgress,omitempty"`
-	CloudSyncQueue       bool `json:"cloudSyncQueue,omitempty"`
-	CloudSyncLyricOffset bool `json:"cloudSyncLyricOffset,omitempty"`
+	CloudAutoSync        bool     `json:"cloudAutoSync,omitempty"`
+	CloudSyncHistory     bool     `json:"cloudSyncHistory,omitempty"`
+	CloudSyncProgress    bool     `json:"cloudSyncProgress,omitempty"`
+	CloudSyncQueue       bool     `json:"cloudSyncQueue,omitempty"`
+	CloudSyncLyricOffset bool     `json:"cloudSyncLyricOffset,omitempty"`
+	CloudBoundLibraries  []string `json:"cloudBoundLibraries,omitempty"`
+	CloudPublicBase      string   `json:"cloudPublicBase,omitempty"`
 
 	// On-demand local source bridge component (explicitly chosen and verified).
 	BridgePath       string `json:"bridgePath,omitempty"`
