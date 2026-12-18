@@ -146,7 +146,7 @@ func (m *Manager) failureDelay(failures int, err error) time.Duration {
 	delay = min(delay, maxBackoff)
 	var se *statusError
 	if errors.As(err, &se) && se.RetryAfter > delay {
-		delay = min(se.RetryAfter, maxBackoff)
+		delay = se.RetryAfter
 	}
 	return delay
 }
@@ -178,6 +178,36 @@ func (m *Manager) record(id string, err error) {
 	}
 	m.health[id] = h
 }
+
+// sourceFailure separates service-wide failures (rate limit, server error,
+// timeout, transport) from per-track invalid audio or resolver responses.
+// A bad recording must never cool down every other song on the same source.
+func sourceFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.Code == 429 || se.Code >= 500
+	}
+	switch err.Error() {
+	case "audio validation failed",
+		"preview unavailable",
+		"duration mismatch",
+		"missing or invalid same-origin audio URL",
+		"expected FLAC or WAV",
+		"invalid size or duration",
+		"source did not authorize download",
+		"track is unavailable for download",
+		"invalid mapped audio or preview":
+		return false
+	}
+	return true
+}
+
 func (m *Manager) available(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

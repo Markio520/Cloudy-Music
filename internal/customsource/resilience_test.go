@@ -27,7 +27,7 @@ func TestParseRetryAfter(t *testing.T) {
 		{"huge", "999999999", maxRetryAfter},
 		{"future date", now.Add(45 * time.Second).Format(http.TimeFormat), 45 * time.Second},
 		{"past date", now.Add(-45 * time.Second).Format(http.TimeFormat), 0},
-		{"far date", now.Add(24 * time.Hour).Format(http.TimeFormat), maxRetryAfter},
+		{"far date", now.Add(48 * time.Hour).Format(http.TimeFormat), maxRetryAfter},
 	} {
 		if got := parseRetryAfter(tc.in, now); got != tc.want {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
@@ -158,8 +158,8 @@ func TestFailureDelayBackoff(t *testing.T) {
 	if got := m.failureDelay(3, &statusError{Code: 429, RetryAfter: time.Second}); got != time.Second {
 		t.Fatalf("retry-after floor: %v", got)
 	}
-	if got := m.failureDelay(1, &statusError{Code: 429, RetryAfter: time.Hour}); got != maxBackoff {
-		t.Fatalf("retry-after cap: %v", got)
+	if got := m.failureDelay(1, &statusError{Code: 429, RetryAfter: time.Hour}); got != time.Hour {
+		t.Fatalf("server retry-after should not be capped by local exponential max: %v", got)
 	}
 	plain := &Manager{}
 	if got := plain.failureDelay(1, errors.New("x")); got != 15*time.Second {

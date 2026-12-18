@@ -118,7 +118,9 @@ func (s *httpSource) Check(ctx context.Context) error {
 	return statusFromResponse(res)
 }
 
-const maxRetryAfter = 10 * time.Minute
+// maxRetryAfter only guards against absurd server hints; local exponential
+// backoff remains capped separately in failureDelay.
+const maxRetryAfter = 24 * time.Hour
 
 // statusError keeps the existing "HTTP %d" diagnostic while carrying an
 // optional server-requested cooldown.

@@ -44,8 +44,9 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 	}
 	type result struct {
 		ref
-		ms  int64
-		err error
+		ms            int64
+		err           error
+		recordFailure bool
 	}
 	const parallel = 4
 	checked := map[ref]int64{}
@@ -102,7 +103,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 			}
 			for _, c := range t.Candidates {
 				id := ref{c.SourceID, c.Key, t.DurationMS}
-				if _, seen := checked[id]; seen || !supports(sources[c.SourceID], CapResolve) || busy[c.SourceID] || m.disableFailover && c.SourceID != t.SourceID {
+				if _, seen := checked[id]; seen || !supports(sources[c.SourceID], CapResolve) || busy[c.SourceID] || !m.available(c.SourceID) || m.disableFailover && c.SourceID != t.SourceID {
 					continue
 				}
 				checked[id] = 0
@@ -118,20 +119,27 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 						r.DurationMS = t.DurationMS
 					}
 					var ms int64
+					openFailed := false
 					// The opener verifies decoded duration against r.DurationMS. Check resolver metadata against the catalogue first.
 					if err == nil && !r.Preview && (r.DurationMS == 0 || matchingDuration(r.DurationMS, t.DurationMS)) && attempt.Err() == nil {
 						ms, err = open(attempt, r)
+						if err != nil {
+							openFailed = true
+						}
 					}
 					if err == nil && ms <= 0 {
 						err = errors.New("audio validation failed")
+						openFailed = true
 					}
+					recordFailure := !openFailed && sourceFailure(err)
 					if err != nil || attempt.Err() != nil {
 						if attempt.Err() != nil {
 							err = attempt.Err()
+							recordFailure = sourceFailure(err)
 						}
 						ms = 0
 					}
-					done <- result{id, ms, err}
+					done <- result{id, ms, err, recordFailure}
 				}()
 				if len(busy) >= parallel {
 					break
@@ -156,7 +164,7 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 				checked[r.ref] = r.ms
 				m.record(r.source, nil)
 				publish()
-			} else if !parentCanceled(ctx) {
+			} else if r.recordFailure && !parentCanceled(ctx) {
 				m.record(r.source, r.err)
 			}
 		}

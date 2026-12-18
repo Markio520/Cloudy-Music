@@ -132,10 +132,10 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			}
 		}
 	}
-	if len(choices) == 0 && coolingSkipped {
-		return errors.New("sources temporarily unavailable")
-	}
 	if len(choices) == 0 && (download || m.disableFailover || track.PinnedSource != "" || track.Title == "" || len(track.Artists) == 0) {
+		if coolingSkipped {
+			return errors.New("sources temporarily unavailable")
+		}
 		return errors.New("no matching source enabled")
 	}
 	slices.SortStableFunc(choices, func(a, b attemptSpec) int { return m.score(b.c) - m.score(a.c) })
@@ -144,6 +144,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 	all, stop := context.WithTimeout(ctx, m.total)
 	defer stop()
 	tried := make(map[string]bool, len(choices))
+	blocked := make(map[string]bool, len(choices))
 	var last error
 	const maxAttempts = 8
 	direct := min(len(choices), maxAttempts)
@@ -154,10 +155,14 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		if all.Err() != nil {
 			break
 		}
+		if blocked[source.ID()] {
+			continue
+		}
 		q := m.candidateQuery(track, c, download)
 		attempt, cancel := context.WithTimeout(all, m.deadline(source))
 		r, err := source.Resolve(attempt, q)
 		m.applyQuality(&r, source.Name())
+		openFailed := false
 		if err == nil && r.Preview {
 			err = errors.New("preview unavailable")
 		}
@@ -168,6 +173,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			// Errors from the stream may include its signed URL.
 			if open(attempt, r) != nil {
 				err = errors.New("audio validation failed")
+				openFailed = true
 			} else {
 				cancel()
 				m.record(source.ID(), nil)
@@ -181,8 +187,12 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			err = attempt.Err()
 		}
 		cancel()
-		if !download && !parentCanceled(ctx) {
+		if !download && !parentCanceled(ctx) && (!openFailed || errors.Is(err, context.DeadlineExceeded)) && sourceFailure(err) {
 			m.record(source.ID(), err)
+		}
+		var se *statusError
+		if errors.As(err, &se) && (se.Code == 429 || se.Code >= 500) {
+			blocked[source.ID()] = true
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -196,6 +206,9 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		fbErr := m.trySearchFallback(all, track, tried, maxAttempts-direct, open)
 		if fbErr == nil {
 			return nil
+		}
+		if len(choices) == 0 && coolingSkipped && errors.Is(fbErr, errNoFallbackSources) {
+			return errors.New("sources temporarily unavailable")
 		}
 		if last == nil {
 			last = fbErr
@@ -276,6 +289,8 @@ func (m *Manager) noteFailure(id int64) {
 
 // trySearchFallback searches other enabled sources by title + primary artist
 // when all direct candidates for a track failed (e.g. stale queue entry or VIP trial).
+var errNoFallbackSources = errors.New("no fallback sources")
+
 func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[string]bool, budget int, open func(context.Context, Result) error) error {
 	var others []Source
 	for _, s := range m.sources {
@@ -288,7 +303,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 		}
 	}
 	if len(others) == 0 {
-		return errors.New("no fallback sources")
+		return errNoFallbackSources
 	}
 	query := base.Title + " " + base.Artists[0]
 	type found struct {
