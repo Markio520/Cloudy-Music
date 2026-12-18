@@ -1,0 +1,178 @@
+// cloudyd-ctl sends authenticated loopback management commands to a running
+// cloudyd server without importing crypto/rand, net/http, or modernc.org/sqlite.
+// Keeping this CLI free of Go 1.27's 32 MiB fips140 drbg.memory BSS keeps
+// simultaneous server + CLI Private Bytes well under 100 MB on 2 GB Windows hosts.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const controlFileName = "control.json"
+
+func init() {
+	runtime.GOMAXPROCS(1)
+	debug.SetGCPercent(10)
+	debug.SetMemoryLimit(4 << 20)
+}
+
+func main() {
+	dir := flag.String("dir", "", "正在运行的 cloudyd 数据目录")
+	backup := flag.Bool("backup", false, "请求运行中的 cloudyd 执行进程内热备份")
+	backupKeep := flag.Int("backup-keep", 7, "保留最近备份数量（0 表示不自动清理）")
+	status := flag.Bool("status", false, "查询运行中的 cloudyd 状态")
+	devices := flag.Bool("devices", false, "列出运行中的 cloudyd 已授权设备指纹")
+	revoke := flag.String("revoke", "", "撤销指定设备指纹授权")
+	stop := flag.Bool("stop", false, "优雅停止运行中的 cloudyd")
+	flag.Parse()
+
+	if *dir == "" {
+		fmt.Fprintln(os.Stderr, "请指定 -dir")
+		os.Exit(2)
+	}
+
+	addr, token, err := readControl(*dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	switch {
+	case *backup:
+		body := `{"keep":` + strconv.Itoa(*backupKeep) + `}`
+		resp, err := postControl(addr, token, "/control/backup", body)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		path := unescapeJSON(extractJSONString(resp, `"path":"`))
+		if path == "" {
+			fmt.Fprintln(os.Stderr, "本机管理通道未返回备份路径")
+			os.Exit(1)
+		}
+		fmt.Println(path)
+	case *status:
+		resp, err := postControl(addr, token, "/control/status", "")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(strings.TrimSpace(resp))
+	case *devices:
+		resp, err := postControl(addr, token, "/control/devices", "")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(strings.TrimSpace(resp))
+	case *revoke != "":
+		if strings.ContainsAny(*revoke, "\"\\\r\n") {
+			fmt.Fprintln(os.Stderr, "设备指纹格式无效")
+			os.Exit(2)
+		}
+		if _, err := postControl(addr, token, "/control/revoke", `{"hash":"`+*revoke+`"}`); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("已撤销设备授权")
+	case *stop:
+		if _, err := postControl(addr, token, "/control/shutdown", ""); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("已发送优雅停止请求")
+	default:
+		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -stop")
+		os.Exit(2)
+	}
+}
+
+func readControl(dir string) (string, string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, controlFileName))
+	if err != nil {
+		return "", "", fmt.Errorf("未找到运行中的 cloudyd 本机管理通道 (%s): %w", controlFileName, err)
+	}
+	s := string(raw)
+	addr := extractJSONString(s, `"addr":"`)
+	token := extractJSONString(s, `"token":"`)
+	if addr == "" || token == "" || !strings.HasPrefix(addr, "127.0.0.1:") {
+		return "", "", errors.New("本机管理通道配置无效")
+	}
+	return addr, token, nil
+}
+
+func postControl(addr, token, endpoint, body string) (string, error) {
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("无法连接运行中的 cloudyd (%s): %w", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+
+	req := "POST " + endpoint + " HTTP/1.1\r\nHost: " + addr +
+		"\r\nConnection: close\r\nContent-Type: application/json\r\nX-Cloudy-Control-Token: " + token +
+		"\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+	if _, err := io.WriteString(conn, req); err != nil {
+		return "", err
+	}
+	raw, err := io.ReadAll(io.LimitReader(conn, 256<<10))
+	if err != nil {
+		return "", err
+	}
+	head, respBody, ok := strings.Cut(string(raw), "\r\n\r\n")
+	if !ok {
+		return "", errors.New("本机管理通道响应格式无效")
+	}
+	if !strings.Contains(head, " 200 ") {
+		if msg := unescapeJSON(extractJSONString(respBody, `"error":"`)); msg != "" {
+			return "", errors.New(msg)
+		}
+		return "", fmt.Errorf("本机管理通道返回异常: %s", strings.SplitN(head, "\r\n", 2)[0])
+	}
+	return respBody, nil
+}
+
+func extractJSONString(s, prefix string) string {
+	i := strings.Index(s, prefix)
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(prefix):]
+	var out strings.Builder
+	escaped := false
+	for idx := 0; idx < len(rest); idx++ {
+		ch := rest[idx]
+		if escaped {
+			out.WriteByte('\\')
+			out.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			return out.String()
+		}
+		out.WriteByte(ch)
+	}
+	return ""
+}
+
+func unescapeJSON(s string) string {
+	s = strings.ReplaceAll(s, `\\`, `\`)
+	s = strings.ReplaceAll(s, `\"`, `"`)
+	return s
+}

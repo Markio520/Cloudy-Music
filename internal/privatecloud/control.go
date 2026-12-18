@@ -274,11 +274,72 @@ func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
 // CallLocalBackup asks a running cloudyd instance for dir to perform an in-process backup.
 // Returns (path, true, err) if handled by a running server, or ("", false, nil) if offline.
 func CallLocalBackup(dir string, keep int) (string, bool, error) {
+	// Lightweight stack-buffered path without encoding/json or bufio to minimize
+	// short-lived CLI process memory when overlapping with a busy server.
+	rawDesc, err := os.ReadFile(filepath.Join(dir, controlFileName))
+	if err != nil {
+		return "", false, nil
+	}
+	addr := extractJSONString(string(rawDesc), `"addr":"`)
+	token := extractJSONString(string(rawDesc), `"token":"`)
+	if addr == "" || token == "" || !strings.HasPrefix(addr, "127.0.0.1:") {
+		return "", false, nil
+	}
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return "", false, nil
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+
+	body := `{"keep":` + strconv.Itoa(keep) + `}`
+	req := "POST /control/backup HTTP/1.1\r\nHost: " + addr +
+		"\r\nConnection: close\r\nContent-Type: application/json\r\nX-Cloudy-Control-Token: " + token +
+		"\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+	if _, err := io.WriteString(conn, req); err != nil {
+		return "", false, nil
+	}
+	var respBuf [2048]byte
+	total := 0
+	for total < len(respBuf) {
+		n, rErr := conn.Read(respBuf[total:])
+		total += n
+		if rErr != nil {
+			break
+		}
+	}
+	resp := string(respBuf[:total])
+	head, respBody, ok := strings.Cut(resp, "\r\n\r\n")
+	if !ok {
+		return "", true, errors.New("本机管理通道响应格式无效")
+	}
+	if !strings.Contains(head, " 200 ") {
+		if msg := extractJSONString(respBody, `"error":"`); msg != "" {
+			return "", true, errors.New(msg)
+		}
+		return "", true, errors.New("本机管理通道备份失败")
+	}
+	// Unescape JSON string path (handles \\ on Windows).
 	var reply struct {
 		Path string `json:"path"`
 	}
-	ok, err := callLocalControl(dir, "/control/backup", map[string]int{"keep": keep}, &reply)
-	return reply.Path, ok, err
+	if err := json.Unmarshal([]byte(strings.TrimSpace(respBody)), &reply); err != nil {
+		return "", true, err
+	}
+	return reply.Path, true, nil
+}
+
+func extractJSONString(s, prefix string) string {
+	i := strings.Index(s, prefix)
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(prefix):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
 }
 
 // CallLocalStatus queries a running cloudyd instance for dir over the local control channel.

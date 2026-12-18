@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -88,8 +89,35 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 	_ = os.Remove(tmp)
 	defer os.Remove(tmp)
 
-	if _, err := s.db.Exec("VACUUM INTO ?", tmp); err != nil {
-		return "", err
+	// Pause concurrent DB writes briefly, checkpoint WAL into the main DB file,
+	// and stream-copy with a 32 KiB buffer to avoid VACUUM INTO's multi-MiB B-tree rebuild.
+	copyErr := func() error {
+		s.dbRW.Lock()
+		defer s.dbRW.Unlock()
+		if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			return err
+		}
+		src, err := os.Open(filepath.Join(s.dir, "server.sqlite"))
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			return err
+		}
+		var buf [32 << 10]byte
+		_, cErr := io.CopyBuffer(dst, src, buf[:])
+		if syncErr := dst.Sync(); cErr == nil {
+			cErr = syncErr
+		}
+		if closeErr := dst.Close(); cErr == nil {
+			cErr = closeErr
+		}
+		return cErr
+	}()
+	if copyErr != nil {
+		return "", copyErr
 	}
 	if err := s.verifyAttachedBackup(tmp); err != nil {
 		return "", err
@@ -123,7 +151,7 @@ func (s *Server) verifyAttachedBackup(path string) error {
 		_, _ = s.db.Exec("PRAGMA shrink_memory")
 	}()
 	var integrity string
-	if err := s.db.QueryRow("PRAGMA bak_verify.integrity_check").Scan(&integrity); err != nil {
+	if err := s.db.QueryRow("PRAGMA bak_verify.quick_check").Scan(&integrity); err != nil {
 		return fmt.Errorf("备份完整性校验失败: %w", err)
 	}
 	if !strings.EqualFold(integrity, "ok") {

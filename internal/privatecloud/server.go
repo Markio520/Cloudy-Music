@@ -53,6 +53,7 @@ type Server struct {
 	syncSem  chan struct{}
 	pkgSem   chan struct{}
 	backupMu sync.Mutex
+	dbRW     sync.RWMutex
 	pkgMu    sync.Mutex
 	pkgCache map[string]pkgMeta
 
@@ -72,7 +73,7 @@ func openServerDB(path string) (*sql.DB, error) {
 	db.SetMaxIdleConns(1)
 	pragmas := `
 PRAGMA busy_timeout=5000;
-PRAGMA cache_size=-256;
+PRAGMA cache_size=-64;
 PRAGMA temp_store=FILE;
 PRAGMA mmap_size=0;
 PRAGMA journal_mode=WAL;
@@ -257,6 +258,8 @@ func (s *Server) Close() {
 }
 
 func (s *Server) Invite() (string, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	code := ID()
 	_, err := s.db.Exec("DELETE FROM invite; INSERT INTO invite VALUES(?,?)", digest(code), time.Now().Add(5*time.Minute).Unix())
 	if err != nil {
@@ -284,6 +287,8 @@ func (s *Server) Devices() ([]string, error) {
 }
 
 func (s *Server) Revoke(hash string) error {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	_, err := s.db.Exec("DELETE FROM devices WHERE hash=?", hash)
 	if err == nil {
 		s.logf("device revoked prefix=%s", hash[:min(12, len(hash))])
@@ -316,6 +321,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hash := digest(token)
 	switch r.URL.Path {
 	case "/v1/pair":
+		s.dbRW.RLock()
+		defer s.dbRW.RUnlock()
 		tx, err := s.db.Begin()
 		if err != nil {
 			w.WriteHeader(500)
@@ -406,6 +413,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) exchange(hash string, b Batch) (Batch, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Batch{}, err

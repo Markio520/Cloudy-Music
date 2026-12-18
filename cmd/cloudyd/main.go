@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -30,14 +31,64 @@ func init() {
 			strings.HasPrefix(arg, "-revoke=") {
 			runtime.GOMAXPROCS(1)
 			debug.SetGCPercent(5)
-			debug.SetMemoryLimit(6 << 20)
+			debug.SetMemoryLimit(4 << 20)
 			debug.FreeOSMemory()
 			return
 		}
 	}
 }
 
+// tryFastLocalBackup handles the common `-dir <d> -backup [-backup-keep N]` invocation
+// before flag.Parse() allocates flag tables, keeping short-lived CLI memory minimal.
+func tryFastLocalBackup() {
+	var dir string
+	keep := 7
+	isBackup := false
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-backup" || a == "--backup":
+			isBackup = true
+		case a == "-dir" || a == "--dir":
+			if i+1 < len(args) {
+				i++
+				dir = args[i]
+			}
+		case strings.HasPrefix(a, "-dir="):
+			dir = strings.TrimPrefix(a, "-dir=")
+		case a == "-backup-keep" || a == "--backup-keep":
+			if i+1 < len(args) {
+				i++
+				if v, err := strconv.Atoi(args[i]); err == nil {
+					keep = v
+				}
+			}
+		case strings.HasPrefix(a, "-backup-keep="):
+			if v, err := strconv.Atoi(strings.TrimPrefix(a, "-backup-keep=")); err == nil {
+				keep = v
+			}
+		default:
+			// Other flags present (e.g. -restore, -verify-backup, -invite); use full flag.Parse().
+			return
+		}
+	}
+	if !isBackup || dir == "" {
+		return
+	}
+	path, ok, err := privatecloud.CallLocalBackup(dir, keep)
+	if !ok {
+		return
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(path)
+	os.Exit(0)
+}
+
 func main() {
+	tryFastLocalBackup()
 	dir := flag.String("dir", "", "专用数据目录")
 	addr := flag.String("listen", "127.0.0.1:19763", "回环监听地址")
 	base := flag.String("base", "", "外部 HTTPS 地址")

@@ -46,6 +46,8 @@ func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string
 }
 
 func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return OrderBatch{}, err
@@ -140,6 +142,8 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request, hash strin
 }
 
 func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ExtrasBatch{}, err
