@@ -214,7 +214,7 @@ func readServiceJSON(client *http.Client, req *http.Request, limit int64, out an
 		return errors.New("service request failed")
 	}
 	defer res.Body.Close()
-	if err := checkStatus(res.StatusCode); err != nil {
+	if err := statusFromResponse(res); err != nil {
 		return err
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))

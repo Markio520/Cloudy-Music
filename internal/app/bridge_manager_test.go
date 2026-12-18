@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,4 +96,70 @@ func TestRound5StopManagedBridgeDoesNotKillExternal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	_ = ctx
+}
+
+func TestManagedBridgeExitRecovery(t *testing.T) {
+	a := newTestApp()
+	a.bridge.status = bridgeRunningManaged
+	a.bridge.gen = 7
+	posts := make(chan func(), 1)
+	a.bridge.post = func(fn func()) { posts <- fn }
+	p := a.bridge.ensureProc()
+	cmd := exec.Command("cmd", "/c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	p.mu.Lock()
+	p.cmd, p.pid, p.done = cmd, cmd.Process.Pid, done
+	p.run++
+	run, pid := p.run, p.pid
+	p.mu.Unlock()
+	// A status probe bumps gen without replacing the managed process; the
+	// exit must still be reported.
+	a.bridge.gen++
+	a.watchManagedBridge(a.bridge.gen-1, p, run, pid, done)
+	fn := wait(t, posts, "bridge exit")
+	fn()
+	if a.bridge.status != bridgeStopped || !strings.Contains(a.bridge.detail, "退出") {
+		t.Fatalf("status=%v detail=%q", a.bridge.status, a.bridge.detail)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd != nil || p.pid != 0 || p.done != nil {
+		t.Fatalf("stale process handle: cmd=%v pid=%d done=%v", p.cmd, p.pid, p.done)
+	}
+}
+
+func TestStopManagedBridgeAfterExit(t *testing.T) {
+	a := newTestApp()
+	a.bridge.status = bridgeRunningManaged
+	p := a.bridge.ensureProc()
+	cmd := exec.Command("cmd", "/c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	<-done
+	p.mu.Lock()
+	p.cmd, p.pid, p.done = cmd, cmd.Process.Pid, done
+	p.run++
+	p.mu.Unlock()
+	a.stopManagedBridge()
+	if a.bridge.status != bridgeStopped {
+		t.Fatalf("status=%v", a.bridge.status)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd != nil || p.pid != 0 || p.done != nil {
+		t.Fatalf("process handle not cleared: cmd=%v pid=%d done=%v", p.cmd, p.pid, p.done)
+	}
 }

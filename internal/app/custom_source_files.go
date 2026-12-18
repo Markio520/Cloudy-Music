@@ -1,10 +1,15 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 
@@ -12,6 +17,70 @@ import (
 )
 
 var sourceFilters = []mygo.FileFilter{{Name: "JSON 音源配置", Extensions: []string{"json"}}}
+
+const sourceImportLimit = 1 << 20
+
+// parseImportedSources accepts a full Config (through the strict config
+// parser), a single SourceConfig object, or an array of SourceConfig objects.
+// Imported entries are always disabled regardless of what the file claims.
+func parseImportedSources(b []byte) ([]customsource.SourceConfig, error) {
+	if len(b) > sourceImportLimit {
+		return nil, errors.New("source import exceeds 1 MiB")
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf}))
+	if len(trimmed) == 0 || !utf8.Valid(trimmed) || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.New("expected a UTF-8 source object, array or config")
+	}
+	var specs []customsource.SourceConfig
+	switch trimmed[0] {
+	case '[':
+		if err := decodeStrictSources(trimmed, &specs); err != nil {
+			return nil, errors.New("invalid source array JSON or unknown field")
+		}
+	case '{':
+		if cfg, err := customsource.Parse(b); err == nil {
+			specs = cfg.Sources
+		} else {
+			var one customsource.SourceConfig
+			if err := decodeStrictSources(trimmed, &one); err != nil {
+				return nil, errors.New("invalid source JSON or unknown field")
+			}
+			specs = []customsource.SourceConfig{one}
+		}
+	default:
+		return nil, errors.New("expected a source object, array or config")
+	}
+	for i := range specs {
+		specs[i].Enabled = false
+		specs[i].Pack = nil
+	}
+	return specs, nil
+}
+
+func decodeStrictSources(b []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return errors.New("trailing JSON data")
+	}
+	return nil
+}
+
+func readImportedSources(path string) ([]customsource.SourceConfig, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, sourceImportLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	return parseImportedSources(b)
+}
 
 // Only append valid new services, all switched off. A file cannot change
 // existing preferences or make the app contact a new host by itself.
@@ -49,16 +118,16 @@ func (a *app) importSources() {
 		if err == nil && len(paths) == 0 {
 			return
 		}
-		var cfg customsource.Config
+		var specs []customsource.SourceConfig
 		if err == nil {
-			cfg, err = readSources(paths[0])
+			specs, err = readImportedSources(paths[0])
 		}
 		a.post(func() {
 			if err != nil {
 				a.say("sources", "无法导入，请选择有效的 JSON 音源配置")
 				return
 			}
-			a.appendSources(cfg.Sources)
+			a.appendSources(specs)
 		})
 	}()
 }

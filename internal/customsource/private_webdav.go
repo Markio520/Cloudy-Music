@@ -47,6 +47,9 @@ func (s *privateSource) davList(ctx context.Context, c libraryCredential, dir st
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusMultiStatus {
+		if err := statusFromResponse(res); err != nil {
+			return nil, false, err
+		}
 		return nil, false, errLibrary
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, searchBytes+1))

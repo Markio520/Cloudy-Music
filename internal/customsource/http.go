@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -114,12 +115,60 @@ func (s *httpSource) Check(ctx context.Context) error {
 	if method == http.MethodHead && res.StatusCode == http.StatusMethodNotAllowed {
 		return nil
 	}
-	return checkStatus(res.StatusCode)
+	return statusFromResponse(res)
+}
+
+const maxRetryAfter = 10 * time.Minute
+
+// statusError keeps the existing "HTTP %d" diagnostic while carrying an
+// optional server-requested cooldown.
+type statusError struct {
+	Code       int
+	RetryAfter time.Duration
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.Code)
+}
+
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		if secs >= int64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		d := at.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+		return min(d, maxRetryAfter)
+	}
+	return 0
+}
+
+func statusFromResponse(res *http.Response) error {
+	err := checkStatus(res.StatusCode)
+	if err == nil {
+		return nil
+	}
+	if se, ok := err.(*statusError); ok {
+		se.RetryAfter = parseRetryAfter(res.Header.Get("Retry-After"), time.Now())
+	}
+	return err
 }
 
 func checkStatus(status int) error {
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("HTTP %d", status)
+		return &statusError{Code: status}
 	}
 	return nil
 }
@@ -141,7 +190,7 @@ func post(ctx context.Context, endpoint *url.URL, input, output any, limit int64
 		return errors.New("service request failed")
 	}
 	defer res.Body.Close()
-	if err := checkStatus(res.StatusCode); err != nil {
+	if err := statusFromResponse(res); err != nil {
 		return err
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))

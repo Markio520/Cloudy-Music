@@ -44,7 +44,8 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 	}
 	type result struct {
 		ref
-		ms int64
+		ms  int64
+		err error
 	}
 	const parallel = 4
 	checked := map[ref]int64{}
@@ -121,10 +122,16 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 					if err == nil && !r.Preview && (r.DurationMS == 0 || matchingDuration(r.DurationMS, t.DurationMS)) && attempt.Err() == nil {
 						ms, err = open(attempt, r)
 					}
+					if err == nil && ms <= 0 {
+						err = errors.New("audio validation failed")
+					}
 					if err != nil || attempt.Err() != nil {
+						if attempt.Err() != nil {
+							err = attempt.Err()
+						}
 						ms = 0
 					}
-					done <- result{id, ms}
+					done <- result{id, ms, err}
 				}()
 				if len(busy) >= parallel {
 					break
@@ -147,8 +154,10 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 			delete(busy, r.source)
 			if r.ms > 0 {
 				checked[r.ref] = r.ms
-				m.record(r.source, true)
+				m.record(r.source, nil)
 				publish()
+			} else if !parentCanceled(ctx) {
+				m.record(r.source, r.err)
 			}
 		}
 	}

@@ -37,9 +37,11 @@ const (
 )
 
 type bridgeProc struct {
-	mu  sync.Mutex
-	cmd *exec.Cmd
-	pid int
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	pid  int
+	done chan struct{}
+	run  uint64
 }
 
 type bridgeState struct {
@@ -55,6 +57,15 @@ type bridgeState struct {
 	pendingPath string
 	pendingSHA  string
 	gen         int
+	post        func(func()) // Test hook; nil dispatches through a.post.
+}
+
+func (a *app) postBridge(fn func()) {
+	if a.bridge.post != nil {
+		a.bridge.post(fn)
+		return
+	}
+	a.post(fn)
 }
 
 func (b *bridgeState) ensureProc() *bridgeProc {
@@ -421,47 +432,53 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 			return
 		}
 		pid := cmd.Process.Pid
-		exited := make(chan error, 1)
+		done := make(chan struct{})
+		var waitErr error
 		go func() {
-			exited <- cmd.Wait()
+			waitErr = cmd.Wait()
+			close(done)
 		}()
 
 		p := b.ensureProc()
 		p.mu.Lock()
-		p.cmd = cmd
-		p.pid = pid
+		p.cmd, p.pid, p.done = cmd, pid, done
+		p.run++
+		run := p.run
 		p.mu.Unlock()
+
+		clearProc := func() {
+			p.mu.Lock()
+			if p.run == run && p.pid == pid {
+				p.cmd, p.pid, p.done = nil, 0, nil
+			}
+			p.mu.Unlock()
+		}
+		earlyExit := func() {
+			clearProc()
+			msg := "桥接程序提前退出"
+			if waitErr != nil && stderr.Len() > 0 {
+				msg += "：" + strings.TrimSpace(stderr.String())
+			}
+			a.post(func() {
+				if gen != a.bridge.gen {
+					return
+				}
+				b.starting = false
+				b.status, b.detail = bridgeError, msg
+				a.say("bridge", "启动桥接组件失败")
+			})
+		}
 
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			select {
-			case waitErr := <-exited:
-				p.mu.Lock()
-				if p.pid == pid {
-					p.cmd, p.pid = nil, 0
-				}
-				p.mu.Unlock()
-				msg := "桥接程序提前退出"
-				if waitErr != nil && stderr.Len() > 0 {
-					msg += "：" + strings.TrimSpace(stderr.String())
-				}
-				a.post(func() {
-					if gen != a.bridge.gen {
-						return
-					}
-					b.starting = false
-					b.status, b.detail = bridgeError, msg
-					a.say("bridge", "启动桥接组件失败")
-				})
+			case <-done:
+				earlyExit()
 				return
 			case <-ctx.Done():
 				_ = cmd.Process.Kill()
-				<-exited
-				p.mu.Lock()
-				if p.pid == pid {
-					p.cmd, p.pid = nil, 0
-				}
-				p.mu.Unlock()
+				<-done
+				clearProc()
 				a.post(func() {
 					if gen != a.bridge.gen {
 						return
@@ -475,24 +492,34 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 			}
 			st, v, pr, _ := probeBridgeHealth(ctx, addr)
 			if st == bridgeRunningExternal {
+				select {
+				case <-done:
+					earlyExit()
+					return
+				default:
+				}
 				a.post(func() {
 					if gen != a.bridge.gen {
 						return
 					}
+					p.mu.Lock()
+					alive := p.run == run && p.pid == pid
+					p.mu.Unlock()
 					b.starting = false
+					if !alive {
+						b.status, b.detail = bridgeStopped, "桥接程序已退出"
+						return
+					}
 					b.status, b.version, b.protocol, b.detail = bridgeRunningManaged, v, pr, "运行中（本程序按需启动）"
 					a.say("bridge", "桥接组件已就绪")
 				})
+				a.watchManagedBridge(gen, p, run, pid, done)
 				return
 			}
 			if st == bridgeWrongService {
 				_ = cmd.Process.Kill()
-				<-exited
-				p.mu.Lock()
-				if p.pid == pid {
-					p.cmd, p.pid = nil, 0
-				}
-				p.mu.Unlock()
+				<-done
+				clearProc()
 				a.post(func() {
 					if gen != a.bridge.gen {
 						return
@@ -505,20 +532,62 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 			}
 			time.Sleep(120 * time.Millisecond)
 		}
+		_ = cmd.Process.Kill()
+		<-done
+		clearProc()
+		a.post(func() {
+			if gen != a.bridge.gen {
+				return
+			}
+			b.starting = false
+			b.status, b.detail = bridgeError, "等待桥接组件就绪超时"
+			a.say("bridge", b.detail)
+		})
+	}()
+}
+
+// watchManagedBridge keeps observing a managed process after startup so a
+// later exit or crash clears the stale handle and returns the UI to stopped.
+func (a *app) watchManagedBridge(gen int, p *bridgeProc, run uint64, pid int, done <-chan struct{}) {
+	go func() {
+		<-done
+		a.postBridge(func() {
+			p.mu.Lock()
+			current := p.run == run && p.pid == pid
+			if current {
+				p.cmd, p.pid, p.done = nil, 0, nil
+				p.run++
+			}
+			p.mu.Unlock()
+			if !current {
+				return
+			}
+			if gen != a.bridge.gen && a.bridge.starting {
+				return
+			}
+			a.bridge.status, a.bridge.detail = bridgeStopped, "桥接程序已退出"
+		})
 	}()
 }
 
 // stopManagedBridge terminates ONLY the child process spawned by this Cloudy instance.
 func (a *app) stopManagedBridge() {
 	b := &a.bridge
+	b.gen++
 	p := b.ensureProc()
 	p.mu.Lock()
-	cmd, pid := p.cmd, p.pid
-	p.cmd, p.pid = nil, 0
+	cmd, pid, done := p.cmd, p.pid, p.done
+	p.cmd, p.pid, p.done = nil, 0, nil
+	p.run++
 	p.mu.Unlock()
 	if cmd != nil && cmd.Process != nil && pid > 0 && cmd.Process.Pid == pid {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+		}
 	}
 	b.status, b.detail = bridgeStopped, "已停止"
 }

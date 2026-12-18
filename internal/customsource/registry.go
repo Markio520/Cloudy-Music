@@ -125,20 +125,55 @@ type health struct {
 	until, next time.Time
 }
 
-func (m *Manager) record(id string, ok bool) {
+const (
+	defaultBackoffBase     = 15 * time.Second
+	maxBackoff             = 10 * time.Minute
+	healthFailureThreshold = 3
+)
+
+func (m *Manager) failureDelay(failures int, err error) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	base := m.backoffBase
+	if base <= 0 {
+		base = defaultBackoffBase
+	}
+	delay := base
+	for i := 1; i < failures && delay < maxBackoff; i++ {
+		delay *= 2
+	}
+	delay = min(delay, maxBackoff)
+	var se *statusError
+	if errors.As(err, &se) && se.RetryAfter > delay {
+		delay = min(se.RetryAfter, maxBackoff)
+	}
+	return delay
+}
+
+func (m *Manager) record(id string, err error) {
+	if err != nil && errors.Is(err, context.Canceled) {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.health == nil {
 		m.health = map[string]health{}
 	}
 	h := m.health[id]
-	if ok {
+	if err == nil {
 		h.failures = 0
 		h.until = time.Time{}
 	} else {
 		h.failures++
-		if h.failures >= 3 {
-			h.until = time.Now().Add(30 * time.Second)
+		var se *statusError
+		immediate := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &se) && (se.Code == 429 || se.Code >= 500)
+		attempt := h.failures - healthFailureThreshold + 1
+		if immediate {
+			attempt = h.failures
+		}
+		if attempt >= 1 {
+			h.until = time.Now().Add(m.failureDelay(attempt, err))
 		}
 	}
 	m.health[id] = h

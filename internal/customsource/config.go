@@ -168,6 +168,12 @@ func CheckSource(ctx context.Context, spec SourceConfig, timeoutMS int) error {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.TimeoutMS = timeoutMS
+	if spec.TimeoutMS > 0 {
+		if spec.TimeoutMS > 60000 {
+			return errors.New("invalid source timeout")
+		}
+		cfg.TimeoutMS = spec.TimeoutMS
+	}
 	spec.Enabled = true
 	cfg.Sources = []SourceConfig{spec}
 	m, err := New(cfg, nil)

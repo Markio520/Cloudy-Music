@@ -246,14 +246,22 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 	}
 	ch := make(chan reply, len(m.sources))
 	jobs := make(chan int, len(m.sources))
+	searchable := 0
 	for i, s := range m.sources {
-		if supports(s, CapSearch) {
+		if !supports(s, CapSearch) {
+			continue
+		}
+		searchable++
+		if m.available(s.ID()) {
 			jobs <- i
 		}
 	}
 	count := len(jobs)
-	if count == 0 {
+	if searchable == 0 {
 		return nil, errors.New("no searchable sources")
+	}
+	if count == 0 {
+		return nil, errors.New("sources temporarily unavailable")
 	}
 	close(jobs)
 	for range min(4, len(m.sources)) {
@@ -273,6 +281,11 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 					err = sub.Err()
 				}
 				stop()
+				if err == nil {
+					m.record(s.ID(), nil)
+				} else if !parentCanceled(ctx) {
+					m.record(s.ID(), err)
+				}
 				ch <- reply{i, tracks, err}
 			}
 		}()

@@ -25,9 +25,14 @@ type Manager struct {
 	disableFailover bool
 	timeout, total  time.Duration
 	logf            func(string, ...any)
+	backoffBase     time.Duration
 
 	mu     sync.Mutex
 	failed map[int64]time.Time
+}
+
+func parentCanceled(ctx context.Context) bool {
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
 }
 
 // Check probes each service independently, without disclosing a track.
@@ -53,6 +58,11 @@ func (m *Manager) Check(ctx context.Context, report func(string, error)) error {
 			err = attempt.Err()
 		}
 		cancel()
+		if err == nil {
+			m.record(source.ID(), nil)
+		} else if !parentCanceled(ctx) {
+			m.record(source.ID(), err)
+		}
 		if report != nil {
 			report(source.Name(), err)
 		}
@@ -92,6 +102,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		c Candidate
 	}
 	var choices []attemptSpec
+	coolingSkipped := false
 	for i, source := range m.sources {
 		id := source.ID()
 		if !supports(source, CapResolve) || download && !supports(source, CapDownload) {
@@ -104,6 +115,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			continue
 		}
 		if !m.available(id) {
+			coolingSkipped = true
 			continue
 		}
 		if len(track.Candidates) == 0 {
@@ -119,6 +131,9 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 				}
 			}
 		}
+	}
+	if len(choices) == 0 && coolingSkipped {
+		return errors.New("sources temporarily unavailable")
 	}
 	if len(choices) == 0 && (download || m.disableFailover || track.PinnedSource != "" || track.Title == "" || len(track.Artists) == 0) {
 		return errors.New("no matching source enabled")
@@ -155,7 +170,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 				err = errors.New("audio validation failed")
 			} else {
 				cancel()
-				m.record(source.ID(), true)
+				m.record(source.ID(), nil)
 				if m.logf != nil {
 					m.logf("[customsource] source=%d opened", i+1)
 				}
@@ -166,14 +181,14 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			err = attempt.Err()
 		}
 		cancel()
+		if !download && !parentCanceled(ctx) {
+			m.record(source.ID(), err)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if m.logf != nil {
 			m.logf("[customsource] source=%d failed", i+1)
-		}
-		if !download {
-			m.record(source.ID(), false)
 		}
 		last = err
 	}
@@ -295,13 +310,20 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			}
 			sctx, cancel := context.WithTimeout(ctx, min(m.deadline(src), 6*time.Second))
 			defer cancel()
-			if m.waitSearch(sctx, src) != nil {
+			if err := m.waitSearch(sctx, src); err != nil {
+				if !parentCanceled(ctx) {
+					m.record(src.ID(), err)
+				}
 				return
 			}
 			tracks, err := src.Search(sctx, query)
 			if err != nil {
+				if !parentCanceled(ctx) {
+					m.record(src.ID(), err)
+				}
 				return
 			}
+			m.record(src.ID(), nil)
 			for _, tr := range tracks {
 				tr.SourceID = src.ID()
 				if tr.Preview || tr.Key == "" || tr.DurationMS <= 0 || base.DurationMS <= 0 || !matching(base, tr) || sctx.Err() != nil {
@@ -335,7 +357,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 		if err == nil && attempt.Err() == nil {
 			if open(attempt, r) == nil {
 				cancel()
-				m.record(f.src.ID(), true)
+				m.record(f.src.ID(), nil)
 				return nil
 			}
 			err = errors.New("audio validation failed")
@@ -344,7 +366,9 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			err = attempt.Err()
 		}
 		cancel()
-		m.record(f.src.ID(), false)
+		if !parentCanceled(ctx) {
+			m.record(f.src.ID(), err)
+		}
 		last = err
 	}
 	return last
