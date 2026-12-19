@@ -106,13 +106,9 @@ func TestPackagedLX(t *testing.T) {
  lx.on("request",({info})=>!info.keyword?[]:new Promise((resolve,reject)=>{
    lx.request(lx.base+"/fail?q="+encodeURIComponent(info.keyword),{},()=>reject(new Error("fixture failure")))
  }));`
-	const valid = init + `
- lx.on("request",({action,info,source})=>{
-   if(typeof process!=="undefined"||typeof require!=="undefined"||source!=="fixture") throw Error("runtime");
-   if(action==="search"&&!info.keyword) return [];
-   const path=action==="search"?"/search?q="+encodeURIComponent(info.keyword):"/resolve?id="+encodeURIComponent(info.musicInfo.id);
-   return new Promise((resolve,reject)=>lx.request(lx.base+path,{},(err,res)=>err?reject(err):resolve(res.body)));
- });`
+	example, err := os.ReadFile(filepath.Join("..", "lxprobe", "authorized-library.js"))
+	check(err)
+	valid := string(example)
 	cfg := customsource.DefaultConfig()
 	cfg.Sources = []customsource.SourceConfig{
 		{Name: "故障样本", Type: "lx", Endpoint: broken.URL, Script: failed, Enabled: true},

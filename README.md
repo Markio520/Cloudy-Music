@@ -4,7 +4,7 @@
 
 ## Windows 本地验收
 
-新安装不带在线音源。可直接添加本机 WAV 或 FLAC 文件。设置中的「音源管理」支持手动添加 HTTP 接口、导入兼容 JSON 或核对签名后安装声明式音源包。每个包默认停用。软件更新、音源包更新和私人云分别控制。
+新安装不带在线音源。可直接添加本机 WAV 或 FLAC 文件。设置中的「音源管理」支持手动添加 HTTP 接口、导入兼容 JSON 或核对签名后安装声明式音源包。Windows x64 候选版还可以[导入受限 LX 脚本](docs/lx-prototype.md)。脚本和音源包默认停用。软件更新、音源包更新和私人云分别控制。
 
 - [用户指南与验收记录](docs/acceptance.md)
 - [最终产品形态](docs/product-scope.md) · [A～L 开发总计划](docs/ROADMAP.md) · [当前进度与验收记录](docs/progress.md)
@@ -26,4 +26,4 @@ go run ./scripts/testshard
 go tool mygo build -platform windows/amd64 -o build/review
 ~~~
 
-客户端默认数据目录为 %APPDATA%\Cloudy Music。安装和启动不会读取旧播放器的曲库或音源配置。使用迁移工具前请先看迁移说明，已有目标曲库不会被覆盖。私人服务器命令在 cmd/cloudyd，移动端在 mobile 独立模块。GitHub 的 Test 仅允许手动运行。
+客户端默认数据目录为 %APPDATA%\Cloudy Music。安装和启动不会读取旧播放器的曲库或音源配置。使用迁移工具前请先看迁移说明，已有目标曲库不会被覆盖。可从播放器打开或导出[独立 Cloudy Server](docs/private-cloud.md)。后台命令在 cmd/cloudyd，移动端在 mobile 独立模块。GitHub 的 Test 仅允许手动运行。

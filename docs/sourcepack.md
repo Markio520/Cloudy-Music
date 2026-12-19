@@ -2,7 +2,7 @@
 
 [多子源 v2 和自动更新](sourcepack-v2.md) 与本页 v1 共用制作工具和安装入口。
 
-v1 每个 `.cloudysource` 文件包含一个签名的 HTTP 或 mapped 音源。客户端不执行脚本，不解压文件。只安装自己有权访问且信任的服务。
+v1 每个 `.cloudysource` 文件包含一个签名的 HTTP 或 mapped 音源。声明式音源包不接受脚本，不解压文件。Windows 的[独立 LX 导入流程](lx-prototype.md)另行确认权限。只安装自己有权访问且信任的服务。
 
 ## 发布者操作
 

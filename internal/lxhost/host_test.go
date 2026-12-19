@@ -98,3 +98,23 @@ func TestLXProcessBoundary(t *testing.T) {
 		t.Fatal("worker timeout")
 	}
 }
+
+// Exercise the real limit in a disposable job. Do not run this allocation
+// in the calling test process or via the unwrapped JavaScript VM.
+func TestLXWorkerLimitAndRecovery(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Job Object")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	const register = `lx.send("inited",{status:true,sources:{lab:{actions:["search"]}}});lx.on("request",()=>`
+	job := lxwire.Job{Action: "search", Origin: "https://fixture.invalid", Script: register + `[new ArrayBuffer(128*1024*1024).byteLength])`}
+	if _, err := Run(ctx, job); err == nil {
+		t.Fatal("worker exceeded 96 MiB limit")
+	}
+	job.Script = register + `[1])`
+	raw, err := Run(ctx, job)
+	if err != nil || string(raw) != "[1]" {
+		t.Fatal("failed worker poisoned the next action", err)
+	}
+}
