@@ -1,29 +1,49 @@
-# Nginx HTTPS 反向代理示例（域名使用占位符，与现有站点共存）
-# 将 server_name 替换为你的已解析域名，并配置有效的 TLS 证书。
-
+# 专项 E 候选，放入现有 http {}。尚未在 Nginx 上执行。
+# 专用虚拟主机，域名、证书位置与上游端口须先确认。保留已有站点的 default_server。
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
     server_name music-sync.example.com;
-
-    ssl_certificate     C:/certs/music-sync.example.com.crt;
+    ssl_certificate     C:/certs/music-sync.example.com.fullchain.pem;
     ssl_certificate_key C:/certs/music-sync.example.com.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
 
-    # 禁止记录含令牌的请求头与请求体
     access_log off;
-    client_max_body_size 2m;
+    error_log logs/cloudy-error.log crit;
+    gzip off;
+    client_header_timeout 10s;
+    client_body_timeout 15s;
+    send_timeout 120s;
+    client_max_body_size 1k;
 
-    location ~ ^/v1/(pair|sync|packages|package-info|bridge|capabilities|order|extras)$ {
+    # 同时校验原始目标与规范化路径，不接收查询、额外前缀或管理请求。
+    if ($host != music-sync.example.com) { return 404; }
+    if ($request_uri !~ "^/v1/(pair|sync|packages|package-info|bridge|capabilities|order|extras)$") { return 404; }
+    if ($request_method != POST) { return 405; }
+
+    proxy_http_version 1.1;
+    proxy_pass_request_headers off;
+    proxy_set_header Host 127.0.0.1:19763;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Content-Type application/json;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 3s;
+    proxy_send_timeout 15s;
+    proxy_read_timeout 120s;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_next_upstream off;
+
+    location ~ ^/v1/(pair|packages|package-info|bridge|capabilities)$ {
         proxy_pass http://127.0.0.1:19763;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header Authorization $http_authorization;
-        # 桥接组件下载响应可达约 12 MB（base64），慢速上行时放宽读取超时。
-        proxy_read_timeout 120s;
-        proxy_send_timeout 30s;
     }
-
-    # 切勿开放 /admin 到公网
-    location / {
-        return 404;
+    location ~ ^/v1/(sync|order)$ {
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:19763;
     }
+    location = /v1/extras {
+        client_max_body_size 1m;
+        proxy_pass http://127.0.0.1:19763;
+    }
+    location / { return 404; }
 }

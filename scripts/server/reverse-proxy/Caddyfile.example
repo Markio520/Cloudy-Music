@@ -1,20 +1,25 @@
-# Caddy HTTPS 反向代理示例（域名使用占位符，与现有站点共存）
-# 仅暴露 /v1/pair、/v1/sync、/v1/packages、/v1/package-info、/v1/bridge、/v1/capabilities、/v1/order、/v1/extras。
-# 切勿向公网暴露 /admin；禁止记录 Authorization 请求头和请求体。
-
+# 专项 E 备选。仅供已有网关评审，启用前确认自动证书行为与日志策略。
 music-sync.example.com {
-    encode gzip
-    request_body {
-        max_size 2MB
+    @cloudy_v1 {
+        method POST
+        path /v1/pair /v1/sync /v1/packages /v1/package-info /v1/bridge /v1/capabilities /v1/order /v1/extras
+        expression `!{http.request.uri}.contains("?")`
     }
-
-    @cloudy_v1 path /v1/pair /v1/sync /v1/packages /v1/package-info /v1/bridge /v1/capabilities /v1/order /v1/extras
     handle @cloudy_v1 {
+        request_body {
+            max_size 2097152
+        }
         reverse_proxy 127.0.0.1:19763 {
             header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+                read_timeout 120s
+            }
         }
     }
-
     handle {
         respond "Not Found" 404
     }

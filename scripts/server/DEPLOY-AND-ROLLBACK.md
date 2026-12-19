@@ -1,71 +1,77 @@
-# Cloudy Music Windows 私人云服务器部署与回滚指南
+# Cloudy Music Windows 私人云部署与回滚
 
-适用版本：`cloudyd` 1.1.0（兼容客户端 >= 1.0.0，`v1` 协议向后兼容）
-目标环境：Windows Server / Windows 10+（低内存预算：新增进程合计峰值 <= 100 MB）
+适用 cloudyd 1.1.0。专项 D 已在 Windows 上运行回环 HTTPS、独立 cloudyd 和 cloudyd-ctl，未上线。专项 E 须另获授权。以下域名、端口和目录均为占位示例，正式环境应使用专用主机名的根路径。
 
-> **在线低内存管理建议**：服务运行期间执行热备份或管理命令时，请优先使用 `manage-server.ps1 -Action backup`（直连本机 `control.json`，单进程峰值约 50–60 MB）或超轻量在线控制命令行 `cloudyd-ctl.exe -dir <数据目录> -backup`（服务端 + `cloudyd-ctl` 合计私有提交约 68 MB，远低于 100 MB 上限），或启用服务端内置 `-backup-interval 12h` 定时热备份。服务停止后的离线维护继续使用 `cloudyd.exe -dir <数据目录> -backup`、`-verify-backup`、`-restore`。
+## 1. 预检与启动
 
-## 1. 部署前检查（Preflight）
-
-在服务器目录解压本部署包后，先运行预检（不注册服务、不改防火墙、不写入数据）：
+1. 先按 [专项 E 检查表](WINDOWS-HTTPS.md) 确认网络、资源、签名和备份。使用经审核的同一包内服务端与轻量控制程序，核对外部保存的摘要。两版都可能显示 1.1.0，要按提交和 SHA-256 识别。
+2. 在受限目录暂存，限制数据、快照及分发目录的 ACL。以专用低权限账号运行。以下示例在服务器程序目录用 PowerShell 7 操作，数据目录示例无空格。预检脚本按同目录查找控制工具。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-server.ps1 -Action preflight -Listen 127.0.0.1:19763
+$dir = 'C:\CloudyData'
+$addr = '127.0.0.1:19763'
+$base = 'https://music-sync.example.com'
+$env:GOMAXPROCS = '2'
+.\manage-server.ps1 -Action preflight -Listen $addr -DataDir $dir
 ```
 
-核对以下事项：
-- `127.0.0.1:19763` 未被其他程序占用（若占用，改用 `-Listen 127.0.0.1:<空闲端口>`）。
-- 仅监听回环地址 `127.0.0.1`，切勿直接对公网放行 `19763` 端口。
-- 若需在 2 核 2 GB 服务器上进一步收敛调度与内存，可在启动环境变量中设置 `GOMAXPROCS=2`（默认 `-mem-limit 56` 已内置 `GOGC=25`）。
-
-## 2. 启动与日常管理
+预检只报告占用情况，还要确认没有通配地址冲突、没有程序使用同一数据库。默认 Go 软上限 10 MiB，GC 百分比 10。软上限不能约束进程总量。先关闭外部入口，再执行启动段。示例不注册服务。
 
 ```powershell
-# 启动私人云服务器（含每 12 小时自动备份、保留最近 7 份、logs/ 脱敏轮转日志）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-server.ps1 -Action start -PublicBase https://music-sync.example.com
-
-# 生成 5 分钟单次配对邀请（写入 DataDir\invite.txt，切勿截图或泄露给他人）
-.\cloudyd.exe -dir "$env:LOCALAPPDATA\Cloudy Music Server" -listen 127.0.0.1:19763 -base https://music-sync.example.com -invite
-
-# 查看状态与已授权设备指纹
-powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-server.ps1 -Action status
-.\cloudyd.exe -dir "$env:LOCALAPPDATA\Cloudy Music Server" -devices
-
-# 撤销指定设备（传入 64 位设备散列）
-.\cloudyd.exe -dir "$env:LOCALAPPDATA\Cloudy Music Server" -revoke <64位设备散列>
+$opts = @('-dir',$dir,'-listen',$addr,'-base',$base,
+          '-backup-interval','12h','-backup-keep','7','-mem-limit','10')
+# 本次需配对才加下一行。常规重启不加，每次从上面重新构造参数。
+$opts += '-invite'
+$server = Start-Process -FilePath .\cloudyd.exe -ArgumentList $opts -PassThru -WindowStyle Hidden
+$ready = $false
+foreach ($i in 1..100) {
+    Start-Sleep -Milliseconds 100
+    if ($server.HasExited) { throw '启动失败，保持入口关闭' }
+    $ctrl = Get-Content "$dir\control.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    if ($ctrl.pid -eq $server.Id -and $ctrl.addr -match '^127\.0\.0\.1:\d+$') { $ready = $true; break }
+}
+if (!$ready) { throw '管理通道未就绪，勿重复启动' }
+.\cloudyd-ctl.exe -dir $dir -status
+if ($LASTEXITCODE) { throw '状态检查失败' }
 ```
 
-> 可选本机管理页默认关闭。仅在需要本机浏览器管理时显式追加 `-admin-listen 127.0.0.1:19764`，口令将写入 `<DataDir>\admin-secret.txt`（仅限本机访问，切勿反代到公网）。
+3. 仅通过核准的 HTTPS 网关开放业务入口。启动参数 `-invite` 生成 `invite.txt`，核对入口后通过可信私密渠道交给一台设备，五分钟内单次使用。不要打印、截图或上传。需要下一份邀请时，先按下节停服，再以同一目录和地址启动并生成新邀请。严禁对运行中的库再起一个服务。配对后核对曲库，手动确认绑定，观察自动同步。管理页保持关闭。
+4. 在线只调用 `cloudyd-ctl.exe -dir $dir` 加 `-devices`、`-status`、`-backup` 或 `-revoke $deviceHash`，撤权先核对完整 64 位设备散列。命令输出限管理员在本机查看。不要用第二个 cloudyd 进程与在运行的实例并行管理。另启 PowerShell 或服务包装程序也会占用预算。
 
-## 3. 与现有网站共存（HTTPS 反向代理）
+## 2. 代理、备份和停服
 
-请参考 `reverse-proxy/Caddyfile.example` 或 `reverse-proxy/nginx.conf.example`：
-- 只转发 `/v1/pair`、`/v1/sync`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/capabilities`、`/v1/order`、`/v1/extras`；
-- 保留 `POST` 与 `Authorization` 请求头；
-- 禁止在访问日志中记录 `Authorization`、请求体或配对邀请链接；
-- 若挂在子路径下（如 `/cloudy`），反代转发前务必剥离前缀，并在启动时把 `-PublicBase` 设为 `https://music-sync.example.com/cloudy`。
+网关模板见 [Nginx](reverse-proxy/nginx.conf.example) 和 [Caddy](reverse-proxy/Caddyfile.example)，仅作候选。先检查独立站点、路径白名单、认证头和超时，再按检查表验证。严禁直接放行回环端口。
 
-## 4. 备份校验、服务端升级与回滚
+升级前冻结写入，停发邀请，等待未用邀请失效。在线快照后，另存 packages、bridge、当前程序和配置，保留上一版本的清单与摘要。快照含授权与私人数据，须加密异机保管。禁止归档 invite.txt、control.json、管理员口令、证书私钥及签名种子。
 
-1. **升级前备份与校验**：
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-server.ps1 -Action backup
-   .\cloudyd.exe -verify-backup "<DataDir>\backup-xxxxxxxx.sqlite"
-   ```
-2. **停机替换可执行文件**：
-   - 先运行 `.\manage-server.ps1 -Action stop` 停止旧进程；
-   - 保留旧版 `cloudyd.exe` 为 `cloudyd.exe.bak`；
-   - 替换为新版 `cloudyd.exe` 后执行 `-Action start` 与 `-Action status`。
-3. **版本回滚与数据恢复**：
-   - 若新版出现异常，先停止 `cloudyd.exe`；
-   - 用 `cloudyd.exe.bak` 覆盖回旧版二进制；
-   - 如需回退数据库快照，**先执行恢复预览，再确认恢复**（确认后会自动先为当前库创建 `pre-restore-*.sqlite` 保护备份）：
-     ```powershell
-     .\cloudyd.exe -dir "$env:LOCALAPPDATA\Cloudy Music Server" -restore "<备份文件路径>"
-     .\cloudyd.exe -dir "$env:LOCALAPPDATA\Cloudy Music Server" -restore "<备份文件路径>" -confirm
-     ```
-   - 注意：若服务端回退到早于某台客户端游标的快照，新版/旧版客户端在同步时均会检测到版本不匹配并保护本地库不被损坏（提示重新绑定或切换库）。
-4. **v1 协议兼容**：`cloudyd` 1.1.0 完全兼容第四轮 `a75e82f` 客户端的 `/v1/pair`、`/v1/sync`、`/v1/packages`；旧客户端不请求 `/v1/order` 与 `/v1/extras`，不会收到不认识的变更类型。
+```powershell
+$snapshot = .\cloudyd-ctl.exe -dir $dir -backup -backup-keep 7
+if ($LASTEXITCODE -or !(Test-Path -LiteralPath $snapshot)) { throw '备份失败' }
+# 暂停入口并等待请求结束。以下假设仍持有启动时保存的进程对象。
+.\cloudyd-ctl.exe -dir $dir -stop
+if ($LASTEXITCODE -or !$server.WaitForExit(60000)) { throw '停机未确认' }
+.\cloudyd.exe -verify-backup $snapshot
+if ($LASTEXITCODE) { throw '备份未通过完整性校验' }
+```
+
+## 3. 版本回退与数据恢复
+
+- 停机保全现场，包括数据库及同名 WAL、SHM（如有）。无数据损坏且兼容时，先仅切换到保留的旧版程序、控制工具和网关配置。恢复原地址与目录，不发新邀请。若回退到 B4，桥接与包元数据接口不可用。先验收后再恢复流量。
+- 确需回退数据时，保持停机，在隔离副本先验证快照摘要、库标识、设备列表、修订号和变更数。恢复前须单独批准可丢失的变更窗口。使用副本作为恢复输入，保全归档原件。
+
+```powershell
+.\cloudyd.exe -dir $dir -restore $snapshot
+if ($LASTEXITCODE) { throw '恢复预览失败' }
+# 在核对预览和批准后单独执行以下确认命令
+# .\cloudyd.exe -dir $dir -restore $snapshot -confirm
+```
+
+- 已有库会生成 `pre-restore-*.sqlite`。校验该保护副本与恢复库，恢复同批次分发目录，核对签名及摘要。对照最新撤权记录，在重新开放入口前再次撤销快照中已失效的设备。回退可能使已消费的邀请重新有效，确保已过期。若快照早于客户端游标，保留本机备份，停止同步并调查，勿强行覆盖或清空客户端。
+- 重启后两台设备检查授权、收藏、歌单及导入明细，重测撤权、签名下载和资源峰值。失败时关闭入口，停服，按保护副本和原版本恢复，复核后再开放。
+
+## 4. 兼容范围
+
+旧客户端仅调用原有的配对、同步与音源包接口。新客户端会使用增量能力。正式切换前用实际客户端组合复测。
 
 ## 5. 受控分发：签名音源包与可信桥接组件（专项 C）
 
@@ -77,6 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-server.ps1 -Action 
 用播放器仓库的发布工具生成与暂存（签名种子只保存在仓库外受保护目录，禁止提交或随包分发）：
 
 ```powershell
+# 仅首次生成。已有密钥时跳过此行。
 go run ./cmd/bridgepack keygen "$env:KEY_DIR\bridge.seed"
 go run ./cmd/bridgepack sign "$env:KEY_DIR\bridge.seed" "$env:KEY_DIR\manifest.json" "$env:KEY_DIR\bridge.cloudybridge"
 go run ./cmd/bridgepack verify "$env:KEY_DIR\bridge.cloudybridge"

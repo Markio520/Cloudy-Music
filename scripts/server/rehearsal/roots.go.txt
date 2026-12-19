@@ -1,0 +1,17 @@
+// Added to package main by -overlay for an isolated test build only.
+package main
+
+import (
+	"crypto/x509"
+	"os"
+)
+
+func init() {
+	roots := x509.NewCertPool()
+	b, err := os.ReadFile(os.Getenv("D_LOCAL_CA"))
+	if os.Getenv("CLOUDY_MCP_PROFILE") == "" || os.Getenv("CLOUDY_MCP_AUDIBLE") != "0" ||
+		err != nil || !roots.AppendCertsFromPEM(b) {
+		os.Exit(2)
+	}
+	x509.SetFallbackRoots(roots)
+}

@@ -21,10 +21,11 @@
 
 ## 无界面命令
 
-在本机编译并运行。请使用新的专用目录，目录访问权只授予服务账号。不要和正在运行的桌面服务器共用同一数据库。
+在本机编译并运行。Windows HTTPS 入站约束与实操步骤见[部署与回滚](../scripts/server/DEPLOY-AND-ROLLBACK.md)及[部署检查表](../scripts/server/WINDOWS-HTTPS.md)。请使用新的专用目录，目录访问权只授予服务账号。不要和正在运行的桌面服务器共用同一数据库。
 
 ~~~powershell
 go build -o build/tools/cloudyd.exe ./cmd/cloudyd
+go build -o build/tools/cloudyd-ctl.exe ./cmd/cloudyd-ctl
 $dir = Join-Path $env:LOCALAPPDATA 'Cloudy Music Server'
 .\build\tools\cloudyd.exe -dir $dir -invite
 ~~~
@@ -32,15 +33,15 @@ $dir = Join-Path $env:LOCALAPPDATA 'Cloudy Music Server'
 启动时加 -invite 会在目录中生成 invite.txt。未加该参数时不会生成新邀请。管理命令可在另一个终端运行，$dir 指向同一个目录。
 
 ~~~powershell
-.\build\tools\cloudyd.exe -dir $dir -devices
-.\build\tools\cloudyd.exe -dir $dir -revoke $deviceHash
-.\build\tools\cloudyd.exe -dir $dir -backup
+.\build\tools\cloudyd-ctl.exe -dir $dir -devices
+.\build\tools\cloudyd-ctl.exe -dir $dir -revoke $deviceHash
+.\build\tools\cloudyd-ctl.exe -dir $dir -backup
 ~~~
 
-跨设备前须配置有可信证书的 HTTPS 反向代理。将入口下的 /v1/pair、/v1/packages 和 /v1/sync 转给本机回环服务，保留 POST 和 Authorization，禁止记录授权头、请求体和邀请内容。使用路径前缀时在转发前去掉前缀。无界面程序通过 -base 指定外部 HTTPS 根地址，桌面内嵌服务通过启动进程的 CLOUDY_MUSIC_PUBLIC_BASE 指定。不要开放原始监听端口。尚未在公网或 ECS 演练。
+跨设备前须配置有可信证书的 HTTPS 反向代理。仅将 /v1/ 下的 pair、packages、package-info、bridge、sync、capabilities、order、extras 转给本机回环服务，保留 POST 和 Authorization，禁止记录授权头、请求体和邀请内容。使用路径前缀时在转发前去掉前缀。无界面程序通过 -base 指定外部 HTTPS 根地址，桌面内嵌服务通过启动进程的 CLOUDY_MUSIC_PUBLIC_BASE 指定。不要开放原始监听端口。尚未在公网或 ECS 演练。
 
 ## 同步范围与恢复
 
 - 服务器只记录授权散列和元数据操作。每次手动同步对比 SQLite 曲库和上次同步状态，先持久化本次待发送操作，再按每页 100 条分批交换。请求重试按操作 ID 去重。增删按服务端顺序处理，已删除歌单不会因迟到的改名复活。未实现删除冲突的交互式恢复副本、拖动排序同步及跨库切换。首次绑定后拒绝合并另一台独立服务器的库。
 - 仅同步曲名、艺人、专辑、时长和来源键等字段。仅本机存在的文件在其他设备保留元数据和散列键，并不复制文件或保证能播放。来源键含特殊字符或元数据过长时会拒绝同步。历史、音频文件、歌词正文、封面地址、凭据和配置不上传。
-- 本地「立即备份」和同步前的快照位于 backups。云端备份为服务器目录下的 backup-*.sqlite，另行保管 packages 目录。快照含私人信息。恢复前完全停止对应程序，保留当前数据库及其日志副本，在新目录校验快照后再决定是否替换。服务端回退到早于设备同步游标的快照时会拒绝继续合并。未实现一键恢复。
+- 本地「立即备份」和同步前的快照位于 backups。云端备份为服务器目录下的 backup-*.sqlite，另行保管 packages 和 bridge 目录。快照含私人信息。恢复前完全停止对应程序，保留当前数据库及其日志副本，在新目录校验快照后再决定是否替换。服务端回退到早于设备同步游标的快照时会拒绝继续合并。未实现一键恢复。
