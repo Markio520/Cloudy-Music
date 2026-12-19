@@ -132,11 +132,13 @@ func (a *app) scanLibraryLater() {
 // index knows, of the same size and time, is not read again. The first
 // folder that cannot be read is said, the others read all the same.
 func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress func(done, all int)) ([]download.Item, error) {
-	byPath := make(map[string]download.Item, len(indexed))
-	for _, it := range indexed {
+	byPath := make(map[string]*download.Item, len(indexed))
+	for i := range indexed {
+		it := &indexed[i]
 		byPath[downloadPathKey(it.Path)] = it
 	}
-	var paths []string
+	type candidate struct{ path, key string }
+	var paths []candidate
 	var failed error
 	seen := map[string]bool{}
 	for _, dir := range dirs {
@@ -153,12 +155,13 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 			}
 			if key := downloadPathKey(p); !seen[key] {
 				seen[key] = true
-				paths = append(paths, p)
+				paths = append(paths, candidate{p, key})
 			}
 		}
 	}
 	out := make([]download.Item, 0, len(paths))
-	for n, path := range paths {
+	for n, item := range paths {
+		path := item.path
 		if progress != nil && n%16 == 0 {
 			progress(n, len(paths))
 		}
@@ -166,9 +169,10 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
-			it.Path = path
-			out = append(out, it)
+		if it, ok := byPath[item.key]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
+			cached := *it
+			cached.Path = path
+			out = append(out, cached)
 			continue
 		}
 		s, err := local.Read(path)
