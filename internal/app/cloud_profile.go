@@ -118,7 +118,12 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 			}
 			k.row("恢复外观和歌词", fmt.Sprintf("%s · 动效%s。先备份本机偏好，再替换对应项", theme, motion), func() {
 				k.confirm("restore-prefs", "备份并恢复", s.busy, func() {
+					before := *portablePreferences(a.settings)
 					a.confirmBoundProfile(preview, nil, func() {
+						if before != *portablePreferences(a.settings) {
+							s.profileNotice = "核对期间本机偏好已变化。已保留本机修改，请重新确认。"
+							return
+						}
 						if restorePreferences(&a.settings, dir, prefs) != nil {
 							a.say("cloud", "无法备份或保存偏好，已取消恢复")
 							return

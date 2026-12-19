@@ -63,6 +63,7 @@ var dangerColor = ui.Hex("#e5484d")
 // openSettings shows the settings over the main window, where its glass has
 // the app to show through: a window of its own would have nothing under it.
 func (a *app) openSettings() {
+	a.cancelProfileCheckOnLeave()
 	if settingsCategories[a.settingsView.tab].label == "" {
 		a.settingsView.tab = settingsAccount
 	}
@@ -104,6 +105,7 @@ func (a *app) changed() {
 
 // settingsPanel is the settings, a pane over the window while they are open.
 func (a *app) settingsPanel(c *ui.Context) {
+	defer a.cancelProfileCheckOnLeave()
 	w, h := c.Size()
 	ink := a.inkOn(false)
 	a.settingsView.drawn = a.dialogProgress(c, "settings", 0.3, &a.settingsView.open, func(panel ui.Element, _ float32, _ bool) {

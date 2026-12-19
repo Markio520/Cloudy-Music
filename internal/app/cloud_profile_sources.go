@@ -96,11 +96,12 @@ func (a *app) previewProfilePack(review *profilePackReview) {
 	go func() {
 		remote, err := device.LoadProfile(ctx)
 		var p sourcepack.Preview
+		var changed bool
 		if err == nil {
 			if remote.Version != review.profile.Version || !slices.ContainsFunc(remote.Sources, func(src cloud.ProfileSource) bool {
 				return src.ID == review.item.ID && src.Fingerprint == review.item.Fingerprint
 			}) {
-				err = cloud.ErrProfileConflict
+				changed = true
 			} else {
 				p, err = device.Package(ctx, review.item.ID)
 			}
@@ -116,12 +117,16 @@ func (a *app) previewProfilePack(review *profilePackReview) {
 				s.open = false
 				return
 			}
+			if changed {
+				a.showChangedProfile(remote, review)
+				return
+			}
 			if err != nil {
 				a.noteCloudError(err)
 				s.failed = true
 				s.message = "未取得有效签名包，请检查共享目录和连接后重试"
 				if errors.Is(err, cloud.ErrProfileConflict) {
-					a.showChangedProfile(remote, review)
+					s.message = "无法读取新版本。已保留原预览，请重试。"
 				}
 				if errors.Is(err, cloud.ErrUnauthorized) {
 					s.message = "设备授权已失效，请重新配对"

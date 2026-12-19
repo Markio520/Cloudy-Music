@@ -12,6 +12,17 @@ import (
 
 type boundProfileCheck struct {
 	cancel context.CancelFunc
+	tab    settingsCategory
+	query  string
+}
+
+// A transition away invalidates the approval even if this page is visible
+// again by the time the HTTP completion reaches the main thread.
+func (a *app) cancelProfileCheckOnLeave() {
+	v := &a.settingsView
+	if check := a.privateCloud.profileCheck; check != nil && (!v.open || v.tab != check.tab || v.query != check.query) {
+		check.cancel()
+	}
 }
 
 // Refresh only the preview. Any old confirmation or permission dialog
@@ -35,8 +46,8 @@ func (a *app) confirmBoundProfile(preview *cloud.Profile, review *profilePackRev
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	check := &boundProfileCheck{cancel: cancel}
-	dev, gen, tab := s.device, s.gen, a.settingsView.tab
+	check := &boundProfileCheck{cancel: cancel, tab: a.settingsView.tab, query: a.settingsView.query}
+	dev, gen := s.device, s.gen
 	s.profileCheck, s.busy, s.cancel = check, true, cancel
 	s.profileNotice = ""
 	go func() {
@@ -55,7 +66,7 @@ func (a *app) confirmBoundProfile(preview *cloud.Profile, review *profilePackRev
 				}
 				return
 			}
-			if s.profile != preview || !s.canUpload() || !a.settingsView.open || tab != a.settingsView.tab {
+			if s.profile != preview || !s.canUpload() || !a.settingsView.open || check.tab != a.settingsView.tab || check.query != a.settingsView.query {
 				return
 			}
 			if review != nil && (!a.sources.open || a.sources.packs.dialog.restore != review || a.sources.packs.dialog.mode != "profile-install") {
