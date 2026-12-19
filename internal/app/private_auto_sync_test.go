@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -49,8 +51,9 @@ func newAutoSyncHarness(t *testing.T, dir string, s settings, dev cloud.Device, 
 		fn()
 		h.mu.Unlock()
 	})
-	h.wait("initial library load", func(a *app) bool { return a.library.commands != nil })
-	time.Sleep(30 * time.Millisecond)
+	// Wait for the initial load to commit before a test starts a sync, the
+	// same order a listener's clicks have after the window has drawn.
+	h.wait("initial library load", func(a *app) bool { return a.library.commands != nil && a.library.revision > 0 })
 	t.Cleanup(func() {
 		h.mu.Lock()
 		a.privateCloud.cancelPending()
@@ -75,11 +78,14 @@ func (h *autoSyncHarness) wait(what string, fn func(a *app) bool) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	// Report without holding mu: t.Fatal ends this goroutine, and the cleanup
+	// must still be able to take the lock.
 	h.mu.Lock()
-	h.t.Fatalf("timed out waiting for %s (pendingBind=%v busy=%v lastSuccess=%v lastError=%q failures=%d auto=%v choice=%q)",
+	msg := fmt.Sprintf("timed out waiting for %s (pendingBind=%v busy=%v lastSuccess=%v lastError=%q failures=%d auto=%v choice=%q)",
 		what, h.a.privateCloud.pendingBind, h.a.privateCloud.busy, h.a.privateCloud.lastSuccess, h.a.privateCloud.lastError,
 		h.a.privateCloud.autoSyncFailures, h.a.settings.CloudAutoSync, h.a.settings.CloudAutoSyncChoice)
 	h.mu.Unlock()
+	h.t.Fatal(msg)
 }
 
 func (h *autoSyncHarness) close() {
@@ -436,7 +442,6 @@ func TestAutoSyncOfflineEditRecoversAndRevocationStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mu.Lock()
-	beforePoll, beforeTimer, beforeFailures := h.a.privateCloud.autoPullTimer, h.a.privateCloud.autoSyncTimer, h.a.privateCloud.autoSyncFailures
 	h.a.privateCloud.lastError = ""
 	h.mu.Unlock()
 	for _, hash := range devs {
@@ -445,14 +450,18 @@ func TestAutoSyncOfflineEditRecoversAndRevocationStops(t *testing.T) {
 		}
 	}
 	h.wait("revoked poll reports unauthorized", func(a *app) bool {
-		return a.privateCloud.lastError != "" && !a.privateCloud.busy
+		return strings.Contains(a.privateCloud.lastError, "授权") && !a.privateCloud.busy
 	})
-	// Give any stray retry a chance to fire; no new timer or failure may appear.
-	time.Sleep(150 * time.Millisecond)
+	// An automatic retry would replace autoSyncTimer with a new timer. After
+	// the unauthorized failure none may appear, however long we watch.
 	h.mu.Lock()
-	afterPoll, afterTimer, afterFailures, afterError := h.a.privateCloud.autoPullTimer, h.a.privateCloud.autoSyncTimer, h.a.privateCloud.autoSyncFailures, h.a.privateCloud.lastError
+	beforePoll, beforeTimer := h.a.privateCloud.autoPullTimer, h.a.privateCloud.autoSyncTimer
 	h.mu.Unlock()
-	if afterPoll != beforePoll || afterTimer != beforeTimer || afterFailures != beforeFailures {
-		t.Fatalf("revoked device scheduled another retry: failures %d->%d, error=%q", beforeFailures, afterFailures, afterError)
+	time.Sleep(250 * time.Millisecond)
+	h.mu.Lock()
+	afterPoll, afterTimer, afterError := h.a.privateCloud.autoPullTimer, h.a.privateCloud.autoSyncTimer, h.a.privateCloud.lastError
+	h.mu.Unlock()
+	if afterPoll != beforePoll || afterTimer != beforeTimer {
+		t.Fatalf("revoked device scheduled another retry: error=%q", afterError)
 	}
 }

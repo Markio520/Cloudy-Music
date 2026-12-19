@@ -185,6 +185,12 @@ func backupLibrary(dir string) (string, error) {
 		return "", err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
+	// The library worker may be committing a gesture on the same file; wait
+	// briefly for its lock instead of failing the backup (and the sync).
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return "", err
+	}
 	path := filepath.Join(target, "library-"+time.Now().Format("20060102-150405.000000000")+".sqlite")
 	// Stage outside the ordinary backup directory. A failed migration
 	// leaves the active database intact, possibly with private cover URLs.

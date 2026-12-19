@@ -167,6 +167,31 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	ttNarrow.Frame()
 	shot(ttNarrow, "c-06-bound-settings-scrolled-880.png")
 
+	// Operation: the real auto sync switch records a manual off and back on.
+	// Like settings_test.go, click the switch at the right end of its row.
+	ttOp := newTester(1180, 800, false)
+	clickAutoSync := func() {
+		t.Helper()
+		title, ok := ttOp.Find("自动同步")
+		pane, okPane := ttOp.Find("私人云与同步设置项")
+		if !ok || !okPane {
+			t.Fatal("auto sync switch not found")
+		}
+		ttOp.ClickAt(pane.X+pane.W-30-14-22, title.Y+title.H/2)
+		ttOp.Advance(300 * time.Millisecond)
+		ttOp.Frame()
+	}
+	clickAutoSync()
+	if a.settings.CloudAutoSync || a.settings.autoSyncChoice() != "off" {
+		t.Fatalf("clicking the switch did not record a manual off: auto=%v choice=%q", a.settings.CloudAutoSync, a.settings.autoSyncChoice())
+	}
+	shot(ttOp, "c-06a-auto-sync-off-light-1180.png")
+	clickAutoSync()
+	if !a.settings.CloudAutoSync || a.settings.autoSyncChoice() != "on" {
+		t.Fatalf("clicking again did not turn auto sync back on: auto=%v choice=%q", a.settings.CloudAutoSync, a.settings.autoSyncChoice())
+	}
+	note("auto sync switch clicked off then on: choice recorded each time")
+
 	// --- 3. Source management: trusted bridge component group ---
 	a.settingsView.tab = settingsAccount
 	tt = newTester(1180, 2400, false)
@@ -180,6 +205,25 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 		t.Fatal("update candidate row missing")
 	}
 	shot(tt, "c-06b-bridge-component-group-light-1180-tall.png")
+	// Operation: clicking 更新… opens the confirmation dialog; 取消 closes it
+	// without downloading anything.
+	if err := tt.Click("更新…"); err != nil {
+		t.Fatalf("click 更新…: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if !a.bridge.comp.confirm || !tt.HasText("确认下载并安装") {
+		t.Fatal("clicking 更新… did not open the bridge install confirm dialog")
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("click 取消: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if a.bridge.comp.confirm {
+		t.Fatal("clicking 取消 did not close the bridge install confirm dialog")
+	}
+	note("bridge confirm dialog opened by 更新… and cancelled by 取消")
 	tt.SetDark(true)
 	tt.Advance(time.Second)
 	tt.Frame()

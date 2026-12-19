@@ -1,0 +1,151 @@
+//go:build windows
+
+package acceptance
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+)
+
+func startCloudyd(t *testing.T, exe, dir string) (*exec.Cmd, string) {
+	t.Helper()
+	cmd := exec.Command(exe, "-dir", dir, "-invite", "-listen", "127.0.0.1:0")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "invite.txt"))
+	if err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	return cmd, strings.TrimSpace(string(raw))
+}
+
+func stopCloudyd(cmd *exec.Cmd) {
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+}
+
+// TestCloudydBackupRestoreAndOldProtocol checks the rebuilt cloudyd
+// executable: the old client protocol (pair, sync, extras, packages) still
+// works unchanged, the new distribution endpoints answer, and a backup taken
+// while the service is stopped verifies and restores without losing the
+// device authorization or synced changes.
+func TestCloudydBackupRestoreAndOldProtocol(t *testing.T) {
+	exe := os.Getenv("CLOUDYD_EXE")
+	if exe == "" {
+		t.Skip("set CLOUDYD_EXE to the built cloudyd.exe")
+	}
+	dir := t.TempDir()
+	cmd, invite := startCloudyd(t, exe, dir)
+	ctx := context.Background()
+	dev, err := cloud.Pair(ctx, invite)
+	if err != nil {
+		stopCloudyd(cmd)
+		t.Fatal(err)
+	}
+	// Old client protocol: one like, read back, extras exchange.
+	id := cloud.ID()
+	song := cloud.Song{Source: "demo", Key: "old-client-1", Title: "Old Client Song", Artist: "Test", Duration: 1000}
+	if _, err := dev.Exchange(ctx, cloud.Batch{After: 0, Changes: []cloud.Change{{ID: id, Kind: "add", List: "likes", Song: song}}}); err != nil {
+		stopCloudyd(cmd)
+		t.Fatal(err)
+	}
+	out, err := dev.Exchange(ctx, cloud.Batch{After: 0})
+	if err != nil || len(out.Changes) != 1 || out.Changes[0].Song.Key != "old-client-1" {
+		stopCloudyd(cmd)
+		t.Fatalf("old sync protocol changed: %v %+v", err, out)
+	}
+	if _, ok, err := dev.ExchangeExtras(ctx, cloud.ExtrasBatch{}); err != nil || !ok {
+		stopCloudyd(cmd)
+		t.Fatalf("old extras protocol changed: %v %v", ok, err)
+	}
+	// Old package endpoints.
+	_, packKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		stopCloudyd(cmd)
+		t.Fatal(err)
+	}
+	pkg, err := sourcepack.Sign([]byte(`{"format":1,"id":"compat","version":"1.0.0","minClient":"1.0.0","origin":"https://library.example","permissions":["network"],"source":{"type":"http","name":"Compat","endpoint":"https://library.example/resolve"}}`), packKey)
+	if err != nil {
+		stopCloudyd(cmd)
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "packages", "compat.cloudysource"), pkg, 0o600); err != nil {
+		stopCloudyd(cmd)
+		t.Fatal(err)
+	}
+	ids, err := dev.Packages(ctx)
+	if err != nil || len(ids) != 1 || ids[0] != "compat" {
+		stopCloudyd(cmd)
+		t.Fatalf("old package list changed: %v %v", ids, err)
+	}
+	if _, err := dev.Package(ctx, "compat"); err != nil {
+		stopCloudyd(cmd)
+		t.Fatalf("old package download changed: %v", err)
+	}
+	// New metadata endpoint answers on the rebuilt server.
+	infos, err := dev.PackageInfos(ctx)
+	if err != nil || len(infos) != 1 || infos[0].Version != "1.0.0" {
+		stopCloudyd(cmd)
+		t.Fatalf("package-info: %v %+v", err, infos)
+	}
+	stopCloudyd(cmd)
+
+	// Offline backup, verify, restore preview and confirm.
+	runCLI := func(args ...string) string {
+		t.Helper()
+		c := exec.Command(exe, append([]string{"-dir", dir}, args...)...)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("cloudyd %v failed: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	runCLI("-backup")
+	backups, err := filepath.Glob(filepath.Join(dir, "backup-*.sqlite"))
+	if err != nil || len(backups) == 0 {
+		t.Fatalf("no backup created: %v", err)
+	}
+	runCLI("-verify-backup", backups[len(backups)-1])
+	runCLI("-restore", backups[len(backups)-1])
+	runCLI("-restore", backups[len(backups)-1], "-confirm")
+
+	// Restart: the device is still authorized and its change is still there.
+	cmd2 := exec.Command(exe, "-dir", dir, "-listen", "127.0.0.1:0")
+	stdout, err := cmd2.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer stopCloudyd(cmd2)
+	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	out, err = dev.Exchange(ctx, cloud.Batch{After: 0})
+	if err != nil || len(out.Changes) != 1 || out.Changes[0].Song.Key != "old-client-1" {
+		t.Fatalf("after restore the device or its changes are gone: %v %+v", err, out)
+	}
+}
