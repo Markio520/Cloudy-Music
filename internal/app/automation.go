@@ -150,6 +150,11 @@ type automationTrack struct {
 	Artist   string `json:"artist,omitempty"`
 	Duration int64  `json:"duration_ms"`
 	Local    bool   `json:"local"`
+	// Source and Key name the recording played, when it comes from a source
+	// with a stable key: the playlist supplement-match acceptance checks the
+	// chosen candidate by them.
+	Source string `json:"source,omitempty"`
+	Key    string `json:"key,omitempty"`
 }
 
 type automationWindow struct {
@@ -562,6 +567,9 @@ func (a *app) automationAction(req automationRequest) error {
 		"bridge_list", "bridge_install", "bridge_start", "bridge_stop", "bridge_status", "bridge_disable",
 		"playlist_import_file":
 		return a.automationCloudAction(req)
+	case "playlist_import_manage", "playlist_import_state", "playlist_import_rematch",
+		"playlist_import_choose", "playlist_import_lock", "playlist_play", "check_full":
+		return a.automationPlaylistAction(req)
 	default:
 		return unknownAutomationAction(req.Action)
 	}
@@ -602,7 +610,7 @@ func describeAutomationTrack(tr model.Track) automationTrack {
 	for _, artist := range tr.Artists {
 		artists = append(artists, artist.Name)
 	}
-	return automationTrack{ID: tr.ID, Name: tr.Name, Artist: strings.Join(artists, " / "), Duration: tr.Duration, Local: tr.LocalPath != ""}
+	return automationTrack{ID: tr.ID, Name: tr.Name, Artist: strings.Join(artists, " / "), Duration: tr.Duration, Local: tr.LocalPath != "", Source: tr.SourceID, Key: tr.SourceKey}
 }
 
 func (a *app) automationState() automationState {

@@ -67,6 +67,9 @@ type privateCloudState struct {
 	autoPullTimer    *time.Timer
 	autoSyncFailures int
 	autoSyncQueued   bool
+	// revoked marks a device the server refused (ErrUnauthorized): automatic
+	// upload, polling and queued work stop until a new pairing confirms.
+	revoked          bool
 	dataDirOverride  string
 	postOverride     func(func())
 }
@@ -80,7 +83,89 @@ func (a *app) cloudPost(fn func()) {
 }
 
 func (s *privateCloudState) canUpload() bool {
-	return s.device.Token != "" && s.device.Library != "" && !s.pendingBind && !s.libraryMismatch
+	return s.device.Token != "" && s.device.Library != "" && !s.pendingBind && !s.libraryMismatch && !s.revoked
+}
+
+// stopAutoTimers cancels the debounce, poll and retry timers and drops any
+// queued upload: nothing automatic is left to run for this device.
+func (s *privateCloudState) stopAutoTimers() {
+	if s.autoSyncTimer != nil {
+		s.autoSyncTimer.Stop()
+		s.autoSyncTimer = nil
+	}
+	if s.autoPullTimer != nil {
+		s.autoPullTimer.Stop()
+		s.autoPullTimer = nil
+	}
+	s.autoSyncQueued = false
+}
+
+// markCloudRevoked records that the server refused this device's
+// authorization: automatic uploads, polling and queued tasks stop, local edits
+// and the listener's auto sync switch stay as they are, and a restart does not
+// restore a device known to be revoked. Pairing again clears it.
+func (a *app) markCloudRevoked() {
+	s := &a.privateCloud
+	s.revoked = true
+	s.stopAutoTimers()
+	if lib := s.device.Library; lib != "" && !slices.Contains(a.settings.CloudRevokedLibraries, lib) {
+		a.settings.CloudRevokedLibraries = append(a.settings.CloudRevokedLibraries, lib)
+		a.settings.save()
+	}
+}
+
+// clearCloudRevoked forgets a revocation after a new pairing confirmed the
+// library: automatic sync then resumes according to the listener's choice.
+func (a *app) clearCloudRevoked(library string) {
+	a.privateCloud.revoked = false
+	if library == "" || !slices.Contains(a.settings.CloudRevokedLibraries, library) {
+		return
+	}
+	a.settings.CloudRevokedLibraries = slices.DeleteFunc(a.settings.CloudRevokedLibraries, func(v string) bool { return v == library })
+	a.settings.save()
+}
+
+// noteCloudError records a refused authorization seen by any cloud call so no
+// automatic upload, poll or queued task goes out for that device again.
+func (a *app) noteCloudError(err error) {
+	if err != nil && errors.Is(err, cloud.ErrUnauthorized) {
+		a.markCloudRevoked()
+	}
+}
+
+// afterCloudBusy resumes automatic sync once an operation that held busy has
+// ended: an edit made meanwhile goes out now, and polling is scheduled again
+// so another device's change still arrives with no user action.
+func (a *app) afterCloudBusy() {
+	s := &a.privateCloud
+	if s.busy {
+		return
+	}
+	if !a.settings.CloudAutoSync || !s.canUpload() {
+		s.autoSyncQueued = false
+		return
+	}
+	if s.autoSyncQueued {
+		s.autoSyncQueued = false
+		a.triggerAutoSyncDebounced()
+		return
+	}
+	a.scheduleAutoSyncPoll()
+}
+
+// applyJob copies the fields a background cloud job may change, keeping the
+// flags other code set meanwhile (queued upload, timers, last success). It
+// reports whether the job switched to a different device authorization.
+func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
+	switched = next.device.Token != s.device.Token
+	s.server, s.device, s.invite, s.code = next.server, next.device, next.invite, next.code
+	s.devices, s.packages, s.packageInfos, s.packagesLegacy = next.devices, next.packages, next.packageInfos, next.packagesLegacy
+	s.summary, s.pendingBind = next.summary, next.pendingBind
+	if switched {
+		// A new pairing is a new authorization.
+		s.revoked = false
+	}
+	return switched
 }
 
 func (s *privateCloudState) cancelPending() {
@@ -267,6 +352,45 @@ func (a *app) effectiveCloudPublicBase() (string, error) {
 	return validateCloudPublicBase(raw)
 }
 
+// cloudJob runs one private cloud operation in the background and writes its
+// result back on the main thread. Every exit (success, failure, a generation
+// that no longer matches) leaves busy false, and the ones that still belong to
+// this device resume automatic sync so an edit made meanwhile is not stranded.
+func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
+	s := &a.privateCloud
+	if s.cancel != nil {
+		s.cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	s.cancel = cancel
+	gen := s.gen
+	next := *s
+	s.busy = true
+	go func() {
+		err := job(ctx, &next)
+		cancel()
+		a.cloudPost(func() {
+			if gen != a.privateCloud.gen {
+				return
+			}
+			s.busy = false
+			s.cancel = nil
+			if err != nil {
+				s.lastError = err.Error()
+				a.noteCloudError(err)
+				a.say("cloud", "操作失败，请检查地址、授权或目录权限")
+				a.afterCloudBusy()
+				return
+			}
+			next.lastError = ""
+			if s.applyJob(next) {
+				a.clearCloudRevoked(s.device.Library)
+			}
+			a.afterCloudBusy()
+		})
+	}()
+}
+
 func (a *app) cloudSettings(k *settingsKit) {
 	s := &a.privateCloud
 	dir, dirErr := mygo.App.Path(mygo.PathUserData)
@@ -295,12 +419,13 @@ func (a *app) cloudSettings(k *settingsKit) {
 				go func() {
 					file, err := backupLibrary(dir)
 					list, _ := listLocalBackups(dir)
-					a.post(func() {
+					a.cloudPost(func() {
 						if gen != a.privateCloud.gen {
 							return
 						}
 						s.busy = false
 						s.backups = list
+						a.afterCloudBusy()
 						if err != nil {
 							a.say("cloud", "备份失败")
 							return
@@ -326,7 +451,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 					} else if err == nil {
 						err = errors.New("没有找到可恢复的本地备份")
 					}
-					a.post(func() {
+					a.cloudPost(func() {
 						if gen != a.privateCloud.gen {
 							return
 						}
@@ -337,6 +462,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 							s.lastError = err.Error()
 							a.say("cloud", err.Error())
 						}
+						a.afterCloudBusy()
 					})
 				}()
 			}
@@ -373,36 +499,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 	}
 	// A worker builds the next immutable view. While busy no other action
 	// or mode switch may overwrite the result; stale replies drop via gen.
-	run := func(job func(context.Context, *privateCloudState) error) {
-		if s.cancel != nil {
-			s.cancel()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		s.cancel = cancel
-		gen := s.gen
-		next := *s
-		s.busy = true
-		go func() {
-			err := job(ctx, &next)
-			cancel()
-			a.post(func() {
-				if gen != a.privateCloud.gen {
-					return
-				}
-				s.busy = false
-				s.cancel = nil
-				if err != nil {
-					s.lastError = err.Error()
-					a.say("cloud", "操作失败，请检查地址、授权或目录权限")
-					return
-				}
-				next.busy = false
-				next.cancel = nil
-				next.lastError = ""
-				*s = next
-			})
-		}()
-	}
+	run := a.cloudJob
 	if s.mode == 2 {
 		k.group("私人服务器", func() {
 			status := "未启动"
@@ -582,14 +679,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 				k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
 					a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
 					if !a.settings.CloudAutoSync {
-						if s.autoSyncTimer != nil {
-							s.autoSyncTimer.Stop()
-							s.autoSyncTimer = nil
-						}
-						if s.autoPullTimer != nil {
-							s.autoPullTimer.Stop()
-							s.autoPullTimer = nil
-						}
+						s.stopAutoTimers()
 					} else {
 						a.scheduleAutoSyncPoll()
 					}
@@ -732,9 +822,7 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 				s.cancel = nil
 				s.busy = false
 				a.say("cloud", "无法备份，已取消同步")
-				if a.settings.CloudAutoSync && a.privateCloud.canUpload() {
-					a.scheduleAutoSyncPoll()
-				}
+				a.afterCloudBusy()
 				return
 			}
 			select {
@@ -748,6 +836,7 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 				s.cancel = nil
 				s.busy = false
 				a.say("cloud", "音乐库正忙")
+				a.afterCloudBusy()
 			}
 		})
 	}()
@@ -774,6 +863,9 @@ func (a *app) completeCloudBind() {
 		a.settings.save()
 		a.say("cloud", "已默认开启收藏和歌单自动同步，可在设置中手动关闭")
 	}
+	// The bind is confirmed: a revocation recorded for this library is over,
+	// and automatic sync resumes per the listener's choice.
+	a.clearCloudRevoked(a.privateCloud.device.Library)
 	if a.settings.CloudAutoSync {
 		a.scheduleAutoSyncPoll()
 	}
@@ -801,10 +893,17 @@ func (a *app) autoRestoreCloudDevice() {
 	if !slices.Contains(a.settings.CloudBoundLibraries, d.Library) {
 		return
 	}
+	if slices.Contains(a.settings.CloudRevokedLibraries, d.Library) {
+		// Known-refused authorization: a restart never restores it. Pairing
+		// again clears the mark and resumes per the listener's choice.
+		a.privateCloud.lastError = "授权已失效或配对已过期: 请重新配对或检查设备授权"
+		return
+	}
 	a.privateCloud.device = d
 	a.privateCloud.mode = 1
 	a.privateCloud.pendingBind = false
 	a.privateCloud.libraryMismatch = false
+	a.privateCloud.revoked = false
 	a.scheduleAutoSyncPoll()
 }
 
@@ -843,23 +942,29 @@ func (a *app) downloadCloudPackage(id string) {
 		a.say("cloud", "请先检查音源管理")
 		return
 	}
+	if s.busy {
+		return
+	}
 	device := s.device
 	s.busy = true
 	gen := s.gen
 	go func() {
 		p, err := device.Package(context.Background(), id)
-		a.post(func() {
+		a.cloudPost(func() {
 			if gen != a.privateCloud.gen {
 				return
 			}
 			s.busy = false
+			a.noteCloudError(err)
 			if err != nil || manualConflict(a.sources.config, p.Source) || a.sources.packs.conflict(p.Source, p.ID) {
 				a.say("cloud", "包校验失败或音源冲突")
+				a.afterCloudBusy()
 				return
 			}
 			if a.settingsView.open && a.settingsView.tab == settingsHome && !a.sources.open && !a.sources.saving {
 				a.sources.openPack("install", p)
 			}
+			a.afterCloudBusy()
 		})
 	}()
 }
@@ -911,6 +1016,12 @@ func (a *app) triggerAutoSyncDebounced() {
 			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
 				return
 			}
+			if a.privateCloud.busy {
+				// Another cloud operation holds busy; afterCloudBusy runs
+				// this upload as soon as it ends.
+				a.privateCloud.autoSyncQueued = true
+				return
+			}
 			if dir, err := a.cloudDataDir(); err == nil {
 				a.startLibrarySync(dir, false)
 			}
@@ -958,7 +1069,11 @@ var (
 
 func (a *app) scheduleAutoSyncRetry(syncErr error) {
 	s := &a.privateCloud
-	if !a.settings.CloudAutoSync || !s.canUpload() || errors.Is(syncErr, cloud.ErrUnauthorized) {
+	if errors.Is(syncErr, cloud.ErrUnauthorized) {
+		a.markCloudRevoked()
+		return
+	}
+	if !a.settings.CloudAutoSync || !s.canUpload() {
 		return
 	}
 	delay := autoSyncLongRetryInterval
@@ -978,6 +1093,10 @@ func (a *app) scheduleAutoSyncRetry(syncErr error) {
 	s.autoSyncTimer = time.AfterFunc(delay, func() {
 		a.cloudPost(func() {
 			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
+				return
+			}
+			if a.privateCloud.busy {
+				a.privateCloud.autoSyncQueued = true
 				return
 			}
 			if dir, err := a.cloudDataDir(); err == nil {
@@ -1162,7 +1281,13 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	go func() {
 		defer cancel()
 		res, err := exchangeCloudExtrasSince(ctx, dev, after, items, cursors)
-		if err != nil || !res.Supported {
+		if err != nil {
+			// A refused authorization stops every automatic path for this
+			// device, extras included.
+			a.cloudPost(func() { a.noteCloudError(err) })
+			return
+		}
+		if !res.Supported {
 			return
 		}
 		a.cloudPost(func() {
@@ -1447,6 +1572,9 @@ func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
 	}
 	s.device = d
 	s.pendingBind = true
+	// A new pairing is a new authorization: the old device's revocation no
+	// longer applies once the bind is confirmed.
+	s.revoked = false
 	if summary, err := previewCloudCtx(ctx, d); err == nil {
 		s.summary = summary
 	}

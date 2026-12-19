@@ -60,6 +60,13 @@ var automationActions = []automationActionInfo{
 	{"bridge_status", "Bridge component status, version, protocol and installed/previous versions"},
 	{"bridge_disable", "Forget the installed bridge component without deleting files (stopped instances only)"},
 	{"playlist_import_file", "Import an offline playlist file (args.path: CSV/M3U8/JSON/TXT and the other offline formats) and confirm it, like the import dialog"},
+	{"playlist_import_manage", "Open the import management view of an imported local playlist by args.name and return its entries"},
+	{"playlist_import_state", "Read the open import management state: entries, candidates, statuses, lock and manual choice"},
+	{"playlist_import_rematch", "Rematch the open import management entries that are not locked or chosen by hand"},
+	{"playlist_import_choose", "Choose a candidate for one entry by hand (args.pos, args.source, args.key)"},
+	{"playlist_import_lock", "Lock or unlock one import entry (args.pos, args.locked)"},
+	{"playlist_play", "Play one entry of a local playlist by args.name and args.index, like clicking its row"},
+	{"check_full", "Fully decode the current track through its enabled source and report the quality it decodes to"},
 }
 
 // Use the same restrictions for hello and direct requests from older clients.

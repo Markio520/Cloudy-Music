@@ -67,11 +67,13 @@ func (a *app) startLibrary(path string, post func(func())) {
 						}
 						a.say("cloud", blocked.Error())
 						a.applyLibraryWrite(c, lists)
+						a.afterCloudBusy()
 						return
 					}
 					a.privateCloud.lastError = err.Error()
 					a.privateCloud.libraryMismatch = strings.Contains(err.Error(), "本地曲库与云端不匹配")
 					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
+					a.noteCloudError(err)
 					a.scheduleAutoSyncRetry(err)
 					return
 				}
@@ -96,12 +98,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				if firstBind {
 					a.completeCloudBind()
 				}
-				if a.privateCloud.autoSyncQueued {
-					a.privateCloud.autoSyncQueued = false
-					a.triggerAutoSyncDebounced()
-				} else if a.settings.CloudAutoSync {
-					a.scheduleAutoSyncPoll()
-				}
+				a.afterCloudBusy()
 			}
 			if c.kind == "restore_backup" {
 				if c.cloudGen != 0 && c.cloudGen != a.privateCloud.gen {
@@ -111,11 +108,13 @@ func (a *app) startLibrary(path string, post func(func())) {
 				if err != nil {
 					a.privateCloud.lastError = err.Error()
 					a.say("cloud", err.Error())
+					a.afterCloudBusy()
 					return
 				}
 				a.library.lists = nil
 				c.kind = "load"
 				a.say("cloud", "已从备份恢复曲库")
+				a.afterCloudBusy()
 			}
 			if err != nil {
 				if c.kind == "playlist_import" && c.importCmd != nil {

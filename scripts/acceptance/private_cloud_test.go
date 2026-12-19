@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
@@ -41,6 +42,8 @@ type packagedPCResponse struct {
 			ID         string `json:"id"`
 			Name       string `json:"name"`
 			DurationMS int64  `json:"duration_ms"`
+			Source     string `json:"source"`
+			Key        string `json:"key"`
 		} `json:"track"`
 		SearchResults []struct {
 			ID   string `json:"id"`
@@ -366,15 +369,71 @@ func waitCurrentTrack(t *testing.T, app *packagedApp) string {
 	return ""
 }
 
+// playlistExtraRows returns the rows of a playlist_import_state / manage extra.
+func playlistExtraRows(ex map[string]any) []map[string]any {
+	raw, _ := ex["rows"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, v := range raw {
+		if m, ok := v.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func rowAt(rows []map[string]any, pos int) map[string]any {
+	for _, r := range rows {
+		if int(r["pos"].(float64)) == pos {
+			return r
+		}
+	}
+	return nil
+}
+
+// playlistState polls playlist_import_state until fn accepts the extra map.
+func (a *packagedApp) playlistState(what string, timeout time.Duration, fn func(ex map[string]any) bool) map[string]any {
+	a.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last map[string]any
+	for time.Now().Before(deadline) {
+		resp := a.callRaw("playlist_import_state", nil)
+		if resp.Error != "" {
+			a.t.Fatalf("playlist_import_state: %s", resp.Error)
+		}
+		last = resp.Extra
+		if fn(last) {
+			return last
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	a.t.Fatalf("timed out waiting for %s; last playlist_import_state=%v", what, last)
+	return nil
+}
+
+// importCSV is the offline CSV the acceptance imports: entries that can match
+// the self-made bridge media (the bridge generates its WAV samples in place;
+// tone.wav is Pulse Horizon / Studio Synth 10000 ms, cover_resonance.wav is
+// Cloudy Resonance / Cover Ensemble 4000 ms), a duplicate, an entry with no
+// artist (pending), and an entry that matches nothing (the failure case).
+const importCSV = "title,artist,album,duration\n" +
+	"Cloudy Resonance,Cover Ensemble,Tribute Sessions,0:04\n" +
+	"Pulse Horizon,Studio Synth,Round 4B Fixtures,0:10\n" +
+	"Cloudy Resonance,Cover Ensemble,Tribute Sessions,0:04\n" +
+	"Cloudy Resonance,,,0:04\n" +
+	"Nonexistent Song,Nobody,Nowhere,0:03\n"
+
 // TestPackagedPrivateCloudAndBridge drives the real packaged player through
 // the C flow with three isolated profiles and a real private-cloud server:
 // A pairs, confirms the bind (auto sync defaults on), installs the source
-// pack and bridge, likes a bridge track and imports an offline CSV playlist;
-// B installs fresh, pairs, confirms the source pack and trusted bridge
-// component, pulls A's library, matches and plays a bridge sample to its
-// natural end, then unlikes A's track; A restarts and pulls the unlike with
-// no action; C verifies viewing without packs, supplementing the pack, and
-// revocation.
+// pack and bridge, likes a bridge track and imports an offline CSV playlist
+// without matching it; B installs fresh, pairs, opens the synced playlist's
+// import management before it has any pack, confirms the source pack and
+// trusted bridge component, rematches, checks original identity, order,
+// duplicates, manual choice and lock, plays from the playlist entry (first
+// frame, full decode, natural end, and an unplayable entry's failure), then
+// unlikes A's track; A restarts and pulls the unlike with no action; C opens
+// the same import management without packs, rematches after supplementing the
+// pack, and is revoked.
 func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	exe := os.Getenv("CLOUDY_MUSIC_TEST_EXE")
 	if exe == "" {
@@ -425,12 +484,15 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 
 	work := t.TempDir()
 	csvFile := filepath.Join(work, "acceptance-import.csv")
-	if err := os.WriteFile(csvFile, []byte("title,artist\nAcceptance Song One,Test Artist\nAcceptance Song Two,Test Artist\n"), 0o600); err != nil {
+	if err := os.WriteFile(csvFile, []byte(importCSV), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const importName = "acceptance-import"
+	const likeTitle = "Cloudy Resonance"
+	// The source id a package's child gets in the source manager.
+	const packSource = "pack-cloudy-sample-studio.sample-lossless"
 
-	// ---------- Profile A: pair, confirm bind, like, import ----------
+	// ---------- Profile A: pair, confirm bind, like, import without matching ----------
 	profileA := filepath.Join(work, "profile-A")
 	a := bootPackagedApp(t, exe, profileA)
 	pairA := a.call("cloud_pair", map[string]any{"args": map[string]any{"invite": mustInvite(t, srv)}})
@@ -454,31 +516,34 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	t.Log("A bound: auto sync default on, optional ranges off")
 
 	enableSampleSource(t, a)
-	foundA := a.call("search", map[string]any{"query": "Cloudy"})
+	foundA := a.call("search", map[string]any{"query": "Cloudy Resonance Cover Ensemble"})
 	if foundA.State == nil || len(foundA.State.SearchResults) == 0 {
 		t.Fatal("A: no bridge search results")
 	}
 	matchID := foundA.State.SearchResults[0].ID
 	matchName := foundA.State.SearchResults[0].Name
+	if matchName != likeTitle {
+		t.Fatalf("A: first result for the exact query is %q, want %q", matchName, likeTitle)
+	}
 	a.call("play_song", map[string]any{"args": map[string]any{"id": matchID}})
 	trackA := waitCurrentTrack(t, a)
 	likeStart := time.Now()
 	a.call("set_liked", map[string]any{"enabled": true, "args": map[string]any{"id": trackA}})
 	imported := a.call("playlist_import_file", map[string]any{"args": map[string]any{"path": csvFile, "auto_match": false}})
-	if imported.Extra == nil || imported.Extra["count"].(float64) != 2 {
+	if imported.Extra == nil || imported.Extra["count"].(float64) != 5 {
 		t.Fatalf("A import: %v", imported.Extra)
 	}
 	waitServer(t, observer, "A's like and imported playlist", 15*time.Second, func(ch []cloud.Change) bool {
 		return hasLikeChange(ch, matchName, true) && hasPlaylist(ch, importName)
 	})
-	t.Logf("A: liked %q and imported %q; both reached the server by automatic sync in %v (debounce 1.5s + sync)", matchName, importName, time.Since(likeStart))
+	t.Logf("A: liked %q and imported %q (5 entries, no matching yet); both reached the server by automatic sync in %v (debounce 1.5s + sync)", matchName, importName, time.Since(likeStart))
 	a.quit()
 	time.Sleep(500 * time.Millisecond)
 	if !portClosed("127.0.0.1:18100") {
 		t.Fatal("A's managed bridge kept listening after the app quit")
 	}
 
-	// ---------- Profile B: fresh install, pair, components, pull, play ----------
+	// ---------- Profile B: fresh install, pair, import management, rematch, play ----------
 	profileB := filepath.Join(work, "profile-B")
 	b := bootPackagedApp(t, exe, profileB)
 	if stateTrue(b.call("cloud_state", nil).Extra, "paired") {
@@ -503,6 +568,33 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	}
 	t.Log("B fresh install: paired, bound, pulled A's favorite and imported playlist")
 
+	// B has no pack yet: open the synced playlist's import management and check
+	// the entries arrived with their original identity, order and duplicates.
+	b.call("playlist_import_manage", map[string]any{"args": map[string]any{"name": importName}})
+	bState := b.playlistState("B import rows loaded", 15*time.Second, func(ex map[string]any) bool {
+		return len(playlistExtraRows(ex)) == 5
+	})
+	bRows := playlistExtraRows(bState)
+	wantTitles := []string{"Cloudy Resonance", "Pulse Horizon", "Cloudy Resonance", "Cloudy Resonance", "Nonexistent Song"}
+	for i, r := range bRows {
+		if int(r["pos"].(float64)) != i+1 || r["title"] != wantTitles[i] {
+			t.Fatalf("B row %d original identity: %v", i+1, r)
+		}
+		if r["status"] != "unmatched" || r["chosen_key"] != "" || len(r["candidates"].([]any)) != 0 {
+			t.Fatalf("B row %d without any pack should be unmatched with no candidates: %v", i+1, r)
+		}
+		if r["source_id"] != "" || r["source_key"] != "" {
+			t.Fatalf("B row %d changed the original source identity: %v", i+1, r)
+		}
+	}
+	if bRows[0]["artists"].([]any)[0] != "Cover Ensemble" || bRows[0]["album"] != "Tribute Sessions" || int(bRows[0]["duration_ms"].(float64)) != 4000 {
+		t.Fatalf("B row 1 original identity: %v", bRows[0])
+	}
+	if bRows[2]["title"] != bRows[0]["title"] || bRows[2]["artists"].([]any)[0] != bRows[0]["artists"].([]any)[0] {
+		t.Fatalf("B duplicate row lost: %v vs %v", bRows[0], bRows[2])
+	}
+	t.Logf("B import management before any pack: 5 entries in order, duplicate kept, original identity kept, all unmatched")
+
 	plist := b.call("packages_list", nil)
 	packs, _ := plist.Extra["packages"].([]any)
 	if len(packs) != 1 {
@@ -520,23 +612,102 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	enableSampleSource(t, b)
 	t.Log("B: package installed disabled, package and sample-lossless enabled; bridge component verified, installed, started")
 
-	foundB := b.call("search", map[string]any{"query": "Cloudy"})
-	if foundB.State == nil || len(foundB.State.SearchResults) == 0 {
-		t.Fatal("B: no bridge search results")
+	// Rematch the synced playlist's entries against the enabled source.
+	b.call("playlist_import_rematch", nil)
+	bState = b.playlistState("B rematch finished", 25*time.Second, func(ex map[string]any) bool {
+		if stateTrue(ex, "matching") {
+			return false
+		}
+		r1 := rowAt(playlistExtraRows(ex), 1)
+		return r1 != nil && r1["status"] == "matched"
+	})
+	bRows = playlistExtraRows(bState)
+	if r := rowAt(bRows, 1); r["status"] != "matched" || r["chosen_source"] != packSource || r["chosen_key"] != "1003" {
+		t.Fatalf("B row 1 after rematch: %v", r)
 	}
-	matchB := foundB.State.SearchResults[0].ID
+	if r := rowAt(bRows, 2); r["status"] != "matched" || r["chosen_key"] != "1002" {
+		t.Fatalf("B row 2 after rematch: %v", r)
+	}
+	if r := rowAt(bRows, 3); r["status"] != "matched" || r["chosen_key"] != "1003" {
+		t.Fatalf("B duplicate row after rematch: %v", r)
+	}
+	if r := rowAt(bRows, 4); r["status"] != "pending" || len(r["candidates"].([]any)) < 1 || r["chosen_key"] != "" {
+		t.Fatalf("B row 4 should be pending with a candidate and no automatic choice: %v", r)
+	}
+	if r := rowAt(bRows, 5); r["status"] != "unmatched" || len(r["candidates"].([]any)) != 0 {
+		t.Fatalf("B row 5 should stay unmatched: %v", r)
+	}
+	t.Log("B rematch: rows 1/2/3 matched to sample-lossless 1003/1002/1003, row 4 pending, row 5 unmatched")
+
+	// Manual choice for the pending row, then lock it.
+	b.call("playlist_import_choose", map[string]any{"args": map[string]any{"pos": float64(4), "source": packSource, "key": "1003"}})
+	b.playlistState("B row 4 chosen by hand", 10*time.Second, func(ex map[string]any) bool {
+		r := rowAt(playlistExtraRows(ex), 4)
+		return r != nil && r["status"] == "matched" && r["chosen_key"] == "1003" && r["manual"] == true
+	})
+	b.call("playlist_import_lock", map[string]any{"args": map[string]any{"pos": float64(4), "locked": true}})
+	bState = b.playlistState("B row 4 locked", 10*time.Second, func(ex map[string]any) bool {
+		r := rowAt(playlistExtraRows(ex), 4)
+		return r != nil && r["locked"] == true
+	})
+	if r := rowAt(playlistExtraRows(bState), 4); r["chosen_key"] != "1003" || r["manual"] != true {
+		t.Fatalf("B row 4 after lock: %v", r)
+	}
+	// Rematch again: the locked / manually chosen row must not change, the
+	// other entries keep their matches, the duplicate stays.
+	b.call("playlist_import_rematch", nil)
+	bState = b.playlistState("B second rematch finished", 25*time.Second, func(ex map[string]any) bool {
+		if stateTrue(ex, "matching") {
+			return false
+		}
+		r := rowAt(playlistExtraRows(ex), 1)
+		return r != nil && r["status"] == "matched"
+	})
+	bRows = playlistExtraRows(bState)
+	if r := rowAt(bRows, 4); r["chosen_key"] != "1003" || r["manual"] != true || r["locked"] != true {
+		t.Fatalf("B locked row changed after rematch: %v", r)
+	}
+	if r := rowAt(bRows, 3); r["status"] != "matched" || r["chosen_key"] != "1003" {
+		t.Fatalf("B duplicate row changed after rematch: %v", r)
+	}
+	t.Log("B manual choice and lock kept across a second rematch; duplicates and order kept")
+
+	// Play from the playlist entry (not a global search hit): row 1 is the
+	// matched Cloudy Resonance, chosen sample-lossless/1003.
+	played := b.call("playlist_play", map[string]any{"args": map[string]any{"name": importName, "index": float64(0)}})
+	if played.Extra["source"] != packSource || played.Extra["key"] != "1003" || played.Extra["played"] != true {
+		t.Fatalf("B playlist_play: %v", played.Extra)
+	}
+	wantID := fmt.Sprint(customsource.GlobalID(packSource, "1003"))
 	playStart := time.Now()
-	b.call("play_song", map[string]any{"args": map[string]any{"id": matchB}})
 	var firstFrame time.Duration
 	var durationMS int64
 	naturalEnd := false
+	var playedID, playedSource, playedKey string
+	recorded := false
 	for time.Since(playStart) < 40*time.Second {
 		st := b.call("state", nil).State
 		if st == nil {
 			continue
 		}
 		if st.PlaybackError != "" {
-			t.Fatalf("playback error: %s", st.PlaybackError)
+			t.Fatalf("playback error: %s (track=%v)", st.PlaybackError, st.Track)
+		}
+		if st.Track == nil || st.Track.ID == "" {
+			time.Sleep(60 * time.Millisecond)
+			continue
+		}
+		if !recorded {
+			playedID, playedSource, playedKey = st.Track.ID, st.Track.Source, st.Track.Key
+			recorded = true
+			if playedID != wantID {
+				t.Fatalf("B playlist entry played %q (%s/%s), want %q", st.Track.Name, playedSource, playedKey, wantID)
+			}
+		}
+		if st.Track.ID != wantID {
+			// The playlist queue moved on: the entry played to its end.
+			naturalEnd = true
+			break
 		}
 		if firstFrame == 0 && st.Ready && st.PositionMS > 0 {
 			firstFrame = time.Since(playStart)
@@ -548,20 +719,52 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 			naturalEnd = true
 			break
 		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if playedID != wantID || playedSource != packSource || playedKey != "1003" {
+		t.Fatalf("B played track identity: id=%q source=%q key=%q (want id=%q source=%s key=1003)", playedID, playedSource, playedKey, wantID, packSource)
+	}
+	if firstFrame == 0 || !naturalEnd || durationMS != 4000 {
+		t.Fatalf("B playlist playback did not complete naturally: firstFrame=%v duration=%d naturalEnd=%v", firstFrame, durationMS, naturalEnd)
+	}
+	fullDecode := b.call("check_full", map[string]any{"args": map[string]any{
+		"source": packSource, "key": "1003", "title": "Cloudy Resonance", "duration_ms": float64(4000),
+		"artists": []any{"Cover Ensemble"},
+	}})
+	info, _ := fullDecode.Extra["info"].(string)
+	if !strings.Contains(info, "4000 ms") || fullDecode.Extra["source"] != packSource || fullDecode.Extra["key"] != "1003" {
+		t.Fatalf("B full decode check: %v", fullDecode.Extra)
+	}
+	t.Logf("B playlist entry playback: entry=1 chosen=%s/1003 id=%s firstFrame=%v fullDecode=%q naturalEnd=true duration=%dms total=%v muted=true",
+		packSource, playedID, firstFrame, info, durationMS, time.Since(playStart))
+
+	// Failure case: the unmatched entry (row 5) cannot play; the click path
+	// refuses it and what plays does not change.
+	failed := b.call("playlist_play", map[string]any{"args": map[string]any{"name": importName, "index": float64(4)}})
+	if failed.Extra["played"] != false || failed.Extra["failure"] != "unplayable" || failed.Extra["playable"] != false {
+		t.Fatalf("B unmatched entry: %v", failed.Extra)
+	}
+	t.Logf("B playlist entry failure: entry=5 unmatched entry refused (played=false, reason=unplayable), nothing else started")
+
+	// B unlikes A's favorite: play the playlist entry again (same recording
+	// sample-lossless/1003 that A liked) and take the like back.
+	b.call("playlist_play", map[string]any{"args": map[string]any{"name": importName, "index": float64(0)}})
+	var st *packagedPCResponse
+	for i := 0; i < 60; i++ {
+		r := b.call("state", nil)
+		if r.State != nil && r.State.Track != nil && r.State.Track.ID == wantID && r.State.CanLike {
+			st = &r
+			break
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if firstFrame == 0 || !naturalEnd || durationMS == 0 {
-		t.Fatalf("playback did not complete naturally: firstFrame=%v duration=%d naturalEnd=%v", firstFrame, durationMS, naturalEnd)
+	if st == nil || !st.State.Liked {
+		t.Fatalf("B playlist entry should be the liked track: %+v", st)
 	}
-	t.Logf("B bridge playback: match=%q firstFrame=%v duration=%dms naturalEnd=true total=%v muted=true", matchName, firstFrame, durationMS, time.Since(playStart))
-
-	// B unlikes A's favorite: play it again, then unlike.
-	b.call("play_song", map[string]any{"args": map[string]any{"id": matchB}})
-	trackB := waitCurrentTrack(t, b)
-	b.call("set_liked", map[string]any{"enabled": false, "args": map[string]any{"id": trackB}})
+	b.call("set_liked", map[string]any{"enabled": false, "args": map[string]any{"id": st.State.Track.ID}})
 	unliked := false
 	for i := 0; i < 40; i++ {
-		if st := b.call("state", nil).State; st != nil && !st.Liked {
+		if s := b.call("state", nil).State; s != nil && !s.Liked {
 			unliked = true
 			break
 		}
@@ -582,7 +785,7 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	if !removed {
 		t.Fatalf("B unlike did not reach the server; cloud_state=%v", b.call("cloud_state", nil).Extra)
 	}
-	t.Logf("B unliked %q; removal synced to server", matchName)
+	t.Logf("B unliked %q from the playlist entry; removal synced to server", matchName)
 	b.quit()
 	time.Sleep(500 * time.Millisecond)
 	if !portClosed("127.0.0.1:18100") {
@@ -600,7 +803,7 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	t.Logf("A restart pulled without any user action in %v: likes=%v auto_sync=%v choice=%v", time.Since(restartStart), extraStrings(pulled, "likes"), pulled["auto_sync"], pulled["auto_sync_choice"])
 	a2.quit()
 
-	// ---------- Profile C: no packs can view; supplement; revoke ----------
+	// ---------- Profile C: no packs, import management, supplement, revoke ----------
 	beforeC, err := srv.Devices()
 	if err != nil {
 		t.Fatal(err)
@@ -621,23 +824,56 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	if len(boundC["packs"].([]any)) != 0 {
 		t.Fatal("C unexpectedly has a pack installed")
 	}
-	// Without any source pack there is nothing to match: search reports no
-	// enabled sources (or an empty result list).
-	noSourceSearch := c.callRaw("search", map[string]any{"query": "Cloudy"})
-	if noSourceSearch.Error == "" && noSourceSearch.State != nil && len(noSourceSearch.State.SearchResults) != 0 {
-		t.Fatal("C matched without any source pack")
+	// Without any pack the import management still shows the entries, all
+	// unmatched, and a rematch asks for sources instead of matching.
+	c.call("playlist_import_manage", map[string]any{"args": map[string]any{"name": importName}})
+	cState := c.playlistState("C import rows loaded", 15*time.Second, func(ex map[string]any) bool {
+		return len(playlistExtraRows(ex)) == 5
+	})
+	cRows := playlistExtraRows(cState)
+	for i, r := range cRows {
+		if int(r["pos"].(float64)) != i+1 || r["title"] != wantTitles[i] || r["status"] != "unmatched" || r["chosen_key"] != "" {
+			t.Fatalf("C row %d before any pack: %v", i+1, r)
+		}
 	}
-	t.Log("C without packs: likes and playlists visible, no matches yet")
+	c.call("playlist_import_rematch", nil)
+	c.playlistState("C rematch without sources reports it", 10*time.Second, func(ex map[string]any) bool {
+		notice, _ := ex["notice"].(string)
+		return strings.Contains(notice, "没有已启用的可搜索音源")
+	})
+	cRows = playlistExtraRows(c.call("playlist_import_state", nil).Extra)
+	if r := rowAt(cRows, 1); r["status"] != "unmatched" || r["chosen_key"] != "" {
+		t.Fatalf("C matched without any pack: %v", r)
+	}
+	t.Log("C without packs: import management shows 5 entries in order, all unmatched; rematch reports no enabled source")
 
 	c.call("packages_list", nil)
 	enableSampleSource(t, c)
-	if s := c.call("search", map[string]any{"query": "Cloudy"}); s.State == nil || len(s.State.SearchResults) == 0 {
-		t.Fatal("C still cannot match after installing the source pack")
+	c.call("playlist_import_rematch", nil)
+	cState = c.playlistState("C rematch finished", 25*time.Second, func(ex map[string]any) bool {
+		if stateTrue(ex, "matching") {
+			return false
+		}
+		r := rowAt(playlistExtraRows(ex), 1)
+		return r != nil && r["status"] == "matched"
+	})
+	cRows = playlistExtraRows(cState)
+	if r := rowAt(cRows, 1); r["chosen_source"] != packSource || r["chosen_key"] != "1003" {
+		t.Fatalf("C row 1 after rematch: %v", r)
 	}
-	t.Log("C after supplementing pack + bridge: matches available")
+	if r := rowAt(cRows, 2); r["chosen_key"] != "1002" {
+		t.Fatalf("C row 2 after rematch: %v", r)
+	}
+	if r := rowAt(cRows, 3); r["chosen_key"] != "1003" {
+		t.Fatalf("C duplicate row after rematch: %v", r)
+	}
+	if r := rowAt(cRows, 5); r["status"] != "unmatched" {
+		t.Fatalf("C row 5 after rematch: %v", r)
+	}
+	t.Log("C after supplementing pack + bridge: rematch matched rows 1/2/3 to sample-lossless 1003/1002/1003, duplicate kept, row 5 unmatched")
 
 	// Revoke C (the device paired after beforeC): the next sync reports the
-	// revoked authorization.
+	// revoked authorization, and the app stops automatic uploads for it.
 	afterC, err := srv.Devices()
 	if err != nil {
 		t.Fatal(err)
@@ -667,9 +903,12 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	}
 	revoked := c.cloudState("C revoked state", 10*time.Second, func(ex map[string]any) bool {
 		msg, _ := ex["last_error"].(string)
-		return strings.Contains(msg, "授权")
+		return strings.Contains(msg, "授权") && stateTrue(ex, "revoked")
 	})
-	t.Logf("C revoked: last_error=%v", revoked["last_error"])
+	if !stateTrue(revoked, "auto_sync") {
+		t.Fatal("revocation must keep the listener's auto sync switch")
+	}
+	t.Logf("C revoked: last_error=%v revoked=%v auto_sync=%v", revoked["last_error"], revoked["revoked"], revoked["auto_sync"])
 	c.quit()
 }
 

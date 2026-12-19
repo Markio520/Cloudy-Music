@@ -404,8 +404,14 @@ func TestAutoSyncOfflineEditRecoversAndRevocationStops(t *testing.T) {
 
 	srv, devA := round2Cloud(t)
 	proxy := newSwitchProxy(t, devA.Base)
+	var hits atomic.Int32
+	counterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		proxy.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer counterSrv.Close()
 	dev := devA
-	dev.Base = proxy.srv.URL
+	dev.Base = counterSrv.URL
 
 	dir := t.TempDir()
 	s := loadSettingsFrom(filepath.Join(dir, "settings.json"))
@@ -452,16 +458,27 @@ func TestAutoSyncOfflineEditRecoversAndRevocationStops(t *testing.T) {
 	h.wait("revoked poll reports unauthorized", func(a *app) bool {
 		return strings.Contains(a.privateCloud.lastError, "授权") && !a.privateCloud.busy
 	})
-	// An automatic retry would replace autoSyncTimer with a new timer. After
-	// the unauthorized failure none may appear, however long we watch.
+	// After the unauthorized failure no timer may appear, and a local edit
+	// must send no request at all, however long we watch.
 	h.mu.Lock()
 	beforePoll, beforeTimer := h.a.privateCloud.autoPullTimer, h.a.privateCloud.autoSyncTimer
 	h.mu.Unlock()
-	time.Sleep(250 * time.Millisecond)
+	beforeHits := hits.Load()
+	h.read(func(a *app) bool {
+		a.changeLibrary(libraryCommand{kind: "like", id: likedCollection, tracks: []model.Track{round2bTrack("after-revoke-edit")}})
+		return true
+	})
+	time.Sleep(300 * time.Millisecond)
 	h.mu.Lock()
 	afterPoll, afterTimer, afterError := h.a.privateCloud.autoPullTimer, h.a.privateCloud.autoSyncTimer, h.a.privateCloud.lastError
 	h.mu.Unlock()
 	if afterPoll != beforePoll || afterTimer != beforeTimer {
 		t.Fatalf("revoked device scheduled another retry: error=%q", afterError)
+	}
+	if got := hits.Load() - beforeHits; got != 0 {
+		t.Fatalf("revoked device sent %d requests after a local edit", got)
+	}
+	if serverHasLiked(t, devA, "after-revoke-edit") {
+		t.Fatal("local edit reached the server while revoked")
 	}
 }

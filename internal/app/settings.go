@@ -429,6 +429,11 @@ type settings struct {
 	CloudSyncQueue       bool     `json:"cloudSyncQueue,omitempty"`
 	CloudSyncLyricOffset bool     `json:"cloudSyncLyricOffset,omitempty"`
 	CloudBoundLibraries  []string       `json:"cloudBoundLibraries,omitempty"`
+	// CloudRevokedLibraries remembers cloud libraries whose device
+	// authorization the server refused (ErrUnauthorized): automatic uploads,
+	// polling and queued tasks stop for that device, and a restart does not
+	// restore it. A new pairing with the same library clears it.
+	CloudRevokedLibraries []string       `json:"cloudRevokedLibraries,omitempty"`
 	CloudPublicBase      string         `json:"cloudPublicBase,omitempty"`
 	CloudLyricOffsets    map[string]int `json:"cloudLyricOffsets,omitempty"`
 

@@ -60,14 +60,7 @@ func (a *app) automationCloudAction(req automationRequest) error {
 		a.settings.setAutoSyncChoice(*req.Enabled)
 		_ = a.settings.save()
 		if !a.settings.CloudAutoSync {
-			if a.privateCloud.autoSyncTimer != nil {
-				a.privateCloud.autoSyncTimer.Stop()
-				a.privateCloud.autoSyncTimer = nil
-			}
-			if a.privateCloud.autoPullTimer != nil {
-				a.privateCloud.autoPullTimer.Stop()
-				a.privateCloud.autoPullTimer = nil
-			}
+			a.privateCloud.stopAutoTimers()
 		} else {
 			a.scheduleAutoSyncPoll()
 		}
@@ -215,6 +208,8 @@ func (a *app) cloudAutomationState() map[string]any {
 		"paired":             s.device.Token != "",
 		"pending_bind":       s.pendingBind,
 		"library_mismatch":   s.libraryMismatch,
+		"revoked":            s.revoked,
+		"auto_queued":        s.autoSyncQueued,
 		"auto_sync":          a.settings.CloudAutoSync,
 		"auto_sync_choice":   a.settings.autoSyncChoice(),
 		"last_success":       last,
