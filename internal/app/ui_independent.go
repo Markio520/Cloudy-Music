@@ -296,21 +296,38 @@ func (a *app) emptyCatalog(c *ui.Context) {
 	} else if active {
 		title, body = "曲库里还没有歌曲", "试试搜索歌名，或在音源管理中检查服务地址。"
 	}
+	welcome := !active && !a.settings.SkippedWelcome && !a.sources.loading && req.cancel == nil && !req.failed && len(a.settings.LocalFolders) == 0 && a.privateCloud.device.Token == ""
+	sourceLabel := "管理音源"
+	if welcome {
+		title, body = "欢迎使用 Cloudy Music", "选择音乐来源，或连接私人云恢复收藏和歌单。你也可以稍后在设置中完成。"
+		sourceLabel = "导入音源"
+	}
 	ui.Column(c.Key("library-empty")).Grow(1).Padding(top, 32, bottom, 32).Center().Gap(12).Children(func() {
 		ui.Image(c, a.iconBitmap(a.settings.IconLook, c.Theme().Dark)).Size(96, 96).Fit(ui.Cover).Margin(0, 0, 10, 0)
 		ui.Text(c, title).FontSize(26).FontWeight(700).LetterSpacing(-0.6)
 		ui.Text(c, body).FontSize(13).TextColor(p.muted).TextAlign(ui.Center)
 		ui.Row(c).Gap(10).Margin(14, 0, 0, 0).Wrap().Children(func() {
-			b := pillButton(c.Key("sources"), iconHeadset, "管理音源", p.accent, p.onAccent)
+			b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, p.accent, p.onAccent)
 			if b.Clicked() {
 				a.manageSources(b)
 			}
 			if pillButton(c.Key("folders"), iconFolder, "添加文件夹", p.hover.Over(p.bg), p.text).Clicked() {
 				a.pickLibraryFolder()
 			}
+			if welcome && pillButton(c.Key("connect-cloud"), iconCloud, "连接私人云", p.hover.Over(p.bg), p.text).Clicked() {
+				if a.privateCloud.mode == 0 && !a.privateCloud.busy {
+					a.privateCloud.mode = 1
+				}
+				a.openSettingsAt(settingsHome)
+			}
 			if active && req.cancel == nil && iconButton(c.Key("refresh"), iconReload, 18, p.muted, "重新加载").Clicked() {
 				a.queryCatalog("")
 			}
 		})
+		if welcome && ui.ButtonBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(10).Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) }).Clicked() {
+			a.settings.SkippedWelcome = true
+			a.changed()
+		}
+
 	})
 }

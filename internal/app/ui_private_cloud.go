@@ -30,17 +30,19 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
-	mode               int
-	pairBase, pairCode string
-	gen                int
-	cancel             context.CancelFunc
-	extrasCancel       context.CancelFunc
-	server             *cloud.Server
-	device             cloud.Device
-	invite             string
-	code               *qr.Code
-	devices            []string
-	packages           []string
+	profile                      *cloud.Profile
+	mode                         int
+	pairBase, pairCode, pairName string
+	identity                     cloud.Identity
+	gen                          int
+	cancel                       context.CancelFunc
+	extrasCancel                 context.CancelFunc
+	server                       *cloud.Server
+	device                       cloud.Device
+	invite                       string
+	code                         *qr.Code
+	devices                      []string
+	packages                     []string
 	// packageInfos is the metadata list from newer servers; packagesLegacy
 	// marks the fallback to bare IDs from an older server.
 	packageInfos   []cloud.PackageInfo
@@ -175,7 +177,10 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 	s.server, s.device, s.invite, s.code = next.server, next.device, next.invite, next.code
 	s.devices, s.packages, s.packageInfos, s.packagesLegacy = next.devices, next.packages, next.packageInfos, next.packagesLegacy
 	s.summary, s.pendingBind = next.summary, next.pendingBind
+	s.identity = next.identity
+	s.profile = next.profile
 	if switched {
+		s.profile = nil
 		s.cancelPending()
 		s.resetExtrasState()
 		s.revoked = next.revoked
@@ -392,6 +397,9 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
 			s.cancel = nil
 			if err != nil {
 				s.lastError = err.Error()
+				if errors.Is(err, cloud.ErrProfileConflict) {
+					s.profile = nil
+				}
 				a.noteCloudError(err)
 				a.say("cloud", "操作失败，请检查地址、授权或目录权限")
 				a.afterCloudBusy()
@@ -431,6 +439,9 @@ func (a *app) loadCloudDevice(dir string) {
 		if !n.revoked {
 			n.summary, err = previewCloudCtx(ctx, d)
 			n.revoked = errors.Is(err, cloud.ErrUnauthorized)
+			if err == nil {
+				n.identity, _ = d.Identity(ctx)
+			}
 		}
 		return nil
 	})
@@ -677,7 +688,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 					for _, field := range []struct {
 						label, hint string
 						value       *string
-					}{{"服务器地址", "https://music.example.com", &s.pairBase}, {"六位配对码", "五分钟内有效", &s.pairCode}} {
+					}{{"服务器地址", "https://music.example.com", &s.pairBase}, {"六位配对码", "五分钟内有效", &s.pairCode}, {"设备名称", "可选，最多 48 个字符", &s.pairName}} {
 						k.row(field.label, "", func() {
 							ui.Row(k.context().Key(field.label)).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
 								ui.TextInputBase(k.context().Key("input"), field.value).Grow(1).MinWidth(0).FontSize(12.5).Label(field.label).Placeholder(field.hint)
@@ -708,6 +719,12 @@ func (a *app) cloudSettings(k *settingsKit) {
 				return
 			}
 			k.stateRow("已授权服务器", s.device.Base, func() {})
+			if s.identity.UserName != "" {
+				k.stateRow("当前用户", s.identity.UserName, func() {})
+			}
+			if s.identity.DeviceName != "" {
+				k.stateRow("此设备", s.identity.DeviceName, func() {})
+			}
 			k.stateRow("本地内容", fmt.Sprintf("%d 首收藏 · %d 张歌单", len(a.library.likes.Tracks), len(a.library.lists)), func() {})
 			if s.summary != "" {
 				k.stateRow("云端内容", s.summary, func() {})
@@ -765,6 +782,9 @@ func (a *app) cloudSettings(k *settingsKit) {
 				run(func(ctx context.Context, n *privateCloudState) error {
 					summary, err := previewCloudCtx(ctx, n.device)
 					n.summary = summary
+					if err == nil {
+						n.identity, _ = n.device.Identity(ctx)
+					}
 					return err
 				})
 			})
@@ -809,6 +829,9 @@ func (a *app) cloudSettings(k *settingsKit) {
 			})
 		}
 
+		if s.canUpload() {
+			a.profileSettings(k, dir)
+		}
 		if s.device.Token != "" {
 			k.group("可选同步范围", func() {
 				k.row("同步播放历史", "默认关闭；仅传曲目标识，不传本地路径", func() {
@@ -960,6 +983,18 @@ func (a *app) autoRestoreCloudDevice() {
 	a.privateCloud.pendingBind = false
 	a.privateCloud.libraryMismatch = false
 	a.privateCloud.revoked = false
+	gen := a.privateCloud.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if id, err := d.Identity(ctx); err == nil && id.UserName != "" {
+			a.cloudPost(func() {
+				if a.privateCloud.owns(d, gen) {
+					a.privateCloud.identity = id
+				}
+			})
+		}
+	}()
 	a.scheduleAutoSyncPoll()
 }
 
@@ -1610,7 +1645,7 @@ func previewCloudCtx(parent context.Context, device cloud.Device) (string, error
 }
 
 func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
-	d, err := cloud.Pair(ctx, link)
+	d, err := cloud.PairNamed(ctx, link, s.pairName)
 	if err != nil {
 		return err
 	}
@@ -1622,6 +1657,7 @@ func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
 		return err
 	}
 	s.device = d
+	s.identity, _ = d.Identity(ctx)
 	s.pendingBind = true
 	// A new pairing is a new authorization: the old device's revocation no
 	// longer applies once the bind is confirmed.

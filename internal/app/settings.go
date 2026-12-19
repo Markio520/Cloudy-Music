@@ -356,7 +356,8 @@ type settings struct {
 	HomeHidden []string `json:"homeHidden,omitempty"`
 	// LocalFolders are the folders of the listener's own music, which the
 	// 本地音乐 page lists and watches.
-	LocalFolders []string `json:"localFolders,omitempty"`
+	SkippedWelcome bool     `json:"skippedWelcome,omitempty"`
+	LocalFolders   []string `json:"localFolders,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
 	// LyricTrans shows the translation under each line of lyrics. Off is
@@ -428,14 +429,14 @@ type settings struct {
 	CloudSyncProgress    bool     `json:"cloudSyncProgress,omitempty"`
 	CloudSyncQueue       bool     `json:"cloudSyncQueue,omitempty"`
 	CloudSyncLyricOffset bool     `json:"cloudSyncLyricOffset,omitempty"`
-	CloudBoundLibraries  []string       `json:"cloudBoundLibraries,omitempty"`
+	CloudBoundLibraries  []string `json:"cloudBoundLibraries,omitempty"`
 	// CloudRevokedLibraries remembers cloud libraries whose device
 	// authorization the server refused (ErrUnauthorized): automatic uploads,
 	// polling and queued tasks stop for that device, and a restart does not
 	// restore it. A new pairing with the same library clears it.
 	CloudRevokedLibraries []string       `json:"cloudRevokedLibraries,omitempty"`
-	CloudPublicBase      string         `json:"cloudPublicBase,omitempty"`
-	CloudLyricOffsets    map[string]int `json:"cloudLyricOffsets,omitempty"`
+	CloudPublicBase       string         `json:"cloudPublicBase,omitempty"`
+	CloudLyricOffsets     map[string]int `json:"cloudLyricOffsets,omitempty"`
 
 	// On-demand local source bridge component (explicitly chosen and verified).
 	BridgePath       string `json:"bridgePath,omitempty"`

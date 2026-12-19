@@ -242,12 +242,13 @@ func round2bServerWithHistory(t *testing.T, ops ...cloud.Change) *cloud.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range ops {
+	defer db.Close()
+	for i, op := range ops {
 		raw, err := json.Marshal(op)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = db.Exec("INSERT INTO changes(id,data) VALUES(?,?)", op.ID, raw); err != nil {
+		if _, err = db.Exec("INSERT INTO changes(owner,seq,id,data) VALUES('admin',?,?,?)", i+1, op.ID, raw); err != nil {
 			t.Fatal(err)
 		}
 	}

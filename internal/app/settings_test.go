@@ -362,3 +362,38 @@ func TestCloudSetupFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestWelcomeLocalFirst(t *testing.T) {
+	for _, action := range []string{"跳过", "连接私人云"} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+		tt := ui.NewTester(func(c *ui.Context) { a.pal = paletteFor(c.Theme()); c.Root().Background(a.pal.bg); a.emptyCatalog(c) }, 660, 550)
+		tt.SetDark(action == "跳过")
+		settle(tt)
+		if dir := os.Getenv("NM_FRAMES"); dir != "" {
+			f, err := os.Create(filepath.Join(dir, "welcome-"+action+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(f, tt.Image())
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tt.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if a.privateCloud.server != nil || a.privateCloud.busy {
+			t.Fatal("unexpected server activity")
+		}
+		if action == "跳过" && !loadSettingsFrom(a.settings.path).SkippedWelcome {
+			t.Fatal("skip not persisted")
+		}
+		if action == "连接私人云" && (!a.settingsView.open || a.settingsView.tab != settingsHome || a.privateCloud.mode != 1) {
+			t.Fatal("incorrect destination")
+		}
+	}
+}

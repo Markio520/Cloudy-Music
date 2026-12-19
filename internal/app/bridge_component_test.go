@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
@@ -705,6 +706,10 @@ func TestBridgeComponentStopLeavesForeignProcessAlive(t *testing.T) {
 func TestBridgeComponentRecoveryAfterUnexpectedExit(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
+	// Do not discover an unrelated live bridge on the default port.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	a.sources.config.Sources = []customsource.SourceConfig{{Endpoint: closed.URL + "/resolve", Enabled: true}}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bridge.exe")
 	if err := os.WriteFile(bin, []byte("not a real executable"), 0600); err != nil {
