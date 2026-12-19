@@ -2,6 +2,7 @@ package app
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -9,9 +10,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 )
+
+func writeInstallationManifest(t *testing.T, dir string) {
+	t.Helper()
+	var sums bytes.Buffer
+	for _, name := range serverbundle.FileNames() {
+		if name == serverbundle.Manifest {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&sums, "%X  %s\r\n", sha256.Sum256(b), name)
+	}
+	if err := os.WriteFile(filepath.Join(dir, serverbundle.Manifest), sums.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestServerExportIsolation(t *testing.T) {
 	dir := t.TempDir()
@@ -27,6 +47,10 @@ func TestServerExportIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("license"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if !errors.Is(exportServer(dir, dest), serverbundle.ErrIntegrity) {
+		t.Fatal("missing manifest accepted")
+	}
+	writeInstallationManifest(t, dir)
 	if err := exportServer(dir, dest); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +77,8 @@ func TestServerExportIsolation(t *testing.T) {
 		}
 		b, err := io.ReadAll(r)
 		r.Close()
-		if err != nil || len(b) == 0 || f.Name == "SHA256SUMS.txt" && strings.Count(string(b), "\n") != 5 {
+		original, e := os.ReadFile(filepath.Join(dir, f.Name))
+		if err != nil || e != nil || len(b) == 0 || !bytes.Equal(b, original) {
 			t.Fatal(f.Name, err)
 		}
 	}
@@ -73,6 +98,8 @@ func TestShortInvitation(t *testing.T) {
 		}
 	}
 }
+
+var runExportedServer func(*testing.T, string)
 
 // Exercise the same exporter used by the settings button, away from the
 // installation, with a new data directory and no network other than loopback.
@@ -106,6 +133,13 @@ func TestInstalledServerExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	original, err := os.ReadFile(filepath.Join(dir, serverbundle.Manifest))
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatal("export did not preserve original manifest")
+	}
+	if err = os.WriteFile(filepath.Join(out, serverbundle.Manifest), data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{serverProgram, "cloudyd.exe", "cloudyd-ctl.exe", "README.txt", "LICENSE"} {
 		r, err := z.Open(name)
 		if err != nil {
@@ -116,16 +150,74 @@ func TestInstalledServerExport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), fmt.Sprintf("%x  %s\n", sha256.Sum256(b), name)) {
+		installed, e := os.ReadFile(filepath.Join(dir, name))
+		if e != nil || sha256.Sum256(installed) != sha256.Sum256(b) {
 			t.Fatal("hash mismatch", name)
 		}
 		if err = os.WriteFile(filepath.Join(out, name), b, 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.CommandContext(t.Context(), filepath.Join(out, "cloudyd.exe"), "-dir", filepath.Join(out, "隔离 数据"), "-listen", "127.0.0.1:0", "-devices")
-	cmd.Dir = out
-	if err = cmd.Run(); err != nil {
+	if err = serverbundle.Verify(out); err != nil {
 		t.Fatal(err)
+	}
+	t.Log("verified all five exported payloads against the unmodified installation manifest")
+	dataDir := filepath.Join(t.TempDir(), "隔离 数据")
+	cmd := exec.CommandContext(t.Context(), filepath.Join(out, "cloudyd.exe"), "-dir", dataDir, "-listen", "127.0.0.1:0", "-devices")
+	cmd.Dir = out
+	if err = serverbundle.WithVerified(out, cmd.Run); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("started exported cloudyd.exe in an isolated Chinese path with an empty device inventory")
+	if runExportedServer != nil {
+		runExportedServer(t, out)
+	}
+}
+
+func TestServerExportAndLaunchRejectDamage(t *testing.T) {
+	for _, name := range serverbundle.FileNames() {
+		for _, issue := range []string{"missing", "modified"} {
+			t.Run(issue+"/"+name, func(t *testing.T) {
+				dir := syntheticDeployment(t)
+				path := filepath.Join(dir, name)
+				if issue == "missing" {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, []byte("damaged fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				assertBundleRejected(t, dir)
+			})
+		}
+	}
+}
+
+func syntheticDeployment(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range serverbundle.FileNames() {
+		if name == serverbundle.Manifest {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeInstallationManifest(t, dir)
+	return dir
+}
+
+func assertBundleRejected(t *testing.T, dir string) {
+	t.Helper()
+	dest := filepath.Join(t.TempDir(), "拒绝 导出.zip")
+	if !errors.Is(exportServer(dir, dest), serverbundle.ErrIntegrity) {
+		t.Fatal("export failed to reject unsafe deployment")
+	}
+	if _, e := os.Stat(dest); !os.IsNotExist(e) {
+		t.Fatal("unexpected archive after failed verification")
+	}
+	if !errors.Is(launchBundledServer(dir), serverbundle.ErrIntegrity) {
+		t.Fatal("launcher failed to reject unsafe deployment")
 	}
 }

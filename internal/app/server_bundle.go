@@ -2,9 +2,7 @@ package app
 
 import (
 	"archive/zip"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -14,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+
+	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 )
 
 const serverProgram = "Cloudy Server.exe"
@@ -31,17 +31,27 @@ func launchServer() error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(filepath.Join(dir, serverProgram))
-	cmd.Dir = dir
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
+	return launchBundledServer(dir)
+}
+
+func launchBundledServer(dir string) error {
+	return serverbundle.WithVerified(dir, func() error {
+		cmd := exec.Command(filepath.Join(dir, serverProgram))
+		cmd.Dir = dir
+		if e := cmd.Start(); e != nil {
+			return e
+		}
+		return cmd.Process.Release()
+	})
 }
 
 // Never walk the installation directory. Even a portable copy can be next to
 // personal databases, logs, credentials and administrator-created files.
-func exportServer(dir, dest string) (err error) {
+func exportServer(dir, dest string) error {
+	return serverbundle.WithVerified(dir, func() error { return archiveServer(dir, dest) })
+}
+
+func archiveServer(dir, dest string) (err error) {
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -55,41 +65,23 @@ func exportServer(dir, dest string) (err error) {
 		}
 	}()
 	z := zip.NewWriter(out)
-	var sums strings.Builder
-	for _, name := range []string{serverProgram, "cloudyd.exe", "cloudyd-ctl.exe", "README.txt", "LICENSE"} {
-		path := filepath.Join(dir, name)
-		info, e := os.Lstat(path)
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	for _, name := range serverbundle.FileNames() {
+		f, e := root.Open(name)
 		if e != nil {
 			return e
-		}
-		if !info.Mode().IsRegular() || info.Size() == 0 {
-			return errors.New("服务端文件异常")
 		}
 		w, e := z.Create(name)
-		if e != nil {
+		if e == nil {
+			_, e = io.Copy(w, f)
+		}
+		if e = errors.Join(e, f.Close()); e != nil {
 			return e
 		}
-		f, e := os.Open(path)
-		if e != nil {
-			return e
-		}
-		h := sha256.New()
-		n, e := io.Copy(io.MultiWriter(w, h), f)
-		f.Close()
-		if e != nil {
-			return e
-		}
-		if n != info.Size() {
-			return io.ErrUnexpectedEOF
-		}
-		fmt.Fprintf(&sums, "%x  %s\n", h.Sum(nil), name)
-	}
-	w, err := z.Create("SHA256SUMS.txt")
-	if err != nil {
-		return err
-	}
-	if _, err = io.WriteString(w, sums.String()); err != nil {
-		return err
 	}
 	return z.Close()
 }
@@ -101,14 +93,23 @@ func (a *app) serverSettings(k *settingsKit) {
 	s := &a.privateCloud
 	k.group("独立私人云", func() {
 		k.row("在此电脑上创建或管理", "关闭播放器后服务仍可运行。下方旧版内置服务使用独立数据库", func() {
-			if k.button("server-open", "打开 Cloudy Server", nil, s.server != nil || s.busy || a.update.downloading, false).Clicked() {
-				if launchServer() != nil {
-					a.say("cloud", "无法启动，请检查安装目录中的 Server 文件夹")
-				}
+			if k.button("server-open", "打开 Cloudy Server", nil, s.server != nil || s.busy || a.update.downloading || a.exportingServer, false).Clicked() {
+				a.exportingServer = true
+				go func() {
+					err := launchServer()
+					a.cloudPost(func() {
+						a.exportingServer = false
+						if errors.Is(err, serverbundle.ErrIntegrity) {
+							a.say("cloud", serverbundle.ErrIntegrity.Error())
+						} else if err != nil {
+							a.say("cloud", "无法启动 Cloudy Server，请检查执行权限")
+						}
+					})
+				}()
 			}
 		})
 		k.row("部署到其他电脑", "导出 Windows 服务端和部署说明，不含个人数据。解压后打开 Cloudy Server", func() {
-			if k.button("server-export", "导出独立服务端", nil, a.exportingServer, false).Clicked() {
+			if k.button("server-export", "导出独立服务端", nil, a.exportingServer || a.update.downloading, false).Clicked() {
 				a.exportingServer = true
 				win := a.win
 				go func() {
@@ -126,6 +127,8 @@ func (a *app) serverSettings(k *settingsKit) {
 					a.cloudPost(func() {
 						a.exportingServer = false
 						switch {
+						case errors.Is(err, serverbundle.ErrIntegrity):
+							a.say("cloud", serverbundle.ErrIntegrity.Error())
 						case errors.Is(err, os.ErrExist):
 							a.say("cloud", "文件已存在，请换一个名称")
 						case err != nil:
