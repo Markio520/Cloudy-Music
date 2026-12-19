@@ -171,6 +171,9 @@ func StartWithOptions(opts Options) (*Server, error) {
 	}
 	err = initializeUsers(db, opts.Dir)
 	if err == nil {
+		err = initializeStorage(db)
+	}
+	if err == nil {
 		err = db.QueryRow("SELECT id FROM library").Scan(&s.Library)
 	}
 	if err != nil {
@@ -431,6 +434,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out, err := s.exchange(hash, b)
 	if err != nil {
 		switch {
+		case strings.Contains(err.Error(), "cloudy_user_quota"):
+			w.WriteHeader(http.StatusInsufficientStorage)
 		case errors.Is(err, ErrUnauthorized):
 			w.WriteHeader(401)
 		case errors.Is(err, ErrInvalidChange):

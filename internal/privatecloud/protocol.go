@@ -207,6 +207,8 @@ func (d Device) postStatus(ctx context.Context, path string, body, out any) (int
 		switch res.StatusCode {
 		case 400:
 			return res.StatusCode, fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
+		case http.StatusInsufficientStorage:
+			return res.StatusCode, errors.New("私人云容量已满，请联系管理员调整容量")
 		case 401, 403:
 			return res.StatusCode, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
 		default:

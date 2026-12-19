@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,8 @@ func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string
 	out, err := s.exchangeOrder(hash, in)
 	if err != nil {
 		switch {
+		case strings.Contains(err.Error(), "cloudy_user_quota"):
+			w.WriteHeader(http.StatusInsufficientStorage)
 		case errors.Is(err, ErrUnauthorized):
 			w.WriteHeader(401)
 		case errors.Is(err, ErrInvalidChange):
@@ -129,6 +132,8 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request, hash strin
 	out, err := s.exchangeExtras(hash, in)
 	if err != nil {
 		switch {
+		case strings.Contains(err.Error(), "cloudy_user_quota"):
+			w.WriteHeader(http.StatusInsufficientStorage)
 		case errors.Is(err, ErrUnauthorized):
 			w.WriteHeader(401)
 		case errors.Is(err, ErrInvalidChange):
