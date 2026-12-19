@@ -30,31 +30,32 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
-	mode         int
-	gen          int
-	cancel       context.CancelFunc
-	extrasCancel context.CancelFunc
-	server       *cloud.Server
-	device   cloud.Device
-	invite   string
-	code     *qr.Code
-	devices  []string
-	packages []string
+	mode               int
+	pairBase, pairCode string
+	gen                int
+	cancel             context.CancelFunc
+	extrasCancel       context.CancelFunc
+	server             *cloud.Server
+	device             cloud.Device
+	invite             string
+	code               *qr.Code
+	devices            []string
+	packages           []string
 	// packageInfos is the metadata list from newer servers; packagesLegacy
 	// marks the fallback to bare IDs from an older server.
 	packageInfos   []cloud.PackageInfo
 	packagesLegacy bool
-	summary  string
-	busy     bool
+	summary        string
+	busy           bool
 
-	lastSuccess      time.Time
-	lastError        string
-	pendingOps       int
-	conflictCopies   []conflictCopy
-	libraryMismatch  bool
-	pendingBind      bool
-	backups          []localBackupInfo
-	restorePreview   *localBackupInfo
+	lastSuccess        time.Time
+	lastError          string
+	pendingOps         int
+	conflictCopies     []conflictCopy
+	libraryMismatch    bool
+	pendingBind        bool
+	backups            []localBackupInfo
+	restorePreview     *localBackupInfo
 	pendingResume      *cloud.ProgressExtra
 	pendingRemoteQueue *cloud.QueueExtra
 	extrasAfter        int64
@@ -64,14 +65,14 @@ type privateCloudState struct {
 	extraSyncedHash    map[string]string
 	extrasReqSeq       uint64
 	autoSyncTimer      *time.Timer
-	autoPullTimer    *time.Timer
-	autoSyncFailures int
-	autoSyncQueued   bool
+	autoPullTimer      *time.Timer
+	autoSyncFailures   int
+	autoSyncQueued     bool
 	// revoked marks a device the server refused (ErrUnauthorized): automatic
 	// upload, polling and queued work stop until a new pairing confirms.
-	revoked          bool
-	dataDirOverride  string
-	postOverride     func(func())
+	revoked         bool
+	dataDirOverride string
+	postOverride    func(func())
 }
 
 func (a *app) cloudPost(fn func()) {
@@ -531,6 +532,9 @@ func (a *app) cloudSettings(k *settingsKit) {
 		}
 	})
 
+	if s.mode == 2 {
+		a.serverSettings(k)
+	}
 	if s.mode == 0 || dirErr != nil {
 		return
 	}
@@ -545,7 +549,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 	// or mode switch may overwrite the result; stale replies drop via gen.
 	run := a.cloudJob
 	if s.mode == 2 {
-		k.group("私人服务器", func() {
+		k.group("旧版内置服务 · 随播放器关闭", func() {
 			status := "未启动"
 			srv := s.server
 			if srv != nil {
@@ -621,7 +625,11 @@ func (a *app) cloudSettings(k *settingsKit) {
 				})
 			}
 			button("devices", "授权设备", "刷新设备列表，可按设备指纹撤销授权", "刷新列表", func() {
-				run(func(_ context.Context, n *privateCloudState) error { list, err := srv.Devices(); n.devices = list; return err })
+				run(func(_ context.Context, n *privateCloudState) error {
+					list, err := srv.Devices()
+					n.devices = list
+					return err
+				})
 			})
 			for _, hash := range s.devices {
 				k.row("设备 "+hash[:min(12, len(hash))], "撤销后该设备需重新配对", func() {
@@ -666,6 +674,25 @@ func (a *app) cloudSettings(k *settingsKit) {
 						})
 					})
 				} else {
+					for _, field := range []struct {
+						label, hint string
+						value       *string
+					}{{"服务器地址", "https://music.example.com", &s.pairBase}, {"六位配对码", "五分钟内有效", &s.pairCode}} {
+						k.row(field.label, "", func() {
+							ui.Row(k.context().Key(field.label)).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
+								ui.TextInputBase(k.context().Key("input"), field.value).Grow(1).MinWidth(0).FontSize(12.5).Label(field.label).Placeholder(field.hint)
+							})
+						})
+					}
+					button("short", "添加此设备", "配对后先预览，再确认绑定", "使用配对码", func() {
+						link, err := shortInvitation(s.pairBase, s.pairCode)
+						if err != nil {
+							a.say("cloud", err.Error())
+							return
+						}
+						s.pairCode = ""
+						run(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
+					})
 					button("paste", "配对设备", "从剪贴板读取可信 HTTPS 根地址或同机回环的一次性邀请链接；确认绑定后默认开启收藏与歌单自动同步", "粘贴邀请并配对", func() {
 						b, err := mygo.Clipboard.ReadFormat(transfer.Text)
 						if err != nil {
@@ -1092,7 +1119,7 @@ func (a *app) scheduleAutoSyncPoll() {
 // long offline period recovers on its own when the network returns. A
 // revoked device (ErrUnauthorized) stops instead of retrying.
 var (
-	autoSyncRetryDelays      = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+	autoSyncRetryDelays       = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
 	autoSyncLongRetryInterval = 15 * time.Minute
 )
 

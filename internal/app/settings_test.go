@@ -333,3 +333,32 @@ func TestGlassOptionLeavesPowerSaver(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudSetupFrames(t *testing.T) {
+	dir := os.Getenv("NM_FRAMES")
+	if dir == "" {
+		t.Skip("set NM_FRAMES")
+	}
+	for _, mode := range []int{1, 2} {
+		for _, width := range []int{880, 1180} {
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.settingsView.open, a.updates = true, true
+			a.settingsView.tab = settingsHome
+			a.privateCloud.mode = mode
+			tt := ui.NewTester(a.view, width, 780)
+			tt.SetDark(width == 880)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt.Frame()
+			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("cloud-%d-%d.png", mode, width)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(f, tt.Image())
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

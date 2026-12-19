@@ -1,0 +1,8 @@
+Cloudy Server · Windows x64 本地候选版
+完整解压到独立目录，保留 Cloudy Server.exe、cloudyd.exe、cloudyd-ctl.exe 在同一目录。
+在 PowerShell 中运行 Get-FileHash *.exe 并与 SHA256SUMS.txt 核对。
+双击 Cloudy Server.exe，检查数据目录和监听地址后启动。默认数据目录为 %LOCALAPPDATA%\Cloudy Server\data。
+关闭管理窗口后服务仍可运行。升级或移动数据前，请在管理窗口停止服务并备份数据目录。
+同机配对可使用回环地址。其他电脑无法通过该地址连接。跨设备使用需先配置可信 HTTPS 入口，只转发同步接口，管理入口保持本机访问。
+在播放器设置的私人云页面选择连接服务器，粘贴一次性邀请或输入地址和配对码，核对预览后确认绑定。
+导出包不携带个人数据库、授权和证书。请勿将本候选版直接用于生产库。旧库迁移请先在副本演练，回退时恢复升级前备份并核对撤权记录。

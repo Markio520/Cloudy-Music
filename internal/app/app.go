@@ -54,7 +54,7 @@ type app struct {
 	automation *automationServer
 	// autoExtra is the data of a private-cloud or bridge automation command,
 	// attached to that one response only.
-	autoExtra map[string]any
+	autoExtra     map[string]any
 	autoLastEnded *automationTrack // isolated profile only
 
 	win   *mygo.Window
@@ -164,16 +164,17 @@ type app struct {
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
 	// sweepPosFixed is where the music is, for lyricNow, in tests without a player.
-	sweepPosFixed time.Duration
-	queueList     ui.ListState
-	queueAt       int           // the row of the queue pane last scrolled to, -1 while it is hidden
-	more          moreState     // what 1.2.13's additions keep (more_state.go)
-	loginKnown    *bool         // whether the app starts at login, once asked
-	sideDragging  bool          // the sidebar's edge is being dragged
-	shownTracks   []model.Track // the songs the page lists now, for choosing among them
-	recent        recentState   // the songs played on this computer
-	privateCloud  privateCloudState
-	outputList    outputList // the audio outputs, as last listed
+	sweepPosFixed   time.Duration
+	queueList       ui.ListState
+	queueAt         int           // the row of the queue pane last scrolled to, -1 while it is hidden
+	more            moreState     // what 1.2.13's additions keep (more_state.go)
+	loginKnown      *bool         // whether the app starts at login, once asked
+	sideDragging    bool          // the sidebar's edge is being dragged
+	shownTracks     []model.Track // the songs the page lists now, for choosing among them
+	recent          recentState   // the songs played on this computer
+	privateCloud    privateCloudState
+	exportingServer bool
+	outputList      outputList // the audio outputs, as last listed
 
 	volume      float64
 	volumeOpen  bool        // the volume popover of the player bar shows

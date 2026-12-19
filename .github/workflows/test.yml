@@ -84,8 +84,20 @@ jobs:
       - name: go vet
         run: GOARCH=amd64 go vet ./internal/... ./scripts/... ./cmd/...
 
+  windows-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build unsigned local Windows candidate
+        shell: pwsh
+        run: ./scripts/windows-candidate.ps1
+
   test:
-    needs: [check, app, platforms]
+    needs: [check, app, platforms, windows-candidate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
