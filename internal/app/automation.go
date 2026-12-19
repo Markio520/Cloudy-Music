@@ -622,7 +622,7 @@ func (a *app) automationState() automationState {
 	queue := a.pl.Queue()
 	out := automationState{
 		LastEnded: a.autoLastEnded,
-		Page: page, PageID: a.route.id, Search: a.route.query, NowPlaying: a.nowPlaying,
+		Page:      page, PageID: a.route.id, Search: a.route.query, NowPlaying: a.nowPlaying,
 		NowPlayingCalm: a.nowPlaying && a.more.npCalm.calm,
 		Settings:       a.settingsView.open, QueueOpen: a.nowPlaying && a.npPane == paneQueue,
 		Playing: a.pl.Playing(), Loading: a.pl.Loading(), Ready: a.pl.Ready(),

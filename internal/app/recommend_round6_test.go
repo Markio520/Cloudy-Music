@@ -357,7 +357,7 @@ func TestRound6ExportReport(t *testing.T) {
 		return res
 	}
 	payload := map[string]any{
-		"cold_start":        map[string]any{"metrics": mc, "picks": toItems(cold)},
+		"cold_start":                    map[string]any{"metrics": mc, "picks": toItems(cold)},
 		"likes_jay_heavy_eason_recent":  map[string]any{"metrics": ma, "picks": toItems(aPicks)},
 		"likes_faye_heavy_eason_recent": map[string]any{"metrics": mb, "picks": toItems(bPicks)},
 	}

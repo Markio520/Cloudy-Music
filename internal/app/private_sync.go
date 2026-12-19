@@ -23,7 +23,7 @@ const replicaStateVersion = 2
 type replica struct {
 	Library       string
 	Revision      int64
-	OrderRevision int64               `json:",omitempty"`
+	OrderRevision int64 `json:",omitempty"`
 	Lists         map[string]*sharedList
 	Pending       []cloud.Change
 	PendingOrders []cloud.OrderUpdate `json:",omitempty"`

@@ -314,11 +314,11 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 
 	hasLikes := len(opts.Likes) > 0
 	type pick struct {
-		t        model.Track
-		primary  string
-		score    int
-		tie      uint64
-		already  bool
+		t       model.Track
+		primary string
+		score   int
+		tie     uint64
+		already bool
 	}
 	seenIDs := make(map[string]bool)
 	seenRec := make(map[string]bool)
