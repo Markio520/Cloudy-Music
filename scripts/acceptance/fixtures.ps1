@@ -40,7 +40,7 @@ try {
     $replace = @{}
     foreach ($rel in 'internal/app/bridge_manager.go','scripts/acceptance/private_cloud_test.go') {
         $file = (Resolve-Path $rel).Path
-        $target = Join-Path $work (Split-Path $file -Leaf)
+        $target = Join-Path $work ((Split-Path $file -Leaf) + ".txt")
         $content = Get-Content -Raw -LiteralPath $file
         if (!$content.Contains('127.0.0.1:18100')) { throw 'bridge address changed; review fixture overlay' }
         $content.Replace('127.0.0.1:18100',$endpoint) | Set-Content $target -Encoding utf8NoBOM

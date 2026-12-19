@@ -2,9 +2,12 @@ package app
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -68,5 +71,61 @@ func TestShortInvitation(t *testing.T) {
 		if _, e := shortInvitation("https://example.com", code); e == nil {
 			t.Fatal(code)
 		}
+	}
+}
+
+// Exercise the same exporter used by the settings button, away from the
+// installation, with a new data directory and no network other than loopback.
+func TestInstalledServerExport(t *testing.T) {
+	dir := os.Getenv("CLOUDY_TEST_BUNDLED_SERVER")
+	if dir == "" {
+		t.Skip("requires a packaged Windows Server directory")
+	}
+	out := filepath.Join(t.TempDir(), "独立 部署")
+	if err := os.Mkdir(out, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(out, "独立 服务.zip")
+	if err := exportServer(dir, dest); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if len(z.File) != 6 {
+		t.Fatal("unexpected export count")
+	}
+	sums, err := z.Open("SHA256SUMS.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(sums)
+	sums.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{serverProgram, "cloudyd.exe", "cloudyd-ctl.exe", "README.txt", "LICENSE"} {
+		r, err := z.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), fmt.Sprintf("%x  %s\n", sha256.Sum256(b), name)) {
+			t.Fatal("hash mismatch", name)
+		}
+		if err = os.WriteFile(filepath.Join(out, name), b, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), filepath.Join(out, "cloudyd.exe"), "-dir", filepath.Join(out, "隔离 数据"), "-listen", "127.0.0.1:0", "-devices")
+	cmd.Dir = out
+	if err = cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 }

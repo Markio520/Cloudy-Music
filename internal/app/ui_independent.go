@@ -324,7 +324,7 @@ func (a *app) emptyCatalog(c *ui.Context) {
 				a.queryCatalog("")
 			}
 		})
-		if welcome && ui.ButtonBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(10).Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) }).Clicked() {
+		if welcome && ui.ButtonBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(8).Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) }).Clicked() {
 			a.settings.SkippedWelcome = true
 			a.changed()
 		}

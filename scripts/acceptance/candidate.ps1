@@ -30,6 +30,8 @@ foreach($file in $files){
     if((Get-FileHash "$work/独立服务/$file").Hash -ne (Get-FileHash "$root/Player/Server/$file").Hash){throw 'Standalone file differs'}
 }
 "NSIS, portable and standalone contents agree"
+$env:CLOUDY_TEST_BUNDLED_SERVER="$work/便携/Server"
+go test ./internal/app -run '^TestInstalledServerExport$' -count=1 -v -timeout 2m
 $env:CLOUDYD_EXE="$work/独立服务/cloudyd.exe"
 $env:CLOUDY_SERVER_TEST_DAEMON=$env:CLOUDYD_EXE
 $env:CLOUDY_MUSIC_TEST_SERVER=$env:CLOUDYD_EXE
