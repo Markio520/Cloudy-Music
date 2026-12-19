@@ -417,9 +417,9 @@ func (a *app) bridgeComponentRows(k *settingsKit) {
 	s := &a.settings
 	k.group("可信桥接组件（私人云分发）", func() {
 		if pub, err := bridgeTrustedPublicKey(); err != nil {
-			k.rowOf(settingRow{label: "组件发布者公钥", desc: err.Error(), warn: true, keep: true}, func() {})
+			k.rowOf(settingRow{label: "发布者公钥", desc: err.Error(), warn: true, keep: true}, func() {})
 		} else {
-			k.stateRow("组件发布者公钥", "SHA-256 "+bridgecomponent.FingerprintOf(pub), func() {})
+			k.stateRow("发布者公钥", "SHA-256 "+bridgecomponent.FingerprintOf(pub), func() {})
 		}
 		if a.privateCloud.device.Token == "" {
 			k.rowOf(settingRow{label: "私人云配对", desc: "请先在「私人云与同步」配对设备；配对后才能获取可信组件列表", warn: true, keep: true}, func() {})

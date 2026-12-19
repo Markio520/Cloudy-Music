@@ -505,7 +505,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 	if s.mode == 1 || s.server != nil {
 		k.group("收藏与歌单", func() {
 			if s.device.Token == "" {
-				k.rowOf(settingRow{label: "同步范围", keep: true, desc: "配对并确认绑定后默认开启收藏与歌单自动同步，可随时手动关闭；播放历史、播放进度、播放队列和歌词偏移保持单独选择、默认关闭。只同步歌曲信息和歌单，不上传音频、私人路径、访问密钥或签名播放地址"}, func() {})
+				k.rowOf(settingRow{label: "同步范围", warn: true, keep: true, desc: "配对并确认绑定后默认开启收藏与歌单自动同步，可随时手动关闭；播放历史、播放进度、播放队列和歌词偏移保持单独选择、默认关闭。只同步歌曲信息和歌单，不上传音频、私人路径、访问密钥或签名播放地址"}, func() {})
 				if srv := s.server; srv != nil {
 					button("self", "此电脑", "为当前电脑创建一份独立授权；确认绑定后默认开启收藏与歌单自动同步", "授权本机", func() {
 						run(func(ctx context.Context, n *privateCloudState) error {
