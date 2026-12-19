@@ -2,10 +2,11 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	serverVersion    = "1.1.0"
+	serverVersion    = privatecloud.ServerVersion
 	minClientVersion = "1.0.0"
 	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1"
 )
@@ -87,6 +88,14 @@ func tryFastLocalBackup() {
 	os.Exit(0)
 }
 
+func readAdminHash(r io.Reader) (string, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, 257))
+	if err != nil || len(raw) > 256 || strings.TrimSpace(string(raw)) == "" {
+		return "", errors.New("管理口令为空、过长或读取失败")
+	}
+	return privatecloud.HashAdminPassword(string(raw)), nil
+}
+
 func main() {
 	tryFastLocalBackup()
 	dir := flag.String("dir", "", "专用数据目录")
@@ -105,7 +114,10 @@ func main() {
 	revoke := flag.String("revoke", "", "撤销设备指纹后退出")
 	stopRunning := flag.Bool("stop", false, "优雅停止正在运行的本机实例后退出")
 	enableLog := flag.Bool("log", true, "记录脱敏轮转日志到数据目录 logs/")
-	adminListen := flag.String("admin-listen", "", "可选本机管理页监听地址（默认关闭，仅限 127.0.0.1）")
+	adminListen := flag.String("admin-listen", "", "管理页监听地址（默认关闭，非回环需证书和私钥）")
+	adminCert := flag.String("admin-cert", "", "管理页 HTTPS 证书链 PEM 文件")
+	adminKey := flag.String("admin-key", "", "管理页 HTTPS 私钥 PEM 文件")
+	adminStdin := flag.Bool("admin-password-stdin", false, "从标准输入读取管理口令直到 EOF，最多 256 字节，不去掉换行")
 	adminPassHash := flag.String("admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
 	memLimitMB := flag.Int("mem-limit", 10, "Go 运行时软内存上限 (MiB)")
 	showVersion := flag.Bool("version", false, "显示版本与协议兼容范围后退出")
@@ -211,18 +223,30 @@ func main() {
 	}
 
 	passHash := strings.TrimSpace(*adminPassHash)
-	if *adminListen != "" && passHash == "" {
-		secret := privatecloud.ID()
-		secretFile := filepath.Join(*dir, "admin-secret.txt")
-		if err := os.MkdirAll(*dir, 0700); err != nil {
-			log.Fatal(err)
+	var adminTLS *tls.Config
+	var generated string
+	if *adminListen != "" {
+		if *adminCert != "" || *adminKey != "" {
+			pair, err := tls.LoadX509KeyPair(*adminCert, *adminKey)
+			if err != nil {
+				log.Fatal("管理页 HTTPS 证书或私钥加载失败")
+			}
+			adminTLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 		}
-		if err := os.WriteFile(secretFile, []byte(secret+"\n"), 0600); err != nil {
-			log.Fatal(err)
+		if *adminStdin {
+			if passHash != "" {
+				log.Fatal("请只指定一种管理口令来源")
+			}
+			var err error
+			passHash, err = readAdminHash(os.Stdin)
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
-		sum := sha256.Sum256([]byte(secret))
-		passHash = hex.EncodeToString(sum[:])
-		fmt.Println("管理页一次性口令已写入", secretFile)
+		if passHash == "" {
+			generated = privatecloud.ID()
+			passHash = privatecloud.HashAdminPassword(generated)
+		}
 	}
 
 	srv, err := privatecloud.StartWithOptions(privatecloud.Options{
@@ -233,6 +257,7 @@ func main() {
 		BackupKeep:         *backupKeep,
 		BackupInterval:     *backupInterval,
 		AdminAddr:          *adminListen,
+		AdminTLS:           adminTLS,
 		AdminPasswordHash:  passHash,
 		EnableLogs:         *enableLog,
 		EnableLocalControl: !oneShot,
@@ -241,6 +266,15 @@ func main() {
 		log.Fatal(err)
 	}
 	defer srv.Close()
+	if generated != "" {
+		secretFile := filepath.Join(*dir, "admin-secret.txt")
+		if err := os.WriteFile(secretFile, []byte(generated+"\n"), 0600); err != nil {
+			srv.Close()
+			log.Fatal("无法保存本次启动的管理口令")
+		}
+		defer os.Remove(secretFile)
+		fmt.Println("本次启动的管理口令已写入", secretFile)
+	}
 
 	switch {
 	case *backup:
