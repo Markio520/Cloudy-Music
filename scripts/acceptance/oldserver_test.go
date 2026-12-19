@@ -23,7 +23,7 @@ func TestPackagedNewClientOldServer(t *testing.T) {
 		t.Skip("set CLOUDY_MUSIC_TEST_EXE, CLOUDY_OLD_CLOUDYD_EXE and CLOUDY_TEST_PACK")
 	}
 	dir := t.TempDir()
-	cmd, invite := startCloudyd(t, oldServer, dir)
+	cmd, invite := startCloudyd(t, oldServer, dir, freePort(t))
 	defer stopCloudyd(cmd)
 	packBytes, err := os.ReadFile(packFile)
 	if err != nil {

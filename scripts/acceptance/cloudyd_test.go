@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,9 +19,20 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
-func startCloudyd(t *testing.T, exe, dir string) (*exec.Cmd, string) {
+func freePort(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command(exe, "-dir", dir, "-invite", "-listen", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func startCloudyd(t *testing.T, exe, dir, addr string) (*exec.Cmd, string) {
+	t.Helper()
+	cmd := exec.Command(exe, "-dir", dir, "-invite", "-listen", addr)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +52,35 @@ func startCloudyd(t *testing.T, exe, dir string) (*exec.Cmd, string) {
 	return cmd, strings.TrimSpace(string(raw))
 }
 
+// startCloudydWait starts the server on a fixed address and waits until it
+// answers, for a restart where the device already knows that address.
+func startCloudydWait(t *testing.T, exe, dir, addr string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(exe, "-dir", dir, "-listen", addr)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return cmd
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	t.Fatalf("cloudyd did not listen on %s", addr)
+	return nil
+}
+
 func stopCloudyd(cmd *exec.Cmd) {
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
@@ -56,7 +97,8 @@ func TestCloudydBackupRestoreAndOldProtocol(t *testing.T) {
 		t.Skip("set CLOUDYD_EXE to the built cloudyd.exe")
 	}
 	dir := t.TempDir()
-	cmd, invite := startCloudyd(t, exe, dir)
+	addr := freePort(t)
+	cmd, invite := startCloudyd(t, exe, dir, addr)
 	ctx := context.Background()
 	dev, err := cloud.Pair(ctx, invite)
 	if err != nil {
@@ -130,22 +172,13 @@ func TestCloudydBackupRestoreAndOldProtocol(t *testing.T) {
 	runCLI("-restore", backups[len(backups)-1])
 	runCLI("-restore", backups[len(backups)-1], "-confirm")
 
-	// Restart: the device is still authorized and its change is still there.
-	cmd2 := exec.Command(exe, "-dir", dir, "-listen", "127.0.0.1:0")
-	stdout, err := cmd2.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd2.Start(); err != nil {
-		t.Fatal(err)
-	}
+	// Restart on the same address: the device is still authorized and its
+	// change is still there.
+	cmd2 := startCloudydWait(t, exe, dir, addr)
 	defer stopCloudyd(cmd2)
-	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
 	out, err = dev.Exchange(ctx, cloud.Batch{After: 0})
 	if err != nil || len(out.Changes) != 1 || out.Changes[0].Song.Key != "old-client-1" {
 		t.Fatalf("after restore the device or its changes are gone: %v %+v", err, out)
 	}
+	t.Log("rebuilt cloudyd: old client protocol, package endpoints, package-info, backup/verify/restore, device and changes survived the restore")
 }
