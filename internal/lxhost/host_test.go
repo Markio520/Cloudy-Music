@@ -17,6 +17,9 @@ import (
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "--cloudy-lx-worker" {
+		if !WorkerRestricted() {
+			os.Exit(2)
+		}
 		in := bufio.NewReader(os.Stdin)
 		var err error
 		if b, _ := in.Peek(1); len(b) > 0 && b[0] == '!' {

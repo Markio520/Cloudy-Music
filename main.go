@@ -6,12 +6,13 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/app"
 	"github.com/Markio520/Cloudy-Music/internal/automix"
+	"github.com/Markio520/Cloudy-Music/internal/lxhost"
 	"github.com/Markio520/Cloudy-Music/internal/lxworker"
 )
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--cloudy-lx-worker" {
-		if lxworker.Run(os.Stdin, os.Stdout) != nil {
+		if !lxhost.WorkerRestricted() || lxworker.Run(os.Stdin, os.Stdout) != nil {
 			os.Exit(1)
 		}
 		return

@@ -17,3 +17,5 @@ func startWorker(context.Context) (*workerProcess, error) {
 	return nil, errors.New("当前系统不支持隔离运行 LX 脚本")
 }
 func (*workerProcess) Close() error { return nil }
+
+func WorkerRestricted() bool { return false }

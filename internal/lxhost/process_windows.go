@@ -180,3 +180,15 @@ func (p *workerProcess) launch(ctx context.Context) error {
 	windows.CloseHandle(proc.Thread)
 	return ctx.Err()
 }
+
+// WorkerRestricted is checked before the application consumes any script
+// bytes. Calling the helper switch alone must never run an unrestricted VM.
+func WorkerRestricted() bool {
+	var lim windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&lim)), uint32(unsafe.Sizeof(lim)), nil) != nil {
+		return false
+	}
+	const required = windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | windows.JOB_OBJECT_LIMIT_PROCESS_TIME | windows.JOB_OBJECT_LIMIT_JOB_MEMORY | windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY | windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	b := lim.BasicLimitInformation
+	return b.LimitFlags&required == required && b.ActiveProcessLimit == 1 && b.PerProcessUserTimeLimit > 0 && b.PerProcessUserTimeLimit <= int64(workerCPU/(100*time.Nanosecond)) && lim.JobMemoryLimit > 0 && lim.JobMemoryLimit <= workerMemory && lim.ProcessMemoryLimit > 0 && lim.ProcessMemoryLimit <= workerMemory
+}

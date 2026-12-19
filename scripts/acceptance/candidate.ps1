@@ -36,7 +36,9 @@ $env:CLOUDYD_EXE="$work/独立服务/cloudyd.exe"
 $env:CLOUDY_SERVER_TEST_DAEMON=$env:CLOUDYD_EXE
 $env:CLOUDY_MUSIC_TEST_SERVER=$env:CLOUDYD_EXE
 $env:CLOUDY_MUSIC_TEST_EXE="$work/便携/Cloudy Music.exe"
-go test ./scripts/acceptance ./cmd/cloudyd ./internal/serverui -run '^Test(CloudydBackupRestoreAndOldProtocol|Packaged|HeadlessBinary|ManagerLifecycle)$' -count=1 -v -timeout 4m
+$env:CLOUDY_TEST_LX_PLAYER=$env:CLOUDY_MUSIC_TEST_EXE
+go test ./scripts/acceptance ./cmd/cloudyd ./internal/serverui -run '^Test(CloudydBackupRestoreAndOldProtocol|Packaged|PackagedLX|PackagedFourProfiles|HeadlessBinary|ManagerLifecycle|AdminBinary)$' -count=1 -v -timeout 4m
 $env:CLOUDY_MUSIC_TEST_EXE="$work/安装内容/Cloudy Music.exe"
 go test ./scripts/acceptance -run '^TestPackaged$' -count=1 -v -timeout 3m
+New-Item -ItemType Directory -Force -Path "$root/Performance" | Out-Null
 go run ./scripts/server/measure -bin "$work/独立服务" -out "$root/Performance/server.json"
