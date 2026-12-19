@@ -49,10 +49,9 @@ func TestPackaged(t *testing.T) {
 	dir := filepath.Join(profile, "app")
 	check(os.MkdirAll(dir, 0700))
 	check(os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"motion":"off","volume":0}`), 0600))
-	wav, err := filepath.Abs("../../build/acceptance/local.wav")
-	check(err)
-	audio, err := os.ReadFile(wav)
-	check(err)
+	wav := filepath.Join(profile, "local.wav")
+	audio := silentWAV()
+	check(os.WriteFile(wav, audio, 0600))
 	var hits atomic.Int32
 	library := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)

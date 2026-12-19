@@ -24,14 +24,7 @@ func TestPlayerMemory(t *testing.T) {
 		t.Skip("requires an isolated packaged player")
 	}
 	profile := t.TempDir()
-	// Ten seconds of stereo PCM silence; each path has a distinct track identity.
-	wav := make([]byte, 44+44100*4*10)
-	copy(wav, "RIFF")
-	copy(wav[8:], "WAVEfmt ")
-	copy(wav[36:], "data")
-	for offset, value := range map[int]int{4: len(wav) - 8, 16: 16, 20: 1 | 2<<16, 24: 44100, 28: 176400, 32: 4 | 16<<16, 40: len(wav) - 44} {
-		binary.LittleEndian.PutUint32(wav[offset:], uint32(value))
-	}
+	wav := silentWAV()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/resolve" {
@@ -162,4 +155,17 @@ func TestPlayerMemory(t *testing.T) {
 		}
 		a.quit()
 	}
+}
+
+// All Windows package tests synthesize the same 10 s stereo PCM fixture
+// as live.mjs, even in a clean checkout without a previous desktop run.
+func silentWAV() []byte {
+	wav := make([]byte, 44+44100*4*10)
+	copy(wav, "RIFF")
+	copy(wav[8:], "WAVEfmt ")
+	copy(wav[36:], "data")
+	for offset, value := range map[int]int{4: len(wav) - 8, 16: 16, 20: 1 | 2<<16, 24: 44100, 28: 176400, 32: 4 | 16<<16, 40: len(wav) - 44} {
+		binary.LittleEndian.PutUint32(wav[offset:], uint32(value))
+	}
+	return wav
 }
