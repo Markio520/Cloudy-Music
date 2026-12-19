@@ -152,9 +152,13 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	}
 	panel.Width(min(528, w-40)).TextColor(ink.text).Label(title)
 	a.dialogPane(panel, 26, false)
+	checkingProfile := d.mode == "profile-install" && a.privateCloud.profileCheck != nil
 	canCancel := !s.saving || d.mode == "subscribe" || d.mode == "json-url" || d.mode == "profile-fetch"
 	closeDialog := func() {
 		if canCancel {
+			if checkingProfile {
+				a.privateCloud.profileCheck.cancel()
+			}
 			if s.packs.cancelPreview != nil {
 				s.packs.cancelPreview()
 			}
@@ -208,7 +212,9 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 				}
 			})
 		}
-		if s.saving {
+		if checkingProfile {
+			ui.Text(c, "正在核对云端版本…").Margin(4, 28).FontSize(12.5)
+		} else if s.saving {
 			ui.Text(c, "正在处理…").Margin(4, 28).FontSize(12.5)
 		} else if s.message != "" {
 			ui.Text(c, s.message).Margin(4, 28).FontSize(12.5).TextColor(dangerColor)
@@ -231,7 +237,7 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 				if dangerButton(c.Key("pack-remove"), button, nil, s.saving).Clicked() {
 					a.changePack(func(store sourcepack.Store) error { return store.Uninstall(p.ID) }, "已卸载音源包")
 				}
-			} else if primaryButton(c.Key("pack-"+d.mode), button, nil, a.pal, s.saving).Clicked() {
+			} else if primaryButton(c.Key("pack-"+d.mode), button, nil, a.pal, s.saving || checkingProfile).Clicked() {
 				if d.mode == "profile-fetch" {
 					a.previewProfilePack(d.restore)
 				} else if d.mode == "profile-install" {

@@ -49,6 +49,7 @@ func TestProfileMissingSourceReview(t *testing.T) {
 	a.privateCloud.profile = &saved
 	posts := make(chan func(), 16)
 	a.sources.post = func(fn func()) { posts <- fn }
+	a.privateCloud.postOverride = a.sources.post
 	t.Cleanup(a.sources.packs.stop)
 	dir := t.TempDir()
 	render := func(c *ui.Context) {
@@ -76,12 +77,9 @@ func TestProfileMissingSourceReview(t *testing.T) {
 	check(err)
 	click("核对并补齐…")
 	finish()
-	if !a.sources.failed || a.sources.message != cloud.ErrProfileConflict.Error() {
-		t.Fatal("stale preview accepted", saved.Version, next.Version, a.sources.message)
+	if a.sources.open || a.privateCloud.profileNotice == "" || a.privateCloud.profile.Version != next.Version {
+		t.Fatal("stale preview did not refresh", saved.Version, next.Version)
 	}
-	click("取消")
-	a.privateCloud.profile = &next
-	settle(tt)
 	click("核对并补齐…")
 	finish()
 	if !a.sources.failed || !strings.Contains(a.sources.message, "发布者") {
@@ -104,9 +102,25 @@ func TestProfileMissingSourceReview(t *testing.T) {
 	}
 	click("核对并补齐…")
 	finish()
-	check(os.Remove(path))
+	// An intervening edit after download invalidates the final confirmation.
+	changed := next
+	changed.Preferences = &cloud.Preferences{Appearance: "dark"}
+	latest, err := dev.SaveProfile(t.Context(), changed)
+	check(err)
 	click("备份并安装")
 	finish()
+	if a.sources.open || a.sources.saving || a.privateCloud.profile.Version != latest.Version || a.privateCloud.profileNotice == "" {
+		t.Fatal("stale final confirmation")
+	}
+	if rows, err := a.sources.packStore().List(); err != nil || len(rows) != 0 {
+		t.Fatal("installed a stale profile package")
+	}
+	click("核对并补齐…")
+	finish()
+	check(os.Remove(path))
+	click("备份并安装")
+	finish() // authorize current profile
+	finish() // commit reviewed package
 	rows, err := a.sources.packStore().List()
 	check(err)
 	if len(rows) != 1 || rows[0].Enabled || rows[0].Fingerprint != p.Fingerprint || a.pl.CustomSources.Load() != nil {

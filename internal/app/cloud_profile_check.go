@@ -1,0 +1,79 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"time"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+)
+
+type boundProfileCheck struct {
+	cancel context.CancelFunc
+}
+
+// Refresh only the preview. Any old confirmation or permission dialog
+// belongs to the previous version, even when its source ID still exists.
+func (a *app) showChangedProfile(fresh cloud.Profile, review *profilePackReview) {
+	s := &a.privateCloud
+	s.profile = &fresh
+	a.settingsView.confirming = ""
+	s.profileNotice = fmt.Sprintf("云端配置已变化，已刷新至版本 %d。请核对后重新确认，本机配置未修改。", fresh.Version)
+	if review != nil && a.sources.packs.dialog.restore == review {
+		a.sources.open = false
+	}
+}
+
+// Confirmation is scoped to the exact displayed profile. A read-only request
+// rechecks authorization, but never writes to the server or fetches a new
+// package behind the permission dialog.
+func (a *app) confirmBoundProfile(preview *cloud.Profile, review *profilePackReview, apply func()) {
+	s := &a.privateCloud
+	if s.busy || s.profileCheck != nil || !s.canUpload() || preview == nil || s.profile != preview {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	check := &boundProfileCheck{cancel: cancel}
+	dev, gen, tab := s.device, s.gen, a.settingsView.tab
+	s.profileCheck, s.busy, s.cancel = check, true, cancel
+	s.profileNotice = ""
+	go func() {
+		fresh, err := dev.LoadProfile(ctx)
+		a.cloudPost(func() {
+			defer cancel()
+			if !s.owns(dev, gen) || s.profileCheck != check {
+				return
+			}
+			s.profileCheck, s.busy, s.cancel = nil, false, nil
+			defer a.afterCloudBusy()
+			if errors.Is(err, cloud.ErrUnauthorized) {
+				a.noteCloudError(err)
+				if review != nil && a.sources.packs.dialog.restore == review {
+					a.sources.open = false
+				}
+				return
+			}
+			if s.profile != preview || !s.canUpload() || !a.settingsView.open || tab != a.settingsView.tab {
+				return
+			}
+			if review != nil && (!a.sources.open || a.sources.packs.dialog.restore != review || a.sources.packs.dialog.mode != "profile-install") {
+				return
+			}
+			switch {
+			case ctx.Err() == context.Canceled:
+				s.profileNotice = "已取消核对，本机配置未修改。"
+			case err != nil || ctx.Err() != nil:
+				s.profileNotice = "无法核对云端版本。已保留预览，请检查连接后重新确认。"
+				if review != nil {
+					a.sources.failed, a.sources.message = true, s.profileNotice
+				}
+			case !reflect.DeepEqual(fresh, *preview):
+				a.showChangedProfile(fresh, review)
+			default:
+				apply()
+			}
+		})
+	}()
+}

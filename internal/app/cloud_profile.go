@@ -65,9 +65,20 @@ func restorePreferences(s *settings, dir string, p *cloud.Preferences) error {
 func (a *app) profileSettings(k *settingsKit, dir string) {
 	s := &a.privateCloud
 	k.group("换机恢复", func() {
+		if check := s.profileCheck; check != nil {
+			k.row("正在核对云端版本", "仅检查所选预览是否仍然有效", func() {
+				if k.button("profile-cancel-check", "取消核对", nil, false, false).Clicked() {
+					check.cancel()
+				}
+			})
+		} else if s.profileNotice != "" {
+			k.rowOf(settingRow{label: "恢复提示", desc: s.profileNotice, warn: true}, func() {})
+		}
 		k.row("个人配置", "只在确认后保存所选项目，不上传账号、地址、路径或播放链接", func() {
 			if k.button("profile-fetch", "读取预览", nil, s.busy, false).Clicked() {
 				s.profile = nil
+				s.profileNotice = ""
+				a.settingsView.confirming = ""
 				a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 					p, err := n.device.LoadProfile(ctx)
 					if err == nil {
@@ -80,8 +91,10 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 		if s.profile == nil {
 			return
 		}
-		p := *s.profile
+		preview := s.profile
+		p := *preview
 		save := func(next cloud.Profile) {
+			s.profileNotice = ""
 			a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 				result, err := n.device.SaveProfile(ctx, next)
 				if err == nil {
@@ -105,12 +118,14 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 			}
 			k.row("恢复外观和歌词", fmt.Sprintf("%s · 动效%s。先备份本机偏好，再替换对应项", theme, motion), func() {
 				k.confirm("restore-prefs", "备份并恢复", s.busy, func() {
-					if restorePreferences(&a.settings, dir, prefs) != nil {
-						a.say("cloud", "无法备份或保存偏好，已取消恢复")
-						return
-					}
-					a.changed()
-					a.say("cloud", "已恢复外观和歌词偏好")
+					a.confirmBoundProfile(preview, nil, func() {
+						if restorePreferences(&a.settings, dir, prefs) != nil {
+							a.say("cloud", "无法备份或保存偏好，已取消恢复")
+							return
+						}
+						a.changed()
+						a.say("cloud", "已恢复外观和歌词偏好")
+					})
 				})
 			})
 		}
@@ -125,6 +140,8 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 		k.row("关闭预览", "已保存或恢复的项目会保留", func() {
 			if k.button("close-profile", "关闭", nil, s.busy, false).Clicked() {
 				s.profile = nil
+				s.profileNotice = ""
+				a.settingsView.confirming = ""
 			}
 		})
 	})

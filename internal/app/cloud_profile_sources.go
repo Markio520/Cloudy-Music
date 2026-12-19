@@ -52,8 +52,10 @@ func (a *app) profileSourceRows(k *settingsKit, p *cloud.Profile, blocked bool) 
 	}
 	k.rowOf(settingRow{label: "恢复音源配置", keep: true, desc: fmt.Sprintf("匹配 %d / %d 个包。合并顺序和停用状态，保留本机停用", matched, len(p.Sources))}, func() {
 		k.confirm("restore-layout", "备份并合并", blocked || matched == 0, func() {
-			layout := profileLayout(p)
-			a.changePack(func(store sourcepack.Store) error { return store.RestoreLayout(layout) }, "已合并音源顺序和停用状态")
+			a.confirmBoundProfile(p, nil, func() {
+				layout := profileLayout(p)
+				a.changePack(func(store sourcepack.Store) error { return store.RestoreLayout(layout) }, "已合并音源顺序和停用状态")
+			})
 		})
 	})
 }
@@ -119,7 +121,7 @@ func (a *app) previewProfilePack(review *profilePackReview) {
 				s.failed = true
 				s.message = "未取得有效签名包，请检查共享目录和连接后重试"
 				if errors.Is(err, cloud.ErrProfileConflict) {
-					s.message = err.Error()
+					a.showChangedProfile(remote, review)
 				}
 				if errors.Is(err, cloud.ErrUnauthorized) {
 					s.message = "设备授权已失效，请重新配对"
@@ -141,6 +143,12 @@ func (a *app) confirmProfilePack(review *profilePackReview, p sourcepack.Preview
 		a.sources.message, a.sources.failed = msg, true
 		return
 	}
-	layout := profileLayout(review.profile)
-	a.changePack(func(store sourcepack.Store) error { return store.RestoreMissing(layout, p) }, "音源包已补齐，确认后可在音源管理启用")
+	a.confirmBoundProfile(review.profile, review, func() {
+		if msg := a.profilePackProblem(review, p); msg != "" {
+			a.sources.message, a.sources.failed = msg, true
+			return
+		}
+		layout := profileLayout(review.profile)
+		a.changePack(func(store sourcepack.Store) error { return store.RestoreMissing(layout, p) }, "音源包已补齐，确认后可在音源管理启用")
+	})
 }

@@ -30,6 +30,8 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	profileCheck                 *boundProfileCheck
+	profileNotice                string
 	restore                      *firstRestore
 	account                      accountForm
 	own                          ownDeviceState
@@ -199,6 +201,8 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 }
 
 func (s *privateCloudState) cancelPending() {
+	s.profileCheck = nil
+	s.profileNotice = ""
 	s.gen++
 	if s.cancel != nil {
 		s.cancel()
