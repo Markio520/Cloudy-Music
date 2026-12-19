@@ -374,6 +374,15 @@ func (a *app) automationSongs(req automationRequest) ([]model.Track, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	// The socket can accept requests before the first source snapshot is
+	// published. Only the automation worker waits, within the lookup budget.
+	if ready := a.sources.initialReady; ready != nil {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if id > 0 {
 		if t, ok := a.pl.CustomSources.Load().Recent(id); ok {
 			return catalogSongs([]customsource.Track{t}), nil
