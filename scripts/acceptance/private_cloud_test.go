@@ -30,6 +30,14 @@ type packagedTrack struct {
 // packagedPCResponse is one line of the packaged app's automation protocol,
 // including the Extra payload of the private-cloud and bridge commands.
 type packagedPCResponse struct {
+	UI *struct {
+		Background bool
+		Nodes      []struct {
+			ID, Label           string
+			Offscreen, Disabled bool
+		}
+	} `json:"ui"`
+	PNG   []byte `json:"png"`
 	Error string `json:"error"`
 	App   *struct {
 		Isolated bool   `json:"isolated"`

@@ -112,10 +112,11 @@ func (s *sourceSettings) importCandidates(specs []customsource.SourceConfig) []c
 	var valid []customsource.SourceConfig
 	names, urls := map[string]bool{}, map[string]bool{}
 	for _, d := range s.config.Sources {
-		names[strings.ToLower(d.Name)], urls[d.Endpoint] = true, true
+		names[strings.ToLower(strings.TrimSpace(d.Name))], urls[d.Endpoint] = true, true
 	}
 
 	for _, d := range specs {
+		d.Name = strings.TrimSpace(d.Name)
 		name := strings.ToLower(d.Name)
 		if isScriptSource(d) || s.packs.conflict(d, "") || names[name] || urls[d.Endpoint] || customsource.ValidateSource(d) != nil || len([]rune(d.Name)) > 48 {
 			continue
@@ -127,8 +128,6 @@ func (s *sourceSettings) importCandidates(specs []customsource.SourceConfig) []c
 	return valid
 }
 
-func (a *app) importSources() { a.previewJSON("", "") }
-
 // Imports from the chooser, a dropped file and a direct link share one
 // review path. Confirmation never reads the file or URL a second time.
 func (a *app) previewJSON(path, address string) {
@@ -138,8 +137,9 @@ func (a *app) previewJSON(path, address string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.packs.cancelPreview = cancel
+	s.importing = true
 	s.saving = true
-	win, post := a.win, s.post
+	post := s.post
 	remote := s.open && s.packs.dialog.mode == "json-url"
 	go func() {
 		var specs []customsource.SourceConfig
@@ -151,13 +151,6 @@ func (a *app) previewJSON(path, address string) {
 				specs, err = parseImportedSources(data)
 			}
 		} else {
-			if path == "" {
-				var paths []string
-				paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源", Filters: sourceFilters})
-				if err == nil && len(paths) > 0 {
-					path = paths[0]
-				}
-			}
 			if path != "" {
 				specs, err = readImportedSources(path)
 			}
@@ -165,8 +158,9 @@ func (a *app) previewJSON(path, address string) {
 		post(func() {
 			s.saving = false
 			s.packs.cancelPreview = nil
+			s.importing = false
 			defer cancel()
-			if ctx.Err() != nil || !a.settingsView.open || remote && !s.open || !remote && path == "" && err == nil {
+			if ctx.Err() != nil || !a.settingsView.open || a.settingsView.tab != settingsAccount || remote && !s.open || !remote && path == "" && err == nil {
 				return
 			}
 			valid := s.importCandidates(specs)

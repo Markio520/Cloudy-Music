@@ -174,12 +174,12 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 	})
 	a.bridgeRows(k)
 	k.group("配置与诊断", func() {
-		k.row("导入音源", "可拖入 JSON 文件，确认后默认停用", func() {
-			if k.button("sources-link", "从链接…", nil, s.saving, false).Clicked() {
+		k.row("导入音源", "支持兼容文件和链接，确认后默认停用", func() {
+			if k.button("sources-link", "JSON 链接…", nil, s.saving, false).Clicked() {
 				s.openPack("json-url", sourcepack.Preview{})
 			}
 			if k.button("sources-import", "导入…", nil, s.saving, false).Clicked() {
-				a.importSources()
+				a.openImportChoice()
 			}
 		})
 		k.row("导出音源", "不导出脚本和音源包，文件可能包含私人访问密钥", func() {
@@ -222,6 +222,8 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 	state, action := "已启用", "停用"
 	if !source.Enabled {
 		state, action = "已停用", "启用"
+	} else if !s.config.Enabled {
+		state = "已暂停 · 总开关关闭"
 	}
 	if result := s.status[i]; result != "" {
 		state = result + " · " + state
@@ -310,24 +312,50 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 			case "下移":
 				cfg.Sources[i+1], cfg.Sources[i] = cfg.Sources[i], cfg.Sources[i+1]
 			default:
-				cfg.Sources[i].Enabled = !source.Enabled
-				if !source.Enabled && !hasEnabledSource(s.config) {
-					cfg.Enabled = true
-				}
+				a.setSourceEnabled(i, !source.Enabled)
+				return
 			}
 			a.saveSources(cfg)
 		})
+		on := source.Enabled
+		if settingSwitch(k.context().Key(fmt.Sprintf("source-on-%d", i)), &on).Label(fmt.Sprintf("音源开关 %d. %s", i+1, source.Name)).Disabled(s.saving).Changed() {
+			a.setSourceEnabled(i, on)
+		}
 	})
+}
+
+func (a *app) setSourceEnabled(i int, on bool) {
+	s := &a.sources
+	if s.saving || i < 0 || i >= len(s.config.Sources) || s.config.Sources[i].Enabled == on {
+		return
+	}
+	cfg := s.copyConfig()
+	cfg.Sources[i].Enabled = on
+	// Never wake other sources the user paused with the group switch.
+	if on && !hasEnabledSource(s.config) {
+		cfg.Enabled = true
+	}
+	a.saveSources(cfg)
 }
 
 func (a *app) sourceDialog(c *ui.Context) {
 	s := &a.sources
+	if s.importing && (!a.settingsView.open || a.settingsView.tab != settingsAccount) {
+		if s.packs.cancelPreview != nil {
+			s.packs.cancelPreview()
+		}
+		s.open = false
+	}
 	if !a.settingsView.open {
 		s.open = false
 	}
 	ink := a.inkOn(false)
 	w, h := c.Size()
 	a.dialog(c, "source-edit", 0.3, &s.open, func(panel ui.Element) {
+		if s.packs.dialog.mode == importChoice {
+			a.sourceImportPanel(c, panel, ink, w, h)
+			return
+		}
 		if strings.HasPrefix(s.packs.dialog.mode, "lx-") {
 			a.lxPanel(c, panel, ink, w, h)
 			return

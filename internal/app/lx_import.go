@@ -158,6 +158,7 @@ func (a *app) previewLX(path string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	s.saving = true
 	s.packs.cancelPreview = cancel
+	s.importing = true
 	win, post := a.win, s.post
 	go func() {
 		var review *lxImport
@@ -184,7 +185,8 @@ func (a *app) previewLX(path string) {
 			defer cancel()
 			s.saving = false
 			s.packs.cancelPreview = nil
-			if !a.settingsView.open || ctx.Err() == context.Canceled || remote && !s.open {
+			s.importing = false
+			if !a.settingsView.open || a.settingsView.tab != settingsAccount || ctx.Err() == context.Canceled || remote && !s.open {
 				return
 			}
 			if err != nil {

@@ -137,6 +137,7 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.packs.cancelPreview = cancel
+	s.importing = true
 	s.saving = true
 	win, post := a.win, s.post
 	go func() {
@@ -158,8 +159,9 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 		post(func() {
 			s.saving = false
 			s.packs.cancelPreview = nil
+			s.importing = false
 			defer cancel()
-			if ctx.Err() != nil || cancelled || !a.settingsView.open || (!local && expectedID == "" && !s.open) {
+			if ctx.Err() != nil || cancelled || !a.settingsView.open || a.settingsView.tab != settingsAccount || (!local && expectedID == "" && !s.open) {
 				return
 			}
 			msg := ""

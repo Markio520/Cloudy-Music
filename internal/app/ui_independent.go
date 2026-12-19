@@ -296,8 +296,19 @@ func (a *app) emptyCatalog(c *ui.Context) {
 	} else if active {
 		title, body = "曲库里还没有歌曲", "试试搜索歌名，或在音源管理中检查服务地址。"
 	}
-	welcome := !active && !a.settings.SkippedWelcome && !a.sources.loading && req.cancel == nil && !req.failed && len(a.settings.LocalFolders) == 0 && a.privateCloud.device.Token == ""
+	configured := len(a.sources.config.Sources) > 0 || len(a.sources.packs.entries) > 0
+	needsRepair := a.sources.invalid || a.sources.packs.invalid
+	welcome := !active && !configured && !needsRepair && !a.settings.SkippedWelcome && !a.sources.loading && req.cancel == nil && !req.failed && len(a.settings.LocalFolders) == 0 && a.privateCloud.device.Token == ""
 	sourceLabel := "管理音源"
+	if !active && !a.sources.loading && !a.sources.saving {
+		switch {
+		case needsRepair:
+			title, body = "音源配置暂时无法读取", "原文件已保留。请在音源管理中检查配置后重新读取。"
+		case configured:
+			title, body = "已有音源，尚未启用", "请在音源管理中核对来源，选择要使用的音源并启用。"
+			sourceLabel = "查看已导入的音源"
+		}
+	}
 	if welcome {
 		title, body = "欢迎使用 Cloudy Music", "选择音乐来源，或连接私人云恢复收藏和歌单。你也可以稍后在设置中完成。"
 		sourceLabel = "导入音源"
@@ -310,6 +321,14 @@ func (a *app) emptyCatalog(c *ui.Context) {
 			b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, p.accent, p.onAccent)
 			if b.Clicked() {
 				a.manageSources(b)
+				if welcome {
+					// The first import should reveal its switch. Leave an existing
+					// user's collapsed list alone when editing settings directly.
+					a.sources.listOpen = true
+					a.openImportChoice()
+				} else if configured && !active {
+					a.sources.listOpen = true
+				}
 			}
 			if pillButton(c.Key("folders"), iconFolder, "添加文件夹", p.hover.Over(p.bg), p.text).Clicked() {
 				a.pickLibraryFolder()

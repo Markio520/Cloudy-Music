@@ -22,6 +22,7 @@ import (
 // The editor owns a draft. Playback sees only a validated snapshot after its
 // file has been replaced successfully. No changes leak out on Cancel.
 type sourceSettings struct {
+	importing                bool            // file or link preview scoped to the sources page
 	initialReady             <-chan struct{} // assigned once before the automation listener starts
 	lx                       lxUpdateState
 	packs                    packSettings
