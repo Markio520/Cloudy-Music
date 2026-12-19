@@ -86,6 +86,12 @@ func (s *privateCloudState) canUpload() bool {
 	return s.device.Token != "" && s.device.Library != "" && !s.pendingBind && !s.libraryMismatch && !s.revoked
 }
 
+// The same library can be paired again with a different token. A disconnect
+// also invalidates requests if the same credential is loaded again.
+func (s *privateCloudState) owns(device cloud.Device, gen int) bool {
+	return gen == s.gen && device == s.device
+}
+
 // stopAutoTimers cancels the debounce, poll and retry timers and drops any
 // queued upload: nothing automatic is left to run for this device.
 func (s *privateCloudState) stopAutoTimers() {
@@ -108,6 +114,12 @@ func (a *app) markCloudRevoked() {
 	s := &a.privateCloud
 	s.revoked = true
 	s.stopAutoTimers()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.extrasCancel != nil {
+		s.extrasCancel()
+	}
 	if lib := s.device.Library; lib != "" && !slices.Contains(a.settings.CloudRevokedLibraries, lib) {
 		a.settings.CloudRevokedLibraries = append(a.settings.CloudRevokedLibraries, lib)
 		a.settings.save()
@@ -128,7 +140,8 @@ func (a *app) clearCloudRevoked(library string) {
 // noteCloudError records a refused authorization seen by any cloud call so no
 // automatic upload, poll or queued task goes out for that device again.
 func (a *app) noteCloudError(err error) {
-	if err != nil && errors.Is(err, cloud.ErrUnauthorized) {
+	if a.privateCloud.device.Token != "" && errors.Is(err, cloud.ErrUnauthorized) {
+		a.privateCloud.lastError = err.Error()
 		a.markCloudRevoked()
 	}
 }
@@ -157,13 +170,14 @@ func (a *app) afterCloudBusy() {
 // flags other code set meanwhile (queued upload, timers, last success). It
 // reports whether the job switched to a different device authorization.
 func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
-	switched = next.device.Token != s.device.Token
+	switched = next.device != s.device
 	s.server, s.device, s.invite, s.code = next.server, next.device, next.invite, next.code
 	s.devices, s.packages, s.packageInfos, s.packagesLegacy = next.devices, next.packages, next.packageInfos, next.packagesLegacy
 	s.summary, s.pendingBind = next.summary, next.pendingBind
 	if switched {
-		// A new pairing is a new authorization.
-		s.revoked = false
+		s.cancelPending()
+		s.resetExtrasState()
+		s.revoked = next.revoked
 	}
 	return switched
 }
@@ -363,14 +377,14 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	s.cancel = cancel
-	gen := s.gen
+	device, gen := s.device, s.gen
 	next := *s
 	s.busy = true
 	go func() {
 		err := job(ctx, &next)
 		cancel()
 		a.cloudPost(func() {
-			if gen != a.privateCloud.gen {
+			if !s.owns(device, gen) {
 				return
 			}
 			s.busy = false
@@ -382,13 +396,43 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
 				a.afterCloudBusy()
 				return
 			}
-			next.lastError = ""
-			if s.applyJob(next) {
-				a.clearCloudRevoked(s.device.Library)
+			if s.applyJob(next) && s.revoked {
+				s.lastError = cloud.ErrUnauthorized.Error()
+				a.markCloudRevoked()
 			}
 			a.afterCloudBusy()
 		})
 	}()
+}
+
+// Reading a protected file is not a new pairing. Keep known denials even
+// offline, and record a first explicit refusal during preview.
+func (a *app) loadCloudDevice(dir string) {
+	bound := slices.Clone(a.settings.CloudBoundLibraries)
+	revoked := slices.Clone(a.settings.CloudRevokedLibraries)
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+		d, ok, err := loadProtectedDevice(dir)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("未找到已保存的设备凭据")
+		}
+		n.device = d
+		n.revoked = slices.Contains(revoked, d.Library)
+		confirmed := slices.Contains(bound, d.Library)
+		if !confirmed {
+			if live, err := inspectLocalBackup(filepath.Join(dir, "library.sqlite")); err == nil && live.Library != "" && live.Library == d.Library {
+				confirmed = true
+			}
+		}
+		n.pendingBind = !confirmed
+		if !n.revoked {
+			n.summary, err = previewCloudCtx(ctx, d)
+			n.revoked = errors.Is(err, cloud.ErrUnauthorized)
+		}
+		return nil
+	})
 }
 
 func (a *app) cloudSettings(k *settingsKit) {
@@ -632,28 +676,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 					})
 				}
 				button("load", "已有授权", "从 Windows 系统凭据保护读取上次配对的设备凭据（支持旧文件迁移）", "读取授权", func() {
-					boundLibs := slices.Clone(a.settings.CloudBoundLibraries)
-					run(func(ctx context.Context, n *privateCloudState) error {
-						d, ok, err := loadProtectedDevice(dir)
-						if err != nil {
-							return err
-						}
-						if !ok {
-							return errors.New("未找到已保存的设备凭据")
-						}
-						n.device = d
-						confirmed := slices.Contains(boundLibs, d.Library)
-						if !confirmed {
-							if live, lErr := inspectLocalBackup(filepath.Join(dir, "library.sqlite")); lErr == nil && live.Library != "" && live.Library == d.Library {
-								confirmed = true
-							}
-						}
-						n.pendingBind = !confirmed
-						if summary, pErr := previewCloudCtx(ctx, d); pErr == nil {
-							n.summary = summary
-						}
-						return nil
-					})
+					a.loadCloudDevice(dir)
 				})
 				return
 			}
@@ -813,8 +836,14 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 	go func() {
 		_, err := backupLibrary(dir)
 		a.cloudPost(func() {
-			if gen != a.privateCloud.gen {
+			if !s.owns(dev, gen) {
 				cancel()
+				return
+			}
+			if ctx.Err() != nil {
+				s.cancel = nil
+				s.busy = false
+				a.afterCloudBusy()
 				return
 			}
 			if err != nil {
@@ -951,7 +980,7 @@ func (a *app) downloadCloudPackage(id string) {
 	go func() {
 		p, err := device.Package(context.Background(), id)
 		a.cloudPost(func() {
-			if gen != a.privateCloud.gen {
+			if !s.owns(device, gen) {
 				return
 			}
 			s.busy = false
@@ -1067,12 +1096,8 @@ var (
 	autoSyncLongRetryInterval = 15 * time.Minute
 )
 
-func (a *app) scheduleAutoSyncRetry(syncErr error) {
+func (a *app) scheduleAutoSyncRetry() {
 	s := &a.privateCloud
-	if errors.Is(syncErr, cloud.ErrUnauthorized) {
-		a.markCloudRevoked()
-		return
-	}
 	if !a.settings.CloudAutoSync || !s.canUpload() {
 		return
 	}
@@ -1281,17 +1306,12 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	go func() {
 		defer cancel()
 		res, err := exchangeCloudExtrasSince(ctx, dev, after, items, cursors)
-		if err != nil {
-			// A refused authorization stops every automatic path for this
-			// device, extras included.
-			a.cloudPost(func() { a.noteCloudError(err) })
-			return
-		}
-		if !res.Supported {
-			return
-		}
 		a.cloudPost(func() {
-			if gen != a.privateCloud.gen || reqSeq != a.privateCloud.extrasReqSeq || !a.privateCloud.canUpload() || a.privateCloud.device.Library != dev.Library {
+			if !s.owns(dev, gen) || reqSeq != s.extrasReqSeq || !s.canUpload() {
+				return
+			}
+			if err != nil || !res.Supported {
+				a.noteCloudError(err)
 				return
 			}
 			if a.privateCloud.extraSyncedHash == nil {
@@ -1567,6 +1587,10 @@ func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
 	if err != nil {
 		return err
 	}
+	summary, err := previewCloudCtx(ctx, d)
+	if errors.Is(err, cloud.ErrUnauthorized) {
+		return err
+	}
 	if err := saveProtectedDevice(dir, d); err != nil {
 		return err
 	}
@@ -1575,8 +1599,6 @@ func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
 	// A new pairing is a new authorization: the old device's revocation no
 	// longer applies once the bind is confirmed.
 	s.revoked = false
-	if summary, err := previewCloudCtx(ctx, d); err == nil {
-		s.summary = summary
-	}
+	s.summary = summary
 	return nil
 }

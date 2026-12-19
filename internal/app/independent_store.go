@@ -527,7 +527,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
 		}
-		deliver(c, lists, nil)
+		deliver(c, lists, res.out.authErr)
 	}
 
 	startAsyncSync := func(c libraryCommand) {

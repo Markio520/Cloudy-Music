@@ -36,6 +36,8 @@ func (a *app) automationCloudAction(req automationRequest) error {
 		if err := a.privateCloud.pair(ctx, dir, invite); err != nil {
 			return err
 		}
+		a.privateCloud.cancelPending()
+		a.privateCloud.resetExtrasState()
 		a.privateCloud.mode = 1
 		a.autoExtra = a.cloudAutomationState()
 		return nil
@@ -247,6 +249,7 @@ func (a *app) automationPackagesList() error {
 	if errors.Is(err, cloud.ErrUnsupported) {
 		ids, legacyErr := device.Packages(ctx)
 		if legacyErr != nil {
+			a.noteCloudError(legacyErr)
 			return legacyErr
 		}
 		a.privateCloud.packageInfos = nil
@@ -256,6 +259,7 @@ func (a *app) automationPackagesList() error {
 		return nil
 	}
 	if err != nil {
+		a.noteCloudError(err)
 		return err
 	}
 	a.privateCloud.packageInfos = infos
@@ -292,6 +296,7 @@ func (a *app) automationPackageInstall(req automationRequest) error {
 	defer cancel()
 	p, err := device.Package(ctx, id)
 	if err != nil {
+		a.noteCloudError(err)
 		return err
 	}
 	if msg := a.sources.packProblem(p); msg != "" {
@@ -316,6 +321,7 @@ func (a *app) automationBridgeList() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	raws, err := device.BridgeManifests(ctx)
+	a.noteCloudError(err)
 	if errors.Is(err, cloud.ErrUnsupported) {
 		return errors.New("服务器版本过旧，不支持可信组件分发")
 	}
@@ -389,6 +395,7 @@ func (a *app) automationBridgeInstall(req automationRequest) error {
 	defer cancel()
 	tmp, err := a.downloadBridgeComponent(ctx, a.privateCloud.device, verified, components)
 	if err != nil {
+		a.noteCloudError(err)
 		return err
 	}
 	if err := a.installBridgeComponent(verified, tmp, finalPath); err != nil {

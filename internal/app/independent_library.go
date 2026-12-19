@@ -40,17 +40,30 @@ func (a *app) startLibrary(path string, post func(func())) {
 	l.commands <- libraryCommand{kind: "load"}
 	go runLibrary(path, l.commands, l.done, func(c libraryCommand, lists []model.Playlist, err error) {
 		post(func() {
-			a.privateCloud.pendingOps = c.pendingOut
-			a.privateCloud.conflictCopies = c.conflictsOut
-			if c.kind == "sync" || c.kind == "switch_library" {
-				if c.cloudGen != 0 && c.cloudGen != a.privateCloud.gen {
-					return
-				}
+			syncing := c.kind == "sync" || c.kind == "switch_library"
+			s := &a.privateCloud
+			if syncing && (c.cloudGen != s.gen || (s.device.Token != "" && c.device != s.device)) {
+				return
+			}
+			s.pendingOps = c.pendingOut
+			s.conflictCopies = c.conflictsOut
+			if syncing {
 				// A pending bind becomes a confirmed library binding on the
 				// first successful sync; a switch binds a new cloud library.
 				firstBind := a.privateCloud.pendingBind || c.kind == "switch_library"
 				a.privateCloud.busy = false
 				a.privateCloud.cancel = nil
+				// A denial can arrive from the bridge while a sync is in flight,
+				// or from manifest exchange after the main transaction committed.
+				a.noteCloudError(err)
+				if s.revoked {
+					if lists != nil {
+						a.library.lists = nil
+						c.kind = "load"
+						a.applyLibraryWrite(c, lists)
+					}
+					return
+				}
 				if err != nil {
 					var blocked *syncBlockedError
 					if errors.As(err, &blocked) {
@@ -73,8 +86,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.privateCloud.lastError = err.Error()
 					a.privateCloud.libraryMismatch = strings.Contains(err.Error(), "本地曲库与云端不匹配")
 					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
-					a.noteCloudError(err)
-					a.scheduleAutoSyncRetry(err)
+					a.scheduleAutoSyncRetry()
 					return
 				}
 				if c.kind == "switch_library" {

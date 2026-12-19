@@ -384,6 +384,7 @@ func playlistImportSyncClearNotice(db *sql.DB) {
 // playlistImportSyncOutcome 是“只跑网络”的导入清单交换结果。DB 不在这一层
 // 碰：写入协程只做快照与提交，网络在它之外完成，慢网不会挡住本地写库。
 type playlistImportSyncOutcome struct {
+	authErr error
 	// remote 是按 replica 过滤后的远端清单（可直接应用）。
 	remote cloud.PlaylistImportExtra
 	// notice 是要写进 playlist_import_sync_state 的可读提示（空=清除）。
@@ -416,6 +417,10 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 	defer cancel()
 	out.attempted = true
 	batch, supported, err := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: 0})
+	if errors.Is(err, cloud.ErrUnauthorized) {
+		out.authErr = err
+		return out
+	}
 	if err != nil || !supported {
 		if len(local.Lists) > 0 {
 			out.notice = playlistImportSyncNoticeUnsupported
@@ -439,6 +444,10 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 			batch2, ok2, err2 := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: batch.After, Items: []cloud.ExtraItem{{
 				Kind: playlistImportExtraKind, UpdatedAt: merged.UpdatedAt, Payload: payload,
 			}}})
+			if errors.Is(err2, cloud.ErrUnauthorized) {
+				out.authErr = err2
+				return out
+			}
 			if err2 == nil && ok2 {
 				if r := playlistImportExtraFromItems(batch2.Items); r != nil {
 					remote = playlistImportExtraForReplica(*r, plan.r)
@@ -462,7 +471,7 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 
 // playlistImportSyncCommit 在写入协程里落地：先写/清提示，再应用远端清单。
 func playlistImportSyncCommit(db *sql.DB, plan *syncPlan, out playlistImportSyncOutcome, lists []model.Playlist) ([]model.Playlist, bool) {
-	if plan == nil || plan.r == nil || !out.attempted {
+	if plan == nil || plan.r == nil || !out.attempted || out.authErr != nil {
 		return lists, false
 	}
 	before := playlistImportSyncNotice(db)
@@ -482,14 +491,14 @@ func playlistImportSyncCommit(db *sql.DB, plan *syncPlan, out playlistImportSync
 // syncPlaylistImportExtras 是同步组合：快照 → 网络 → 提交。给同步调用方
 // （syncLibraryCtx / switchLibraryCtx 及测试）用；写入协程走异步三段式，
 // 网络不在写入协程里。
-func syncPlaylistImportExtras(parent context.Context, db *sql.DB, plan *syncPlan, lists []model.Playlist) []model.Playlist {
+func syncPlaylistImportExtras(parent context.Context, db *sql.DB, plan *syncPlan, lists []model.Playlist) ([]model.Playlist, error) {
 	local, ok := playlistImportSyncSnapshot(db, plan)
 	if !ok {
-		return lists
+		return lists, nil
 	}
 	out := playlistImportSyncNetwork(parent, plan, local)
 	nl, _ := playlistImportSyncCommit(db, plan, out, lists)
-	return nl
+	return nl, out.authErr
 }
 
 func playlistImportEntriesFromCloud(li cloud.PlaylistImportList) []playlistimport.Entry {

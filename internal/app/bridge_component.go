@@ -121,7 +121,7 @@ func (a *app) listBridgeComponents() {
 		comp.message = err.Error()
 		return
 	}
-	device := a.privateCloud.device
+	device, cloudGen := a.privateCloud.device, a.privateCloud.gen
 	comp.listing = true
 	comp.lastListErr = ""
 	comp.message = ""
@@ -141,7 +141,11 @@ func (a *app) listBridgeComponents() {
 				return
 			}
 			comp.listing = false
+			if !a.privateCloud.owns(device, cloudGen) {
+				return
+			}
 			if err != nil {
+				a.noteCloudError(err)
 				comp.items = nil
 				comp.rejected = 0
 				if errors.Is(err, cloud.ErrUnsupported) {
@@ -257,7 +261,7 @@ func (a *app) confirmBridgeComponentInstall() {
 	}
 	components := filepath.Join(dir, "bridge", "components")
 	finalPath := filepath.Join(components, bridgeComponentFileName(verified))
-	device := a.privateCloud.device
+	device, cloudGen := a.privateCloud.device, a.privateCloud.gen
 	comp.downloading = true
 	comp.message = ""
 	comp.gen++
@@ -268,15 +272,19 @@ func (a *app) confirmBridgeComponentInstall() {
 		defer cancel()
 		tmp, err := a.downloadBridgeComponent(ctx, device, verified, components)
 		a.postBridge(func() {
-			if gen != a.bridge.comp.gen {
+			current := gen == comp.gen
+			if current {
+				comp.downloading = false
+				comp.cancel = nil
+			}
+			if !current || !a.privateCloud.owns(device, cloudGen) {
 				if tmp != "" {
 					_ = os.Remove(tmp)
 				}
 				return
 			}
-			comp.downloading = false
-			comp.cancel = nil
 			if err != nil {
+				a.noteCloudError(err)
 				comp.message = "组件安装失败：" + err.Error()
 				a.say("bridge", comp.message)
 				return
