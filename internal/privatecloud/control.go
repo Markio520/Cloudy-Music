@@ -120,7 +120,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user":
+	case "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user":
 		var req userRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
 			w.WriteHeader(400)
@@ -129,6 +129,18 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var out any
 		var err error
 		switch r.URL.Path {
+		case "/control/storage":
+			var s SpaceUsage
+			s.Used, s.Limit, err = lc.srv.UserStorage(req.ID)
+			out = s
+		case "/control/quota":
+			if req.Quota == nil {
+				w.WriteHeader(400)
+				return
+			}
+			err = lc.srv.SetUserQuota(req.ID, *req.Quota)
+		case "/control/backup-user":
+			out, err = lc.srv.BackupUser(req.ID)
 		case "/control/device-names":
 			out, err = lc.srv.deviceNames()
 		case "/control/users":
@@ -394,6 +406,22 @@ func CallLocalShutdown(dir string) (bool, error) {
 type userRequest struct {
 	ID, Name string
 	Disabled bool
+	Quota    *int64
+}
+
+// SpaceUsage counts payload and operation ID bytes. A zero limit is unlimited.
+type SpaceUsage struct{ Used, Limit int64 }
+
+func LocalUserStorage(dir, id string) (out SpaceUsage, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/storage", userRequest{ID: id}, &out)
+	return
+}
+func LocalSetUserQuota(dir, id string, quota int64) (bool, error) {
+	return callLocalControl(dir, "/control/quota", userRequest{ID: id, Quota: &quota}, nil)
+}
+func LocalBackupUser(dir, id string) (out string, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/backup-user", userRequest{ID: id}, &out)
+	return
 }
 
 func LocalUsers(dir string) (out []User, ok bool, err error) {

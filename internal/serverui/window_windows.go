@@ -31,6 +31,9 @@ type window struct {
 	busy                            bool
 	password, name, notice, confirm string
 	selected                        string
+	space                           cloud.User
+	usage                           cloud.SpaceUsage
+	limit                           string
 	devices                         []string
 	deviceNames                     map[string]string
 	invite                          cloud.Pairing
@@ -105,6 +108,7 @@ func (w *window) perform(job task) {
 	w.invite = cloud.Pairing{}
 	w.preview = cloud.BackupInfo{}
 	w.selected = ""
+	w.space = cloud.User{}
 	w.devices = nil
 	w.deviceNames = nil
 	go func() {
@@ -193,6 +197,8 @@ func (w *window) view(c *ui.Context) {
 			for i, name := range []string{"概览", "用户与设备", "备份", "共享音源", "设置"} {
 				if w.pressed(c, fmt.Sprint("nav", i), name, w.page == i) {
 					w.page = i
+					w.space = cloud.User{}
+					w.selected = ""
 					w.confirm = ""
 					w.notice = ""
 					w.code = nil
@@ -203,7 +209,7 @@ func (w *window) view(c *ui.Context) {
 		if w.notice != "" {
 			ui.Text(c, w.notice).MaxLines(3).TextColor(t.Text).FontSize(13)
 		}
-		ui.Scroll(c.Key(fmt.Sprint("tab", w.page))).Grow(1).Gap(12).Padding(2, 8, 12, 2).Children(func() {
+		ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID))).Grow(1).Gap(12).Padding(2, 8, 12, 2).Children(func() {
 			switch w.page {
 			case 0:
 				w.overview(c)
@@ -305,6 +311,10 @@ func (w *window) people(c *ui.Context) {
 		hint(c, "启动服务后，可邀请用户或为已有用户添加设备。")
 		return
 	}
+	if w.space.ID != "" {
+		w.spaceView(c)
+		return
+	}
 	heading(c, "邀请独立用户")
 	ui.Row(c).Gap(8).Children(func() {
 		ui.TextInput(c.Key("name"), &w.name).Grow(1).MinWidth(0).Placeholder("新用户名称").Disabled(w.busy)
@@ -327,6 +337,9 @@ func (w *window) people(c *ui.Context) {
 				name += " · 管理员"
 			}
 			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine()
+			if w.pressed(c, "storage"+u.ID, "空间", false) {
+				w.perform(w.loadSpace(u, ""))
+			}
 			if !u.Disabled {
 				if w.pressed(c, "invite"+u.ID, "添加设备", false) {
 					w.pair(u.ID)

@@ -44,6 +44,32 @@ func TestNativeViews(t *testing.T) {
 				f.Close()
 			}
 		}
+		w.page = 1
+		w.space = w.users[1]
+		w.usage = cloud.SpaceUsage{Used: 12000000, Limit: 200000000}
+		w.limit = "200"
+		tester.Frame()
+		if !tester.HasText("应用上限") {
+			t.Fatal(tester.Texts())
+		}
+		if dir := os.Getenv("CLOUDY_SERVER_SHOTS"); dir != "" {
+			f, e := os.Create(filepath.Join(dir, fmt.Sprintf("server-%d-space.png", i)))
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = png.Encode(f, tester.Image()); e != nil {
+				t.Fatal(e)
+			}
+			f.Close()
+		}
+		w.limit = "-1"
+		tester.Frame()
+		if e := tester.Click("应用上限"); e != nil || w.notice == "" {
+			t.Fatal("invalid quota accepted", e)
+		}
+		if e := tester.Click("返回用户"); e != nil || w.space.ID != "" {
+			t.Fatal(e)
+		}
 	}
 }
 
@@ -100,8 +126,31 @@ func TestManagerLifecycle(t *testing.T) {
 	if _, e = cloud.Pair(t.Context(), p.Link); e == nil {
 		t.Fatal("replayed link")
 	}
-	if _, e = device.Exchange(t.Context(), cloud.Batch{}); e != nil {
+	if _, e = device.Exchange(t.Context(), cloud.Batch{Changes: []cloud.Change{{ID: cloud.ID(), Kind: "create", List: cloud.ID(), Name: "隔离备份"}}}); e != nil {
 		t.Fatal(e)
+	}
+	if e = managed(cloud.LocalSetUserQuota(dir, u.ID, 3000000)); e != nil {
+		t.Fatal(e)
+	}
+	w := &window{dir: dir}
+	apply, e := w.loadSpace(u, "")()
+	if e != nil {
+		t.Fatal(e)
+	}
+	apply()
+	if w.limit != "3" || w.usage.Used == 0 {
+		t.Fatal("wrong quota or usage")
+	}
+	if e = managed(cloud.LocalSetUserQuota(dir, u.ID, -1)); e == nil {
+		t.Fatal("negative quota")
+	}
+	path, ok, e := cloud.LocalBackupUser(dir, u.ID)
+	if !ok || e != nil {
+		t.Fatal(e)
+	}
+	info, e := cloud.VerifyBackup(path)
+	if e != nil || info.Library != u.Library || info.Devices != 0 || info.Changes != 1 {
+		t.Fatal("incorrect personal snapshot", e)
 	}
 	if e = managed(cloud.LocalSetUserDisabled(dir, u.ID, true)); e != nil {
 		t.Fatal(e)
