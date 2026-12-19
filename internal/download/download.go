@@ -3,6 +3,7 @@
 package download
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -76,14 +77,38 @@ func (s Store) Load() ([]Item, error) {
 	return out, nil
 }
 
+// Bound encoding memory to one item and a buffered writer. The index
+// remains a JSON array readable by older versions, including nil as null.
+func writeIndex(dst io.Writer, items []Item) error {
+	if items == nil {
+		_, err := io.WriteString(dst, "null")
+		return err
+	}
+	w := bufio.NewWriterSize(dst, 64<<10)
+	if err := w.WriteByte('['); err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(w)
+	for i := range items {
+		if i > 0 {
+			if err := w.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		if err := encoder.Encode(&items[i]); err != nil {
+			return err
+		}
+	}
+	if err := w.WriteByte(']'); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
 // Save writes the index, replacing the one there atomically enough that a
 // crash does not leave half of it.
 func (s Store) Save(items []Item) error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(items, "", "  ")
-	if err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(s.Path), ".downloads-*.json")
@@ -92,7 +117,7 @@ func (s Store) Save(items []Item) error {
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
-	if _, err := tmp.Write(b); err != nil {
+	if err := writeIndex(tmp, items); err != nil {
 		tmp.Close()
 		return err
 	}
