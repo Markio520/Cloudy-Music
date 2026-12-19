@@ -5,6 +5,7 @@ package privatecloud
 import (
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,7 +54,26 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<label>一次性邀请链接<textarea readonly rows="4">%s</textarea></label><a href="/admin">返回管理页</a></main></body></html>`, html.EscapeString(pair.Link))
 		return
 	case "/admin/revoke":
-		err = a.srv.Revoke(r.PostForm.Get("hash"))
+		hash := r.PostForm.Get("hash")
+		if raw, e := hex.DecodeString(hash); e != nil || len(raw) != 32 {
+			http.Error(w, "设备标识无效", 400)
+			return
+		}
+		err = a.srv.Revoke(hash)
+	case "/admin/quota":
+		limit, e := strconv.ParseUint(r.PostForm.Get("mb"), 10, 42)
+		if e != nil {
+			http.Error(w, "请输入非负整数容量", 400)
+			return
+		}
+		err = a.srv.SetUserQuota(id, int64(limit)*1_000_000)
+	case "/admin/space":
+		var path string
+		path, err = a.srv.BackupUser(id)
+		if err == nil {
+			fmt.Fprintf(w, `%s<main><h1>个人空间备份已校验</h1><p>已保存到服务器数据目录的 %s。请妥善保管，恢复时使用全新目录并重新配对设备。</p><a href="/admin">返回管理页</a></main></body></html>`, adminHeader, html.EscapeString(filepath.Base(path)))
+			return
+		}
 	case "/admin/backup":
 		_, err = a.srv.BackupWithRetention(a.srv.backupKeep)
 	case "/admin/verify":
@@ -144,6 +165,12 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 			if !u.Admin {
 				adminButton(w, csrf, "disable", "id", u.ID, "禁用")
 			}
+		}
+		if used, quota, e := a.srv.UserStorage(u.ID); e == nil {
+			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>按同步数据和操作标识计量，不含数据库索引。当前上限 %d 字节，0 表示不限。</p>
+ <form method="post" action="/admin/quota">%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="1" required name="mb"></label><button>应用上限</button></form>`, float64(used)/1e6, quota, csrf, html.EscapeString(u.ID))
+			adminButton(w, csrf, "space", "id", u.ID, "备份个人空间")
+			fmt.Fprint(w, "</details>")
 		}
 		devices, e := a.srv.UserDevices(u.ID)
 		if e != nil {

@@ -84,6 +84,17 @@ func TestAdminWebHTTPS(t *testing.T) {
 		t.Fatal("creation failed")
 	}
 	form.Set("id", users[1].ID)
+	request("/revoke", form, 400, "")
+	form.Set("mb", "-1")
+	request("/quota", form, 400, "")
+	form.Set("mb", "27")
+	request("/quota", form, 303, "")
+	if _, quota, err := srv.UserStorage(users[1].ID); err != nil || quota != 27_000_000 {
+		t.Fatal("wrong quota")
+	}
+	if msg := request("/space", form, 200, ""); !strings.Contains(msg, "space-") || strings.Contains(msg, srv.dir) {
+		t.Fatal("invalid personal backup response")
+	}
 	request("/disable", form, 303, "")
 	request("/invite", form, 400, "")
 	request("/enable", form, 303, "")
