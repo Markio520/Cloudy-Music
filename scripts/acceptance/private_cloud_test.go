@@ -544,8 +544,44 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	if imported.Extra == nil || imported.Extra["count"].(float64) != 5 {
 		t.Fatalf("A import: %v", imported.Extra)
 	}
-	waitServer(t, observer, "A's like and imported playlist", 15*time.Second, func(ch []cloud.Change) bool {
-		return hasLikeChange(ch, matchName, true) && hasPlaylist(ch, importName)
+	wantTitles := []string{"Cloudy Resonance", "Pulse Horizon", "Cloudy Resonance", "Cloudy Resonance", "Nonexistent Song"}
+	waitServer(t, observer, "A's like and imported playlist manifest", 15*time.Second, func(ch []cloud.Change) bool {
+		// The playlist header and its import manifest travel in separate requests.
+		// Do not shut down A in the middle of the second request.
+		if !hasLikeChange(ch, matchName, true) || !hasPlaylist(ch, importName) {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		batch, ok, err := observer.ExchangeExtras(ctx, cloud.ExtrasBatch{})
+		if err != nil || !ok {
+			t.Fatalf("read import manifest: supported=%v err=%v", ok, err)
+		}
+		for _, item := range batch.Items {
+			if item.Kind != "playlist_import" || item.Clear {
+				continue
+			}
+			manifest, err := cloud.DecodePlaylistImportExtra(item.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range ch {
+				if c.Kind != "create" || c.Name != importName {
+					continue
+				}
+				entries := manifest.Lists[c.List].Entries
+				if len(entries) != len(wantTitles) {
+					continue
+				}
+				for i, e := range entries {
+					if e.Title != wantTitles[i] {
+						t.Fatalf("server import row %d: wrong title", i+1)
+					}
+				}
+				return true
+			}
+		}
+		return false
 	})
 	t.Logf("A: liked %q and imported %q (5 entries, no matching yet); both reached the server by automatic sync in %v (debounce 1.5s + sync)", matchName, importName, time.Since(likeStart))
 	a.quit()
@@ -586,7 +622,6 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 		return len(playlistExtraRows(ex)) == 5
 	})
 	bRows := playlistExtraRows(bState)
-	wantTitles := []string{"Cloudy Resonance", "Pulse Horizon", "Cloudy Resonance", "Cloudy Resonance", "Nonexistent Song"}
 	for i, r := range bRows {
 		if int(r["pos"].(float64)) != i+1 || r["title"] != wantTitles[i] {
 			t.Fatalf("B row %d original identity: %v", i+1, r)
