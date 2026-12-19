@@ -25,6 +25,7 @@ type state struct {
 	autorun      bool
 }
 type window struct {
+	diag     diagnostics
 	location string
 	win      *mygo.Window
 	dir, exe string
@@ -164,6 +165,7 @@ func (w *window) perform(job task) {
 	}()
 }
 func (w *window) resetSelection() {
+	w.diag.local, w.diag.remote = "", ""
 	w.notice = ""
 	w.confirm = ""
 	w.code = nil
@@ -204,6 +206,7 @@ func hint(c *ui.Context, s string) {
 func heading(c *ui.Context, s string)  { ui.Text(c, s).FontSize(19).Bold().Padding(8, 0, 2, 0) }
 func line(c *ui.Context, build func()) { ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(build) }
 func (w *window) view(c *ui.Context) {
+	w.pollCheck()
 	t := *c.Theme()
 	if w.Theme == 1 {
 		t = *ui.LightTheme()
@@ -326,6 +329,7 @@ func (w *window) overview(c *ui.Context) {
 		if w.status.AdminAddr != webAddr {
 			hint(c, "要启用本机网页管理或更改网络配置，请先停止服务。")
 		}
+		w.remoteCheck(c)
 		return
 	}
 	if w.confirm == "upgrade" && w.migration != nil {
@@ -341,20 +345,30 @@ func (w *window) overview(c *ui.Context) {
 	}
 	line(c, func() {
 		ui.Text(c, "本机端口")
-		ui.TextInput(c.Key("port"), &w.Port).Width(100).Disabled(w.busy)
+		if ui.TextInput(c.Key("port"), &w.Port).Width(90).Disabled(w.busy).Changed() {
+			w.diag.local = ""
+		}
+		if w.pressed(c, "checkPort", "检查端口", false) {
+			text, e := checkPorts(w.Port, w.password != "")
+			if e != nil {
+				text = e.Error()
+			}
+			w.diag.local = text
+		}
 		if w.pressed(c, "daily", "每 24 小时备份", w.Daily) {
 			w.Daily = !w.Daily
 		}
 	})
-	ui.TextInput(c.Key("base"), &w.Base).Label("外部 HTTPS 根地址").Placeholder("可选 · 外部 HTTPS 根地址").Disabled(w.busy)
-	if w.Base != "" {
-		if _, err := remoteBase(w.Base); err != nil {
-			ui.Text(c, err.Error()).FontSize(13).TextColor(ui.Hex("#e5484d"))
-		} else {
-			hint(c, "格式正确，未联网检查证书或可达性。仅填写地址不会开放远程访问，请参阅部署帮助。")
-		}
+	if w.diag.local != "" {
+		hint(c, w.diag.local)
 	}
-	ui.TextInput(c.Key("pass"), &w.password).Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy)
+	if ui.TextInput(c.Key("base"), &w.Base).Label("外部 HTTPS 根地址").Placeholder("可选 · 外部 HTTPS 根地址").Disabled(w.busy).Changed() {
+		w.diag.remote = ""
+	}
+	w.remoteCheck(c)
+	if ui.TextInput(c.Key("pass"), &w.password).Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy).Changed() {
+		w.diag.local = ""
+	}
 	hint(c, "网页管理仅允许本机访问。密码只用于本次运行。")
 	if w.migration != nil {
 		if w.pressed(c, "migration", "预览旧库升级", true) {

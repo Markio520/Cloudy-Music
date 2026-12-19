@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,11 +35,11 @@ func load(dir string) (settings, error) {
 }
 
 func (cfg settings) arguments(dir, password string) ([]string, error) {
-	n, e := strconv.Atoi(cfg.Port)
-	if e != nil || n < 1024 || n > 65535 || n == 19764 || strconv.Itoa(n) != cfg.Port {
-		return nil, errors.New("请输入 1024 至 65535 之间的端口，19764 留给网页管理")
+	addr, e := serviceAddress(cfg.Port)
+	if e != nil {
+		return nil, e
 	}
-	args := []string{"-dir", dir, "-listen", "127.0.0.1:" + cfg.Port}
+	args := []string{"-dir", dir, "-listen", addr}
 	if cfg.Base != "" {
 		base, e := remoteBase(cfg.Base)
 		if e != nil {
