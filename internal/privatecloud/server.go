@@ -174,6 +174,9 @@ func StartWithOptions(opts Options) (*Server, error) {
 		err = initializeStorage(db)
 	}
 	if err == nil {
+		err = initializeProfiles(db)
+	}
+	if err == nil {
 		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS device_names(hash TEXT PRIMARY KEY,name TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS forget_name AFTER DELETE ON devices BEGIN
  DELETE FROM device_names WHERE hash=old.token_hash;
@@ -349,7 +352,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Cloudy-Capabilities", CapOrderV1+","+CapExtrasV1)
+	w.Header().Set("X-Cloudy-Capabilities", CapOrderV1+","+CapExtrasV1+","+CapProfileV1)
 	hash := digest(token)
 	switch r.URL.Path {
 	case "/v1/pair":
@@ -408,6 +411,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.maybeReleaseMem()
 		}()
 		s.bridge(w, r, hash)
+		return
+	case "/v1/profile":
+		if !acquireSem(r.Context(), s.syncSem) {
+			w.WriteHeader(503)
+			return
+		}
+		defer func() { <-s.syncSem }()
+		s.handleProfile(w, r, hash)
 		return
 	case "/v1/order":
 		if !acquireSem(r.Context(), s.syncSem) {

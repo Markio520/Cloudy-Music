@@ -32,7 +32,7 @@ func tunnelGateway(host string, next http.Handler) http.Handler {
 			limit = 1024
 		case "/v1/sync", "/v1/order":
 			limit = 2 << 20
-		case "/v1/extras":
+		case "/v1/extras", "/v1/profile":
 			limit = 1 << 20
 		default:
 			w.WriteHeader(http.StatusNotFound)

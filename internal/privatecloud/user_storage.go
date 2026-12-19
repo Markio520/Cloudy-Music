@@ -143,7 +143,11 @@ func writeSpace(tmp, live, lib, id string) error {
 	if _, err = tx.Exec(legacySchema, lib); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(profileSchema); err != nil {
+		return err
+	}
 	for _, statement := range []string{
+		"INSERT INTO main.profiles SELECT 'admin',data FROM live.profiles WHERE owner=?",
 		"INSERT INTO main.changes SELECT seq,id,data FROM live.changes WHERE owner=?",
 		"INSERT INTO main.playlist_orders SELECT list,version,updated_at,data FROM live.playlist_orders WHERE owner=?",
 		"INSERT INTO main.order_ops SELECT id,version FROM live.order_ops WHERE owner=?",

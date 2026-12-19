@@ -430,6 +430,11 @@ func (d Device) postOptional(ctx context.Context, path string, body, out any) (b
 		switch res.StatusCode {
 		case 400:
 			return true, res.Header, fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
+		case http.StatusConflict:
+			if path == "profile" {
+				return true, res.Header, ErrProfileConflict
+			}
+			return true, res.Header, errors.New("同步版本冲突")
 		case http.StatusInsufficientStorage:
 			return true, res.Header, errors.New("私人云容量已满，请联系管理员调整容量")
 		case 401, 403:

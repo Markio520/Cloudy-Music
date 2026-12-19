@@ -22,7 +22,7 @@ WHERE token_hash=? AND disabled=0`, hash).Scan(&id.ServerID, &id.UserID, &id.Use
 		w.WriteHeader(403)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"capabilities": []string{CapOrderV1, CapExtrasV1}, "identity": id})
+	json.NewEncoder(w).Encode(map[string]any{"capabilities": []string{CapOrderV1, CapExtrasV1, CapProfileV1}, "identity": id})
 }
 
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string) {
