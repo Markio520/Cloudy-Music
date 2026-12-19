@@ -101,7 +101,7 @@ func (a *app) serverSettings(k *settingsKit) {
 	s := &a.privateCloud
 	k.group("独立私人云", func() {
 		k.row("在此电脑上创建或管理", "关闭播放器后服务仍可运行。下方旧版内置服务使用独立数据库", func() {
-			if k.button("server-open", "打开 Cloudy Server", nil, s.server != nil || s.busy, false).Clicked() {
+			if k.button("server-open", "打开 Cloudy Server", nil, s.server != nil || s.busy || a.update.downloading, false).Clicked() {
 				if launchServer() != nil {
 					a.say("cloud", "无法启动，请检查安装目录中的 Server 文件夹")
 				}

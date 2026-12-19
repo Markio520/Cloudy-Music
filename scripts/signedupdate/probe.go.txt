@@ -45,7 +45,7 @@ func init() {
 	if up == nil {
 		finish("current")
 	}
-	if err = up.Install(ctx, nil); err != nil {
+	if err = installWithServer(ctx, up, nil); err != nil {
 		finish(err.Error())
 	}
 	finish("installed " + up.Version)

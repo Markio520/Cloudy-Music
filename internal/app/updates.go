@@ -13,7 +13,7 @@ import (
 var (
 	checkUpdate   = func(ctx context.Context) (*mygo.Update, error) { return mygo.Updater.Check(ctx) }
 	installUpdate = func(up *mygo.Update, progress func(got, total int64)) error {
-		return up.Install(context.Background(), progress)
+		return installWithServer(context.Background(), up, progress)
 	}
 	relaunchApp = mygo.App.Relaunch
 )
@@ -133,6 +133,9 @@ func (a *app) installUpdate() {
 			u.downloading = false
 			if err != nil {
 				u.err = "更新包下载、签名校验或安装失败，请重试。"
+				if errors.Is(err, errServerUpdate) {
+					u.err = errServerUpdate.Error()
+				}
 			} else {
 				u.ready = true
 				// Said at the first launch of it.
