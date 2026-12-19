@@ -28,7 +28,7 @@ type window struct {
 	settings
 	state
 	page, theme                     int
-	busy, web                       bool
+	busy                            bool
 	password, name, notice, confirm string
 	selected                        string
 	devices                         []string
@@ -110,9 +110,6 @@ func (w *window) perform(job task) {
 		mygo.RunOnMain(func() {
 			w.busy = false
 			w.state = s
-			if !s.online {
-				w.web = false
-			}
 			if err != nil {
 				w.notice = err.Error()
 			} else if apply != nil {
@@ -253,18 +250,19 @@ func (w *window) overview(c *ui.Context) {
 		heading(c, "私人云正在运行")
 		hint(c, fmt.Sprintf("%d 位用户   ·   %d 台设备   ·   %d 份备份", len(w.users), w.status.Devices, w.status.Backups))
 		hint(c, "管理员曲库  "+w.status.Library)
+		hint(c, fmt.Sprintf("同步记录共 %d 条   ·   各空间最高修订号 %d", w.status.Changes, w.status.Revision))
 		line(c, func() {
 			if w.confirmed(c, "stop", "停止服务") {
 				w.do("服务已停止", func() error { return stop(w.dir) })
 			}
-			if w.web && w.pressed(c, "open", "打开网页管理", true) {
+			if w.status.AdminAddr == webAddr && w.pressed(c, "open", "打开网页管理", true) {
 				if mygo.Shell.OpenExternal("http://"+webAddr+"/admin") != nil {
 					w.notice = "无法打开浏览器"
 				}
 			}
 		})
-		if !w.web {
-			hint(c, "如已启用本机网页管理，请访问 http://"+webAddr+"/admin。要更改网络配置，请先停止服务。")
+		if w.status.AdminAddr != webAddr {
+			hint(c, "要启用本机网页管理或更改网络配置，请先停止服务。")
 		}
 		return
 	}
@@ -285,7 +283,7 @@ func (w *window) overview(c *ui.Context) {
 		cfg, password := w.settings, w.password
 		w.password = ""
 		w.perform(func() (func(), error) {
-			return func() { w.web = password != "" }, start(w.dir, w.daemon(), cfg, password)
+			return nil, start(w.dir, w.daemon(), cfg, password)
 		})
 	}
 }

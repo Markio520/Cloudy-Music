@@ -92,6 +92,36 @@ func TestManagerLifecycle(t *testing.T) {
 	if !ok || e != nil || len(p.Code) != 6 {
 		t.Fatal(ok, e)
 	}
+	base, _, _ := strings.Cut(p.Link, "#")
+	device, e := cloud.Pair(t.Context(), base+"#"+p.Code)
+	if e != nil || device.Library != u.Library {
+		t.Fatal("pairing failed", e)
+	}
+	if _, e = cloud.Pair(t.Context(), p.Link); e == nil {
+		t.Fatal("replayed link")
+	}
+	if _, e = device.Exchange(t.Context(), cloud.Batch{}); e != nil {
+		t.Fatal(e)
+	}
+	if e = managed(cloud.LocalSetUserDisabled(dir, u.ID, true)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = device.Exchange(t.Context(), cloud.Batch{}); e == nil {
+		t.Fatal("disabled device synced")
+	}
+	if e = managed(cloud.LocalSetUserDisabled(dir, u.ID, false)); e != nil {
+		t.Fatal(e)
+	}
+	ids, ok, e := cloud.LocalUserDevices(dir, u.ID)
+	if !ok || e != nil || len(ids) != 1 {
+		t.Fatal("device lookup failed")
+	}
+	if e = managed(cloud.CallLocalRevoke(dir, ids[0])); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = device.Exchange(t.Context(), cloud.Batch{}); e == nil {
+		t.Fatal("revoked device synced")
+	}
 	if _, ok, e = cloud.CallLocalBackup(dir, 0); !ok || e != nil {
 		t.Fatal(ok, e)
 	}
