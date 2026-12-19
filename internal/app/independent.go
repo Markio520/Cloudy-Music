@@ -346,7 +346,12 @@ func (a *app) listMenu(id int64) [][]menuAction {
 		top = append(top, menuAction{label: "调整顺序", icon: iconReorder, do: func() { a.startOrder(pl) }})
 	}
 	top = append(top, actions[0])
-	return [][]menuAction{top, actions[1:]}
+	groups := [][]menuAction{top}
+	if id > 0 {
+		// 已导入歌单的管理入口（重启后也能进入状态页补匹配/锁定/改选）。
+		groups = append(groups, []menuAction{{label: "管理导入…", icon: iconDownload, do: func() { a.openPlaylistImportManage(id) }}})
+	}
+	return append(groups, actions[1:])
 }
 
 func (a *app) independentSongActions(song model.Track) [][]menuAction {

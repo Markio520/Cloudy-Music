@@ -319,7 +319,7 @@ func (a *app) shortcuts(c *ui.Context) {
 			} else if a.library.edit.open {
 				a.library.edit.open = false
 			} else {
-				a.playlistImport.open = false
+				a.playlistImportClose()
 			}
 		})
 		return

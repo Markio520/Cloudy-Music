@@ -1040,7 +1040,15 @@ func syncLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model
 	if err := executeSyncPlan(parent, plan); err != nil {
 		return nil, err
 	}
-	return commitSyncPlan(db, plan, false)
+	lists, err := commitSyncPlan(db, plan, false)
+	if err != nil {
+		var blocked *syncBlockedError
+		if errors.As(err, &blocked) {
+			lists = syncPlaylistImportExtras(parent, db, plan, lists)
+		}
+		return lists, err
+	}
+	return syncPlaylistImportExtras(parent, db, plan, lists), nil
 }
 
 // switchLibraryCtx switches the local library binding to a new remote library d.
@@ -1054,7 +1062,15 @@ func switchLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]mod
 	if err := executeSyncPlan(parent, plan); err != nil {
 		return nil, err
 	}
-	return commitSyncPlan(db, plan, false)
+	lists, err := commitSyncPlan(db, plan, false)
+	if err != nil {
+		var blocked *syncBlockedError
+		if errors.As(err, &blocked) {
+			lists = syncPlaylistImportExtras(parent, db, plan, lists)
+		}
+		return lists, err
+	}
+	return syncPlaylistImportExtras(parent, db, plan, lists), nil
 }
 
 // syncBlockedError says some local records cannot be expressed in the sync

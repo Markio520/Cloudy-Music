@@ -2,7 +2,9 @@ package privatecloud
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,6 +132,161 @@ type LyricOffsetExtra struct {
 	UpdatedAt int64          `json:"updatedAt"`
 }
 
+// PlaylistImportEntry is one original row of an imported playlist manifest.
+// Only the original input identity is carried: match state, choices, lock
+// flags and local paths stay on the device that owns them.
+type PlaylistImportEntry struct {
+	Pos        int      `json:"pos"`
+	Title      string   `json:"title"`
+	Artists    []string `json:"artists,omitempty"`
+	Album      string   `json:"album,omitempty"`
+	DurationMS int64    `json:"durationMs,omitempty"`
+	SourceID   string   `json:"sourceId,omitempty"`
+	SourceKey  string   `json:"sourceKey,omitempty"`
+}
+
+// PlaylistImportList is the original entry list of one imported playlist.
+type PlaylistImportList struct {
+	Kind     string                `json:"kind,omitempty"`
+	Platform string                `json:"platform,omitempty"`
+	OriginID string                `json:"originId,omitempty"`
+	Entries  []PlaylistImportEntry `json:"entries"`
+}
+
+// PlaylistImportExtra lets a paired device rebuild the import rows of a
+// playlist that crossed the cloud song list (which cannot carry duplicates).
+// Lists is keyed by the cloud playlist id (48 hex) or "likes".
+type PlaylistImportExtra struct {
+	Lists     map[string]PlaylistImportList `json:"lists"`
+	UpdatedAt int64                         `json:"updatedAt"`
+}
+
+const (
+	playlistImportExtraMaxEntries = 20000
+	playlistImportExtraMaxLists   = 2000
+	playlistImportExtraMaxDecoded = 1 << 20
+	playlistImportExtraMaxTitle   = 1024
+	playlistImportExtraMaxArtist  = 256
+	playlistImportExtraMaxAlbum   = 1024
+	playlistImportExtraMaxArtists = 64
+)
+
+type playlistImportExtraEnvelope struct {
+	Data string `json:"data"`
+}
+
+// EncodePlaylistImportExtra encodes the manifest as {"data":"<base64(gzip(json))>"}.
+// The "data" string only contains the base64 alphabet, so the raw payload
+// cannot carry "://" or Windows path separators.
+func EncodePlaylistImportExtra(v PlaylistImportExtra) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(playlistImportExtraEnvelope{Data: base64.StdEncoding.EncodeToString(buf.Bytes())})
+}
+
+func playlistImportExtraText(v string, max int) bool {
+	if len(v) > max || !utf8.ValidString(v) || devicePath(v) || strings.Contains(v, "://") || strings.Contains(v, "\\") {
+		return false
+	}
+	if len(v) >= 2 && v[1] == ':' {
+		if c := v[0]; (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+			return false
+		}
+	}
+	return strings.IndexFunc(v, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control)
+	}) < 0
+}
+
+func validatePlaylistImportExtra(x PlaylistImportExtra) error {
+	if x.UpdatedAt < 0 || len(x.Lists) > playlistImportExtraMaxLists {
+		return errors.New("导入清单超出范围")
+	}
+	total := 0
+	for id, l := range x.Lists {
+		if id != "likes" && !validID(id) {
+			return errors.New("导入清单歌单 ID 无效")
+		}
+		if !playlistImportExtraText(l.Kind, 64) || !playlistImportExtraText(l.Platform, 64) || !playlistImportExtraText(l.OriginID, 256) {
+			return errors.New("导入清单来源字段无效")
+		}
+		for i, e := range l.Entries {
+			total++
+			if total > playlistImportExtraMaxEntries {
+				return errors.New("导入清单条目超出上限")
+			}
+			if e.Pos != i+1 {
+				return errors.New("导入清单位置无效")
+			}
+			if !playlistImportExtraText(e.Title, playlistImportExtraMaxTitle) || !playlistImportExtraText(e.Album, playlistImportExtraMaxAlbum) {
+				return errors.New("导入条目元数据无效")
+			}
+			if e.DurationMS < 0 || e.DurationMS > 24*60*60*1000 {
+				return errors.New("导入条目的时长无效")
+			}
+			if len(e.Artists) > playlistImportExtraMaxArtists {
+				return errors.New("导入条目歌手过多")
+			}
+			for _, a := range e.Artists {
+				if !playlistImportExtraText(a, playlistImportExtraMaxArtist) {
+					return errors.New("导入条目歌手无效")
+				}
+			}
+			if (e.SourceID == "") != (e.SourceKey == "") {
+				return errors.New("导入条目的来源键不完整")
+			}
+			if e.SourceID != "" && (!playlistImportExtraText(e.SourceID, 128) || !playlistImportExtraText(e.SourceKey, 512) ||
+				strings.ContainsAny(e.SourceID+e.SourceKey, "?\\#")) {
+				return errors.New("导入条目的来源键无效")
+			}
+		}
+	}
+	return nil
+}
+
+// DecodePlaylistImportExtra decodes and validates one playlist_import payload.
+func DecodePlaylistImportExtra(payload []byte) (PlaylistImportExtra, error) {
+	var env playlistImportExtraEnvelope
+	d := json.NewDecoder(bytes.NewReader(payload))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&env); err != nil || d.Decode(new(any)) != io.EOF {
+		return PlaylistImportExtra{}, errors.New("导入清单格式无效")
+	}
+	compressed, err := base64.StdEncoding.DecodeString(env.Data)
+	if err != nil {
+		return PlaylistImportExtra{}, errors.New("导入清单编码无效")
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return PlaylistImportExtra{}, errors.New("导入清单压缩数据无效")
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(io.LimitReader(zr, playlistImportExtraMaxDecoded+1))
+	if err != nil || len(raw) > playlistImportExtraMaxDecoded {
+		return PlaylistImportExtra{}, errors.New("导入清单过大")
+	}
+	var out PlaylistImportExtra
+	d2 := json.NewDecoder(bytes.NewReader(raw))
+	d2.DisallowUnknownFields()
+	if err := d2.Decode(&out); err != nil || d2.Decode(new(any)) != io.EOF {
+		return PlaylistImportExtra{}, errors.New("导入清单内容无效")
+	}
+	if err := validatePlaylistImportExtra(out); err != nil {
+		return PlaylistImportExtra{}, err
+	}
+	return out, nil
+}
+
 func validateExtraSong(s Song) error {
 	if err := validSongKey(s.Source, s.Key); err != nil {
 		return err
@@ -214,6 +371,9 @@ func ValidateExtra(item ExtraItem) error {
 			}
 		}
 		return nil
+	case "playlist_import":
+		_, err := DecodePlaylistImportExtra(item.Payload)
+		return err
 	default:
 		return errors.New("未知的附加同步类型")
 	}

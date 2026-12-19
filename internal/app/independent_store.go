@@ -468,6 +468,13 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		err := res.err
 		if err == nil && res.plan != nil {
 			lists, err = commitSyncPlan(db, res.plan, writeGen != res.plan.prepGen)
+			if err == nil {
+				ctx := c.ctx
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				lists = syncPlaylistImportExtras(ctx, db, res.plan, lists)
+			}
 		}
 		c.pendingOut = pendingSyncCount(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {

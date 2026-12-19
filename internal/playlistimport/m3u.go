@@ -1,11 +1,18 @@
 package playlistimport
 
 import (
+	"strconv"
 	"strings"
 )
 
-// ParseM3U8 解析 M3U/M3U8 文本：`#EXTM3U`、`#PLAYLIST:歌单名`、
-// `#EXTINF:时长,歌手 - 歌名` 与后面的地址行。
+// ParseM3U8 解析 M3U/M3U8 文本（.m3u 与 .m3u8 同一实现）：`#EXTM3U`、
+// `#PLAYLIST:歌单名`、`#EXTINF:时长,歌手 - 歌名` 与后面的地址行。
+//
+// 标题的拆分规则：#EXTINF 的标题按 M3U/ID3 的通用约定读作「歌手 - 歌名」
+// （逗号后的文字是 “Artist - Title”），所以 `#EXTINF:-1,周杰伦 - 晴天` 得到
+// 歌手=周杰伦、歌名=晴天；`#EXTINF:180,晴天 - 周杰伦` 这类“歌名在前”的写法
+// 无法从语法上区分，一律按同一约定解析（不在这个包里猜）。分隔符取第一个
+// ` - `/` – `/` — `；没有分隔符时整串就是歌名、歌手为空。
 //
 // 地址行只被当作文本记在 Raw 里——绝不读取、绝不请求。
 func ParseM3U8(input string) (Preview, error) {
@@ -30,7 +37,15 @@ func ParseM3U8(input string) (Preview, error) {
 			continue
 		case strings.HasPrefix(upper, "#EXTINF:"):
 			rest := line[len("#EXTINF:"):]
-			head, title, _ := strings.Cut(rest, ",")
+			head, title, hasComma := strings.Cut(rest, ",")
+			if !hasComma {
+				// 少数导出器写成 `#EXTINF:180 歌手 - 歌名`（没有逗号）。
+				if i := strings.Index(rest, " "); i > 0 {
+					if _, err := strconv.ParseFloat(rest[:i], 64); err == nil {
+						head, title = rest[:i], rest[i+1:]
+					}
+				}
+			}
 			// 时长是 head 的第一个字段，其后可能是 tvg-* 属性。
 			fields := strings.Fields(head)
 			dur := ""
@@ -74,10 +89,17 @@ func ParseM3U8(input string) (Preview, error) {
 
 // splitExtinfTitle 按常见的 `歌手 - 歌名` 约定拆开 EXTINF 的标题文字。
 func splitExtinfTitle(s string) (artist, title string) {
-	for _, sep := range []string{" - ", " – ", " — ", " -"} {
-		if i := strings.Index(s, sep); i > 0 {
-			return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+len(sep):])
+	for _, sep := range []string{" - ", " – ", " — ", "－", " -"} {
+		i := strings.Index(s, sep)
+		if i <= 0 {
+			continue
 		}
+		a := strings.TrimSpace(s[:i])
+		t := strings.TrimSpace(s[i+len(sep):])
+		if a == "" || t == "" {
+			continue
+		}
+		return a, t
 	}
 	return "", strings.TrimSpace(s)
 }

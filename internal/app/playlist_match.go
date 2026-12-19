@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -120,7 +121,7 @@ func playlistImportCandidatesFromHits(hits []customsource.Track) []playlistImpor
 			continue
 		}
 		mt := model.FromSourceTrack(h)
-		playable := mt.Playable()
+		catalogPlayable := mt.Playable()
 		pairs := h.Candidates
 		if len(pairs) == 0 {
 			pairs = []customsource.Candidate{{SourceID: h.SourceID, Key: h.Key}}
@@ -137,7 +138,7 @@ func playlistImportCandidatesFromHits(hits []customsource.Track) []playlistImpor
 			out = append(out, playlistImportCandidate{
 				SourceID: c.SourceID, SourceKey: c.Key,
 				Title: h.Title, Artists: h.Artists, Album: h.Album, DurationMS: h.DurationMS,
-				Playable: playable,
+				Playable: catalogPlayable,
 			})
 		}
 	}
@@ -232,20 +233,63 @@ func playlistImportQuery(e playlistimport.Entry) string {
 	return strings.TrimSpace(e.Title)
 }
 
-// playlistImportSearchFn 用当前已启用的音源搜索。a.playlistImport.search
-// 可以替换它（测试）；默认走 a.pl.CustomSources（只有启用的来源在里面）。
-func (a *app) playlistImportSearchFn(ctx context.Context, query string) ([]customsource.Track, error) {
+// playlistImportMatchPlan 是主线程采集的匹配快照：后台只读它，不再访问
+// app 的可变曲库、配置或导入状态。
+type playlistImportMatchPlan struct {
+	gen, cloudGen int
+	playlist      int64
+	positions     []int
+	entries       map[int]playlistimport.Entry
+	order         map[string]int
+	local         map[int][]customsource.Track
+	search        func(context.Context, string) ([]customsource.Track, error)
+	calls         *atomic.Int32
+}
+
+// playlistImportBuildPlan 在主线程采集一次匹配所需的全部快照：条目、来源
+// 顺序、本地命中与搜索函数（测试注入的 search 或已启用来源的 Manager）。
+func (a *app) playlistImportBuildPlan(positions []int) *playlistImportMatchPlan {
 	s := &a.playlistImport
-	if s.search != nil {
-		s.searchCalls++
-		return s.search(ctx, query)
+	if s.playlistID == 0 {
+		return nil
 	}
-	m := a.pl.CustomSources.Load()
-	if m == nil {
-		return nil, errPlaylistImportNoSource
+	plan := &playlistImportMatchPlan{
+		gen: s.gen, cloudGen: a.privateCloud.gen, playlist: s.playlistID,
+		positions: append([]int(nil), positions...),
+		entries:   map[int]playlistimport.Entry{},
+		order:     a.playlistImportSourceOrder(),
+		local:     map[int][]customsource.Track{},
+		calls:     &atomic.Int32{},
 	}
-	s.searchCalls++
-	return m.Search(ctx, query)
+	rowsByPos := make(map[int]playlistImportRow, len(s.rows))
+	for _, r := range s.rows {
+		rowsByPos[r.Pos] = r
+	}
+	for _, pos := range positions {
+		r, ok := rowsByPos[pos]
+		if !ok {
+			continue
+		}
+		e := playlistimport.Entry{Pos: r.Pos, Title: r.Title, Artists: append([]string(nil), r.Artists...),
+			Album: r.Album, DurationMS: r.DurationMS, SourceID: r.SourceID, SourceKey: r.SourceKey}
+		plan.entries[pos] = e
+		plan.local[pos] = a.playlistImportLocalHits(s.playlistID, e)
+	}
+	search := s.search
+	if search == nil {
+		if m := a.pl.CustomSources.Load(); m != nil {
+			search = m.Search
+		}
+	}
+	if search == nil {
+		return nil
+	}
+	calls := plan.calls
+	plan.search = func(ctx context.Context, q string) ([]customsource.Track, error) {
+		calls.Add(1)
+		return search(ctx, q)
+	}
+	return plan
 }
 
 // playlistImportHasSources 说明是否有可查询的来源（有测试搜索注入或已启用的
@@ -257,19 +301,14 @@ func (a *app) playlistImportHasSources() bool {
 	return a.pl.CustomSources.Load() != nil
 }
 
-var errPlaylistImportNoSource = &playlistImportNoSourceError{}
-
-type playlistImportNoSourceError struct{}
-
-func (*playlistImportNoSourceError) Error() string { return "没有已启用的音源" }
-
 // playlistImportLocalHits 是“先本地”的那一步：用已有曲库（喜欢的歌、歌单、
-// 最近播放）里同样带稳定来源键的曲目当候选，不发任何网络请求。
+// 最近播放）里同样带稳定来源键的曲目当候选，不发任何网络请求。占位曲
+// （未匹配的导入条目，来源 playlist-import）不是可播放来源，必须排除。
 func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []customsource.Track {
 	var out []customsource.Track
 	seen := map[string]bool{}
 	add := func(t model.Track) {
-		if t.SourceID == "" || t.SourceKey == "" {
+		if t.SourceID == "" || t.SourceKey == "" || t.SourceID == playlistImportSourceID {
 			return
 		}
 		k := t.SourceID + "\x00" + t.SourceKey
@@ -303,27 +342,24 @@ func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []
 	return out
 }
 
-// playlistImportMatchOutcomes 同步跑一批条目的匹配：先本地，再网络；并发
-// 受限、同查询去重、可取消（ctx）。它不写库——调用方拿结果走 playlist_import 事务。
-func (a *app) playlistImportMatchOutcomes(ctx context.Context, playlist int64, rows []playlistImportRow, positions []int) []playlistImportOutcome {
-	_ = playlist
-	byPos := map[int]playlistimport.Entry{}
-	for _, pos := range positions {
-		for _, r := range rows {
-			if r.Pos != pos {
-				continue
-			}
-			byPos[pos] = playlistimport.Entry{Pos: r.Pos, Title: r.Title, Artists: r.Artists, Album: r.Album,
-				DurationMS: r.DurationMS, SourceID: r.SourceID, SourceKey: r.SourceKey}
-		}
+// playlistImportMatchOutcomes 跑一批条目的匹配：先本地，再网络；并发受限、
+// 同查询去重、可取消（ctx）。只读 plan 快照，不碰 app 状态，也不写库。
+// 取消（ctx 结束）时不产出结果。
+func (a *app) playlistImportMatchOutcomes(ctx context.Context, plan *playlistImportMatchPlan) []playlistImportOutcome {
+	if plan == nil {
+		return nil
 	}
-	results := make([]playlistImportOutcome, len(positions))
-	done := make([]bool, len(positions))
-	order := a.playlistImportSourceOrder()
+	results := make([]playlistImportOutcome, len(plan.positions))
+	done := make([]bool, len(plan.positions))
 	// 先本地：已有曲库里能唯一确认的，就不再发网络请求。
-	for i, pos := range positions {
-		e := byPos[pos]
-		if st, cands := playlistImportClassify(e, a.playlistImportLocalHits(playlist, e), order); st == playlistImportMatched {
+	for i, pos := range plan.positions {
+		e, ok := plan.entries[pos]
+		if !ok {
+			done[i] = true
+			results[i] = playlistImportOutcome{Pos: pos, Status: playlistImportUnmatched}
+			continue
+		}
+		if st, cands := playlistImportClassify(e, plan.local[pos], plan.order); st == playlistImportMatched {
 			cs, ck, playable := playlistImportChosen(st, cands)
 			results[i] = playlistImportOutcome{Pos: pos, Status: st, Candidates: cands,
 				ChosenSourceID: cs, ChosenSourceKey: ck, Playable: playable}
@@ -331,44 +367,63 @@ func (a *app) playlistImportMatchOutcomes(ctx context.Context, playlist int64, r
 		}
 	}
 	queries := map[string]bool{}
-	for i, pos := range positions {
-		if !done[i] {
-			queries[playlistImportQuery(byPos[pos])] = true
+	var queryList []string
+	for i, pos := range plan.positions {
+		if done[i] {
+			continue
+		}
+		q := playlistImportQuery(plan.entries[pos])
+		if !queries[q] {
+			queries[q] = true
+			queryList = append(queryList, q)
 		}
 	}
-	// 并发上限 + 同查询只搜一次。
 	type reply struct {
 		hits []customsource.Track
 		err  error
 	}
-	replies := map[string]reply{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, playlistImportConcurrency)
-	for q := range queries {
-		wg.Add(1)
-		go func(q string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			hits, err := a.playlistImportSearchFn(ctx, q)
-			mu.Lock()
-			replies[q] = reply{hits: hits, err: err}
-			mu.Unlock()
-		}(q)
+	replies := make(map[string]reply, len(queryList))
+	if len(queryList) > 0 && ctx.Err() == nil {
+		// 固定数量的 worker 从队列取查询，而不是每条查询起一个等信号量的协程。
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		jobs := make(chan string, len(queryList))
+		for _, q := range queryList {
+			jobs <- q
+		}
+		close(jobs)
+		workers := min(playlistImportConcurrency, len(queryList))
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for q := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					hits, err := plan.search(ctx, q)
+					mu.Lock()
+					replies[q] = reply{hits: hits, err: err}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
 	}
-	wg.Wait()
-	for i, pos := range positions {
+	if ctx.Err() != nil {
+		return nil
+	}
+	for i, pos := range plan.positions {
 		if done[i] {
 			continue
 		}
-		e := byPos[pos]
+		e := plan.entries[pos]
 		r := replies[playlistImportQuery(e)]
 		if r.err != nil {
 			results[i] = playlistImportOutcome{Pos: pos, Status: playlistImportQueryFailed}
 			continue
 		}
-		status, candidates := playlistImportClassify(e, r.hits, order)
+		status, candidates := playlistImportClassify(e, r.hits, plan.order)
 		cs, ck, playable := playlistImportChosen(status, candidates)
 		results[i] = playlistImportOutcome{Pos: pos, Status: status, Candidates: candidates,
 			ChosenSourceID: cs, ChosenSourceKey: ck, Playable: playable}

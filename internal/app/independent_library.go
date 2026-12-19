@@ -105,6 +105,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.say("cloud", "已从备份恢复曲库")
 			}
 			if err != nil {
+				if c.kind == "playlist_import" && c.importCmd != nil {
+					a.playlistImportWriteFailed(c.importCmd)
+				}
 				if c.kind == "load" || c.kind == "reload_all" {
 					a.say("library", "无法读取本地音乐库")
 				} else {
@@ -217,10 +220,10 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 		switch c.importCmd.Op {
 		case "create":
 			a.playlistImportAfterConfirm(out)
+		case "reimport":
+			a.playlistImportAfterReimport(out)
 		case "read":
-			a.playlistImport.playlistID = out.Playlist
-			a.playlistImport.rows = out.Rows
-			a.playlistImport.candidates = out.Candidates
+			a.playlistImportAfterLoad(out)
 		default:
 			if a.playlistImport.playlistID == out.Playlist {
 				a.playlistImport.rows = out.Rows

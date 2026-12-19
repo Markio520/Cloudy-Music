@@ -14,8 +14,14 @@ func playlistImportFormatLabel(f string) string {
 	switch f {
 	case "csv":
 		return "CSV"
+	case "xlsx":
+		return "XLSX"
+	case "json":
+		return "JSON"
+	case "txt":
+		return "TXT"
 	case "m3u8":
-		return "M3U8"
+		return "M3U/M3U8"
 	case "share":
 		return "分享文本"
 	case "links":
@@ -44,13 +50,13 @@ func (a *app) playlistImportEnabledSourceNames() []string {
 	return names
 }
 
-// playlistImportPickFile 用系统的文件选择器选 CSV / M3U8（只读文件，不执行）。
+// playlistImportPickFile 用系统的文件选择器选歌单文件（只读文件，不执行）。
 func (a *app) playlistImportPickFile() {
 	win := a.win
 	s := &a.playlistImport
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "选择歌单文件",
-			Filters: []mygo.FileFilter{{Name: "歌单文件", Extensions: []string{"csv", "m3u8", "m3u"}}}})
+			Filters: []mygo.FileFilter{{Name: "歌单文件", Extensions: []string{"csv", "xlsx", "txt", "json", "m3u", "m3u8"}}}})
 		if err != nil || len(paths) == 0 {
 			return
 		}
@@ -60,6 +66,10 @@ func (a *app) playlistImportPickFile() {
 
 func (a *app) playlistImportDialog(c *ui.Context) {
 	s := &a.playlistImport
+	if s.wasOpen && !s.open {
+		a.playlistImportOnClosed()
+	}
+	s.wasOpen = s.open
 	a.dialog(c, "playlist-import", 0.35, &s.open, func(panel ui.Element) {
 		ink := a.inkOn(false)
 		a.dialogPane(panel, 26, false)
@@ -76,9 +86,9 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 }
 
 func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
-	dialogHeader(c, ink, "导入歌单", "粘贴分享文本或链接，或选择一个 CSV / M3U8 文件。", func() { s.open = false })
+	dialogHeader(c, ink, "导入歌单", "粘贴分享文本或链接，或选择一个歌单文件（CSV、XLSX、TXT、JSON、M3U、M3U8）。", func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(8).Children(func() {
-		ui.TextArea(c.Key("import-text"), &s.text).Placeholder("粘贴分享文本、链接，或 CSV / M3U8 文本").
+		ui.TextArea(c.Key("import-text"), &s.text).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
 			FontSize(13).Height(120).Label("歌单文本")
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if settingButton(c.Key("import-file"), ink, "选择文件…", iconFolder, false, false).Clicked() {
@@ -91,17 +101,59 @@ func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistIm
 		ui.Switch(c.Key("import-auto"), &s.auto).Label("用已启用的音源自动匹配")
 		ui.Text(c, "确认后会向已启用的音源查询 歌曲名 + 歌手（不会发送整张歌单或链接）。").
 			FontSize(12).TextColor(ink.muted).LineHeight(1.4)
+		if s.preparing {
+			ui.Text(c, "正在读取…").FontSize(12).TextColor(ink.muted)
+		}
 		if s.previewErr != "" {
 			ui.Text(c, s.previewErr).FontSize(12.5).TextColor(dangerColor)
 		}
 	})
 	dialogFooter(c, func() {
 		if settingButton(c.Key("cancel"), ink, "取消", nil, false, false).Clicked() {
-			s.open = false
+			a.playlistImportClose()
 		}
 		empty := strings.TrimSpace(s.text) == "" && strings.TrimSpace(s.path) == ""
-		if primaryButton(c.Key("preview"), "预览", nil, a.pal, empty).Clicked() && !empty {
-			a.playlistImportPrepare()
+		if primaryButton(c.Key("preview"), "预览", nil, a.pal, empty || s.preparing).Clicked() && !empty && !s.preparing {
+			a.playlistImportStartPrepare()
+		}
+	})
+}
+
+// playlistImportListHeight 是预览/状态页条目列表的最大高度：窗口矮时跟着
+// 缩小，保证翻页与页脚按钮始终在窗口内可点。
+func (a *app) playlistImportListHeight(c *ui.Context) float32 {
+	h := a.winHeight(c)
+	if h <= 0 {
+		h = 800
+	}
+	return max(140, min(h*0.42, 420))
+}
+
+// playlistImportPageControls 画翻页控件（首页/上一页/页码/下一页/末页）。
+func (a *app) playlistImportPageControls(c *ui.Context, ink paneInk, page *int, total int, prefix string) {
+	pages := (total + playlistImportPageSize - 1) / playlistImportPageSize
+	if pages <= 1 {
+		return
+	}
+	if *page >= pages {
+		*page = pages - 1
+	}
+	if *page < 0 {
+		*page = 0
+	}
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		if settingButton(c.Key(prefix+"-first"), ink, "首页", nil, false, false).Disabled(*page == 0).Clicked() && *page > 0 {
+			*page = 0
+		}
+		if settingButton(c.Key(prefix+"-prev"), ink, "上一页", nil, false, false).Disabled(*page == 0).Clicked() && *page > 0 {
+			*page--
+		}
+		ui.Text(c, fmt.Sprintf("第 %d / %d 页", *page+1, pages)).FontSize(12).TextColor(ink.muted)
+		if settingButton(c.Key(prefix+"-next"), ink, "下一页", nil, false, false).Disabled(*page >= pages-1).Clicked() && *page < pages-1 {
+			*page++
+		}
+		if settingButton(c.Key(prefix+"-last"), ink, "末页", nil, false, false).Disabled(*page >= pages-1).Clicked() {
+			*page = pages - 1
 		}
 	})
 }
@@ -116,7 +168,7 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 	if p.Partial {
 		sub += " · 部分结果"
 	}
-	dialogHeader(c, ink, title, sub, func() { s.open = false })
+	dialogHeader(c, ink, title, sub, func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.reimport != 0 {
 			d := playlistImportDiffOf(s.rows, p.Entries)
@@ -127,17 +179,23 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 		if p.Partial && p.LimitNote != "" {
 			ui.Text(c, p.LimitNote).FontSize(12.5).TextColor(ink.muted)
 		}
-		limit := min(len(p.Entries), 20)
-		for i := 0; i < limit; i++ {
-			e := p.Entries[i]
-			line := fmt.Sprintf("%d. %s", e.Pos, e.Title)
-			if len(e.Artists) > 0 {
-				line += " — " + strings.Join(e.Artists, " / ")
-			}
-			ui.Text(c, line).FontSize(13).SingleLine()
-		}
-		if len(p.Entries) > limit {
-			ui.Text(c, fmt.Sprintf("… 还有 %d 首未显示", len(p.Entries)-limit)).FontSize(12).TextColor(ink.muted)
+		start, end, _ := playlistImportPageOf(len(p.Entries), s.previewPage)
+		ui.Scroll(c.Key("import-preview-rows")).MaxHeight(a.playlistImportListHeight(c)).Shrink(0).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				for i := start; i < end; i++ {
+					e := p.Entries[i]
+					line := fmt.Sprintf("%d. %s", e.Pos, e.Title)
+					if len(e.Artists) > 0 {
+						line += " — " + strings.Join(e.Artists, " / ")
+					}
+					ui.Text(c, line).FontSize(13).SingleLine()
+				}
+			})
+		})
+		if len(p.Entries) > playlistImportPageSize {
+			a.playlistImportPageControls(c, ink, &s.previewPage, len(p.Entries), "preview-page")
+		} else if len(p.Entries) > 0 {
+			ui.Text(c, fmt.Sprintf("共 %d 条", len(p.Entries))).FontSize(12).TextColor(ink.muted)
 		}
 		for i, d := range p.Duplicates {
 			if i >= 5 {
@@ -169,22 +227,25 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 		if s.auto {
 			ui.Text(c, "将查询：歌曲名 + 歌手").FontSize(11.5).TextColor(ink.faint)
 		}
+		if s.confirming {
+			ui.Text(c, "正在写入…").FontSize(12).TextColor(ink.muted)
+		}
 		if s.previewErr != "" {
 			ui.Text(c, s.previewErr).FontSize(12.5).TextColor(dangerColor)
 		}
 	})
 	dialogFooter(c, func() {
 		if settingButton(c.Key("cancel"), ink, "取消", nil, false, false).Clicked() {
-			s.open = false
+			a.playlistImportClose()
 		}
-		if settingButton(c.Key("back"), ink, "返回", nil, false, false).Clicked() {
+		if settingButton(c.Key("back"), ink, "返回", nil, false, false).Disabled(s.confirming).Clicked() {
 			s.step = 0
 		}
 		confirmLabel := fmt.Sprintf("确认导入 %d 首", p.Count())
 		if s.reimport != 0 {
 			confirmLabel = fmt.Sprintf("确认重导 %d 首", p.Count())
 		}
-		if primaryButton(c.Key("confirm"), confirmLabel, nil, a.pal, p.Count() == 0).Clicked() && p.Count() > 0 {
+		if primaryButton(c.Key("confirm"), confirmLabel, nil, a.pal, p.Count() == 0 || s.confirming).Clicked() && p.Count() > 0 && !s.confirming {
 			if s.reimport != 0 {
 				a.playlistImportReimportConfirm()
 			} else {
@@ -194,60 +255,101 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 	})
 }
 
+// playlistImportPageOf 返回第 page 页的 [start,end) 与总页数（page 越界时
+// 调用方需先钳制；这里给出安全值）。
+func playlistImportPageOf(n, page int) (start, end, pages int) {
+	if n <= 0 {
+		return 0, 0, 1
+	}
+	pages = (n + playlistImportPageSize - 1) / playlistImportPageSize
+	if page < 0 {
+		page = 0
+	}
+	if page >= pages {
+		page = pages - 1
+	}
+	start = page * playlistImportPageSize
+	end = min(start+playlistImportPageSize, n)
+	return
+}
+
 func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
 	st := playlistImportStatsOf(s.rows, s.candidates)
 	title := "导入歌单"
-	sub := fmt.Sprintf("已匹配 %d · 待确认 %d · 未匹配 %d · 查询失败 %d · 候选命中 %d · 可播 %d",
-		st.Matched, st.Pending, st.Unmatched, st.QueryFailed, st.CandidateHits, st.Playable)
-	dialogHeader(c, ink, title, sub, func() { s.open = false })
+	sub := fmt.Sprintf("已匹配 %d · 待确认 %d · 未匹配 %d · 查询失败 %d · 候选命中 %d · 目录可播 %d · 已验证 %d",
+		st.Matched, st.Pending, st.Unmatched, st.QueryFailed, st.CandidateHits, st.Playable, st.Verified)
+	dialogHeader(c, ink, title, sub, func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.notice != "" {
 			ui.Text(c, s.notice).FontSize(12.5).TextColor(ink.muted)
 		}
-		limit := min(len(s.rows), 20)
-		for i := 0; i < limit; i++ {
-			r := s.rows[i]
-			label := playlistImportStatusLabel(r.Status)
-			line := fmt.Sprintf("%d. %s — %s", r.Pos, r.Title, label)
-			if r.Locked {
-				line += " · 已锁定"
-			}
-			if r.Playable && r.Status == playlistImportMatched {
-				line += " · 可播"
-			}
-			ui.Text(c, line).FontSize(12.5).SingleLine()
-			ui.Row(c).Gap(6).Children(func() {
-				lockLabel := "锁定"
-				if r.Locked {
-					lockLabel = "解锁"
-				}
-				if settingButton(c.Key(fmt.Sprintf("import-lock-%d", r.Pos)), ink, lockLabel, nil, false, false).Clicked() {
-					a.playlistImportSetLocked(r.Pos, !r.Locked)
-				}
-				if cs := s.candidates[r.Pos]; len(cs) > 0 {
-					pick := settingButton(c.Key(fmt.Sprintf("import-pick-%d", r.Pos)), ink, "改选", nil, false, false)
-					if pick.Clicked() {
-						var acts []menuAction
-						for _, c := range cs {
-							cc := c
-							cl := cc.Title
-							if len(cc.Artists) > 0 {
-								cl += " — " + strings.Join(cc.Artists, " / ")
-							}
-							cl += " · " + cc.SourceID
-							if cc.Playable {
-								cl += " · 可播"
-							}
-							acts = append(acts, menuAction{label: cl, icon: iconNote,
-								do: func() { a.playlistImportChoose(r.Pos, cc.SourceID, cc.SourceKey) }})
-						}
-						a.menuBelow(pick, false, [][]menuAction{acts}, nil)
+		if s.matching {
+			ui.Text(c, "正在匹配…（可点“取消匹配”停止，已导入的条目保留）").FontSize(12).TextColor(ink.muted)
+		}
+		pages := (len(s.rows) + playlistImportPageSize - 1) / playlistImportPageSize
+		if s.page >= pages {
+			s.page = max(0, pages-1)
+		}
+		if s.page < 0 {
+			s.page = 0
+		}
+		start, end, _ := playlistImportPageOf(len(s.rows), s.page)
+		ui.Scroll(c.Key("import-status-rows")).MaxHeight(a.playlistImportListHeight(c)).Shrink(0).Children(func() {
+			ui.Column(c).Gap(6).Children(func() {
+				for i := start; i < end; i++ {
+					r := s.rows[i]
+					label := playlistImportStatusLabel(r.Status)
+					line := fmt.Sprintf("%d. %s — %s", r.Pos, r.Title, label)
+					if r.Locked {
+						line += " · 已锁定"
 					}
+					if r.Manual {
+						line += " · 人工选择"
+					}
+					if r.Playable && r.Status == playlistImportMatched {
+						line += " · 目录可播（未验证）"
+					}
+					if r.Verified && r.Status == playlistImportMatched {
+						line += " · 已验证可播"
+					}
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, line).FontSize(12.5).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						lockLabel := "锁定"
+						if r.Locked {
+							lockLabel = "解锁"
+						}
+						lb := settingButton(c.Key(fmt.Sprintf("import-lock-%d", r.Pos)), ink, lockLabel, nil, false, false)
+						lb.Label(fmt.Sprintf("%s %d", lockLabel, r.Pos))
+						if lb.Clicked() {
+							a.playlistImportSetLocked(r.Pos, !r.Locked)
+						}
+						if cs := s.candidates[r.Pos]; len(cs) > 0 {
+							pick := settingButton(c.Key(fmt.Sprintf("import-pick-%d", r.Pos)), ink, "改选", nil, false, false)
+							pick.Label(fmt.Sprintf("改选 %d", r.Pos))
+							if pick.Clicked() {
+								var acts []menuAction
+								for _, c := range cs {
+									cc := c
+									cl := cc.Title
+									if len(cc.Artists) > 0 {
+										cl += " — " + strings.Join(cc.Artists, " / ")
+									}
+									cl += " · " + cc.SourceID
+									if cc.Playable {
+										cl += " · 目录可播"
+									}
+									acts = append(acts, menuAction{label: cl, icon: iconNote,
+										do: func() { a.playlistImportChoose(r.Pos, cc.SourceID, cc.SourceKey) }})
+								}
+								a.menuBelow(pick, false, [][]menuAction{acts}, nil)
+							}
+						}
+					})
 				}
 			})
-		}
-		if len(s.rows) > limit {
-			ui.Text(c, fmt.Sprintf("… 还有 %d 条未显示", len(s.rows)-limit)).FontSize(12).TextColor(ink.muted)
+		})
+		if len(s.rows) > playlistImportPageSize {
+			a.playlistImportPageControls(c, ink, &s.page, len(s.rows), "status-page")
 		}
 	})
 	dialogFooter(c, func() {
@@ -264,7 +366,7 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 			a.playlistImportCancelMatch()
 		}
 		if primaryButton(c.Key("import-done"), "完成", nil, a.pal, false).Clicked() {
-			s.open = false
+			a.playlistImportClose()
 		}
 	})
 }

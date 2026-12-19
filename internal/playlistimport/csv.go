@@ -9,17 +9,39 @@ import (
 // CSV 表头里的列名（已去掉空白、下划线和括号后比较）。中英文字段都认。
 var csvColumns = map[string]string{
 	"歌名": "title", "歌曲名": "title", "歌曲": "title", "曲名": "title", "标题": "title",
+	"歌曲名称": "title", "音乐名": "title", "音乐标题": "title", "曲目": "title",
 	"title": "title", "name": "title", "song": "title", "songname": "title", "曲目名称": "title",
+	"trackname": "title", "tracktitle": "title", "songtitle": "title",
+
 	"歌手": "artists", "艺人": "artists", "演唱者": "artists", "艺术家": "artists",
+	"歌手名": "artists", "歌手名称": "artists", "表演者": "artists",
 	"artist": "artists", "artists": "artists", "singer": "artists", "singers": "artists",
+	"artistname": "artists", "artistnames": "artists", "artistnamelist": "artists",
+
 	"专辑": "album", "专辑名": "album", "专辑名称": "album", "album": "album",
+	"albumname": "album", "albumtitle": "album",
+
 	"时长": "duration", "时长ms": "duration_ms", "时长秒": "duration_s",
+	"歌曲时长": "duration", "时长毫秒": "duration_ms",
 	"duration": "duration", "durationms": "duration_ms", "durations": "duration_s",
+	"durationinmillis": "duration_ms", "durationinmilliseconds": "duration_ms",
 	"时间": "duration", "长度": "duration", "time": "duration", "length": "duration",
+
 	"平台": "source", "来源": "source", "source": "source", "platform": "source", "sourceid": "source",
+
 	"曲目id": "key", "曲目键": "key", "key": "key", "trackid": "key", "songid": "key",
-	"sourcekey": "key", "sourcekeyid": "key",
-	"歌单名": "playlist", "歌单": "playlist", "playlist": "playlist", "playlistname": "playlist",
+	"sourcekey": "key", "sourcekeyid": "key", "trackuri": "key", "uri": "key", "id": "key",
+
+	"歌单名": "playlist", "歌单": "playlist", "歌单名称": "playlist",
+	"playlist": "playlist", "playlistname": "playlist",
+
+	// 明确忽略的列：序号、曲序、封面、试听地址等——它们不参与解析，也不当表头用。
+	"序号": "ignore", "曲序": "ignore", "顺序": "ignore", "编号": "ignore", "排名": "ignore",
+	"#": "ignore", "no": "ignore", "index": "ignore", "tracknumber": "ignore",
+	"trackno": "ignore", "track": "ignore", "position": "ignore", "pos": "ignore",
+	"封面": "ignore", "专辑封面": "ignore", "cover": "ignore", "coverurl": "ignore",
+	"链接": "ignore", "歌曲链接": "ignore", "url": "ignore", "trackurl": "ignore",
+	"试听地址": "ignore", "地址": "ignore", "音频": "ignore",
 }
 
 func normHeader(s string) string {
@@ -49,60 +71,14 @@ func ParseCSV(input string) (Preview, error) {
 		return Preview{Format: FormatCSV}, errEmptyInput
 	}
 	p := Preview{Format: FormatCSV}
-	header := make(map[string]int)
-	for i, f := range rows[0] {
-		if col, ok := csvColumns[normHeader(f)]; ok {
-			if _, seen := header[col]; !seen {
-				header[col] = i
-			}
-		}
+	if err := tableToPreview(&p, rows, tableOptions{
+		rawSep:       ",",
+		skipBlankRow: false,
+		noHeaderWarn: "CSV 没有表头，按 歌名, 歌手, 专辑, 时长 的列序解析",
+	}); err != nil {
+		return p, err
 	}
-	start := 1
-	if len(header) == 0 {
-		// 无表头：按位置。第一行也是数据。
-		header["title"], header["artists"], header["album"], header["duration"] = 0, 1, 2, 3
-		start = 0
-		p.Warnings = append(p.Warnings, "CSV 没有表头，按 歌名, 歌手, 专辑, 时长 的列序解析")
-	}
-	if _, ok := header["title"]; !ok {
-		// 表头在，但没有歌名列。
-		return p, errNoEntries
-	}
-	at := func(row []string, col string) string {
-		i, ok := header[col]
-		if !ok || i < 0 || i >= len(row) {
-			return ""
-		}
-		return strings.TrimSpace(row[i])
-	}
-	for n := start; n < len(rows); n++ {
-		row := rows[n]
-		if len(row) == 1 && strings.TrimSpace(row[0]) == "" {
-			continue
-		}
-		e := Entry{
-			Pos:       len(p.Entries) + 1,
-			Title:     at(row, "title"),
-			Album:     at(row, "album"),
-			SourceID:  at(row, "source"),
-			SourceKey: at(row, "key"),
-			Raw:       truncateRunes(strings.Join(row, ","), 160),
-		}
-		if a := at(row, "artists"); a != "" {
-			e.Artists = SplitArtists(a)
-		}
-		if d := at(row, "duration"); d != "" {
-			e.DurationMS = parseDuration(d, false, false)
-		} else if d := at(row, "duration_ms"); d != "" {
-			e.DurationMS = parseDuration(d, true, false)
-		} else if d := at(row, "duration_s"); d != "" {
-			e.DurationMS = parseDuration(d, false, true)
-		}
-		if name := at(row, "playlist"); name != "" && p.Name == "" {
-			p.Name = name
-		}
-		p.Entries = append(p.Entries, e)
-	}
+	capEntries(&p)
 	annotate(&p)
 	return p, nil
 }

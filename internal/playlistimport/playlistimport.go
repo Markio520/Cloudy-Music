@@ -1,5 +1,5 @@
-// Package playlistimport 把用户提供的歌单文本（分享文本、链接文本、CSV、M3U8）
-// 解析成一份可预览的导入结果。
+// Package playlistimport 把用户提供的歌单文件/文本（CSV、XLSX、JSON、TXT、
+// M3U/M3U8、分享文本、链接文本）解析成一份可预览的导入结果。
 //
 // 这个包是纯的：它不读文件、不发网络请求、不执行任何命令。所有输入都只是
 // 数据——里面的路径、URL 或 shell 片段都按原样当作文本处理。
@@ -16,6 +16,9 @@ type Format string
 
 const (
 	FormatCSV   Format = "csv"
+	FormatXLSX  Format = "xlsx"
+	FormatJSON  Format = "json"
+	FormatTXT   Format = "txt"
 	FormatM3U8  Format = "m3u8"
 	FormatShare Format = "share"
 	FormatLinks Format = "links"
@@ -94,6 +97,10 @@ func Parse(input string) (Preview, error) {
 	switch Detect(input) {
 	case FormatM3U8:
 		return ParseM3U8(input)
+	case FormatJSON:
+		return ParseJSON(input)
+	case FormatTXT:
+		return ParseTXT(input)
 	case FormatLinks:
 		return ParseLinks(input)
 	case FormatCSV:
@@ -112,11 +119,14 @@ func ParseWithName(input, name string) (Preview, error) {
 	return p, err
 }
 
-// Detect 按内容判断格式：M3U8 → 纯链接 → CSV → 分享文本。
+// Detect 按内容判断格式：M3U8 → JSON → 纯链接 → CSV → TXT → 分享文本。
 func Detect(input string) Format {
 	s := strings.TrimSpace(normalizeNewlines(input))
 	if s == "" {
 		return FormatCSV
+	}
+	if s[0] == '{' || s[0] == '[' {
+		return FormatJSON
 	}
 	upper := strings.ToUpper(s)
 	if strings.HasPrefix(upper, "#EXTM3U") || strings.HasPrefix(upper, "#EXTINF") || strings.Contains(upper, "\n#EXTINF") {
@@ -137,6 +147,9 @@ func Detect(input string) Format {
 	}
 	if looksLikeCSV(s) {
 		return FormatCSV
+	}
+	if looksLikeTXT(s) {
+		return FormatTXT
 	}
 	return FormatShare
 }

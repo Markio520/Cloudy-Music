@@ -76,11 +76,9 @@ func (a *app) playlistImportBridgeAddr() (string, error) {
 	return addr, nil
 }
 
-func (a *app) playlistImportBridgePost(ctx context.Context, endpoint string, in, out any) error {
-	addr, err := a.playlistImportBridgeAddr()
-	if err != nil {
-		return err
-	}
+// playlistImportBridgePostAddr 用主线程先取好的桥接地址发请求；可在后台
+// goroutine 里调用（不读 app 的可变配置）。
+func playlistImportBridgePostAddr(ctx context.Context, addr, endpoint string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -108,11 +106,27 @@ func (a *app) playlistImportBridgePost(ctx context.Context, endpoint string, in,
 	return nil
 }
 
+func (a *app) playlistImportBridgePost(ctx context.Context, endpoint string, in, out any) error {
+	addr, err := a.playlistImportBridgeAddr()
+	if err != nil {
+		return err
+	}
+	return playlistImportBridgePostAddr(ctx, addr, endpoint, in, out)
+}
+
 // playlistImportBridgeDetect 让本机桥接识别文本里的歌单链接（只识别）。
-func (a *app) playlistImportBridgeDetect(ctx context.Context, text string) (bridgePlaylistDetect, error) {
+func playlistImportBridgeDetectAddr(ctx context.Context, addr, text string) (bridgePlaylistDetect, error) {
 	var out bridgePlaylistDetect
-	err := a.playlistImportBridgePost(ctx, "/playlist/detect", map[string]string{"text": text}, &out)
+	err := playlistImportBridgePostAddr(ctx, addr, "/playlist/detect", map[string]string{"text": text}, &out)
 	return out, err
+}
+
+func (a *app) playlistImportBridgeDetect(ctx context.Context, text string) (bridgePlaylistDetect, error) {
+	addr, err := a.playlistImportBridgeAddr()
+	if err != nil {
+		return bridgePlaylistDetect{}, err
+	}
+	return playlistImportBridgeDetectAddr(ctx, addr, text)
 }
 
 func bridgePlaylistStatusError(status, note string) error {
@@ -141,13 +155,13 @@ func bridgePlaylistStatusError(status, note string) error {
 
 // playlistImportBridgeRead 通过本机桥接读取一个链接：分页直到 hasMore 为 false，
 // 把 entries 变成 playlistimport 的 Entry。绝不请求别的地址。
-func (a *app) playlistImportBridgeRead(ctx context.Context, link playlistimport.Link) (playlistimport.Preview, error) {
+func playlistImportBridgeReadAddr(ctx context.Context, addr string, link playlistimport.Link) (playlistimport.Preview, error) {
 	p := playlistimport.Preview{Format: playlistimport.FormatLinks, Platform: link.Platform}
 	cursor := ""
 	for page := 0; page < 20; page++ {
 		var r bridgePlaylistRead
 		req := map[string]any{"url": link.URL, "cursor": cursor, "platform": link.Platform, "playlistId": link.ID}
-		if err := a.playlistImportBridgePost(ctx, "/playlist/read", req, &r); err != nil {
+		if err := playlistImportBridgePostAddr(ctx, addr, "/playlist/read", req, &r); err != nil {
 			return p, err
 		}
 		switch r.Status {
@@ -198,4 +212,12 @@ func (a *app) playlistImportBridgeRead(ctx context.Context, link playlistimport.
 		p.Name = "导入的歌单"
 	}
 	return p, nil
+}
+
+func (a *app) playlistImportBridgeRead(ctx context.Context, link playlistimport.Link) (playlistimport.Preview, error) {
+	addr, err := a.playlistImportBridgeAddr()
+	if err != nil {
+		return playlistimport.Preview{}, err
+	}
+	return playlistImportBridgeReadAddr(ctx, addr, link)
 }
