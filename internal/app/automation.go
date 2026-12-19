@@ -559,7 +559,8 @@ func (a *app) automationAction(req automationRequest) error {
 		}
 	case "cloud_state", "cloud_pair", "cloud_sync", "cloud_switch_library", "cloud_set_auto_sync",
 		"packages_list", "package_install", "package_set_child", "package_set_enabled",
-		"bridge_list", "bridge_install", "bridge_start", "bridge_stop", "bridge_status", "bridge_disable":
+		"bridge_list", "bridge_install", "bridge_start", "bridge_stop", "bridge_status", "bridge_disable",
+		"playlist_import_file":
 		return a.automationCloudAction(req)
 	default:
 		return unknownAutomationAction(req.Action)

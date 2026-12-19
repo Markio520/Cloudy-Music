@@ -59,6 +59,7 @@ var automationActions = []automationActionInfo{
 	{"bridge_stop", "Stop only the bridge process this instance started"},
 	{"bridge_status", "Bridge component status, version, protocol and installed/previous versions"},
 	{"bridge_disable", "Forget the installed bridge component without deleting files (stopped instances only)"},
+	{"playlist_import_file", "Import an offline playlist file (args.path: CSV/M3U8/JSON/TXT and the other offline formats) and confirm it, like the import dialog"},
 }
 
 // Use the same restrictions for hello and direct requests from older clients.

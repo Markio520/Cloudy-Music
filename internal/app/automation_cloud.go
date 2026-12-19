@@ -122,6 +122,8 @@ func (a *app) automationCloudAction(req automationRequest) error {
 		a.stopManagedBridge()
 		a.autoExtra = a.cloudAutomationState()
 		return nil
+	case "playlist_import_file":
+		return a.automationPlaylistImport(req)
 	case "bridge_disable":
 		a.disableBridgeComponent()
 		if a.bridge.comp.message != "" {
@@ -131,6 +133,35 @@ func (a *app) automationCloudAction(req automationRequest) error {
 		return nil
 	}
 	return unknownAutomationAction(req.Action)
+}
+
+// automationPlaylistImport runs the offline file import path of the import
+// dialog: parse the file, preview, then confirm the new playlist. It needs no
+// platform login or authorization, like the dialog.
+func (a *app) automationPlaylistImport(req automationRequest) error {
+	path, _ := req.Args["path"].(string)
+	if path == "" || !filepath.IsAbs(path) {
+		return errors.New("playlist_import_file requires an absolute args.path")
+	}
+	name, _ := req.Args["name"].(string)
+	a.openPlaylistImport()
+	s := &a.playlistImport
+	s.path, s.name = path, name
+	if auto, ok := req.Args["auto_match"].(bool); ok {
+		s.auto = auto
+	}
+	if !a.playlistImportPrepare() {
+		msg := s.previewErr
+		if msg == "" {
+			msg = "无法解析歌单文件"
+		}
+		a.playlistImportClose()
+		return errors.New(msg)
+	}
+	name, count := s.preview.Name, s.preview.Count()
+	a.playlistImportConfirm()
+	a.autoExtra = map[string]any{"name": name, "count": count}
+	return nil
 }
 
 func bridgeStatusText(kind bridgeStatusKind) string {
@@ -170,7 +201,17 @@ func (a *app) cloudAutomationState() map[string]any {
 			"fingerprint": e.Fingerprint, "children": children, "can_rollback": e.CanRollback,
 		})
 	}
+	likes := make([]string, 0, len(a.library.likes.Tracks))
+	for i := range a.library.likes.Tracks {
+		likes = append(likes, a.library.likes.Tracks[i].Name)
+	}
+	playlists := make([]string, 0, len(a.library.lists))
+	for i := range a.library.lists {
+		playlists = append(playlists, a.library.lists[i].Name)
+	}
 	return map[string]any{
+		"likes":             likes,
+		"playlists":         playlists,
 		"paired":             s.device.Token != "",
 		"pending_bind":       s.pendingBind,
 		"library_mismatch":   s.libraryMismatch,
