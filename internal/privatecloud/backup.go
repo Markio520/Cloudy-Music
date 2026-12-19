@@ -343,7 +343,9 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	stage := filepath.Join(dir, ".restore-"+ID()[:8]+".sqlite")
 	_ = os.Remove(stage)
 	defer os.Remove(stage)
-	srcDB, err := openServerDB(backupPath)
+	// A restore must preserve the original snapshot byte-for-byte. Never
+	// switch its journal mode or run the live database startup pragmas here.
+	srcDB, err := sql.Open("sqlite", backupPath+"?mode=ro")
 	if err != nil {
 		return info, err
 	}
@@ -355,8 +357,12 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	if err := filterRestoredAccess(stage, pre, info.SchemaVersion); err != nil {
 		return info, err
 	}
-	if _, err := VerifyBackup(stage); err != nil {
+	staged, err := VerifyBackup(stage)
+	if err != nil {
 		return info, err
+	}
+	if staged.Library != info.Library || staged.SchemaVersion != info.SchemaVersion || staged.Revision != info.Revision || staged.Changes != info.Changes || staged.Users != info.Users {
+		return info, errors.New("恢复期间备份发生变化，请重新预览")
 	}
 	_ = os.Remove(livePath + "-wal")
 	_ = os.Remove(livePath + "-shm")

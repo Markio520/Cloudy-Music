@@ -168,6 +168,11 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "表单不完整或超出大小限制", 400)
 			return
 		}
+		// A slow upload can outlive its session or overlap a logout.
+		if current, _, ok := a.currentSession(r); !ok || current != sid {
+			http.Error(w, "会话已结束，请重新登录", http.StatusUnauthorized)
+			return
+		}
 		if !a.checkCSRF(r, sess) {
 			http.Error(w, "CSRF 校验失败", 403)
 			return
