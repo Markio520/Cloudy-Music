@@ -879,7 +879,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 	}
 }
 
-func (a *app) startLibrarySync(dir string, switchLib bool) {
+func (a *app) startVerifiedLibrarySync(dir string, switchLib bool) {
 	s := &a.privateCloud
 	if a.library.commands == nil || s.device.Token == "" || s.busy {
 		return

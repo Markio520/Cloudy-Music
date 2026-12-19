@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
@@ -15,6 +17,8 @@ import (
 // Choices are ephemeral until the library worker commits its single cursor
 // for both favorites and playlists. A declined preview changes no settings.
 type firstRestore struct {
+	checking                                             bool
+	notice                                               string
 	library                                              string
 	extra                                                extrasSyncResult
 	profile                                              *cloud.Profile
@@ -121,6 +125,17 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 	} else {
 		k.stateRow("个人配置", "当前服务器不支持", func() {})
 	}
+	if r.notice != "" {
+		k.rowOf(settingRow{label: "恢复提示", desc: r.notice, warn: true}, func() {})
+	}
+	if r.checking {
+		k.row("正在核对所选内容", "尚未发送本地更改", func() {
+			if k.button("restore-stop", "取消核对", nil, s.cancel == nil, false).Clicked() {
+				s.cancel()
+			}
+		})
+		return
+	}
 	k.row("确认绑定", "仅同步所选播放数据，不传音频和脚本。未选择的播放项目保持本地使用", func() {
 		if k.button("restore-cancel", "取消恢复", nil, s.busy, false).Clicked() {
 			s.restore = nil
@@ -214,4 +229,95 @@ func backupFirstRestore(dir string, data []byte) error {
 		return nil
 	}
 	return writeFileAtomic(filepath.Join(dir, "backups", "before-device-"+cloud.ID()+".json"), data, 0600)
+}
+
+// Verify only opted-in categories. A change to a different category must
+// neither discard choices nor require another round of confirmation.
+func (r firstRestore) recheck(ctx context.Context, dev cloud.Device) (*firstRestore, error) {
+	if r.library != dev.Library {
+		return nil, cloud.ErrProfileConflict
+	}
+	var changed []string
+	compare := func(name string, selected *bool, old, next any) {
+		if *selected && !reflect.DeepEqual(old, next) {
+			changed = append(changed, name)
+			*selected = false
+		}
+	}
+	if r.history || r.progress || r.offset || r.queue {
+		extra, err := exchangeCloudExtras(ctx, dev, 0, nil)
+		if err != nil {
+			return nil, err
+		}
+		if !extra.Supported {
+			return nil, cloud.ErrUnsupported
+		}
+		compare("历史", &r.history, r.extra.History, extra.History)
+		compare("进度", &r.progress, r.extra.Progress, extra.Progress)
+		compare("队列", &r.queue, r.extra.Queue, extra.Queue)
+		compare("歌词偏移", &r.offset, r.extra.LyricOffset, extra.LyricOffset)
+		r.extra = extra
+	}
+	if r.preferences || r.packs {
+		if r.profile == nil {
+			return nil, cloud.ErrProfileUnsupported
+		}
+		p, err := dev.LoadProfile(ctx)
+		if err != nil {
+			return nil, err
+		}
+		compare("外观和歌词", &r.preferences, r.profile.Preferences, p.Preferences)
+		compare("签名包配置", &r.packs, r.profile.Sources, p.Sources)
+		r.profile = &p
+	}
+	r.checking = false
+	r.notice = ""
+	if len(changed) > 0 {
+		r.dir = ""
+		r.notice = strings.Join(changed, "、") + "已在云端更新。如需恢复这些项目，请重新勾选。"
+	}
+	return &r, nil
+}
+
+func (a *app) startLibrarySync(dir string, switchLib bool) {
+	s := &a.privateCloud
+	r := s.restore
+	if !s.pendingBind || r == nil || r.dir == "" || !(r.history || r.progress || r.queue || r.offset || r.preferences || r.packs) {
+		a.startVerifiedLibrarySync(dir, switchLib)
+		return
+	}
+	if s.busy || s.revoked || s.device.Token == "" || a.library.commands == nil {
+		return
+	}
+	dev, gen, original := s.device, s.gen, *r
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	s.busy, s.cancel = true, cancel
+	r.checking, r.notice = true, ""
+	go func() {
+		next, err := original.recheck(ctx, dev)
+		a.cloudPost(func() {
+			defer cancel()
+			if !s.owns(dev, gen) {
+				return
+			}
+			s.busy, s.cancel = false, nil
+			r.checking = false
+			if s.restore != r || !s.pendingBind || s.revoked {
+				return
+			}
+			switch {
+			case ctx.Err() == context.Canceled:
+				r.notice = "已取消核对，选择已保留，尚未绑定。"
+			case errors.Is(err, cloud.ErrUnauthorized):
+				a.noteCloudError(err)
+			case err != nil || ctx.Err() != nil:
+				r.notice = "暂时无法核对云端内容，选择已保留。请检查连接后再次确认，或取消勾选后继续。"
+			default:
+				s.restore = next
+				if next.notice == "" {
+					a.startVerifiedLibrarySync(dir, switchLib)
+				}
+			}
+		})
+	}()
 }
