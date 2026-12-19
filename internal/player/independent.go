@@ -221,7 +221,7 @@ func (p *Player) FetchSourceCover(ctx context.Context, raw string, limit int64) 
 	if limit <= 0 || limit > 8<<20 {
 		limit = 8 << 20
 	}
-	client := customsource.AudioClient()
+	client := m.CoverClient(raw)
 	client.Timeout = 8 * time.Second
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {

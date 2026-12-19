@@ -20,6 +20,11 @@ func (m *Manager) CoverFor(ctx context.Context, sourceID, key, title, artist str
 		if !supports(s, CapCover|CapSearch) || s.ID() != sourceID || !m.available(sourceID) {
 			continue
 		}
+		if provider, ok := s.(*lxSource); ok {
+			if raw, err := provider.Cover(ctx, key); err == nil {
+				return raw, nil
+			}
+		}
 		queries := []string{strings.TrimSpace(title + " " + artist), strings.TrimSpace(title)}
 		for _, q := range queries {
 			if q == "" || ctx.Err() != nil {

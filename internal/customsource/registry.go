@@ -50,6 +50,7 @@ type factory func(SourceConfig) (Source, error)
 var adapters = map[string]factory{
 	"http":      func(c SourceConfig) (Source, error) { return newHTTPSource(c) },
 	"mapped":    newMapped,
+	"lx":        newLX,
 	"webdav":    newPrivateSource,
 	"jellyfin":  newPrivateSource,
 	"navidrome": newPrivateSource,
@@ -57,6 +58,9 @@ var adapters = map[string]factory{
 }
 
 func registeredSource(c SourceConfig) (Source, error) {
+	if c.Script != "" && c.Type != "lx" {
+		return nil, errors.New("scripts require explicit LX import")
+	}
 	if c.TimeoutMS < 0 || c.TimeoutMS > 60000 {
 		return nil, errors.New("invalid source timeout")
 	}

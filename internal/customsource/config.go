@@ -30,6 +30,7 @@ type Config struct {
 }
 
 type SourceConfig struct {
+	Script         string      `json:"script,omitempty"`
 	Pack           *Descriptor `json:"-"` // Verified in-memory restrictions only.
 	Mapping        *Mapping    `json:"mapping,omitempty"`
 	Description    string      `json:"description,omitempty"`
