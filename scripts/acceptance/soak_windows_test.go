@@ -4,6 +4,8 @@ import (
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,4 +90,77 @@ func TestWindowsUserSoak(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	t.Logf("duration=%v two users four devices rounds=%d sync_requests=%d verified_backups=%d", time.Since(start), rounds, 4*rounds, backups)
+}
+
+// Real packaged clients, separate DPAPI credentials and SQLite stores.
+// Simulate an abrupt stop, edit offline, reconnect, then check both second
+// devices. No shared external endpoint or live account is used.
+func TestPackagedFourProfiles(t *testing.T) {
+	exe, player := os.Getenv("CLOUDYD_EXE"), os.Getenv("CLOUDY_MUSIC_TEST_EXE")
+	if exe == "" || player == "" {
+		t.Skip("requires isolated packaged Windows binaries")
+	}
+	dir, addr := t.TempDir(), freePort(t)
+	cmd := startCloudydWait(t, exe, dir, addr)
+	defer func() {
+		if cmd != nil {
+			stopCloudyd(cmd)
+		}
+	}()
+	user, ok, err := cloud.LocalCreateUser(dir, "独立空间")
+	if err != nil || !ok {
+		t.Fatal("create", err)
+	}
+	names := []string{"隔离歌单甲", "隔离歌单乙"}
+	owners := []string{"admin", user.ID}
+	for round := range 2 {
+		for i, owner := range owners {
+			p, ok, err := cloud.LocalInviteUser(dir, owner)
+			if err != nil || !ok {
+				t.Fatal("invite", err)
+			}
+			link := p.Link
+			if round == 1 {
+				base, _, _ := strings.Cut(link, "#")
+				link = base + "#" + p.Code
+			}
+			a := bootPackagedApp(t, player, t.TempDir())
+			paired := a.call("cloud_pair", map[string]any{"args": map[string]any{"invite": link}})
+			if !stateTrue(paired.Extra, "pending_bind") {
+				t.Fatal("missing bind preview")
+			}
+			a.call("cloud_sync", nil)
+			state := a.cloudState("first sync", 30*time.Second, func(v map[string]any) bool {
+				return !stateTrue(v, "busy") && !stateTrue(v, "pending_bind") && v["last_success"] != ""
+			})
+			if !stateTrue(state, "auto_sync") {
+				t.Fatal("missing automatic sync")
+			}
+			lists := extraStrings(state, "playlists")
+			if slices.Contains(lists, names[1-i]) {
+				t.Fatal("cross-user playlist")
+			}
+			if round == 0 {
+				stopCloudyd(cmd)
+				cmd = nil
+				path := filepath.Join(t.TempDir(), names[i]+".csv")
+				if err = os.WriteFile(path, []byte(importCSV), 0600); err != nil {
+					t.Fatal(err)
+				}
+				a.call("playlist_import_file", map[string]any{"args": map[string]any{"path": path, "auto_match": false}})
+				a.cloudState("offline import", 20*time.Second, func(v map[string]any) bool { return slices.Contains(extraStrings(v, "playlists"), names[i]) })
+				cmd = startCloudydWait(t, exe, dir, addr)
+				a.cloudState("automatic reconnect", 75*time.Second, func(v map[string]any) bool {
+					return !stateTrue(v, "busy") && v["last_success"] != state["last_success"] && v["pending_ops"] == float64(0)
+				})
+			} else if !slices.Contains(lists, names[i]) {
+				t.Fatal("missing playlist")
+			}
+			a.quit()
+			if _, ok, err := cloud.CallLocalStatus(dir); err != nil || !ok {
+				t.Fatal("server did not survive player", err)
+			}
+			t.Logf("user %d device %d isolated, server alive after player exit", i+1, round+1)
+		}
+	}
 }
