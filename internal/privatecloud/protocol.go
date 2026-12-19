@@ -170,44 +170,54 @@ func replayChange(c Change) (Change, bool) {
 var (
 	ErrUnauthorized  = errors.New("授权已失效或配对已过期")
 	ErrInvalidChange = errors.New("同步内容不合法")
+	// ErrUnsupported marks an endpoint a newer client knows but an older
+	// server does not serve; callers fall back to the older protocol.
+	ErrUnsupported = errors.New("服务器版本过旧，不支持此功能")
 )
 
 var client = &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 8 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (d Device) post(ctx context.Context, path string, body, out any) error {
+	_, err := d.postStatus(ctx, path, body, out)
+	return err
+}
+
+// postStatus is post but also returns the HTTP status for callers that need
+// to tell an old server (404 on a new endpoint) from other failures.
+func (d Device) postStatus(ctx context.Context, path string, body, out any) (int, error) {
 	if !validBase(d.Base) || !validID(d.Token) {
-		return errors.New("无效的配对信息")
+		return 0, errors.New("无效的配对信息")
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", d.Base+"/v1/"+path, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+d.Token)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		return errors.New("无法连接私人云")
+		return 0, errors.New("无法连接私人云")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		switch res.StatusCode {
 		case 400:
-			return fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
+			return res.StatusCode, fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
 		case 401, 403:
-			return fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
+			return res.StatusCode, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
 		default:
-			return fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
+			return res.StatusCode, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil || len(b) > 4<<20 {
-		return errors.New("同步响应过大")
+		return res.StatusCode, errors.New("同步响应过大")
 	}
-	return json.Unmarshal(b, out)
+	return res.StatusCode, json.Unmarshal(b, out)
 }
 func Pair(ctx context.Context, invite string) (Device, error) {
 	base, code, _ := strings.Cut(strings.TrimSpace(invite), "#")

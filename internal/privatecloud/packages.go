@@ -3,7 +3,9 @@
 package privatecloud
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -19,15 +21,56 @@ type pkgMeta struct {
 	size    int64
 	modTime int64
 	valid   bool
+	info    PackageInfo
+}
+
+// PackageSourceInfo describes one declared source inside a signed package so
+// a device can review version, origin and permissions before downloading it.
+type PackageSourceInfo struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Origin      string   `json:"origin"`
+	Permissions []string `json:"permissions"`
+	Codecs      []string `json:"codecs,omitempty"`
+}
+
+// PackageInfo is the server-side summary of one valid signed package file.
+// The file itself is still downloaded and verified by the client; this only
+// lets the device show what is available before asking the user to confirm.
+type PackageInfo struct {
+	ID          string              `json:"id"`
+	Format      int                 `json:"format"`
+	Version     string              `json:"version"`
+	MinClient   string              `json:"minClient"`
+	Size        int64               `json:"size"`
+	SHA256      string              `json:"sha256"`
+	Fingerprint string              `json:"fingerprint"`
+	Sources     []PackageSourceInfo `json:"sources"`
+}
+
+func packageInfoOf(p sourcepack.Preview, size int64, sha string) PackageInfo {
+	info := PackageInfo{
+		ID: p.ID, Format: p.Format, Version: p.Version, MinClient: p.MinClient,
+		Size: size, SHA256: sha, Fingerprint: p.Fingerprint,
+	}
+	for _, ch := range p.Sources {
+		info.Sources = append(info.Sources, PackageSourceInfo{
+			ID: ch.ID, Name: ch.Source.Name, Origin: ch.Origin,
+			Permissions: append([]string(nil), ch.Permissions...),
+			Codecs:      append([]string(nil), ch.Codecs...),
+		})
+	}
+	return info
 }
 
 func (s *Server) invalidatePkgCache() {
 	s.pkgMu.Lock()
 	clear(s.pkgCache)
+	clear(s.bridgeCache)
 	s.pkgMu.Unlock()
 }
 
-func (s *Server) listValidPackageIDs() ([]string, error) {
+func (s *Server) listValidPackageInfos() ([]PackageInfo, error) {
 	root, err := os.OpenRoot(s.PackageDir())
 	if err != nil {
 		return nil, err
@@ -37,7 +80,7 @@ func (s *Server) listValidPackageIDs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := []string{}
+	infos := []PackageInfo{}
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".cloudysource") {
@@ -54,7 +97,7 @@ func (s *Server) listValidPackageIDs() ([]string, error) {
 		s.pkgMu.Unlock()
 		if hit && cached.size == sz && cached.modTime == mt {
 			if cached.valid {
-				names = append(names, id)
+				infos = append(infos, cached.info)
 			}
 			continue
 		}
@@ -64,20 +107,56 @@ func (s *Server) listValidPackageIDs() ([]string, error) {
 		}
 		raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
 		_ = file.Close()
-		valid := false
+		var meta pkgMeta
+		meta.size, meta.modTime = sz, mt
 		if err == nil && len(raw) <= sourcepack.MaxSize {
 			if p, err := sourcepack.Parse(raw); err == nil && p.ID == id {
-				valid = true
+				sum := sha256.Sum256(raw)
+				meta.valid = true
+				meta.info = packageInfoOf(p, sz, hex.EncodeToString(sum[:]))
 			}
 		}
 		s.pkgMu.Lock()
-		s.pkgCache[name] = pkgMeta{size: sz, modTime: mt, valid: valid}
+		s.pkgCache[name] = meta
 		s.pkgMu.Unlock()
-		if valid {
-			names = append(names, id)
+		if meta.valid {
+			infos = append(infos, meta.info)
 		}
 	}
+	return infos, nil
+}
+
+func (s *Server) listValidPackageIDs() ([]string, error) {
+	infos, err := s.listValidPackageInfos()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		names = append(names, info.ID)
+	}
 	return names, nil
+}
+
+// packageInfos lists metadata for every valid signed package without sending
+// the package bytes. Devices still download and verify the signed file itself.
+func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash string) {
+	var auth int
+	if s.db.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth) != nil {
+		w.WriteHeader(403)
+		return
+	}
+	var query struct{}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&query) != nil {
+		w.WriteHeader(400)
+		return
+	}
+	infos, err := s.listValidPackageInfos()
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(infos)
 }
 
 // An authenticated device may only read signed, flat files whose basename
@@ -130,8 +209,13 @@ func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 			}
 			p, pErr := sourcepack.Parse(raw)
 			valid = pErr == nil && p.ID == query.ID
+			meta := pkgMeta{size: sz, modTime: mt, valid: valid}
+			if valid {
+				sum := sha256.Sum256(raw)
+				meta.info = packageInfoOf(p, sz, hex.EncodeToString(sum[:]))
+			}
 			s.pkgMu.Lock()
-			s.pkgCache[name] = pkgMeta{size: sz, modTime: mt, valid: valid}
+			s.pkgCache[name] = meta
 			s.pkgMu.Unlock()
 			if !valid {
 				w.WriteHeader(404)

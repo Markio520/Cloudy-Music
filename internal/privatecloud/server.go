@@ -54,8 +54,9 @@ type Server struct {
 	pkgSem   chan struct{}
 	backupMu sync.Mutex
 	dbRW     sync.RWMutex
-	pkgMu    sync.Mutex
-	pkgCache map[string]pkgMeta
+	pkgMu       sync.Mutex
+	pkgCache    map[string]pkgMeta
+	bridgeCache map[string]bridgeMeta
 
 	stopOnce     sync.Once
 	stopCh       chan struct{}
@@ -135,6 +136,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		syncSem:    make(chan struct{}, opts.MaxSyncWorkers),
 		pkgSem:     make(chan struct{}, opts.MaxPackageWorkers),
 		pkgCache:   make(map[string]pkgMeta),
+		bridgeCache: make(map[string]bridgeMeta),
 		stopCh:     make(chan struct{}),
 		shutdownCh: make(chan struct{}),
 	}
@@ -359,6 +361,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.maybeReleaseMem()
 		}()
 		s.packages(w, r, hash)
+		return
+	case "/v1/package-info":
+		if !acquireSem(r.Context(), s.pkgSem) {
+			w.WriteHeader(503)
+			return
+		}
+		defer func() {
+			<-s.pkgSem
+			s.maybeReleaseMem()
+		}()
+		s.packageInfos(w, r, hash)
+		return
+	case "/v1/bridge":
+		if !acquireSem(r.Context(), s.pkgSem) {
+			w.WriteHeader(503)
+			return
+		}
+		defer func() {
+			<-s.pkgSem
+			s.maybeReleaseMem()
+		}()
+		s.bridge(w, r, hash)
 		return
 	case "/v1/order":
 		if !acquireSem(r.Context(), s.syncSem) {

@@ -25,3 +25,22 @@ func (d Device) Package(ctx context.Context, id string) (sourcepack.Preview, err
 	}
 	return p, nil
 }
+
+// PackageInfos lists version, origin and permissions of every valid signed
+// package on the server so the device can show them before downloading. An
+// older server without /v1/package-info yields ErrUnsupported; callers then
+// fall back to Packages and show bare IDs.
+func (d Device) PackageInfos(ctx context.Context) ([]PackageInfo, error) {
+	var infos []PackageInfo
+	status, err := d.postStatus(ctx, "package-info", struct{}{}, &infos)
+	if status == 404 {
+		return nil, ErrUnsupported
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(infos) > 256 {
+		return nil, errors.New("音源包列表异常")
+	}
+	return infos, nil
+}
