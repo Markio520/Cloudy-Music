@@ -95,3 +95,47 @@ func TestIndexWriteFailures(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkIndexLoad5000(b *testing.B) {
+	store := Store{Path: filepath.Join(b.TempDir(), "library.json")}
+	items := makeIndexItems(5000)
+	if err := store.Save(items); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		loaded, err := store.Load()
+		if err != nil || len(loaded) != len(items) {
+			b.Fatal(err, len(loaded))
+		}
+		for i := range loaded {
+			if loaded[i].Path != items[i].Path || loaded[i].Track.Name != items[i].Track.Name {
+				b.Fatal("round trip mismatch")
+			}
+		}
+	}
+}
+
+func TestStreamingIndexCompatibility(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "index.json")}
+	for _, bad := range []string{"", "[", "[null", "null true", "[] []", "null\n!", "42", "{}", "[{},]", "[null,42]"} {
+		if err := os.WriteFile(s.Path, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Load(); err == nil || got != nil {
+			t.Fatalf("accepted invalid %q", bad)
+		}
+	}
+	if err := os.WriteFile(s.Path, []byte(`[
+ {"path":"", "track":{"name":"bad"}},
+ {"path":"曲目.flac","track":{"name":"音乐"},"ignored":true},
+ null, {}
+ ]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Load()
+	if err != nil || len(rows) != 1 || rows[0].Path != "曲目.flac" || rows[0].Track.Name != "音乐" {
+		t.Fatal(rows, err)
+	}
+}

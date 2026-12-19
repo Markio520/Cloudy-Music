@@ -57,24 +57,60 @@ type Store struct {
 
 // Load returns the songs the index lists; a missing index is no songs.
 func (s Store) Load() ([]Item, error) {
-	b, err := os.ReadFile(s.Path)
+	f, err := os.Open(s.Path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var items []Item
-	if err := json.Unmarshal(b, &items); err != nil {
+	defer f.Close()
+	d := json.NewDecoder(bufio.NewReaderSize(f, 64<<10))
+	first, err := d.Token()
+	if err != nil {
 		return nil, err
 	}
-	out := items[:0]
-	for _, it := range items {
-		if strings.TrimSpace(it.Path) != "" && it.Track.Name != "" {
-			out = append(out, it)
+	var items []Item
+	switch first {
+	case nil: // Older empty indexes may be JSON null.
+	case json.Delim('['):
+		// Estimate only the initial slice size. Never allocate an entire file
+		// or trust the length of a potentially corrupted index without a bound.
+		hint := 0
+		if stat, e := f.Stat(); e == nil {
+			hint = int(min(stat.Size()/320, 8192))
 		}
+		items = make([]Item, 0, hint)
+		for d.More() {
+			items = append(items, Item{})
+			row := &items[len(items)-1]
+			if err := d.Decode(row); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(row.Path) == "" || row.Track.Name == "" {
+				*row = Item{}
+				items = items[:len(items)-1]
+			}
+		}
+		end, e := d.Token()
+		if e != nil {
+			return nil, e
+		}
+		if end != json.Delim(']') {
+			return nil, fmt.Errorf("invalid index end")
+		}
+	default:
+		return nil, fmt.Errorf("invalid index format")
 	}
-	return out, nil
+	// A short read, truncated array or a second JSON value invalidates
+	// the entire snapshot, even when its first rows decoded successfully.
+	if _, err = d.Token(); err != io.EOF {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("unexpected data after index")
+	}
+	return items, nil
 }
 
 // Bound encoding memory to one item and a buffered writer. The index
