@@ -1,0 +1,114 @@
+package acceptance
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// Run the packaged UI route against only synthetic folders in an isolated profile.
+func TestPackagedLargeLibrary(t *testing.T) {
+	exe := os.Getenv("CLOUDY_TEST_LIBRARY_PLAYER")
+	if exe == "" {
+		t.Skip("requires packaged Windows player")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, profile := t.TempDir(), t.TempDir()
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "player", "testdata", "seek.flac"))
+	check(err)
+	expected := map[string]bool{}
+	for album := 0; album < 20; album++ {
+		folder := filepath.Join(dir, fmt.Sprintf("Test 专辑 %02d", album))
+		check(os.Mkdir(folder, 0700))
+		first := filepath.Join(folder, "000.flac")
+		check(os.WriteFile(first, data, 0600))
+		expected[first] = true
+		for n := 1; n < 250; n++ {
+			path := filepath.Join(folder, fmt.Sprintf("%03d.flac", n))
+			check(os.Link(first, path))
+			expected[path] = true
+		}
+	}
+	appDir := filepath.Join(profile, "app")
+	check(os.Mkdir(appDir, 0700))
+	cfg, err := json.Marshal(map[string]any{"motion": "off", "volume": 0, "localFolders": []string{dir}})
+	check(err)
+	check(os.WriteFile(filepath.Join(appDir, "settings.json"), cfg, 0600))
+	index := filepath.Join(appDir, "local-music.json")
+	var last time.Time
+	for _, phase := range []string{"fresh", "restart"} {
+		if phase == "restart" {
+			old := filepath.Join(dir, "Test 专辑 01", "005.flac")
+			next := filepath.Join(dir, "替换曲目.flac")
+			check(os.Rename(old, next))
+			delete(expected, old)
+			expected[next] = true
+		}
+		start := time.Now()
+		a := bootPackagedApp(t, exe, profile)
+		hello := a.call("hello", nil)
+		if hello.App == nil || hello.App.PID != a.cmd.Process.Pid || !hello.App.Isolated || hello.State == nil || hello.State.Volume != 0 {
+			t.Fatal("expected isolated muted player")
+		}
+		h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, uint32(hello.App.PID))
+		check(err)
+		defer windows.CloseHandle(h)
+		ready := time.Since(start)
+		a.call("navigate", map[string]any{"page": "local"})
+		var peakWS, peakPrivate uintptr
+		var samples int
+		var gap time.Duration
+		prev := time.Now()
+		for {
+			now := time.Now()
+			gap = max(gap, now.Sub(prev))
+			prev = now
+			var c counters
+			c.size = uint32(unsafe.Sizeof(c))
+			if ok, _, _ := getMemory.Call(uintptr(h), uintptr(unsafe.Pointer(&c)), uintptr(c.size)); ok == 0 || c.ws == 0 || c.private == 0 {
+				t.Fatal("memory sample unavailable")
+			}
+			peakWS = max(peakWS, c.peakWS)
+			peakPrivate = max(peakPrivate, c.private)
+			samples++
+			if f, e := os.Stat(index); e == nil && f.ModTime().After(last) {
+				last = f.ModTime()
+				t.Logf("%s hello=%v index_ready=%v index_bytes=%d samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d", phase, ready, now.Sub(start), f.Size(), samples, gap, peakWS, peakPrivate)
+				break
+			}
+			if now.Sub(start) > 90*time.Second {
+				t.Fatal("library scan timeout")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		b, err := os.ReadFile(index)
+		check(err)
+		var rows []struct{ Path string }
+		check(json.Unmarshal(b, &rows))
+		seen := map[string]bool{}
+		for _, row := range rows {
+			if !expected[row.Path] || seen[row.Path] {
+				t.Fatal("unexpected or repeated index path")
+			}
+			seen[row.Path] = true
+		}
+		if len(seen) != len(expected) {
+			t.Fatalf("indexed %d, want %d", len(seen), len(expected))
+		}
+		if s := a.call("state", nil).State; s == nil || s.Volume != 0 || s.Playing {
+			t.Fatal("unexpected playback")
+		}
+		a.quit()
+	}
+}
