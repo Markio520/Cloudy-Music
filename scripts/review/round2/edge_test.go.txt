@@ -136,12 +136,15 @@ func TestEdgeMetadataRepair(t *testing.T) {
 // A legacy server accepted newlines in plain titles. Simulate opening its database after upgrade.
 func TestEdgeLegacyServer(t *testing.T) {
 	dir := t.TempDir()
-	s, e := cloud.Start(dir, "127.0.0.1:0", "")
-	checkEdge(t, e)
-	s.Close()
+	// Build the legacy schema before the new server opens and migrates it.
 	old, e := sql.Open("sqlite", filepath.Join(dir, "server.sqlite"))
 	checkEdge(t, e)
 	defer old.Close()
+	_, e = old.Exec(`CREATE TABLE library(id TEXT PRIMARY KEY);
+ CREATE TABLE devices(hash TEXT PRIMARY KEY);
+ CREATE TABLE changes(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,data BLOB);
+ INSERT INTO library VALUES(?)`, cloud.ID())
+	checkEdge(t, e)
 	for _, key := range []string{"one", "two"} {
 		op := cloud.Change{ID: cloud.ID(), List: "likes", Kind: "add", Song: cloud.Song{Source: "demo", Key: key, Title: "example"}}
 		if key == "one" {
@@ -153,7 +156,7 @@ func TestEdgeLegacyServer(t *testing.T) {
 		checkEdge(t, e)
 	}
 	checkEdge(t, old.Close())
-	s, e = cloud.Start(dir, "127.0.0.1:0", "")
+	s, e := cloud.Start(dir, "127.0.0.1:0", "")
 	checkEdge(t, e)
 	defer s.Close()
 	d := edgePair(t, s)
