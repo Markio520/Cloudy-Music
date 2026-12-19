@@ -4,6 +4,7 @@ package privatecloud
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -25,36 +26,39 @@ import (
 
 // Options configures a Private Cloud server instance.
 type Options struct {
-	Dir               string
-	Addr              string
-	Base              string
-	Tunnel            bool
-	BackupKeep        int
-	BackupInterval    time.Duration
-	AdminAddr         string
-	AdminPasswordHash string
-	LogMaxBytes       int64
-	LogKeep           int
-	MaxSyncWorkers    int
+	Dir                string
+	Addr               string
+	Base               string
+	Tunnel             bool
+	BackupKeep         int
+	BackupInterval     time.Duration
+	AdminTLS           *tls.Config
+	AdminAddr          string
+	AdminPasswordHash  string
+	LogMaxBytes        int64
+	LogKeep            int
+	MaxSyncWorkers     int
 	MaxPackageWorkers  int
 	EnableLogs         bool
 	EnableLocalControl bool
 }
 
 type Server struct {
-	db            *sql.DB
-	http          *http.Server
-	admin         *adminServer
-	control       *localControl
-	logger        *rotatingLogger
-	Base, Library string
-	dir           string
-	backupKeep    int
+	localAdminAddr string
+	dirLock        *sql.DB
+	db             *sql.DB
+	http           *http.Server
+	admin          *adminServer
+	control        *localControl
+	logger         *rotatingLogger
+	Base, Library  string
+	dir            string
+	backupKeep     int
 
-	syncSem  chan struct{}
-	pkgSem   chan struct{}
-	backupMu sync.Mutex
-	dbRW     sync.RWMutex
+	syncSem     chan struct{}
+	pkgSem      chan struct{}
+	backupMu    sync.Mutex
+	dbRW        sync.RWMutex
 	pkgMu       sync.Mutex
 	pkgCache    map[string]pkgMeta
 	bridgeCache map[string]bridgeMeta
@@ -126,6 +130,16 @@ func StartWithOptions(opts Options) (*Server, error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	lock, err := lockDirectory(opts.Dir)
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
+	defer func() {
+		if lock != nil {
+			lock.Close()
+		}
+	}()
 	db, err := openServerDB(filepath.Join(opts.Dir, "server.sqlite"))
 	if err != nil {
 		_ = ln.Close()
@@ -138,30 +152,24 @@ func StartWithOptions(opts Options) (*Server, error) {
 		opts.MaxPackageWorkers = 1
 	}
 	s := &Server{
-		Base:       base,
-		dir:        opts.Dir,
-		db:         db,
-		backupKeep: opts.BackupKeep,
-		syncSem:    make(chan struct{}, opts.MaxSyncWorkers),
-		pkgSem:     make(chan struct{}, opts.MaxPackageWorkers),
-		pkgCache:   make(map[string]pkgMeta),
+		dirLock:     lock,
+		Base:        base,
+		dir:         opts.Dir,
+		db:          db,
+		backupKeep:  opts.BackupKeep,
+		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
+		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
+		pkgCache:    make(map[string]pkgMeta),
 		bridgeCache: make(map[string]bridgeMeta),
-		stopCh:     make(chan struct{}),
-		shutdownCh: make(chan struct{}),
+		stopCh:      make(chan struct{}),
+		shutdownCh:  make(chan struct{}),
 	}
 	if opts.EnableLogs {
 		if l, err := newRotatingLogger(opts.Dir, opts.LogMaxBytes, opts.LogKeep); err == nil {
 			s.logger = l
 		}
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS invite(hash TEXT PRIMARY KEY,expires INTEGER);
- CREATE TABLE IF NOT EXISTS library(id TEXT PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,data BLOB);
- CREATE TABLE IF NOT EXISTS playlist_orders(list TEXT PRIMARY KEY,version INTEGER NOT NULL,updated_at INTEGER NOT NULL,data BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS order_ops(id TEXT PRIMARY KEY,version INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS extras(kind TEXT PRIMARY KEY,version INTEGER NOT NULL,updated_at INTEGER NOT NULL,device_hash TEXT NOT NULL,data BLOB NOT NULL);
- INSERT INTO library SELECT ? WHERE NOT EXISTS(SELECT 1 FROM library)`, ID())
+	err = initializeUsers(db, opts.Dir)
 	if err == nil {
 		err = db.QueryRow("SELECT id FROM library").Scan(&s.Library)
 	}
@@ -172,7 +180,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		return nil, err
 	}
 	if opts.AdminAddr != "" {
-		adm, err := startAdmin(s, opts.AdminAddr, opts.AdminPasswordHash)
+		adm, err := startAdmin(s, opts.AdminAddr, opts.AdminPasswordHash, opts.AdminTLS)
 		if err != nil {
 			_ = ln.Close()
 			_ = db.Close()
@@ -180,6 +188,9 @@ func StartWithOptions(opts Options) (*Server, error) {
 			return nil, err
 		}
 		s.admin = adm
+		if opts.AdminTLS == nil {
+			s.localAdminAddr = adm.addr
+		}
 	}
 	if opts.EnableLocalControl {
 		lc, err := startLocalControl(s)
@@ -204,6 +215,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		go s.backupLoop(opts.BackupInterval)
 	}
 	s.logf("server started listen=%s lib=%s", ln.Addr().String(), s.Library[:min(12, len(s.Library))])
+	lock = nil
 	return s, nil
 }
 
@@ -269,23 +281,19 @@ func (s *Server) Close() {
 			_ = s.db.Close()
 		}
 		s.logger.Close()
+		if s.dirLock != nil {
+			s.dirLock.Close()
+		}
 	})
 }
 
 func (s *Server) Invite() (string, error) {
-	s.dbRW.RLock()
-	defer s.dbRW.RUnlock()
-	code := ID()
-	_, err := s.db.Exec("DELETE FROM invite; INSERT INTO invite VALUES(?,?)", digest(code), time.Now().Add(5*time.Minute).Unix())
-	if err != nil {
-		return "", err
-	}
-	s.logf("invite generated")
-	return s.Base + "#" + code, nil
+	p, err := s.inviteUser("admin", false)
+	return p.Link, err
 }
 
 func (s *Server) Devices() ([]string, error) {
-	rows, err := s.db.Query("SELECT hash FROM devices ORDER BY rowid")
+	rows, err := s.db.Query("SELECT token_hash FROM devices ORDER BY rowid")
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +312,7 @@ func (s *Server) Devices() ([]string, error) {
 func (s *Server) Revoke(hash string) error {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	_, err := s.db.Exec("DELETE FROM devices WHERE hash=?", hash)
+	_, err := s.db.Exec("DELETE FROM devices WHERE token_hash=?", hash)
 	if err == nil {
 		s.logf("device revoked prefix=%s", hash[:min(12, len(hash))])
 	}
@@ -326,7 +334,7 @@ func acquireSem(ctx context.Context, sem chan struct{}) bool {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if r.Method != "POST" || !ok || !validID(token) {
+	if r.Method != "POST" || !ok || (!validID(token) && !(r.URL.Path == "/v1/pair" && shortCode(token))) {
 		w.WriteHeader(401)
 		return
 	}
@@ -336,30 +344,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hash := digest(token)
 	switch r.URL.Path {
 	case "/v1/pair":
-		s.dbRW.RLock()
-		defer s.dbRW.RUnlock()
-		tx, err := s.db.Begin()
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		defer tx.Rollback()
-		res, err := tx.Exec("DELETE FROM invite WHERE hash=? AND expires>?", hash, time.Now().Unix())
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
+		key, lib, err := s.redeem(token)
+		if errors.Is(err, ErrUnauthorized) {
 			w.WriteHeader(403)
 			return
 		}
-		key := ID()
-		if _, err = tx.Exec("INSERT INTO devices VALUES(?)", digest(key)); err != nil || tx.Commit() != nil {
+		if err != nil {
 			w.WriteHeader(500)
 			return
 		}
-		s.logf("device paired prefix=%s", digest(key)[:12])
-		json.NewEncoder(w).Encode(map[string]string{"Token": key, "Library": s.Library})
+		json.NewEncoder(w).Encode(map[string]string{"Token": key, "Library": lib})
 		return
 	case "/v1/capabilities":
 		s.handleCapabilities(w, r, hash)
@@ -457,15 +451,15 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 		return Batch{}, err
 	}
 	defer tx.Rollback()
-	var auth int
-	if err = tx.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth); err != nil {
+	var owner string
+	if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Batch{}, ErrUnauthorized
 		}
 		return Batch{}, err
 	}
 	var head int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes").Scan(&head); err != nil || head < b.After {
+	if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes WHERE owner=?", owner).Scan(&head); err != nil || head < b.After {
 		return Batch{}, errors.New("服务器记录早于本地同步版本")
 	}
 	for _, op := range b.Changes {
@@ -476,11 +470,15 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 		if err != nil {
 			return Batch{}, err
 		}
-		if _, err = tx.Exec("INSERT INTO changes(id,data) VALUES(?,?) ON CONFLICT(id) DO NOTHING", op.ID, data); err != nil {
+		res, err := tx.Exec("INSERT INTO changes(owner,seq,id,data) VALUES(?,?,?,?) ON CONFLICT(owner,id) DO NOTHING", owner, head+1, op.ID, data)
+		if err != nil {
 			return Batch{}, err
 		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			head++
+		}
 	}
-	rows, err := tx.Query("SELECT seq,data FROM changes WHERE seq>? ORDER BY seq LIMIT 100", b.After)
+	rows, err := tx.Query("SELECT seq,data FROM changes WHERE owner=? AND seq>? ORDER BY seq LIMIT 100", owner, b.After)
 	if err != nil {
 		return Batch{}, err
 	}
@@ -501,4 +499,19 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 		return Batch{}, err
 	}
 	return out, tx.Commit()
+}
+
+// Keep one exclusive lock on a separate, empty SQLite file. The OS releases
+// it on crash and normal read-only connections to server.sqlite still work.
+func lockDirectory(dir string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", filepath.Join(dir, ".server.lock"))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("BEGIN EXCLUSIVE"); err != nil {
+		db.Close()
+		return nil, errors.New("服务器目录正被占用或无法写入")
+	}
+	return db, nil
 }

@@ -29,9 +29,12 @@ type controlDescriptor struct {
 
 // LocalStatus summarizes a running server's status returned over the local control channel.
 type LocalStatus struct {
-	Library string `json:"library"`
-	Devices int    `json:"devices"`
-	Backups int    `json:"backups"`
+	Revision  int64  `json:"revision"`
+	Changes   int    `json:"changes"`
+	AdminAddr string `json:"admin_addr,omitempty"`
+	Library   string `json:"library"`
+	Devices   int    `json:"devices"`
+	Backups   int    `json:"backups"`
 }
 
 type localControl struct {
@@ -117,6 +120,32 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user":
+		var req userRequest
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		var out any
+		var err error
+		switch r.URL.Path {
+		case "/control/users":
+			out, err = lc.srv.Users()
+		case "/control/create-user":
+			out, err = lc.srv.CreateUser(req.Name)
+		case "/control/disable-user":
+			err = lc.srv.SetUserDisabled(req.ID, req.Disabled)
+		case "/control/user-devices":
+			out, err = lc.srv.UserDevices(req.ID)
+		case "/control/invite-user":
+			out, err = lc.srv.InviteUser(req.ID)
+		}
+		if err != nil {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(out)
 	case "/control/backup":
 		var req struct {
 			Keep int `json:"keep"`
@@ -141,7 +170,14 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		backups, _ := ListBackups(lc.srv.dir)
+		var revision int64
+		var changes int
+		if err := lc.srv.db.QueryRow("SELECT COALESCE(MAX(seq),0),COUNT(*) FROM changes").Scan(&revision, &changes); err != nil {
+			w.WriteHeader(500)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(LocalStatus{
+			Revision: revision, Changes: changes, AdminAddr: lc.srv.localAdminAddr,
 			Library: lc.srv.Library,
 			Devices: len(devs),
 			Backups: len(backups),
@@ -229,28 +265,13 @@ func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
 	}
 
 	br := bufio.NewReaderSize(conn, 4096)
-	statusLine, err := br.ReadString('\n')
+	response, err := http.ReadResponse(br, nil)
 	if err != nil {
 		return true, err
 	}
-	parts := strings.SplitN(strings.TrimSpace(statusLine), " ", 3)
-	if len(parts) < 2 {
-		return true, errors.New("本机管理通道响应格式无效")
-	}
-	statusCode, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return true, err
-	}
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return true, err
-		}
-		if line == "\r\n" || line == "\n" {
-			break
-		}
-	}
-	raw, err := io.ReadAll(io.LimitReader(br, 1<<20))
+	defer response.Body.Close()
+	statusCode := response.StatusCode
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
 		return true, err
 	}
@@ -366,4 +387,29 @@ func CallLocalRevoke(dir, hash string) (bool, error) {
 // CallLocalShutdown requests a running cloudyd instance to exit gracefully.
 func CallLocalShutdown(dir string) (bool, error) {
 	return callLocalControl(dir, "/control/shutdown", nil, nil)
+}
+
+type userRequest struct {
+	ID, Name string
+	Disabled bool
+}
+
+func LocalUsers(dir string) (out []User, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/users", userRequest{}, &out)
+	return
+}
+func LocalCreateUser(dir, name string) (out User, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/create-user", userRequest{Name: name}, &out)
+	return
+}
+func LocalSetUserDisabled(dir, id string, disabled bool) (bool, error) {
+	return callLocalControl(dir, "/control/disable-user", userRequest{ID: id, Disabled: disabled}, nil)
+}
+func LocalUserDevices(dir, id string) (out []string, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/user-devices", userRequest{ID: id}, &out)
+	return
+}
+func LocalInviteUser(dir, id string) (out Pairing, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/invite-user", userRequest{ID: id}, &out)
+	return
 }

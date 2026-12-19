@@ -141,8 +141,8 @@ func (s *Server) listValidPackageIDs() ([]string, error) {
 // packageInfos lists metadata for every valid signed package without sending
 // the package bytes. Devices still download and verify the signed file itself.
 func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash string) {
-	var auth int
-	if s.db.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth) != nil {
+	var owner string
+	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
 		w.WriteHeader(403)
 		return
 	}
@@ -163,8 +163,8 @@ func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash strin
 // matches the verified ID. Administration is a local filesystem operation.
 func (s *Server) PackageDir() string { return filepath.Join(s.dir, "packages") }
 func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
-	var auth int
-	if s.db.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth) != nil {
+	var owner string
+	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
 		w.WriteHeader(403)
 		return
 	}

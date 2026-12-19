@@ -17,14 +17,16 @@ import (
 
 // BackupInfo summarizes a verified SQLite snapshot before restore or retention pruning.
 type BackupInfo struct {
-	Path       string
-	Library    string
-	Revision   int64
-	Devices    int
-	Changes    int
-	Integrity  string
-	SizeBytes  int64
-	ModifiedAt time.Time
+	SchemaVersion int
+	Users         int
+	Path          string
+	Library       string
+	Revision      int64
+	Devices       int
+	Changes       int
+	Integrity     string
+	SizeBytes     int64
+	ModifiedAt    time.Time
 }
 
 // VerifyBackup opens a snapshot read-only, runs SQLite integrity_check, and
@@ -64,7 +66,29 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM devices").Scan(&devices); err != nil {
 		return BackupInfo{}, fmt.Errorf("备份设备列表不可读: %w", err)
 	}
+	var version int
+	users := 1
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return BackupInfo{}, err
+	}
+	switch version {
+	case 0:
+	case 2:
+		if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&users); err != nil {
+			return BackupInfo{}, err
+		}
+		var admin string
+		if err := db.QueryRow("SELECT library FROM users WHERE id='admin' AND disabled=0").Scan(&admin); err != nil || admin != libID {
+			return BackupInfo{}, errors.New("管理员空间不匹配")
+		}
+		if _, err := readStateFingerprint(db, "main"); err != nil {
+			return BackupInfo{}, err
+		}
+	default:
+		return BackupInfo{}, errors.New("不支持此服务器数据库版本")
+	}
 	return BackupInfo{
+		SchemaVersion: version, Users: users,
 		Path:       path,
 		Library:    libID,
 		Revision:   rev,
@@ -79,6 +103,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 // backupStateFingerprint captures committed live DB state across all core tables
 // so snapshot verification can detect stale or partial backups, not just changes.seq.
 type backupStateFingerprint struct {
+	UsersDigest   string
 	Library       string
 	ChangeMaxSeq  int64
 	ChangeCount   int64
@@ -94,22 +119,25 @@ type backupStateFingerprint struct {
 
 func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, error) {
 	var fp backupStateFingerprint
+	if err := db.QueryRow("SELECT GROUP_CONCAT(id || ':' || library || ':' || disabled, ',') FROM (SELECT id,library,disabled FROM " + schema + ".users ORDER BY id)").Scan(&fp.UsersDigest); err != nil {
+		return fp, err
+	}
 	if err := db.QueryRow("SELECT id FROM " + schema + ".library LIMIT 1").Scan(&fp.Library); err != nil {
 		return fp, fmt.Errorf("缺少曲库标识: %w", err)
 	}
-	if err := db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM " + schema + ".changes").Scan(&fp.ChangeMaxSeq, &fp.ChangeCount); err != nil {
+	if err := db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM "+schema+".changes").Scan(&fp.ChangeMaxSeq, &fp.ChangeCount); err != nil {
 		return fp, fmt.Errorf("变更记录不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(hash, ','), '') FROM (SELECT hash FROM " + schema + ".devices ORDER BY hash)").Scan(&fp.DevicesCount, &fp.DevicesDigest); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(hash, ','), '') FROM (SELECT owner || ':' || token_hash AS hash FROM "+schema+".devices ORDER BY token_hash)").Scan(&fp.DevicesCount, &fp.DevicesDigest); err != nil {
 		return fp, fmt.Errorf("设备列表不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(list || ':' || version || ':' || updated_at || ':' || LENGTH(data), ','), '') FROM (SELECT list, version, updated_at, data FROM " + schema + ".playlist_orders ORDER BY list)").Scan(&fp.OrdersCount, &fp.OrdersDigest); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(list || ':' || version || ':' || updated_at || ':' || LENGTH(data), ','), '') FROM (SELECT list, version, updated_at, data FROM "+schema+".playlist_orders ORDER BY owner,list)").Scan(&fp.OrdersCount, &fp.OrdersDigest); err != nil {
 		return fp, fmt.Errorf("排序表不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(MAX(version),0) FROM " + schema + ".order_ops").Scan(&fp.OrderOpsCount, &fp.OrderOpsMax); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(MAX(version),0) FROM "+schema+".order_ops").Scan(&fp.OrderOpsCount, &fp.OrderOpsMax); err != nil {
 		return fp, fmt.Errorf("排序操作表不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(kind || ':' || version || ':' || updated_at || ':' || device_hash || ':' || LENGTH(data), ','), '') FROM (SELECT kind, version, updated_at, device_hash, data FROM " + schema + ".extras ORDER BY kind)").Scan(&fp.ExtrasCount, &fp.ExtrasDigest); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(kind || ':' || version || ':' || updated_at || ':' || device_hash || ':' || LENGTH(data), ','), '') FROM (SELECT kind, version, updated_at, device_hash, data FROM "+schema+".extras ORDER BY owner,kind)").Scan(&fp.ExtrasCount, &fp.ExtrasDigest); err != nil {
 		return fp, fmt.Errorf("附加状态表不可读: %w", err)
 	}
 	return fp, nil
@@ -280,6 +308,13 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	if err != nil {
 		return BackupInfo{}, err
 	}
+	if confirm {
+		lock, err := lockDirectory(dir)
+		if err != nil {
+			return info, err
+		}
+		defer lock.Close()
+	}
 	livePath := filepath.Join(dir, "server.sqlite")
 	if cur, curErr := VerifyBackup(livePath); curErr == nil {
 		if cur.Library != info.Library {
@@ -289,8 +324,9 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	if !confirm {
 		return info, nil
 	}
+	var pre string
 	if _, err := os.Stat(livePath); err == nil {
-		pre := filepath.Join(dir, fmt.Sprintf("pre-restore-%s-%s.sqlite", time.Now().Format("20060102-150405"), ID()[:6]))
+		pre = filepath.Join(dir, fmt.Sprintf("pre-restore-%s-%s.sqlite", time.Now().Format("20060102-150405"), ID()[:6]))
 		db, err := openServerDB(livePath)
 		if err != nil {
 			return info, fmt.Errorf("无法打开当前库以生成恢复前备份: %w", err)
@@ -316,6 +352,9 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	if vacErr != nil {
 		return info, vacErr
 	}
+	if err := filterRestoredAccess(stage, pre, info.SchemaVersion); err != nil {
+		return info, err
+	}
 	if _, err := VerifyBackup(stage); err != nil {
 		return info, err
 	}
@@ -326,4 +365,47 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	}
 	debug.FreeOSMemory()
 	return info, nil
+}
+
+// A rollback must not re-enable a disabled account, revive a revoked device
+// or make a spent invitation redeemable again. A clean deployment has no
+// newer local authorization state to intersect with the backup.
+func filterRestoredAccess(stage, pre string, version int) error {
+	db, err := sql.Open("sqlite", stage)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("DELETE FROM invite"); err != nil {
+		return err
+	}
+	if pre == "" {
+		return nil
+	}
+	if _, err = db.Exec("ATTACH DATABASE ? AS newer", pre); err != nil {
+		return err
+	}
+	var current int
+	if err := db.QueryRow("PRAGMA newer.user_version").Scan(&current); err != nil {
+		return err
+	}
+	hash, other := "hash", "hash"
+	if version == 2 {
+		hash = "token_hash"
+	}
+	if current == 2 {
+		other = "token_hash"
+	}
+	if _, err = db.Exec("DELETE FROM devices WHERE NOT EXISTS (SELECT 1 FROM newer.devices n WHERE n." + other + "=devices." + hash + ")"); err != nil {
+		return err
+	}
+	if version == 2 {
+		if current == 2 {
+			_, err = db.Exec("UPDATE users SET disabled=1 WHERE NOT EXISTS(SELECT 1 FROM newer.users n WHERE n.id=users.id AND n.library=users.library AND n.disabled=0)")
+		} else {
+			_, err = db.Exec("UPDATE users SET disabled=1 WHERE id!='admin'")
+		}
+	}
+	return err
 }

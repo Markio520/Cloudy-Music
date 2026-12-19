@@ -12,8 +12,8 @@ import (
 )
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request, hash string) {
-	var auth int
-	if s.db.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth) != nil {
+	var owner string
+	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
 		w.WriteHeader(403)
 		return
 	}
@@ -53,15 +53,15 @@ func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
 		return OrderBatch{}, err
 	}
 	defer tx.Rollback()
-	var auth int
-	if err = tx.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth); err != nil {
+	var owner string
+	if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return OrderBatch{}, ErrUnauthorized
 		}
 		return OrderBatch{}, err
 	}
 	var head int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM playlist_orders").Scan(&head); err != nil {
+	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM playlist_orders WHERE owner=?", owner).Scan(&head); err != nil {
 		return OrderBatch{}, err
 	}
 	if head < in.After {
@@ -73,7 +73,7 @@ func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
 			return OrderBatch{}, errors.Join(ErrInvalidChange, err)
 		}
 		var seenVer int64
-		if err := tx.QueryRow("SELECT version FROM order_ops WHERE id=?", u.ID).Scan(&seenVer); err == nil {
+		if err := tx.QueryRow("SELECT version FROM order_ops WHERE owner=? AND id=?", owner, u.ID).Scan(&seenVer); err == nil {
 			continue
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return OrderBatch{}, err
@@ -83,16 +83,16 @@ func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
 		if err != nil {
 			return OrderBatch{}, err
 		}
-		if _, err := tx.Exec(`INSERT INTO playlist_orders(list,version,updated_at,data) VALUES(?,?,?,?)
-			ON CONFLICT(list) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, data=excluded.data`,
-			u.List, head, now, raw); err != nil {
+		if _, err := tx.Exec(`INSERT INTO playlist_orders(owner,list,version,updated_at,data) VALUES(?,?,?,?,?)
+			ON CONFLICT(owner,list) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, data=excluded.data`,
+			owner, u.List, head, now, raw); err != nil {
 			return OrderBatch{}, err
 		}
-		if _, err := tx.Exec("INSERT INTO order_ops(id,version) VALUES(?,?)", u.ID, head); err != nil {
+		if _, err := tx.Exec("INSERT INTO order_ops(owner,id,version) VALUES(?,?,?)", owner, u.ID, head); err != nil {
 			return OrderBatch{}, err
 		}
 	}
-	rows, err := tx.Query("SELECT list,version,updated_at,data FROM playlist_orders WHERE version>? ORDER BY version LIMIT 100", in.After)
+	rows, err := tx.Query("SELECT list,version,updated_at,data FROM playlist_orders WHERE owner=? AND version>? ORDER BY version LIMIT 100", owner, in.After)
 	if err != nil {
 		return OrderBatch{}, err
 	}
@@ -149,15 +149,15 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		return ExtrasBatch{}, err
 	}
 	defer tx.Rollback()
-	var auth int
-	if err = tx.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth); err != nil {
+	var owner string
+	if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ExtrasBatch{}, ErrUnauthorized
 		}
 		return ExtrasBatch{}, err
 	}
 	var head int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM extras").Scan(&head); err != nil {
+	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM extras WHERE owner=?", owner).Scan(&head); err != nil {
 		return ExtrasBatch{}, err
 	}
 	if head < in.After {
@@ -170,7 +170,7 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		}
 		var existVer int64
 		var existRaw []byte
-		existErr := tx.QueryRow("SELECT version,data FROM extras WHERE kind=?", item.Kind).Scan(&existVer, &existRaw)
+		existErr := tx.QueryRow("SELECT version,data FROM extras WHERE owner=? AND kind=?", owner, item.Kind).Scan(&existVer, &existRaw)
 		if existErr != nil && !errors.Is(existErr, sql.ErrNoRows) {
 			return ExtrasBatch{}, existErr
 		}
@@ -196,13 +196,13 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		if updatedAt <= 0 {
 			updatedAt = now
 		}
-		if _, err := tx.Exec(`INSERT INTO extras(kind,version,updated_at,device_hash,data) VALUES(?,?,?,?,?)
-			ON CONFLICT(kind) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, device_hash=excluded.device_hash, data=excluded.data`,
-			item.Kind, head, updatedAt, hash, []byte(item.Payload)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO extras(owner,kind,version,updated_at,device_hash,data) VALUES(?,?,?,?,?,?)
+			ON CONFLICT(owner,kind) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, device_hash=excluded.device_hash, data=excluded.data`,
+			owner, item.Kind, head, updatedAt, hash, []byte(item.Payload)); err != nil {
 			return ExtrasBatch{}, err
 		}
 	}
-	rows, err := tx.Query("SELECT kind,version,updated_at,data FROM extras WHERE version>? ORDER BY version", in.After)
+	rows, err := tx.Query("SELECT kind,version,updated_at,data FROM extras WHERE owner=? AND version>? ORDER BY version", owner, in.After)
 	if err != nil {
 		return ExtrasBatch{}, err
 	}

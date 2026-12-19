@@ -131,8 +131,8 @@ func (s *Server) bridgeBinaryMatches(root *os.Root, sha string, size int64) bool
 // Both require an authorized device. The server never signs, builds or runs
 // the component; it only relays what an administrator staged.
 func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
-	var auth int
-	if s.db.QueryRow("SELECT 1 FROM devices WHERE hash=?", hash).Scan(&auth) != nil {
+	var owner string
+	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
 		w.WriteHeader(403)
 		return
 	}

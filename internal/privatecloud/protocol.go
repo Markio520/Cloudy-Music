@@ -185,7 +185,7 @@ func (d Device) post(ctx context.Context, path string, body, out any) error {
 // postStatus is post but also returns the HTTP status for callers that need
 // to tell an old server (404 on a new endpoint) from other failures.
 func (d Device) postStatus(ctx context.Context, path string, body, out any) (int, error) {
-	if !validBase(d.Base) || !validID(d.Token) {
+	if !validBase(d.Base) || (!validID(d.Token) && !(path == "pair" && shortCode(d.Token))) {
 		return 0, errors.New("无效的配对信息")
 	}
 	data, err := json.Marshal(body)
@@ -250,4 +250,16 @@ func (d Device) Exchange(ctx context.Context, in Batch) (Batch, error) {
 		}
 	}
 	return out, nil
+}
+
+func shortCode(v string) bool {
+	if len(v) != 6 {
+		return false
+	}
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
