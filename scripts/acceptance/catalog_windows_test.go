@@ -51,6 +51,20 @@ func TestPackagedCatalogNatural(t *testing.T) {
 	if h.App == nil || !h.App.Isolated || h.App.PID != a.cmd.Process.Pid || h.State == nil || h.State.Volume != 0 || h.State.LastEnded != nil || h.State.QueueCount != 0 {
 		t.Fatal("profile not isolated and muted")
 	}
+	// The automation socket can be ready before asynchronous source loading.
+	// Wait for the fixture to receive the startup catalogue request, without
+	// issuing a warmup search or retrying a failed measurement.
+	ready := time.Now()
+	for {
+		if _, err := os.Stat(os.Getenv("CLOUDY_TEST_CATALOG_ROWS") + ".ready"); err == nil {
+			break
+		}
+		if time.Since(ready) > 15*time.Second {
+			t.Fatal("no initial source catalogue request")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Logf("source catalogue ready after hello=%v", time.Since(ready))
 	a.call("set_play_mode", map[string]any{"args": map[string]any{"mode": "order"}})
 	seen := map[string]bool{}
 	var times []time.Duration

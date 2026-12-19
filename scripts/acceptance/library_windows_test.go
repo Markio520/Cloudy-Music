@@ -123,6 +123,40 @@ func TestPackagedLargeLibrary(t *testing.T) {
 			t.Fatal("unexpected playback")
 		}
 		t.Logf("%s verified %d unique index paths, muted", phase, len(seen))
+		if phase == "reconnected" {
+			// Do not trigger a manual refresh. Exercise the real notification
+			// path twice, so a watcher lost during its own rescan is detected.
+			for _, name := range []string{"新增甲.flac", "新增乙.flac"} {
+				path := filepath.Join(dir, name)
+				check(os.WriteFile(path, data, 0600))
+				expected[path] = true
+				changed := time.Now()
+				for {
+					if f, e := os.Stat(index); e == nil && f.ModTime().After(last) {
+						b, e := os.ReadFile(index)
+						check(e)
+						rows = nil
+						check(json.Unmarshal(b, &rows))
+						seen = map[string]bool{}
+						for _, row := range rows {
+							if !expected[row.Path] || seen[row.Path] {
+								t.Fatal("unexpected live index entry")
+							}
+							seen[row.Path] = true
+						}
+						last = f.ModTime()
+						if len(seen) == len(expected) {
+							break
+						}
+					}
+					if time.Since(changed) > 30*time.Second {
+						t.Fatalf("live watcher did not index file %d", len(expected))
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				t.Logf("automatic refresh after reconnect paths=%d delay=%v", len(expected), time.Since(changed))
+			}
+		}
 		a.quit()
 	}
 }
