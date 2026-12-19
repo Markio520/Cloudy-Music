@@ -328,6 +328,10 @@ func playlistImportCreateTx(tx *sql.Tx, cmd *playlistImportCommand) ([]model.Pla
 			return nil, err
 		}
 	}
+	// 新建导入歌单：修订号 1 + 当前内容哈希。
+	if err := playlistImportBumpSyncRevTx(tx, id); err != nil {
+		return nil, err
+	}
 	out, err := playlistImportReadbackOf(tx, id)
 	if err != nil {
 		return nil, err
@@ -483,10 +487,79 @@ func playlistImportChooseTx(tx *sql.Tx, cmd *playlistImportCommand) error {
 	return playlistImportSetTrackTx(tx, cmd.Playlist, cmd.Pos, playlistImportCandidateTrack(c))
 }
 
+// playlistImportRebuildTarget 是一条要写回的导入条目：Entry 是原始输入，
+// Old 指向它对齐上的旧行（没有则为 nil，从头开始 unmatched）。
+type playlistImportRebuildTarget struct {
+	Entry playlistimport.Entry
+	Old   *playlistImportRow
+}
+
+// playlistImportRebuildTx 按 targets 的顺序整份重写一张导入歌单的 entries
+// （imported=1）、playlist_import_entries 与候选。对齐上的旧行保留状态、
+// 锁定、人工选择、候选；未对齐的新行是 unmatched 占位。调用方先读好
+// oldCands（按旧 pos 索引）。
+func playlistImportRebuildTx(tx *sql.Tx, playlist int64, targets []playlistImportRebuildTarget, oldCands map[int][]playlistImportCandidate) error {
+	if _, err := tx.Exec("DELETE FROM entries WHERE playlist=? AND imported=1", playlist); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM playlist_import_entries WHERE playlist=?", playlist); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM playlist_import_candidates WHERE playlist=?", playlist); err != nil {
+		return err
+	}
+	for i := range targets {
+		pos := i + 1
+		e := targets[i].Entry
+		old := targets[i].Old
+		tr := playlistImportPlaceholder(e)
+		var cands []playlistImportCandidate
+		status, locked, chosenS, chosenK, playable, manual := playlistImportUnmatched, 0, "", "", 0, 0
+		if old != nil {
+			status, locked = old.Status, playlistImportBoolInt(old.Locked)
+			chosenS, chosenK, playable, manual = old.ChosenSourceID, old.ChosenSourceKey, playlistImportBoolInt(old.Playable), playlistImportBoolInt(old.Manual)
+			cands = oldCands[old.Pos]
+			if chosenK != "" {
+				if c, ok := playlistImportFindCandidate(cands, chosenS, chosenK); ok {
+					tr = playlistImportCandidateTrack(c)
+				} else {
+					tr = playlistImportCandidateTrack(playlistImportCandidate{SourceID: chosenS, SourceKey: chosenK,
+						Title: old.Title, Artists: old.Artists, Album: old.Album, DurationMS: old.DurationMS, Playable: old.Playable})
+				}
+			}
+		}
+		raw, _ := json.Marshal(persistentTrack(tr))
+		res, err := tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", playlist, historyKey(&tr), raw)
+		if err != nil {
+			return err
+		}
+		seq, _ := res.LastInsertId()
+		artists, _ := json.Marshal(e.Artists)
+		if _, err := tx.Exec(`INSERT INTO playlist_import_entries
+			(playlist,pos,entry_seq,title,artists,album,duration_ms,source_id,source_key,status,locked,chosen_source_id,chosen_source_key,playable,manual)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, playlist, pos, seq, e.Title, string(artists), e.Album, e.DurationMS,
+			e.SourceID, e.SourceKey, status, locked, chosenS, chosenK, playable, manual); err != nil {
+			return err
+		}
+		// 候选与原始条目分开保存：对齐上的旧行原样带回它已有的候选。
+		for j, c := range cands {
+			cArtists, _ := json.Marshal(c.Artists)
+			if _, err := tx.Exec(`INSERT INTO playlist_import_candidates
+				(playlist,pos,idx,source_id,source_key,title,artists,album,duration_ms,playable,score)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, playlist, pos, j, c.SourceID, c.SourceKey, c.Title, string(cArtists),
+				c.Album, c.DurationMS, playlistImportBoolInt(c.Playable), c.Score); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // playlistImportReimportTx 按新预览重写一张导入歌单的条目。旧行与新条目
 // 用 playlistImportAlign 一一对齐（原标识/录音身份 + 出现顺序，重复项不
 // 折叠）；对齐上的旧行保留状态、锁定、人工选择与候选；没出现在新列表里
-// 但被锁定/人工选过的旧行保留在末尾；其余旧行删除。
+// 但被锁定/人工选过的旧行保留在末尾；其余旧行删除。重导是本地内容修改：
+// 写完把该歌单的 sync_rev +1 并更新内容哈希。
 func playlistImportReimportTx(tx *sql.Tx, cmd *playlistImportCommand) ([]model.Playlist, error) {
 	oldRows, err := readPlaylistImportRows(tx, cmd.Playlist)
 	if err != nil {
@@ -497,21 +570,16 @@ func playlistImportReimportTx(tx *sql.Tx, cmd *playlistImportCommand) ([]model.P
 		return nil, err
 	}
 	align := playlistImportAlign(oldRows, cmd.Entries)
-	type newRow struct {
-		pos int
-		e   playlistimport.Entry
-		old *playlistImportRow
-	}
-	var list []newRow
+	var targets []playlistImportRebuildTarget
 	usedOld := make([]bool, len(oldRows))
 	for i, e := range cmd.Entries {
-		nr := newRow{pos: i + 1, e: e}
+		t := playlistImportRebuildTarget{Entry: e}
 		if idx := align[i]; idx >= 0 && idx < len(oldRows) {
 			rr := oldRows[idx]
-			nr.old = &rr
+			t.Old = &rr
 			usedOld[idx] = true
 		}
-		list = append(list, nr)
+		targets = append(targets, t)
 	}
 	// 旧行没在新列表里：锁过或人工选过的保留在末尾，其余删除。
 	for i, r := range oldRows {
@@ -520,64 +588,17 @@ func playlistImportReimportTx(tx *sql.Tx, cmd *playlistImportCommand) ([]model.P
 		}
 		if r.Locked || r.Manual || r.ChosenSourceKey != "" {
 			rr := r
-			list = append(list, newRow{pos: len(list) + 1, e: playlistimport.Entry{
+			targets = append(targets, playlistImportRebuildTarget{Entry: playlistimport.Entry{
 				Title: r.Title, Artists: r.Artists, Album: r.Album, DurationMS: r.DurationMS,
 				SourceID: r.SourceID, SourceKey: r.SourceKey,
-			}, old: &rr})
+			}, Old: &rr})
 		}
 	}
-	// 删旧 entries（imported=1）与旧导入行，再按新顺序写。
-	if _, err := tx.Exec("DELETE FROM entries WHERE playlist=? AND imported=1", cmd.Playlist); err != nil {
+	if err := playlistImportRebuildTx(tx, cmd.Playlist, targets, oldCands); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec("DELETE FROM playlist_import_entries WHERE playlist=?", cmd.Playlist); err != nil {
+	if err := playlistImportBumpSyncRevTx(tx, cmd.Playlist); err != nil {
 		return nil, err
-	}
-	if _, err := tx.Exec("DELETE FROM playlist_import_candidates WHERE playlist=?", cmd.Playlist); err != nil {
-		return nil, err
-	}
-	for _, nr := range list {
-		pos := nr.pos
-		e := nr.e
-		tr := playlistImportPlaceholder(e)
-		var cands []playlistImportCandidate
-		status, locked, chosenS, chosenK, playable, manual := playlistImportUnmatched, 0, "", "", 0, 0
-		if nr.old != nil {
-			status, locked = nr.old.Status, playlistImportBoolInt(nr.old.Locked)
-			chosenS, chosenK, playable, manual = nr.old.ChosenSourceID, nr.old.ChosenSourceKey, playlistImportBoolInt(nr.old.Playable), playlistImportBoolInt(nr.old.Manual)
-			cands = oldCands[nr.old.Pos]
-			if chosenK != "" {
-				if c, ok := playlistImportFindCandidate(cands, chosenS, chosenK); ok {
-					tr = playlistImportCandidateTrack(c)
-				} else {
-					tr = playlistImportCandidateTrack(playlistImportCandidate{SourceID: chosenS, SourceKey: chosenK,
-						Title: nr.old.Title, Artists: nr.old.Artists, Album: nr.old.Album, DurationMS: nr.old.DurationMS, Playable: nr.old.Playable})
-				}
-			}
-		}
-		raw, _ := json.Marshal(persistentTrack(tr))
-		res, err := tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", cmd.Playlist, historyKey(&tr), raw)
-		if err != nil {
-			return nil, err
-		}
-		seq, _ := res.LastInsertId()
-		artists, _ := json.Marshal(e.Artists)
-		if _, err := tx.Exec(`INSERT INTO playlist_import_entries
-			(playlist,pos,entry_seq,title,artists,album,duration_ms,source_id,source_key,status,locked,chosen_source_id,chosen_source_key,playable,manual)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, cmd.Playlist, pos, seq, e.Title, string(artists), e.Album, e.DurationMS,
-			e.SourceID, e.SourceKey, status, locked, chosenS, chosenK, playable, manual); err != nil {
-			return nil, err
-		}
-		// 候选与原始条目分开保存：对齐上的旧行原样带回它已有的候选。
-		for i, c := range cands {
-			cArtists, _ := json.Marshal(c.Artists)
-			if _, err := tx.Exec(`INSERT INTO playlist_import_candidates
-				(playlist,pos,idx,source_id,source_key,title,artists,album,duration_ms,playable,score)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, cmd.Playlist, pos, i, c.SourceID, c.SourceKey, c.Title, string(cArtists),
-				c.Album, c.DurationMS, playlistImportBoolInt(c.Playable), c.Score); err != nil {
-				return nil, err
-			}
-		}
 	}
 	return playlistImportReloadTx(tx, cmd)
 }

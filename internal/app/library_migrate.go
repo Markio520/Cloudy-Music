@@ -18,8 +18,10 @@ import (
 // 来源身份（sourceId + key）；版本 3 清理旧 entries.track 里遗留的临时
 // 封面签名（Album.PicURL）。版本 4 把 entries 的 UNIQUE(playlist, track_key)
 // 换成 imported 列 + 部分唯一索引（普通歌单仍去重，导入歌单的重复条目不再
-// 被静默丢弃），并新增 playlist_import* 三张表。
-const librarySchemaVersion = 4
+// 被静默丢弃），并新增 playlist_import* 三张表。版本 5 给 playlist_import
+// 加上 sync_rev / sync_hash（按歌单修订号 + 内容哈希）与
+// playlist_import_sync_state 状态表。
+const librarySchemaVersion = 5
 
 // libraryMigrationHook 是包内测试用的失败注入钩子：封面清理事务每改完一行
 // 就调用一次，返回错误即回滚整个事务。正常运行时为 nil。
@@ -41,7 +43,7 @@ func libraryVersion(db *sql.DB) (int, error) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return 0, err
 	}
-	if version != 0 && version != 2 && version != 3 && version != librarySchemaVersion {
+	if version != 0 && version != 2 && version != 3 && version != 4 && version != librarySchemaVersion {
 		return 0, fmt.Errorf("不支持的本地音乐库版本 %d", version)
 	}
 	return version, nil
@@ -146,6 +148,82 @@ func migratePlaylistImportSchema(tx *sql.Tx) error {
 					return err
 				}
 			}
+		}
+	}
+	return migratePlaylistImportRevisionSchema(tx)
+}
+
+// migratePlaylistImportRevisionSchema 是版本 5 的迁移：给 playlist_import
+// 加 sync_rev / sync_hash 两列（幂等，按 tableHasColumn 判空加），建
+// playlist_import_sync_state 状态表，并给 v4 已有的导入行补 rev=1 与内容
+// 哈希。幂等：重复迁移不会改动已有 rev/hash。
+func migratePlaylistImportRevisionSchema(tx *sql.Tx) error {
+	var exists int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='playlist_import'").Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS playlist_import_sync_state (
+		k TEXT PRIMARY KEY,
+		v TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		return err
+	}
+	has, err := tableHasColumn(tx, "playlist_import", "sync_rev")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := tx.Exec("ALTER TABLE playlist_import ADD COLUMN sync_rev INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	has, err = tableHasColumn(tx, "playlist_import", "sync_hash")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := tx.Exec("ALTER TABLE playlist_import ADD COLUMN sync_hash TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query("SELECT playlist FROM playlist_import WHERE sync_rev <= 0 OR sync_hash = '' ORDER BY playlist")
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, id := range ids {
+		li, err := playlistImportListOfTx(tx, id)
+		if err != nil {
+			return err
+		}
+		rev, hash, err := playlistImportManifestOf(tx, id)
+		if err != nil {
+			return err
+		}
+		if rev < 1 {
+			rev = 1
+		}
+		if hash == "" {
+			hash = playlistImportListHash(li)
+		}
+		if _, err := tx.Exec("UPDATE playlist_import SET sync_rev=?, sync_hash=? WHERE playlist=?", rev, hash, id); err != nil {
+			return err
 		}
 	}
 	return nil

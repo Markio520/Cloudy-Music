@@ -106,10 +106,12 @@ func TestPrivateLibrarySyncKeepsLaterEdits(t *testing.T) {
 	a.changeLibrary(libraryCommand{kind: "sync", device: device})
 	a.toggleLike(&tr)
 	next()
-	if !a.isLiked(&tr) || !round2HasKey(round2Changes(t, device), "55") {
+	next()
+	// 导入清单的网络交换在写入协程之外：同步结果可能晚于后来的本地写交付，
+	// 但最终状态必须以后来的本地写为准，且同步已经把之前的 like 上传。
+	if !round2HasKey(round2Changes(t, device), "55") {
 		t.Fatal("first sync did not include the like")
 	}
-	next()
 	if a.isLiked(&tr) {
 		t.Fatal("sync overwrote a later unlike")
 	}

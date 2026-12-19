@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -19,8 +23,22 @@ const playlistImportExtraKind = "playlist_import"
 
 // playlistImportSyncPayloadLimit 是发送前编码后 payload 的硬上限，与
 // privatecloud.ValidateExtra 的 256KiB 原始 payload 检查一致。超过就不发
-// 本次导入清单（歌单本身的同步不受影响）。
+// 本次导入清单（歌单本身的同步不受影响），并把一条持久提示写进
+// playlist_import_sync_state 的 notice 里，方便恢复。
 const playlistImportSyncPayloadLimit = 256 << 10
+
+// playlistImportSyncStateNoticeKey 是 playlist_import_sync_state 里可读
+// 提示的键。
+const playlistImportSyncStateNoticeKey = "notice"
+
+const (
+	// 旧服务端不支持 extras 端点（404）或拒绝 playlist_import kind（400/error）。
+	playlistImportSyncNoticeUnsupported = "旧版服务端不支持导入歌单清单同步（需要更新服务端）；普通歌单同步不受影响"
+	// 编码后的清单超过 256KiB 上限：本次只同步歌单曲目，清单没有发出。
+	playlistImportSyncNoticeOversize = "导入清单超过同步上限 256KiB，本次仅同步歌单曲目，未同步导入条目；可减少歌单项后重试，或等待后续版本支持"
+	// 清单本身无法编码/未通过本地校验：同样是“只同步了歌单曲目”。
+	playlistImportSyncNoticeEncodeFailed = "导入清单无法编码，本次仅同步歌单曲目，未同步导入条目；可重试或重新导入该歌单"
+)
 
 func playlistImportSyncTextOK(v string, max int) bool {
 	if len(v) > max || !utf8.ValidString(v) || strings.Contains(v, "\\") {
@@ -51,6 +69,121 @@ func playlistImportSyncKeyOK(source, key string) bool {
 	return playlistImportSyncTextOK(source, 128) && playlistImportSyncTextOK(key, 512)
 }
 
+// playlistImportHashEntry / playlistImportHashList 是内容哈希的规范 JSON 形态：
+// 固定字段与顺序，不含 Rev（修订号是元数据，不是内容）。
+type playlistImportHashEntry struct {
+	Pos        int      `json:"pos"`
+	Title      string   `json:"title"`
+	Artists    []string `json:"artists"`
+	Album      string   `json:"album"`
+	DurationMS int64    `json:"durationMs"`
+	SourceID   string   `json:"sourceId"`
+	SourceKey  string   `json:"sourceKey"`
+}
+
+type playlistImportHashList struct {
+	Kind     string                    `json:"kind"`
+	Platform string                    `json:"platform"`
+	OriginID string                    `json:"originId"`
+	Entries  []playlistImportHashEntry `json:"entries"`
+}
+
+// playlistImportListHash 是导入清单内容哈希：sha256(规范 JSON) 的小写 hex。
+// 输入必须是“线上形态”的清单（SourceID/SourceKey 已按 wire 规则过滤）。
+func playlistImportListHash(li cloud.PlaylistImportList) string {
+	entries := make([]playlistImportHashEntry, 0, len(li.Entries))
+	for i, e := range li.Entries {
+		pos := e.Pos
+		if pos == 0 {
+			pos = i + 1
+		}
+		arts := e.Artists
+		if arts == nil {
+			arts = []string{}
+		}
+		entries = append(entries, playlistImportHashEntry{Pos: pos, Title: e.Title, Artists: arts,
+			Album: e.Album, DurationMS: e.DurationMS, SourceID: e.SourceID, SourceKey: e.SourceKey})
+	}
+	raw, _ := json.Marshal(playlistImportHashList{Kind: li.Kind, Platform: li.Platform,
+		OriginID: li.OriginID, Entries: entries})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// playlistImportWireEntries 把本地导入行转换成可上线的清单条目：来源键
+// 不合法的按 wire 规则置空（与哈希、对端一致）。
+func playlistImportWireEntries(prs []playlistImportRow) []cloud.PlaylistImportEntry {
+	entries := make([]cloud.PlaylistImportEntry, 0, len(prs))
+	for _, pr := range prs {
+		e := cloud.PlaylistImportEntry{Pos: pr.Pos, Title: pr.Title, Artists: pr.Artists,
+			Album: pr.Album, DurationMS: pr.DurationMS}
+		if playlistImportSyncKeyOK(pr.SourceID, pr.SourceKey) {
+			e.SourceID, e.SourceKey = pr.SourceID, pr.SourceKey
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+// playlistImportListOfTx 从 playlist_import / playlist_import_entries 读出一张
+// 导入歌单当前的“线上形态”清单（不含 Rev/Hash 字段）。
+func playlistImportListOfTx(tx *sql.Tx, playlist int64) (cloud.PlaylistImportList, error) {
+	var li cloud.PlaylistImportList
+	err := tx.QueryRow("SELECT kind,platform,origin_id FROM playlist_import WHERE playlist=?", playlist).
+		Scan(&li.Kind, &li.Platform, &li.OriginID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return li, nil
+	}
+	if err != nil {
+		return li, err
+	}
+	prs, err := readPlaylistImportRows(tx, playlist)
+	if err != nil {
+		return li, err
+	}
+	li.Entries = playlistImportWireEntries(prs)
+	return li, nil
+}
+
+// playlistImportQueryer 让 playlistImportManifestOf 同时接受 *sql.DB 与 *sql.Tx。
+type playlistImportQueryer interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// playlistImportManifestOf 返回一张导入歌单的已存修订号与内容哈希
+// （没有 playlist_import 行时是 0, ""）。
+func playlistImportManifestOf(q playlistImportQueryer, playlist int64) (int64, string, error) {
+	var rev int64
+	var hash string
+	err := q.QueryRow("SELECT sync_rev,sync_hash FROM playlist_import WHERE playlist=?", playlist).Scan(&rev, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return rev, hash, nil
+}
+
+func playlistImportSetSyncManifestTx(tx *sql.Tx, playlist int64, rev int64, hash string) error {
+	_, err := tx.Exec("UPDATE playlist_import SET sync_rev=?, sync_hash=? WHERE playlist=?", rev, hash, playlist)
+	return err
+}
+
+// playlistImportBumpSyncRevTx 记一次本地内容修改：修订号 +1，并写当前内容
+// 哈希（新建时 sync_rev 从 0 起，得到 1）。
+func playlistImportBumpSyncRevTx(tx *sql.Tx, playlist int64) error {
+	rev, _, err := playlistImportManifestOf(tx, playlist)
+	if err != nil {
+		return err
+	}
+	li, err := playlistImportListOfTx(tx, playlist)
+	if err != nil {
+		return err
+	}
+	return playlistImportSetSyncManifestTx(tx, playlist, rev+1, playlistImportListHash(li))
+}
+
 // playlistImportExtraFromTx 收集本地已导入歌单的原始条目清单，并把本地
 // playlist id 映射到云端 list id（来自 commit 后的 plan.r.Lists）。
 func playlistImportExtraFromTx(tx *sql.Tx, r *replica) (cloud.PlaylistImportExtra, error) {
@@ -67,7 +200,7 @@ func playlistImportExtraFromTx(tx *sql.Tx, r *replica) (cloud.PlaylistImportExtr
 			localToCloud[l.Local] = id
 		}
 	}
-	rows, err := tx.Query("SELECT playlist,kind,platform,origin_id FROM playlist_import ORDER BY playlist")
+	rows, err := tx.Query("SELECT playlist,kind,platform,origin_id,sync_rev,sync_hash FROM playlist_import ORDER BY playlist")
 	if err != nil {
 		return out, err
 	}
@@ -76,11 +209,13 @@ func playlistImportExtraFromTx(tx *sql.Tx, r *replica) (cloud.PlaylistImportExtr
 		kind     string
 		platform string
 		originID string
+		rev      int64
+		hash     string
 	}
 	var metas []meta
 	for rows.Next() {
 		var m meta
-		if err := rows.Scan(&m.playlist, &m.kind, &m.platform, &m.originID); err != nil {
+		if err := rows.Scan(&m.playlist, &m.kind, &m.platform, &m.originID, &m.rev, &m.hash); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -100,17 +235,12 @@ func playlistImportExtraFromTx(tx *sql.Tx, r *replica) (cloud.PlaylistImportExtr
 		if err != nil {
 			return out, err
 		}
-		entries := make([]cloud.PlaylistImportEntry, 0, len(prs))
-		for _, pr := range prs {
-			e := cloud.PlaylistImportEntry{Pos: pr.Pos, Title: pr.Title, Artists: pr.Artists,
-				Album: pr.Album, DurationMS: pr.DurationMS}
-			if playlistImportSyncKeyOK(pr.SourceID, pr.SourceKey) {
-				e.SourceID, e.SourceKey = pr.SourceID, pr.SourceKey
-			}
-			entries = append(entries, e)
+		li := cloud.PlaylistImportList{Kind: m.kind, Platform: m.platform, OriginID: m.originID,
+			Rev: m.rev, Hash: m.hash, Entries: playlistImportWireEntries(prs)}
+		if li.Hash == "" {
+			li.Hash = playlistImportListHash(li)
 		}
-		out.Lists[cloudID] = cloud.PlaylistImportList{Kind: m.kind, Platform: m.platform,
-			OriginID: m.originID, Entries: entries}
+		out.Lists[cloudID] = li
 	}
 	out.UpdatedAt = time.Now().Unix()
 	return out, nil
@@ -141,19 +271,77 @@ func playlistImportExtraFromItems(items []cloud.ExtraItem) *cloud.PlaylistImport
 	return out
 }
 
-// playlistImportExtraMerge 本地优先，远端独有的歌单清单保留。
-func playlistImportExtraMerge(local, remote cloud.PlaylistImportExtra) cloud.PlaylistImportExtra {
-	out := cloud.PlaylistImportExtra{Lists: make(map[string]cloud.PlaylistImportList, len(local.Lists)+len(remote.Lists)),
-		UpdatedAt: local.UpdatedAt}
-	for id, l := range local.Lists {
-		out.Lists[id] = l
+// playlistImportExtraForReplica 过滤掉 replica 里不存在的云端歌单（已删除
+// 或没有本地映射的 list id）。本地构造清单时已经只用 replica 的映射，
+// 远端清单也要在同一层过一遍。
+func playlistImportExtraForReplica(v cloud.PlaylistImportExtra, r *replica) cloud.PlaylistImportExtra {
+	out := cloud.PlaylistImportExtra{Lists: make(map[string]cloud.PlaylistImportList, len(v.Lists)), UpdatedAt: v.UpdatedAt}
+	if r == nil {
+		return out
 	}
-	for id, l := range remote.Lists {
-		if _, ok := out.Lists[id]; !ok {
-			out.Lists[id] = l
+	for id, li := range v.Lists {
+		if id == "likes" {
+			continue
 		}
+		l := r.Lists[id]
+		if l == nil || l.Deleted || l.Local <= 0 {
+			continue
+		}
+		out.Lists[id] = li
 	}
 	return out
+}
+
+// playlistImportSyncConflict 是一条同修订号但内容哈希不同的冲突记录。
+type playlistImportSyncConflict struct {
+	ListID     string
+	Rev        int64
+	LocalHash  string
+	RemoteHash string
+}
+
+func playlistImportListEffectiveHash(li cloud.PlaylistImportList) string {
+	if li.Hash != "" {
+		return li.Hash
+	}
+	return playlistImportListHash(li)
+}
+
+// playlistImportExtraMerge 按 cloud list id 逐条比修订号：
+//   - remote.Rev > local.Rev -> 取 remote；
+//   - remote.Rev < local.Rev -> 取 local（旧设备重发旧清单不会回退）；
+//   - 相等且 hash 相同 -> 一致，取 local；
+//   - 相等且 hash 不同 -> 冲突，保留本地并返回 conflict 记录（不静默覆盖）。
+func playlistImportExtraMerge(local, remote cloud.PlaylistImportExtra) (cloud.PlaylistImportExtra, []playlistImportSyncConflict) {
+	out := cloud.PlaylistImportExtra{Lists: make(map[string]cloud.PlaylistImportList, len(local.Lists)+len(remote.Lists)),
+		UpdatedAt: local.UpdatedAt}
+	var conflicts []playlistImportSyncConflict
+	for id, l := range local.Lists {
+		rl, ok := remote.Lists[id]
+		if !ok {
+			out.Lists[id] = l
+			continue
+		}
+		lh, rh := playlistImportListEffectiveHash(l), playlistImportListEffectiveHash(rl)
+		switch {
+		case rl.Rev > l.Rev:
+			out.Lists[id] = rl
+		case rl.Rev < l.Rev:
+			out.Lists[id] = l
+		case lh == rh:
+			out.Lists[id] = l
+		default:
+			out.Lists[id] = l
+			conflicts = append(conflicts, playlistImportSyncConflict{ListID: id, Rev: l.Rev, LocalHash: lh, RemoteHash: rh})
+		}
+	}
+	for id, rl := range remote.Lists {
+		if _, ok := local.Lists[id]; !ok {
+			out.Lists[id] = rl
+		}
+	}
+	sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].ListID < conflicts[j].ListID })
+	return out, conflicts
 }
 
 func playlistImportExtraSame(a, b cloud.PlaylistImportExtra) bool {
@@ -163,59 +351,235 @@ func playlistImportExtraSame(a, b cloud.PlaylistImportExtra) bool {
 	return ea == nil && eb == nil && string(ab) == string(bb)
 }
 
-// syncPlaylistImportExtras 在 commitSyncPlan 之后做一次导入清单交换。
-// 网络在事务外；老服务端（不支持 extras，或 400 未知 kind）出错就忽略，
-// 不阻塞歌单本身已经完成的同步。返回更新后的 lists（应用了远端清单时）。
-func syncPlaylistImportExtras(parent context.Context, db *sql.DB, plan *syncPlan, lists []model.Playlist) []model.Playlist {
+func playlistImportSyncConflictNotice(cs []playlistImportSyncConflict) string {
+	ids := make([]string, 0, len(cs))
+	for _, c := range cs {
+		ids = append(ids, c.ListID)
+	}
+	return "导入清单内容冲突（同一修订但内容不同），已保留本地清单，未覆盖远端：" + strings.Join(ids, ", ")
+}
+
+// playlistImportSyncSetNotice / playlistImportSyncNotice / playlistImportSyncClearNotice
+// 读写 playlist_import_sync_state 里那一条可读的同步提示（key=notice）。
+func playlistImportSyncSetNotice(db *sql.DB, msg string) {
+	_, _ = db.Exec(`INSERT OR REPLACE INTO playlist_import_sync_state(k,v) VALUES(?,?)`, playlistImportSyncStateNoticeKey, msg)
+}
+
+func playlistImportSyncNotice(db *sql.DB) string {
+	var v string
+	if err := db.QueryRow(`SELECT v FROM playlist_import_sync_state WHERE k=?`, playlistImportSyncStateNoticeKey).Scan(&v); err != nil {
+		return ""
+	}
+	return v
+}
+
+func playlistImportSyncClearNotice(db *sql.DB) {
+	_, _ = db.Exec(`DELETE FROM playlist_import_sync_state WHERE k=?`, playlistImportSyncStateNoticeKey)
+}
+
+// playlistImportSyncOutcome 是“只跑网络”的导入清单交换结果。DB 不在这一层
+// 碰：写入协程只做快照与提交，网络在它之外完成，慢网不会挡住本地写库。
+type playlistImportSyncOutcome struct {
+	// remote 是按 replica 过滤后的远端清单（可直接应用）。
+	remote cloud.PlaylistImportExtra
+	// notice 是要写进 playlist_import_sync_state 的可读提示（空=清除）。
+	notice string
+	// attempted 说明这次真的发过请求（没有导入数据/未配对时为 false）。
+	attempted bool
+}
+
+// playlistImportSyncSnapshot 在写入协程里取一次本地清单快照（只读事务）。
+func playlistImportSyncSnapshot(db *sql.DB, plan *syncPlan) (cloud.PlaylistImportExtra, bool) {
 	if plan == nil || plan.r == nil || plan.device.Token == "" {
-		return lists
+		return cloud.PlaylistImportExtra{}, false
+	}
+	local, err := playlistImportExtraLocal(db, plan.r)
+	if err != nil {
+		return cloud.PlaylistImportExtra{}, false
+	}
+	return local, true
+}
+
+// playlistImportSyncNetwork 只做网络交换：拉取远端清单、按修订合并、需要时
+// 上传本地清单，并给出该写的提示。它不读也不写数据库，可以安全地在写入
+// 协程之外运行。
+func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local cloud.PlaylistImportExtra) playlistImportSyncOutcome {
+	out := playlistImportSyncOutcome{remote: cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}}
+	if plan == nil || plan.r == nil || plan.device.Token == "" {
+		return out
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	local, err := playlistImportExtraLocal(db, plan.r)
-	if err != nil {
-		return lists
-	}
-	out, supported, err := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: 0})
+	out.attempted = true
+	batch, supported, err := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: 0})
 	if err != nil || !supported {
-		return lists
+		if len(local.Lists) > 0 {
+			out.notice = playlistImportSyncNoticeUnsupported
+		}
+		return out
 	}
-	remote := playlistImportExtraFromItems(out.Items)
-	merged := local
-	if remote != nil {
-		merged = playlistImportExtraMerge(local, *remote)
+	remoteRaw := cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}
+	if r := playlistImportExtraFromItems(batch.Items); r != nil {
+		remoteRaw = *r
 	}
-	if len(merged.Lists) > 0 && (remote == nil || !playlistImportExtraSame(merged, *remote)) {
+	remote := playlistImportExtraForReplica(remoteRaw, plan.r)
+	merged, conflicts := playlistImportExtraMerge(local, remote)
+	if len(conflicts) > 0 {
+		out.notice = playlistImportSyncConflictNotice(conflicts)
+	}
+	if !playlistImportExtraSame(merged, remoteRaw) {
 		merged.UpdatedAt = time.Now().Unix()
 		payload, perr := cloud.EncodePlaylistImportExtra(merged)
 		if perr == nil && len(payload) <= playlistImportSyncPayloadLimit &&
 			cloud.ValidateExtra(cloud.ExtraItem{Kind: playlistImportExtraKind, Payload: payload}) == nil {
-			out2, ok2, err2 := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: out.After, Items: []cloud.ExtraItem{{
+			batch2, ok2, err2 := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: batch.After, Items: []cloud.ExtraItem{{
 				Kind: playlistImportExtraKind, UpdatedAt: merged.UpdatedAt, Payload: payload,
 			}}})
 			if err2 == nil && ok2 {
-				if r := playlistImportExtraFromItems(out2.Items); r != nil {
-					remote = r
+				if r := playlistImportExtraFromItems(batch2.Items); r != nil {
+					remote = playlistImportExtraForReplica(*r, plan.r)
 				} else {
-					remote = &merged
+					remote = merged
 				}
+			} else {
+				// 旧服务端会先让空的 /v1/extras 通过（200），只有带上 playlist_import
+				// 这一项时才 400/404 拒绝。这条拒绝必须变成可读提示，不能吞掉。
+				out.notice = playlistImportSyncNoticeUnsupported
 			}
+		} else if perr == nil && len(payload) > playlistImportSyncPayloadLimit {
+			out.notice = playlistImportSyncNoticeOversize
+		} else {
+			out.notice = playlistImportSyncNoticeEncodeFailed
 		}
 	}
-	if remote == nil {
-		return lists
-	}
-	newLists, applied, err := applyPlaylistImportExtra(db, plan.r, *remote)
-	if err != nil || !applied {
-		return lists
-	}
-	return newLists
+	out.remote = remote
+	return out
 }
 
-// applyPlaylistImportExtra 把远端导入清单落到本地 DB：只对本地还没有
-// playlist_import 行的歌单做（已有导入数据的状态、锁定与人工改选不动）。
-// 清单顺序整份重写该歌单的 entries（含重复），并建立同序的
-// playlist_import_entries 行（status=unmatched, locked=0, playable=0）。
+// playlistImportSyncCommit 在写入协程里落地：先写/清提示，再应用远端清单。
+func playlistImportSyncCommit(db *sql.DB, plan *syncPlan, out playlistImportSyncOutcome, lists []model.Playlist) ([]model.Playlist, bool) {
+	if plan == nil || plan.r == nil || !out.attempted {
+		return lists, false
+	}
+	before := playlistImportSyncNotice(db)
+	if out.notice != "" {
+		playlistImportSyncSetNotice(db, out.notice)
+	} else {
+		playlistImportSyncClearNotice(db)
+	}
+	noticeChanged := playlistImportSyncNotice(db) != before
+	newLists, applied, err := applyPlaylistImportExtra(db, plan.r, out.remote)
+	if err != nil || !applied {
+		return lists, noticeChanged
+	}
+	return newLists, true
+}
+
+// syncPlaylistImportExtras 是同步组合：快照 → 网络 → 提交。给同步调用方
+// （syncLibraryCtx / switchLibraryCtx 及测试）用；写入协程走异步三段式，
+// 网络不在写入协程里。
+func syncPlaylistImportExtras(parent context.Context, db *sql.DB, plan *syncPlan, lists []model.Playlist) []model.Playlist {
+	local, ok := playlistImportSyncSnapshot(db, plan)
+	if !ok {
+		return lists
+	}
+	out := playlistImportSyncNetwork(parent, plan, local)
+	nl, _ := playlistImportSyncCommit(db, plan, out, lists)
+	return nl
+}
+
+func playlistImportEntriesFromCloud(li cloud.PlaylistImportList) []playlistimport.Entry {
+	out := make([]playlistimport.Entry, 0, len(li.Entries))
+	for i, e := range li.Entries {
+		out = append(out, playlistimport.Entry{Pos: i + 1, Title: e.Title, Artists: e.Artists, Album: e.Album,
+			DurationMS: e.DurationMS, SourceID: e.SourceID, SourceKey: e.SourceKey})
+	}
+	return out
+}
+
+// playlistImportInstallRemoteListTx 把远端清单装到一张原本没有 playlist_import
+// 行的本地歌单上：建 import 行（写 rev/hash）并按远端顺序重建 entries 与
+// playlist_import_entries（全部 unmatched）。
+func playlistImportInstallRemoteListTx(tx *sql.Tx, local int64, li cloud.PlaylistImportList) error {
+	if _, err := tx.Exec(`INSERT INTO playlist_import(playlist,kind,platform,origin_id,imported_at,sync_rev,sync_hash) VALUES(?,?,?,?,?,?,?)`,
+		local, li.Kind, li.Platform, li.OriginID, time.Now().Unix(), li.Rev, li.Hash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM entries WHERE playlist=?", local); err != nil {
+		return err
+	}
+	targets := make([]playlistImportRebuildTarget, 0, len(li.Entries))
+	for _, e := range playlistImportEntriesFromCloud(li) {
+		targets = append(targets, playlistImportRebuildTarget{Entry: e})
+	}
+	if err := playlistImportRebuildTx(tx, local, targets, nil); err != nil {
+		return err
+	}
+	after, err := playlistImportListOfTx(tx, local)
+	if err != nil {
+		return err
+	}
+	return playlistImportSetSyncManifestTx(tx, local, li.Rev, playlistImportListHash(after))
+}
+
+// playlistImportApplyRemoteListTx 应用一份修订号更高的远端清单：用
+// playlistImportAlign 把远端 entries 与本地旧行对齐，对齐上的旧行保留
+// status/locked/chosen/manual 与旧候选，未对齐的新行是 unmatched；被锁定/
+// 人工选过但不在远端新列表里的旧行仍保留在末尾。重建后写 sync_rev/hash。
+func playlistImportApplyRemoteListTx(tx *sql.Tx, local int64, li cloud.PlaylistImportList) error {
+	oldRows, err := readPlaylistImportRows(tx, local)
+	if err != nil {
+		return err
+	}
+	oldCands, err := readPlaylistImportCandidates(tx, local)
+	if err != nil {
+		return err
+	}
+	entries := playlistImportEntriesFromCloud(li)
+	align := playlistImportAlign(oldRows, entries)
+	targets := make([]playlistImportRebuildTarget, 0, len(entries)+len(oldRows))
+	used := make([]bool, len(oldRows))
+	for i, e := range entries {
+		t := playlistImportRebuildTarget{Entry: e}
+		if idx := align[i]; idx >= 0 && idx < len(oldRows) {
+			rr := oldRows[idx]
+			t.Old = &rr
+			used[idx] = true
+		}
+		targets = append(targets, t)
+	}
+	for i, r := range oldRows {
+		if used[i] {
+			continue
+		}
+		if r.Locked || r.Manual || r.ChosenSourceKey != "" {
+			rr := r
+			targets = append(targets, playlistImportRebuildTarget{Entry: playlistimport.Entry{
+				Title: r.Title, Artists: r.Artists, Album: r.Album, DurationMS: r.DurationMS,
+				SourceID: r.SourceID, SourceKey: r.SourceKey,
+			}, Old: &rr})
+		}
+	}
+	if err := playlistImportRebuildTx(tx, local, targets, oldCands); err != nil {
+		return err
+	}
+	after, err := playlistImportListOfTx(tx, local)
+	if err != nil {
+		return err
+	}
+	h := playlistImportListHash(after)
+	rev := li.Rev
+	if h != playlistImportListEffectiveHash(li) {
+		// 保留了远端清单没有的本地锁定/人工条目，本地内容是一次新修订。
+		rev = li.Rev + 1
+	}
+	return playlistImportSetSyncManifestTx(tx, local, rev, h)
+}
+
+// applyPlaylistImportExtra 把远端导入清单落到本地 DB。本地没有 playlist_import
+// 行的歌单照旧建行（写 rev/hash）；本地已有行且 remote.Rev > 本地 rev 时，
+// 按 playlistImportAlign 对齐旧行（保留锁定、人工选择、候选）后重建。远端
+// rev 相等或更低就跳过——旧清单不会把新内容回退。
 func applyPlaylistImportExtra(db *sql.DB, r *replica, extra cloud.PlaylistImportExtra) ([]model.Playlist, bool, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -229,13 +593,6 @@ func applyPlaylistImportExtra(db *sql.DB, r *replica, extra cloud.PlaylistImport
 			continue
 		}
 		local := l.Local
-		yes, err := playlistImportIsImported(tx, local)
-		if err != nil {
-			return nil, false, err
-		}
-		if yes {
-			continue
-		}
 		var exists int
 		if err := tx.QueryRow("SELECT COUNT(*) FROM playlists WHERE id=?", local).Scan(&exists); err != nil {
 			return nil, false, err
@@ -243,41 +600,26 @@ func applyPlaylistImportExtra(db *sql.DB, r *replica, extra cloud.PlaylistImport
 		if exists == 0 {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO playlist_import(playlist,kind,platform,origin_id,imported_at) VALUES(?,?,?,?,?)`,
-			local, li.Kind, li.Platform, li.OriginID, time.Now().Unix()); err != nil {
+		rev, _, err := playlistImportManifestOf(tx, local)
+		if err != nil {
 			return nil, false, err
 		}
-		if _, err := tx.Exec("DELETE FROM entries WHERE playlist=?", local); err != nil {
+		yes, err := playlistImportIsImported(tx, local)
+		if err != nil {
 			return nil, false, err
 		}
-		if _, err := tx.Exec("DELETE FROM playlist_import_candidates WHERE playlist=?", local); err != nil {
-			return nil, false, err
+		if yes {
+			if li.Rev <= rev {
+				continue
+			}
+			if err := playlistImportApplyRemoteListTx(tx, local, li); err != nil {
+				return nil, false, err
+			}
+			applied = true
+			continue
 		}
-		for i, e := range li.Entries {
-			ent := playlistimport.Entry{Pos: i + 1, Title: e.Title, Artists: e.Artists, Album: e.Album,
-				DurationMS: e.DurationMS, SourceID: e.SourceID, SourceKey: e.SourceKey}
-			tr := playlistImportPlaceholder(ent)
-			raw, err := json.Marshal(persistentTrack(tr))
-			if err != nil {
-				return nil, false, err
-			}
-			res, err := tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)",
-				local, historyKey(&tr), raw)
-			if err != nil {
-				return nil, false, err
-			}
-			seq, err := res.LastInsertId()
-			if err != nil {
-				return nil, false, err
-			}
-			artists, _ := json.Marshal(e.Artists)
-			if _, err := tx.Exec(`INSERT INTO playlist_import_entries
-				(playlist,pos,entry_seq,title,artists,album,duration_ms,source_id,source_key,status,locked,playable)
-				VALUES(?,?,?,?,?,?,?,?,?,?,0,0)`,
-				local, i+1, seq, e.Title, string(artists), e.Album, e.DurationMS, e.SourceID, e.SourceKey,
-				playlistImportUnmatched); err != nil {
-				return nil, false, err
-			}
+		if err := playlistImportInstallRemoteListTx(tx, local, li); err != nil {
+			return nil, false, err
 		}
 		applied = true
 	}

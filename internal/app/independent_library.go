@@ -82,6 +82,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.privateCloud.autoSyncFailures = 0
 				a.rememberBoundLibrary(c.device.Library)
 				a.say("cloud", "收藏和歌单已同步")
+				if c.noticeOut != "" {
+					a.say("cloud", c.noticeOut)
+					a.playlistImport.syncNotice = c.noticeOut
+				}
 				a.syncCloudExtras(false)
 				if a.privateCloud.autoSyncQueued {
 					a.privateCloud.autoSyncQueued = false
@@ -189,6 +193,9 @@ func (a *app) recordLocalPlay(t model.Track) {
 
 func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 	a.library.revision++
+	if c.noticeOut != "" {
+		a.playlistImport.syncNotice = c.noticeOut
+	}
 	l := &a.library
 	l.picks = localPicks{}
 	var added int

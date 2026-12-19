@@ -337,6 +337,9 @@ func TestPlaylistImportSyncExtrasRejectedDoesNotFailSync(t *testing.T) {
 			if extrasHits.Load() == 0 {
 				t.Fatal("extras endpoint was never attempted")
 			}
+			if n := playlistImportSyncNotice(a); !strings.Contains(n, "旧版服务端") {
+				t.Fatalf("old-server notice = %q", n)
+			}
 		})
 	}
 }

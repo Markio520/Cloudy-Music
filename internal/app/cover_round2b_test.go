@@ -316,7 +316,7 @@ func TestLegacyCoverMigrationEmptyAndUnknownRound2B(t *testing.T) {
 			t.Fatalf("empty library produced a backup: %s", f.Name())
 		}
 	}
-	for _, version := range []int{1, 5} { // 4 是当前版本，不再是未知版本
+	for _, version := range []int{1, 6} { // 5 是当前版本，不再是未知版本
 		db2, path2 := round2DB(t)
 		cover2bSetVersion(t, db2, version)
 		raw := cover2bSignedTrack(t, "demo", "1")

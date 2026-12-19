@@ -147,10 +147,15 @@ type PlaylistImportEntry struct {
 
 // PlaylistImportList is the original entry list of one imported playlist.
 type PlaylistImportList struct {
-	Kind     string                `json:"kind,omitempty"`
-	Platform string                `json:"platform,omitempty"`
-	OriginID string                `json:"originId,omitempty"`
-	Entries  []PlaylistImportEntry `json:"entries"`
+	Kind     string `json:"kind,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	OriginID string `json:"originId,omitempty"`
+	// Rev is the per-list content revision (bumped by every local content
+	// change), Hash is the sha256 hex of the canonical entry list. Higher Rev
+	// wins; equal Rev with a different Hash is a conflict kept local.
+	Rev     int64                 `json:"rev,omitempty"`
+	Hash    string                `json:"hash,omitempty"`
+	Entries []PlaylistImportEntry `json:"entries"`
 }
 
 // PlaylistImportExtra lets a paired device rebuild the import rows of a
@@ -208,6 +213,20 @@ func playlistImportExtraText(v string, max int) bool {
 	}) < 0
 }
 
+func playlistImportHashTextOK(h string) bool {
+	if len(h) > 128 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func validatePlaylistImportExtra(x PlaylistImportExtra) error {
 	if x.UpdatedAt < 0 || len(x.Lists) > playlistImportExtraMaxLists {
 		return errors.New("导入清单超出范围")
@@ -219,6 +238,12 @@ func validatePlaylistImportExtra(x PlaylistImportExtra) error {
 		}
 		if !playlistImportExtraText(l.Kind, 64) || !playlistImportExtraText(l.Platform, 64) || !playlistImportExtraText(l.OriginID, 256) {
 			return errors.New("导入清单来源字段无效")
+		}
+		if l.Rev < 0 {
+			return errors.New("导入清单修订号无效")
+		}
+		if !playlistImportHashTextOK(l.Hash) {
+			return errors.New("导入清单内容哈希无效")
 		}
 		for i, e := range l.Entries {
 			total++

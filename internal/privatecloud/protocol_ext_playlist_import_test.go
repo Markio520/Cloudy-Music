@@ -189,3 +189,48 @@ func TestValidateExtraPlaylistImportRoundTrip(t *testing.T) {
 		t.Fatalf("round trip source: %+v", e)
 	}
 }
+
+func TestValidateExtraPlaylistImportRevHash(t *testing.T) {
+	id := strings.Repeat("a", 48)
+	mk := func(rev int64, hash string) PlaylistImportExtra {
+		x := playlistImportExtraForTest()
+		l := x.Lists[id]
+		l.Rev, l.Hash = rev, hash
+		x.Lists[id] = l
+		return x
+	}
+	// 合法：rev + sha256 hex 往返保留。
+	ok := mk(3, strings.Repeat("0123456789abcdef", 4))
+	p, err := EncodePlaylistImportExtra(ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePlaylistImportExtra(p)
+	if err != nil {
+		t.Fatalf("valid rev/hash rejected: %v", err)
+	}
+	if got.Lists[id].Rev != 3 || got.Lists[id].Hash != ok.Lists[id].Hash {
+		t.Fatalf("rev/hash lost: %+v", got.Lists[id])
+	}
+	bad := []struct {
+		name string
+		rev  int64
+		hash string
+	}{
+		{"negative rev", -1, ""},
+		{"hash not hex", 1, "zzzz"},
+		{"hash too long", 1, strings.Repeat("a", 129)},
+		{"hash uppercase", 1, "ABCDEF"},
+	}
+	for _, c := range bad {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := EncodePlaylistImportExtra(mk(c.rev, c.hash))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateExtra(ExtraItem{Kind: "playlist_import", Payload: p}); err == nil {
+				t.Fatal("expected rejection")
+			}
+		})
+	}
+}

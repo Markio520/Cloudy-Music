@@ -29,6 +29,7 @@ type playlistImportState struct {
 	preview     playlistimport.Preview
 	previewErr  string
 	notice      string
+	syncNotice  string
 	platform    string
 	originID    string
 	previewPage int

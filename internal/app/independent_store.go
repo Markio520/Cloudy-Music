@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS playlist_import (
   kind TEXT NOT NULL DEFAULT '',
   platform TEXT NOT NULL DEFAULT '',
   origin_id TEXT NOT NULL DEFAULT '',
-  imported_at INTEGER NOT NULL DEFAULT 0
+  imported_at INTEGER NOT NULL DEFAULT 0,
+  sync_rev INTEGER NOT NULL DEFAULT 0,
+  sync_hash TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS playlist_import_entries (
   playlist INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
@@ -83,6 +85,10 @@ CREATE TABLE IF NOT EXISTS playlist_import_candidates (
   score INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (playlist, pos, idx)
 );
+CREATE TABLE IF NOT EXISTS playlist_import_sync_state (
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL DEFAULT ''
+);
 INSERT OR IGNORE INTO playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放');`
 
 type libraryCommand struct {
@@ -100,6 +106,7 @@ type libraryCommand struct {
 	restoreSHA   string
 	pendingOut   int
 	conflictsOut []conflictCopy
+	noticeOut    string
 	importCmd    *playlistImportCommand
 }
 
@@ -457,30 +464,70 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		plan *syncPlan
 		err  error
 	}
+	type asyncExtrasDone struct {
+		cmd   libraryCommand
+		plan  *syncPlan
+		lists []model.Playlist
+		out   playlistImportSyncOutcome
+	}
 	syncDoneCh := make(chan asyncSyncDone, 1)
+	extrasDoneCh := make(chan asyncExtrasDone, 1)
 	var syncInFlight bool
+	var extrasInFlight bool
 	var writeGen int64
 
 	finishSync := func(res asyncSyncDone) {
-		syncInFlight = false
 		c := res.cmd
 		var lists []model.Playlist
 		err := res.err
 		if err == nil && res.plan != nil {
 			lists, err = commitSyncPlan(db, res.plan, writeGen != res.plan.prepGen)
-			if err == nil {
+		}
+		// 导入清单的网络交换放到写入协程之外：写入协程只取快照和提交。
+		// 交换期间本协程继续处理本地写库（喜欢、歌单等），不被慢网挡住；
+		// 结果经 extrasDoneCh 回到本协程，在写入协程里提交后再交付。
+		if err == nil && res.plan != nil && !extrasInFlight {
+			if local, ok := playlistImportSyncSnapshot(db, res.plan); ok {
 				ctx := c.ctx
 				if ctx == nil {
 					ctx = context.Background()
 				}
-				lists = syncPlaylistImportExtras(ctx, db, res.plan, lists)
+				extrasInFlight = true
+				go func() {
+					out := playlistImportSyncNetwork(ctx, res.plan, local)
+					extrasDoneCh <- asyncExtrasDone{cmd: c, plan: res.plan, lists: lists, out: out}
+				}()
+				return
 			}
 		}
+		syncInFlight = false
 		c.pendingOut = pendingSyncCount(db)
+		c.noticeOut = playlistImportSyncNotice(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
 		}
 		deliver(c, lists, err)
+	}
+
+	finishExtras := func(res asyncExtrasDone) {
+		extrasInFlight = false
+		syncInFlight = false
+		lists := res.lists
+		if res.plan != nil && res.plan.r != nil {
+			lists, _ = playlistImportSyncCommit(db, res.plan, res.out, lists)
+		}
+		// 等网络这段时间里可能有本地写库：交付前重新读当前列表，不能拿
+		// commit 时的旧快照覆盖用户后来的操作。
+		if fresh, ferr := libraryAllRows(db); ferr == nil && fresh != nil {
+			lists = fresh
+		}
+		c := res.cmd
+		c.pendingOut = pendingSyncCount(db)
+		c.noticeOut = playlistImportSyncNotice(db)
+		if copies, cErr := listConflictCopies(db); cErr == nil {
+			c.conflictsOut = copies
+		}
+		deliver(c, lists, nil)
 	}
 
 	startAsyncSync := func(c libraryCommand) {
@@ -535,10 +582,12 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 	}
 
 	cmdCh := commands
-	for cmdCh != nil || syncInFlight {
+	for cmdCh != nil || syncInFlight || extrasInFlight {
 		select {
 		case res := <-syncDoneCh:
 			finishSync(res)
+		case res := <-extrasDoneCh:
+			finishExtras(res)
 		case c, ok := <-cmdCh:
 			if !ok {
 				cmdCh = nil
@@ -562,4 +611,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			}
 		}
 	}
+}
+
+// libraryAllRows 在写入协程里读一份当前全部歌单（只读事务，读不出就报错）。
+func libraryAllRows(db *sql.DB) ([]model.Playlist, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return libraryRows(tx, 0)
 }

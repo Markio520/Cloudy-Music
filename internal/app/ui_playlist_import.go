@@ -283,6 +283,9 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 		if s.notice != "" {
 			ui.Text(c, s.notice).FontSize(12.5).TextColor(ink.muted)
 		}
+		if s.syncNotice != "" {
+			ui.Text(c, s.syncNotice).FontSize(12.5).TextColor(ink.muted)
+		}
 		if s.matching {
 			ui.Text(c, "正在匹配…（可点“取消匹配”停止，已导入的条目保留）").FontSize(12).TextColor(ink.muted)
 		}
