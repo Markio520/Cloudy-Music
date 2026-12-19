@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
 var sourceFilters = []mygo.FileFilter{{Name: "JSON 音源配置", Extensions: []string{"json"}}}
@@ -75,6 +77,9 @@ func readImportedSources(path string) ([]customsource.SourceConfig, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
 	b, err := io.ReadAll(io.LimitReader(f, sourceImportLimit+1))
 	if err != nil {
 		return nil, err
@@ -90,44 +95,88 @@ func (a *app) appendSources(specs []customsource.SourceConfig) {
 		return
 	}
 	cfg := a.sources.copyConfig()
-	names, urls := map[string]bool{}, map[string]bool{}
-	for _, d := range cfg.Sources {
-		names[strings.ToLower(d.Name)], urls[d.Endpoint] = true, true
-	}
-	before := len(cfg.Sources)
-	for _, d := range specs {
-		name := strings.ToLower(d.Name)
-		if a.sources.packs.conflict(d, "") || names[name] || urls[d.Endpoint] || customsource.ValidateSource(d) != nil || len([]rune(d.Name)) > 48 {
-			continue
-		}
-		names[name], urls[d.Endpoint] = true, true
-		d.Enabled = false
-		cfg.Sources = append(cfg.Sources, d)
-	}
-	if n := len(cfg.Sources) - before; n > 0 {
-		a.saveSourceConfig(cfg, fmt.Sprintf("已导入 %d 个音源，请确认地址后手动启用", n))
+	additions := a.sources.importCandidates(specs)
+	if len(additions) > 0 {
+		cfg.Sources = append(cfg.Sources, additions...)
+		a.saveSourceConfig(cfg, fmt.Sprintf("已导入 %d 个音源，请确认地址后手动启用", len(additions)))
 	} else {
 		a.say("sources", "没有可添加的音源，请检查名称和地址是否重复或无效")
 	}
 }
 
-func (a *app) importSources() {
-	win := a.win
+func (s *sourceSettings) importCandidates(specs []customsource.SourceConfig) []customsource.SourceConfig {
+	var valid []customsource.SourceConfig
+	names, urls := map[string]bool{}, map[string]bool{}
+	for _, d := range s.config.Sources {
+		names[strings.ToLower(d.Name)], urls[d.Endpoint] = true, true
+	}
+
+	for _, d := range specs {
+		name := strings.ToLower(d.Name)
+		if s.packs.conflict(d, "") || names[name] || urls[d.Endpoint] || customsource.ValidateSource(d) != nil || len([]rune(d.Name)) > 48 {
+			continue
+		}
+		names[name], urls[d.Endpoint] = true, true
+		d.Enabled = false
+		valid = append(valid, d)
+	}
+	return valid
+}
+
+func (a *app) importSources() { a.previewJSON("", "") }
+
+// Imports from the chooser, a dropped file and a direct link share one
+// review path. Confirmation never reads the file or URL a second time.
+func (a *app) previewJSON(path, address string) {
+	s := &a.sources
+	if s.saving || s.loading || s.invalid {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.packs.cancelPreview = cancel
+	s.saving = true
+	win, post := a.win, s.post
+	remote := s.open && s.packs.dialog.mode == "json-url"
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源", Filters: sourceFilters})
-		if err == nil && len(paths) == 0 {
-			return
-		}
 		var specs []customsource.SourceConfig
-		if err == nil {
-			specs, err = readImportedSources(paths[0])
+		var err error
+		if remote {
+			var data []byte
+			data, err = sourcepack.FetchImport(ctx, strings.TrimSpace(address))
+			if err == nil {
+				specs, err = parseImportedSources(data)
+			}
+		} else {
+			if path == "" {
+				var paths []string
+				paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源", Filters: sourceFilters})
+				if err == nil && len(paths) > 0 {
+					path = paths[0]
+				}
+			}
+			if path != "" {
+				specs, err = readImportedSources(path)
+			}
 		}
-		a.post(func() {
-			if err != nil {
-				a.say("sources", "无法导入，请选择有效的 JSON 音源配置")
+		post(func() {
+			s.saving = false
+			s.packs.cancelPreview = nil
+			defer cancel()
+			if ctx.Err() != nil || !a.settingsView.open || remote && !s.open || !remote && path == "" && err == nil {
 				return
 			}
-			a.appendSources(specs)
+			valid := s.importCandidates(specs)
+			if err != nil || len(valid) == 0 {
+				msg := "未找到新的有效音源，请检查 JSON 配置和地址"
+				if remote {
+					s.message, s.failed = msg, true
+				} else {
+					a.say("sources", msg)
+				}
+				return
+			}
+			s.openPack("json-review", sourcepack.Preview{})
+			s.packs.dialog.manual = valid
 		})
 	}()
 }

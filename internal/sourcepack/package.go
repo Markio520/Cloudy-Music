@@ -217,22 +217,36 @@ func ReadFile(path string) (Preview, error) {
 }
 
 func Fetch(ctx context.Context, rawURL string) (Preview, error) {
+	data, err := FetchImport(ctx, rawURL)
+	if err != nil {
+		return Preview{}, err
+	}
+	return verify(data, rawURL)
+}
+
+// FetchImport applies the same bounded, no-redirect transport to signed packs
+// and manual JSON imports. The caller must validate the downloaded bytes.
+func FetchImport(ctx context.Context, rawURL string) ([]byte, error) {
 	if origin(rawURL) == "" {
-		return Preview{}, errors.New("订阅须使用 HTTPS 或本机回环 HTTP，不含凭据、参数或片段")
+		return nil, errors.New("订阅须使用 HTTPS 或本机回环 HTTP，不含凭据、参数或片段")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return Preview{}, errors.New("订阅地址无效")
+		return nil, errors.New("订阅地址无效")
 	}
 	resp, err := customsource.AudioClient().Do(req)
 	if err != nil {
-		return Preview{}, errors.New("下载音源包失败")
+		return nil, errors.New("下载音源包失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Preview{}, fmt.Errorf("订阅请求失败 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("订阅请求失败 HTTP %d", resp.StatusCode)
 	}
-	return read(resp.Body, rawURL)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxSize+1))
+	if err != nil || len(data) > MaxSize {
+		return nil, errors.New("读取失败或文件超过 1 MiB")
+	}
+	return data, nil
 }

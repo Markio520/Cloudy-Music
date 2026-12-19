@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ func (a *app) packRows(k *settingsKit) {
 			})
 			return
 		}
-		k.row("本机音源包", "选择已签名的 .cloudysource 文件安装或更新", func() {
+		k.row("本机音源包", "选择或拖入已签名的 .cloudysource 文件", func() {
 			if k.button("pack-file", "导入音源包…", nil, s.saving, false).Clicked() {
 				a.previewPack(true, "", "")
 			}
@@ -125,6 +126,10 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	title, sub, button := "音源包权限", "请通过独立渠道核对发布者的完整公钥指纹。", ""
 	var diff []string
 	switch d.mode {
+	case "json-url":
+		title, sub, button = "从链接导入音源", "填写 JSON 配置的 HTTPS 直链。本机可用 HTTP。", "预览"
+	case "json-review":
+		title, sub, button = "导入音源", fmt.Sprintf("将添加 %d 个手动音源，默认停用。重复或无效的项目会跳过。", len(d.manual)), "确认导入"
 	case "subscribe":
 		title, sub, button = "订阅音源包", "填写 HTTPS 直链，本机可用 HTTP。自动检查默认关闭。", "预览"
 	case "remove":
@@ -144,7 +149,7 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	panel.Width(min(528, w-40)).TextColor(ink.text).Label(title)
 	a.dialogPane(panel, 26, false)
 	closeDialog := func() {
-		if !s.saving || d.mode == "subscribe" {
+		if !s.saving || d.mode == "subscribe" || d.mode == "json-url" {
 			if s.packs.cancelPreview != nil {
 				s.packs.cancelPreview()
 			}
@@ -157,7 +162,21 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	}
 	panel.Children(func() {
 		dialogHeader(c, ink, title, sub, closeDialog)
-		if d.mode == "subscribe" {
+		if d.mode == "json-url" {
+			ui.Column(c).Padding(4, 28).Children(func() { a.sourceField(c, ink, 0, "JSON 直链", "音源链接", "https://…", &d.address) })
+		} else if d.mode == "json-review" {
+			ui.Scroll(c.Key("json-info")).Height(min(max(96, float32(len(d.manual))*72), 280, max(96, h-218))).Padding(4, 28).Gap(8).Children(func() {
+				for _, source := range d.manual {
+					u, err := url.Parse(source.Endpoint)
+					host := ""
+					if err == nil {
+						host = u.Scheme + "://" + u.Host
+					}
+					ui.Text(c, source.Name+" · "+source.Type).FontSize(14).FontWeight(600)
+					ui.Text(c, host).FontSize(13).TextColor(ink.muted)
+				}
+			})
+		} else if d.mode == "subscribe" {
 			ui.Column(c).Padding(4, 28).Children(func() { a.sourceField(c, ink, 0, "订阅直链", "订阅地址", "https://…", &d.address) })
 		} else {
 			ui.Scroll(c.Key("pack-info")).Height(min(396, max(96, h-218))).Padding(4, 28).Gap(8).Children(func() {
@@ -193,7 +212,7 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 			if button == "" {
 				cancelLabel = "关闭详情"
 			}
-			if settingButton(c.Key("pack-cancel"), ink, cancelLabel, nil, s.saving && d.mode != "subscribe", false).Clicked() {
+			if settingButton(c.Key("pack-cancel"), ink, cancelLabel, nil, s.saving && d.mode != "subscribe" && d.mode != "json-url", false).Clicked() {
 				closeDialog()
 			}
 			if button == "" {
@@ -204,7 +223,12 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 					a.changePack(func(store sourcepack.Store) error { return store.Uninstall(p.ID) }, "已卸载音源包")
 				}
 			} else if primaryButton(c.Key("pack-"+d.mode), button, nil, a.pal, s.saving).Clicked() {
-				if d.mode == "subscribe" {
+				if d.mode == "json-url" {
+					a.previewJSON("", d.address)
+				} else if d.mode == "json-review" {
+					s.open = false
+					a.appendSources(d.manual)
+				} else if d.mode == "subscribe" {
 					a.previewPack(false, d.address, "")
 				} else {
 					a.confirmPack(p)

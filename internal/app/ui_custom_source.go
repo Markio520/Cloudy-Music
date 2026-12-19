@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
 func (a *app) settingsSourcesPage(k *settingsKit) {
@@ -173,7 +174,10 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 	})
 	a.bridgeRows(k)
 	k.group("配置与诊断", func() {
-		k.row("导入音源", "从 JSON 文件添加音源，默认停用，已有音源和设置不变", func() {
+		k.row("导入音源", "可拖入 JSON 文件，确认后默认停用", func() {
+			if k.button("sources-link", "从链接…", nil, s.saving, false).Clicked() {
+				s.openPack("json-url", sourcepack.Preview{})
+			}
 			if k.button("sources-import", "导入…", nil, s.saving, false).Clicked() {
 				a.importSources()
 			}

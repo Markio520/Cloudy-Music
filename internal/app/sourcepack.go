@@ -28,6 +28,7 @@ type packDialog struct {
 	mode    string
 	address string
 	preview sourcepack.Preview
+	manual  []customsource.SourceConfig
 }
 
 func (s *sourceSettings) packStore() sourcepack.Store {
@@ -140,7 +141,9 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 		var p sourcepack.Preview
 		var err error
 		cancelled := false
-		if local {
+		if local && address != "" {
+			p, err = sourcepack.ReadFile(address)
+		} else if local {
 			paths, openErr := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源包", Filters: []mygo.FileFilter{{Name: "Cloudy Music 音源包", Extensions: []string{"cloudysource"}}}})
 			if openErr != nil || len(paths) == 0 {
 				cancelled = true

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -20,6 +21,13 @@ const mostDropped = 2000
 func (a *app) listenForDrops() {
 	a.win.OnFileDrop(func(e *mygo.FileDropEvent) {
 		paths := slices.Clone(e.Paths)
+		if len(paths) == 1 {
+			ext := strings.ToLower(filepath.Ext(paths[0]))
+			if ext == ".cloudysource" || ext == ".json" {
+				a.post(func() { a.dropSource(paths[0]) })
+				return
+			}
+		}
 		art := a.dl.artDir
 		if art == "" {
 			if cache, err := mygo.App.Path(mygo.PathCache); err == nil {
@@ -31,6 +39,27 @@ func (a *app) listenForDrops() {
 			a.post(func() { a.playDropped(tracks, other) })
 		}()
 	})
+}
+
+// Route a single explicitly dropped source through the normal preview.
+// Folders and mixed music drops never trigger an import.
+func (a *app) dropSource(path string) {
+	s := &a.sources
+	if s.open || s.saving || s.loading || s.invalid || s.packs.invalid || a.library.edit.open || a.playlistImport.open {
+		a.say("sources", "请先完成当前操作或检查音源配置")
+		return
+	}
+	if !a.settingsView.open {
+		a.openSettingsAt(settingsAccount)
+	} else {
+		a.settingsView.tab = settingsAccount
+		a.settingsView.query = ""
+	}
+	if strings.EqualFold(filepath.Ext(path), ".json") {
+		a.previewJSON(path, "")
+		return
+	}
+	a.previewPack(true, path, "")
 }
 
 // droppedTracks reads the songs at paths, files or folders, in the order
