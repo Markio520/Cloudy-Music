@@ -15,14 +15,17 @@ import (
 )
 
 type state struct {
-	online  bool
-	status  cloud.LocalStatus
-	users   []cloud.User
-	backups []cloud.BackupInfo
-	files   []string
-	autorun bool
+	migration    *cloud.MigrationPreview
+	migrationErr error
+	online       bool
+	status       cloud.LocalStatus
+	users        []cloud.User
+	backups      []cloud.BackupInfo
+	files        []string
+	autorun      bool
 }
 type window struct {
+	location string
 	win      *mygo.Window
 	dir, exe string
 	settings
@@ -42,6 +45,18 @@ type window struct {
 }
 
 func Run(dir string, background bool) error {
+	var root string
+	if dir == "" {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			return err
+		}
+		root = filepath.Join(base, "Cloudy Server")
+	}
+	dir, location, err := resolveLocation(dir, root)
+	if err != nil {
+		return err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -50,8 +65,11 @@ func Run(dir string, background bool) error {
 	if err != nil {
 		return errors.New("无法读取数据目录中的 manager.json，请检查文件格式与权限")
 	}
-	w := &window{dir: dir, exe: exe, settings: cfg}
+	w := &window{dir: dir, exe: exe, settings: cfg, location: location}
 	if background {
+		if info, e := os.Stat(dir); e != nil || !info.IsDir() {
+			return errors.New("请先在 Cloudy Server 中确认数据目录并启动服务")
+		}
 		if _, ok, _ := cloud.CallLocalStatus(dir); ok {
 			return nil
 		}
@@ -87,6 +105,9 @@ func snapshot(dir, exe string) (s state, e error) {
 		return s, e
 	}
 	s.status, s.online, e = cloud.CallLocalStatus(dir)
+	if e == nil && !s.online {
+		s.migration, s.migrationErr = cloud.PreviewMigration(dir)
+	}
 	if e != nil || !s.online {
 		return s, e
 	}
@@ -118,6 +139,9 @@ func (w *window) perform(job task) {
 			apply, err = job()
 		}
 		s, refreshErr := snapshot(w.dir, w.exe)
+		if !s.online && s.migrationErr == nil {
+			s.migrationErr = w.checkLocation()
+		}
 		mygo.RunOnMain(func() {
 			w.busy = false
 			w.state = s
@@ -209,7 +233,7 @@ func (w *window) view(c *ui.Context) {
 		if w.notice != "" {
 			ui.Text(c, w.notice).MaxLines(3).TextColor(t.Text).FontSize(13)
 		}
-		ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID))).Grow(1).Gap(12).Padding(2, 8, 12, 2).Children(func() {
+		ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID, w.confirm == "upgrade"))).Grow(1).Gap(12).Padding(2, 8, 12, 2).Children(func() {
 			switch w.page {
 			case 0:
 				w.overview(c)
@@ -229,7 +253,7 @@ func (w *window) view(c *ui.Context) {
 					}
 				})
 				heading(c, "数据与诊断")
-				hint(c, w.dir)
+				w.directory(c)
 				line(c, func() {
 					w.folder(c, "", "打开数据目录")
 					w.folder(c, "logs", "查看日志")
@@ -279,9 +303,17 @@ func (w *window) overview(c *ui.Context) {
 		}
 		return
 	}
+	if w.confirm == "upgrade" && w.migration != nil {
+		w.migrationView(c)
+		return
+	}
 	heading(c, "在本机启动私人云")
 	hint(c, "首次启动会建立管理员空间。默认仅此电脑可连接，跨设备使用需先配置 HTTPS 反向代理。")
-	hint(c, "数据保存在 "+w.dir)
+	w.directory(c)
+	if w.migrationErr != nil {
+		hint(c, w.migrationErr.Error())
+		return
+	}
 	line(c, func() {
 		ui.Text(c, "本机端口")
 		ui.TextInput(c.Key("port"), &w.Port).Width(100).Disabled(w.busy)
@@ -292,12 +324,12 @@ func (w *window) overview(c *ui.Context) {
 	ui.TextInput(c.Key("base"), &w.Base).Placeholder("可选 · 外部 HTTPS 地址").Disabled(w.busy)
 	ui.TextInput(c.Key("pass"), &w.password).Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy)
 	hint(c, "网页管理仅允许本机访问。密码只用于本次运行。")
-	if w.pressed(c, "start", "启动服务", true) {
-		cfg, password := w.settings, w.password
-		w.password = ""
-		w.perform(func() (func(), error) {
-			return nil, start(w.dir, w.daemon(), cfg, password)
-		})
+	if w.migration != nil {
+		if w.pressed(c, "migration", "预览旧库升级", true) {
+			w.confirm = "upgrade"
+		}
+	} else if w.pressed(c, "start", "启动服务", true) {
+		w.startService(nil)
 	}
 }
 func managed(ok bool, e error) error {
@@ -315,10 +347,20 @@ func (w *window) people(c *ui.Context) {
 		w.spaceView(c)
 		return
 	}
-	heading(c, "邀请独立用户")
+	line(c, func() {
+		if w.pressed(c, "register", "邀请新用户", true) {
+			w.pair("")
+		}
+		hint(c, "对方可自行设置用户名和密码。")
+	})
+	if w.selected == "" && w.code != nil {
+		hint(c, "请在播放器选择「接受用户邀请」，粘贴邀请链接并输入用户名和密码。")
+		w.invitation(c)
+	}
+	heading(c, "直接创建用户")
 	ui.Row(c).Gap(8).Children(func() {
 		ui.TextInput(c.Key("name"), &w.name).Grow(1).MinWidth(0).Placeholder("新用户名称").Disabled(w.busy)
-		if w.pressed(c, "add", "创建用户", true) {
+		if w.pressed(c, "add", "创建用户", false) {
 			name := strings.TrimSpace(w.name)
 			if name == "" {
 				w.notice = "请填写用户名称"
@@ -364,18 +406,7 @@ func (w *window) people(c *ui.Context) {
 			continue
 		}
 		if w.code != nil {
-			line(c, func() {
-				ui.Image(c, w.code).Size(176, 176)
-				ui.Column(c).Gap(8).Children(func() {
-					ui.Text(c, w.invite.Code).Bold().FontSize(26)
-					hint(c, "单次有效，截止 "+time.Unix(w.invite.Expires, 0).Format("15:04:05"))
-					if w.pressed(c, "copy", "复制邀请链接", true) {
-						mygo.Clipboard.WriteText(w.invite.Link)
-						w.notice = "已复制，请仅分享给本人"
-					}
-				})
-			})
-			hint(c, strings.SplitN(w.invite.Link, "#", 2)[0])
+			w.invitation(c)
 		} else if len(w.devices) == 0 {
 			hint(c, "尚无授权设备")
 		}
@@ -393,20 +424,58 @@ func (w *window) people(c *ui.Context) {
 		}
 	}
 }
+func (w *window) invitation(c *ui.Context) {
+	line(c, func() {
+		ui.Image(c, w.code).Size(176, 176)
+		ui.Column(c).Gap(8).Children(func() {
+			if w.invite.Code != "" {
+				ui.Text(c, w.invite.Code).Bold().FontSize(26)
+			}
+			hint(c, "单次有效，截止 "+time.Unix(w.invite.Expires, 0).Format("15:04:05"))
+			if w.pressed(c, "copy", "复制邀请链接", true) {
+				mygo.Clipboard.WriteText(w.invite.Link)
+				w.notice = "已复制，请仅分享给受邀人"
+			}
+		})
+	})
+	hint(c, strings.SplitN(w.invite.Link, "#", 2)[0])
+}
+
+// The QR package's PNG renderer includes module scaling and the quiet zone.
+// Code.Image exposes raw module coordinates even at the scaled bounds.
+func inviteBitmap(link string) (*ui.Bitmap, error) {
+	code, e := qr.Encode(link, qr.M)
+	if e != nil {
+		return nil, e
+	}
+	return ui.DecodeBitmap(code.PNG())
+}
 func (w *window) pair(id string) {
 	w.perform(func() (func(), error) {
-		p, ok, e := cloud.LocalInviteUser(w.dir, id)
+		var p cloud.Pairing
+		var ok bool
+		var e error
+		if id == "" {
+			p, ok, e = cloud.LocalInviteRegistration(w.dir)
+			if ok && e == nil {
+				if _, err := cloud.RegistrationBase(p.Link); err != nil {
+					return nil, errors.New("用户邀请需要服务器根地址，请检查外部 HTTPS 地址")
+				}
+			}
+		} else {
+			p, ok, e = cloud.LocalInviteUser(w.dir, id)
+		}
 		if err := managed(ok, e); err != nil {
 			return nil, err
 		}
-		code, e := qr.Encode(p.Link, qr.M)
+		code, e := inviteBitmap(p.Link)
 		if e != nil {
 			return nil, e
 		}
 		return func() {
 			w.selected = id
 			w.invite = p
-			w.code = ui.NewBitmap(code.Image())
+			w.code = code
 			time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() {
 				mygo.RunOnMain(func() {
 					if w.invite.Link == p.Link {

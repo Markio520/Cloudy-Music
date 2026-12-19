@@ -62,12 +62,25 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 }
 
 func start(dir, exe string, cfg settings, password string) error {
+	return startApproved(dir, exe, cfg, password, nil)
+}
+func startApproved(dir, exe string, cfg settings, password string, approved *cloud.MigrationPreview) error {
 	args, err := cfg.arguments(dir, password)
 	if err != nil {
 		return err
 	}
 	if _, ok, err := cloud.CallLocalStatus(dir); ok || err != nil {
 		return errors.New("服务已经运行或控制通道异常，请刷新状态")
+	}
+	current, err := cloud.PreviewMigration(dir)
+	if err != nil {
+		return err
+	}
+	if current != nil && approved == nil {
+		return errors.New("请在 Cloudy Server 中预览并确认升级旧版数据库")
+	}
+	if approved != nil && (current == nil || current.Fingerprint != approved.Fingerprint || current.Path != approved.Path) {
+		return errors.New("数据库已变化，请重新预览后确认")
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
