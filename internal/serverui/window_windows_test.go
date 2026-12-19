@@ -93,7 +93,7 @@ func TestManagerLifecycle(t *testing.T) {
 		t.Fatal(ok, e)
 	}
 	base, _, _ := strings.Cut(p.Link, "#")
-	device, e := cloud.Pair(t.Context(), base+"#"+p.Code)
+	device, e := cloud.PairNamed(t.Context(), base+"#"+p.Code, "测试设备")
 	if e != nil || device.Library != u.Library {
 		t.Fatal("pairing failed", e)
 	}
@@ -115,6 +115,10 @@ func TestManagerLifecycle(t *testing.T) {
 	ids, ok, e := cloud.LocalUserDevices(dir, u.ID)
 	if !ok || e != nil || len(ids) != 1 {
 		t.Fatal("device lookup failed")
+	}
+	names, ok, e := cloud.LocalDeviceNames(dir)
+	if !ok || e != nil || names[ids[0]] != "测试设备" {
+		t.Fatal("device label unavailable", e)
 	}
 	if e = managed(cloud.CallLocalRevoke(dir, ids[0])); e != nil {
 		t.Fatal(e)

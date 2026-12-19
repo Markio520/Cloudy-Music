@@ -5,11 +5,13 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 	"golang.org/x/sys/windows"
 	"net"
 	"os"
@@ -27,7 +29,7 @@ var (
 	desktop uintptr
 	name    = "CloudyTest" + cloud.ID()
 	phase   atomic.Int32
-	stages  = []string{"startup", "idle", "sync-ctl-backup", "manager", "after-close"}
+	stages  = []string{"startup", "idle", "sync-ctl-backup", "manager", "after-close", "shutdown"}
 )
 
 func must(e error) {
@@ -132,11 +134,17 @@ type peak struct {
 	WS, Private                       uintptr
 }
 type report struct {
-	Binaries                        map[string]string
-	IntervalUS, MaxGapUS, ElapsedUS int64
-	SkippedTicks                    int64
-	Peaks                           map[string]*peak
-	Trace                           []sample
+	ServerPID, ManagerPID               uint32
+	Unobserved                          []uint32
+	WSBytes, PrivateBytes               uintptr
+	WSWithinBudget, PrivateWithinBudget bool
+	NoProcessSamples                    int
+	Controllers                         []uint32
+	Binaries                            map[string]string
+	IntervalUS, MaxGapUS, ElapsedUS     int64
+	SkippedTicks                        int64
+	Peaks                               map[string]*peak
+	Trace                               []sample
 }
 
 func record(done chan struct{}, r *report) {
@@ -167,7 +175,10 @@ func record(done chan struct{}, r *report) {
 			}
 			p := r.Peaks[s.Stage]
 			p.Samples++
-			if s.Missing != 0 || len(s.Processes) == 0 {
+			if len(s.Processes) == 0 && s.Missing == 0 {
+				r.NoProcessSamples++
+			}
+			if s.Missing != 0 {
 				p.Incomplete++
 			}
 			p.MaxProcesses = max(p.MaxProcesses, len(s.Processes))
@@ -213,6 +224,7 @@ func main() {
 	finished := make(chan struct{})
 	go func() { record(done, &r); close(finished) }()
 	server := launch(filepath.Join(root, "cloudyd.exe"), "-dir", dir, "-listen", addr)
+	r.ServerPID = server.ProcessId
 	defer windows.CloseHandle(server.Process)
 	for i := 0; ; i++ {
 		if _, ok, e := cloud.CallLocalStatus(dir); ok && e == nil {
@@ -226,6 +238,11 @@ func main() {
 	phase.Store(1)
 	time.Sleep(2 * time.Second)
 	phase.Store(2)
+	_, key, e := ed25519.GenerateKey(nil)
+	must(e)
+	pack, e := sourcepack.Sign([]byte(`{"format":1,"id":"memory-check","version":"1.0.0","minClient":"1.0.0","origin":"https://library.example","permissions":["network"],"source":{"type":"http","name":"Memory","endpoint":"https://library.example/resolve"}}`), key)
+	must(e)
+	must(os.WriteFile(filepath.Join(dir, "packages", "memory-check.cloudysource"), pack, 0600))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	u, ok, e := cloud.LocalCreateUser(dir, "隔离用户")
@@ -247,7 +264,11 @@ func main() {
 	for _, d := range devices {
 		group.Go(func() {
 			var after int64
-			for range 60 {
+			for i := range 60 {
+				if i%10 == 0 {
+					_, e := d.Package(ctx, "memory-check")
+					must(e)
+				}
 				b, e := d.Exchange(ctx, cloud.Batch{After: after, Changes: []cloud.Change{{ID: cloud.ID(), List: cloud.ID(), Name: "隔离歌单", Kind: "create"}}})
 				must(e)
 				after = b.After
@@ -258,6 +279,7 @@ func main() {
 	for range 5 {
 		time.Sleep(240 * time.Millisecond)
 		ctl := launch(filepath.Join(root, "cloudyd-ctl.exe"), "-dir", dir, "-backup")
+		r.Controllers = append(r.Controllers, ctl.ProcessId)
 		wait(ctl)
 		windows.CloseHandle(ctl.Process)
 	}
@@ -269,22 +291,60 @@ func main() {
 	}
 	phase.Store(3)
 	gui := launch(filepath.Join(root, "Cloudy Server.exe"), "-dir", dir)
+	r.ManagerPID = gui.ProcessId
 	defer windows.CloseHandle(gui.Process)
-	time.Sleep(4 * time.Second)
+	time.Sleep(time.Second)
+	for _, d := range devices {
+		group.Go(func() {
+			for range 10 {
+				_, e := d.Exchange(ctx, cloud.Batch{})
+				must(e)
+				_, e = d.Package(ctx, "memory-check")
+				must(e)
+				time.Sleep(100 * time.Millisecond)
+			}
+		})
+	}
+	for range 3 {
+		time.Sleep(240 * time.Millisecond)
+		_, ok, e := cloud.CallLocalBackup(dir, 0)
+		must(e)
+		if !ok {
+			panic("manager backup failed")
+		}
+	}
+	group.Wait()
+	time.Sleep(time.Second)
 	closeWindow(gui.ProcessId)
 	wait(gui)
 	phase.Store(4)
 	time.Sleep(2 * time.Second)
 	_, e = devices[0].Exchange(ctx, cloud.Batch{})
 	must(e)
-	close(done)
-	<-finished
+	phase.Store(5)
 	ok, e = cloud.CallLocalShutdown(dir)
 	must(e)
 	if !ok {
 		panic("missing service")
 	}
 	wait(server)
+	close(done)
+	<-finished
+	seen := map[uint32]bool{}
+	for _, s := range r.Trace {
+		r.WSBytes = max(r.WSBytes, s.WS)
+		r.PrivateBytes = max(r.PrivateBytes, s.Private)
+		for _, p := range s.Processes {
+			seen[p.PID] = true
+		}
+	}
+	for _, id := range append([]uint32{r.ServerPID, r.ManagerPID}, r.Controllers...) {
+		if !seen[id] {
+			r.Unobserved = append(r.Unobserved, id)
+		}
+	}
+	r.WSWithinBudget = r.WSBytes <= 100_000_000
+	r.PrivateWithinBudget = r.PrivateBytes <= 100_000_000
 	data, e := json.Marshal(r)
 	must(e)
 	must(os.MkdirAll(filepath.Dir(*out), 0700))
@@ -293,4 +353,7 @@ func main() {
 	summary, e := json.Marshal(r)
 	must(e)
 	fmt.Println(string(summary))
+	if !r.WSWithinBudget || !r.PrivateWithinBudget || len(r.Unobserved) > 0 {
+		panic("memory budget exceeded or test process not sampled; see trace")
+	}
 }
