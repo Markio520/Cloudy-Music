@@ -19,6 +19,14 @@ import (
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
+type packagedTrack struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	DurationMS int64  `json:"duration_ms"`
+	Source     string `json:"source"`
+	Key        string `json:"key"`
+}
+
 // packagedPCResponse is one line of the packaged app's automation protocol,
 // including the Extra payload of the private-cloud and bridge commands.
 type packagedPCResponse struct {
@@ -29,22 +37,17 @@ type packagedPCResponse struct {
 		Version  string `json:"version"`
 	} `json:"app"`
 	State *struct {
-		Playing       bool    `json:"playing"`
-		Ready         bool    `json:"ready"`
-		PositionMS    int64   `json:"position_ms"`
-		DurationMS    int64   `json:"duration_ms"`
-		Volume        float64 `json:"volume"`
-		CanLike       bool    `json:"can_like"`
-		Liked         bool    `json:"liked"`
-		PlaybackError string  `json:"playback_error"`
-		QueueCount    int     `json:"queue_count"`
-		Track         *struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			DurationMS int64  `json:"duration_ms"`
-			Source     string `json:"source"`
-			Key        string `json:"key"`
-		} `json:"track"`
+		Playing       bool           `json:"playing"`
+		Ready         bool           `json:"ready"`
+		PositionMS    int64          `json:"position_ms"`
+		DurationMS    int64          `json:"duration_ms"`
+		Volume        float64        `json:"volume"`
+		CanLike       bool           `json:"can_like"`
+		Liked         bool           `json:"liked"`
+		PlaybackError string         `json:"playback_error"`
+		QueueCount    int            `json:"queue_count"`
+		Track         *packagedTrack `json:"track"`
+		LastEnded     *packagedTrack `json:"last_ended"`
 		SearchResults []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -674,12 +677,15 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 
 	// Play from the playlist entry (not a global search hit): row 1 is the
 	// matched Cloudy Resonance, chosen sample-lossless/1003.
+	if st := b.call("state", nil).State; st == nil || st.LastEnded != nil || st.Volume != 0 {
+		t.Fatal("expected a fresh, muted playback session")
+	}
+	playStart := time.Now()
 	played := b.call("playlist_play", map[string]any{"args": map[string]any{"name": importName, "index": float64(0)}})
 	if played.Extra["source"] != packSource || played.Extra["key"] != "1003" || played.Extra["played"] != true {
 		t.Fatalf("B playlist_play: %v", played.Extra)
 	}
 	wantID := fmt.Sprint(customsource.GlobalID(packSource, "1003"))
-	playStart := time.Now()
 	var firstFrame time.Duration
 	var durationMS int64
 	naturalEnd := false
@@ -693,6 +699,13 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 		if st.PlaybackError != "" {
 			t.Fatalf("playback error: %s (track=%v)", st.PlaybackError, st.Track)
 		}
+		if end := st.LastEnded; end != nil {
+			if end.ID != wantID || end.Source != packSource || end.Key != "1003" {
+				t.Fatalf("unexpected playback end event: %v", end)
+			}
+			naturalEnd = true
+			break
+		}
 		if st.Track == nil || st.Track.ID == "" {
 			time.Sleep(60 * time.Millisecond)
 			continue
@@ -705,19 +718,13 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 			}
 		}
 		if st.Track.ID != wantID {
-			// The playlist queue moved on: the entry played to its end.
-			naturalEnd = true
-			break
+			t.Fatal("track changed without a matching playback end event")
 		}
 		if firstFrame == 0 && st.Ready && st.PositionMS > 0 {
 			firstFrame = time.Since(playStart)
 		}
 		if st.DurationMS > 0 {
 			durationMS = st.DurationMS
-		}
-		if st.DurationMS > 0 && st.PositionMS >= st.DurationMS-400 && !st.Playing {
-			naturalEnd = true
-			break
 		}
 		time.Sleep(60 * time.Millisecond)
 	}
@@ -727,6 +734,7 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	if firstFrame == 0 || !naturalEnd || durationMS != 4000 {
 		t.Fatalf("B playlist playback did not complete naturally: firstFrame=%v duration=%d naturalEnd=%v", firstFrame, durationMS, naturalEnd)
 	}
+	elapsed := time.Since(playStart)
 	fullDecode := b.call("check_full", map[string]any{"args": map[string]any{
 		"source": packSource, "key": "1003", "title": "Cloudy Resonance", "duration_ms": float64(4000),
 		"artists": []any{"Cover Ensemble"},
@@ -735,8 +743,8 @@ func TestPackagedPrivateCloudAndBridge(t *testing.T) {
 	if !strings.Contains(info, "4000 ms") || fullDecode.Extra["source"] != packSource || fullDecode.Extra["key"] != "1003" {
 		t.Fatalf("B full decode check: %v", fullDecode.Extra)
 	}
-	t.Logf("B playlist entry playback: entry=1 chosen=%s/1003 id=%s firstFrame=%v fullDecode=%q naturalEnd=true duration=%dms total=%v muted=true",
-		packSource, playedID, firstFrame, info, durationMS, time.Since(playStart))
+	t.Logf("B playlist entry playback: entry=1 chosen=%s/1003 id=%s firstFrame=%v fullDecode=%q naturalEnd=true event=Listened(ended=true) duration=%dms total=%v muted=true",
+		packSource, playedID, firstFrame, info, durationMS, elapsed)
 
 	// Failure case: the unmatched entry (row 5) cannot play; the click path
 	// refuses it and what plays does not change.

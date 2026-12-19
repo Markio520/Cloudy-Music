@@ -55,6 +55,7 @@ type app struct {
 	// autoExtra is the data of a private-cloud or bridge automation command,
 	// attached to that one response only.
 	autoExtra map[string]any
+	autoLastEnded *automationTrack // isolated profile only
 
 	win   *mygo.Window
 	notch *notch
@@ -478,6 +479,12 @@ func Run() error {
 		a.autoRestoreCloudDevice()
 		a.initSources()
 		if isolatedProfile {
+			a.pl.Listened = func(track model.Track, _ time.Duration, ended bool) {
+				if ended {
+					last := describeAutomationTrack(track)
+					a.autoLastEnded = &last
+				}
+			}
 			quitWithParent()
 		}
 		a.syncAutomation()

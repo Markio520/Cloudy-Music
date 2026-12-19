@@ -186,6 +186,7 @@ type automationState struct {
 	PlayMode       string             `json:"play_mode"`
 	CanLike        bool               `json:"can_like"`
 	Liked          bool               `json:"liked"`
+	LastEnded      *automationTrack   `json:"last_ended,omitempty"`
 	Track          *automationTrack   `json:"track,omitempty"`
 	Queue          []automationTrack  `json:"queue"`
 	QueueCount     int                `json:"queue_count"`
@@ -620,6 +621,7 @@ func (a *app) automationState() automationState {
 	}
 	queue := a.pl.Queue()
 	out := automationState{
+		LastEnded: a.autoLastEnded,
 		Page: page, PageID: a.route.id, Search: a.route.query, NowPlaying: a.nowPlaying,
 		NowPlayingCalm: a.nowPlaying && a.more.npCalm.calm,
 		Settings:       a.settingsView.open, QueueOpen: a.nowPlaying && a.npPane == paneQueue,
