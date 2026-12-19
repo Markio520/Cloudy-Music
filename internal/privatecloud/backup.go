@@ -36,8 +36,8 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	if err != nil {
 		return BackupInfo{}, err
 	}
-	if info.Size() == 0 {
-		return BackupInfo{}, errors.New("备份文件为空")
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return BackupInfo{}, errors.New("备份不是有效的普通文件或文件为空")
 	}
 	db, err := sql.Open("sqlite", path+"?mode=ro")
 	if err != nil {
@@ -73,7 +73,16 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	}
 	switch version {
 	case 0:
+		if err := verifyFields(db, "main", "devices", "hash"); err != nil {
+			return BackupInfo{}, err
+		}
+		if err := verifyFields(db, "main", "changes", "seq,id,data"); err != nil {
+			return BackupInfo{}, err
+		}
 	case 2:
+		if err := verifySpaceSchema(db, "main"); err != nil {
+			return BackupInfo{}, err
+		}
 		if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&users); err != nil {
 			return BackupInfo{}, err
 		}
@@ -98,6 +107,74 @@ func VerifyBackup(path string) (BackupInfo, error) {
 		SizeBytes:  info.Size(),
 		ModifiedAt: info.ModTime(),
 	}, nil
+}
+
+// integrity_check only validates SQLite's structure. A structurally valid
+// file may still be missing a table or a revision required by the protocol.
+// Optional tables introduced after user_version 2 are initialized on start.
+func verifySpaceSchema(db *sql.DB, schema string) error {
+	for _, table := range []struct {
+		name, columns string
+		optional      bool
+	}{
+		{"invite", "hash,expires,owner,code", false},
+		{"changes", "owner,id,seq,data", false},
+		{"order_ops", "owner,id,version", false},
+		{"users", "id,name,library,disabled", false},
+		{"profiles", "owner,data", true},
+		{"accounts", "owner,salt,verifier", true},
+		{"login_limits", "bucket,expires,failures", true},
+		{"user_storage", "owner,used,quota", true},
+		{"device_names", "hash,name", true},
+		{"self_invites", "hash,issuer", true},
+	} {
+		if table.optional {
+			var present bool
+			if e := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE name=?)", table.name).Scan(&present); e != nil {
+				return e
+			}
+			if !present {
+				continue
+			}
+		}
+		if e := verifyFields(db, schema, table.name, table.columns); e != nil {
+			return e
+		}
+	}
+	var valid bool
+	e := db.QueryRow("SELECT (SELECT count(*) FROM " + schema + ".library)=1 AND " +
+		"(SELECT count(*)=1 AND count(CASE WHEN length(id)=48 THEN 1 END)=1 FROM " + schema + ".server_identity) AND " +
+		"(SELECT count(*)=1 AND count(CASE WHEN until_at IS NOT NULL AND failures>=0 THEN 1 END)=1 FROM " + schema + ".attempts) AND " +
+		"NOT EXISTS(SELECT 1 FROM " + schema + ".changes GROUP BY owner HAVING min(seq)<>1 OR count(*)<>max(seq)) AND " +
+		"NOT EXISTS(SELECT 1 FROM " + schema + ".devices d LEFT JOIN " + schema + ".users u ON u.id=d.owner WHERE u.id IS NULL)").Scan(&valid)
+	if e != nil {
+		return fmt.Errorf("无法核对服务器备份: %w", e)
+	}
+	if !valid {
+		return errors.New("服务器备份中的身份、授权或修订记录不完整")
+	}
+	return nil
+}
+
+func verifyFields(db *sql.DB, schema, name, columns string) error {
+	rows, e := db.Query("SELECT " + columns + " FROM " + schema + "." + name + " LIMIT 0")
+	if e != nil {
+		return fmt.Errorf("服务器备份缺少必要字段: %w", e)
+	}
+	return rows.Close()
+}
+
+// SQLite VACUUM INTO may have completed without a durable filesystem flush.
+// Sync before publishing the file or letting retention prune older snapshots.
+func publishSnapshot(tmp, dest string) error {
+	f, e := os.OpenFile(tmp, os.O_RDWR, 0)
+	if e != nil {
+		return e
+	}
+	if e = errors.Join(f.Sync(), f.Close()); e != nil {
+		return e
+	}
+	return os.Rename(tmp, dest)
 }
 
 // backupStateFingerprint captures committed live DB state across all core tables
@@ -146,6 +223,10 @@ func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, er
 // BackupWithRetention creates an integrity-checked SQLite snapshot and prunes
 // oldest backups beyond keep when keep > 0.
 func (s *Server) BackupWithRetention(keep int) (string, error) {
+	return s.backupWithRetention(keep, io.CopyBuffer)
+}
+
+func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reader, []byte) (int64, error)) (string, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 
@@ -153,8 +234,7 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 	name := fmt.Sprintf("backup-%s-%s.sqlite", stamp, ID()[:8])
 	tmp := filepath.Join(s.dir, "."+name+".tmp")
 	final := filepath.Join(s.dir, name)
-	_ = os.Remove(tmp)
-	defer os.Remove(tmp)
+	defer cleanupSnapshot(tmp)
 
 	// Pause concurrent DB writes briefly, record the committed state fingerprint,
 	// checkpoint WAL into the main DB file, and stream-copy with a 32 KiB buffer
@@ -180,15 +260,12 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 				return err
 			}
 			defer src.Close()
-			dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+			dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 			if err != nil {
 				return err
 			}
 			var buf [32 << 10]byte
-			_, cErr := io.CopyBuffer(dst, src, buf[:])
-			if syncErr := dst.Sync(); cErr == nil {
-				cErr = syncErr
-			}
+			_, cErr := copyData(dst, src, buf[:])
 			if closeErr := dst.Close(); cErr == nil {
 				cErr = closeErr
 			}
@@ -196,7 +273,6 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 				return cErr
 			}
 		} else {
-			_ = os.Remove(tmp)
 			if _, vacErr := s.db.Exec("VACUUM INTO ?", tmp); vacErr != nil {
 				return fmt.Errorf("热备份忙且一致快照失败 (busy=%d log=%d checkpointed=%d): %w", busy, logFrames, checkpointed, vacErr)
 			}
@@ -207,11 +283,11 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 	if snapErr != nil {
 		return "", snapErr
 	}
-	if err := os.Rename(tmp, final); err != nil {
+	if err := publishSnapshot(tmp, final); err != nil {
 		return "", err
 	}
 	if keep > 0 {
-		_ = pruneBackups(s.dir, keep)
+		_ = pruneBackups(s.dir, keep, final)
 	}
 	s.logf("backup created file=%s keep=%d", filepath.Base(final), keep)
 	s.releaseMemNow()
@@ -241,6 +317,9 @@ func (s *Server) verifyAttachedBackupLocked(path string, expected backupStateFin
 	}
 	if !strings.EqualFold(integrity, "ok") {
 		return fmt.Errorf("备份损坏: %s", integrity)
+	}
+	if err := verifySpaceSchema(s.db, "bak_verify"); err != nil {
+		return err
 	}
 	actual, err := readStateFingerprint(s.db, "bak_verify")
 	if err != nil {
@@ -287,12 +366,21 @@ func ListBackups(dir string) ([]BackupInfo, error) {
 	return out, nil
 }
 
-func pruneBackups(dir string, keep int) error {
+func pruneBackups(dir string, keep int, newest string) error {
 	list, err := ListBackups(dir)
 	if err != nil || len(list) <= keep {
 		return err
 	}
-	for _, item := range list[keep:] {
+	// A tied timestamp or clock rollback must not prune the file just returned.
+	remaining := keep - 1
+	for _, item := range list {
+		if item.Path == newest {
+			continue
+		}
+		if remaining > 0 {
+			remaining--
+			continue
+		}
 		_ = os.Remove(item.Path)
 	}
 	return nil
@@ -304,6 +392,10 @@ func pruneBackups(dir string, keep int) error {
 // backup of server.sqlite first (if present) and replaces it safely.
 // Call this only when no Server instance holds dir open.
 func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, error) {
+	return restoreServerBackup(dir, backupPath, confirm, publishSnapshot)
+}
+
+func restoreServerBackup(dir, backupPath string, confirm bool, publish func(string, string) error) (BackupInfo, error) {
 	info, err := VerifyBackup(backupPath)
 	if err != nil {
 		return BackupInfo{}, err
@@ -316,7 +408,18 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 		defer lock.Close()
 	}
 	livePath := filepath.Join(dir, "server.sqlite")
-	if cur, curErr := VerifyBackup(livePath); curErr == nil {
+	live, statErr := os.Lstat(livePath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return info, statErr
+	}
+	if live != nil {
+		if !live.Mode().IsRegular() {
+			return info, errors.New("当前库不是普通文件，无法安全恢复")
+		}
+		cur, curErr := VerifyBackup(livePath)
+		if curErr != nil {
+			return info, fmt.Errorf("当前库无法校验，已保留原库，请在独立空目录恢复: %w", curErr)
+		}
 		if cur.Library != info.Library {
 			return info, fmt.Errorf("曲库标识不匹配：当前 %s，备份 %s", cur.Library[:min(12, len(cur.Library))], info.Library[:min(12, len(info.Library))])
 		}
@@ -325,24 +428,38 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 		return info, nil
 	}
 	var pre string
-	if _, err := os.Stat(livePath); err == nil {
+	if live != nil {
 		pre = filepath.Join(dir, fmt.Sprintf("pre-restore-%s-%s.sqlite", time.Now().Format("20060102-150405"), ID()[:6]))
+		tmp := pre + ".partial"
+		defer cleanupSnapshot(tmp)
 		db, err := openServerDB(livePath)
 		if err != nil {
 			return info, fmt.Errorf("无法打开当前库以生成恢复前备份: %w", err)
 		}
-		_, vacErr := db.Exec("VACUUM INTO ?", pre)
-		_ = db.Close()
-		if vacErr != nil {
-			return info, fmt.Errorf("恢复前备份失败，已中止恢复: %w", vacErr)
+		_, vacErr := db.Exec("VACUUM INTO ?", tmp)
+		if vacErr == nil {
+			// A pinned reader or full volume can leave committed changes
+			// (including revocations) only in the WAL. Never unlink it.
+			var busy, frames, done int
+			if _, vacErr = db.Exec("PRAGMA busy_timeout=0"); vacErr == nil {
+				vacErr = db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done)
+				if vacErr == nil && (busy != 0 || frames != done) {
+					vacErr = errors.New("数据库日志仍被占用")
+				}
+			}
 		}
-		if _, err := VerifyBackup(pre); err != nil {
+		if e := errors.Join(vacErr, db.Close()); e != nil {
+			return info, fmt.Errorf("恢复前备份失败，已中止恢复: %w", e)
+		}
+		if _, err := VerifyBackup(tmp); err != nil {
 			return info, fmt.Errorf("恢复前备份校验失败，已中止恢复: %w", err)
+		}
+		if e := publish(tmp, pre); e != nil {
+			return info, fmt.Errorf("保存恢复前备份失败: %w", e)
 		}
 	}
 	stage := filepath.Join(dir, ".restore-"+ID()[:8]+".sqlite")
-	_ = os.Remove(stage)
-	defer os.Remove(stage)
+	defer cleanupSnapshot(stage)
 	// A restore must preserve the original snapshot byte-for-byte. Never
 	// switch its journal mode or run the live database startup pragmas here.
 	srcDB, err := sql.Open("sqlite", backupPath+"?mode=ro")
@@ -350,9 +467,8 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 		return info, err
 	}
 	_, vacErr := srcDB.Exec("VACUUM INTO ?", stage)
-	_ = srcDB.Close()
-	if vacErr != nil {
-		return info, vacErr
+	if e := errors.Join(vacErr, srcDB.Close()); e != nil {
+		return info, e
 	}
 	if err := filterRestoredAccess(stage, pre, info.SchemaVersion); err != nil {
 		return info, err
@@ -364,13 +480,25 @@ func RestoreServerBackup(dir, backupPath string, confirm bool) (BackupInfo, erro
 	if staged.Library != info.Library || staged.SchemaVersion != info.SchemaVersion || staged.Revision != info.Revision || staged.Changes != info.Changes || staged.Users != info.Users {
 		return info, errors.New("恢复期间备份发生变化，请重新预览")
 	}
-	_ = os.Remove(livePath + "-wal")
-	_ = os.Remove(livePath + "-shm")
-	if err := os.Rename(stage, livePath); err != nil {
+	// A successful checkpoint and final SQLite close remove the live
+	// sidecars. Refuse to replace the main file if that did not happen.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, e := os.Lstat(livePath + suffix); !errors.Is(e, os.ErrNotExist) {
+			return info, errors.New("检测到未关闭的数据库日志，已保留原库，请关闭其他访问后重试")
+		}
+	}
+	if err := publish(stage, livePath); err != nil {
 		return info, err
 	}
 	debug.FreeOSMemory()
 	return info, nil
+}
+
+// Only for random temporary paths owned by this restore operation.
+func cleanupSnapshot(path string) {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		_ = os.Remove(path + suffix)
+	}
 }
 
 // A rollback must not re-enable a disabled account, revive a revoked device
@@ -383,6 +511,11 @@ func filterRestoredAccess(stage, pre string, version int) error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	// All authorization changes must be in the single file being renamed.
+	var mode string
+	if e := db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); e != nil || mode != "delete" {
+		return errors.New("无法切换恢复临时库的日志模式")
+	}
 	if _, err = db.Exec("DELETE FROM invite"); err != nil {
 		return err
 	}
