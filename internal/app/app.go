@@ -52,6 +52,9 @@ type app struct {
 	// automation is the socket tools on this computer operate the app
 	// through, always (automation_server.go).
 	automation *automationServer
+	// autoExtra is the data of a private-cloud or bridge automation command,
+	// attached to that one response only.
+	autoExtra map[string]any
 
 	win   *mygo.Window
 	notch *notch

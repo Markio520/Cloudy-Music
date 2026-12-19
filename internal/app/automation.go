@@ -127,6 +127,8 @@ type automationResponse struct {
 	State    *automationState       `json:"state,omitempty"`
 	UI       *mygo.AutomationResult `json:"ui,omitempty"`
 	PNG      []byte                 `json:"png,omitempty"`
+	// Extra carries the result of private-cloud and bridge commands.
+	Extra map[string]any `json:"extra,omitempty"`
 }
 
 // automationApp tells the MCP server which Cloudy it reached.
@@ -289,6 +291,10 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 		default:
 			automationDriving.Add(1)
 			err = a.automationAction(req)
+			if err == nil && a.autoExtra != nil {
+				resp.Extra = a.autoExtra
+				a.autoExtra = nil
+			}
 			automationEnd()
 		}
 		if err == nil {
@@ -551,6 +557,10 @@ func (a *app) automationAction(req automationRequest) error {
 			}
 			w.SetContentSize(req.Width, req.Height)
 		}
+	case "cloud_state", "cloud_pair", "cloud_sync", "cloud_switch_library", "cloud_set_auto_sync",
+		"packages_list", "package_install", "package_set_child", "package_set_enabled",
+		"bridge_list", "bridge_install", "bridge_start", "bridge_stop", "bridge_status", "bridge_disable":
+		return a.automationCloudAction(req)
 	default:
 		return unknownAutomationAction(req.Action)
 	}

@@ -44,6 +44,21 @@ var automationActions = []automationActionInfo{
 	{"minimize", "Minimize a window"},
 	{"restore", "Restore a window, without focus unless focus"},
 	{"resize", "Resize a window's content to width × height DIPs"},
+	{"cloud_state", "Private cloud state: pairing, auto sync choice, last sync, installed packs and bridge status"},
+	{"cloud_pair", "Pair this profile with a private cloud invite (args.invite): saves the device, never uploads before the bind is confirmed"},
+	{"cloud_sync", "Sync favorites and playlists now (confirms the first bind when one is pending)"},
+	{"cloud_switch_library", "Back up and switch the local library binding to the paired cloud library"},
+	{"cloud_set_auto_sync", "Set favorites and playlists auto sync (enabled); a manual off is kept across restarts"},
+	{"packages_list", "List signed source packages offered by the paired private cloud (version, origins, permissions)"},
+	{"package_install", "Download, verify and install a package from the private cloud by args.id (installed disabled)"},
+	{"package_set_enabled", "Enable or disable an installed package by args.id and enabled"},
+	{"package_set_child", "Enable or disable one declared source of a package by args.id, args.child and enabled"},
+	{"bridge_list", "List bridge component manifests from the private cloud verified with the build's pinned publisher key"},
+	{"bridge_install", "Download, verify and install a bridge component by args.sha256 (never starts it)"},
+	{"bridge_start", "Confirm and start the verified bridge component on demand"},
+	{"bridge_stop", "Stop only the bridge process this instance started"},
+	{"bridge_status", "Bridge component status, version, protocol and installed/previous versions"},
+	{"bridge_disable", "Forget the installed bridge component without deleting files (stopped instances only)"},
 }
 
 // Use the same restrictions for hello and direct requests from older clients.
