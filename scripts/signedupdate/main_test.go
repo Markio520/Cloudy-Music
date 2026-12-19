@@ -91,7 +91,9 @@ func TestUpgrade(t *testing.T) {
 	pub, key, err := ed25519.GenerateKey(nil)
 	must(err)
 	pk, sk := base64.StdEncoding.EncodeToString(pub), base64.StdEncoding.EncodeToString(key)
-	must(build(channel{url: server.URL}, pk, sk, old, "1.0.0", probe))
+	// Start from a player-only legacy installation to prove that the
+	// updater actually delivers the server files, not just preserves copies.
+	must(buildRelease(channel{url: server.URL}, pk, sk, old, "1.0.0", probe, false))
 	// Only the builder reads the previous release via loopback. Both clients
 	// use the TLS channel above and the test certificate in the probe.
 	const manifest = "update-windows-amd64.json"
@@ -129,6 +131,25 @@ func TestUpgrade(t *testing.T) {
 			t.Fatalf("want %q with intact settings", want)
 		}
 	}
+	checkServer := func(dir string) {
+		t.Helper()
+		for _, name := range []string{"Cloudy Server.exe", "cloudyd.exe", "cloudyd-ctl.exe", "README.txt", "LICENSE", "SHA256SUMS.txt"} {
+			src := read(filepath.Join(next, "windows-amd64", "Server", name))
+			dst := read(filepath.Join(dir, "Server", name))
+			if len(src) == 0 || sha256.Sum256(src) != sha256.Sum256(dst) {
+				t.Fatalf("server mismatch: %s", name)
+			}
+		}
+		t.Log("verified all six signed Server payload files")
+	}
+	noServer := func(dir string) {
+		t.Helper()
+		if _, e := os.Stat(filepath.Join(dir, "Server")); !os.IsNotExist(e) {
+			t.Fatal("unexpected server before authenticated replacement")
+		}
+	}
+	noServer(base)
+	noServer(retryDir)
 	before := sha256.Sum256(read(exe))
 	corruptDelta.Store(true)
 	corruptArchive.Store(true)
@@ -136,6 +157,7 @@ func TestUpgrade(t *testing.T) {
 	if sha256.Sum256(read(exe)) != before {
 		t.Fatal("bad archive replaced executable")
 	}
+	noServer(base)
 	patch, full := deltaBytes.Swap(0), archiveBytes.Swap(0)
 	if patch == 0 || patch >= full {
 		t.Fatalf("expected a smaller patch and fallback, got %d and %d bytes", patch, full)
@@ -150,6 +172,7 @@ func TestUpgrade(t *testing.T) {
 	if before == after || after != sha256.Sum256(read(filepath.Join(next, "windows-amd64", filepath.Base(exe)))) {
 		t.Fatal("replacement mismatch")
 	}
+	checkServer(base)
 	run("1.0.1 current")
 	t.Logf("Delta %d bytes vs full %d bytes, %.2f%% saved", patch, full, 100*(1-float64(patch)/float64(full)))
 	exe = filepath.Join(retryDir, filepath.Base(exe))
@@ -159,5 +182,6 @@ func TestUpgrade(t *testing.T) {
 	if deltaBytes.Load() != patch || archiveBytes.Load() != full || sha256.Sum256(read(exe)) != after {
 		t.Fatal("corrupt patch did not fall back to the signed full archive")
 	}
+	checkServer(retryDir)
 	t.Logf("SHA256 %x -> %x; settings unchanged", before, after)
 }

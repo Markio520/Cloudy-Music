@@ -65,6 +65,13 @@ func validFeed(s string) bool {
 }
 
 func build(ch channel, pub, key, out, version string, probe []byte) error {
+	return buildRelease(ch, pub, key, out, version, probe, true)
+}
+
+func buildRelease(ch channel, pub, key, out, version string, probe []byte, includeServer bool) error {
+	if !includeServer && probe == nil {
+		return fmt.Errorf("server-free staging is restricted to migration tests")
+	}
 	updates, err := ch.updates(pub)
 	if err != nil {
 		return err
@@ -109,6 +116,13 @@ func build(ch channel, pub, key, out, version string, probe []byte) error {
 			return err
 		}
 		if err = os.WriteFile(filepath.Join(stage, name), b, 0600); err != nil {
+			return err
+		}
+	}
+	// Never reuse executable files from the resource tree. The server belongs
+	// in the signed archive and delta as well as the first-install bundle.
+	if includeServer {
+		if err := stageServer(stage); err != nil {
 			return err
 		}
 	}
