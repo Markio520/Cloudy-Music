@@ -45,7 +45,15 @@ func protectServerUpdate(dir string, install func() error) error {
 		return errServerUpdate
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 6 || serverbundle.Verify(dir) != nil {
+	if err != nil {
+		return errServerUpdate
+	}
+	// An interrupted player-only upgrade can leave the empty rollback
+	// directory behind. Reuse it, but don't remove a directory we didn't create.
+	if len(entries) == 0 {
+		return install()
+	}
+	if len(entries) != len(serverbundle.FileNames()) || serverbundle.Verify(dir) != nil {
 		return errServerUpdate
 	}
 	for _, entry := range entries {

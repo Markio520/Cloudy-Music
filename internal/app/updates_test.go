@@ -207,6 +207,60 @@ func TestManualCheckTakesOverAutoCheck(t *testing.T) {
 	}
 }
 
+func TestUpdateBlockedByServerOperation(t *testing.T) {
+	old := independent
+	independent = true
+	defer func() { independent = old }()
+	defer fakeUpdateCheck(nil)()
+	installed := make(chan struct{}, 2)
+	installUpdate = func(*mygo.Update, func(int64, int64)) error { installed <- struct{}{}; return nil }
+	up := &mygo.Update{Version: "9.9.9"}
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.UpdateChecks, a.settings.UpdateInstall = true, true
+	a.exportingServer = true
+	a.update = updateState{auto: true}
+	a.checkedUpdates(up, nil)
+	if a.update.downloading || a.update.open || a.update.err != serverUpdateBusy || a.toast == "" {
+		t.Fatal("background update did not defer and notify")
+	}
+
+	a.settingsView.open, a.settingsView.tab, a.updates = true, settingsAbout, true
+	a.update = updateState{open: true, checked: true, up: up}
+	tt := ui.NewTester(a.view, 1050, 780)
+	settle(tt)
+	click := func(label string) {
+		t.Helper()
+		if e := tt.Click(label); e != nil {
+			t.Fatal(e)
+		}
+		settle(tt)
+	}
+	click("下载并安装")
+	if a.update.downloading || a.update.up != up || !tt.HasText(serverUpdateBusy) || !tt.HasText("重试") {
+		t.Fatal("missing blocked-update message", tt.Texts())
+	}
+	select {
+	case <-installed:
+		t.Fatal("installer started while opening or exporting Server")
+	default:
+	}
+	a.exportingServer = false
+	click("重试")
+	// No real window is running, so deliver the synthetic check ourselves.
+	a.checkedUpdates(up, nil)
+	settle(tt)
+	click("下载并安装")
+	select {
+	case <-installed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry did not install")
+	}
+	if a.update.err != "" || !a.update.downloading {
+		t.Fatal("busy message retained on retry")
+	}
+}
+
 // With NM_FRAMES set, saves the update pane in its states, in the light and
 // the dark, for looking at them.
 func TestUpdatePaneFrames(t *testing.T) {
@@ -253,6 +307,7 @@ func TestUpdatePaneFrames(t *testing.T) {
 	save("update-downloading", show(true, updateState{open: true, up: up, downloading: true, got: 38, total: 100}))
 	save("update-ready", show(true, updateState{open: true, up: up, ready: true}))
 	save("update-error", show(true, updateState{open: true, checked: true, err: updateError(mygo.ErrUpdatesDisabled)}))
+	save("update-server-busy", show(false, updateState{open: true, checked: true, up: up, err: serverUpdateBusy}))
 	save("update-current", show(false, updateState{open: true, checked: true}))
 }
 

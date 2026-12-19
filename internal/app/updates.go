@@ -110,10 +110,22 @@ func (a *app) checkedUpdates(up *mygo.Update, err error) {
 	a.redraw()
 }
 
+const serverUpdateBusy = "请等服务端打开或导出完成后再重试。"
+
 // installUpdate downloads the update found, and installs it.
 func (a *app) installUpdate() {
 	u := &a.update
 	if u.up == nil || u.up.Older || u.downloading || u.ready {
+		return
+	}
+	// The save dialog opens before the export acquires its file locks.
+	// Gate both manual and automatic installs on the same UI-thread flag.
+	if a.exportingServer {
+		u.err = serverUpdateBusy
+		if !u.open {
+			a.say("update", "已暂停更新，"+serverUpdateBusy)
+		}
+		a.redraw()
 		return
 	}
 	u.downloading, u.err, u.got, u.total = true, "", 0, 0
