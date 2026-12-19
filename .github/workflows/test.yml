@@ -95,6 +95,14 @@ jobs:
       - name: Build unsigned local Windows candidate
         shell: pwsh
         run: ./scripts/windows-candidate.ps1
+      - name: Reject extra files and unsafe inventory entries
+        shell: pwsh
+        run: ./scripts/acceptance/inventory-test.ps1
+      - name: Compare installer, portable and standalone inventories
+        shell: pwsh
+        run: |
+          $extractor = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          ./scripts/acceptance/candidate.ps1 -InventoryOnly -SevenZip $extractor
 
   test:
     needs: [check, app, platforms, windows-candidate]
