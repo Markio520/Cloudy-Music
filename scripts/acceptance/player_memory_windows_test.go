@@ -169,3 +169,82 @@ func silentWAV() []byte {
 	}
 	return wav
 }
+
+// TestContinuousQueue follows the real end events, without issuing next
+// or seek. A decoded buffer alone cannot prove the output drained.
+func TestContinuousQueue(t *testing.T) {
+	exe := os.Getenv("CLOUDY_TEST_CONTINUOUS_PLAYER")
+	if exe == "" {
+		t.Skip("requires muted packaged player")
+	}
+	profile := t.TempDir()
+	wav := silentWAV()
+	paths := make([]string, 32)
+	for i := range paths {
+		paths[i] = filepath.Join(profile, fmt.Sprintf("静音样本 %02d.wav", i))
+		if err := os.WriteFile(paths[i], wav, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := bootPackagedApp(t, exe, profile)
+	hello := a.call("hello", nil)
+	if hello.App == nil || !hello.App.Isolated || hello.App.PID != a.cmd.Process.Pid || hello.State == nil || hello.State.Volume != 0 || hello.State.LastEnded != nil {
+		t.Fatal("not an isolated muted profile")
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, uint32(hello.App.PID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	a.call("set_play_mode", map[string]any{"args": map[string]any{"mode": "order"}})
+	start := time.Now()
+	a.call("play_files", map[string]any{"paths": paths})
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	prev, last := start, start
+	var gap time.Duration
+	var peakWS, peakPrivate uintptr
+	var n int
+	active, prior := "", ""
+	ended := map[string]bool{}
+	for range tick.C {
+		now := time.Now()
+		gap = max(gap, now.Sub(prev))
+		prev = now
+		var c counters
+		c.size = uint32(unsafe.Sizeof(c))
+		if ok, _, _ := getMemory.Call(uintptr(h), uintptr(unsafe.Pointer(&c)), uintptr(c.size)); ok == 0 || c.ws == 0 || c.private == 0 {
+			t.Fatal("missing process sample")
+		}
+		n++
+		peakWS = max(peakWS, c.peakWS)
+		peakPrivate = max(peakPrivate, c.private)
+		st := a.call("state", nil).State
+		if st == nil || st.Volume != 0 || st.QueueCount != len(paths) || st.PlaybackError != "" {
+			t.Fatal("unexpected playback state")
+		}
+		if end := st.LastEnded; end != nil && end.ID != prior {
+			if active == "" || end.ID != active || ended[end.ID] || now.Sub(last) < 9*time.Second {
+				t.Fatalf("unexpected completion %+v, active=%q", end, active)
+			}
+			ended[end.ID] = true
+			prior = end.ID
+			t.Logf("natural=%d id=%s elapsed=%v interval=%v samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d", len(ended), end.ID, now.Sub(start), now.Sub(last), n, gap, peakWS, peakPrivate)
+			last = now
+			if len(ended) == len(paths) {
+				a.quit()
+				return
+			}
+			active = ""
+		}
+		if st.Track != nil && st.Ready && st.Playing && st.PositionMS > 0 && st.Track.ID != prior {
+			if active != "" && active != st.Track.ID {
+				t.Fatal("track changed without natural end")
+			}
+			active = st.Track.ID
+		}
+		if now.Sub(last) > 25*time.Second {
+			t.Fatalf("stalled after %d completions, active=%q", len(ended), active)
+		}
+	}
+}
