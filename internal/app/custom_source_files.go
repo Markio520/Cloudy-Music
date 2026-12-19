@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -53,6 +54,9 @@ func parseImportedSources(b []byte) ([]customsource.SourceConfig, error) {
 		return nil, errors.New("expected a source object, array or config")
 	}
 	for i := range specs {
+		if isScriptSource(specs[i]) {
+			return nil, errors.New("scripts require separate permission review")
+		}
 		specs[i].Enabled = false
 		specs[i].Pack = nil
 	}
@@ -113,7 +117,7 @@ func (s *sourceSettings) importCandidates(specs []customsource.SourceConfig) []c
 
 	for _, d := range specs {
 		name := strings.ToLower(d.Name)
-		if s.packs.conflict(d, "") || names[name] || urls[d.Endpoint] || customsource.ValidateSource(d) != nil || len([]rune(d.Name)) > 48 {
+		if isScriptSource(d) || s.packs.conflict(d, "") || names[name] || urls[d.Endpoint] || customsource.ValidateSource(d) != nil || len([]rune(d.Name)) > 48 {
 			continue
 		}
 		names[name], urls[d.Endpoint] = true, true
@@ -181,12 +185,26 @@ func (a *app) previewJSON(path, address string) {
 	}()
 }
 
+func isScriptSource(spec customsource.SourceConfig) bool {
+	return strings.EqualFold(strings.TrimSpace(spec.Type), "lx") || spec.Script != ""
+}
+
+func (s *sourceSettings) exportConfig() customsource.Config {
+	cfg := s.copyConfig()
+	cfg.Sources = slices.DeleteFunc(cfg.Sources, isScriptSource)
+	return cfg
+}
+
 func (a *app) exportSources() {
-	win, cfg, active := a.win, a.sources.config, a.sources.path
+	win, cfg, active := a.win, a.sources.exportConfig(), a.sources.path
+	if len(cfg.Sources) == 0 {
+		a.say("sources", "没有可导出的手动音源，脚本仅保留在本机")
+		return
+	}
 	go func() {
 		answer, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: win, Type: mygo.MessageQuestion, Title: "导出音源", Message: "导出手动音源配置？",
-			Detail:  "JSON 文件将保留所有接口地址和参数，其中可能包含访问密钥。请妥善保管。",
+			Detail:  "脚本不会导出。其余音源的地址和参数可能包含访问密钥，请妥善保管。",
 			Buttons: []string{"取消", "选择保存位置"}, DefaultButton: 0, CancelButton: 0,
 		})
 		if err != nil || answer.Button != 1 {

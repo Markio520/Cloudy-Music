@@ -59,7 +59,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		if len(cfg.Sources) == 0 {
 			cfg.Enabled = false
 		}
-		toggle("sources-enabled", toggleName, "仅控制手动和 JSON 导入的音源。音源包单独启停", &cfg.Enabled, len(cfg.Sources) == 0)
+		toggle("sources-enabled", toggleName, "控制手动音源、JSON 配置和 LX 脚本。音源包单独启停", &cfg.Enabled, len(cfg.Sources) == 0)
 		if len(cfg.Sources) > 0 {
 			label := fmt.Sprintf("全部音源（已启用 %d / %d）", enabled, len(cfg.Sources))
 			k.opens("sources-expand", "全部音源", label, "点击展开或收起所有已配置音源", s.listOpen, func() {
@@ -71,6 +71,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				}
 			}
 		}
+		a.lxRow(k)
 		k.addRow("source-add", "添加音源…", func() { s.edit(-1, false) })
 		k.row("私人曲库", "连接自己的服务器，凭据由本机环境提供，添加后默认停用", func() {
 			protocols := customsource.LibraryProtocols()
@@ -182,7 +183,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				a.importSources()
 			}
 		})
-		k.row("导出音源", "仅导出手动音源，不含音源包，文件可能包含私人访问密钥", func() {
+		k.row("导出音源", "不导出脚本和音源包，文件可能包含私人访问密钥", func() {
 			if k.button("sources-export", "导出…", nil, s.saving || len(cfg.Sources) == 0, false).Clicked() {
 				a.exportSources()
 			}
@@ -196,6 +197,27 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 	})
 }
 
+func sourceTip(source customsource.SourceConfig) string {
+	host := ""
+	if u, err := url.Parse(source.Endpoint); err == nil {
+		host = u.Host
+	}
+	if source.Type == "lx" {
+		return "LX · " + host + "\n可查看脚本权限、测试连接和调整顺序"
+	}
+	caps := customsource.Describe(source).Capabilities
+	var names []string
+	for _, item := range []struct {
+		cap  customsource.Capability
+		name string
+	}{{customsource.CapSearch, "搜索"}, {customsource.CapResolve, "解析"}, {customsource.CapCover, "封面"}, {customsource.CapLyrics, "歌词"}, {customsource.CapDownload, "下载"}} {
+		if caps&item.cap != 0 {
+			names = append(names, item.name)
+		}
+	}
+	return strings.TrimSpace(source.Name + "\n" + host + "\n" + strings.Join(names, " · ") + "\n点击右侧菜单可编辑、测试和排序")
+}
+
 func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig) {
 	s := &a.sources
 	state, action := "已启用", "停用"
@@ -206,6 +228,9 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 		state = result + " · " + state
 	}
 	actions := []string{"编辑音源…", "测试连接", action}
+	if source.Type == "lx" {
+		actions[0] = "查看脚本权限…"
+	}
 	if source.Enabled && s.config.Enabled {
 		actions = append(actions, "测试完整解码")
 	}
@@ -221,28 +246,23 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 		name = string(chars[:24]) + "…"
 	}
 	label := fmt.Sprintf("%d. %s", i+1, name)
-	label += " · 自定义"
-	host := ""
-	if u, err := url.Parse(source.Endpoint); err == nil {
-		host = u.Host
+	if source.Type == "lx" {
+		label += " · LX"
+	} else {
+		label += " · 自定义"
 	}
-	caps := customsource.Describe(source).Capabilities
-	var names []string
-	for _, item := range []struct {
-		cap  customsource.Capability
-		name string
-	}{{customsource.CapSearch, "搜索"}, {customsource.CapResolve, "解析"}, {customsource.CapCover, "封面"}, {customsource.CapLyrics, "歌词"}, {customsource.CapDownload, "下载"}} {
-		if caps&item.cap != 0 {
-			names = append(names, item.name)
-		}
-	}
-	k.rowOf(settingRow{label: label, desc: state, keep: true, tip: strings.TrimSpace(source.Name + "\n" + host + "\n" + strings.Join(names, " · ") + "\n点击右侧菜单可编辑、测试和排序")}, func() {
+	tip := sourceTip(source)
+	k.rowOf(settingRow{label: label, desc: state, keep: true, tip: tip}, func() {
 		k.menu(fmt.Sprintf("source-%d", i), fmt.Sprintf("管理%d. %s", i+1, source.Name), "管理", actions, func(choice int) {
 			if s.saving {
 				return
 			}
 			cfg := s.copyConfig()
 			switch actions[choice] {
+			case "查看脚本权限…":
+				s.openPack("lx-details", sourcepack.Preview{})
+				s.packs.dialog.lx = lxReview(source)
+				return
 			case "编辑音源…":
 				s.edit(i, false)
 				return
@@ -278,6 +298,10 @@ func (a *app) sourceDialog(c *ui.Context) {
 	ink := a.inkOn(false)
 	w, h := c.Size()
 	a.dialog(c, "source-edit", 0.3, &s.open, func(panel ui.Element) {
+		if strings.HasPrefix(s.packs.dialog.mode, "lx-") {
+			a.lxPanel(c, panel, ink, w, h)
+			return
+		}
 		if s.packs.dialog.mode != "" {
 			a.packPanel(c, panel, ink, w, h)
 			return

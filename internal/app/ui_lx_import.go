@@ -1,0 +1,100 @@
+package app
+
+import (
+	"fmt"
+	"runtime"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Markio520/Cloudy-Music/internal/lxwire"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+)
+
+func (a *app) lxRow(k *settingsKit) {
+	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		return
+	}
+	s := &a.sources
+	blocked := s.saving || s.packs.invalid
+	k.row("LX 脚本", "可拖入单个 .js 文件。仅支持部分脚本，默认停用", func() {
+		if k.button("lx-link", "脚本链接…", nil, blocked, false).Clicked() {
+			s.openPack("lx-link", sourcepack.Preview{})
+		}
+		if k.button("lx-file", "导入脚本…", nil, blocked, false).Clicked() {
+			a.previewLX("")
+		}
+	})
+}
+
+func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32) {
+	s := &a.sources
+	d := &s.packs.dialog
+	link, details := d.mode == "lx-link", d.mode == "lx-details"
+	title, sub, action := "导入 LX 脚本", "仅导入可信脚本。确认后保存在本机，默认停用。", "确认导入"
+	if link {
+		title, sub, action = "从链接导入脚本", "仅限公网 HTTPS 直链。下载地址不会自动获得脚本访问权限。", "预览"
+	}
+	if details {
+		title, sub = "脚本权限", "修改许可地址须删除并重新导入。"
+	}
+	panel.Width(min(528, w-40)).TextColor(ink.text).Label(title)
+	a.dialogPane(panel, 26, false)
+	closeDialog := func() {
+		if s.saving && !link {
+			return
+		}
+		if s.packs.cancelPreview != nil {
+			s.packs.cancelPreview()
+		}
+		s.open = false
+	}
+	panel.Children(func() {
+		dialogHeader(c, ink, title, sub, closeDialog)
+		if link {
+			ui.Column(c).Padding(4, 28).Children(func() { a.sourceField(c, ink, 0, "脚本直链", "脚本下载地址", "https://…", &d.address) })
+		} else {
+			r := d.lx
+			ui.Scroll(c.Key("lx-details")).Height(min(300, max(120, h-238))).Padding(4, 28).Gap(8).Children(func() {
+				if details {
+					ui.Text(c, r.spec.Name).FontSize(15).FontWeight(600)
+				} else {
+					a.sourceField(c, ink, 0, "名称", "脚本名称", "我的音源", &r.spec.Name)
+				}
+				if r.fixedOrigin {
+					ui.Text(c, "唯一许可地址").TextColor(ink.muted).FontSize(12.5)
+					ui.Text(c, r.spec.Endpoint).FontSize(14).FontWeight(600)
+				} else {
+					a.sourceField(c, ink, 1, "许可地址", "脚本许可地址", "https://music.example", &r.spec.Endpoint)
+					if len(r.spec.Endpoint) > 32 && len(r.spec.Endpoint) <= 256 {
+						ui.Text(c, r.spec.Endpoint).FontSize(13).LineHeight(1.4)
+					}
+				}
+				ui.Text(c, "脚本摘要 · SHA-256").FontSize(12.5).TextColor(ink.muted)
+				ui.Text(c, r.digest[:32]+"\n"+r.digest[32:]).FontSize(14).LineHeight(1.45)
+				ui.Text(c, "仅支持部分 LX 接口，使用第一个可搜索来源。脚本可向许可地址发送搜索词和曲目信息。").FontSize(13).LineHeight(1.4)
+				ui.Text(c, fmt.Sprintf("每次最多 8 秒、%d 次同源 GET 请求。每次响应上限 %d MiB，运行内存上限 96 MiB。", lxwire.MaxRequests, lxwire.MaxResponse>>20)).FontSize(12.5).LineHeight(1.4).TextColor(ink.muted)
+			})
+		}
+		if s.saving {
+			ui.Text(c, "正在处理…").FontSize(12.5).Margin(4, 28)
+		} else if s.message != "" {
+			ui.Text(c, s.message).TextColor(dangerColor).FontSize(12.5).Margin(4, 28)
+		}
+		dialogFooter(c, func() {
+			label := "取消"
+			if details {
+				label = "关闭详情"
+			}
+			if settingButton(c.Key("lx-cancel"), ink, label, nil, s.saving && !link, false).Clicked() {
+				closeDialog()
+			}
+			if !details && primaryButton(c.Key("lx-confirm"), action, nil, a.pal, s.saving).Clicked() {
+				if link {
+					a.previewLX("")
+				} else {
+					a.confirmLX(d.lx)
+				}
+			}
+		})
+	})
+}

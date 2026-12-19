@@ -25,6 +25,7 @@ type packSettings struct {
 }
 
 type packDialog struct {
+	lx      *lxImport
 	restore *profilePackReview
 	mode    string
 	address string

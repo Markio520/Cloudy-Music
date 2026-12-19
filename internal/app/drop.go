@@ -23,7 +23,7 @@ func (a *app) listenForDrops() {
 		paths := slices.Clone(e.Paths)
 		if len(paths) == 1 {
 			ext := strings.ToLower(filepath.Ext(paths[0]))
-			if ext == ".cloudysource" || ext == ".json" {
+			if ext == ".cloudysource" || ext == ".json" || ext == ".js" {
 				a.post(func() { a.dropSource(paths[0]) })
 				return
 			}
@@ -54,6 +54,10 @@ func (a *app) dropSource(path string) {
 	} else {
 		a.settingsView.tab = settingsAccount
 		a.settingsView.query = ""
+	}
+	if strings.EqualFold(filepath.Ext(path), ".js") {
+		a.previewLX(path)
+		return
 	}
 	if strings.EqualFold(filepath.Ext(path), ".json") {
 		a.previewJSON(path, "")
