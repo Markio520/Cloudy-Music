@@ -25,6 +25,7 @@ type packSettings struct {
 }
 
 type packDialog struct {
+	restore *profilePackReview
 	mode    string
 	address string
 	preview sourcepack.Preview

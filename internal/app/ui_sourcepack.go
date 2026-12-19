@@ -126,6 +126,10 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	title, sub, button := "音源包权限", "请通过独立渠道核对发布者的完整公钥指纹。", ""
 	var diff []string
 	switch d.mode {
+	case "profile-fetch":
+		title, sub, button = "核对云端音源包", "从已绑定的私人云读取签名包，未确认前不会安装。", "重试"
+	case "profile-install":
+		title, sub, button = "补齐音源包", "发布者匹配。请核对完整指纹、来源和权限。", "备份并安装"
 	case "json-url":
 		title, sub, button = "从链接导入音源", "填写 JSON 配置的 HTTPS 直链。本机可用 HTTP。", "预览"
 	case "json-review":
@@ -148,8 +152,9 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	}
 	panel.Width(min(528, w-40)).TextColor(ink.text).Label(title)
 	a.dialogPane(panel, 26, false)
+	canCancel := !s.saving || d.mode == "subscribe" || d.mode == "json-url" || d.mode == "profile-fetch"
 	closeDialog := func() {
-		if !s.saving || d.mode == "subscribe" || d.mode == "json-url" {
+		if canCancel {
 			if s.packs.cancelPreview != nil {
 				s.packs.cancelPreview()
 			}
@@ -162,7 +167,9 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 	}
 	panel.Children(func() {
 		dialogHeader(c, ink, title, sub, closeDialog)
-		if d.mode == "json-url" {
+		if d.mode == "profile-fetch" {
+			ui.Text(c, d.restore.item.ID).Margin(4, 28).FontSize(14)
+		} else if d.mode == "json-url" {
 			ui.Column(c).Padding(4, 28).Children(func() { a.sourceField(c, ink, 0, "JSON 直链", "音源链接", "https://…", &d.address) })
 		} else if d.mode == "json-review" {
 			ui.Scroll(c.Key("json-info")).Height(min(max(96, float32(len(d.manual))*72), 280, max(96, h-218))).Padding(4, 28).Gap(8).Children(func() {
@@ -194,7 +201,9 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 				if p.Subscription != "" {
 					ui.Text(c, "订阅  "+p.Subscription).FontSize(13)
 				}
-				if d.mode == "install" {
+				if d.mode == "profile-install" {
+					ui.Text(c, "按备份顺序添加，默认停用，不改变其他音源开关。").FontSize(12.5).TextColor(ink.muted)
+				} else if d.mode == "install" {
 					ui.Text(c, "新安装默认停用，更新保留启停状态。").FontSize(12.5).TextColor(ink.muted)
 				}
 			})
@@ -212,7 +221,7 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 			if button == "" {
 				cancelLabel = "关闭详情"
 			}
-			if settingButton(c.Key("pack-cancel"), ink, cancelLabel, nil, s.saving && d.mode != "subscribe" && d.mode != "json-url", false).Clicked() {
+			if settingButton(c.Key("pack-cancel"), ink, cancelLabel, nil, !canCancel, false).Clicked() {
 				closeDialog()
 			}
 			if button == "" {
@@ -223,7 +232,11 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 					a.changePack(func(store sourcepack.Store) error { return store.Uninstall(p.ID) }, "已卸载音源包")
 				}
 			} else if primaryButton(c.Key("pack-"+d.mode), button, nil, a.pal, s.saving).Clicked() {
-				if d.mode == "json-url" {
+				if d.mode == "profile-fetch" {
+					a.previewProfilePack(d.restore)
+				} else if d.mode == "profile-install" {
+					a.confirmProfilePack(d.restore, p)
+				} else if d.mode == "json-url" {
 					a.previewJSON("", d.address)
 				} else if d.mode == "json-review" {
 					s.open = false

@@ -120,24 +120,7 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 			k.confirm("save-layout", "保存到云端", blocked || len(entries) == 0, func() { p.Sources = portablePacks(entries); save(p) })
 		})
 		if len(p.Sources) > 0 {
-			var layout []sourcepack.Layout
-			for _, src := range p.Sources {
-				for _, local := range entries {
-					if src.ID != local.ID || src.Fingerprint != local.Fingerprint {
-						continue
-					}
-					l := sourcepack.Layout{ID: src.ID, Fingerprint: src.Fingerprint}
-					for _, c := range src.Children {
-						l.Children = append(l.Children, sourcepack.Switch{ID: c.ID, Enabled: src.Enabled && c.Enabled})
-					}
-					layout = append(layout, l)
-				}
-			}
-			k.rowOf(settingRow{label: "恢复音源配置", keep: true, desc: fmt.Sprintf("匹配 %d / %d 个包。跳过缺失或发布者不同的包。保留本机停用，恢复后请手动启用需要的音源", len(layout), len(p.Sources))}, func() {
-				k.confirm("restore-layout", "备份并合并", blocked || len(layout) == 0, func() {
-					a.changePack(func(store sourcepack.Store) error { return store.RestoreLayout(layout) }, "已合并音源顺序和停用状态")
-				})
-			})
+			a.profileSourceRows(k, s.profile, blocked || !s.canUpload() || a.sources.open)
 		}
 		k.row("关闭预览", "已保存或恢复的项目会保留", func() {
 			if k.button("close-profile", "关闭", nil, s.busy, false).Clicked() {

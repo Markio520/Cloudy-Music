@@ -19,11 +19,33 @@ type Switch struct {
 // RestoreLayout applies only the intersection of previously authorized sources.
 // A remote backup may turn a source off, but can never authorize or enable it.
 func (s Store) RestoreLayout(layout []Layout) error {
+	return s.restoreLayout(layout, nil)
+}
+
+// RestoreMissing inserts exactly one reviewed signed package, ordered by
+// profile priority. A raced installation must never become an update.
+// Reordering does not change switches on any pre-existing package.
+func (s Store) RestoreMissing(layout []Layout, preview Preview) error {
+	return s.restoreLayout(layout, &preview)
+}
+
+func (s Store) restoreLayout(layout []Layout, add *Preview) error {
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	rows, err := s.load()
 	if err != nil {
 		return err
+	}
+	if add != nil {
+		verified, err := verify(add.raw, "")
+		if err != nil || add.Subscription != "" || add.ID != verified.ID || add.Fingerprint != verified.Fingerprint {
+			return errors.New("音源包签名或标识无效")
+		}
+		i := slices.IndexFunc(layout, func(item Layout) bool { return item.ID == verified.ID })
+		if i < 0 || layout[i].Fingerprint != verified.Fingerprint {
+			return errors.New("发布者与恢复预览不一致")
+		}
+		rows = append(rows, record{Latest: verified.raw})
 	}
 	entries, err := snapshot(rows)
 	if err != nil {
@@ -38,6 +60,10 @@ func (s Store) RestoreLayout(layout []Layout) error {
 		}
 		used[i] = true
 		r := rows[i]
+		if add != nil && add.ID != item.ID {
+			ordered = append(ordered, r)
+			continue
+		}
 		r.Order = nil
 		for _, child := range item.Children {
 			if slices.Contains(r.Order, child.ID) || !slices.ContainsFunc(entries[i].Sources, func(c Child) bool { return c.ID == child.ID }) {
@@ -67,7 +93,13 @@ func (s Store) RestoreLayout(layout []Layout) error {
 		return err
 	}
 	// Keep a local pre-restore copy. Never export this file to the server.
+	if err = os.MkdirAll(s.Dir, 0700); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(s.path())
+	if add != nil && errors.Is(err, os.ErrNotExist) {
+		data, err = []byte("[]"), nil
+	}
 	if err != nil {
 		return err
 	}
