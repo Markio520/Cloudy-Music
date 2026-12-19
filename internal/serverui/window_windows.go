@@ -30,7 +30,10 @@ type window struct {
 	dir, exe string
 	settings
 	state
-	page, theme                     int
+	page int
+	appearance
+	appearancePath                  string
+	help, opaque                    bool
 	busy                            bool
 	password, name, notice, confirm string
 	selected                        string
@@ -75,6 +78,11 @@ func Run(dir string, background bool) error {
 		}
 		return start(dir, w.daemon(), cfg, "")
 	}
+	if location == "" {
+		root = dir
+	}
+	w.appearancePath = filepath.Join(root, "appearance.json")
+	w.appearance = readAppearance(w.appearancePath)
 	// This mostly static window needs no GPU swap chain. Keep an explicit
 	// renderer override for diagnostics without changing the system setting.
 	if os.Getenv("MYGO_GPU") == "" {
@@ -83,7 +91,13 @@ func Run(dir string, background bool) error {
 	app := mygo.App
 	app.SetName("Cloudy Server")
 	app.WhenReady(func() {
+		w.nativeTheme()
+		w.opaque = mygo.Theme.Preferences().ReduceTransparency
 		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: 680, Height: 648, MinWidth: 510, MinHeight: 450, Content: ui.View(w.view)})
+		mygo.Theme.OnUpdated(func() {
+			w.opaque = mygo.Theme.Preferences().ReduceTransparency
+			w.win.Invalidate()
+		})
 		w.win.OnClose(func(e *mygo.CloseEvent) {
 			if w.busy {
 				e.PreventDefault()
@@ -123,15 +137,7 @@ func (w *window) perform(job task) {
 		return
 	}
 	w.busy = true
-	w.notice = ""
-	w.confirm = ""
-	w.code = nil
-	w.invite = cloud.Pairing{}
-	w.preview = cloud.BackupInfo{}
-	w.selected = ""
-	w.space = cloud.User{}
-	w.devices = nil
-	w.deviceNames = nil
+	w.resetSelection()
 	go func() {
 		var apply func()
 		var err error
@@ -157,6 +163,17 @@ func (w *window) perform(job task) {
 		})
 	}()
 }
+func (w *window) resetSelection() {
+	w.notice = ""
+	w.confirm = ""
+	w.code = nil
+	w.invite = cloud.Pairing{}
+	w.preview = cloud.BackupInfo{}
+	w.selected = ""
+	w.space = cloud.User{}
+	w.devices = nil
+	w.deviceNames = nil
+}
 func (w *window) do(message string, fn func() error) {
 	w.perform(func() (func(), error) { return func() { w.notice = message }, fn() })
 }
@@ -165,7 +182,7 @@ func (w *window) pressed(c *ui.Context, id, label string, primary bool) bool {
 	if primary {
 		f = ui.PrimaryButton
 	}
-	return f(c.Key(id), label).Radius(12).Height(36).Disabled(w.busy).Clicked()
+	return f(c.Key(id), label).Radius(999).Height(36).Disabled(w.busy).Clicked()
 }
 func (w *window) confirmed(c *ui.Context, id, label string) bool {
 	if w.confirm == id {
@@ -182,15 +199,15 @@ func (w *window) confirmed(c *ui.Context, id, label string) bool {
 	return false
 }
 func hint(c *ui.Context, s string) {
-	ui.Text(c, s).FontSize(13).TextColor(c.Theme().TextMuted).MaxLines(4)
+	ui.Text(c, s).FontSize(13).TextColor(c.Theme().TextMuted)
 }
-func heading(c *ui.Context, s string)  { ui.Text(c, s).FontSize(18).Bold().Padding(8, 0, 2, 0) }
+func heading(c *ui.Context, s string)  { ui.Text(c, s).FontSize(19).Bold().Padding(8, 0, 2, 0) }
 func line(c *ui.Context, build func()) { ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(build) }
 func (w *window) view(c *ui.Context) {
 	t := *c.Theme()
-	if w.theme == 1 {
+	if w.Theme == 1 {
 		t = *ui.LightTheme()
-	} else if w.theme == 2 {
+	} else if w.Theme == 2 {
 		t = *ui.DarkTheme()
 	}
 	t.Font = "Microsoft YaHei UI"
@@ -201,8 +218,21 @@ func (w *window) view(c *ui.Context) {
 		t.Background, t.Text, t.Accent = ui.Hex("#141416"), ui.Hex("#f5f5f7"), ui.Oklch(0.66, 0.2, 22)
 	}
 	t.AccentHover, t.AccentPressed, t.Focus = t.Accent.Alpha(.90), t.Accent.Alpha(.78), t.Accent
+	t.AccentText = ui.Hex("#ffffff")
 	c.SetTheme(&t)
-	ui.Column(c).Fill().Padding(24).Gap(16).Children(func() {
+	width, height := c.Size()
+	padding, gap := float32(24), float32(14)
+	if width < 600 || height < 550 {
+		padding, gap = 14, 8
+	}
+	if w.help && c.Shortcut(0, ui.KeyEscape) {
+		w.help = false
+	}
+	root := ui.Column(c).Fill().Padding(padding).Gap(gap)
+	if w.useGlass(c) {
+		root.LinearGradient(ui.LinearGradient{From: t.Accent.Alpha(.11), To: t.Background, Angle: 155, End: .45})
+	}
+	root.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
 			ui.Text(c, "Cloudy Server").FontSize(24).Bold().Grow(1)
 			status := "已停止"
@@ -216,24 +246,26 @@ func (w *window) view(c *ui.Context) {
 			if w.pressed(c, "refresh", "刷新", false) {
 				w.perform(nil)
 			}
-		})
-		line(c, func() {
-			for i, name := range []string{"概览", "用户与设备", "备份", "共享音源", "设置"} {
-				if w.pressed(c, fmt.Sprint("nav", i), name, w.page == i) {
-					w.page = i
-					w.space = cloud.User{}
-					w.selected = ""
-					w.confirm = ""
-					w.notice = ""
-					w.code = nil
-					w.invite = cloud.Pairing{}
-				}
+			label := "部署帮助"
+			if w.help {
+				label = "返回"
+			}
+			if w.pressed(c, "help", label, false) {
+				w.help = !w.help
+				w.resetSelection()
 			}
 		})
+		w.navigation(c)
 		if w.notice != "" {
 			ui.Text(c, w.notice).MaxLines(3).TextColor(t.Text).FontSize(13)
 		}
-		ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID, w.confirm == "upgrade"))).Grow(1).Gap(12).Padding(2, 8, 12, 2).Children(func() {
+		body := ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID, w.confirm == "upgrade", w.help))).Grow(1).MinHeight(0).Gap(gap).Padding(2, 8, 12, 2)
+		w.transition(c, body)
+		body.Children(func() {
+			if w.help {
+				w.deployment(c)
+				return
+			}
 			switch w.page {
 			case 0:
 				w.overview(c)
@@ -244,14 +276,7 @@ func (w *window) view(c *ui.Context) {
 			case 3:
 				w.share(c)
 			case 4:
-				heading(c, "外观")
-				line(c, func() {
-					for i, label := range []string{"跟随系统", "浅色", "深色"} {
-						if w.pressed(c, label, label, w.theme == i) {
-							w.theme = i
-						}
-					}
-				})
+				w.appearanceView(c)
 				heading(c, "数据与诊断")
 				w.directory(c)
 				line(c, func() {
@@ -321,7 +346,14 @@ func (w *window) overview(c *ui.Context) {
 			w.Daily = !w.Daily
 		}
 	})
-	ui.TextInput(c.Key("base"), &w.Base).Placeholder("可选 · 外部 HTTPS 地址").Disabled(w.busy)
+	ui.TextInput(c.Key("base"), &w.Base).Label("外部 HTTPS 根地址").Placeholder("可选 · 外部 HTTPS 根地址").Disabled(w.busy)
+	if w.Base != "" {
+		if _, err := remoteBase(w.Base); err != nil {
+			ui.Text(c, err.Error()).FontSize(13).TextColor(ui.Hex("#e5484d"))
+		} else {
+			hint(c, "格式正确，未联网检查证书或可达性。仅填写地址不会开放远程访问，请参阅部署帮助。")
+		}
+	}
 	ui.TextInput(c.Key("pass"), &w.password).Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy)
 	hint(c, "网页管理仅允许本机访问。密码只用于本次运行。")
 	if w.migration != nil {
@@ -378,7 +410,7 @@ func (w *window) people(c *ui.Context) {
 			if u.Admin && u.Name != "管理员" {
 				name += " · 管理员"
 			}
-			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine()
+			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name)
 			if w.pressed(c, "storage"+u.ID, "空间", false) {
 				w.perform(w.loadSpace(u, ""))
 			}
@@ -416,7 +448,7 @@ func (w *window) people(c *ui.Context) {
 				if name == "" {
 					name = "设备"
 				}
-				ui.Text(c, fmt.Sprintf("%.18s  %.12s…", name, id)).SingleLine()
+				ui.Text(c, fmt.Sprintf("%.18s  %.12s…", name, id)).SingleLine().Tooltip(name)
 				if w.confirmed(c, "revoke"+id, "撤销授权") {
 					w.do("设备授权已撤销", func() error { return managed(cloud.CallLocalRevoke(w.dir, id)) })
 				}

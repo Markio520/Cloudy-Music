@@ -37,7 +37,7 @@ func (w *window) spaceView(c *ui.Context) {
 			w.notice = ""
 			w.confirm = ""
 		}
-		ui.Text(c, u.Name).Grow(1).MinWidth(0).SingleLine().Bold()
+		ui.Text(c, u.Name).Grow(1).MinWidth(0).SingleLine().Bold().Tooltip(u.Name)
 	})
 	heading(c, "同步容量")
 	limit := "不限"

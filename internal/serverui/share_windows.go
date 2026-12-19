@@ -89,7 +89,7 @@ func (w *window) share(c *ui.Context) {
 	}
 	for _, name := range w.files {
 		ui.Row(c.Key(name)).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine()
+			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name)
 			if w.confirmed(c, "stop"+name, "停止共享") {
 				w.do("已停止共享，文件副本保留在原目录", func() error {
 					path := filepath.Join(w.dir, "packages", name)

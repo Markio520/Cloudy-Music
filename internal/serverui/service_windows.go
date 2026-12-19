@@ -6,7 +6,6 @@ import (
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"golang.org/x/sys/windows/registry"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,11 +42,11 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 	}
 	args := []string{"-dir", dir, "-listen", "127.0.0.1:" + cfg.Port}
 	if cfg.Base != "" {
-		u, e := url.Parse(cfg.Base)
-		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(cfg.Base, "?#\\ \r\n") {
-			return nil, errors.New("请输入不含账号、参数或片段的 HTTPS 地址")
+		base, e := remoteBase(cfg.Base)
+		if e != nil {
+			return nil, e
 		}
-		args = append(args, "-base", strings.TrimRight(cfg.Base, "/"))
+		args = append(args, "-base", base)
 	}
 	if password != "" {
 		if len([]rune(strings.TrimSpace(password))) < 12 || len(password) > 256 || strings.ContainsAny(password, "\r\n") {
