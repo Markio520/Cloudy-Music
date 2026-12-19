@@ -307,11 +307,14 @@ func playlistImportListEffectiveHash(li cloud.PlaylistImportList) string {
 	return playlistImportListHash(li)
 }
 
-// playlistImportExtraMerge 按 cloud list id 逐条比修订号：
+// playlistImportExtraMerge 按 cloud list id 逐条比修订号。返回值是“要上传给
+// 服务器的清单”：
 //   - remote.Rev > local.Rev -> 取 remote；
 //   - remote.Rev < local.Rev -> 取 local（旧设备重发旧清单不会回退）；
 //   - 相等且 hash 相同 -> 一致，取 local；
-//   - 相等且 hash 不同 -> 冲突，保留本地并返回 conflict 记录（不静默覆盖）。
+//   - 相等且 hash 不同 -> 冲突：上传结果保留服务器已有的那一项（remote），
+//     本地副本不动（apply 因 rev 相等而跳过），因此不会两边来回覆盖服务器；
+//     同时返回 conflict 记录供写提示。冲突解决靠用户明确重导形成更高 rev。
 func playlistImportExtraMerge(local, remote cloud.PlaylistImportExtra) (cloud.PlaylistImportExtra, []playlistImportSyncConflict) {
 	out := cloud.PlaylistImportExtra{Lists: make(map[string]cloud.PlaylistImportList, len(local.Lists)+len(remote.Lists)),
 		UpdatedAt: local.UpdatedAt}
@@ -331,7 +334,8 @@ func playlistImportExtraMerge(local, remote cloud.PlaylistImportExtra) (cloud.Pl
 		case lh == rh:
 			out.Lists[id] = l
 		default:
-			out.Lists[id] = l
+			// 未解决的冲突：保留服务器已有的项，不上传本地这一版（本地仍保留）。
+			out.Lists[id] = rl
 			conflicts = append(conflicts, playlistImportSyncConflict{ListID: id, Rev: l.Rev, LocalHash: lh, RemoteHash: rh})
 		}
 	}

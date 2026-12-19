@@ -433,8 +433,10 @@ func TestPlaylistImportExtraMergeRevRules(t *testing.T) {
 	if len(conflicts) != 1 || conflicts[0].ListID != id || conflicts[0].Rev != 3 {
 		t.Fatalf("conflict not reported: %+v", conflicts)
 	}
-	if merged.Lists[id].Entries[0].Title != "local" {
-		t.Fatal("conflict must keep local")
+	// 冲突时“上传结果”保留服务器已有项（remote），避免反复覆盖服务器；
+	// 本地副本保留在本地（apply 因 rev 相等而跳过，见端到端测试）。
+	if merged.Lists[id].Entries[0].Title != "other" {
+		t.Fatalf("conflict upload must keep the server copy, got %q", merged.Lists[id].Entries[0].Title)
 	}
 	// 远端独有的 list 保留。
 	only := cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {Rev: 1, Entries: []cloud.PlaylistImportEntry{{Pos: 1, Title: "x"}}}}}
