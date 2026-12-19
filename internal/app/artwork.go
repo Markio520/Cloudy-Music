@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -220,9 +221,40 @@ func loadArtVia(disk *artDisk, url string, backdrop bool) (*artwork, error) {
 	return a, err
 }
 
+// A small compressed JPEG can expand into tens of MB. Keep the existing
+// eight fetch workers for small covers, but avoid eight concurrent full-size
+// decodes. A normal 8K square album scan still fits the pixel safety limit.
+const maxArtworkPixels = 8192 * 8192
+
+var largeArtworkSlots = make(chan struct{}, 2)
+
+func reserveArtwork(b []byte, target int) (func(), error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(stillCover(b)))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxArtworkPixels/cfg.Height {
+		return nil, errors.New("cover exceeds pixel limit")
+	}
+	// Ordinary JPEG row thumbnails need a smaller temporary buffer.
+	// Keep them parallel when both the decoded scan and scratch fit.
+	smallRow := format == "jpeg" && target > 0 && target <= 160 && max(cfg.Width, cfg.Height) <= 3072
+	if cfg.Width*cfg.Height > 2<<20 && !smallRow {
+		largeArtworkSlots <- struct{}{}
+		return func() { <-largeArtworkSlots }, nil
+	}
+	return func() {}, nil
+}
+
 // artOf makes the artwork of b, the bytes of the picture at url.
 func artOf(b []byte, url string, backdrop bool) (*artwork, error) {
-	if _, n := coverfile.LocalSize(url); n > 0 {
+	_, n := coverfile.LocalSize(url)
+	release, err := reserveArtwork(b, n)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if n > 0 {
 		b = thumbnail(b, n)
 	}
 	bmp, img, err := decodeArt(b)
@@ -263,6 +295,17 @@ func thumbnail(b []byte, n int) []byte {
 	if h > w {
 		tw, th = max(1, w*n/h), n
 	}
+	// CatmullRom allocates a float64 RGBA intermediate of tw × h.
+	// For large reductions, halve both dimensions using an interpolated
+	// 2×2 average before the final high-quality filter.
+	// A half-size RGBA frame costs w*h bytes. Only allocate it if
+	// that is less than the eliminated half of the intermediate.
+	for w >= 2*tw && h >= 2*th && w*h > 2<<20 && w < 16*tw {
+		half := image.NewRGBA(image.Rect(0, 0, w/2, h/2))
+		xdraw.ApproxBiLinear.Scale(half, half.Bounds(), img, img.Bounds(), xdraw.Src, nil)
+		img = half
+		w, h = w/2, h/2
+	}
 	out := image.NewRGBA(image.Rect(0, 0, tw, th))
 	xdraw.CatmullRom.Scale(out, out.Bounds(), img, img.Bounds(), xdraw.Src, nil)
 	var buf bytes.Buffer
@@ -293,6 +336,11 @@ func fetchImage(url string) (image.Image, error) {
 }
 
 func decodeImage(b []byte) (image.Image, error) {
+	release, err := reserveArtwork(b, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	img, _, err := image.Decode(bytes.NewReader(stillCover(b)))
 	return img, err
 }
