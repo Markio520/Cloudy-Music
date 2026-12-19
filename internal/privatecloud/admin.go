@@ -196,6 +196,10 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.status(w)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, adminBackupPrefix) && r.Method == http.MethodGet {
+		a.backupHistory(w, r, sess)
+		return
+	}
 	if r.Method != "GET" || r.URL.Path != "/admin" {
 		http.NotFound(w, r)
 		return

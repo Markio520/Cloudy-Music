@@ -87,20 +87,7 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	case "/admin/backup":
 		_, err = a.srv.BackupWithRetention(a.srv.backupKeep)
 	case "/admin/verify":
-		backups, e := ListBackups(a.srv.dir)
-		if e == nil {
-			for _, b := range backups {
-				if filepath.Base(b.Path) != id {
-					continue
-				}
-				info, e := VerifyBackup(b.Path)
-				if e == nil && info.Library == a.srv.Library {
-					fmt.Fprintf(w, `%s<main><h1>备份校验通过</h1><p>%s · 修订 %d</p><a href="/admin">返回管理页</a></main></body></html>`, adminHeader, html.EscapeString(id), info.Revision)
-					return
-				}
-			}
-		}
-		http.Error(w, "备份不存在、已损坏或不属于当前曲库", 400)
+		a.verifySnapshot(w, id)
 		return
 	case "/admin/packages/delete":
 		ids, e := a.srv.listValidPackageIDs()
@@ -148,8 +135,12 @@ func adminButton(w io.Writer, csrf, action, name, value, label string) {
 	fmt.Fprintf(w, `<form method="post" action="/admin/%s">%s<input type="hidden" name="%s" value="%s"><button>%s</button></form>`, action, csrf, name, html.EscapeString(value), label)
 }
 
+func adminCSRF(sess adminSession) string {
+	return `<input type="hidden" name="csrf" value="` + html.EscapeString(sess.csrf) + `">`
+}
+
 func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) {
-	csrf := `<input type="hidden" name="csrf" value="` + html.EscapeString(sess.csrf) + `">`
+	csrf := adminCSRF(sess)
 	m := a.metrics()
 	fmt.Fprint(w, adminHeader, `<main><header><h1>私人云管理</h1>`)
 	adminButton(w, csrf, "logout", "", "", "退出")
@@ -212,19 +203,13 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 		adminButton(w, csrf, "packages/delete", "id", id, "移除")
 		fmt.Fprint(w, "</details>")
 	}
-	fmt.Fprint(w, `</section><section><h2>备份快照</h2>`)
+	fmt.Fprint(w, `</section><section id="backups"><h2>备份快照</h2>`)
 	adminButton(w, csrf, "backup", "", "", "立即备份")
-	backups, err := ListBackups(a.srv.dir)
+	backups, err := a.adminSnapshots()
 	if err != nil {
 		fmt.Fprint(w, "无法读取备份列表")
-	} else if len(backups) == 0 {
-		fmt.Fprint(w, "暂无备份")
-	}
-	for _, b := range backups[:min(10, len(backups))] {
-		name := filepath.Base(b.Path)
-		fmt.Fprintf(w, `<article>%s · %.1f KB `, html.EscapeString(name), float64(b.SizeBytes)/1024)
-		adminButton(w, csrf, "verify", "id", name, "验证")
-		fmt.Fprint(w, "</article>")
+	} else {
+		renderSnapshots(w, csrf, backups, 1)
 	}
 	fmt.Fprint(w, `</section></main></body></html>`)
 }
