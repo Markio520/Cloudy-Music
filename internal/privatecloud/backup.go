@@ -55,8 +55,11 @@ func VerifyBackup(path string) (BackupInfo, error) {
 		return BackupInfo{}, fmt.Errorf("备份损坏: %s", integrity)
 	}
 	var libID string
-	if err := db.QueryRow("SELECT id FROM library LIMIT 1").Scan(&libID); err != nil {
+	if err := db.QueryRow("SELECT id FROM library WHERE (SELECT count(*) FROM library)=1").Scan(&libID); err != nil {
 		return BackupInfo{}, fmt.Errorf("备份缺少曲库标识: %w", err)
+	}
+	if !validID(libID) {
+		return BackupInfo{}, errors.New("备份曲库标识格式错误")
 	}
 	var rev int64
 	var changes, devices int
@@ -73,11 +76,21 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	}
 	switch version {
 	case 0:
-		if err := verifyFields(db, "main", "devices", "hash"); err != nil {
+		// Earlier single-user databases may lack extension tables, but any
+		// that do exist must be readable before migration is attempted.
+		if err := verifyTables(db, "main", []backupTable{
+			{"devices", "hash", false},
+			{"changes", "seq,id,data", false},
+			{"invite", "hash,expires", true},
+			{"playlist_orders", "list,version,updated_at,data", true},
+			{"order_ops", "id,version", true},
+			{"extras", "kind,version,updated_at,device_hash,data", true},
+			{"profiles", "owner,data", true},
+		}); err != nil {
 			return BackupInfo{}, err
 		}
-		if err := verifyFields(db, "main", "changes", "seq,id,data"); err != nil {
-			return BackupInfo{}, err
+		if rev != int64(changes) {
+			return BackupInfo{}, errors.New("旧版曲库修订记录不完整")
 		}
 	case 2:
 		if err := verifySpaceSchema(db, "main"); err != nil {
@@ -85,10 +98,6 @@ func VerifyBackup(path string) (BackupInfo, error) {
 		}
 		if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&users); err != nil {
 			return BackupInfo{}, err
-		}
-		var admin string
-		if err := db.QueryRow("SELECT library FROM users WHERE id='admin' AND disabled=0").Scan(&admin); err != nil || admin != libID {
-			return BackupInfo{}, errors.New("管理员空间不匹配")
 		}
 		if _, err := readStateFingerprint(db, "main"); err != nil {
 			return BackupInfo{}, err
@@ -113,10 +122,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 // file may still be missing a table or a revision required by the protocol.
 // Optional tables introduced after user_version 2 are initialized on start.
 func verifySpaceSchema(db *sql.DB, schema string) error {
-	for _, table := range []struct {
-		name, columns string
-		optional      bool
-	}{
+	if err := verifyTables(db, schema, []backupTable{
 		{"invite", "hash,expires,owner,code", false},
 		{"changes", "owner,id,seq,data", false},
 		{"order_ops", "owner,id,version", false},
@@ -127,22 +133,12 @@ func verifySpaceSchema(db *sql.DB, schema string) error {
 		{"user_storage", "owner,used,quota", true},
 		{"device_names", "hash,name", true},
 		{"self_invites", "hash,issuer", true},
-	} {
-		if table.optional {
-			var present bool
-			if e := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE name=?)", table.name).Scan(&present); e != nil {
-				return e
-			}
-			if !present {
-				continue
-			}
-		}
-		if e := verifyFields(db, schema, table.name, table.columns); e != nil {
-			return e
-		}
+	}); err != nil {
+		return err
 	}
 	var valid bool
 	e := db.QueryRow("SELECT (SELECT count(*) FROM " + schema + ".library)=1 AND " +
+		"EXISTS(SELECT 1 FROM " + schema + ".users u JOIN " + schema + ".library l ON l.id=u.library WHERE u.id='admin' AND u.disabled=0 AND length(l.id)=48) AND " +
 		"(SELECT count(*)=1 AND count(CASE WHEN length(id)=48 THEN 1 END)=1 FROM " + schema + ".server_identity) AND " +
 		"(SELECT count(*)=1 AND count(CASE WHEN until_at IS NOT NULL AND failures>=0 THEN 1 END)=1 FROM " + schema + ".attempts) AND " +
 		"NOT EXISTS(SELECT 1 FROM " + schema + ".changes GROUP BY owner HAVING min(seq)<>1 OR count(*)<>max(seq)) AND " +
@@ -156,12 +152,31 @@ func verifySpaceSchema(db *sql.DB, schema string) error {
 	return nil
 }
 
-func verifyFields(db *sql.DB, schema, name, columns string) error {
-	rows, e := db.Query("SELECT " + columns + " FROM " + schema + "." + name + " LIMIT 0")
-	if e != nil {
-		return fmt.Errorf("服务器备份缺少必要字段: %w", e)
+type backupTable struct {
+	name, columns string
+	optional      bool
+}
+
+func verifyTables(db *sql.DB, schema string, tables []backupTable) error {
+	for _, table := range tables {
+		if table.optional {
+			var present bool
+			if e := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE name=?)", table.name).Scan(&present); e != nil {
+				return e
+			}
+			if !present {
+				continue
+			}
+		}
+		rows, e := db.Query("SELECT " + table.columns + " FROM " + schema + "." + table.name + " LIMIT 0")
+		if e != nil {
+			return fmt.Errorf("服务器备份缺少必要字段: %w", e)
+		}
+		if e = rows.Close(); e != nil {
+			return e
+		}
 	}
-	return rows.Close()
+	return nil
 }
 
 // SQLite VACUUM INTO may have completed without a durable filesystem flush.

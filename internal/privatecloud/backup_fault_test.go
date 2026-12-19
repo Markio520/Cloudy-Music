@@ -78,6 +78,45 @@ func TestBackupFaultRetentionClockRollback(t *testing.T) {
 	}
 }
 
+func TestBackupFaultLegacyColumns(t *testing.T) {
+	f := newFaultFixture(t)
+	for _, broken := range []string{"invite", "playlist_orders", "order_ops", "extras"} {
+		t.Run(broken, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "old.sqlite")
+			db, e := openServerDB(path)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer db.Close()
+			if _, e = db.Exec(legacySchema, f.current.Library); e != nil {
+				t.Fatal(e)
+			}
+			if _, e = db.Exec("DROP TABLE " + broken + "; CREATE TABLE " + broken + "(hash TEXT)"); e != nil {
+				t.Fatal(e)
+			}
+			db.Close()
+			if _, e = RestoreServerBackup(f.dir, path, true); e == nil {
+				t.Fatal("damaged legacy table accepted")
+			}
+			f.check(t, 2)
+		})
+	}
+}
+
+func TestBackupFaultAdminMismatch(t *testing.T) {
+	f := newFaultFixture(t)
+	s := faultServer(t, f.dir)
+	if _, e := s.db.Exec("UPDATE users SET library=? WHERE id='admin'", ID()); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.BackupWithRetention(1); e == nil {
+		t.Fatal("hot backup accepted mismatched admin")
+	}
+	if _, e := VerifyBackup(f.snapshot); e != nil {
+		t.Fatal("previous backup removed", e)
+	}
+}
+
 type faultFixture struct {
 	dir, snapshot    string
 	current, revoked Device
