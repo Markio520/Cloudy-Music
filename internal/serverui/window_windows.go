@@ -1,0 +1,433 @@
+package serverui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"rsc.io/qr"
+)
+
+type state struct {
+	online  bool
+	status  cloud.LocalStatus
+	users   []cloud.User
+	backups []cloud.BackupInfo
+	files   []string
+	autorun bool
+}
+type window struct {
+	win      *mygo.Window
+	dir, exe string
+	settings
+	state
+	page, theme                     int
+	busy, web                       bool
+	password, name, notice, confirm string
+	selected                        string
+	devices                         []string
+	invite                          cloud.Pairing
+	code                            *ui.Bitmap
+	preview                         cloud.BackupInfo
+}
+
+func Run(dir string, background bool) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cfg, err := load(dir)
+	if err != nil {
+		return errors.New("无法读取数据目录中的 manager.json，请检查文件格式与权限")
+	}
+	w := &window{dir: dir, exe: exe, settings: cfg}
+	if background {
+		if _, ok, _ := cloud.CallLocalStatus(dir); ok {
+			return nil
+		}
+		return start(dir, w.daemon(), cfg, "")
+	}
+	app := mygo.App
+	app.SetName("Cloudy Server")
+	app.WhenReady(func() {
+		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: 680, Height: 648, MinWidth: 510, MinHeight: 450, Content: ui.View(w.view)})
+		w.win.OnClose(func(e *mygo.CloseEvent) {
+			if w.busy {
+				e.PreventDefault()
+				w.notice = "正在处理，请稍后关闭窗口"
+				w.win.Invalidate()
+			}
+		})
+		w.perform(nil)
+	})
+	return app.Run()
+}
+func (w *window) daemon() string { return filepath.Join(filepath.Dir(w.exe), "cloudyd.exe") }
+
+func snapshot(dir, exe string) (s state, e error) {
+	s.autorun = startup(exe, dir)
+	s.files = sharedFiles(dir)
+	s.backups, e = cloud.ListBackups(dir)
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return s, e
+	}
+	s.status, s.online, e = cloud.CallLocalStatus(dir)
+	if e != nil || !s.online {
+		return s, e
+	}
+	s.users, _, e = cloud.LocalUsers(dir)
+	return s, e
+}
+
+// A task runs away from the render thread. Only its completion closure mutates the window.
+type task func() (func(), error)
+
+func (w *window) perform(job task) {
+	if w.busy {
+		return
+	}
+	w.busy = true
+	w.notice = ""
+	w.confirm = ""
+	w.code = nil
+	w.invite = cloud.Pairing{}
+	w.preview = cloud.BackupInfo{}
+	w.selected = ""
+	w.devices = nil
+	go func() {
+		var apply func()
+		var err error
+		if job != nil {
+			apply, err = job()
+		}
+		s, refreshErr := snapshot(w.dir, w.exe)
+		mygo.RunOnMain(func() {
+			w.busy = false
+			w.state = s
+			if !s.online {
+				w.web = false
+			}
+			if err != nil {
+				w.notice = err.Error()
+			} else if apply != nil {
+				apply()
+			}
+			if refreshErr != nil {
+				w.notice += " 无法读取完整状态，请检查服务版本及数据目录"
+			}
+			w.win.Invalidate()
+		})
+	}()
+}
+func (w *window) do(message string, fn func() error) {
+	w.perform(func() (func(), error) { return func() { w.notice = message }, fn() })
+}
+func (w *window) pressed(c *ui.Context, id, label string, primary bool) bool {
+	f := ui.Button
+	if primary {
+		f = ui.PrimaryButton
+	}
+	return f(c.Key(id), label).Radius(12).Height(36).Disabled(w.busy).Clicked()
+}
+func (w *window) confirmed(c *ui.Context, id, label string) bool {
+	if w.confirm == id {
+		if w.pressed(c, id, "确认"+label, false) {
+			w.confirm = ""
+			return true
+		}
+		if w.pressed(c, "cancel", "取消", false) {
+			w.confirm = ""
+		}
+	} else if w.pressed(c, id, label, false) {
+		w.confirm = id
+	}
+	return false
+}
+func hint(c *ui.Context, s string) {
+	ui.Text(c, s).FontSize(13).TextColor(c.Theme().TextMuted).MaxLines(4)
+}
+func heading(c *ui.Context, s string)  { ui.Text(c, s).FontSize(18).Bold().Padding(8, 0, 2, 0) }
+func line(c *ui.Context, build func()) { ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(build) }
+func (w *window) view(c *ui.Context) {
+	t := *c.Theme()
+	if w.theme == 1 {
+		t = *ui.LightTheme()
+	} else if w.theme == 2 {
+		t = *ui.DarkTheme()
+	}
+	t.Font = "Microsoft YaHei UI"
+	t.FontSize = 14
+	t.Radius = 12
+	t.Background, t.Text, t.Accent = ui.Hex("#ffffff"), ui.Hex("#1d1d1f"), ui.Oklch(0.6, 0.21, 24)
+	if t.Dark {
+		t.Background, t.Text, t.Accent = ui.Hex("#141416"), ui.Hex("#f5f5f7"), ui.Oklch(0.66, 0.2, 22)
+	}
+	t.AccentHover, t.AccentPressed, t.Focus = t.Accent.Alpha(.90), t.Accent.Alpha(.78), t.Accent
+	c.SetTheme(&t)
+	ui.Column(c).Fill().Padding(24).Gap(16).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Text(c, "Cloudy Server").FontSize(24).Bold().Grow(1)
+			status := "已停止"
+			if w.online {
+				status = "运行中"
+			}
+			if w.busy {
+				status = "处理中…"
+			}
+			ui.Text(c, status).TextColor(t.TextMuted)
+			if w.pressed(c, "refresh", "刷新", false) {
+				w.perform(nil)
+			}
+		})
+		line(c, func() {
+			for i, name := range []string{"概览", "用户与设备", "备份", "共享音源", "设置"} {
+				if w.pressed(c, fmt.Sprint("nav", i), name, w.page == i) {
+					w.page = i
+					w.confirm = ""
+					w.notice = ""
+					w.code = nil
+					w.invite = cloud.Pairing{}
+				}
+			}
+		})
+		if w.notice != "" {
+			ui.Text(c, w.notice).MaxLines(3).TextColor(t.Text).FontSize(13)
+		}
+		ui.Scroll(c.Key(fmt.Sprint("tab", w.page))).Grow(1).Gap(12).Padding(2, 8, 12, 2).Children(func() {
+			switch w.page {
+			case 0:
+				w.overview(c)
+			case 1:
+				w.people(c)
+			case 2:
+				w.backup(c)
+			case 3:
+				w.share(c)
+			case 4:
+				heading(c, "外观")
+				line(c, func() {
+					for i, label := range []string{"跟随系统", "浅色", "深色"} {
+						if w.pressed(c, label, label, w.theme == i) {
+							w.theme = i
+						}
+					}
+				})
+				heading(c, "数据与诊断")
+				hint(c, w.dir)
+				line(c, func() {
+					w.folder(c, "", "打开数据目录")
+					w.folder(c, "logs", "查看日志")
+				})
+				heading(c, "开机启动")
+				hint(c, "登录 Windows 后使用最近一次成功启动的配置，仅运行后台服务。网页管理将保持关闭。")
+				label := "开启自动启动"
+				if w.autorun {
+					label = "关闭自动启动"
+				}
+				if w.pressed(c, "auto", label, false) {
+					enabled := !w.autorun
+					w.do("开机启动设置已更新", func() error { return setStartup(w.exe, w.dir, enabled) })
+				}
+				hint(c, "Windows 候选版  ·  协议 v1  ·  与安装包一同更新")
+			}
+		})
+		hint(c, "关闭管理窗口后，已启动的服务会继续运行。")
+	})
+}
+func (w *window) folder(c *ui.Context, sub, label string) {
+	if w.pressed(c, "folder"+sub, label, false) {
+		path := filepath.Join(w.dir, sub)
+		if os.MkdirAll(path, 0700) != nil || mygo.Shell.OpenPath(path) != nil {
+			w.notice = "无法打开目录，请检查权限"
+		}
+	}
+}
+func (w *window) overview(c *ui.Context) {
+	if w.online {
+		heading(c, "私人云正在运行")
+		hint(c, fmt.Sprintf("%d 位用户   ·   %d 台设备   ·   %d 份备份", len(w.users), w.status.Devices, w.status.Backups))
+		hint(c, "管理员曲库  "+w.status.Library)
+		line(c, func() {
+			if w.confirmed(c, "stop", "停止服务") {
+				w.do("服务已停止", func() error { return stop(w.dir) })
+			}
+			if w.web && w.pressed(c, "open", "打开网页管理", true) {
+				if mygo.Shell.OpenExternal("http://"+webAddr+"/admin") != nil {
+					w.notice = "无法打开浏览器"
+				}
+			}
+		})
+		if !w.web {
+			hint(c, "如已启用本机网页管理，请访问 http://"+webAddr+"/admin。要更改网络配置，请先停止服务。")
+		}
+		return
+	}
+	heading(c, "在本机启动私人云")
+	hint(c, "首次启动会建立管理员空间。默认仅此电脑可连接，跨设备使用需先配置 HTTPS 反向代理。")
+	hint(c, "数据保存在 "+w.dir)
+	line(c, func() {
+		ui.Text(c, "本机端口")
+		ui.TextInput(c.Key("port"), &w.Port).Width(100).Disabled(w.busy)
+		if w.pressed(c, "daily", "每 24 小时备份", w.Daily) {
+			w.Daily = !w.Daily
+		}
+	})
+	ui.TextInput(c.Key("base"), &w.Base).Placeholder("可选 · 外部 HTTPS 地址").Disabled(w.busy)
+	ui.TextInput(c.Key("pass"), &w.password).Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy)
+	hint(c, "网页管理仅允许本机访问。密码只用于本次运行。")
+	if w.pressed(c, "start", "启动服务", true) {
+		cfg, password := w.settings, w.password
+		w.password = ""
+		w.perform(func() (func(), error) {
+			return func() { w.web = password != "" }, start(w.dir, w.daemon(), cfg, password)
+		})
+	}
+}
+func managed(ok bool, e error) error {
+	if !ok {
+		return errors.New("服务未运行，请刷新")
+	}
+	return e
+}
+func (w *window) people(c *ui.Context) {
+	if !w.online {
+		hint(c, "启动服务后，可邀请用户或为已有用户添加设备。")
+		return
+	}
+	heading(c, "邀请独立用户")
+	ui.Row(c).Gap(8).Children(func() {
+		ui.TextInput(c.Key("name"), &w.name).Grow(1).MinWidth(0).Placeholder("新用户名称").Disabled(w.busy)
+		if w.pressed(c, "add", "创建用户", true) {
+			name := strings.TrimSpace(w.name)
+			if name == "" {
+				w.notice = "请填写用户名称"
+				return
+			}
+			w.perform(func() (func(), error) {
+				_, ok, e := cloud.LocalCreateUser(w.dir, name)
+				return func() { w.name = ""; w.notice = "已创建，请在用户旁选择添加设备并分享邀请" }, managed(ok, e)
+			})
+		}
+	})
+	for _, u := range w.users {
+		ui.Row(c.Key("user" + u.ID)).AlignItems(ui.Center).Gap(8).Children(func() {
+			name := u.Name
+			if u.Admin && u.Name != "管理员" {
+				name += " · 管理员"
+			}
+			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine()
+			if !u.Disabled {
+				if w.pressed(c, "invite"+u.ID, "添加设备", false) {
+					w.pair(u.ID)
+				}
+				if w.pressed(c, "devices"+u.ID, "设备", false) {
+					w.perform(func() (func(), error) {
+						ids, ok, e := cloud.LocalUserDevices(w.dir, u.ID)
+						return func() { w.selected = u.ID; w.devices = ids }, managed(ok, e)
+					})
+				}
+			}
+			label := "禁用"
+			if u.Disabled {
+				label = "恢复"
+			}
+			if !u.Admin && w.confirmed(c, "disable"+u.ID, label) {
+				w.do("用户状态已更新", func() error { return managed(cloud.LocalSetUserDisabled(w.dir, u.ID, !u.Disabled)) })
+			}
+		})
+		if w.selected != u.ID {
+			continue
+		}
+		if w.code != nil {
+			line(c, func() {
+				ui.Image(c, w.code).Size(176, 176)
+				ui.Column(c).Gap(8).Children(func() {
+					ui.Text(c, w.invite.Code).Bold().FontSize(26)
+					hint(c, "单次有效，截止 "+time.Unix(w.invite.Expires, 0).Format("15:04:05"))
+					if w.pressed(c, "copy", "复制邀请链接", true) {
+						mygo.Clipboard.WriteText(w.invite.Link)
+						w.notice = "已复制，请仅分享给本人"
+					}
+				})
+			})
+			hint(c, strings.SplitN(w.invite.Link, "#", 2)[0])
+		} else if len(w.devices) == 0 {
+			hint(c, "尚无授权设备")
+		}
+		for _, id := range w.devices {
+			line(c, func() {
+				ui.Text(c, fmt.Sprintf("设备  %.16s…", id))
+				if w.confirmed(c, "revoke"+id, "撤销授权") {
+					w.do("设备授权已撤销", func() error { return managed(cloud.CallLocalRevoke(w.dir, id)) })
+				}
+			})
+		}
+	}
+}
+func (w *window) pair(id string) {
+	w.perform(func() (func(), error) {
+		p, ok, e := cloud.LocalInviteUser(w.dir, id)
+		if err := managed(ok, e); err != nil {
+			return nil, err
+		}
+		code, e := qr.Encode(p.Link, qr.M)
+		if e != nil {
+			return nil, e
+		}
+		return func() {
+			w.selected = id
+			w.invite = p
+			w.code = ui.NewBitmap(code.Image())
+			time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() {
+				mygo.RunOnMain(func() {
+					if w.invite.Link == p.Link {
+						w.code = nil
+						w.invite = cloud.Pairing{}
+						w.selected = ""
+						w.notice = "邀请已过期，请重新生成"
+						w.win.Invalidate()
+					}
+				})
+			})
+		}, nil
+	})
+}
+func (w *window) backup(c *ui.Context) {
+	heading(c, "服务器备份")
+	hint(c, "备份包含所有用户的数据库。停止服务后可恢复。恢复将替换现有数据，系统会先保存恢复前的副本。")
+	if w.online && w.pressed(c, "backup", "立即备份", true) {
+		w.do("备份已完成", func() error { _, ok, e := cloud.CallLocalBackup(w.dir, 0); return managed(ok, e) })
+	}
+	if len(w.backups) == 0 {
+		hint(c, "还没有备份")
+	}
+	for _, b := range w.backups {
+		line(c, func() {
+			ui.Textf(c, "%s    %.1f MB", b.ModifiedAt.Format("2006-01-02 15:04:05"), float64(b.SizeBytes)/1e6)
+			if w.pressed(c, "verify"+b.Path, "验证", false) {
+				w.perform(func() (func(), error) {
+					info, e := cloud.VerifyBackup(b.Path)
+					return func() {
+						w.preview = info
+						w.notice = fmt.Sprintf("验证通过 · 修订 %d · %d 台设备 · %d 条变更", info.Revision, info.Devices, info.Changes)
+					}, e
+				})
+			}
+			if !w.online && w.preview.Path == b.Path && w.confirmed(c, "restore"+b.Path, "恢复") {
+				w.do("已恢复，启动服务后生效", func() error {
+					if _, ok, e := cloud.CallLocalStatus(w.dir); ok || e != nil {
+						return errors.New("请先停止服务")
+					}
+					_, e := cloud.RestoreServerBackup(w.dir, b.Path, true)
+					return e
+				})
+			}
+		})
+	}
+}

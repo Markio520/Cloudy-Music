@@ -1,0 +1,150 @@
+package serverui
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"golang.org/x/sys/windows/registry"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const webAddr = "127.0.0.1:19764"
+
+type settings struct {
+	Port, Base string
+	Daily      bool
+}
+
+func load(dir string) (settings, error) {
+	cfg := settings{Port: "19763"}
+	b, err := os.ReadFile(filepath.Join(dir, "manager.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	err = json.Unmarshal(b, &cfg)
+	return cfg, err
+}
+
+func (cfg settings) arguments(dir, password string) ([]string, error) {
+	n, e := strconv.Atoi(cfg.Port)
+	if e != nil || n < 1024 || n > 65535 || n == 19764 || strconv.Itoa(n) != cfg.Port {
+		return nil, errors.New("请输入 1024 至 65535 之间的端口，19764 留给网页管理")
+	}
+	args := []string{"-dir", dir, "-listen", "127.0.0.1:" + cfg.Port}
+	if cfg.Base != "" {
+		u, e := url.Parse(cfg.Base)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(cfg.Base, "?#\\ \r\n") {
+			return nil, errors.New("请输入不含账号、参数或片段的 HTTPS 地址")
+		}
+		args = append(args, "-base", strings.TrimRight(cfg.Base, "/"))
+	}
+	if password != "" {
+		if len([]rune(strings.TrimSpace(password))) < 12 || len(password) > 256 || strings.ContainsAny(password, "\r\n") {
+			return nil, errors.New("网页管理密码至少 12 个字符，最多 256 字节")
+		}
+		args = append(args, "-admin-listen", webAddr, "-admin-password-stdin")
+	}
+	if cfg.Daily {
+		args = append(args, "-backup-interval", "24h")
+	}
+	return args, nil
+}
+
+func start(dir, exe string, cfg settings, password string) error {
+	args, err := cfg.arguments(dir, password)
+	if err != nil {
+		return err
+	}
+	if _, ok, err := cloud.CallLocalStatus(dir); ok || err != nil {
+		return errors.New("服务已经运行或控制通道异常，请刷新状态")
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.Stdin = strings.NewReader(password)
+	if err = cmd.Start(); err != nil {
+		return errors.New("无法启动，请检查同目录下的 cloudyd.exe 及运行权限")
+	}
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
+		case <-deadline.C:
+			return errors.New("启动等待超时，请稍后刷新状态")
+		case <-tick.C:
+			if _, ok, e := cloud.CallLocalStatus(dir); ok && e == nil {
+				data, _ := json.Marshal(cfg)
+				dst := filepath.Join(dir, "manager.json")
+				tmp := dst + "." + cloud.ID()
+				defer os.Remove(tmp)
+				if os.WriteFile(tmp, data, 0600) != nil || os.Rename(tmp, dst) != nil {
+					return errors.New("已启动，但无法保存启动设置")
+				}
+				return nil
+			}
+		}
+	}
+}
+func stop(dir string) error {
+	ok, e := cloud.CallLocalShutdown(dir)
+	if e != nil || !ok {
+		return errors.New("未能通知服务停止，请刷新状态")
+	}
+	for range 100 {
+		time.Sleep(100 * time.Millisecond)
+		if _, e := os.Stat(filepath.Join(dir, "control.json")); errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return errors.New("仍在关闭，请稍后刷新")
+}
+
+const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
+const runName = "Cloudy Server"
+
+func startupCommand(exe, dir string) string {
+	return fmt.Sprintf("%s -background -dir %s", syscall.EscapeArg(exe), syscall.EscapeArg(dir))
+}
+func startup(exe, dir string) bool {
+	k, e := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if e != nil {
+		return false
+	}
+	defer k.Close()
+	value, _, _ := k.GetStringValue(runName)
+	return value == startupCommand(exe, dir)
+}
+func setStartup(exe, dir string, enabled bool) error {
+	k, _, e := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if e != nil {
+		return e
+	}
+	defer k.Close()
+	value, _, e := k.GetStringValue(runName)
+	if e != nil && !errors.Is(e, registry.ErrNotExist) {
+		return e
+	}
+	if value != "" && value != startupCommand(exe, dir) {
+		return errors.New("已有其他实例设置开机启动")
+	}
+	if enabled {
+		return k.SetStringValue(runName, startupCommand(exe, dir))
+	}
+	return k.DeleteValue(runName)
+}
