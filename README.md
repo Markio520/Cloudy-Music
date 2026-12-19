@@ -7,13 +7,13 @@
 新安装不带在线音源。可直接添加本机 WAV 或 FLAC 文件。设置中的「音源管理」支持手动添加 HTTP 接口、导入兼容 JSON 或核对签名后安装声明式音源包。每个包默认停用。软件更新、音源包更新和私人云分别控制。
 
 - [用户指南与验收记录](docs/acceptance.md)
-- [开发交接、主线基线与下一步计划](docs/handoff/README.md)
+- [最终产品形态](docs/product-scope.md) · [A～L 开发总计划](docs/ROADMAP.md) · [当前进度与验收记录](docs/progress.md)
 - [私人云、设备配对和备份](docs/private-cloud.md)
 - [音源包格式和签发工具](docs/sourcepack.md)
 - [可信桥接组件分发](docs/bridge-component.md)
 - [迁移旧库副本](docs/migration.md)
 - [签名软件更新](docs/updates.md)
-- [架构与多端计划](docs/architecture.md) · [Android 验证](docs/android.md)
+- [开发交接与测试环境](docs/handoff/README.md) · [Android 验证](docs/android.md)
 - [来源和许可](docs/credits.md) · [适配器审查](docs/adapter-audit.md)
 
 使用 Go 1.27.5，在本仓库根目录执行。内嵌服务默认为关闭，常规构建不内置更新渠道。

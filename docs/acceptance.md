@@ -1,5 +1,7 @@
 # Windows 隔离验收
 
+> 本文保留当时的测试范围和结果。后续部署、适配进展和未验收项见[进度台账](progress.md)。
+
 在客户端仓库根目录打开 PowerShell。需要已下载本项目和 cloudy-dev 模块依赖的 Go、Node.js，以及包含旧版 cloudy-dev 0.3.0 源码的本地 mcp 目录。路径按本机位置填写。
 
 ```powershell
