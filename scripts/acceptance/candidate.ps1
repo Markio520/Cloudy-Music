@@ -1,22 +1,51 @@
 #requires -Version 7.3
 # Verify NSIS payload without executing the installer against the user's profile.
-param([Parameter(Mandatory)][string]$SevenZip,[string]$Candidate='build/windows-candidate')
+param([Parameter(Mandatory)][string]$SevenZip,[string]$Candidate='build/windows-candidate',[switch]$InventoryOnly)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Set-Location "$PSScriptRoot/../.."
 $root=(Resolve-Path -LiteralPath $Candidate).Path
 $work=New-Item -ItemType Directory "build/验收 隔离 $([guid]::NewGuid())"
-$expected=0
-foreach($line in Get-Content "$root/SHA256SUMS.txt"){
-    if($line -notmatch '^([a-fA-F0-9]{64})  (.+)$'){throw 'malformed checksum'}
-    if((Get-FileHash -LiteralPath (Join-Path $root $Matches[2])).Hash -ne $Matches[1]){throw 'checksum mismatch'}
-    $expected++
+$files=@('Cloudy Server.exe','cloudyd.exe','cloudyd-ctl.exe','LICENSE','README.txt','SHA256SUMS.txt')
+$player=@('Cloudy Music.exe') + @(Get-Content "$PSScriptRoot/../signedupdate/resources.txt") + @($files | ForEach-Object {"Server/$_"})
+$payload=@($player | ForEach-Object {"Player/$_"}) + @($files | ForEach-Object {"Server/$_"}) +
+    @('Server/Cloudy-Server.exe','Server/Cloudy-Server-Windows.zip','Installer/Cloudy-Music-Setup.exe','Portable/Cloudy-Music-Portable.zip')
+function Assert-FileInventory([string[]]$Required, [string[]]$Actual, [string]$Label) {
+    if ($Required.Count -ne $Actual.Count -or (Compare-Object -ReferenceObject $Required -DifferenceObject $Actual -CaseSensitive)) {
+        throw "Unexpected, duplicate or missing files in $Label"
+    }
 }
-if($expected -eq 0){throw 'empty checksum file'}
-"Verified $expected SHA256 entries"
+function Get-RelativeInventory([string]$Base) {
+    Get-ChildItem -LiteralPath $Base -File -Recurse -Force | ForEach-Object {
+        [IO.Path]::GetRelativePath($Base,$_.FullName).Replace('\','/')
+    }
+}
+function Assert-ZipInventory([string]$Path, [string[]]$Required) {
+    $zip=[IO.Compression.ZipFile]::OpenRead($Path)
+    try { Assert-FileInventory $Required @($zip.Entries | ForEach-Object {$_.FullName}) 'ZIP' }
+    finally { $zip.Dispose() }
+}
+$actual=foreach($dir in 'Server','Player','Portable','Installer'){
+    Get-RelativeInventory "$root/$dir" | ForEach-Object {"$dir/$_"}
+}
+Assert-FileInventory $payload $actual 'candidate'
+$listed=foreach($line in Get-Content "$root/SHA256SUMS.txt"){
+    if($line -notmatch '^([a-fA-F0-9]{64})  (.+)$'){throw 'malformed checksum'}
+    $path=$Matches[2].Replace('\','/')
+    if($path -cnotin $payload){throw 'unknown checksum entry'}
+    if((Get-FileHash -LiteralPath (Join-Path $root $path)).Hash -ne $Matches[1]){throw 'checksum mismatch'}
+    $path
+}
+Assert-FileInventory $payload $listed 'checksum manifest'
+"Verified $($listed.Count) SHA256 entries"
+Assert-ZipInventory "$root/Portable/Cloudy-Music-Portable.zip" $player
+Assert-ZipInventory "$root/Server/Cloudy-Server-Windows.zip" $files
 Expand-Archive -LiteralPath "$root/Portable/Cloudy-Music-Portable.zip" -DestinationPath "$work/便携"
 Expand-Archive -LiteralPath "$root/Server/Cloudy-Server-Windows.zip" -DestinationPath "$work/独立服务"
 & $SevenZip x "$root/Installer/Cloudy-Music-Setup.exe" "-o$work/安装内容" -y | Out-Null
+$nsisExtras=@('$PLUGINSDIR/modern-wizard.bmp','$PLUGINSDIR/nsDialogs.dll','$PLUGINSDIR/nsExec.dll','$PLUGINSDIR/System.dll')
+Assert-FileInventory ($player+$nsisExtras) @(Get-RelativeInventory "$work/安装内容") 'NSIS'
+Assert-FileInventory $player @(Get-RelativeInventory "$work/便携") 'portable'
 foreach($file in Get-ChildItem "$root/Player" -Recurse -File){
     $rel=[IO.Path]::GetRelativePath("$root/Player",$file.FullName)
     $hash=(Get-FileHash $file.FullName).Hash
@@ -24,12 +53,14 @@ foreach($file in Get-ChildItem "$root/Player" -Recurse -File){
         if((Get-FileHash -LiteralPath "$work/$folder/$rel").Hash -ne $hash){throw "different payload $rel"}
     }
 }
-$files=@('Cloudy Server.exe','cloudyd.exe','cloudyd-ctl.exe','LICENSE','README.txt','SHA256SUMS.txt')
-if(Compare-Object $files @(Get-ChildItem "$work/独立服务" -Force -Name)){throw 'Unexpected standalone files'}
+Assert-FileInventory $files @(Get-RelativeInventory "$work/独立服务") 'standalone'
+if((Get-FileHash "$root/Server/Cloudy-Server.exe").Hash -ne (Get-FileHash "$root/Player/Server/Cloudy Server.exe").Hash){throw 'Standalone alias differs'}
 foreach($file in $files){
-    if((Get-FileHash "$work/独立服务/$file").Hash -ne (Get-FileHash "$root/Player/Server/$file").Hash){throw 'Standalone file differs'}
+    $bundledHash=(Get-FileHash "$root/Player/Server/$file").Hash
+    if((Get-FileHash "$work/独立服务/$file").Hash -ne $bundledHash -or (Get-FileHash "$root/Server/$file").Hash -ne $bundledHash){throw 'Standalone file differs'}
 }
 "NSIS, portable and standalone contents agree"
+if($InventoryOnly){return}
 $env:CLOUDY_TEST_BUNDLED_SERVER="$work/便携/Server"
 go test ./internal/app -run '^TestInstalledServerExport$' -count=1 -v -timeout 2m
 $env:CLOUDYD_EXE="$work/独立服务/cloudyd.exe"
