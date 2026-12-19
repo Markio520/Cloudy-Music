@@ -106,7 +106,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.say("cloud", c.noticeOut)
 					a.playlistImport.syncNotice = c.noticeOut
 				}
-				a.syncCloudExtras(false)
+				if !firstBind || s.restore == nil || s.restore.dir == "" {
+					a.syncCloudExtras(false)
+				}
 				if firstBind {
 					a.completeCloudBind()
 				}

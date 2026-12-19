@@ -1,0 +1,217 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+)
+
+// Choices are ephemeral until the library worker commits its single cursor
+// for both favorites and playlists. A declined preview changes no settings.
+type firstRestore struct {
+	library                                              string
+	extra                                                extrasSyncResult
+	profile                                              *cloud.Profile
+	extraFailed, profileFailed                           bool
+	history, progress, queue, offset, preferences, packs bool
+	dir                                                  string
+}
+
+// Reads only. Never pass local changes or opt-in payloads in a preview.
+func firstRestorePreview(ctx context.Context, d cloud.Device) (*firstRestore, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	r := &firstRestore{library: d.Library}
+	extra, err := exchangeCloudExtras(ctx, d, 0, nil)
+	if errors.Is(err, cloud.ErrUnauthorized) {
+		return nil, err
+	}
+	r.extra, r.extraFailed = extra, err != nil
+	profile, err := d.LoadProfile(ctx)
+	switch {
+	case errors.Is(err, cloud.ErrUnauthorized):
+		return nil, err
+	case err == nil:
+		r.profile = &profile
+	case !errors.Is(err, cloud.ErrProfileUnsupported):
+		r.profileFailed = true
+	}
+	return r, nil
+}
+
+func (a *app) firstRestoreRows(k *settingsKit, dir string) {
+	s := &a.privateCloud
+	r := s.restore
+	if s.lastError != "" {
+		k.rowOf(settingRow{label: "绑定提示", warn: true, desc: s.lastError}, func() {})
+	}
+	k.row("首次绑定预览", "只读取云端内容，重新预览会清除未确认的选择", func() {
+		if k.button("restore-refresh", "重新预览", nil, s.busy || s.revoked, false).Clicked() {
+			a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+				summary, err := previewCloudCtx(ctx, n.device)
+				if err != nil {
+					return err
+				}
+				n.summary = summary
+				n.restore, err = firstRestorePreview(ctx, n.device)
+				return err
+			})
+		}
+	})
+	if r == nil {
+		if s.summary == "" && !s.busy && !s.revoked {
+			k.rowOf(settingRow{label: "无法读取云端内容", desc: "请确认连接后重新预览，本机内容尚未上传", warn: true}, func() {})
+		}
+		return
+	}
+	k.rowOf(settingRow{label: "收藏与歌单一起合并", desc: "先备份再双向同步，保留本地修改。删除冲突可从副本恢复。", warn: true}, func() {})
+	if a.settings.autoSyncChoice() == "off" {
+		k.stateRow("自动同步", "保持关闭，仅执行这次合并", func() {})
+	} else {
+		k.stateRow("自动同步", "确认后开启收藏和歌单同步", func() {})
+	}
+	choose := func(key, label, desc string, enabled bool, value *bool) {
+		k.stateRow(label, desc, func() {
+			if enabled {
+				settingSwitch(k.context().Key("restore-"+key), value).Label(label + "开关").Disabled(s.busy).Changed()
+			}
+		})
+	}
+	if r.extraFailed {
+		k.rowOf(settingRow{label: "播放数据读取失败", desc: "可重新预览，或跳过播放数据继续绑定", warn: true}, func() {})
+	} else if !r.extra.Supported {
+		k.stateRow("播放数据", "当前服务器不支持", func() {})
+	} else {
+		e := r.extra
+		var history, queue, offset int
+		if e.History != nil {
+			history = len(e.History.Songs)
+		}
+		if e.Queue != nil {
+			queue = len(e.Queue.Songs)
+		}
+		if e.LyricOffset != nil {
+			offset = len(e.LyricOffset.Offsets)
+		}
+		progress := "无记录"
+		if e.Progress != nil {
+			progress = clock(time.Duration(e.Progress.PositionMS)*time.Millisecond) + " · 续播前确认"
+		}
+		choose("history", "恢复并同步历史", fmt.Sprintf("%d 首 · 合并去重", history), history > 0, &r.history)
+		choose("progress", "恢复并同步进度", progress, e.Progress != nil, &r.progress)
+		choose("queue", "恢复并同步队列", fmt.Sprintf("%d 首 · 空闲时替换", queue), queue > 0, &r.queue)
+		choose("offset", "恢复并同步歌词偏移", fmt.Sprintf("%d 项 · 同曲用云端值", offset), offset > 0, &r.offset)
+	}
+	if r.profileFailed {
+		k.rowOf(settingRow{label: "个人配置读取失败", desc: "可重新预览，或在绑定后单独恢复", warn: true}, func() {})
+	} else if p := r.profile; p != nil {
+		pref := "无备份"
+		if p.Preferences != nil {
+			pref = "备份后替换本机对应项"
+		}
+		choose("preferences", "恢复外观和歌词", pref, p.Preferences != nil, &r.preferences)
+		matched := matchingProfilePacks(p, a.sources.packs.entries)
+		choose("packs", "恢复签名包配置", fmt.Sprintf("本机匹配 %d / %d · 缺少的逐包确认", matched, len(p.Sources)), len(p.Sources) > 0, &r.packs)
+	} else {
+		k.stateRow("个人配置", "当前服务器不支持", func() {})
+	}
+	k.row("确认绑定", "仅同步所选播放数据，不传音频和脚本。未选择的播放项目保持本地使用", func() {
+		if k.button("restore-cancel", "取消恢复", nil, s.busy, false).Clicked() {
+			s.restore = nil
+			return
+		}
+		blocked := s.busy || s.revoked || s.summary == "" || r.packs && (a.sources.saving || a.sources.loading || a.sources.invalid || a.sources.packs.invalid)
+		bind := func() { r.dir = dir; a.startLibrarySync(dir, s.libraryMismatch) }
+		if s.libraryMismatch {
+			k.confirm("restore-switch", "备份并切换库", blocked, bind)
+		} else if k.button("restore-bind", "先备份并确认绑定", nil, blocked, false).Clicked() {
+			bind()
+		}
+	})
+}
+
+func matchingProfilePacks(p *cloud.Profile, entries []sourcepack.Entry) int {
+	count := 0
+	for _, src := range p.Sources {
+		for _, e := range entries {
+			if e.ID == src.ID && e.Fingerprint == src.Fingerprint {
+				count++
+				break
+			}
+		}
+	}
+	return count
+}
+
+// History is already in the SQLite snapshot. Queue and lyric preferences
+// need a separate device-local copy; these bytes never enter a cloud payload.
+func (a *app) beforeFirstRestore() ([]byte, error) {
+	r := a.privateCloud.restore
+	if r == nil || r.dir == "" || !r.queue && !r.offset {
+		return nil, nil
+	}
+	data := map[string]any{}
+	if r.queue {
+		if q, ok := a.pl.Session(); ok {
+			q.Queue = persistentTracks(q.Queue)
+			data["session"] = q
+		}
+	}
+	if r.offset {
+		data["shift"] = a.settings.LyricShift
+		data["offsets"] = a.settings.CloudLyricOffsets
+	}
+	return json.Marshal(data)
+}
+
+func (a *app) applyFirstRestore() {
+	s := &a.privateCloud
+	r := s.restore
+	s.restore = nil
+	if r == nil || r.dir == "" || r.library != s.device.Library {
+		return
+	}
+	a.settings.CloudSyncHistory, a.settings.CloudSyncProgress = r.history, r.progress
+	a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset = r.queue, r.offset
+	if err := a.settings.save(); err != nil {
+		a.settings.CloudSyncHistory, a.settings.CloudSyncProgress = false, false
+		a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset = false, false
+		s.lastError = "绑定已完成，未能保存同步范围。请检查写入权限并重新选择"
+		return
+	}
+	if r.history || r.progress || r.queue || r.offset {
+		s.extrasAfter = r.extra.After
+		a.applyCloudExtrasResult(r.extra)
+	}
+	if r.preferences || r.packs {
+		s.profile = r.profile
+	}
+	if r.preferences && r.profile != nil {
+		if err := restorePreferences(&a.settings, r.dir, r.profile.Preferences); err != nil {
+			a.say("cloud", "外观未恢复，可在换机恢复中重试")
+		} else {
+			a.changed()
+		}
+	}
+	if r.packs && r.profile != nil {
+		if matchingProfilePacks(r.profile, a.sources.packs.entries) > 0 {
+			layout := profileLayout(r.profile)
+			a.changePack(func(store sourcepack.Store) error { return store.RestoreLayout(layout) }, "已恢复音源顺序和停用状态，缺失的包需逐个确认")
+		} else {
+			a.say("cloud", "请在换机恢复中核对并补齐缺少的签名包")
+		}
+	}
+}
+
+func backupFirstRestore(dir string, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	return writeFileAtomic(filepath.Join(dir, "backups", "before-device-"+cloud.ID()+".json"), data, 0600)
+}

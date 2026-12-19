@@ -30,6 +30,7 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	restore                      *firstRestore
 	account                      accountForm
 	own                          ownDeviceState
 	profile                      *cloud.Profile
@@ -182,6 +183,10 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 	s.identity = next.identity
 	s.own = next.own
 	s.profile = next.profile
+	s.restore = next.restore
+	if !s.pendingBind || s.restore != nil && s.restore.library != s.device.Library {
+		s.restore = nil
+	}
 	if switched {
 		s.profile = nil
 		s.account = accountForm{}
@@ -448,6 +453,9 @@ func (a *app) loadCloudDevice(dir string) {
 		n.pendingBind = !confirmed
 		if !n.revoked {
 			n.summary, err = previewCloudCtx(ctx, d)
+			if n.pendingBind && err == nil {
+				n.restore, err = firstRestorePreview(ctx, d)
+			}
 			n.revoked = errors.Is(err, cloud.ErrUnauthorized)
 			if err == nil {
 				n.identity, _ = d.Identity(ctx)
@@ -735,78 +743,78 @@ func (a *app) cloudSettings(k *settingsKit) {
 			if s.summary != "" {
 				k.stateRow("云端内容", s.summary, func() {})
 			}
-			lastText := "尚未同步"
-			if !s.lastSuccess.IsZero() {
-				lastText = s.lastSuccess.Format("2006-01-02 15:04:05")
-			}
-			k.stateRow("上次成功", lastText, func() {})
-			k.stateRow("待提交更改", fmt.Sprintf("%d 项", s.pendingOps), func() {})
-			if s.lastError != "" {
-				k.rowOf(settingRow{label: "同步提示", desc: s.lastError, warn: true, keep: true}, func() {
-					if k.button("retry-sync", "重试", nil, s.busy, false).Clicked() {
-						a.startLibrarySync(dir, false)
-					}
-				})
-			}
-			k.row("自动同步", "首次配对并确认绑定后默认开启；可手动关闭，关闭后不会自动重新开启", func() {
-				k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
-					a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
-					if !a.settings.CloudAutoSync {
-						s.stopAutoTimers()
-					} else {
-						a.scheduleAutoSyncPoll()
-					}
-				})
-			})
-			button("packages", "私人音源包", "仅下载你选择的包。搜索和播放由本机直连音源", "获取列表", func() {
-				run(func(ctx context.Context, n *privateCloudState) error {
-					err := a.listCloudPackages(ctx, n)
-					if err == nil && len(n.packageInfos) == 0 && len(n.packages) == 0 {
-						a.post(func() { a.say("cloud", "服务器没有可用音源包") })
-					}
-					return err
-				})
-			})
-			if len(s.packageInfos) > 0 {
-				for _, info := range s.packageInfos {
-					info := info
-					k.row(info.ID+" · v"+info.Version, packageInfoDesc(info), func() {
-						if k.button("download-"+info.ID, "查看并安装…", nil, s.busy, false).Clicked() {
-							a.downloadCloudPackage(info.ID)
+			if s.pendingBind {
+				a.firstRestoreRows(k, dir)
+			} else {
+				lastText := "尚未同步"
+				if !s.lastSuccess.IsZero() {
+					lastText = s.lastSuccess.Format("2006-01-02 15:04:05")
+				}
+				k.stateRow("上次成功", lastText, func() {})
+				k.stateRow("待提交更改", fmt.Sprintf("%d 项", s.pendingOps), func() {})
+				if s.lastError != "" {
+					k.rowOf(settingRow{label: "同步提示", desc: s.lastError, warn: true, keep: true}, func() {
+						if k.button("retry-sync", "重试", nil, s.busy, false).Clicked() {
+							a.startLibrarySync(dir, false)
 						}
 					})
 				}
-			} else {
-				for _, id := range s.packages {
-					id := id
-					button("download-"+id, id, "下载并预览来源、权限和指纹", "查看音源包…", func() {
-						a.downloadCloudPackage(id)
+				k.row("自动同步", "首次配对并确认绑定后默认开启；可手动关闭，关闭后不会自动重新开启", func() {
+					k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
+						a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
+						if !a.settings.CloudAutoSync {
+							s.stopAutoTimers()
+						} else {
+							a.scheduleAutoSyncPoll()
+						}
+					})
+				})
+				button("packages", "私人音源包", "仅下载你选择的包。搜索和播放由本机直连音源", "获取列表", func() {
+					run(func(ctx context.Context, n *privateCloudState) error {
+						err := a.listCloudPackages(ctx, n)
+						if err == nil && len(n.packageInfos) == 0 && len(n.packages) == 0 {
+							a.post(func() { a.say("cloud", "服务器没有可用音源包") })
+						}
+						return err
+					})
+				})
+				if len(s.packageInfos) > 0 {
+					for _, info := range s.packageInfos {
+						info := info
+						k.row(info.ID+" · v"+info.Version, packageInfoDesc(info), func() {
+							if k.button("download-"+info.ID, "查看并安装…", nil, s.busy, false).Clicked() {
+								a.downloadCloudPackage(info.ID)
+							}
+						})
+					}
+				} else {
+					for _, id := range s.packages {
+						id := id
+						button("download-"+id, id, "下载并预览来源、权限和指纹", "查看音源包…", func() {
+							a.downloadCloudPackage(id)
+						})
+					}
+				}
+				button("preview", "云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
+					run(func(ctx context.Context, n *privateCloudState) error {
+						summary, err := previewCloudCtx(ctx, n.device)
+						n.summary = summary
+						if err == nil {
+							n.identity, _ = n.device.Identity(ctx)
+						}
+						return err
+					})
+				})
+				button("sync", "合并收藏和歌单", "先备份，再同步音乐库元数据。音频文件不上传", "立即同步", func() {
+					a.startLibrarySync(dir, false)
+				})
+				if s.libraryMismatch {
+					k.row("切换云端库", "本地已绑定另一云端库；先备份当前库，再绑定当前服务器", func() {
+						k.confirm("switch-cloud-lib", "备份并切换库", s.busy, func() {
+							a.startLibrarySync(dir, true)
+						})
 					})
 				}
-			}
-			button("preview", "云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
-				run(func(ctx context.Context, n *privateCloudState) error {
-					summary, err := previewCloudCtx(ctx, n.device)
-					n.summary = summary
-					if err == nil {
-						n.identity, _ = n.device.Identity(ctx)
-					}
-					return err
-				})
-			})
-			syncLabel, syncAction := "合并收藏和歌单", "立即同步"
-			if s.pendingBind {
-				syncLabel, syncAction = "首次绑定预览", "先备份并确认绑定"
-			}
-			button("sync", syncLabel, "先备份，再同步音乐库元数据。音频文件不上传", syncAction, func() {
-				a.startLibrarySync(dir, false)
-			})
-			if s.libraryMismatch {
-				k.row("切换云端库", "本地已绑定另一云端库；先备份当前库，再绑定当前服务器", func() {
-					k.confirm("switch-cloud-lib", "备份并切换库", s.busy, func() {
-						a.startLibrarySync(dir, true)
-					})
-				})
 			}
 			button("disconnect", "仅断开本机", "仅移除本机凭据，若要同时撤销授权，请在「我的设备」退出登录", "断开", func() {
 				s.cancelPending()
@@ -838,8 +846,6 @@ func (a *app) cloudSettings(k *settingsKit) {
 
 		if s.canUpload() {
 			a.profileSettings(k, dir)
-		}
-		if s.device.Token != "" {
 			k.group("可选同步范围", func() {
 				k.row("同步播放历史", "默认关闭；仅传曲目标识，不传本地路径", func() {
 					k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, func() {
@@ -878,6 +884,11 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 	if a.library.commands == nil || s.device.Token == "" || s.busy {
 		return
 	}
+	data, err := a.beforeFirstRestore()
+	if err != nil {
+		a.say("cloud", "无法备份播放设置，已取消绑定")
+		return
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -892,6 +903,9 @@ func (a *app) startLibrarySync(dir string, switchLib bool) {
 	}
 	go func() {
 		_, err := backupLibrary(dir)
+		if err == nil {
+			err = backupFirstRestore(dir, data)
+		}
 		a.cloudPost(func() {
 			if !s.owns(dev, gen) {
 				cancel()
@@ -941,8 +955,9 @@ func (a *app) rememberBoundLibrary(libID string) {
 // completeCloudBind runs after a successful first bind (or library switch)
 // has been committed. Favorites and playlist auto sync turns on by default
 // only when the listener never made a choice; an explicit off is kept. The
-// four optional extras stay off: binding never turns them on.
+// four optional extras need an explicit selection in the restore preview.
 func (a *app) completeCloudBind() {
+	a.applyFirstRestore()
 	a.settings.normalizeAutoSync()
 	if a.settings.autoSyncChoice() == "" {
 		a.settings.setAutoSyncChoice(true)
@@ -1663,9 +1678,17 @@ func (s *privateCloudState) acceptDevice(ctx context.Context, dir string, d clou
 	if errors.Is(err, cloud.ErrUnauthorized) {
 		return err
 	}
+	var restore *firstRestore
+	if err == nil {
+		restore, err = firstRestorePreview(ctx, d)
+		if errors.Is(err, cloud.ErrUnauthorized) {
+			return err
+		}
+	}
 	if err := saveProtectedDevice(dir, d); err != nil {
 		return err
 	}
+	s.restore = restore
 	s.device = d
 	s.identity, _ = d.Identity(ctx)
 	s.pendingBind = true
