@@ -281,6 +281,8 @@ func TestVolumePopoverFrames(t *testing.T) {
 		tr := model.Track{ID: 7, Name: "春日影", Artists: []model.Artist{{Name: "MyGO!!!!!"}}, Duration: 199000}
 		a.pl.Cue([]model.Track{tr})
 		a.volume = 0.63
+		a.pl.SetVolume(a.volume)
+		a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 		tt := ui.NewTester(a.view, 1000, 600)
 		tt.SetDark(dark)
 		tt.Frame()
@@ -288,7 +290,9 @@ func TestVolumePopoverFrames(t *testing.T) {
 		if !ok {
 			t.Fatal("no volume button")
 		}
-		tt.Click("音量")
+		// Hover opens the popover. Clicking the speaker toggles mute.
+		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
 		if !a.volumeOpen || !tt.HasText("63%") {
@@ -304,9 +308,27 @@ func TestVolumePopoverFrames(t *testing.T) {
 		if dark {
 			name = "volume-dark.png"
 		}
-		f, _ := os.Create(filepath.Join(dir, name))
-		png.Encode(f, out)
-		f.Close()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = png.Encode(f, out); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err = f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"0%", "63%"} {
+			tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+			tt.Frame()
+			if !a.volumeOpen || !tt.HasText(want) {
+				t.Fatalf("speaker click expected %s, got %v", want, tt.Texts())
+			}
+		}
+		if a.volumeSave != nil {
+			a.volumeSave.Stop()
+		}
 	}
 }
 
