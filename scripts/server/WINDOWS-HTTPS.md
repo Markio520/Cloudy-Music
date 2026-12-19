@@ -40,3 +40,20 @@ D 使用 TLS 1.2 及以上、带 Content-Length 的 POST 和流式响应。Caddy
 3. 两台物理机分别用正式公钥构建完成首次配对、确认绑定、收藏增删、歌单导入和自动拉取。签名包初装停用，桥接验签下载后单独确认启动。断网验证本机媒体、恢复补传、撤权停止重试、重配保留编辑。核对同步不携带音频和私人路径。
 4. 同一采样时刻按进程实例记录 PID、工作集、PrivateUsage 和缺样，纳入代理全部子进程、控制工具、后台服务、隧道和新增管理进程。独立求和取峰值，检查短时同步、分发、备份和重启。缺证据、超限、慢链路失败或信任异常时保持关闭。
 5. 验证快照恢复、授权名单和旧版回退后再决定正式切换。回退时先停入口和写入，恢复原程序与网关配置，必要时按审批恢复数据，恢复 DNS 原值并等缓存到期。待证书、资源、数据与撤权记录全部符合预期后再开入口。
+
+## 独立 Tunnel 直连模式
+
+同机连接器可将业务主机转给 http://127.0.0.1:19763，cloudyd 启动参数增加 `-tunnel`，`-base` 使用对应 HTTPS 根地址。保留外部 Host，禁用缓存、挑战页及 URL 重写，确保 POST 通过时有固定 Content-Length。连接器到回环的 HTTP 仅用于同一台主机，外部 HTTPS 在边缘终止。无需再运行独立反代。不要发布控制、管理、指标端口。未加该开关时仍需原有网关。
+
+Windows 内存受限环境本轮采用 Go 1.27.5 amd64 的 [GOFIPS140=certified](https://go.dev/doc/security/fips140) 构建，仅对服务端构建和对应测试设置。该选项会改变密码模块和默认运行模式。更换工具链时记录实际模块版本并复测签名兼容性和两项内存峰值。以下命令从仓库根目录在单独的 PowerShell 会话运行。
+
+```powershell
+$env:GOFIPS140 = 'certified'
+go test ./internal/privatecloud ./internal/bridgecomponent ./internal/sourcepack ./cmd/cloudyd ./cmd/cloudyd-ctl
+if ($LASTEXITCODE) { throw 'tests failed' }
+go build -trimpath -ldflags="-s -w" -o ./build/cloudyd-tunnel.exe ./cmd/cloudyd
+if ($LASTEXITCODE) { throw 'build failed' }
+go version -m ./build/cloudyd-tunnel.exe
+```
+
+正式切换前通过实际隧道复验路由、设备配对、同步、签名分发和备份并发。若回退到旧版，先关闭路由并停止新进程，恢复旧网关和原服务参数，严禁将旧服务直接暴露给连接器。

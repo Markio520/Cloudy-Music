@@ -91,6 +91,7 @@ func main() {
 	tryFastLocalBackup()
 	dir := flag.String("dir", "", "专用数据目录")
 	addr := flag.String("listen", "127.0.0.1:19763", "回环监听地址")
+	tunnel := flag.Bool("tunnel", false, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
 	base := flag.String("base", "", "外部 HTTPS 地址")
 	invite := flag.Bool("invite", false, "生成五分钟有效的单次配对链接并写入数据目录")
 	backup := flag.Bool("backup", false, "备份服务器数据后退出")
@@ -228,6 +229,7 @@ func main() {
 		Dir:                *dir,
 		Addr:               *addr,
 		Base:               *base,
+		Tunnel:             *tunnel,
 		BackupKeep:         *backupKeep,
 		BackupInterval:     *backupInterval,
 		AdminAddr:          *adminListen,

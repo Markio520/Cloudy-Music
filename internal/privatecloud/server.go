@@ -28,6 +28,7 @@ type Options struct {
 	Dir               string
 	Addr              string
 	Base              string
+	Tunnel            bool
 	BackupKeep        int
 	BackupInterval    time.Duration
 	AdminAddr         string
@@ -99,6 +100,14 @@ func StartWithOptions(opts Options) (*Server, error) {
 	host, _, err := net.SplitHostPort(opts.Addr)
 	if err != nil || host != "127.0.0.1" {
 		return nil, errors.New("仅允许监听 127.0.0.1")
+	}
+	var gatewayHost string
+	if opts.Tunnel {
+		var err error
+		gatewayHost, err = tunnelHost(opts.Base)
+		if err != nil {
+			return nil, err
+		}
 	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
@@ -185,7 +194,11 @@ func StartWithOptions(opts Options) (*Server, error) {
 		}
 		s.control = lc
 	}
-	s.http = &http.Server{Handler: s, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	var handler http.Handler = s
+	if opts.Tunnel {
+		handler = tunnelGateway(gatewayHost, s)
+	}
+	s.http = &http.Server{Handler: handler, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	go s.http.Serve(ln)
 	if opts.BackupInterval > 0 {
 		go s.backupLoop(opts.BackupInterval)
