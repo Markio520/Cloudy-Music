@@ -24,6 +24,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
 var autoSyncPollInterval = 30 * time.Second
@@ -39,6 +40,10 @@ type privateCloudState struct {
 	code     *qr.Code
 	devices  []string
 	packages []string
+	// packageInfos is the metadata list from newer servers; packagesLegacy
+	// marks the fallback to bare IDs from an older server.
+	packageInfos   []cloud.PackageInfo
+	packagesLegacy bool
 	summary  string
 	busy     bool
 
@@ -586,40 +591,29 @@ func (a *app) cloudSettings(k *settingsKit) {
 			})
 			button("packages", "私人音源包", "仅下载你选择的包。搜索和播放由本机直连音源", "获取列表", func() {
 				run(func(ctx context.Context, n *privateCloudState) error {
-					ids, err := n.device.Packages(ctx)
-					n.packages = ids
-					if err == nil && len(ids) == 0 {
+					err := a.listCloudPackages(ctx, n)
+					if err == nil && len(n.packageInfos) == 0 && len(n.packages) == 0 {
 						a.post(func() { a.say("cloud", "服务器没有可用音源包") })
 					}
 					return err
 				})
 			})
-			for _, id := range s.packages {
-				button("download-"+id, id, "下载并预览来源、权限和指纹", "查看音源包…", func() {
-					if a.sources.loading || a.sources.saving || a.sources.invalid || a.sources.packs.invalid {
-						a.say("cloud", "请先检查音源管理")
-						return
-					}
-					device := s.device
-					s.busy = true
-					gen := s.gen
-					go func() {
-						p, err := device.Package(context.Background(), id)
-						a.post(func() {
-							if gen != a.privateCloud.gen {
-								return
-							}
-							s.busy = false
-							if err != nil || manualConflict(a.sources.config, p.Source) || a.sources.packs.conflict(p.Source, p.ID) {
-								a.say("cloud", "包校验失败或音源冲突")
-								return
-							}
-							if a.settingsView.open && a.settingsView.tab == settingsHome && !a.sources.open && !a.sources.saving {
-								a.sources.openPack("install", p)
-							}
-						})
-					}()
-				})
+			if len(s.packageInfos) > 0 {
+				for _, info := range s.packageInfos {
+					info := info
+					k.row(info.ID+" · v"+info.Version, packageInfoDesc(info), func() {
+						if k.button("download-"+info.ID, "查看并安装…", nil, s.busy, false).Clicked() {
+							a.downloadCloudPackage(info.ID)
+						}
+					})
+				}
+			} else {
+				for _, id := range s.packages {
+					id := id
+					button("download-"+id, id, "下载并预览来源、权限和指纹", "查看音源包…", func() {
+						a.downloadCloudPackage(id)
+					})
+				}
 			}
 			button("preview", "云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
 				run(func(ctx context.Context, n *privateCloudState) error {
@@ -813,6 +807,81 @@ func (a *app) cloudDataDir() (string, error) {
 		return a.privateCloud.dataDirOverride, nil
 	}
 	return mygo.App.Path(mygo.PathUserData)
+}
+
+// listCloudPackages reads package metadata when the server supports it and
+// falls back to the bare ID list of an older server.
+func (a *app) listCloudPackages(ctx context.Context, n *privateCloudState) error {
+	infos, err := n.device.PackageInfos(ctx)
+	if errors.Is(err, cloud.ErrUnsupported) {
+		ids, legacyErr := n.device.Packages(ctx)
+		n.packageInfos = nil
+		n.packages = ids
+		n.packagesLegacy = true
+		return legacyErr
+	}
+	if err != nil {
+		return err
+	}
+	n.packageInfos = infos
+	n.packages = nil
+	n.packagesLegacy = false
+	return nil
+}
+
+// downloadCloudPackage fetches one signed package and opens the existing
+// preview/install dialog; permissions are still confirmed there.
+func (a *app) downloadCloudPackage(id string) {
+	s := &a.privateCloud
+	if a.sources.loading || a.sources.saving || a.sources.invalid || a.sources.packs.invalid {
+		a.say("cloud", "请先检查音源管理")
+		return
+	}
+	device := s.device
+	s.busy = true
+	gen := s.gen
+	go func() {
+		p, err := device.Package(context.Background(), id)
+		a.post(func() {
+			if gen != a.privateCloud.gen {
+				return
+			}
+			s.busy = false
+			if err != nil || manualConflict(a.sources.config, p.Source) || a.sources.packs.conflict(p.Source, p.ID) {
+				a.say("cloud", "包校验失败或音源冲突")
+				return
+			}
+			if a.settingsView.open && a.settingsView.tab == settingsHome && !a.sources.open && !a.sources.saving {
+				a.sources.openPack("install", p)
+			}
+		})
+	}()
+}
+
+// packageInfoDesc summarizes a package's declared sources, permissions,
+// codecs and signer fingerprint for the list row.
+func packageInfoDesc(info cloud.PackageInfo) string {
+	var parts []string
+	for _, src := range info.Sources {
+		line := src.Origin
+		var perms []string
+		for _, op := range src.Permissions {
+			name := sourcepack.PermissionName(op)
+			if name == "" {
+				name = op
+			}
+			perms = append(perms, name)
+		}
+		if len(perms) > 0 {
+			line += " · " + strings.Join(perms, "、")
+		}
+		if len(src.Codecs) > 0 {
+			line += " · " + strings.Join(src.Codecs, "/")
+		}
+		parts = append(parts, line)
+	}
+	parts = append(parts, "指纹 "+shortHash(info.Fingerprint))
+	return strings.Join(parts, "；")
 }
 
 // autoSyncDebounce batches quick successive edits into one automatic sync.

@@ -438,6 +438,12 @@ type settings struct {
 	BridgeAutoPrompt bool   `json:"bridgeAutoPrompt,omitempty"`
 	BridgeAutoStart  bool   `json:"bridgeAutoStart,omitempty"`
 	BridgeLRCLIB     bool   `json:"bridgeLrclib,omitempty"`
+	// Trusted bridge component distributed through the private cloud: the
+	// installed version and the previous one kept for rollback.
+	BridgeComponentVersion string `json:"bridgeComponentVersion,omitempty"`
+	BridgePrevPath         string `json:"bridgePrevPath,omitempty"`
+	BridgePrevVersion      string `json:"bridgePrevVersion,omitempty"`
+	BridgePrevSHA256       string `json:"bridgePrevSha256,omitempty"`
 
 	// Local-only negative feedback for Daily Picks and Private FM.
 	DislikedTracks  []string `json:"dislikedTracks,omitempty"`

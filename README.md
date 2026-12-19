@@ -10,6 +10,7 @@
 - [开发交接、主线基线与下一步计划](docs/handoff/README.md)
 - [私人云、设备配对和备份](docs/private-cloud.md)
 - [音源包格式和签发工具](docs/sourcepack.md)
+- [可信桥接组件分发](docs/bridge-component.md)
 - [迁移旧库副本](docs/migration.md)
 - [签名软件更新](docs/updates.md)
 - [架构与多端计划](docs/architecture.md) · [Android 验证](docs/android.md)

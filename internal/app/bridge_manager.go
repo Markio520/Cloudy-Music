@@ -21,6 +21,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
 )
 
 const defaultBridgeAddr = "127.0.0.1:18100"
@@ -57,8 +59,19 @@ type bridgeState struct {
 	pendingPath string
 	pendingSHA  string
 	gen         int
+	recovering  bool
+	recoveries  int
+	recoverGen  int
+	comp        bridgeComponentState
 	post        func(func()) // Test hook; nil dispatches through a.post.
 }
+
+// bridgeRecoveryDelay is how long an unexpected managed exit waits before the
+// verified bridge is started again; tests shorten it.
+var bridgeRecoveryDelay = 3 * time.Second
+
+// bridgeMaxRecoveries bounds automatic restarts after an unexpected exit.
+const bridgeMaxRecoveries = 2
 
 func (a *app) postBridge(fn func()) {
 	if a.bridge.post != nil {
@@ -73,6 +86,18 @@ func (b *bridgeState) ensureProc() *bridgeProc {
 		b.proc = &bridgeProc{}
 	}
 	return b.proc
+}
+
+// hasManagedBridge reports whether this instance currently holds a child
+// process it spawned itself.
+func (a *app) hasManagedBridge() bool {
+	p := a.bridge.proc
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cmd != nil && p.pid > 0
 }
 
 // bridgeHTTP uses an explicit Transport so disableImplicitNetwork() in
@@ -261,6 +286,8 @@ func (a *app) pickBridgeBinary() {
 			a.stopManagedBridge()
 			a.settings.BridgePath = path
 			a.settings.BridgeSHA256 = ""
+			a.settings.BridgeComponentVersion = ""
+			a.settings.BridgePrevPath, a.settings.BridgePrevVersion, a.settings.BridgePrevSHA256 = "", "", ""
 			a.settings.BridgeAutoStart = false
 			a.settings.save()
 			a.bridge.pendingPath = path
@@ -280,6 +307,8 @@ func (a *app) requestBridgeStart() {
 		a.say("bridge", "请先选择本机 cloudy-sources-bridge.exe")
 		return
 	}
+	b.recovering, b.recoveries = false, 0
+	b.recoverGen++
 	sum, err := verifyBridgeBinary(a.settings.BridgePath)
 	if err != nil {
 		b.status, b.detail = bridgeError, err.Error()
@@ -361,6 +390,9 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 	if err != nil || actualSHA != expectedSHA {
 		b.status, b.detail = bridgeError, "启动前指纹校验失败，已拒绝启动"
 		a.say("bridge", b.detail)
+		if b.recovering {
+			a.scheduleBridgeRecovery()
+		}
 		return
 	}
 
@@ -377,22 +409,26 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 
 		curStatus, ver, proto, detail := probeBridgeHealth(ctx, addr)
 		if curStatus == bridgeRunningExternal {
-			a.post(func() {
+			a.postBridge(func() {
 				if gen != a.bridge.gen {
 					return
 				}
 				b.starting = false
+				b.recovering, b.recoveries = false, 0
+				b.recoverGen++
 				b.status, b.version, b.protocol, b.detail = bridgeRunningExternal, ver, proto, "运行中（外部实例）"
 				a.say("bridge", "桥接组件已在运行")
 			})
 			return
 		}
 		if curStatus == bridgeWrongService {
-			a.post(func() {
+			a.postBridge(func() {
 				if gen != a.bridge.gen {
 					return
 				}
 				b.starting = false
+				b.recovering, b.recoveries = false, 0
+				b.recoverGen++
 				b.status, b.detail = bridgeWrongService, detail
 				a.say("bridge", detail)
 			})
@@ -421,13 +457,16 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Start(); err != nil {
-			a.post(func() {
+			a.postBridge(func() {
 				if gen != a.bridge.gen {
 					return
 				}
 				b.starting = false
 				b.status, b.detail = bridgeError, "启动桥接程序失败"
 				a.say("bridge", b.detail)
+				if b.recovering {
+					a.scheduleBridgeRecovery()
+				}
 			})
 			return
 		}
@@ -459,13 +498,16 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 			if waitErr != nil && stderr.Len() > 0 {
 				msg += "：" + strings.TrimSpace(stderr.String())
 			}
-			a.post(func() {
+			a.postBridge(func() {
 				if gen != a.bridge.gen {
 					return
 				}
 				b.starting = false
 				b.status, b.detail = bridgeError, msg
 				a.say("bridge", "启动桥接组件失败")
+				if b.recovering {
+					a.scheduleBridgeRecovery()
+				}
 			})
 		}
 
@@ -479,13 +521,16 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 				_ = cmd.Process.Kill()
 				<-done
 				clearProc()
-				a.post(func() {
+				a.postBridge(func() {
 					if gen != a.bridge.gen {
 						return
 					}
 					b.starting = false
 					b.status, b.detail = bridgeError, "等待桥接组件就绪超时"
 					a.say("bridge", b.detail)
+					if b.recovering {
+						a.scheduleBridgeRecovery()
+					}
 				})
 				return
 			default:
@@ -498,7 +543,7 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 					return
 				default:
 				}
-				a.post(func() {
+				a.postBridge(func() {
 					if gen != a.bridge.gen {
 						return
 					}
@@ -508,8 +553,13 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 					b.starting = false
 					if !alive {
 						b.status, b.detail = bridgeStopped, "桥接程序已退出"
+						if b.recovering {
+							a.scheduleBridgeRecovery()
+						}
 						return
 					}
+					b.recovering, b.recoveries = false, 0
+					b.recoverGen++
 					b.status, b.version, b.protocol, b.detail = bridgeRunningManaged, v, pr, "运行中（本程序按需启动）"
 					a.say("bridge", "桥接组件已就绪")
 				})
@@ -520,11 +570,13 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 				_ = cmd.Process.Kill()
 				<-done
 				clearProc()
-				a.post(func() {
+				a.postBridge(func() {
 					if gen != a.bridge.gen {
 						return
 					}
 					b.starting = false
+					b.recovering, b.recoveries = false, 0
+					b.recoverGen++
 					b.status, b.detail = bridgeWrongService, "端口被其他程序占用"
 					a.say("bridge", b.detail)
 				})
@@ -535,13 +587,16 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 		_ = cmd.Process.Kill()
 		<-done
 		clearProc()
-		a.post(func() {
+		a.postBridge(func() {
 			if gen != a.bridge.gen {
 				return
 			}
 			b.starting = false
 			b.status, b.detail = bridgeError, "等待桥接组件就绪超时"
 			a.say("bridge", b.detail)
+			if b.recovering {
+				a.scheduleBridgeRecovery()
+			}
 		})
 	}()
 }
@@ -566,21 +621,72 @@ func (a *app) watchManagedBridge(gen int, p *bridgeProc, run uint64, pid int, do
 				return
 			}
 			a.bridge.status, a.bridge.detail = bridgeStopped, "桥接程序已退出"
+			a.scheduleBridgeRecovery()
 		})
 	}()
+}
+
+// scheduleBridgeRecovery retries the verified bridge after an unexpected exit
+// (not a user stop) only when auto start is on, the binary still matches the
+// confirmed digest and at most two retries were made.
+func (a *app) scheduleBridgeRecovery() {
+	b := &a.bridge
+	s := &a.settings
+	if !s.BridgeAutoStart || s.BridgePath == "" || s.BridgeSHA256 == "" {
+		b.recovering, b.recoveries = false, 0
+		return
+	}
+	if b.recoveries >= bridgeMaxRecoveries {
+		b.recovering, b.recoveries = false, 0
+		b.recoverGen++
+		b.status, b.detail = bridgeStopped, "桥接程序多次异常退出，自动恢复已停止，请检查后手动启动"
+		a.say("bridge", b.detail)
+		return
+	}
+	b.recoveries++
+	b.recovering = true
+	b.status, b.detail = bridgeStopped, "桥接程序异常退出，正在恢复…"
+	gen := b.recoverGen
+	delay := bridgeRecoveryDelay
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	time.AfterFunc(delay, func() {
+		a.postBridge(func() {
+			if gen != a.bridge.recoverGen || !a.bridge.recovering || a.bridge.starting {
+				return
+			}
+			if !a.settings.BridgeAutoStart || a.settings.BridgePath == "" || a.settings.BridgeSHA256 == "" {
+				a.bridge.recovering, a.bridge.recoveries = false, 0
+				a.bridge.status, a.bridge.detail = bridgeStopped, "桥接程序已退出"
+				return
+			}
+			sum, err := verifyBridgeBinary(a.settings.BridgePath)
+			if err != nil || sum != a.settings.BridgeSHA256 {
+				a.bridge.recovering, a.bridge.recoveries = false, 0
+				a.bridge.status, a.bridge.detail = bridgeStopped, "桥接组件文件缺失或指纹不符，已停止自动恢复"
+				a.say("bridge", a.bridge.detail)
+				return
+			}
+			a.launchVerifiedBridge(a.settings.BridgePath, sum)
+		})
+	})
 }
 
 // stopManagedBridge terminates ONLY the child process spawned by this Cloudy instance.
 func (a *app) stopManagedBridge() {
 	b := &a.bridge
 	b.gen++
+	b.recoverGen++
+	b.recovering, b.recoveries = false, 0
 	p := b.ensureProc()
 	p.mu.Lock()
 	cmd, pid, done := p.cmd, p.pid, p.done
 	p.cmd, p.pid, p.done = nil, 0, nil
 	p.run++
 	p.mu.Unlock()
-	if cmd != nil && cmd.Process != nil && pid > 0 && cmd.Process.Pid == pid {
+	stopped := cmd != nil && cmd.Process != nil && pid > 0 && cmd.Process.Pid == pid
+	if stopped {
 		_ = cmd.Process.Kill()
 		if done != nil {
 			select {
@@ -588,6 +694,10 @@ func (a *app) stopManagedBridge() {
 			case <-time.After(2 * time.Second):
 			}
 		}
+	}
+	if !stopped && b.status == bridgeRunningExternal {
+		// An external instance was not spawned here: never report it stopped.
+		return
 	}
 	b.status, b.detail = bridgeStopped, "已停止"
 }
@@ -622,6 +732,15 @@ func (a *app) bridgeRows(k *settingsKit) {
 			desc = "按需管理独立本地桥接组件；音源包不能自动下载或执行任意程序"
 		}
 		k.stateRow("组件状态", statusText, func() {})
+		if s.BridgeComponentVersion != "" {
+			installed := bridgecomponent.Component + " " + s.BridgeComponentVersion
+			if s.BridgePath != "" {
+				installed += " · " + filepath.Base(s.BridgePath)
+			}
+			k.stateRow("已安装组件", installed, func() {})
+		} else {
+			k.stateRow("已安装组件", "未通过私人云安装", func() {})
+		}
 		if b.status == bridgeRunningManaged {
 			k.row("托管实例", "仅停止由当前 Cloudy 启动的实例", func() {
 				if k.button("bridge-stop", "停止", nil, b.starting || b.checking, false).Clicked() {
@@ -654,6 +773,8 @@ func (a *app) bridgeRows(k *settingsKit) {
 					case 2:
 						a.stopManagedBridge()
 						s.BridgePath, s.BridgeSHA256 = "", ""
+						s.BridgeComponentVersion = ""
+						s.BridgePrevPath, s.BridgePrevVersion, s.BridgePrevSHA256 = "", "", ""
 						s.BridgeAutoStart = false
 						s.save()
 					}
@@ -678,6 +799,7 @@ func (a *app) bridgeRows(k *settingsKit) {
 			})
 		}
 	})
+	a.bridgeComponentRows(k)
 }
 
 func (a *app) bridgeConfirmDialog(c *ui.Context) {

@@ -150,6 +150,7 @@ func (a *app) view(c *ui.Context) {
 
 	a.sourceDialog(c)
 	a.bridgeConfirmDialog(c)
+	a.bridgeInstallDialog(c)
 	a.libraryDialog(c)
 	a.playlistImportDialog(c)
 

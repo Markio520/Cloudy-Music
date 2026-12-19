@@ -20,12 +20,12 @@ import (
 // bridgeMeta caches the validity of one signed bridge manifest and the
 // binary it describes. Only small metadata is kept in memory.
 type bridgeMeta struct {
-	size        int64
-	modTime     int64
-	valid       bool
-	manifest    []byte
-	binarySHA   string
-	binarySize  int64
+	size       int64
+	modTime    int64
+	valid      bool
+	manifest   []byte
+	binarySHA  string
+	binarySize int64
 }
 
 // BridgeDir is where administrators place signed bridge manifests
