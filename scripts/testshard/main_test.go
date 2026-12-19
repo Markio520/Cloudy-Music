@@ -29,3 +29,17 @@ func TestSplitKeepsEveryTest(t *testing.T) {
 		}
 	}
 }
+
+func TestOutcomes(t *testing.T) {
+	want := []string{"TestOne", "TestTwo"}
+	output := "=== RUN   TestOne\n    --- PASS: TestOne/child (0.00s)\n--- PASS: TestOne (0.01s)\r\n--- SKIP: TestTwo (0.00s)\n"
+	got, err := outcomes(output, want)
+	if err != nil || got.pass != 1 || got.fail != 0 || !slices.Equal(got.skipped, []string{"TestTwo"}) {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []string{"", output + output, "--- PASS: Unknown (0s)", "--- FAIL: TestOne (1s)\n--- SKIP: TestTwo (0s)"} {
+		if _, err := outcomes(bad, want); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

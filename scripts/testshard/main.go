@@ -38,6 +38,7 @@ var weightsText string
 func main() {
 	n := flag.Int("n", 8, "how many shards")
 	index := flag.Int("i", 0, "the shard to run, from 1; 0 runs them all at once")
+	parallel := flag.Int("j", 0, "maximum concurrent shard processes (0 uses all shards)")
 	timeout := flag.Duration("timeout", 20*time.Minute, "the time a shard may take")
 	times := flag.Bool("times", false, "print the tests that took a second or more, as weights.txt holds them")
 	dry := flag.Bool("list", false, "print the tests of the shards and run nothing")
@@ -45,7 +46,13 @@ func main() {
 	if *n < 1 || *index < 0 || *index > *n {
 		fail(fmt.Errorf("no shard %d of %d", *index, *n))
 	}
-	ok, err := run(*n, *index, *timeout, *times, *dry)
+	if *parallel < 0 {
+		fail(fmt.Errorf("invalid shard concurrency %d", *parallel))
+	}
+	if *parallel == 0 {
+		*parallel = *n
+	}
+	ok, err := run(*n, *index, *parallel, *timeout, *times, *dry)
 	if err != nil {
 		fail(err)
 	}
@@ -61,7 +68,7 @@ func fail(err error) {
 
 // run builds the tests and runs shard index of n, or all of them at 0,
 // saying whether they passed.
-func run(n, index int, timeout time.Duration, times, dry bool) (bool, error) {
+func run(n, index, parallel int, timeout time.Duration, times, dry bool) (bool, error) {
 	dir, err := os.MkdirTemp("", "testshard")
 	if err != nil {
 		return false, err
@@ -101,6 +108,7 @@ func run(n, index int, timeout time.Duration, times, dry bool) (bool, error) {
 	}
 	shards := split(tests, weights, n)
 
+	slots := make(chan struct{}, min(n, parallel))
 	var group sync.WaitGroup
 	var lock sync.Mutex // guards the output and passed
 	passed := true
@@ -116,6 +124,8 @@ func run(n, index int, timeout time.Duration, times, dry bool) (bool, error) {
 			continue
 		}
 		group.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			start := time.Now()
 			cmd := exec.Command(binary, "-test.v", "-test.timeout", timeout.String(),
 				"-test.run", "^("+strings.Join(shard, "|")+")$")
@@ -123,6 +133,15 @@ func run(n, index int, timeout time.Duration, times, dry bool) (bool, error) {
 			out, err := cmd.CombinedOutput()
 			lock.Lock()
 			defer lock.Unlock()
+			counts, problem := outcomes(string(out), shard)
+			if problem != nil {
+				fmt.Printf("shard %d: %v\n", i+1, problem)
+				err = problem
+			}
+			fmt.Printf("results shard=%d pass=%d skip=%d fail=%d\n", i+1, counts.pass, len(counts.skipped), counts.fail)
+			if len(counts.skipped) > 0 {
+				fmt.Printf("skipped shard=%d %s\n", i+1, strings.Join(counts.skipped, " "))
+			}
 			report(string(out), err != nil, times)
 			result := "ok"
 			if err != nil {
@@ -219,4 +238,50 @@ func report(out string, failed, times bool) {
 			fmt.Printf("%s %.1f\n", m[1], seconds)
 		}
 	}
+}
+
+type totals struct {
+	pass, fail int
+	skipped    []string
+}
+
+// Count top-level outcomes only. An enumerated name is not evidence of
+// execution, and a subtest must not inflate the number of completed tests.
+func outcomes(output string, want []string) (totals, error) {
+	pending := make(map[string]bool, len(want))
+	for _, name := range want {
+		pending[name] = true
+	}
+	var counts totals
+	for line := range strings.Lines(output) {
+		if !strings.HasPrefix(line, "--- ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 || strings.Contains(fields[2], "/") {
+			continue
+		}
+		name := fields[2]
+		switch fields[1] {
+		case "PASS:":
+			counts.pass++
+		case "FAIL:":
+			counts.fail++
+		case "SKIP:":
+			counts.skipped = append(counts.skipped, name)
+		default:
+			continue
+		}
+		if !pending[name] {
+			return counts, fmt.Errorf("unexpected or repeated test outcome for %s", name)
+		}
+		delete(pending, name)
+	}
+	if len(pending) > 0 {
+		return counts, fmt.Errorf("missing %d top-level outcomes", len(pending))
+	}
+	if counts.fail > 0 {
+		return counts, fmt.Errorf("%d failed tests", counts.fail)
+	}
+	return counts, nil
 }
