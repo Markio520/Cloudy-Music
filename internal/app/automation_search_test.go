@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
@@ -99,5 +100,53 @@ func TestAutomationActionDescriptions(t *testing.T) {
 	}
 	if !strings.Contains(byName["play_song"], "listening history") {
 		t.Fatalf("play_song description missing listening history: %q", byName["play_song"])
+	}
+}
+
+func TestAutomationWaitsForInitialSourcePublication(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/resolve":
+			json.NewEncoder(w).Encode(map[string]string{"url": "http://" + r.Host + "/audio"})
+		case "/audio":
+			w.Write(offlineWAV(44100))
+		default:
+			w.Write([]byte(`{"tracks":[{"id":42,"title":"test"}]}`))
+		}
+	}))
+	defer server.Close()
+	for _, valid := range []bool{true, false} {
+		raw := "{"
+		if valid {
+			raw = strings.Replace(testCustomSources, "http://127.0.0.1:8080", server.URL, 1)
+		}
+		a := customSourceApp(t, raw)
+		a.pl.CustomSources.Store(nil)
+		posted := make(chan func(), 1)
+		a.sources.post = func(f func()) { posted <- f }
+		a.loadInitialSources()
+		publish := wait(t, posted, "source publication")
+		result := make(chan error, 1)
+		go func() {
+			songs, err := a.automationSongs(automationRequest{Action: "search", Query: "test"})
+			if valid && err == nil && (len(songs) != 1 || songs[0].SourceKey != "42") {
+				t.Error("wrong source result")
+			}
+			result <- err
+		}()
+		select {
+		case <-result:
+			t.Fatal("search escaped before publication")
+		case <-time.After(50 * time.Millisecond):
+		}
+		publish()
+		select {
+		case err := <-result:
+			if valid && err != nil || !valid && (err == nil || !strings.Contains(err.Error(), "no enabled sources")) {
+				t.Fatalf("valid=%v error=%v", valid, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("search still waiting")
+		}
 	}
 }

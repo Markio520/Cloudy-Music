@@ -22,6 +22,7 @@ import (
 // The editor owns a draft. Playback sees only a validated snapshot after its
 // file has been replaced successfully. No changes leak out on Cancel.
 type sourceSettings struct {
+	initialReady             <-chan struct{} // assigned once before the automation listener starts
 	lx                       lxUpdateState
 	packs                    packSettings
 	config                   customsource.Config
@@ -52,7 +53,7 @@ func (a *app) initSources() {
 		return
 	}
 	s.path = filepath.Join(filepath.Dir(path), "custom-sources.json")
-	a.reloadSources()
+	a.loadInitialSources()
 }
 
 func readSources(path string) (customsource.Config, error) {
@@ -68,9 +69,20 @@ func readSources(path string) (customsource.Config, error) {
 	return customsource.Parse(b)
 }
 
-func (a *app) reloadSources() {
+func (a *app) loadInitialSources() {
+	ready := make(chan struct{})
+	a.sources.initialReady = ready
+	a.loadSources(ready)
+}
+
+func (a *app) reloadSources() { a.loadSources(nil) }
+
+func (a *app) loadSources(ready chan struct{}) {
 	s := &a.sources
 	if s.saving || s.loading {
+		if ready != nil {
+			close(ready)
+		}
 		return
 	}
 	s.packs.stop()
@@ -87,6 +99,9 @@ func (a *app) reloadSources() {
 		entries, packErr := store.List()
 		m, validationErr := customsource.New(withPacks(cfg, entries), diag.Note)
 		post(func() {
+			if ready != nil {
+				defer close(ready)
+			}
 			s.loading, s.invalid = false, err != nil
 			s.packs.entries, s.packs.invalid = entries, packErr != nil
 			if s.invalid {
