@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -68,13 +66,16 @@ type download struct {
 	// from a0 up to a1. The head, on its way, takes them as it meets
 	// them. noJump is set once the server would send no part of the
 	// song, and jumpFails counts the connections ahead that failed.
-	base      context.Context
-	url       string
-	client    *http.Client // user-configured audio only, including range requests
-	ahead     *fetcher
-	a0, a1    int64
-	noJump    bool
-	jumpFails int
+	base          context.Context
+	url           string
+	etag          string // compare weak tags too, but never use them in If-Range
+	headersReady  bool
+	confirmedSize bool         // only HTTP lengths are authoritative for subsequent ranges
+	client        *http.Client // user-configured audio only, including range requests
+	ahead         *fetcher
+	a0, a1        int64
+	noJump        bool
+	jumpFails     int
 	// head is the connection bringing in the head. durationMs is how long
 	// the song plays, if known, and so how fast its bytes are wanted: a
 	// connection that brings in less while the stream that plays keeps
@@ -231,15 +232,73 @@ const (
 	maxTotalResumes = 6
 )
 
-// isTLSError reports whether err is a TLS handshake or certificate failure
-// where retrying an HTTP-only CDN node over plain HTTP can recover playback.
-func isTLSError(err error) bool {
-	var hostErr x509.HostnameError
-	var unknownAuth x509.UnknownAuthorityError
-	var certInvalid x509.CertificateInvalidError
-	var recErr tls.RecordHeaderError
-	return errors.As(err, &hostErr) || errors.As(err, &unknownAuth) ||
-		errors.As(err, &certInvalid) || errors.As(err, &recErr)
+var errInvalidRange = errors.New("player: inconsistent audio range")
+
+// Use a private client copy so that per-source redirect allowlists, timeouts
+// and transports remain in force without changing shared client settings.
+func streamClient(base *http.Client) *http.Client {
+	c := *base
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("player: insecure media redirect")
+		}
+		if base.CheckRedirect != nil {
+			return base.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("player: too many media redirects")
+		}
+		return nil
+	}
+	return &c
+}
+
+// Invalid or combined validators must never be copied into If-Range.
+func audioEntityTag(h http.Header) string {
+	values := h.Values("ETag")
+	if len(values) != 1 {
+		return ""
+	}
+	tag := strings.TrimPrefix(values[0], "W/")
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return ""
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		if tag[i] < 0x21 || tag[i] == '"' || tag[i] == 0x7f {
+			return ""
+		}
+	}
+	return values[0]
+}
+
+// A 206 status alone cannot establish that the body belongs at the
+// requested offset. Check the interval before writing to the shared spool.
+func validateAudioRange(res *http.Response, at, size int64, tag string) (int64, int64, error) {
+	if tag != "" && len(res.Header.Values("ETag")) > 0 && audioEntityTag(res.Header) != tag {
+		return 0, 0, errInvalidRange
+	}
+	raw := res.Header.Values("Content-Range")
+	if len(raw) != 1 {
+		return 0, 0, errInvalidRange
+	}
+	unit, span, _ := strings.Cut(raw[0], " ")
+	interval, total, _ := strings.Cut(span, "/")
+	start, last, _ := strings.Cut(interval, "-")
+	lo, e1 := strconv.ParseUint(start, 10, 63)
+	hi, e2 := strconv.ParseUint(last, 10, 63)
+	// An unspecified total is safe only with a previously confirmed bound.
+	if total == "*" && size > 0 {
+		total = strconv.FormatInt(size, 10)
+	}
+	length, e3 := strconv.ParseUint(total, 10, 63)
+	if !strings.EqualFold(unit, "bytes") || e1 != nil || e2 != nil || e3 != nil || int64(lo) != at || hi < lo || hi >= length || size > 0 && int64(length) != size {
+		return 0, 0, errInvalidRange
+	}
+	n := int64(hi - lo + 1)
+	if res.ContentLength >= 0 && res.ContentLength != n {
+		return 0, 0, errInvalidRange
+	}
+	return n, int64(length), nil
 }
 
 // fetch fetches the song from byte from on, for f.
@@ -300,7 +359,7 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 	buf := make([]byte, 64<<10)
 	at := from
 	resumes, totalResumes := 0, 0
-	httpFallback := false
+	client := streamClient(cmp.Or(d.client, http.DefaultClient))
 	// Each request has a context of its own, which starved cuts when the
 	// connection is slower than the song (#79): the head then asks again
 	// from where it got, as for a dropped socket, without counting it as
@@ -320,7 +379,7 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 		endReq = cancelReq
 		slowCut := func() bool { return ctx.Err() == nil && context.Cause(reqCtx) == errSlowConnection }
 		d.mu.Lock()
-		reqURL := d.url
+		reqURL, tag := d.url, d.etag
 		f.req = cancelReq
 		d.mu.Unlock()
 		req, err := http.NewRequestWithContext(reqCtx, "GET", reqURL, nil)
@@ -328,26 +387,20 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			finish(err)
 			return
 		}
-		client := d.client
-		if client == nil {
-			client = http.DefaultClient
+		req.Header.Set("Accept-Encoding", "identity")
+		if d.client == nil {
 			req.Header.Set("User-Agent", model.UserAgent)
 		}
 		want := http.StatusOK
 		if at > 0 {
 			req.Header.Set("Range", "bytes="+strconv.FormatInt(at, 10)+"-")
+			if tag != "" && !strings.HasPrefix(tag, "W/") {
+				req.Header.Set("If-Range", tag)
+			}
 			want = http.StatusPartialContent
 		}
 		res, err := client.Do(req)
 		if err != nil {
-			if d.client == nil && !httpFallback && at == 0 && strings.HasPrefix(reqURL, "https://") && ctx.Err() == nil && isTLSError(err) {
-				httpFallback = true
-				d.mu.Lock()
-				d.url = strings.Replace(d.url, "https://", "http://", 1)
-				d.mu.Unlock()
-				idle.Reset(20 * time.Second)
-				continue
-			}
 			if slowCut() {
 				if isHead() {
 					idle.Reset(20 * time.Second)
@@ -377,15 +430,39 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			finish(&streamHTTPError{code: res.StatusCode, status: res.Status})
 			return
 		}
-		if at == 0 && res.ContentLength > 0 {
-			// Trust the actual HTTP response length over API metadata, which
-			// can differ slightly and otherwise cause false unexpected-EOF
-			// loops or cache truncated files when API size is 0.
-			d.mu.Lock()
-			d.size = res.ContentLength
-			d.mu.Unlock()
-		}
 		respStart, respLen := at, res.ContentLength
+		if at == 0 {
+			// Actual HTTP size takes precedence over approximate catalog metadata.
+			d.mu.Lock()
+			d.headersReady = true
+			d.confirmedSize = respLen > 0
+			if d.confirmedSize {
+				d.size = respLen
+			}
+			d.etag = audioEntityTag(res.Header)
+			d.cond.Broadcast()
+			d.mu.Unlock()
+		} else {
+			d.mu.Lock()
+			var total int64
+			var expected int64
+			if d.confirmedSize {
+				expected = d.size
+			}
+			respLen, total, err = validateAudioRange(res, at, expected, d.etag)
+			if err == nil {
+				d.size, d.confirmedSize = total, true
+				if d.etag == "" {
+					d.etag = audioEntityTag(res.Header)
+				}
+			}
+			d.mu.Unlock()
+			if err != nil {
+				res.Body.Close()
+				finish(err)
+				return
+			}
+		}
 		retryHead := false
 		for {
 			readBuf := buf
@@ -393,6 +470,11 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 				readBuf = buf[:min(int64(len(buf)), f.limit-at)]
 			}
 			n, err := res.Body.Read(readBuf)
+			if respStart > 0 && int64(n) > respLen-(at-respStart) {
+				res.Body.Close()
+				finish(errInvalidRange)
+				return
+			}
 			if n > 0 {
 				idle.Reset(20 * time.Second)
 				resumes = 0
@@ -585,7 +667,7 @@ func (d *download) pastEnd(off int64) bool {
 // there without waiting for all that lies before. Its caller holds the
 // lock.
 func (d *download) jump(off int64) {
-	if d.file == nil || d.size <= 0 || d.base == nil || d.done || d.noJump || d.jumpFails >= jumpTries || d.users <= 0 {
+	if d.file == nil || d.size <= 0 || d.base == nil || !d.headersReady || d.done || d.noJump || d.jumpFails >= jumpTries || d.users <= 0 {
 		return
 	}
 	if off < d.n+jumpGap || off >= d.size {
