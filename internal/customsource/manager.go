@@ -123,7 +123,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			if track.SourceID != "" && track.SourceID != id {
 				continue
 			}
-			choices = append(choices, attemptSpec{i, Candidate{SourceID: id, Key: track.Key, Downloadable: track.Downloadable}})
+			choices = append(choices, attemptSpec{i, track.asCandidate(id)})
 		} else {
 			for _, c := range track.Candidates {
 				if c.SourceID == id && (!download || c.Downloadable) {
@@ -258,7 +258,12 @@ func (m *Manager) applyQuality(r *Result, name string) {
 }
 
 // Search probes and playback must request the same quality and provider ID.
+func (t Track) asCandidate(id string) Candidate {
+	return Candidate{SourceID: id, Key: t.Key, Codec: t.Codec, Bitrate: t.Bitrate, DurationMS: t.DurationMS, Downloadable: t.Downloadable, Attribution: t.Attribution}
+}
+
 func (m *Manager) candidateQuery(q Track, c Candidate, download bool) Track {
+	q.DurationMS = candidateDuration(&q, c)
 	q.SourceID, q.Candidates, q.PinnedSource = "", nil, ""
 	q.Original = false
 	q.CoverURL, q.Lyrics, q.Downloadable = "", "", false
@@ -401,10 +406,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			last = errors.New("sources temporarily unavailable")
 			continue
 		}
-		q := m.candidateQuery(base, Candidate{Key: f.track.Key, Codec: f.track.Codec, Bitrate: f.track.Bitrate, Attribution: f.track.Attribution}, false)
-		if q.DurationMS == 0 {
-			q.DurationMS = f.track.DurationMS
-		}
+		q := m.candidateQuery(base, f.track.asCandidate(f.src.ID()), false)
 		attempt, cancel := context.WithTimeout(ctx, m.deadline(f.src))
 		epoch := m.beginHealth(f.src.ID())
 		r, err := f.src.Resolve(attempt, q)

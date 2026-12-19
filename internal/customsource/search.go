@@ -174,8 +174,7 @@ func (m *Manager) merge(replies [][]Track) []Track {
 			// Each candidate keeps its own source's duration: the aggregate's
 			// duration is the first source's, and judging another source by it
 			// would reject a take the two-second rule accepts.
-			c := Candidate{SourceID: t.SourceID, Key: t.Key, Codec: t.Codec, Bitrate: t.Bitrate,
-				Downloadable: t.Downloadable, Attribution: t.Attribution, DurationMS: t.DurationMS}
+			c := t.asCandidate(t.SourceID)
 			t.Candidates = []Candidate{c}
 			t.ID = GlobalID(t.SourceID, t.Key)
 			if t.CoverURL != "" {
