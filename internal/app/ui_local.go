@@ -47,6 +47,9 @@ func (a *app) libraryScanText(c *ui.Context) string {
 
 // localEmpty says why the page lists nothing, and what to do.
 func (a *app) localEmpty(c *ui.Context, title, body string) {
+	if len(a.lib.offline) > 0 && a.lib.err != "" {
+		title = "本地音乐暂时不可用"
+	}
 	p := a.pal
 	top, bottom := a.insets(c)
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(14).Children(func() {

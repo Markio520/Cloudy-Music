@@ -172,6 +172,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 }
 
 func (a *app) flushLibrary() {
+	if a.lib.writes != nil {
+		a.lib.writes.pending.Wait()
+	}
+
 	l := &a.library
 	if l.commands != nil {
 		close(l.commands)

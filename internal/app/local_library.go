@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -18,10 +20,12 @@ import (
 // (settings.LocalFolders): read once, kept in an index of its own, and read
 // again as the folders change.
 type localLibrary struct {
-	items  []download.Item
-	tracks []model.Track // items as the player queues them
-	loaded bool
-	err    string
+	offline     []download.Item // disconnected folders, kept out of playback and matching
+	indexLoaded bool
+	items       []download.Item
+	tracks      []model.Track // items as the player queues them
+	loaded      bool
+	err         string
 	// The folders being read: scanning is the scan's number while it runs,
 	// scanGen the last begun; scanned says how far it has read.
 	scanning, scanGen int
@@ -29,6 +33,7 @@ type localLibrary struct {
 	index             string // where the index is kept
 	artDir            string // where the covers of the files are kept
 	unwatch           []func()
+	writes            *libraryWrites
 	changed           *time.Timer // a change in a folder, waiting for the rest
 }
 
@@ -56,20 +61,13 @@ func (a *app) libraryArt() string {
 	return a.lib.artDir
 }
 
-// loadLibrary shows what the index knew, and reads the folders again, away
-// from the window, for what changed while Cloudy was closed; it watches
-// them from then on. Once loaded, only scan reads them again.
+// Load the index and inspect folders off the window thread. A newer scan
+// may supersede the first while an external drive is unavailable.
 func (a *app) loadLibrary(scan bool) {
 	if a.lib.loaded && !scan {
 		return
 	}
-	first := !a.lib.loaded
-	if first {
-		items, _ := a.libraryStore().Load()
-		a.setLibrary(existingDownloads(items))
-		a.lib.loaded = true
-		a.watchLibrary()
-	}
+	a.lib.loaded = true
 	a.scanLibraryLater()
 }
 
@@ -93,27 +91,59 @@ func (a *app) scanLibraryLater() {
 	a.lib.scanGen++
 	gen := a.lib.scanGen
 	dirs := slices.Clone(a.settings.LocalFolders)
-	indexed := slices.Clone(a.lib.items)
+	indexed := append(slices.Clone(a.lib.items), a.lib.offline...)
+	store := a.libraryStore()
+	loadIndex := !a.lib.indexLoaded
+	var offline []download.Item
+	var loadErr error
+	var watchers []func()
+	watch := a.win != nil
 	count := &scanCount{}
 	a.lib.scanned = count
 	art := a.libraryArt()
 	run := func() ([]download.Item, error) {
-		return scanLibrary(dirs, indexed, art, func(n, all int) {
+		if loadIndex {
+			indexed, loadErr = store.Load()
+		}
+		// Keep old watchers alive until the new generation is installed. Every
+		// scan attempts all roots, including previously disconnected drives.
+		if watch {
+			for _, dir := range dirs {
+				if off := watchFolder(dir, func() { a.post(a.libraryChanged) }); off != nil {
+					watchers = append(watchers, off)
+				}
+			}
+		}
+		return scanLibraryWithOffline(dirs, indexed, art, &offline, func(n, all int) {
 			count.all.Store(int64(all))
 			count.done.Store(int64(n))
 		})
 	}
 	finish := func(items []download.Item, err error) {
 		if gen != a.lib.scanGen {
+			stopLibraryWatchers(watchers)
 			return // other folders, or another scan, since
 		}
 		a.lib.scanning = 0
+		stopLibraryWatchers(a.lib.unwatch)
+		a.lib.unwatch = watchers
 		a.lib.err = ""
 		if err != nil {
-			a.lib.err = "有文件夹无法读取：" + err.Error()
+			a.lib.err = "部分文件暂时无法读取，请检查连接或权限后重新扫描。"
+			if len(offline) > 0 {
+				a.lib.err = "部分文件暂时无法读取，已保留记录。请检查连接或权限后重新扫描。"
+			}
 		}
+		a.lib.offline = offline
+		a.lib.indexLoaded = true
 		a.setLibrary(items)
-		a.libraryStore().Save(items)
+		if loadErr != nil && err != nil {
+			// A partial scan cannot safely reconstruct an unreadable index.
+			a.lib.indexLoaded = false
+			a.lib.err = "音乐索引和部分文件暂时无法读取，请检查连接或权限后重新扫描。"
+		} else {
+			a.saveLibraryIndex()
+		}
 		a.redraw()
 	}
 	a.lib.scanning = gen
@@ -128,10 +158,71 @@ func (a *app) scanLibraryLater() {
 	a.redraw()
 }
 
+// Index snapshots may arrive while a previous save is still running.
+// Write in generation order and skip snapshots superseded while waiting.
+type libraryWrites struct {
+	mu      sync.Mutex
+	latest  atomic.Uint64
+	pending sync.WaitGroup
+}
+
+func (w *libraryWrites) submit(save func() error, report func(uint64, error)) {
+	id := w.latest.Add(1)
+	w.pending.Go(func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if id != w.latest.Load() {
+			return
+		}
+		if err := save(); err != nil {
+			report(id, err)
+		}
+	})
+}
+
+func (a *app) saveLibraryIndex() {
+	if !a.lib.indexLoaded {
+		return
+	}
+	store := a.libraryStore()
+	items := make([]download.Item, 0, len(a.lib.items)+len(a.lib.offline))
+	items = append(items, a.lib.items...)
+	items = append(items, a.lib.offline...)
+	const msg = "无法保存本地音乐索引，请检查磁盘空间和写入权限。"
+	if a.win == nil {
+		if store.Save(items) != nil {
+			a.lib.err = msg
+		}
+		return
+	}
+	if a.lib.writes == nil {
+		a.lib.writes = &libraryWrites{}
+	}
+	w := a.lib.writes
+	w.submit(func() error { return store.Save(items) }, func(id uint64, _ error) {
+		a.post(func() {
+			if w.latest.Load() == id {
+				a.lib.err = msg
+				a.redraw()
+			}
+		})
+	})
+}
+
+func stopLibraryWatchers(stops []func()) {
+	for _, stop := range stops {
+		stop()
+	}
+}
+
 // scanLibrary reads the songs in dirs and the folders below them. A file the
 // index knows, of the same size and time, is not read again. The first
 // folder that cannot be read is said, the others read all the same.
 func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress func(done, all int)) ([]download.Item, error) {
+	return scanLibraryWithOffline(dirs, indexed, artDir, nil, progress)
+}
+
+func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, progress func(int, int)) ([]download.Item, error) {
 	byPath := make(map[string]*download.Item, len(indexed))
 	for i := range indexed {
 		it := &indexed[i]
@@ -140,13 +231,18 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 	type candidate struct{ path, key string }
 	var paths []candidate
 	var failed error
+	unavailable := map[string]bool{}
+	noteFailure := func(path string, err error) {
+		if failed == nil {
+			failed = err
+		}
+		unavailable[downloadPathKey(path)] = true
+	}
 	seen := map[string]bool{}
 	for _, dir := range dirs {
-		found, err := local.Paths(dir)
+		found, err := local.PathsWithErrors(dir, noteFailure)
 		if err != nil {
-			if failed == nil {
-				failed = err
-			}
+			noteFailure(dir, err)
 			continue
 		}
 		for _, p := range found {
@@ -167,6 +263,8 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		}
 		info, err := os.Stat(path)
 		if err != nil {
+			noteFailure(path, err)
+			delete(seen, item.key)
 			continue
 		}
 		if it, ok := byPath[item.key]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
@@ -177,12 +275,34 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		}
 		s, err := local.Read(path)
 		if err != nil {
+			noteFailure(path, err)
+			delete(seen, item.key)
 			continue
 		}
 		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true, Keyed: true, Grouped: true})
 	}
 	if progress != nil {
 		progress(len(paths), len(paths))
+	}
+	if offline != nil && len(unavailable) > 0 {
+		for i := range indexed {
+			key := downloadPathKey(indexed[i].Path)
+			if seen[key] {
+				continue
+			}
+			for parent := key; ; {
+				if unavailable[parent] {
+					*offline = append(*offline, indexed[i])
+					seen[key] = true
+					break
+				}
+				next := filepath.Dir(parent)
+				if next == parent {
+					break
+				}
+				parent = next
+			}
+		}
 	}
 	return out, failed
 }
@@ -255,7 +375,6 @@ func (a *app) libraryFoldersChanged() {
 		a.redraw()
 		return
 	}
-	a.watchLibrary()
 	a.scanLibraryLater()
 	a.redraw()
 }
@@ -275,23 +394,6 @@ func (a *app) pickLibraryFolder() {
 		}
 		a.post(func() { a.addLibraryFolder(dir) })
 	}()
-}
-
-// watchLibrary watches the library's folders, where the system can: a
-// change reads them again once they have been still for localSettle.
-func (a *app) watchLibrary() {
-	for _, off := range a.lib.unwatch {
-		off()
-	}
-	a.lib.unwatch = nil
-	if a.win == nil {
-		return // tests
-	}
-	for _, dir := range a.settings.LocalFolders {
-		if off := watchFolder(dir, func() { a.post(a.libraryChanged) }); off != nil {
-			a.lib.unwatch = append(a.lib.unwatch, off)
-		}
-	}
 }
 
 // libraryChanged hears that a folder of the library changed.

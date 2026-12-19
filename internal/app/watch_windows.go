@@ -33,18 +33,32 @@ func watchFolder(dir string, changed func()) (stop func()) {
 	}
 	const mask = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME |
 		windows.FILE_NOTIFY_CHANGE_SIZE | windows.FILE_NOTIFY_CHANGE_LAST_WRITE
+	ready := make(chan bool, 1)
+	var mu sync.Mutex
+	closed := false
 	go func() {
 		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			closed = true
 			windows.CloseHandle(got)
 			windows.CloseHandle(quit)
 			windows.CloseHandle(h)
 		}()
 		// What changed is not read: the folders are read again.
 		buf := make([]byte, 16<<10)
+		first := true
 		for {
 			ov := windows.Overlapped{HEvent: got}
 			if err := windows.ReadDirectoryChanges(h, &buf[0], uint32(len(buf)), true, mask, nil, &ov, 0); err != nil {
+				if first {
+					ready <- false
+				}
 				return
+			}
+			if first {
+				ready <- true
+				first = false
 			}
 			ev, err := windows.WaitForMultipleObjects([]windows.Handle{got, quit}, false, windows.INFINITE)
 			if err != nil || ev != windows.WAIT_OBJECT_0 {
@@ -58,6 +72,16 @@ func watchFolder(dir string, changed func()) (stop func()) {
 			changed()
 		}
 	}()
-	var once sync.Once
-	return func() { once.Do(func() { windows.SetEvent(quit) }) }
+	// Wait for the first async request to be armed, not for an event.
+	if !<-ready {
+		return nil
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !closed {
+			windows.SetEvent(quit)
+			closed = true
+		}
+	}
 }

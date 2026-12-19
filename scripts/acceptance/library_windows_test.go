@@ -24,7 +24,9 @@ func TestPackagedLargeLibrary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dir, profile := t.TempDir(), t.TempDir()
+	root, profile := t.TempDir(), t.TempDir()
+	dir, parked := filepath.Join(root, "Music"), filepath.Join(root, "offline")
+	check(os.Mkdir(dir, 0700))
 	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "player", "testdata", "seek.flac"))
 	check(err)
 	expected := map[string]bool{}
@@ -47,7 +49,18 @@ func TestPackagedLargeLibrary(t *testing.T) {
 	check(os.WriteFile(filepath.Join(appDir, "settings.json"), cfg, 0600))
 	index := filepath.Join(appDir, "local-music.json")
 	var last time.Time
-	for _, phase := range []string{"fresh", "restart"} {
+	for _, phase := range []string{"fresh", "restart", "offline", "reconnected"} {
+		switch phase {
+		case "offline":
+			check(os.Rename(dir, parked))
+		case "reconnected":
+			check(os.Rename(parked, dir))
+			old := filepath.Join(dir, "替换曲目.flac")
+			next := filepath.Join(dir, "重连曲目.flac")
+			check(os.Rename(old, next))
+			delete(expected, old)
+			expected[next] = true
+		}
 		if phase == "restart" {
 			old := filepath.Join(dir, "Test 专辑 01", "005.flac")
 			next := filepath.Join(dir, "替换曲目.flac")
@@ -109,6 +122,7 @@ func TestPackagedLargeLibrary(t *testing.T) {
 		if s := a.call("state", nil).State; s == nil || s.Volume != 0 || s.Playing {
 			t.Fatal("unexpected playback")
 		}
+		t.Logf("%s verified %d unique index paths, muted", phase, len(seen))
 		a.quit()
 	}
 }

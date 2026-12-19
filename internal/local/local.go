@@ -85,6 +85,12 @@ func Scan(dir string) ([]Song, error) {
 // order, without reading them: Read reads each, one at a time, for a large
 // folder's covers not to be all in memory at once.
 func Paths(dir string) ([]string, error) {
+	return PathsWithErrors(dir, nil)
+}
+
+// PathsWithErrors also reports inaccessible descendants so callers can
+// distinguish a temporary read failure from a deliberately removed file.
+func PathsWithErrors(dir string, unavailable func(string, error)) ([]string, error) {
 	// Case folding a full path on every sort comparison was expensive
 	// for mixed-case libraries. Keep one sort key per entry instead.
 	type entry struct{ path, key string }
@@ -93,6 +99,9 @@ func Paths(dir string) ([]string, error) {
 		if err != nil {
 			if path == dir {
 				return err
+			}
+			if unavailable != nil {
+				unavailable(path, err)
 			}
 			return nil
 		}
