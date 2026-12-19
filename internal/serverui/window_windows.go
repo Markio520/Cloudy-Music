@@ -32,6 +32,7 @@ type window struct {
 	password, name, notice, confirm string
 	selected                        string
 	devices                         []string
+	deviceNames                     map[string]string
 	invite                          cloud.Pairing
 	code                            *ui.Bitmap
 	preview                         cloud.BackupInfo
@@ -52,6 +53,11 @@ func Run(dir string, background bool) error {
 			return nil
 		}
 		return start(dir, w.daemon(), cfg, "")
+	}
+	// This mostly static window needs no GPU swap chain. Keep an explicit
+	// renderer override for diagnostics without changing the system setting.
+	if os.Getenv("MYGO_GPU") == "" {
+		_ = os.Setenv("MYGO_GPU", "0")
 	}
 	app := mygo.App
 	app.SetName("Cloudy Server")
@@ -100,6 +106,7 @@ func (w *window) perform(job task) {
 	w.preview = cloud.BackupInfo{}
 	w.selected = ""
 	w.devices = nil
+	w.deviceNames = nil
 	go func() {
 		var apply func()
 		var err error
@@ -327,7 +334,8 @@ func (w *window) people(c *ui.Context) {
 				if w.pressed(c, "devices"+u.ID, "设备", false) {
 					w.perform(func() (func(), error) {
 						ids, ok, e := cloud.LocalUserDevices(w.dir, u.ID)
-						return func() { w.selected = u.ID; w.devices = ids }, managed(ok, e)
+						names, _, _ := cloud.LocalDeviceNames(w.dir)
+						return func() { w.selected = u.ID; w.devices = ids; w.deviceNames = names }, managed(ok, e)
 					})
 				}
 			}
@@ -360,7 +368,11 @@ func (w *window) people(c *ui.Context) {
 		}
 		for _, id := range w.devices {
 			line(c, func() {
-				ui.Text(c, fmt.Sprintf("设备  %.16s…", id))
+				name := w.deviceNames[id]
+				if name == "" {
+					name = "设备"
+				}
+				ui.Text(c, fmt.Sprintf("%.18s  %.12s…", name, id)).SingleLine()
 				if w.confirmed(c, "revoke"+id, "撤销授权") {
 					w.do("设备授权已撤销", func() error { return managed(cloud.CallLocalRevoke(w.dir, id)) })
 				}
