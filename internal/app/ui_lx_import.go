@@ -10,19 +10,30 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
-func (a *app) lxRow(k *settingsKit) {
+func (a *app) addSourceRow(k *settingsKit) {
+	s := &a.sources
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		k.addRow("source-add", "添加音源…", func() { s.edit(-1, false) })
 		return
 	}
-	s := &a.sources
-	blocked := s.saving || s.packs.invalid
-	k.row("LX 脚本", "可拖入单个 .js 文件。仅支持部分脚本，默认停用", func() {
-		if k.button("lx-link", "脚本链接…", nil, blocked, false).Clicked() {
-			s.openPack("lx-link", sourcepack.Preview{})
+	k.row("接口与脚本", "添加音源时手动填写接口，或导入 LX 脚本。可拖入单个 .js 文件，默认停用", func() {
+		if k.button("source-add", "添加音源…", iconPlus, s.saving, false).Clicked() {
+			s.edit(-1, false)
 		}
-		if k.button("lx-file", "导入脚本…", nil, blocked, false).Clicked() {
-			a.previewLX("")
-		}
+		k.menu("lx-add", "LX 脚本", "LX 脚本", []string{"导入脚本…", "脚本链接…"}, func(i int) {
+			if s.saving {
+				return
+			}
+			if s.packs.invalid {
+				a.say("sources", "请先修复无法读取的音源包配置")
+				return
+			}
+			if i == 0 {
+				a.previewLX("")
+			} else {
+				s.openPack("lx-link", sourcepack.Preview{})
+			}
+		})
 	})
 }
 

@@ -71,8 +71,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				}
 			}
 		}
-		a.lxRow(k)
-		k.addRow("source-add", "添加音源…", func() { s.edit(-1, false) })
+		a.addSourceRow(k)
 		k.row("私人曲库", "连接自己的服务器，凭据由本机环境提供，添加后默认停用", func() {
 			protocols := customsource.LibraryProtocols()
 			k.menu("library-kind", "添加私人曲库", "选择协议", protocols, func(i int) {

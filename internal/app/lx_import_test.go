@@ -125,6 +125,7 @@ func TestLXImportReview(t *testing.T) {
 	}
 	finish := func() { t.Helper(); wait(t, posts, "script operation")(); settle(tt) }
 	saveFixFrame(t, tt, "lx-sources.png")
+	click("LX 脚本")
 	click("脚本链接…")
 	click("脚本下载地址")
 	tt.Type("http://example.invalid")
