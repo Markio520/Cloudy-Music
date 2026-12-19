@@ -46,6 +46,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 				if c.cloudGen != 0 && c.cloudGen != a.privateCloud.gen {
 					return
 				}
+				// A pending bind becomes a confirmed library binding on the
+				// first successful sync; a switch binds a new cloud library.
+				firstBind := a.privateCloud.pendingBind || c.kind == "switch_library"
 				a.privateCloud.busy = false
 				a.privateCloud.cancel = nil
 				if err != nil {
@@ -59,6 +62,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 						a.privateCloud.pendingBind = false
 						a.privateCloud.autoSyncFailures = 0
 						a.rememberBoundLibrary(c.device.Library)
+						if firstBind {
+							a.completeCloudBind()
+						}
 						a.say("cloud", blocked.Error())
 						a.applyLibraryWrite(c, lists)
 						return
@@ -87,6 +93,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.playlistImport.syncNotice = c.noticeOut
 				}
 				a.syncCloudExtras(false)
+				if firstBind {
+					a.completeCloudBind()
+				}
 				if a.privateCloud.autoSyncQueued {
 					a.privateCloud.autoSyncQueued = false
 					a.triggerAutoSyncDebounced()
@@ -138,6 +147,12 @@ func (a *app) startLibrary(path string, post func(func())) {
 			switch c.kind {
 			case "like", "create", "rename", "delete", "add", "remove", "reorder":
 				a.triggerAutoSyncDebounced()
+			case "playlist_import":
+				// Offline file import and re-import change playlists and the
+				// import manifest; queue an auto sync so other devices get them.
+				if c.importCmd != nil && (c.importCmd.Op == "create" || c.importCmd.Op == "reimport") {
+					a.triggerAutoSyncDebounced()
+				}
 			}
 		})
 	})

@@ -472,6 +472,7 @@ func Run() error {
 		})
 		a.setMenu()
 		a.initLibrary()
+		a.autoRestoreCloudDevice()
 		a.initSources()
 		if isolatedProfile {
 			quitWithParent()

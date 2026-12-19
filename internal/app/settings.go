@@ -417,8 +417,13 @@ type settings struct {
 	PowerSaver  bool          `json:"powerSaver,omitempty"`
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
-	// Private cloud opt-in sync options (all default off).
+	// Private cloud sync options. Favorites and playlists auto sync starts by
+	// default once the first pairing confirms the library binding (专项 C);
+	// CloudAutoSyncChoice keeps the listener's explicit choice ("on"/"off"),
+	// empty meaning never chosen. History, progress, queue and lyric offset
+	// stay separate opt-ins, all default off.
 	CloudAutoSync        bool     `json:"cloudAutoSync,omitempty"`
+	CloudAutoSyncChoice  string   `json:"cloudAutoSyncChoice,omitempty"`
 	CloudSyncHistory     bool     `json:"cloudSyncHistory,omitempty"`
 	CloudSyncProgress    bool     `json:"cloudSyncProgress,omitempty"`
 	CloudSyncQueue       bool     `json:"cloudSyncQueue,omitempty"`
@@ -450,6 +455,43 @@ type settings struct {
 
 func defaultSettings() settings {
 	return settings{BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+}
+
+// autoSyncChoice reports whether the listener ever chose favorites and
+// playlist auto sync: "on", "off", or "" when never chosen. Installs from
+// before the default-on rule have no choice field; an existing
+// cloudAutoSync:true still counts as "on" and keeps working.
+func (s *settings) autoSyncChoice() string {
+	switch s.CloudAutoSyncChoice {
+	case "on", "off":
+		return s.CloudAutoSyncChoice
+	}
+	if s.CloudAutoSync {
+		return "on"
+	}
+	return ""
+}
+
+// setAutoSyncChoice records an explicit choice. A manual off is kept across
+// restarts, reconnects and upgrades and is never turned back on automatically.
+func (s *settings) setAutoSyncChoice(on bool) {
+	s.CloudAutoSync = on
+	if on {
+		s.CloudAutoSyncChoice = "on"
+	} else {
+		s.CloudAutoSyncChoice = "off"
+	}
+}
+
+// normalizeAutoSync keeps the explicit choice and the boolean consistent:
+// "off" always wins over a stray true, "on" over a stray false.
+func (s *settings) normalizeAutoSync() {
+	switch s.CloudAutoSyncChoice {
+	case "off":
+		s.CloudAutoSync = false
+	case "on":
+		s.CloudAutoSync = true
+	}
 }
 
 func (s settings) playerGlass() bool {
@@ -593,6 +635,9 @@ func loadSettingsFrom(path string) settings {
 			os.Rename(path, path+".bad")
 			s = defaultSettings()
 		} else {
+			// Keep the explicit choice and the boolean consistent even if a
+			// settings file was hand-edited: "off" always wins over a stray true.
+			s.normalizeAutoSync()
 			s.loaded = true
 		}
 	}

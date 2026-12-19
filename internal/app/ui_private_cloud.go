@@ -500,8 +500,9 @@ func (a *app) cloudSettings(k *settingsKit) {
 	if s.mode == 1 || s.server != nil {
 		k.group("收藏与歌单", func() {
 			if s.device.Token == "" {
+				k.rowOf(settingRow{label: "同步范围", keep: true, desc: "配对并确认绑定后默认开启收藏与歌单自动同步，可随时手动关闭；播放历史、播放进度、播放队列和歌词偏移保持单独选择、默认关闭。只同步歌曲信息和歌单，不上传音频、私人路径、访问密钥或签名播放地址"}, func() {})
 				if srv := s.server; srv != nil {
-					button("self", "此电脑", "为当前电脑创建一份独立授权", "授权本机", func() {
+					button("self", "此电脑", "为当前电脑创建一份独立授权；确认绑定后默认开启收藏与歌单自动同步", "授权本机", func() {
 						run(func(ctx context.Context, n *privateCloudState) error {
 							link, err := srv.Invite()
 							if err != nil {
@@ -513,7 +514,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 						})
 					})
 				} else {
-					button("paste", "配对设备", "从剪贴板读取可信 HTTPS 根地址或同机回环的一次性邀请链接", "粘贴邀请并配对", func() {
+					button("paste", "配对设备", "从剪贴板读取可信 HTTPS 根地址或同机回环的一次性邀请链接；确认绑定后默认开启收藏与歌单自动同步", "粘贴邀请并配对", func() {
 						b, err := mygo.Clipboard.ReadFormat(transfer.Text)
 						if err != nil {
 							a.say("cloud", "无法读取剪贴板")
@@ -566,8 +567,9 @@ func (a *app) cloudSettings(k *settingsKit) {
 					}
 				})
 			}
-			k.row("自动同步", "默认关闭；开启后在修改收藏、歌单或联网恢复时合并同步", func() {
+			k.row("自动同步", "首次配对并确认绑定后默认开启；可手动关闭，关闭后不会自动重新开启", func() {
 				k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
+					a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
 					if !a.settings.CloudAutoSync {
 						if s.autoSyncTimer != nil {
 							s.autoSyncTimer.Stop()
@@ -761,12 +763,60 @@ func (a *app) rememberBoundLibrary(libID string) {
 	}
 }
 
+// completeCloudBind runs after a successful first bind (or library switch)
+// has been committed. Favorites and playlist auto sync turns on by default
+// only when the listener never made a choice; an explicit off is kept. The
+// four optional extras stay off: binding never turns them on.
+func (a *app) completeCloudBind() {
+	a.settings.normalizeAutoSync()
+	if a.settings.autoSyncChoice() == "" {
+		a.settings.setAutoSyncChoice(true)
+		a.settings.save()
+		a.say("cloud", "已默认开启收藏和歌单自动同步，可在设置中手动关闭")
+	}
+	if a.settings.CloudAutoSync {
+		a.scheduleAutoSyncPoll()
+	}
+}
+
+// autoRestoreCloudDevice reloads the protected device credential saved by an
+// earlier pairing so automatic sync resumes after a restart with no user
+// action (pull, merge, then poll). It only runs when auto sync is on and the
+// library binding was already confirmed; an unconfirmed or revoked device is
+// never uploaded from. Restored devices with auto sync off keep the old
+// manual "读取授权" path.
+func (a *app) autoRestoreCloudDevice() {
+	a.settings.normalizeAutoSync()
+	if a.privateCloud.device.Token != "" || !a.settings.CloudAutoSync {
+		return
+	}
+	dir, err := a.cloudDataDir()
+	if err != nil {
+		return
+	}
+	d, ok, err := loadProtectedDevice(dir)
+	if err != nil || !ok || d.Token == "" || d.Library == "" || d.Base == "" {
+		return
+	}
+	if !slices.Contains(a.settings.CloudBoundLibraries, d.Library) {
+		return
+	}
+	a.privateCloud.device = d
+	a.privateCloud.mode = 1
+	a.privateCloud.pendingBind = false
+	a.privateCloud.libraryMismatch = false
+	a.scheduleAutoSyncPoll()
+}
+
 func (a *app) cloudDataDir() (string, error) {
 	if a.privateCloud.dataDirOverride != "" {
 		return a.privateCloud.dataDirOverride, nil
 	}
 	return mygo.App.Path(mygo.PathUserData)
 }
+
+// autoSyncDebounce batches quick successive edits into one automatic sync.
+var autoSyncDebounce = 1500 * time.Millisecond
 
 func (a *app) triggerAutoSyncDebounced() {
 	s := &a.privateCloud
@@ -781,7 +831,7 @@ func (a *app) triggerAutoSyncDebounced() {
 		s.autoSyncTimer.Stop()
 	}
 	gen := s.gen
-	s.autoSyncTimer = time.AfterFunc(1500*time.Millisecond, func() {
+	s.autoSyncTimer = time.AfterFunc(autoSyncDebounce, func() {
 		a.cloudPost(func() {
 			if gen != a.privateCloud.gen || !a.settings.CloudAutoSync || !a.privateCloud.canUpload() {
 				return
@@ -822,17 +872,30 @@ func (a *app) scheduleAutoSyncPoll() {
 	})
 }
 
+// autoSyncRetryDelays are the quick retries after a failed automatic sync;
+// once they are spent, autoSyncLongRetryInterval keeps trying slowly so a
+// long offline period recovers on its own when the network returns. A
+// revoked device (ErrUnauthorized) stops instead of retrying.
+var (
+	autoSyncRetryDelays      = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+	autoSyncLongRetryInterval = 15 * time.Minute
+)
+
 func (a *app) scheduleAutoSyncRetry(syncErr error) {
 	s := &a.privateCloud
 	if !a.settings.CloudAutoSync || !s.canUpload() || errors.Is(syncErr, cloud.ErrUnauthorized) {
 		return
 	}
-	if s.autoSyncFailures >= 5 {
-		return
+	delay := autoSyncLongRetryInterval
+	if s.autoSyncFailures < len(autoSyncRetryDelays) {
+		delay = autoSyncRetryDelays[s.autoSyncFailures]
 	}
-	delays := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
-	delay := delays[min(s.autoSyncFailures, len(delays)-1)]
-	s.autoSyncFailures++
+	if delay <= 0 {
+		delay = 15 * time.Second
+	}
+	if s.autoSyncFailures < len(autoSyncRetryDelays)+1 {
+		s.autoSyncFailures++
+	}
 	gen := s.gen
 	if s.autoSyncTimer != nil {
 		s.autoSyncTimer.Stop()
