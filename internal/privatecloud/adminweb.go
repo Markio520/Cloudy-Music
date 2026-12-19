@@ -37,17 +37,27 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 		_, err = a.srv.CreateUser(strings.TrimSpace(r.PostForm.Get("name")))
 	case "/admin/disable", "/admin/enable":
 		err = a.srv.SetUserDisabled(id, r.URL.Path == "/admin/disable")
-	case "/admin/invite":
+	case "/admin/invite", "/admin/register-invite":
 		if id == "" {
 			id = "admin"
 		}
-		pair, e := a.srv.InviteUser(id)
+		var pair Pairing
+		var e error
+		if r.URL.Path == "/admin/register-invite" {
+			pair, e = a.srv.InviteRegistration()
+		} else {
+			pair, e = a.srv.InviteUser(id)
+		}
 		if e != nil {
 			err = e
 			break
 		}
 		// Never store an invitation in shared dashboard state, redirects or logs.
-		fmt.Fprintf(w, `%s<main><h1>添加设备</h1><p>仅交给受邀者。使用一次后失效，有效至 %s（服务器时间）。</p><p>服务器地址 <code>%s</code></p><p>配对码 <strong>%s</strong></p>`, adminHeader, time.Unix(pair.Expires, 0).Format("15:04:05 MST"), html.EscapeString(a.srv.Base), html.EscapeString(pair.Code))
+		if pair.Code == "" {
+			fmt.Fprintf(w, `%s<main><h1>邀请新用户</h1><p>请受邀者在播放器选择「接受用户邀请」，粘贴链接后核对地址并设置自己的用户名和密码。链接只能使用一次，有效至 %s（服务器时间）。</p>`, adminHeader, time.Unix(pair.Expires, 0).Format("15:04:05 MST"))
+		} else {
+			fmt.Fprintf(w, `%s<main><h1>添加设备</h1><p>仅交给受邀者。使用一次后失效，有效至 %s（服务器时间）。</p><p>服务器地址 <code>%s</code></p><p>配对码 <strong>%s</strong></p>`, adminHeader, time.Unix(pair.Expires, 0).Format("15:04:05 MST"), html.EscapeString(a.srv.Base), html.EscapeString(pair.Code))
+		}
 		if code, e := qr.Encode(pair.Link, qr.M); e == nil {
 			fmt.Fprintf(w, `<img alt="一次性邀请二维码" src="data:image/png;base64,%s">`, base64.StdEncoding.EncodeToString(code.PNG()))
 		}
@@ -145,6 +155,7 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 	adminButton(w, csrf, "logout", "", "", "退出")
 	fmt.Fprintf(w, `</header><p>运行中 · Server %s · 协议 %s · 已运行 %s</p><p>Go 堆 %.2f MB · %s</p><a href="/admin">刷新状态</a>`, m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
 	fmt.Fprintf(w, `<section><h2>用户与设备</h2><p>先建立独立空间，再为该用户生成一次性邀请。禁用用户会暂停其访问。</p><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button>创建用户</button></form>`, csrf)
+	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户")
 	users, err := a.srv.Users()
 	if err != nil {
 		fmt.Fprint(w, "无法读取用户列表")

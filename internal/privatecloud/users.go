@@ -29,10 +29,6 @@ type User struct {
 	ID, Name, Library string
 	Admin, Disabled   bool
 }
-type Pairing struct {
-	Link, Code string
-	Expires    int64
-}
 
 func initializeUsers(db *sql.DB, dir string) error {
 	var ver, existing int
@@ -184,6 +180,10 @@ func (s *Server) inviteUser(id string, short bool) (Pairing, error) {
 		return Pairing{}, err
 	}
 	defer tx.Rollback()
+	return s.issueInvite(tx, id, short, "")
+}
+func (s *Server) issueInvite(tx *sql.Tx, id string, short bool, issuer string) (Pairing, error) {
+	var err error
 	now := time.Now()
 	if _, err = tx.Exec("DELETE FROM invite WHERE owner=? OR expires<=?", id, now.Unix()); err != nil {
 		return Pairing{}, err
@@ -205,6 +205,11 @@ func (s *Server) inviteUser(id string, short bool) (Pairing, error) {
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return Pairing{}, errors.New("用户不存在或已禁用")
+	}
+	if issuer != "" {
+		if _, err = tx.Exec("INSERT INTO self_invites(hash,issuer) VALUES(?,?)", digest(secret), issuer); err != nil {
+			return Pairing{}, err
+		}
 	}
 	return p, tx.Commit()
 }

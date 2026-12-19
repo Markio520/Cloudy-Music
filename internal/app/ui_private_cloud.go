@@ -30,6 +30,8 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	account                      accountForm
+	own                          ownDeviceState
 	profile                      *cloud.Profile
 	mode                         int
 	pairBase, pairCode, pairName string
@@ -178,9 +180,12 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 	s.devices, s.packages, s.packageInfos, s.packagesLegacy = next.devices, next.packages, next.packageInfos, next.packagesLegacy
 	s.summary, s.pendingBind = next.summary, next.pendingBind
 	s.identity = next.identity
+	s.own = next.own
 	s.profile = next.profile
 	if switched {
 		s.profile = nil
+		s.account = accountForm{}
+		s.own = ownDeviceState{}
 		s.cancelPending()
 		s.resetExtrasState()
 		s.revoked = next.revoked
@@ -401,7 +406,12 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
 					s.profile = nil
 				}
 				a.noteCloudError(err)
-				a.say("cloud", "操作失败，请检查地址、授权或目录权限")
+				switch {
+				case errors.Is(err, cloud.ErrAccountBusy), errors.Is(err, cloud.ErrNameTaken), errors.Is(err, cloud.ErrAccountDenied), errors.Is(err, cloud.ErrAccountUnsupported), errors.Is(err, cloud.ErrProfileConflict), errors.Is(err, cloud.ErrProfileUnsupported):
+					a.say("cloud", err.Error())
+				default:
+					a.say("cloud", "操作失败，请检查地址、授权或目录权限")
+				}
 				a.afterCloudBusy()
 				return
 			}
@@ -685,16 +695,12 @@ func (a *app) cloudSettings(k *settingsKit) {
 						})
 					})
 				} else {
-					for _, field := range []struct {
-						label, hint string
-						value       *string
-					}{{"服务器地址", "https://music.example.com", &s.pairBase}, {"六位配对码", "五分钟内有效", &s.pairCode}, {"设备名称", "可选，最多 48 个字符", &s.pairName}} {
-						k.row(field.label, "", func() {
-							ui.Row(k.context().Key(field.label)).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
-								ui.TextInputBase(k.context().Key("input"), field.value).Grow(1).MinWidth(0).FontSize(12.5).Label(field.label).Placeholder(field.hint)
-							})
-						})
+					if a.accountEntry(k, dir) {
+						return
 					}
+					a.accountField(k, "服务器地址", "https://music.example.com", &s.pairBase, false)
+					a.accountField(k, "六位配对码", "五分钟内有效", &s.pairCode, false)
+					a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
 					button("short", "添加此设备", "配对后先预览，再确认绑定", "使用配对码", func() {
 						link, err := shortInvitation(s.pairBase, s.pairCode)
 						if err != nil {
@@ -802,7 +808,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 					})
 				})
 			}
-			button("disconnect", "断开设备授权", "取消当前连接并移除本机受保护凭据", "断开", func() {
+			button("disconnect", "仅断开本机", "仅移除本机凭据，若要同时撤销授权，请在「我的设备」退出登录", "断开", func() {
 				s.cancelPending()
 				clearProtectedDevice(dir)
 				mode, srv := s.mode, s.server
@@ -811,6 +817,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 			})
 		})
 
+		a.ownDevices(k, dir)
 		if len(s.conflictCopies) > 0 {
 			k.group("删除冲突恢复副本", func() {
 				for _, cp := range s.conflictCopies {
@@ -1649,6 +1656,9 @@ func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
 	if err != nil {
 		return err
 	}
+	return s.acceptDevice(ctx, dir, d)
+}
+func (s *privateCloudState) acceptDevice(ctx context.Context, dir string, d cloud.Device) error {
 	summary, err := previewCloudCtx(ctx, d)
 	if errors.Is(err, cloud.ErrUnauthorized) {
 		return err

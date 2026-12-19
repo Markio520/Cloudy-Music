@@ -403,15 +403,51 @@ func filterRestoredAccess(stage, pre string, version int) error {
 	if current == 2 {
 		other = "token_hash"
 	}
-	if _, err = db.Exec("DELETE FROM devices WHERE NOT EXISTS (SELECT 1 FROM newer.devices n WHERE n." + other + "=devices." + hash + ")"); err != nil {
+	// A matching token must still belong to the same user and library.
+	scope := ""
+	switch {
+	case version == 2 && current == 2:
+		scope = " AND n.owner=devices.owner AND EXISTS(SELECT 1 FROM main.users u JOIN newer.users nu ON nu.id=u.id AND nu.library=u.library WHERE u.id=n.owner)"
+	case current == 2:
+		scope = " AND n.owner='admin'"
+	case version == 2:
+		scope = " AND devices.owner='admin'"
+	}
+	if _, err = db.Exec("DELETE FROM main.devices WHERE NOT EXISTS (SELECT 1 FROM newer.devices n WHERE n." + other + "=devices." + hash + scope + ")"); err != nil {
 		return err
 	}
-	if version == 2 {
-		if current == 2 {
-			_, err = db.Exec("UPDATE users SET disabled=1 WHERE NOT EXISTS(SELECT 1 FROM newer.users n WHERE n.id=users.id AND n.library=users.library AND n.disabled=0)")
-		} else {
-			_, err = db.Exec("UPDATE users SET disabled=1 WHERE id!='admin'")
+	if version != 2 {
+		return nil
+	}
+	// A rollback targets music data, not previously replaced passwords or
+	// superseded login counters. Only retain current grants for matching spaces.
+	if _, err = db.Exec(accountSchema); err != nil {
+		return err
+	}
+	if _, err = db.Exec("DELETE FROM main.accounts; DELETE FROM main.login_limits"); err != nil {
+		return err
+	}
+	if current != 2 {
+		_, err = db.Exec("UPDATE main.users SET disabled=1 WHERE id!='admin'")
+		return err
+	}
+	if _, err = db.Exec("UPDATE main.users SET disabled=1 WHERE NOT EXISTS(SELECT 1 FROM newer.users n WHERE n.id=users.id AND n.library=users.library AND n.disabled=0)"); err != nil {
+		return err
+	}
+	var accounts, limits bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM newer.sqlite_master WHERE type='table' AND name='accounts'), EXISTS(SELECT 1 FROM newer.sqlite_master WHERE type='table' AND name='login_limits')").Scan(&accounts, &limits); err != nil {
+		return err
+	}
+	if accounts {
+		if _, err = db.Exec(`INSERT INTO main.accounts(owner,salt,verifier)
+ SELECT a.owner,a.salt,a.verifier FROM newer.accounts a JOIN newer.users n ON n.id=a.owner
+ JOIN main.users u ON u.id=n.id AND u.library=n.library AND u.name=n.name
+ WHERE a.owner!='admin'`); err != nil {
+			return err
 		}
+	}
+	if limits {
+		_, err = db.Exec("INSERT INTO main.login_limits SELECT bucket,expires,failures FROM newer.login_limits")
 	}
 	return err
 }

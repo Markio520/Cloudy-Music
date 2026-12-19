@@ -77,6 +77,11 @@ func TestAdminWebHTTPS(t *testing.T) {
 	csrf := a.sessions[cookie.Value].csrf
 	a.mu.Unlock()
 	form := url.Values{"csrf": {csrf}, "name": {"<fake>"}}
+	request("/register-invite", form, 403, "https://example.invalid")
+	reg := request("/register-invite", form, 200, "")
+	if !strings.Contains(reg, srv.Base+"#register-") || !strings.Contains(reg, "data:image/png;base64,") {
+		t.Fatal("missing registration link or QR")
+	}
 	request("/users", form, 403, "https://example.invalid")
 	request("/users", form, 303, "")
 	users, err := srv.Users()

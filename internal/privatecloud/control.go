@@ -120,7 +120,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user":
+	case "/control/register-invite", "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user":
 		var req userRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
 			w.WriteHeader(400)
@@ -151,6 +151,8 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = lc.srv.SetUserDisabled(req.ID, req.Disabled)
 		case "/control/user-devices":
 			out, err = lc.srv.UserDevices(req.ID)
+		case "/control/register-invite":
+			out, err = lc.srv.InviteRegistration()
 		case "/control/invite-user":
 			out, err = lc.srv.InviteUser(req.ID)
 		}

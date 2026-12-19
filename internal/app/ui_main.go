@@ -15,6 +15,12 @@ import (
 const sidebarWidth = 232
 
 func (a *app) view(c *ui.Context) {
+	if !a.settingsView.open || a.settingsView.tab != settingsHome {
+		a.privateCloud.account = accountForm{}
+		a.privateCloud.pairCode = ""
+		a.privateCloud.own.pairing.Link = ""
+		a.privateCloud.own.qr = nil
+	}
 	a.mk.frame++
 	a.mk.cards = 0
 	// The desktop asking for opaque surfaces makes the app's own glass solid.

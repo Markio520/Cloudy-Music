@@ -44,6 +44,7 @@ type Options struct {
 }
 
 type Server struct {
+	accounts       accountState
 	localAdminAddr string
 	dirLock        *sql.DB
 	db             *sql.DB
@@ -175,6 +176,9 @@ func StartWithOptions(opts Options) (*Server, error) {
 	}
 	if err == nil {
 		err = initializeProfiles(db)
+	}
+	if err == nil {
+		_, err = db.Exec(accountSchema)
 	}
 	if err == nil {
 		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS device_names(hash TEXT PRIMARY KEY,name TEXT NOT NULL);
@@ -345,6 +349,10 @@ func acquireSem(ctx context.Context, sem chan struct{}) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" && r.URL.Path == "/v1/login" {
+		s.handleAccount(w, r, "")
+		return
+	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if r.Method != "POST" || !ok || (!validID(token) && !(r.URL.Path == "/v1/pair" && shortCode(token))) {
 		w.WriteHeader(401)
@@ -355,6 +363,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Cloudy-Capabilities", CapOrderV1+","+CapExtrasV1+","+CapProfileV1)
 	hash := digest(token)
 	switch r.URL.Path {
+	case "/v1/register":
+		s.handleAccount(w, r, hash)
+		return
+	case "/v1/my-devices":
+		s.handleOwnDevices(w, r, hash)
+		return
 	case "/v1/pair":
 		var req pairRequest
 		if r.ContentLength != 0 {
