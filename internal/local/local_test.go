@@ -189,3 +189,20 @@ func flacBlock(typ byte, last bool, body []byte) []byte {
 
 func writeLE(w *bytes.Buffer, v uint32) { binary.Write(w, binary.LittleEndian, v) }
 func writeBE(w *bytes.Buffer, v uint32) { binary.Write(w, binary.BigEndian, v) }
+
+func TestPathsPreserveNamesInCaseInsensitiveOrder(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"alpha.MP3", "Beta.flac", "z.WAV", "Été.mp3", "歌曲.FLAC"}
+	for i := len(names) - 1; i >= 0; i-- {
+		writeFile(t, filepath.Join(dir, names[i]), nil)
+	}
+	paths, err := Paths(dir)
+	if err != nil || len(paths) != len(names) {
+		t.Fatal(paths, err)
+	}
+	for i, name := range names {
+		if paths[i] != filepath.Join(dir, name) {
+			t.Fatalf("path %d %q, expected %q", i, paths[i], name)
+		}
+	}
+}

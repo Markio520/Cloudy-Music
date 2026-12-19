@@ -252,15 +252,19 @@ func (a *app) scanningDownloads() (bool, int, int) {
 // time, its cover kept in artDir. It runs away from the window: it touches
 // nothing of the app's. progress hears how many of how many it has read.
 func scanDownloadFolder(dir string, indexed []download.Item, artDir string, progress func(done, all int)) ([]download.Item, error) {
-	byPath := make(map[string]download.Item, len(indexed))
-	for _, it := range indexed {
-		byPath[downloadPathKey(it.Path)] = it
+	// Store indices, not a second copy of every track. Keep the normalized
+	// keys for the unreadable-file pass, including duplicate index entries.
+	byPath := make(map[string]int, len(indexed))
+	keys := make([]string, len(indexed))
+	for i := range indexed {
+		keys[i] = downloadPathKey(indexed[i].Path)
+		byPath[keys[i]] = i
 	}
 	paths, err := local.Paths(dir)
 	if err != nil {
 		return existingDownloads(slices.Clone(indexed)), err
 	}
-	out := make([]download.Item, 0, len(paths)+len(indexed))
+	out := make([]download.Item, 0, max(len(paths), len(indexed)))
 	seen := make(map[string]bool, len(paths))
 	for n, path := range paths {
 		if independent && !losslessPath(path) {
@@ -270,10 +274,15 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 			progress(n, len(paths))
 		}
 		key := downloadPathKey(path)
-		it, ok := byPath[key]
+		idx, ok := byPath[key]
+		var it download.Item
+		if ok {
+			it = indexed[idx]
+		}
 		info, statErr := os.Stat(path)
 		// Another app wrote its tags since it was read: read again (#347).
-		changed := ok && statErr == nil && !it.ModTime.IsZero() && !it.ModTime.Equal(info.ModTime())
+		changed := ok && statErr == nil && ((!it.ModTime.IsZero() && !it.ModTime.Equal(info.ModTime())) ||
+			(it.Size > 0 && it.Size != info.Size()))
 		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped {
 			// The index says all there is: the file need not be read.
 			seen[key] = true
@@ -303,7 +312,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 			}
 		}
 		if statErr == nil {
-			if it.Size == 0 {
+			if it.Size == 0 || changed {
 				it.Size = info.Size()
 			}
 			if it.At.IsZero() {
@@ -317,11 +326,11 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 	}
 	// A file the scanner could not read still belongs to the listener if
 	// the index knows it: keep it listed, so playback can report the fault.
-	for _, it := range indexed {
-		key := downloadPathKey(it.Path)
+	for i, key := range keys {
 		if seen[key] {
 			continue
 		}
+		it := indexed[i]
 		if _, err := os.Stat(it.Path); err == nil && pathWithin(dir, it.Path) {
 			out = append(out, it)
 		}

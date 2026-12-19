@@ -85,7 +85,10 @@ func Scan(dir string) ([]Song, error) {
 // order, without reading them: Read reads each, one at a time, for a large
 // folder's covers not to be all in memory at once.
 func Paths(dir string) ([]string, error) {
-	var paths []string
+	// Case folding a full path on every sort comparison was expensive
+	// for mixed-case libraries. Keep one sort key per entry instead.
+	type entry struct{ path, key string }
+	var files []entry
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path == dir {
@@ -97,16 +100,21 @@ func Paths(dir string) ([]string, error) {
 			return nil
 		}
 		if Playable(filepath.Ext(path)) {
-			paths = append(paths, path)
+			files = append(files, entry{path, strings.ToLower(path)})
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(paths, func(i, j int) bool {
-		return strings.ToLower(paths[i]) < strings.ToLower(paths[j])
-	})
+	if len(files) == 0 {
+		return nil, nil
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].key < files[j].key })
+	paths := make([]string, len(files))
+	for i := range files {
+		paths[i] = files[i].path
+	}
 	return paths, nil
 }
 
