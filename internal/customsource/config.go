@@ -30,6 +30,11 @@ type Config struct {
 }
 
 type SourceConfig struct {
+	// Script updates are local only. Never expose these through exported JSON
+	// or signed declarative sources.
+	ScriptURL      string      `json:"scriptURL,omitempty"`
+	ScriptAuto     bool        `json:"scriptAuto,omitempty"`
+	PreviousScript string      `json:"previousScript,omitempty"`
 	Script         string      `json:"script,omitempty"`
 	Pack           *Descriptor `json:"-"` // Verified in-memory restrictions only.
 	Mapping        *Mapping    `json:"mapping,omitempty"`
@@ -42,6 +47,10 @@ type SourceConfig struct {
 	Endpoint       string      `json:"endpoint"`
 	HealthEndpoint string      `json:"healthEndpoint,omitempty"`
 	SearchEndpoint string      `json:"searchEndpoint,omitempty"`
+}
+
+func (s SourceConfig) HasScriptData() bool {
+	return s.Script != "" || s.ScriptURL != "" || s.ScriptAuto || s.PreviousScript != ""
 }
 
 func DefaultConfig() Config {

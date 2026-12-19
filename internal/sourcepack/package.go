@@ -109,7 +109,7 @@ func (m Manifest) validate() error {
 	if strings.ContainsFunc(s.Name+s.Description, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) {
 		return errors.New("音源名称和说明不能含控制字符")
 	}
-	if s.Script != "" || s.Enabled || s.Icon != "" || len(s.Name) > 160 || len(s.Description) > 1024 || (s.Type != "http" && s.Type != "mapped") || (s.Mapping != nil && (s.Mapping.Bearer || s.Type != "mapped")) {
+	if s.HasScriptData() || s.Enabled || s.Icon != "" || len(s.Name) > 160 || len(s.Description) > 1024 || (s.Type != "http" && s.Type != "mapped") || (s.Mapping != nil && (s.Mapping.Bearer || s.Type != "mapped")) {
 		return errors.New("音源包仅允许默认停用、无凭据和图标的 HTTP 或 mapped 音源")
 	}
 	return customsource.ValidateSource(s)

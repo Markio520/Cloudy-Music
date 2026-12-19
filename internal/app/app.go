@@ -555,6 +555,7 @@ func Run() error {
 	a.followProgress()
 	keep := func() {
 		a.sources.packs.stop()
+		a.sources.lx.stop()
 		a.shutdownOffline()
 		if a.settings.CloudSyncProgress && a.privateCloud.device.Token != "" {
 			a.syncCloudExtras(true)

@@ -28,6 +28,10 @@ import (
 const lxScriptBytes = lxwire.MaxScript
 
 type lxImport struct {
+	// Populated only by the player. A script cannot self-subscribe.
+	address     string
+	subscribe   bool
+	update      *lxReplacement
 	spec        customsource.SourceConfig
 	digest      string
 	fixedOrigin bool
@@ -160,6 +164,9 @@ func (a *app) previewLX(path string) {
 		var err error
 		if remote {
 			review, err = fetchLXImport(ctx, address, nil)
+			if err == nil {
+				review.address = strings.TrimSpace(address)
+			}
 		} else {
 			if path == "" {
 				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入 LX 脚本", Filters: []mygo.FileFilter{{Name: "JavaScript", Extensions: []string{"js"}}}})
@@ -205,6 +212,10 @@ func (a *app) confirmLX(review *lxImport) {
 	spec.Name = strings.TrimSpace(spec.Name)
 	spec.Endpoint = strings.TrimSpace(spec.Endpoint)
 	spec.Enabled = false
+	if review.subscribe && review.address != "" {
+		spec.ScriptURL = review.address
+		spec.ScriptAuto = true
+	}
 	s.failed = true
 	switch {
 	case !safeLXName(spec.Name):

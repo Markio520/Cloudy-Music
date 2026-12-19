@@ -229,6 +229,29 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 	actions := []string{"编辑音源…", "测试连接", action}
 	if source.Type == "lx" {
 		actions[0] = "查看脚本权限…"
+		if c := s.lx.checks[source.Endpoint]; c != nil {
+			switch {
+			case c.cancel != nil:
+				state = "检查中 · " + state
+			case c.available:
+				state = "有更新 · " + state
+			case c.failures > 0:
+				state = "检查失败 · " + state
+			}
+		}
+		if source.ScriptURL != "" {
+			actions = append(actions, "检查脚本更新…")
+			if source.ScriptAuto {
+				actions = append(actions, "暂停脚本订阅")
+			} else {
+				actions = append(actions, "恢复脚本订阅")
+			}
+		} else {
+			actions = append(actions, "从文件更新…")
+		}
+		if source.PreviousScript != "" {
+			actions = append(actions, "回退脚本…")
+		}
 	}
 	if source.Enabled && s.config.Enabled {
 		actions = append(actions, "测试完整解码")
@@ -258,6 +281,14 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 			}
 			cfg := s.copyConfig()
 			switch actions[choice] {
+			case "检查脚本更新…", "从文件更新…":
+				a.reviewLXChange(i, false)
+				return
+			case "回退脚本…":
+				a.reviewLXChange(i, true)
+				return
+			case "暂停脚本订阅", "恢复脚本订阅":
+				cfg.Sources[i].ScriptAuto = !source.ScriptAuto
 			case "查看脚本权限…":
 				s.openPack("lx-details", sourcepack.Preview{})
 				s.packs.dialog.lx = lxReview(source)

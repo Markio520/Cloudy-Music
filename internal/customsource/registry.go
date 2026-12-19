@@ -58,7 +58,7 @@ var adapters = map[string]factory{
 }
 
 func registeredSource(c SourceConfig) (Source, error) {
-	if c.Script != "" && c.Type != "lx" {
+	if c.HasScriptData() && c.Type != "lx" {
 		return nil, errors.New("scripts require explicit LX import")
 	}
 	if c.TimeoutMS < 0 || c.TimeoutMS > 60000 {

@@ -22,6 +22,7 @@ import (
 // The editor owns a draft. Playback sees only a validated snapshot after its
 // file has been replaced successfully. No changes leak out on Cancel.
 type sourceSettings struct {
+	lx                       lxUpdateState
 	packs                    packSettings
 	config                   customsource.Config
 	path                     string
@@ -73,6 +74,7 @@ func (a *app) reloadSources() {
 		return
 	}
 	s.packs.stop()
+	s.lx.stop()
 	store := s.packStore()
 	s.loading = true
 	path, post := s.path, s.post
@@ -112,6 +114,7 @@ func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
 		!slices.Equal(cfg.Sources, s.config.Sources)
 	s.config = cfg
 	s.rev++
+	a.scheduleLX()
 	a.pl.CustomSources.Store(m)
 	if changed {
 		s.status = nil

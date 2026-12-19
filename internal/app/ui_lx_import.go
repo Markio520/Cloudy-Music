@@ -45,6 +45,13 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 	if link {
 		title, sub, action = "从链接导入脚本", "仅限公网 HTTPS 直链。下载地址不会自动获得脚本访问权限。", "预览"
 	}
+	updating := d.mode == "lx-update"
+	if updating {
+		title, sub, action = "更新 LX 脚本", "确认后在隔离进程检查，失败保留原配置。", "确认更新"
+		if d.lx.update.rollback {
+			title, sub, action = "回退 LX 脚本", "恢复上个版本并暂停订阅，保留启停状态。", "确认回退"
+		}
+	}
 	if details {
 		title, sub = "脚本权限", "修改许可地址须删除并重新导入。"
 	}
@@ -66,7 +73,7 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 		} else {
 			r := d.lx
 			ui.Scroll(c.Key("lx-details")).Height(min(300, max(120, h-238))).Padding(4, 28).Gap(8).Children(func() {
-				if details {
+				if details || updating {
 					ui.Text(c, r.spec.Name).FontSize(15).FontWeight(600)
 				} else {
 					a.sourceField(c, ink, 0, "名称", "脚本名称", "我的音源", &r.spec.Name)
@@ -79,6 +86,24 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 					if len(r.spec.Endpoint) > 32 && len(r.spec.Endpoint) <= 256 {
 						ui.Text(c, r.spec.Endpoint).FontSize(13).LineHeight(1.4)
 					}
+				}
+				if updating {
+					ui.Text(c, "当前摘要 · SHA-256").FontSize(12.5).TextColor(ink.muted)
+					digest := r.update.digest
+					ui.Text(c, digest[:32]+"\n"+digest[32:]).FontSize(14).LineHeight(1.45)
+					ui.Text(c, "许可地址不变。脚本身份将变更，旧歌单可能需要重新匹配。").FontSize(13).LineHeight(1.4)
+				}
+				if r.address != "" {
+					ui.Text(c, "下载地址").FontSize(12.5).TextColor(ink.muted)
+					ui.Text(c, r.address).FontSize(13).LineHeight(1.4)
+					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Text(c, "订阅更新提醒").FontSize(13)
+						settingSwitch(c.Key("lx-subscribe"), &r.subscribe).Label("订阅更新提醒开关")
+					})
+					ui.Text(c, "仅启用后每天检查一次。更新前需重新确认。").FontSize(12.5).TextColor(ink.muted)
+				} else if r.spec.ScriptURL != "" {
+					ui.Text(c, "订阅地址").FontSize(12.5).TextColor(ink.muted)
+					ui.Text(c, r.spec.ScriptURL).FontSize(13).LineHeight(1.4)
 				}
 				ui.Text(c, "脚本摘要 · SHA-256").FontSize(12.5).TextColor(ink.muted)
 				ui.Text(c, r.digest[:32]+"\n"+r.digest[32:]).FontSize(14).LineHeight(1.45)
@@ -102,6 +127,8 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 			if !details && primaryButton(c.Key("lx-confirm"), action, nil, a.pal, s.saving).Clicked() {
 				if link {
 					a.previewLX("")
+				} else if updating {
+					a.commitLXChange(d.lx)
 				} else {
 					a.confirmLX(d.lx)
 				}

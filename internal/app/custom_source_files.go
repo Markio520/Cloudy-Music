@@ -186,7 +186,7 @@ func (a *app) previewJSON(path, address string) {
 }
 
 func isScriptSource(spec customsource.SourceConfig) bool {
-	return strings.EqualFold(strings.TrimSpace(spec.Type), "lx") || spec.Script != ""
+	return strings.EqualFold(strings.TrimSpace(spec.Type), "lx") || spec.HasScriptData()
 }
 
 func (s *sourceSettings) exportConfig() customsource.Config {
