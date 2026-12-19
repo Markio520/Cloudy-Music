@@ -12,3 +12,13 @@
 目标采样周期 10 毫秒。每轮枚举 Job Object 全部 PID，依次读取 PROCESS_MEMORY_COUNTERS_EX。分别对同一轮 WorkingSetSize 及 PrivateUsage 求和，取各轮最大值，任一个超过 100,000,000 字节则复验失败。Unobserved 表示整个测试期间都没有采集到的显式启动进程，非空也会失败。Incomplete 为至少一个 PID 无法获取指标的轮数，NoProcessSamples 为作业尚无或已无进程的轮数。SkippedTicks 估算计时器漏掉的周期，MaxGapUS 为相邻采样时间最大间隔。短时尖峰仍可能漏采。报告保留每次采样的 PID 明细和三个可执行文件的 SHA-256。
 
 负载发生器兼采样器模拟外部客户端，不属于产品进程。该流程不启动隧道、独立反代或浏览器，不覆盖真实公网、生产库、大文件分发、管理窗口复杂交互或 24 小时长稳。
+
+## 离线复核
+
+在主仓库根目录使用以下命令复核已保存的采样。此模式只读取报告与三个程序的摘要，不启动产品进程。
+
+```powershell
+go run ./scripts/server/measure -verify build/windows-candidate/Performance/server-rc6-default.json -bin build/windows-candidate/Server
+```
+
+复核逐轮累加进程读数，检查两个独立峰值、计时顺序、最大间隙、缺失进程、管理窗口与后台同在以及关窗后后台继续运行。任一 PID 漏读、同轮重复 PID、时间戳未递增或文件摘要不符都会使复核失败。采样程序仍先保存原始记录以便诊断。SkippedTicks 由定时器原始时刻估计，不能从采样完成时间反推。两次采样之间的短峰仍可能漏掉。

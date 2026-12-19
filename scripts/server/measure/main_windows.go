@@ -191,6 +191,7 @@ func record(done chan struct{}, r *report) {
 func main() {
 	bin := flag.String("bin", "build/windows-candidate/Server", "server binary directory")
 	out := flag.String("out", "build/windows-candidate/Performance/server.json", "trace")
+	verify := flag.String("verify", "", "verify a saved trace against -bin without starting processes")
 	flag.Parse()
 	root, e := filepath.Abs(*bin)
 	must(e)
@@ -200,6 +201,20 @@ func main() {
 		raw, e := os.ReadFile(filepath.Join(root, f))
 		must(e)
 		r.Binaries[f] = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	if *verify != "" {
+		raw, e := os.ReadFile(*verify)
+		must(e)
+		var saved report
+		must(json.Unmarshal(raw, &saved))
+		for file, digest := range r.Binaries {
+			if saved.Binaries[file] != digest {
+				panic("trace does not describe this binary: " + file)
+			}
+		}
+		must(checkTrace(&saved))
+		fmt.Printf("verified %d samples and three executable hashes, WS=%d Private=%d gap=%dus skipped=%d empty=%d\n", len(saved.Trace), saved.WSBytes, saved.PrivateBytes, saved.MaxGapUS, saved.SkippedTicks, saved.NoProcessSamples)
+		return
 	}
 	dir, e := os.MkdirTemp("", "Cloudy 隔离 ")
 	must(e)
@@ -349,6 +364,7 @@ func main() {
 	must(e)
 	must(os.MkdirAll(filepath.Dir(*out), 0700))
 	must(os.WriteFile(*out, data, 0600))
+	must(checkTrace(&r))
 	r.Trace = nil
 	summary, e := json.Marshal(r)
 	must(e)
