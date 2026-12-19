@@ -13,14 +13,16 @@ import (
 )
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request, hash string) {
-	var owner string
-	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
+	var id Identity
+	err := s.db.QueryRow(`SELECT server_identity.id,users.id,users.name,users.library,COALESCE(device_names.name,'')
+FROM devices JOIN users ON users.id=devices.owner CROSS JOIN server_identity
+LEFT JOIN device_names ON device_names.hash=devices.token_hash
+WHERE token_hash=? AND disabled=0`, hash).Scan(&id.ServerID, &id.UserID, &id.UserName, &id.Library, &id.DeviceName)
+	if err != nil {
 		w.WriteHeader(403)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{
-		"capabilities": []string{CapOrderV1, CapExtrasV1},
-	})
+	json.NewEncoder(w).Encode(map[string]any{"capabilities": []string{CapOrderV1, CapExtrasV1}, "identity": id})
 }
 
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string) {

@@ -120,7 +120,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user":
+	case "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user":
 		var req userRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
 			w.WriteHeader(400)
@@ -129,6 +129,8 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var out any
 		var err error
 		switch r.URL.Path {
+		case "/control/device-names":
+			out, err = lc.srv.deviceNames()
 		case "/control/users":
 			out, err = lc.srv.Users()
 		case "/control/create-user":
@@ -411,5 +413,10 @@ func LocalUserDevices(dir, id string) (out []string, ok bool, err error) {
 }
 func LocalInviteUser(dir, id string) (out Pairing, ok bool, err error) {
 	ok, err = callLocalControl(dir, "/control/invite-user", userRequest{ID: id}, &out)
+	return
+}
+
+func LocalDeviceNames(dir string) (out map[string]string, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/device-names", userRequest{}, &out)
 	return
 }

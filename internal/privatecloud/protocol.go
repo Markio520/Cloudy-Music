@@ -222,10 +222,30 @@ func (d Device) postStatus(ctx context.Context, path string, body, out any) (int
 	return res.StatusCode, json.Unmarshal(b, out)
 }
 func Pair(ctx context.Context, invite string) (Device, error) {
+	return PairNamed(ctx, invite, "")
+}
+
+type pairRequest struct{ DeviceName string }
+
+func validDeviceName(name string) bool {
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 48 && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+// PairNamed optionally supplies a user-chosen, portable label. Do not derive
+// this from the host or account name. An empty label sends legacy JSON null.
+func PairNamed(ctx context.Context, invite, name string) (Device, error) {
+	name = strings.TrimSpace(name)
+	if !validDeviceName(name) {
+		return Device{}, errors.New("设备名称最多 48 个字符，不能包含控制字符")
+	}
+	var in *pairRequest
+	if name != "" {
+		in = &pairRequest{DeviceName: name}
+	}
 	base, code, _ := strings.Cut(strings.TrimSpace(invite), "#")
 	d := Device{Base: base, Token: code}
 	var reply struct{ Token, Library string }
-	if err := d.post(ctx, "pair", nil, &reply); err != nil {
+	if err := d.post(ctx, "pair", in, &reply); err != nil {
 		return Device{}, err
 	}
 	if !validID(reply.Token) || !validID(reply.Library) {
@@ -264,4 +284,22 @@ func shortCode(v string) bool {
 		}
 	}
 	return true
+}
+
+// Identity is optional on older servers. Never use display fields to authorize requests.
+type Identity struct {
+	ServerID, UserID, UserName, DeviceName, Library string
+}
+
+func (d Device) Identity(ctx context.Context) (Identity, error) {
+	var reply struct{ Identity Identity }
+	ok, _, err := d.postOptional(ctx, "capabilities", struct{}{}, &reply)
+	if err != nil || !ok {
+		return Identity{}, err
+	}
+	id := reply.Identity
+	if id != (Identity{}) && (!validID(id.ServerID) || id.Library != d.Library || !validDeviceName(id.DeviceName) || !validDeviceName(id.UserName)) {
+		return Identity{}, errors.New("服务器返回的身份信息不匹配")
+	}
+	return id, nil
 }

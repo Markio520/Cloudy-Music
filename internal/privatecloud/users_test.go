@@ -257,3 +257,58 @@ func TestUserMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceIdentity(t *testing.T) {
+	dir := t.TempDir()
+	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	u, err := s.CreateUser("测试用户")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.InviteUser(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"坏\n名", string(bytes.Repeat([]byte("云"), 49))} {
+		if _, err := PairNamed(t.Context(), p.Link, name); err == nil {
+			t.Fatal("name accepted")
+		}
+	}
+	d, err := PairNamed(t.Context(), p.Link, "  音乐电脑  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := d.Identity(t.Context())
+	if err != nil || identity.UserID != u.ID || identity.UserName != u.Name || identity.DeviceName != "音乐电脑" || identity.Library != u.Library || identity.ServerID == u.Library {
+		t.Fatal("identity", err)
+	}
+	names, ok, err := LocalDeviceNames(dir)
+	if err != nil || !ok || names[digest(d.Token)] != "音乐电脑" {
+		t.Fatal("control", err)
+	}
+	inv, err := s.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := Pair(t.Context(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := d2.Identity(t.Context())
+	if err != nil || admin.UserID != "admin" || admin.DeviceName != "" || admin.ServerID != identity.ServerID {
+		t.Fatal("server mismatch", err)
+	}
+	if err = s.Revoke(digest(d.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.Identity(t.Context()); err == nil {
+		t.Fatal("revoked")
+	}
+	if name, err := s.DeviceName(digest(d.Token)); err != nil || name != "" {
+		t.Fatal("stale name")
+	}
+}

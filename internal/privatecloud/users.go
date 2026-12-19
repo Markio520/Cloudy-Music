@@ -208,7 +208,7 @@ func (s *Server) inviteUser(id string, short bool) (Pairing, error) {
 	}
 	return p, tx.Commit()
 }
-func (s *Server) redeem(token string) (string, string, error) {
+func (s *Server) redeem(token, name string) (string, string, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
@@ -259,5 +259,33 @@ func (s *Server) redeem(token string) (string, string, error) {
 	if _, err = tx.Exec("INSERT INTO devices(token_hash,owner) VALUES(?,?)", digest(key), owner); err != nil {
 		return "", "", err
 	}
+	if name != "" {
+		if _, err = tx.Exec("INSERT INTO device_names(hash,name) VALUES(?,?)", digest(key), name); err != nil {
+			return "", "", err
+		}
+	}
 	return key, lib, tx.Commit()
+}
+
+func (s *Server) DeviceName(hash string) (string, error) {
+	var name string
+	err := s.db.QueryRow("SELECT COALESCE((SELECT name FROM device_names WHERE hash=?),'')", hash).Scan(&name)
+	return name, err
+}
+
+func (s *Server) deviceNames() (map[string]string, error) {
+	rows, err := s.db.Query("SELECT hash,name FROM device_names")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var hash, name string
+		if err := rows.Scan(&hash, &name); err != nil {
+			return nil, err
+		}
+		out[hash] = name
+	}
+	return out, rows.Err()
 }

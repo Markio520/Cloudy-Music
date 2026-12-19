@@ -174,6 +174,12 @@ func StartWithOptions(opts Options) (*Server, error) {
 		err = initializeStorage(db)
 	}
 	if err == nil {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS device_names(hash TEXT PRIMARY KEY,name TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS forget_name AFTER DELETE ON devices BEGIN
+ DELETE FROM device_names WHERE hash=old.token_hash;
+END;`)
+	}
+	if err == nil {
 		err = db.QueryRow("SELECT id FROM library").Scan(&s.Library)
 	}
 	if err != nil {
@@ -347,7 +353,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hash := digest(token)
 	switch r.URL.Path {
 	case "/v1/pair":
-		key, lib, err := s.redeem(token)
+		var req pairRequest
+		if r.ContentLength != 0 {
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !validDeviceName(req.DeviceName) {
+				w.WriteHeader(400)
+				return
+			}
+		}
+		key, lib, err := s.redeem(token, strings.TrimSpace(req.DeviceName))
 		if errors.Is(err, ErrUnauthorized) {
 			w.WriteHeader(403)
 			return
