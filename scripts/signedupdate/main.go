@@ -105,7 +105,10 @@ func buildRelease(ch channel, pub, key, out, version string, probe []byte, inclu
 		return err
 	}
 	defer os.RemoveAll(stage)
-	for _, name := range []string{"internal", "icon", "resources"} {
+	if err = stageResources("resources", filepath.Join(stage, "resources")); err != nil {
+		return err
+	}
+	for _, name := range []string{"internal", "icon"} {
 		if err = os.CopyFS(filepath.Join(stage, name), os.DirFS(name)); err != nil {
 			return err
 		}

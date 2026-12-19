@@ -1,0 +1,9 @@
+fonts/LXGWWenKai-Medium.ttf
+fonts/LXGWWenKai-Regular.ttf
+fonts/OFL.txt
+icon.png
+licenses/LICENSE
+licenses/beat.txt
+licenses/credits.md
+licenses/flacframe.txt
+licenses/lx-runtime.txt
