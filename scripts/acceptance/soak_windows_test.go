@@ -3,12 +3,14 @@ package acceptance
 import (
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // Use the exported daemon, fresh synthetic identities, and an OS-assigned
@@ -22,9 +24,16 @@ func TestWindowsUserSoak(t *testing.T) {
 	if exe == "" {
 		t.Fatal("set CLOUDYD_EXE")
 	}
+	interval, backupEvery := 250*time.Millisecond, 40
+	if duration >= time.Hour {
+		// Bound cumulative disk writes during unattended runs.
+		interval, backupEvery = time.Second, 900
+	}
 	dir := t.TempDir()
 	cmd, link := startCloudyd(t, exe, dir, freePort(t))
 	defer stopCloudyd(cmd)
+	guardSoak(t, uint32(cmd.Process.Pid))
+	t.Logf("started=%s daemon_pid=%d duration=%v interval=%v backup_every=%d", time.Now().UTC().Format(time.RFC3339), cmd.Process.Pid, duration, interval, backupEvery)
 	base, _, _ := strings.Cut(link, "#")
 	user, ok, err := cloud.LocalCreateUser(dir, "测试用户")
 	if err != nil || !ok {
@@ -46,6 +55,7 @@ func TestWindowsUserSoak(t *testing.T) {
 	}
 	start := time.Now()
 	var rounds, backups int
+	nextReport := start.Add(time.Minute)
 	for time.Since(start) < duration {
 		op := cloud.ID()
 		for i, pair := range devices {
@@ -76,7 +86,7 @@ func TestWindowsUserSoak(t *testing.T) {
 			}
 		}
 		rounds++
-		if rounds%40 == 0 {
+		if rounds%backupEvery == 0 {
 			path, ok, err := cloud.CallLocalBackup(dir, 3)
 			if err != nil || !ok {
 				t.Fatal("backup", err)
@@ -87,7 +97,11 @@ func TestWindowsUserSoak(t *testing.T) {
 			}
 			backups++
 		}
-		time.Sleep(250 * time.Millisecond)
+		if time.Now().After(nextReport) {
+			t.Logf("elapsed=%v rounds=%d sync_requests=%d verified_backups=%d", time.Since(start).Round(time.Second), rounds, 4*rounds, backups)
+			nextReport = time.Now().Add(time.Minute)
+		}
+		time.Sleep(interval)
 	}
 	t.Logf("duration=%v two users four devices rounds=%d sync_requests=%d verified_backups=%d", time.Since(start), rounds, 4*rounds, backups)
 }
@@ -162,5 +176,28 @@ func TestPackagedFourProfiles(t *testing.T) {
 			}
 			t.Logf("user %d device %d isolated, server alive after player exit", i+1, round+1)
 		}
+	}
+}
+
+// A test timeout or host termination cannot leave an unattended daemon behind.
+func guardSoak(t *testing.T, pid uint32) {
+	t.Helper()
+	job, e := windows.CreateJobObject(nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { windows.CloseHandle(job) })
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, e = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); e != nil {
+		t.Fatal(e)
+	}
+	proc, e := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer windows.CloseHandle(proc)
+	if e = windows.AssignProcessToJobObject(job, proc); e != nil {
+		t.Fatal(e)
 	}
 }

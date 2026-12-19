@@ -221,7 +221,12 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	case "/control/shutdown":
-		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		// Shutdown immediately closes the listener and all open connections.
+		// Finish the fixed-size reply before signaling the daemon.
+		const ack = `{"ok":true}`
+		w.Header().Set("Content-Length", strconv.Itoa(len(ack)))
+		_, _ = io.WriteString(w, ack)
+		_ = http.NewResponseController(w).Flush()
 		lc.srv.requestShutdown()
 	default:
 		w.WriteHeader(http.StatusNotFound)

@@ -64,6 +64,9 @@ func start(dir, exe string, cfg settings, password string) error {
 	return startApproved(dir, exe, cfg, password, nil)
 }
 func startApproved(dir, exe string, cfg settings, password string, approved *cloud.MigrationPreview) error {
+	if err := outsideInstall(dir, exe); err != nil {
+		return err
+	}
 	args, err := cfg.arguments(dir, password)
 	if err != nil {
 		return err

@@ -131,3 +131,27 @@ func TestAdminDefaultOffAndLoopbackOnly(t *testing.T) {
 		t.Fatal("non-loopback admin listen address was accepted")
 	}
 }
+
+func TestLocalControlShutdownAcknowledged(t *testing.T) {
+	for range 10 {
+		dir := t.TempDir()
+		srv, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			select {
+			case <-srv.ShutdownCh():
+			case <-time.After(3 * time.Second):
+			}
+			srv.Close()
+		}()
+		ok, err := CallLocalShutdown(dir)
+		<-done
+		if err != nil || !ok {
+			t.Fatal("unacknowledged shutdown", err)
+		}
+	}
+}

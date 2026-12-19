@@ -188,3 +188,24 @@ func TestMigrationRenderer(t *testing.T) {
 		capture("registration")
 	}
 }
+
+func TestRefuseInstallTreeAsData(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "安装 Cloudy")
+	server := filepath.Join(root, "Server")
+	if err := os.MkdirAll(server, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(server, "Cloudy Server.exe")
+	if err := os.WriteFile(filepath.Join(root, "Cloudy Music.exe"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, server, filepath.Join(server, "数据"), filepath.Join(root, "future", "data")} {
+		if outsideInstall(dir, exe) == nil {
+			t.Fatal("accepted unsafe data location", dir)
+		}
+	}
+	if err := outsideInstall(filepath.Join(parent, "安装 Cloudy 数据"), exe); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -59,6 +59,9 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 		return nil, errors.New("请先停止服务并关闭自动启动")
 	}
 	dir = filepath.Clean(dir)
+	if err := outsideInstall(dir, w.exe); err != nil {
+		return nil, err
+	}
 	info, e := os.Stat(dir)
 	if e != nil || !info.IsDir() {
 		return nil, errors.New("无法读取所选目录")
@@ -148,4 +151,60 @@ func (w *window) startService(approved *cloud.MigrationPreview) {
 		}
 		return nil, startApproved(w.dir, w.daemon(), cfg, password, approved)
 	})
+}
+
+// The uninstaller removes the complete installation tree. Check filesystem
+// identities as well as the selected path so junctions and 8.3 names cannot
+// accidentally point user data inside that tree.
+func outsideInstall(dir, exe string) error {
+	root := filepath.Dir(exe)
+	if strings.EqualFold(filepath.Base(root), "Server") {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(root), "Cloudy Music.exe")); err == nil && info.Mode().IsRegular() {
+			root = filepath.Dir(root)
+		}
+	}
+	unsafe := errors.New("请选择程序安装目录以外的数据目录，避免升级或卸载时丢失私人云数据")
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	for current := abs; ; current = filepath.Dir(current) {
+		info, e := os.Stat(current)
+		if e == nil {
+			if os.SameFile(rootInfo, info) {
+				return unsafe
+			}
+			real, e := filepath.EvalSymlinks(current)
+			if e != nil {
+				return e
+			}
+			for path := real; ; path = filepath.Dir(path) {
+				actual, e := os.Stat(path)
+				if e != nil {
+					return e
+				}
+				if os.SameFile(rootInfo, actual) {
+					return unsafe
+				}
+				if filepath.Dir(path) == path {
+					break
+				}
+			}
+			break
+		}
+		if !errors.Is(e, os.ErrNotExist) || filepath.Dir(current) == current {
+			return e
+		}
+	}
+	// Also reject a path lexically under the installation that resolves out
+	// through an existing junction; cleanup could remove that entry.
+	rel, e := filepath.Rel(root, abs)
+	if e == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return unsafe
+	}
+	return nil
 }

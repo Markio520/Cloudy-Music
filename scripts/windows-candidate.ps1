@@ -20,8 +20,8 @@ try {
     $env:GOFIPS140='certified'
     go build -trimpath -ldflags='-s -w' -o "$server/cloudyd.exe" ./cmd/cloudyd
     go build -trimpath -ldflags='-s -w' -o "$server/cloudyd-ctl.exe" ./cmd/cloudyd-ctl
-    $env:GOFIPS140=$null
     go build -trimpath -ldflags='-s -w -H=windowsgui' -o "$server/Cloudy Server.exe" ./cmd/cloudy-server
+    $env:GOFIPS140=$null
     Copy-Item LICENSE $server
     Copy-Item docs/windows-server.txt "$server/README.txt"
     Get-ChildItem $server -File | Get-FileHash | ForEach-Object {
@@ -37,7 +37,7 @@ try {
     }
     New-Item -ItemType Directory -Force "$dest/Evidence" | Out-Null
     $rev | Set-Content "$dest/Evidence/revision.txt"
-    go version -m "$server/cloudyd.exe" | Set-Content "$dest/Evidence/server-build.txt"
+    go version -m "$server/cloudyd.exe" "$server/cloudyd-ctl.exe" "$server/Cloudy Server.exe" | Set-Content "$dest/Evidence/server-build.txt"
     Copy-Item "$app/*setup*.exe" "$dest/Installer/Cloudy-Music-Setup.exe"
     Get-ChildItem $app | Where-Object Name -NotLike '*setup*.exe' | Copy-Item -Recurse -Destination "$dest/Player"
     Copy-Item "$server/*" "$dest/Server"
