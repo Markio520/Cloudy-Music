@@ -102,7 +102,17 @@ func TestAdminWebHTTPS(t *testing.T) {
 	if !strings.Contains(invite, "data:image/png;base64,") || !strings.Contains(invite, srv.Base+"#") {
 		t.Fatal("missing QR or pairing link")
 	}
+	pair, err := srv.InviteUser(users[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = PairNamed(t.Context(), pair.Link, "<test-device>"); err != nil {
+		t.Fatal(err)
+	}
 	dash := request("", nil, 200, "")
+	if !strings.Contains(dash, "&lt;test-device&gt;") {
+		t.Fatal("escaped device label missing")
+	}
 	if strings.Contains(dash, "<fake>") || !strings.Contains(dash, "&lt;fake&gt;") || strings.Contains(dash, srv.Base+"#") || strings.Contains(dash, pass) || !strings.Contains(dash, "viewport") {
 		t.Fatal("unsafe dashboard")
 	}

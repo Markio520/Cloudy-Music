@@ -179,7 +179,11 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 			fmt.Fprint(w, "<p>尚未添加设备</p>")
 		}
 		for _, h := range devices {
-			fmt.Fprintf(w, `<details><summary>设备 %s</summary>确认撤销这台设备？`, html.EscapeString(h[:min(12, len(h))]))
+			label, _ := a.srv.DeviceName(h)
+			if label == "" {
+				label = "设备"
+			}
+			fmt.Fprintf(w, `<details><summary>%s · %s</summary>确认撤销这台设备？`, html.EscapeString(label), html.EscapeString(h[:min(12, len(h))]))
 			adminButton(w, csrf, "revoke", "hash", h, "撤销授权")
 			fmt.Fprint(w, "</details>")
 		}
