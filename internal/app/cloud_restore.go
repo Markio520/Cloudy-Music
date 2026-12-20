@@ -146,13 +146,22 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 			return
 		}
 		blocked := s.busy || s.revoked || s.summary == "" || r.packs && (a.sources.saving || a.sources.loading || a.sources.invalid || a.sources.packs.invalid)
-		bind := func() { r.dir = dir; a.startLibrarySync(dir, s.libraryMismatch) }
-		if s.libraryMismatch {
+		switchLibrary := a.restoreNeedsSwitch()
+		bind := func() { r.dir = dir; a.startLibrarySync(dir, switchLibrary) }
+		if switchLibrary {
 			k.confirm("restore-switch", "备份并切换库", blocked, bind)
 		} else if k.button("restore-bind", "先备份并确认绑定", nil, blocked, false).Clicked() {
 			bind()
 		}
 	})
+}
+
+// A restored local-only snapshot keeps a paused replica with an empty
+// library ID. Replacing it needs explicit confirmation even after restart.
+func (a *app) restoreNeedsSwitch() bool {
+	l, s := &a.library, &a.privateCloud
+	hasReplica := l.scopeLibrary != "" || l.scopePending && l.scope == scopeNeither
+	return s.libraryMismatch || hasReplica && l.scopeLibrary != s.device.Library
 }
 
 func matchingProfilePacks(p *cloud.Profile, entries []sourcepack.Entry) int {

@@ -98,6 +98,39 @@ func TestLocalRestoreScopeUnboundSnapshot(t *testing.T) {
 	if _, err := syncLibrary(db, dev); err == nil || len(round2Changes(t, dev)) != 0 {
 		t.Fatal("automatic retry reached old library")
 	}
+	repairCheck(t, db.Close())
+	reopened, err := sql.Open("sqlite", path)
+	repairCheck(t, err)
+	defer reopened.Close()
+	a := newTestApp()
+	a.privateCloud.device = dev
+	a.library.scopeLibrary, a.library.scope, a.library.scopePending = readScopeState(reopened)
+	if !a.restoreNeedsSwitch() {
+		t.Fatal("first preview did not offer to replace the unbound replica")
+	}
+	choice := scopePlaylists
+	plan, err := prepareScopedSyncPlan(reopened, dev, a.restoreNeedsSwitch(), 0, &choice)
+	repairCheck(t, err)
+	if !plan.switchLib || plan.r.scope() != choice || len(round2Changes(t, dev)) != 0 {
+		t.Fatal("first confirmation changed scope or uploaded during preparation")
+	}
+}
+
+func TestRestoreSwitchPreview(t *testing.T) {
+	a := newTestApp()
+	a.privateCloud.device.Library = "target"
+	a.library.scopePending, a.library.scope = true, scopeBoth
+	if a.restoreNeedsSwitch() {
+		t.Fatal("fresh install prompted for a switch")
+	}
+	a.library.scopeLibrary, a.library.scope = "target", scopeNeither
+	if a.restoreNeedsSwitch() {
+		t.Fatal("same library prompted for a switch")
+	}
+	a.library.scopeLibrary = "other"
+	if !a.restoreNeedsSwitch() {
+		t.Fatal("new pairing did not prompt before replacing another library")
+	}
 }
 
 func TestLocalRestoreScopeImport(t *testing.T) {
