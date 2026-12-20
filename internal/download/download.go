@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
@@ -185,10 +186,16 @@ func (s Store) Save(items []Item) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return moveFile(name, s.Path)
+	// The temporary index is always on the same volume. A failed rename
+	// must preserve the previous snapshot, even if the file is writable.
+	return atomicfile.Replace(name, s.Path)
 }
 
 // Progress reports how much of a download has arrived, and how much is
