@@ -58,13 +58,15 @@ func (w *window) setupFailure(err error, clearedPassword bool) {
 	w.notice = err.Error()
 	if w.firstRun && !w.online && w.migration == nil && w.migrationErr == nil {
 		w.confirm = setupOptions
-		if clearedPassword {
-			w.notice += " 网页管理密码已清除，如需启用请重新填写。"
-		}
+	} else if w.migration != nil && !w.online {
+		w.confirm = ""
+	}
+	if clearedPassword && !w.online {
+		w.notice += " 网页管理密码已清除，如需启用请重新填写。"
 	}
 }
 
-func (w *window) checkSetupOptions() bool {
+func (w *window) checkStartOptions() bool {
 	_, err := w.settings.arguments(w.dir, w.password)
 	if err == nil {
 		_, err = checkPorts(w.Port, w.password != "")
@@ -109,7 +111,7 @@ func (w *window) setupView(c *ui.Context) {
 			if w.notice != "" {
 				label = "重新检查"
 			}
-			if w.pressed(c, "setup-check", label, true) && w.checkSetupOptions() {
+			if w.pressed(c, "setup-check", label, true) && w.checkStartOptions() {
 				w.confirm = setupReview
 			}
 		})
@@ -141,7 +143,7 @@ func (w *window) setupView(c *ui.Context) {
 			if w.pressed(c, "setup-edit", "返回修改", false) {
 				w.confirm = setupOptions
 			}
-			if w.pressed(c, "setup-start", "确认启动服务", true) && w.checkSetupOptions() {
+			if w.pressed(c, "setup-start", "确认启动服务", true) {
 				w.startService(nil)
 			}
 		})

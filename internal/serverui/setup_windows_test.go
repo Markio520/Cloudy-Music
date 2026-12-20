@@ -186,7 +186,7 @@ func TestSetupStartTask(t *testing.T) {
 	held, port := setupPort(t)
 	held.Close()
 	w := &window{state: s, settings: settings{Port: port, Daily: true}, dir: dir, exe: filepath.Join(filepath.Dir(exe), "Cloudy Server.exe")}
-	if !w.checkSetupOptions() {
+	if !w.checkStartOptions() {
 		t.Fatal(w.notice)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
