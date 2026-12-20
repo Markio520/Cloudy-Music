@@ -393,3 +393,62 @@ func TestPlaylistImportSyncPeerKeepsOriginalIdentity(t *testing.T) {
 		t.Fatalf("empty source pair expected: %q %q", sourceID, sourceKey)
 	}
 }
+
+func TestPlaylistImportSyncRetryAfterRestart(t *testing.T) {
+	for _, phase := range []string{"read", "upload"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newPlaylistImportSyncFixture(t, "repeat")
+			target, err := url.Parse(f.devA.Base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			var hits atomic.Int32
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/extras" && (hits.Add(1) == 2 || phase == "read") {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			dev := f.devA
+			dev.Base = front.URL
+			repairSync(t, f.a, dev)
+			n := playlistImportSyncNotice(f.a)
+			if !strings.Contains(n, "重试") || strings.Contains(n, "旧版") {
+				t.Errorf("unexpected transient error: %q", n)
+			}
+			peer := playlistImportSyncByName(repairSync(t, f.b, f.devB), "Imported")
+			if peer == nil || playlistImportSyncCount(t, f.b, peer.ID) != 0 {
+				t.Fatal("expected only the playlist header before retry")
+			}
+			if err := f.a.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", f.pa)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			if _, err := migrateLibrary(db, f.pa); err != nil {
+				t.Fatal(err)
+			}
+			if playlistImportSyncNotice(db) != n {
+				t.Fatal("lost notice on restart")
+			}
+			repairSync(t, db, f.devA)
+			if n := playlistImportSyncNotice(db); n != "" {
+				t.Fatalf("stale notice after successful retry: %q", n)
+			}
+			for range 2 {
+				got := playlistImportSyncByName(repairSync(t, f.b, f.devB), "Imported")
+				if got == nil || got.ID != peer.ID || playlistImportSyncCount(t, f.b, got.ID) != len(f.entries) ||
+					strings.Join(playlistImportSyncTrackNames(got.Tracks), "|") != strings.Join(playlistImportSyncWantNames(f.entries), "|") {
+					t.Fatal("retry failed to restore the original rows, order or duplicate")
+				}
+			}
+		})
+	}
+}

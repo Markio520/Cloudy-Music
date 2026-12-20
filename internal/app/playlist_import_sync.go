@@ -40,6 +40,15 @@ const (
 	playlistImportSyncNoticeEncodeFailed = "导入清单无法编码，本次仅同步歌单曲目，未同步导入条目；可重试或重新导入该歌单"
 )
 
+// Only an absent extension or a rejected kind suggests an older server.
+// Transport failures can also return supported=false. Do not expose raw errors.
+func playlistImportExchangeNotice(supported bool, err error) string {
+	if (!supported && err == nil) || errors.Is(err, cloud.ErrInvalidChange) {
+		return playlistImportSyncNoticeUnsupported
+	}
+	return "歌单已同步，导入清单同步失败。请检查网络和私人云状态后重试同步"
+}
+
 func playlistImportSyncTextOK(v string, max int) bool {
 	if len(v) > max || !utf8.ValidString(v) || strings.Contains(v, "\\") {
 		return false
@@ -423,7 +432,7 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 	}
 	if err != nil || !supported {
 		if len(local.Lists) > 0 {
-			out.notice = playlistImportSyncNoticeUnsupported
+			out.notice = playlistImportExchangeNotice(supported, err)
 		}
 		return out
 	}
@@ -457,7 +466,7 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 			} else {
 				// 旧服务端会先让空的 /v1/extras 通过（200），只有带上 playlist_import
 				// 这一项时才 400/404 拒绝。这条拒绝必须变成可读提示，不能吞掉。
-				out.notice = playlistImportSyncNoticeUnsupported
+				out.notice = playlistImportExchangeNotice(ok2, err2)
 			}
 		} else if perr == nil && len(payload) > playlistImportSyncPayloadLimit {
 			out.notice = playlistImportSyncNoticeOversize
