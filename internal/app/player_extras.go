@@ -14,13 +14,13 @@ func (a *app) toggleLyricTrans() {
 	if a.settings.LyricTrans {
 		a.settings.LyricRoman = false // the one or the other under a line
 	}
-	a.changed()
+	a.settings.save()
 	if a.settings.LyricTrans {
 		a.say("lyric-trans", "已显示歌词翻译")
 	} else {
 		a.say("lyric-trans", "已隐藏歌词翻译")
 	}
-	a.redraw()
+	a.invalidateWindows(redrawLyrics)
 }
 
 // lyricUnder is what shows under each line of the lyrics on Now Playing
@@ -42,8 +42,8 @@ var lyricUnderLabels = []string{"原文", "意译", "音译"}
 func (a *app) setLyricUnder(i int) {
 	s := &a.settings
 	s.LyricTrans, s.LyricRoman = i == 1, i == 2
-	a.changed()
-	a.redraw()
+	a.settings.save()
+	a.invalidateWindows(redrawLyrics)
 }
 
 // addToPlaylistMenu opens, above the player bar's button b, the playlists

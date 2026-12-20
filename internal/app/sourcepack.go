@@ -27,12 +27,13 @@ type packSettings struct {
 }
 
 type packDialog struct {
-	lx      *lxImport
-	restore *profilePackReview
-	mode    string
-	address string
-	preview sourcepack.Preview
-	manual  []customsource.SourceConfig
+	technical bool
+	lx        *lxImport
+	restore   *profilePackReview
+	mode      string
+	address   string
+	preview   sourcepack.Preview
+	manual    []customsource.SourceConfig
 }
 
 func (s *sourceSettings) packStore() sourcepack.Store {

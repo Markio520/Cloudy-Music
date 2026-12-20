@@ -78,7 +78,7 @@ func (a *app) fontPickerDialog(c *ui.Context) {
 			}
 			field.Children(func() {
 				ui.Icon(c, iconSearch).Size(13, 13).TextColor(ink.muted)
-				ui.TextInputBase(c.Key("font-filter"), &p.query).Bind(&p.box).Grow(1).MinWidth(0).AutoFocus().
+				a.editor(ui.TextInputBase(c.Key("font-filter"), &p.query)).Bind(&p.box).Grow(1).MinWidth(0).AutoFocus().
 					Placeholder("搜索字体名称").FontSize(12.5).Label("搜索字体名称")
 				if p.query != "" && iconButton(c.Key("clear"), iconX, 11, ink.muted, "清除搜索").Size(20, 20).Clicked() {
 					p.query = ""

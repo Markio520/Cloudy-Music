@@ -33,7 +33,7 @@ func (a *app) choiceCards(c *ui.Context, key, what string, labels []string, chos
 						continue
 					}
 					l, on := labels[i], i == chosen
-					card := actionBase(c.Key(i)).Grow(1).Basis(0).MinWidth(0).Padding(4).Radius(14).FocusRing(false).
+					card := actionBase(c.Key(i)).Grow(1).Basis(0).MinWidth(0).Padding(4).Radius(14).
 						Label(what + "：" + l).Selected(on).Background(ui.Transparent)
 					ring := card.AnimateTo("ring", b2f(on), ui.Snappy)
 					pose := ui.Pose{}
@@ -77,7 +77,7 @@ func (a *app) choiceCards(c *ui.Context, key, what string, labels []string, chos
 // its knob springing across.
 func settingSwitch(c *ui.Context, on *bool) ui.Element {
 	t := c.Theme()
-	sw := ui.SwitchBase(c, on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).FocusRing(false)
+	sw := ui.SwitchBase(c, on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0)
 	pos := sw.AnimateTo("knob", b2f(*on), ui.Snappy)
 	// Held, the knob stretches toward the side it would go to, as iOS's.
 	held := float32(0)
@@ -418,9 +418,9 @@ func (a *app) materialGroup(k *settingsKit) {
 	c, s := k.context(), &a.settings
 	sv := &a.settingsView
 	k.group("材质", func() {
-		k.block("材质 纯色 封面色 液态玻璃 玻璃 背景", func() {
+		k.block("材质 纯色 封面色 柔和磨砂 通透玻璃 液态玻璃 玻璃 背景", func() {
 			tint, dark := a.thumbTint(), a.pal.dark
-			picked, ok := a.choiceCards(c, "material-cards", "材质", []string{"纯色", "封面色", "液态玻璃"}, s.material(), 3, func(i int) {
+			picked, ok := a.choiceCards(c, "material-cards", "材质", []string{"纯色", "柔和磨砂", "通透玻璃"}, s.material(), 3, func(i int) {
 				ui.Box(c.Key("material")).Height(thumbHeight).Draw(func(p *ui.Painter, r ui.Rect) {
 					materialThumb(p, r, i, tint, dark)
 				})
@@ -436,19 +436,22 @@ func (a *app) materialGroup(k *settingsKit) {
 			case materialFlat:
 				s.GlobalGlass, s.SidebarGlass, s.MainGlass, s.LiquidGlass, s.GlassPanels = false, false, false, false, false
 				s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
+				s.BarFrost = false
 			case materialCover:
 				s.GlobalGlass, s.SidebarGlass, s.MainGlass, s.LiquidGlass, s.GlassPanels = false, true, true, true, true
 				s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
+				s.BarFrost, s.AnalysisFrost = true, true
+				s.MenuLiquid, s.DialogLiquid = nil, nil
 				a.leavePowerSaver()
 				if a.chosenAccent() != "" {
-					a.toast = "已改用封面色背景，所选主题色将不再显示"
+					a.toast = "已改用柔和磨砂背景，所选主题色将不再显示"
 				}
 			}
 			a.changed()
 		})
 		a.pageImageRows(k)
 		open := sv.materialOpen
-		k.opens("material-custom", "自定义材质", "自定义", "分别设置侧栏、主界面、播放栏和弹窗", open, func() {
+		k.opens("material-custom", "自定义材质", "高级材质参数", "分别设置侧栏、主界面、播放栏和弹窗", open, func() {
 			sv.materialOpen = !open
 			a.redraw()
 		})
@@ -504,6 +507,7 @@ func (a *app) materialGroup(k *settingsKit) {
 				s.MenuLiquid, s.DialogLiquid = new(!s.frosted(sceneMenu)), new(!s.frosted(sceneDialog))
 				s.GlobalGlass, s.SidebarGlass, s.MainGlass, s.LiquidGlass, s.GlassPanels = false, true, true, true, true
 				s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
+				s.BarFrost = false
 				a.toast = "已关闭全局液态玻璃"
 			}
 			glassKind := func(key, label string, scene glassScene, glazed bool, pick func(i int)) {
@@ -679,7 +683,7 @@ func (k *settingsKit) rowOpening(o *rowOpens) ui.Element {
 	if o == nil {
 		return ui.Row(k.context())
 	}
-	row := ui.Row(k.context().Key(o.key)).Role(ui.RoleDisclosure).Cursor(ui.CursorPointer).Label(o.name).Expanded(o.open).FocusRing(false)
+	row := ui.Row(k.context().Key(o.key)).Role(ui.RoleDisclosure).Cursor(ui.CursorPointer).Label(o.name).Expanded(o.open)
 	o.hovered, o.at = row.Hovered(), row.Bounds()
 	if row.Clicked() {
 		o.toggle()
@@ -885,13 +889,13 @@ func (a *app) latentSettings(k *settingsKit, on bool) {
 	if !on && !k.searching {
 		return
 	}
-	if s.Latent == nil {
-		d := defaultLatentTune()
-		s.Latent = &d
-	}
 	t := s.Latent
+	if t == nil || !s.LatentTuned {
+		v := defaultLatentTune()
+		t = &v
+	}
 	open := sv.latentOpen
-	k.opens("latent-custom", "自定义隐现", "自定义隐现", "图层、像素、流速和网格", open, func() {
+	k.opens("latent-custom", "自定义隐现", "高级实验参数", "图层、像素、流速和网格", open, func() {
 		sv.latentOpen = !open
 		a.redraw()
 	})
@@ -905,10 +909,14 @@ func (a *app) latentSettings(k *settingsKit, on bool) {
 // latentRows are the rows latentSettings opens, which set t.
 func (a *app) latentRows(k *settingsKit, t *latentTune, shown bool) {
 	c, s := k.context(), &a.settings
-	if !s.LatentTuned {
-		*t = defaultLatentTune()
-		s.LatentTuned = true
-	}
+	before := *t
+	defer func() {
+		if before != *t && (!s.LatentTuned || s.Latent != t) {
+			s.Latent = t
+			s.LatentTuned = true
+			a.changed()
+		}
+	}()
 	grain, mesh := t.Layers != 2, t.Layers != 1
 	const mid = "。滑块在中间（50%）是默认值"
 	// A layer not shown keeps its rows, dimmed.

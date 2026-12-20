@@ -85,7 +85,8 @@ func (a *app) frostPane(e ui.Element, onDark bool, basis float32) ui.Element {
 
 // A menuAction is a row of a menu: what it does, or more rows it opens.
 type menuAction struct {
-	label string // what it says, in full
+	alternate *menuAction
+	label     string // what it says, in full
 	// title and note say it in two parts where there is room for them: the
 	// name of what it opens, and what kind of thing that is.
 	title, note string
@@ -265,11 +266,8 @@ func (a *app) contextMenu(el ui.Element, onDark bool, groups func() [][]menuActi
 	if !el.RightClicked() {
 		return
 	}
-	// A second right click closes the menu open, wherever it lands, rather
-	// than open another (1.3.12, the user's ask): the press closed it as a
-	// press outside, just now, or it is still open, its overlay built later.
-	if a.menu.open || time.Since(a.menu.closedAt) < 300*time.Millisecond {
-		a.menu.open, a.menu.closedAt = false, time.Now()
+	if a.menu.open && a.menu.source == el.ID() {
+		a.menu.open = false
 		return
 	}
 	// Asked only now: an element asking for the pointer is built each time
@@ -305,7 +303,7 @@ func (a *app) menuOverlay(c *ui.Context) {
 		if b := e.LayoutBounds(); e.Valid() && b.H > 0 {
 			if m.srcAt.H == 0 {
 				m.srcAt = b
-			} else if abs32(b.Y-m.srcAt.Y) > 2 || abs32(b.X-m.srcAt.X) > 2 {
+			} else if abs32(b.Y-m.srcAt.Y) > 8 || abs32(b.X-m.srcAt.X) > 8 {
 				m.open, m.closedAt = false, time.Now()
 			}
 		}
@@ -442,7 +440,7 @@ func (a *app) menuSearch(c *ui.Context, ink paneInk) {
 	field := ui.Row(c.Key("menu-search-row")).Height(32).Margin(0, 2, 6, 2).PaddingX(10).Gap(7).Radius(14).AlignItems(ui.Center).Background(ink.hover)
 	field.Children(func() {
 		ui.Icon(c, iconSearch).Size(13, 13).TextColor(ink.muted)
-		ui.TextInputBase(c.Key("menu-search"), &m.query).AutoFocus().Grow(1).MinWidth(0).
+		a.editor(ui.TextInputBase(c.Key("menu-search"), &m.query)).AutoFocus().Grow(1).MinWidth(0).
 			Placeholder("搜索").FontSize(12.5).Label("搜索")
 		if m.query != "" && iconButton(c.Key("menu-search-clear"), iconX, 11, ink.muted, "清除搜索").Size(20, 20).Clicked() {
 			m.query = ""
@@ -470,7 +468,24 @@ func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink
 				}
 				seen[act.label]++
 			}
-			if row := a.menuRowIn(c, act, act.sub != nil, slot, ink); row.Clicked() {
+			var row ui.Element
+			if alt := act.alternate; alt != nil {
+				ui.Row(c.Key(act.label)).Gap(2).AlignItems(ui.Center).Children(func() {
+					row = a.menuRowIn(c, act, false, slot, ink).Grow(1).MinWidth(0)
+					b := actionBase(c.Key(alt.label)).Label(alt.label).Tooltip(alt.label).Padding(6, 8).Radius(8)
+					if b.Hovered() {
+						b.Background(ink.hover)
+					}
+					b.Children(func() { ui.Text(c, "含歌手").FontSize(12).TextColor(ink.muted) })
+					if b.Clicked() {
+						a.menu.open = false
+						alt.do()
+					}
+				})
+			} else {
+				row = a.menuRowIn(c, act, act.sub != nil, slot, ink)
+			}
+			if row.Clicked() {
 				if act.locked != "" {
 					a.toast = act.locked
 					continue
@@ -541,7 +556,7 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 		key = act.key
 	}
 	b := actionBase(c.Key(key)).Role(ui.RoleMenuItem).Label(act.label).Height(38).PaddingX(10).Gap(11).Radius(14).
-		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
+		AlignItems(ui.Center).Justify(ui.Start)
 	bg := ui.Transparent
 	switch {
 	case act.locked != "":
@@ -655,7 +670,7 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 		if sel.Trigger.Hovered() || sel.Open() {
 			bg = ink.hover
 		}
-		sel.Trigger.MinWidth(0).MaxWidth(320).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(label).Tooltip(*selected).
+		sel.Trigger.MinWidth(0).MaxWidth(320).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).Label(label).Tooltip(*selected).
 			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
 			font(ui.Text(c, *selected).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(ink.muted), *selected)
 
@@ -666,7 +681,7 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 		if sel.Trigger.Hovered() {
 			bg = ink.press
 		}
-		sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).FocusRing(false).Label(label).
+		sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).Label(label).
 			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
 			font(ui.Text(c, *selected).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(ink.text), *selected)
 
@@ -686,7 +701,7 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 					if split && i == len(options)-1 {
 						ui.Box(c).Height(1).Margin(4, 10).Background(ink.line)
 					}
-					row := item(o).Height(rowH).Shrink(0).PaddingX(10).Gap(8).Radius(10).AlignItems(ui.Center)
+					row := item(o).Height(rowH).Shrink(0).PaddingX(10).Gap(8).Radius(8).AlignItems(ui.Center)
 					if o == *selected {
 						row.Background(a.pal.accent.Alpha(0.10))
 					}
@@ -770,7 +785,12 @@ func (a *app) paneToasts(c *ui.Context) {
 			a.pane(toast.Root, 20, a.nowPlaying)
 			toast.Root.Row().Padding(10, 16).TextColor(ink.text).
 				Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{}})
-			toast.Root.Children(func() { ui.Text(c, t.Title).FontSize(13).FontWeight(500) })
+			toast.Root.Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, t.Title).FontSize(13).FontWeight(500)
+				if t.Action != "" {
+					toast.ActionButton().Label(t.Action).Padding(4, 8).Children(func() { ui.Text(c, t.Action).TextColor(ink.text).FontWeight(700) })
+				}
+			})
 		}
 	})
 }

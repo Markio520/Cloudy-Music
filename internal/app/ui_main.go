@@ -14,7 +14,13 @@ import (
 // sidebarWidth is the sidebar's width until the listener drags its edge.
 const sidebarWidth = 232
 
+func (a *app) editor(e ui.Element) ui.Element {
+	a.editing = a.editing || e.Focused()
+	return e
+}
+
 func (a *app) view(c *ui.Context) {
+	a.editing = false
 	if !a.settingsView.open || a.settingsView.tab != settingsHome {
 		a.privateCloud.account = accountForm{}
 		a.privateCloud.pairCode = ""
@@ -173,14 +179,7 @@ func (a *app) view(c *ui.Context) {
 	a.menuOverlay(c)
 
 	a.paneToasts(c)
-	// A retained Handle may stay focused after its input is omitted. Check
-	// this build, after the page and foreground panels have bound their inputs.
-	editing := (a.sources.open || a.library.edit.open || a.playlistImport.open)
-	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.settingsView.searchBox, a.wallState.find.box} {
-		if c.Focused(field) && c.Resolve(field).Valid() {
-			editing = true
-		}
-	}
+	editing := a.editing || a.sources.open || a.library.edit.open || a.playlistImport.open
 	if !editing && a.keys.setup.recording == "" {
 		// Space plays and pauses wherever the focus is, as in Music. On
 		// the container around everything, it comes before a button the
@@ -350,10 +349,10 @@ func (a *app) shortcuts(c *ui.Context) {
 	})
 	// F11 goes in and out of full screen from any page.
 	c.OnShortcut(0, ui.KeyF11, func() { a.setNpFull(!a.npFull) })
-	if !a.nowPlaying && a.npFull && !a.batch.order {
+	if !a.nowPlaying && a.npFull && !a.batch.on {
 		c.OnShortcut(0, ui.KeyEscape, func() { a.setNpFull(false) })
 	}
-	if !a.nowPlaying && a.batch.order && !a.menu.open && !a.songDrag.moving() {
+	if !a.nowPlaying && a.batch.on && !a.menu.open && !a.songDrag.moving() {
 		c.OnShortcut(0, ui.KeyEscape, a.cancelBatch)
 	}
 	if a.nowPlaying {
@@ -532,7 +531,7 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 		selected = selected && a.route.id == r.id
 	}
 	d := a.side()
-	b := actionBase(c.Key(r)).Height(d.row).Radius(8).FocusRing(false).Label(label)
+	b := actionBase(c.Key(r)).Height(d.row).Radius(8).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() && !selected {
 		bg = p.hover
@@ -561,7 +560,7 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 
 func (a *app) sidebarNowPlaying(c *ui.Context, tr *model.Track) {
 	p := a.pal
-	card := actionBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("正在播放")
+	card := actionBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).Label("正在播放")
 	bg := p.hover
 	if card.Hovered() {
 		bg = p.press
@@ -766,7 +765,7 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(12).Children(func() {
 		markView(c, 96, a.pal.muted.Alpha(.5))
 		ui.Text(c, err).TextColor(a.pal.muted).FontSize(13)
-		if retry != nil && ui.Button(c, "重试").Cursor(ui.CursorPointer).Clicked() {
+		if retry != nil && pillButton(c.Key("retry"), iconReload, "重试", a.pal.hover.Over(a.pal.bg), a.pal.text).Clicked() {
 			retry()
 		}
 	})

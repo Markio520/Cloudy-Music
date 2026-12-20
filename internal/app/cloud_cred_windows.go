@@ -110,3 +110,6 @@ func clearProtectedDevice(dir string) {
 	_ = os.Remove(filepath.Join(dir, protectedDeviceFile))
 	_ = os.Remove(filepath.Join(dir, legacyDeviceFile))
 }
+
+func encodeLibraryLogins(b []byte) ([]byte, error) { return winsecret.Protect(b) }
+func decodeLibraryLogins(b []byte) ([]byte, error) { return winsecret.Unprotect(b) }

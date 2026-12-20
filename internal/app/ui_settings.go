@@ -100,7 +100,7 @@ func (a *app) changed() {
 	if a.notch != nil {
 		a.notch.setEnabled(a.settings.Notch)
 	}
-	a.redraw()
+	a.invalidateWindows(redrawPlayback)
 }
 
 // settingsPanel is the settings, a pane over the window while they are open.
@@ -159,6 +159,8 @@ func (a *app) globalGlassDialog(c *ui.Context) {
 				if primaryButton(c.Key("confirm"), "确认开启", nil, a.pal, false).Clicked() {
 					sv.confirmGlass = false
 					a.settings.GlobalGlass = true
+					a.settings.BarFrost, a.settings.AnalysisFrost = false, false
+					a.settings.MenuLiquid, a.settings.DialogLiquid = nil, nil
 					a.leavePowerSaver()
 					a.changed()
 				}
@@ -177,11 +179,11 @@ func (a *app) settingsSidebar(c *ui.Context) {
 		// A hairline between it and what it lists.
 		p.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
 	}).Children(func() {
-		field := ui.Row(c.Key("settings-search")).Height(34).PaddingX(10).Gap(8).Radius(8).AlignItems(ui.Center).
+		field := ui.Row(c.Key("settings-search")).Height(34).PaddingX(10).Gap(8).Radius(17).AlignItems(ui.Center).
 			Background(ink.hover).Margin(0, 0, 12, 0)
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(15, 15).Shrink(0).TextColor(ink.muted)
-			in := ui.TextInputBase(c.Key("settings-query"), &a.settingsView.query).Bind(&a.settingsView.searchBox).Grow(1).MinWidth(0).
+			in := a.editor(ui.TextInputBase(c.Key("settings-query"), &a.settingsView.query)).Bind(&a.settingsView.searchBox).Grow(1).MinWidth(0).
 				FontSize(13).Label("搜索设置").Placeholder("搜索")
 			if in.Changed() {
 				a.settingsView.searchScroll = ui.ScrollState{}
@@ -204,7 +206,7 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		}
 		selected := a.settingsView.tab == settingsCategory(i) && !searching
 		button := actionBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
-			FocusRing(false).Label("设置分类：" + category.label).Selected(selected)
+			Label("设置分类：" + category.label).Selected(selected)
 		button.Height(36).PaddingX(8).Radius(8)
 		if category.gap {
 			button.Margin(12, 0, 0, 0)
@@ -235,6 +237,18 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 	}
 	if runtime.GOOS == "windows" {
 		b := actionBase(c.Key("server-manager")).Height(36).PaddingX(8).Radius(8).Gap(10).AlignItems(ui.Center).Justify(ui.Start).Label("服务端管理").Disabled(a.exportingServer || a.update.downloading || a.privateCloud.busy || a.privateCloud.server != nil)
+		if b.IsDisabled() {
+			reason := "私人云操作进行中，请稍后再试"
+			switch {
+			case a.exportingServer:
+				reason = "正在导出服务端"
+			case a.update.downloading:
+				reason = "更新下载完成后可打开"
+			case a.privateCloud.server != nil:
+				reason = "请先停止内置服务端"
+			}
+			b.Tooltip(reason).Opacity(.55)
+		}
 		bg := ui.Transparent
 		if b.Hovered() && !b.IsDisabled() {
 			bg = ink.hover
@@ -469,18 +483,19 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	// Under its name show instructions, cautions, or a search result that
 	// may have matched. How things stand is its value, at its end
 	// (keep); what it is, said as the pointer rests on its name.
-	said := r.desc != "" && (r.warn || r.detail || (k.query != "" && !r.keep && !k.match(r.label) && k.match(r.desc)))
+	said := r.desc != "" && (r.warn || r.detail || k.searching)
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
 	if r.opens == nil && r.menu != nil {
-		row = actionBase(c.Key("ctx-" + r.label)).FocusRing(false).Background(ui.Transparent).Label(r.label)
+		row = actionBase(c.Key("ctx-" + r.label)).Background(ui.Transparent).Label(r.label)
 	}
 	if r.menu != nil {
 		bg := ui.Transparent
 		if row.Hovered() {
 			bg = ink.hover
 		}
-		row.Radius(10).Background(row.AnimateColor("hover", bg, motionHover))
+		row.Radius(8).Background(row.AnimateColor("hover", bg, motionHover))
+
 		k.a.contextMenu(row, false, r.menu, nil)
 		if row.Clicked() {
 			if r.activate != nil {
@@ -527,8 +542,6 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 							label.FontSize(13)
 						}
 					}
-					// Said as the pointer rests on its name, not anywhere on
-					// the row; its ⓘ's words too, which has no ⓘ any more.
 					tip := r.tip
 					if r.desc != "" && !said && !state {
 						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
@@ -537,7 +550,7 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 						if r.menu != nil {
 							row.Tooltip(tip)
 						} else {
-							label.Tooltip(tip)
+							ui.Box(c.Key("row-info")).Size(16, 16).Center().Tooltip(tip).Label("说明").Children(func() { ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.muted) })
 						}
 					}
 					if r.meta != "" {
@@ -567,7 +580,7 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 				if r.menu != nil {
 					more := iconButton(c.Key("more-"+r.label), iconMore, 16, ink.muted, "更多操作 "+r.label).Size(28, 28)
 					if !row.Hovered() && !more.Hovered() && !more.Focused() && !k.a.menuHeld(more) {
-						more.Opacity(0)
+						more.Opacity(.65)
 					}
 					if more.Clicked() {
 						k.a.menuBelow(more, false, r.menu(), nil)
@@ -613,11 +626,11 @@ func (k *settingsKit) button(key any, label string, icon *ui.SVG, disabled, dang
 // settingAction is an action of the settings' rows (settingsKit.button).
 func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
 	b := actionBase(c).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
-		FocusRing(false).Label(label).Disabled(disabled)
+		Label(label).Disabled(disabled)
 	hot := b.Hovered() && !disabled
 	bg, fg := ui.Transparent, accent
 	if danger {
-		fg = ink.muted
+		fg = dangerColor.Mix(ink.text, .18)
 		if hot {
 			fg = dangerColor
 		}
@@ -714,7 +727,7 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 	first := k.rows == 0
 	k.rows++
 	line := ink.line.Alpha(0.75)
-	b := actionBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
+	b := actionBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).AlignItems(ui.Center).Justify(ui.Start).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = ink.hover
@@ -739,7 +752,7 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 
 func settingButton(c *ui.Context, ink paneInk, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
 	b := actionBase(c).Height(32).PaddingX(16).Gap(6).Radius(999).AlignItems(ui.Center).Shrink(0).
-		FocusRing(false).Label(label).Disabled(disabled)
+		Label(label).Disabled(disabled)
 	bg, fg := ink.hover, ink.text
 	if danger {
 		fg = dangerColor
@@ -904,6 +917,11 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.context(), &a.settings
 	k.group("音质与声音", func() {
+		k.row("音效", a.effectsNote(), func() {
+			if k.button("effects", "打开音效", iconWave, false, false).Clicked() {
+				a.openEffects()
+			}
+		})
 
 		k.row("音量均衡", "根据歌曲响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
@@ -1150,7 +1168,7 @@ func (a *app) accentSwatch(c *ui.Context, ink paneInk, label string, on bool, fi
 	// the round: both laid out in the swatch and moved by its pose, so
 	// they stay on one center at any scale.
 	const box, dot = 30, 22
-	b := actionBase(c).Size(box, box).Radius(999).Center().FocusRing(false).Label(label).Tooltip(label)
+	b := actionBase(c).Size(box, box).Radius(999).Center().Label(label).Tooltip(label)
 	ring := b.AnimateTo("ring", b2f(on), motionHover)
 	pose := ui.Pose{}
 	if b.Hovered() && !on {
@@ -1172,7 +1190,7 @@ func (a *app) accentSwatch(c *ui.Context, ink paneInk, label string, on bool, fi
 // is no picture yet. It reports a click.
 func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool, bmp *ui.Bitmap) bool {
 	const box, icon = 34, 26
-	b := actionBase(c).Size(box, box).Radius(8).Center().FocusRing(false).Label(label).Tooltip(tip)
+	b := actionBase(c).Size(box, box).Radius(8).Center().Label(label).Tooltip(tip)
 	ring := b.AnimateTo("ring", b2f(on), motionHover)
 	pose := ui.Pose{}
 	if b.Hovered() && !on {
@@ -1197,8 +1215,6 @@ func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool,
 func (a *app) settingsStoragePage(k *settingsKit) {
 	s := &a.settings
 	k.group("下载", func() {
-
-		k.stateRow("下载格式", "原始无损音频", func() {})
 
 		folder := a.downloadFolder()
 		tip := "下载文件夹：" + folder
@@ -1228,12 +1244,9 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 		}
 		k.addRow("local-add", "添加文件夹", a.pickLibraryFolder)
 
-		k.stateRow("可播放格式", "FLAC / WAV · 无损", func() {})
-
 	})
 	k.group("缓存", func() {
-
-		k.stateRow("在线播放", "临时缓冲，播放后自动清理", func() {})
+		k.cacheMeter("song-cache", "在线播放", a.cacheUsed, s.CacheMB, k.a.pal.accent, a.clearCache)
 		if a.art.disk != nil {
 			k.cacheMeter("other-cache", "图片", a.otherUsed, s.OtherCacheMB, k.ink.muted, a.clearOtherCache)
 		}
@@ -1452,14 +1465,14 @@ func (a *app) settingSlider(c *ui.Context, label string, v *float64, on bool, in
 		opacity = 0.4
 	}
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Opacity(opacity).Children(func() {
-		s := ui.SliderBase(c.Key("slider"), v, 0, 1).Width(200).Height(22).Step(0.01).FocusRing(false).Label(label).Disabled(!on).Cursor(ui.CursorPointer)
+		s := ui.SliderBase(c.Key("slider"), v, 0, 1).Width(200).Height(22).Step(0.01).Label(label).Disabled(!on).Cursor(ui.CursorPointer)
 		if s.Changed() {
-			a.settingsView.dirty = true
+			a.settingsView.dirtySlider = label
 			a.redraw()
 		}
 		held := s.Pressed()
-		if a.settingsView.dirty && !held {
-			a.settingsView.dirty = false
+		if a.settingsView.dirtySlider == label && !held {
+			a.settingsView.dirtySlider = ""
 			a.settings.save()
 		}
 		thick := float32(4)

@@ -290,8 +290,8 @@ func TestVolumePopoverFrames(t *testing.T) {
 		if !ok {
 			t.Fatal("no volume button")
 		}
-		// Hover opens the popover. Clicking the speaker toggles mute.
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		// Left click pins the popover. Right click toggles mute.
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
@@ -320,7 +320,7 @@ func TestVolumePopoverFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{"0%", "63%"} {
-			tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+			tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
 			tt.Frame()
 			if !a.volumeOpen || !tt.HasText(want) {
 				t.Fatalf("speaker click expected %s, got %v", want, tt.Texts())

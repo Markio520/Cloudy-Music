@@ -187,7 +187,7 @@ func (w *window) remoteCheck(k *kit) {
 		}
 		k.detailRow(base, note, func() {
 			if w.diag.pending != nil {
-				if k.action("cancelCheck", "取消检查", nil, false, true).Clicked() {
+				if k.action("cancelCheck", "取消检查", nil, false, false).Clicked() {
 					w.diag.cancel()
 				}
 			} else if k.action("checkEntry", "检查 HTTPS", nil, w.busy, false).Clicked() {

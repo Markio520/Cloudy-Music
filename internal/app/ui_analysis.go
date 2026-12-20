@@ -483,7 +483,14 @@ func (a *app) analysisPane(c *ui.Context, tr *model.Track, art *artwork, accent 
 	pl := a.pl
 	top := topBar(c) + npTabsHeight + 16
 	s, tall := analysisScale(w, h, top)
-	fl := anFloor(s)
+	fl := max(.85, anFloor(s))
+	fps := 60
+	if a.motion == motionLite {
+		fps = 24
+	}
+	if a.motion == motionOff || a.settings.PowerSaver {
+		fps = 0
+	}
 	// Set by the height, it takes the width the window has to spare.
 	W := max(anW, min(anWMost, (w-96)/s))
 	textW, _, _ := anCols(W)
@@ -545,7 +552,7 @@ func (a *app) analysisPane(c *ui.Context, tr *model.Track, art *artwork, accent 
 				Transition(ui.ElementTransition{Animation: &coverSlide, Colors: true, Enter: enter, Exit: st.sleeveExit}).Children(func() {
 				ui.Box(c.Key("an-record")).Absolute().Left(S(anRecX)).Top(S(anRecY)).Width(S(anRecD)).Height(S(anRecD)).Draw(func(p *ui.Painter, r ui.Rect) {
 					// The sleeve going draws its record as it was, still.
-					st.record(p, r, bmp, pl.Playing(), id != st.sleeveTrack, s)
+					st.record(p, r, bmp, pl.Playing(), id != st.sleeveTrack, s, fps)
 				})
 				ui.Box(c.Key("an-cover")).Absolute().Left(0).Top(0).Width(S(anCover)).Height(S(anCover)).Label("专辑封面").Draw(func(p *ui.Painter, r ui.Rect) {
 					p.Shadow(r, S(22), 0, S(16), S(40), 0, ui.RGBA(0, 0, 0, 0.42))
@@ -577,10 +584,10 @@ func (a *app) analysisPane(c *ui.Context, tr *model.Track, art *artwork, accent 
 						a.anSource(p, r, s)
 					})
 				})
-				ui.Text(c, tr.Name).FontSize(S(40)).FontWeight(800).SingleLine().Margin(S(14), 0, S(4), 0)
-				a.artistLinks(c, tr, white.Alpha(0.85), white).FontSize(S(22)).SingleLine()
+				ui.Text(c, tr.Name).FontSize(max(16, S(40))).FontWeight(800).SingleLine().Margin(S(14), 0, S(4), 0)
+				a.artistLinks(c, tr, white.Alpha(0.85), white).FontSize(max(13, S(22))).SingleLine()
 				if tr.Album.Name != "" {
-					ui.Text(c, tr.Album.Name).FontSize(S(16)).TextColor(white.Alpha(0.5)).SingleLine()
+					ui.Text(c, tr.Album.Name).FontSize(max(11, S(16))).TextColor(white.Alpha(0.5)).SingleLine()
 				}
 			})
 		})
@@ -617,7 +624,11 @@ func (a *app) analysisPane(c *ui.Context, tr *model.Track, art *artwork, accent 
 			}
 			a.anDraw(p, r, s, W, accent, now)
 			if st.moving(pl.Playing()) {
-				p.AnimationFrameRate(60)
+				if fps > 0 {
+					p.AnimationFrameRate(float32(fps))
+				} else if pl.Playing() {
+					p.After(time.Second)
+				}
 			}
 		})
 		card.Children(func() { anHints(c, s, W) })
@@ -664,10 +675,10 @@ func anCard(p *ui.Painter, r ui.Rect, s float32) {
 // record paints the record in r, its label the cover, bmp, at scale s,
 // turning while playing, coming out of its sleeve as v has it. going, it
 // is the record of the sleeve going as another comes, still as it was.
-func (v *anView) record(p *ui.Painter, r ui.Rect, bmp *ui.Bitmap, playing, going bool, s float32) {
+func (v *anView) record(p *ui.Painter, r ui.Rect, bmp *ui.Bitmap, playing, going bool, s float32, fps int) {
 	now := p.Now()
 	moving := false
-	if !going {
+	if !going && fps > 0 {
 		if now != v.recAt {
 			dt := float32(now.Sub(v.recAt).Seconds())
 			if v.recAt.IsZero() || dt > 0.25 {
@@ -704,7 +715,7 @@ func (v *anView) record(p *ui.Painter, r ui.Rect, bmp *ui.Bitmap, playing, going
 	}
 	if moving {
 		// Its own frames: nothing else here paints it again.
-		p.AnimationFrameRate(60)
+		p.AnimationFrameRate(float32(fps))
 	}
 	R := r.W / 2
 	cx, cy := r.X+R, r.Y+R
@@ -789,7 +800,7 @@ func (a *app) anDraw(p *ui.Painter, r ui.Rect, s, W float32, accent ui.Color, no
 	_, anRC, anLW := anCols(W)
 	S := func(x float32) float32 { return x * s }
 	// Small type keeps a size it can be read at, however small the rest.
-	small := func(size float32) float32 { return max(size*anFloor(s), S(size)) }
+	small := func(size float32) float32 { return max(10, size*anFloor(s), S(size)) }
 	label := func(x, y float32, t string) {
 		p.RichText(r.X+S(x), r.Y+S(y), S(400), ui.Span{Text: t, Size: small(12.5), Weight: 700, LetterSpacing: S(1.5), Color: white.Alpha(0.6)})
 	}

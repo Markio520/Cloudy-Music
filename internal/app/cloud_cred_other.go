@@ -39,3 +39,9 @@ func loadProtectedDevice(dir string) (cloud.Device, bool, error) {
 func clearProtectedDevice(dir string) {
 	_ = os.Remove(filepath.Join(dir, legacyDeviceFile))
 }
+
+// Never fall back to plaintext passwords on platforms without a key store.
+func encodeLibraryLogins([]byte) ([]byte, error) {
+	return nil, errors.New("本平台请使用系统环境凭据")
+}
+func decodeLibraryLogins(b []byte) ([]byte, error) { return encodeLibraryLogins(b) }

@@ -35,7 +35,7 @@ func (a *app) accountField(k *settingsKit, label, hint string, value *string, se
 func (a *app) accountFieldOnChange(k *settingsKit, label, hint string, value *string, secret bool, onChange func()) {
 	k.row(label, "", func() {
 		ui.Row(k.context().Key(label)).Width(256).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
-			input := ui.TextInputBase(k.context().Key("input"), value).Grow(1).MinWidth(0).FontSize(12.5).Label(label).Placeholder(hint).Disabled(a.privateCloud.busy)
+			input := a.editor(ui.TextInputBase(k.context().Key("input"), value)).Grow(1).MinWidth(0).FontSize(12.5).Label(label).Placeholder(hint).Disabled(a.privateCloud.busy)
 			if secret {
 				input.Password()
 			}
@@ -147,9 +147,15 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 		})
 		return
 	}
-	a.accountFieldOnChange(k, "服务器地址", "https://… 或粘贴完整邀请链接", &s.pairBase, false, func() {
-		a.detectInvitePaste(dir)
-	})
+	a.accountField(k, "服务器地址", "https://… 或粘贴完整邀请链接", &s.pairBase, false)
+	if strings.Contains(s.pairBase, "#") {
+		k.helpRow("检测到邀请", "核对服务器地址后再继续。", func() {
+			if k.button("use-link", "使用邀请链接", nil, s.busy, false).Clicked() {
+				a.detectInvitePaste(dir)
+			}
+		})
+		return
+	}
 	if f.mode == devicePairing {
 		a.accountField(k, "六位配对码", "五分钟内有效", &s.pairCode, false)
 		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
@@ -209,6 +215,10 @@ func (a *app) submitAccount(dir string) {
 			return err
 		}
 		return n.acceptDevice(ctx, dir, d)
+	}, func() {
+		if s.account.mode == f.mode && s.account.user == f.user && s.account.invitation == f.invitation {
+			s.account.password, s.account.repeat = f.password, f.repeat
+		}
 	})
 }
 
@@ -258,7 +268,7 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 				ui.Row(c).Padding(4, 24).Gap(18).AlignItems(ui.Center).Children(func() {
 					if code := s.own.qr; code != nil {
 						side := max(float32(124), min(float32(176), h-228, (w-110)*0.45))
-						ui.Box(c).Size(side, side).Radius(12).Background(white).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
+						ui.Box(c).Size(side, side).Radius(14).Background(white).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
 					}
 					ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
 						ui.Text(c, "六位配对码").FontSize(13).TextColor(ink.muted)
@@ -297,11 +307,7 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 		if s.canUpload() {
 			k.row("已授权设备", "只能查看和撤销自己的设备", func() {
 				if k.button("own-refresh", "刷新设备", nil, s.busy, false).Clicked() {
-					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-						devices, err := n.device.MyDevices(ctx)
-						n.own.devices = devices
-						return err
-					})
+					a.loadOwnDevices()
 				}
 			})
 			for _, d := range s.own.devices {
@@ -330,7 +336,7 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 		k.rowOf(settingRow{label: "当前账号", desc: "撤销这台设备的授权，保留本机音乐库。", keywords: "退出登录"}, func() {
 			k.confirm("account-logout", "退出登录", s.busy, func() { a.logoutAccount(dir) })
 		})
-	})
+	}, a.previewOwnDevices)
 }
 
 func (a *app) logoutAccount(dir string) {
@@ -360,6 +366,43 @@ func (a *app) logoutAccount(dir string) {
 			clearProtectedDevice(dir)
 			*s = privateCloudState{mode: 1, gen: s.gen}
 			a.say("cloud", "已退出并撤销本机授权")
+		})
+	}()
+}
+
+func (a *app) loadOwnDevices() {
+	if !a.privateCloud.canUpload() {
+		return
+	}
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+		devices, err := n.device.MyDevices(ctx)
+		n.own.devices = devices
+		return err
+	})
+}
+
+// A background refresh must not block sync or overwrite later device edits.
+func (a *app) previewOwnDevices() {
+	s := &a.privateCloud
+	if !s.canUpload() {
+		return
+	}
+	s.deviceRead++
+	read, gen, d := s.deviceRead, s.gen, s.device
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		devices, err := d.MyDevices(ctx)
+		a.cloudPost(func() {
+			if !s.owns(d, gen) || read != s.deviceRead || s.busy || !s.devicesOpen {
+				return
+			}
+			if err != nil {
+				a.say("cloud", "无法加载设备，请刷新重试")
+				return
+			}
+			s.own.devices = devices
+			a.redraw()
 		})
 	}()
 }

@@ -95,7 +95,10 @@ func TestRepairGroup4BridgeHashMismatchRejected(t *testing.T) {
 	a.settings.BridgePath = fakeBin
 
 	// Request confirmation: records full 64-char SHA-256 and path.
+	posts := make(chan func(), 4)
+	a.bridge.post = func(f func()) { posts <- f }
 	a.requestBridgeStart()
+	wait(t, posts, "bridge preview")()
 	if !a.bridge.confirm || len(a.bridge.pendingSHA) != 64 || a.bridge.pendingPath != fakeBin {
 		t.Fatalf("unexpected confirm state: confirm=%t shaLen=%d path=%q", a.bridge.confirm, len(a.bridge.pendingSHA), a.bridge.pendingPath)
 	}
@@ -105,6 +108,7 @@ func TestRepairGroup4BridgeHashMismatchRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.startManagedBridgeConfirmed()
+	wait(t, posts, "verify confirmed bridge")()
 	if a.bridge.starting || a.bridge.status != bridgeError || a.settings.BridgeSHA256 != "" {
 		t.Fatalf("tampered bridge was not rejected: starting=%t status=%d savedSHA=%q", a.bridge.starting, a.bridge.status, a.settings.BridgeSHA256)
 	}
@@ -113,6 +117,7 @@ func TestRepairGroup4BridgeHashMismatchRejected(t *testing.T) {
 	a.settings.BridgeSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
 	a.settings.BridgeAutoStart = true
 	a.maybeAutoStartBridge()
+	wait(t, posts, "verify automatic bridge")()
 	if a.bridge.starting || a.bridge.status != bridgeError || a.settings.BridgeAutoStart {
 		t.Fatalf("auto-start did not reject mismatched hash: starting=%t status=%d autoStart=%t", a.bridge.starting, a.bridge.status, a.settings.BridgeAutoStart)
 	}

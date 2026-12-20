@@ -13,6 +13,9 @@ func (a *app) keepVolume() {
 		return
 	}
 	a.settings.Volume = a.volume
+	// SetVolume doesn't send Player.Changed. A global shortcut may change
+	// volume with the main window hidden and a paused mini player visible.
+	a.invalidateWindows(redrawMain | redrawMini)
 	if a.volumeSave != nil {
 		a.volumeSave.Stop()
 	}

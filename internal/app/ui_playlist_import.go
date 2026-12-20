@@ -73,7 +73,8 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 	a.dialog(c, "playlist-import", 0.35, &s.open, func(panel ui.Element) {
 		ink := a.inkOn(false)
 		a.dialogPane(panel, 26, false)
-		panel.Width(560).TextColor(ink.text)
+		w, _ := c.Size()
+		panel.Width(min(560, w-40)).TextColor(ink.text)
 		switch s.step {
 		case 2:
 			a.playlistImportStatusPanel(c, ink, s)
@@ -88,14 +89,18 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
 	dialogHeader(c, ink, "导入歌单", "粘贴分享文本或链接，或选择一个歌单文件（CSV、XLSX、TXT、JSON、M3U、M3U8）。", func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(8).Children(func() {
-		ui.TextArea(c.Key("import-text"), &s.text).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
+		a.editor(ui.TextArea(c.Key("import-text"), &s.text)).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
 			FontSize(13).Height(120).Label("歌单文本")
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if settingButton(c.Key("import-file"), ink, "选择文件…", iconFolder, false, false).Clicked() {
 				a.playlistImportPickFile()
 			}
 			if s.path != "" {
-				ui.Text(c, s.path).FontSize(12).TextColor(ink.muted).SingleLine().MinWidth(0).Shrink(1)
+				if iconButton(c.Key("clear-file"), iconX, 14, ink.muted, "清除文件").Disabled(s.preparing).Clicked() {
+					s.path = ""
+					s.previewErr = ""
+				}
+				ui.Text(c, s.path).Tooltip(s.path).FontSize(12).TextColor(ink.muted).SingleLine().MinWidth(0).Shrink(1)
 			}
 		})
 		ui.Switch(c.Key("import-auto"), &s.auto).Label("用已启用的音源自动匹配")
@@ -201,7 +206,11 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 			if i >= 5 {
 				break
 			}
-			ui.Text(c, fmt.Sprintf("重复：%s（位置 %v，多 %d 次）", d.Title, d.Positions, d.Count)).FontSize(12).TextColor(ink.muted)
+			var positions []string
+			for _, pos := range d.Positions {
+				positions = append(positions, fmt.Sprint(pos))
+			}
+			ui.Text(c, fmt.Sprintf("重复：%s（第 %s 条，多 %d 次）", d.Title, strings.Join(positions, "、"), d.Count)).FontSize(12).TextColor(ink.muted)
 		}
 		for i, m := range p.Missing {
 			if i >= 5 {
@@ -224,9 +233,6 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 			note = "没有已启用的可搜索音源：仍可保存歌单，之后可一键重试匹配。"
 		}
 		ui.Text(c, note).FontSize(12).TextColor(ink.muted).LineHeight(1.4)
-		if s.auto {
-			ui.Text(c, "将查询：歌曲名 + 歌手").FontSize(11.5).TextColor(ink.faint)
-		}
 		if s.confirming {
 			ui.Text(c, "正在写入…").FontSize(12).TextColor(ink.muted)
 		}
@@ -283,7 +289,7 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 		if s.notice != "" {
 			ui.Text(c, s.notice).FontSize(12.5).TextColor(ink.muted)
 		}
-		if s.syncNotice != "" {
+		if s.syncNotice != "" && s.syncNotice != s.notice {
 			ui.Text(c, s.syncNotice).FontSize(12.5).TextColor(ink.muted)
 		}
 		if s.matching {
@@ -309,7 +315,7 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 					if r.Manual {
 						line += " · 人工选择"
 					}
-					if r.Playable && r.Status == playlistImportMatched {
+					if r.Playable && !r.Verified && r.Status == playlistImportMatched {
 						line += " · 目录可播（未验证）"
 					}
 					if r.Verified && r.Status == playlistImportMatched {
@@ -356,17 +362,22 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 		}
 	})
 	dialogFooter(c, func() {
-		if settingButton(c.Key("import-retry"), ink, "仅重试未解决项", nil, false, false).Clicked() {
-			a.playlistImportStartRetryUnresolved()
-		}
-		if settingButton(c.Key("import-rematch"), ink, "重新匹配", nil, false, false).Clicked() {
-			a.playlistImportStartRematch()
-		}
-		if settingButton(c.Key("import-reimport"), ink, "重新导入…", nil, false, false).Clicked() {
-			a.playlistImportStartReimport()
-		}
-		if settingButton(c.Key("import-cancel-match"), ink, "取消匹配", nil, false, false).Clicked() {
-			a.playlistImportCancelMatch()
+		if s.matching {
+			if settingButton(c.Key("import-cancel-match"), ink, "取消匹配", nil, false, false).Clicked() {
+				a.playlistImportCancelMatch()
+			}
+		} else {
+			if st.Unmatched+st.QueryFailed > 0 {
+				if settingButton(c.Key("import-retry"), ink, "仅重试未解决项", nil, false, false).Clicked() {
+					a.playlistImportStartRetryUnresolved()
+				}
+			}
+			if settingButton(c.Key("import-rematch"), ink, "重新匹配", nil, false, false).Clicked() {
+				a.playlistImportStartRematch()
+			}
+			if settingButton(c.Key("import-reimport"), ink, "重新导入…", nil, false, false).Clicked() {
+				a.playlistImportStartReimport()
+			}
 		}
 		if primaryButton(c.Key("import-done"), "完成", nil, a.pal, false).Clicked() {
 			a.playlistImportClose()

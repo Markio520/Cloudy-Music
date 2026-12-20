@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -143,7 +143,27 @@ func (f sideEdgeFade) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap
 
 // wordPillText is how wide the words of a wordPill are, full-width
 // characters all.
-func wordPillText(label string) float32 { return float32(utf8.RuneCountInString(label))*14 + 1 }
+func wordPillText(label string) float32 {
+	width := float32(1)
+	for _, r := range label {
+		switch {
+		case unicode.IsSpace(r):
+			width += 4
+		case r < 128:
+			switch r {
+			case 'i', 'l', 'I', '.', ',', ':', '!':
+				width += 4.5
+			case 'm', 'w', 'M', 'W':
+				width += 13
+			default:
+				width += 8.8
+			}
+		default:
+			width += 14
+		}
+	}
+	return width
+}
 
 // privatePlaylist is the Privacy of a playlist only its creator sees.
 const privatePlaylist = 10

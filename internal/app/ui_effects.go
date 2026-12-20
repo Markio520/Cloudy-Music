@@ -23,7 +23,7 @@ type effectsView struct {
 	open    bool
 	dirty   bool
 	held    bool // a slider is being dragged, this frame
-	compare bool // the effects are off while 按住听原声 is held
+	compare bool // the effects are off while 原声对比 is held
 }
 
 // effectPreset is a starting point: the bands, and how much of the bass,
@@ -52,7 +52,7 @@ var effectPresets = []effectPreset{
 // customPreset is what the effects are once the listener shaped them.
 const customPreset = "custom"
 
-// iconHeadphones is the icon of 按住听原声.
+// iconHeadphones is the icon of 原声对比.
 var iconHeadphones = strokeIcon(`<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><path d="M4 15h3v5H5a1 1 0 0 1-1-1z"/><path d="M20 15h-3v5h2a1 1 0 0 0 1-1z"/>`)
 
 func (a *app) openEffects() {
@@ -64,6 +64,7 @@ func (a *app) openEffects() {
 // once no slider is held, rather than after the second decoded ahead, and
 // kept then.
 func (a *app) effectsChanged() {
+	a.effects.compare = false
 	a.pl.SetEffects(a.currentEffects(), false)
 	a.effects.dirty = true
 }
@@ -81,6 +82,7 @@ func (a *app) effectsSettle() {
 // usePreset starts from p, turning the effects on.
 func (a *app) usePreset(p effectPreset) {
 	e := &a.settings.Effects
+	*e = player.Effects{}
 	e.On, e.Bands, e.Bass, e.Width, e.Vocal, e.Loudness = true, p.bands, p.bass, p.width, p.vocal, p.loud
 	a.settings.EffectsPreset = p.id
 	a.effectsChanged()
@@ -120,7 +122,7 @@ func (a *app) presetDesc() string {
 	case !e.On:
 		return "音效已关闭，选一个预设就会打开"
 	case a.effects.compare:
-		return "正在听原声，松开恢复"
+		return "正在听原声，再次点击恢复"
 	}
 	for _, p := range effectPresets {
 		if p.id == a.settings.EffectsPreset {
@@ -142,17 +144,6 @@ func (a *app) presetDesc() string {
 	return "拖动曲线上的点调整，双击归零"
 }
 
-// effectsFollowAuto shows, while the effects choose themselves, what they
-// chose: the curve and the finer controls are where the song's are, so
-// that moving one goes on from there.
-func (a *app) effectsFollowAuto() {
-	if a.effects.held || !a.autoOn() || a.auto.fx == nil {
-		return
-	}
-	e, fx := &a.settings.Effects, a.auto.fx
-	e.Bands, e.Bass, e.Treble, e.Width, e.Depth, e.Vocal, e.Loudness = fx.Bands, fx.Bass, fx.Treble, fx.Width, fx.Depth, fx.Vocal, fx.Loudness
-}
-
 // effectsDialog is the pane of the effects: the presets down the left, and
 // on the right the curve, the finer controls, the space and the room.
 func (a *app) effectsDialog(c *ui.Context) {
@@ -160,11 +151,9 @@ func (a *app) effectsDialog(c *ui.Context) {
 	ink := a.inkOn(false)
 	e := &a.settings.Effects
 	w, h := c.Size()
-	pw := min(760, w-80)
+	pw := min(760, w-40)
 	v.held = false
-	if v.open {
-		a.effectsFollowAuto()
-	}
+
 	a.dialog(c, "effects", 0.35, &v.open, func(panel ui.Element) {
 		panel.Width(pw).MaxHeight(h - 56).TextColor(ink.text)
 		a.dialogPane(panel, 26, false)
@@ -180,9 +169,14 @@ func (a *app) effectsDialog(c *ui.Context) {
 			})
 			ui.Scroll(c.Key("effects-scroll")).Shrink(1).MinHeight(0).Padding(4, 28, 26, 28).Children(func() {
 				ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-					a.effectsRail(c, ink)
-					ui.Box(c).Width(1).Shrink(0).Background(ink.line).Margin(0, 24, 0, 22)
+					if pw >= 710 {
+						a.effectsRail(c, ink)
+						ui.Box(c).Width(1).Shrink(0).Background(ink.line).Margin(0, 24, 0, 22)
+					}
 					ui.Column(c.Key("fx-main")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						if pw < 710 {
+							a.compactPresets(c, ink)
+						}
 						a.effectsNow(c, ink)
 						a.equalizer(c, ink)
 						a.effectsFine(c, ink)
@@ -199,7 +193,7 @@ func (a *app) effectsDialog(c *ui.Context) {
 	a.effectsSettle()
 }
 
-// effectsCompare turns the effects off while 按住听原声 is held, and back
+// effectsCompare turns the effects off while 原声对比 is held, and back
 // as it lets go, heard at once either way.
 func (a *app) effectsCompare(held bool) {
 	if a.effects.compare == held {
@@ -264,7 +258,7 @@ func (a *app) effectsRail(c *ui.Context, ink paneInk) {
 func (a *app) railItem(c *ui.Context, key, label string, chosen bool, glyph func(c *ui.Context, col ui.Color)) bool {
 	ink := a.inkOn(false)
 	b := actionBase(c.Key(key)).Row().AlignItems(ui.Center).Justify(ui.Start).Height(32).Radius(8).PaddingX(10).Gap(10).
-		FocusRing(false).Label(label)
+		Label(label)
 	bg := ui.Transparent
 	text, weight := ink.muted, 400
 	col := ink.faint
@@ -291,7 +285,7 @@ func (a *app) railItem(c *ui.Context, key, label string, chosen bool, glyph func
 }
 
 // effectsNow is what the effects are at: the preset's name, what it does,
-// and 按住听原声.
+// and 原声对比.
 func (a *app) effectsNow(c *ui.Context, ink paneInk) {
 	e := a.settings.Effects
 	ui.Row(c).AlignItems(ui.Start).Gap(12).Children(func() {
@@ -304,10 +298,10 @@ func (a *app) effectsNow(c *ui.Context, ink paneInk) {
 			ui.Text(c, a.presetDesc()).FontSize(12.5).TextColor(ink.muted).MaxLines(2).LineHeight(1.4)
 		})
 		b := actionBase(c.Key("fx-compare")).Row().AlignItems(ui.Center).Height(28).PaddingX(12).Gap(6).Radius(999).Shrink(0).
-			FocusRing(false).Label("按住听原声").Disabled(!e.On)
+			Label("原声对比").Disabled(!e.On)
 		bg := ui.Transparent
 		switch {
-		case b.Pressed() && e.On:
+		case a.effects.compare && e.On:
 			bg = ink.press
 		case b.Hovered() && e.On:
 			bg = ink.hover
@@ -318,9 +312,11 @@ func (a *app) effectsNow(c *ui.Context, ink paneInk) {
 		}
 		b.Children(func() {
 			ui.Icon(c, iconHeadphones).Size(14, 14)
-			ui.Text(c, "按住听原声").FontSize(12.5).SingleLine()
+			ui.Text(c, "原声对比").FontSize(12.5).SingleLine()
 		})
-		a.effectsCompare(b.Pressed() && e.On)
+		if b.Clicked() {
+			a.effectsCompare(!a.effects.compare)
+		}
 	})
 }
 
@@ -426,7 +422,7 @@ func (a *app) bandSlider(c *ui.Context, i int, g float32, color ui.Color, ink pa
 	label := freqLabel(player.EffectBands[i]) + "Hz"
 	ui.Box(c.Key("band-box")).Children(func() {
 		s := ui.SliderBase(c.Key("band"), &e.Bands[i], -player.EffectRange, player.EffectRange).Vertical().
-			Size(28, eqHeight).PaddingY(knobEQ / 2).Step(0.5).FocusRing(false).Label(label).Cursor(ui.CursorResizeNS).
+			Size(28, eqHeight).PaddingY(knobEQ / 2).Step(0.5).Label(label).Cursor(ui.CursorResizeNS).
 			Tooltip(label + " · 双击归零")
 		hot := s.Hovered() || s.Pressed()
 		shown := float32(0)
@@ -503,7 +499,7 @@ func fineValue(e *player.Effects, key string) *float64 {
 // moved.
 func (a *app) effectsFine(c *ui.Context, ink paneInk) {
 	e := &a.settings.Effects
-	moved := false
+	moved := e.Bands != [10]float64{}
 	for _, f := range fineControls {
 		moved = moved || *fineValue(e, f.key) != 0
 	}
@@ -511,7 +507,7 @@ func (a *app) effectsFine(c *ui.Context, ink paneInk) {
 		ui.Text(c, "细调").FontSize(11.5).FontWeight(600).TextColor(ink.faint).Grow(1)
 		if moved {
 			b := actionBase(c.Key("enhance-reset")).Row().AlignItems(ui.Center).Gap(4).Height(22).PaddingX(6).Radius(8).
-				FocusRing(false).Label("重置细调")
+				Label("重置均衡器和细调")
 			text := ink.faint
 			if b.Hovered() {
 				text = ink.text
@@ -521,6 +517,7 @@ func (a *app) effectsFine(c *ui.Context, ink paneInk) {
 				ui.Text(c, "重置").FontSize(12)
 			})
 			if b.Clicked() {
+				e.Bands = [10]float64{}
 				e.Bass, e.Treble, e.Vocal, e.Loudness, e.Depth, e.Width = 0, 0, 0, 0, 0, 0
 				a.shaped()
 			}
@@ -563,13 +560,13 @@ func (a *app) effectsSpace(c *ui.Context, ink paneInk) {
 			a.effectsChanged()
 		})
 		ui.Spacer(c)
-		ui.Text(c, "戴耳机效果最好").FontSize(12).TextColor(ink.faint).SingleLine()
+		ui.Text(c, "戴耳机效果最好").Shrink(1).MinWidth(0).FontSize(12).TextColor(ink.faint).SingleLine()
 	})
 	if e.Spatial == player.Spatial8D {
 		ui.Row(c).AlignItems(ui.Center).Gap(12).Height(34).Children(func() {
 			ui.Text(c, "转速").FontSize(13).Width(30).Shrink(0).TextColor(ink.muted).SingleLine()
 			period := 16 - 12*e.Orbit
-			a.effectSlider(c, "转速", &e.Orbit, 0, 200, fmt.Sprintf("约 %.0f 秒一圈", period), a.effectsChanged)
+			a.effectSlider(c, "转速", &e.Orbit, 0, 0, fmt.Sprintf("约 %.0f 秒一圈", period), a.effectsChanged)
 		})
 	}
 	room := 0
@@ -617,7 +614,7 @@ func (a *app) effectSlider(c *ui.Context, label string, v *float64, lo float64, 
 		row.Grow(1).Shrink(1).MinWidth(0)
 	}
 	row.Children(func() {
-		s := ui.SliderBase(c.Key("slider"), v, lo, 1).Height(22).Step(0.01).FocusRing(false).Label(label).Cursor(ui.CursorPointer)
+		s := ui.SliderBase(c.Key("slider"), v, lo, 1).Height(22).Step(0.01).Label(label).Cursor(ui.CursorPointer)
 		if width == 0 {
 			s.Grow(1).Shrink(1).MinWidth(60)
 		} else {
@@ -706,4 +703,15 @@ func (a *app) effectsNote() string {
 		return "关闭"
 	}
 	return a.presetLabel()
+}
+
+func (a *app) compactPresets(c *ui.Context, ink paneInk) {
+	if b := settingButton(c.Key("presets"), ink, "选择预设", iconDown, false, false); b.Clicked() {
+		items := []menuAction{{label: "智能音效", do: func() { a.useAuto(smartPreset) }}, {label: "情绪调音", do: func() { a.useAuto(moodPreset) }}}
+		for _, p := range effectPresets {
+			items = append(items, menuAction{label: p.label, checked: a.settings.EffectsPreset == p.id, do: func() { a.usePreset(p) }})
+		}
+		items = append(items, menuAction{label: "自定义", do: a.shaped})
+		a.menuBelow(b, false, [][]menuAction{items}, nil)
+	}
 }

@@ -172,7 +172,7 @@ func (a *app) wallFindField(c *ui.Context) {
 						ui.Text(c, f.query).FontSize(13).SingleLine()
 						return
 					}
-					in = ui.TextInputBase(c.Key("wall-query"), &f.query).Bind(&f.box).Grow(1).MinWidth(0).
+					in = a.editor(ui.TextInputBase(c.Key("wall-query"), &f.query)).Bind(&f.box).Grow(1).MinWidth(0).
 						FontSize(13).TextColor(white).Label("搜索这里的歌")
 					if f.query == "" && !in.Composing() {
 						// Not a placeholder of its own, which takes the

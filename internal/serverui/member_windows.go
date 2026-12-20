@@ -11,7 +11,8 @@ import (
 var iconDevice = strokeIcon(`<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v5M8 21h8"/>`)
 
 func (w *window) openMember(u cloud.User) {
-	w.perform(w.loadMember(u))
+	w.resetSelection()
+	w.performSelection(w.loadMember(u))
 }
 
 func (w *window) loadMember(u cloud.User) task {
@@ -73,7 +74,7 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 			tag := id[:min(len(id), 12)]
 			k.deviceRow(id, label, "设备标识  "+tag, func() {
 				k.confirm("revoke"+id, "移除", w.busy, func() {
-					w.perform(func() (func(), error) {
+					w.performSelection(func() (func(), error) {
 						if err := managed(cloud.CallLocalRevoke(w.dir, id)); err != nil {
 							return nil, err
 						}
@@ -96,7 +97,7 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 		}
 		k.stateRow("已用空间", usage, func() {
 			if k.action("storage"+u.ID, "管理空间", nil, w.busy, false).Clicked() {
-				w.perform(w.loadSpace(u, ""))
+				w.performSelection(w.loadSpace(u, ""))
 			}
 		})
 	})

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -72,13 +73,16 @@ func (cfg settings) version() settingsVersion { return sha256.Sum256(cfg.encoded
 // The caller holds lockManager throughout. Recheck after a potentially slow
 // startup too, so even settings edited outside this manager are detected.
 func (v settingsVersion) save(dir string, cfg settings) error {
+	return v.saveBytes(dir, cfg.encoded())
+}
+func (v settingsVersion) saveBytes(dir string, data []byte) error {
 	tmp, err := os.CreateTemp(dir, ".manager-*")
 	if err != nil {
 		return err
 	}
 	path := tmp.Name()
 	defer os.Remove(path)
-	_, writeErr := tmp.Write(cfg.encoded())
+	_, writeErr := tmp.Write(data)
 	if err = errors.Join(writeErr, tmp.Close()); err != nil {
 		return err
 	}
@@ -124,4 +128,40 @@ func (w *window) settingsConflictView(k *kit) {
 			}
 		})
 	})
+}
+
+// Persist only backup preferences. Unapplied address and port drafts stay local.
+func (w *window) saveBackupTask() task {
+	dir, version, cfg := w.dir, w.saved, w.disk.cfg
+	cfg.Daily, cfg.BackupKeep = w.Daily, w.backupKeep()
+	return func() (func(), error) {
+		guard, err := lockManager(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer windows.CloseHandle(guard)
+		raw, err := os.ReadFile(filepath.Join(dir, "manager.json"))
+		if err != nil || sha256.Sum256(raw) != version {
+			return nil, errSettingsChanged
+		}
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return nil, errSettingsChanged
+		}
+		for key := range fields {
+			if strings.EqualFold(key, "Daily") || strings.EqualFold(key, "BackupKeep") {
+				delete(fields, key)
+			}
+		}
+		fields["Daily"], _ = json.Marshal(cfg.Daily)
+		fields["BackupKeep"], _ = json.Marshal(cfg.BackupKeep)
+		raw, err = json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		if err := version.saveBytes(dir, raw); err != nil {
+			return nil, err
+		}
+		return func() { w.saved = sha256.Sum256(raw); w.notice = "已保存备份策略，下次启动服务时生效" }, nil
+	}
 }

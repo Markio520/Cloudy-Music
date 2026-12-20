@@ -11,9 +11,10 @@ import (
 
 // queueWindow is the state of one queue's window.
 type queueWindow struct {
-	open     bool
-	selected map[string]bool // by the queue's key
-	list     ui.ListState
+	confirmClear bool
+	open         bool
+	selected     map[string]bool // by the queue's key
+	list         ui.ListState
 }
 
 // queueEntry is one row of a queue's window.
@@ -106,7 +107,7 @@ func dropChosen[T any, K jobKey[T]](q *jobQueue[T, K], w *queueWindow, stop func
 
 // The download queue.
 
-func (a *app) downloadQueueCount() int { return a.dl.queue.count() }
+func (a *app) downloadQueueCount() int { return len(a.offline) + a.dl.queue.count() }
 
 func (a *app) openDownloadQueue() {
 	a.dl.view.reset()
@@ -236,10 +237,8 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 		sub = "当前没有下载任务"
 	}
 	a.dialog(c, id, 0.35, &q.open, func(panel ui.Element) {
-		// As tall as what it lists, up to what the window has room for:
-		// three songs are not lost in a tall empty pane.
 		tall := min(560, h-80)
-		panel.Width(min(680, w-80)).Height(min(tall, max(300, 170+float32(len(entries))*66))).TextColor(ink.text)
+		panel.Width(min(680, w-80)).Height(tall).TextColor(ink.text)
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			dialogHeader(c, ink, "下载队列", sub, func() { q.open = false })
@@ -283,10 +282,21 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 			chosen := q.chosen(entries)
 			dialogFooter(c, func() {
 				ui.Textf(c, "共 %d 项，已选 %d 项", len(entries), chosen).FontSize(12).TextColor(ink.muted).Grow(1)
+				if q.confirmClear {
+					if settingButton(c.Key("dq-back"), ink, "返回", nil, false, false).Clicked() {
+						q.confirmClear = false
+					}
+					if settingButton(c.Key("dq-confirm"), ink, "确认取消全部下载", nil, len(entries) == 0, true).Clicked() {
+						q.confirmClear = false
+						a.clearDownloadQueue()
+					}
+					return
+				}
 				if failed > 0 && settingButton(c.Key("dq-retry"), ink, "全部重试", iconReload, false, false).Clicked() {
 					if len(a.offline) > 0 {
 						a.retryOffline("")
-					} else {
+					}
+					if len(a.dl.queue.failed) > 0 {
 						a.retryDownloads()
 					}
 				}
@@ -302,7 +312,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 					a.cancelSelectedDownloads()
 				}
 				if settingButton(c.Key("dq-clear"), ink, "全部取消", nil, len(entries) == 0, true).Clicked() {
-					a.clearDownloadQueue()
+					q.confirmClear = true
 				}
 			})
 		})
@@ -337,14 +347,14 @@ func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 				status, color := fmt.Sprintf("等待中 · 第 %d 位", e.pos), ink.faint
 				switch {
 				case e.failed != "":
-					status, color = "下载失败 · "+e.failed, pal.accent
+					status, color = "下载失败 · "+e.failed, dangerColor
 				case e.active:
 					status = "正在下载 · " + sizeText(e.done)
 					if e.size > 0 {
 						status += " / " + sizeText(e.size)
 					}
 				}
-				ui.Text(c, status).FontSize(10.5).TextColor(color).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
+				ui.Text(c, status).Tooltip(e.failed).FontSize(11.5).TextColor(color).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
 			})
 			if e.active {
 				share := float32(0)

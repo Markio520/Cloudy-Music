@@ -382,7 +382,7 @@ func tiltParts(l *lyrics.Line, fits func([]tiltPart) bool) []tiltPart {
 	}
 	seed := float64(l.At/time.Millisecond) / 1000
 	chars := wordsLength(l.Words)
-	score := math.Log(float64(chars)+4) / math.Log(24) * float64(lineRandom(seed, 1)*0.6+0.7) * 0.75
+	score := math.Log(float64(chars)+4) / math.Log(24) * float64(lineRandom(seed, 1)*0.24+0.88) * 0.75
 	n := 4
 	for i, at := range []float64{0.45, 1.05, 1.7} {
 		if score < at {
@@ -498,11 +498,11 @@ func tiltPartView(c *ui.Context, words []lyrics.Word, part tiltPart, pos time.Du
 	in := ease(since / 0.55)
 	rise, scale, stagger := 20*(1-in), float32(1), float32(0.04)
 	if part.lean {
-		weight, spacing, gap, color, pulse = 300, 0.15, 0.35, accent, 0.18
+		weight, spacing, gap, color, pulse = 300, 0.15, 0.35, accent, 0.10
 		in = ease(since / 0.6)
 		rise, scale, stagger = 24*(1-in), 0.92+0.08*in, 0.05
 	} else if part.tail {
-		size *= 1.18
+		size *= 1.08
 	}
 	scale = 1 + (scale-1)*amp
 	row := ui.Row(c).AlignItems(ui.Center).Translate(0, rise*amp).Scale(scale, scale).Opacity(in)
@@ -538,7 +538,7 @@ func tiltPartView(c *ui.Context, words []lyrics.Word, part tiltPart, pos time.Du
 					TextColor(color).MarginEnd(size*spacing).Opacity(shown).Scale(s, s)
 				if part.lean {
 					// Up and down by turns, further out as they appear.
-					y := size / 6 * (1 + (1-shown)*amp)
+					y := size / 10 * (1 + (1-shown)*amp)
 					if k%2 == 0 {
 						y = -y
 					}

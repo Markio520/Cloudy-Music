@@ -159,12 +159,21 @@ func (a *app) songsBatchActive() bool {
 
 // batchEntry is the button that starts choosing among the page's songs.
 func (a *app) batchEntry(c *ui.Context) {
-	if a.songsBatchActive() {
+	if a.rowsBatchActive() {
 		return
 	}
 	p := a.pal
 	if pillButton(c.Key("batch-start"), iconCheck, "批量操作", p.hover.Over(p.bg), p.text).Clicked() {
-		a.startSongsBatch()
+		switch a.route.page {
+		case pageDownloads:
+			a.startDownloadBatch()
+		case pagePlaylist:
+			if pl := a.localPlaylist(a.route.id); pl != nil {
+				a.startBatch(pl)
+			}
+		default:
+			a.startSongsBatch()
+		}
 	}
 }
 
@@ -327,7 +336,7 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 	canRemove := a.batchActive(pid) && pid > 0 && a.localPlaylist(pid) != nil
 	w, _ := c.Size()
 	page := w - a.sideWidth(w)
-	compact, narrow := canRemove && page < 960, canRemove && page < 740
+	compact, narrow := page < 960, page < 740
 	bar := a.floatBar(c.Key("batch-bar")).Opacity(foreground)
 	if narrow {
 		bar.Gap(4)
@@ -447,7 +456,7 @@ func (a *app) downloadBatchBar(c *ui.Context, foreground float32) {
 			a.downloadBatchSelectAll()
 		}
 		ui.Spacer(c)
-		remove := pillButton(c.Key("download-batch-delete"), iconTrash, "删除选中", pal.accent, pal.onAccent)
+		remove := pillButton(c.Key("download-batch-delete"), iconTrash, "删除选中", dangerColor, white)
 		if count == 0 {
 			remove.Disabled(true).Opacity(0.5)
 		}

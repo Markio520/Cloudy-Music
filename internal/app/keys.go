@@ -278,6 +278,7 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 			s.LyricShift[id] = shift
 		}
 		a.markCloudExtraDirty("lyric_offset")
+		a.invalidateWindows(redrawDesk | redrawMini)
 	}
 	size := func(by float64) {
 		s.LyricScale = math.Max(0.7, math.Min(float64(a.lyricScale())+by, 1.6))

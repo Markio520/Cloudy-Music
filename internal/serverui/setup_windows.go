@@ -79,7 +79,16 @@ func (w *window) checkStartOptions() bool {
 
 func (w *window) setupView(k *kit) {
 	step := w.setupStep()
-	title := []string{"", "首次配置 1 / 2 · 选择保存位置", "连接与备份选项", "首次配置 2 / 2 · 确认设置"}[step]
+	title := "首次配置 1 / 2 · 选择保存位置"
+	if step == 2 {
+		title = "首次配置 2 / 3 · 连接与备份选项"
+	}
+	if step == 3 {
+		title = "首次配置 2 / 2 · 确认设置"
+		if w.reviewOptions {
+			title = "首次配置 3 / 3 · 确认设置"
+		}
+	}
 	switch step {
 	case 1:
 		k.group(title, func() {
@@ -96,6 +105,7 @@ func (w *window) setupView(k *kit) {
 					w.confirm, w.notice = setupOptions, ""
 				}
 				if k.action("setup-next", "下一步", nil, w.busy, false).Clicked() && w.checkStartOptions() {
+					w.reviewOptions = false
 					w.confirm = setupReview
 				}
 			})
@@ -104,10 +114,11 @@ func (w *window) setupView(k *kit) {
 			k.foot("检测到已有数据，将沿用原曲库和成员。")
 		}
 	case 2:
+		k.foot(title)
 		w.serviceOptions(k)
 		k.group("", func() {
 			k.row("下一步", "检查端口与参数是否可用", func() {
-				if k.action("setup-back", "上一步", nil, w.busy, true).Clicked() {
+				if k.action("setup-back", "上一步", nil, w.busy, false).Clicked() {
 					w.confirm, w.notice = "", ""
 				}
 				label := "检查并继续"
@@ -115,6 +126,7 @@ func (w *window) setupView(k *kit) {
 					label = "重新检查"
 				}
 				if k.action("setup-check", label, nil, w.busy, false).Clicked() && w.checkStartOptions() {
+					w.reviewOptions = true
 					w.confirm = setupReview
 				}
 			})
@@ -138,11 +150,14 @@ func (w *window) setupView(k *kit) {
 			k.stateRow("网页管理", web, nil)
 			k.stateRow("自动备份", backup, nil)
 			k.row("启动服务", "确认以上设置无误后启动", func() {
-				if k.action("setup-cancel", "取消", nil, w.busy, true).Clicked() {
+				if k.action("setup-cancel", "取消", nil, w.busy, false).Clicked() {
 					w.resetSelection()
 				}
-				if k.action("setup-edit", "上一步", nil, w.busy, true).Clicked() {
+				if k.action("setup-edit", "上一步", nil, w.busy, false).Clicked() {
 					w.confirm = ""
+					if w.reviewOptions {
+						w.confirm = setupOptions
+					}
 				}
 				if k.action("setup-start", "确认启动服务", nil, w.busy, false).Clicked() {
 					w.startService(nil)

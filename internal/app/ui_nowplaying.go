@@ -281,15 +281,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 			return
 		}
 
-		// The cover's column is laid out for two moments, awake and calm,
-		// and goes between the two as Now Playing calms, everything in it
-		// moving on one curve: its width holds what both need, for the
-		// lyrics beside it not to wrap anew as it goes. Awake, the cover is
-		// as large as the room the tabs over it and what goes under it
-		// leave; calm, what folds up and the tabs are gone, and it grows
-		// into their room. Too short for a cover over the title (under
-		// npCardCover), it goes beside it, small, as the mini window's card
-		// has it, and from there grows over it as the view calms.
+		// Keep the geometry stable as the controls fade.
 		cs := &a.more.npCalm
 		infoH, under := cs.infoH, cs.under
 		if infoH <= 0 {
@@ -303,10 +295,6 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 			return min(npSideMax(w), room-npTitleGap-infoH-under)
 		}
 		coverA := big(h-bar-npRowFoot-2*(npTabsHeight+npTabsGap), under)
-		coverC := coverA
-		if a.settings.NpCalm {
-			coverC = max(coverA, big(h-bar-npCalmFoot, under-cs.foldedTotal()))
-		}
 		// With some slack, for a window resized about the threshold not to
 		// go between the two at every step.
 		card := func(cover float32, was bool) bool {
@@ -315,35 +303,16 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 			}
 			return cover < npCardCover
 		}
-		cardA, cardC := card(coverA, cs.cardA), card(coverC, cs.cardC)
-		cs.cardA, cs.cardC = cardA, cardC
-		cardS := max(72, min(112, (h-bar)*0.2))
+		cardA := card(coverA, cs.cardA)
+		cs.cardA = cardA
+		cardS := max(72, min(112, (h-bar)*.2))
 		side := float32(npSideLeast)
 		if !cardA {
 			side = max(side, coverA)
 		}
-		if !cardC {
-			side = max(side, coverC)
-		}
-		lay := npCalmLay(calm)
-		// What is in the column is as wide as the cover as it is now, for the
-		// progress and the controls to line up with it; the room the column
-		// keeps past it, for the calm cover, stays empty.
-		inner := float32(npSideLeast)
-		switch {
-		case cardA && !cardC:
-			inner = max(inner, lerp(cardS, coverC, lay))
-		case !cardA:
-			inner = max(inner, lerp(coverA, coverC, lay))
-		}
-		// Narrow, the heart and menu go under the artist: beside
-		// the title they left it a few letters.
-		// By the column awake, which calming does not change.
-		stacked := cardA || max(npSideLeast, coverA) < npStackWidth
-		// Calming, the controls first fade (npCalmFade), then the column
-		// closes up and the cover grows, on one curve (npCalmLay).
-		// Calm, the room under the column for the lyrics' tools is gone.
-		foot := lerp(npRowFoot, npCalmFoot, lay)
+		inner := side
+		stacked := cardA || side < npStackWidth
+		foot := float32(npRowFoot)
 		padX := npSideX(w)
 		a.more.npPaneW = w - 2*padX - side - npGapX(w)
 		tabs := npTabsRow(c, w)
@@ -355,47 +324,21 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 			col := ui.Column(c.Key("np-side")).Width(inner).Justify(ui.Center).Gap(0)
 			col.Children(func() {
 				coverTop = ui.Box(c.Key("cover-top")).Height(0).LayoutBounds().Y
-				// A card going over to a cover over the title: how far.
-				k := float32(0)
-				if cardA && !cardC {
-					k = lay
-				}
 				titleSize := float32(22)
 				if cardA {
-					titleSize = lerp(19, 22, k)
+					titleSize = 19
 				}
 				var infoEl ui.Element
 				info := func() { a.npInfo(c, tr, titleSize) }
 				actions := func(size float32) { a.npActions(c, tr, size) }
 				switch {
 				case cardA:
-					// The card, and on the way to a cover over the title: the
-					// cover and what plays placed by hand, each between where
-					// the card has it and where the cover over the title would.
-					cover := lerp(cardS, coverC, k)
-					if cardC {
-						cover = cardS
-					}
-					cardH := max(cardS, infoH)
-					// Room for what plays under the cover is made by the time it
-					// fades in there, halfway.
-					blockH := max(cardH, cover+(npTitleGap+infoH)*clamp01(k*2))
-					ui.Box(c.Key("np-card")).Width(inner).Height(blockH).Children(func() {
-						ui.Box(c.Key("np-card-cover")).Absolute().Left(0).Top(lerp((cardH-cardS)/2, 0, k)).Children(func() {
-							a.npCover(c, tr, art, cover)
-						})
-						// What plays cannot slide across the cover growing under
-						// it: it fades out beside the cover, and in under it.
-						infoEl = ui.Column(c.Key("np-info")).Absolute().Gap(4)
-						if k < 0.5 {
-							infoEl.Left(cover + 16).Top((max(cover, infoH) - infoH) / 2).Width(max(40, inner-cover-16)).Opacity(1 - k*2)
-						} else {
-							infoEl.Left(0).Top(cover + npTitleGap).Width(inner).Opacity(k*2 - 1)
-						}
-						infoEl.Children(info)
+					ui.Row(c.Key("np-card")).Width(inner).Gap(16).AlignItems(ui.Center).Children(func() {
+						a.npCover(c, tr, art, cardS)
+						infoEl = ui.Column(c.Key("np-info")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(info)
 					})
 				default:
-					a.npCover(c, tr, art, lerp(coverA, coverC, lay))
+					a.npCover(c, tr, art, coverA)
 					if stacked {
 						infoEl = ui.Column(c.Key("np-info")).Margin(npTitleGap, 0, 0, 0).Gap(4).Children(info)
 					}
@@ -403,10 +346,10 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 				if stacked {
 					gap := float32(6)
 					if cardA {
-						gap = lerp(14, 6, k)
+						gap = 14
 					}
 					// The heart and playlist button at the left, the menu at the
-					// right, as under a song in a list. Calm, they fold up.
+					// right, as under a song in a list. They fade in calm mode.
 					a.npFold(c, "np-actions", calm, func() {
 						ui.Row(c.Key("np-actions")).Padding(gap, 0, 10, 0).Margin(0, -6, 0, -6).Gap(14).AlignItems(ui.Center).Children(func() {
 							actions(20)
@@ -414,8 +357,6 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 							a.songMenu(c.Key("more"), tr, 20, white.Alpha(0.7))
 						})
 					})
-					// Folded, what plays keeps some room under it.
-					ui.Box(c).Height(10 * lay)
 				} else {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(npTitleGap+8, 0, 18, 0).Children(func() {
 						infoEl = ui.Column(c.Key("np-info")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(info)
@@ -789,6 +730,7 @@ func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.C
 			})
 			a.transport(c, white, white.Alpha(0.45), white, 22)
 			ui.Row(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.End).Children(func() {
+				a.volumeButton(c, white.Alpha(.8), 16)
 				ui.Text(c, clock(pl.Position())+" / "+clock(pl.Duration())).FontSize(11.5).FontFeatures("tnum").TextColor(white.Alpha(0.5))
 			})
 		})
@@ -796,7 +738,7 @@ func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.C
 }
 
 func (a *app) paneTab(c *ui.Context, i int, label string) ui.Element {
-	b := actionBase(c.Key(i)).Padding(6, 14).Radius(999).FocusRing(false).Label(label)
+	b := actionBase(c.Key(i)).Padding(6, 14).Radius(999).Label(label)
 	bg, fg := ui.Transparent, white.Alpha(0.55)
 	if a.npPane == i {
 		fg = white
@@ -1016,7 +958,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				if st.center {
 					align = ui.Center
 				}
-				line := actionBase(c.Key(i)).Column().AlignItems(align).Padding(10, 12).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
+				line := actionBase(c.Key(i)).Column().AlignItems(align).Padding(10, 12).Radius(14).Gap(6).Label(l.Text)
 				// Through a break the line before is sung: the dots stand
 				// for the one to come.
 				on := i == cur && !dotsOn

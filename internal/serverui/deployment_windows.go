@@ -83,7 +83,7 @@ func (w *window) deployment(k *kit) {
 				help = err.Error()
 			}
 			k.detailRow("确认修改", help, func() {
-				if k.action("cancel-base", "取消", nil, w.busy, true).Clicked() {
+				if k.action("cancel-base", "取消", nil, w.busy, false).Clicked() {
 					w.editingBase = false
 					w.confirm = ""
 					return

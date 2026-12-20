@@ -5,12 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// A song's row, under the pointer, shows what can be done with it without
-// playing it, after its title (#245): download
-// it, add it to a playlist, and its menu. They keep
-// their room in the row, which they come into as it is looked at, and stay
-// while a menu one of them opened is open.
-
 // The icons of a row's buttons.
 var (
 	iconRowDownload   = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 7.5v8"/><path d="m8.5 12.5 3.5 3.5 3.5-3.5"/>`)
@@ -37,29 +31,11 @@ func (a *app) rowActsHeld(tr *model.Track) bool {
 	return a.menu.open && a.more.rowActs == tr.ID && tr.ID != 0
 }
 
-// rowActs are tr's buttons in its row, listed in pid if set, shown as far
-// as shown says, 0 to 1.
-func (a *app) rowActs(c *ui.Context, row ui.Element, tr *model.Track, pid int64, show bool) {
+// Build controls only while a row or its menu is active.
+func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 	p := a.pal
-	k := b2f(show)
-	if a.motion != motionOff {
-		k = row.AnimateTo("acts", k, motionHover)
-	}
 	width := float32(rowActsW)
 	acts := ui.Row(c.Key("acts")).Width(width).Shrink(0).Margin(0, 10, 0, 0).Gap(2).AlignItems(ui.Center).Justify(ui.End)
-	if k < 0.999 {
-		acts.Opacity(k)
-	}
-	if !show {
-		// Away, they take no clicks: the row's are its own.
-		acts.PassThrough()
-	}
-	if k < 0.005 {
-		// Gone, they are not built, their room kept: a long list's rows
-		// would have three buttons each, read out and clicked by name.
-		acts.Children(func() {})
-		return
-	}
 	ink := p.muted
 	song := *tr
 	// A right click on one of them is on the row: its menu.
@@ -69,7 +45,11 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *model.Track, pid int64,
 	}
 	acts.Children(func() {
 		canDownload := canDownloadTrack(*tr)
-		if canDownload {
+		if a.downloadedSong(tr) {
+			if menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent, "已下载")).Tooltip("已下载 · 打开文件夹").Clicked() {
+				a.openDownloadFolder()
+			}
+		} else if canDownload {
 			b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载")
 			if b.Clicked() {
 				a.downloadIndependent(song)

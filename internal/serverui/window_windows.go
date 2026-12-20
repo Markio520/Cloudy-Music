@@ -32,13 +32,14 @@ type state struct {
 }
 
 type window struct {
-	saved    settingsVersion
-	diag     diagnostics
-	location string
-	win      *mygo.Window
-	tray     *mygo.Tray
-	quitting bool
-	dir, exe string
+	selectionID, logRequest                 uint64
+	saved                                   settingsVersion
+	diag                                    diagnostics
+	location                                string
+	win                                     *mygo.Window
+	tray                                    *mygo.Tray
+	quitting, closeAfterTask, reviewOptions bool
+	dir, exe                                string
 	settings
 	state
 	page                 int
@@ -129,11 +130,14 @@ func Run(dir string, background bool) error {
 			w.win.Invalidate()
 		})
 		w.win.OnClose(func(e *mygo.CloseEvent) {
-			if w.busy {
+			if w.busy && w.diag.cancel == nil {
 				e.PreventDefault()
-				w.notice = "正在处理，请稍后关闭窗口"
-				w.win.Invalidate()
+				w.closeAfterTask = w.quitting || !w.MinimizeToTray || w.tray == nil
+				w.win.Hide()
 				return
+			}
+			if w.diag.cancel != nil {
+				w.diag.cancel()
 			}
 			// Whether MinimizeToTray is enabled or disabled, closing the window
 			// or quitting the tray NEVER stops background cloudyd.exe.
@@ -194,7 +198,10 @@ func (w *window) perform(job task) {
 		return
 	}
 	w.busy = true
-	w.resetSelection()
+	if w.confirm != setupOptions && w.confirm != setupReview {
+		w.confirm = ""
+	}
+	w.notice = ""
 	go func() {
 		var apply func()
 		var err error
@@ -213,6 +220,11 @@ func (w *window) perform(job task) {
 			} else if apply != nil {
 				apply()
 			}
+			if w.closeAfterTask && w.win != nil {
+				w.closeAfterTask = false
+				w.win.Close()
+				return
+			}
 			if refreshErr != nil {
 				w.notice += " 无法读取完整状态，请检查服务版本及数据目录"
 			}
@@ -223,8 +235,22 @@ func (w *window) perform(job task) {
 	}()
 }
 
+// Keep state refreshes, but discard page-specific results after navigation.
+func (w *window) performSelection(job task) {
+	id := w.selectionID
+	w.perform(func() (func(), error) {
+		apply, err := job()
+		return func() {
+			if id == w.selectionID && apply != nil {
+				apply()
+			}
+		}, err
+	})
+}
+
 func (w *window) loadLogs() {
-	dir := w.dir
+	w.logRequest++
+	request, dir := w.logRequest, w.dir
 	go func() {
 		text, trunc, err := readLogTail(dir)
 		errMsg := ""
@@ -232,6 +258,9 @@ func (w *window) loadLogs() {
 			errMsg = "无法读取日志文件，请检查数据目录权限"
 		}
 		mygo.RunOnMain(func() {
+			if request != w.logRequest || dir != w.dir {
+				return
+			}
 			w.logTail = text
 			w.logTruncated = trunc
 			w.logErr = errMsg
@@ -248,6 +277,22 @@ func (w *window) loadLogs() {
 func (w *window) updateState(next state) {
 	if w.online || next.online {
 		w.password = ""
+	}
+	if w.online != next.online || w.status.Library != next.status.Library {
+		w.resetSelection()
+	}
+	if w.preview.Path != "" {
+		valid := false
+		for _, b := range next.backups {
+			if w.preview.Path == b.Path && b.SizeBytes == w.preview.SizeBytes && b.ModifiedAt.Equal(w.preview.ModifiedAt) {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			w.preview = cloud.BackupInfo{}
+			w.confirm = ""
+		}
 	}
 	w.state = next
 }
@@ -274,6 +319,7 @@ func (w *window) adminPageTask(open func(string) error) task {
 }
 
 func (w *window) resetSelection() {
+	w.selectionID++
 	if w.firstRun {
 		w.password = ""
 	}
@@ -333,6 +379,7 @@ func (w *window) restartWith(cfg settings) {
 			return nil, err
 		}
 		return func() {
+			w.resetSelection()
 			w.settings, w.saved = cfg, cfg.version()
 			w.notice = "服务已重启。网页管理需重新填写密码开启。"
 		}, nil
@@ -367,8 +414,7 @@ func (w *window) view(c *ui.Context) {
 			w.resetSelection()
 		}
 	} else if w.help && c.Shortcut(0, ui.KeyEscape) {
-		w.help = false
-		w.page = pageOverview
+		w.selectPage(pageOverview)
 	}
 
 	root := ui.Box(c).Fill().Background(p.pane).TextColor(p.text)
@@ -433,6 +479,27 @@ func (w *window) noticeOverlay(c *ui.Context, p palette) {
 	})
 }
 
+func (w *window) refreshCurrentView() {
+	if w.activePage() == pagePeople && w.code == nil {
+		if w.space.ID != "" {
+			draft := w.limit
+			load := w.loadSpace(w.space, "")
+			w.performSelection(func() (func(), error) {
+				apply, err := load()
+				return func() { apply(); w.limit = draft }, err
+			})
+			return
+		}
+		for _, u := range w.users {
+			if u.ID == w.selected {
+				w.performSelection(w.loadMember(u))
+				return
+			}
+		}
+	}
+	w.perform(nil)
+}
+
 func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 	k := w.newKit(c, p)
 	active := w.activePage()
@@ -458,7 +525,7 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 				if active == pageLogs {
 					w.loadLogs()
 				}
-				w.perform(nil)
+				w.refreshCurrentView()
 			}
 		})
 		if w.help {
@@ -813,7 +880,8 @@ func inviteBitmap(link string) (*ui.Bitmap, error) {
 }
 
 func (w *window) pair(id string) {
-	w.perform(func() (func(), error) {
+	w.resetSelection()
+	w.performSelection(func() (func(), error) {
 		var p cloud.Pairing
 		var ok bool
 		var e error
@@ -856,12 +924,22 @@ func (w *window) pair(id string) {
 }
 
 func (w *window) backup(k *kit) {
+	if w.settingsConflict() {
+		w.settingsConflictView(k)
+	}
 	k.group("存储与自动备份", func() {
 		w.directory(k)
 		k.row("每 24 小时自动备份", "重启或下次启动时生效", func() {
 			k.toggle("backup-daily", "自动备份开关", &w.Daily, w.busy)
 		})
 		w.retentionRow(k, "backup-keep-page")
+		dirty := w.Daily != w.disk.cfg.Daily || w.backupKeep() != w.disk.cfg.backupKeep()
+		k.detailRow("备份策略", "保存后，自动备份设置在下次启动服务时生效。", func() {
+			if k.action("save-backup", "保存策略", nil, w.busy || !dirty || w.settingsConflict(), false).Clicked() {
+				w.perform(w.saveBackupTask())
+			}
+		})
+
 		k.stateRow("备份占用空间", formatBytes(w.usageBytes.backupBytes), nil)
 		if w.online {
 			k.row("手动备份", fmt.Sprintf("立即生成完整快照并保留最近 %d 份", w.backupKeep()), func() {
@@ -882,7 +960,8 @@ func (w *window) backup(k *kit) {
 			size := fmt.Sprintf("%.1f MB", float64(b.SizeBytes)/1e6)
 			k.stateRow(label, size, func() {
 				if k.action("verify"+b.Path, "验证", nil, w.busy, false).Clicked() {
-					w.perform(func() (func(), error) {
+					w.preview = cloud.BackupInfo{}
+					w.performSelection(func() (func(), error) {
 						info, e := cloud.VerifyBackup(b.Path)
 						return func() {
 							w.preview = info
@@ -890,8 +969,11 @@ func (w *window) backup(k *kit) {
 						}, e
 					})
 				}
-				if !w.online && w.preview.Path == b.Path {
+				if w.online || w.preview.Path != b.Path {
+					k.action("restore"+b.Path, "恢复", nil, true, false).Tooltip("停止服务并验证备份后可恢复")
+				} else {
 					k.confirm("restore"+b.Path, "恢复", w.busy, func() {
+						w.preview = cloud.BackupInfo{}
 						w.do("已恢复，启动服务后生效", func() error {
 							if _, ok, e := cloud.CallLocalStatus(w.dir); ok || e != nil {
 								return errors.New("请先停止服务")
@@ -904,6 +986,9 @@ func (w *window) backup(k *kit) {
 			})
 		}
 	})
+	if len(w.backups) > 0 && (w.online || w.preview.Path == "") {
+		k.foot("停止服务并验证备份后可恢复")
+	}
 	if !w.online && w.preview.Path != "" {
 		k.foot("恢复会替换所有成员的数据，系统将先保存当前副本。")
 	}
@@ -951,7 +1036,13 @@ func (w *window) logsView(k *kit) {
 		}
 		k.block(func() {
 			ui.Box(k.c).Padding(8).Children(func() {
-				k.codeBlock("log-tail", strings.Join(lines, "\n"))
+				text := strings.Join(lines, "\n")
+				ui.Column(k.c).Gap(6).Children(func() {
+					if k.action("copy-logs", "复制当前日志", iconCopy, false, false).Clicked() {
+						w.copyWithNotice(text, "已复制脱敏日志")
+					}
+					k.codeBlock("log-tail", text)
+				})
 			})
 		})
 	})

@@ -232,9 +232,9 @@ func (a *app) deskToolsSize(vertical bool) (float32, float32) {
 		return t.W, t.H
 	}
 	if vertical {
-		return deskToolsThick, 230
+		return deskToolsThick, 314
 	}
-	return 300, deskToolsThick
+	return 384, deskToolsThick
 }
 
 // deskToolsNow is where the tools' capsule is in the lyrics' window now,

@@ -31,20 +31,74 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 		choice = a.currentScope()
 	}
 	a.scopeSwitches(k, &choice)
-	if choice == a.currentScope() {
+	base := syncOptions{a.settings.CloudAutoSync, a.settings.CloudSyncHistory, a.settings.CloudSyncProgress, a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset}
+	draft := base
+	if s.extraDraft != nil {
+		draft = *s.extraDraft
+	}
+	option := func(key, label, desc string, v *bool) {
+		k.row(label, desc, func() {
+			if settingSwitch(k.context().Key("cloud-"+key), v).Label(label + "开关").Disabled(s.busy).Changed() {
+				s.extraDraft = &draft
+			}
+		})
+	}
+	option("auto-sync", "自动同步", "自动更新所选内容，不上传音频文件", &draft.auto)
+	option("sync-history", "同步播放历史", "合并各设备的最近播放记录", &draft.history)
+	option("sync-progress", "同步播放进度", "暂停或切歌后，可在另一台设备上确认续播", &draft.progress)
+	option("sync-queue", "同步播放队列", "在其他设备上接着听当前队列", &draft.queue)
+	option("sync-lyric-offset", "同步歌词偏移", "同步每首歌的歌词时间调整", &draft.offset)
+	libraryChanged := choice != a.currentScope()
+	if !libraryChanged && draft == base {
 		s.scopeDraft = 0
+		s.extraDraft = nil
 		return
 	}
 	s.scopeDraft = choice
-	k.row("保存同步范围", "先备份，再同步所选内容。关闭后两端已保存的内容不会删除，重新开启时合并后续更改。网络失败时保留选择。", func() {
+	label, desc := "应用更改", "确认后所有同步选项一起生效。"
+	if libraryChanged {
+		label, desc = "备份并应用", "先备份，再同步所选内容。已保存的曲目不会删除。"
+	}
+	k.helpRow("保存同步范围", desc, func() {
 		if k.button("cancel-scope", "取消调整", nil, s.busy, false).Clicked() {
 			s.scopeDraft = 0
+			s.extraDraft = nil
 			return
 		}
-		if k.button("apply-scope", "备份并应用", nil, s.busy || s.scopeDraft == a.currentScope(), false).Clicked() {
-			choice := s.scopeDraft
+		if k.button("apply-scope", label, nil, s.busy, false).Clicked() {
 			s.scopeDraft = 0
-			a.startSyncChoice(dir, false, &choice)
+			s.extraDraft = nil
+			if draft != base {
+				if draft.auto != base.auto {
+					a.settings.setAutoSyncChoice(draft.auto)
+					if !draft.auto {
+						s.stopAutoTimers()
+					} else {
+						a.scheduleAutoSyncPoll()
+					}
+				}
+				for _, o := range []struct {
+					key     string
+					setting *bool
+					value   bool
+				}{
+					{"history", &a.settings.CloudSyncHistory, draft.history},
+					{"progress", &a.settings.CloudSyncProgress, draft.progress},
+					{"queue", &a.settings.CloudSyncQueue, draft.queue},
+					{"lyric_offset", &a.settings.CloudSyncLyricOffset, draft.offset},
+				} {
+					if *o.setting != o.value {
+						*o.setting = o.value
+						a.onCloudExtraToggle(o.key, o.value)
+					}
+				}
+				a.changed()
+			}
+			if libraryChanged {
+				a.startSyncChoice(dir, false, &choice)
+			}
 		}
 	})
 }
+
+type syncOptions struct{ auto, history, progress, queue, offset bool }

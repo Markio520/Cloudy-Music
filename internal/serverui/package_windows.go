@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/ui"
 	"io"
 	"net/url"
 	"os"
@@ -105,10 +106,13 @@ func (w *window) newPackRows(k *kit) {
 	k.row("接口地址", "填写实际播放解析接口", func() { k.input("pack-endpoint", "接口地址", "https://…/resolve", &d.endpoint, 230, false) })
 	k.row("搜索地址", "可选，与接口地址同源", func() { k.input("pack-search", "搜索地址", "可选，https://…/search", &d.search, 230, false) })
 	if d.kind == 1 {
-		k.row("字段映射", "填写 Mapping 对象，不含任何凭据", func() { k.input("pack-map", "字段映射", "映射 JSON", &d.mapping, 230, false) })
+		k.row("字段映射", "填写 Mapping 对象，不含任何凭据", func() {
+			width, _ := k.c.Size()
+			ui.TextArea(k.c.Key("pack-map"), &d.mapping).Label("字段映射").Placeholder("映射 JSON").Font("Cascadia Mono, Consolas, monospace").FontSize(13).Width(min(420, max(180, width-460))).Height(142).Disabled(w.busy)
+		})
 	}
 	k.detailRow("共享给全部成员", "仅填写无凭据的公开接口。私人曲库请在播放器中单独连接。", func() {
-		if k.action("cancel-pack", "取消", nil, w.busy, true).Clicked() {
+		if k.action("cancel-pack", "取消", nil, w.busy, false).Clicked() {
 			w.packDraft = nil
 			return
 		}

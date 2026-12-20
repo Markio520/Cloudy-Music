@@ -30,6 +30,9 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	deviceRead                   uint64
+	backupPath                   string
+	extraDraft                   *syncOptions
 	requestLocalPreview          bool
 	pendingDir                   string // keep new credentials in memory until a successful bind
 	scopeDraft                   libraryScope
@@ -216,6 +219,7 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 
 func (s *privateCloudState) cancelPending() {
 	s.scopeDraft = 0
+	s.extraDraft = nil
 	s.profileCheck = nil
 	s.profileNotice = ""
 	s.gen++
@@ -405,13 +409,14 @@ func (a *app) effectiveCloudPublicBase() (string, error) {
 // result back on the main thread. Every exit (success, failure, a generation
 // that no longer matches) leaves busy false, and the ones that still belong to
 // this device resume automatic sync so an edit made meanwhile is not stranded.
-func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
+func (a *app) cloudJob(job func(context.Context, *privateCloudState) error, onFailure ...func()) {
 	s := &a.privateCloud
 	if s.cancel != nil {
 		s.cancel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	s.cancel = cancel
+	s.deviceRead++
 	device, gen := s.device, s.gen
 	next := *s
 	s.busy = true
@@ -425,6 +430,9 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
 			s.busy = false
 			s.cancel = nil
 			if err != nil {
+				if len(onFailure) > 0 {
+					onFailure[0]()
+				}
 				if s.device.Token == "" || s.pendingBind {
 					s.lastError = err.Error()
 					if errors.Is(err, cloud.ErrUnauthorized) {
@@ -493,7 +501,7 @@ func (a *app) loadCloudDevice(dir string) {
 }
 
 // Keep less common actions searchable even when their disclosure is closed.
-func (k *settingsKit) cloudSection(key, title string, open *bool, rows func()) {
+func (k *settingsKit) cloudSection(key, title string, open *bool, rows func(), load ...func()) {
 	if k.searching {
 		q := k.query
 		if k.match(title) {
@@ -503,7 +511,12 @@ func (k *settingsKit) cloudSection(key, title string, open *bool, rows func()) {
 		k.query = q
 		return
 	}
-	k.opens("cloud-"+key, title, title, "", *open, func() { *open = !*open })
+	k.opens("cloud-"+key, title, title, "", *open, func() {
+		*open = !*open
+		if *open && len(load) > 0 && !k.a.privateCloud.busy {
+			load[0]()
+		}
+	})
 	if *open {
 		// Keep each level together, including custom controls and nested sections.
 		outer := k.rows
@@ -566,9 +579,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 			}
 		})
 	}
-	if s.device.Token == "" {
-		a.serverSettings(k)
-	}
+	a.serverSettings(k)
 	if s.pendingBind && !s.revoked {
 		return
 	}
@@ -601,13 +612,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 		if s.canUpload() {
 			k.cloudSection("sources", "共享音源", &s.packsOpen, func() {
 				a.cloudButton(k, "packages", "服务器上的音源包", "仅下载你选择的包。搜索和播放由本机直连音源", "获取列表", func() {
-					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-						err := a.listCloudPackages(ctx, n)
-						if err == nil && len(n.packageInfos) == 0 && len(n.packages) == 0 {
-							a.post(func() { a.say("cloud", "服务器没有可用音源包") })
-						}
-						return err
-					})
+					a.loadSharedSources()
 				})
 				if len(s.packageInfos) > 0 {
 					for _, info := range s.packageInfos {
@@ -626,10 +631,21 @@ func (a *app) cloudSettings(k *settingsKit) {
 						})
 					}
 				}
-			})
-			k.cloudSection("profile", "外观与设置备份", &s.profileOpen, func() { a.profileSettings(k, dir) })
+			}, a.loadSharedSources)
+			k.cloudSection("profile", "外观与设置备份", &s.profileOpen, func() { a.profileSettings(k, dir) }, a.loadProfilePreview)
 		}
-		k.cloudSection("backup", "本机备份与恢复", &s.backupOpen, func() { a.cloudBackupRows(k, dir) })
+		k.cloudSection("backup", "本机备份与恢复", &s.backupOpen, func() { a.cloudBackupRows(k, dir) }, func() {
+			gen := s.gen
+			go func() {
+				list, err := listLocalBackups(dir)
+				a.cloudPost(func() {
+					if err == nil && gen == s.gen {
+						s.backups = list
+						a.redraw()
+					}
+				})
+			}()
+		})
 	})
 }
 
@@ -682,15 +698,32 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 			}()
 		}
 	})
-	k.row("从备份恢复", "先查看最近一次备份，确认后再替换本机音乐库。", func() {
+	if len(s.backups) > 1 {
+		names := make([]string, len(s.backups))
+		for i, b := range s.backups {
+			names[i] = filepath.Base(b.Path)
+		}
+		label := "选择备份"
+		if s.backupPath != "" {
+			label = filepath.Base(s.backupPath)
+		}
+		k.row("本地备份", "选择其他日期后请重新检查", func() {
+			k.actionMenu("backup-list", "本地备份", label, names, !s.busy, func(i int) { s.backupPath = s.backups[i].Path; s.restorePreview = nil })
+		})
+	}
+	k.row("从备份恢复", "选择备份并检查完整性，确认后再替换本机音乐库。", func() {
 		if k.button("preview-restore", "检查并预览", nil, s.busy, false).Clicked() {
 			s.busy = true
 			gen := s.gen
+			selected := s.backupPath
 			go func() {
 				list, err := listLocalBackups(dir)
 				var preview *localBackupInfo
 				if err == nil && len(list) > 0 {
-					if info, iErr := restoreLocalBackup(dir, list[0].Path, false); iErr == nil {
+					if selected == "" {
+						selected = list[0].Path
+					}
+					if info, iErr := restoreLocalBackup(dir, selected, false); iErr == nil {
 						preview = &info
 					} else {
 						err = iErr
@@ -705,6 +738,11 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 					s.busy = false
 					s.backups = list
 					s.restorePreview = preview
+					if preview != nil {
+						s.backupPath = preview.Path
+					} else {
+						s.backupPath = ""
+					}
 					if err != nil {
 						a.say("cloud", err.Error())
 					}
@@ -879,17 +917,6 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 				a.startLibrarySync(dir, false)
 			}
 		})
-		k.row("自动同步", "自动更新所选内容，不上传音频文件", func() {
-			k.toggle("cloud-auto-sync", "自动同步开关", &a.settings.CloudAutoSync, s.busy, func() {
-				a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
-				if !a.settings.CloudAutoSync {
-					s.stopAutoTimers()
-				} else {
-					a.scheduleAutoSyncPoll()
-				}
-			})
-		})
-
 		a.inviteDeviceRow(k)
 		if r := s.pendingResume; r != nil {
 			desc := fmt.Sprintf("%s · %s", r.Song.Title, clock(time.Duration(r.PositionMS)*time.Millisecond))
@@ -904,29 +931,7 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 	if s.libraryMismatch {
 		return
 	}
-	k.group("曲库同步", func() { a.boundScopeRows(k, dir) })
-	k.group("播放同步", func() {
-		k.row("同步播放历史", "合并各设备的最近播放记录。", func() {
-			k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, func() {
-				a.onCloudExtraToggle("history", a.settings.CloudSyncHistory)
-			})
-		})
-		k.row("同步播放进度", "暂停或切歌后，可在另一台设备上确认续播。", func() {
-			k.toggle("cloud-sync-progress", "同步播放进度", &a.settings.CloudSyncProgress, s.busy, func() {
-				a.onCloudExtraToggle("progress", a.settings.CloudSyncProgress)
-			})
-		})
-		k.row("同步播放队列", "在其他设备上接着听当前队列。", func() {
-			k.toggle("cloud-sync-queue", "同步播放队列", &a.settings.CloudSyncQueue, s.busy, func() {
-				a.onCloudExtraToggle("queue", a.settings.CloudSyncQueue)
-			})
-		})
-		k.row("同步歌词偏移", "让其他设备使用你调整过的歌词时间。", func() {
-			k.toggle("cloud-sync-lyric-offset", "同步歌词偏移", &a.settings.CloudSyncLyricOffset, s.busy, func() {
-				a.onCloudExtraToggle("lyric_offset", a.settings.CloudSyncLyricOffset)
-			})
-		})
-	})
+	k.group("同步范围", func() { a.boundScopeRows(k, dir) })
 }
 
 func (a *app) startVerifiedLibrarySync(dir string, switchLib bool) {
@@ -1286,6 +1291,57 @@ func (a *app) scheduleAutoSyncRetry() {
 	})
 }
 
+// pendingCloudProgress snapshots the player on the UI thread. The update time
+// is excluded from the hash so an unchanged position need not be uploaded.
+func (a *app) pendingCloudProgress(now int64) (cloud.ExtraItem, string) {
+	cur := a.pl.Current()
+	if cur == nil {
+		return cloud.ExtraItem{}, ""
+	}
+	song, ok := buildSafeExtraSong(*cur)
+	if !ok {
+		return cloud.ExtraItem{}, ""
+	}
+	p := cloud.ProgressExtra{Song: song, PositionMS: a.pl.Position().Milliseconds()}
+	hash := extraPayloadHash(p)
+	if hash == a.privateCloud.extraSyncedHash["progress"] {
+		return cloud.ExtraItem{}, ""
+	}
+	p.UpdatedAt = now
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return cloud.ExtraItem{}, ""
+	}
+	return cloud.ExtraItem{Kind: "progress", UpdatedAt: now, Payload: raw}, hash
+}
+
+// The normal sync posts its reply to the UI. At quit the event loop may have
+// stopped, so give the last upload its own deadline and discard its reply.
+func (a *app) flushCloudProgressOnQuit(timeout time.Duration) {
+	s := &a.privateCloud
+	s.cancelPending()
+	if timeout <= 0 || !a.settings.CloudSyncProgress || !s.canUpload() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	item, hash := a.pendingCloudProgress(time.Now().Unix())
+	if hash == "" || ctx.Err() != nil {
+		return
+	}
+	dev := s.device
+	batch := cloud.ExtrasBatch{After: s.extraAfter["progress"], Items: []cloud.ExtraItem{item}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = dev.ExchangeExtras(ctx, batch)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
 func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	s := &a.privateCloud
 	if !s.canUpload() {
@@ -1370,21 +1426,9 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 	}
 
 	if a.settings.CloudSyncProgress && (pushProgressOnly || s.extraDirty["progress"]) && after >= s.extraAfter["progress"] {
-		if cur := a.pl.Current(); cur != nil {
-			if song, ok := buildSafeExtraSong(*cur); ok {
-				p := cloud.ProgressExtra{
-					Song:       song,
-					PositionMS: a.pl.Position().Milliseconds(),
-					UpdatedAt:  now,
-				}
-				h := extraPayloadHash(cloud.ProgressExtra{Song: song, PositionMS: p.PositionMS})
-				if h != s.extraSyncedHash["progress"] {
-					if raw, err := json.Marshal(p); err == nil {
-						items = append(items, cloud.ExtraItem{Kind: "progress", UpdatedAt: now, Payload: raw})
-						sentHashes["progress"] = h
-					}
-				}
-			}
+		if item, hash := a.pendingCloudProgress(now); hash != "" {
+			items = append(items, item)
+			sentHashes["progress"] = hash
 		}
 	}
 	if !pushProgressOnly {
@@ -1770,4 +1814,14 @@ func (s *privateCloudState) acceptDevice(ctx context.Context, dir string, d clou
 	s.revoked = false
 	s.summary = summary
 	return nil
+}
+
+func (a *app) loadSharedSources() {
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+		err := a.listCloudPackages(ctx, n)
+		if err == nil && len(n.packageInfos) == 0 && len(n.packages) == 0 {
+			a.post(func() { a.say("cloud", "服务器没有可用音源包") })
+		}
+		return err
+	})
 }

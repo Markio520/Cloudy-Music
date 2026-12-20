@@ -37,6 +37,7 @@ func launchServer() error {
 func launchBundledServer(dir string) error {
 	return serverbundle.WithVerified(dir, func() error {
 		cmd := exec.Command(filepath.Join(dir, serverProgram))
+		cmd.Env = childEnvironment()
 		cmd.Dir = dir
 		if e := cmd.Start(); e != nil {
 			return e

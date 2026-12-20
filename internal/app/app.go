@@ -177,13 +177,13 @@ type app struct {
 	exportingServer bool
 	outputList      outputList // the audio outputs, as last listed
 
-	volume      float64
-	volumeOpen  bool        // the volume popover of the player bar shows
-	volumeHover hoverOpen   // how the pointer opened it, and when it last was over it
-	effects     effectsView // the pane of the sound effects
-	auto        autoState   // the effects chosen for the song playing
-	mutedFrom   float64
-	volumeSave  *time.Timer // keeps the volume a moment after it last moved
+	volume     float64
+	volumeOpen bool        // the volume popover of the player bar shows
+	editing    bool        // a text editor in the main window has focus this frame
+	effects    effectsView // the pane of the sound effects
+	auto       autoState   // the effects chosen for the song playing
+	mutedFrom  float64
+	volumeSave *time.Timer // keeps the volume a moment after it last moved
 
 	rowBars barState
 	// underTop and underBottom say whether the page has content under its
@@ -288,8 +288,8 @@ type app struct {
 	progressAt    progressShown // what the taskbar button last showed of the song
 }
 
-// post runs fn on the main thread and redraws both windows. Without a
-// window, as in tests, it drops fn.
+// Update schedules the callback asynchronously and already redraws the
+// main window. Changes shared with floating views notify them separately.
 func (a *app) post(fn func()) {
 	if a.win == nil {
 		return
@@ -297,7 +297,6 @@ func (a *app) post(fn func()) {
 	a.win.Update(func() {
 		fn()
 		a.syncThumbs()
-		a.redraw()
 	})
 }
 
@@ -312,32 +311,93 @@ func (a *app) postQuiet(shown func() bool) func(func()) {
 		mygo.RunOnMain(func() {
 			fn()
 			if shown() {
-				a.redraw()
+				a.invalidateWindows(redrawMain)
 			}
 		})
 	}
 }
 
-func (a *app) redraw() {
-	if a.trayPopup != nil {
+type redrawTarget uint8
+
+const (
+	redrawMain redrawTarget = 1 << iota
+	redrawTray
+	redrawNotch
+	redrawDesk
+	redrawMini
+	redrawMiniMore
+
+	redrawLyrics   = redrawMain | redrawDesk | redrawMini
+	redrawPlayback = redrawLyrics | redrawTray | redrawNotch | redrawMiniMore
+)
+
+type redrawWindow interface {
+	IsVisible() bool
+	IsMinimized() bool
+	Invalidate()
+}
+
+func invalidateIfShown(w redrawWindow) {
+	if w.IsVisible() && !w.IsMinimized() {
+		w.Invalidate()
+	}
+}
+
+// Page edits and toasts belong to the main UI and its transient tray menu.
+// Playback, lyrics and art changes explicitly name the other views involved.
+func (a *app) redraw() { a.invalidateWindows(redrawMain | redrawTray) }
+
+func (a *app) invalidateWindows(dirty redrawTarget) {
+	// The tray popup is detached before being hidden.
+	if dirty&redrawTray != 0 && a.trayPopup != nil {
 		a.trayPopup.Invalidate()
 	}
-	if a.win != nil {
-		a.win.Invalidate()
+	if dirty&redrawMain != 0 && a.win != nil {
+		invalidateIfShown(a.win)
 	}
-	if a.notch != nil && a.notch.win != nil {
-		a.notch.win.Invalidate()
+	if dirty&redrawNotch != 0 && a.notch != nil && a.notch.win != nil {
+		invalidateIfShown(a.notch.win)
 	}
-	if a.deskWin != nil {
-		a.deskWin.Invalidate()
+	if dirty&redrawDesk != 0 && a.deskWin != nil {
+		invalidateIfShown(a.deskWin)
 	}
-	if a.miniWin != nil {
-		a.miniWin.Invalidate()
+	if dirty&redrawMini != 0 && a.miniWin != nil {
+		invalidateIfShown(a.miniWin)
 	}
-	if a.more.miniMore.win != nil {
-		// Its queue lights the song playing.
-		a.more.miniMore.win.Invalidate()
+	if dirty&redrawMiniMore != 0 && a.more.miniMore.win != nil {
+		invalidateIfShown(a.more.miniMore.win)
 	}
+}
+
+// The first asynchronous lyrics result may arrive without a player Changed
+// notification. A paused desktop or mini player has no animation to wake it.
+func (a *app) postPlayer(fn func()) {
+	a.post(func() {
+		before, ready := a.pl.Lyrics()
+		fn()
+		after, loaded := a.pl.Lyrics()
+		if ready != loaded || len(before) != len(after) || len(after) > 0 && &before[0] != &after[0] {
+			a.invalidateWindows(redrawLyrics &^ redrawMain)
+		}
+	})
+}
+
+func (a *app) coverReady(url string, backdrop bool) {
+	// Most completed requests are list thumbnails. Only the floating queue
+	// can show a song other than the current one.
+	var dirty redrawTarget
+	if !backdrop && a.more.miniMore.win != nil {
+		dirty |= redrawMiniMore
+	}
+	pic, _ := coverfile.LocalSize(url)
+	if tr := a.pl.Current(); tr != nil && tr.Album.PicURL == pic {
+		if backdrop {
+			dirty |= redrawDesk | redrawMini
+		} else {
+			dirty |= redrawTray | redrawNotch | redrawMini
+		}
+	}
+	a.invalidateWindows(dirty)
 }
 
 // shotHook, when set, drives the app to check its design.
@@ -409,13 +469,14 @@ func Run() error {
 		// Before the window: on Windows it lays out its content as it is
 		// made, and the view asks the player what plays.
 		a.art = newArtCache(a.post)
+		a.art.ready = a.coverReady
 		if dir := otherCacheDir(a.settings.CacheFolder); dir != "" {
 			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
 		}
 		if isolatedProfile {
-			a.pl = player.NewIsolated(a.post)
+			a.pl = player.NewIsolated(a.postPlayer)
 		} else {
-			a.pl = player.New(a.post)
+			a.pl = player.New(a.postPlayer)
 		}
 		a.pl.Independent = true
 		coverfile.Remote = a.fetchIndependentCover
@@ -454,7 +515,7 @@ func Run() error {
 			a.syncThumbs()
 			a.noteIndependentPlay()
 			// 暂停后的桌面歌词已停止定时刷新，恢复播放时需唤醒其他窗口。
-			a.redraw()
+			a.invalidateWindows(redrawPlayback)
 		}
 		a.volume = a.settings.Volume
 		a.pl.SetVolume(a.volume)
@@ -504,8 +565,10 @@ func Run() error {
 		}
 		a.win.OnShow(func() {
 			a.art.setHidden(false)
+			a.win.Invalidate()
 			a.syncDock()
 		})
+		a.win.OnRestore(a.win.Invalidate)
 		a.win.OnHide(func() {
 			a.syncDock()
 			a.releaseHidden(true)
@@ -568,10 +631,7 @@ func Run() error {
 		a.sources.packs.stop()
 		a.sources.lx.stop()
 		a.shutdownOffline()
-		if a.settings.CloudSyncProgress && a.privateCloud.device.Token != "" {
-			a.syncCloudExtras(true)
-		}
-		a.privateCloud.cancelPending()
+		a.flushCloudProgressOnQuit(500 * time.Millisecond)
 		a.stopManagedBridge()
 		a.flushLibrary()
 		if srv := a.privateCloud.server; srv != nil {

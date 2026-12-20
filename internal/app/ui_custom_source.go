@@ -53,31 +53,14 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 	}
 
 	k.group("我的音源", func() {
-		addOptions := []string{"导入文件或订阅链接…", "连接音乐服务器…", "手动添加接口…"}
 		k.rowOf(settingRow{
 			label:    "添加音源",
 			desc:     "可直接拖入音源文件",
 			keywords: "导入音源、导入音源包、订阅音源包、连接私人曲库、LX 脚本、手动接口或 JSON 链接、订阅链接、连接音乐服务器、手动添加接口",
 		}, func() {
-			k.actionMenu("sources-add-menu", "添加音源", "+ 添加", addOptions, true, func(i int) {
-				if s.saving {
-					return
-				}
-				switch i {
-				case 0:
-					a.openImportChoice()
-				case 1:
-					protocols := customsource.LibraryProtocols()
-					if len(protocols) == 0 {
-						return
-					}
-					s.edit(-1, false)
-					s.draft.Type = strings.ToLower(protocols[0])
-					s.draft.Enabled = false
-				case 2:
-					s.edit(-1, false)
-				}
-			})
+			if k.button("sources-add-menu", "+ 添加", iconPlus, s.saving, false).Clicked() {
+				a.openImportChoice()
+			}
 		})
 		a.packListRows(k)
 		for i, source := range cfg.Sources {
@@ -436,7 +419,7 @@ func (a *app) sourceDialog(c *ui.Context) {
 				dialogHeader(c, ink, title, "填写曲库服务的接口地址。支持 HTTPS 和本机 HTTP。", closeDialog)
 				height := float32(198)
 				if library != "" {
-					height = 148
+					height = 248
 				}
 				ui.Scroll(c.Key("source-fields")).Height(min(height, max(h-226, 96))).Padding(4, 28).Gap(10).Children(func() {
 					if library != "" && s.index < 0 {
@@ -451,12 +434,19 @@ func (a *app) sourceDialog(c *ui.Context) {
 							ui.Text(c, "协议").Width(62).FontSize(14).Shrink(0)
 							if a.segmentedControl(c.Key("lib-proto-seg"), &sel, protocols, true, nil) {
 								s.draft.Type = strings.ToLower(protocols[sel])
+								s.username, s.secret = "", ""
 							}
 						})
 					}
 					a.sourceField(c, ink, 0, "名称", "音源名称", "我的曲库", &s.draft.Name)
 					if library != "" {
 						a.sourceField(c, ink, 1, "服务地址", "曲库地址", "https://music.example/", &s.draft.Endpoint)
+						if s.draft.Type == "jellyfin" || s.draft.Type == "openlist" {
+							a.sourceField(c, ink, 3, "令牌", "访问令牌", "API Token", &s.secret)
+						} else {
+							a.sourceField(c, ink, 2, "用户名", "曲库用户名", "登录账号", &s.username)
+							a.sourceField(c, ink, 3, "密码", "曲库密码", "留空沿用本机凭据", &s.secret)
+						}
 						return
 					}
 					a.sourceField(c, ink, 1, "解析接口", "解析地址", "https://music.example/resolve", &s.draft.Endpoint)
@@ -469,7 +459,7 @@ func (a *app) sourceDialog(c *ui.Context) {
 				if text == "" {
 					text = "播放按音质偏好筛选，下载仅保存无损原文件。"
 					if library != "" {
-						text = "凭据从本机 CLOUDY_MUSIC_SOURCE_CREDENTIALS 读取，按协议和地址匹配。请勿在地址中填写密码。"
+						text = "凭据仅保存在本机，按协议和地址匹配。请勿在地址中填写密码。"
 					}
 				}
 				if s.failed {
@@ -507,6 +497,9 @@ func (a *app) sourceDialog(c *ui.Context) {
 			})
 		})
 	})
+	if !s.open {
+		s.secret, s.username = "", ""
+	}
 	if !s.open && s.checkingDraft {
 		s.stopTest()
 	}
@@ -523,7 +516,10 @@ func (a *app) sourceField(c *ui.Context, ink paneInk, i int, title, label, hint 
 			box.Background(ink.hover).Border(1, ink.line)
 		}
 		box.Children(func() {
-			in := ui.TextInputBase(c.Key("source-input"), value).Bind(&s.fields[i]).Grow(1).MinWidth(0).FontSize(13).Label(label).Placeholder(hint).Disabled(s.saving)
+			in := a.editor(ui.TextInputBase(c.Key("source-input"), value)).Bind(&s.fields[i]).Grow(1).MinWidth(0).FontSize(13).Label(label).Placeholder(hint).Disabled(s.saving)
+			if value == &s.secret {
+				in.Password()
+			}
 			if i == 0 {
 				in.AutoFocus()
 			}

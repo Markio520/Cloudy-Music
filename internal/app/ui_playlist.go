@@ -611,11 +611,8 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		// Back to the song playing is a button floating over the list
 		// (listFloats), as it scrolls out of view.
-		// A playlist's and the downloads' own menus start theirs.
-		if pg := a.route.page; pg != pagePlaylist && pg != pageDownloads && pg != pageLocal {
-			a.batchEntry(c)
-		}
-		field := ui.Row(c).Width(210).Height(32).PaddingX(12).Gap(7).Radius(999).AlignItems(ui.Center)
+		a.batchEntry(c)
+		field := ui.Row(c).Width(210).Shrink(1).MinWidth(100).Height(34).PaddingX(12).Gap(7).Radius(17).AlignItems(ui.Center)
 		if c.Focused(a.filterBox) {
 			field.Background(p.bg).Shadow(0, 0, 0, 3, p.accent.Alpha(0.25)).Border(1, p.accent.Alpha(0.6))
 		} else {
@@ -623,13 +620,13 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(13, 13).TextColor(p.muted)
-			ui.TextInputBase(c.Key("filter"), &v.query).Bind(&a.filterBox).Grow(1).MinWidth(0).
+			a.editor(ui.TextInputBase(c.Key("filter"), &v.query)).Bind(&a.filterBox).Grow(1).MinWidth(0).
 				Placeholder("在列表内搜索").FontSize(12.5).Label("在列表内搜索")
 			if v.query != "" && iconButton(c.Key("clear"), iconX, 11, p.muted, "清除搜索").Size(20, 20).Clicked() {
 				v.query = ""
 			}
 		})
-		sort := actionBase(c.Key("sort")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).Label("排序")
+		sort := actionBase(c.Key("sort")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).Label("排序")
 		bg := p.hover
 		if sort.Hovered() {
 			bg = p.press
@@ -681,7 +678,7 @@ func (a *app) playlistTop(c *ui.Context) {
 		bar.Translate(0, 6*(1-k))
 	}
 	bar.Children(func() {
-		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("回到歌单开头")
+		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).Label("回到歌单开头")
 		up.Children(func() {
 			a.cover(c, pl.Cover(), 96, 28, 8)
 			ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(320)

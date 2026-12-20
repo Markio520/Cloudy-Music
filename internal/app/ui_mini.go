@@ -97,7 +97,7 @@ func (a *app) miniGrips(c *ui.Context) {
 	r := &a.more.miniResize
 	held := false
 	for _, g := range grips {
-		b := ui.ButtonBase(c.Key("grip-" + g.key)).Absolute().FocusRing(false).Cursor(g.cursor).Label("调整迷你窗口大小")
+		b := ui.ButtonBase(c.Key("grip-" + g.key)).Absolute().Cursor(g.cursor).Label("调整迷你窗口大小")
 		switch g.key {
 		case "n":
 			b.Top(0).Left(miniCorner).Right(miniCorner).Height(miniGrip)
@@ -303,22 +303,12 @@ func miniRadius(l miniLayout, h float32) float32 {
 	return 26
 }
 
-// restoreFromMini is what a click on the mini window's cover does; tests
-// count it. Set in init: closeMini leads back to miniCover.
-var restoreFromMini func(*app)
-
-func init() { restoreFromMini = (*app).closeMini }
-
-// miniRightClick is what a right click on the mini window does: its panel;
-// tests count it.
+// Keep the cover action replaceable for the window interaction tests.
 var miniRightClick = (*app).toggleMiniMore
+var restoreFromMini = func(a *app) { a.pl.TogglePlay() }
 
-// miniCover is the cover at size: the disc, turning, while small; else the
-// cover, square. Hovered, it dims under the expand mark, and a click on it
-// goes back to the main window. As a button it is no handle of the window,
-// as the rest of it is: it does not move the window.
 func (a *app) miniCover(c *ui.Context, tr *model.Track, size float32, square bool) {
-	box := actionBase(c.Key("mini-cover")).Size(size, size).Shrink(0).FocusRing(false).
+	box := actionBase(c.Key("mini-cover")).Size(size, size).Shrink(0).
 		Cursor(ui.CursorPointer).Label("迷你窗口封面")
 	a.more.miniCoverAt = box.LayoutBounds()
 	radius := size / 2
@@ -352,7 +342,11 @@ func (a *app) miniCover(c *ui.Context, tr *model.Track, size float32, square boo
 			mark := min(24, max(16, size*0.28))
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(radius).Center().PassThrough().
 				Background(ui.RGBA(0, 0, 0, 0.35)).TextColor(white).Children(func() {
-				ui.Icon(c, iconExpand).Size(mark, mark)
+				glyph := iconPlay
+				if a.pl.Playing() {
+					glyph = iconPause
+				}
+				ui.Icon(c, glyph).Size(mark, mark)
 			})
 		}
 	})
@@ -448,7 +442,7 @@ func (a *app) miniStripView(c *ui.Context, tr *model.Track, w, h float32, over b
 		})
 		a.miniBack(c, over, w >= 340, w >= 300)
 	})
-	a.miniScrubber(c).Absolute().Left(h / 2).Right(h / 2).Bottom(-3)
+	a.miniScrubber(c).Absolute().Left(h / 2).Right(h / 2).Bottom(5)
 }
 
 // miniStandardView is the mini window as it always was.
@@ -644,8 +638,8 @@ const miniIdleAfter = 1500 * time.Millisecond
 // 1), with only the lyrics over it, nothing: the cover shows as it is.
 func drawSquareShade(p *ui.Painter, r ui.Rect, k float32) {
 	top := 0.25 * (1 - k)
-	mid := 0.15 * (1 - k)
-	foot := 0.78 * (1 - k)
+	mid := lerp(.15, .28, k)
+	foot := lerp(.78, .69, k)
 	p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 		{Color: ui.RGBA(0, 0, 0, top), At: 0}, {Color: ui.RGBA(0, 0, 0, 0), At: 0.22},
 		{Color: ui.RGBA(0, 0, 0, mid), At: lerp(0.42, 0.55, k)}, {Color: ui.RGBA(0, 0, 0, foot), At: 1},

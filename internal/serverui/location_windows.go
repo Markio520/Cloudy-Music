@@ -92,6 +92,11 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 		return nil, e
 	}
 	return func() {
+		w.resetSelection()
+		w.help = false
+		w.logLoaded = false
+		w.logTail = ""
+		w.packDraft = nil
 		w.dir = dir
 		w.settings, w.saved = s.disk.cfg, s.disk.version
 		w.state = s
@@ -134,7 +139,7 @@ func (w *window) migrationView(k *kit) {
 		k.stateRow("当前内容", fmt.Sprintf("修订 %d · %d 条变更 · %d 台设备 · %s", p.Revision, p.Changes, p.Devices, formatBytes(p.SizeBytes)), nil)
 		k.detailRow("升级说明", "原曲库和设备授权将归入管理员空间。升级前会在原目录保存并校验 pre-users-*.sqlite 备份。", nil)
 		k.row("确认升级", "升级后旧版服务无法直接打开新库", func() {
-			if k.action("cancelUpgrade", "取消", nil, w.busy, true).Clicked() {
+			if k.action("cancelUpgrade", "取消", nil, w.busy, false).Clicked() {
 				w.confirm = ""
 				w.password = ""
 			}

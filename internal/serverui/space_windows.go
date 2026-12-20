@@ -26,7 +26,10 @@ func (w *window) loadSpace(u cloud.User, notice string) task {
 }
 
 func formatBytes(n int64) string {
-	if n < 10000 {
+	if n >= 1000 && n < 1_000_000 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1e3)
+	}
+	if n < 1000 {
 		return fmt.Sprintf("%d 字节", n)
 	}
 	return fmt.Sprintf("%.2f MB", float64(n)/1e6)
@@ -56,7 +59,7 @@ func (w *window) spaceView(k *kit) {
 					w.notice = "请输入非负整数容量，0 表示不限"
 					return
 				}
-				w.perform(func() (func(), error) {
+				w.performSelection(func() (func(), error) {
 					if e := managed(cloud.LocalSetUserQuota(w.dir, u.ID, int64(mb)*1_000_000)); e != nil {
 						return nil, e
 					}
@@ -68,7 +71,7 @@ func (w *window) spaceView(k *kit) {
 	k.group("独立备份", func() {
 		k.row("备份个人空间", "仅保存该用户的数据，不含设备授权", func() {
 			k.confirm("backupSpace", "备份个人空间", w.busy, func() {
-				w.perform(func() (func(), error) {
+				w.performSelection(func() (func(), error) {
 					path, ok, e := cloud.LocalBackupUser(w.dir, u.ID)
 					if e = managed(ok, e); e != nil {
 						return nil, e

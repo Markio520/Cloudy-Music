@@ -93,11 +93,28 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 				}
 
 			}
-			if pillButton(c.Key("clear-queue"), nil, "清空待播", look.pill, look.text).Tooltip("清空整个播放列表，正在播放的歌曲也会停止").Clicked() {
+			if pillButton(c.Key("clear-queue"), nil, "清空待播", look.pill, look.text).Tooltip("清空整个待播清单，正在播放的歌曲也会停止").Clicked() {
 				a.queueAdding = false
+				session, ok := pl.Session()
+				playing := pl.Playing()
 				pl.Clear()
+				if ok {
+					c.ToastAction("已清空播放队列", "撤销", func() {
+						if len(pl.Queue()) != 0 {
+							a.toast = "播放队列已更改"
+							return
+						}
+						if pl.Restore(session) {
+							if playing {
+								pl.TogglePlay()
+							}
+							a.markCloudExtraDirty("queue")
+							a.redraw()
+						}
+					})
+				}
 				a.markCloudExtraDirty("queue")
-				a.toast = "已清空播放列表"
+
 			}
 		})
 		a.queueAddDrawer(c, look)
@@ -111,7 +128,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		i := order[r]
 		tr := &queue[i]
 		playing := r == cur
-		row := actionBase(c.Key(tr.ID)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		row := actionBase(c.Key(tr.ID)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		if y := a.leaveShift(leaving, r, 2, now); y > 0 {
 			row.Translate(0, y)
 		}
@@ -174,7 +191,7 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 	if q.open {
 		tint = a.pal.accent
 	}
-	b := iconButton(c.Key("queue-button"), crisp(iconQueue), size, tint, "播放列表").Size(size+18, size+18)
+	b := iconButton(c.Key("queue-button"), crisp(iconQueue), size, tint, "播放列表").Tooltip("待播清单").Size(size+18, size+18)
 	if b.Clicked() {
 		switch {
 		case q.open:
@@ -204,7 +221,7 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 			panel.Padding(10, 8, 0, 8).TextColor(ink.text).Label("播放列表")
 			panel.Children(func() {
 				ui.Row(c).PaddingX(10).Height(30).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "播放列表").FontSize(15).FontWeight(700).Grow(1)
+					ui.Text(c, "待播清单").FontSize(15).FontWeight(700).Grow(1)
 					if iconButton(c.Key("queue-close"), iconX, 12, ink.muted, "关闭").Size(26, 26).Clicked() {
 						q.open = false
 					}
@@ -246,7 +263,7 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 			for i, pl := range lists {
 				id, name := pl.ID, names[i]
 				b := actionBase(c.Key(id)).Height(52).PaddingX(10).Gap(12).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
-					FocusRing(false).Label("播放歌单 " + name)
+					Label("播放歌单 " + name)
 				bg := ink.hover.Alpha(0)
 				if b.Hovered() {
 					bg = ink.hover
@@ -298,11 +315,11 @@ func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 	drawer(c, "queue-add", a.queueAdding, func() {
 		lists, names := a.ownLists()
 		ui.Column(c).Padding(2, 6, 8, 6).Gap(2).Children(func() {
-			ui.Text(c, "添加歌单到播放列表").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
+			ui.Text(c, "添加歌单到待播清单").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
 			for i, pl := range lists {
 				id, name := pl.ID, names[i]
 				b := actionBase(c.Key(id)).Height(40).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
-					FocusRing(false).Label("加入播放列表 " + name)
+					Label("加入播放列表 " + name)
 				bg := look.hover.Alpha(0)
 				if b.Hovered() {
 					bg = look.hover

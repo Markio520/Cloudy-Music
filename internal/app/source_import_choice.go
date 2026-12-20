@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -43,12 +44,24 @@ func (a *app) sourceImportPanel(c *ui.Context, panel ui.Element, ink paneInk, w,
 	closeDialog := func() { s.open = false }
 	panel.Children(func() {
 		dialogHeader(c, ink, "导入音源", "仅导入你信任的来源。预览并确认后保存，新音源默认停用。", closeDialog)
-		height := float32(210)
+		height := float32(245)
 		formats := "JSON 配置或 .cloudysource 音源包"
 		if desktopLX {
-			height = 280
+			height = 305
 			formats = "JSON 配置、LX 脚本或 .cloudysource 音源包"
 		}
+		ui.Row(c).PaddingX(24).Gap(6).Wrap().Children(func() {
+			if settingButton(c.Key("library"), ink, "连接音乐服务器…", iconCloud, s.saving, false).Clicked() {
+				if protocols := customsource.LibraryProtocols(); len(protocols) > 0 {
+					s.edit(-1, false)
+					s.draft.Type = strings.ToLower(protocols[0])
+					s.draft.Enabled = false
+				}
+			}
+			if settingButton(c.Key("manual"), ink, "手动添加接口…", nil, s.saving, false).Clicked() {
+				s.edit(-1, false)
+			}
+		})
 		ui.Scroll(c.Key("import-choices")).Height(min(height, max(95, h-210))).Padding(0, 18).Gap(4).Children(func() {
 			option := func(key, title, detail string, icon *ui.SVG) {
 				b := actionBase(c.Key(key)).Label(title).Height(66).PaddingX(12).Radius(14).Gap(12).AlignItems(ui.Center).Disabled(s.saving)
@@ -70,6 +83,7 @@ func (a *app) sourceImportPanel(c *ui.Context, panel ui.Element, ink paneInk, w,
 					}
 				}
 			}
+			ui.Text(c, "导入文件或订阅链接…").FontSize(12).TextColor(ink.muted).Margin(4, 12)
 			option("file", "选择本地文件", formats, iconFolder)
 			option("json-url", "JSON 配置链接", "从配置地址预览音源名称和服务地址", iconLink)
 			if desktopLX {

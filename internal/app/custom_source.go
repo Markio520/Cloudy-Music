@@ -23,6 +23,9 @@ import (
 // The editor owns a draft. Playback sees only a validated snapshot after its
 // file has been replaced successfully. No changes leak out on Cancel.
 type sourceSettings struct {
+	username, secret         string
+	credentials              []libraryLogin
+	credentialErr            error
 	importing                bool            // file or link preview scoped to the sources page
 	initialReady             <-chan struct{} // assigned once before the automation listener starts
 	lx                       lxUpdateState
@@ -61,6 +64,10 @@ func (a *app) initSources() {
 		return
 	}
 	s.path = filepath.Join(filepath.Dir(path), "custom-sources.json")
+	s.credentials, s.credentialErr = readLibraryLogins(s.path)
+	if s.credentialErr == nil && len(s.credentials) > 0 {
+		s.credentialErr = publishLogins(s.credentials)
+	}
 	a.loadInitialSources()
 }
 
@@ -208,6 +215,14 @@ func (a *app) saveSourceChange(cfg customsource.Config, notice string, enabling 
 	}
 	s.stopTest()
 	s.saving = true
+	logins, update := s.nextLogins(cfg)
+	if update && s.credentialErr != nil {
+		s.saving = false
+		s.message, s.failed = "无法解密原凭据，已保留原文件", true
+		return
+	}
+	previous := s.credentials
+	var publishErr error
 	path, post := s.path, s.post
 	go func() {
 		if enabling >= 0 && cfg.Sources[enabling].Type == "lx" {
@@ -223,7 +238,20 @@ func (a *app) saveSourceChange(cfg customsource.Config, notice string, enabling 
 				return
 			}
 		}
-		err := writeSources(path, cfg)
+		var err error
+		if update {
+			err = writeLibraryLogins(path, logins)
+		}
+		if err == nil {
+			err = writeSources(path, cfg)
+			if err != nil && update {
+				_ = writeLibraryLogins(path, previous)
+			}
+		}
+
+		if err == nil && update {
+			publishErr = publishLogins(logins)
+		}
 		post(func() {
 			s.saving = false
 			if err != nil {
@@ -234,7 +262,14 @@ func (a *app) saveSourceChange(cfg customsource.Config, notice string, enabling 
 				}
 				return
 			}
+			if update {
+				s.credentials = logins
+				if publishErr != nil {
+					a.say("sources", "凭据加载失败，请检查系统环境配置")
+				}
+			}
 			s.open = false
+			s.username, s.secret = "", ""
 			a.publishSources(cfg, m)
 			if notice != "" {
 				a.say("sources", notice)
@@ -252,9 +287,16 @@ func (s *sourceSettings) edit(index int, remove bool) {
 	s.open, s.index, s.removing = true, index, remove
 	s.message, s.failed = "", false
 	s.fields = [4]ui.Handle{}
+	s.username, s.secret = "", ""
 	s.draft = customsource.SourceConfig{Type: "http", Enabled: true}
 	if index >= 0 {
 		s.draft = s.config.Sources[index]
+		for _, l := range s.credentials {
+			if l.matches(s.draft) {
+				s.username = l.Username
+				break
+			}
+		}
 	}
 }
 
@@ -294,6 +336,10 @@ func (a *app) saveSourceDraft() {
 	} else {
 		d, ok := s.validated()
 		if !ok {
+			return
+		}
+		if s.secret != "" && (d.Type == "webdav" || d.Type == "navidrome") && strings.TrimSpace(s.username) == "" {
+			s.message, s.failed = "请填写用户名", true
 			return
 		}
 		if s.packs.conflict(d, "") {
@@ -346,13 +392,17 @@ func (s *sourceSettings) check(index int) {
 	s.cancel = cancel
 	s.checkingDraft = draft
 	timeout, post := s.config.TimeoutMS, s.post
+	var login libraryLogin
+	if draft && s.secret != "" {
+		login = s.login(specs[0])
+	}
 	go func() {
 		for i, spec := range specs {
 			if !draft && (index >= 0 && i != index || index < 0 && !spec.Enabled) {
 				continue
 			}
 			start := time.Now()
-			err := customsource.CheckSource(ctx, spec, timeout)
+			err := checkWithLogin(ctx, spec, timeout, login)
 			if ctx.Err() != nil {
 				return
 			}

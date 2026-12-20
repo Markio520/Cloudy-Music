@@ -137,7 +137,9 @@ func (n *notch) setEnabled(on bool) {
 		return // as in tests
 	}
 	if on == n.win.IsVisible() {
-		n.win.Invalidate()
+		if on {
+			n.win.Invalidate()
+		}
 		n.watch()
 		return
 	}

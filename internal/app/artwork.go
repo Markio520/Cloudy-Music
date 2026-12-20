@@ -55,6 +55,7 @@ type artCache struct {
 	busy  map[string]bool
 	sem   chan struct{}
 	post  func(func())
+	ready func(url string, backdrop bool)
 	now   func() time.Time
 	size  int // the bytes the covers in art keep
 	limit int
@@ -189,6 +190,9 @@ func (c *artCache) get(url string, backdrop bool) *artwork {
 			}
 			a.used = c.now()
 			c.add(key, a)
+			if c.ready != nil {
+				c.ready(url, backdrop)
+			}
 			// Shown by the frame post draws, the cover drops its pixels,
 			// which its data decodes again if they are needed.
 			time.AfterFunc(artRelease, func() { mygo.RunOnMain(a.bmp.ReleasePixels) })

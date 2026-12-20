@@ -76,16 +76,7 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 	}
 	k.row("个人配置", "只在确认后保存所选项目，不上传账号、地址、路径或播放链接", func() {
 		if k.button("profile-fetch", "读取预览", nil, s.busy, false).Clicked() {
-			s.profile = nil
-			s.profileNotice = ""
-			a.settingsView.confirming = ""
-			a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-				p, err := n.device.LoadProfile(ctx)
-				if err == nil {
-					n.profile = &p
-				}
-				return err
-			})
+			a.loadProfilePreview()
 		}
 	})
 	if s.profile == nil {
@@ -148,5 +139,19 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 			s.profileNotice = ""
 			a.settingsView.confirming = ""
 		}
+	})
+}
+
+func (a *app) loadProfilePreview() {
+	s := &a.privateCloud
+	s.profile = nil
+	s.profileNotice = ""
+	a.settingsView.confirming = ""
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+		p, err := n.device.LoadProfile(ctx)
+		if err == nil {
+			n.profile = &p
+		}
+		return err
 	})
 }

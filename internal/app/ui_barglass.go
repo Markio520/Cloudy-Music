@@ -48,6 +48,7 @@ type barGlass struct {
 	// all of it, over what is calm and over what is busy, and frost the
 	// least it blurs, in DIPs: what its words sit on is read through it,
 	// and they have to read over that.
+	sides [2]float32 // song and tool areas, including padding
 	veil  [2]float32
 	frost float32
 }
@@ -112,6 +113,7 @@ var ToneDense vec4
 var Ink vec4
 var InkLum float
 var Veil vec2
+var Sides vec2
 var Corner float
 var Surface float
 var Film float
@@ -250,9 +252,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// Under what plays and the buttons at the end, what shows through keeps
 	// to itself: words over words can't be read, however clear the glass.
 	width := size.x
-	side := max(width*0.5-220.0, 130.0)
-	under := max(1.0-smoothstep(side*0.72, side*1.02, pos.x), 0.7*smoothstep(width-side*0.6, width-side*0.35, pos.x))
-	// A pane's words are all over it: the veil lies over all of it, thin
+	left := max(Sides.x, 1.0)
+ right := max(Sides.y, 1.0)
+ under := max(1.0-smoothstep(left*0.85,left+10.0,pos.x), 0.7*smoothstep(width-right-10.0,width-right*0.85,pos.x))
+ // A pane's words are all over it: the veil lies over all of it, thin
 	// over what is calm and thick over what is busy.
 	veil := Ink.a * under * mix(0.6, 1.1, density)
 	if Surface > 0.0 {
@@ -353,7 +356,7 @@ func (g barGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 	options := shader.Options{Radius: radii[0], BackdropBlur: blur, Uniforms: map[string]any{
 		"Bend": bend, "Bezel": bezel, "Spread": barGlassSpread,
 		"Light": light, "Sheen": sheen, "RimWide": barGlassRimWide,
-		"ToneThin": thin[:], "ToneDense": dense[:], "Ink": ink[:], "InkLum": inkLum, "Veil": veil[:],
+		"ToneThin": thin[:], "ToneDense": dense[:], "Ink": ink[:], "InkLum": inkLum, "Veil": veil[:], "Sides": g.sides[:],
 		"Corner": radii[0], "Surface": surface, "Film": film,
 	}}
 

@@ -52,7 +52,7 @@ func (a *app) coverCardOf(c *ui.Context, name, cover string, playCount float64, 
 	p := a.pal
 	// From the top: a grid stretches the cards of a row as tall as the
 	// tallest, whose name or line under it takes two lines.
-	card := actionBase(c).Column().Gap(10).AlignItems(ui.Stretch).Justify(ui.Start).FocusRing(false).Label(name)
+	card := actionBase(c).Column().Gap(10).AlignItems(ui.Stretch).Justify(ui.Start).Label(name)
 	a.cardIn(card, 0)
 	hovered := card.Hovered() || a.menuHeld(card)
 	var artAt ui.Rect
@@ -128,7 +128,7 @@ func (a *app) coverPlayControl(c *ui.Context, shown bool, size float32, label st
 func (a *app) coverPlay(c *ui.Context, shown bool, size float32, label string, revealOnFocus bool) ui.Element {
 	scale := size / 38
 	b := actionBase(c).Size(size, size).Radius(999).Center().
-		TextColor(ui.RGB(255, 255, 255)).Label(label).FocusRing(false).
+		TextColor(ui.RGB(255, 255, 255)).Label(label).
 		Shadow(0, 4*scale, 12*scale, 0, ui.RGBA(0, 0, 0, 0.3))
 	b.Background(a.pal.accent)
 	pose := ui.Pose{Fade: 1, Scale: 0.8, Y: 6 * scale}
@@ -280,9 +280,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 					originalBadge(c, p.muted)
 				}
 				if batch {
-					ui.Text(c, tr.ArtistNames()).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, tr.ArtistNames()).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(54)
 				} else {
-					a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
+					a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(54)
 				}
 				if len(tr.Candidates) > 0 {
 					candidate := tr.Candidates[0]
@@ -302,15 +302,15 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 						label += fmt.Sprintf(" +%d", len(tr.Candidates)-1)
 					}
 					if label != "" {
-						ui.Text(c, label).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
+						ui.Text(c, label).MaxWidth(112).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
 					}
 				} else if a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
-					ui.Text(c, "本机缺少文件或来源").FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, "本机缺少文件或来源").MaxWidth(112).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 				}
 			})
 		})
-		if actsFit {
-			a.rowActs(c, row, tr, pid, hovered || a.rowActsHeld(tr))
+		if actsFit && (hovered || a.rowActsHeld(tr)) {
+			a.rowActs(c, tr, pid)
 		}
 		if wide {
 			// As quiet as the artists under the title, a column of the
@@ -331,7 +331,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		}
 		// A liked song's heart shows; the others' as the pointer is on them.
 		if !batch {
-			ui.Box(c).Size(32, 32).Center().Children(func() {
+			ui.Box(c.Key("row-heart")).Size(32, 32).Center().Children(func() {
 				if !heartless(tr) && (a.isLiked(tr) || hovered) {
 					a.likeButton(c.Key("like"), tr, 15, p.muted)
 				}
@@ -369,7 +369,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		tr := &tracks[i]
 		playing := cur != nil && cur.ID == tr.ID
 		selected := batch && a.batch.selected[tr.ID]
-		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
 			shift = a.trackRowShift(row, positions[slot], float32(d.part(i)*songRowH))
@@ -412,7 +412,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		}
 		row.Translate(0, shift)
 		if !tr.Playable() {
-			shown *= 0.42
+			shown *= 0.75
 		}
 		if own != nil {
 			along := b2f(d.goesAlong(tr.ID))

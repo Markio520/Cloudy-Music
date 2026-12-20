@@ -76,6 +76,8 @@ func (a *app) floatWindow(title string, x, y, w, h int, view func(*ui.Context), 
 			DisableShadow: true, DisableResize: true, X: x, Y: y, Width: w, Height: h, Content: ui.View(view),
 		})
 	}
+	win.OnShow(win.Invalidate)
+	win.OnRestore(win.Invalidate)
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if !a.quitting {
 			e.PreventDefault()
@@ -1102,6 +1104,13 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 		}
 		hover := white.Alpha(0.12)
 
+		play := iconPlay
+		if a.pl.Playing() {
+			play = iconPause
+		}
+		chip("prev", "上一首", 26, hover, a.pl.Prev, func() { ui.Icon(c, iconPrev).Size(14, 14) })
+		chip("play", "播放/暂停", 26, hover, a.pl.TogglePlay, func() { ui.Icon(c, play).Size(15, 15) })
+		chip("next", "下一首", 26, hover, a.pl.Next, func() { ui.Icon(c, iconNext).Size(14, 14) })
 		// The style: a dot of its colors, the words' on what they lie on
 		// or are edged with, and its name. A click goes on to the next.
 		// Standing, the window is too narrow for the style's name: its dot
@@ -1154,7 +1163,11 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 			s.DeskLock = true
 			a.applyDeskLyrics()
 			a.changed()
-			a.toast = "桌面歌词已锁定，鼠标移到歌词上点锁形按钮即可解锁"
+			if a.settings.DeskNoUnlock {
+				a.toast = "桌面歌词已锁定，可从托盘菜单、设置或快捷键解锁"
+			} else {
+				a.toast = "桌面歌词已锁定，鼠标移到歌词上点锁形按钮即可解锁"
+			}
 		}, func() { ui.Icon(c, iconLock).Size(13, 13) })
 		chip("close", "关闭桌面歌词", 28, ui.RGBA(232, 66, 63, 0.9), a.toggleDeskLyrics, func() {
 			ui.Icon(c, iconX).Size(13, 13)

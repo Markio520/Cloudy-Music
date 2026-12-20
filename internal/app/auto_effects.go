@@ -35,6 +35,10 @@ func (a *app) autoOn() bool {
 // or those chosen for the song, with the listener's placing round the head.
 func (a *app) currentEffects() player.Effects {
 	e := a.settings.Effects
+	if a.effects.compare {
+		e.On = false
+		return e
+	}
 	if !a.autoOn() || a.auto.fx == nil {
 		return e
 	}

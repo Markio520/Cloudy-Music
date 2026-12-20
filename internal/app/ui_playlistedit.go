@@ -10,7 +10,3 @@ import (
 func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []model.Track) {
 	a.menuBelow(b, onDark, a.localAddMenu(slices.Clone(tracks)), nil)
 }
-
-func (a *app) playlistActions(tr *model.Track, pid int64) []menuAction {
-	return a.localPlaylistActions(*tr)
-}

@@ -214,7 +214,7 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 	first := k.rows == 0
 	k.rows++
 	line := k.p.hairline.Alpha(0.9)
-	said := r.desc != "" && (r.warn || r.detail)
+	said := r.desc != ""
 	inset, height := float32(16), float32(50)
 	if r.sub {
 		inset, height = 36, 44
@@ -230,9 +230,6 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 				label := ui.Text(k.c, r.label).FontSize(14).TextColor(k.p.text).Shrink(1).MinWidth(0)
 				if r.sub {
 					label.TextColor(k.p.muted)
-				}
-				if r.desc != "" && !said {
-					label.Tooltip(r.desc)
 				}
 				if said {
 					col := k.p.muted
@@ -305,17 +302,25 @@ func (k *kit) action(key, label string, icon *ui.SVG, disabled, danger bool) ui.
 
 func (k *kit) actionColor(key, label string, icon *ui.SVG, accent ui.Color, disabled, danger bool) ui.Element {
 	b := k.button(k.c.Key(key)).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
-		FocusRing(false).Label(label).Disabled(disabled)
+		Label(label).Disabled(disabled)
 	hot := b.Hovered() && !disabled
 	bg, fg := ui.Transparent, accent
 	if danger {
-		fg = k.p.muted
+		fg = dangerColor.Mix(k.p.text, .16)
 		if hot {
 			fg = dangerColor
 		}
 	}
 	if hot {
 		bg = k.p.hover
+	}
+	switch key {
+	case "start", "setup-start", "setup-next", "setup-check", "backup", "save-backup", "pair-local-player", "create-pack":
+		bg, fg = k.p.accent, k.p.onAccent
+		if hot {
+			bg = bg.Mix(k.p.text, .12)
+		}
+		b.PaddingX(14)
 	}
 	fg = k.tint(b, "fg", fg)
 	b.Background(k.tint(b, "bg", bg)).TextColor(fg)
@@ -341,7 +346,7 @@ func (k *kit) confirm(key, label string, disabled bool, run func()) {
 			k.w.confirm = ""
 			run()
 		}
-		if k.action(key+"-cancel", "取消", nil, false, true).Clicked() {
+		if k.action(key+"-cancel", "取消", nil, false, false).Clicked() {
 			k.w.confirm = ""
 		}
 		return
@@ -356,7 +361,7 @@ func (k *kit) noMotion() bool {
 }
 
 func (k *kit) toggle(key, label string, on *bool, disabled bool) bool {
-	sw := ui.SwitchBase(k.c.Key(key), on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).FocusRing(false).Label(label).Disabled(disabled)
+	sw := ui.SwitchBase(k.c.Key(key), on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).Label(label).Disabled(disabled)
 	var pos, stretch float32
 	if k.noMotion() {
 		pos = sw.Jump("knob", b2f(*on))
@@ -465,7 +470,7 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 
 func (k *kit) codeBlock(key, content string) {
 	ui.Box(k.c.Key(key)).Padding(12, 16).Radius(10).Background(k.p.hover).Children(func() {
-		ui.Text(k.c, content).Font("Cascadia Mono, Consolas, monospace").FontSize(12).TextColor(k.p.text).LineHeight(1.5)
+		ui.Text(k.c, content).Selectable().Font("Cascadia Mono, Consolas, monospace").FontSize(12).TextColor(k.p.text).LineHeight(1.5)
 	})
 }
 

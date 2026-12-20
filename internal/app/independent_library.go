@@ -263,6 +263,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 	for _, pl := range lists {
 		switch pl.ID {
 		case likedCollection:
+			a.invalidateWindows(redrawMini | redrawNotch | redrawTray)
 			l.likes = pl
 			l.hearts = make(map[string]bool, len(pl.Tracks))
 			for i := range pl.Tracks {

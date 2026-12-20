@@ -282,7 +282,7 @@ func (a *app) packPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float
 					ui.Text(c, "订阅地址  "+p.Subscription).FontSize(12.5).LineHeight(1.5).TextColor(ink.muted)
 				}
 				ui.Text(c, "来源与权限").FontSize(12.5).FontWeight(600).TextColor(ink.muted).Margin(4, 0, 0, 0)
-				ui.Column(c).Radius(12).Background(ink.hover).Children(func() {
+				ui.Column(c).Radius(14).Background(ink.hover).Children(func() {
 					for i, child := range p.Sources {
 						if i != 0 {
 							ui.Box(c).Height(1).Margin(0, 14).Background(ink.line)
@@ -357,7 +357,7 @@ func packLabel(name string) string {
 }
 func (a *app) packIdentity(c *ui.Context, ink paneInk, p sourcepack.Preview) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(13, 14).Radius(13).Background(ink.hover).Children(func() {
-		ui.Box(c).Size(36, 36).Radius(10).Center().Shrink(0).Background(a.pal.accent.Alpha(.11)).Children(func() {
+		ui.Box(c).Size(36, 36).Radius(8).Center().Shrink(0).Background(a.pal.accent.Alpha(.11)).Children(func() {
 			ui.Icon(c, iconWave).Size(20, 20).TextColor(a.pal.accent)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
@@ -379,7 +379,7 @@ func fingerprintBlock(c *ui.Context, ink paneInk, hash string) {
 	if len(hash) == 64 {
 		hash = hash[:32] + "\n" + hash[32:]
 	}
-	ui.Box(c).Radius(10).Padding(9, 14).Background(ink.hover).Children(func() {
+	ui.Box(c).Radius(8).Padding(9, 14).Background(ink.hover).Children(func() {
 		ui.Text(c, hash).Font("Cascadia Mono, Consolas, monospace").FontSize(13).LineHeight(1.55)
 	})
 }

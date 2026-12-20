@@ -20,11 +20,19 @@ func (a *app) librarySearchField(c *ui.Context) {
 	}
 	field.Children(func() {
 		submit := searchButton(c.Key("submit"), p.muted, strings.TrimSpace(a.query) != "")
-		box := ui.TextInputBase(c.Key("query"), &a.query).Bind(&a.searchBox).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder("搜索歌曲、歌手或专辑")
+		box := a.editor(ui.TextInputBase(c.Key("query"), &a.query)).Bind(&a.searchBox).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder("搜索歌曲、歌手或专辑")
 		if a.query != "" && iconButton(c.Key("clear"), iconX, 13, p.muted, "清除搜索").Size(24, 28).KeepFocus().Clicked() {
 			a.query = ""
-			if a.route.page == pageSearch {
-				a.open(route{page: pageHome})
+			a.searchBox.Focus(c)
+		}
+		if len(a.settings.SearchHistory) > 0 {
+			b := iconButton(c.Key("history"), iconHistory, 14, p.muted, "搜索历史").Size(24, 28).Tooltip("搜索历史")
+			if b.Clicked() {
+				items := make([]menuAction, 0, len(a.settings.SearchHistory))
+				for _, q := range a.settings.SearchHistory {
+					items = append(items, menuAction{label: q, do: func() { a.query = q; a.search(q) }})
+				}
+				a.menuBelow(field, false, [][]menuAction{items, {{label: "清空搜索历史", icon: iconTrash, do: a.clearSearchHistory}}}, nil)
 			}
 		}
 		if box.Submitted() || submit.Clicked() {
@@ -73,7 +81,7 @@ func (a *app) manageSources(b ui.Element) {
 
 func (a *app) sourceShortcut(c *ui.Context) {
 	p := a.pal
-	b := actionBase(c.Key("sources")).Label("音源管理").Height(48).Radius(14).PaddingX(10).Gap(10).AlignItems(ui.Center).FocusRing(false)
+	b := actionBase(c.Key("sources")).Label("音源管理").Height(48).Radius(14).PaddingX(10).Gap(10).AlignItems(ui.Center)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = p.hover
@@ -131,7 +139,7 @@ func (a *app) independentContent(c *ui.Context) {
 			tracks = filtered
 		}
 		req = &a.catalog.searching
-		empty = "没有匹配的歌曲"
+		empty = "没有找到匹配的歌曲，试试其他歌名、歌手或专辑。"
 		if a.catalog.filter == "" && a.pl.CustomSources.Load() == nil {
 			switch {
 			case a.sources.loading:
@@ -156,12 +164,8 @@ func (a *app) independentContent(c *ui.Context) {
 		tracks = a.localRecent()
 		empty = "暂无播放记录"
 	case pageDownloads:
-		title = "已下载"
-		tracks = a.downloadTracks()
-		empty = "暂无下载"
-		if a.dl.err != "" {
-			empty = a.dl.err
-		}
+		a.downloadsPage(c)
+		return
 	case pagePlaylist:
 		if r.id == likedCollection {
 			title = "我喜欢的音乐"
@@ -176,27 +180,21 @@ func (a *app) independentContent(c *ui.Context) {
 			return
 		}
 	case pageLocal:
-		a.loadLibrary(false)
-		if len(a.lib.tracks) == 0 {
-			if busy, _, _ := a.scanningLibrary(); busy {
-				a.centered(c, a.libraryScanText(c), nil)
-				return
-			}
-			a.localEmpty(c, "添加本地音乐", a.lib.err)
-			return
-		}
-		a.trackRows(c, a.lib.tracks, true, a.localHeader)
+		a.localPage(c)
 		return
 	}
 	if r.page == pageHome && len(tracks) == 0 {
 		a.emptyCatalog(c)
 		return
 	}
-	a.trackRows(c, tracks, true, func(c *ui.Context) {
+	a.toolRows(c, tracks, true, func(c *ui.Context) {
 		p := a.pal
 		ui.Column(c.Key("list-title")).Padding(14, 12, 22, 12).Gap(8).Children(func() {
 			ui.Text(c, title).FontSize(30).FontWeight(700).LetterSpacing(-0.6).MaxLines(2)
 			count := fmt.Sprintf("%d 首", len(tracks))
+			if r.page == pageSearch && len(tracks) > 0 {
+				count += " · 点击歌曲立即插播，播放全部会替换播放队列"
+			}
 			if req != nil {
 				switch {
 				case req.cancel != nil:
@@ -255,17 +253,6 @@ func (a *app) independentContent(c *ui.Context) {
 				case pageDaily:
 					if a.wordPill(c.Key("open-fm"), iconRadio, "私人 FM", true).Clicked() {
 						a.open(route{page: pageFM})
-					}
-				case pageDownloads:
-					if b := a.countPill(c.Key("queue"), iconQueue, "下载队列", len(a.offline), true); b.Clicked() {
-						a.growFrom("download-queue", b, 14)
-						a.openDownloadQueue()
-					}
-					if a.wordPill(c.Key("folder"), iconFolder, "打开文件夹", true).Clicked() {
-						a.openDownloadFolder()
-					}
-					if a.wordPill(c.Key("rescan"), iconReload, "重新扫描", true).Clicked() {
-						a.loadDownloads(true)
 					}
 				case pagePlaylist:
 					if r.id > 0 {

@@ -17,7 +17,7 @@
   --press: rgba(0, 0, 0, 0.08);
   --accent: oklch(0.60 0.21 24);
   --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
-  --danger: #e5484d;
+  --danger: #bc303b;
   --warn: #c78b2a;
 }
 @media (prefers-color-scheme: dark) {
@@ -31,6 +31,7 @@
     --hover: rgba(255, 255, 255, 0.06);
     --press: rgba(255, 255, 255, 0.10);
     --accent: oklch(0.66 0.20 22);
+    --danger: #ff888a;
     --warn: #e0a84e;
   }
 }
@@ -115,7 +116,34 @@ article {
   border-top: 1px solid var(--line);
 }
 article:first-of-type { margin-top: 10px; }
-article > b { font-size: 14px; font-weight: 600; margin-right: 6px; }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-block: 6px;
+}
+.actions > b { font-weight: 600; }
+.actions > form, details > form { margin: 0; }
+.actions label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  gap: 6px;
+}
+.actions input[type=number] { width: 11em; }
+.flash, .target {
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--hover);
+}
+.flash { border-inline-start: 3px solid #269760; }
 .snapshot { padding: 10px 0; }
 .snapshot > div { flex: 1 1 220px; min-width: 0; font-size: 13.5px; }
 .snapshot p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
@@ -173,27 +201,19 @@ button {
   cursor: pointer;
 }
 button:hover { background: var(--hover); }
-form[action="/admin/users"] button,
-form[action="/admin/packages/upload"] button,
-form[action="/admin/backup"] button,
-form[action="/admin/quota"] button {
+button.primary {
   background: var(--accent-soft);
   padding: 0 14px;
 }
-form[action="/admin/users"] button:hover,
-form[action="/admin/packages/upload"] button:hover,
-form[action="/admin/backup"] button:hover,
-form[action="/admin/quota"] button:hover {
+button.primary:hover {
   background: var(--accent);
   color: #fff;
 }
-form:is([action="/admin/revoke"], [action="/admin/disable"], [action="/admin/packages/delete"]) button {
-  color: var(--muted);
-}
-form:is([action="/admin/revoke"], [action="/admin/disable"], [action="/admin/packages/delete"]) button:hover {
-  color: var(--danger);
+button.danger { color: var(--danger); }
+button.danger:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 details {
   margin: 4px 0;
   padding: 0 14px 0 30px;
@@ -237,7 +257,7 @@ details ul { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; color: var(
   color: var(--text);
   font-size: 12.5px;
 }
-code, strong { user-select: all; }
+code, main > p > strong { user-select: all; }
 code {
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 12.5px;
@@ -246,8 +266,8 @@ code {
   background: var(--hover);
   color: var(--text);
 }
-strong { letter-spacing: 0.16em; font-size: 22px; font-weight: 700; color: var(--text); }
-img {
+main > p > strong { letter-spacing: 0.16em; font-size: 22px; font-weight: 700; color: var(--text); }
+main > img[alt="一次性邀请二维码"] {
   width: 216px;
   margin: 12px 0;
   padding: 8px;

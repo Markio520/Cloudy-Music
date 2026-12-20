@@ -8,10 +8,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The volume opens as the pointer comes over the speaker, which shows that
-// the wheel there turns it, and closes a moment after it leaves. A click
-// mutes, and another brings back the volume it had.
-func TestVolumeOpensOnHover(t *testing.T) {
+// Hover alone does not change the speaker. A click pins the slider.
+func TestVolumePinsOnClick(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.pl.Cue([]model.Track{{ID: 1, Name: "song", Duration: 200000}})
@@ -23,29 +21,30 @@ func TestVolumeOpensOnHover(t *testing.T) {
 	}
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	if !a.volumeOpen {
-		t.Fatal("the pointer over the speaker did not open the volume")
+	if a.volumeOpen {
+		t.Fatal("hover opened the slider")
 	}
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.Move(20, 400)
-	tt.Frame()
-	if !a.volumeOpen {
-		t.Fatal("it closed at once, before the pointer could reach it")
-	}
 	tt.Advance(time.Second)
 	tt.Frame()
-	if a.volumeOpen {
-		t.Fatal("it stayed open after the pointer left")
+	if !a.volumeOpen {
+		t.Fatal("click did not pin the slider")
 	}
-
+	tt.ClickAt(20, 400)
+	settle(tt)
+	if a.volumeOpen {
+		t.Fatal("outside click did not close slider")
+	}
 	a.volume = 0.37
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
 	if a.volume != 0 {
 		t.Fatalf("a click left the volume at %v", a.volume)
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
 	if a.volume != 0.37 {
 		t.Fatalf("a second click brought the volume to %v, not 0.37", a.volume)

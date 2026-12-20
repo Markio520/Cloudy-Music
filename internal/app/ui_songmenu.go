@@ -17,10 +17,7 @@ var copyText = func(text string) error { return mygo.Clipboard.Write(transfer.Te
 // Capture the selected song before a menu outlives the current row.
 func (a *app) songActions(tr *model.Track, pid int64) [][]menuAction {
 	song := *tr
-	groups := a.independentSongActions(song)
-	files := []menuAction{{label: "下载歌词", icon: iconLyrics, do: func() { a.openLyricDownload(song) }}}
-	files = append(files, menuAction{label: "复制歌名", icon: iconCopy, do: func() { copyText(song.Name) }})
-	return a.withCoverAction(append(groups, files), &song)
+	return a.songGroups(song, pid)
 }
 
 // nextActions is 下一首播放 for song,
@@ -171,5 +168,5 @@ func (a *app) independentQualityAction() menuAction {
 			},
 		})
 	}
-	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
+	return menuAction{label: "音质", icon: iconHeadset, note: "全局 · " + note, sub: [][]menuAction{levels}}
 }

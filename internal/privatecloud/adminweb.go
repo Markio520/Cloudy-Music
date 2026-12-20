@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -16,11 +17,80 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 //go:embed adminweb.html
 var adminHeader string
+
+// The admin router disallows query strings. Hand a single notice across the
+// POST/redirect/GET boundary, scoped to the authenticated session. Expire it
+// even if the browser never follows the redirect.
+var adminFlashes sync.Map
+
+func adminSuccess(w http.ResponseWriter, r *http.Request, message string) {
+	key := r.PostForm.Get("csrf")
+	adminFlashes.Store(key, &message)
+	time.AfterFunc(time.Minute, func() { adminFlashes.CompareAndDelete(key, &message) })
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+func adminError(w http.ResponseWriter, status int, msg string) {
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `%s<main><section><h1>操作未完成</h1><p role="alert">%s</p><a href="/admin">返回管理页</a></section></main></body></html>`, adminHeader, html.EscapeString(msg))
+}
+
+// Preserve quotas created outside the web UI, including fractions of a
+// decimal MB, without rounding them up to a larger limit or down to zero.
+func quotaMB(n int64) string {
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%d.%06d", n/1e6, n%1e6), "0"), ".")
+}
+
+func parseQuotaMB(s string) (int64, bool) {
+	whole, fraction, dot := strings.Cut(s, ".")
+	if len(fraction) > 6 || dot && fraction == "" {
+		return 0, false
+	}
+	mb, err := strconv.ParseUint(whole, 10, 42)
+	if err != nil {
+		return 0, false
+	}
+	remainder, err := strconv.ParseUint(fraction+strings.Repeat("0", 6-len(fraction)), 10, 20)
+	return int64(mb)*1_000_000 + int64(remainder), err == nil
+}
+
+// These dashboard actions post to a separate review page. The final POST
+// goes through the same session, origin and CSRF checks as the first one.
+func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
+	action := r.PostForm.Get("action")
+	field, target := "id", r.PostForm.Get("id")
+	var title, detail, label string
+	switch action {
+	case "disable":
+		title, detail = "禁用用户", "该用户的设备将暂停访问，未使用的配对邀请将失效。已同步的数据会保留。"
+		if err := a.srv.db.QueryRowContext(r.Context(), "SELECT name FROM users WHERE id=? AND id!='admin' AND disabled=0", target).Scan(&label); err != nil {
+			adminError(w, 400, "该用户不存在、已禁用或无法禁用。")
+			return
+		}
+	case "revoke":
+		title, detail = "撤销设备授权", "该设备将无法继续同步，重新使用时需要再次配对。"
+		field, target = "hash", r.PostForm.Get("hash")
+		if raw, err := hex.DecodeString(target); err != nil || len(raw) != 32 {
+			adminError(w, 400, "设备标识无效")
+			return
+		}
+		name, _ := a.srv.DeviceName(target)
+		label = strings.TrimSpace(name + " " + target[:12])
+	case "packages/delete":
+		title, detail, label = "移除共享音源包", "服务器将删除此音源包，所有用户都将无法再从这里下载。", target
+	default:
+		adminError(w, 400, "请选择需要确认的操作。")
+		return
+	}
+	fmt.Fprintf(w, `%s<main><section><h1>确认%s？</h1><p class="target"><bdi>%s</bdi></p><p>%s</p><div class="actions"><a href="/admin">取消</a><form method="post" action="/admin/%s">%s<input type="hidden" name="%s" value="%s"><button class="danger">确认%s</button></form></div></section></main></body></html>`,
+		adminHeader, title, html.EscapeString(label), detail, action, adminCSRF(adminSession{csrf: r.PostForm.Get("csrf")}), field, html.EscapeString(target), title)
+}
 
 func (a *adminServer) renderLogin(w http.ResponseWriter, msg string) {
 	fmt.Fprint(w, adminHeader, `<main class="login"><h1>登录私人云</h1><form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button>登录</button></form><p role="alert">`, html.EscapeString(msg), `</p></main></body></html>`)
@@ -29,10 +99,19 @@ func (a *adminServer) renderLogin(w http.ResponseWriter, msg string) {
 func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	id := r.PostForm.Get("id")
 	var err error
+	var message string
 	switch r.URL.Path {
+	case "/admin/review":
+		a.reviewAction(w, r)
+		return
 	case "/admin/users":
+		message = "用户已创建"
 		_, err = a.srv.CreateUser(strings.TrimSpace(r.PostForm.Get("name")))
 	case "/admin/disable", "/admin/enable":
+		message = "用户已恢复使用"
+		if r.URL.Path == "/admin/disable" {
+			message = "用户已禁用"
+		}
 		err = a.srv.SetUserDisabled(id, r.URL.Path == "/admin/disable")
 	case "/admin/invite", "/admin/register-invite":
 		a.userInvitation(w, r)
@@ -40,17 +119,19 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	case "/admin/revoke":
 		hash := r.PostForm.Get("hash")
 		if raw, e := hex.DecodeString(hash); e != nil || len(raw) != 32 {
-			http.Error(w, "设备标识无效", 400)
+			adminError(w, 400, "设备标识无效")
 			return
 		}
+		message = "设备授权已撤销"
 		err = a.srv.Revoke(hash)
 	case "/admin/quota":
-		limit, e := strconv.ParseUint(r.PostForm.Get("mb"), 10, 42)
-		if e != nil {
-			http.Error(w, "请输入非负整数容量", 400)
+		limit, ok := parseQuotaMB(r.PostForm.Get("mb"))
+		if !ok {
+			adminError(w, 400, "请输入非负容量（MB），最多保留六位小数。")
 			return
 		}
-		err = a.srv.SetUserQuota(id, int64(limit)*1_000_000)
+		message = "容量上限已更新"
+		err = a.srv.SetUserQuota(id, limit)
 	case "/admin/space":
 		var path string
 		path, err = a.srv.BackupUser(id)
@@ -59,29 +140,44 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "/admin/backup":
+		message = "已创建备份快照"
 		_, err = a.srv.BackupWithRetention(a.srv.backupKeep)
 	case "/admin/verify":
 		a.verifySnapshot(w, id)
 		return
 	case "/admin/packages/delete":
 		ids, e := a.srv.listValidPackageIDs()
-		if e != nil || !slices.Contains(ids, id) {
-			http.Error(w, "音源包不存在", 404)
+		if e != nil {
+			err = e
+			break
+		}
+		if !slices.Contains(ids, id) {
+			adminError(w, 404, "音源包不存在")
 			return
 		}
+		message = "已移除共享音源包"
 		err = os.Remove(filepath.Join(a.srv.PackageDir(), id+".cloudysource"))
 		if err == nil {
 			a.srv.invalidatePkgCache()
 		}
 	default:
-		http.NotFound(w, r)
+		adminError(w, 404, "找不到该管理操作。")
 		return
 	}
 	if err != nil {
-		http.Error(w, "操作未完成，请检查输入、对象状态与存储空间后重试", 400)
+		// Show the cause without exposing the server's filesystem layout.
+		var pathErr *os.PathError
+		var linkErr *os.LinkError
+		switch {
+		case errors.As(err, &pathErr):
+			err = pathErr.Err
+		case errors.As(err, &linkErr):
+			err = linkErr.Err
+		}
+		adminError(w, 400, strings.ReplaceAll(err.Error(), a.srv.dir, "数据目录"))
 		return
 	}
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	adminSuccess(w, r, message)
 }
 
 const ServerVersion = "1.1.0"
@@ -106,7 +202,15 @@ func (a *adminServer) status(w http.ResponseWriter) {
 }
 
 func adminButton(w io.Writer, csrf, action, name, value, label string) {
-	fmt.Fprintf(w, `<form method="post" action="/admin/%s">%s<input type="hidden" name="%s" value="%s"><button>%s</button></form>`, action, csrf, name, html.EscapeString(value), label)
+	class := "secondary"
+	switch action {
+	case "disable", "revoke", "packages/delete":
+		csrf += `<input type="hidden" name="action" value="` + action + `">`
+		action, class = "review", "danger"
+	case "backup":
+		class = "primary"
+	}
+	fmt.Fprintf(w, `<form method="post" action="/admin/%s">%s<input type="hidden" name="%s" value="%s"><button class="%s">%s</button></form>`, action, csrf, name, html.EscapeString(value), class, label)
 }
 
 func adminCSRF(sess adminSession) string {
@@ -118,15 +222,19 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 	m := a.metrics()
 	fmt.Fprint(w, adminHeader, `<main><header><h1>私人云管理</h1>`)
 	adminButton(w, csrf, "logout", "", "", "退出")
-	fmt.Fprintf(w, `</header><div class="status"><details><summary>已运行 %s</summary><p>Server %s · 协议 %s</p><p>Go 堆 %.2f MB · %s</p></details><a href="/admin">刷新状态</a></div>`, time.Duration(m.UptimeSeconds)*time.Second, m.Version, m.Protocol, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
-	fmt.Fprintf(w, `<section id="users"><h2>用户与设备</h2><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button>创建用户</button></form>`, csrf)
+	fmt.Fprint(w, "</header>")
+	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
+		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
+	}
+	fmt.Fprintf(w, `<div class="status"><details><summary>已运行 %s</summary><p>Server %s · 协议 %s</p><p>Go 堆 %.2f MB · %s</p></details><a href="/admin">刷新状态</a></div>`, time.Duration(m.UptimeSeconds)*time.Second, m.Version, m.Protocol, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
+	fmt.Fprintf(w, `<section id="users"><h2>用户与设备</h2><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button class="primary">创建用户</button></form>`, csrf)
 	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户")
 	users, err := a.srv.Users()
 	if err != nil {
 		fmt.Fprint(w, "无法读取用户列表")
 	}
 	for _, u := range users {
-		fmt.Fprintf(w, `<article><b><bdi>%s</bdi></b> `, html.EscapeString(u.Name))
+		fmt.Fprintf(w, `<article><div class="actions"><b><bdi>%s</bdi></b> `, html.EscapeString(u.Name))
 		if u.Admin {
 			fmt.Fprint(w, "管理员")
 		}
@@ -139,15 +247,17 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 				adminButton(w, csrf, "disable", "id", u.ID, "禁用")
 			}
 		}
+		fmt.Fprint(w, "</div>")
 		a.userSyncSummary(w, u.ID)
 		if used, quota, e := a.srv.UserStorage(u.ID); e == nil {
 			if quota > 0 && used >= quota {
 				fmt.Fprint(w, `<p role="alert">已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</p>`)
 			}
-			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>当前上限 %d 字节，0 表示不限。</p>
- <form method="post" action="/admin/quota">%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="1" required name="mb"></label><button>应用上限</button></form>`, float64(used)/1e6, quota, csrf, html.EscapeString(u.ID))
+			limit := quotaMB(quota)
+			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>当前上限 %s MB，0 表示不限。</p>
+ <div class="actions"><form method="post" action="/admin/quota">%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="0.000001" required name="mb" value="%s"></label><button class="primary">应用上限</button></form>`, float64(used)/1e6, limit, csrf, html.EscapeString(u.ID), limit)
 			adminButton(w, csrf, "space", "id", u.ID, "备份个人空间")
-			fmt.Fprint(w, "</details>")
+			fmt.Fprint(w, "</div></details>")
 		} else {
 			fmt.Fprint(w, `<p role="alert">暂时无法读取容量，请刷新重试。</p>`)
 		}
@@ -166,13 +276,13 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 			if label == "" {
 				label = "设备"
 			}
-			fmt.Fprintf(w, `<details><summary>%s · %s</summary>确认撤销这台设备？`, html.EscapeString(label), html.EscapeString(h[:min(12, len(h))]))
+			fmt.Fprintf(w, `<details><summary>%s · %s</summary>`, html.EscapeString(label), html.EscapeString(h[:min(12, len(h))]))
 			adminButton(w, csrf, "revoke", "hash", h, "撤销授权")
 			fmt.Fprint(w, "</details>")
 		}
 		fmt.Fprint(w, "</article>")
 	}
-	fmt.Fprintf(w, `</section><section><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button>上传签名包</button></form>`, csrf)
+	fmt.Fprintf(w, `</section><section><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form>`, csrf)
 	pkgs, err := a.srv.listValidPackageIDs()
 	if err != nil {
 		fmt.Fprint(w, "无法读取音源包")
@@ -180,7 +290,7 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 		fmt.Fprint(w, "<p>暂无共享音源</p>")
 	}
 	for _, id := range pkgs {
-		fmt.Fprintf(w, `<details><summary>%s</summary>确认从共享目录移除？`, html.EscapeString(id))
+		fmt.Fprintf(w, `<details><summary>%s</summary>`, html.EscapeString(id))
 		adminButton(w, csrf, "packages/delete", "id", id, "移除")
 		fmt.Fprint(w, "</details>")
 	}

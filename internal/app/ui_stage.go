@@ -61,11 +61,11 @@ func stageShapes(c *ui.Context, l *lyrics.Line, f float32) []wordShape {
 	for i := range l.Words {
 		ws := seed + float64(i)
 		shapes[i] = wordShape{
-			x:      (lineRandom(ws, 1) - 0.5) * 36,
-			y:      (lineRandom(ws, 2) - 0.5) * 36,
-			rotate: (lineRandom(ws, 3) - 0.5) * 10,
-			scale:  1.1 + lineRandom(ws, 4)*0.2,
-			drift:  (lineRandom(ws, 5) - 0.5) * 10,
+			x:      (lineRandom(ws, 1) - 0.5) * 14,
+			y:      (lineRandom(ws, 2) - 0.5) * 14,
+			rotate: (lineRandom(ws, 3) - 0.5) * 4,
+			scale:  1.04 + lineRandom(ws, 4)*0.08,
+			drift:  (lineRandom(ws, 5) - 0.5) * 4,
 		}
 	}
 	spaceWords(shapes, widths, f*0.08)
@@ -120,6 +120,13 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 	}
 	pos := a.lyricPos()
 	cur := lyrics.Index(lines, pos)
+	if cur >= 0 && box.Clicked() {
+		at := cur
+		if _, y, ok := box.PointerPosition(); ok && y > box.Bounds().H-52 && cur+1 < len(lines) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
+			at++
+		}
+		pl.Seek(max(0, lines[at].At-a.lyricShift(tr.ID)))
+	}
 	if pl.Playing() && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
 		// 倾诉 shows a part of a line a little before it is sung.
 		lead := 80 * time.Millisecond
@@ -144,10 +151,13 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 			// (#118).
 			foot := float32(0)
 			// So does 心象's cloud.
-			if a.settings.StageStyle == "partita" || a.settings.StageStyle == "cadenza" {
+			if a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
 				foot = stageFootRoom(a.settings.LyricTrans || a.settings.LyricRoman)
 			}
 			lb := ui.Box(c.Key("lines")).Absolute().Top(0).Left(0).Right(0).Bottom(foot).PassThrough()
+			if foot > 0 {
+				lb.Clip()
+			}
 			// The room the lines have, as laid out last: not the whole of
 			// Now Playing that w and h are, with the bar along its foot.
 			room := lb.LayoutBounds()
@@ -184,9 +194,9 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 			// The translation, and the line coming next, along the foot.
 			ui.Column(c).Absolute().Left(0).Right(0).Bottom(24).AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
 				if cur >= 0 && lines[cur].Translation != "" && a.settings.LyricTrans {
-					ui.Text(c.Key("translation"), lines[cur].Translation).FontSize(18).FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
+					ui.Text(c.Key("translation"), lines[cur].Translation).FontSize(18).SingleLine().FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
 				} else if cur >= 0 && lines[cur].Roman != "" && a.settings.LyricRoman {
-					ui.Text(c.Key("roman"), lines[cur].Roman).FontSize(18).FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
+					ui.Text(c.Key("roman"), lines[cur].Roman).FontSize(18).SingleLine().FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
 				}
 				// 尺素 keeps what is not sung yet unseen.
 				if cur+1 < len(lines) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
@@ -256,7 +266,7 @@ func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, 
 		a.partitaLine(c, l, pos, f, h, room, fade, accent)
 		return
 	case "tilt":
-		a.tiltLine(c, l, pos, w, fade, accent)
+		a.tiltLine(c, l, pos, min(w, room.H*2.6), fade, accent)
 		return
 	case "cadenza":
 		a.cadenzaLine(c, l, pos, room, fade, accent)
@@ -266,7 +276,7 @@ func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, 
 	shapes := stageShapes(c, l, f)
 	// Where the line sits: to one side or the middle, a little up or down.
 	justify := []ui.Align{ui.Start, ui.Center, ui.End}[int(seed)%3]
-	lift := []float32{-0.14, 0, 0.12}[int(seed*2)%3] * h
+	lift := []float32{-.045, 0, .045}[int(seed*2)%3] * room.H
 
 	ui.Row(c.Key(l.At)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(0, w*0.1).
 		Wrap().Justify(justify).AlignContent(ui.Center).AlignItems(ui.Center).Translate(0, lift).

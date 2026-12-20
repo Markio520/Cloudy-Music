@@ -93,7 +93,7 @@ func (a *app) albumIndexButton(c *ui.Context, v *plView) {
 						ui.Text(c, shown).FontSize(12.5).TextColor(color).SingleLine().Grow(1).MinWidth(0)
 						return
 					}
-					ui.TextInputBase(c.Key("album-search"), &v.indexQuery).AutoFocus().Grow(1).MinWidth(0).
+					a.editor(ui.TextInputBase(c.Key("album-search"), &v.indexQuery)).AutoFocus().Grow(1).MinWidth(0).
 						Placeholder(indexSearch(v)).FontSize(12.5).Label(indexSearch(v))
 					if v.indexQuery != "" && iconButton(c.Key("album-search-clear"), iconX, 11, ink.muted, "清除搜索").Size(20, 20).Clicked() {
 						v.indexQuery = ""

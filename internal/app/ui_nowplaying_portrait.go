@@ -53,7 +53,14 @@ func (a *app) npPortrait(c *ui.Context, tr *model.Track, art *artwork, accent ui
 	padX := npSideX(w)
 	gap := max(40, npGapX(w)*0.75)
 	cover := npPortraitCover(w, h)
-	colW := max(npSideLeast, min(npPortraitColW, w-2*padX-cover-gap))
+	if w < 614 {
+		padX, gap = 16, 16
+		cover = min(cover, w-2*padX-gap-npSideLeast)
+		if cover < 96 {
+			cover, gap = 0, 0
+		}
+	}
+	colW := min(npPortraitColW, w-2*padX-cover-gap)
 	a.more.npPaneW = w - 2*padX
 	// As tall as the cover, or as what goes beside it awake if that is
 	// taller: calming folds it up, and the lyrics under it would move.
@@ -62,7 +69,9 @@ func (a *app) npPortrait(c *ui.Context, tr *model.Track, art *artwork, accent ui
 	page.Children(func() {
 		var col ui.Element
 		ui.Row(c.Key("np-head")).Height(headH).Padding(0, padX, 0, padX).Gap(gap).AlignItems(ui.Center).Children(func() {
-			a.npCover(c, tr, art, cover)
+			if cover > 0 {
+				a.npCover(c, tr, art, cover)
+			}
 			col = ui.Column(c.Key("np-side")).Width(colW).Gap(0)
 			col.Children(func() {
 				ui.Column(c.Key("np-info")).Gap(4).Children(func() { a.npInfo(c, tr, 22) })

@@ -56,8 +56,12 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	}
 	// It takes hold scrubTouch over and under what it takes up, for a
 	// finger on a touch screen: the thin bar was hard to catch.
-	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Cursor(ui.CursorPointer).Height(height+2*scrubTouch).Margin(-scrubTouch, 0, -scrubTouch, 0).
-		FocusRing(false).Label("播放进度").Cursor(ui.CursorPointer)
+	touch := float32(scrubTouch)
+	if st == &a.barScrub || st == &a.miniScrub {
+		touch = 0
+	}
+	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Cursor(ui.CursorPointer).Height(height+2*touch).Margin(-touch, 0, -touch, 0).
+		Label("播放进度").Cursor(ui.CursorPointer)
 	// The press and its release come to the bar wherever the pointer is,
 	// and go on to the slider, which follows the pointer.
 	s.HandleInput(func(ev ui.InputEvent) bool {
@@ -166,9 +170,11 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 			p.Fill(played, fill, thick/2)
 		}
 		if st.lens && knob > 0.01 {
-			w, h := 30*knob, 18*knob
+			w, h := 20*knob, 13*knob
 			k := ui.Rect{X: head - w/2, Y: cy - h/2, W: w, H: h}
+			p.Shadow(k, h/2, 0, 1, 4, 0, ui.RGBA(0, 0, 0, .22))
 			p.Fill(k, white, h/2)
+			p.Stroke(k, ui.RGBA(0, 0, 0, .15), h/2, .75)
 		} else if knob > 0.01 {
 			k := 12 * knob
 			p.Shadow(ui.Rect{X: head - k/2, Y: r.Y + (r.H-k)/2, W: k, H: k}, k/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.3))
@@ -342,32 +348,22 @@ func (a *app) tickTimes(c *ui.Context) {
 	}
 }
 
-// volumeButton is the speaker, which opens the volume in a popover above
-// it, as an AppKit popover: a native slider standing up, the volume in
-// percent over it. It opens as the pointer comes over the speaker, which
-// shows that the wheel there turns it, and closes a moment after the
-// pointer has left both; a click keeps it open until a click elsewhere.
+// Click pins the slider. Right-click toggles mute without opening it.
 func (a *app) volumeButton(c *ui.Context, color ui.Color, size float32) {
 	b := iconButton(c.Key("volume-button"), crisp(volumeIcon(a.volume)), size, color, "音量").Size(size+18, size+18)
-	h := &a.volumeHover
-	now := c.Now()
 	if b.Clicked() {
-		// A click mutes, and another brings the volume back; the slider
-		// opens under the pointer.
+		a.volumeOpen = !a.volumeOpen
+	}
+	if b.RightClicked() {
 		a.toggleMute()
 	}
-	over := b.Hovered()
-	if over && !a.volumeOpen {
-		a.volumeOpen, h.byHover = true, true
-	}
+	b.Tooltip("音量 · 右键静音")
 	b.HandleInput(func(ev ui.InputEvent) bool { return a.scrollVolume(ev) })
 	pop := popoverColors(a.pal.dark)
-	// It grows out of the speaker, up, as a capsule, and goes back into it:
-	// quicker than a pane a click opens, as the pointer passing opens it.
 	k := a.growK(c, "volume", a.volumeOpen, growQuick)
 	if r := b.Bounds(); (a.volumeOpen || k > growGone) && r.W > 0 && r.H > 0 {
-		const w, tall = 52, 172
-		full := ui.Rect{X: r.X + r.W/2 - w/2, Y: r.Y - 10 - tall, W: w, H: tall}
+		const w, tall = 52, 210
+		full := ui.Rect{X: r.X + r.W/2 - w/2, Y: r.Y - tall, W: w, H: tall}
 		ui.Overlay(c, func() {
 			spec := growSpec{key: "volume", k: k, open: a.volumeOpen, from: r, fromRadius: min(r.H/2, 14), full: full, radius: 26}
 			shape, _ := a.growPane(c, spec, func(panel ui.Element) {
@@ -375,42 +371,15 @@ func (a *app) volumeButton(c *ui.Context, color ui.Color, size float32) {
 				panel.Children(func() {
 					ui.Textf(c, "%d%%", int(a.volume*100+0.5)).FontSize(11).FontWeight(500).FontFeatures("tnum").TextColor(a.pal.muted)
 					a.nativeVolumeSlider(c, pop)
+					a.muteButton(c, a.pal.muted)
 				})
 			})
-			if shape.Hovered() {
-				h.at = c.Now()
-			}
-			// A press on the speaker mutes, and keeps it open.
-			if a.volumeOpen && ((shape.PressedOutside() && !over) || shape.OverlayShortcut(0, ui.KeyEscape)) {
-				a.volumeOpen, h.byHover = false, false
+			if shape.PressedOutside() && !b.Hovered() || shape.OverlayShortcut(0, ui.KeyEscape) {
+				a.volumeOpen = false
 			}
 		})
 	}
-	// Opened by the pointer, it closes a moment after the pointer left the
-	// speaker and the popover both, which the panel says as it is built.
-	if over {
-		h.at = now
-	}
-	if a.volumeOpen && h.byHover {
-		if left := now.Sub(h.at); left >= volumeLinger {
-			a.volumeOpen, h.byHover = false, false
-		} else {
-			c.After(volumeLinger - left)
-		}
-	}
 }
-
-// hoverOpen is how a popover the pointer opens stays open: whether the
-// pointer opened it rather than a click, and when the pointer was last
-// over it or what opened it.
-type hoverOpen struct {
-	byHover bool
-	at      time.Time
-}
-
-// volumeLinger is how long the volume stays after the pointer left it, for
-// a pointer passing from the speaker up to the slider, or out a moment.
-const volumeLinger = 350 * time.Millisecond
 
 // popover holds the colors of a popover as AppKit draws them.
 type popover struct {
@@ -429,12 +398,8 @@ func popoverColors(dark bool) popover {
 func (a *app) nativeVolumeSlider(c *ui.Context, pop popover) {
 	const knob, track = 20, 4
 	s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Cursor(ui.CursorPointer).Vertical().Size(knob+8, 124).PaddingY(knob / 2).
-		Step(0.01).FocusRing(false).Label("音量")
-	// Opened by a click, the keys move it; opened by the pointer passing,
-	// it leaves the keys where they were, as in the search field.
-	if !a.volumeHover.byHover {
-		s.AutoFocus()
-	}
+		Step(0.01).Label("音量")
+	s.AutoFocus()
 	if s.Changed() {
 		a.pl.SetVolume(a.volume)
 		a.keepVolume()
@@ -466,9 +431,9 @@ func (a *app) scrollVolume(ev ui.InputEvent) bool {
 	if ev.Kind != ui.InputScroll {
 		return false
 	}
-	// One wheel notch is about 100 DIPs, and should be one percent; a
+	// One wheel notch is about 100 DIPs, and should be five percent; a
 	// touchpad's finer deltas stay fine.
-	a.volume = min(1, max(0, a.volume-float64(ev.DY)/10000))
+	a.volume = min(1, max(0, a.volume-float64(ev.DY)/2000))
 	a.pl.SetVolume(a.volume)
 	a.keepVolume()
 	return true
@@ -657,7 +622,17 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 		bar.Left(glassBarSide).Right(glassBarSide).Bottom(glassBarFoot).Height(glassH).Padding(0, 20, 0, glassBarInset).
 			Radius(glassH/2).Shadow(0, 6, 24, -6, ui.RGBA(0, 0, 0, 0.3))
 		if liquid {
-			bar.Material(a.barMaterial(p.dark))
+			material := a.barMaterial(p.dark)
+			if g, ok := material.(barGlass); ok {
+				left, right := songMin, tools
+				if centered {
+					left = (available - middle - 2*gap) / 2
+					right = left
+				}
+				g.sides = [2]float32{left + glassBarInset, right + 20}
+				material = g
+			}
+			bar.Material(material)
 		} else {
 			a.plainPane(bar, false)
 		}
@@ -676,7 +651,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 				})
 				return
 			}
-			info := actionBase(c.Key("info")).Grow(1).Gap(12).AlignItems(ui.Center).FocusRing(false).MinWidth(0).Label("打开正在播放")
+			info := actionBase(c.Key("info")).Grow(1).Gap(12).AlignItems(ui.Center).MinWidth(0).Label("打开正在播放")
 			hovered := info.Hovered()
 			info.Children(func() {
 				art := ui.Box(c).Size(48, 48).Shrink(0).Label("播放栏封面").Cursor(ui.CursorPointer)
@@ -747,7 +722,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			if tr == nil {
 				return
 			}
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(-4, 0, 0, 0).Children(func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, clock(pl.Position())).FontSize(10.5).FontFeatures("tnum").TextColor(faint).Width(34).TextAlign(ui.End)
 				scrub := a.scrubber(c.Key("bar-scrub"), &a.barScrub, track, p.text.Alpha(0.75), 14, p.accent).Grow(1)
 				a.barSpot.scrub = scrub.LayoutBounds()

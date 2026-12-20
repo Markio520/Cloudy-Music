@@ -45,23 +45,23 @@ type bridgeProc struct {
 }
 
 type bridgeState struct {
-	proc        *bridgeProc
-	status      bridgeStatusKind
-	addr        string
-	version     string
-	protocol    string
-	detail      string
-	checking    bool
-	starting    bool
-	confirm     bool
-	pendingPath string
-	pendingSHA  string
-	gen         int
-	recovering  bool
-	recoveries  int
-	recoverGen  int
-	comp        bridgeComponentState
-	post        func(func()) // Test hook; nil dispatches through a.post.
+	proc               *bridgeProc
+	status             bridgeStatusKind
+	addr               string
+	version            string
+	protocol           string
+	detail             string
+	checking           bool
+	starting           bool
+	confirm, technical bool
+	pendingPath        string
+	pendingSHA         string
+	gen                int
+	recovering         bool
+	recoveries         int
+	recoverGen         int
+	comp               bridgeComponentState
+	post               func(func()) // Test hook; nil dispatches through a.post.
 }
 
 // bridgeRecoveryDelay is how long an unexpected managed exit waits before the
@@ -290,8 +290,9 @@ func (a *app) pickBridgeBinary() {
 			a.settings.save()
 			a.bridge.pendingPath = path
 			a.bridge.pendingSHA = sum
-			a.say("bridge", "已选择桥接程序，请核对完整指纹并确认启动以完成授权")
-			a.checkBridgeStatus()
+			a.bridge.addr = a.bridgeTargetAddr()
+			a.bridge.confirm = true
+			a.bridge.technical = false
 		})
 	}()
 }
@@ -307,16 +308,34 @@ func (a *app) requestBridgeStart() {
 	}
 	b.recovering, b.recoveries = false, 0
 	b.recoverGen++
-	sum, err := verifyBridgeBinary(a.settings.BridgePath)
-	if err != nil {
-		b.status, b.detail = bridgeError, err.Error()
-		a.say("bridge", err.Error())
+	path := a.settings.BridgePath
+	if b.pendingPath == path && b.pendingSHA != "" {
+		b.addr = a.bridgeTargetAddr()
+		b.confirm = true
 		return
 	}
-	b.pendingPath = a.settings.BridgePath
-	b.pendingSHA = sum
-	b.addr = a.bridgeTargetAddr()
-	b.confirm = true
+	b.checking = true
+	b.gen++
+	gen := b.gen
+	go func() {
+		sum, err := verifyBridgeBinary(path)
+		a.postBridge(func() {
+			if gen != b.gen {
+				return
+			}
+			b.checking = false
+			if a.settings.BridgePath != path {
+				return
+			}
+			if err != nil {
+				b.status, b.detail = bridgeError, err.Error()
+				a.say("bridge", b.detail)
+				return
+			}
+			b.pendingPath, b.pendingSHA, b.addr = path, sum, a.bridgeTargetAddr()
+			b.confirm, b.technical = true, false
+		})
+	}()
 }
 
 // maybeAutoStartBridge starts the already-authorized bridge binary on demand
@@ -330,21 +349,7 @@ func (a *app) maybeAutoStartBridge() {
 	if a.settings.BridgePath == "" || a.settings.BridgeSHA256 == "" {
 		return
 	}
-	sum, err := verifyBridgeBinary(a.settings.BridgePath)
-	if err != nil {
-		b.status, b.detail = bridgeError, "桥接组件缺失或不可读，已取消自动启动"
-		a.say("bridge", b.detail)
-		return
-	}
-	if sum != a.settings.BridgeSHA256 {
-		b.status, b.detail = bridgeError, "桥接组件文件已变化，指纹不匹配，请重新核对并手动确认"
-		a.settings.BridgeAutoStart = false
-		a.settings.BridgeSHA256 = ""
-		a.settings.save()
-		a.say("bridge", b.detail)
-		return
-	}
-	a.launchVerifiedBridge(a.settings.BridgePath, sum)
+	a.launchVerifiedBridge(a.settings.BridgePath, a.settings.BridgeSHA256)
 }
 
 func (a *app) startManagedBridgeConfirmed() {
@@ -359,23 +364,7 @@ func (a *app) startManagedBridgeConfirmed() {
 		a.say("bridge", b.detail)
 		return
 	}
-	sum, err := verifyBridgeBinary(binPath)
-	if err != nil {
-		b.status, b.detail = bridgeError, err.Error()
-		a.say("bridge", err.Error())
-		return
-	}
-	if sum != b.pendingSHA {
-		b.status, b.detail = bridgeError, "桥接程序哈希与已确认指纹不一致，已拒绝启动"
-		a.settings.BridgeSHA256 = ""
-		a.settings.BridgeAutoStart = false
-		a.settings.save()
-		a.say("bridge", b.detail)
-		return
-	}
-	a.settings.BridgeSHA256 = sum
-	a.settings.save()
-	a.launchVerifiedBridge(binPath, sum)
+	a.launchVerifiedBridge(binPath, b.pendingSHA)
 }
 
 func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
@@ -383,17 +372,6 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 	if b.starting {
 		return
 	}
-	// Re-verify right before spawn so a file swap cannot slip past confirmation.
-	actualSHA, err := verifyBridgeBinary(binPath)
-	if err != nil || actualSHA != expectedSHA {
-		b.status, b.detail = bridgeError, "启动前指纹校验失败，已拒绝启动"
-		a.say("bridge", b.detail)
-		if b.recovering {
-			a.scheduleBridgeRecovery()
-		}
-		return
-	}
-
 	addr := a.bridgeTargetAddr()
 	lrclib := a.settings.BridgeLRCLIB
 	b.starting = true
@@ -438,22 +416,35 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 			dir = filepath.Dir(binPath)
 		}
 		sampleDir := filepath.Join(filepath.Dir(binPath), "samples", "media")
-		if _, stErr := os.Stat(sampleDir); stErr != nil {
-			// Also support running from repo build/round4b/tools -> ../../samples/media.
-			repoSample := filepath.Join(filepath.Dir(binPath), "..", "..", "..", "samples", "media")
-			if _, st2 := os.Stat(repoSample); st2 == nil {
-				sampleDir = repoSample
-			}
-		}
 		indexFile := filepath.Join(dir, "bridge-keys.json")
 		args := []string{"-listen", addr, "-sample-dir", sampleDir, "-index-file", indexFile}
 		if lrclib {
 			args = append(args, "-lrclib=true")
 		}
 		cmd := exec.Command(binPath, args...)
+		cmd.Env = childEnvironment()
 		hideBridgeWindow(cmd)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
+		// The preview fingerprint is cached. Never trust that cache for execution.
+		actual, verifyErr := verifyBridgeBinary(binPath)
+		if verifyErr != nil || actual != expectedSHA {
+			a.postBridge(func() {
+				if gen != b.gen {
+					return
+				}
+				b.starting, b.recovering = false, false
+				b.status, b.detail = bridgeError, "启动前指纹校验失败，已拒绝启动，请重新选择程序"
+				b.pendingPath, b.pendingSHA = "", ""
+				if a.settings.BridgePath == binPath {
+					a.settings.BridgeAutoStart = false
+					a.settings.BridgeSHA256 = ""
+					a.settings.save()
+				}
+				a.say("bridge", b.detail)
+			})
+			return
+		}
 		if err := cmd.Start(); err != nil {
 			a.postBridge(func() {
 				if gen != a.bridge.gen {
@@ -468,6 +459,12 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 			})
 			return
 		}
+		a.postBridge(func() {
+			if gen == b.gen && a.settings.BridgePath == binPath && a.settings.BridgeSHA256 != expectedSHA {
+				a.settings.BridgeSHA256 = expectedSHA
+				a.settings.save()
+			}
+		})
 		pid := cmd.Process.Pid
 		done := make(chan struct{})
 		var waitErr error
@@ -659,14 +656,7 @@ func (a *app) scheduleBridgeRecovery() {
 				a.bridge.status, a.bridge.detail = bridgeStopped, "桥接程序已退出"
 				return
 			}
-			sum, err := verifyBridgeBinary(a.settings.BridgePath)
-			if err != nil || sum != a.settings.BridgeSHA256 {
-				a.bridge.recovering, a.bridge.recoveries = false, 0
-				a.bridge.status, a.bridge.detail = bridgeStopped, "桥接组件文件缺失或指纹不符，已停止自动恢复"
-				a.say("bridge", a.bridge.detail)
-				return
-			}
-			a.launchVerifiedBridge(a.settings.BridgePath, sum)
+			a.launchVerifiedBridge(a.settings.BridgePath, a.settings.BridgeSHA256)
 		})
 	})
 }
@@ -822,7 +812,10 @@ func (a *app) bridgeConfirmDialog(c *ui.Context) {
 			ui.Column(c).Padding(4, 28).Gap(6).Children(func() {
 				ui.Text(c, "程序路径："+b.pendingPath).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "监听地址："+b.addr).FontSize(12.5).TextColor(ink.muted)
-				if b.pendingSHA != "" {
+				if settingButton(c.Key("technical"), ink, "查看技术详情", nil, false, false).Clicked() {
+					b.technical = !b.technical
+				}
+				if b.technical && b.pendingSHA != "" {
 					ui.Text(c, "完整 SHA-256："+b.pendingSHA).FontSize(11.5).Font("Cascadia Mono, Consolas, monospace").TextColor(ink.muted).LineHeight(1.4)
 				}
 			})

@@ -68,7 +68,7 @@ func (a *app) downloadLayoutRows(k *settingsKit) {
 	field := func(key, label, placeholder string, value *string) {
 		box := ui.Row(c.Key(key)).Width(260).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(ink.hover)
 		box.Children(func() {
-			in := ui.TextInputBase(c.Key("input"), value).Grow(1).MinWidth(0).FontSize(12.5).
+			in := a.editor(ui.TextInputBase(c.Key("input"), value)).Grow(1).MinWidth(0).FontSize(12.5).
 				Font("Cascadia Mono, Consolas, monospace").Label(label).Placeholder(placeholder)
 			if in.Changed() {
 				a.changed()

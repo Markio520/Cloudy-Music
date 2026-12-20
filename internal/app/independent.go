@@ -357,6 +357,10 @@ func (a *app) listMenu(id int64) [][]menuAction {
 }
 
 func (a *app) independentSongActions(song model.Track) [][]menuAction {
+	return a.songGroups(song, 0)
+}
+
+func (a *app) songGroups(song model.Track, pid int64) [][]menuAction {
 	play := a.nextActions(song)
 	label, heart := "喜欢", iconHeart
 	if a.isLiked(&song) {
@@ -364,8 +368,11 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 	}
 	play = append(play, menuAction{label: label, icon: heart, do: func() { a.toggleLike(&song) }})
 	play = append(play, a.independentQualityAction())
-	lists := a.localPlaylistActions(song)
-	extra := []menuAction{{label: "复制歌名和歌手", icon: iconCopy, do: func() { copyText(song.Name + " - " + song.ArtistNames()) }}}
+	lists := a.playlistActions(&song, pid)
+	extra := []menuAction{{label: "复制歌名", icon: iconCopy, do: func() { copyText(song.Name) }}}
+	if artists := song.ArtistNames(); artists != "" {
+		extra[0].alternate = &menuAction{label: "复制歌名和歌手", do: func() { copyText(song.Name + " - " + artists) }}
+	}
 	if song.LocalPath != "" {
 		extra = append(extra, menuAction{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }})
 	} else if canDownloadTrack(song) {
@@ -377,7 +384,11 @@ func (a *app) independentSongActions(song model.Track) [][]menuAction {
 			menuAction{label: "搜索可用音源", icon: iconSearch, do: func() { a.search(song.Name) }},
 		)
 	}
-	groups := [][]menuAction{play, lists[:1], extra}
+	extra = append(extra, menuAction{label: "下载歌词", icon: iconLyrics, do: func() { a.openLyricDownload(song) }})
+	if song.Album.PicURL != "" {
+		extra = append(extra, a.coverAction(&song))
+	}
+	groups := [][]menuAction{append(play, lists[0]), extra}
 	if len(song.Candidates) > 1 {
 		var sources []menuAction
 		for _, candidate := range song.Candidates {

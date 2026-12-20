@@ -13,7 +13,7 @@ func (a *app) downloadsPage(c *ui.Context) {
 		a.loadDownloads(false)
 	}
 	tracks := a.downloadTracks()
-	if a.dl.err != "" && len(tracks) == 0 && a.dl.queue.running == nil {
+	if a.dl.err != "" && len(tracks) == 0 && a.downloadQueueCount()+len(a.dl.queue.failed) == 0 {
 		a.centered(c, a.dl.err, func() { a.loadDownloads(true) })
 		return
 	}
@@ -21,7 +21,7 @@ func (a *app) downloadsPage(c *ui.Context) {
 		a.centered(c, a.scanText(c), nil)
 		return
 	}
-	if len(tracks) == 0 && a.dl.queue.running == nil && len(a.dl.queue.waiting) == 0 {
+	if len(tracks) == 0 && a.downloadQueueCount()+len(a.dl.queue.failed) == 0 {
 		a.downloadsEmpty(c)
 		return
 	}
@@ -123,19 +123,42 @@ func (a *app) downloadProgress(c *ui.Context) {
 	p := a.pal
 	q := &a.dl.queue
 	tr, ok := q.current()
+	done, size, waiting, cancel := q.done, q.size, len(q.waiting), a.cancelDownload
 	if !ok {
-		return
+		for _, job := range a.offline.ordered() {
+			if job.cancel == nil {
+				if job.failed == "" {
+					waiting++
+				}
+				continue
+			}
+			if ok {
+				waiting++
+				continue
+			}
+			tr, done, size, ok = job.track, job.done.Load(), job.size.Load(), true
+			key := offlineKey(tr)
+			cancel = func() {
+				if a.removeOffline(key) {
+					a.saveOffline()
+					a.pumpOffline()
+				}
+			}
+		}
+		if !ok {
+			return
+		}
 	}
 	share := float32(0)
-	if q.size > 0 {
-		share = min(float32(q.done)/float32(q.size), 1)
+	if size > 0 {
+		share = min(float32(done)/float32(size), 1)
 	}
 	ui.Column(c).Gap(5).Margin(6, 0, 0, 0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconDownload).Size(13, 13).TextColor(p.accent)
 			ui.Text(c, "正在下载 · "+tr.Name).FontSize(12).FontWeight(600).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if pillButton(c.Key("download-cancel"), nil, "取消", p.hover.Over(p.bg), p.text).Clicked() {
-				a.cancelDownload()
+				cancel()
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -145,13 +168,13 @@ func (a *app) downloadProgress(c *ui.Context) {
 					pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * share, H: r.H}, p.accent, 3)
 				}
 			})
-			if q.size > 0 {
-				ui.Text(c, fmt.Sprintf("%s / %s", sizeText(q.done), sizeText(q.size))).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
+			if size > 0 {
+				ui.Text(c, fmt.Sprintf("%s / %s", sizeText(done), sizeText(size))).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
 			} else {
-				ui.Text(c, sizeText(q.done)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
+				ui.Text(c, sizeText(done)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
 			}
-			if len(a.dl.queue.waiting) > 0 {
-				ui.Text(c, fmt.Sprintf("还有 %d 首", len(a.dl.queue.waiting))).FontSize(10.5).TextColor(p.faint)
+			if waiting > 0 {
+				ui.Text(c, fmt.Sprintf("还有 %d 首", waiting)).FontSize(10.5).TextColor(p.faint)
 			}
 		})
 	})
@@ -176,7 +199,7 @@ func (a *app) downloadsEmpty(c *ui.Context) {
 			if pillButton(c, iconReload, "重新扫描", p.hover.Over(p.bg), p.text).Clicked() {
 				a.loadDownloads(true)
 			}
-			if pillButton(c, iconHome, "去为你推荐", p.hover.Over(p.bg), p.text).Clicked() {
+			if pillButton(c, iconHome, "去音乐库", p.hover.Over(p.bg), p.text).Clicked() {
 				a.open(route{page: pageHome})
 			}
 		})

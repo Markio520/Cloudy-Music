@@ -88,9 +88,6 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 					}
 				}
 				if updating {
-					ui.Text(c, "当前摘要 · SHA-256").FontSize(12.5).TextColor(ink.muted)
-					digest := r.update.digest
-					ui.Text(c, digest[:32]+"\n"+digest[32:]).FontSize(14).LineHeight(1.45)
 					ui.Text(c, "许可地址不变。脚本身份将变更，旧歌单可能需要重新匹配。").FontSize(13).LineHeight(1.4)
 				}
 				if r.address != "" {
@@ -105,8 +102,22 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 					ui.Text(c, "订阅地址").FontSize(12.5).TextColor(ink.muted)
 					ui.Text(c, r.spec.ScriptURL).FontSize(13).LineHeight(1.4)
 				}
-				ui.Text(c, "脚本摘要 · SHA-256").FontSize(12.5).TextColor(ink.muted)
-				ui.Text(c, r.digest[:32]+"\n"+r.digest[32:]).FontSize(14).LineHeight(1.45)
+				if settingButton(c.Key("tech"), ink, "查看技术详情", nil, false, false).Clicked() {
+					d.technical = !d.technical
+				}
+				if d.technical {
+					digest := func(title, sum string) {
+						ui.Text(c, title+" · SHA-256").FontSize(12.5).TextColor(ink.muted)
+						if len(sum) > 32 {
+							sum = sum[:32] + "\n" + sum[32:]
+						}
+						ui.Text(c, sum).Font("Cascadia Mono, Consolas, monospace").FontSize(13).LineHeight(1.45)
+					}
+					if updating {
+						digest("当前摘要", r.update.digest)
+					}
+					digest("脚本摘要", r.digest)
+				}
 				ui.Text(c, "仅支持部分 LX 接口，使用第一个可搜索来源。脚本可向许可地址发送搜索词和曲目信息。").FontSize(13).LineHeight(1.4)
 				ui.Text(c, fmt.Sprintf("每次最多 8 秒、%d 次同源 GET 请求。每次响应上限 %d MiB，运行内存上限 96 MiB。", lxwire.MaxRequests, lxwire.MaxResponse>>20)).FontSize(12.5).LineHeight(1.4).TextColor(ink.muted)
 			})

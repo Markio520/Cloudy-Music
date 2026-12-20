@@ -64,7 +64,7 @@ type feedbackState struct {
 func (a *app) feedbackCard(c *ui.Context, ink paneInk) {
 	f := &a.feedback
 	ui.Column(c).Padding(0, 16, 14, 16).Gap(10).AlignItems(ui.Stretch).Children(func() {
-		ui.TextArea(c.Key("feedback-text"), &f.text).Placeholder(feedbackIntro()).Label("反馈内容").Height(110).FontSize(13.5)
+		a.editor(ui.TextArea(c.Key("feedback-text"), &f.text)).Placeholder(feedbackIntro()).Label("反馈内容").Height(110).FontSize(13.5)
 		if len(f.images) > 0 {
 			gone := -1
 			ui.Row(c).Gap(8).Children(func() {

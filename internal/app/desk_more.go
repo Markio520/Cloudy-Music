@@ -477,25 +477,19 @@ func (a *app) deskOpacitySlider(c *ui.Context, lamp ui.Color) {
 			ui.Text(c, "不透明度").FontSize(13).FontWeight(600).TextColor(white.Alpha(0.94)).Grow(1)
 			ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(v)*100)))).FontSize(12).FontFeatures("tnum").TextColor(white.Alpha(0.6))
 		})
-		bar := ui.Box(c.Key("track")).Height(20).Cursor(ui.CursorPointer).Label("歌词不透明度")
-		if bar.Pressed() {
-			x, _, _ := bar.PointerPosition()
-			if w := bar.LayoutBounds().W; w > 0 {
-				k := clamp01(x / w)
-				o := deskOpacityMin + (1-deskOpacityMin)*float64(k)
-				o = math.Round(o*20) / 20
-				if o >= 1 {
-					o = 0
-				}
-				if o != s.DeskOpacity {
-					s.DeskOpacity = o
-					if a.deskWin != nil {
-						a.deskWin.Invalidate()
-					}
-				}
+		value := float64(v)
+		bar := ui.SliderBase(c.Key("track"), &value, deskOpacityMin, 1).Step(0.05).Height(20).Cursor(ui.CursorPointer).Label("歌词不透明度")
+		if bar.Changed() {
+			if value >= 1 {
+				value = 0
+			}
+			s.DeskOpacity = value
+			if a.deskWin != nil {
+				a.deskWin.Invalidate()
 			}
 			m.opacityDrag = true
-		} else if m.opacityDrag {
+		}
+		if !bar.Pressed() && m.opacityDrag {
 			m.opacityDrag = false
 			a.changed()
 		}

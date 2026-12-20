@@ -146,7 +146,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
 					selected := active == i
 					b := k.button(c.Key(item.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
-						FocusRing(false).Label(item.label).Selected(selected).Disabled(w.busy || locked)
+						FocusRing(false).Label(item.label).Selected(selected).Disabled(locked)
 					b.Height(36).PaddingX(8).Radius(8)
 					if item.gap {
 						b.Margin(12, 0, 0, 0)
@@ -154,7 +154,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					bg, weight := ui.Transparent, 400
 					if selected {
 						bg, weight = p.press, 600
-					} else if b.Hovered() && !w.busy {
+					} else if b.Hovered() && !locked {
 						bg = p.hover.Alpha(0.75)
 					}
 					b.Background(k.tint(b, "nav", bg)).TextColor(p.text)
@@ -193,11 +193,11 @@ func (w *window) compactNav(c *ui.Context, p palette) {
 				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
 				selected := active == i
 				b := k.button(c.Key("c-" + item.label)).Height(30).PaddingX(10).Gap(5).Radius(8).
-					AlignItems(ui.Center).FocusRing(false).Label(item.label).Selected(selected).Disabled(w.busy || locked)
+					AlignItems(ui.Center).FocusRing(false).Label(item.label).Selected(selected).Disabled(locked)
 				bg, fg, weight := ui.Transparent, p.muted, 400
 				if selected {
 					bg, fg, weight = p.press, p.text, 600
-				} else if b.Hovered() && !w.busy {
+				} else if b.Hovered() && !locked {
 					bg = p.hover
 				}
 				b.Background(k.tint(b, "nav", bg)).TextColor(fg).Children(func() {

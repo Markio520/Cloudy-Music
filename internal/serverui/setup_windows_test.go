@@ -86,8 +86,12 @@ func TestFirstSetupViews(t *testing.T) {
 			}
 			capture("review")
 			click("上一步")
-			if w.Port != port || !w.Daily || w.setupStep() != 1 {
+			if w.Port != port || !w.Daily || w.setupStep() != 2 {
 				t.Fatal("lost draft")
+			}
+			click("上一步")
+			if w.setupStep() != 1 {
+				t.Fatal("missing directory step")
 			}
 			click("下一步")
 			if w.setupStep() != 3 {

@@ -33,10 +33,7 @@ func themeAccent(p palette, chosen string) palette {
 	c := ui.Hex(chosen)
 	p.accent = accentFor(c, p.dark)
 	p.onAccent = inkOnAccent(p.accent)
-	bg, side := float32(0.2), float32(0.26)
-	if p.dark {
-		bg, side = 0.14, 0.18
-	}
+	bg, side := float32(.035), float32(.055)
 	p.bg = p.bg.Mix(c, bg)
 	p.sidebar = p.sidebar.Mix(c, side)
 	// The panes with no glass, a drawer's or a menu's, take it as the
@@ -62,7 +59,17 @@ func accentFor(c ui.Color, dark bool) ui.Color {
 // inkOnAccent returns the words to write on an accent: dark ones where the
 // accent is light enough to need them, and white otherwise.
 func inkOnAccent(accent ui.Color) ui.Color {
-	if l, _, _ := oklchOf(accent); l > 0.72 {
+	linear := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= .04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+.055)/1.055, 2.4)
+	}
+	// Compare the two actual contrast ratios, including dark ink luminance.
+	lum := func(c ui.Color) float64 { return .2126*linear(c.R) + .7152*linear(c.G) + .0722*linear(c.B) }
+	l := lum(accent) + .05
+	if l/(lum(ui.Hex("#1F1E1D"))+.05) > 1.05/l {
 		return ui.Hex("#1F1E1D")
 	}
 	return white
@@ -98,22 +105,28 @@ func (a *app) accentDialog(c *ui.Context) {
 	d := &a.settingsView.accentDraft
 	p := a.pal
 	a.dialog(c, "accent", 0.35, &d.open, func(panel ui.Element) {
-		a.pane(panel, 20, false)
-		panel.Width(312).Padding(20).Gap(14)
-		ui.Text(c, "自定义主题色").FontSize(17).FontWeight(700)
-		picker := ui.ColorPicker(c, &d.color)
-		if picker.Changed() {
-			d.color.A = 255
-			a.settings.Accent, a.settings.AccentCover = hexOf(d.color), false
-			d.dirty = true
-			a.redraw()
-		}
-		ui.Text(c, "浅色和深色各自取合适的深浅，不会照搬这个颜色。").
-			FontSize(11.5).TextColor(p.muted).LineHeight(1.4)
-		ui.Row(c).Justify(ui.End).Children(func() {
-			if pillButton(c.Key("done"), nil, "完成", p.accent, p.onAccent).Clicked() {
-				d.open = false
-			}
+		ink := a.inkOn(false)
+		a.dialogPane(panel, 26, false)
+		w, _ := c.Size()
+		panel.Width(min(368, w-40)).TextColor(ink.text)
+		panel.Children(func() {
+			dialogHeader(c, ink, "自定义主题色", "", func() { d.open = false })
+			ui.Column(c).PaddingX(28).Gap(12).Children(func() {
+				picker := ui.ColorPicker(c, &d.color)
+				if picker.Changed() {
+					d.color.A = 255
+					a.settings.Accent, a.settings.AccentCover = hexOf(d.color), false
+					d.dirty = true
+					a.redraw()
+				}
+				ui.Text(c, "浅色和深色各自取合适的深浅，不会照搬这个颜色。").
+					FontSize(11.5).TextColor(p.muted).LineHeight(1.4)
+			})
+			dialogFooter(c, func() {
+				if primaryButton(c.Key("done"), "完成", nil, p, false).Clicked() {
+					d.open = false
+				}
+			})
 		})
 	})
 	if !d.open && d.dirty {

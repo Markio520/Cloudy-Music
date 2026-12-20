@@ -50,10 +50,18 @@ func (a *app) localAddMenu(tracks []model.Track) [][]menuAction {
 }
 
 func (a *app) localPlaylistActions(t model.Track) []menuAction {
+	pid := int64(0)
+	if a.route.page == pagePlaylist {
+		pid = a.route.id
+	}
+	return a.playlistActions(&t, pid)
+}
+
+func (a *app) playlistActions(tr *model.Track, id int64) []menuAction {
+	t := *tr
 	tracks := []model.Track{t}
 	actions := []menuAction{{label: "添加到歌单", icon: iconListPlus, sub: a.localAddMenu(tracks)}}
-	if a.route.page == pagePlaylist && a.route.id > 0 {
-		id := a.route.id
+	if id > 0 {
 		pl := a.localPlaylist(id)
 		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return s.SameRecording(&t) }) {
 			actions = append(actions, menuAction{label: "从歌单中移除", icon: iconTrash, danger: true,
@@ -95,7 +103,7 @@ func (a *app) libraryDialog(c *ui.Context) {
 		}
 		if !deleting {
 			ui.Column(c).Padding(0, 28).Children(func() {
-				in := ui.TextInput(c.Key("name"), &d.command.name).Label("歌单名称").Placeholder("歌单名称").FontSize(14).AutoFocus()
+				in := a.editor(ui.TextInput(c.Key("name"), &d.command.name)).Label("歌单名称").Placeholder("歌单名称").FontSize(14).AutoFocus()
 				if in.Submitted() {
 					submit()
 				}
