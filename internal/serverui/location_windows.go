@@ -66,13 +66,12 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 	if e != nil || !info.IsDir() {
 		return nil, errors.New("无法读取所选目录")
 	}
-	cfg, e := load(dir)
-	if e != nil {
-		return nil, errors.New("所选目录的启动设置无效")
-	}
 	s, e := snapshot(dir, w.exe)
 	if e != nil {
 		return nil, e
+	}
+	if s.diskErr != nil {
+		return nil, errors.New("所选目录的启动设置无效")
 	}
 	if s.migrationErr != nil {
 		return nil, s.migrationErr
@@ -94,7 +93,7 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 	}
 	return func() {
 		w.dir = dir
-		w.settings = cfg
+		w.settings, w.saved = s.disk.cfg, s.disk.version
 		w.state = s
 		w.name, w.password = "", ""
 		w.page = 0
@@ -120,7 +119,7 @@ func (w *window) directory(c *ui.Context) {
 				return w.selectDirectory(paths[0])
 			})
 		}
-		hint(c, "仅切换目录，不移动原有文件。")
+		hint(c, "选择后立即保存目录，取消配置也会保留。原文件不移动。")
 	})
 }
 func (w *window) migrationView(c *ui.Context) {
@@ -147,7 +146,7 @@ func (w *window) startService(approved *cloud.MigrationPreview) {
 }
 
 func (w *window) startTask(approved *cloud.MigrationPreview) task {
-	cfg, password := w.settings, w.password
+	cfg, password, version := w.settings, w.password, w.saved
 	w.password = ""
 	first := w.firstRun && approved == nil
 	return func() (func(), error) {
@@ -156,7 +155,10 @@ func (w *window) startTask(approved *cloud.MigrationPreview) task {
 			err = w.checkSetupTarget()
 		}
 		if err == nil {
-			err = startApproved(w.dir, w.daemon(), cfg, password, approved)
+			err = version.launch(w.dir, w.daemon(), cfg, password, approved, true)
+			if err == nil {
+				return func() { w.saved = cfg.version() }, nil
+			}
 		}
 		if first && err != nil {
 			return func() { w.setupFailure(err, password != "") }, nil

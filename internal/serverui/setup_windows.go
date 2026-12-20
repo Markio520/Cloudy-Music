@@ -14,11 +14,6 @@ const (
 	setupReview  = "setup-review"
 )
 
-func savedSettings(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "manager.json"))
-	return err == nil && info.Mode().IsRegular()
-}
-
 // Stat an open handle so Windows captures the file identity now. A path
 // stat can defer that lookup until SameFile, after the file was replaced.
 func setupDatabase(dir string) (os.FileInfo, error) {
@@ -34,7 +29,7 @@ func setupDatabase(dir string) (os.FileInfo, error) {
 // review was open. Never silently replace that instance's startup settings.
 func (w *window) checkSetupTarget() error {
 	if _, err := os.Stat(filepath.Join(w.dir, "manager.json")); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("启动设置已变化，请重新打开管理窗口后核对")
+		return errSettingsChanged
 	}
 	file, err := setupDatabase(w.dir)
 	if w.libraryFile == nil && errors.Is(err, os.ErrNotExist) {
@@ -47,7 +42,7 @@ func (w *window) checkSetupTarget() error {
 }
 
 func (w *window) setupStep() int {
-	if !w.firstRun || w.online || w.migration != nil || w.page != 0 || w.help {
+	if w.settingsConflict() || !w.firstRun || w.online || w.migration != nil || w.page != 0 || w.help {
 		return 0
 	}
 	switch w.confirm {

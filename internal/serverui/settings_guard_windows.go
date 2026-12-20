@@ -1,0 +1,127 @@
+package serverui
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
+)
+
+// The draft's source version belongs to the window, not to the latest
+// status refresh. Include unknown JSON fields and distinguish a missing file.
+type settingsVersion [sha256.Size]byte
+type settingsFile struct {
+	cfg     settings
+	version settingsVersion
+}
+
+var errSettingsChanged = errors.New("未启动服务。请核对磁盘上的设置后重试。")
+
+func readSettingsFile(dir string, background bool) (settingsFile, error) {
+	var f settingsFile
+	raw, err := os.ReadFile(filepath.Join(dir, "manager.json"))
+	if !background && errors.Is(err, os.ErrNotExist) {
+		f.cfg.Port = "19763"
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	if err = json.Unmarshal(raw, &f.cfg); err != nil || f.cfg.Port == "" {
+		return settingsFile{}, errors.New("无法读取启动设置，请检查 manager.json 的格式和端口")
+	}
+	f.version = sha256.Sum256(raw)
+	return f, nil
+}
+
+func (v settingsVersion) check(dir string) error {
+	current, err := readSettingsFile(dir, false)
+	if err != nil || current.version != v {
+		return errSettingsChanged
+	}
+	return nil
+}
+
+// Serialize the launch and publication, including the interval before the
+// daemon creates its own lock. Windows releases this handle on process exit.
+func lockManager(dir string) (windows.Handle, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return 0, errors.New("无法创建数据目录，请检查写入权限")
+	}
+	name, err := windows.UTF16PtrFromString(filepath.Join(dir, ".manager.lock"))
+	if err != nil {
+		return 0, err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_ALWAYS, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, errors.New("无法锁定启动设置，请检查目录权限或等待其他管理窗口完成操作")
+	}
+	return handle, nil
+}
+
+func (cfg settings) encoded() []byte {
+	data, _ := json.Marshal(cfg)
+	return data
+}
+
+func (cfg settings) version() settingsVersion { return sha256.Sum256(cfg.encoded()) }
+
+// The caller holds lockManager throughout. Recheck after a potentially slow
+// startup too, so even settings edited outside this manager are detected.
+func (v settingsVersion) save(dir string, cfg settings) error {
+	tmp, err := os.CreateTemp(dir, ".manager-*")
+	if err != nil {
+		return err
+	}
+	path := tmp.Name()
+	defer os.Remove(path)
+	_, writeErr := tmp.Write(cfg.encoded())
+	if err = errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	if err = v.check(dir); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, "manager.json")
+	if v == (settingsVersion{}) {
+		// Move without replacement if a different process created the first file.
+		from, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return err
+		}
+		to, err := windows.UTF16PtrFromString(dst)
+		if err != nil {
+			return err
+		}
+		return windows.MoveFile(from, to)
+	}
+	return os.Rename(path, dst)
+}
+
+func (w *window) settingsConflict() bool {
+	return w.diskErr != nil || w.saved != w.disk.version
+}
+
+func (w *window) settingsConflictView(c *ui.Context) {
+	if w.diskErr != nil {
+		heading(c, "无法读取启动设置")
+		hint(c, "请检查 manager.json 的格式与权限，修复后点击「刷新」。原文件已保留。")
+		w.directory(c)
+		return
+	}
+	heading(c, "启动设置已变化")
+	hint(c, "其他窗口可能已保存或移除了启动设置。为避免覆盖，已暂停启动。")
+	hint(c, "重新载入会放弃本窗口未保存的连接、备份设置和网页管理密码。")
+	line(c, func() {
+		if w.pressed(c, "reloadSettings", "重新载入设置", true) {
+			w.resetSelection()
+			w.settings, w.saved = w.disk.cfg, w.disk.version
+			w.password = ""
+			w.notice = "已载入设置，请核对后再启动。"
+		}
+	})
+}

@@ -1,10 +1,10 @@
 package serverui
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"os"
 	"os/exec"
@@ -25,24 +25,9 @@ func load(dir string) (settings, error) {
 	return readSettings(dir, false)
 }
 
-// Only the interactive setup may supply defaults for an unconfigured folder.
 func readSettings(dir string, background bool) (settings, error) {
-	cfg := settings{Port: "19763"}
-	b, err := os.ReadFile(filepath.Join(dir, "manager.json"))
-	if !background && errors.Is(err, os.ErrNotExist) {
-		return cfg, nil
-	}
-	if err != nil {
-		return cfg, err
-	}
-	if background {
-		cfg = settings{}
-	}
-	err = json.Unmarshal(b, &cfg)
-	if background && err == nil && cfg.Port == "" {
-		return cfg, errors.New("启动设置缺少同步端口")
-	}
-	return cfg, err
+	f, err := readSettingsFile(dir, background)
+	return f.cfg, err
 }
 
 func (cfg settings) arguments(dir, password string) ([]string, error) {
@@ -74,11 +59,27 @@ func start(dir, exe string, cfg settings, password string) error {
 	return startApproved(dir, exe, cfg, password, nil)
 }
 func startApproved(dir, exe string, cfg settings, password string, approved *cloud.MigrationPreview) error {
+	f, err := readSettingsFile(dir, false)
+	if err != nil {
+		return err
+	}
+	return f.version.launch(dir, exe, cfg, password, approved, true)
+}
+
+func (v settingsVersion) launch(dir, exe string, cfg settings, password string, approved *cloud.MigrationPreview, save bool) error {
 	if err := outsideInstall(dir, exe); err != nil {
 		return err
 	}
 	args, err := cfg.arguments(dir, password)
 	if err != nil {
+		return err
+	}
+	guard, err := lockManager(dir)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(guard)
+	if err = v.check(dir); err != nil {
 		return err
 	}
 	if _, ok, err := cloud.CallLocalStatus(dir); ok || err != nil {
@@ -114,12 +115,13 @@ func startApproved(dir, exe string, cfg settings, password string, approved *clo
 			return errors.New("启动等待超时，请稍后刷新状态")
 		case <-tick.C:
 			if _, ok, e := cloud.CallLocalStatus(dir); ok && e == nil {
-				data, _ := json.Marshal(cfg)
-				dst := filepath.Join(dir, "manager.json")
-				tmp := dst + "." + cloud.ID()
-				defer os.Remove(tmp)
-				if os.WriteFile(tmp, data, 0600) != nil || os.Rename(tmp, dst) != nil {
-					return errors.New("已启动，但无法保存启动设置")
+				if save {
+					if err := v.save(dir, cfg); err != nil {
+						if errors.Is(err, errSettingsChanged) {
+							return errors.New("服务已启动，其他窗口的设置已保留。请停止服务后重新载入设置。")
+						}
+						return errors.New("已启动，但无法保存启动设置")
+					}
 				}
 				return nil
 			}
