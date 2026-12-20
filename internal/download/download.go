@@ -55,6 +55,22 @@ type Store struct {
 	Path string
 }
 
+const (
+	indexLoadSample = 8192
+	maxIndexReserve = 100000 // capacity hint only; larger indexes still load
+)
+
+// Use a decoded prefix to estimate the remaining rows, including the cost
+// of any discarded rows. Avoid multiplying a potentially huge file size.
+func indexReserveHint(size, offset int64) int {
+	if offset < indexLoadSample || size <= offset {
+		return 0
+	}
+	bytesPerItem := offset / indexLoadSample
+	remaining := 1 + (size-offset-1)/bytesPerItem
+	return indexLoadSample + int(min(remaining, maxIndexReserve-indexLoadSample))
+}
+
 // Load returns the songs the index lists; a missing index is no songs.
 func (s Store) Load() ([]Item, error) {
 	f, err := os.Open(s.Path)
@@ -74,14 +90,22 @@ func (s Store) Load() ([]Item, error) {
 	switch first {
 	case nil: // Older empty indexes may be JSON null.
 	case json.Delim('['):
-		// Estimate only the initial slice size. Never allocate an entire file
-		// or trust the length of a potentially corrupted index without a bound.
-		hint := 0
-		if stat, e := f.Stat(); e == nil {
-			hint = int(min(stat.Size()/320, 8192))
+		var size int64
+		if stat, e := f.Stat(); e == nil && stat.Size() > 0 {
+			size = stat.Size()
 		}
-		items = make([]Item, 0, hint)
+		items = make([]Item, 0, int(min(size/320, indexLoadSample)))
 		for d.More() {
+			// Reserve once, and only if another row follows the valid sample.
+			// An explicit allocation keeps the hint below the hard cap.
+			if len(items) == indexLoadSample && size > 0 {
+				if n := indexReserveHint(size, d.InputOffset()); n > cap(items) {
+					grown := make([]Item, len(items), n)
+					copy(grown, items)
+					items = grown
+				}
+				size = 0 // An invalid next row may leave len(items) unchanged.
+			}
 			items = append(items, Item{})
 			row := &items[len(items)-1]
 			if err := d.Decode(row); err != nil {
