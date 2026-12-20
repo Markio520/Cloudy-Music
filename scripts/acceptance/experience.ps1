@@ -25,7 +25,7 @@ $env:CLOUDY_MUSIC_SOURCE_CREDENTIALS=$null
 $env:CLOUDY_MCP_AUDIBLE='0'
 $env:GOWORK='off'
 Get-FileHash -LiteralPath $player,$env:CLOUDY_TEST_TUNNEL_SERVER | Select-Object Hash,Path | ConvertTo-Json | Set-Content "$dir/binaries.json"
-$tests=@('TestPackagedWelcomeImport','TestPackagedRestoreScope','TestPackagedLargeLibrary','TestTunnelCurrent','TestPlayerMemory')
+$tests=@('TestPackagedWelcomeImport','TestPackagedRestoreScope','TestPackagedRestoreConcurrent','TestPackagedLargeLibrary','TestTunnelCurrent','TestPlayerMemory')
 if($Continuous){$tests+='TestContinuousQueue'}
 foreach($test in $tests){
     $log="$dir/$test.log"

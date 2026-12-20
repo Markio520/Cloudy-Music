@@ -1,7 +1,14 @@
 package acceptance
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +18,15 @@ import (
 // Exercise the packaged settings controls rather than seeding any local
 // sync preferences. Only synthetic, loopback library data is used.
 func TestPackagedRestoreScope(t *testing.T) {
+	runPackagedRestore(t, false)
+}
+
+func TestPackagedRestoreConcurrent(t *testing.T) {
+	runPackagedRestore(t, true)
+}
+
+func runPackagedRestore(t *testing.T, concurrent bool) {
+	t.Helper()
 	exe := os.Getenv("CLOUDY_SCOPE_PLAYER")
 	if exe == "" {
 		t.Skip("set CLOUDY_SCOPE_PLAYER")
@@ -91,14 +107,41 @@ func TestPackagedRestoreScope(t *testing.T) {
 		}
 	}
 	verify()
-	pair := a.call("cloud_pair", map[string]any{"args": map[string]any{"invite": mustInvite(t, srv)}})
+	invite := mustInvite(t, srv)
+	var changeQueue atomic.Bool
+	if concurrent {
+		invite = restoreQueueRelay(t, peer, invite, &changeQueue)
+	}
+	pair := a.call("cloud_pair", map[string]any{"args": map[string]any{"invite": invite}})
 	if !stateTrue(pair.Extra, "pending_bind") {
 		t.Fatal("expected restore preview")
 	}
 	click("设置")
 	find("同步歌单", "同步歌单开关")
+	if concurrent {
+		find("恢复并同步队列", "恢复并同步队列开关")
+		find("恢复外观和歌词", "恢复外观和歌词开关")
+		changeQueue.Store(true)
+		find("确认绑定", "先备份并确认绑定")
+		a.cloudState("unconfirmed after concurrent edit", 15*time.Second, func(s map[string]any) bool {
+			return !changeQueue.Load() && stateTrue(s, "pending_bind") && !stateTrue(s, "busy") && len(extraStrings(s, "likes")) == 0
+		})
+		if h := a.call("hello", nil); h.State == nil || h.State.QueueCount != 0 {
+			t.Fatal("queue applied before reconfirmation")
+		}
+		find("恢复并同步队列", "恢复并同步队列开关")
+	}
 	find("确认绑定", "先备份并确认绑定")
 	check(1, 0)
+	if concurrent {
+		h := a.call("hello", nil)
+		if h.State == nil || h.State.QueueCount != 2 || h.State.Playing || len(serverChanges(t, peer)) != 2 {
+			t.Fatal("expected exactly two restored songs, idle and no new changes")
+		}
+		t.Log("concurrent queue change held for review, two songs restored after confirmation")
+		a.quit()
+		return
+	}
 	a.quit()
 	add("second")
 	a = bootPackagedApp(t, exe, profile)
@@ -119,4 +162,44 @@ func TestPackagedRestoreScope(t *testing.T) {
 		t.Fatal("repeated restore uploaded extra changes")
 	}
 	a.quit()
+}
+
+// Run the peer write synchronously before serving the profile read, after
+// the player already fetched the one-song queue. No timing assumptions.
+func restoreQueueRelay(t *testing.T, peer cloud.Device, invite string, change *atomic.Bool) string {
+	t.Helper()
+	songs := []cloud.Song{{Source: "demo", Key: "a", Title: "First", Duration: 90000}, {Source: "demo", Key: "b", Title: "Second", Duration: 90000}}
+	setQueue := func(n int, after int64) (int64, error) {
+		data, err := json.Marshal(cloud.QueueExtra{Songs: songs[:n]})
+		if err != nil {
+			return 0, err
+		}
+		out, _, err := peer.ExchangeExtras(t.Context(), cloud.ExtrasBatch{After: after, Items: []cloud.ExtraItem{{Kind: "queue", Payload: data}}})
+		return out.After, err
+	}
+	version, err := setQueue(1, 0)
+	if err != nil || version == 0 {
+		t.Fatal("cannot seed queue", err)
+	}
+	if _, err := peer.SaveProfile(t.Context(), cloud.Profile{Preferences: &cloud.Preferences{Motion: "off"}}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(peer.Base)
+	if err != nil || u.Hostname() != "127.0.0.1" {
+		t.Fatal("expected loopback server")
+	}
+	proxy := httputil.NewSingleHostReverseProxy(u)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/profile" && change.Swap(false) {
+			if next, err := setQueue(2, version); err != nil || next <= version {
+				t.Error("concurrent write failed", err)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		r.Host = u.Host
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return strings.Replace(invite, peer.Base, server.URL, 1)
 }
