@@ -344,7 +344,7 @@ func (a *app) setSourceEnabled(i int, on bool) {
 
 func (a *app) sourceDialog(c *ui.Context) {
 	s := &a.sources
-	if s.importing && (!a.settingsView.open || a.settingsView.tab != settingsAccount) {
+	if s.importing && !a.sourceImportActive() {
 		if s.packs.cancelPreview != nil {
 			s.packs.cancelPreview()
 		}

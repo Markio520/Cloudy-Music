@@ -22,6 +22,8 @@ type packSettings struct {
 	timer         *time.Timer
 	checks        map[string]*subscriptionCheck
 	cancelPreview context.CancelFunc
+	previewTab    settingsCategory
+	previewQuery  string
 }
 
 type packDialog struct {
@@ -137,6 +139,7 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.packs.cancelPreview = cancel
+	a.rememberSourceImport()
 	s.importing = true
 	s.saving = true
 	win, post := a.win, s.post
@@ -161,7 +164,7 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 			s.packs.cancelPreview = nil
 			s.importing = false
 			defer cancel()
-			if ctx.Err() != nil || cancelled || !a.settingsView.open || a.settingsView.tab != settingsAccount || (!local && expectedID == "" && !s.open) {
+			if ctx.Err() != nil || cancelled || !a.sourceImportActive() || (!local && expectedID == "" && !s.open) {
 				return
 			}
 			msg := ""
