@@ -1,10 +1,103 @@
 package player
 
 import (
+	"context"
+	"errors"
+	"io"
 	"math"
 	"os"
 	"testing"
 )
+
+func TestADTSRepeatedRewind(t *testing.T) {
+	b, err := os.ReadFile("testdata/sine.aac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := openMFStream(downloaded(b), 2000, "AAC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	spec := s.spec
+	var buf [512]float32
+	for i := 0; i < 8; i++ {
+		if i == 0 {
+			if n, err := s.Read(buf[:]); err != nil || n == 0 {
+				t.Fatal("first read", n, err)
+			}
+		}
+		if err := s.SetPosition(s.Len() / 2); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := s.Read(buf[:]); err != nil || n == 0 {
+			t.Fatal("middle", n, err)
+		}
+		old := s.reader
+		if err := s.SetPosition(0); err != nil {
+			t.Fatal("rewind", err)
+		}
+		if s.reader == old || s.pos != 0 || s.skip != 0 || s.spec != spec {
+			t.Fatal("rewind lost stream state")
+		}
+		frames, crossings, power := decodeTone(t, s)
+		hz := float64(crossings) * float64(s.SampleRate()) / (2 * float64(frames))
+		if frames < 80000 || frames > 95000 || math.Abs(hz-440) > 15 || power < 0.001 {
+			t.Fatalf("rewind %d decoded %d frames at %.2f Hz, power %v", i, frames, hz, power)
+		}
+		if n, err := s.Read(buf[:]); n != 0 || err != io.EOF {
+			t.Fatal("expected stable EOF", n, err)
+		}
+	}
+}
+
+func TestADTSRewindPreservesSharedDownload(t *testing.T) {
+	b, err := os.ReadFile("testdata/sine.aac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl := downloaded(b)
+	main, err := openStream(dl, 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer main.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	shared, err := openSharedContext(ctx, dl, 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Close()
+	view, _ := shared.source()
+	var block [512]float32
+	for range 3 {
+		if n, err := shared.Read(block[:]); err != nil || n != len(block) {
+			t.Fatal("probe", n, err)
+		}
+		if err := shared.SetPosition(0); err != nil {
+			t.Fatal(err)
+		}
+		if d, spec := shared.source(); d != view || d.parent != dl || spec != nil {
+			t.Fatal("rewind lost the background view")
+		}
+	}
+	cancel()
+	if err := shared.SetPosition(0); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled view reopened", err)
+	}
+	shared.Close()
+	shared.Close()
+	dl.mu.Lock()
+	users := dl.users
+	dl.mu.Unlock()
+	if users != 1 {
+		t.Fatal("incorrect download ownership", users)
+	}
+	if frames, _, _ := decodeTone(t, main); frames < 80000 {
+		t.Fatal("shared rewind interrupted main stream", frames)
+	}
+}
 
 // AAC in an M4A and bare (ADTS), and ALAC in an M4A, play through Media
 // Foundation: two seconds of a 440 Hz tone, at its rate, from the start

@@ -223,6 +223,7 @@ func (s *goStream) size() int64 {
 type mfStream struct {
 	dl       *download
 	reader   *comObject
+	adts     bool
 	rate     int
 	channels int
 	frames   int64
@@ -247,8 +248,8 @@ func mfContentType(format string) string {
 	return "audio/mp4"
 }
 
-// openMFStream opens dl, audio in format, with Media Foundation.
-func openMFStream(dl *download, durationMs int64, format string) (*mfStream, error) {
+// Each reader owns a separate IStream cursor. The caller owns the download.
+func openMFReader(dl *download, format string) (*mfStream, error) {
 	if err := mfReady(); err != nil {
 		return nil, err
 	}
@@ -275,7 +276,7 @@ func openMFStream(dl *download, durationMs int64, format string) (*mfStream, err
 	if failed(hr) || reader == nil {
 		return nil, fmt.Errorf("mf: no reader for it %#x", hr)
 	}
-	s := &mfStream{dl: dl, reader: reader, drop: dl.Close}
+	s := &mfStream{reader: reader}
 	if err := s.setFloat(); err != nil {
 		reader.release()
 		return nil, err
@@ -284,8 +285,17 @@ func openMFStream(dl *download, durationMs int64, format string) (*mfStream, err
 		reader.release()
 		return nil, errors.New("mf: no audio format")
 	}
+	return s, nil
+}
+
+func openMFStream(dl *download, durationMs int64, format string) (*mfStream, error) {
+	s, err := openMFReader(dl, format)
+	if err != nil {
+		return nil, err
+	}
+	s.dl, s.drop, s.adts = dl, dl.Close, format == "AAC"
 	var pv [24]byte
-	if !failed(reader.call(12, mfMediaSource, uintptr(unsafe.Pointer(&mfPDDuration)), uintptr(unsafe.Pointer(&pv)))) {
+	if !failed(s.reader.call(12, mfMediaSource, uintptr(unsafe.Pointer(&mfPDDuration)), uintptr(unsafe.Pointer(&pv)))) {
 		d := *(*uint64)(unsafe.Pointer(&pv[8]))
 		s.frames = int64(d) * int64(s.rate) / hundredNsPerSecond
 		procPropVariantClear.Call(uintptr(unsafe.Pointer(&pv)))
@@ -422,6 +432,28 @@ func (s *mfStream) Read(dst []float32) (int, error) {
 // SetPosition goes to frame: Media Foundation goes to the sample before it,
 // whose time says how much to drop.
 func (s *mfStream) SetPosition(frame int64) error {
+	// After a seek in bare ADTS, rewinding the same Media Foundation reader
+	// can hang indefinitely in its first ReadSample. Start at byte zero on
+	// a fresh cursor instead. Keep the existing download, ownership and
+	// spectrum (including the nil spectrum of a background decoder).
+	if s.adts && frame == 0 {
+		if err := s.dl.errContext(); err != nil {
+			return err
+		}
+		fresh, err := openMFReader(s.dl, "AAC")
+		if err != nil {
+			return err
+		}
+		if fresh.rate != s.rate || fresh.channels != s.channels {
+			fresh.reader.release()
+			return errors.New("mf: audio format changed on rewind")
+		}
+		old := s.reader
+		s.reader = fresh.reader
+		s.pos, s.skip, s.pend, s.ended = 0, 0, s.pend[:0], false
+		old.release()
+		return nil
+	}
 	var pv [24]byte
 	*(*uint16)(unsafe.Pointer(&pv[0])) = vtI8
 	*(*int64)(unsafe.Pointer(&pv[8])) = frame * hundredNsPerSecond / int64(max2(s.rate, 1))
