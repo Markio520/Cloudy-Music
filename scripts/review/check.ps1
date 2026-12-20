@@ -4,7 +4,8 @@ param(
     [ValidateSet('Inspect','Quick','Full','Upgrade','Desktop')]
     [string]$Mode = 'Inspect',
     [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
-    [string]$Mcp = (Join-Path $PSScriptRoot '..\..\..\Cloudy\mcp')
+    [string]$Mcp = (Join-Path $PSScriptRoot '..\..\..\Cloudy\mcp'),
+    [ValidateRange(1,8)][int]$ShardJobs = 8
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -80,7 +81,7 @@ if ($Mode -eq 'Inspect') {
     if ($LASTEXITCODE -ne 0 -or $packages.Count -eq 0) {throw 'Cannot enumerate packages'}
     $other = @($packages | Where-Object { $_ -ne 'github.com/Markio520/Cloudy-Music/internal/app' })
     Invoke-CloudyCheck go (@('test','-count=1','-timeout','20m') + $other)
-    Invoke-CloudyCheck go @('run','./scripts/testshard','-n','8')
+    Invoke-CloudyCheck go @('run','./scripts/testshard','-n','8','-j',"$ShardJobs")
 } elseif ($Mode -eq 'Upgrade') {
     $env:CLOUDY_UPGRADE_TEST='1'
     Invoke-CloudyCheck go @('test','./scripts/signedupdate','-count=1','-v','-timeout=15m')

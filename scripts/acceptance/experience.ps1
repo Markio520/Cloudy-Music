@@ -15,6 +15,7 @@ $dir=(New-Item -ItemType Directory -Path "$root/Tests/experience-$([guid]::NewGu
 pwsh -NoProfile -File "$PSScriptRoot/candidate.ps1" -InventoryOnly -Candidate $root -SevenZip $SevenZip *> "$dir/inventory.log"
 $player="$root/Player/Cloudy Music.exe"
 $env:CLOUDY_WELCOME_PLAYER=$player
+$env:CLOUDY_SCOPE_PLAYER=$player
 $env:CLOUDY_TEST_LIBRARY_PLAYER=$player
 $env:CLOUDY_TEST_MEMORY_PLAYER=$player
 $env:CLOUDY_TEST_CONTINUOUS_PLAYER=$player
@@ -24,7 +25,7 @@ $env:CLOUDY_MUSIC_SOURCE_CREDENTIALS=$null
 $env:CLOUDY_MCP_AUDIBLE='0'
 $env:GOWORK='off'
 Get-FileHash -LiteralPath $player,$env:CLOUDY_TEST_TUNNEL_SERVER | Select-Object Hash,Path | ConvertTo-Json | Set-Content "$dir/binaries.json"
-$tests=@('TestPackagedWelcomeImport','TestPackagedLargeLibrary','TestTunnelCurrent','TestPlayerMemory')
+$tests=@('TestPackagedWelcomeImport','TestPackagedRestoreScope','TestPackagedLargeLibrary','TestTunnelCurrent','TestPlayerMemory')
 if($Continuous){$tests+='TestContinuousQueue'}
 foreach($test in $tests){
     $log="$dir/$test.log"

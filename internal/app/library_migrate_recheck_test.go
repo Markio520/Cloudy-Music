@@ -173,10 +173,17 @@ func TestRound2FinalDuplicateCoverFieldsSafe(t *testing.T) {
 	t.Run("normal public cover can still be backed up unchanged", func(t *testing.T) {
 		raw := []byte(`{"id":114,"name":"public","sourceId":"demo","sourceKey":"4","al":{"name":"album","picUrl":"https://cdn.example/cover.jpg?w=300&h=300"},"futureField":{"x":1}}`)
 		db, path := round2DB(t)
+		// Build the actual current schema before adding the row. Changing
+		// only user_version would leave required import tables missing.
+		if _, err := migrateLibrary(db, path); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := db.Exec("INSERT INTO entries(seq,playlist,track_key,track) VALUES(1,?,'src:4:demo:4',?)", likedCollection, raw); err != nil {
 			t.Fatal(err)
 		}
-		cover2bSetVersion(t, db, librarySchemaVersion) // 当前版本：无脏数据时 migrate 是空操作
+		if v, err := libraryVersion(db); err != nil || v != librarySchemaVersion {
+			t.Fatal("expected current schema", v, err)
+		}
 		snap, err := backupLibrary(filepath.Dir(path))
 		if err != nil {
 			t.Fatalf("public cover backup failed: %v", err)
@@ -232,4 +239,12 @@ func TestRound2FinalDuplicateCoverFieldsSafe(t *testing.T) {
 			t.Fatalf("ordinary backup was published: %v", files)
 		}
 	})
+}
+
+func TestIncompleteCurrentBackupRejected(t *testing.T) {
+	db, path := round2DB(t)
+	cover2bSetVersion(t, db, librarySchemaVersion)
+	if _, err := backupLibrary(filepath.Dir(path)); err == nil {
+		t.Fatal("claimed current schema missing import columns passed backup validation")
+	}
 }

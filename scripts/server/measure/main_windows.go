@@ -101,8 +101,40 @@ type usage struct {
 	WS, Private uintptr
 }
 
-func measure(start time.Time) sample {
-	s := sample{AtUS: time.Since(start).Microseconds(), Stage: stages[phase.Load()]}
+// Reading the Go timer twice around delayed ticks can produce duplicate
+// timestamps on Windows. Measure actual sample starts independently of the
+// ticker. Never interpolate a missing point or advance a timestamp by hand.
+type sampleClock struct {
+	counter           *windows.LazyProc
+	frequency, origin int64
+}
+
+func readCounter(proc *windows.LazyProc) int64 {
+	var v int64
+	ok, _, e := proc.Call(uintptr(unsafe.Pointer(&v)))
+	if ok == 0 {
+		panic(e)
+	}
+	return v
+}
+
+func newSampleClock() sampleClock {
+	kernel := windows.NewLazySystemDLL("kernel32.dll")
+	counter := kernel.NewProc("QueryPerformanceCounter")
+	frequency := readCounter(kernel.NewProc("QueryPerformanceFrequency"))
+	if frequency <= 0 {
+		panic("invalid performance counter frequency")
+	}
+	return sampleClock{counter, frequency, readCounter(counter)}
+}
+
+func (c sampleClock) elapsedUS() int64 {
+	ticks := readCounter(c.counter) - c.origin
+	return ticks/c.frequency*1_000_000 + ticks%c.frequency*1_000_000/c.frequency
+}
+
+func measure(clock sampleClock) sample {
+	s := sample{AtUS: clock.elapsedUS(), Stage: stages[phase.Load()]}
 	var list struct {
 		Assigned, Count uint32
 		PID             [128]uintptr
@@ -151,6 +183,7 @@ func record(done chan struct{}, r *report) {
 	const interval = 10 * time.Millisecond
 	r.IntervalUS = interval.Microseconds()
 	r.Peaks = map[string]*peak{}
+	clock := newSampleClock()
 	start := time.Now()
 	last := start
 	ticker := time.NewTicker(interval)
@@ -158,12 +191,12 @@ func record(done chan struct{}, r *report) {
 	for {
 		select {
 		case <-done:
-			r.ElapsedUS = time.Since(start).Microseconds()
+			r.ElapsedUS = clock.elapsedUS()
 			return
 		case tick := <-ticker.C:
 			r.SkippedTicks += max(0, int64((tick.Sub(last)+interval/2)/interval)-1)
 			last = tick
-			s := measure(start)
+			s := measure(clock)
 			var prev int64
 			if n := len(r.Trace); n > 0 {
 				prev = r.Trace[n-1].AtUS
