@@ -93,6 +93,10 @@ func describePair(log io.Writer, old, next release) {
 // The vendor uninstaller is the only extra file generated in this fresh
 // destination. Reject obsolete payloads and reparse points before launch.
 func checkInstalled(root string, files manifest) {
+	checkPackageTree(root, files, true)
+}
+
+func checkPackageTree(root string, files manifest, installed bool) {
 	must(filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -107,23 +111,57 @@ func checkInstalled(root string, files manifest) {
 		if err != nil {
 			return err
 		}
-		if !d.Type().IsRegular() || name != "Uninstall.exe" && files[`Player\`+name] == "" {
-			return fmt.Errorf("unexpected installed file: %s", name)
+		allowed := files[`Player\`+name] != "" || installed && name == "Uninstall.exe"
+		if !d.Type().IsRegular() || !allowed {
+			return fmt.Errorf("unexpected package file: %s", name)
 		}
 		return nil
 	}))
 	checkTree(root, files)
+	if !installed {
+		return
+	}
 	uninstaller, err := os.Lstat(filepath.Join(root, "Uninstall.exe"))
 	must(err)
 	require(uninstaller.Mode().IsRegular(), "missing regular uninstaller")
 }
 
+// Reuse the same assertions before and after the asynchronous uninstaller.
+// Portable copies are independent of the installation and have no uninstaller.
+type retainedState struct {
+	serverDir string
+	portables map[string]manifest
+	markers   []func()
+}
+
+func (r retainedState) check() {
+	require(absent(r.serverDir), "unexpected server data")
+	for _, check := range r.markers {
+		check()
+	}
+	for root, files := range r.portables {
+		checkPackageTree(root, files, false)
+	}
+}
+
+const upgradedMarker = "升级后 用户数据.txt"
+
+func seedUpgradeData(dir string) func() {
+	return seedMarkers(dir, map[string]string{upgradedMarker: "Created after verifying the upgraded player"})
+}
+
 // Synthetic markers only. No credentials or real library data are copied.
 func seedUserData(dir string) func() {
-	markers := map[string]string{
+	return seedMarkers(dir, map[string]string{
 		"settings.json": `{"volume":0,"motion":"off","testOnly":"sandbox"}`,
 		"用户数据 样本.txt":   "Guest-only preservation marker",
-	}
+	})
+}
+
+func seedMarkers(dir string, markers map[string]string) func() {
+	info, err := os.Lstat(dir)
+	must(err)
+	require(info.IsDir(), "expected a synthetic guest data directory")
 	for name, text := range markers {
 		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		must(err)

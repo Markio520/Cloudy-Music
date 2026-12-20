@@ -302,6 +302,7 @@ func exercise(log io.Writer) {
 	must(os.Mkdir(unpack, 0700))
 	portableCheck(inputs, unpack, files)
 	checkTree(unpack, files)
+	retained := retainedState{serverDir: serverData, portables: map[string]manifest{unpack: files}}
 	previous := filepath.Join(inputs, previousFolder)
 	upgrade := !absent(previous)
 	require(upgrade == !absent(filepath.Join(inputs, revisionFile)), "incomplete upgrade staging")
@@ -316,6 +317,7 @@ func exercise(log io.Writer) {
 		old := inspectRelease(previous, oldTree, firstFiles)
 		next := inspectRelease(inputs, unpack, files)
 		describePair(log, old, next)
+		retained.portables[oldTree] = firstFiles
 		firstVersion, targetVersion = old.displayVersion(), next.displayVersion()
 	}
 	launch(unpack, filepath.Join(work, "p"))
@@ -339,24 +341,25 @@ func exercise(log io.Writer) {
 	launch(install, filepath.Join(work, "i"))
 	fmt.Fprintln(log, "PASS silent install, expected HKCU entry, player-only Start shortcut, muted launch, no Server")
 	must(os.Mkdir(userData, 0700))
-	unchanged := seedUserData(userData)
+	retained.markers = append(retained.markers, seedUserData(userData))
 	if upgrade {
 		// Recheck the old tree after its first run and immediately before
 		// overwriting. Keep the existing same-build reinstall exercise too.
 		verify(firstFiles, firstVersion)
-		unchanged()
+		retained.check()
 		fmt.Fprintln(log, "PASS previous installation matched previous manifest before upgrade")
 		runNSIS(filepath.Join(inputs, setup), install)
 		verify(files, targetVersion)
-		unchanged()
+		retained.check()
 		launch(install, filepath.Join(work, "u"))
-		unchanged()
+		retained.markers = append(retained.markers, seedUpgradeData(userData))
+		retained.check()
 		fmt.Fprintln(log, "PASS upgrade matched target manifest, registration and muted launch; synthetic data retained")
 	}
 	runNSIS(filepath.Join(inputs, setup), install)
 	verify(files, targetVersion)
-	unchanged()
-	fmt.Fprintln(log, "PASS same-build reinstall preserved synthetic settings")
+	retained.check()
+	fmt.Fprintf(log, "PASS before uninstall: same-build reinstall retained %d marker sets and %d portable trees; no Server data\n", len(retained.markers), len(retained.portables))
 	uninstaller := filepath.Join(install, "Uninstall.exe")
 	st, e := os.Lstat(uninstaller)
 	must(e)
@@ -368,10 +371,9 @@ func exercise(log io.Writer) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	require(absent(install) && !entry() && absent(shortcut), "uninstall did not finish")
-	unchanged()
 	inspectGuest("", "")
-	checkTree(unpack, files)
-	fmt.Fprintln(log, "PASS uninstall removed install tree, registration and shortcut; synthetic settings, user marker and portable files retained")
+	retained.check()
+	fmt.Fprintf(log, "PASS uninstall removed install tree, registration and shortcut; %d marker sets and %d portable trees retained; no Server data\n", len(retained.markers), len(retained.portables))
 }
 
 func main() {
