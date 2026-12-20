@@ -335,6 +335,10 @@ func (a *app) setSourceEnabled(i int, on bool) {
 	if on && !hasEnabledSource(s.config) {
 		cfg.Enabled = true
 	}
+	if on && cfg.Sources[i].Type == "lx" {
+		a.saveSourceChange(cfg, "", i)
+		return
+	}
 	a.saveSources(cfg)
 }
 

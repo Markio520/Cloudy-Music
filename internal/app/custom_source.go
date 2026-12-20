@@ -160,6 +160,12 @@ func writeSources(path string, cfg customsource.Config) error {
 }
 
 func (a *app) saveSourceConfig(cfg customsource.Config, notice string) {
+	a.saveSourceChange(cfg, notice, -1)
+}
+
+// Only an explicit toggle may initialize a newly enabled script. Importing,
+// moving, disabling and editing unrelated sources never evaluate scripts.
+func (a *app) saveSourceChange(cfg customsource.Config, notice string, enabling int) {
 	s := &a.sources
 	if s.saving || s.invalid || s.loading {
 		return
@@ -173,6 +179,19 @@ func (a *app) saveSourceConfig(cfg customsource.Config, notice string) {
 	s.saving = true
 	path, post := s.path, s.post
 	go func() {
+		if enabling >= 0 && cfg.Sources[enabling].Type == "lx" {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			err := customsource.CheckSource(ctx, cfg.Sources[enabling], 8000)
+			cancel()
+			if err != nil {
+				post(func() {
+					s.saving = false
+					s.status = map[int]string{enabling: "脚本初始化失败"}
+					a.say("sources", "脚本初始化失败，仍保持停用。请确认脚本支持搜索和播放")
+				})
+				return
+			}
+		}
 		err := writeSources(path, cfg)
 		post(func() {
 			s.saving = false

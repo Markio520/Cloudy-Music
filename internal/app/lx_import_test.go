@@ -225,3 +225,45 @@ func TestLXImportReview(t *testing.T) {
 		t.Fatal("script not removed")
 	}
 }
+
+func TestLXRejectWebPage(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "login required")
+	}))
+	defer srv.Close()
+	if _, err := fetchLXImport(t.Context(), srv.URL, srv.Client().Transport); err == nil {
+		t.Error("accepted HTML response")
+	}
+	for _, body := range []string{"<html>login</html>", "\ufeff  <!DoCtYpE html>", "// @name fake\n<body>failed", "/* name */ <html>error"} {
+		if _, err := readLXImport(strings.NewReader(body)); err == nil {
+			t.Errorf("accepted markup: %q", body)
+		}
+	}
+	if _, err := readLXImport(strings.NewReader("const example = '<html>';")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLXEnableRequiresInitialization(t *testing.T) {
+	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		t.Skip("requires LX host")
+	}
+	for _, script := range []string{"throw Error('sensitive')", "const x=1;"} {
+		a, _, posts := sourceTester(t, "", 880, 610)
+		s := &a.sources
+		s.config.Sources = []customsource.SourceConfig{{Type: "lx", Name: "Test", Script: script, Endpoint: "https://music.example"}}
+		if err := writeSources(s.path, s.config); err != nil {
+			t.Fatal(err)
+		}
+		a.setSourceEnabled(0, true)
+		wait(t, posts, "failed script activation")()
+		disk, err := readSources(s.path)
+		if err != nil || len(disk.Sources) != 1 || disk.Sources[0].Enabled || s.config.Sources[0].Enabled || a.pl.CustomSources.Load() != nil || s.saving {
+			t.Error("invalid script published or saved")
+		}
+		if !strings.Contains(s.status[0], "初始化失败") || strings.Contains(s.status[0], "sensitive") {
+			t.Errorf("bad status %q", s.status[0])
+		}
+	}
+}

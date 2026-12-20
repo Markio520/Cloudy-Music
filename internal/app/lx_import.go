@@ -52,6 +52,7 @@ func readLXImport(r io.Reader) (*lxImport, error) {
 	if err != nil || len(b) > lxScriptBytes || !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 || len(bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf}))) == 0 {
 		return nil, errors.New("请选择不超过 256 KiB 的 UTF-8 脚本")
 	}
+	webPage := errors.New("收到网页内容，请使用 JavaScript 脚本文件或直链")
 	spec := customsource.SourceConfig{Type: "lx", Script: string(b)}
 	block := false
 	for line := range strings.SplitSeq(strings.TrimPrefix(spec.Script, "\uFEFF"), "\n") {
@@ -61,6 +62,8 @@ func readLXImport(r io.Reader) (*lxImport, error) {
 		}
 		if !block {
 			switch {
+			case strings.HasPrefix(line, "<"):
+				return nil, webPage
 			case strings.HasPrefix(line, "//"):
 				line = line[2:]
 			case strings.HasPrefix(line, "/*"):
@@ -75,6 +78,9 @@ func readLXImport(r io.Reader) (*lxImport, error) {
 			if head, tail, closed := strings.Cut(line, "*/"); closed {
 				line = head
 				block = false
+				if strings.HasPrefix(strings.TrimSpace(tail), "<") {
+					return nil, webPage
+				}
 				stop = strings.TrimSpace(tail) != ""
 			}
 		}
@@ -125,6 +131,11 @@ func fetchLXImport(ctx context.Context, address string, transport http.RoundTrip
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("下载失败，请使用不跳转的 HTTPS 直链")
+	}
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "text/html", "application/xhtml+xml":
+		return nil, errors.New("链接返回了网页，请使用 JavaScript 脚本直链")
 	}
 	return readLXImport(resp.Body)
 }
