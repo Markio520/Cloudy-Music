@@ -162,7 +162,7 @@ func TestPackagedCatalogNatural(t *testing.T) {
 			}
 			if end := st.LastEnded; end != nil && end.ID == id {
 				if first == 0 || end.Source != src || !row.matches(*end) || pos < row.DurationMS*7/10 {
-					t.Fatalf("invalid completion at %d, position=%d first=%v command=%v polls=%d max_gap=%v", i+1, pos, first, command, polls, maxGap)
+					t.Fatalf("invalid completion at %d, position=%d first=%v command=%v polls=%d max_gap=%v max_rpc=%v max_wait=%v source_match=%t metadata_match=%t", i+1, pos, first, command, polls, maxGap, maxRPC, maxWait, end.Source == src, row.matches(*end))
 				}
 				seen[id] = true
 				times = append(times, first)
@@ -181,7 +181,7 @@ func TestPackagedCatalogNatural(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if !seen[id] {
-			t.Fatalf("no natural end for row %d elapsed=%v command=%v polls=%d max_gap=%v first=%v position=%d", i+1, time.Since(start), command, polls, max(maxGap, time.Since(last)), first, pos)
+			t.Fatalf("no natural end for row %d elapsed=%v command=%v polls=%d max_gap=%v max_rpc=%v max_wait=%v first=%v position=%d playing=%t ready=%t current_match=%t prior_end=%t", i+1, time.Since(start), command, polls, max(maxGap, time.Since(last)), maxRPC, max(maxWait, time.Since(last)), first, pos, st.Playing, st.Ready, st.Track != nil && st.Track.ID == id, st.LastEnded != nil)
 		}
 	}
 	slices.Sort(times)
