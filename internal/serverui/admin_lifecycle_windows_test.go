@@ -1,8 +1,10 @@
 package serverui
 
 import (
+	"encoding/json"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +15,58 @@ import (
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestAdminSnapshotInterrupted(t *testing.T) {
+	for _, mode := range []string{"stopped", "users-failed", "partial-status"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "control.json")
+			status := cloud.LocalStatus{Library: "reviewed", AdminAddr: webAddr}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/control/status":
+					if mode == "stopped" {
+						if err := os.Remove(path); err != nil {
+							t.Error(err)
+						}
+					}
+					if mode == "partial-status" {
+						_, _ = w.Write([]byte(`{"admin_addr":"127.0.0.1:19764","library":"reviewed","backups":"bad"}`))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(status)
+				case "/control/users":
+					http.Error(w, "offline", http.StatusServiceUnavailable)
+				default:
+					t.Error("unexpected control request")
+				}
+			}))
+			defer srv.Close()
+			data, err := json.Marshal(map[string]string{"addr": srv.Listener.Addr().String(), "token": "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			w := &window{state: state{online: true, status: status}}
+			opened := false
+			apply, err := w.adminPageTask(func(string) error { opened = true; return nil })()
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, refreshErr := snapshot(dir, "synthetic")
+			w.updateState(current)
+			apply()
+			if opened || w.notice == "" || w.status.AdminAddr != "" {
+				t.Fatal("incomplete status exposed stale web administration")
+			}
+			if mode == "stopped" && w.online || mode != "stopped" && refreshErr == nil {
+				t.Fatal("lost control failure or reported stopped service online")
+			}
+		})
+	}
+}
 
 func adminFrame(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()

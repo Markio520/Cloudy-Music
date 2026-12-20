@@ -133,13 +133,26 @@ func snapshot(dir, exe string) (s state, e error) {
 		return s, e
 	}
 	s.status, s.online, e = cloud.CallLocalStatus(dir)
-	if e == nil && !s.online {
-		s.migration, s.migrationErr = cloud.PreviewMigration(dir)
-	}
-	if e != nil || !s.online {
+	if e != nil {
+		// A failed JSON decode may still have populated the management URL.
+		s.status = cloud.LocalStatus{}
 		return s, e
 	}
-	s.users, _, e = cloud.LocalUsers(dir)
+	if !s.online {
+		s.migration, s.migrationErr = cloud.PreviewMigration(dir)
+		return s, nil
+	}
+	// The control service can disappear after status but before users.
+	// Never let a partially refreshed snapshot authorize opening a browser.
+	s.users, s.online, e = cloud.LocalUsers(dir)
+	if !s.online || e != nil {
+		s.status.AdminAddr = ""
+		s.users = nil
+	}
+	if !s.online {
+		s.status = cloud.LocalStatus{}
+		s.migration, s.migrationErr = cloud.PreviewMigration(dir)
+	}
 	return s, e
 }
 
