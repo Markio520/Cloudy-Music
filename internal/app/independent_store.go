@@ -21,9 +21,12 @@ const (
 	recentCollection int64 = -2
 )
 
-const librarySchema = `
+// Restore already runs inside its own transaction and needs the plain schema.
+const librarySchema = libraryPragmas + libraryTables
+const libraryPragmas = `
 PRAGMA foreign_keys=ON;
-PRAGMA busy_timeout=1500;
+PRAGMA busy_timeout=1500;`
+const libraryTables = `
 CREATE TABLE IF NOT EXISTS playlists (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL
@@ -441,6 +444,33 @@ func mergeRelinkTrack(existing, target model.Track) model.Track {
 	return merged
 }
 
+// SQLite ignores foreign_keys changes inside a transaction. Pin one
+// connection, configure it first, then commit all tables, indexes and
+// built-in playlists together. Version migration owns a separate transaction.
+func initializeLibrarySchema(db *sql.DB) error {
+	if _, err := libraryVersion(db); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, libraryPragmas); err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(libraryTables); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // A single writer reads and commits in gesture order, never blocking a
 // frame on SQLite. Sync network exchanges run off the writer loop so slow
 // networks never stall local writes; the final merge preserves edits made
@@ -451,10 +481,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 	if err == nil {
 		defer db.Close()
 		db.SetMaxOpenConns(1)
-		if _, err = libraryVersion(db); err == nil {
-			_, err = db.Exec(librarySchema)
-		}
-		if err == nil {
+		if err = initializeLibrarySchema(db); err == nil {
 			_, err = migrateLibrary(db, path)
 		}
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -17,11 +18,25 @@ func openTestLibrary(t *testing.T, path string) (*app, func()) {
 	t.Cleanup(func() { independent = old })
 	a := newTestApp()
 	replies := make(chan func(), 64)
+	started := time.Now()
 	a.startLibrary(path, func(deliver func()) { replies <- deliver })
-	t.Cleanup(a.flushLibrary)
+	t.Cleanup(func() {
+		start := time.Now()
+		a.flushLibrary()
+		if t.Failed() {
+			t.Logf("SQLite worker shutdown=%v pending replies=%d", time.Since(start), len(replies))
+		}
+	})
+	step := 0
 	return a, func() {
 		t.Helper()
-		wait(t, replies, "SQLite change")()
+		step++
+		select {
+		case fn := <-replies:
+			fn()
+		case <-time.After(time.Second):
+			t.Fatalf("SQLite callback %d timed out after 1s (first is load, worker age=%v, commands=%d, replies=%d)", step, time.Since(started), len(a.library.commands), len(replies))
+		}
 	}
 }
 
