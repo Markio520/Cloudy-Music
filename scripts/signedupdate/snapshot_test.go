@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 )
 
 func TestSigningEnvironment(t *testing.T) {
@@ -60,6 +63,7 @@ func TestReleaseSnapshot(t *testing.T) {
 	for _, name := range strings.Fields(runtimeResources + " icon-dev.png") {
 		write("resources/"+name, name)
 	}
+	write("resources/licenses/credits.md", "fixture credits")
 	write("resources/private.db", "excluded even if tracked")
 	git("add", "--", ".")
 	git("commit", "-qm", "fixture")
@@ -70,6 +74,8 @@ func TestReleaseSnapshot(t *testing.T) {
 	write("internal/app/source.go", "dirty")
 	write("resources/icon.png", "dirty")
 	write("go.mod", "dirty")
+	write("LICENSE", "dirty")
+	write("resources/licenses/credits.md", "dirty")
 	write("docs/windows-server.txt", "dirty")
 	write("mygo.json", "dirty")
 	t.Setenv("GOWORK", filepath.Join(repo, "missing.work"))
@@ -101,6 +107,14 @@ func TestReleaseSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("resources/windows-amd64/Server/README.txt", "committed server")
+	server := filepath.Join(stage, "resources", "windows-amd64", "Server")
+	license, err := os.ReadFile(filepath.Join(server, "LICENSE"))
+	if err != nil || !bytes.HasPrefix(license, []byte("fixture license")) || !bytes.HasSuffix(license, []byte("fixture credits")) {
+		t.Fatal("server attribution did not come from the committed snapshot", err)
+	}
+	if err := serverbundle.Verify(server); err != nil {
+		t.Fatal(err)
+	}
 	write("scripts/signedupdate/resources.txt", runtimeResources+"\nprivate.db\n")
 	git("add", "scripts/signedupdate/resources.txt")
 	git("commit", "-qm", "resource list changed")

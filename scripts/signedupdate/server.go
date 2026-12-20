@@ -8,11 +8,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Markio520/Cloudy-Music/internal/buildproof"
 )
 
 // stageServer builds from the same archive into a new directory in the staging
 // tree. Never copy a local server installation, configuration or signing key.
 func stageServer(stage string) error {
+	license, err := buildproof.ServerLicense(stage)
+	if err != nil {
+		return err
+	}
+	readme, err := os.ReadFile(filepath.Join(stage, "docs", "windows-server.txt"))
+	if err != nil {
+		return err
+	}
 	root := filepath.Join(stage, "resources", "windows-amd64")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
@@ -34,14 +44,11 @@ func stageServer(stage string) error {
 			return err
 		}
 	}
-	for _, file := range []struct{ src, dst string }{{"LICENSE", "LICENSE"}, {"docs/windows-server.txt", "README.txt"}} {
-		data, err := os.ReadFile(filepath.Join(stage, file.src))
-		if err != nil {
-			return err
-		}
-		if err = os.WriteFile(filepath.Join(dir, file.dst), data, 0600); err != nil {
-			return err
-		}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), license, 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.txt"), readme, 0600); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
