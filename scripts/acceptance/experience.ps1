@@ -19,13 +19,14 @@ $env:CLOUDY_SCOPE_PLAYER=$player
 $env:CLOUDY_TEST_LIBRARY_PLAYER=$player
 $env:CLOUDY_TEST_MEMORY_PLAYER=$player
 $env:CLOUDY_TEST_CONTINUOUS_PLAYER=$player
+$env:CLOUDY_TEST_AAC_PLAYER=$player
 $env:CLOUDY_TEST_TUNNEL_SERVER="$root/Server/cloudyd.exe"
 $env:CLOUDY_WELCOME_SHOTS=(New-Item -ItemType Directory -Path "$dir/screens").FullName
 $env:CLOUDY_MUSIC_SOURCE_CREDENTIALS=$null
 $env:CLOUDY_MCP_AUDIBLE='0'
 $env:GOWORK='off'
 Get-FileHash -LiteralPath $player,$env:CLOUDY_TEST_TUNNEL_SERVER | Select-Object Hash,Path | ConvertTo-Json | Set-Content "$dir/binaries.json"
-$tests=@('TestPackagedWelcomeImport','TestPackagedRestoreScope','TestPackagedRestoreConcurrent','TestPackagedLargeLibrary','TestTunnelCurrent','TestPlayerMemory')
+$tests=@('TestPackagedWelcomeImport','TestPackagedRestoreScope','TestPackagedRestoreConcurrent','TestPackagedADTSRewind','TestPackagedLargeLibrary','TestTunnelCurrent','TestPlayerMemory')
 if($Continuous){$tests+='TestContinuousQueue'}
 foreach($test in $tests){
     $log="$dir/$test.log"
