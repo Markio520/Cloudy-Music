@@ -29,8 +29,19 @@ func TestPackagedLargeLibrary(t *testing.T) {
 	check(os.Mkdir(dir, 0700))
 	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "player", "testdata", "seek.flac"))
 	check(err)
-	expected := map[string]bool{}
-	for album := 0; album < 20; album++ {
+	// Both sizes exercise the same cold, warm, disconnected and live paths.
+	// Each album stays below the NTFS hard-link limit.
+	albums := 20
+	switch os.Getenv("CLOUDY_TEST_LIBRARY_PATHS") {
+	case "", "5000":
+	case "100000":
+		albums = 400
+	default:
+		t.Fatal("CLOUDY_TEST_LIBRARY_PATHS must be 5000 or 100000")
+	}
+	t.Logf("synthetic library: %d paths, %d albums, 250 names per copy", albums*250, albums)
+	expected := make(map[string]bool, albums*250)
+	for album := range albums {
 		folder := filepath.Join(dir, fmt.Sprintf("Test 专辑 %02d", album))
 		check(os.Mkdir(folder, 0700))
 		first := filepath.Join(folder, "000.flac")
