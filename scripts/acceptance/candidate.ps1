@@ -61,15 +61,33 @@ foreach($file in $files){
 }
 "NSIS, portable and standalone contents agree"
 if($InventoryOnly){return}
+# go test returns success for missing or skipped test names. Require a
+# top-level PASS for every case on each extracted copy independently.
+function Invoke-CandidateTests([string[]]$Packages, [string[]]$Cases, [string]$Timeout) {
+    $pattern = '^Test(' + ($Cases -join '|') + ')$'
+    $passed = @{}
+    go test @Packages -run $pattern -count=1 -v "-timeout=$Timeout" | ForEach-Object {
+        if ($_ -match '^--- PASS: Test([A-Za-z0-9_]+) ') { $passed[$Matches[1]] = $true }
+        $_
+    }
+    if ($LASTEXITCODE) { throw "Candidate tests failed in $Packages" }
+    foreach ($case in $Cases) {
+        if (!$passed[$case]) { throw "Test$case missing or skipped in $Packages" }
+    }
+}
 $env:CLOUDY_TEST_BUNDLED_SERVER="$work/便携/Server"
-go test ./internal/app -run '^TestInstalledServerExport$' -count=1 -v -timeout 2m
+Invoke-CandidateTests @('./internal/app') @('InstalledServerExport') '2m'
 $env:CLOUDYD_EXE="$work/独立服务/cloudyd.exe"
 $env:CLOUDY_SERVER_TEST_DAEMON=$env:CLOUDYD_EXE
 $env:CLOUDY_MUSIC_TEST_SERVER=$env:CLOUDYD_EXE
 $env:CLOUDY_MUSIC_TEST_EXE="$work/便携/Cloudy Music.exe"
 $env:CLOUDY_TEST_LX_PLAYER=$env:CLOUDY_MUSIC_TEST_EXE
-go test ./scripts/acceptance ./cmd/cloudyd ./internal/serverui -run '^Test(CloudydBackupRestoreAndOldProtocol|Packaged|PackagedAccounts|PackagedLX|PackagedFourProfiles|HeadlessBinary|ManagerLifecycle|AdminBinary)$' -count=1 -v -timeout 4m
+Invoke-CandidateTests @('./scripts/acceptance','./cmd/cloudyd','./internal/serverui') @(
+    'CloudydBackupRestoreAndOldProtocol','Packaged','PackagedAccounts','PackagedLX',
+    'PackagedFourProfiles','HeadlessBinary','ManagerLifecycle','ConfirmedDaemonMigration','AdminBinary'
+) '4m'
+Invoke-CandidateTests @('./internal/privatecloud') @('DistributionAndSyncMemory') '2m'
 $env:CLOUDY_MUSIC_TEST_EXE="$work/安装内容/Cloudy Music.exe"
-go test ./scripts/acceptance -run '^TestPackaged$' -count=1 -v -timeout 3m
+Invoke-CandidateTests @('./scripts/acceptance') @('Packaged') '3m'
 New-Item -ItemType Directory -Force -Path "$root/Performance" | Out-Null
 go run ./scripts/server/measure -bin "$work/独立服务" -out "$root/Performance/server.json"
