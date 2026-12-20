@@ -658,6 +658,7 @@ func restoredScope(tx *sql.Tx) (*replica, error) {
 		a, b := current.scope(), saved.scope()
 		choice = selectedScope(a.allows(true) && b.allows(true), a.allows(false) && b.allows(false))
 	}
+	saved.Reconfirm = saved.Reconfirm || current == nil || current.Reconfirm || saved.Library == "" || current.Library == ""
 	if err := saved.selectScope(&choice); err != nil {
 		return nil, err
 	}

@@ -55,6 +55,8 @@ type scopeState struct {
 	Likes, Playlists categoryCursor
 }
 
+func (r *replica) needsAudit() bool { return r.State < replicaStateVersion || r.NeedsAudit }
+
 func (r *replica) scope() libraryScope {
 	if r.Scope == nil {
 		return scopeBoth
@@ -85,6 +87,7 @@ func (r *replica) selectScope(choice *libraryScope) error {
 		return nil
 	}
 	if r.Scope == nil {
+		r.NeedsAudit = r.needsAudit()
 		c := categoryCursor{r.Revision, r.OrderRevision}
 		r.Scope = &scopeState{Likes: c, Playlists: c}
 		r.State = scopedReplicaVersion
@@ -112,7 +115,18 @@ func (r *replica) startCursor() categoryCursor {
 		return categoryCursor{min(a.Changes, b.Changes), min(a.Orders, b.Orders)}
 	}
 }
-func (r *replica) advanceScope(c categoryCursor) {
+func (r *replica) advanceScope(c categoryCursor, ordersSupported bool) {
+	if !ordersSupported && r.Scope != nil {
+		// A legacy server can acknowledge main changes but cannot confirm order.
+		if r.scope().allows(true) {
+			r.Scope.Likes.Changes = c.Changes
+		}
+		if r.scope().allows(false) {
+			r.Scope.Playlists.Changes = c.Changes
+		}
+		r.Revision = max(r.Scope.Likes.Changes, r.Scope.Playlists.Changes)
+		return
+	}
 	if r.Scope == nil || r.scope() == scopeBoth {
 		// Once both categories have caught up the v2 representation is exact.
 		r.State, r.Scope = replicaStateVersion, nil
@@ -159,10 +173,14 @@ func (r *replica) holdPaused() func() {
 	}
 }
 func readLibraryScope(db *sql.DB) (string, libraryScope) {
+	lib, scope, _ := readScopeState(db)
+	return lib, scope
+}
+func readScopeState(db *sql.DB) (string, libraryScope, bool) {
 	var raw []byte
 	var r replica
 	if db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw) != nil || json.Unmarshal(raw, &r) != nil || r.checkScope() != nil {
-		return "", scopeBoth
+		return "", scopeBoth, true
 	}
-	return r.Library, r.scope()
+	return r.Library, r.scope(), r.Reconfirm
 }

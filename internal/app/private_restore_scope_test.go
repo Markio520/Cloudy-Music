@@ -52,6 +52,23 @@ func TestLocalRestoreScopeIntersection(t *testing.T) {
 			if got.Library != lib || got.scope() != tc.want || got.cursor(true) != saved.cursor(true) || got.cursor(false) != saved.cursor(false) {
 				t.Fatalf("scope %d want %d, cursors %+v %+v", got.scope(), tc.want, got.cursor(true), got.cursor(false))
 			}
+			if got.Reconfirm != (tc.current == 0) {
+				t.Fatal("incorrect re-confirmation policy")
+			}
+			if tc.current == 0 {
+				_, _, pending := readScopeState(db)
+				if !pending {
+					t.Fatal("reconnect possible without confirmation")
+				}
+				if _, err := prepareSyncPlan(db, cloud.Device{Library: lib}, false, 0); err == nil {
+					t.Fatal("automatically resumed after recovery")
+				}
+				_, err = restoreLocalBackupOnDB(db, filepath.Dir(path), snap, "")
+				repairCheck(t, err)
+				if !round2State(t, db).Reconfirm {
+					t.Fatal("second restore bypassed approval")
+				}
+			}
 			var n int
 			repairCheck(t, db.QueryRow("SELECT count(*) FROM cloud_state WHERE id!=1").Scan(&n))
 			if n != 0 {

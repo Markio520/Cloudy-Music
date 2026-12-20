@@ -14,16 +14,18 @@ import (
 // The window reads these snapshots only. A write replaces one list, never
 // touching an older slice that may still be playing or on screen.
 type independentLibrary struct {
-	scopeLibrary  string
-	scope         libraryScope
-	revision      int
-	commands      chan libraryCommand
-	done          chan struct{}
-	likes, recent model.Playlist
-	lists         []model.Playlist
-	hearts        map[string]bool
-	edit          libraryEditor
-	picks         localPicks
+	scopePending           bool
+	restoreDeviceAfterLoad bool
+	scopeLibrary           string
+	scope                  libraryScope
+	revision               int
+	commands               chan libraryCommand
+	done                   chan struct{}
+	likes, recent          model.Playlist
+	lists                  []model.Playlist
+	hearts                 map[string]bool
+	edit                   libraryEditor
+	picks                  localPicks
 }
 
 func (a *app) initLibrary() {
@@ -32,6 +34,7 @@ func (a *app) initLibrary() {
 		a.say("library", "无法打开本地音乐库")
 		return
 	}
+	a.library.restoreDeviceAfterLoad = true
 	a.startLibrary(filepath.Join(dir, "library.sqlite"), a.post)
 }
 
@@ -47,8 +50,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 			if syncing && (c.cloudGen != s.gen || (s.device.Token != "" && c.device != s.device)) {
 				return
 			}
+			previousLibrary := l.scopeLibrary
 			if c.scopeOut != 0 {
-				l.scopeLibrary, l.scope = c.scopeLibrary, c.scopeOut
+				l.scopeLibrary, l.scope, l.scopePending = c.scopeLibrary, c.scopeOut, c.scopePending
 			}
 			s.pendingOps = c.pendingOut
 			s.conflictCopies = c.conflictsOut
@@ -89,7 +93,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 						return
 					}
 					a.privateCloud.lastError = err.Error()
-					a.privateCloud.libraryMismatch = strings.Contains(err.Error(), "本地曲库与云端不匹配")
+					if strings.Contains(err.Error(), "本地曲库与云端不匹配") {
+						s.libraryMismatch = true
+						s.pendingBind = true
+					}
 					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
 					a.scheduleAutoSyncRetry()
 					return
@@ -115,7 +122,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.say("cloud", c.noticeOut)
 					a.playlistImport.syncNotice = c.noticeOut
 				}
-				if !firstBind || s.restore == nil || s.restore.dir == "" {
+				if !firstBind {
 					a.syncCloudExtras(false)
 				}
 				if firstBind {
@@ -136,6 +143,14 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 				a.library.lists = nil
 				c.kind = "load"
+				if l.scopePending || previousLibrary == "" || l.scopeLibrary == "" || previousLibrary != l.scopeLibrary {
+					s.cancelPending()
+					s.resetExtrasState()
+					s.pendingBind = s.device.Token != ""
+					s.libraryMismatch = s.pendingBind && s.device.Library != l.scopeLibrary
+					s.summary, s.restore = "", nil
+					s.lastError = "恢复后请先重新预览和确认同步范围"
+				}
 				a.say("cloud", "已从备份恢复曲库")
 				a.afterCloudBusy()
 			}
@@ -166,6 +181,12 @@ func (a *app) startLibrary(path string, post func(func())) {
 				c.kind = "load"
 			}
 			a.applyLibraryWrite(c, lists)
+			if c.kind == "load" && l.restoreDeviceAfterLoad {
+				l.restoreDeviceAfterLoad = false
+				if !a.quitting && !s.busy && s.gen == 0 && !l.scopePending && l.scopeLibrary != "" {
+					a.autoRestoreCloudDevice()
+				}
+			}
 			switch c.kind {
 			case "like", "create", "rename", "delete", "add", "remove", "reorder":
 				a.triggerAutoSyncDebounced()

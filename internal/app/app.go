@@ -477,7 +477,6 @@ func Run() error {
 		})
 		a.setMenu()
 		a.initLibrary()
-		a.autoRestoreCloudDevice()
 		a.initSources()
 		if isolatedProfile {
 			a.pl.Listened = func(track model.Track, _ time.Duration, ended bool) {

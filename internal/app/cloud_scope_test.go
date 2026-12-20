@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -141,5 +143,90 @@ func TestLibraryScopeConcurrentOrder(t *testing.T) {
 	out := preserveConcurrentTrackEdits([]model.Track{b, c, a}, prep, prep, false)
 	if len(out) != 3 || out[0].SourceKey != b.SourceKey {
 		t.Fatal("unrelated local edit reverted a remote reorder")
+	}
+}
+
+func TestLibraryScopeDeferredCredential(t *testing.T) {
+	_, old := round2Cloud(t)
+	_, next := round2Cloud(t)
+	dir := t.TempDir()
+	repairCheck(t, saveProtectedDevice(dir, old))
+	a := newTestApp()
+	a.settings = loadSettingsFrom(filepath.Join(dir, "settings.json"))
+	a.settings.CloudBoundLibraries = []string{old.Library, next.Library}
+	a.settings.setAutoSyncChoice(true)
+	a.library.scopeLibrary = old.Library
+	a.privateCloud.dataDirOverride = dir
+	repairCheck(t, a.privateCloud.acceptDevice(t.Context(), dir, next))
+	if !a.privateCloud.pendingBind || a.privateCloud.canUpload() {
+		t.Fatal("preview can upload")
+	}
+	a.privateCloud.restore = nil
+	got, ok, err := loadProtectedDevice(dir)
+	if err != nil || !ok || got != old {
+		t.Fatal("unconfirmed device displaced old credential")
+	}
+	// Simulate an older version which wrote the new credential before confirmation.
+	repairCheck(t, saveProtectedDevice(dir, next))
+	a.privateCloud = privateCloudState{dataDirOverride: dir}
+	a.autoRestoreCloudDevice()
+	if a.privateCloud.device.Token != "" || a.privateCloud.canUpload() {
+		t.Fatal("historical library reactivated on restart")
+	}
+	replies := make(chan func(), 1)
+	a.privateCloud.postOverride = func(fn func()) { replies <- fn }
+	a.loadCloudDevice(dir)
+	takeCloudReply(t, replies)()
+	if !a.privateCloud.pendingBind || !a.privateCloud.libraryMismatch || a.privateCloud.canUpload() {
+		t.Fatal("mismatched manual reload did not require confirmation")
+	}
+}
+
+func TestLibraryScopeAuditRetainsOptOut(t *testing.T) {
+	db, _ := round2DB(t)
+	_, d := round2Cloud(t)
+	round2Like(t, db, round2bTrack("private"))
+	repairSync(t, db, d)
+	r := round2State(t, db)
+	r.State = 1
+	round2StateWrite(t, db, r)
+	integrationEdit(t, db, "create", 0, "hold this")
+	likes := scopeLikes
+	p, err := prepareScopedSyncPlan(db, d, false, 0, &likes)
+	repairCheck(t, err)
+	if !p.needAudit {
+		t.Fatal("v1 bypassed audit")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := auditReplicaCtx(ctx, db, d); err == nil {
+		t.Fatal("expected canceled audit")
+	}
+	p, err = prepareSyncPlan(db, d, false, 0)
+	repairCheck(t, err)
+	r = round2State(t, db)
+	if !p.needAudit || r.scope() != scopeLikes {
+		t.Fatal("permission lost or audit bypassed")
+	}
+	repairSync(t, db, d)
+	r = round2State(t, db)
+	if len(round2Changes(t, d)) != 1 || r.scope() != scopeLikes {
+		t.Fatal("paused playlist uploaded by retry")
+	}
+}
+
+func TestLibraryScopeCancelAfterResponse(t *testing.T) {
+	db, _ := round2DB(t)
+	dev, _ := firstRestoreFixture(t)
+	plan, err := prepareSyncPlan(db, dev, false, 0)
+	repairCheck(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	repairCheck(t, executeSyncPlan(ctx, plan))
+	cancel()
+	if _, err = commitSyncPlan(db, plan, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("late commit: %v", err)
+	}
+	if round2LikedN(t, db) != 0 || round2bPlaylistCount(t, db) != 0 || round2State(t, db).Revision != 0 {
+		t.Fatal("late response reached local database")
 	}
 }

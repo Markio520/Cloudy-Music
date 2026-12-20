@@ -80,7 +80,12 @@ func gateExtras(t *testing.T) (*httptest.Server, cloud.Device, *extrasGate) {
 			case g.entered <- struct{}{}:
 			default:
 			}
-			<-g.release
+			select {
+			case <-g.release:
+			case <-t.Context().Done():
+				// An early assertion failure must not strand the proxy on Close.
+				return
+			}
 		}
 		req, _ := http.NewRequestWithContext(r.Context(), r.Method, target+r.URL.RequestURI(), r.Body)
 		req.Header = r.Header.Clone()

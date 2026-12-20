@@ -21,6 +21,8 @@ const replicaStateVersion = 2
 // The revision, playlist mapping and unacknowledged operations share the
 // library transaction. A failed upload can be retried with the same IDs.
 type replica struct {
+	Reconfirm     bool        `json:",omitempty"`
+	NeedsAudit    bool        `json:",omitempty"`
 	Scope         *scopeState `json:",omitempty"`
 	Library       string
 	Revision      int64
@@ -447,6 +449,9 @@ func validateReplicaListMap(r *replica) error {
 // Replay only the confirmed prefix. Later edits must pass through the usual
 // exchange so that a remote addition isn't mistaken for a local removal.
 func auditReplicaState(db *sql.DB, d cloud.Device) error {
+	return auditReplicaCtx(context.Background(), db, d)
+}
+func auditReplicaCtx(parent context.Context, db *sql.DB, d cloud.Device) error {
 	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
 		return err
 	}
@@ -468,10 +473,10 @@ func auditReplicaState(db *sql.DB, d cloud.Device) error {
 	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > scopedReplicaVersion {
 		return errors.New("本地曲库与云端不匹配")
 	}
-	if r.State >= replicaStateVersion {
+	if !r.needsAudit() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	history := replica{Lists: map[string]*sharedList{"likes": {Confirmed: true}}}
 	for history.Revision < r.Revision {
@@ -506,12 +511,15 @@ func auditReplicaState(db *sql.DB, d cloud.Device) error {
 			l.Songs = nil
 		}
 	}
-	r.State = replicaStateVersion
+	r.NeedsAudit = false
+	if r.Scope == nil {
+		r.State = replicaStateVersion
+	}
 	data, err := json.Marshal(&r)
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec("UPDATE cloud_state SET data=? WHERE id=1", data)
+	_, err = db.ExecContext(ctx, "UPDATE cloud_state SET data=? WHERE id=1", data)
 	return err
 }
 
@@ -640,13 +648,15 @@ func (l *sharedList) mergePlaylistSongs(local []model.Track, blocked []blockedCh
 // Phase 1 (local prepare in SQLite), Phase 2 (network exchange off the writer),
 // and Phase 3 (atomic merge & commit in SQLite preserving concurrent local edits).
 type syncPlan struct {
-	switchLib       bool
-	device          cloud.Device
-	r               *replica
-	prepLists       []model.Playlist
-	conflictedLocal map[string]bool
-	needAudit       bool
-	prepGen         int64
+	parent           context.Context
+	orderUnavailable bool
+	switchLib        bool
+	device           cloud.Device
+	r                *replica
+	prepLists        []model.Playlist
+	conflictedLocal  map[string]bool
+	needAudit        bool
+	prepGen          int64
 }
 
 func prepareSyncPlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64) (*syncPlan, error) {
@@ -674,7 +684,24 @@ func prepareScopedSyncPlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen i
 		if !switchLib && (r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > scopedReplicaVersion) {
 			return nil, errors.New("本地曲库与云端不匹配")
 		}
-		if !switchLib && r.State < replicaStateVersion {
+		if !switchLib && r.Reconfirm && choice == nil {
+			return nil, errors.New("恢复备份后请先确认同步范围")
+		}
+		if !switchLib && r.needsAudit() {
+			// Persist the permission change before any online audit or
+			// automatic retry. A denied upload must stay denied offline.
+			if choice != nil {
+				if err := r.selectScope(choice); err != nil {
+					return nil, err
+				}
+				data, err := json.Marshal(&r)
+				if err != nil {
+					return nil, err
+				}
+				if _, err = db.Exec("UPDATE cloud_state SET data=? WHERE id=1", data); err != nil {
+					return nil, err
+				}
+			}
 			return &syncPlan{
 				device:    d,
 				needAudit: true,
@@ -724,6 +751,7 @@ func collectConflictedLists(r *replica) map[string]bool {
 }
 
 func executeSyncPlan(parent context.Context, plan *syncPlan) error {
+	plan.parent = parent
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -792,7 +820,7 @@ func executeSyncPlan(parent context.Context, plan *syncPlan) error {
 			return err
 		}
 		if !supported {
-			r.PendingOrders = nil
+			plan.orderUnavailable = true
 			break
 		}
 		for _, rec := range orderOut.Records {
@@ -810,10 +838,10 @@ func executeSyncPlan(parent context.Context, plan *syncPlan) error {
 			break
 		}
 	}
-	if cursor.Changes < r.Revision || cursor.Orders < r.OrderRevision {
+	if cursor.Changes < r.Revision || !plan.orderUnavailable && cursor.Orders < r.OrderRevision {
 		return errors.New("云端同步版本早于本机，已保留原数据")
 	}
-	r.advanceScope(cursor)
+	r.advanceScope(cursor, !plan.orderUnavailable)
 	return nil
 }
 
@@ -924,7 +952,17 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 				slices.Reverse(localOrder)
 			}
 		}
-		final := l.mergePlaylistSongs(localOrder, blockedHere[id])
+		view := l
+		if plan.orderUnavailable {
+			for _, u := range r.PendingOrders {
+				if u.List == id {
+					projected := *l
+					reorderSharedList(&projected, u.Songs)
+					view = &projected
+				}
+			}
+		}
+		final := view.mergePlaylistSongs(localOrder, blockedHere[id])
 		if concurrentEdits {
 			final = preserveConcurrentTrackEdits(final, prepByLocal[l.Local], curByLocal[l.Local], l.Local < 0)
 		}
@@ -993,12 +1031,16 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 			return nil, err
 		}
 	}
+	r.Reconfirm = false
 	if err = saveReplica(tx, r); err != nil {
 		return nil, err
 	}
 	updated, err := libraryRows(tx, 0)
 	if err != nil {
 		return nil, err
+	}
+	if plan.parent != nil && plan.parent.Err() != nil {
+		return nil, plan.parent.Err()
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1099,7 +1141,7 @@ func syncLibrary(db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 }
 
 func syncLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
-	if err := auditReplicaState(db, d); err != nil {
+	if err := auditReplicaCtx(parent, db, d); err != nil {
 		return nil, err
 	}
 	plan, err := prepareSyncPlan(db, d, false, 0)

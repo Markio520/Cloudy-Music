@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS playlist_import_sync_state (
 INSERT OR IGNORE INTO playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放');`
 
 type libraryCommand struct {
+	scopePending bool
 	scopeChoice  *libraryScope
 	scopeLibrary string
 	scopeOut     libraryScope
@@ -466,7 +467,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 	deliver = func(c libraryCommand, lists []model.Playlist, err error) {
 		switch c.kind {
 		case "load", "restore_backup", "switch_library", "sync", "reload_all":
-			c.scopeLibrary, c.scopeOut = readLibraryScope(db)
+			c.scopeLibrary, c.scopeOut, c.scopePending = readScopeState(db)
 		}
 		send(c, lists, err)
 	}
@@ -491,6 +492,9 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		c := res.cmd
 		var lists []model.Playlist
 		err := res.err
+		if err == nil && c.ctx != nil {
+			err = c.ctx.Err()
+		}
 		if err == nil && res.plan != nil {
 			lists, err = commitSyncPlan(db, res.plan, writeGen != res.plan.prepGen)
 		}
@@ -524,7 +528,9 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		extrasInFlight = false
 		syncInFlight = false
 		lists := res.lists
-		if res.plan != nil && res.plan.r != nil {
+		// The core transaction has committed. Discard a late optional
+		// manifest, but still deliver the committed lists and any denial.
+		if (res.cmd.ctx == nil || res.cmd.ctx.Err() == nil) && res.plan != nil && res.plan.r != nil {
 			lists, _ = playlistImportSyncCommit(db, res.plan, res.out, lists)
 		}
 		// 等网络这段时间里可能有本地写库：交付前重新读当前列表，不能拿
@@ -563,7 +569,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		if plan.needAudit {
 			// Rare one-time v1->v2 migration audit: run synchronously before exchange.
-			if aErr := auditReplicaState(db, c.device); aErr != nil {
+			if aErr := auditReplicaCtx(ctx, db, c.device); aErr != nil {
 				c.pendingOut = pendingSyncCount(db)
 				deliver(c, nil, aErr)
 				return

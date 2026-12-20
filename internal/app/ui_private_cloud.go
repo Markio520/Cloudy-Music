@@ -30,6 +30,7 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	pendingDir                   string // keep new credentials in memory until a successful bind
 	scopeDraft                   libraryScope
 	profileCheck                 *boundProfileCheck
 	profileNotice                string
@@ -182,8 +183,11 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 	switched = next.device != s.device
 	s.server, s.device, s.invite, s.code = next.server, next.device, next.invite, next.code
 	s.devices, s.packages, s.packageInfos, s.packagesLegacy = next.devices, next.packages, next.packageInfos, next.packagesLegacy
-	s.summary, s.pendingBind = next.summary, next.pendingBind
+	s.summary, s.pendingBind, s.pendingDir = next.summary, next.pendingBind, next.pendingDir
 	s.identity = next.identity
+	if switched || next.pendingBind {
+		s.libraryMismatch = next.libraryMismatch
+	}
 	s.own = next.own
 	s.profile = next.profile
 	s.restore = next.restore
@@ -438,6 +442,7 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error) {
 // Reading a protected file is not a new pairing. Keep known denials even
 // offline, and record a first explicit refusal during preview.
 func (a *app) loadCloudDevice(dir string) {
+	active, pending := a.library.scopeLibrary, a.library.scopePending
 	bound := slices.Clone(a.settings.CloudBoundLibraries)
 	revoked := slices.Clone(a.settings.CloudRevokedLibraries)
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
@@ -450,13 +455,10 @@ func (a *app) loadCloudDevice(dir string) {
 		}
 		n.device = d
 		n.revoked = slices.Contains(revoked, d.Library)
-		confirmed := slices.Contains(bound, d.Library)
-		if !confirmed {
-			if live, err := inspectLocalBackup(filepath.Join(dir, "library.sqlite")); err == nil && live.Library != "" && live.Library == d.Library {
-				confirmed = true
-			}
-		}
-		n.pendingBind = !confirmed
+		n.pendingDir = ""
+		n.pendingBind = pending || !slices.Contains(bound, d.Library) || active != d.Library
+		n.libraryMismatch = active != "" && active != d.Library
+		n.restore = nil
 		if !n.revoked {
 			n.summary, err = previewCloudCtx(ctx, d)
 			if n.pendingBind && err == nil {
@@ -972,12 +974,25 @@ func (a *app) rememberBoundLibrary(libID string) {
 // only when the listener never made a choice; an explicit off is kept. The
 // four optional extras need an explicit selection in the restore preview.
 func (a *app) completeCloudBind() {
+	s := &a.privateCloud
+	if s.restore == nil || s.restore.dir == "" || s.restore.library != s.device.Library {
+		// Never carry another account's optional uploads into this binding.
+		a.settings.CloudSyncHistory, a.settings.CloudSyncProgress = false, false
+		a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset = false, false
+	}
 	a.applyFirstRestore()
 	a.settings.normalizeAutoSync()
 	if a.settings.autoSyncChoice() == "" {
 		a.settings.setAutoSyncChoice(true)
 		a.settings.save()
 		a.say("cloud", "已开启所选内容的自动同步，可在设置中关闭")
+	}
+	if s.pendingDir != "" {
+		if err := a.settings.save(); err != nil || saveProtectedDevice(s.pendingDir, s.device) != nil {
+			s.lastError = "曲库已合并，未能保存设备授权。请检查目录权限后重新配对"
+			a.say("cloud", s.lastError)
+		}
+		s.pendingDir = ""
 	}
 	// The bind is confirmed: a revocation recorded for this library is over,
 	// and automatic sync resumes per the listener's choice.
@@ -1006,7 +1021,7 @@ func (a *app) autoRestoreCloudDevice() {
 	if err != nil || !ok || d.Token == "" || d.Library == "" || d.Base == "" {
 		return
 	}
-	if !slices.Contains(a.settings.CloudBoundLibraries, d.Library) {
+	if a.library.scopePending || a.library.scopeLibrary != "" && a.library.scopeLibrary != d.Library || !slices.Contains(a.settings.CloudBoundLibraries, d.Library) {
 		return
 	}
 	if slices.Contains(a.settings.CloudRevokedLibraries, d.Library) {
@@ -1700,9 +1715,11 @@ func (s *privateCloudState) acceptDevice(ctx context.Context, dir string, d clou
 			return err
 		}
 	}
-	if err := saveProtectedDevice(dir, d); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.pendingDir = dir
+	s.libraryMismatch = false
 	s.restore = restore
 	s.device = d
 	s.identity, _ = d.Identity(ctx)
