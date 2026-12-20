@@ -53,7 +53,7 @@ func (a *app) localRecommendations() []model.Track {
 	key := localPicks{
 		day:       dailySeed(now),
 		libRev:    a.library.revision,
-		sourceRev: a.sources.rev,
+		sourceRev: a.sources.runtimeRev,
 		dislikes:  len(a.settings.DislikedTracks) + len(a.settings.DislikedArtists),
 	}
 	for i, s := range sources {
@@ -198,6 +198,9 @@ func isPlayableCandidate(s *model.Track, enabled map[string]bool, strictLossless
 		return true
 	}
 	if s.SourceID == "device-file" || s.SourceID == "legacy-id" {
+		return false
+	}
+	if s.PinnedSource != "" && !enabled[s.PinnedSource] {
 		return false
 	}
 	if s.SourceID != "" && enabled[s.SourceID] {

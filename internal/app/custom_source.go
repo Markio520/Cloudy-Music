@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type sourceSettings struct {
 	config                   customsource.Config
 	path                     string
 	rev                      int
+	runtimeRev               int // Playback changes only, including package-only edits.
 	post                     func(func())
 	loading, invalid, saving bool
 
@@ -104,9 +106,14 @@ func (a *app) loadSources(ready chan struct{}) {
 				defer close(ready)
 			}
 			s.loading, s.invalid = false, err != nil
+			previous := s.runtimeConfig()
 			s.packs.entries, s.packs.invalid = entries, packErr != nil
 			if s.invalid {
 				diag.Note("[customsource] cannot load custom-sources.json")
+				s.stopTest()
+				s.config, s.status, s.packs.entries = customsource.Config{}, nil, nil
+				s.rev++
+				a.pl.CustomSources.Store(nil)
 				a.sourcesChanged()
 				return
 			}
@@ -116,26 +123,45 @@ func (a *app) loadSources(ready chan struct{}) {
 				m, _ = customsource.New(withPacks(cfg, entries), diag.Note)
 				a.say("sources", "音源地址有误，请在音源管理中修改后启用")
 			}
-			a.publishSources(cfg, m)
+			a.publishSourceSnapshot(cfg, m, previous)
 			a.schedulePacks()
 		})
 	}()
 }
 
+// Match the enabled source order seen by customsource.New after merging
+// packages. Subscription metadata and rollback copies never reach playback.
+func playbackConfig(cfg customsource.Config) customsource.Config {
+	sources := cfg.Sources
+	cfg.Sources = nil
+	if cfg.Enabled {
+		for _, spec := range sources {
+			if spec.Enabled {
+				spec.ScriptURL, spec.ScriptAuto, spec.PreviousScript = "", false, ""
+				cfg.Sources = append(cfg.Sources, spec)
+			}
+		}
+	}
+	return cfg
+}
+
 func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
+	a.publishSourceSnapshot(cfg, m, a.sources.runtimeConfig())
+}
+
+func (a *app) publishSourceSnapshot(cfg customsource.Config, m *customsource.Manager, previous customsource.Config) {
 	s := &a.sources
 	s.stopTest()
-	changed := cfg.MinAACKbps != s.config.MinAACKbps || cfg.StrictLossless != s.config.StrictLossless || cfg.RejectUnknown != s.config.RejectUnknown || cfg.MinKbps != s.config.MinKbps || cfg.PreferLossy != s.config.PreferLossy || s.config.Version == 0 || cfg.Enabled != s.config.Enabled ||
-		cfg.PreferHiRes != s.config.PreferHiRes || cfg.DisableFailover != s.config.DisableFailover ||
-		!slices.Equal(cfg.Sources, s.config.Sources)
 	s.config = cfg
+	s.config.Sources = slices.Clone(cfg.Sources)
 	s.rev++
+	s.status = nil
 	a.scheduleLX()
-	a.pl.CustomSources.Store(m)
-	if changed {
-		s.status = nil
-		a.sourcesChanged()
+	if previous.Version != 0 && (a.pl.CustomSources.Load() == nil) == (m == nil) && reflect.DeepEqual(playbackConfig(previous), playbackConfig(s.runtimeConfig())) {
+		return
 	}
+	a.pl.CustomSources.Store(m)
+	a.sourcesChanged()
 }
 
 func (s *sourceSettings) copyConfig() customsource.Config {
