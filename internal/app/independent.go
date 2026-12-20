@@ -71,6 +71,8 @@ func (r *catalogRequest) clear() {
 // Invalidate old requests and preloads before starting the first request
 // for the new source set. Restoring a saved queue must wait for config.
 func (a *app) sourcesChanged() {
+	a.sources.runtimeRev++
+	a.fm.sourcesChanged()
 	for _, j := range a.offline {
 		if j.stop(false) && j.cancel == nil && j.failed == "" {
 			j.failed = "音源已变更，请重试"
@@ -79,14 +81,14 @@ func (a *app) sourcesChanged() {
 	if len(a.offline) > 0 {
 		a.saveOffline()
 	}
-	if a.win == nil {
-		return
-	}
 	cat := &a.catalog
 	cat.filter = ""
 	cat.listing.clear()
 	cat.searching.clear()
 	cat.tracks, cat.matches, cat.results = nil, nil, nil
+	if a.win == nil {
+		return
+	}
 	if !cat.initialized {
 		cat.initialized = true
 		a.restoreSession()

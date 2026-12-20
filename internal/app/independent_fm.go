@@ -22,11 +22,40 @@ type fmState struct {
 	playerQueue []model.Track
 	exhausted   bool
 	searching   bool
+	cancel      context.CancelFunc
 	gen         int
 	lastQueryAt time.Time
 	lastLibRev  int
 	lastSrcRev  int
 	lastDislike int
+}
+
+func (f *fmState) cancelSearch() {
+	f.gen++
+	if f.cancel != nil {
+		f.cancel()
+		f.cancel = nil
+	}
+	f.searching = false
+}
+
+func (f *fmState) sourcesChanged() {
+	f.cancelSearch()
+	f.lastQueryAt = time.Time{}
+	// A local-only queue can keep following the player. Detach a mixed
+	// queue rather than following the player's next remote selection.
+	for _, track := range f.playerQueue {
+		if track.LocalPath == "" {
+			f.active, f.playerQueue = false, nil
+			break
+		}
+	}
+	if f.index >= 0 && f.index < len(f.queue) && f.queue[f.index].LocalPath != "" {
+		f.queue = []model.Track{f.queue[f.index]}
+	} else {
+		f.queue = nil
+	}
+	f.index, f.exhausted = 0, false
 }
 
 func (a *app) fmPlayQueueFromIndex() {
@@ -124,7 +153,7 @@ func (a *app) fmEnsure() {
 	a.fmSyncWithPlayer()
 	dislikes := len(a.settings.DislikedTracks) + len(a.settings.DislikedArtists)
 	dislikeChanged := f.lastDislike != dislikes
-	stale := f.lastLibRev != a.library.revision || f.lastSrcRev != a.sources.rev || dislikeChanged
+	stale := f.lastLibRev != a.library.revision || f.lastSrcRev != a.sources.runtimeRev || dislikeChanged
 	if f.queue == nil && !f.exhausted {
 		stale = true
 	}
@@ -141,7 +170,7 @@ func (a *app) fmEnsure() {
 		}
 	}
 	f.lastLibRev = a.library.revision
-	f.lastSrcRev = a.sources.rev
+	f.lastSrcRev = a.sources.runtimeRev
 	f.lastDislike = dislikes
 	next := a.fmCandidates(f.gen)
 	if keepCurrent != nil {
@@ -189,39 +218,46 @@ func (a *app) fmFetchLikedCatalogIfNeeded() {
 	f.lastQueryAt = time.Now()
 	f.gen++
 	gen := f.gen
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	f.cancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		found, err := m.SearchPlayable(ctx, artistQuery, player.ProbeSourceAudio, nil)
 		var tracks []model.Track
 		if err == nil {
 			tracks = catalogSongs(found)
 		}
-		a.post(func() {
-			f.searching = false
-			if f.gen != gen || len(tracks) == 0 {
-				return
-			}
-			// Merge into catalog cache (deduplicated) and refresh FM without touching disk downloads.
-			seen := make(map[string]bool, len(a.catalog.tracks))
-			for i := range a.catalog.tracks {
-				markIdentity(seen, &a.catalog.tracks[i])
-			}
-			added := false
-			for _, tr := range tracks {
-				if !identitySeen(seen, &tr) {
-					markIdentity(seen, &tr)
-					a.catalog.tracks = append(a.catalog.tracks, tr)
-					added = true
-				}
-			}
-			if added {
-				f.exhausted = false
-				f.lastLibRev = -1
-				a.fmEnsure()
-			}
-		})
+		a.post(func() { a.finishFMSearch(gen, m, tracks) })
 	}()
+}
+
+func (a *app) finishFMSearch(gen int, m *customsource.Manager, tracks []model.Track) {
+	f := &a.fm
+	if f.gen != gen {
+		return
+	}
+	f.searching, f.cancel = false, nil
+	if m != a.pl.CustomSources.Load() || len(tracks) == 0 {
+		return
+	}
+	// Merge into catalog cache (deduplicated) and refresh FM without touching disk downloads.
+	seen := make(map[string]bool, len(a.catalog.tracks))
+	for i := range a.catalog.tracks {
+		markIdentity(seen, &a.catalog.tracks[i])
+	}
+	added := false
+	for _, tr := range tracks {
+		if !identitySeen(seen, &tr) {
+			markIdentity(seen, &tr)
+			a.catalog.tracks = append(a.catalog.tracks, tr)
+			added = true
+		}
+	}
+	if added {
+		f.exhausted = false
+		f.lastLibRev = -1
+		a.fmEnsure()
+	}
 }
 
 func (a *app) fmCurrent() *model.Track {
@@ -317,7 +353,7 @@ func (a *app) fmResetSession() {
 	a.fm.active = false
 	a.fm.playerQueue = nil
 	a.fm.exhausted = false
-	a.fm.gen++
+	a.fm.cancelSearch()
 	a.fm.lastLibRev = -1
 	a.fmEnsure()
 	a.say("fm", "已重置本次私人 FM 推荐")
