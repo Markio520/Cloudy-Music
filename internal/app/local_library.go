@@ -86,12 +86,25 @@ func (a *app) setLibrary(items []download.Item) {
 	a.noteLocalFiles()
 }
 
+// Published entries are immutable. A background scan or writer can keep
+// reading the old slice while setLibrary publishes a new one. Cover edits
+// copy before sorting or mutating any entry.
+func (lib *localLibrary) snapshot() []download.Item {
+	if len(lib.offline) == 0 {
+		return slices.Clip(lib.items)
+	}
+	if len(lib.items) == 0 {
+		return slices.Clip(lib.offline)
+	}
+	return slices.Concat(lib.items, lib.offline)
+}
+
 // scanLibraryLater reads the folders away from the window.
 func (a *app) scanLibraryLater() {
 	a.lib.scanGen++
 	gen := a.lib.scanGen
 	dirs := slices.Clone(a.settings.LocalFolders)
-	indexed := append(slices.Clone(a.lib.items), a.lib.offline...)
+	indexed := a.lib.snapshot()
 	store := a.libraryStore()
 	loadIndex := !a.lib.indexLoaded
 	var offline []download.Item
@@ -185,9 +198,7 @@ func (a *app) saveLibraryIndex() {
 		return
 	}
 	store := a.libraryStore()
-	items := make([]download.Item, 0, len(a.lib.items)+len(a.lib.offline))
-	items = append(items, a.lib.items...)
-	items = append(items, a.lib.offline...)
+	items := a.lib.snapshot()
 	const msg = "无法保存本地音乐索引，请检查磁盘空间和写入权限。"
 	if a.win == nil {
 		if store.Save(items) != nil {
@@ -223,11 +234,6 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 }
 
 func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, progress func(int, int)) ([]download.Item, error) {
-	byPath := make(map[string]*download.Item, len(indexed))
-	for i := range indexed {
-		it := &indexed[i]
-		byPath[downloadPathKey(it.Path)] = it
-	}
 	type candidate struct{ path, key string }
 	var paths []candidate
 	var failed error
@@ -253,6 +259,14 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 				seen[key] = true
 				paths = append(paths, candidate{p, key})
 			}
+		}
+	}
+	var byPath map[string]*download.Item
+	if len(paths) > 0 {
+		byPath = make(map[string]*download.Item, len(indexed))
+		for i := range indexed {
+			it := &indexed[i]
+			byPath[downloadPathKey(it.Path)] = it
 		}
 	}
 	out := make([]download.Item, 0, len(paths))
@@ -285,6 +299,7 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 		progress(len(paths), len(paths))
 	}
 	if offline != nil && len(unavailable) > 0 {
+		var keep []int
 		for i := range indexed {
 			key := downloadPathKey(indexed[i].Path)
 			if seen[key] {
@@ -292,7 +307,7 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 			}
 			for parent := key; ; {
 				if unavailable[parent] {
-					*offline = append(*offline, indexed[i])
+					keep = append(keep, i)
 					seen[key] = true
 					break
 				}
@@ -301,6 +316,15 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 					break
 				}
 				parent = next
+			}
+		}
+		if len(keep) > 0 && len(keep) == len(indexed) && len(*offline) == 0 {
+			// The whole index remains available for the next reconnect.
+			*offline = slices.Clip(indexed)
+		} else if len(keep) > 0 {
+			*offline = slices.Grow(*offline, len(keep))
+			for _, i := range keep {
+				*offline = append(*offline, indexed[i])
 			}
 		}
 	}
