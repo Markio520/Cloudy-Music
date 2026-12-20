@@ -34,12 +34,17 @@ type sourceSettings struct {
 	post                     func(func())
 	loading, invalid, saving bool
 
-	open, removing, listOpen bool
-	index                    int
-	draft                    customsource.SourceConfig
-	fields                   [4]ui.Handle
-	message                  string
-	failed                   bool
+	open, removing, listOpen                 bool
+	qualityAdvOpen                           bool
+	maintAdvOpen                             bool
+	bridgeOpen, bridgeDetails, bridgeUpdates bool
+	libPickOpen                              bool
+	packOpen                                 map[string]bool
+	index                                    int
+	draft                                    customsource.SourceConfig
+	fields                                   [4]ui.Handle
+	message                                  string
+	failed                                   bool
 
 	cancel        context.CancelFunc
 	checkingDraft bool

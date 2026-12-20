@@ -52,7 +52,9 @@ func TestSourcePackAuto(t *testing.T) {
 		body.Store(raw)
 	}
 	publish("1.0.0", "")
-	click("添加订阅…")
+	click("+ 添加")
+	click("导入文件或订阅链接…")
+	click("订阅音源包")
 	click("订阅地址")
 	tt.Type(server.URL)
 	click("预览")
@@ -60,6 +62,11 @@ func TestSourcePackAuto(t *testing.T) {
 	click("已核对指纹，安装")
 	post()
 	saveFixFrame(t, tt, "pack-v2-light.png")
+	if err := tt.RightClick("test · 1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	click("查看子源（2）")
 	click("管理子源 test.a")
 	click("启用子源")
 	post()
@@ -67,7 +74,17 @@ func TestSourcePackAuto(t *testing.T) {
 	if manager == nil || len(s.runtimeConfig().Sources) != 1 {
 		t.Fatal("bad child selection")
 	}
-	click("管理子源 test.a")
+	// Move back from the enable action to the child row before reopening its menu.
+	r, ok := tt.Find("管理子源 test.a")
+	if !ok {
+		t.Fatal("missing child after enable")
+	}
+	tt.Move(r.X+60, r.Y+r.H/2)
+	settle(tt)
+	if err := tt.RightClick("管理子源 test.a"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("测试连接")
 	post()
 	now := time.Unix(s.packs.entries[0].LastSuccess, 0).Add(48 * time.Hour)
@@ -108,14 +125,20 @@ func TestSourcePackAuto(t *testing.T) {
 	}
 	tt.SetDark(true)
 	settle(tt)
-	click("管理音源包 test")
+	if err := tt.RightClick("test · 1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("审核更新…")
 	saveFixFrame(t, tt, "pack-v2-review-dark.png")
 	click("拒绝更新")
 	if s.packs.entries[0].Version != "1.0.0" || check.pending.ID != "" {
 		t.Fatal("rejection failed")
 	}
-	click("管理音源包 test")
+	if err := tt.RightClick("test · 1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("检查更新…")
 	post()
 	click("同意权限并更新")
@@ -126,7 +149,10 @@ func TestSourcePackAuto(t *testing.T) {
 	publish("1.2.0", `,"lyrics"`)
 	a.checkDuePacks(now)
 	late := wait(t, posts, "paused reply")
-	click("管理音源包 test")
+	if err := tt.RightClick("test · 1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("卸载…")
 	click("确认卸载")
 	post()

@@ -52,7 +52,7 @@ func (a *app) coverCardOf(c *ui.Context, name, cover string, playCount float64, 
 	p := a.pal
 	// From the top: a grid stretches the cards of a row as tall as the
 	// tallest, whose name or line under it takes two lines.
-	card := ui.ButtonBase(c).Column().Gap(10).AlignItems(ui.Stretch).Justify(ui.Start).FocusRing(false).Label(name)
+	card := actionBase(c).Column().Gap(10).AlignItems(ui.Stretch).Justify(ui.Start).FocusRing(false).Label(name)
 	a.cardIn(card, 0)
 	hovered := card.Hovered() || a.menuHeld(card)
 	var artAt ui.Rect
@@ -127,7 +127,7 @@ func (a *app) coverPlayControl(c *ui.Context, shown bool, size float32, label st
 
 func (a *app) coverPlay(c *ui.Context, shown bool, size float32, label string, revealOnFocus bool) ui.Element {
 	scale := size / 38
-	b := ui.ButtonBase(c).Size(size, size).Radius(999).Center().
+	b := actionBase(c).Size(size, size).Radius(999).Center().
 		TextColor(ui.RGB(255, 255, 255)).Label(label).FocusRing(false).
 		Shadow(0, 4*scale, 12*scale, 0, ui.RGBA(0, 0, 0, 0.3))
 	b.Background(a.pal.accent)
@@ -307,9 +307,6 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				} else if a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
 					ui.Text(c, "本机缺少文件或来源").FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 				}
-				if tr.Reason != "" {
-					ui.Text(c, tr.Reason).FontSize(10.5).FontWeight(600).TextColor(p.accent).Padding(1, 6).Radius(999).Background(p.accent.Alpha(0.1)).SingleLine().Shrink(1).MinWidth(0)
-				}
 			})
 		})
 		if actsFit {
@@ -372,7 +369,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		tr := &tracks[i]
 		playing := cur != nil && cur.ID == tr.ID
 		selected := batch && a.batch.selected[tr.ID]
-		row := ui.ButtonBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
 			shift = a.trackRowShift(row, positions[slot], float32(d.part(i)*songRowH))

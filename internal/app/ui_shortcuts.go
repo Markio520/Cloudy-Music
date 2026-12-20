@@ -168,7 +168,7 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 			if st.errFor == act.id && st.err != "" {
 				ui.Text(c, st.err).FontSize(12.5).TextColor(warnColor).SingleLine().Shrink(1).MinWidth(0)
 			}
-			b := ui.ButtonBase(c.Key("keys-" + act.id)).Height(32).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).
+			b := actionBase(c.Key("keys-" + act.id)).Height(32).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).
 				FocusRing(false).Label(act.label + "的组合键").Tooltip("点击录制新的组合键")
 			bg := ui.Transparent
 			if b.Hovered() || recording {
@@ -200,7 +200,7 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 				}
 				a.redraw()
 			}
-			more := ui.ButtonBase(c.Key("more-"+act.id)).Size(26, 32).Radius(8).Center().Shrink(0).FocusRing(false).Label(act.label + "的更多选项")
+			more := actionBase(c.Key("more-"+act.id)).Size(26, 32).Radius(8).Center().Shrink(0).FocusRing(false).Label(act.label + "的更多选项")
 			mbg := ui.Transparent
 			if more.Hovered() {
 				mbg = ink.hover

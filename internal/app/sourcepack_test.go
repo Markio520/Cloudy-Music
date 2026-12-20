@@ -34,7 +34,18 @@ func TestSourcePackSubscription(t *testing.T) {
 			t.Fatal(a.sources.message)
 		}
 	}
-	action := func(label string) { t.Helper(); click("管理音源包 demo"); click(label) }
+	action := func(label string) {
+		t.Helper()
+		ver := ""
+		if len(a.sources.packs.entries) > 0 {
+			ver = a.sources.packs.entries[0].Version
+		}
+		if err := tt.RightClick("Demo · " + ver); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		click(label)
+	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +67,9 @@ func TestSourcePackSubscription(t *testing.T) {
 		payload.Store(raw)
 	}
 	publish("1.0.0")
-	click("添加订阅…")
+	click("+ 添加")
+	click("导入文件或订阅链接…")
+	click("订阅音源包")
 	click("订阅地址")
 	tt.Type(server.URL)
 	click("预览")
@@ -77,7 +90,8 @@ func TestSourcePackSubscription(t *testing.T) {
 	if a.pl.CustomSources.Load() == nil {
 		t.Fatal("manager missing")
 	}
-	click("添加音源…")
+	click("+ 添加")
+	click("手动添加接口…")
 	a.sources.draft = src
 	a.saveSourceDraft()
 	if !a.sources.failed || a.sources.saving {

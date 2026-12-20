@@ -84,7 +84,7 @@ func (a *app) fontSelect(c *ui.Context, key, label string, lyric bool, lang int)
 		}
 		return defaultFontFamily()
 	}
-	if !a.valueSelect(c.Key(key), label, &chosen, labels, own) {
+	if !a.selectList(c.Key(key), label, &chosen, labels, selectStyle{plain: true, separateLast: true}, own) {
 		return
 	}
 	switch chosen {

@@ -114,7 +114,7 @@ func TestAdminExistingSettingsRetry(t *testing.T) {
 			w.updateState(active)
 			tt.Frame()
 			tt.Advance(time.Second)
-			if w.password != "" || !tt.HasText("打开网页管理") || !tt.HasText("本机网页管理已开启") {
+			if w.password != "" || !tt.HasText("打开网页管理") || !tt.HasText(webAddr) {
 				t.Fatal("stale credential or missing active state")
 			}
 			adminFrame(t, tt, theme+"-active")
@@ -126,7 +126,7 @@ func TestAdminExistingSettingsRetry(t *testing.T) {
 			w.updateState(active)
 			tt.Frame()
 			tt.Advance(time.Second)
-			if tt.HasText("打开网页管理") || !tt.HasText("当前没有本机网页管理入口") {
+			if tt.HasText("打开网页管理") || !tt.HasText("本机访问") || !tt.HasText("未开启") {
 				t.Fatal("stale admin button")
 			}
 			adminFrame(t, tt, theme+"-disabled")

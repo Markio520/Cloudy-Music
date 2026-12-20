@@ -101,12 +101,22 @@ func readRestoreSnapshot(ctx context.Context, d cloud.Device, selected *firstRes
 func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 	s := &a.privateCloud
 	r := s.restore
+	cancelBind := func() bool {
+		if k.button("cancel-bind", "取消连接", nil, s.busy, true).Clicked() {
+			s.cancelPending()
+			*s = privateCloudState{mode: 1, gen: s.gen, server: s.server, localServer: s.localServer, dataDirOverride: s.dataDirOverride, postOverride: s.postOverride}
+			return true
+		}
+		return false
+	}
 	if s.lastError != "" {
 		k.rowOf(settingRow{label: "绑定提示", warn: true, desc: s.lastError}, func() {})
 	}
 	if r == nil || s.summary == "" {
 		k.helpRow("需要重新预览", "本机内容尚未上传。请检查连接后重新读取云端内容。", func() {
-			a.refreshRestoreButton(k)
+			if !cancelBind() {
+				a.refreshRestoreButton(k)
+			}
 		})
 		return
 	}
@@ -143,18 +153,21 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 		k.helpRow("正在同步", "正在备份并合并所选内容，请稍候。", func() {})
 		return
 	}
-	help := "先备份本机，再合并所选内容。之后自动同步，不上传音频文件。"
+	help := "合并后自动同步，不上传音频。"
 	if a.settings.autoSyncChoice() == "off" {
-		help = "先备份本机，再合并所选内容。自动同步仍然关闭。"
+		help = "合并后自动同步保持关闭。"
 	}
 	if r.scope == scopeNeither {
-		help = "不合并收藏和歌单。之后可在同步范围中重新开启。"
+		help = "本次跳过收藏和歌单。"
 	}
 	if a.restoreNeedsSwitch() {
-		help = "本机之前使用另一个音乐库。先备份，再切换到当前账号并合并所选内容。"
+		help = "将备份并切换音乐库，合并所选内容。"
 	}
 	k.helpRow("确认同步", help, func() {
 		blocked := s.busy || s.revoked || s.summary == "" || r.packs && (a.sources.saving || a.sources.loading || a.sources.invalid || a.sources.packs.invalid)
+		if cancelBind() {
+			return
+		}
 		switchLibrary := a.restoreNeedsSwitch()
 		bind := func() { r.dir = dir; a.startLibrarySync(dir, switchLibrary) }
 		if switchLibrary {

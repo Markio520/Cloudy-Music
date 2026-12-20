@@ -125,8 +125,9 @@ func TestLXImportReview(t *testing.T) {
 	}
 	finish := func() { t.Helper(); wait(t, posts, "script operation")(); settle(tt) }
 	saveFixFrame(t, tt, "lx-sources.png")
-	click("LX 脚本")
-	click("脚本链接…")
+	click("+ 添加")
+	click("导入文件或订阅链接…")
+	click("LX 脚本链接")
 	click("脚本下载地址")
 	tt.Type("http://example.invalid")
 	click("预览")
@@ -178,15 +179,20 @@ func TestLXImportReview(t *testing.T) {
 		t.Fatal("expected disabled reviewed bytes")
 	}
 
-	click("全部音源")
-	click("管理1. 自制示例")
+	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("查看脚本权限…")
 	if !a.sources.packs.dialog.lx.fixedOrigin {
 		t.Fatal("permission can be changed after installation")
 	}
 	saveFixFrame(t, tt, "lx-script-installed.png")
 	click("关闭详情")
-	click("管理1. 自制示例")
+	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("启用")
 	finish()
 	if !a.sources.config.Sources[0].Enabled || a.pl.CustomSources.Load() == nil {
@@ -210,14 +216,20 @@ func TestLXImportReview(t *testing.T) {
 		}
 	}
 	restart(true)
-	click("管理1. 自制示例")
+	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("停用")
 	finish()
 	if a.sources.config.Sources[0].Enabled || a.pl.CustomSources.Load() != nil {
 		t.Fatal("not disabled")
 	}
 	restart(false)
-	click("管理1. 自制示例")
+	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("删除音源…")
 	click("确认删除")
 	finish()

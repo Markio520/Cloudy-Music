@@ -148,7 +148,7 @@ func (a *app) wallFindField(c *ui.Context) {
 	field.Children(func() {
 		// What the field shows keeps its place as the field grows over it.
 		ui.Row(c).Width(wallFindWidth).Shrink(0).Height(npTabsHeight).Padding(0, 6, 0, 0).AlignItems(ui.Center).Children(func() {
-			icon := ui.ButtonBase(c.Key("wall-find-icon")).Size(npTabsHeight, npTabsHeight).Shrink(0).Center().
+			icon := actionBase(c.Key("wall-find-icon")).Size(npTabsHeight, npTabsHeight).Shrink(0).Center().
 				FocusRing(false).Label("搜索队列").Tooltip("搜索队列 (Ctrl+F)")
 			icon.Children(func() { ui.Icon(c, iconSearch).Size(14, 14).TextColor(fg) })
 			if icon.Clicked() {

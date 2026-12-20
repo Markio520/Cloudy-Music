@@ -411,7 +411,7 @@ func (a *app) pageCard(c *ui.Context, it pageImageItem, ink paneInk, shift func(
 		col.Translate(dx, dy)
 	}
 	col.Children(func() {
-		card := ui.ButtonBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).FocusRing(false).
+		card := actionBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).FocusRing(false).
 			Role(ui.RoleRadio).Checked(chosen).Label("背景：" + label)
 		hot := card.Hovered() && !leaving
 		lift := card.AnimateTo("lift", b2f(hot && !card.Pressed()), motionFast)
@@ -490,7 +490,7 @@ func (a *app) pageDeleteButton(c *ui.Context, it pageImageItem) {
 	if g.deleting == it.Path && !asking {
 		g.deleting = ""
 	}
-	b := ui.ButtonBase(c.Key("delete")).Absolute().Left(8).Top(8).Height(24).Radius(999).Center().FocusRing(false)
+	b := actionBase(c.Key("delete")).Absolute().Left(8).Top(8).Height(24).Radius(999).Center().FocusRing(false)
 	fill := ui.RGBA(20, 20, 24, 0.62)
 	if asking {
 		fill = dangerColor
@@ -526,7 +526,7 @@ func (a *app) pageAddCard(c *ui.Context, ink paneInk, shift func() (float32, flo
 		col.Translate(dx, dy)
 	}
 	col.Children(func() {
-		card := ui.ButtonBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).FocusRing(false).Center().Label("添加图片")
+		card := actionBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).FocusRing(false).Center().Label("添加图片")
 		fill := ink.hover.Alpha(0)
 		if card.Hovered() {
 			fill = ink.hover

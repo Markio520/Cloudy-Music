@@ -11,7 +11,7 @@ func (a *app) currentScope() libraryScope {
 func (a *app) scopeSwitches(k *settingsKit, choice *libraryScope) {
 	likes, lists := choice.allows(true), choice.allows(false)
 	row := func(key, label, desc string, b *bool) {
-		k.stateRow(label, desc, func() {
+		k.row(label, desc, func() {
 			if settingSwitch(k.context().Key("scope-"+key), b).Label(label + "开关").Disabled(a.privateCloud.busy).Changed() {
 				*choice = selectedScope(likes, lists)
 			}
@@ -26,16 +26,16 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 	if s.libraryMismatch || s.revoked {
 		return
 	}
-	k.stateRow("音乐库同步范围", a.currentScope().label(), func() {
-		if k.button("edit-scope", "调整范围…", nil, s.busy || s.scopeDraft != 0, false).Clicked() {
-			s.scopeDraft = a.currentScope()
-		}
-	})
-	if s.scopeDraft == 0 {
+	choice := s.scopeDraft
+	if choice == 0 {
+		choice = a.currentScope()
+	}
+	a.scopeSwitches(k, &choice)
+	if choice == a.currentScope() {
+		s.scopeDraft = 0
 		return
 	}
-	a.scopeSwitches(k, &s.scopeDraft)
-	k.stateRow("暂停的项目", "保留两端内容，重新开启后合并", func() {})
+	s.scopeDraft = choice
 	k.row("保存同步范围", "先备份，再同步所选内容。关闭后两端已保存的内容不会删除，重新开启时合并后续更改。网络失败时保留选择。", func() {
 		if k.button("cancel-scope", "取消调整", nil, s.busy, false).Clicked() {
 			s.scopeDraft = 0

@@ -796,7 +796,7 @@ func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.C
 }
 
 func (a *app) paneTab(c *ui.Context, i int, label string) ui.Element {
-	b := ui.ButtonBase(c.Key(i)).Padding(6, 14).Radius(999).FocusRing(false).Label(label)
+	b := actionBase(c.Key(i)).Padding(6, 14).Radius(999).FocusRing(false).Label(label)
 	bg, fg := ui.Transparent, white.Alpha(0.55)
 	if a.npPane == i {
 		fg = white
@@ -1016,7 +1016,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				if st.center {
 					align = ui.Center
 				}
-				line := ui.ButtonBase(c.Key(i)).Column().AlignItems(align).Padding(10, 12).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
+				line := actionBase(c.Key(i)).Column().AlignItems(align).Padding(10, 12).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
 				// Through a break the line before is sung: the dots stand
 				// for the one to come.
 				on := i == cur && !dotsOn

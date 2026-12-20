@@ -48,8 +48,8 @@ func TestDeploymentManifest(t *testing.T) {
 }
 
 func TestServerAppearanceAndHelp(t *testing.T) {
-	w := &window{appearancePath: filepath.Join(t.TempDir(), "本机", "appearance.json"), dir: "D:\\数据 " + strings.Repeat("隔离样本", 18), page: 4, settings: settings{Port: "19763"}}
-	tt := ui.NewTester(w.view, 680, 680)
+	w := &window{appearancePath: filepath.Join(t.TempDir(), "本机", "appearance.json"), dir: "D:\\数据 " + strings.Repeat("隔离样本", 18), page: pageSettings, settings: settings{Port: "19763"}}
+	tt := ui.NewTester(w.view, 880, 620)
 	click := func(label string) {
 		t.Helper()
 		if e := tt.Click(label); e != nil {
@@ -80,24 +80,44 @@ func TestServerAppearanceAndHelp(t *testing.T) {
 		t.Fatal("glass or motion not persisted", w.appearance)
 	}
 	capture("glass-dark")
-	click("部署帮助")
+	click("外网与部署")
 	if !w.help || !tt.HasText("离线部署 Cloudy Server") {
 		t.Fatal("missing help", tt.Texts())
 	}
 	capture("help-dark")
+	if tt.HasText("复制配置") || tt.HasText("跨设备访问") {
+		t.Fatal("deployment details should start collapsed")
+	}
+	click("配置模板")
+	if !tt.HasText("复制配置") || !tt.HasText("19764") {
+		t.Fatal("missing proxy actions or warning")
+	}
+	click("Nginx")
+	if w.proxyTab != 1 || !tt.HasText("proxy_pass") {
+		t.Fatal("wrong proxy template")
+	}
+	capture("proxy")
+	click("配置模板")
+	click("使用与升级说明")
+	if tt.HasText("复制配置") || !tt.HasText("跨设备访问") {
+		t.Fatal("guide and template should expand independently")
+	}
+	click("使用与升级说明")
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(500 * time.Millisecond)
 	if w.help {
 		t.Fatal("escape did not exit help")
 	}
+	click("设置")
 	click("浅色")
 	click("精简")
 	tt.SetSize(510, 450)
 	tt.SetScale(2)
 	capture("glass-light-2x")
-	click("部署帮助")
+	click("外网与部署")
 	capture("help-light-2x")
 	click("返回")
+	click("设置")
 	click("关闭")
 	click("玻璃效果")
 	if w.Motion != 0 || w.Glass || w.Theme != 1 || readAppearance(w.appearancePath) != w.appearance {
@@ -105,6 +125,55 @@ func TestServerAppearanceAndHelp(t *testing.T) {
 	}
 	if tt.FramePending() {
 		t.Fatal("idle view still requesting frames")
+	}
+}
+
+func TestServerNoticeOverlay(t *testing.T) {
+	w := &window{page: pageSettings, appearance: appearance{Motion: 1}}
+	tt := ui.NewTester(w.view, 880, 620)
+	tt.SetFocused(true)
+	tt.Advance(time.Second)
+	before, ok := tt.Find("玻璃效果")
+	if !ok {
+		t.Fatal("missing glass toggle")
+	}
+	tt.Move(before.X+before.W/2, before.Y+before.H/2)
+	tt.Frame()
+	if tt.Cursor() != ui.CursorPointer {
+		t.Fatal("switch is missing its hand cursor")
+	}
+	w.notice = "启动设置已更新"
+	tt.Frame()
+	tt.Advance(time.Second)
+	after, _ := tt.Find("玻璃效果")
+	if before.Y != after.Y || !tt.HasText(w.notice) || tt.HasText("知道了") {
+		t.Fatal("notice missing or page shifted", tt.Texts())
+	}
+	adminFrame(t, tt, "settings-notice")
+	tt.Advance(5 * time.Second)
+	tt.Advance(time.Second)
+	if tt.HasText("启动设置已更新") {
+		t.Fatal("notice did not time out")
+	}
+	w.notice = "请填写用户名称"
+	tt.Frame()
+	tt.Advance(time.Second)
+	if err := tt.Click("关闭提示"); err != nil || w.notice != "" {
+		t.Fatal("notice cannot be dismissed", err)
+	}
+}
+
+func TestBackupRetentionMenu(t *testing.T) {
+	w := &window{page: pageBackup}
+	tt := ui.NewTester(w.view, 510, 450)
+	for _, label := range []string{"备份保留份数", "14 份"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+	}
+	if w.BackupKeep != 14 || tt.HasText("30 份") {
+		t.Fatal("retention choice did not commit and close", w.BackupKeep)
 	}
 }
 

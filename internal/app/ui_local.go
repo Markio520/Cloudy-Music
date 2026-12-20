@@ -55,7 +55,9 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(14).Children(func() {
 		ui.Icon(c, iconFolder).Size(56, 56).TextColor(p.faint)
 		ui.Text(c, title).FontSize(15).FontWeight(600)
-		ui.Text(c, body).FontSize(12.5).TextColor(p.muted).MaxWidth(560).TextAlign(ui.Center)
+		if body != "" {
+			ui.Text(c, body).FontSize(13).TextColor(p.muted).MaxWidth(560).TextAlign(ui.Center)
+		}
 		ui.Row(c).Wrap().GapX(10).GapY(8).Children(func() {
 			if pillButton(c.Key("add"), iconPlus, "添加文件夹", p.accent, p.onAccent).Clicked() {
 				a.pickLibraryFolder()

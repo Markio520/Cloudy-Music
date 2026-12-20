@@ -113,13 +113,11 @@ func TestLibraryScopeUI(t *testing.T) {
 			}
 			settle(tt)
 		}
-		click("调整范围…")
 		click("同步歌单开关")
 		click("取消调整")
 		if a.currentScope() != scopeLikes || a.privateCloud.busy {
 			t.Error("cancel changed choice")
 		}
-		click("调整范围…")
 		click("同步歌单开关")
 		saveFixFrame(t, tt, "scope-resume-dark.png")
 		click("备份并应用")

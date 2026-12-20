@@ -56,7 +56,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	}
 	// It takes hold scrubTouch over and under what it takes up, for a
 	// finger on a touch screen: the thin bar was hard to catch.
-	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Height(height+2*scrubTouch).Margin(-scrubTouch, 0, -scrubTouch, 0).
+	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Cursor(ui.CursorPointer).Height(height+2*scrubTouch).Margin(-scrubTouch, 0, -scrubTouch, 0).
 		FocusRing(false).Label("播放进度").Cursor(ui.CursorPointer)
 	// The press and its release come to the bar wherever the pointer is,
 	// and go on to the slider, which follows the pointer.
@@ -428,7 +428,7 @@ func popoverColors(dark bool) popover {
 // track, filled with the accent from the foot to a round knob.
 func (a *app) nativeVolumeSlider(c *ui.Context, pop popover) {
 	const knob, track = 20, 4
-	s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Vertical().Size(knob+8, 124).PaddingY(knob / 2).
+	s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Cursor(ui.CursorPointer).Vertical().Size(knob+8, 124).PaddingY(knob / 2).
 		Step(0.01).FocusRing(false).Label("音量")
 	// Opened by a click, the keys move it; opened by the pointer passing,
 	// it leaves the keys where they were, as in the search field.
@@ -676,10 +676,10 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 				})
 				return
 			}
-			info := ui.ButtonBase(c.Key("info")).Grow(1).Gap(12).AlignItems(ui.Center).FocusRing(false).MinWidth(0).Label("打开正在播放")
+			info := actionBase(c.Key("info")).Grow(1).Gap(12).AlignItems(ui.Center).FocusRing(false).MinWidth(0).Label("打开正在播放")
 			hovered := info.Hovered()
 			info.Children(func() {
-				art := ui.Box(c).Size(48, 48).Shrink(0).Label("播放栏封面")
+				art := ui.Box(c).Size(48, 48).Shrink(0).Label("播放栏封面").Cursor(ui.CursorPointer)
 				// Its menu makes the cover clickable, which takes the click
 				// from info: it opens Now Playing itself.
 				a.coverContext(art, tr)
@@ -745,12 +745,6 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			a.playFlies = nil
 			a.barSpot.play = a.playSpot
 			if tr == nil {
-				// Nothing to show the progress of: what to do, where the
-				// times and an empty bar said 0:00 of nothing.
-				ui.Row(c).Height(14).Margin(-4, 0, 0, 0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					hint := "打开本地音乐，或搜索一首歌开始播放"
-					ui.Text(c, hint).FontSize(10.5).TextColor(faint).SingleLine()
-				})
 				return
 			}
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(-4, 0, 0, 0).Children(func() {

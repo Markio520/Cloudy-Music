@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 )
 
@@ -106,22 +105,23 @@ func (w *window) settingsConflict() bool {
 	return w.diskErr != nil || w.saved != w.disk.version
 }
 
-func (w *window) settingsConflictView(c *ui.Context) {
+func (w *window) settingsConflictView(k *kit) {
 	if w.diskErr != nil {
-		heading(c, "无法读取启动设置")
-		hint(c, "请检查 manager.json 的格式与权限，修复后点击「刷新」。原文件已保留。")
-		w.directory(c)
+		k.group("无法读取启动设置", func() {
+			k.warnRow("配置文件异常", "请检查 manager.json 的格式与权限，修复后点击「刷新」。原文件已保留。", nil)
+			w.directory(k)
+		})
 		return
 	}
-	heading(c, "启动设置已变化")
-	hint(c, "其他窗口可能已保存或移除了启动设置。为避免覆盖，已暂停启动。")
-	hint(c, "重新载入会放弃本窗口未保存的连接、备份设置和网页管理密码。")
-	line(c, func() {
-		if w.pressed(c, "reloadSettings", "重新载入设置", true) {
-			w.resetSelection()
-			w.settings, w.saved = w.disk.cfg, w.disk.version
-			w.password = ""
-			w.notice = "已载入设置，请核对后再启动。"
-		}
+	k.group("启动设置已变化", func() {
+		k.warnRow("检测到外部修改", "其他窗口可能已保存或移除了启动设置。为避免覆盖，已暂停启动。", nil)
+		k.detailRow("重新载入", "重新载入会放弃本窗口未保存的连接、备份设置和网页管理密码。", func() {
+			if k.action("reloadSettings", "重新载入设置", nil, w.busy, false).Clicked() {
+				w.resetSelection()
+				w.settings, w.saved = w.disk.cfg, w.disk.version
+				w.password = ""
+				w.notice = "已载入设置，请核对后再启动。"
+			}
+		})
 	})
 }

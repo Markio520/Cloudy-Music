@@ -33,7 +33,7 @@ func (a *app) choiceCards(c *ui.Context, key, what string, labels []string, chos
 						continue
 					}
 					l, on := labels[i], i == chosen
-					card := ui.ButtonBase(c.Key(i)).Grow(1).Basis(0).MinWidth(0).Padding(4).Radius(14).FocusRing(false).
+					card := actionBase(c.Key(i)).Grow(1).Basis(0).MinWidth(0).Padding(4).Radius(14).FocusRing(false).
 						Label(what + "：" + l).Selected(on).Background(ui.Transparent)
 					ring := card.AnimateTo("ring", b2f(on), ui.Snappy)
 					pose := ui.Pose{}
@@ -77,7 +77,7 @@ func (a *app) choiceCards(c *ui.Context, key, what string, labels []string, chos
 // its knob springing across.
 func settingSwitch(c *ui.Context, on *bool) ui.Element {
 	t := c.Theme()
-	sw := ui.SwitchBase(c, on).Size(44, 26).Radius(13).Shrink(0).FocusRing(false)
+	sw := ui.SwitchBase(c, on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).FocusRing(false)
 	pos := sw.AnimateTo("knob", b2f(*on), ui.Snappy)
 	// Held, the knob stretches toward the side it would go to, as iOS's.
 	held := float32(0)
@@ -89,7 +89,8 @@ func settingSwitch(c *ui.Context, on *bool) ui.Element {
 	if t.Dark {
 		off = ui.RGBA(120, 120, 128, 0.42)
 	}
-	sw.Background(off.Mix(t.Accent, min(max(pos, 0), 1)))
+	hover := sw.AnimateTo("hover", b2f(sw.Hovered()), motionHover)
+	sw.Background(off.Mix(t.Accent, min(max(pos, 0), 1)).Mix(t.Text, 0.08*hover))
 	sw.Draw(func(p *ui.Painter, r ui.Rect) {
 		const in = 2
 		d := r.H - 2*in
@@ -678,7 +679,7 @@ func (k *settingsKit) rowOpening(o *rowOpens) ui.Element {
 	if o == nil {
 		return ui.Row(k.context())
 	}
-	row := ui.Row(k.context().Key(o.key)).Role(ui.RoleDisclosure).Label(o.name).Expanded(o.open).FocusRing(false)
+	row := ui.Row(k.context().Key(o.key)).Role(ui.RoleDisclosure).Cursor(ui.CursorPointer).Label(o.name).Expanded(o.open).FocusRing(false)
 	o.hovered, o.at = row.Hovered(), row.Bounds()
 	if row.Clicked() {
 		o.toggle()

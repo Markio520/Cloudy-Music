@@ -169,7 +169,7 @@ func (a *app) glassPreview(c *ui.Context) {
 				if i == glassBackdropIndex(s.GlassPreviewBg) {
 					ring = white.Alpha(0.95)
 				}
-				dot := ui.ButtonBase(c.Key("glass-bg-"+b.label)).Size(18, 18).Radius(999).Background(b.mid).
+				dot := actionBase(c.Key("glass-bg-"+b.label)).Size(18, 18).Radius(999).Background(b.mid).
 					Border(2, ring).FocusRing(false).
 					Label("预览背景：" + b.label).Tooltip(b.label)
 				if dot.Clicked() {

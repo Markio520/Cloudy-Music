@@ -33,7 +33,7 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 		settle(tt)
 		saveFixFrame(t, tt, "cloud-start.png")
-		if !tt.HasText("粘贴邀请链接") || tt.HasText("使用配对码") || tt.HasText("立即备份") {
+		if !tt.HasText("连接方式") || !tt.HasText("配对码") || !tt.HasText("账号登录") || !tt.HasText("连接并预览") || tt.HasText("立即备份") {
 			t.Fatal("unexpected quick start controls")
 		}
 		click("账号登录")
@@ -57,7 +57,9 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 		if s.busy || s.lastError == "" {
 			t.Fatal("invalid paste needs guidance")
 		}
-		a.useCloudInvitation(dir, invite)
+		click("邀请链接")
+		s.account.invitation = invite
+		click("连接并预览")
 		return true
 	})
 	h.wait("device preview", func(a *app) bool { return !a.privateCloud.busy })
@@ -65,7 +67,7 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 		settle(tt)
 		saveFixFrame(t, tt, "cloud-preview.png")
 		s := &a.privateCloud
-		if !s.pendingBind || s.canUpload() || s.lastError != "" || !tt.HasText("备份并同步") || tt.HasText("恢复并同步历史") {
+		if !tt.HasText(s.device.Base) || !s.pendingBind || s.canUpload() || s.lastError != "" || !tt.HasText("备份并同步") || tt.HasText("恢复并同步历史") {
 			t.Fatal("expected a read-only preview with optional controls closed")
 		}
 		click("备份并同步")
@@ -75,9 +77,24 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 	h.read(func(a *app) bool {
 		settle(tt)
 		saveFixFrame(t, tt, "cloud-ready.png")
+		for _, text := range []string{"本机服务", "添加手机或其他电脑", "暂停或切歌后", "合并本机和云端的收藏", "播放设置即时生效"} {
+			if tt.HasText(text) {
+				t.Fatalf("unexpected local-only setting or help text %q", text)
+			}
+		}
 		if !a.settings.CloudAutoSync || !tt.HasText("已同步") || !tt.HasText("立即同步") || tt.HasText("断开本机连接") {
 			t.Fatal("missing sync status or unexpected management controls")
 		}
+		tt.Wheel(600, 500, 0, 1350)
+		settle(tt)
+		click("我的设备")
+		tt.Move(30, 40)
+		settle(tt)
+		saveFixFrame(t, tt, "devices-open.png")
+		if !tt.HasText("刷新设备") || tt.HasText("撤销这台设备的授权，保留本机音乐库。") {
+			t.Fatal("unexpected device disclosure")
+		}
+		click("我的设备")
 		click("连接详情")
 		if !tt.HasText("断开本机连接") {
 			t.Fatal("missing connection details")
@@ -89,11 +106,16 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 			t.Fatal("search did not reveal collapsed option")
 		}
 		a.settingsView.query = ""
+		settle(tt)
+		tt.Wheel(600, 500, 0, -1350)
+		settle(tt)
+		settle(tt)
 		a.privateCloud.lastError = "无法连接私人云"
 		settle(tt)
+		saveFixFrame(t, tt, "cloud-retry.png")
 		click("重试")
 		if !a.privateCloud.syncing {
-			t.Fatal("retry did not start sync")
+			t.Fatalf("retry did not start sync: busy=%t err=%s", a.privateCloud.busy, a.privateCloud.lastError)
 		}
 		return true
 	})

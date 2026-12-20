@@ -91,21 +91,10 @@ func (a *app) serverSettings(k *settingsKit) {
 		return
 	}
 	s := &a.privateCloud
-	k.group("独立私人云", func() {
-		k.row("在此电脑上创建或管理", "关闭播放器后服务仍可运行。下方旧版内置服务使用独立数据库", func() {
+	k.group("服务端", func() {
+		k.row("本机管理", "关闭播放器后服务仍可运行", func() {
 			if k.button("server-open", "打开 Cloudy Server", nil, s.server != nil || s.busy || a.update.downloading || a.exportingServer, false).Clicked() {
-				a.exportingServer = true
-				go func() {
-					err := launchServer()
-					a.cloudPost(func() {
-						a.exportingServer = false
-						if errors.Is(err, serverbundle.ErrIntegrity) {
-							a.say("cloud", serverbundle.ErrIntegrity.Error())
-						} else if err != nil {
-							a.say("cloud", "无法启动 Cloudy Server，请检查执行权限")
-						}
-					})
-				}()
+				a.openServerManager()
 			}
 		})
 		k.row("部署到其他电脑", "导出 Windows 服务端和部署说明，不含个人数据。解压后打开 Cloudy Server", func() {
@@ -154,4 +143,22 @@ func shortInvitation(base, code string) (string, error) {
 		return "", errors.New("请输入六位数字配对码")
 	}
 	return base + "#" + code, nil
+}
+
+func (a *app) openServerManager() {
+	if a.exportingServer || a.update.downloading || a.privateCloud.busy || a.privateCloud.server != nil {
+		return
+	}
+	a.exportingServer = true
+	go func() {
+		err := launchServer()
+		a.cloudPost(func() {
+			a.exportingServer = false
+			if errors.Is(err, serverbundle.ErrIntegrity) {
+				a.say("cloud", serverbundle.ErrIntegrity.Error())
+			} else if err != nil {
+				a.say("cloud", "无法启动 Cloudy Server，请检查执行权限")
+			}
+		})
+	}()
 }

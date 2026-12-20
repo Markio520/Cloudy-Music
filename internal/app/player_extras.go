@@ -88,7 +88,7 @@ func (a *app) speedButton(c *ui.Context) {
 	if cur <= 0 {
 		cur = 1
 	}
-	b := ui.ButtonBase(c.Key("np-speed")).Height(18).PaddingX(7).Radius(999).AlignItems(ui.Center).FocusRing(false).Label("播放速度")
+	b := actionBase(c.Key("np-speed")).Height(18).PaddingX(7).Radius(999).AlignItems(ui.Center).FocusRing(false).Label("播放速度")
 	bg := white.Alpha(0.12)
 	if b.Hovered() {
 		bg = white.Alpha(0.2)

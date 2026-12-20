@@ -220,7 +220,7 @@ func TestQueueEmptyPlaysAPlaylist(t *testing.T) {
 	tt.Advance(time.Second)
 	liked, ok1 := tt.Find("播放歌单 我喜欢的音乐")
 	commute, ok2 := tt.Find("播放歌单 通勤")
-	if !ok1 || !ok2 || liked.Y > commute.Y || !tt.HasText("从你的歌单开始播放") {
+	if !ok1 || !ok2 || liked.Y > commute.Y || !tt.HasText("还没有要播放的歌曲") || tt.HasText("从你的歌单开始播放") {
 		t.Fatalf("want the playlists, the liked songs first: %v %v", ok1, ok2)
 	}
 	if err := tt.Click("播放歌单 通勤"); err != nil {

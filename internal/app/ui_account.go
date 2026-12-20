@@ -6,7 +6,7 @@ import (
 )
 
 func textLink(c *ui.Context, label string, fg ui.Color) ui.Element {
-	b := ui.ButtonBase(c).Padding(4, 2).FocusRing(false).Label(label)
+	b := actionBase(c).Padding(4, 2).FocusRing(false).Label(label)
 	underline := b.Hovered()
 	b.Children(func() {
 		t := ui.Text(c, label).FontSize(12).TextColor(fg)
@@ -35,7 +35,7 @@ func drawQR(p *ui.Painter, r ui.Rect, code *qr.Code, pad float32) {
 
 func (a *app) menuItem(c *ui.Context, icon *ui.SVG, label, shortcut string) ui.Element {
 	p := a.pal
-	b := ui.ButtonBase(c.Key(label)).Role(ui.RoleMenuItem).Label(label).Height(30).PaddingX(8).Gap(9).Radius(14).
+	b := actionBase(c.Key(label)).Role(ui.RoleMenuItem).Label(label).Height(30).PaddingX(8).Gap(9).Radius(14).
 		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
 	if b.Hovered() || b.FocusVisible() {
 		b.Background(p.press)

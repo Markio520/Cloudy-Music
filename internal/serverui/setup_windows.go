@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -79,73 +77,77 @@ func (w *window) checkStartOptions() bool {
 	return true
 }
 
-func (w *window) setupView(c *ui.Context) {
+func (w *window) setupView(k *kit) {
 	step := w.setupStep()
-	heading(c, fmt.Sprintf("首次配置  %d / 3   ·   %s", step, []string{"", "选择数据目录", "设置连接与备份", "核对启动设置"}[step]))
+	title := []string{"", "首次配置 1 / 2 · 选择保存位置", "连接与备份选项", "首次配置 2 / 2 · 确认设置"}[step]
 	switch step {
 	case 1:
-		if w.libraryFile != nil {
-			hint(c, "此目录已有私人云数据。启动后将继续使用原有曲库和用户。")
-		} else {
-			hint(c, "首次启动将在此目录建立管理员空间。建议使用本机专用文件夹。")
-		}
-		w.directory(c)
-		if w.migrationErr != nil {
-			hint(c, w.migrationErr.Error())
-			return
-		}
-		hint(c, "默认仅本机可用。完成核对并确认前，服务保持停止。")
-		line(c, func() {
-			if w.pressed(c, "setup-next", "下一步", true) {
-				w.confirm, w.notice = setupOptions, ""
+		k.group(title, func() {
+			w.directory(k)
+			if w.migrationErr != nil {
+				k.warnRow("检查未通过", w.migrationErr.Error(), nil)
+				return
 			}
+			k.row("每天自动备份", "定期保存所有成员的歌单与收藏", func() {
+				k.toggle("daily-setup", "自动备份开关", &w.Daily, w.busy)
+			})
+			k.row("连接与备份", "可调整端口、备份份数和网页管理密码", func() {
+				if k.action("setup-more", "更多选项", nil, w.busy, false).Clicked() {
+					w.confirm, w.notice = setupOptions, ""
+				}
+				if k.action("setup-next", "下一步", nil, w.busy, false).Clicked() && w.checkStartOptions() {
+					w.confirm = setupReview
+				}
+			})
 		})
+		if w.libraryFile != nil {
+			k.foot("检测到已有数据，将沿用原曲库和成员。")
+		}
 	case 2:
-		hint(c, "仅在本机使用可保留默认值。跨设备连接需先配置 HTTPS 反向代理。")
-		w.serviceOptions(c)
-		line(c, func() {
-			if w.pressed(c, "setup-back", "上一步", false) {
-				w.confirm, w.notice = "", ""
-			}
-			label := "检查并继续"
-			if w.notice != "" {
-				label = "重新检查"
-			}
-			if w.pressed(c, "setup-check", label, true) && w.checkStartOptions() {
-				w.confirm = setupReview
-			}
+		w.serviceOptions(k)
+		k.group("", func() {
+			k.row("下一步", "检查端口与参数是否可用", func() {
+				if k.action("setup-back", "上一步", nil, w.busy, true).Clicked() {
+					w.confirm, w.notice = "", ""
+				}
+				label := "检查并继续"
+				if w.notice != "" {
+					label = "重新检查"
+				}
+				if k.action("setup-check", label, nil, w.busy, false).Clicked() && w.checkStartOptions() {
+					w.confirm = setupReview
+				}
+			})
 		})
 	case 3:
-		hint(c, "数据目录  "+w.dir)
 		base, _ := remoteBase(w.Base)
 		scope := "仅本机"
 		if base != "" {
-			scope = "外部入口  " + base
+			scope = "外部入口 " + base
 		}
-		ui.Text(c, "同步地址  127.0.0.1:"+w.Port+"   ·   "+scope)
 		web, backup := "关闭", "关闭"
 		if w.password != "" {
 			web = "仅本次运行 · " + webAddr
 		}
 		if w.Daily {
-			backup = "每 24 小时"
+			backup = fmt.Sprintf("每 24 小时 · 保留 %d 份", w.backupKeep())
 		}
-		ui.Text(c, "网页管理  "+web+"   ·   自动备份  "+backup)
-		if base != "" {
-			hint(c, "本机端口检查通过。请先在目标设备验证同步，再分享邀请。")
-		} else {
-			hint(c, "本机端口检查通过。启动后，可在「用户与设备」添加设备。")
-		}
-		line(c, func() {
-			if w.pressed(c, "setup-cancel", "取消", false) {
-				w.resetSelection()
-			}
-			if w.pressed(c, "setup-edit", "返回修改", false) {
-				w.confirm = setupOptions
-			}
-			if w.pressed(c, "setup-start", "确认启动服务", true) {
-				w.startService(nil)
-			}
+		k.group(title, func() {
+			k.stateRow("数据目录", w.dir, nil)
+			k.stateRow("同步地址", "127.0.0.1:"+w.Port+" · "+scope, nil)
+			k.stateRow("网页管理", web, nil)
+			k.stateRow("自动备份", backup, nil)
+			k.row("启动服务", "确认以上设置无误后启动", func() {
+				if k.action("setup-cancel", "取消", nil, w.busy, true).Clicked() {
+					w.resetSelection()
+				}
+				if k.action("setup-edit", "上一步", nil, w.busy, true).Clicked() {
+					w.confirm = ""
+				}
+				if k.action("setup-start", "确认启动服务", nil, w.busy, false).Clicked() {
+					w.startService(nil)
+				}
+			})
 		})
 	}
 }

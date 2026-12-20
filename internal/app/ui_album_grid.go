@@ -118,7 +118,7 @@ func (a *app) albumViewSwitch(c *ui.Context) {
 			grid  bool
 		}{{iconViewList, "列表", false}, {iconViewGrid, "网格", true}} {
 			on := a.settings.AlbumGrid == opt.grid
-			b := ui.ButtonBase(c.Key(i)).Size(seg, segH).Radius(999).Center().FocusRing(false).Label(opt.label + "视图").Tooltip(opt.label)
+			b := actionBase(c.Key(i)).Size(seg, segH).Radius(999).Center().FocusRing(false).Label(opt.label + "视图").Tooltip(opt.label)
 			// Lit as the capsule comes under it.
 			k := 1 - min(1, abs32(at-float32(i)))
 			col := p.muted.Mix(p.text, k)
@@ -149,7 +149,7 @@ func (a *app) albumGridLine(c *ui.Context, line, cols int, groups []albumGroup, 
 // name and what it holds. A click shows its songs.
 func (a *app) albumGroupCard(c *ui.Context, g albumGroup, tracks []model.Track) ui.Element {
 	p := a.pal
-	card := ui.ButtonBase(c).Column().Gap(10).AlignItems(ui.Stretch).FocusRing(false).Label(g.name)
+	card := actionBase(c).Column().Gap(10).AlignItems(ui.Stretch).FocusRing(false).Label(g.name)
 	hovered := card.Hovered()
 	var artAt ui.Rect
 	card.Children(func() {

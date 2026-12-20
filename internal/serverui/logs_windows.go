@@ -1,0 +1,223 @@
+package serverui
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const maxLogTailBytes = 64 << 10 // 64 KB hard cap, read on-demand only
+
+type diskUsage struct {
+	dataBytes   int64
+	backupBytes int64
+}
+
+func measureDiskUsage(dir string) diskUsage {
+	var u diskUsage
+	if dir == "" {
+		return u
+	}
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		info, e := d.Info()
+		if e != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, e := filepath.Rel(dir, path)
+		if e != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(strings.ToLower(rel))
+		name := strings.ToLower(d.Name())
+		if strings.HasPrefix(rel, "backups/") || strings.HasPrefix(name, "space-") || strings.HasPrefix(name, "pre-users-") {
+			u.backupBytes += info.Size()
+		} else {
+			u.dataBytes += info.Size()
+		}
+		return nil
+	})
+	return u
+}
+
+var (
+	secretBearerRe = regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/-]+`)
+	secretParamRe  = regexp.MustCompile(`(?i)((?:token|password|secret|authorization|cookie|csrf|api[_-]?key)=)[^\s&;,"']+`)
+	secretHashRe   = regexp.MustCompile(`(?i)(#(?:register-)?)[a-z0-9_-]{6,}`)
+)
+
+func sanitizeLogText(raw string) string {
+	s := secretBearerRe.ReplaceAllString(raw, "$1[REDACTED]")
+	s = secretParamRe.ReplaceAllString(s, "$1[REDACTED]")
+	s = secretHashRe.ReplaceAllString(s, "$1[REDACTED]")
+	return s
+}
+
+func readLogTail(dir string) (string, bool, error) {
+	path := filepath.Join(dir, "logs", "cloudyd.log")
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	truncated := false
+	offset := int64(0)
+	if info.Size() > maxLogTailBytes {
+		offset = info.Size() - maxLogTailBytes
+		truncated = true
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return "", false, err
+		}
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, maxLogTailBytes))
+	if err != nil {
+		return "", false, err
+	}
+	text := string(buf)
+	if truncated {
+		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
+			text = text[idx+1:]
+		}
+	}
+	clean := sanitizeLogText(text)
+	if len(clean) > maxLogTailBytes {
+		clean = clean[len(clean)-maxLogTailBytes:]
+		if idx := strings.IndexByte(clean, '\n'); idx >= 0 {
+			clean = clean[idx+1:]
+		}
+		truncated = true
+	}
+	return clean, truncated, nil
+}
+
+func filterLogLines(raw string, level int) []string {
+	if raw == "" {
+		return nil
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var out []string
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if level == 0 {
+			out = append(out, t)
+			continue
+		}
+		upper := strings.ToUpper(t)
+		isErr := strings.Contains(upper, "ERR") || strings.Contains(upper, "FAIL") || strings.Contains(upper, "PANIC") || strings.Contains(upper, "FATAL")
+		isWarn := strings.Contains(upper, "WARN") || strings.Contains(upper, "DENY") || strings.Contains(upper, "REJECT") || strings.Contains(upper, "LIMIT")
+		switch level {
+		case 1: // 警告及错误
+			if isWarn || isErr {
+				out = append(out, t)
+			}
+		case 2: // 仅错误
+			if isErr {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func (w *window) diagnosticSummary() string {
+	stateLabel := "已停止"
+	if w.online {
+		stateLabel = "运行中"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Cloudy Server 诊断摘要（已脱敏，不含密码与 Token）\n")
+	fmt.Fprintf(&b, "生成时间: %s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "服务状态: %s\n", stateLabel)
+	fmt.Fprintf(&b, "同步端口: 127.0.0.1:%s\n", w.Port)
+	if w.Base != "" {
+		if base, err := remoteBase(w.Base); err == nil && base != "" {
+			fmt.Fprintf(&b, "外部入口: %s\n", base)
+		} else {
+			fmt.Fprintf(&b, "外部入口: (格式待修正)\n")
+		}
+	} else {
+		fmt.Fprintf(&b, "外部入口: 仅本机\n")
+	}
+	keep := w.backupKeep()
+	fmt.Fprintf(&b, "自动备份: %v · 保留 %d 份\n", w.Daily, keep)
+	fmt.Fprintf(&b, "开机启动: %v\n", w.autorun)
+	if w.online {
+		fmt.Fprintf(&b, "用户数: %d · 设备数: %d · 备份数: %d\n", len(w.users), w.status.Devices, w.status.Backups)
+		fmt.Fprintf(&b, "修订号: %d · 变更数: %d\n", w.status.Revision, w.status.Changes)
+		webState := "关闭"
+		if w.status.AdminAddr == webAddr {
+			webState = "本机已开启 (127.0.0.1:19764)"
+		}
+		fmt.Fprintf(&b, "网页管理: %s\n", webState)
+	}
+	fmt.Fprintf(&b, "数据占用: %s · 备份占用: %s\n", formatBytes(w.usageBytes.dataBytes), formatBytes(w.usageBytes.backupBytes))
+	if w.logTail != "" {
+		lines := filterLogLines(w.logTail, 1)
+		if len(lines) > 12 {
+			lines = lines[len(lines)-12:]
+		}
+		if len(lines) > 0 {
+			fmt.Fprintf(&b, "\n最近警告/错误日志（脱敏）:\n%s\n", strings.Join(lines, "\n"))
+		}
+	}
+	return b.String()
+}
+
+func reverseProxyCaddy(port, base string) string {
+	host := "music.example.com"
+	if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
+		host = u
+	}
+	if port == "" {
+		port = "19763"
+	}
+	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
+%s {
+    reverse_proxy 127.0.0.1:%s {
+        header_up X-Forwarded-Proto {scheme}
+        header_up Host {host}
+    }
+}`, port, host, port)
+}
+
+func reverseProxyNginx(port, base string) string {
+	host := "music.example.com"
+	if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
+		host = u
+	}
+	if port == "" {
+		port = "19763"
+	}
+	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
+server {
+    listen 443 ssl http2;
+    server_name %s;
+
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:%s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        client_max_body_size 32m;
+    }
+}`, port, host, port)
+}

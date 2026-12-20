@@ -312,7 +312,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 	pal, ink := a.pal, a.inkOn(false)
 	selected := q.selected[e.key]
-	row := ui.CheckboxBase(c.Key(i), &selected).Height(62).PaddingX(12).Gap(12).Radius(14).
+	row := ui.CheckboxBase(c.Key(i), &selected).Cursor(ui.CursorPointer).Height(62).PaddingX(12).Gap(12).Radius(14).
 		AlignItems(ui.Center).FocusRing(false).Label(e.title)
 	bg := ui.Transparent
 	if selected {

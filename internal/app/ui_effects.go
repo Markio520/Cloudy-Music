@@ -263,7 +263,7 @@ func (a *app) effectsRail(c *ui.Context, ink paneInk) {
 // reports a click.
 func (a *app) railItem(c *ui.Context, key, label string, chosen bool, glyph func(c *ui.Context, col ui.Color)) bool {
 	ink := a.inkOn(false)
-	b := ui.ButtonBase(c.Key(key)).Row().AlignItems(ui.Center).Justify(ui.Start).Height(32).Radius(8).PaddingX(10).Gap(10).
+	b := actionBase(c.Key(key)).Row().AlignItems(ui.Center).Justify(ui.Start).Height(32).Radius(8).PaddingX(10).Gap(10).
 		FocusRing(false).Label(label)
 	bg := ui.Transparent
 	text, weight := ink.muted, 400
@@ -303,7 +303,7 @@ func (a *app) effectsNow(c *ui.Context, ink paneInk) {
 			ui.Text(c, a.presetLabel()).FontSize(19).FontWeight(600).TextColor(title).SingleLine()
 			ui.Text(c, a.presetDesc()).FontSize(12.5).TextColor(ink.muted).MaxLines(2).LineHeight(1.4)
 		})
-		b := ui.ButtonBase(c.Key("fx-compare")).Row().AlignItems(ui.Center).Height(28).PaddingX(12).Gap(6).Radius(999).Shrink(0).
+		b := actionBase(c.Key("fx-compare")).Row().AlignItems(ui.Center).Height(28).PaddingX(12).Gap(6).Radius(999).Shrink(0).
 			FocusRing(false).Label("按住听原声").Disabled(!e.On)
 		bg := ui.Transparent
 		switch {
@@ -510,7 +510,7 @@ func (a *app) effectsFine(c *ui.Context, ink paneInk) {
 	ui.Row(c).AlignItems(ui.Center).Height(22).Margin(18, 0, 4, 0).Children(func() {
 		ui.Text(c, "细调").FontSize(11.5).FontWeight(600).TextColor(ink.faint).Grow(1)
 		if moved {
-			b := ui.ButtonBase(c.Key("enhance-reset")).Row().AlignItems(ui.Center).Gap(4).Height(22).PaddingX(6).Radius(8).
+			b := actionBase(c.Key("enhance-reset")).Row().AlignItems(ui.Center).Gap(4).Height(22).PaddingX(6).Radius(8).
 				FocusRing(false).Label("重置细调")
 			text := ink.faint
 			if b.Hovered() {

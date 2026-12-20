@@ -629,7 +629,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 				v.query = ""
 			}
 		})
-		sort := ui.ButtonBase(c.Key("sort")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).Label("排序")
+		sort := actionBase(c.Key("sort")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).Label("排序")
 		bg := p.hover
 		if sort.Hovered() {
 			bg = p.press
@@ -681,7 +681,7 @@ func (a *app) playlistTop(c *ui.Context) {
 		bar.Translate(0, 6*(1-k))
 	}
 	bar.Children(func() {
-		up := ui.ButtonBase(c.Key("up")).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("回到歌单开头")
+		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("回到歌单开头")
 		up.Children(func() {
 			a.cover(c, pl.Cover(), 96, 28, 8)
 			ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(320)

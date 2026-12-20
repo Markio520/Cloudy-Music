@@ -46,7 +46,7 @@ func dangerButton(c *ui.Context, label string, icon *ui.SVG, disabled bool) ui.E
 
 // fillButton is a capsule of 32 filled with bg.
 func fillButton(c *ui.Context, label string, icon *ui.SVG, fill, fg ui.Color, disabled bool) ui.Element {
-	b := ui.ButtonBase(c).Height(32).PaddingX(18).Gap(6).Radius(999).AlignItems(ui.Center).Shrink(0).
+	b := actionBase(c).Height(32).PaddingX(18).Gap(6).Radius(999).AlignItems(ui.Center).Shrink(0).
 		FocusRing(false).Label(label).Disabled(disabled)
 	bg := fill
 	if b.Hovered() && !disabled {

@@ -318,7 +318,7 @@ var miniRightClick = (*app).toggleMiniMore
 // goes back to the main window. As a button it is no handle of the window,
 // as the rest of it is: it does not move the window.
 func (a *app) miniCover(c *ui.Context, tr *model.Track, size float32, square bool) {
-	box := ui.ButtonBase(c.Key("mini-cover")).Size(size, size).Shrink(0).FocusRing(false).
+	box := actionBase(c.Key("mini-cover")).Size(size, size).Shrink(0).FocusRing(false).
 		Cursor(ui.CursorPointer).Label("迷你窗口封面")
 	a.more.miniCoverAt = box.LayoutBounds()
 	radius := size / 2

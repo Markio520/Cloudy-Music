@@ -19,6 +19,16 @@ const webAddr = "127.0.0.1:19764"
 type settings struct {
 	Port, Base string
 	Daily      bool
+	BackupKeep int `json:"BackupKeep,omitempty"`
+}
+
+func (cfg settings) backupKeep() int {
+	switch cfg.BackupKeep {
+	case 3, 7, 14, 30:
+		return cfg.BackupKeep
+	default:
+		return 7
+	}
 }
 
 func load(dir string) (settings, error) {
@@ -51,6 +61,9 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 	}
 	if cfg.Daily {
 		args = append(args, "-backup-interval", "24h")
+	}
+	if cfg.BackupKeep > 0 {
+		args = append(args, "-backup-keep", fmt.Sprint(cfg.backupKeep()))
 	}
 	return args, nil
 }

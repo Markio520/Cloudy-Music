@@ -51,75 +51,106 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 		})
 	}
-	k.group("手动音源", func() {
-		toggleName := "启用在线音源"
-		if len(s.packs.entries) > 0 {
-			toggleName = "启用手动音源"
-		}
-		if len(cfg.Sources) == 0 {
-			cfg.Enabled = false
-		}
-		toggle("sources-enabled", toggleName, "控制手动音源、JSON 配置和 LX 脚本。音源包单独启停", &cfg.Enabled, len(cfg.Sources) == 0)
-		if len(cfg.Sources) > 0 {
-			label := fmt.Sprintf("全部音源（已启用 %d / %d）", enabled, len(cfg.Sources))
-			k.opens("sources-expand", "全部音源", label, "点击展开或收起所有已配置音源", s.listOpen, func() {
-				s.listOpen = !s.listOpen
-			})
-			if s.listOpen {
-				for i, source := range cfg.Sources {
-					a.sourceRow(k, i, source)
-				}
-			}
-		}
-		a.addSourceRow(k)
-		k.row("私人曲库", "连接自己的服务器，凭据由本机环境提供，添加后默认停用", func() {
-			protocols := customsource.LibraryProtocols()
-			k.menu("library-kind", "添加私人曲库", "选择协议", protocols, func(i int) {
+
+	k.group("我的音源", func() {
+		addOptions := []string{"导入文件或订阅链接…", "连接音乐服务器…", "手动添加接口…"}
+		k.rowOf(settingRow{
+			label:    "添加音源",
+			desc:     "可直接拖入音源文件",
+			keywords: "导入音源、导入音源包、订阅音源包、连接私人曲库、LX 脚本、手动接口或 JSON 链接、订阅链接、连接音乐服务器、手动添加接口",
+		}, func() {
+			k.actionMenu("sources-add-menu", "添加音源", "+ 添加", addOptions, true, func(i int) {
 				if s.saving {
 					return
 				}
-				s.edit(-1, false)
-				s.draft.Type = strings.ToLower(protocols[i])
-				s.draft.Enabled = false
+				switch i {
+				case 0:
+					a.openImportChoice()
+				case 1:
+					protocols := customsource.LibraryProtocols()
+					if len(protocols) == 0 {
+						return
+					}
+					s.edit(-1, false)
+					s.draft.Type = strings.ToLower(protocols[0])
+					s.draft.Enabled = false
+				case 2:
+					s.edit(-1, false)
+				}
 			})
 		})
+		a.packListRows(k)
+		for i, source := range cfg.Sources {
+			a.sourceRow(k, i, source)
+		}
 		if len(cfg.Sources) > 0 {
-			status := fmt.Sprintf("已启用 %d 个", enabled)
+			status := ""
 			if !cfg.Enabled {
 				status = "已全部暂停"
 			}
 			if s.saving {
 				status = "正在保存…"
 			}
-			label := "测试全部"
+			label := "检测已启用的音源"
 			if s.cancel != nil && !s.open {
 				label = "测试中…"
 			}
-			k.stateRow("连通性", status, func() {
+			k.stateRow("连接检测", status, func() {
+				if !cfg.Enabled {
+					if k.button("resume-sources", "恢复启用", nil, s.saving, false).Clicked() {
+						cfg.Enabled = true
+						a.saveSources(cfg)
+					}
+					return
+				}
 				if k.button("sources-check", label, nil, enabled == 0 || s.saving || s.cancel != nil, false).Clicked() {
 					s.check(-1)
 				}
 			})
 		}
 	})
-	a.packRows(k)
+
+	// Simplified quality & failover: 3 common rows only.
 	k.group("音质与切换", func() {
 		if cfg.MinKbps == 0 {
 			cfg.MinKbps = 1
 			cfg.StrictLossless = true
 		}
-		toggle("source-strict", "仅无损", "只接受经检查的 FLAC 和 WAV，保留其他音质偏好", &cfg.StrictLossless, false)
-		if !cfg.StrictLossless {
-			k.row("首选音质", "优先尝试对应音质，不改变最低码率", func() {
-				mode := 0
-				if cfg.PreferLossy {
-					mode = 1
+		strategy := 1 // 无损优先
+		if cfg.StrictLossless {
+			strategy = 0 // 仅无损
+		} else if cfg.PreferLossy {
+			strategy = 2 // 有损优先
+		}
+		k.row("音质偏好", "仅无损：仅接受经检查的 FLAC 和 WAV；流畅优先会先尝试有损音频", func() {
+			if k.pick("source-quality", "音质偏好", &strategy, "仅无损", "无损优先", "流畅优先") {
+				switch strategy {
+				case 0:
+					cfg.StrictLossless = true
+					cfg.PreferLossy = false
+				case 1:
+					cfg.StrictLossless = false
+					cfg.PreferLossy = false
+				case 2:
+					cfg.StrictLossless = false
+					cfg.PreferLossy = true
 				}
-				if k.pick("source-quality", "首选音质", &mode, "无损优先", "有损优先") {
-					cfg.PreferLossy = mode == 1
-					a.saveSources(cfg)
-				}
-			})
+				a.saveSources(cfg)
+			}
+		})
+		toggle("source-hires", "优先 Hi-Res", "优先向服务请求高解析度音频", &cfg.PreferHiRes, false)
+		k.row("无法播放时自动换源", "原音源连接失败或音质不达标时，按音质偏好尝试匹配的来源，共最多八次。指定来源时不切换", func() {
+			on := !cfg.DisableFailover
+			if settingSwitch(k.context().Key("source-failover"), &on).Label("无法播放时自动换源开关").Disabled(s.saving).Changed() {
+				cfg.DisableFailover = !on
+				a.saveSources(cfg)
+			}
+		})
+	})
+
+	// Advanced card: 2 native collapsible k.opens rows.
+	k.group("高级", func() {
+		k.cloudSection("adv-quality", "高级播放设置", &s.qualityAdvOpen, func() {
 			floor := func(key, label string, value *int) {
 				k.row(label, "不限时保留兼容性。设定下限后跳过低于该档或无法确定码率的音频", func() {
 					rates := []int{1, 64, 128, 192, 256, 320}
@@ -136,63 +167,54 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			floor("source-kbps", "MP3 最低码率", &cfg.MinKbps)
 			floor("source-aac", "AAC 最低码率", &cfg.MinAACKbps)
 			toggle("source-unknown", "跳过未知码率", "即使未设下限也跳过无法确定码率的有损音频", &cfg.RejectUnknown, false)
-		}
-		toggle("source-hires", "优先 Hi-Res", "优先向服务请求高解析度音频", &cfg.PreferHiRes, false)
-		k.row("自动切换音源", "原音源连接失败或音质不达标时，按音质偏好尝试匹配的来源，共最多八次。指定来源时不切换", func() {
-			on := !cfg.DisableFailover
-			if settingSwitch(k.context().Key("source-failover"), &on).Label("自动切换音源开关").Disabled(s.saving).Changed() {
-				cfg.DisableFailover = !on
-				a.saveSources(cfg)
-			}
-		})
-		timeout := func(key, label, tip string, v *int, fallback int, seconds []int) {
-			k.row(label, tip, func() {
-				values := make([]string, len(seconds))
-				for i, n := range seconds {
-					values[i] = fmt.Sprintf("%d 秒", n)
-				}
-				ms := *v
-				if ms == 0 {
-					ms = fallback
-				}
-				k.choose(key, label, fmt.Sprintf("%g 秒", float64(ms)/1000), values, func(i int) {
-					*v = seconds[i] * 1000
-					if cfg.TotalTimeoutMS > 0 && cfg.TotalTimeoutMS < cfg.TimeoutMS {
-						if v == &cfg.TimeoutMS {
-							cfg.TotalTimeoutMS = cfg.TimeoutMS
-						} else {
-							cfg.TimeoutMS = cfg.TotalTimeoutMS
-						}
+			timeout := func(key, label, tip string, v *int, fallback int, seconds []int) {
+				k.row(label, tip, func() {
+					values := make([]string, len(seconds))
+					for i, n := range seconds {
+						values[i] = fmt.Sprintf("%d 秒", n)
 					}
-					a.saveSources(cfg)
+					ms := *v
+					if ms == 0 {
+						ms = fallback
+					}
+					k.choose(key, label, fmt.Sprintf("%g 秒", float64(ms)/1000), values, func(i int) {
+						*v = seconds[i] * 1000
+						if cfg.TotalTimeoutMS > 0 && cfg.TotalTimeoutMS < cfg.TimeoutMS {
+							if v == &cfg.TimeoutMS {
+								cfg.TotalTimeoutMS = cfg.TimeoutMS
+							} else {
+								cfg.TimeoutMS = cfg.TotalTimeoutMS
+							}
+						}
+						a.saveSources(cfg)
+					})
 				})
+			}
+			defaults := customsource.DefaultConfig()
+			timeout("source-timeout", "单个音源超时", "等待单个音源解析和打开音频的最长时间", &cfg.TimeoutMS, defaults.TimeoutMS, []int{3, 5, 8, 10, 15, 20, 30})
+			timeout("sources-timeout", "总等待时间", "尝试所有音源的最长时间，包含每次切换前的等待", &cfg.TotalTimeoutMS, defaults.TotalTimeoutMS, []int{5, 8, 10, 15, 20, 30, 45})
+		})
+		k.cloudSection("adv-maint", "配置与维护", &s.maintAdvOpen, func() {
+			if len(cfg.Sources) > 0 {
+				toggle("sources-enabled", "启用单独添加的音源", "控制手动音源、JSON 配置和脚本。音源包单独启停", &cfg.Enabled, false)
+				k.row("导出音源", "不导出脚本和音源包，文件可能包含私人访问密钥", func() {
+					if k.button("sources-export", "导出 JSON…", nil, s.saving, false).Clicked() {
+						a.exportSources()
+					}
+				})
+			}
+			toggle("source-log", "记录诊断日志", "记录连接结果，不记录音频链接和请求内容", &cfg.LogEnabled, false)
+			k.row("配置目录", s.path, func() {
+				if k.button("source-config", "打开目录", nil, s.path == "", false).Clicked() {
+					mygo.Shell.OpenPath(filepath.Dir(s.path))
+				}
+			})
+		})
+		if a.hasLoopbackBridgeSource() || a.settings.BridgePath != "" || a.bridge.status != bridgeUnknown || len(a.bridge.comp.items) > 0 || k.searching {
+			k.cloudSection("bridge", "本机辅助程序", &s.bridgeOpen, func() {
+				a.bridgeInnerRows(k)
 			})
 		}
-		defaults := customsource.DefaultConfig()
-		timeout("source-timeout", "单个音源超时", "等待单个音源解析和打开音频的最长时间", &cfg.TimeoutMS, defaults.TimeoutMS, []int{3, 5, 8, 10, 15, 20, 30})
-		timeout("sources-timeout", "总等待时间", "尝试所有音源的最长时间，包含每次切换前的等待", &cfg.TotalTimeoutMS, defaults.TotalTimeoutMS, []int{5, 8, 10, 15, 20, 30, 45})
-	})
-	a.bridgeRows(k)
-	k.group("配置与诊断", func() {
-		k.row("导入音源", "支持兼容文件和链接，确认后默认停用", func() {
-			if k.button("sources-link", "JSON 链接…", nil, s.saving, false).Clicked() {
-				s.openPack("json-url", sourcepack.Preview{})
-			}
-			if k.button("sources-import", "导入…", nil, s.saving, false).Clicked() {
-				a.openImportChoice()
-			}
-		})
-		k.row("导出音源", "不导出脚本和音源包，文件可能包含私人访问密钥", func() {
-			if k.button("sources-export", "导出…", nil, s.saving || len(cfg.Sources) == 0, false).Clicked() {
-				a.exportSources()
-			}
-		})
-		toggle("source-log", "记录诊断日志", "记录连接结果，不记录音频链接和请求内容", &cfg.LogEnabled, false)
-		k.row("配置文件", s.path, func() {
-			if k.button("source-config", "打开文件夹", nil, s.path == "", false).Clicked() {
-				mygo.Shell.OpenPath(filepath.Dir(s.path))
-			}
-		})
 	})
 }
 
@@ -214,7 +236,7 @@ func sourceTip(source customsource.SourceConfig) string {
 			names = append(names, item.name)
 		}
 	}
-	return strings.TrimSpace(source.Name + "\n" + host + "\n" + strings.Join(names, " · ") + "\n点击右侧菜单可编辑、测试和排序")
+	return strings.TrimSpace(source.Name + "\n" + host + "\n" + strings.Join(names, " · "))
 }
 
 func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig) {
@@ -269,54 +291,78 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 	if chars := []rune(name); len(chars) > 25 {
 		name = string(chars[:24]) + "…"
 	}
-	label := fmt.Sprintf("%d. %s", i+1, name)
+	kind := "自定义"
 	if source.Type == "lx" {
-		label += " · LX"
-	} else {
-		label += " · 自定义"
+		kind = "LX"
+	} else if libName := customsource.LibraryName(source.Type); libName != "" {
+		kind = libName
 	}
-	tip := sourceTip(source)
-	k.rowOf(settingRow{label: label, desc: state, keep: true, tip: tip}, func() {
-		k.menu(fmt.Sprintf("source-%d", i), fmt.Sprintf("管理%d. %s", i+1, source.Name), "管理", actions, func(choice int) {
-			if s.saving {
-				return
+	label := fmt.Sprintf("%d. %s · %s", i+1, name, kind)
+	tip := sourceTip(source) + "\n点击名称或右键可编辑、测试、排序或删除"
+	desc := ""
+	if state != "已启用" && state != "已停用" {
+		desc = state
+	}
+	srcMenu := func() [][]menuAction {
+		var mainActions []menuAction
+		for _, act := range actions {
+			act := act
+			if act == "删除音源…" {
+				continue
 			}
-			cfg := s.copyConfig()
-			switch actions[choice] {
-			case "检查脚本更新…", "从文件更新…":
-				a.reviewLXChange(i, false)
-				return
-			case "回退脚本…":
-				a.reviewLXChange(i, true)
-				return
-			case "暂停脚本订阅", "恢复脚本订阅":
-				cfg.Sources[i].ScriptAuto = !source.ScriptAuto
-			case "查看脚本权限…":
-				s.openPack("lx-details", sourcepack.Preview{})
-				s.packs.dialog.lx = lxReview(source)
-				return
-			case "编辑音源…":
-				s.edit(i, false)
-				return
-			case "删除音源…":
-				s.edit(i, true)
-				return
-			case "测试完整解码":
-				a.checkFull(i)
-				return
-			case "测试连接":
-				s.check(i)
-				return
-			case "上移":
-				cfg.Sources[i-1], cfg.Sources[i] = cfg.Sources[i], cfg.Sources[i-1]
-			case "下移":
-				cfg.Sources[i+1], cfg.Sources[i] = cfg.Sources[i], cfg.Sources[i+1]
-			default:
-				a.setSourceEnabled(i, !source.Enabled)
-				return
-			}
-			a.saveSources(cfg)
+			mainActions = append(mainActions, menuAction{
+				label: act, icon: sourceActionIcon(act),
+				do: func() {
+					if s.saving {
+						return
+					}
+					cfg := s.copyConfig()
+					switch act {
+					case "检查脚本更新…", "从文件更新…":
+						a.reviewLXChange(i, false)
+						return
+					case "回退脚本…":
+						a.reviewLXChange(i, true)
+						return
+					case "暂停脚本订阅", "恢复脚本订阅":
+						cfg.Sources[i].ScriptAuto = !source.ScriptAuto
+					case "查看脚本权限…":
+						s.openPack("lx-details", sourcepack.Preview{})
+						s.packs.dialog.lx = lxReview(source)
+						return
+					case "编辑音源…":
+						s.edit(i, false)
+						return
+					case "测试完整解码":
+						a.checkFull(i)
+						return
+					case "测试连接":
+						s.check(i)
+						return
+					case "上移":
+						cfg.Sources[i-1], cfg.Sources[i] = cfg.Sources[i], cfg.Sources[i-1]
+					case "下移":
+						cfg.Sources[i+1], cfg.Sources[i] = cfg.Sources[i], cfg.Sources[i+1]
+					default:
+						a.setSourceEnabled(i, !source.Enabled)
+						return
+					}
+					a.saveSources(cfg)
+				},
+			})
+		}
+		mainActions = append(mainActions, menuAction{
+			label: "删除音源…", icon: iconTrash,
+			danger: true,
+			do: func() {
+				if !s.saving {
+					s.edit(i, true)
+				}
+			},
 		})
+		return [][]menuAction{mainActions}
+	}
+	k.rowOf(settingRow{label: label, title: name, meta: kind, desc: desc, keep: desc != "", tip: tip, menu: srcMenu}, func() {
 		on := source.Enabled
 		if settingSwitch(k.context().Key(fmt.Sprintf("source-on-%d", i)), &on).Label(fmt.Sprintf("音源开关 %d. %s", i+1, source.Name)).Disabled(s.saving).Changed() {
 			a.setSourceEnabled(i, on)
@@ -390,9 +436,24 @@ func (a *app) sourceDialog(c *ui.Context) {
 				dialogHeader(c, ink, title, "填写曲库服务的接口地址。支持 HTTPS 和本机 HTTP。", closeDialog)
 				height := float32(198)
 				if library != "" {
-					height = 100
+					height = 148
 				}
 				ui.Scroll(c.Key("source-fields")).Height(min(height, max(h-226, 96))).Padding(4, 28).Gap(10).Children(func() {
+					if library != "" && s.index < 0 {
+						protocols := customsource.LibraryProtocols()
+						sel := 0
+						for i, p := range protocols {
+							if strings.EqualFold(p, s.draft.Type) {
+								sel = i
+							}
+						}
+						ui.Row(c.Key("lib-proto")).Height(34).AlignItems(ui.Center).Gap(12).Children(func() {
+							ui.Text(c, "协议").Width(62).FontSize(14).Shrink(0)
+							if a.segmentedControl(c.Key("lib-proto-seg"), &sel, protocols, true, nil) {
+								s.draft.Type = strings.ToLower(protocols[sel])
+							}
+						})
+					}
 					a.sourceField(c, ink, 0, "名称", "音源名称", "我的曲库", &s.draft.Name)
 					if library != "" {
 						a.sourceField(c, ink, 1, "服务地址", "曲库地址", "https://music.example/", &s.draft.Endpoint)
@@ -424,6 +485,12 @@ func (a *app) sourceDialog(c *ui.Context) {
 					}
 					if settingButton(c.Key("source-test"), ink, test, nil, s.saving || s.cancel != nil, false).Clicked() {
 						s.check(s.index)
+					}
+					if s.index < 0 && library == "" {
+						if settingButton(c.Key("source-json-import"), ink, "从 JSON 导入…", nil, s.saving, false).Clicked() {
+							a.rememberSourceImport()
+							s.openPack(importChoice, sourcepack.Preview{})
+						}
 					}
 					ui.Box(c).Grow(1)
 				}
@@ -467,6 +534,7 @@ func (a *app) sourceField(c *ui.Context, ink paneInk, i int, title, label, hint 
 		})
 	})
 }
+
 func hasEnabledSource(cfg customsource.Config) bool {
 	for _, s := range cfg.Sources {
 		if s.Enabled {
@@ -474,4 +542,33 @@ func hasEnabledSource(cfg customsource.Config) bool {
 		}
 	}
 	return false
+}
+
+func sourceActionIcon(label string) *ui.SVG {
+	switch label {
+	case "编辑音源…":
+		return iconRename
+	case "查看脚本权限…", "查看权限…":
+		return iconInfo
+	case "测试连接":
+		return iconLink
+	case "测试完整解码":
+		return iconHeadset
+	case "上移":
+		return iconUp
+	case "下移":
+		return iconDown
+	case "停用", "停用子源", "暂停脚本订阅":
+		return iconPause
+	case "启用", "启用子源", "恢复脚本订阅":
+		return iconPlay
+	case "取消检查":
+		return iconX
+	case "回滚到上一版", "回退脚本…":
+		return iconBack
+	case "从文件更新…":
+		return iconFolder
+	default:
+		return iconRefresh
+	}
 }

@@ -51,7 +51,7 @@ func (a *app) sourceImportPanel(c *ui.Context, panel ui.Element, ink paneInk, w,
 		}
 		ui.Scroll(c.Key("import-choices")).Height(min(height, max(95, h-210))).Padding(0, 18).Gap(4).Children(func() {
 			option := func(key, title, detail string, icon *ui.SVG) {
-				b := ui.ButtonBase(c.Key(key)).Label(title).Height(66).PaddingX(12).Radius(14).Gap(12).AlignItems(ui.Center).Disabled(s.saving)
+				b := actionBase(c.Key(key)).Label(title).Height(66).PaddingX(12).Radius(14).Gap(12).AlignItems(ui.Center).Disabled(s.saving)
 				if b.Hovered() {
 					b.Background(ink.hover)
 				}

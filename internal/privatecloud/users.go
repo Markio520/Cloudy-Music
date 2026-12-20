@@ -28,6 +28,7 @@ const deviceOwnerSQL = "SELECT owner FROM devices JOIN users ON users.id=devices
 type User struct {
 	ID, Name, Library string
 	Admin, Disabled   bool
+	DeviceCount       int `json:"deviceCount,omitempty"`
 }
 
 func initializeUsers(db *sql.DB, dir string) error {
@@ -99,7 +100,7 @@ PRAGMA user_version=2;`, ID())
 }
 
 func (s *Server) Users() ([]User, error) {
-	rows, err := s.db.Query("SELECT id,name,library,disabled FROM users ORDER BY rowid")
+	rows, err := s.db.Query("SELECT id,name,library,disabled,coalesce(d.n,0) FROM users LEFT JOIN (SELECT owner,count(*) n FROM devices GROUP BY owner) d ON d.owner=users.id ORDER BY users.rowid")
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (s *Server) Users() ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Library, &u.Disabled); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Library, &u.Disabled, &u.DeviceCount); err != nil {
 			return nil, err
 		}
 		u.Admin = u.ID == "admin"

@@ -2,11 +2,12 @@ package serverui
 
 import (
 	"fmt"
-	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
-	"github.com/egoist/mygo/ui"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/egoist/mygo/ui"
 )
 
 func (w *window) loadSpace(u cloud.User, notice string) task {
@@ -23,59 +24,62 @@ func (w *window) loadSpace(u cloud.User, notice string) task {
 		}, managed(ok, e)
 	}
 }
+
 func formatBytes(n int64) string {
 	if n < 10000 {
 		return fmt.Sprintf("%d 字节", n)
 	}
 	return fmt.Sprintf("%.2f MB", float64(n)/1e6)
 }
-func (w *window) spaceView(c *ui.Context) {
+
+func (w *window) spaceView(k *kit) {
 	u := w.space
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-		if w.pressed(c, "back", "返回用户", false) {
-			w.space = cloud.User{}
-			w.notice = ""
-			w.confirm = ""
-		}
-		ui.Text(c, u.Name).Grow(1).MinWidth(0).SingleLine().Bold().Tooltip(u.Name)
-	})
-	heading(c, "同步容量")
 	limit := "不限"
 	if w.usage.Limit > 0 {
 		limit = formatBytes(w.usage.Limit)
 	}
-	hint(c, fmt.Sprintf("已用 %s   ·   上限 %s。按同步内容与操作标识计量。", formatBytes(w.usage.Used), limit))
-	line(c, func() {
-		ui.Text(c, "新上限")
-		ui.TextInput(c.Key("limit"), &w.limit).Width(130).Placeholder("非负整数")
-		ui.Text(c, "MB")
-		if w.pressed(c, "apply", "应用上限", true) {
-			mb, e := strconv.ParseUint(strings.TrimSpace(w.limit), 10, 42)
-			if e != nil {
-				w.notice = "请输入非负整数容量，0 表示不限"
-				return
+	k.group("个人空间 · "+u.Name, func() {
+		k.row("返回用户列表", u.Name, func() {
+			if k.action("back", "返回用户", iconBack, w.busy, false).Clicked() {
+				w.space = cloud.User{}
+				w.notice = ""
+				w.confirm = ""
 			}
-			w.perform(func() (func(), error) {
-				if e := managed(cloud.LocalSetUserQuota(w.dir, u.ID, int64(mb)*1_000_000)); e != nil {
-					return nil, e
+		})
+		k.stateRow("当前用量", fmt.Sprintf("已用 %s · 上限 %s", formatBytes(w.usage.Used), limit), nil)
+		k.row("新上限", "0 表示不限；降低上限不会删除已有数据", func() {
+			k.input("limit", "新上限（MB）", "非负整数", &w.limit, 120, false)
+			ui.Text(k.c, "MB").FontSize(13).TextColor(k.p.muted)
+			if k.action("apply", "应用上限", nil, w.busy, false).Clicked() {
+				mb, e := strconv.ParseUint(strings.TrimSpace(w.limit), 10, 42)
+				if e != nil {
+					w.notice = "请输入非负整数容量，0 表示不限"
+					return
 				}
-				return w.loadSpace(u, "已更新同步容量")()
-			})
-		}
+				w.perform(func() (func(), error) {
+					if e := managed(cloud.LocalSetUserQuota(w.dir, u.ID, int64(mb)*1_000_000)); e != nil {
+						return nil, e
+					}
+					return w.loadSpace(u, "已更新同步容量")()
+				})
+			}
+		})
 	})
-	hint(c, "0 表示不限。降低上限不会删除已有数据，超过上限后无法新增数据。")
-	heading(c, "独立备份")
-	hint(c, "仅保存该用户的数据，不含设备授权。请妥善保存备份文件，恢复时使用空目录并重新配对。")
-	line(c, func() {
-		if w.confirmed(c, "backupSpace", "备份个人空间") {
-			w.perform(func() (func(), error) {
-				path, ok, e := cloud.LocalBackupUser(w.dir, u.ID)
-				if e = managed(ok, e); e != nil {
-					return nil, e
-				}
-				return w.loadSpace(u, "已校验并保存到数据目录 · "+filepath.Base(path))()
+	k.group("独立备份", func() {
+		k.row("备份个人空间", "仅保存该用户的数据，不含设备授权", func() {
+			k.confirm("backupSpace", "备份个人空间", w.busy, func() {
+				w.perform(func() (func(), error) {
+					path, ok, e := cloud.LocalBackupUser(w.dir, u.ID)
+					if e = managed(ok, e); e != nil {
+						return nil, e
+					}
+					return w.loadSpace(u, "已校验并保存到数据目录 · "+filepath.Base(path))()
+				})
 			})
-		}
-		w.folder(c, "", "打开数据目录")
+		})
+		k.row("数据目录", "打开服务器数据目录查看备份文件", func() {
+			w.folder(k, "", "打开数据目录")
+		})
 	})
+	k.foot("恢复时需使用空目录并重新配对。")
 }

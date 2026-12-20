@@ -306,7 +306,7 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 		// would move the ones beside it from under the pointer, between two
 		// clicks.
 		chip := func(key, says string, wide float32, set bool, do func(), label func(fg ui.Color) ui.Element) ui.Element {
-			b := ui.ButtonBase(c.Key(key)).Size(wide, 26).Radius(999).Center().FocusRing(false).Label(says)
+			b := actionBase(c.Key(key)).Size(wide, 26).Radius(999).Center().FocusRing(false).Label(says)
 			bg, fg := ui.Transparent, white.Alpha(0.55)
 			if set {
 				fg = white.Alpha(0.85)

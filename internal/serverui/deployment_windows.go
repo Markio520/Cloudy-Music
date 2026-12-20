@@ -49,24 +49,91 @@ func remoteBase(raw string) (string, error) {
 	return "https://" + u.Host, nil
 }
 
-func (w *window) deployment(c *ui.Context) {
-	heading(c, "离线部署 Cloudy Server")
-	hint(c, "将独立服务端压缩包完整解压到目标电脑，保留 Cloudy Server.exe、cloudyd.exe 和 cloudyd-ctl.exe。无需另装播放器。")
-	line(c, func() {
-		if w.pressed(c, "verifyDeployment", "校验部署文件", false) {
-			w.do("五个文件均与随包 SHA-256 清单一致", func() error { return verifyDeployment(filepath.Dir(w.exe)) })
+func (w *window) deployment(k *kit) {
+	k.group("访问入口", func() {
+		local := "http://127.0.0.1:" + w.Port
+		k.stateRow("本机同步地址", local, func() {
+			if k.action("copy-local-addr", "复制", iconCopy, false, false).Clicked() {
+				w.copyWithNotice(local, "已复制本机同步地址")
+			}
+		})
+		base, action := w.Base, "修改"
+		if base == "" {
+			base, action = "仅本机", "配置"
 		}
-		hint(c, "仅核对文件完整性，请另行确认来源可信。")
+		k.stateRow("外部 HTTPS 地址", base, func() {
+			if w.Base != "" && k.action("copy-remote-addr", "复制", iconCopy, w.busy, false).Clicked() {
+				w.copyWithNotice(w.Base, "已复制外部同步地址")
+			}
+			if k.action("edit-remote", action, nil, w.busy || w.editingBase, false).Clicked() {
+				w.editingBase = true
+				w.baseDraft = w.Base
+			}
+		})
+		if w.editingBase {
+			k.row("服务器根地址", "留空则仅本机可用", func() {
+				k.input("remote-base", "服务器根地址", "https://music.example.com", &w.baseDraft, 230, false)
+			})
+			base, err := remoteBase(strings.TrimSpace(w.baseDraft))
+			help := "应用到启动设置，下次启动时生效。"
+			if w.online {
+				help = "保存会暂时中断同步并关闭本次网页管理。"
+			}
+			if err != nil {
+				help = err.Error()
+			}
+			k.detailRow("确认修改", help, func() {
+				if k.action("cancel-base", "取消", nil, w.busy, true).Clicked() {
+					w.editingBase = false
+					w.confirm = ""
+					return
+				}
+				if w.online {
+					k.confirm("restart-base", "保存并重启", w.busy || err != nil || w.settingsConflict(), func() { cfg := w.settings; cfg.Base = base; w.restartWith(cfg) })
+				} else if k.action("apply-base", "应用", nil, w.busy || err != nil, false).Clicked() {
+					w.Base = base
+					w.editingBase = false
+					w.notice = "已应用到启动设置，请在概览启动服务。"
+				}
+			})
+		}
 	})
-	heading(c, "在这台电脑上使用")
-	hint(c, "打开概览，选择专用数据目录。外部地址留空，启动后仅本机可用。管理窗口关闭后服务继续运行。")
-	hint(c, "在「用户与设备」中添加设备。回到播放器的私人云设置，粘贴一次性链接，或输入服务器地址和六位配对码。核对曲库预览后再确认。")
-	heading(c, "连接其他电脑")
-	hint(c, "请先准备有可信证书的 HTTPS 根地址。由同机反向代理仅转发同步接口到 127.0.0.1 和概览中设置的端口，默认 19763。不要转发网页管理端口 19764 或本机控制通道。")
-	hint(c, "将外部地址填入概览，例如 https://music.example.com。填写时只检查格式。点击「检查 HTTPS」才从本机请求根地址并核验证书，不修改网络配置。根地址返回 404 也可能是入口仅接受同步请求，请在目标设备验证同步后再分享邀请。")
-	hint(c, "邀请新用户时，对方在播放器选择「私人云与同步 → 粘贴邀请链接」，自行设置用户名和密码。为已有用户添加设备时，选择对应用户旁的「添加设备」。邀请五分钟内仅能使用一次。")
-	heading(c, "备份和升级")
-	hint(c, "先执行服务器备份并验证，再停止服务。升级程序前，另外保存整个数据目录。完整备份含账号验证数据，须限制访问。")
-	hint(c, "个人空间备份仅含该用户数据，需在空目录恢复并重新配对。异机恢复全库后，应复核备份之后的撤权和禁用记录。")
-	hint(c, "导出包内的 README.txt 包含完整离线步骤和排障说明。")
+	w.remoteCheck(k)
+
+	k.group("离线部署 Cloudy Server", func() {
+		k.row("安装包完整性", "仅校验文件，请另行确认安装包来源可信", func() {
+			if k.action("verifyDeployment", "校验部署文件", nil, w.busy, false).Clicked() {
+				w.do("五个文件均与随包 SHA-256 清单一致", func() error { return verifyDeployment(filepath.Dir(w.exe)) })
+			}
+		})
+	})
+
+	k.group("反向代理", func() {
+		k.disclosure("proxy", "配置模板", &w.proxyOpen, func() {
+			k.row("代理程序", "仅转发同步端口 127.0.0.1:"+w.Port, func() {
+				k.pick("proxy-kind", "反向代理模板", &w.proxyTab, "Caddy", "Nginx")
+				if k.action("copy-proxy", "复制配置", iconCopy, false, false).Clicked() {
+					w.copyWithNotice(w.proxyTemplate(), "已复制反向代理配置模板")
+				}
+			})
+			ui.Box(k.c).Padding(0, 12, 12, 12).Children(func() {
+				k.codeBlock("proxy-template", w.proxyTemplate())
+			})
+			ui.Text(k.c, "仅转发同步端口，切勿公开管理端口 19764 或本机控制通道。").
+				FontSize(13).TextColor(k.p.text).Margin(0, 16, 14, 16)
+		})
+		k.disclosure("guide", "使用与升级说明", &w.guideOpen, func() {
+			k.detailRow("本机使用", "在概览选择数据目录，外部地址留空。关闭窗口后服务继续运行。", nil)
+			k.detailRow("跨设备访问", "配置 HTTPS 反向代理，填写外部地址，再检查 HTTPS 证书。", nil)
+			k.detailRow("邀请与配对", "自己的设备用设备邀请，其他成员用注册邀请。凭证限 5 分钟内使用一次。", nil)
+			k.detailRow("备份与升级", "备份并验证后停止服务，另存数据目录。备份含账号验证数据，请限制访问。", nil)
+		})
+	})
+}
+
+func (w *window) proxyTemplate() string {
+	if w.proxyTab == 1 {
+		return reverseProxyNginx(w.Port, w.Base)
+	}
+	return reverseProxyCaddy(w.Port, w.Base)
 }

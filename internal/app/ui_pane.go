@@ -540,13 +540,13 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 	if act.key != nil {
 		key = act.key
 	}
-	b := ui.ButtonBase(c.Key(key)).Role(ui.RoleMenuItem).Label(act.label).Height(38).PaddingX(10).Gap(11).Radius(14).
+	b := actionBase(c.Key(key)).Role(ui.RoleMenuItem).Label(act.label).Height(38).PaddingX(10).Gap(11).Radius(14).
 		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
 	bg := ui.Transparent
 	switch {
 	case act.locked != "":
 		// Dimmed, and still: its tooltip says why.
-		b.Opacity(0.42).Tooltip(act.locked)
+		b.Cursor(ui.CursorDefault).Opacity(0.42).Tooltip(act.locked)
 	case b.Pressed():
 		bg = ink.press
 	case b.Hovered() || b.FocusVisible():
@@ -600,14 +600,21 @@ func menuLine(c *ui.Context, ink paneInk) {
 // valueSelect is paneSelect as the settings' rows have it: the value and
 // its ⌄, with no capsule round it.
 func (a *app) valueSelect(c *ui.Context, label string, selected *string, options []string, family ...func(option string) string) bool {
-	a.selectPlain = true
-	defer func() { a.selectPlain = false }()
-	return a.paneSelect(c, label, selected, options, family...)
+	return a.selectList(c, label, selected, options, selectStyle{plain: true}, family...)
 }
 
 // paneSelect is a select of options, its list a pane, reporting a change.
 // family, if given, is the font each option is shown in.
 func (a *app) paneSelect(c *ui.Context, label string, selected *string, options []string, family ...func(option string) string) bool {
+	return a.selectList(c, label, selected, options, selectStyle{}, family...)
+}
+
+type selectStyle struct {
+	plain        bool
+	separateLast bool // leave a gap before a different action, e.g. removing a folder
+}
+
+func (a *app) selectList(c *ui.Context, label string, selected *string, options []string, style selectStyle, family ...func(string) string) bool {
 	before := *selected
 	font := func(e ui.Element, option string) {
 		if len(family) > 0 {
@@ -616,25 +623,43 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	}
 	ink := a.inkOn(false)
 	sel := ui.SelectBase(c, selected)
+	sel.Trigger.Cursor(ui.CursorPointer)
 	const rowH, rowGap, pad = 34, 1, 6
-	if a.selectPlain {
+	const splitGap = 10
+	split := style.separateLast && len(options) > 1
+	total := len(options)*(rowH+rowGap) - rowGap + 2*pad
+	if split {
+		total += splitGap
+	}
+	from := sel.Trigger.Bounds()
+	_, winH := c.Size()
+	limit := min(8*(rowH+rowGap)+2*pad, max(100, int(max(from.Y, winH-from.Y-from.H))-16))
+	scroll := style.plain && total > limit
+	var height float32
+	if scroll {
+		height = float32(limit)
+		total = limit
+	}
+	width := float32(190)
+	if style.plain {
+		width = max(202, from.W)
 		// Its ⌄ points where the list opens: up where there is no room
 		// for it below, as the popup is placed (ui's alongTarget).
 		turn := float32(0)
-		if selectOpensUp(c, sel.Trigger.Bounds(), len(options)*(rowH+rowGap)-rowGap+2*pad+6) {
+		if selectOpensUp(c, from, total+6) {
 			turn = 180
 		}
 		// In the settings, a value and its ⌄, with no capsule round it:
 		// the rows there have three controls, not a capsule of each kind.
 		bg := ui.Transparent
-		if sel.Trigger.Hovered() {
+		if sel.Trigger.Hovered() || sel.Open() {
 			bg = ink.hover
 		}
 		sel.Trigger.MinWidth(0).MaxWidth(320).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(label).Tooltip(*selected).
 			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
 			font(ui.Text(c, *selected).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(ink.muted), *selected)
 
-			ui.Icon(c, iconDown).Size(12, 12).Shrink(0).TextColor(ink.faint).Rotate(sel.Trigger.AnimateTo("turn", turn, motionHover))
+			ui.Icon(c, iconDown).Size(13, 13).Shrink(0).TextColor(ink.muted).Rotate(sel.Trigger.AnimateTo("turn", turn, motionHover))
 		})
 	} else {
 		bg := ink.hover
@@ -654,13 +679,17 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	key := "select:" + label
 	open := sel.Open()
 	grown := a.growK(c, key, open, growOpen)
-	from := sel.Trigger.Bounds()
 	list := func(item func(o string) ui.Element, after func()) func(body ui.Element) {
 		return func(body ui.Element) {
-			body.Padding(pad).Gap(rowGap)
-			body.Children(func() {
-				for _, o := range options {
-					row := item(o).Height(rowH).PaddingX(10).Gap(8).Radius(14).AlignItems(ui.Center)
+			build := func() {
+				for i, o := range options {
+					if split && i == len(options)-1 {
+						ui.Box(c).Height(1).Margin(4, 10).Background(ink.line)
+					}
+					row := item(o).Height(rowH).Shrink(0).PaddingX(10).Gap(8).Radius(10).AlignItems(ui.Center)
+					if o == *selected {
+						row.Background(a.pal.accent.Alpha(0.10))
+					}
 					row.Children(func() {
 						font(ui.Text(c, o).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0), o)
 
@@ -672,16 +701,23 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 				if after != nil {
 					after()
 				}
-			})
+			}
+			if scroll {
+				body.Children(func() {
+					ui.Scroll(c.Key(key + "-scroll")).Height(height).Padding(pad).Gap(rowGap).Children(build)
+				})
+			} else {
+				body.Padding(pad).Gap(rowGap).Children(build)
+			}
 		}
 	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Width(190).Margin(6, 0, 0, 0).TextColor(ink.text)
-		a.growInside(c, panel, key, grown, true, from, 16, 20, 190, 0, func(body ui.Element) {
+		panel.Width(width).Margin(6, 0, 0, 0).TextColor(ink.text)
+		a.growInside(c, panel, key, grown, true, from, 12, 16, width, height, func(body ui.Element) {
 			// The highlight slides from row to row under the pointer,
 			// rising into a lens of liquid glass on its way, or as its row
 			// is held, and landing as it gets there.
-			liquid := a.liquidOK()
+			liquid := a.liquidOK() && !scroll && !split
 			hl, held, i := -1, false, 0
 			var pos, lift float32
 			if liquid {
@@ -690,11 +726,11 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 						return
 					}
 					f := ink.hover
-					p.Fill(ui.Rect{X: b.X + pad, Y: b.Y + pad + pos*(rowH+rowGap), W: b.W - 2*pad, H: rowH}, f.Alpha(1-lift), 14)
+					p.Fill(ui.Rect{X: b.X + pad, Y: b.Y + pad + pos*(rowH+rowGap), W: b.W - 2*pad, H: rowH}, f.Alpha(1-lift), 10)
 				})
 			}
 			list(func(o string) ui.Element {
-				item := sel.Item(o)
+				item := sel.Item(o).Cursor(ui.CursorPointer)
 				if item.Highlighted() {
 					hl, held = i, item.Pressed()
 					if !liquid {
@@ -710,13 +746,13 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 				pos = body.AnimateTo("hl", float32(hl), lensSlide)
 				lift = lensLift(body, pos, float32(hl), held)
 				if lift > 0.01 {
-					a.liquidLens(c, "hl-lens", ui.Rect{X: pad, Y: pad + pos*(rowH+rowGap), W: 190 - 2*pad, H: rowH}, lift, 0.04, 0.2)
+					a.liquidLens(c, "hl-lens", ui.Rect{X: pad, Y: pad + pos*(rowH+rowGap), W: width - 2*pad, H: rowH}, lift, 0.04, 0.2)
 				}
 			})(body)
 		})
 	})
 	if !open {
-		a.growGhost(c, key, grown, from, 16, 20, 190, 0, func(body ui.Element) {
+		a.growGhost(c, key, grown, from, 12, 16, width, height, func(body ui.Element) {
 			body.TextColor(ink.text)
 			list(func(o string) ui.Element { return ui.Row(c.Key(o)) }, nil)(body)
 		})

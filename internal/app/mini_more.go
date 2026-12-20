@@ -187,7 +187,7 @@ func (a *app) miniMoreHead(c *ui.Context) {
 	fade := ui.Animation{Duration: 140 * time.Millisecond}
 	ui.Row(c.Key("head")).Padding(16, 14, 6, 18).Gap(11).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "迷你窗口").FontSize(15).FontWeight(700).TextColor(white).Grow(1)
-		b := ui.ButtonBase(c.Key("close")).Size(28, 28).Radius(14).Center().FocusRing(false).Label("关闭")
+		b := actionBase(c.Key("close")).Size(28, 28).Radius(14).Center().FocusRing(false).Label("关闭")
 		bg, fg := white.Alpha(0.06), white.Alpha(0.7)
 		if b.Hovered() {
 			bg, fg = white.Alpha(0.14), white
@@ -205,7 +205,7 @@ func (a *app) miniMoreHead(c *ui.Context) {
 // shows it on, or, inverted, off.
 func (a *app) miniToggle(c *ui.Context, key, label string, on *bool, inverted bool, lamp ui.Color) {
 	fade := ui.Animation{Duration: 140 * time.Millisecond}
-	b := ui.ButtonBase(c.Key(key)).Height(44).PaddingX(10).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(label)
+	b := actionBase(c.Key(key)).Height(44).PaddingX(10).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = white.Alpha(0.05)
@@ -262,7 +262,7 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 
 // miniQueueRow is a song of the panel's queue, the i-th of the queue.
 func (a *app) miniQueueRow(c *ui.Context, tr *model.Track, i int, playing bool, lamp ui.Color) {
-	row := ui.ButtonBase(c.Key(tr.ID)).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+	row := actionBase(c.Key(tr.ID)).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 	bg := white.Alpha(0)
 	switch {
 	case playing:

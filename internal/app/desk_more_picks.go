@@ -16,7 +16,7 @@ import (
 // in ink; chosen, ringed and checked.
 func (a *app) deskChoice(c *ui.Context, key, label string, chosen bool, fill func(ui.Element), ink ui.Color, do func()) {
 	fade := ui.Animation{Duration: 140 * time.Millisecond}
-	b := ui.ButtonBase(c.Key(key)).Height(32).Grow(1).Basis(0).Radius(999).Center().Gap(5).FocusRing(false).Label(label)
+	b := actionBase(c.Key(key)).Height(32).Grow(1).Basis(0).Radius(999).Center().Gap(5).FocusRing(false).Label(label)
 	fill(b)
 	ring, width := white.Alpha(0.1), float32(1)
 	switch {
@@ -286,7 +286,7 @@ func (a *app) deskFontSelect(c *ui.Context, lamp ui.Color) {
 		label = fontOf(s.DeskFont).label
 	}
 	ui.Column(c.Key("font")).Padding(6).Gap(6).Children(func() {
-		b := ui.ButtonBase(c.Key("select")).Height(44).Padding(0, 14).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("桌面歌词字体")
+		b := actionBase(c.Key("select")).Height(44).Padding(0, 14).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("桌面歌词字体")
 		bg := white.Alpha(0.06)
 		if b.Hovered() || m.fonts {
 			bg = white.Alpha(0.1)
@@ -397,7 +397,7 @@ func (a *app) deskFontList(c *ui.Context, lamp ui.Color) {
 				continue
 			}
 			chosen := s.DeskFont == it.id
-			b := ui.ButtonBase(c.Key(i)).Height(deskFontRow).Padding(0, 10).Gap(8).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(it.label)
+			b := actionBase(c.Key(i)).Height(deskFontRow).Padding(0, 10).Gap(8).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(it.label)
 			bg := ui.Transparent
 			switch {
 			case chosen:

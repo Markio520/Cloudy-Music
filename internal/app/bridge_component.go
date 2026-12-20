@@ -420,89 +420,88 @@ func (a *app) disableBridgeComponent() {
 // bridgeComponentRows is the trusted component distribution group of the
 // settings: signed manifests from the paired private cloud, verified here
 // against the build's pinned publisher key.
-func (a *app) bridgeComponentRows(k *settingsKit) {
+func (a *app) bridgeComponentInnerRows(k *settingsKit) {
 	comp := &a.bridge.comp
-	s := &a.settings
-	k.group("可信桥接组件（私人云分发）", func() {
-		if pub, err := bridgeTrustedPublicKey(); err != nil {
-			k.rowOf(settingRow{label: "发布者公钥", desc: err.Error(), warn: true, keep: true}, func() {})
-		} else {
-			k.stateRow("发布者公钥", "SHA-256 "+bridgecomponent.FingerprintOf(pub), func() {})
-		}
-		if a.privateCloud.device.Token == "" {
-			k.rowOf(settingRow{label: "私人云配对", desc: "请先在「私人云与同步」配对设备；配对后才能获取可信组件列表", warn: true, keep: true}, func() {})
-			if comp.message != "" {
-				k.rowOf(settingRow{label: "组件提示", desc: comp.message, warn: true, keep: true}, func() {})
-			}
-			return
-		}
-		k.row("组件列表", "只接受由内置公钥签发、且与本机平台、架构和协议兼容的组件；安装后不会自动运行", func() {
-			if k.button("bridge-list", "获取组件列表", nil, comp.listing || comp.downloading, false).Clicked() {
-				a.listBridgeComponents()
-			}
+	pub, err := bridgeTrustedPublicKey()
+	if err != nil || !a.privateCloud.canUpload() {
+		return
+	}
+	k.block("发布者公钥 SHA-256", func() {
+		c := k.context()
+		ui.Column(c).Padding(10, 16).Gap(7).Children(func() {
+			ui.Text(c, "发布者公钥 · SHA-256").FontSize(12.5).TextColor(k.ink.muted)
+			fingerprintBlock(c, k.ink, bridgecomponent.FingerprintOf(pub))
 		})
-		if comp.listing {
-			k.stateRow("组件列表", "正在获取并校验…", func() {})
-		}
-		if comp.downloading {
-			k.stateRow("组件下载", "正在下载并校验…", func() {})
-		}
-		if comp.rejected > 0 {
-			k.rowOf(settingRow{label: "已拒绝清单", desc: fmt.Sprintf("已拒绝 %d 个未受信或损坏的清单", comp.rejected), warn: true, keep: true}, func() {})
-		}
-		if comp.message != "" {
-			k.rowOf(settingRow{label: "组件提示", desc: comp.message, warn: true, keep: true}, func() {})
-		}
-		for _, item := range comp.items {
-			p := item.preview
-			label := fmt.Sprintf("%s %s · %s/%s · %s", p.Component, p.Version, p.OS, p.Arch, p.Protocol)
-			desc := fmt.Sprintf("%s · SHA-256 %s", sizeText(p.Size), shortHash(p.SHA256))
-			if p.Notes != "" {
-				desc += " · " + p.Notes
-			}
-			if item.reason != "" {
-				k.rowOf(settingRow{label: label, desc: desc + " · " + item.reason + "，不可安装", warn: true, keep: true}, func() {})
-				continue
-			}
-			kind, err := a.bridgeInstallKind(p)
-			if err != nil {
-				k.rowOf(settingRow{label: label, desc: desc + " · " + err.Error(), warn: true, keep: true}, func() {})
-				continue
-			}
-			state := "可安装"
-			switch kind {
-			case "更新":
-				state = "可更新"
-			case "重新安装":
-				state = "已安装"
-			}
-			item := item
-			k.row(label, desc+" · "+state, func() {
-				if k.button("bridge-install-"+p.Version+"-"+p.SHA256[:8], kind+"…", nil, comp.downloading, false).Clicked() {
-					a.requestBridgeComponentInstall(item.preview)
-				}
-			})
-		}
-		if s.BridgeComponentVersion != "" && s.BridgePrevPath != "" {
-			prev := "上一版本"
-			if s.BridgePrevVersion != "" {
-				prev = "上一版本 " + s.BridgePrevVersion
-			}
-			prev += " · SHA-256 " + shortHash(s.BridgePrevSHA256)
-			k.row("回滚桥接组件", prev+"；仅当上一版本文件仍存在且指纹一致时可回滚", func() {
-				k.confirm("bridge-rollback", "回滚到上一版", a.bridge.starting || comp.downloading, func() {
-					a.rollbackBridgeComponent()
-				})
-			})
-		}
-		if s.BridgeComponentVersion != "" && s.BridgePath != "" {
-			k.row("停用桥接组件", "清除当前组件路径与授权摘要并停止托管实例；不删除已下载的文件", func() {
-				k.confirm("bridge-disable", "停用组件", a.bridge.status == bridgeRunningManaged || a.bridge.starting, func() {
-					a.disableBridgeComponent()
-				})
-			})
+	})
+	k.row("组件列表", "只接受由内置公钥签发、且与本机平台、架构和协议兼容的组件；安装后不会自动运行", func() {
+		if k.button("bridge-list", "获取组件列表", nil, comp.listing || comp.downloading, false).Clicked() {
+			a.listBridgeComponents()
 		}
 	})
+	if comp.listing {
+		k.stateRow("组件列表", "正在获取并校验…", func() {})
+	}
+	if comp.downloading {
+		k.stateRow("组件下载", "正在下载并校验…", func() {})
+	}
+	if comp.rejected > 0 {
+		k.rowOf(settingRow{label: "已拒绝清单", desc: fmt.Sprintf("已拒绝 %d 个未受信或损坏的清单", comp.rejected), warn: true, keep: true}, func() {})
+	}
+	if comp.message != "" {
+		k.rowOf(settingRow{label: "组件提示", desc: comp.message, warn: true, keep: true}, func() {})
+	}
+	for _, item := range comp.items {
+		p := item.preview
+		label := fmt.Sprintf("%s %s · %s/%s · %s", p.Component, p.Version, p.OS, p.Arch, p.Protocol)
+		desc := fmt.Sprintf("%s · SHA-256 %s", sizeText(p.Size), shortHash(p.SHA256))
+		if p.Notes != "" {
+			desc += " · " + p.Notes
+		}
+		if item.reason != "" {
+			k.rowOf(settingRow{label: label, desc: desc + " · " + item.reason + "，不可安装", warn: true, keep: true}, func() {})
+			continue
+		}
+		kind, err := a.bridgeInstallKind(p)
+		if err != nil {
+			k.rowOf(settingRow{label: label, desc: desc + " · " + err.Error(), warn: true, keep: true}, func() {})
+			continue
+		}
+		state := "可安装"
+		switch kind {
+		case "更新":
+			state = "可更新"
+		case "重新安装":
+			state = "已安装"
+		}
+		item := item
+		k.row(label, desc+" · "+state, func() {
+			if k.button("bridge-install-"+p.Version+"-"+p.SHA256[:8], kind+"…", nil, comp.downloading, false).Clicked() {
+				a.requestBridgeComponentInstall(item.preview)
+			}
+		})
+	}
+}
+func (a *app) bridgeLocalMaintenance(k *settingsKit) {
+	s, comp := &a.settings, &a.bridge.comp
+	if s.BridgeComponentVersion != "" && s.BridgePrevPath != "" {
+		prev := "上一版本"
+		if s.BridgePrevVersion != "" {
+			prev = "上一版本 " + s.BridgePrevVersion
+		}
+		prev += " · SHA-256 " + shortHash(s.BridgePrevSHA256)
+		k.row("回滚桥接组件", prev+"；仅当上一版本文件仍存在且指纹一致时可回滚", func() {
+			k.confirm("bridge-rollback", "回滚到上一版", a.bridge.starting || comp.downloading, func() {
+				a.rollbackBridgeComponent()
+			})
+		})
+	}
+	if s.BridgeComponentVersion != "" && s.BridgePath != "" {
+		k.row("停用桥接组件", "清除当前组件路径与授权摘要并停止托管实例；不删除已下载的文件", func() {
+			k.confirm("bridge-disable", "停用组件", a.bridge.status == bridgeRunningManaged || a.bridge.starting, func() {
+				a.disableBridgeComponent()
+			})
+		})
+	}
 }
 
 // bridgeInstallDialog confirms one verified component before download.

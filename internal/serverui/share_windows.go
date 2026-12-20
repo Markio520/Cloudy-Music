@@ -3,14 +3,14 @@ package serverui
 import (
 	"errors"
 	"fmt"
-	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
-	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+	"github.com/egoist/mygo"
 )
 
 const sourceSuffix = ".cloudysource"
@@ -37,6 +37,9 @@ func publish(dir, path string, confirm func(sourcepack.Preview) bool) (bool, err
 	if e != nil || len(raw) > sourcepack.MaxSize {
 		return false, errors.New("音源包过大或读取失败")
 	}
+	return publishBytes(dir, raw, confirm)
+}
+func publishBytes(dir string, raw []byte, confirm func(sourcepack.Preview) bool) (bool, error) {
 	p, e := sourcepack.Parse(raw)
 	if e != nil {
 		return false, errors.New("音源包格式或签名验证未通过")
@@ -62,11 +65,10 @@ func publish(dir, path string, confirm func(sourcepack.Preview) bool) (bool, err
 	return true, nil
 }
 
-func (w *window) share(c *ui.Context) {
-	heading(c, "共享音源目录")
-	hint(c, "已授权设备可以获取签名验证通过且文件名与包标识一致的音源。停止共享会保留文件副本。")
-	line(c, func() {
-		if w.pressed(c, "publish", "选择音源包", true) {
+func (w *window) share(k *kit) {
+	k.group("添加共享音源", func() {
+		w.newPackRows(k)
+		k.addRow("publish", "导入已有音源包", func() {
 			w.perform(func() (func(), error) {
 				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "共享音源", Filters: []mygo.FileFilter{{Name: "签名音源包", Extensions: []string{"cloudysource"}}}})
 				if e != nil || len(paths) == 0 {
@@ -81,21 +83,29 @@ func (w *window) share(c *ui.Context) {
 				}
 				return func() { w.notice = "音源已共享" }, nil
 			})
-		}
-		w.folder(c, "packages", "管理共享文件")
-	})
-	if len(w.files) == 0 {
-		hint(c, "暂无音源包")
-	}
-	for _, name := range w.files {
-		ui.Row(c.Key(name)).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name)
-			if w.confirmed(c, "stop"+name, "停止共享") {
-				w.do("已停止共享，文件副本保留在原目录", func() error {
-					path := filepath.Join(w.dir, "packages", name)
-					return os.Rename(path, path+"."+cloud.ID()+".disabled")
-				})
-			}
 		})
-	}
+		k.row("共享目录", "在资源管理器中查看已发布的签名音源包", func() {
+			w.folder(k, "packages", "管理共享文件")
+		})
+	})
+	k.group("已共享音源包", func() {
+		if len(w.files) == 0 {
+			k.row("暂无音源包", "选择 .cloudysource 文件发布", nil)
+			return
+		}
+		for _, name := range w.files {
+			pkgName := name
+			k.row(pkgName, "停止共享会保留文件副本", func() {
+				if k.action("export-"+pkgName, "导出…", nil, w.busy, false).Clicked() {
+					w.exportPack(pkgName)
+				}
+				k.confirm("stop"+pkgName, "停止共享", w.busy, func() {
+					w.do("已停止共享，文件副本保留在原目录", func() error {
+						path := filepath.Join(w.dir, "packages", pkgName)
+						return os.Rename(path, path+"."+cloud.ID()+".disabled")
+					})
+				})
+			})
+		}
+	})
 }

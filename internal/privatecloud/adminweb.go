@@ -23,7 +23,7 @@ import (
 var adminHeader string
 
 func (a *adminServer) renderLogin(w http.ResponseWriter, msg string) {
-	fmt.Fprint(w, adminHeader, `<main class="login"><h1>登录私人云</h1><p>请使用独立的管理口令。设备配对码仅用于播放器。</p><form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" autocomplete="current-password" required autofocus></label><button>登录</button></form><p role="alert">`, html.EscapeString(msg), `</p></main></body></html>`)
+	fmt.Fprint(w, adminHeader, `<main class="login"><h1>登录私人云</h1><form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button>登录</button></form><p role="alert">`, html.EscapeString(msg), `</p></main></body></html>`)
 }
 
 func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
@@ -118,8 +118,8 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 	m := a.metrics()
 	fmt.Fprint(w, adminHeader, `<main><header><h1>私人云管理</h1>`)
 	adminButton(w, csrf, "logout", "", "", "退出")
-	fmt.Fprintf(w, `</header><p>运行中 · Server %s · 协议 %s · 已运行 %s</p><p>Go 堆 %.2f MB · %s</p><a href="/admin">刷新状态</a>`, m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
-	fmt.Fprintf(w, `<section id="users"><h2>用户与设备</h2><p>为新用户发送注册邀请，或为已有用户添加设备。禁用用户会暂停其访问。</p><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button>创建用户</button></form>`, csrf)
+	fmt.Fprintf(w, `</header><div class="status"><details><summary>已运行 %s</summary><p>Server %s · 协议 %s</p><p>Go 堆 %.2f MB · %s</p></details><a href="/admin">刷新状态</a></div>`, time.Duration(m.UptimeSeconds)*time.Second, m.Version, m.Protocol, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
+	fmt.Fprintf(w, `<section id="users"><h2>用户与设备</h2><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button>创建用户</button></form>`, csrf)
 	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户")
 	users, err := a.srv.Users()
 	if err != nil {
@@ -144,7 +144,7 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 			if quota > 0 && used >= quota {
 				fmt.Fprint(w, `<p role="alert">已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</p>`)
 			}
-			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>按同步数据和操作标识计量，不含数据库索引。当前上限 %d 字节，0 表示不限。</p>
+			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>当前上限 %d 字节，0 表示不限。</p>
  <form method="post" action="/admin/quota">%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="1" required name="mb"></label><button>应用上限</button></form>`, float64(used)/1e6, quota, csrf, html.EscapeString(u.ID))
 			adminButton(w, csrf, "space", "id", u.ID, "备份个人空间")
 			fmt.Fprint(w, "</details>")
@@ -172,7 +172,7 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 		}
 		fmt.Fprint(w, "</article>")
 	}
-	fmt.Fprintf(w, `</section><section><h2>共享音源</h2><p>上传后，已授权设备可以获取此签名包。请勿上传个人凭据。</p><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button>上传签名包</button></form>`, csrf)
+	fmt.Fprintf(w, `</section><section><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button>上传签名包</button></form>`, csrf)
 	pkgs, err := a.srv.listValidPackageIDs()
 	if err != nil {
 		fmt.Fprint(w, "无法读取音源包")

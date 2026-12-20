@@ -364,34 +364,24 @@ func (a *app) fmPage(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
 	cur := a.fmCurrent()
-	likesN := len(a.localLikes())
-	sub := "优先根据「我喜欢的音乐」在本机生成"
-	if likesN == 0 {
-		sub = "暂无收藏 · 先从本机曲库为你探索"
-	}
 
 	ui.Scroll(c.Key("fm-scroll")).Fill().Padding(top+14, pagePad, bottom+20, pagePad).Children(func() {
 		ui.Column(c).Gap(16).Children(func() {
-			ui.Column(c.Key("fm-head")).Gap(6).Children(func() {
-				ui.Text(c, sub).FontSize(12).FontWeight(600).TextColor(p.accent)
-				ui.Text(c, "私人 FM").FontSize(30).FontWeight(700).LetterSpacing(-0.6)
-				if likesN == 0 {
-					ui.Text(c, "点击歌曲旁的爱心收藏喜欢的歌后，私人 FM 会优先围绕你的偏好看齐。").FontSize(12.5).TextColor(p.muted)
-				}
-			})
+			ui.Text(c.Key("fm-head"), "私人 FM").FontSize(30).FontWeight(700).LetterSpacing(-0.6)
 
 			if cur == nil || a.fm.exhausted {
 				card := ui.Column(c.Key("fm-empty")).Padding(28, 24).Radius(20).Gap(12).Background(p.hover).Border(0.5, p.hairline)
 				card.Children(func() {
-					title := "当前可播候选已听完"
-					body := "你可以重置本次已听记录，或添加更多本地文件夹与已授权音源。"
-					if a.fm.searching {
-						title = "正在从已授权音源查找更多相关歌曲…"
+					title := "暂无可播放的歌曲"
+					if a.fm.exhausted {
+						title = "本轮已听完"
 					}
-					ui.Text(c, title).FontSize(16).FontWeight(700)
-					ui.Text(c, body).FontSize(13).TextColor(p.muted)
+					if a.fm.searching {
+						title = "正在查找歌曲…"
+					}
+					ui.Text(c, title).FontSize(14).TextColor(p.muted)
 					ui.Row(c).Gap(10).Wrap().Children(func() {
-						if pillButton(c.Key("fm-reset"), iconReload, "重置本次已听", p.accent, p.onAccent).Clicked() {
+						if a.fm.exhausted && pillButton(c.Key("fm-reset"), iconReload, "重置本次已听", p.accent, p.onAccent).Clicked() {
 							a.fmResetSession()
 						}
 						if b := a.wordPill(c.Key("fm-sources"), iconHeadset, "管理音源", true); b.Clicked() {
@@ -421,12 +411,6 @@ func (a *app) fmPage(c *ui.Context) {
 					}
 				})
 				ui.Column(c.Key("fm-meta")).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
-					if cur.Reason != "" {
-						ui.Row(c).Children(func() {
-							ui.Text(c, cur.Reason).FontSize(11).FontWeight(600).TextColor(p.accent).
-								Padding(3, 9).Radius(999).Background(p.accent.Alpha(0.12)).SingleLine()
-						})
-					}
 					ui.Text(c, cur.Name).FontSize(22).FontWeight(700).LetterSpacing(-0.3).MaxLines(2)
 					meta := cur.ArtistNames()
 					if cur.Album.Name != "" {
@@ -467,7 +451,7 @@ func (a *app) fmPage(c *ui.Context) {
 				upcoming = a.fm.queue[a.fm.index+1:]
 			}
 			if len(upcoming) > 0 {
-				ui.Text(c, fmt.Sprintf("即将播放（剩余 %d 首）", len(upcoming))).FontSize(15).FontWeight(700).Margin(10, 0, 0, 0)
+				ui.Text(c, "即将播放").FontSize(15).FontWeight(700).Margin(10, 0, 0, 0)
 				for i, tr := range upcoming {
 					if i >= 4 {
 						break
@@ -480,10 +464,6 @@ func (a *app) fmPage(c *ui.Context) {
 							ui.Text(c, t.Name).FontSize(13.5).FontWeight(600).SingleLine()
 							ui.Text(c, t.ArtistNames()).FontSize(12).TextColor(p.muted).SingleLine()
 						})
-						if t.Reason != "" {
-							ui.Text(c, t.Reason).FontSize(10.5).FontWeight(600).TextColor(p.accent).
-								Padding(2, 7).Radius(999).Background(p.accent.Alpha(0.1)).SingleLine()
-						}
 					})
 				}
 			}

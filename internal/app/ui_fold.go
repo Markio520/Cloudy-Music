@@ -16,7 +16,7 @@ func (a *app) foldButton(c *ui.Context, open bool, n int) bool {
 	if open {
 		label = "收起"
 	}
-	b := ui.ButtonBase(c.Key("fold")).Height(28).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).
+	b := actionBase(c.Key("fold")).Height(28).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).
 		Role(ui.RoleDisclosure).Label(label)
 	b.Expanded(open)
 	bg := p.hover

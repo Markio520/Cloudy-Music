@@ -876,7 +876,7 @@ func (a *app) deskUnlockView(c *ui.Context) {
 		}
 	}
 	ui.Row(c.Key("unlock-row")).Fill().Justify(ui.Center).AlignItems(ui.Center).Opacity(k).Scale(0.85+0.15*k, 0.85+0.15*k).Children(func() {
-		b := ui.ButtonBase(c.Key("unlock")).Size(30, 30).Radius(999).Center().FocusRing(false).Label("解锁桌面歌词")
+		b := actionBase(c.Key("unlock")).Size(30, 30).Radius(999).Center().FocusRing(false).Label("解锁桌面歌词")
 		fade := ui.Animation{Duration: 120 * time.Millisecond}
 		bg, fg := a.miniSurface().Alpha(0.78), white.Alpha(0.8)
 		if b.Hovered() {
@@ -1077,7 +1077,7 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 		// would move those beside it from under the pointer, between two
 		// clicks.
 		chip := func(key, says string, wide float32, hot ui.Color, do func(), inside func()) ui.Element {
-			b := ui.ButtonBase(c.Key(key)).Size(wide, 26).Radius(13).Gap(6).Center().FocusRing(false).Label(says)
+			b := actionBase(c.Key(key)).Size(wide, 26).Radius(13).Gap(6).Center().FocusRing(false).Label(says)
 			bg, fg := ui.Transparent, white.Alpha(0.8)
 			if b.Hovered() {
 				bg, fg = hot, white

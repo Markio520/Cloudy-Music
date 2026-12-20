@@ -64,7 +64,7 @@ func (a *app) volumeBar(c *ui.Context, key string, width float32, color, track, 
 	box.Children(func() {
 		// Taller than it draws, 8 more over and under, for a finger to
 		// find it on a touch screen; the hand says it can be dragged.
-		s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Width(width).Height(16 + 2*volumeTouch).Absolute().Top(-volumeTouch).Left(0).
+		s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Cursor(ui.CursorPointer).Width(width).Height(16 + 2*volumeTouch).Absolute().Top(-volumeTouch).Left(0).
 			FocusRing(false).Label("音量").Cursor(ui.CursorPointer)
 		if s.Changed() {
 			a.pl.SetVolume(a.volume)

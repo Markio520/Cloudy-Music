@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativeViews(t *testing.T) {
-	for i, size := range [][2]int{{680, 648}, {510, 450}} {
+	for i, size := range [][2]int{{880, 620}, {510, 450}} {
 		w := &window{settings: settings{Port: "19763"}, dir: "D:\\私人云 测试\\数据"}
 		tester := ui.NewTester(w.view, size[0], size[1])
 		tester.SetDark(i == 1)
@@ -21,7 +21,7 @@ func TestNativeViews(t *testing.T) {
 		if !tester.HasText("启动服务") {
 			t.Fatal(tester.Texts())
 		}
-		for j, tab := range []string{"概览", "用户与设备", "备份", "共享音源", "设置"} {
+		for j, tab := range []string{"概览", "设备与成员", "备份", "共享音源", "日志与诊断", "设置", "外网与部署"} {
 			if j == 1 {
 				w.online = true
 				w.users = []cloud.User{{Name: "管理员", ID: "admin", Admin: true}, {Name: strings.Repeat("试用用户", 15), ID: "user"}}
@@ -44,7 +44,8 @@ func TestNativeViews(t *testing.T) {
 				f.Close()
 			}
 		}
-		w.page = 1
+		w.help = false
+		w.page = pagePeople
 		w.space = w.users[1]
 		w.usage = cloud.SpaceUsage{Used: 12000000, Limit: 200000000}
 		w.limit = "200"
@@ -190,5 +191,56 @@ func TestManagerLifecycle(t *testing.T) {
 	}
 	if _, e = cloud.VerifyBackup(s.backups[0].Path); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestMemberDetailView(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		w := &window{state: state{online: true, users: []cloud.User{{ID: "admin", Name: "管理员", Admin: true, DeviceCount: 2}, {ID: "other", Name: "aa", Disabled: true}}}, page: pagePeople, selected: "admin", devices: []string{"a04b89c71f20", "b3011db03569"}, deviceNames: map[string]string{"a04b89c71f20": "书房电脑"}, usage: cloud.SpaceUsage{Used: 14200000}}
+		tt := ui.NewTester(w.view, 880, 620)
+		tt.SetDark(dark)
+		tt.SetScale(1.5)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt.Frame()
+		for _, want := range []string{"书房电脑", "未命名设备", "设备标识  a04b89c71f20", "设备标识  b3011db03569", "管理空间"} {
+			if !tt.HasText(want) {
+				t.Fatal(want, tt.Texts())
+			}
+		}
+		if tt.HasText("查看连接方式") || tt.HasText("停用成员") {
+			t.Fatal("unexpected device action")
+		}
+		snap := func(name string) {
+			if dir := os.Getenv("CLOUDY_SERVER_SHOTS"); dir != "" {
+				f, err := os.Create(filepath.Join(dir, fmt.Sprintf("polish-%s-dark%t.png", name, dark)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err = png.Encode(f, tt.Image()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		snap("devices")
+		if err := tt.Click("移除"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if w.busy || !tt.HasText("确认移除") {
+			t.Fatal("missing explicit removal confirmation")
+		}
+		if err := tt.Click("取消"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click("全部成员"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("aa") || tt.HasText("书房电脑") {
+			t.Fatal(tt.Texts())
+		}
+		snap("members")
 	}
 }

@@ -66,10 +66,9 @@ func TestFirstSetupViews(t *testing.T) {
 				t.Fatal(tt.Texts())
 			}
 			capture("directory")
+			click("自动备份开关")
 			click("下一步")
 			capture("options")
-			click("自动备份开关")
-			click("检查并继续")
 			if !tt.HasText("占用") || w.setupStep() != 2 || tt.HasText("确认启动服务") {
 				t.Fatal(tt.Texts())
 			}
@@ -82,15 +81,18 @@ func TestFirstSetupViews(t *testing.T) {
 			}
 			w.password = ""
 			click("重新检查")
-			if !tt.HasText("确认启动服务") || !tt.HasText("127.0.0.1:"+port) || !tt.HasText("自动备份  每 24 小时") || !tt.HasText("网页管理  关闭") || w.busy {
+			if !tt.HasText("确认启动服务") || !tt.HasText("127.0.0.1:"+port) || !tt.HasText("自动备份") || !tt.HasText("每 24 小时") || !tt.HasText("网页管理") || !tt.HasText("关闭") || w.busy {
 				t.Fatal(tt.Texts())
 			}
 			capture("review")
-			click("返回修改")
-			if w.Port != port || !w.Daily || w.setupStep() != 2 {
+			click("上一步")
+			if w.Port != port || !w.Daily || w.setupStep() != 1 {
 				t.Fatal("lost draft")
 			}
-			click("检查并继续")
+			click("下一步")
+			if w.setupStep() != 3 {
+				t.Fatal("quick setup did not reach final review")
+			}
 			l, err := net.Listen("tcp4", "127.0.0.1:"+port)
 			if err != nil {
 				t.Fatal(err)
@@ -107,7 +109,14 @@ func TestFirstSetupViews(t *testing.T) {
 				t.Fatal("cancel failed")
 			}
 			click("设置")
-			if _, hasAutoButton := tt.Find("开启自动启动"); hasAutoButton || !tt.HasText("保存配置后") {
+			if w.page != pageOverview || !tt.HasText("首次配置") {
+				t.Fatal("unfinished setup allowed navigation")
+			}
+			// A running external instance has no saved startup settings yet.
+			w.online = true
+			tt.Frame()
+			click("设置")
+			if _, hasAutoButton := tt.Find("自动启动开关"); hasAutoButton || !tt.HasText("保存配置后") {
 				t.Fatal(tt.Texts())
 			}
 		})

@@ -21,8 +21,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
 )
 
 const defaultBridgeAddr = "127.0.0.1:18100"
@@ -702,69 +700,73 @@ func (a *app) stopManagedBridge() {
 	b.status, b.detail = bridgeStopped, "已停止"
 }
 
-func (a *app) bridgeRows(k *settingsKit) {
-	b := &a.bridge
-	s := &a.settings
-	k.group("本机音源桥接组件", func() {
-		statusText := "未检查"
-		switch b.status {
-		case bridgeRunningManaged:
-			statusText = "运行中（本程序托管）"
-		case bridgeRunningExternal:
-			statusText = "运行中（外部实例）"
-		case bridgeWrongService:
-			statusText = "端口被其他服务占用"
-		case bridgeStopped:
-			statusText = "未运行"
-		case bridgeError:
-			statusText = "异常"
-		}
-		if b.version != "" {
-			statusText += " · " + b.version
-		}
-		if b.checking {
-			statusText = "正在检测…"
-		} else if b.starting {
-			statusText = "正在启动…"
-		}
-		desc := b.detail
-		if desc == "" {
-			desc = "按需管理独立本地桥接组件；音源包不能自动下载或执行任意程序"
-		}
-		k.stateRow("组件状态", statusText, func() {})
-		if s.BridgeComponentVersion != "" {
-			installed := bridgecomponent.Component + " " + s.BridgeComponentVersion
-			if s.BridgePath != "" {
-				installed += " · " + filepath.Base(s.BridgePath)
+func (a *app) bridgeInnerRows(k *settingsKit) {
+	b, s := &a.bridge, &a.settings
+	status := "未配置"
+	if s.BridgePath != "" {
+		status = "未启动"
+	}
+	switch b.status {
+	case bridgeRunningManaged:
+		status = "运行中"
+	case bridgeRunningExternal:
+		status = "由其他程序运行"
+	case bridgeStopped:
+		status = "已停止"
+	case bridgeWrongService:
+		status = "端口被占用"
+	case bridgeError:
+		status = "启动异常"
+	}
+	if b.version != "" {
+		status += " · v" + b.version
+	}
+	if b.checking {
+		status = "正在检测…"
+	} else if b.starting {
+		status = "正在启动…"
+	}
+	busy := b.checking || b.starting || b.comp.downloading
+	k.stateRow("运行状态", status, func() {
+		switch {
+		case b.status == bridgeRunningManaged:
+			if k.button("bridge-stop", "停止", nil, busy, false).Clicked() {
+				a.stopManagedBridge()
+				a.say("bridge", "已停止本机辅助程序")
 			}
-			k.stateRow("已安装组件", installed, func() {})
-		} else {
-			k.stateRow("已安装组件", "未通过私人云安装", func() {})
+		case b.status == bridgeRunningExternal || b.status == bridgeWrongService:
+			if k.button("bridge-check", "重新检测", nil, busy, false).Clicked() {
+				a.checkBridgeStatus()
+			}
+		case s.BridgePath != "":
+			if k.button("bridge-start", "启动…", nil, busy, false).Clicked() {
+				a.requestBridgeStart()
+			}
+		default:
+			if k.button("bridge-pick", "选择程序…", nil, busy, false).Clicked() {
+				a.pickBridgeBinary()
+			}
 		}
-		if b.status == bridgeRunningManaged {
-			k.row("托管实例", "仅停止由当前 Cloudy 启动的实例", func() {
-				if k.button("bridge-stop", "停止", nil, b.starting || b.checking, false).Clicked() {
-					a.stopManagedBridge()
-					a.say("bridge", "已停止本机托管桥接组件")
-				}
-			})
-		} else if s.BridgePath != "" && b.status != bridgeRunningExternal {
-			k.row("按需启动", "经本机确认后在回环端口按需启动", func() {
-				if k.button("bridge-start", "启动…", nil, b.starting || b.checking, false).Clicked() {
-					a.requestBridgeStart()
-				}
-			})
-		}
-		pathTip := "需要从 Cloudy-Sources 获取 cloudy-sources-bridge.exe；如只听本地音乐无需配置"
-		if s.BridgePath == "" {
-			k.row("桥接程序", pathTip, func() {
-				if k.button("bridge-pick", "选择程序…", nil, b.starting, false).Clicked() {
-					a.pickBridgeBinary()
-				}
-			})
-		} else {
-			k.row("桥接程序", s.BridgePath, func() {
-				k.menu("bridge-path", "桥接程序", shortPath(s.BridgePath), []string{"检测状态", "更换程序…", "清除路径"}, func(i int) {
+	})
+	if b.status == bridgeWrongService || b.status == bridgeError {
+		k.rowOf(settingRow{label: "连接提示", desc: b.detail, warn: true}, func() {})
+	}
+	if s.BridgePath != "" {
+		k.row("需要时自动启动", "仅启动指纹与上次授权一致的辅助程序", func() {
+			k.toggle("bridge-autostart", "需要时自动启动", &s.BridgeAutoStart, busy || s.BridgeSHA256 == "", nil)
+		})
+		k.row("启用音源时检查连接", "启用依赖本机服务的音源时检查辅助程序", func() {
+			k.toggle("bridge-prompt", "启用音源时检查连接", &s.BridgeAutoPrompt, busy, nil)
+		})
+		k.row("辅助匹配歌词", "下次启动辅助程序时使用 LRCLIB", func() {
+			k.toggle("bridge-lrclib", "辅助匹配歌词", &s.BridgeLRCLIB, busy, nil)
+		})
+		k.cloudSection("bridge-details", "程序与授权详情", &a.sources.bridgeDetails, func() {
+			k.row("程序位置", s.BridgePath, func() {
+				k.actionMenu("bridge-path", "桥接程序", filepath.Base(s.BridgePath), []string{"检测状态", "更换程序…", "清除路径"}, true, func(i int) {
+					if busy {
+						return
+					}
 					switch i {
 					case 0:
 						a.checkBridgeStatus()
@@ -772,34 +774,37 @@ func (a *app) bridgeRows(k *settingsKit) {
 						a.pickBridgeBinary()
 					case 2:
 						a.stopManagedBridge()
-						s.BridgePath, s.BridgeSHA256 = "", ""
-						s.BridgeComponentVersion = ""
+						s.BridgePath, s.BridgeSHA256, s.BridgeComponentVersion = "", "", ""
 						s.BridgePrevPath, s.BridgePrevVersion, s.BridgePrevSHA256 = "", "", ""
 						s.BridgeAutoStart = false
 						s.save()
 					}
 				})
 			})
-		}
-		if b.status == bridgeWrongService {
-			k.rowOf(settingRow{label: "端口冲突", desc: desc, warn: true, keep: true}, func() {})
-		}
-		if s.BridgePath != "" {
 			if s.BridgeSHA256 != "" {
-				k.stateRow("已授权 SHA-256", s.BridgeSHA256, func() {})
+				k.block("已授权 SHA-256 "+s.BridgeSHA256, func() {
+					c := k.context()
+					ui.Column(c).Padding(10, 16).Gap(7).Children(func() {
+						ui.Text(c, "已授权程序指纹 · SHA-256").FontSize(12.5).TextColor(k.ink.muted)
+						fingerprintBlock(c, k.ink, s.BridgeSHA256)
+					})
+				})
 			}
-			k.sub("辅助歌词匹配 (LRCLIB)", "仅在桥接启动时附带 -lrclib 参数，默认关闭", true, func() {
-				k.toggle("bridge-lrclib", "辅助歌词匹配", &s.BridgeLRCLIB, b.starting, nil)
-			})
-			k.sub("启用回环音源时自动检测", "开启后在启用 127.0.0.1 音源包时检测组件状态并提示", true, func() {
-				k.toggle("bridge-prompt", "启用回环音源时自动检测", &s.BridgeAutoPrompt, false, nil)
-			})
-			k.sub("已授权组件按需自动启动", "仅在二进制完整 SHA-256 与已确认指纹完全一致时自动启动，默认关闭", s.BridgeSHA256 != "", func() {
-				k.toggle("bridge-autostart", "已授权组件按需自动启动", &s.BridgeAutoStart, b.starting || s.BridgeSHA256 == "", nil)
-			})
-		}
-	})
-	a.bridgeComponentRows(k)
+		})
+	}
+	_, keyErr := bridgeTrustedPublicKey()
+	available := keyErr == nil && a.privateCloud.canUpload()
+	if available || s.BridgeComponentVersion != "" {
+		k.cloudSection("bridge-updates", "安装与更新", &a.sources.bridgeUpdates, func() {
+			if s.BridgeComponentVersion != "" {
+				k.stateRow("已安装组件", "v"+s.BridgeComponentVersion, func() {})
+			}
+			if available {
+				a.bridgeComponentInnerRows(k)
+			}
+			a.bridgeLocalMaintenance(k)
+		})
+	}
 }
 
 func (a *app) bridgeConfirmDialog(c *ui.Context) {

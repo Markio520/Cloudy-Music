@@ -102,6 +102,16 @@ func paletteFor(t *ui.Theme) palette {
 	}
 }
 
+// actionBase keeps pointer and press feedback consistent across windows.
+// A short dip leaves the control's layout and hit area in place.
+func actionBase(c *ui.Context) ui.Element {
+	b := ui.ButtonBase(c).Cursor(ui.CursorPointer)
+	if y := b.AnimateTo("press-offset", b2f(b.Pressed()), motionFast); y > 0 {
+		b.Translate(0, y)
+	}
+	return b
+}
+
 // iconButton is a borderless button showing an icon, which a soft circle
 // marks under the pointer and which gives a little as it is pressed.
 func iconButton(c *ui.Context, icon *ui.SVG, size float32, color ui.Color, label string) ui.Element {
@@ -143,7 +153,7 @@ func playPause(c *ui.Context, b ui.Element, playing bool, size float32) {
 
 // roundButton is the button of iconButton, without its icon.
 func roundButton(c *ui.Context, size float32, color ui.Color, label string) ui.Element {
-	b := ui.ButtonBase(c).Size(size+16, size+16).Center().Radius(999).Label(label).TextColor(color)
+	b := actionBase(c).Size(size+16, size+16).Center().Radius(999).Label(label).TextColor(color)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = ui.RGBA(128, 128, 128, 0.14)
@@ -178,15 +188,17 @@ func pillIcon(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.Ele
 
 // pillBase is the capsule of a pillButton, with nothing on it yet.
 func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
-	b := ui.ButtonBase(c).Height(36).PaddingX(18).Gap(8).Radius(999).AlignItems(ui.Center).TextColor(fg)
+	b := actionBase(c).Height(36).PaddingX(18).Gap(8).Radius(999).AlignItems(ui.Center).TextColor(fg)
 	fill := bg
 	if b.Hovered() {
-		fill = bg.Mix(ui.RGB(255, 255, 255), 0.12)
+		fill = bg.Mix(fg, 0.10)
 	}
 	b.Background(b.AnimateColor("bg", fill, motionHover))
 	pose := ui.Pose{}
 	if b.Pressed() {
 		pose.Scale = 0.96
+	} else if b.Hovered() {
+		pose.Y = -1
 	}
 	b.AnimatePose(pose, ui.Snappy)
 	return b
@@ -526,7 +538,7 @@ func (a *app) segmentedOf(c *ui.Context, name string, selected *int, segs []segm
 		p.Fill(pill, capsule.Alpha(stay), round)
 	}).Children(func() {
 		for i, s := range segs {
-			seg := parts.Segment(i).Width(width).Height(height - 2*inset).Center().Radius(999).Label(s.label)
+			seg := parts.Segment(i).Cursor(ui.CursorPointer).Width(width).Height(height - 2*inset).Center().Radius(999).Label(s.label)
 			if s.icon != nil {
 				seg.Tooltip(s.label)
 			} else if s.tip != "" {
@@ -595,7 +607,7 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 			ui.Text(c, "正在加载…").FontSize(12.5).TextColor(a.pal.muted)
 		case pg.err != "":
 			ui.Text(c, pg.err).FontSize(12.5).TextColor(a.pal.muted)
-			if ui.Button(c.Key("retry"), "重试").Clicked() {
+			if ui.Button(c.Key("retry"), "重试").Cursor(ui.CursorPointer).Clicked() {
 				next()
 			}
 		}

@@ -7,14 +7,13 @@ import (
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 )
 
 const (
-	devicePairing = iota
+	inviteLink = iota
+	devicePairing
 	accountLogin
 	accountRegistration
 )
@@ -30,11 +29,18 @@ type ownDeviceState struct {
 }
 
 func (a *app) accountField(k *settingsKit, label, hint string, value *string, secret bool) {
+	a.accountFieldOnChange(k, label, hint, value, secret, nil)
+}
+
+func (a *app) accountFieldOnChange(k *settingsKit, label, hint string, value *string, secret bool, onChange func()) {
 	k.row(label, "", func() {
-		ui.Row(k.context().Key(label)).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
+		ui.Row(k.context().Key(label)).Width(256).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
 			input := ui.TextInputBase(k.context().Key("input"), value).Grow(1).MinWidth(0).FontSize(12.5).Label(label).Placeholder(hint).Disabled(a.privateCloud.busy)
 			if secret {
 				input.Password()
+			}
+			if input.Changed() && onChange != nil {
+				onChange()
 			}
 		})
 	})
@@ -42,7 +48,7 @@ func (a *app) accountField(k *settingsKit, label, hint string, value *string, se
 
 func (a *app) useCloudInvitation(dir, link string) {
 	s := &a.privateCloud
-	if s.busy || s.device.Token != "" || s.mode == 2 {
+	if s.busy || s.device.Token != "" {
 		return
 	}
 	link = strings.TrimSpace(link)
@@ -63,6 +69,38 @@ func (a *app) useCloudInvitation(dir, link string) {
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
 }
 
+// detectInvitePaste inspects the server address input when it contains a '#'
+// fragment so users can paste a full pairing or registration invite directly.
+func (a *app) detectInvitePaste(dir string) {
+	s := &a.privateCloud
+	raw := strings.TrimSpace(s.pairBase)
+	if !strings.Contains(raw, "#") {
+		return
+	}
+	if base, err := cloud.RegistrationBase(raw); err == nil {
+		s.mode = 1
+		s.pairBase, s.pairCode, s.lastError = base, "", ""
+		s.account = accountForm{mode: accountRegistration, invitation: raw}
+		return
+	}
+	base, frag, ok := strings.Cut(raw, "#")
+	if !ok {
+		return
+	}
+	frag = strings.TrimSpace(frag)
+	if len(frag) == 6 && strings.Trim(frag, "0123456789") == "" {
+		s.mode = 1
+		s.pairBase = strings.TrimRight(strings.TrimSpace(base), "/")
+		s.pairCode = frag
+		s.account.mode = devicePairing
+		s.lastError = ""
+		return
+	}
+	// Longer one-time invite token: route straight into preview-before-merge.
+	s.pairBase = strings.TrimRight(strings.TrimSpace(base), "/")
+	a.useCloudInvitation(dir, raw)
+}
+
 func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 	s := &a.privateCloud
 	f := &s.account
@@ -74,56 +112,66 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 		*f = accountForm{mode: i}
 		s.pairCode, s.lastError = "", ""
 	}
-	if f.mode != accountRegistration {
-		title, help := "同步收藏和歌单", "在另一台设备的「我的设备」生成配对码并复制邀请链接，也可使用管理员发来的邀请。"
-		if s.busy && s.cancel != nil {
-			title, help = "正在连接私人云", "正在读取云端内容，确认前不会上传本机音乐库。"
-		}
-		a.cloudAction(k, title, help, "粘贴邀请链接", func() {
-			raw, err := mygo.Clipboard.ReadFormat(transfer.Text)
-			if err != nil {
-				s.lastError = "无法读取剪贴板，请重新复制邀请链接。"
-				return
-			}
-			a.useCloudInvitation(dir, string(raw))
-		})
-	}
-	if s.mode == 0 {
-		a.cloudButton(k, "enter-code", "有服务器地址和六位配对码", "", "输入配对码", func() { selectMethod(devicePairing) })
-		a.cloudButton(k, "enter-login", "已有私人云账号", "", "账号登录", func() { selectMethod(accountLogin) })
-		k.helpRow("只在这台电脑听歌？", "无需设置。音乐库会保存在本机，也可以在下方手动备份。", func() {})
-		return
-	}
 	if f.mode == accountRegistration {
 		k.helpRow("创建私人云账号", "请核对邀请中的服务器地址，确认来自可信的管理员。", func() {
 			if k.button("cancel-registration", "返回", nil, s.busy, false).Clicked() {
-				selectMethod(devicePairing)
+				selectMethod(inviteLink)
 			}
 		})
 		k.stateRow("服务器地址", s.pairBase, func() {})
-	} else {
-		k.row("连接方式", "", func() {
-			mode := f.mode
-			if k.pick("account-entry", "选择连接方式", &mode, "配对码", "账号登录") {
-				selectMethod(mode)
+		a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
+		a.accountField(k, "密码", "至少 12 个字符", &f.password, true)
+		a.accountField(k, "确认密码", "再次输入密码", &f.repeat, true)
+		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
+		k.row("预览音乐库", "不会保存密码，确认前不上传音乐库", func() {
+			if k.cloudPrimary("account-submit", "创建账号并预览", s.busy) {
+				a.submitAccount(dir)
 			}
 		})
-		if f.mode == devicePairing {
-			a.cloudPairFields(k, dir)
-			return
+		return
+	}
+
+	k.row("连接方式", "也可直接将完整邀请链接粘贴到下方服务器地址框", func() {
+		mode := f.mode
+		if k.pick("account-entry", "选择连接方式", &mode, "邀请链接", "配对码", "账号登录") {
+			selectMethod(mode)
 		}
-		a.accountField(k, "服务器地址", "https://music.example.com", &s.pairBase, false)
+	})
+	if f.mode == inviteLink {
+		a.accountField(k, "邀请链接", "粘贴设备或注册邀请链接", &f.invitation, false)
+		a.accountField(k, "设备名称", "可选，例如书房电脑", &s.pairName, false)
+		k.row("确认前不会上传本机内容", "连接后先预览曲库", func() {
+			if k.cloudPrimary("cloud-invitation", "连接并预览", s.busy) {
+				a.useCloudInvitation(dir, f.invitation)
+			}
+		})
+		return
+	}
+	a.accountFieldOnChange(k, "服务器地址", "https://… 或粘贴完整邀请链接", &s.pairBase, false, func() {
+		a.detectInvitePaste(dir)
+	})
+	if f.mode == devicePairing {
+		a.accountField(k, "六位配对码", "五分钟内有效", &s.pairCode, false)
+		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
+		k.row("确认前不会上传本机内容", "连接后先预览曲库", func() {
+			if k.cloudPrimary("cloud-short", "连接并预览", s.busy) {
+				s.mode = 1
+				link, err := shortInvitation(s.pairBase, s.pairCode)
+				if err != nil {
+					a.say("cloud", err.Error())
+					return
+				}
+				s.pairCode, s.lastError = "", ""
+				a.cloudJob(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
+			}
+		})
+		return
 	}
 	a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
 	a.accountField(k, "密码", "至少 12 个字符", &f.password, true)
-	label := "登录并预览"
-	if f.mode == accountRegistration {
-		a.accountField(k, "确认密码", "再次输入密码", &f.repeat, true)
-		label = "创建账号并预览"
-	}
 	a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
-	k.helpRow("预览音乐库", "不会保存密码，确认前不上传音乐库。", func() {
-		if k.button("account-submit", label, nil, s.busy, false).Clicked() {
+	k.row("确认前不会上传本机内容", "不会保存密码", func() {
+		if k.cloudPrimary("account-submit", "登录并预览", s.busy) {
 			a.submitAccount(dir)
 		}
 	})
@@ -146,6 +194,7 @@ func (a *app) submitAccount(dir string) {
 		a.say("cloud", "请填写用户名和至少 12 个字符的密码")
 		return
 	}
+	s.mode = 1
 	s.account.password, s.account.repeat = "", ""
 	s.lastError = ""
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
@@ -163,48 +212,89 @@ func (a *app) submitAccount(dir string) {
 	})
 }
 
+func (a *app) inviteDeviceRow(k *settingsKit) {
+	s := &a.privateCloud
+	if !s.canUpload() || s.identity.UserID == "" {
+		return
+	}
+	if isLoopbackBase(s.device.Base) {
+		return
+	}
+	k.row("添加手机或其他电脑", "在新设备扫码、粘贴邀请链接或输入地址和配对码。", func() {
+		if k.button("own-invite", "邀请新设备", nil, s.busy, false).Clicked() {
+			s.own.pairing = cloud.Pairing{}
+			s.own.qr = nil
+			a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+				p, err := n.device.InviteDevice(ctx)
+				if err != nil {
+					return err
+				}
+				n.own.pairing = p
+				n.own.qr, _ = qr.Encode(p.Link, qr.M)
+				time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() { a.post(func() {}) })
+				return nil
+			})
+		}
+	})
+}
+
+// Keep the invitation out of search results. Only display a credential
+// while its account is active and the private cloud settings are open.
+func (a *app) cloudInvitationDialog(c *ui.Context) {
+	s := &a.privateCloud
+	p := s.own.pairing
+	open := p.Link != "" && a.settingsView.open && a.settingsView.tab == settingsHome && !a.settingsView.searching() && s.canUpload()
+	a.dialog(c, "cloud-device-invite", 0.3, &open, func(panel ui.Element) {
+		ink := a.inkOn(false)
+		w, h := c.Size()
+		panel.Width(min(460, w-40)).TextColor(ink.text).Label("邀请新设备")
+		a.dialogPane(panel, 26, false)
+		expired := time.Now().Unix() >= p.Expires
+		panel.Children(func() {
+			dialogHeader(c, ink, "邀请新设备", "请在自己的设备上扫码，或粘贴邀请链接。", func() { open = false })
+			if expired {
+				ui.Text(c, "邀请已过期，请重新生成。").Margin(12, 28).TextColor(warnColor)
+			} else {
+				ui.Row(c).Padding(4, 24).Gap(18).AlignItems(ui.Center).Children(func() {
+					if code := s.own.qr; code != nil {
+						side := max(float32(124), min(float32(176), h-228, (w-110)*0.45))
+						ui.Box(c).Size(side, side).Radius(12).Background(white).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
+					}
+					ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
+						ui.Text(c, "六位配对码").FontSize(13).TextColor(ink.muted)
+						ui.Text(c, p.Code).FontSize(25).FontWeight(700)
+						ui.Text(c, s.device.Base).FontSize(13).SingleLine().Tooltip(s.device.Base)
+						ui.Text(c, "单次使用，有效至 "+time.Unix(p.Expires, 0).Local().Format("15:04:05")).FontSize(12).TextColor(ink.muted)
+					})
+				})
+			}
+			dialogFooter(c, func() {
+				if settingButton(c.Key("done"), ink, "完成", nil, false, false).Clicked() {
+					open = false
+				}
+				if !expired && primaryButton(c.Key("copy"), "复制邀请链接", nil, a.pal, false).Clicked() && time.Now().Unix() < p.Expires {
+					if copyText(p.Link) == nil {
+						a.say("cloud", "已复制一次性邀请链接")
+					} else {
+						a.say("cloud", "无法复制，请使用配对码")
+					}
+				}
+			})
+		})
+	})
+	if !open {
+		s.own.pairing = cloud.Pairing{}
+		s.own.qr = nil
+	}
+}
+
 func (a *app) ownDevices(k *settingsKit, dir string) {
 	s := &a.privateCloud
-	if s.mode != 1 || s.device.Token == "" || s.identity.UserID == "" || s.revoked {
+	if s.device.Token == "" || s.identity.UserID == "" || s.revoked {
 		return
 	}
 	k.cloudSection("devices", "我的设备", &s.devicesOpen, func() {
 		if s.canUpload() {
-			k.helpRow("添加另一台设备", "在新设备上粘贴邀请链接，或输入服务器地址和配对码。", func() {
-				if k.button("own-invite", "生成配对码", nil, s.busy, false).Clicked() {
-					s.own.pairing = cloud.Pairing{}
-					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-						p, err := n.device.InviteDevice(ctx)
-						if err != nil {
-							return err
-						}
-						n.own.pairing = p
-						n.own.qr, _ = qr.Encode(p.Link, qr.M)
-						return nil
-					})
-				}
-			})
-			if p := s.own.pairing; p.Link != "" {
-				if time.Now().Unix() >= p.Expires {
-					k.stateRow("配对码", "已过期，请重新生成", func() {})
-				} else {
-					k.rowOf(settingRow{label: "配对码  " + p.Code, desc: "仅限自己的设备，有效至 " + time.Unix(p.Expires, 0).Local().Format("15:04:05"), keep: true}, func() {
-						if k.button("own-copy", "复制邀请链接", nil, s.busy, false).Clicked() && time.Now().Unix() < p.Expires {
-							if copyText(p.Link) == nil {
-								a.say("cloud", "已复制一次性邀请链接")
-							}
-						}
-					})
-					k.stateRow("服务器地址", s.device.Base, func() {})
-					if code := s.own.qr; code != nil {
-						k.block("扫码添加设备", func() {
-							ui.Row(k.context()).Center().Padding(10).Children(func() {
-								ui.Box(k.context()).Size(200, 200).Radius(14).Background(white).Draw(func(p *ui.Painter, r ui.Rect) { drawQR(p, r, code, 14) })
-							})
-						})
-					}
-				}
-			}
 			k.row("已授权设备", "只能查看和撤销自己的设备", func() {
 				if k.button("own-refresh", "刷新设备", nil, s.busy, false).Clicked() {
 					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
@@ -222,7 +312,7 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 				if d.Current {
 					label += " · 本机"
 				}
-				k.row(label, "设备标识 "+d.Hash[:min(12, len(d.Hash))], func() {
+				k.stateRow(label, "设备标识  "+d.Hash[:min(12, len(d.Hash))], func() {
 					if !d.Current {
 						k.confirm("own-remove-"+d.Hash, "撤销授权", s.busy, func() {
 							a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
@@ -237,7 +327,7 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 				})
 			}
 		}
-		k.helpRow("退出登录", "撤销这台设备的授权，保留本机音乐库。", func() {
+		k.rowOf(settingRow{label: "当前账号", desc: "撤销这台设备的授权，保留本机音乐库。", keywords: "退出登录"}, func() {
 			k.confirm("account-logout", "退出登录", s.busy, func() { a.logoutAccount(dir) })
 		})
 	})

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -83,6 +84,7 @@ func sourceTester(t *testing.T, config string, width, height int) (*app, *ui.Tes
 		c.Root().Background(a.pal.bg)
 		a.settingsPanel(c)
 		a.sourceDialog(c)
+		a.menuOverlay(c)
 	}, width, height)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	settle(tt)
@@ -107,7 +109,8 @@ func TestCustomSourceEditor(t *testing.T) {
 		}
 		settle(tt)
 	}
-	click("添加音源…")
+	click("+ 添加")
+	click("手动添加接口…")
 	saveFixFrame(t, tt, "sources-add.png")
 	click("保存")
 	if !a.sources.open || !a.sources.failed || a.sources.saving {
@@ -138,14 +141,20 @@ func TestCustomSourceEditor(t *testing.T) {
 		t.Fatalf("saved config=%+v, err=%v", cfg, err)
 	}
 	saveFixFrame(t, tt, "sources-list.png")
-	click("全部音源")
-	click("管理1. Library")
+	rightClick := func(label string) {
+		t.Helper()
+		if err := tt.RightClick(label); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+	}
+	click("1. Library · 自定义")
 	click("编辑音源…")
 	if a.sources.draft.Endpoint != cfg.Sources[0].Endpoint {
 		t.Fatal("draft lost the saved address")
 	}
 	click("取消")
-	click("管理1. Library")
+	rightClick("1. Library · 自定义")
 	click("编辑音源…")
 	click("检测地址")
 	tt.Type(server.URL + "/health")
@@ -155,7 +164,7 @@ func TestCustomSourceEditor(t *testing.T) {
 	if a.sources.config.Sources[0].HealthEndpoint != server.URL+"/health" {
 		t.Fatal("edit was not applied")
 	}
-	click("测试全部")
+	click("检测已启用的音源")
 	for a.sources.cancel != nil {
 		wait(t, posts, "check all")()
 	}
@@ -164,7 +173,7 @@ func TestCustomSourceEditor(t *testing.T) {
 	}
 	settle(tt)
 	saveFixFrame(t, tt, "sources-checked.png")
-	click("管理1. Library")
+	rightClick("1. Library · 自定义")
 	click("删除音源…")
 	saveFixFrame(t, tt, "sources-remove.png")
 	if !a.sources.removing || len(a.sources.config.Sources) != 1 {
@@ -191,7 +200,7 @@ func TestCustomSourcePriority(t *testing.T) {
 	saveFixFrame(t, tt, "sources-dark.png")
 	menu := func(name, action string) {
 		t.Helper()
-		if err := tt.Click("管理" + name); err != nil {
+		if err := tt.RightClick(name + " · 自定义"); err != nil {
 			t.Fatal(err)
 		}
 		settle(tt)
@@ -201,10 +210,6 @@ func TestCustomSourcePriority(t *testing.T) {
 		wait(t, posts, action)()
 		settle(tt)
 	}
-	if err := tt.Click("全部音源"); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
 	menu("2. Second", "上移")
 	cfg, err := readSources(s.path)
 	if err != nil || cfg.Sources[0].Name != "Second" || s.config.Sources[0] != cfg.Sources[0] {
@@ -264,9 +269,13 @@ func TestCustomSourceSwitches(t *testing.T) {
 		wait(t, posts, name)()
 		settle(tt)
 	}
-	toggle("自动切换音源")
+	toggle("无法播放时自动换源")
 	toggle("优先 Hi-Res")
-	toggle("启用在线音源")
+	if err := tt.Click("配置与维护"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	toggle("启用单独添加的音源")
 	if a.pl.CustomSources.Load() != nil {
 		t.Fatal("disabled manager remained active")
 	}
@@ -276,7 +285,7 @@ func TestCustomSourceSwitches(t *testing.T) {
 	if s.Enabled || s.PreferHiRes || !s.DisableFailover {
 		t.Fatalf("options lost: %+v", s)
 	}
-	toggle("启用在线音源")
+	toggle("启用单独添加的音源")
 	if a.pl.CustomSources.Load() == nil {
 		t.Fatal("manager not restored")
 	}
@@ -312,8 +321,8 @@ func TestPrivateLibraryEditor(t *testing.T) {
 		}
 		settle(tt)
 	}
-	click("添加私人曲库")
-	click("WebDAV")
+	click("+ 添加")
+	click("连接音乐服务器…")
 	click("音源名称")
 	tt.Type("自建音乐库")
 	click("曲库地址")
@@ -332,5 +341,38 @@ func TestPrivateLibraryEditor(t *testing.T) {
 	cfg, err := readSources(a.sources.path)
 	if err != nil || len(cfg.Sources) != 1 || cfg.Sources[0].Type != "webdav" || cfg.Sources[0].Enabled || a.pl.CustomSources.Load() != nil {
 		t.Fatal("library published without opt-in")
+	}
+}
+
+func TestSourcePrimaryAndSecondaryActions(t *testing.T) {
+	a, tt, posts := sourceTester(t, testCustomSources, 1100, 810)
+	row := "1. Library · 自定义"
+	saveFixFrame(t, tt, "v5-sources.png")
+	if err := tt.Click("音源开关 1. Library"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, posts, "switch")()
+	settle(tt)
+	if a.menu.open || a.sources.config.Sources[0].Enabled {
+		t.Fatal("toggle also opened management or failed to disable")
+	}
+	for _, action := range []struct {
+		label string
+		click func(string) error
+	}{
+		{row, tt.RightClick}, {row, tt.Click}, {"更多操作 " + row, tt.Click},
+	} {
+		tt.Advance(500 * time.Millisecond)
+		if err := action.click(action.label); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if !a.menu.open || !tt.HasText("编辑音源…") || !tt.HasText("删除音源…") {
+			t.Fatal("missing menu", action.label, tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		settle(tt)
+		// The native menu uses wall time to guard against a second press.
+		a.menu.closedAt = time.Now().Add(-time.Second)
 	}
 }

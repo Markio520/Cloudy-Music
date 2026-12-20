@@ -5,7 +5,9 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"rsc.io/qr"
 	"testing"
+	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo/ui"
@@ -88,5 +90,35 @@ func TestAccountSettingsFrames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCloudInvitationDialog(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settingsView.open = true
+	a.settingsView.tab = settingsHome
+	s := &a.privateCloud
+	s.device = cloud.Device{Token: "fixture", Library: "fixture", Base: "https://music.example.com"}
+	s.own.pairing = cloud.Pairing{Link: s.device.Base + "#demo", Code: "482916", Expires: time.Now().Unix() + 300}
+	s.own.qr, _ = qr.Encode(s.own.pairing.Link, qr.M)
+	tt := ui.NewTester(a.view, 1000, 720)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	if !tt.HasText("复制邀请链接") || !tt.HasText("482916") || !tt.HasText(s.device.Base) {
+		t.Fatal(tt.Texts())
+	}
+	saveFixFrame(t, tt, "v5-invite.png")
+	s.own.pairing.Expires = time.Now().Unix() - 1
+	settle(tt)
+	if tt.HasText("复制邀请链接") || tt.HasText("482916") {
+		t.Fatal("expired invitation still visible")
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if s.own.pairing.Link != "" || s.own.qr != nil {
+		t.Fatal("invitation retained after dismissal")
 	}
 }

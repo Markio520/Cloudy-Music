@@ -50,7 +50,7 @@ func (a *app) stageStyleButton(c *ui.Context) {
 			label = s.label
 		}
 	}
-	b := ui.ButtonBase(c.Key("stage-style")).Padding(6, 10, 6, 14).Radius(999).Gap(4).AlignItems(ui.Center).
+	b := actionBase(c.Key("stage-style")).Padding(6, 10, 6, 14).Radius(999).Gap(4).AlignItems(ui.Center).
 		FocusRing(false).Label("律动效果").Tooltip("律动效果")
 	bg, fg := ui.Transparent, white.Alpha(0.55)
 	if b.Hovered() {

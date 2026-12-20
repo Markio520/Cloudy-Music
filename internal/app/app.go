@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -233,7 +234,6 @@ type app struct {
 	keeps                 []pageKeep         // how the pages back and forward were left (nav_keep.go)
 	keepRow               int                // the row of trackList to show at the top, coming back, or 0
 	dlLayout              downloadLayoutView // the settings' rows of how downloads are laid out
-	selectPlain           bool               // paneSelect is a value and its ⌄, as the settings' rows have it
 	localFiles            atomic.Value       // the listener's files the player plays songs from (local_match.go)
 	plView                plView             // how the playlist open is searched and sorted
 	headGone              float32            // how far the page's header has scrolled away
@@ -382,6 +382,10 @@ func Run() error {
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		// Started out of sight (the MCP server, in the background): the
 		// window stays where it is.
+		if hasArg(args, localCloudFlag) && a.win != nil {
+			a.openLocalCloud()
+			return
+		}
 		if !hasArg(args, "--hidden") {
 			a.showMain()
 		}
@@ -517,6 +521,9 @@ func Run() error {
 		a.noteVersion(mygo.App.Version())
 		a.scheduleUpdateCheck(12 * time.Second)
 		a.loadLibraryLater()
+		if hasArg(os.Args, localCloudFlag) {
+			a.openLocalCloud()
+		}
 		a.scanDownloadsSoon()
 		a.applyTray()
 		a.syncDock()

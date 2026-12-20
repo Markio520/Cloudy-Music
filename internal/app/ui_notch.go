@@ -435,7 +435,7 @@ func (n *notch) expanded(c *ui.Context, tr *model.Track, open, left float32) {
 	col.Translate(0, (1-open)*-10)
 	col.Children(func() {
 		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-			cov := ui.ButtonBase(c.Key("cover")).Size(60, 60).Radius(12).FocusRing(false).Label("打开正在播放")
+			cov := actionBase(c.Key("cover")).Size(60, 60).Radius(12).FocusRing(false).Label("打开正在播放")
 			lift := ui.Pose{}
 			if cov.Hovered() {
 				lift.Scale = 1.05
@@ -491,7 +491,7 @@ func (n *notch) helloRow(c *ui.Context, shown, left float32) {
 			ui.Text(c, title).FontSize(13.5).FontWeight(700).SingleLine()
 			ui.Text(c, hint).FontSize(11.5).TextColor(white.Alpha(0.55)).SingleLine()
 		})
-		b := ui.ButtonBase(c.Key("keep")).Padding(6, 14).Radius(999).Background(a.pal.accent).FocusRing(false).Label("开启刘海播放器")
+		b := actionBase(c.Key("keep")).Padding(6, 14).Radius(999).Background(a.pal.accent).FocusRing(false).Label("开启刘海播放器")
 		b.Children(func() { ui.Text(c, "开启").FontSize(12.5).FontWeight(600) })
 		if b.Clicked() {
 			n.keep()
@@ -514,7 +514,7 @@ func (n *notch) idle(c *ui.Context, open, left float32) {
 			ui.Text(c, mygo.App.Name()).FontSize(14).FontWeight(700)
 			ui.Text(c, "未在播放").FontSize(12).TextColor(white.Alpha(0.5))
 		})
-		b := ui.ButtonBase(c.Key("open")).Padding(6, 14).Radius(999).Background(white.Alpha(0.14)).FocusRing(false)
+		b := actionBase(c.Key("open")).Padding(6, 14).Radius(999).Background(white.Alpha(0.14)).FocusRing(false)
 		b.Children(func() { ui.Text(c, "打开").FontSize(12.5).FontWeight(600) })
 		if b.Clicked() {
 			a.showMain()

@@ -53,6 +53,10 @@ func TestUserIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	counts, ok, err := LocalUsers(dir)
+	if err != nil || !ok || len(counts) != 2 || counts[0].DeviceCount != 2 || counts[1].DeviceCount != 2 {
+		t.Fatal("member device counts", counts, err)
+	}
 	op, list := ID(), ID()
 	var wg sync.WaitGroup
 	for i, pair := range devices {

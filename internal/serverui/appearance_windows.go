@@ -8,15 +8,15 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
 // Manager preferences stay separate from server data, network settings and backups.
 type appearance struct {
-	Theme  int
-	Motion int
-	Glass  bool
+	Theme          int
+	Motion         int
+	Glass          bool
+	MinimizeToTray bool `json:"MinimizeToTray,omitempty"`
 }
 
 func readAppearance(path string) appearance {
@@ -27,6 +27,7 @@ func readAppearance(path string) appearance {
 	}
 	return a
 }
+
 func (a appearance) save(path string) error {
 	data, e := json.Marshal(a)
 	if e != nil {
@@ -47,6 +48,22 @@ func (a appearance) save(path string) error {
 	}
 	return os.Rename(tmp.Name(), path)
 }
+
+func (w *window) persistAppearance(before appearance) {
+	if before == w.appearance {
+		return
+	}
+	if w.win != nil && before.Theme != w.Theme {
+		w.nativeTheme()
+	}
+	if before.MinimizeToTray != w.MinimizeToTray {
+		w.syncTray()
+	}
+	if w.appearancePath != "" && w.appearance.save(w.appearancePath) != nil {
+		w.notice = "无法保存外观设置，本次窗口仍可使用"
+	}
+}
+
 func (w *window) nativeTheme() {
 	switch w.Theme {
 	case 1:
@@ -57,6 +74,7 @@ func (w *window) nativeTheme() {
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
 }
+
 func (w *window) useGlass(c *ui.Context) bool {
 	return w.Glass && !w.opaque && !c.Preferences().HighContrast
 }
@@ -66,91 +84,156 @@ func (w *window) transition(c *ui.Context, body ui.Element) {
 		return
 	}
 	enter := ui.Motion{}
-	duration := 240 * time.Millisecond
+	duration := 200 * time.Millisecond
 	if w.Motion == 2 {
 		enter.Y = 8
-		duration = 340 * time.Millisecond
+		duration = 300 * time.Millisecond
 	}
 	body.Transition(ui.ElementTransition{Duration: duration, Enter: &enter, Colors: true})
 }
 
-func (w *window) navigation(c *ui.Context) {
-	t := c.Theme()
-	bar := ui.Row(c.Key("tabs")).Height(44).Shrink(0).Padding(4).Radius(999).AlignItems(ui.Stretch)
-	if w.useGlass(c) {
-		bar.Material(glass.Glass{Tint: t.Background.Alpha(.58), Basis: 44}).Border(.5, t.Border)
-	} else {
-		bar.Background(t.Surface)
+func (w *window) activePage() int {
+	if w.help {
+		return pageHelp
 	}
-	bar.Children(func() {
-		for i, title := range []string{"概览", "用户与设备", "备份", "共享音源", "设置"} {
-			b := ui.ButtonBase(c.Key(title)).Label(title).Radius(999).PaddingX(8).MinWidth(0).Grow(1).Center().Disabled(w.busy)
-			ink := t.Text
-			switch {
-			case w.page == i && !w.help:
-				b.Background(t.Accent)
-				ink = t.AccentText
-			case b.Pressed():
-				b.Background(t.SurfacePressed)
-			case b.Hovered():
-				b.Background(t.SurfaceHover)
-			}
-			if w.Motion > 0 && !c.Preferences().ReduceMotion {
-				b.Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond})
-			}
-			b.Children(func() { ui.Text(c, title).FontSize(13).TextColor(ink).SingleLine() })
-			if b.Clicked() {
-				w.page = i
-				w.help = false
-				w.resetSelection()
-			}
-		}
-	})
+	return w.page
 }
 
-func (w *window) appearanceView(c *ui.Context) {
-	heading(c, "外观")
-	before := w.appearance
-	for _, item := range []struct {
-		label  string
-		value  *int
-		labels []string
-	}{
-		{"主题", &w.Theme, []string{"跟随系统", "浅色", "深色"}},
-		{"动效", &w.Motion, []string{"关闭", "精简", "完整"}},
-	} {
-		ui.Row(c.Key(item.label)).Height(48).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, item.label).Grow(1)
-			seg := ui.SegmentedBase(c.Key("choice"+item.label), item.value, len(item.labels))
-			seg.Track.Label(item.label).AlignItems(ui.Stretch).Radius(999).Height(30).Padding(3).Background(c.Theme().Surface).Children(func() {
-				for i, name := range item.labels {
-					b := seg.Segment(i).Width(80).Radius(999).Label(name)
-					if *item.value == i {
-						b.Background(c.Theme().Background).Border(.5, c.Theme().Border)
-					} else if b.Hovered() {
-						b.Background(c.Theme().SurfaceHover)
+func (w *window) selectPage(i int) {
+	if i == pageHelp {
+		w.help = true
+		w.page = pageHelp
+	} else {
+		w.help = false
+		w.page = i
+	}
+	w.resetSelection()
+	if i == pageLogs {
+		w.loadLogs()
+	}
+}
+
+// sidebar renders the native 224px left navigation rail matching internal/app/ui_settings.go.
+func (w *window) sidebar(c *ui.Context, p palette) {
+	line := p.hairline
+	active := w.activePage()
+	k := w.newKit(c, p)
+	ui.Column(c.Key("server-nav")).Width(224).Shrink(0).MinHeight(0).Padding(20, 12, 16, 14).Gap(2).
+		Label("管理导航").
+		Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
+		}).
+		Children(func() {
+			ui.Row(c).Height(38).Shrink(0).PaddingX(8).Gap(10).AlignItems(ui.Center).Margin(0, 0, 10, 0).Children(func() {
+				ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(p.hover).Children(func() {
+					ui.Icon(c, iconCloud).Size(15, 15).TextColor(p.muted)
+				})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, "Cloudy Server").Tooltip("v1.1.0 · 协议 v1").FontSize(15).FontWeight(700).TextColor(p.text).SingleLine()
+					statusText, statusCol := "已停止", p.muted
+					if w.online {
+						statusText, statusCol = "运行中", okColor
 					}
-					b.Children(func() { ui.Text(c, name).FontSize(13).SingleLine() })
+					if w.busy {
+						statusText, statusCol = "处理中…", p.muted
+					}
+					ui.Text(c, statusText).Tooltip("关闭窗口后服务继续运行").FontSize(12).TextColor(statusCol).SingleLine()
+				})
+			})
+			ui.Scroll(c.Key("server-nav-list")).Grow(1).MinHeight(0).Gap(2).Margin(0, -6, 0, -6).Padding(0, 6).Children(func() {
+				for _, i := range navigationOrder {
+					item := navItems[i]
+					locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
+					selected := active == i
+					b := k.button(c.Key(item.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
+						FocusRing(false).Label(item.label).Selected(selected).Disabled(w.busy || locked)
+					b.Height(36).PaddingX(8).Radius(8)
+					if item.gap {
+						b.Margin(12, 0, 0, 0)
+					}
+					bg, weight := ui.Transparent, 400
+					if selected {
+						bg, weight = p.press, 600
+					} else if b.Hovered() && !w.busy {
+						bg = p.hover.Alpha(0.75)
+					}
+					b.Background(k.tint(b, "nav", bg)).TextColor(p.text)
+					b.Children(func() {
+						tile, glyph := p.hover, p.muted
+						if selected {
+							tile, glyph = p.accent, white
+						}
+						ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(k.tint(b, "tile", tile)).Children(func() {
+							ui.Icon(c, item.icon).Size(15, 15).TextColor(k.tint(b, "glyph", glyph))
+						})
+						ui.Text(c, item.label).FontSize(14).FontWeight(weight).SingleLine()
+					})
+					if locked {
+						b.Opacity(.48).Tooltip("请先在概览中完成首次配置")
+					}
+					if b.Clicked() && !locked {
+						w.selectPage(i)
+					}
 				}
 			})
 		})
-	}
-	ui.Row(c).Height(48).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "导航栏玻璃效果").Grow(1)
-		ui.Switch(c.Key("glass"), &w.Glass).Label("玻璃效果")
+}
+
+// compactNav keeps the window responsive below 600px wide.
+func (w *window) compactNav(c *ui.Context, p palette) {
+	active := w.activePage()
+	k := w.newKit(c, p)
+	ui.Row(c.Key("compact-nav")).Gap(4).Padding(10, 12, 6, 12).Wrap().AlignItems(ui.Center).
+		Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(ui.Rect{X: r.X + 12, Y: r.Y + r.H - 1, W: r.W - 24, H: 1}, p.hairline, 0)
+		}).
+		Children(func() {
+			for _, i := range navigationOrder {
+				item := navItems[i]
+				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
+				selected := active == i
+				b := k.button(c.Key("c-" + item.label)).Height(30).PaddingX(10).Gap(5).Radius(8).
+					AlignItems(ui.Center).FocusRing(false).Label(item.label).Selected(selected).Disabled(w.busy || locked)
+				bg, fg, weight := ui.Transparent, p.muted, 400
+				if selected {
+					bg, fg, weight = p.press, p.text, 600
+				} else if b.Hovered() && !w.busy {
+					bg = p.hover
+				}
+				b.Background(k.tint(b, "nav", bg)).TextColor(fg).Children(func() {
+					ui.Icon(c, item.icon).Size(13, 13)
+					ui.Text(c, item.label).FontSize(12.5).FontWeight(weight).SingleLine()
+				})
+				if locked {
+					b.Opacity(.48)
+				}
+				if b.Clicked() && !locked {
+					w.selectPage(i)
+				}
+			}
+		})
+}
+
+func (w *window) appearanceView(k *kit) {
+	before := w.appearance
+	k.group("外观与窗口", func() {
+		k.row("主题", "浅色、深色，或跟着系统切换", func() {
+			k.pick("appearance-theme", "主题", &w.Theme, "跟随系统", "浅色", "深色")
+		})
+		k.row("动效", "页面切换与控件过渡动画", func() {
+			k.pick("appearance-motion", "动效", &w.Motion, "关闭", "精简", "完整")
+		})
+		k.row("界面玻璃效果", "在支持透明度的系统上显示轻微背景过渡", func() {
+			k.toggle("glass", "玻璃效果", &w.Glass, false)
+		})
+		k.row("关闭窗口时最小化到托盘", "关闭后窗口隐藏到通知区域；无论开启与否，关闭窗口或退出托盘都不会停止后台服务", func() {
+			k.toggle("minimize-to-tray", "关闭窗口时最小化到系统托盘", &w.MinimizeToTray, false)
+		})
 	})
-	if w.Glass && !w.useGlass(c) {
-		hint(c, "系统要求降低透明度或提高对比度，已使用纯色背景。")
+	if w.Glass && !w.useGlass(k.c) {
+		k.foot("系统要求降低透明度或提高对比度，已使用纯色背景。")
+	} else if w.Motion > 0 && k.c.Preferences().ReduceMotion {
+		k.foot("系统已关闭动画，页面将直接切换。")
 	}
-	if w.Motion > 0 && c.Preferences().ReduceMotion {
-		hint(c, "系统已关闭动画，页面将直接切换。")
-	}
-	if before != w.appearance {
-		if w.win != nil && before.Theme != w.Theme {
-			w.nativeTheme()
-		}
-		if w.appearancePath != "" && w.appearance.save(w.appearancePath) != nil {
-			w.notice = "无法保存外观设置，本次窗口仍可使用"
-		}
-	}
+	w.persistAppearance(before)
 }

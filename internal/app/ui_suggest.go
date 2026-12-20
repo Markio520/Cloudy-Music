@@ -9,6 +9,9 @@ func searchButton(c *ui.Context, color ui.Color, on bool) ui.Element {
 	b := ui.Row(c).Size(24, 28).Shrink(0).Margin(0, -5, 0, 0).Center().Radius(999).
 		Role(ui.RoleButton).Label("提交搜索").TextColor(color).KeepFocus()
 	bg, pose := ui.Transparent, ui.Pose{}
+	if on {
+		b.Cursor(ui.CursorPointer)
+	}
 	if on && b.Hovered() {
 		bg = ui.RGBA(128, 128, 128, 0.14)
 	}

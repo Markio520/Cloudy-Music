@@ -46,7 +46,7 @@ func (a *app) albumIndexButton(c *ui.Context, v *plView) {
 	// An album chosen opens as a page of its own (albumHead), whose head
 	// says which and goes back: the chip stays the index, not a filter.
 	chosen := ""
-	b := ui.ButtonBase(c.Key("album-index")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).
+	b := actionBase(c.Key("album-index")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).
 		Label(indexName(v)).MaxWidth(240)
 	bg := p.hover
 	switch {
@@ -156,7 +156,7 @@ func indexSearch(v *plView) string {
 // albumRow is an album in the album index: its cover, name and what it
 // holds, checked when it is the one shown.
 func (a *app) albumRow(c *ui.Context, ink paneInk, name, note, cover string, checked, all bool) ui.Element {
-	b := ui.ButtonBase(c.Key(name)).Label(name).Height(46).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false)
+	b := actionBase(c.Key(name)).Label(name).Height(46).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false)
 	bg := ui.Transparent
 	switch {
 	case b.Pressed():

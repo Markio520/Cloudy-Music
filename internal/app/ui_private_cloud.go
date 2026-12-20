@@ -30,6 +30,7 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	requestLocalPreview          bool
 	pendingDir                   string // keep new credentials in memory until a successful bind
 	scopeDraft                   libraryScope
 	profileCheck                 *boundProfileCheck
@@ -87,6 +88,7 @@ type privateCloudState struct {
 	// revoked marks a device the server refused (ErrUnauthorized): automatic
 	// upload, polling and queued work stop until a new pairing confirms.
 	revoked         bool
+	localServer     localCloudServer
 	dataDirOverride string
 	postOverride    func(func())
 }
@@ -503,7 +505,15 @@ func (k *settingsKit) cloudSection(key, title string, open *bool, rows func()) {
 	}
 	k.opens("cloud-"+key, title, title, "", *open, func() { *open = !*open })
 	if *open {
-		rows()
+		// Keep each level together, including custom controls and nested sections.
+		outer := k.rows
+		k.rows = 0
+		section := ui.Column(k.context().Key("section-"+key)).Margin(0, 0, 12, 20)
+		if k.a.motion != motionOff {
+			section.Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Enter: &ui.Motion{Y: -5}})
+		}
+		section.Children(rows)
+		k.rows = outer
 	}
 }
 
@@ -516,29 +526,28 @@ func (a *app) cloudSettings(k *settingsKit) {
 		})
 		return
 	}
-	if s.mode == 2 {
-		a.serverSettings(k)
-		a.legacyCloudSettings(k, dir)
+	if s.device.Token == "" {
+		a.ensureLocalServerChecked()
 	}
-	if s.mode != 2 || s.server != nil {
-		switch {
-		case s.device.Token == "":
-			a.cloudConnectRows(k, dir)
-		case s.revoked:
-			k.group("", func() {
-				a.cloudAction(k, "授权已失效", "本机音乐库已保留。请用新的邀请或账号重新连接。", "重新连接", func() {
-					s.cancelPending()
-					*s = privateCloudState{mode: s.mode, gen: s.gen, server: s.server}
-				})
+	switch {
+	case s.device.Token == "":
+		a.cloudConnectRows(k, dir)
+	case s.revoked:
+		k.group("", func() {
+			a.cloudAction(k, "授权已失效", "本机音乐库已保留。请用新的邀请或账号重新连接。", "重新连接", func() {
+				s.cancelPending()
+				*s = privateCloudState{mode: 1, gen: s.gen, server: s.server}
 			})
-		case s.pendingBind:
-			k.group("确认要同步的内容", func() {
-				a.cloudIdentityRows(k)
-				a.firstRestoreRows(k, dir)
-			})
-		default:
-			a.cloudSyncRows(k, dir)
-		}
+		})
+	case s.pendingBind:
+		k.group("核对连接信息", func() {
+			a.cloudIdentityRows(k)
+		})
+		k.group("选择同步内容", func() {
+			a.firstRestoreRows(k, dir)
+		})
+	default:
+		a.cloudSyncRows(k, dir)
 	}
 	if len(s.conflictCopies) > 0 {
 		k.group("删除冲突恢复副本", func() {
@@ -546,7 +555,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 				copyItem := cp
 				desc := fmt.Sprintf("%d 首歌曲 · %s", len(copyItem.Tracks), copyItem.Reason)
 				k.row(copyItem.Name, desc, func() {
-					k.menu("conflict-"+copyItem.ID, "处理冲突副本", "保留中", []string{"恢复为新歌单", "忽略副本"}, func(i int) {
+					k.actionMenu("conflict-"+copyItem.ID, "处理冲突副本", "保留中", []string{"恢复为新歌单", "忽略副本"}, true, func(i int) {
 						if i == 0 {
 							a.changeLibrary(libraryCommand{kind: "restore_conflict", conflictID: copyItem.ID})
 						} else {
@@ -557,27 +566,28 @@ func (a *app) cloudSettings(k *settingsKit) {
 			}
 		})
 	}
-	k.group("更多", func() {
-		if s.device.Token != "" {
+	if s.device.Token == "" {
+		a.serverSettings(k)
+	}
+	if s.pendingBind && !s.revoked {
+		return
+	}
+	k.group("设备与数据", func() {
+		if s.device.Token != "" && !s.pendingBind && !s.revoked {
 			a.ownDevices(k, dir)
 			k.cloudSection("connection", "连接详情", &s.connectionOpen, func() {
-				if !s.pendingBind {
-					a.cloudIdentityRows(k)
-				}
-				if !s.pendingBind && !s.revoked {
-					a.cloudButton(k, "preview", "刷新云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
-						a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-							summary, err := previewCloudCtx(ctx, n.device)
-							n.summary = summary
-							if err == nil {
-								n.identity, _ = n.device.Identity(ctx)
-							}
-							return err
-						})
+				a.cloudIdentityRows(k)
+				a.cloudButton(k, "preview", "刷新云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
+					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+						summary, err := previewCloudCtx(ctx, n.device)
+						n.summary = summary
+						if err == nil {
+							n.identity, _ = n.device.Identity(ctx)
+						}
+						return err
 					})
-				}
-				a.cloudModeRow(k)
-				k.helpRow("断开本机连接", "移除本机保存的登录信息，保留音乐库。", func() {
+				})
+				k.row("断开本机连接", "移除本机保存的登录信息，保留音乐库。", func() {
 					k.confirm("cloud-disconnect", "断开", s.busy, func() {
 						s.cancelPending()
 						clearProtectedDevice(dir)
@@ -589,7 +599,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 			})
 		}
 		if s.canUpload() {
-			k.cloudSection("sources", "私人音源包", &s.packsOpen, func() {
+			k.cloudSection("sources", "共享音源", &s.packsOpen, func() {
 				a.cloudButton(k, "packages", "服务器上的音源包", "仅下载你选择的包。搜索和播放由本机直连音源", "获取列表", func() {
 					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 						err := a.listCloudPackages(ctx, n)
@@ -617,39 +627,14 @@ func (a *app) cloudSettings(k *settingsKit) {
 					}
 				}
 			})
-			k.cloudSection("profile", "换机恢复", &s.profileOpen, func() { a.profileSettings(k, dir) })
+			k.cloudSection("profile", "外观与设置备份", &s.profileOpen, func() { a.profileSettings(k, dir) })
 		}
-		k.cloudSection("backup", "本地备份与恢复", &s.backupOpen, func() { a.cloudBackupRows(k, dir) })
-		if s.device.Token == "" {
-			a.cloudModeRow(k)
-		}
-	})
-}
-
-func (a *app) cloudModeRow(k *settingsKit) {
-	s := &a.privateCloud
-	k.row("使用方式", "选择本地模式、连接服务器或创建服务器", func() {
-		modes := []string{"本地模式", "连接服务器", "创建服务器"}
-		if s.busy {
-			ui.Text(k.context(), modes[s.mode]).TextColor(k.ink.muted)
-			return
-		}
-		k.choose("cloud-mode", "选择使用方式", modes[s.mode], modes, func(i int) {
-			if i != s.mode && !s.busy {
-				s.cancelPending()
-				if s.server != nil {
-					srv := s.server
-					s.server = nil
-					go srv.Close()
-				}
-				*s = privateCloudState{mode: i, gen: s.gen}
-			}
-		})
+		k.cloudSection("backup", "本机备份与恢复", &s.backupOpen, func() { a.cloudBackupRows(k, dir) })
 	})
 }
 
 func (a *app) cloudButton(k *settingsKit, key, label, desc, action string, fn func()) {
-	k.helpRow(label, desc, func() {
+	k.row(label, desc, func() {
 		if k.button("cloud-"+key, action, nil, a.privateCloud.busy, false).Clicked() {
 			fn()
 		}
@@ -665,15 +650,16 @@ func (a *app) cloudIdentityRows(k *settingsKit) {
 	if s.identity.DeviceName != "" {
 		k.stateRow("此设备", s.identity.DeviceName, func() {})
 	}
-	k.stateRow("本地内容", fmt.Sprintf("%d 首收藏 · %d 张歌单", len(a.library.likes.Tracks), len(a.library.lists)), func() {})
+	k.stateRow("本机曲库", fmt.Sprintf("%d 首收藏 · %d 张歌单", len(a.library.likes.Tracks), len(a.library.lists)), func() {})
 	if s.summary != "" {
-		k.stateRow("云端预览", s.summary, func() {})
+		k.stateRow("云端曲库", s.summary, func() {})
 	}
 }
 
 func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 	s := &a.privateCloud
-	k.helpRow("备份音乐库", "在这台电脑上保存收藏、歌单和最近播放，不含音频文件", func() {
+	k.stateRow("本机曲库", fmt.Sprintf("%d 首收藏 · %d 张歌单", len(a.library.likes.Tracks), len(a.library.lists)), func() {})
+	k.row("备份到这台电脑", "在这台电脑上保存收藏、歌单和最近播放，不含音频文件", func() {
 		if k.button("backup-library", "立即备份", nil, s.busy, false).Clicked() {
 			s.busy = true
 			gen := s.gen
@@ -696,7 +682,7 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 			}()
 		}
 	})
-	k.helpRow("恢复备份", "先查看最近一次备份，确认后再替换本机音乐库。", func() {
+	k.row("从备份恢复", "先查看最近一次备份，确认后再替换本机音乐库。", func() {
 		if k.button("preview-restore", "检查并预览", nil, s.busy, false).Clicked() {
 			s.busy = true
 			gen := s.gen
@@ -747,164 +733,53 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 	}
 }
 
-func (a *app) legacyCloudSettings(k *settingsKit, dir string) {
-	s := &a.privateCloud
-	run := a.cloudJob
-	k.group("旧版内置服务 · 随播放器关闭", func() {
-		status := "未启动"
-		srv := s.server
-		if srv != nil {
-			status = srv.Base
-		}
-		k.stateRow("监听地址", status, func() {})
-		if srv == nil {
-			k.row("外部 HTTPS 根地址", "跨设备配对时填写反向代理的可信 https:// 根地址；留空则仅限本机回环使用", func() {
-				box := ui.Row(k.context().Key("cloud-public-base")).Width(260).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover)
-				box.Children(func() {
-					in := ui.TextInputBase(k.context().Key("input"), &a.settings.CloudPublicBase).Grow(1).MinWidth(0).FontSize(12.5).
-						Font("Cascadia Mono, Consolas, monospace").Label("外部 HTTPS 根地址").Placeholder("https://music.example.com")
-					if in.Changed() {
-						a.changed()
-					}
-				})
-			})
-			if strings.TrimSpace(a.settings.CloudPublicBase) == "" && strings.TrimSpace(os.Getenv("CLOUDY_MUSIC_PUBLIC_BASE")) == "" {
-				k.rowOf(settingRow{label: "回环提示", desc: "当前未配置外部 HTTPS 地址，生成的邀请链接仅限本机回环使用", warn: true, keep: true}, func() {})
-			}
-			a.cloudButton(k, "start", "本机服务", "仅监听本机。跨设备需另行配置 HTTPS 反向代理", "创建并启动", func() {
-				pubBase, baseErr := a.effectiveCloudPublicBase()
-				if baseErr != nil {
-					a.say("cloud", baseErr.Error())
-					return
-				}
-				run(func(_ context.Context, n *privateCloudState) error {
-					host, err := cloud.StartWithOptions(cloud.Options{
-						Dir:        filepath.Join(dir, "private-cloud"),
-						Addr:       "127.0.0.1:19763",
-						Base:       pubBase,
-						BackupKeep: 7,
-						EnableLogs: true,
-					})
-					if err != nil {
-						return err
-					}
-					n.server = host
-					return nil
-				})
-			})
-			return
-		}
-		a.cloudButton(k, "stop", "本机服务", "停止后保留已授权设备和音乐库", "停止", func() {
-			s.cancelPending()
-			srv.Close()
-			*s = privateCloudState{mode: 2, gen: s.gen}
-		})
-		a.cloudButton(k, "pair", "授权新设备", "二维码和邀请链接仅可用一次，五分钟内有效。重新生成将使上次邀请失效", "生成配对码", func() {
-			run(func(_ context.Context, n *privateCloudState) error {
-				link, err := srv.Invite()
-				if err != nil {
-					return err
-				}
-				n.invite = link
-				n.code, err = qr.Encode(link, qr.M)
-				return err
-			})
-		})
-		if code := s.code; code != nil {
-			if isLoopbackBase(s.invite) {
-				k.rowOf(settingRow{label: "回环邀请仅限同机", desc: "当前地址为本机回环，其他设备无法直连；跨设备请配置 HTTPS 反向代理后重设入口地址", warn: true, keep: true}, func() {})
-			}
-			k.block("配对二维码", func() {
-				ui.Row(k.context()).Center().Padding(10).Children(func() {
-					ui.Box(k.context()).Size(200, 200).Radius(14).Background(white).Draw(func(p *ui.Painter, r ui.Rect) { drawQR(p, r, code, 14) })
-				})
-			})
-			a.cloudButton(k, "copy", "一次性邀请", "五分钟内使用，请勿分享给其他人", "复制链接", func() {
-				if copyText(s.invite) == nil {
-					a.say("cloud", "已复制配对链接")
-				}
-			})
-		}
-		a.cloudButton(k, "devices", "授权设备", "刷新设备列表，可按设备指纹撤销授权", "刷新列表", func() {
-			run(func(_ context.Context, n *privateCloudState) error {
-				list, err := srv.Devices()
-				n.devices = list
-				return err
-			})
-		})
-		for _, hash := range s.devices {
-			k.row("设备 "+hash[:min(12, len(hash))], "撤销后该设备需重新配对", func() {
-				k.confirm("revoke"+hash, "撤销授权", s.busy, func() {
-					run(func(_ context.Context, n *privateCloudState) error {
-						if err := srv.Revoke(hash); err != nil {
-							return err
-						}
-						list, err := srv.Devices()
-						n.devices = list
-						return err
-					})
-				})
-			})
-		}
-		a.cloudButton(k, "package-dir", "分发音源包", "放入以包标识命名的签名文件，仅授权设备能下载", "打开目录", func() { go mygo.Shell.OpenPath(srv.PackageDir()) })
-		a.cloudButton(k, "server-backup", "云端数据", "生成包含授权记录与变更历史的服务器快照", "备份", func() {
-			run(func(_ context.Context, n *privateCloudState) error {
-				path, err := srv.Backup()
-				if err == nil {
-					a.post(func() { mygo.Shell.ShowItemInFolder(path) })
-				}
-				return err
-			})
-		})
-	})
-}
-
 func (a *app) cloudConnectRows(k *settingsKit, dir string) {
 	s := &a.privateCloud
-	k.group("", func() {
-		if s.server != nil {
-			srv := s.server
-			a.cloudButton(k, "self", "在这台电脑上同步", "授权后先预览，确认后再合并收藏和歌单。", "授权本机", func() {
-				a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-					link, err := srv.Invite()
-					if err != nil {
-						return err
+	if (s.localServer.online || s.server != nil) && s.account.mode != accountRegistration {
+		srv := s.server
+		k.group("", func() {
+			k.rowOf(settingRow{
+				label: "Cloudy Server",
+				desc:  "本机运行中",
+				tip:   "先预览，确认后再合并收藏和歌单",
+				keep:  true,
+			}, func() {
+				if k.cloudPrimary("connect-local-server", "一键连接", s.busy) {
+					if s.localServer.online {
+						a.connectLocalCloudServer(dir)
+						return
 					}
-					n.invite = ""
-					n.code = nil
-					return n.pair(ctx, dir, link)
-				})
-			})
-		} else {
-			a.cloudConnectionForm(k, dir)
-		}
-		if s.account.mode == devicePairing && (s.mode != 0 || a.library.scopeLibrary != "" || len(a.settings.CloudBoundLibraries) > 0) {
-			a.cloudButton(k, "load", "在这台电脑上连接过？", "", "恢复上次连接", func() {
-				if s.mode == 0 {
-					s.mode = 1
+					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+						link, err := srv.Invite()
+						if err != nil {
+							return err
+						}
+						n.invite = ""
+						n.code = nil
+						return n.pair(ctx, dir, link)
+					})
 				}
+			})
+		})
+	}
+	title := "连接已有私人云"
+	if s.localServer.online || s.server != nil {
+		title = "连接其他私人云"
+	}
+	if s.account.mode == accountRegistration {
+		title = "注册邀请"
+	}
+	k.group(title, func() {
+		a.cloudConnectionForm(k, dir)
+		if s.account.mode != accountRegistration && (a.library.scopeLibrary != "" || len(a.settings.CloudBoundLibraries) > 0) {
+			a.cloudButton(k, "load", "上次连接", "", "恢复上次连接", func() {
+				s.mode = 1
 				a.loadCloudDevice(dir)
 			})
 		}
 		if s.lastError != "" {
 			k.rowOf(settingRow{label: "连接提示", desc: s.lastError, warn: true}, func() {})
 		}
-	})
-}
-
-func (a *app) cloudPairFields(k *settingsKit, dir string) {
-	s := &a.privateCloud
-	a.accountField(k, "服务器地址", "https://music.example.com", &s.pairBase, false)
-	a.accountField(k, "六位配对码", "五分钟内有效", &s.pairCode, false)
-	a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
-	a.cloudButton(k, "short", "预览音乐库", "确认前不会上传本机内容。", "使用配对码", func() {
-		link, err := shortInvitation(s.pairBase, s.pairCode)
-		if err != nil {
-			a.say("cloud", err.Error())
-			return
-		}
-		s.pairCode, s.lastError = "", ""
-		a.cloudJob(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
 	})
 }
 
@@ -980,7 +855,7 @@ func (a *app) cloudSyncStatus() (title, detail, action string) {
 
 func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 	s := &a.privateCloud
-	k.group("", func() {
+	k.group("当前连接", func() {
 		if s.libraryMismatch {
 			k.helpRow("需要切换音乐库", "本机之前同步的是另一个音乐库。切换前会先备份本机内容。", func() {
 				k.confirm("switch-cloud-lib", "备份并切换库", s.busy, func() { a.startLibrarySync(dir, true) })
@@ -988,15 +863,24 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 			return
 		}
 		title, detail, action := a.cloudSyncStatus()
-		a.cloudAction(k, title, detail, action, func() {
-			if s.lastError == "" && a.cloudSyncPaused() {
-				s.scopeDraft = a.currentScope()
-				return
+		statusText := title
+		if s.identity.UserName != "" {
+			statusText = s.identity.UserName + " · " + title
+		}
+		if s.lastError != "" {
+			statusText = s.lastError
+		}
+		k.rowOf(settingRow{label: s.device.Base, desc: statusText, keep: true, tip: detail, warn: s.lastError != ""}, func() {
+			if k.button("cloud-primary", action, nil, s.busy, false).Clicked() {
+				if s.lastError == "" && a.cloudSyncPaused() {
+					a.say("cloud", "请在下方开启要同步的项目")
+					return
+				}
+				a.startLibrarySync(dir, false)
 			}
-			a.startLibrarySync(dir, false)
 		})
-		k.helpRow("自动同步", "自动更新所选内容，不上传音频文件。", func() {
-			k.toggle("cloud-auto-sync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
+		k.row("自动同步", "自动更新所选内容，不上传音频文件", func() {
+			k.toggle("cloud-auto-sync", "自动同步开关", &a.settings.CloudAutoSync, s.busy, func() {
 				a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
 				if !a.settings.CloudAutoSync {
 					s.stopAutoTimers()
@@ -1006,34 +890,40 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 			})
 		})
 
-		a.boundScopeRows(k, dir)
+		a.inviteDeviceRow(k)
 		if r := s.pendingResume; r != nil {
 			desc := fmt.Sprintf("%s · %s", r.Song.Title, clock(time.Duration(r.PositionMS)*time.Millisecond))
-			a.cloudButton(k, "confirm-resume", "另一台设备的播放进度", desc, "确认续播", func() {
-				a.confirmRemoteResume(*r)
-				s.pendingResume = nil
+			k.stateRow("另一台设备的播放进度", desc, func() {
+				if k.button("cloud-confirm-resume", "确认续播", nil, s.busy, false).Clicked() {
+					a.confirmRemoteResume(*r)
+					s.pendingResume = nil
+				}
 			})
 		}
-		k.cloudSection("extras", "播放历史、进度、队列和歌词偏移", &s.extrasOpen, func() {
-			k.helpRow("同步播放历史", "合并各设备的最近播放记录。", func() {
-				k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, func() {
-					a.onCloudExtraToggle("history", a.settings.CloudSyncHistory)
-				})
+	})
+	if s.libraryMismatch {
+		return
+	}
+	k.group("曲库同步", func() { a.boundScopeRows(k, dir) })
+	k.group("播放同步", func() {
+		k.row("同步播放历史", "合并各设备的最近播放记录。", func() {
+			k.toggle("cloud-sync-history", "同步播放历史", &a.settings.CloudSyncHistory, s.busy, func() {
+				a.onCloudExtraToggle("history", a.settings.CloudSyncHistory)
 			})
-			k.helpRow("同步播放进度", "暂停或切歌后，可在另一台设备上确认续播。", func() {
-				k.toggle("cloud-sync-progress", "同步播放进度", &a.settings.CloudSyncProgress, s.busy, func() {
-					a.onCloudExtraToggle("progress", a.settings.CloudSyncProgress)
-				})
+		})
+		k.row("同步播放进度", "暂停或切歌后，可在另一台设备上确认续播。", func() {
+			k.toggle("cloud-sync-progress", "同步播放进度", &a.settings.CloudSyncProgress, s.busy, func() {
+				a.onCloudExtraToggle("progress", a.settings.CloudSyncProgress)
 			})
-			k.helpRow("同步播放队列", "在其他设备上接着听当前队列。", func() {
-				k.toggle("cloud-sync-queue", "同步播放队列", &a.settings.CloudSyncQueue, s.busy, func() {
-					a.onCloudExtraToggle("queue", a.settings.CloudSyncQueue)
-				})
+		})
+		k.row("同步播放队列", "在其他设备上接着听当前队列。", func() {
+			k.toggle("cloud-sync-queue", "同步播放队列", &a.settings.CloudSyncQueue, s.busy, func() {
+				a.onCloudExtraToggle("queue", a.settings.CloudSyncQueue)
 			})
-			k.helpRow("同步歌词偏移", "让其他设备使用你调整过的歌词时间。", func() {
-				k.toggle("cloud-sync-lyric-offset", "同步歌词偏移", &a.settings.CloudSyncLyricOffset, s.busy, func() {
-					a.onCloudExtraToggle("lyric_offset", a.settings.CloudSyncLyricOffset)
-				})
+		})
+		k.row("同步歌词偏移", "让其他设备使用你调整过的歌词时间。", func() {
+			k.toggle("cloud-sync-lyric-offset", "同步歌词偏移", &a.settings.CloudSyncLyricOffset, s.busy, func() {
+				a.onCloudExtraToggle("lyric_offset", a.settings.CloudSyncLyricOffset)
 			})
 		})
 	})
@@ -1136,7 +1026,7 @@ func (a *app) completeCloudBind() {
 	if a.settings.autoSyncChoice() == "" {
 		a.settings.setAutoSyncChoice(true)
 		a.settings.save()
-		a.say("cloud", "已开启所选内容的自动同步，可在设置中关闭")
+		a.say("cloud", "已开启自动同步")
 	}
 	if s.pendingDir != "" {
 		if err := a.settings.save(); err != nil || saveProtectedDevice(s.pendingDir, s.device) != nil {

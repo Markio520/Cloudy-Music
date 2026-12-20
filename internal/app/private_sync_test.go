@@ -114,7 +114,7 @@ func TestPrivateLibrarySync(t *testing.T) {
 	syncPC(b)
 }
 
-// Choosing a mode alone must not create a listener or contact another device.
+// Choosing a connection method alone must not create a listener or contact another device.
 func TestCloudModeSelection(t *testing.T) {
 	a, tt, _ := sourceTester(t, "", 1050, 780)
 	click := func(label string) {
@@ -128,11 +128,13 @@ func TestCloudModeSelection(t *testing.T) {
 	for _, choice := range []struct {
 		label string
 		mode  int
-	}{{"创建服务器", 2}, {"连接服务器", 1}, {"本地模式", 0}} {
-		click("选择使用方式")
+	}{{"账号登录", accountLogin}, {"配对码", devicePairing}} {
 		click(choice.label)
-		if s := a.privateCloud; s.mode != choice.mode || s.server != nil || s.busy || s.device.Token != "" {
-			t.Fatalf("unexpected cloud mode %d", s.mode)
+		if s := a.privateCloud; s.account.mode != choice.mode || s.server != nil || s.busy || s.device.Token != "" {
+			t.Fatalf("unexpected cloud account mode %d", s.account.mode)
 		}
+	}
+	if tt.HasText("旧版内置服务") || tt.HasText("创建服务器") {
+		t.Fatal("legacy built-in server entry must be removed")
 	}
 }

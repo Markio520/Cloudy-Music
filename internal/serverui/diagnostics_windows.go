@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 func serviceAddress(port string) (string, error) {
@@ -158,6 +157,7 @@ func (w *window) beginCheck(base string) {
 		}
 	}()
 }
+
 func (w *window) pollCheck() {
 	select {
 	case result := <-w.diag.pending:
@@ -169,30 +169,30 @@ func (w *window) pollCheck() {
 	}
 }
 
-func (w *window) remoteCheck(c *ui.Context) {
+func (w *window) remoteCheck(k *kit) {
 	if w.Base == "" {
 		return
 	}
 	base, e := remoteBase(w.Base)
 	if e != nil {
-		ui.Text(c, e.Error()).FontSize(13).TextColor(ui.Hex("#e5484d"))
+		k.group("外部入口校验", func() {
+			k.warnRow("外部地址格式错误", e.Error(), nil)
+		})
 		return
 	}
-	if w.online {
-		hint(c, "已保存的外部地址  "+base)
-	}
-	ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-		if w.diag.pending != nil {
-			if ui.Button(c.Key("cancelCheck"), "取消检查").Radius(999).Height(36).Clicked() {
-				w.diag.cancel()
-			}
-		} else if w.pressed(c, "checkEntry", "检查 HTTPS", false) {
-			w.beginCheck(base)
-		}
+	k.group("外部 HTTPS 入口", func() {
 		note := w.diag.remote
 		if note == "" {
 			note = "未验证。点击后仅访问根地址，不发送凭据，不跟随跳转。"
 		}
-		ui.Text(c, note).Grow(1).MinWidth(0).FontSize(13).TextColor(c.Theme().TextMuted)
+		k.detailRow(base, note, func() {
+			if w.diag.pending != nil {
+				if k.action("cancelCheck", "取消检查", nil, false, true).Clicked() {
+					w.diag.cancel()
+				}
+			} else if k.action("checkEntry", "检查 HTTPS", nil, w.busy, false).Clicked() {
+				w.beginCheck(base)
+			}
+		})
 	})
 }

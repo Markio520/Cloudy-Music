@@ -262,6 +262,19 @@ func TestRound6PrivateFMInteractionsAndOfflineExhaustion(t *testing.T) {
 	if a.route.page != pageFM {
 		t.Fatalf("expected pageFM, got %v", a.route.page)
 	}
+	if tt.HasText("暂无收藏") || tt.HasText("点击歌曲旁") || tt.HasText("在本机生成") {
+		t.Fatal("FM heading contains recommendation guidance")
+	}
+	saveFixFrame(t, tt, "fm-page.png")
+	next, ok := tt.Find("不感兴趣")
+	if !ok {
+		t.Fatal("missing FM controls")
+	}
+	tt.Move(next.X+next.W/2, next.Y+next.H/2)
+	settle(tt)
+	if tt.Cursor() != ui.CursorPointer {
+		t.Fatal("FM button is missing its hand cursor")
+	}
 	first := a.fmCurrent()
 	if first == nil {
 		t.Fatal("expected initial FM track")

@@ -369,7 +369,7 @@ func (a *app) deskMoreHead(c *ui.Context, lamp ui.Color) {
 			ui.Text(c, "桌面歌词").FontSize(15).FontWeight(700).TextColor(white)
 			ui.Text(c, "改动会立刻显示在歌词上").FontSize(11).TextColor(white.Alpha(0.5))
 		})
-		b := ui.ButtonBase(c.Key("close")).Size(28, 28).Radius(14).Center().FocusRing(false).Label("关闭")
+		b := actionBase(c.Key("close")).Size(28, 28).Radius(14).Center().FocusRing(false).Label("关闭")
 		bg, fg := white.Alpha(0.06), white.Alpha(0.7)
 		if b.Hovered() {
 			bg, fg = white.Alpha(0.14), white
@@ -402,7 +402,7 @@ func (a *app) deskGroup(c *ui.Context, heading string, body func(rule func())) {
 // deskToggle is a row of a group that turns a setting on or off.
 func (a *app) deskToggle(c *ui.Context, key, label, note string, on *bool, fit bool, lamp ui.Color) {
 	fade := ui.Animation{Duration: 140 * time.Millisecond}
-	b := ui.ButtonBase(c.Key(key)).Padding(9, 10).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(label)
+	b := actionBase(c.Key(key)).Padding(9, 10).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = white.Alpha(0.05)

@@ -125,7 +125,7 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	a.settingsView.tab = settingsHome
 	a.privateCloud.mode = 1
 	tt := newTester(1180, 800, false)
-	if !tt.HasText("粘贴邀请链接") || !tt.HasText("确认前不会上传本机内容") {
+	if !tt.HasText("连接已有私人云") || !tt.HasText("连接并预览") || !tt.HasText("确认前不会上传本机内容") {
 		t.Fatal("pairing scope note missing before pairing")
 	}
 	shot(tt, "c-01-pair-scope-light-1180.png")
@@ -147,7 +147,7 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	a.bridge.comp.rejected = 1
 
 	tt = newTester(1180, 2400, false)
-	if err := tt.Click("私人音源包"); err != nil {
+	if err := tt.Click("共享音源"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -173,16 +173,15 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	shot(ttNarrow, "c-06-bound-settings-scrolled-880.png")
 
 	// Operation: the real auto sync switch records a manual off and back on.
-	// Like settings_test.go, click the switch at the right end of its row.
+	// The page shares its saved scroll position with the narrow view above.
 	ttOp := newTester(1180, 800, false)
+	ttOp.Wheel(600, 500, 0, -1400)
+	settle(ttOp)
 	clickAutoSync := func() {
 		t.Helper()
-		title, ok := ttOp.Find("自动同步")
-		pane, okPane := ttOp.Find("私人云与同步设置项")
-		if !ok || !okPane {
-			t.Fatal("auto sync switch not found")
+		if err := ttOp.Click("自动同步开关"); err != nil {
+			t.Fatal(err)
 		}
-		ttOp.ClickAt(pane.X+pane.W-30-14-22, title.Y+title.H/2)
 		ttOp.Advance(300 * time.Millisecond)
 		ttOp.Frame()
 	}
@@ -200,7 +199,15 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	// --- 3. Source management: trusted bridge component group ---
 	a.settingsView.tab = settingsAccount
 	tt = newTester(1180, 2400, false)
-	if !tt.HasText("可信桥接组件（私人云分发）") || !tt.HasText("cloudy-sources-bridge 1.3.0") {
+	if err := tt.Click("本机辅助程序"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("安装与更新"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !tt.HasText("获取组件列表") || !tt.HasText("cloudy-sources-bridge 1.3.0") {
 		t.Fatal("trusted bridge component group missing")
 	}
 	if !tt.HasText("已拒绝 1 个未受信或损坏的清单") {

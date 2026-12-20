@@ -44,3 +44,33 @@ func TestConfirmedShare(t *testing.T) {
 		t.Fatal("invalid package accepted")
 	}
 }
+
+func TestPackDraftRoundTrip(t *testing.T) {
+	root, server := t.TempDir(), t.TempDir()
+	d := packDraft{name: "家里的音乐", endpoint: "https://music.example.org/resolve", search: "https://music.example.org/search"}
+	b, err := d.signed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := sourcepack.Parse(b)
+	if err != nil || p.Source.Name != d.name || p.Source.Enabled {
+		t.Fatal("invalid HTTP pack", err)
+	}
+	if ok, err := publishBytes(server, b, func(sourcepack.Preview) bool { return true }); !ok || err != nil {
+		t.Fatal(err)
+	}
+	d.kind = 1
+	d.mapping = `{"search":{"method":"GET","fields":{"id":"id","title":"title"}},"resolve":{"method":"GET","fields":{"url":"url"}}}`
+	b, err = d.signed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := sourcepack.Parse(b)
+	if err != nil || p2.Fingerprint != p.Fingerprint || p2.Source.Type != "mapped" {
+		t.Fatal("publisher or mapping changed", err)
+	}
+	d.endpoint = "https://music.example.org/resolve?token=example"
+	if _, err := d.signed(root); err == nil {
+		t.Fatal("accepted a query string in a shared URL")
+	}
+}

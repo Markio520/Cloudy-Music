@@ -856,9 +856,17 @@ func TestBridgeComponentAndPackageRowsRender(t *testing.T) {
 	}, 1100, 1400)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	settle(tt)
+	if err := tt.Click("本机辅助程序"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("安装与更新"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	for _, want := range []string{
-		"可信桥接组件（私人云分发）", "获取组件列表", "回滚桥接组件", "已安装组件",
-		"SHA-256 " + bridgecomponent.FingerprintOf(pub),
+		"获取组件列表", "回滚桥接组件", "已安装组件",
+		bridgecomponent.FingerprintOf(pub)[:32] + "\n" + bridgecomponent.FingerprintOf(pub)[32:],
 		"cloudy-sources-bridge 1.3.0 · " + runtime.GOOS + "/" + runtime.GOARCH + " · http-v1",
 		"更新…",
 	} {
@@ -903,7 +911,7 @@ func TestBridgeComponentAndPackageRowsRender(t *testing.T) {
 	if tt2.HasText("library · v1.2.0") {
 		t.Fatal("package list should start collapsed")
 	}
-	if err := tt2.Click("私人音源包"); err != nil {
+	if err := tt2.Click("共享音源"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt2)

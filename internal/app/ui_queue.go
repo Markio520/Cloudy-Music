@@ -111,7 +111,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		i := order[r]
 		tr := &queue[i]
 		playing := r == cur
-		row := ui.ButtonBase(c.Key(tr.ID)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		row := actionBase(c.Key(tr.ID)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 		if y := a.leaveShift(leaving, r, 2, now); y > 0 {
 			row.Translate(0, y)
 		}
@@ -241,12 +241,11 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Padding(28, 10, 14, 10).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "还没有要播放的歌曲").FontSize(13).TextColor(ink.muted)
-			ui.Text(c, "从你的歌单开始播放").FontSize(12).TextColor(ink.faint)
 		})
 		ui.Scroll(c.Key("queue-lists")).Grow(1).MinHeight(0).Padding(0, 0, 12, 0).Children(func() {
 			for i, pl := range lists {
 				id, name := pl.ID, names[i]
-				b := ui.ButtonBase(c.Key(id)).Height(52).PaddingX(10).Gap(12).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
+				b := actionBase(c.Key(id)).Height(52).PaddingX(10).Gap(12).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
 					FocusRing(false).Label("播放歌单 " + name)
 				bg := ink.hover.Alpha(0)
 				if b.Hovered() {
@@ -302,7 +301,7 @@ func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 			ui.Text(c, "添加歌单到播放列表").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
 			for i, pl := range lists {
 				id, name := pl.ID, names[i]
-				b := ui.ButtonBase(c.Key(id)).Height(40).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
+				b := actionBase(c.Key(id)).Height(40).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
 					FocusRing(false).Label("加入播放列表 " + name)
 				bg := look.hover.Alpha(0)
 				if b.Hovered() {

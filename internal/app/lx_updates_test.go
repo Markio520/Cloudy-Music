@@ -72,8 +72,10 @@ func TestLXSubscriptionReviewAndRollback(t *testing.T) {
 	if len(s.config.Sources) != 1 || !s.config.Sources[0].ScriptAuto || s.config.Sources[0].Enabled || s.lx.timer != nil {
 		t.Fatalf("disabled subscriptions must not run: installed=%d subscribe=%t timer=%t saving=%t", len(s.config.Sources), r.subscribe, s.lx.timer != nil, s.saving)
 	}
-	click("全部音源")
-	click("管理1. 曲库测试")
+	if err := tt.RightClick("1. 曲库测试 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("启用")
 	finish()
 	old := s.config.Sources[0]
@@ -102,7 +104,10 @@ func TestLXSubscriptionReviewAndRollback(t *testing.T) {
 	if c.pending == nil || s.config.Sources[0] != old || hits.Load() != 2 {
 		t.Fatal("background check must only stage")
 	}
-	click("管理1. 曲库测试")
+	if err := tt.RightClick("1. 曲库测试 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("检查脚本更新…")
 	saveFixFrame(t, tt, "lx-update.png")
 	click("取消")
@@ -110,7 +115,10 @@ func TestLXSubscriptionReviewAndRollback(t *testing.T) {
 		t.Fatal("cancel changed installed bytes")
 	}
 	body.Store("different bytes")
-	click("管理1. 曲库测试")
+	if err := tt.RightClick("1. 曲库测试 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("检查脚本更新…")
 	click("确认更新")
 	finish()
@@ -122,13 +130,19 @@ func TestLXSubscriptionReviewAndRollback(t *testing.T) {
 	if e != nil || cfg.Sources[0].Script != next || cfg.Sources[0].PreviousScript != lxFixture || !cfg.Sources[0].Enabled || hits.Load() != 2 {
 		t.Fatal("reviewed snapshot not installed", e)
 	}
-	click("管理1. 曲库测试")
+	if err := tt.RightClick("1. 曲库测试 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("停用")
 	finish()
 	if s.lx.timer != nil {
 		t.Fatal("timer after disable")
 	}
-	click("管理1. 曲库测试")
+	if err := tt.RightClick("1. 曲库测试 · LX"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	click("回退脚本…")
 	saveFixFrame(t, tt, "lx-rollback.png")
 	click("确认回退")

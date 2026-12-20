@@ -80,7 +80,7 @@ func (a *app) aboutCard(k *settingsKit) {
 
 // aboutLink is a link under the about card: its words and an arrow out.
 func aboutLink(c *ui.Context, ink paneInk, accent ui.Color, label string) ui.Element {
-	b := ui.ButtonBase(c).Height(28).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).FocusRing(false).Label(label)
+	b := actionBase(c).Height(28).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).FocusRing(false).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = ink.hover

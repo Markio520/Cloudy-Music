@@ -9,6 +9,59 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestSettingsActionGroups(t *testing.T) {
+	a, tt, _ := sourceTester(t, "", 920, 760)
+	if err := tt.Click("+ 添加"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	top, one := tt.Find("导入文件或订阅链接…")
+	mid, two := tt.Find("连接音乐服务器…")
+	last, three := tt.Find("手动添加接口…")
+	if !one || !two || !three || last.Y-mid.Y <= mid.Y-top.Y {
+		t.Fatalf("missing separation before manual entry: %v %v %v", top, mid, last)
+	}
+	saveFixFrame(t, tt, "settings-add.png")
+	if err := tt.Click("手动添加接口…"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.sources.open {
+		t.Fatal("manual entry did not open")
+	}
+}
+
+func TestSettingsSelectFitsAndScrolls(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	options, _ := scaleChoices(50, 200)
+	chosen := options[0]
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.mk.frame++
+		ui.Column(c).Padding(145, 50, 0, 50).Children(func() {
+			a.valueSelect(c.Key("zoom"), "缩放比例", &chosen, options)
+		})
+	}, 420, 320)
+	settle(tt)
+	if err := tt.Click("缩放比例"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	tt.Key(0, ui.KeyEnd)
+	settle(tt)
+	last := options[len(options)-1]
+	bounds, ok := tt.Find(last)
+	if !ok || bounds.Y < 0 || bounds.Y+bounds.H > 320 {
+		t.Fatalf("last choice out of view: %v", bounds)
+	}
+	saveFixFrame(t, tt, "settings-zoom.png")
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if chosen != last || tt.HasText(options[0]) {
+		t.Fatalf("choice did not commit and close: %s", chosen)
+	}
+}
+
 // Scrolling settings must keep the viewport's text as glyphs, not a resampled image.
 func TestSettingsScrollKeepsDirectText(t *testing.T) {
 	a := newTestApp()

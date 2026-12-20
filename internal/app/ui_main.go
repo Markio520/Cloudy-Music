@@ -147,6 +147,7 @@ func (a *app) view(c *ui.Context) {
 	a.dialogsUp = 0 // counted as they are built, for the keys after (seekKeys)
 
 	a.settingsPanel(c)
+	a.cloudInvitationDialog(c)
 	a.automixDownloadDialog(c)
 	a.lyricDownloadDialog(c)
 	a.downloadQueueDialog(c)
@@ -531,7 +532,7 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 		selected = selected && a.route.id == r.id
 	}
 	d := a.side()
-	b := ui.ButtonBase(c.Key(r)).Height(d.row).Radius(8).FocusRing(false).Label(label)
+	b := actionBase(c.Key(r)).Height(d.row).Radius(8).FocusRing(false).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() && !selected {
 		bg = p.hover
@@ -560,7 +561,7 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 
 func (a *app) sidebarNowPlaying(c *ui.Context, tr *model.Track) {
 	p := a.pal
-	card := ui.ButtonBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("正在播放")
+	card := actionBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("正在播放")
 	bg := p.hover
 	if card.Hovered() {
 		bg = p.press
@@ -765,7 +766,7 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(12).Children(func() {
 		markView(c, 96, a.pal.muted.Alpha(.5))
 		ui.Text(c, err).TextColor(a.pal.muted).FontSize(13)
-		if retry != nil && ui.Button(c, "重试").Clicked() {
+		if retry != nil && ui.Button(c, "重试").Cursor(ui.CursorPointer).Clicked() {
 			retry()
 		}
 	})

@@ -203,7 +203,7 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			continue
 		}
 		selected := a.settingsView.tab == settingsCategory(i) && !searching
-		button := ui.ButtonBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
+		button := actionBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			FocusRing(false).Label("设置分类：" + category.label).Selected(selected)
 		button.Height(36).PaddingX(8).Radius(8)
 		if category.gap {
@@ -215,16 +215,15 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		} else if button.Hovered() {
 			bg = ink.hover.Alpha(0.6)
 		}
-		// At once, as the page it names changes at once.
-		button.Background(bg).TextColor(ink.text)
+		button.Background(button.AnimateColor("nav", bg, motionHover)).TextColor(ink.text)
 		button.Children(func() {
 			// One color in the whole list: the accent, on the one chosen.
 			tile, glyph := ink.hover, ink.muted
 			if selected {
 				tile, glyph = a.pal.accent, white
 			}
-			ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(tile).Children(func() {
-				ui.Icon(c, category.icon).Size(15, 15).TextColor(glyph)
+			ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(button.AnimateColor("tile", tile, motionHover)).Children(func() {
+				ui.Icon(c, category.icon).Size(15, 15).TextColor(button.AnimateColor("glyph", glyph, motionHover))
 			})
 			ui.Text(c, category.label).FontSize(14).FontWeight(weight)
 		})
@@ -232,6 +231,22 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			a.settingsView.tab = settingsCategory(i)
 			a.keepNpGear(a.settingsView.tab)
 			a.settingsView.query = ""
+		}
+	}
+	if runtime.GOOS == "windows" {
+		b := actionBase(c.Key("server-manager")).Height(36).PaddingX(8).Radius(8).Gap(10).AlignItems(ui.Center).Justify(ui.Start).Label("服务端管理").Disabled(a.exportingServer || a.update.downloading || a.privateCloud.busy || a.privateCloud.server != nil)
+		bg := ui.Transparent
+		if b.Hovered() && !b.IsDisabled() {
+			bg = ink.hover
+		}
+		b.Background(b.AnimateColor("nav", bg, motionHover))
+		b.Children(func() {
+			ui.Box(c).Size(24, 24).Radius(8).Center().Background(ink.hover).Children(func() { ui.Icon(c, iconLink).Size(15, 15).TextColor(ink.muted) })
+			ui.Text(c, "服务端管理").FontSize(14).Grow(1).TextColor(ink.text)
+			ui.Icon(c, iconExternal).Size(14, 14).TextColor(ink.muted)
+		})
+		if b.Clicked() {
+			a.openServerManager()
 		}
 	}
 }
@@ -252,7 +267,7 @@ type settingsKit struct {
 	probe     bool // counting the rows that match, building nothing
 	// plain is the settings' own way with rows: a row is its name and
 	// its control, on one line; what more there is to say of it is said
-	// under its card (foot), or as the pointer rests on it, unless it
+	// as the pointer rests on it, unless it
 	// is a caution, or says how things stand (settingRow.keep).
 	plain bool
 	hits  int // rows that matched in a probe
@@ -262,6 +277,7 @@ type settingsKit struct {
 // A settingRow is a row of a setting, as it says it.
 type settingRow struct {
 	label, desc string
+	keywords    string // search aliases that need no visible description
 	tip         string // said in full as the pointer is over the ⓘ
 	detail      bool   // always show instructions below the label
 	warn        bool   // its desc is a word of caution
@@ -269,6 +285,10 @@ type settingRow struct {
 	sub         bool   // it belongs to the row above it
 	keep        bool   // its desc says how things stand: shown whatever the kit
 	opens       *rowOpens
+	menu        func() [][]menuAction // right-click and overflow menu
+	title, meta string                // visible name and secondary information, independent of the full accessible label
+	expanded    bool
+	activate    func() // override primary click for expandable packs
 }
 
 // rowOpens is a row that opens what is under it, all of it a button, as
@@ -330,7 +350,7 @@ func (k *settingsKit) group(title string, rows func()) {
 	if title == "" {
 		ui.Box(k.context()).Height(top - 10) // the about card heads its page, untitled
 	} else {
-		ui.Text(k.context(), title).FontSize(12.5).FontWeight(600).TextColor(k.ink.muted).Margin(top, 0, 8, 16)
+		ui.Text(k.context(), title).FontSize(14).FontWeight(600).TextColor(k.ink.text).Margin(top, 0, 9, 4)
 	}
 	k.card(rows)
 }
@@ -380,7 +400,7 @@ func (k *settingsKit) sub(label, desc string, on bool, control func()) {
 }
 
 func (k *settingsKit) rowOf(r settingRow, control func()) {
-	if !k.match(r.label, r.desc, r.tip) {
+	if !k.match(r.label, r.desc, r.tip, r.keywords) {
 		return
 	}
 	if k.probe {
@@ -449,22 +469,63 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	// Under its name show instructions, cautions, or a search result that
 	// may have matched. How things stand is its value, at its end
 	// (keep); what it is, said as the pointer rests on its name.
-	said := r.desc != "" && (r.warn || r.detail || k.searching)
+	said := r.desc != "" && (r.warn || r.detail || (k.query != "" && !r.keep && !k.match(r.label) && k.match(r.desc)))
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
-	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).
+	if r.opens == nil && r.menu != nil {
+		row = actionBase(c.Key("ctx-" + r.label)).FocusRing(false).Background(ui.Transparent).Label(r.label)
+	}
+	if r.menu != nil {
+		bg := ui.Transparent
+		if row.Hovered() {
+			bg = ink.hover
+		}
+		row.Radius(10).Background(row.AnimateColor("hover", bg, motionHover))
+		k.a.contextMenu(row, false, r.menu, nil)
+		if row.Clicked() {
+			if r.activate != nil {
+				r.activate()
+			} else {
+				k.a.menuBelow(row, false, r.menu(), nil)
+			}
+		}
+	}
+	inset, height := float32(16), float32(50)
+	if r.sub {
+		inset, height = 36, 44
+	}
+	row.Padding(4, 12, 4, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			rowLit(p, b, r.opens)
 			if !first {
-				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
+				p.Fill(ui.Rect{X: b.X + inset, Y: b.Y, W: b.W - inset - 16, H: 1}, line, 0)
 			}
 		}).
 		Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					label := ui.Text(c, r.label).FontSize(14).Shrink(1).MinWidth(0)
+					title := r.label
+					if r.title != "" {
+						title = r.title
+					}
+					if r.activate != nil {
+						arrow := ui.Box(c.Key("disclosure-"+r.label)).Size(14, 14).Center().Shrink(0)
+						arrow.Children(func() {
+							ui.Icon(c, iconDown).Size(14, 14).TextColor(ink.muted).Rotate(arrow.AnimateTo("turn", -90*(1-b2f(r.expanded)), motionFast))
+						})
+					}
+					label := ui.Text(c, title).FontSize(14).Shrink(1).MinWidth(0)
+					if r.opens != nil && r.opens.open || r.activate != nil && r.expanded {
+						label.FontWeight(600)
+					}
+					if r.menu != nil {
+						label.SingleLine()
+					}
 					if r.sub {
 						label.TextColor(ink.muted)
+						if r.menu != nil {
+							label.FontSize(13)
+						}
 					}
 					// Said as the pointer rests on its name, not anywhere on
 					// the row; its ⓘ's words too, which has no ⓘ any more.
@@ -473,7 +534,14 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
 					}
 					if tip != "" {
-						label.Tooltip(tip)
+						if r.menu != nil {
+							row.Tooltip(tip)
+						} else {
+							label.Tooltip(tip)
+						}
+					}
+					if r.meta != "" {
+						ui.Text(c, r.meta).FontSize(12).TextColor(ink.muted).SingleLine().Shrink(0).Margin(0, 0, 0, 3)
 					}
 					if r.badge != "" {
 						ui.Box(c).Height(20).PaddingX(8).Radius(999).Center().Shrink(0).Background(ink.hover).Children(func() {
@@ -491,7 +559,19 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 			})
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				if state {
-					ui.Text(c, r.desc).FontSize(14).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.desc)
+					value := ui.Text(c, r.desc).FontSize(14).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.desc)
+					if r.menu != nil {
+						value.FontSize(12.5)
+					}
+				}
+				if r.menu != nil {
+					more := iconButton(c.Key("more-"+r.label), iconMore, 16, ink.muted, "更多操作 "+r.label).Size(28, 28)
+					if !row.Hovered() && !more.Hovered() && !more.Focused() && !k.a.menuHeld(more) {
+						more.Opacity(0)
+					}
+					if more.Clicked() {
+						k.a.menuBelow(more, false, r.menu(), nil)
+					}
 				}
 				control()
 			})
@@ -532,7 +612,7 @@ func (k *settingsKit) button(key any, label string, icon *ui.SVG, disabled, dang
 
 // settingAction is an action of the settings' rows (settingsKit.button).
 func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
-	b := ui.ButtonBase(c).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
+	b := actionBase(c).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
 		FocusRing(false).Label(label).Disabled(disabled)
 	hot := b.Hovered() && !disabled
 	bg, fg := ui.Transparent, accent
@@ -580,8 +660,12 @@ func (k *settingsKit) pickIcons(key string, i *int, icons []*ui.SVG, labels ...s
 // menu is a value with what can be done with it, as a folder's path: its
 // ⌄ opens the actions, run with the one chosen.
 func (k *settingsKit) menu(key, label, value string, actions []string, run func(i int)) {
+	k.actionMenu(key, label, value, actions, false, run)
+}
+
+func (k *settingsKit) actionMenu(key, label, value string, actions []string, separateLast bool, run func(i int)) {
 	shown := value
-	changed := k.a.valueSelect(k.context().Key(key), label, &shown, actions)
+	changed := k.a.selectList(k.context().Key(key), label, &shown, actions, selectStyle{plain: true, separateLast: separateLast})
 	if !changed {
 		return
 	}
@@ -630,14 +714,18 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 	first := k.rows == 0
 	k.rows++
 	line := ink.line.Alpha(0.75)
-	b := ui.ButtonBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(48).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
-	hot := b.Hovered()
+	b := actionBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
+	bg := ui.Transparent
+	if b.Hovered() {
+		bg = ink.hover
+	}
+	bg = b.AnimateColor("hover", bg, motionHover)
 	b.Draw(func(p *ui.Painter, r ui.Rect) {
-		if hot {
-			p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 2, W: r.W - 8, H: r.H - 4}, ink.hover, 8)
+		if bg.A > 0 {
+			p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 2, W: r.W - 8, H: r.H - 4}, bg, 8)
 		}
 		if !first {
-			p.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 16, H: 1}, line, 0)
+			p.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, line, 0)
 		}
 	}).TextColor(accent).Children(func() {
 		ui.Icon(c, iconPlus).Size(14, 14).Shrink(0)
@@ -650,7 +738,7 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 }
 
 func settingButton(c *ui.Context, ink paneInk, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
-	b := ui.ButtonBase(c).Height(32).PaddingX(16).Gap(6).Radius(999).AlignItems(ui.Center).Shrink(0).
+	b := actionBase(c).Height(32).PaddingX(16).Gap(6).Radius(999).AlignItems(ui.Center).Shrink(0).
 		FocusRing(false).Label(label).Disabled(disabled)
 	bg, fg := ink.hover, ink.text
 	if danger {
@@ -719,7 +807,11 @@ func (a *app) settingsBody(c *ui.Context) {
 	// Keep settings text on the final target. An edge Effect resamples the
 	// entire viewport, softening even the text well outside its fade band.
 	viewport.Children(func() {
-		page := ui.Scroll(c.Key(key)).Label(label+"设置项").TrackScroll(scroll).Fill().Padding(4, 30, 12, 26)
+		right := float32(30)
+		if a.settingsView.tab == settingsAccount && !k.searching {
+			right = 40
+		}
+		page := ui.Scroll(c.Key(key)).Label(label+"设置项").TrackScroll(scroll).Fill().Padding(4, right, 12, 26)
 		if a.motion != motionOff {
 			// The category before goes at once, nearly: the next comes in
 			// over where it was.
@@ -1058,7 +1150,7 @@ func (a *app) accentSwatch(c *ui.Context, ink paneInk, label string, on bool, fi
 	// the round: both laid out in the swatch and moved by its pose, so
 	// they stay on one center at any scale.
 	const box, dot = 30, 22
-	b := ui.ButtonBase(c).Size(box, box).Radius(999).Center().FocusRing(false).Label(label).Tooltip(label)
+	b := actionBase(c).Size(box, box).Radius(999).Center().FocusRing(false).Label(label).Tooltip(label)
 	ring := b.AnimateTo("ring", b2f(on), motionHover)
 	pose := ui.Pose{}
 	if b.Hovered() && !on {
@@ -1080,7 +1172,7 @@ func (a *app) accentSwatch(c *ui.Context, ink paneInk, label string, on bool, fi
 // is no picture yet. It reports a click.
 func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool, bmp *ui.Bitmap) bool {
 	const box, icon = 34, 26
-	b := ui.ButtonBase(c).Size(box, box).Radius(8).Center().FocusRing(false).Label(label).Tooltip(tip)
+	b := actionBase(c).Size(box, box).Radius(8).Center().FocusRing(false).Label(label).Tooltip(tip)
 	ring := b.AnimateTo("ring", b2f(on), motionHover)
 	pose := ui.Pose{}
 	if b.Hovered() && !on {
@@ -1125,7 +1217,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 	k.group("本地音乐", func() {
 		for _, dir := range s.LocalFolders {
 			k.row(filepath.Base(dir), dir, func() {
-				k.menu("local-"+dir, filepath.Base(dir), shortPath(dir), []string{"在资源管理器中打开", "从本地音乐移除"}, func(i int) {
+				k.actionMenu("local-"+dir, filepath.Base(dir), shortPath(dir), []string{"在资源管理器中打开", "从本地音乐移除"}, true, func(i int) {
 					if i == 0 {
 						mygo.Shell.OpenPath(dir)
 					} else {

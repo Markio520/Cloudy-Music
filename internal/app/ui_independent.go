@@ -73,7 +73,7 @@ func (a *app) manageSources(b ui.Element) {
 
 func (a *app) sourceShortcut(c *ui.Context) {
 	p := a.pal
-	b := ui.ButtonBase(c.Key("sources")).Label("音源管理").Height(48).Radius(14).PaddingX(10).Gap(10).AlignItems(ui.Center).FocusRing(false)
+	b := actionBase(c.Key("sources")).Label("音源管理").Height(48).Radius(14).PaddingX(10).Gap(10).AlignItems(ui.Center).FocusRing(false)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = p.hover
@@ -104,14 +104,14 @@ func (a *app) sourceShortcut(c *ui.Context) {
 func (a *app) independentContent(c *ui.Context) {
 	r := a.route
 	var tracks []model.Track
-	title, sub, empty := "音乐库", "我的音乐", ""
+	title, empty := "音乐库", ""
 	var req *catalogRequest
 	switch r.page {
 	case pageHome:
 		tracks = a.catalogTracks("")
 		req = &a.catalog.listing
 	case pageSearch:
-		title, sub = r.query, "搜索结果"
+		title = r.query
 		tracks = a.catalogTracks(r.query)
 		if id := a.catalog.filter; id != "" {
 			var filtered []model.Track
@@ -131,51 +131,46 @@ func (a *app) independentContent(c *ui.Context) {
 			tracks = filtered
 		}
 		req = &a.catalog.searching
-		empty = "没有找到匹配的歌曲，试试其他歌名、歌手或专辑。"
+		empty = "没有匹配的歌曲"
 		if a.catalog.filter == "" && a.pl.CustomSources.Load() == nil {
 			switch {
 			case a.sources.loading:
 				empty = "正在读取音源配置…"
 			case a.sources.invalid || a.sources.packs.invalid:
-				empty = "音源配置无法读取。请在「管理音源」中检查后重新读取。"
+				empty = "音源配置无法读取"
 			case len(a.sources.config.Sources) > 0 || len(a.sources.packs.entries) > 0:
-				empty = "本地没有匹配的歌曲。请在「管理音源」中启用已导入的音源。"
+				empty = "没有匹配的本地歌曲 · 音源未启用"
 			default:
-				empty = "本地没有匹配的歌曲。可在「管理音源」中导入并启用在线音源。"
+				empty = "没有匹配的本地歌曲"
 			}
 		}
 	case pageDaily:
 		title = "每日推荐"
-		if len(a.localLikes()) > 0 {
-			sub = "主要根据「我喜欢的音乐」在本机生成"
-		} else {
-			sub = "暂无收藏 · 本机曲库探索（收藏喜欢的歌曲后会按偏好推荐）"
-		}
 		tracks = a.localRecommendations()
-		empty = "添加本地歌曲或启用音源并收藏几首喜欢的音乐后，这里会生成每日推荐。"
+		empty = "暂无推荐"
 	case pageFM:
 		a.fmPage(c)
 		return
 	case pageRecent:
-		title, sub = "最近播放", "本机记录"
+		title = "最近播放"
 		tracks = a.localRecent()
-		empty = "听过的歌曲会出现在这里。"
+		empty = "暂无播放记录"
 	case pageDownloads:
-		title, sub = "已下载", "离线收藏"
+		title = "已下载"
 		tracks = a.downloadTracks()
-		empty = "在歌曲菜单中选择“下载到本机”，就可以离线收听。"
+		empty = "暂无下载"
 		if a.dl.err != "" {
 			empty = a.dl.err
 		}
 	case pagePlaylist:
 		if r.id == likedCollection {
-			title, sub = "我喜欢的音乐", "我的音乐"
+			title = "我喜欢的音乐"
 			tracks = a.localLikes()
-			empty = "点击歌曲旁的爱心，就能把它收藏在这里。"
+			empty = "暂无喜欢的歌曲"
 		} else if pl := a.localPlaylist(r.id); pl != nil {
-			title, sub = pl.Name, "我的歌单"
+			title = pl.Name
 			tracks = pl.Tracks
-			empty = "在歌曲菜单中选择“添加到歌单”，就能将歌曲放到这里。"
+			empty = "歌单为空"
 		} else {
 			a.centered(c, "歌单不可用", nil)
 			return
@@ -187,11 +182,7 @@ func (a *app) independentContent(c *ui.Context) {
 				a.centered(c, a.libraryScanText(c), nil)
 				return
 			}
-			detail := "选择存放 FLAC 或 WAV 的文件夹，自动读取其中的歌曲和歌词。"
-			if a.lib.err != "" {
-				detail = a.lib.err
-			}
-			a.localEmpty(c, "添加本地音乐", detail)
+			a.localEmpty(c, "添加本地音乐", a.lib.err)
 			return
 		}
 		a.trackRows(c, a.lib.tracks, true, a.localHeader)
@@ -204,7 +195,6 @@ func (a *app) independentContent(c *ui.Context) {
 	a.trackRows(c, tracks, true, func(c *ui.Context) {
 		p := a.pal
 		ui.Column(c.Key("list-title")).Padding(14, 12, 22, 12).Gap(8).Children(func() {
-			ui.Text(c, sub).FontSize(12).FontWeight(600).TextColor(p.accent)
 			ui.Text(c, title).FontSize(30).FontWeight(700).LetterSpacing(-0.6).MaxLines(2)
 			count := fmt.Sprintf("%d 首", len(tracks))
 			if req != nil {
@@ -213,13 +203,11 @@ func (a *app) independentContent(c *ui.Context) {
 					count += " · 正在读取音源…"
 				case req.failed:
 					count += " · 音源没有响应，请检查连接"
-				case a.pl.CustomSources.Load() != nil:
-					count += " · 在线音源与本地音乐"
-				default:
-					count += " · 本地音乐"
 				}
 			}
-			ui.Text(c, count).FontSize(13).TextColor(p.muted)
+			if len(tracks) > 0 || req != nil && (req.cancel != nil || req.failed) {
+				ui.Text(c, count).FontSize(13).TextColor(p.muted)
+			}
 			ui.Row(c.Key("actions")).Gap(10).Margin(10, 0, 0, 0).AlignItems(ui.Center).Wrap().Children(func() {
 				if len(tracks) > 0 {
 					if pillButton(c.Key("all"), iconPlay, "播放全部", p.accent, p.onAccent).Clicked() {
@@ -298,15 +286,15 @@ func (a *app) independentContent(c *ui.Context) {
 func (a *app) emptyCatalog(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
-	title, body := "添加你的音乐", "添加本地 FLAC、WAV 文件夹，或在音源管理中导入并启用音源。"
+	title := "添加你的音乐"
 	req := a.catalog.listing
 	active := a.pl.CustomSources.Load() != nil
 	if a.sources.loading || req.cancel != nil {
-		title, body = "正在读取音乐库", "正在载入歌曲和专辑信息…"
+		title = "正在读取音乐库"
 	} else if req.failed {
-		title, body = "暂时无法读取曲库", "打开音源管理测试连接，或直接搜索歌曲。"
+		title = "暂时无法读取曲库"
 	} else if active {
-		title, body = "曲库里还没有歌曲", "试试搜索歌名，或在音源管理中检查服务地址。"
+		title = "曲库里还没有歌曲"
 	}
 	configured := len(a.sources.config.Sources) > 0 || len(a.sources.packs.entries) > 0
 	needsRepair := a.sources.invalid || a.sources.packs.invalid
@@ -315,20 +303,19 @@ func (a *app) emptyCatalog(c *ui.Context) {
 	if !active && !a.sources.loading && !a.sources.saving {
 		switch {
 		case needsRepair:
-			title, body = "音源配置暂时无法读取", "原文件已保留。请在音源管理中检查配置后重新读取。"
+			title = "音源配置暂时无法读取"
 		case configured:
-			title, body = "已有音源，尚未启用", "请在音源管理中核对来源，选择要使用的音源并启用。"
+			title = "已有音源，尚未启用"
 			sourceLabel = "查看已导入的音源"
 		}
 	}
 	if welcome {
-		title, body = "欢迎使用 Cloudy Music", "选择音乐来源，或连接私人云恢复收藏和歌单。你也可以稍后在设置中完成。"
+		title = "欢迎使用 Cloudy Music"
 		sourceLabel = "导入音源"
 	}
 	ui.Column(c.Key("library-empty")).Grow(1).Padding(top, 32, bottom, 32).Center().Gap(12).Children(func() {
 		ui.Image(c, a.iconBitmap(a.settings.IconLook, c.Theme().Dark)).Size(96, 96).Fit(ui.Cover).Margin(0, 0, 10, 0)
 		ui.Text(c, title).FontSize(26).FontWeight(700).LetterSpacing(-0.6)
-		ui.Text(c, body).FontSize(13).TextColor(p.muted).TextAlign(ui.Center)
 		ui.Row(c).Gap(10).Margin(14, 0, 0, 0).Wrap().Children(func() {
 			b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, p.accent, p.onAccent)
 			if b.Clicked() {
@@ -355,7 +342,7 @@ func (a *app) emptyCatalog(c *ui.Context) {
 				a.queryCatalog("")
 			}
 		})
-		if welcome && ui.ButtonBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(8).Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) }).Clicked() {
+		if welcome && actionBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(8).Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) }).Clicked() {
 			a.settings.SkippedWelcome = true
 			a.changed()
 		}

@@ -10,7 +10,6 @@ import (
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 func resolveLocation(dir, root string) (string, string, error) {
@@ -28,6 +27,7 @@ func resolveLocation(dir, root string) (string, string, error) {
 	}
 	return filepath.Clean(dir), file, nil
 }
+
 func localPath(dir string) bool {
 	return filepath.IsAbs(dir) && !strings.HasPrefix(dir, `\\`) && len(filepath.VolumeName(dir)) == 2
 }
@@ -100,17 +100,21 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 		w.notice = "已切换数据目录，原目录保持不变"
 	}, nil
 }
-func (w *window) directory(c *ui.Context) {
-	hint(c, "数据目录  "+w.dir)
-	if w.location == "" {
-		return
+
+func (w *window) directory(k *kit) {
+	locked := w.online || w.autorun
+	dir := rowSpec{label: "数据目录", value: w.dir}
+	if locked {
+		dir.desc = "更换前请先停止服务并关闭自动启动"
 	}
-	if w.online || w.autorun {
-		hint(c, "更换目录前，请先停止服务并关闭自动启动。")
-		return
-	}
-	line(c, func() {
-		if w.pressed(c, "dir", "选择数据目录", false) {
+	k.plainRow(dir, func() {
+		if w.activePage() == pageSettings {
+			w.folder(k, "", "打开数据目录")
+		}
+		if locked || w.location == "" {
+			return
+		}
+		if k.action("dir", "选择数据目录", nil, w.busy, false).Clicked() {
 			w.perform(func() (func(), error) {
 				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "选择本机专用目录，原数据不会移动", Directory: true, CreateDirectories: true})
 				if e != nil || len(paths) == 0 {
@@ -119,26 +123,27 @@ func (w *window) directory(c *ui.Context) {
 				return w.selectDirectory(paths[0])
 			})
 		}
-		hint(c, "选择后立即保存目录，取消配置也会保留。原文件不移动。")
 	})
 }
-func (w *window) migrationView(c *ui.Context) {
+
+func (w *window) migrationView(k *kit) {
 	p := w.migration
-	heading(c, "旧版单用户数据库 · 升级预览")
-	hint(c, w.dir)
-	hint(c, "曲库  "+p.Library)
-	hint(c, fmt.Sprintf("当前修订 %d   ·   %d 条变更   ·   %d 台授权设备   ·   %s", p.Revision, p.Changes, p.Devices, formatBytes(p.SizeBytes)))
-	hint(c, "原曲库和设备授权将归入管理员空间。升级前会在原目录保存并校验 pre-users-*.sqlite 备份。")
-	hint(c, "升级后旧版服务无法直接打开新库。需要回退时，请停止服务，在空目录还原升级前备份。")
-	line(c, func() {
-		if w.pressed(c, "cancelUpgrade", "取消", false) {
-			w.confirm = ""
-			w.password = ""
-		}
-		if w.pressed(c, "confirmUpgrade", "确认升级并启动", true) {
-			w.startService(p)
-		}
+	k.group("旧版单用户数据库 · 升级预览", func() {
+		k.stateRow("数据目录", w.dir, nil)
+		k.stateRow("曲库标识", p.Library, nil)
+		k.stateRow("当前内容", fmt.Sprintf("修订 %d · %d 条变更 · %d 台设备 · %s", p.Revision, p.Changes, p.Devices, formatBytes(p.SizeBytes)), nil)
+		k.detailRow("升级说明", "原曲库和设备授权将归入管理员空间。升级前会在原目录保存并校验 pre-users-*.sqlite 备份。", nil)
+		k.row("确认升级", "升级后旧版服务无法直接打开新库", func() {
+			if k.action("cancelUpgrade", "取消", nil, w.busy, true).Clicked() {
+				w.confirm = ""
+				w.password = ""
+			}
+			if k.action("confirmUpgrade", "确认升级并启动", nil, w.busy, false).Clicked() {
+				w.startService(p)
+			}
+		})
 	})
+	k.foot("需要回退时，请停止服务，在空目录还原升级前备份。")
 }
 
 func (w *window) startService(approved *cloud.MigrationPreview) {
