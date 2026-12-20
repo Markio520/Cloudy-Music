@@ -26,9 +26,9 @@ type artifact struct {
 	Dependencies                   []*debug.Module
 }
 type evidence struct {
-	Revision, GoVersion string
-	Files               []artifact
-	Notices             map[string]string
+	Revision, GoVersion, ArchiveSHA256 string
+	Files                              []artifact
+	Notices                            map[string]string
 }
 
 func verify(b *debug.BuildInfo, pkg, rev, toolchain, sums, credits string) (map[string]string, error) {
@@ -51,7 +51,8 @@ func verify(b *debug.BuildInfo, pkg, rev, toolchain, sums, credits string) (map[
 			return nil, fmt.Errorf("%s: unexpected %s", pkg, k)
 		}
 	}
-	if len(b.Deps) == 0 {
+	// The control utility links only the standard library and this module.
+	if len(b.Deps) == 0 && pkg != "/cmd/cloudyd-ctl" {
 		return nil, fmt.Errorf("no dependencies in %s", pkg)
 	}
 	for _, dep := range b.Deps {
@@ -92,10 +93,17 @@ func digest(path string) string {
 }
 
 func main() {
+	archive := flag.String("archive", "", "git archive ZIP for source verification")
 	target := flag.String("server-license", "", "write combined server license")
 	root := flag.String("candidate", "", "directory with packaged Windows binaries")
 	rev := flag.String("revision", "", "expected Git revision")
 	flag.Parse()
+	if *archive == "" || *rev == "" {
+		log.Fatal("archive and revision required")
+	}
+	if err := verifySource(*archive, *rev, os.DirFS("."), *target == ""); err != nil {
+		log.Fatal(err)
+	}
 	license, err := buildproof.ServerLicense(".")
 	if err != nil {
 		log.Fatal(err)
@@ -109,7 +117,7 @@ func main() {
 	if *root == "" || *rev == "" {
 		log.Fatal("candidate and revision required")
 	}
-	proof := evidence{Revision: *rev, GoVersion: "go" + strings.TrimSpace(string(read(".go-version"))), Notices: map[string]string{}}
+	proof := evidence{ArchiveSHA256: digest(*archive), Revision: *rev, GoVersion: "go" + strings.TrimSpace(string(read(".go-version"))), Notices: map[string]string{}}
 	sums := "\n" + strings.ReplaceAll(string(read("go.sum")), "\r\n", "\n") + "\n"
 	var credits string
 	for _, name := range []string{"licenses/LICENSE", "licenses/credits.md", "licenses/lx-runtime.txt", "licenses/beat.txt", "licenses/flacframe.txt", "fonts/OFL.txt", "Server/LICENSE"} {

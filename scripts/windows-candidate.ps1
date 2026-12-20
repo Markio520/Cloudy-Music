@@ -33,7 +33,7 @@ try {
     go build -trimpath -ldflags='-s -w' -o "$server/cloudyd-ctl.exe" ./cmd/cloudyd-ctl
     go build -trimpath -ldflags='-s -w -H=windowsgui' -o "$server/Cloudy Server.exe" ./cmd/cloudy-server
     $env:GOFIPS140=$null
-    go run ./scripts/buildproof -server-license "$server/LICENSE"
+    go run ./scripts/buildproof -archive "$stage/source.zip" -revision $rev -server-license "$server/LICENSE"
     Copy-Item docs/windows-server.txt "$server/README.txt"
     Get-ChildItem $server -File | Get-FileHash | ForEach-Object {
         "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))"
@@ -58,7 +58,7 @@ try {
     Copy-Item "$server/Cloudy Server.exe" "$dest/Server/Cloudy-Server.exe"
     Compress-Archive -Path "$server/*" -DestinationPath "$dest/Server/Cloudy-Server-Windows.zip"
     Compress-Archive -Path "$dest/Player/*" -DestinationPath "$dest/Portable/Cloudy-Music-Portable.zip"
-    go run ./scripts/buildproof -candidate $dest -revision $rev
+    go run ./scripts/buildproof -archive "$stage/source.zip" -revision $rev -candidate $dest
     # Follow the pinned MyGo compiler search order, including its download cache.
     $compiler=@(
         (Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
