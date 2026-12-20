@@ -194,11 +194,15 @@ func entry() bool {
 	k.Close()
 	return true
 }
-func inspectRegistration(dir string) {
+func inspectRegistration(dir, version string) {
 	k, e := registry.OpenKey(registry.CURRENT_USER, uninstallKey, registry.QUERY_VALUE)
 	must(e)
 	defer k.Close()
-	for name, want := range map[string]string{"DisplayName": "Cloudy Music", "InstallLocation": dir, "QuietUninstallString": `"` + filepath.Join(dir, "Uninstall.exe") + `" /S`} {
+	expected := map[string]string{"DisplayName": "Cloudy Music", "InstallLocation": dir, "QuietUninstallString": `"` + filepath.Join(dir, "Uninstall.exe") + `" /S`}
+	if version != "" {
+		expected["DisplayVersion"] = version
+	}
+	for name, want := range expected {
 		value, _, e := k.GetStringValue(name)
 		must(e)
 		require(strings.EqualFold(value, want), "wrong uninstall registration: "+name)
@@ -298,14 +302,30 @@ func exercise(log io.Writer) {
 	must(os.Mkdir(unpack, 0700))
 	portableCheck(inputs, unpack, files)
 	checkTree(unpack, files)
+	previous := filepath.Join(inputs, previousFolder)
+	upgrade := !absent(previous)
+	require(upgrade == !absent(filepath.Join(inputs, revisionFile)), "incomplete upgrade staging")
+	firstRoot, firstFiles := inputs, files
+	firstVersion, targetVersion := "", ""
+	if upgrade {
+		firstRoot = previous
+		firstFiles = inputFiles(previous)
+		oldTree := filepath.Join(work, "上一版 便携")
+		must(os.Mkdir(oldTree, 0700))
+		portableCheck(previous, oldTree, firstFiles)
+		old := inspectRelease(previous, oldTree, firstFiles)
+		next := inspectRelease(inputs, unpack, files)
+		describePair(log, old, next)
+		firstVersion, targetVersion = old.displayVersion(), next.displayVersion()
+	}
 	launch(unpack, filepath.Join(work, "p"))
 	require(!entry() && absent(shortcut) && absent(userData) && absent(serverData), "portable launch left installation state")
 	fmt.Fprintln(log, "PASS portable hashes, Chinese path, isolated muted hello, no registration or server")
 	require(absent(install), "installation destination in use")
-	runNSIS(filepath.Join(inputs, setup), install)
-	verify := func() {
-		inspectRegistration(install)
-		checkTree(install, files)
+	runNSIS(filepath.Join(firstRoot, setup), install)
+	verify := func(expected manifest, version string) {
+		inspectRegistration(install, version)
+		checkInstalled(install, expected)
 		inspectGuest(shortcut, filepath.Join(install, player))
 		require(absent(filepath.Join(desktop, "Cloudy Music.lnk")), "silent installation unexpectedly created a desktop shortcut")
 		for _, root := range []string{programs, desktop, known(windows.FOLDERID_Startup)} {
@@ -315,20 +335,26 @@ func exercise(log io.Writer) {
 		}
 		require(absent(serverData), "unexpected server data")
 	}
-	verify()
+	verify(firstFiles, firstVersion)
 	launch(install, filepath.Join(work, "i"))
 	fmt.Fprintln(log, "PASS silent install, expected HKCU entry, player-only Start shortcut, muted launch, no Server")
 	must(os.Mkdir(userData, 0700))
-	config := filepath.Join(userData, "settings.json")
-	fixture := []byte(`{"volume":0,"motion":"off","testOnly":"sandbox"}`)
-	must(os.WriteFile(config, fixture, 0600))
-	unchanged := func() {
-		b, e := os.ReadFile(config)
-		must(e)
-		require(string(b) == string(fixture), "synthetic configuration changed")
+	unchanged := seedUserData(userData)
+	if upgrade {
+		// Recheck the old tree after its first run and immediately before
+		// overwriting. Keep the existing same-build reinstall exercise too.
+		verify(firstFiles, firstVersion)
+		unchanged()
+		fmt.Fprintln(log, "PASS previous installation matched previous manifest before upgrade")
+		runNSIS(filepath.Join(inputs, setup), install)
+		verify(files, targetVersion)
+		unchanged()
+		launch(install, filepath.Join(work, "u"))
+		unchanged()
+		fmt.Fprintln(log, "PASS upgrade matched target manifest, registration and muted launch; synthetic data retained")
 	}
 	runNSIS(filepath.Join(inputs, setup), install)
-	verify()
+	verify(files, targetVersion)
 	unchanged()
 	fmt.Fprintln(log, "PASS same-build reinstall preserved synthetic settings")
 	uninstaller := filepath.Join(install, "Uninstall.exe")
@@ -345,7 +371,7 @@ func exercise(log io.Writer) {
 	unchanged()
 	inspectGuest("", "")
 	checkTree(unpack, files)
-	fmt.Fprintln(log, "PASS uninstall removed install tree, registration and shortcut; synthetic settings and portable files retained")
+	fmt.Fprintln(log, "PASS uninstall removed install tree, registration and shortcut; synthetic settings, user marker and portable files retained")
 }
 
 func main() {
