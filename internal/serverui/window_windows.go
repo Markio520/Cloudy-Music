@@ -15,6 +15,8 @@ import (
 )
 
 type state struct {
+	firstRun     bool
+	libraryFile  os.FileInfo
 	migration    *cloud.MigrationPreview
 	migrationErr error
 	online       bool
@@ -65,11 +67,14 @@ func Run(dir string, background bool) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := load(dir)
+	cfg, err := readSettings(dir, background)
+	if background && errors.Is(err, os.ErrNotExist) {
+		return errors.New("请先在 Cloudy Server 中确认数据目录并启动服务")
+	}
 	if err != nil {
 		return errors.New("无法读取数据目录中的 manager.json，请检查文件格式与权限")
 	}
-	w := &window{dir: dir, exe: exe, settings: cfg, location: location}
+	w := &window{dir: dir, exe: exe, settings: cfg, location: location, state: state{firstRun: true}}
 	if background {
 		if info, e := os.Stat(dir); e != nil || !info.IsDir() {
 			return errors.New("请先在 Cloudy Server 中确认数据目录并启动服务")
@@ -113,6 +118,10 @@ func Run(dir string, background bool) error {
 func (w *window) daemon() string { return filepath.Join(filepath.Dir(w.exe), "cloudyd.exe") }
 
 func snapshot(dir, exe string) (s state, e error) {
+	s.firstRun = !savedSettings(dir)
+	if s.firstRun {
+		s.libraryFile, _ = setupDatabase(dir)
+	}
 	s.autorun = startup(exe, dir)
 	s.files = sharedFiles(dir)
 	s.backups, e = cloud.ListBackups(dir)
@@ -165,6 +174,9 @@ func (w *window) perform(job task) {
 	}()
 }
 func (w *window) resetSelection() {
+	if w.firstRun {
+		w.password = ""
+	}
 	w.diag.local, w.diag.remote = "", ""
 	w.notice = ""
 	w.confirm = ""
@@ -262,7 +274,7 @@ func (w *window) view(c *ui.Context) {
 		if w.notice != "" {
 			ui.Text(c, w.notice).MaxLines(3).TextColor(t.Text).FontSize(13)
 		}
-		body := ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID, w.confirm == "upgrade", w.help))).Grow(1).MinHeight(0).Gap(gap).Padding(2, 8, 12, 2)
+		body := ui.Scroll(c.Key(fmt.Sprint("tab", w.page, w.space.ID, w.confirm == "upgrade", w.help, w.setupStep()))).Grow(1).MinHeight(0).Gap(gap).Padding(2, 8, 12, 2)
 		w.transition(c, body)
 		body.Children(func() {
 			if w.help {
@@ -292,7 +304,9 @@ func (w *window) view(c *ui.Context) {
 				if w.autorun {
 					label = "关闭自动启动"
 				}
-				if w.pressed(c, "auto", label, false) {
+				if w.firstRun && !w.autorun {
+					hint(c, "成功启动一次并保存配置后，即可开启自动启动。")
+				} else if w.pressed(c, "auto", label, false) {
 					enabled := !w.autorun
 					w.do("开机启动设置已更新", func() error { return setStartup(w.exe, w.dir, enabled) })
 				}
@@ -336,6 +350,10 @@ func (w *window) overview(c *ui.Context) {
 		w.migrationView(c)
 		return
 	}
+	if w.firstRun && w.migration == nil {
+		w.setupView(c)
+		return
+	}
 	heading(c, "在本机启动私人云")
 	hint(c, "首次启动会建立管理员空间。默认仅此电脑可连接，跨设备使用需先配置 HTTPS 反向代理。")
 	w.directory(c)
@@ -343,9 +361,19 @@ func (w *window) overview(c *ui.Context) {
 		hint(c, w.migrationErr.Error())
 		return
 	}
+	w.serviceOptions(c)
+	if w.migration != nil {
+		if w.pressed(c, "migration", "预览旧库升级", true) {
+			w.confirm = "upgrade"
+		}
+	} else if w.pressed(c, "start", "启动服务", true) {
+		w.startService(nil)
+	}
+}
+func (w *window) serviceOptions(c *ui.Context) {
 	line(c, func() {
 		ui.Text(c, "本机端口")
-		if ui.TextInput(c.Key("port"), &w.Port).Width(90).Disabled(w.busy).Changed() {
+		if ui.TextInput(c.Key("port"), &w.Port).Label("同步端口").Width(90).Disabled(w.busy).Changed() {
 			w.diag.local = ""
 		}
 		if w.pressed(c, "checkPort", "检查端口", false) {
@@ -355,9 +383,10 @@ func (w *window) overview(c *ui.Context) {
 			}
 			w.diag.local = text
 		}
-		if w.pressed(c, "daily", "每 24 小时备份", w.Daily) {
-			w.Daily = !w.Daily
-		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "每 24 小时备份")
+			ui.Switch(c.Key("daily"), &w.Daily).Label("自动备份开关").Disabled(w.busy)
+		})
 	})
 	if w.diag.local != "" {
 		hint(c, w.diag.local)
@@ -366,18 +395,12 @@ func (w *window) overview(c *ui.Context) {
 		w.diag.remote = ""
 	}
 	w.remoteCheck(c)
-	if ui.TextInput(c.Key("pass"), &w.password).Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy).Changed() {
+	if ui.TextInput(c.Key("pass"), &w.password).Label("网页管理密码").Password().Placeholder("网页管理密码 · 留空关闭，启用需至少 12 个字符").Disabled(w.busy).Changed() {
 		w.diag.local = ""
 	}
 	hint(c, "网页管理仅允许本机访问。密码只用于本次运行。")
-	if w.migration != nil {
-		if w.pressed(c, "migration", "预览旧库升级", true) {
-			w.confirm = "upgrade"
-		}
-	} else if w.pressed(c, "start", "启动服务", true) {
-		w.startService(nil)
-	}
 }
+
 func managed(ok bool, e error) error {
 	if !ok {
 		return errors.New("服务未运行，请刷新")

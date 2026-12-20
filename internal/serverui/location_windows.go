@@ -143,14 +143,26 @@ func (w *window) migrationView(c *ui.Context) {
 }
 
 func (w *window) startService(approved *cloud.MigrationPreview) {
+	w.perform(w.startTask(approved))
+}
+
+func (w *window) startTask(approved *cloud.MigrationPreview) task {
 	cfg, password := w.settings, w.password
 	w.password = ""
-	w.perform(func() (func(), error) {
-		if e := w.checkLocation(); e != nil {
-			return nil, e
+	first := w.firstRun && approved == nil
+	return func() (func(), error) {
+		err := w.checkLocation()
+		if err == nil && first {
+			err = w.checkSetupTarget()
 		}
-		return nil, startApproved(w.dir, w.daemon(), cfg, password, approved)
-	})
+		if err == nil {
+			err = startApproved(w.dir, w.daemon(), cfg, password, approved)
+		}
+		if first && err != nil {
+			return func() { w.setupFailure(err, password != "") }, nil
+		}
+		return nil, err
+	}
 }
 
 // The uninstaller removes the complete installation tree. Check filesystem

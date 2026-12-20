@@ -1,0 +1,215 @@
+package serverui
+
+import (
+	"fmt"
+	"image/png"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func setupPort(t *testing.T) (net.Listener, string) {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l, strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+func TestFirstSetupViews(t *testing.T) {
+	for _, size := range []struct {
+		w, h  int
+		dark  bool
+		scale float32
+	}{{680, 648, false, 1}, {510, 450, true, 2}, {510, 450, false, 1}} {
+		style := fmt.Sprintf("%dx%d-dark%t", size.w, size.h, size.dark)
+		t.Run(style, func(t *testing.T) {
+			held, port := setupPort(t)
+			w := &window{settings: settings{Port: port}, dir: "D:\\私人云 测试\\" + strings.Repeat("合成数据", 10), location: "synthetic", state: state{firstRun: true}}
+			tt := ui.NewTester(w.view, size.w, size.h)
+			tt.SetDark(size.dark)
+			tt.SetScale(size.scale)
+			tt.Advance(time.Second)
+			capture := func(step string) {
+				t.Helper()
+				if root := os.Getenv("CLOUDY_SETUP_SHOTS"); root != "" {
+					f, e := os.Create(filepath.Join(root, style+"-"+step+".png"))
+					if e != nil {
+						t.Fatal(e)
+					}
+					defer f.Close()
+					if e := png.Encode(f, tt.Image()); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			click := func(label string) {
+				t.Helper()
+				if r, ok := tt.Find(label); ok && r.Y+r.H > float32(size.h-48) {
+					tt.Scroll(225, 285, 0, 600)
+					tt.Advance(time.Second)
+				}
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err, tt.Texts())
+				}
+				tt.Advance(time.Second)
+			}
+			if !tt.HasText("首次配置") || tt.HasText("启动服务") || w.busy || w.Base != "" {
+				t.Fatal(tt.Texts())
+			}
+			capture("directory")
+			click("下一步")
+			capture("options")
+			click("自动备份开关")
+			click("检查并继续")
+			if !tt.HasText("占用") || w.setupStep() != 2 || tt.HasText("确认启动服务") {
+				t.Fatal(tt.Texts())
+			}
+			capture("occupied")
+			held.Close()
+			w.password = "short"
+			click("重新检查")
+			if !tt.HasText("12 个字符") || tt.HasText("short") {
+				t.Fatal("missing validation or password leaked")
+			}
+			w.password = ""
+			click("重新检查")
+			if !tt.HasText("确认启动服务") || !tt.HasText("127.0.0.1:"+port) || !tt.HasText("自动备份  每 24 小时") || !tt.HasText("网页管理  关闭") || w.busy {
+				t.Fatal(tt.Texts())
+			}
+			capture("review")
+			click("返回修改")
+			if w.Port != port || !w.Daily || w.setupStep() != 2 {
+				t.Fatal("lost draft")
+			}
+			click("检查并继续")
+			l, err := net.Listen("tcp4", "127.0.0.1:"+port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			click("确认启动服务")
+			if w.busy || w.setupStep() != 2 || !tt.HasText("占用") {
+				t.Fatal("port conflict during review")
+			}
+			l.Close()
+			click("重新检查")
+			click("取消")
+			if w.setupStep() != 1 || w.busy || w.password != "" {
+				t.Fatal("cancel failed")
+			}
+			click("设置")
+			if _, hasAutoButton := tt.Find("开启自动启动"); hasAutoButton || !tt.HasText("保存配置后") {
+				t.Fatal(tt.Texts())
+			}
+		})
+	}
+}
+
+func TestSetupRejectsUnconfirmedBackgroundAndStaleTarget(t *testing.T) {
+	dir := t.TempDir()
+	if err := Run(dir, true); err == nil || !strings.Contains(err.Error(), "确认数据目录") {
+		t.Fatal("accepted unconfigured folder", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) > 0 {
+		t.Fatal("unexpected background writes")
+	}
+	w := &window{state: state{firstRun: true}, settings: settings{Port: "19763"}, dir: dir, exe: filepath.Join(t.TempDir(), "Cloudy Server.exe")}
+	if err := w.checkSetupTarget(); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"manager.json", "server.sqlite"} {
+		path := filepath.Join(dir, file)
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.checkSetupTarget(); err == nil {
+			t.Fatal("did not detect changed folder", file)
+		}
+		if file == "manager.json" {
+			if _, err := readSettings(dir, true); err == nil {
+				t.Fatal("background accepted settings without a port")
+			}
+		} else {
+			w.libraryFile, _ = setupDatabase(dir)
+			if err := w.checkSetupTarget(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if w.checkSetupTarget() == nil {
+				t.Fatal("accepted replacement database")
+			}
+			w.libraryFile = nil
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.password = "only-a-fixture"
+	task := w.startTask(nil)
+	if w.password != "" {
+		t.Fatal("password retained")
+	}
+	apply, err := task()
+	if err != nil || apply == nil {
+		t.Fatal("missing daemon should allow retry", err)
+	}
+	apply()
+	if w.setupStep() != 2 || !strings.Contains(w.notice, "密码已清除") || strings.Contains(w.notice, "only-a-fixture") {
+		t.Fatal(w.notice)
+	}
+}
+
+func TestSetupStartTask(t *testing.T) {
+	exe := os.Getenv("CLOUDY_SERVER_TEST_DAEMON")
+	if exe == "" {
+		t.Skip("requires isolated cloudyd.exe")
+	}
+	dir := filepath.Join(t.TempDir(), "新目录")
+	s, err := snapshot(dir, exe)
+	if err != nil || !s.firstRun || s.libraryFile != nil || s.online {
+		t.Fatal("unexpected new directory state", err)
+	}
+	held, port := setupPort(t)
+	held.Close()
+	w := &window{state: s, settings: settings{Port: port, Daily: true}, dir: dir, exe: filepath.Join(filepath.Dir(exe), "Cloudy Server.exe")}
+	if !w.checkSetupOptions() {
+		t.Fatal(w.notice)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("review wrote to disk")
+	}
+	apply, err := w.startTask(nil)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if apply != nil {
+		apply()
+		t.Fatal(w.notice)
+	}
+	defer func() {
+		if err := stop(dir); err != nil {
+			t.Error(err)
+		}
+	}()
+	s, err = snapshot(dir, exe)
+	if err != nil || s.firstRun || !s.online || s.status.AdminAddr != "" {
+		t.Fatal("wrong runtime state", err)
+	}
+	if saved, e := readSettings(dir, true); e != nil || saved != w.settings {
+		t.Fatal("incorrect settings", e)
+	}
+}
