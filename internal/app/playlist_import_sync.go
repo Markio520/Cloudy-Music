@@ -404,7 +404,7 @@ type playlistImportSyncOutcome struct {
 
 // playlistImportSyncSnapshot 在写入协程里取一次本地清单快照（只读事务）。
 func playlistImportSyncSnapshot(db *sql.DB, plan *syncPlan) (cloud.PlaylistImportExtra, bool) {
-	if plan == nil || plan.r == nil || plan.device.Token == "" {
+	if plan == nil || plan.r == nil || !plan.r.scope().allows(false) || plan.device.Token == "" {
 		return cloud.PlaylistImportExtra{}, false
 	}
 	local, err := playlistImportExtraLocal(db, plan.r)
@@ -419,7 +419,7 @@ func playlistImportSyncSnapshot(db *sql.DB, plan *syncPlan) (cloud.PlaylistImpor
 // 协程之外运行。
 func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local cloud.PlaylistImportExtra) playlistImportSyncOutcome {
 	out := playlistImportSyncOutcome{remote: cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}}
-	if plan == nil || plan.r == nil || plan.device.Token == "" {
+	if plan == nil || plan.r == nil || !plan.r.scope().allows(false) || plan.device.Token == "" {
 		return out
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)

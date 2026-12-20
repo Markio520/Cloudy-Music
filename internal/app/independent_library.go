@@ -14,6 +14,8 @@ import (
 // The window reads these snapshots only. A write replaces one list, never
 // touching an older slice that may still be playing or on screen.
 type independentLibrary struct {
+	scopeLibrary  string
+	scope         libraryScope
 	revision      int
 	commands      chan libraryCommand
 	done          chan struct{}
@@ -44,6 +46,9 @@ func (a *app) startLibrary(path string, post func(func())) {
 			s := &a.privateCloud
 			if syncing && (c.cloudGen != s.gen || (s.device.Token != "" && c.device != s.device)) {
 				return
+			}
+			if c.scopeOut != 0 {
+				l.scopeLibrary, l.scope = c.scopeLibrary, c.scopeOut
 			}
 			s.pendingOps = c.pendingOut
 			s.conflictCopies = c.conflictsOut
@@ -101,7 +106,11 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.privateCloud.pendingBind = false
 				a.privateCloud.autoSyncFailures = 0
 				a.rememberBoundLibrary(c.device.Library)
-				a.say("cloud", "收藏和歌单已同步")
+				if l.scope == scopeNeither {
+					a.say("cloud", "已保留本机收藏和歌单")
+				} else {
+					a.say("cloud", "已同步："+l.scope.label())
+				}
 				if c.noticeOut != "" {
 					a.say("cloud", c.noticeOut)
 					a.playlistImport.syncNotice = c.noticeOut

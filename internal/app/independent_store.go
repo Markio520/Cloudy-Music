@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS playlist_import_sync_state (
 INSERT OR IGNORE INTO playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放');`
 
 type libraryCommand struct {
+	scopeChoice  *libraryScope
+	scopeLibrary string
+	scopeOut     libraryScope
 	device       privatecloud.Device
 	ctx          context.Context
 	kind         string
@@ -459,6 +462,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		return
 	}
 
+	send := deliver
+	deliver = func(c libraryCommand, lists []model.Playlist, err error) {
+		switch c.kind {
+		case "load", "restore_backup", "switch_library", "sync", "reload_all":
+			c.scopeLibrary, c.scopeOut = readLibraryScope(db)
+		}
+		send(c, lists, err)
+	}
 	type asyncSyncDone struct {
 		cmd  libraryCommand
 		plan *syncPlan
@@ -544,7 +555,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			deliver(c, nil, err)
 			return
 		}
-		plan, err := prepareSyncPlan(db, c.device, c.kind == "switch_library", writeGen)
+		plan, err := prepareScopedSyncPlan(db, c.device, c.kind == "switch_library", writeGen, c.scopeChoice)
 		if err != nil {
 			c.pendingOut = pendingSyncCount(db)
 			deliver(c, nil, err)
@@ -557,7 +568,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 				deliver(c, nil, aErr)
 				return
 			}
-			plan, err = prepareSyncPlan(db, c.device, false, writeGen)
+			plan, err = prepareScopedSyncPlan(db, c.device, false, writeGen, c.scopeChoice)
 			if err != nil {
 				c.pendingOut = pendingSyncCount(db)
 				deliver(c, nil, err)

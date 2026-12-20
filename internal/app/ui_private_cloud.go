@@ -30,6 +30,7 @@ import (
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
+	scopeDraft                   libraryScope
 	profileCheck                 *boundProfileCheck
 	profileNotice                string
 	restore                      *firstRestore
@@ -201,6 +202,7 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 }
 
 func (s *privateCloudState) cancelPending() {
+	s.scopeDraft = 0
 	s.profileCheck = nil
 	s.profileNotice = ""
 	s.gen++
@@ -755,6 +757,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 					lastText = s.lastSuccess.Format("2006-01-02 15:04:05")
 				}
 				k.stateRow("上次成功", lastText, func() {})
+				a.boundScopeRows(k, dir)
 				k.stateRow("待提交更改", fmt.Sprintf("%d 项", s.pendingOps), func() {})
 				if s.lastError != "" {
 					k.rowOf(settingRow{label: "同步提示", desc: s.lastError, warn: true, keep: true}, func() {
@@ -809,7 +812,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 						return err
 					})
 				})
-				button("sync", "合并收藏和歌单", "先备份，再同步音乐库元数据。音频文件不上传", "立即同步", func() {
+				button("sync", "同步已选内容", "先备份，再同步所选内容。音频文件不上传", "立即同步", func() {
 					a.startLibrarySync(dir, false)
 				})
 				if s.libraryMismatch {
@@ -884,6 +887,14 @@ func (a *app) cloudSettings(k *settingsKit) {
 }
 
 func (a *app) startVerifiedLibrarySync(dir string, switchLib bool) {
+	var choice *libraryScope
+	if s := &a.privateCloud; s.pendingBind && s.restore != nil && s.restore.dir != "" && s.restore.library == s.device.Library && s.restore.scope != 0 {
+		value := s.restore.scope
+		choice = &value
+	}
+	a.startSyncChoice(dir, switchLib, choice)
+}
+func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) {
 	s := &a.privateCloud
 	if a.library.commands == nil || s.device.Token == "" || s.busy {
 		return
@@ -934,7 +945,7 @@ func (a *app) startVerifiedLibrarySync(dir string, switchLib bool) {
 				cancel()
 				s.cancel = nil
 				s.busy = false
-			case a.library.commands <- libraryCommand{kind: kind, device: dev, ctx: ctx, cloudGen: gen}:
+			case a.library.commands <- libraryCommand{kind: kind, device: dev, ctx: ctx, cloudGen: gen, scopeChoice: choice}:
 			default:
 				cancel()
 				s.cancel = nil
@@ -966,7 +977,7 @@ func (a *app) completeCloudBind() {
 	if a.settings.autoSyncChoice() == "" {
 		a.settings.setAutoSyncChoice(true)
 		a.settings.save()
-		a.say("cloud", "已默认开启收藏和歌单自动同步，可在设置中手动关闭")
+		a.say("cloud", "已开启所选内容的自动同步，可在设置中关闭")
 	}
 	// The bind is confirmed: a revocation recorded for this library is over,
 	// and automatic sync resumes per the listener's choice.

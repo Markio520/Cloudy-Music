@@ -141,6 +141,7 @@ func pendingSyncCount(db *sql.DB) int {
 		return len(r.Pending) + len(r.PendingOrders)
 	}
 	r.capture(lists)
+	r.holdPaused()
 	return len(r.Pending) + len(r.PendingOrders)
 }
 

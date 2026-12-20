@@ -21,6 +21,7 @@ const replicaStateVersion = 2
 // The revision, playlist mapping and unacknowledged operations share the
 // library transaction. A failed upload can be retried with the same IDs.
 type replica struct {
+	Scope         *scopeState `json:",omitempty"`
 	Library       string
 	Revision      int64
 	OrderRevision int64 `json:",omitempty"`
@@ -263,6 +264,7 @@ func (r *replica) quarantinePending() int {
 }
 
 func (r *replica) capture(lists []model.Playlist) {
+	defer r.holdPaused()()
 	// Compare against the projection including any previous unacknowledged
 	// edits. Never treat an empty, newly paired device as a request to erase.
 	previousBlocked := r.Blocked
@@ -295,7 +297,7 @@ func (r *replica) capture(lists []model.Playlist) {
 	r.PendingOrders = keptOrders
 	seen := map[string]bool{}
 	for _, pl := range lists {
-		if pl.ID == recentCollection {
+		if pl.ID == recentCollection || !r.scope().allows(pl.ID == likedCollection) {
 			continue
 		}
 		id := ""
@@ -394,14 +396,14 @@ func (r *replica) capture(lists []model.Playlist) {
 				r.PendingOrders = append(r.PendingOrders, cloud.OrderUpdate{
 					ID:          cloud.ID(),
 					List:        id,
-					BaseVersion: r.OrderRevision,
+					BaseVersion: r.cursor(id == "likes").Orders,
 					Songs:       fullOrder,
 				})
 			}
 		}
 	}
 	for k, l := range r.Lists {
-		if !l.Deleted && !seen[k] && l.Local > 0 {
+		if r.scope().allows(false) && !l.Deleted && !seen[k] && l.Local > 0 {
 			if !l.Confirmed {
 				delete(before, k)
 				continue
@@ -413,11 +415,14 @@ func (r *replica) capture(lists []model.Playlist) {
 	r.Lists = before
 }
 func saveReplica(tx *sql.Tx, r *replica) error {
+	return saveReplicaSlot(tx, r, 1)
+}
+func saveReplicaSlot(tx *sql.Tx, r *replica, slot int) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT OR REPLACE INTO cloud_state VALUES(1,?)", data)
+	_, err = tx.Exec("INSERT OR REPLACE INTO cloud_state VALUES(?,?)", slot, data)
 	return err
 }
 
@@ -427,6 +432,9 @@ func saveReplica(tx *sql.Tx, r *replica) error {
 func validateReplicaListMap(r *replica) error {
 	if r == nil || r.Lists == nil {
 		return errors.New("本地歌单映射损坏：缺少歌单映射")
+	}
+	if err := r.checkScope(); err != nil {
+		return err
 	}
 	for id, l := range r.Lists {
 		if l == nil {
@@ -457,10 +465,10 @@ func auditReplicaState(db *sql.DB, d cloud.Device) error {
 	if err := validateReplicaListMap(&r); err != nil {
 		return err
 	}
-	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > replicaStateVersion {
+	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > scopedReplicaVersion {
 		return errors.New("本地曲库与云端不匹配")
 	}
-	if r.State == replicaStateVersion {
+	if r.State >= replicaStateVersion {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -508,6 +516,10 @@ func auditReplicaState(db *sql.DB, d cloud.Device) error {
 }
 
 func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, error) {
+	return prepareScopedReplica(db, library, nil, false)
+}
+
+func prepareScopedReplica(db *sql.DB, library string, choice *libraryScope, switching bool) (*replica, []model.Playlist, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -518,11 +530,21 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 		return nil, nil, err
 	}
 	r := &replica{Library: library, State: replicaStateVersion, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Name: "我喜欢的音乐", Confirmed: true}}}
+	// A switch keeps id=1 untouched until the new library commits. Row 2
+	// journals the target's operation IDs across lost replies and restarts.
+	slot := 1
+	if switching {
+		slot = 2
+	}
 	var raw []byte
-	err = tx.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
+	err = tx.QueryRow("SELECT data FROM cloud_state WHERE id=?", slot).Scan(&raw)
 	if err == nil {
-		if json.Unmarshal(raw, &r) != nil || r == nil {
+		var prior *replica
+		if json.Unmarshal(raw, &prior) != nil || prior == nil {
 			return nil, nil, errors.New("本地曲库与云端不匹配")
+		}
+		if !switching || prior.Library == library {
+			r = prior
 		}
 		if err := validateReplicaListMap(r); err != nil {
 			return nil, nil, err
@@ -534,13 +556,16 @@ func prepareReplica(db *sql.DB, library string) (*replica, []model.Playlist, err
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, err
 	}
+	if err := r.selectScope(choice); err != nil {
+		return nil, nil, err
+	}
 	r.quarantinePending()
 	lists, err := libraryRows(tx, 0)
 	if err != nil {
 		return nil, nil, err
 	}
 	r.capture(lists)
-	if err = saveReplica(tx, r); err != nil {
+	if err = saveReplicaSlot(tx, r, slot); err != nil {
 		return nil, nil, err
 	}
 	return r, lists, tx.Commit()
@@ -625,23 +650,10 @@ type syncPlan struct {
 }
 
 func prepareSyncPlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64) (*syncPlan, error) {
-	if switchLib {
-		readTx, err := db.Begin()
-		if err != nil {
-			return nil, err
-		}
-		lists, err := libraryRows(readTx, 0)
-		_ = readTx.Rollback()
-		if err != nil {
-			return nil, err
-		}
-		return &syncPlan{
-			switchLib: true,
-			device:    d,
-			prepLists: lists,
-			prepGen:   prepGen,
-		}, nil
-	}
+	return prepareScopedSyncPlan(db, d, switchLib, prepGen, nil)
+}
+
+func prepareScopedSyncPlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64, choice *libraryScope) (*syncPlan, error) {
 	// Check whether cloud_state requires a one-time v1->v2 network audit before prepareReplica.
 	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
 		return nil, err
@@ -656,10 +668,13 @@ func prepareSyncPlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64) 
 		if err := validateReplicaListMap(&r); err != nil {
 			return nil, err
 		}
-		if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > replicaStateVersion {
+		if r.Library == d.Library {
+			switchLib = false
+		}
+		if !switchLib && (r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > scopedReplicaVersion) {
 			return nil, errors.New("本地曲库与云端不匹配")
 		}
-		if r.State < replicaStateVersion {
+		if !switchLib && r.State < replicaStateVersion {
 			return &syncPlan{
 				device:    d,
 				needAudit: true,
@@ -670,12 +685,13 @@ func prepareSyncPlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64) 
 		return nil, err
 	}
 
-	r, lists, err := prepareReplica(db, d.Library)
+	r, lists, err := prepareScopedReplica(db, d.Library, choice, switchLib)
 	if err != nil {
 		return nil, err
 	}
 	conflictedLocal := collectConflictedLists(r)
 	return &syncPlan{
+		switchLib:       switchLib,
 		device:          d,
 		r:               r,
 		prepLists:       lists,
@@ -716,48 +732,42 @@ func executeSyncPlan(parent context.Context, plan *syncPlan) error {
 
 	d := plan.device
 	if plan.switchLib {
-		// Verify target server read-only before uploading anything.
-		r := &replica{
-			Library: d.Library,
-			State:   replicaStateVersion,
-			Lists:   map[string]*sharedList{"likes": {Local: likedCollection, Name: "我喜欢的音乐", Confirmed: true}},
+		// Check authorization before transmitting any local changes.
+		if _, err := d.Exchange(ctx, cloud.Batch{}); err != nil {
+			return err
 		}
-		for {
-			out, err := d.Exchange(ctx, cloud.Batch{After: r.Revision})
-			if err != nil {
-				return err
-			}
-			for _, op := range out.Changes {
-				r.apply(op)
-			}
-			r.Revision = out.After
-			if len(out.Changes) < 100 {
-				break
-			}
-		}
-		r.capture(plan.prepLists)
-		plan.r = r
-		plan.conflictedLocal = collectConflictedLists(r)
 	}
-
 	r := plan.r
+	if r.scope() == scopeNeither {
+		if plan.switchLib {
+			return nil
+		}
+		_, err := d.Exchange(ctx, cloud.Batch{After: r.Revision})
+		return err
+	}
+	defer r.holdPaused()()
+	cursor := r.startCursor()
 	awaiting := make(map[string]bool, len(r.Pending))
 	for _, op := range r.Pending {
 		awaiting[op.ID] = true
 	}
 	for {
 		n := min(100, len(r.Pending))
-		before := r.Revision
-		out, err := d.Exchange(ctx, cloud.Batch{After: r.Revision, Changes: r.Pending[:n]})
+		before := cursor.Changes
+		out, err := d.Exchange(ctx, cloud.Batch{After: cursor.Changes, Changes: r.Pending[:n]})
 		if err != nil {
 			return err
 		}
-		for _, op := range out.Changes {
+		for i, op := range out.Changes {
+			likes := op.List == "likes"
+			if !r.scope().allows(likes) || before+int64(i)+1 <= r.cursor(likes).Changes {
+				continue
+			}
 			r.apply(op)
 			delete(awaiting, op.ID)
 		}
 		r.Pending = r.Pending[n:]
-		r.Revision = out.After
+		cursor.Changes = out.After
 		if out.After == before && len(out.Changes) == 0 {
 			if len(r.Pending) == 0 {
 				break
@@ -777,7 +787,7 @@ func executeSyncPlan(parent context.Context, plan *syncPlan) error {
 		if n > 0 {
 			batch = r.PendingOrders[:n]
 		}
-		orderOut, supported, err := d.ExchangeOrder(ctx, cloud.OrderBatch{After: r.OrderRevision, Updates: batch})
+		orderOut, supported, err := d.ExchangeOrder(ctx, cloud.OrderBatch{After: cursor.Orders, Updates: batch})
 		if err != nil {
 			return err
 		}
@@ -786,16 +796,24 @@ func executeSyncPlan(parent context.Context, plan *syncPlan) error {
 			break
 		}
 		for _, rec := range orderOut.Records {
+			likes := rec.List == "likes"
+			if !r.scope().allows(likes) || r.Scope != nil && rec.Version <= r.cursor(likes).Orders {
+				continue
+			}
 			if l := r.Lists[rec.List]; l != nil && !l.Deleted {
 				reorderSharedList(l, rec.Songs)
 			}
 		}
 		r.PendingOrders = r.PendingOrders[n:]
-		r.OrderRevision = orderOut.After
+		cursor.Orders = orderOut.After
 		if len(r.PendingOrders) == 0 && len(orderOut.Records) < 100 {
 			break
 		}
 	}
+	if cursor.Changes < r.Revision || cursor.Orders < r.OrderRevision {
+		return errors.New("云端同步版本早于本机，已保留原数据")
+	}
+	r.advanceScope(cursor)
 	return nil
 }
 
@@ -843,11 +861,14 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 	}
 
 	for id, l := range r.Lists {
+		if !r.scope().allows(id == "likes") {
+			continue
+		}
 		if l.Deleted {
 			if pl := curByLocal[l.Local]; pl != nil {
 				changedDuringFlight := false
 				if concurrentEdits {
-					if prep := prepByLocal[l.Local]; prep == nil || prep.Name != pl.Name || len(prep.Tracks) != len(pl.Tracks) {
+					if prep := prepByLocal[l.Local]; prep == nil || prep.Name != pl.Name || !slices.EqualFunc(prep.Tracks, pl.Tracks, func(x, y model.Track) bool { return historyKey(&x) == historyKey(&y) }) {
 						changedDuringFlight = true
 					}
 				}
@@ -936,6 +957,9 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 	}
 
 	r.Blocked = slices.DeleteFunc(r.Blocked, func(b blockedChange) bool {
+		if !r.scope().allows(b.List == "likes") {
+			return false
+		}
 		l := r.Lists[b.List]
 		if l == nil {
 			return false
@@ -964,6 +988,11 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 		}
 		return false
 	})
+	if plan.switchLib {
+		if _, err = tx.Exec("DELETE FROM cloud_state WHERE id=2"); err != nil {
+			return nil, err
+		}
+	}
 	if err = saveReplica(tx, r); err != nil {
 		return nil, err
 	}
@@ -974,6 +1003,7 @@ func commitSyncPlan(db *sql.DB, plan *syncPlan, concurrentEdits bool) ([]model.P
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	defer r.holdPaused()()
 	if len(r.Blocked) > 0 {
 		return updated, &syncBlockedError{Count: len(r.Blocked), Reason: r.Blocked[0].Reason}
 	}
@@ -1020,6 +1050,45 @@ func preserveConcurrentTrackEdits(merged []model.Track, prep, cur *model.Playlis
 			out = append(out, t)
 		}
 	}
+	// Preserve the listener's reorder only when the relative order of
+	// surviving local tracks changed. Leave remote-only additions in place.
+	if prep != nil {
+		pos := make(map[string]int, len(prep.Tracks))
+		for i, tr := range prep.Tracks {
+			pos[historyKey(&tr)] = i
+		}
+		reordered, last := false, -1
+		for _, tr := range cur.Tracks {
+			if i, ok := pos[historyKey(&tr)]; ok {
+				if i < last {
+					reordered = true
+					break
+				}
+				last = i
+			}
+		}
+		if reordered {
+			byKey := make(map[string]model.Track, len(out))
+			for _, tr := range out {
+				byKey[historyKey(&tr)] = tr
+			}
+			next := 0
+			for _, tr := range curTracks {
+				key := historyKey(&tr)
+				if mergedTrack, ok := byKey[key]; ok {
+					for next < len(out) && !curKeys[historyKey(&out[next])] {
+						next++
+					}
+					if next == len(out) {
+						break
+					}
+					out[next] = mergedTrack
+					next++
+					delete(byKey, key)
+				}
+			}
+		}
+	}
 	return out
 }
 
@@ -1054,11 +1123,14 @@ func syncLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model
 
 // switchLibraryCtx switches the local library binding to a new remote library d.
 // It verifies connectivity and authorization against d before uploading anything,
-// and never clears or alters the existing cloud_state until the final atomic commit.
+// and never clears or alters the active cloud_state row until the final atomic commit.
 func switchLibraryCtx(parent context.Context, db *sql.DB, d cloud.Device) ([]model.Playlist, error) {
 	plan, err := prepareSyncPlan(db, d, true, 0)
 	if err != nil {
 		return nil, err
+	}
+	if plan.needAudit {
+		return syncLibraryCtx(parent, db, d)
 	}
 	if err := executeSyncPlan(parent, plan); err != nil {
 		return nil, err

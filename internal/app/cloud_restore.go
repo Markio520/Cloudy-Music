@@ -14,9 +14,9 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
-// Choices are ephemeral until the library worker commits its single cursor
-// for both favorites and playlists. A declined preview changes no settings.
+// Choices remain local to the preview until backup and confirmation.
 type firstRestore struct {
+	scope                                                libraryScope
 	checking                                             bool
 	notice                                               string
 	library                                              string
@@ -74,11 +74,15 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 		}
 		return
 	}
-	k.rowOf(settingRow{label: "收藏与歌单一起合并", desc: "先备份再双向同步，保留本地修改。删除冲突可从副本恢复。", warn: true}, func() {})
+	if r.scope == 0 {
+		r.scope = a.currentScope()
+	}
+	a.scopeSwitches(k, &r.scope)
+	k.stateRow("未选择的项目", "仅保留原有内容，可稍后补选", func() {})
 	if a.settings.autoSyncChoice() == "off" {
 		k.stateRow("自动同步", "保持关闭，仅执行这次合并", func() {})
 	} else {
-		k.stateRow("自动同步", "确认后开启收藏和歌单同步", func() {})
+		k.stateRow("自动同步", "确认后自动同步所选内容", func() {})
 	}
 	choose := func(key, label, desc string, enabled bool, value *bool) {
 		k.stateRow(label, desc, func() {
@@ -136,7 +140,7 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 		})
 		return
 	}
-	k.row("确认绑定", "仅同步所选播放数据，不传音频和脚本。未选择的播放项目保持本地使用", func() {
+	k.row("确认绑定", "先备份，再双向同步所选内容。未选择的项目保留在本机，可稍后补选", func() {
 		if k.button("restore-cancel", "取消恢复", nil, s.busy, false).Clicked() {
 			s.restore = nil
 			return
