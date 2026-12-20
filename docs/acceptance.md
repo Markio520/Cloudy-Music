@@ -17,6 +17,15 @@ pwsh -NoProfile -File scripts/acceptance/experience.ps1 -SevenZip $sevenZip -Con
 - 网关只使用临时证书和回环转发，不改系统证书或公网服务。
 - 播放器的切换、搜索和内存单独计量。可选的 `-Continuous` 增加约五分半钟，验证 32 条不同的静音 WAV 顺序自然结束。
 
+完整候选验收还会用安装包解出的播放器打开随包管理器。测试子进程被放入独立的 Windows 作业对象，使用不切换到前台的专用桌面、临时用户目录和静音配置。核对窗口对应的程序路径，退出播放器后确认管理器仍在运行，再关闭管理器，检查未创建服务数据库。若只需运行该步骤，可在 PowerShell 子进程指定已经核对过的本地播放器路径。
+
+~~~powershell
+$env:CLOUDY_LAUNCH_PLAYER=(Resolve-Path 'build/windows-candidate/Player/Cloudy Music.exe').Path
+go test ./scripts/acceptance -run '^TestPackagedServerLaunch$' -count=1 -v -timeout 3m
+~~~
+
+此项只覆盖「打开 Cloudy Server」，不点击操作系统文件保存对话框。「导出独立服务端」另由 TestInstalledServerExport 调用实际导出函数，在临时路径解压、启动和关闭。备份用例会在临时库中损坏一个快照副本，要求校验、预览、确认全部拒绝且原库逐字节不变。脚本指定的用例全部需要明确通过，不能缺失或跳过。
+
 完整服务端生命周期和资源验证使用不带 `-InventoryOnly` 的 candidate.ps1。它会写入 Performance/server.json，复验时要保留每轮原始文件。需要重新运行时使用独立的候选副本。完整安装、覆盖、卸载和真实用户操作另在安全的独立系统验收。
 
 ## 早期 MCP 验收记录
