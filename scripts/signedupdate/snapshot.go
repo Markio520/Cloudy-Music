@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -19,7 +20,7 @@ func stageReleaseSource(repo, stage string) error {
 	}
 	archive := filepath.Join(stage, "source.zip")
 	args := []string{"archive", "--format=zip", "--output=" + archive, "HEAD", "--",
-		"go.mod", "go.sum", "main.go", "mygo.json", "LICENSE", "internal", "icon", "resources",
+		".go-version", "go.mod", "go.sum", "main.go", "mygo.json", "LICENSE", "internal", "icon", "resources",
 		"cmd/cloudyd", "cmd/cloudyd-ctl", "cmd/cloudy-server", "docs/windows-server.txt", "scripts/signedupdate/resources.txt"}
 	cmd := exec.Command("git", args...)
 	cmd.Dir = repo
@@ -62,7 +63,7 @@ func stageReleaseSource(repo, stage string) error {
 			return err
 		}
 	}
-	for _, name := range []string{"go.mod", "go.sum", "main.go", "mygo.json", "LICENSE"} {
+	for _, name := range []string{".go-version", "go.mod", "go.sum", "main.go", "mygo.json", "LICENSE"} {
 		data, err := fs.ReadFile(z, name)
 		if err != nil {
 			return err
@@ -70,6 +71,29 @@ func stageReleaseSource(repo, stage string) error {
 		if err := os.WriteFile(filepath.Join(stage, name), data, 0600); err != nil {
 			return err
 		}
+	}
+	return verifyGoToolchain(stage)
+}
+
+// The binary running this command and the Go on PATH can differ, e.g.
+// when go run switched toolchains but our child builds use GOTOOLCHAIN=local.
+func verifyGoToolchain(stage string) error {
+	pin, err := os.ReadFile(filepath.Join(stage, ".go-version"))
+	if err != nil {
+		return err
+	}
+	want := "go" + strings.TrimSpace(string(pin))
+	if runtime.Version() != want {
+		return fmt.Errorf("signedupdate built with %s; HEAD .go-version requires %s", runtime.Version(), want)
+	}
+	cmd := exec.Command("go", "env", "GOVERSION")
+	cmd.Dir, cmd.Env = stage, buildEnvironment(os.Environ())
+	data, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("check staged Go toolchain: %w", err)
+	}
+	if actual := strings.TrimSpace(string(data)); actual != want {
+		return fmt.Errorf("local Go compiler is %s; HEAD .go-version requires %s", actual, want)
 	}
 	return nil
 }

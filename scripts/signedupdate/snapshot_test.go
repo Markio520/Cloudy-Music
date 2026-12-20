@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func TestReleaseSnapshot(t *testing.T) {
 	git("init", "-q", "--template=")
 	write("go.mod", "module example.invalid/snapshot\n\ngo 1.27\n")
 	write("go.sum", "")
+	write(".go-version", strings.TrimPrefix(runtime.Version(), "go")+"\n")
 	write("LICENSE", "fixture license")
 	write("docs/windows-server.txt", "committed server")
 	write("scripts/signedupdate/resources.txt", runtimeResources)
@@ -74,6 +76,7 @@ func TestReleaseSnapshot(t *testing.T) {
 	write("internal/app/source.go", "dirty")
 	write("resources/icon.png", "dirty")
 	write("go.mod", "dirty")
+	write(".go-version", "0.0.0")
 	write("LICENSE", "dirty")
 	write("resources/licenses/credits.md", "dirty")
 	write("docs/windows-server.txt", "dirty")
@@ -98,6 +101,19 @@ func TestReleaseSnapshot(t *testing.T) {
 	check("cmd/cloudyd/main.go", "package main\nfunc main(){}\n")
 	check("mygo.json", `{"version":"1.0.0"}`)
 	check("resources/icon.png", "icon.png")
+	check(".go-version", strings.TrimPrefix(runtime.Version(), "go")+"\n")
+	if err := checkReleaseVersion("1.0.0"); err == nil {
+		t.Fatal("invalid local version accepted")
+	}
+	write("mygo.json", `{"version":"1.0.1"}`)
+	if err := checkReleaseVersion("1.0.0"); err == nil || !strings.Contains(err.Error(), "version mismatch") {
+		t.Fatalf("uncommitted version accepted: %v", err)
+	}
+	write("mygo.json", `{"version":"1.0.0","name":"uncommitted"}`)
+	if err := checkReleaseVersion("1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	check("mygo.json", `{"version":"1.0.0"}`)
 	for _, name := range []string{"internal/app/extra.go", "cmd/cloudyd-ctl/extra.go", "resources/private.db", "source.zip"} {
 		if _, err := os.Stat(filepath.Join(stage, name)); !os.IsNotExist(err) {
 			t.Errorf("unexpected staging entry %s", name)
@@ -114,6 +130,11 @@ func TestReleaseSnapshot(t *testing.T) {
 	}
 	if err := serverbundle.Verify(server); err != nil {
 		t.Fatal(err)
+	}
+	git("add", ".go-version")
+	git("commit", "-qm", "incompatible toolchain")
+	if err := stageReleaseSource(repo, t.TempDir()); err == nil || !strings.Contains(err.Error(), "requires go0.0.0") {
+		t.Fatalf("wrong Go version accepted: %v", err)
 	}
 	write("scripts/signedupdate/resources.txt", runtimeResources+"\nprivate.db\n")
 	git("add", "scripts/signedupdate/resources.txt")

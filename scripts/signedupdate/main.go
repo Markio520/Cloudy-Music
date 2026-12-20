@@ -64,6 +64,25 @@ func validFeed(s string) bool {
 	return e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(s, "?#\\ \t\r\n")
 }
 
+// Compare only to detect an uncommitted version bump. No checkout field
+// is used to populate the staged configuration.
+func checkReleaseVersion(committed string) error {
+	data, err := os.ReadFile("mygo.json")
+	if err != nil {
+		return err
+	}
+	var local struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &local); err != nil {
+		return fmt.Errorf("read checkout mygo.json version: %w", err)
+	}
+	if strings.TrimSpace(committed) == "" || local.Version != committed {
+		return fmt.Errorf("mygo.json version mismatch: checkout %q, HEAD %q; commit the intended version before signing", local.Version, committed)
+	}
+	return nil
+}
+
 func build(ch channel, pub, key, out, version string, probe []byte) error {
 	return buildRelease(ch, pub, key, out, version, probe, true)
 }
@@ -100,7 +119,12 @@ func buildRelease(ch channel, pub, key, out, version string, probe []byte, inclu
 	if err = json.Unmarshal(data, &cfg); err != nil {
 		return err
 	}
-	if version != "" {
+	if probe == nil {
+		committed, _ := cfg["version"].(string)
+		if err := checkReleaseVersion(committed); err != nil {
+			return err
+		}
+	} else if version != "" {
 		cfg["version"] = version
 	}
 	cfg["updates"] = updates
