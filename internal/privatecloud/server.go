@@ -56,13 +56,12 @@ type Server struct {
 	dir            string
 	backupKeep     int
 
-	syncSem     chan struct{}
-	pkgSem      chan struct{}
-	backupMu    sync.Mutex
-	dbRW        sync.RWMutex
-	pkgMu       sync.Mutex
-	pkgCache    map[string]pkgMeta
-	bridgeCache map[string]bridgeMeta
+	syncSem  chan struct{}
+	pkgSem   chan struct{}
+	backupMu sync.Mutex
+	dbRW     sync.RWMutex
+	pkgMu    sync.Mutex
+	pkgCache map[string]pkgMeta
 
 	stopOnce     sync.Once
 	stopCh       chan struct{}
@@ -153,17 +152,16 @@ func StartWithOptions(opts Options) (*Server, error) {
 		opts.MaxPackageWorkers = 1
 	}
 	s := &Server{
-		dirLock:     lock,
-		Base:        base,
-		dir:         opts.Dir,
-		db:          db,
-		backupKeep:  opts.BackupKeep,
-		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
-		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
-		pkgCache:    make(map[string]pkgMeta),
-		bridgeCache: make(map[string]bridgeMeta),
-		stopCh:      make(chan struct{}),
-		shutdownCh:  make(chan struct{}),
+		dirLock:    lock,
+		Base:       base,
+		dir:        opts.Dir,
+		db:         db,
+		backupKeep: opts.BackupKeep,
+		syncSem:    make(chan struct{}, opts.MaxSyncWorkers),
+		pkgSem:     make(chan struct{}, opts.MaxPackageWorkers),
+		pkgCache:   make(map[string]pkgMeta),
+		stopCh:     make(chan struct{}),
+		shutdownCh: make(chan struct{}),
 	}
 	if opts.EnableLogs {
 		if l, err := newRotatingLogger(opts.Dir, opts.LogMaxBytes, opts.LogKeep); err == nil {

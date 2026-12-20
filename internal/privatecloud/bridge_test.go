@@ -117,15 +117,36 @@ func TestBridgeDistributionEndpoints(t *testing.T) {
 	// A tampered executable no longer matches the manifest: neither listed nor served.
 	tampered := append([]byte(nil), bin...)
 	tampered[len(tampered)-1] ^= 0xff
-	if err := os.WriteFile(filepath.Join(srv.BridgeDir(), p.SHA256+".exe"), tampered, 0600); err != nil {
+	path := filepath.Join(srv.BridgeDir(), p.SHA256+".exe")
+	orig, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	srv.invalidateBridgeCache()
+	if err := os.WriteFile(path, tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, orig.ModTime(), orig.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	// Administrators can replace files outside this process. Do not help the
+	// server by invalidating its cache before exercising the public endpoint.
 	if items, err := dev.BridgeManifests(t.Context()); err != nil || len(items) != 0 {
 		t.Fatalf("tampered binary still listed: %v %d", err, len(items))
 	}
 	if _, err := dev.BridgeBinary(t.Context(), p.SHA256); err == nil {
 		t.Fatal("tampered binary still served")
+	}
+	if err := os.WriteFile(path, bin, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := dev.BridgeManifests(t.Context()); err != nil || len(restored) != 1 {
+		t.Fatalf("repaired binary remained hidden: %v %d", err, len(restored))
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dev.BridgeBinary(t.Context(), p.SHA256); err == nil {
+		t.Fatal("deleted binary still available")
 	}
 
 	// A manifest signed by an unknown key is served as bytes but the client's

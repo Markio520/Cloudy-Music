@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,39 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
 )
+
+func TestConcurrentPublication(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "same.cloudybridge")
+	data := bytes.Repeat([]byte("fixture"), 20000)
+	const writers = 8
+	start := make(chan struct{})
+	results := make(chan error, writers)
+	for range writers {
+		go func() {
+			<-start
+			results <- publish(path, data)
+		}()
+	}
+	close(start)
+	for range writers {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if err := publish(path, []byte("different")); err == nil {
+		t.Fatal("accepted conflicting publication")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("published file not intact")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatal("unexpected staging residue")
+	}
+	if err := publish(dir, data); err == nil {
+		t.Fatal("accepted a directory as a published file")
+	}
+}
 
 func TestBridgePackLifecycle(t *testing.T) {
 	dir := t.TempDir()
@@ -69,6 +103,29 @@ func TestBridgePackLifecycle(t *testing.T) {
 	// Staging again with the same files is idempotent.
 	if err := run([]string{"stage", signed, binPath, stageDir}); err != nil {
 		t.Fatalf("idempotent stage failed: %v", err)
+	}
+	for _, name := range []string{m.SHA256 + ".exe", manifestName(m)} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(stageDir, name)
+			save, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad := append([]byte(nil), save...)
+			bad[len(bad)-1] ^= 1
+			if err = os.WriteFile(path, bad, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = stage(signed, binPath, stageDir); err == nil {
+				t.Error("staging reported success despite conflicting destination")
+			}
+			if got, err := os.ReadFile(path); err != nil || sha256Hex(got) != sha256Hex(bad) {
+				t.Fatal("staging silently replaced an existing file")
+			}
+			if err = os.WriteFile(path, save, 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	// A different binary is refused and nothing is written for it.
 	wrong := filepath.Join(dir, "wrong.exe")

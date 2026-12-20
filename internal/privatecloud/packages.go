@@ -66,7 +66,6 @@ func packageInfoOf(p sourcepack.Preview, size int64, sha string) PackageInfo {
 func (s *Server) invalidatePkgCache() {
 	s.pkgMu.Lock()
 	clear(s.pkgCache)
-	clear(s.bridgeCache)
 	s.pkgMu.Unlock()
 }
 

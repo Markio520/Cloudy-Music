@@ -17,110 +17,45 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
 )
 
-// bridgeMeta caches the validity of one signed bridge manifest and the
-// binary it describes. Only small metadata is kept in memory.
-type bridgeMeta struct {
-	size       int64
-	modTime    int64
-	valid      bool
-	manifest   []byte
-	binarySHA  string
-	binarySize int64
-}
-
 // BridgeDir is where administrators place signed bridge manifests
 // (*.cloudybridge) and their executables (<sha256>.exe). It is a local
 // filesystem operation, like packages; authorized devices only read it.
 func (s *Server) BridgeDir() string { return filepath.Join(s.dir, "bridge") }
 
-func (s *Server) invalidateBridgeCache() {
-	s.pkgMu.Lock()
-	clear(s.bridgeCache)
-	s.pkgMu.Unlock()
+// Reject non-regular entries and verify the opened file is the one we
+// inspected. Both manifest and binary paths stay inside the bridge root.
+func openBridgeFile(root *os.Root, name string, max int64) *os.File {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > max {
+		return nil
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil
+	}
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		f.Close()
+		return nil
+	}
+	return f
 }
 
-// listBridgeManifests returns canonical signed manifests for every valid
-// *.cloudybridge file whose described executable is present and matches the
-// manifest's size and SHA-256.
-func (s *Server) listBridgeManifests() ([][]byte, error) {
-	dir := s.BridgeDir()
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	entries, err := fs.ReadDir(root.FS(), ".")
-	if err != nil {
-		return nil, err
-	}
-	out := [][]byte{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".cloudybridge") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil || info.Size() > bridgecomponent.MaxManifest {
-			continue
-		}
-		sz, mt := info.Size(), info.ModTime().UnixNano()
-		s.pkgMu.Lock()
-		cached, hit := s.bridgeCache[name]
-		s.pkgMu.Unlock()
-		if hit && cached.size == sz && cached.modTime == mt {
-			if cached.valid {
-				out = append(out, cached.manifest)
-			}
-			continue
-		}
-		file, err := root.Open(name)
-		if err != nil {
-			continue
-		}
-		raw, err := io.ReadAll(io.LimitReader(file, bridgecomponent.MaxManifest+1))
-		_ = file.Close()
-		meta := bridgeMeta{size: sz, modTime: mt}
-		if err == nil && len(raw) <= bridgecomponent.MaxManifest {
-			if p, pErr := bridgecomponent.Parse(raw); pErr == nil && s.bridgeBinaryMatches(root, p.SHA256, p.Size) {
-				meta.valid = true
-				meta.manifest = p.Raw()
-				meta.binarySHA, meta.binarySize = p.SHA256, p.Size
-			}
-		}
-		s.pkgMu.Lock()
-		s.bridgeCache[name] = meta
-		s.pkgMu.Unlock()
-		if meta.valid {
-			out = append(out, meta.manifest)
-		}
-	}
-	return out, nil
-}
-
-// bridgeBinaryMatches checks that <sha>.exe exists, has the manifest's size
-// and hashes to the manifest's SHA-256. It is only called when a manifest is
-// first seen or changed, so the hash cost is not paid per request.
-func (s *Server) bridgeBinaryMatches(root *os.Root, sha string, size int64) bool {
-	if len(sha) != 64 || size < bridgecomponent.MinBinary || size > bridgecomponent.MaxBinary {
-		return false
-	}
-	f, err := root.Open(sha + ".exe")
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
-		return false
+// Local administrators can repair or replace a binary independently of
+// its manifest. Verify the current bytes, then serve from this same handle.
+func verifiedBridgeFile(root *os.Root, p bridgecomponent.Preview) *os.File {
+	f := openBridgeFile(root, p.SHA256+".exe", p.Size)
+	if f == nil {
+		return nil
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, size+1)); err != nil {
-		return false
+	n, err := io.Copy(h, io.LimitReader(f, p.Size+1))
+	if err == nil && n == p.Size && hex.EncodeToString(h.Sum(nil)) == p.SHA256 {
+		if _, err := f.Seek(0, io.SeekStart); err == nil {
+			return f
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)) == sha
+	f.Close()
+	return nil
 }
 
 // bridge serves the trusted component distribution endpoint:
@@ -141,62 +76,79 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 		w.WriteHeader(400)
 		return
 	}
-	if query.SHA256 == "" {
-		manifests, err := s.listBridgeManifests()
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		items := make([]string, 0, len(manifests))
-		for _, raw := range manifests {
-			items = append(items, base64.StdEncoding.EncodeToString(raw))
-		}
-		_ = json.NewEncoder(w).Encode(struct{ Items []string }{items})
-		return
-	}
-	if len(query.SHA256) != 64 || strings.Trim(query.SHA256, "0123456789abcdef") != "" {
+	if query.SHA256 != "" && (len(query.SHA256) != 64 || strings.Trim(query.SHA256, "0123456789abcdef") != "") {
 		w.WriteHeader(400)
 		return
 	}
-	manifests, err := s.listBridgeManifests()
-	if err != nil {
+	dir := s.BridgeDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		w.WriteHeader(500)
 		return
 	}
-	known := false
-	for _, raw := range manifests {
-		if p, pErr := bridgecomponent.Parse(raw); pErr == nil && p.SHA256 == query.SHA256 {
-			known = true
-			break
-		}
-	}
-	if !known {
-		w.WriteHeader(404)
-		return
-	}
-	root, err := os.OpenRoot(s.BridgeDir())
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		w.WriteHeader(500)
 		return
 	}
 	defer root.Close()
-	file, err := root.Open(query.SHA256 + ".exe")
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	items := []string{}
+	// Deduplicate the binary verification only within this request.
+	verified := make(map[string]int64)
+	for _, entry := range entries {
+		if r.Context().Err() != nil {
+			return
+		}
+		if !strings.HasSuffix(entry.Name(), ".cloudybridge") {
+			continue
+		}
+		f := openBridgeFile(root, entry.Name(), bridgecomponent.MaxManifest)
+		if f == nil {
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, bridgecomponent.MaxManifest+1))
+		f.Close()
+		if err != nil {
+			continue
+		}
+		p, err := bridgecomponent.Parse(raw)
+		if err != nil || query.SHA256 != "" && p.SHA256 != query.SHA256 {
+			continue
+		}
+		if verified[p.SHA256] != p.Size {
+			file := verifiedBridgeFile(root, p)
+			if file == nil {
+				continue
+			}
+			if query.SHA256 != "" {
+				defer file.Close()
+				writeBridgeBinary(w, file, p.Size)
+				return
+			}
+			file.Close()
+			verified[p.SHA256] = p.Size
+		}
+		items = append(items, base64.StdEncoding.EncodeToString(p.Raw()))
+	}
+	if query.SHA256 != "" {
 		w.WriteHeader(404)
 		return
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > bridgecomponent.MaxBinary {
-		w.WriteHeader(404)
-		return
-	}
-	// Stream the base64 JSON string so the executable never sits fully in
-	// server heap; working set stays well under the server memory budget.
+	_ = json.NewEncoder(w).Encode(struct{ Items []string }{items})
+}
+
+func writeBridgeBinary(w http.ResponseWriter, file *os.File, size int64) {
+	// Never complete a JSON string for a short or failed read.
 	_, _ = w.Write([]byte{'"'})
 	enc := base64.NewEncoder(base64.StdEncoding, w)
 	var buf [32 << 10]byte
-	_, _ = io.CopyBuffer(enc, io.LimitReader(file, bridgecomponent.MaxBinary), buf[:])
-	_ = enc.Close()
+	n, err := io.CopyBuffer(enc, io.LimitReader(file, size), buf[:])
+	if err != nil || n != size || enc.Close() != nil {
+		return
+	}
 	_, _ = w.Write([]byte("\"\n"))
 }

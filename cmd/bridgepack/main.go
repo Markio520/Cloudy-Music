@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -55,6 +56,69 @@ func manifestName(m bridgecomponent.Manifest) string {
 	return fmt.Sprintf("%s-%s-%s-%s.cloudybridge", m.Component, m.Version, m.OS, m.Arch)
 }
 
+// Staging is repeatable only for byte-identical, regular files. In
+// particular, a version collision must not silently keep another signer.
+func staged(path string, want []byte) (bool, error) {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	conflict := fmt.Errorf("目标 %s 已存在且内容不符或不是普通文件，请核对原文件后重试", filepath.Base(path))
+	if !fi.Mode().IsRegular() || fi.Size() != int64(len(want)) {
+		return false, conflict
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(fi, opened) {
+		return false, conflict
+	}
+	var buf [32 << 10]byte
+	for len(want) != 0 {
+		chunk := buf[:min(len(buf), len(want))]
+		if _, err := io.ReadFull(f, chunk); err != nil || !bytes.Equal(chunk, want[:len(chunk)]) {
+			return false, conflict
+		}
+		want = want[len(chunk):]
+	}
+	if n, err := f.Read(buf[:1]); n != 0 || err != io.EOF {
+		return false, conflict
+	}
+	return true, nil
+}
+
+func publish(path string, data []byte) error {
+	if ok, err := staged(path, data); ok || err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".bridge-stage-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if err := publishNew(tmp.Name(), path); err != nil {
+		// Another process may have won the same publication.
+		ok, check := staged(path, data)
+		if ok || check != nil {
+			return check
+		}
+		return err
+	}
+	return nil
+}
+
 func stage(manifestPath, binaryPath, dir string) error {
 	raw, err := read(manifestPath, bridgecomponent.MaxManifest)
 	if err != nil {
@@ -77,10 +141,15 @@ func stage(manifestPath, binaryPath, dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if err := create(filepath.Join(dir, p.SHA256+".exe"), bin); err != nil && !os.IsExist(err) {
+	manifest := filepath.Join(dir, manifestName(p.Manifest))
+	data := p.Raw()
+	if _, err := staged(manifest, data); err != nil {
 		return err
 	}
-	if err := create(filepath.Join(dir, manifestName(p.Manifest)), p.Raw()); err != nil && !os.IsExist(err) {
+	if err := publish(filepath.Join(dir, p.SHA256+".exe"), bin); err != nil {
+		return err
+	}
+	if err := publish(manifest, data); err != nil {
 		return err
 	}
 	fmt.Printf("staged %s %s/%s %s\n", p.Component, p.OS, p.Arch, p.Version)
