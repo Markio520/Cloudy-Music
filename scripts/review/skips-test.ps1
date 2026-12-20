@@ -7,9 +7,11 @@ $suite = @(
     'RUN go run ./scripts/testshard -n 1 -j 1'
     'results shard=1 pass=4 skip=1 fail=0'
     'skipped shard=1 TestExample'
+    'ok shard 1 of 1 5 tests 1s'
     "FINISHED Full | $('a' * 40) | inspect"
 )
 $ok = 'ok  github.com/Markio520/Cloudy-Music/internal/app  1.0s'
+$start = '=== RUN   TestExample'
 $pass = '--- PASS: TestExample (0.01s)'
 function Test-SkipReport($Name, $Summary, $Lines, [switch]$Valid) {
     $output = Join-Path $dir "$Name.csv"
@@ -30,13 +32,16 @@ function Test-SkipReport($Name, $Summary, $Lines, [switch]$Valid) {
 }
 try {
     Test-SkipReport valid $suite @('=== RUN   TestExample', $pass, $ok) -Valid
-    Test-SkipReport anotherPackage $suite @($ok, $pass, 'ok  example.com/another  1s')
-    Test-SkipReport unfinished $suite @($pass)
-    Test-SkipReport interrupted $suite @($pass, $ok, '=== RUN   TestOther')
-    Test-SkipReport failed $suite @($pass, $ok, 'FAIL')
-    Test-SkipReport skipped $suite @('--- SKIP: TestExample (0.00s)', $ok)
-    Test-SkipReport partial $suite[0..2] @($pass, $ok)
-    Test-SkipReport duplicate ($suite + $suite) @($pass, $ok)
+    Test-SkipReport anotherPackage $suite @($ok, $start, $pass, 'ok  example.com/another  1s')
+    Test-SkipReport unfinished $suite @($start, $pass)
+    Test-SkipReport interrupted $suite @($start, $pass, $ok, '=== RUN   TestOther')
+    Test-SkipReport noRun $suite @($pass, $ok)
+    Test-SkipReport exitCode $suite @($start, $pass, $ok, 'EXIT 1')
+    Test-SkipReport wrongTotal ($suite -replace '5 tests','6 tests') @($start, $pass, $ok)
+    Test-SkipReport failed $suite @($start, $pass, $ok, 'FAIL')
+    Test-SkipReport skipped $suite @($start, '--- SKIP: TestExample (0.00s)', $ok)
+    Test-SkipReport partial $suite[0..2] @($start, $pass, $ok)
+    Test-SkipReport duplicate ($suite + $suite) @($start, $pass, $ok)
 } finally {
     # Only files created by this invocation live here. Never recurse.
     Get-ChildItem -LiteralPath $dir.FullName -File | Remove-Item
