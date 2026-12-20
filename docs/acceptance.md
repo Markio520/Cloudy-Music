@@ -1,5 +1,26 @@
 # Windows 隔离验收
 
+## 复验本机 Windows 候选包
+
+以下命令只用于自己从可信源码构建的候选。请从主仓库根目录执行，传入本机 7-Zip 命令行工具的实际路径。建议使用独立的 PowerShell 进程。验收前请先等待候选构建和摘要生成结束。
+
+```powershell
+$sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+pwsh -NoProfile -File scripts/acceptance/candidate.ps1 -SevenZip $sevenZip -InventoryOnly
+pwsh -NoProfile -File scripts/acceptance/experience.ps1 -SevenZip $sevenZip -Continuous
+```
+
+第一条验收命令只核对清单、压缩包和安装包解出的内容，不执行安装器。第二条先做同样校验，再开启使用临时配置的隐藏静音播放器和临时回环服务。各测试分别核对实际 PASS 行，跳过不算通过。输出写入候选目录下 Tests/experience-随机编号，包括本次程序摘要、日志及窗口截图。可另传 `-Candidate` 指定其他候选目录。
+
+- 首次导入测试用本地回环 HTTP 夹具，检查权限预览、确认前后的请求、手动开关、输入搜索词、点击歌曲、播放状态与自然结束事件。
+- 大曲库测试用 5,000 个临时 FLAC 路径，要求所在文件系统支持硬链接。重启、改名、模拟断盘和再次接入后还会连续验证两次自动刷新。
+- 网关只使用临时证书和回环转发，不改系统证书或公网服务。
+- 播放器的切换、搜索和内存单独计量。可选的 `-Continuous` 增加约五分半钟，验证 32 条不同的静音 WAV 顺序自然结束。
+
+完整服务端生命周期和资源验证使用不带 `-InventoryOnly` 的 candidate.ps1。它会写入 Performance/server.json，复验时要保留每轮原始文件。需要重新运行时使用独立的候选副本。完整安装、覆盖、卸载和真实用户操作另在安全的独立系统验收。
+
+## 早期 MCP 验收记录
+
 > 本文保留当时的测试范围和结果。后续部署、适配进展和未验收项见[进度台账](progress.md)。
 
 在客户端仓库根目录打开 PowerShell。需要已下载本项目和 cloudy-dev 模块依赖的 Go、Node.js，以及包含旧版 cloudy-dev 0.3.0 源码的本地 mcp 目录。路径按本机位置填写。

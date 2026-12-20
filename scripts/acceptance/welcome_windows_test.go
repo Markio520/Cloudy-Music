@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,7 +159,25 @@ func TestPackagedWelcomeImport(t *testing.T) {
 			if st == nil || len(st.SearchResults) != 1 || st.SearchResults[0].ID != id || st.SearchResults[0].Name != "合成晨曲" {
 				t.Fatal("search identity did not match playback")
 			}
+			// Explicitly disable and restart. A fresh automation search must wait
+			// for configuration, then fail without contacting the previous endpoint.
+			a.call("open_sources", nil)
+			time.Sleep(500 * time.Millisecond)
+			click("音源开关 1. Cloudy Lab")
+			saved(false)
 			a.quit()
+			previous := requests.Load()
+			again := bootPackagedApp(t, exe, profile)
+			h := again.call("hello", nil)
+			if h.App == nil || !h.App.Isolated || h.App.PID != again.cmd.Process.Pid || h.State == nil || h.State.Volume != 0 {
+				t.Fatal("restart not isolated")
+			}
+			refused := again.callRaw("search", map[string]any{"query": "合成晨曲"})
+			if !strings.Contains(refused.Error, "no enabled sources") || requests.Load() != previous {
+				t.Fatalf("disabled source used after restart, error=%q", refused.Error)
+			}
+			again.quit()
+			t.Log("restart retained disabled source, no requests sent")
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
