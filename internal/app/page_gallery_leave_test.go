@@ -195,18 +195,12 @@ func TestPageGalleryDeleteFrames(t *testing.T) {
 		tmp := t.TempDir()
 		var items []pageImageItem
 		for _, name := range []string{"backdrops.jpg", "cover-colors.jpg", "settings.jpg", "backdrops.jpg"} {
-			src, _ := filepath.Abs(filepath.Join("..", "..", "docs", "media", name))
-			b, _ := os.ReadFile(src)
-			p := filepath.Join(tmp, fmt.Sprintf("%s-%d.jpg", pageImageName, len(items)))
-			os.WriteFile(p, b, 0o644)
+			p := galleryFixture(t, tmp, fmt.Sprintf("%s-%d.jpg", pageImageName, len(items)), len(items)%3)
 			items = append(items, pageImageItem{Path: p, Label: name})
 		}
 		a.settings.PageImages = items
 		a.settings.PageImage, a.settings.PageImageLabel = items[1].Path, items[1].Label
-		a.pageGallery.thumbs = map[string]*pageThumb{}
-		for _, it := range items {
-			a.pageGallery.thumbs[it.Path] = readPageThumb(it.Path)
-		}
+		seedGalleryThumbs(t, a, items)
 		a.pageGallery.open = true
 		tt := ui.NewTester(func(c *ui.Context) {
 			a.pal = paletteFor(c.Theme())

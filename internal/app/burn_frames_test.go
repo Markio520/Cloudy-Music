@@ -20,7 +20,7 @@ func TestBurnCardFrames(t *testing.T) {
 		t.Skip("NM_BURN not set")
 	}
 	os.MkdirAll(dir, 0o755)
-	src, _ := filepath.Abs(filepath.Join("..", "..", "docs", "media", "cover-colors.jpg"))
+	src := galleryFixture(t, t.TempDir(), "cover-colors.jpg", 1)
 	thumb := readPageThumb(src)
 	var ms []int
 	for _, f := range strings.Split(os.Getenv("NM_BURN_AT"), ",") {

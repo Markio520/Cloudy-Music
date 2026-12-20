@@ -3,6 +3,7 @@ package app
 import (
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -209,7 +210,7 @@ func TestPageImageFrames(t *testing.T) {
 		t.Skip("NM_FRAMES not set")
 	}
 	os.MkdirAll(dir, 0o755)
-	pic, _ := filepath.Abs(filepath.Join("..", "..", "docs", "media", "backdrops.jpg"))
+	pic := galleryFixture(t, t.TempDir(), "backdrops.jpg", 0)
 	for _, dark := range []bool{false, true} {
 		theme := "light"
 		if dark {
@@ -294,7 +295,7 @@ func TestPageGalleryFrames(t *testing.T) {
 	os.MkdirAll(dir, 0o755)
 	var items []pageImageItem
 	for _, name := range []string{"backdrops.jpg", "cover-colors.jpg", "settings.jpg"} {
-		p, _ := filepath.Abs(filepath.Join("..", "..", "docs", "media", name))
+		p := galleryFixture(t, t.TempDir(), name, len(items))
 		items = append(items, pageImageItem{Path: p, Label: name})
 	}
 	for _, dark := range []bool{false, true} {
@@ -303,10 +304,7 @@ func TestPageGalleryFrames(t *testing.T) {
 		a.settingsView.tab = settingsAppearance
 		a.settings.PageImages = items
 		a.settings.PageImage, a.settings.PageImageLabel = items[1].Path, items[1].Label
-		a.pageGallery.thumbs = map[string]*pageThumb{}
-		for _, it := range items {
-			a.pageGallery.thumbs[it.Path] = readPageThumb(it.Path)
-		}
+		seedGalleryThumbs(t, a, items)
 		a.pageGallery.open = true
 		tt := ui.NewTester(func(c *ui.Context) {
 			a.pal = paletteFor(c.Theme())
@@ -363,5 +361,44 @@ func TestPageGalleryRowToggles(t *testing.T) {
 	click()
 	if !a.pageGallery.open {
 		t.Error("a later click did not open it")
+	}
+}
+
+// Keep sharp and blurred previews distinguishable without external artwork.
+func galleryFixture(t *testing.T, dir, name string, variant int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+	for y := range 360 {
+		for x := range 640 {
+			img.SetRGBA(x, y, color.RGBA{uint8(x/3 + variant*80), uint8(y/2 + variant*40), uint8(80 + 120*((x/48+y/48)%2)), 255})
+		}
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = jpeg.Encode(f, img, nil)
+	if e := f.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func seedGalleryThumbs(t *testing.T, a *app, items []pageImageItem) {
+	t.Helper()
+	g := &a.pageGallery
+	g.thumbs = make(map[string]*pageThumb)
+	g.thumbSeen = make(map[string]time.Time)
+	g.thumbBusy = make(map[string]bool)
+	for _, it := range items {
+		thumb := readPageThumb(it.Path)
+		if thumb == nil || thumb.failed {
+			t.Fatal("failed to decode gallery fixture")
+		}
+		g.thumbs[it.Path] = thumb
 	}
 }
