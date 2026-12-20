@@ -1,5 +1,19 @@
 # scripts/review 独立验收入口
 
+## 核对 Windows 分片跳过的测试
+
+同一候选的 Full 日志和专项复测日志放在同一个 Tests 目录中。先核实提交和运行环境一致。辅助脚本只核对测试名、分片、包名和日志行号，不校验构建身份。使用完整的 `go test -v` 日志，失败后保留原件并单独提供复测日志。
+
+```powershell
+./scripts/review/skips-test.ps1
+$tests = 'build/windows-candidate/RC11/Tests'
+$logs = 'candidate-final','playlist-auth','render0','render1','render2','walk' |
+    ForEach-Object { "$tests/$_.log" }
+./scripts/review/skips.ps1 -Full "$tests/Full.log" -Rerun $logs -Output "$tests/recheck.csv"
+```
+
+若 Windows 跳过项缺少对应的 internal/app 通过记录，或日志含失败、分片统计不一致，命令返回错误。输出不会覆盖已有文件。两项仅适用于 macOS 的交互保留单独状态。
+
 从任意目录、任意完整克隆路径调用（路径可以包含空格）：
 
 ```powershell
