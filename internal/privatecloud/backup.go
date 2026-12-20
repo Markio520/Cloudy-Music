@@ -32,7 +32,7 @@ type BackupInfo struct {
 // VerifyBackup opens a snapshot read-only, runs SQLite integrity_check, and
 // reads library identity and revision metadata without mutating the file.
 func VerifyBackup(path string) (BackupInfo, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return BackupInfo{}, err
 	}
@@ -78,7 +78,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	case 0:
 		// Earlier single-user databases may lack extension tables, but any
 		// that do exist must be readable before migration is attempted.
-		if err := verifyTables(db, "main", []backupTable{
+		if err := verifyTables(db, "main", false, []backupTable{
 			{"devices", "hash", false},
 			{"changes", "seq,id,data", false},
 			{"invite", "hash,expires", true},
@@ -122,9 +122,11 @@ func VerifyBackup(path string) (BackupInfo, error) {
 // file may still be missing a table or a revision required by the protocol.
 // Optional tables introduced after user_version 2 are initialized on start.
 func verifySpaceSchema(db *sql.DB, schema string) error {
-	if err := verifyTables(db, schema, []backupTable{
+	if err := verifyTables(db, schema, true, []backupTable{
 		{"invite", "hash,expires,owner,code", false},
 		{"changes", "owner,id,seq,data", false},
+		{"playlist_orders", "owner,list,version,updated_at,data", false},
+		{"extras", "owner,kind,version,updated_at,device_hash,data", false},
 		{"order_ops", "owner,id,version", false},
 		{"users", "id,name,library,disabled", false},
 		{"profiles", "owner,data", true},
@@ -157,7 +159,7 @@ type backupTable struct {
 	optional      bool
 }
 
-func verifyTables(db *sql.DB, schema string, tables []backupTable) error {
+func verifyTables(db *sql.DB, schema string, multiUser bool, tables []backupTable) error {
 	for _, table := range tables {
 		if table.optional {
 			var present bool
@@ -173,6 +175,9 @@ func verifyTables(db *sql.DB, schema string, tables []backupTable) error {
 			return fmt.Errorf("服务器备份缺少必要字段: %w", e)
 		}
 		if e = rows.Close(); e != nil {
+			return e
+		}
+		if e = verifyBackupPayloads(db, schema, table.name, multiUser); e != nil {
 			return e
 		}
 	}
@@ -430,6 +435,13 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 	if live != nil {
 		if !live.Mode().IsRegular() {
 			return info, errors.New("当前库不是普通文件，无法安全恢复")
+		}
+		source, e := os.Lstat(backupPath)
+		if e != nil {
+			return info, e
+		}
+		if !source.Mode().IsRegular() || os.SameFile(source, live) {
+			return info, errors.New("请使用独立的备份文件，不能从当前数据库或其链接恢复")
 		}
 		cur, curErr := VerifyBackup(livePath)
 		if curErr != nil {
