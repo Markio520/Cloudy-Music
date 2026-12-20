@@ -260,10 +260,8 @@ func inspectLocalBackup(path string) (localBackupInfo, error) {
 	if err != nil {
 		return localBackupInfo{}, err
 	}
-	for table, cols := range map[string][]string{
-		"playlists": {"id", "name"},
-		"entries":   {"seq", "playlist", "track_key", "track"},
-	} {
+	for _, layout := range restorePlaylistLayout(ver) {
+		table, cols := layout.name, strings.Split(layout.columns, ",")
 		ok, err := sqliteTableExists(db, "main", table)
 		if err != nil {
 			return localBackupInfo{}, err
@@ -542,12 +540,6 @@ func applyStagedBackupToDB(db *sql.DB, stagedPath string, version int) error {
 	if _, err := conn.ExecContext(context.Background(), "PRAGMA busy_timeout=5000"); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(context.Background(), librarySchema); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
-		return err
-	}
 	if _, err := conn.ExecContext(context.Background(), "PRAGMA foreign_keys=OFF"); err != nil {
 		return err
 	}
@@ -562,69 +554,166 @@ func applyStagedBackupToDB(db *sql.DB, stagedPath string, version int) error {
 		_, _ = conn.ExecContext(context.Background(), "DETACH DATABASE restore_src")
 	}()
 
-	hasCloud := false
-	var tname string
-	if err := conn.QueryRowContext(context.Background(), "SELECT name FROM restore_src.sqlite_master WHERE type='table' AND name='cloud_state'").Scan(&tname); err == nil {
-		hasCloud = true
-	}
-	hasConflicts := false
-	if err := conn.QueryRowContext(context.Background(), "SELECT name FROM restore_src.sqlite_master WHERE type='table' AND name='conflict_copies'").Scan(&tname); err == nil {
-		hasConflicts = true
-	}
-
-	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
-
-	for _, stmt := range []string{
-		"DELETE FROM main.entries",
-		"DELETE FROM main.playlists",
-		"DELETE FROM main.cloud_state",
-		"DELETE FROM main.conflict_copies",
-		"INSERT INTO main.playlists(id,name) SELECT id,name FROM restore_src.playlists",
-		"INSERT INTO main.entries(seq,playlist,track_key,track) SELECT seq,playlist,track_key,track FROM restore_src.entries",
-		"INSERT OR IGNORE INTO main.playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放')",
-	} {
-		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
-			return err
-		}
-	}
-	if hasCloud {
-		if _, err := conn.ExecContext(context.Background(), "INSERT INTO main.cloud_state(id,data) SELECT id,data FROM restore_src.cloud_state"); err != nil {
-			return err
-		}
-	}
-	if hasConflicts {
-		if _, err := conn.ExecContext(context.Background(), "INSERT INTO main.conflict_copies(id,list_id,name,created_at,reason,tracks) SELECT id,list_id,name,created_at,reason,tracks FROM restore_src.conflict_copies"); err != nil {
-			return err
-		}
-	}
-	if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA main.user_version = %d", version)); err != nil {
-		return err
-	}
-	rows, err := conn.QueryContext(context.Background(), "PRAGMA main.foreign_key_check")
+	tx, err := conn.BeginTx(context.Background(), nil)
 	if err != nil {
 		return err
 	}
-	hasFKViolation := rows.Next()
-	fkErr := rows.Err()
-	rows.Close()
-	if fkErr != nil {
-		return fkErr
-	}
-	if hasFKViolation {
-		return errors.New("恢复后的曲库存在外键冲突，已回滚")
-	}
-	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(librarySchema); err != nil {
 		return err
 	}
-	committed = true
+	if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return err
+	}
+	// Lock the destination before inspecting its current authorization.
+	// Never restore an unconfirmed switch from a snapshot.
+	if _, err = tx.Exec("DELETE FROM main.cloud_state WHERE id!=1"); err != nil {
+		return err
+	}
+	r, err := restoredScope(tx)
+	if err != nil {
+		return err
+	}
+	for _, table := range []string{"playlist_import_candidates", "playlist_import_entries", "playlist_import", "playlist_import_sync_state", "entries", "playlists", "cloud_state", "conflict_copies"} {
+		if _, err := tx.Exec("DELETE FROM main." + table); err != nil {
+			return err
+		}
+	}
+	if r != nil {
+		if err := saveReplica(tx, r); err != nil {
+			return err
+		}
+	}
+	if err := restorePlaylistTables(tx, version); err != nil {
+		return err
+	}
+	var hasConflicts bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM restore_src.sqlite_master WHERE type='table' AND name='conflict_copies')").Scan(&hasConflicts); err != nil {
+		return err
+	}
+	if hasConflicts {
+		if _, err := tx.Exec("INSERT INTO main.conflict_copies(id,list_id,name,created_at,reason,tracks) SELECT id,list_id,name,created_at,reason,tracks FROM restore_src.conflict_copies"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA main.user_version = %d", librarySchemaVersion)); err != nil {
+		return err
+	}
+	if err := sqliteForeignKeyCheck(tx, "main"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Both scopes must allow a category. Cursors and pending operations must
+// come from the same snapshot as their local playlist rows.
+func restoredScope(tx *sql.Tx) (*replica, error) {
+	read := func(query string) (*replica, error) {
+		var raw []byte
+		err := tx.QueryRow(query).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var r replica
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, err
+		}
+		if err := validateReplicaListMap(&r); err != nil {
+			return nil, err
+		}
+		if r.Lists["likes"] == nil || r.Revision < 0 || r.OrderRevision < 0 {
+			return nil, errors.New("同步状态不完整，恢复已中止")
+		}
+		return &r, nil
+	}
+	current, err := read("SELECT data FROM main.cloud_state WHERE id=1")
+	if err != nil {
+		return nil, err
+	}
+	var hasCloud bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM restore_src.sqlite_master WHERE type='table' AND name='cloud_state')").Scan(&hasCloud); err != nil {
+		return nil, err
+	}
+	var saved *replica
+	if hasCloud {
+		saved, err = read("SELECT data FROM restore_src.cloud_state WHERE id=1")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if current == nil && saved == nil {
+		return nil, nil
+	}
+	choice := scopeNeither
+	if saved == nil {
+		// Never automatically upload an unbound snapshot via the old device.
+		saved = &replica{State: replicaStateVersion, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Confirmed: true}}}
+	} else if current != nil && current.Library != "" && saved.Library != "" {
+		if current.Library != saved.Library {
+			return nil, errors.New("备份属于另一云端库，已拒绝直接覆盖")
+		}
+		a, b := current.scope(), saved.scope()
+		choice = selectedScope(a.allows(true) && b.allows(true), a.allows(false) && b.allows(false))
+	}
+	if err := saved.selectScope(&choice); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+// Both preview and restore must recognize the same snapshot layout.
+// v4 allowed duplicate imported tracks. v5 added manifest revisions and
+// a sync cursor. Never derive destination identifiers from the backup.
+type restoreTable struct{ name, columns string }
+
+func restorePlaylistLayout(version int) []restoreTable {
+	tables := []restoreTable{{"playlists", "id,name"}, {"entries", "seq,playlist,track_key,track"}}
+	if version < 4 {
+		return tables
+	}
+	tables[1].columns += ",imported"
+	manifest := "playlist,kind,platform,origin_id,imported_at"
+	if version >= 5 {
+		manifest += ",sync_rev,sync_hash"
+	}
+	tables = append(tables,
+		restoreTable{"playlist_import", manifest},
+		restoreTable{"playlist_import_entries", "playlist,pos,entry_seq,title,artists,album,duration_ms,source_id,source_key,status,locked,chosen_source_id,chosen_source_key,playable,manual"},
+		restoreTable{"playlist_import_candidates", "playlist,pos,idx,source_id,source_key,title,artists,album,duration_ms,playable,score"},
+	)
+	if version >= 5 {
+		tables = append(tables, restoreTable{"playlist_import_sync_state", "k,v"})
+	}
+	return tables
+}
+
+func restorePlaylistTables(tx *sql.Tx, version int) error {
+	if err := migratePlaylistImportSchema(tx); err != nil {
+		return err
+	}
+	for _, table := range restorePlaylistLayout(version) {
+		stmt := "INSERT INTO main." + table.name + "(" + table.columns + ") SELECT " + table.columns + " FROM restore_src." + table.name
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT OR IGNORE INTO main.playlists(id,name) VALUES(-1,'我喜欢的音乐'),(-2,'最近播放')"); err != nil {
+		return err
+	}
+	if version == 0 {
+		if err := migrateIdentityKeys(tx); err != nil {
+			return err
+		}
+	}
+	if err := clearLegacyCoverSignatures(tx); err != nil {
+		return err
+	}
+	if version == 4 {
+		return migratePlaylistImportRevisionSchema(tx)
+	}
 	return nil
 }
 
