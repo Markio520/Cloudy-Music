@@ -196,18 +196,25 @@ func TestSetupStartTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if apply != nil {
-		apply()
-		t.Fatal(w.notice)
-	}
 	defer func() {
 		if err := stop(dir); err != nil {
 			t.Error(err)
 		}
 	}()
+	if apply == nil {
+		t.Fatal("missing save confirmation")
+	}
+	apply()
+	if w.saved != w.settings.version() {
+		t.Fatal(w.notice)
+	}
 	s, err = snapshot(dir, exe)
 	if err != nil || s.firstRun || !s.online || s.status.AdminAddr != "" {
 		t.Fatal("wrong runtime state", err)
+	}
+	w.state = s
+	if w.settingsConflict() {
+		t.Fatal("successful save looked like a competing manager")
 	}
 	if saved, e := readSettings(dir, true); e != nil || saved != w.settings {
 		t.Fatal("incorrect settings", e)

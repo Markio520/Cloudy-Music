@@ -15,6 +15,8 @@ import (
 )
 
 type state struct {
+	disk         settingsFile
+	diskErr      error
 	firstRun     bool
 	libraryFile  os.FileInfo
 	migration    *cloud.MigrationPreview
@@ -27,6 +29,7 @@ type state struct {
 	autorun      bool
 }
 type window struct {
+	saved    settingsVersion
 	diag     diagnostics
 	location string
 	win      *mygo.Window
@@ -67,14 +70,14 @@ func Run(dir string, background bool) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := readSettings(dir, background)
+	file, err := readSettingsFile(dir, background)
 	if background && errors.Is(err, os.ErrNotExist) {
 		return errors.New("请先在 Cloudy Server 中确认数据目录并启动服务")
 	}
-	if err != nil {
+	if background && err != nil {
 		return errors.New("无法读取数据目录中的 manager.json，请检查文件格式与权限")
 	}
-	w := &window{dir: dir, exe: exe, settings: cfg, location: location, state: state{firstRun: true}}
+	w := &window{dir: dir, exe: exe, settings: file.cfg, saved: file.version, location: location, state: state{firstRun: true, disk: file, diskErr: err}}
 	if background {
 		if info, e := os.Stat(dir); e != nil || !info.IsDir() {
 			return errors.New("请先在 Cloudy Server 中确认数据目录并启动服务")
@@ -82,7 +85,7 @@ func Run(dir string, background bool) error {
 		if _, ok, _ := cloud.CallLocalStatus(dir); ok {
 			return nil
 		}
-		return start(dir, w.daemon(), cfg, "")
+		return file.version.launch(dir, w.daemon(), file.cfg, "", nil, false)
 	}
 	if location == "" {
 		root = dir
@@ -118,7 +121,8 @@ func Run(dir string, background bool) error {
 func (w *window) daemon() string { return filepath.Join(filepath.Dir(w.exe), "cloudyd.exe") }
 
 func snapshot(dir, exe string) (s state, e error) {
-	s.firstRun = !savedSettings(dir)
+	s.disk, s.diskErr = readSettingsFile(dir, false)
+	s.firstRun = s.disk.version == (settingsVersion{})
 	if s.firstRun {
 		s.libraryFile, _ = setupDatabase(dir)
 	}
@@ -304,7 +308,9 @@ func (w *window) view(c *ui.Context) {
 				if w.autorun {
 					label = "关闭自动启动"
 				}
-				if w.firstRun && !w.autorun {
+				if w.settingsConflict() && !w.autorun {
+					hint(c, "请先在概览中核对启动设置。")
+				} else if w.firstRun && !w.autorun {
 					hint(c, "成功启动一次并保存配置后，即可开启自动启动。")
 				} else if w.pressed(c, "auto", label, false) {
 					enabled := !w.autorun
@@ -343,7 +349,15 @@ func (w *window) overview(c *ui.Context) {
 		if w.status.AdminAddr != webAddr {
 			hint(c, "要启用本机网页管理或更改网络配置，请先停止服务。")
 		}
-		w.remoteCheck(c)
+		if w.settingsConflict() {
+			hint(c, "启动设置已在其他窗口更改或无法读取。停止服务后可重新核对。")
+		} else {
+			w.remoteCheck(c)
+		}
+		return
+	}
+	if w.settingsConflict() {
+		w.settingsConflictView(c)
 		return
 	}
 	if w.confirm == "upgrade" && w.migration != nil {
