@@ -137,6 +137,7 @@ func (a *app) previewJSON(path, address string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.packs.cancelPreview = cancel
+	a.rememberSourceImport()
 	s.importing = true
 	s.saving = true
 	post := s.post
@@ -160,7 +161,7 @@ func (a *app) previewJSON(path, address string) {
 			s.packs.cancelPreview = nil
 			s.importing = false
 			defer cancel()
-			if ctx.Err() != nil || !a.settingsView.open || a.settingsView.tab != settingsAccount || remote && !s.open || !remote && path == "" && err == nil {
+			if ctx.Err() != nil || !a.sourceImportActive() || remote && !s.open || !remote && path == "" && err == nil {
 				return
 			}
 			valid := s.importCandidates(specs)

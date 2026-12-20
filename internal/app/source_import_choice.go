@@ -13,12 +13,26 @@ import (
 const importChoice = "import-choice"
 const desktopLX = runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
 
+// Settings search can show source controls over any selected category.
+// A reply belongs to the exact view that requested it, including its query.
+func (a *app) rememberSourceImport() {
+	p, v := &a.sources.packs, &a.settingsView
+	p.previewTab, p.previewQuery = v.tab, v.query
+}
+
+func (a *app) sourceImportActive() bool {
+	p, v := &a.sources.packs, &a.settingsView
+	return v.open && (v.tab == settingsAccount || v.searching()) &&
+		v.tab == p.previewTab && v.query == p.previewQuery
+}
+
 func (a *app) openImportChoice() {
 	s := &a.sources
 	if !a.settingsView.open || s.open || s.loading || s.saving || s.invalid || s.packs.invalid {
 		a.say("sources", "请先完成当前操作或检查音源配置")
 		return
 	}
+	a.rememberSourceImport()
 	s.openPack(importChoice, sourcepack.Preview{})
 }
 
@@ -84,7 +98,7 @@ func (a *app) pickSourceFile() {
 		ext = append(ext, "js")
 	}
 	win, post := a.win, s.post
-	s.saving = true
+	s.saving, s.importing = true, true
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源", Filters: []mygo.FileFilter{{Name: "兼容音源文件", Extensions: ext}}})
 		post(func() { a.finishSourcePicker(paths, err) })
@@ -93,8 +107,8 @@ func (a *app) pickSourceFile() {
 
 func (a *app) finishSourcePicker(paths []string, err error) {
 	s := &a.sources
-	s.saving = false
-	if !a.settingsView.open || a.settingsView.tab != settingsAccount || !s.open || s.packs.dialog.mode != importChoice {
+	s.saving, s.importing = false, false
+	if !a.sourceImportActive() || !s.open || s.packs.dialog.mode != importChoice {
 		return
 	}
 	if err != nil {

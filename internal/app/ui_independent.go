@@ -132,6 +132,18 @@ func (a *app) independentContent(c *ui.Context) {
 		}
 		req = &a.catalog.searching
 		empty = "没有找到匹配的歌曲，试试其他歌名、歌手或专辑。"
+		if a.catalog.filter == "" && a.pl.CustomSources.Load() == nil {
+			switch {
+			case a.sources.loading:
+				empty = "正在读取音源配置…"
+			case a.sources.invalid || a.sources.packs.invalid:
+				empty = "音源配置无法读取。请在「管理音源」中检查后重新读取。"
+			case len(a.sources.config.Sources) > 0 || len(a.sources.packs.entries) > 0:
+				empty = "本地没有匹配的歌曲。请在「管理音源」中启用已导入的音源。"
+			default:
+				empty = "本地没有匹配的歌曲。可在「管理音源」中导入并启用在线音源。"
+			}
+		}
 	case pageDaily:
 		title = "每日推荐"
 		if len(a.localLikes()) > 0 {
