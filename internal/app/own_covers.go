@@ -10,6 +10,7 @@ import (
 	_ "image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -216,16 +217,7 @@ func (a *app) resetOwnCover(key, songPath string) {
 	delete(m, key)
 	os.Remove(oc.Path)
 	a.saveOwnCovers()
-	if songPath != "" {
-		for _, items := range [][]download.Item{a.dl.items, a.lib.items} {
-			for i := range items {
-				if downloadPathKey(items[i].Path) == downloadPathKey(songPath) {
-					items[i].Track.Album.PicURL = oc.Orig
-				}
-			}
-		}
-	}
-	a.ownCoversChanged(songPath)
+	a.updateSongCovers(songPath, &oc.Orig)
 	a.toast = "已恢复原封面"
 }
 
@@ -244,12 +236,27 @@ func (a *app) songCoverNow(path string) string {
 // ownCoversChanged shows the covers as they now are, and keeps the indexes
 // of the songs, whose covers are in them.
 func (a *app) ownCoversChanged(songPath string) {
+	a.updateSongCovers(songPath, nil)
+}
+
+func (a *app) updateSongCovers(songPath string, original *string) {
 	if songPath != "" {
+		library := slices.Clone(a.lib.items)
+		if original != nil {
+			key := downloadPathKey(songPath)
+			for _, items := range [][]download.Item{a.dl.items, library} {
+				for i := range items {
+					if downloadPathKey(items[i].Path) == key {
+						items[i].Track.Album.PicURL = *original
+					}
+				}
+			}
+		}
 		a.applyOwnCovers(a.dl.items)
 		a.noteDownloads()
 		a.saveDownloads()
 		if len(a.lib.items) > 0 {
-			a.setLibrary(a.lib.items)
+			a.setLibrary(library)
 			a.saveLibraryIndex()
 		}
 	}
