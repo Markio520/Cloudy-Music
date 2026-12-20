@@ -240,26 +240,44 @@ func TestScopeIntegrationPauseAndEdit(t *testing.T) {
 // Simulate loss of the local commit after the server accepted the create.
 // The next likes-only run can advance its cursor beyond those pending IDs.
 func TestScopeIntegrationUncommittedCreate(t *testing.T) {
-	_, dev := round2Cloud(t)
-	db, _ := round2DB(t)
-	id := integrationEdit(t, db, "create", 0, "Interrupted", round2bTrack("before"))
-	p, err := prepareScopedSyncPlan(db, dev, false, 0, nil)
-	repairCheck(t, err)
-	repairCheck(t, executeSyncPlan(t.Context(), p))
-	likes, both := libraryScope(scopeLikes), libraryScope(scopeBoth)
-	round2Like(t, db, round2bTrack("like"))
-	integrationSync(t, db, dev, &likes, false, nil)
-	integrationEdit(t, db, "add", id, "", round2bTrack("after"))
-	integrationSync(t, db, dev, nil, false, nil)
-	if ops := round2Changes(t, dev); len(ops) != 3 || round2HasKey(ops, "after") {
-		t.Fatal("paused retry leaked new edit")
-	}
-	integrationSync(t, db, dev, &both, false, nil)
-	rows := integrationSync(t, db, dev, nil, false, nil)
-	pl := round2bFindList(rows, "Interrupted")
-	ops := round2Changes(t, dev)
-	if round2bCountKind(ops, "create") != 1 || len(ops) != 4 || pl == nil || pl.ID != id || !slices.Equal(integrationKeys(pl.Tracks), []string{"before", "after"}) {
-		t.Fatalf("retry duplicated or lost a change: %+v", ops)
+	for _, switching := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switch=%t", switching), func(t *testing.T) {
+			_, dev := round2Cloud(t)
+			db, path := round2DB(t)
+			id := integrationEdit(t, db, "create", 0, "Interrupted", round2bTrack("before"))
+			var original string
+			if switching {
+				_, old := round2Cloud(t)
+				original = old.Library
+				repairSync(t, db, old)
+			}
+			p, err := prepareScopedSyncPlan(db, dev, switching, 0, nil)
+			repairCheck(t, err)
+			repairCheck(t, executeSyncPlan(t.Context(), p))
+			repairCheck(t, db.Close())
+			db, err = sql.Open("sqlite", path)
+			repairCheck(t, err)
+			db.SetMaxOpenConns(1)
+			defer db.Close()
+			if switching && round2State(t, db).Library != original {
+				t.Fatal("uncommitted switch replaced the active binding")
+			}
+			likes, both := libraryScope(scopeLikes), libraryScope(scopeBoth)
+			round2Like(t, db, round2bTrack("like"))
+			integrationSync(t, db, dev, &likes, switching, nil)
+			integrationEdit(t, db, "add", id, "", round2bTrack("after"))
+			integrationSync(t, db, dev, nil, false, nil)
+			if ops := round2Changes(t, dev); len(ops) != 3 || round2HasKey(ops, "after") {
+				t.Fatal("paused retry leaked new edit")
+			}
+			integrationSync(t, db, dev, &both, false, nil)
+			rows := integrationSync(t, db, dev, nil, false, nil)
+			pl := round2bFindList(rows, "Interrupted")
+			ops := round2Changes(t, dev)
+			if round2bCountKind(ops, "create") != 1 || len(ops) != 4 || pl == nil || pl.ID != id || !slices.Equal(integrationKeys(pl.Tracks), []string{"before", "after"}) {
+				t.Fatalf("retry duplicated or lost a change: %+v", ops)
+			}
+		})
 	}
 }
 
