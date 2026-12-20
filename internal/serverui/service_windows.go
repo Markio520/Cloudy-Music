@@ -22,15 +22,26 @@ type settings struct {
 }
 
 func load(dir string) (settings, error) {
+	return readSettings(dir, false)
+}
+
+// Only the interactive setup may supply defaults for an unconfigured folder.
+func readSettings(dir string, background bool) (settings, error) {
 	cfg := settings{Port: "19763"}
 	b, err := os.ReadFile(filepath.Join(dir, "manager.json"))
-	if errors.Is(err, os.ErrNotExist) {
+	if !background && errors.Is(err, os.ErrNotExist) {
 		return cfg, nil
 	}
 	if err != nil {
 		return cfg, err
 	}
+	if background {
+		cfg = settings{}
+	}
 	err = json.Unmarshal(b, &cfg)
+	if background && err == nil && cfg.Port == "" {
+		return cfg, errors.New("启动设置缺少同步端口")
+	}
 	return cfg, err
 }
 
