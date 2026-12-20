@@ -88,6 +88,8 @@ Invoke-CandidateTests @('./scripts/acceptance','./cmd/cloudyd','./internal/serve
 ) '4m'
 Invoke-CandidateTests @('./internal/privatecloud') @('DistributionAndSyncMemory') '2m'
 $env:CLOUDY_MUSIC_TEST_EXE="$work/安装内容/Cloudy Music.exe"
-Invoke-CandidateTests @('./scripts/acceptance') @('Packaged') '3m'
+$env:CLOUDY_LAUNCH_PLAYER=$env:CLOUDY_MUSIC_TEST_EXE
+$env:CLOUDY_LAUNCH_DESKTOP=$null
+Invoke-CandidateTests @('./scripts/acceptance') @('Packaged','PackagedServerLaunch') '3m'
 New-Item -ItemType Directory -Force -Path "$root/Performance" | Out-Null
 go run ./scripts/server/measure -bin "$work/独立服务" -out "$root/Performance/server.json"
