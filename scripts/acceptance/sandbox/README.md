@@ -12,6 +12,8 @@
 ./scripts/acceptance/sandbox/prepare.ps1
 ```
 
+默认读取 `build/windows-candidate`。静态检查和准备沙盒均可指定 `-Candidate build/windows-candidate/RC11`。相对路径从仓库根目录解析。
+
 静态检查读取 `build/windows-candidate` 中的 SHA256SUMS.txt、安装程序和便携包。它核对 PE 与 NSIS 标识、安装包与便携包摘要，对 ZIP 内每个条目计算 SHA-256 并核对 Player 文件清单。它不会解压、安装或运行产品。测试也覆盖拒绝宿主、路径与静默参数、只读映射。摘要只证明文件与同批清单一致，首次运行前仍需确认来源。
 
 若已确认需要在独立沙盒安装，用以下命令新建测试输入目录和 .wsb 文件。

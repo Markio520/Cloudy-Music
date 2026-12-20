@@ -136,6 +136,18 @@ func TestFirstRestoreCancelAndRetry(t *testing.T) {
 	}, 410, 720)
 	settle(narrow)
 	saveFixFrame(t, narrow, "first-restore-dark.png")
+	// Reopened local-only snapshots have a paused replica but no cloud ID.
+	// Even the first click must ask for confirmation without sending anything.
+	a.library.scopePending, a.library.scope = true, scopeNeither
+	settle(narrow)
+	if err := narrow.Click("备份并切换库"); err != nil {
+		t.Fatal(err)
+	}
+	settle(narrow)
+	if a.settingsView.confirming != "restore-switch" || a.privateCloud.busy || r.dir != "" {
+		t.Fatal("switch started before explicit confirmation")
+	}
+	saveFixFrame(t, narrow, "first-restore-switch-dark.png")
 	settle(tt)
 	if !r.history || !r.offset || !r.packs || a.settings.CloudSyncHistory || a.privateCloud.canUpload() {
 		t.Fatal("premature settings change")

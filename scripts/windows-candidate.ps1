@@ -44,9 +44,13 @@ try {
     Copy-Item "$server/Cloudy Server.exe" "$dest/Server/Cloudy-Server.exe"
     Compress-Archive -Path "$server/*" -DestinationPath "$dest/Server/Cloudy-Server-Windows.zip"
     Compress-Archive -Path "$dest/Player/*" -DestinationPath "$dest/Portable/Cloudy-Music-Portable.zip"
+    # Consumers can start as soon as the manifest appears. Publish only
+    # after all digests are written and the output stream has closed.
+    $manifest = Join-Path $dest "SHA256SUMS-$([guid]::NewGuid()).tmp"
     Get-ChildItem "$dest/Player","$dest/Server","$dest/Installer","$dest/Portable" -File -Recurse | Get-FileHash | ForEach-Object {
         "$($_.Hash)  $([IO.Path]::GetRelativePath($dest,$_.Path))"
-    } | Set-Content "$dest/SHA256SUMS.txt" -Encoding utf8NoBOM
+    } | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    [IO.File]::Move($manifest, (Join-Path $dest 'SHA256SUMS.txt'))
 } finally {
     Pop-Location
 }

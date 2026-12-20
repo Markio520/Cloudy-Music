@@ -1,11 +1,11 @@
 #requires -Version 7.3
 # Only validate or stage input files. Never open Sandbox or run a product here.
 [CmdletBinding()]
-param([switch]$Prepare)
+param([switch]$Prepare, [ValidateNotNullOrEmpty()][string]$Candidate='build/windows-candidate')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=[System.IO.Path]::GetFullPath('../../..',$PSScriptRoot)
-$source=Join-Path $root 'build/windows-candidate'
+$source=[IO.Path]::GetFullPath($Candidate,$root)
 $oldCheck=$env:CLOUDY_SANDBOX_CHECK
 Push-Location -LiteralPath $root
 try {
