@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBackupPayloadRejectLiveAlias(t *testing.T) {
@@ -113,4 +114,78 @@ func TestBackupPayloadLegacy(t *testing.T) {
 	if _, e = VerifyBackup(path); e == nil {
 		t.Fatal("malformed old operation accepted")
 	}
+}
+
+func TestBackupPayloadLegacyGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.sqlite")
+	db, err := openServerDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(legacySchema, ID()); err != nil {
+		t.Fatal(err)
+	}
+	// count(*) and max(seq) are both two, but a client starting at zero
+	// cannot replay the first operation and revision one is missing.
+	for _, seq := range []int{0, 2} {
+		op := Change{ID: ID(), Kind: "create", List: ID(), Name: "Imported"}
+		if err := op.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("INSERT INTO changes VALUES(?,?,?)", seq, op.ID, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	if _, err := VerifyBackup(path); err == nil {
+		t.Fatal("accepted non-replayable sequence")
+	}
+}
+
+func TestBackupPayloadLargeHistory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large synthetic history")
+	}
+	f := newFaultFixture(t)
+	s := faultServer(t, f.dir)
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare("INSERT INTO changes(owner,seq,id,data) VALUES('admin',?,?,?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	const n = 20000
+	for i := 3; i <= n; i++ {
+		op := Change{ID: ID(), Kind: "add", List: "likes", Song: Song{Source: "demo", Key: ID(), Title: "合成曲目"}}
+		raw, err := json.Marshal(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = stmt.Exec(i, op.ID, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	path, err := s.BackupWithRetention(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := time.Now()
+	info, err := VerifyBackup(path)
+	if err != nil || info.Changes != n {
+		t.Fatalf("changes=%d err=%v", info.Changes, err)
+	}
+	t.Logf("rows=%d bytes=%d backup=%v standalone_verify=%v", n, info.SizeBytes, checkpoint.Sub(start), time.Since(checkpoint))
 }

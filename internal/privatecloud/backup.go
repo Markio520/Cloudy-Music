@@ -61,9 +61,9 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	if !validID(libID) {
 		return BackupInfo{}, errors.New("备份曲库标识格式错误")
 	}
-	var rev int64
+	var first, rev int64
 	var changes, devices int
-	if err := db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM changes").Scan(&rev, &changes); err != nil {
+	if err := db.QueryRow("SELECT COALESCE(MIN(seq),1), COALESCE(MAX(seq),0), COUNT(*) FROM changes").Scan(&first, &rev, &changes); err != nil {
 		return BackupInfo{}, fmt.Errorf("备份变更记录不可读: %w", err)
 	}
 	if err := db.QueryRow("SELECT COUNT(*) FROM devices").Scan(&devices); err != nil {
@@ -89,7 +89,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 		}); err != nil {
 			return BackupInfo{}, err
 		}
-		if rev != int64(changes) {
+		if first != 1 || rev != int64(changes) {
 			return BackupInfo{}, errors.New("旧版曲库修订记录不完整")
 		}
 	case 2:
