@@ -2,7 +2,9 @@ package acceptance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,8 +103,8 @@ func TestPackagedLargeLibrary(t *testing.T) {
 		var samples int
 		var gap time.Duration
 		prev := time.Now()
-		for {
-			now := time.Now()
+		reader := libraryIndexReader{path: index, deadline: start.Add(90 * time.Second)}
+		snapshot, err := reader.wait(last, 10*time.Millisecond, func(now time.Time) {
 			gap = max(gap, now.Sub(prev))
 			prev = now
 			c, ok := readMemory()
@@ -112,20 +114,14 @@ func TestPackagedLargeLibrary(t *testing.T) {
 			peakWS = max(peakWS, c.peakWS)
 			peakPrivate = max(peakPrivate, c.private)
 			samples++
-			if f, e := os.Stat(index); e == nil && f.ModTime().After(last) {
-				last = f.ModTime()
-				t.Logf("%s hello=%v index_ready=%v index_bytes=%d samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d", phase, ready, now.Sub(start), f.Size(), samples, gap, peakWS, peakPrivate)
-				break
-			}
-			if now.Sub(start) > 90*time.Second {
-				t.Fatal("library scan timeout")
-			}
-			time.Sleep(10 * time.Millisecond)
+		})
+		if err != nil {
+			t.Fatalf("%s library scan sharing_retries=%d: %v", phase, reader.sharingRetries, err)
 		}
-		b, err := os.ReadFile(index)
+		last = snapshot.modified
+		t.Logf("%s hello=%v index_ready=%v index_bytes=%d samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d sharing_retries=%d", phase, ready, prev.Sub(start), len(snapshot.data), samples, gap, peakWS, peakPrivate, reader.sharingRetries)
+		rows, err := snapshot.rows()
 		check(err)
-		var rows []struct{ Path string }
-		check(json.Unmarshal(b, &rows))
 		seen := map[string]bool{}
 		for _, row := range rows {
 			if !expected[row.Path] || seen[row.Path] {
@@ -147,6 +143,7 @@ func TestPackagedLargeLibrary(t *testing.T) {
 				t.Helper()
 				paths := len(expected) + 1
 				changed := time.Now()
+				watcher := libraryIndexReader{path: index}
 				finish := startLibraryWatcherMeter(readMemory)
 				delay := time.Duration(-1)
 				defer func() {
@@ -158,7 +155,7 @@ func TestPackagedLargeLibrary(t *testing.T) {
 						delay = time.Since(changed)
 						label = "incomplete refresh after reconnect"
 					}
-					t.Logf("%s paths=%d delay=%v samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d missing=%d interval=%v", label, paths, delay, m.samples, m.gap, m.lifetime, m.private, m.missing, libraryWatcherPeriod)
+					t.Logf("%s paths=%d delay=%v samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d missing=%d interval=%v sharing_retries=%d", label, paths, delay, m.samples, m.gap, m.lifetime, m.private, m.missing, libraryWatcherPeriod, watcher.sharingRetries)
 					if m.samples == 0 || m.missing != 0 {
 						t.Errorf("watcher memory samples unavailable: paths=%d missing=%d", paths, m.missing)
 					}
@@ -167,28 +164,28 @@ func TestPackagedLargeLibrary(t *testing.T) {
 				check(os.WriteFile(path, data, 0600))
 				expected[path] = true
 				changed = time.Now()
+				watcher.deadline = changed.Add(30 * time.Second)
 				for {
-					if f, e := os.Stat(index); e == nil && f.ModTime().After(last) {
-						b, e := os.ReadFile(index)
-						check(e)
-						rows = nil
-						check(json.Unmarshal(b, &rows))
-						seen = map[string]bool{}
-						for _, row := range rows {
-							if !expected[row.Path] || seen[row.Path] {
-								t.Fatal("unexpected live index entry")
-							}
-							seen[row.Path] = true
-						}
-						last = f.ModTime()
-						if len(seen) == len(expected) {
-							break
-						}
+					next, e := watcher.wait(last, 50*time.Millisecond, nil)
+					if e != nil {
+						t.Fatalf("live watcher did not index file %d: %v", len(expected), e)
 					}
-					if time.Since(changed) > 30*time.Second {
+					rows, e := next.rows()
+					check(e)
+					seen = map[string]bool{}
+					for _, row := range rows {
+						if !expected[row.Path] || seen[row.Path] {
+							t.Fatal("unexpected live index entry")
+						}
+						seen[row.Path] = true
+					}
+					last = next.modified
+					if time.Now().After(watcher.deadline) {
 						t.Fatalf("live watcher did not index file %d", len(expected))
 					}
-					time.Sleep(50 * time.Millisecond)
+					if len(seen) == len(expected) {
+						break
+					}
 				}
 				delay = time.Since(changed)
 			}
@@ -276,4 +273,219 @@ func TestLibraryWatcherMeter(t *testing.T) {
 			t.Fatal("sampler still active after return")
 		}
 	})
+}
+
+// Allow other handles to read, write and rename the open file. Windows
+// can still reject replacing an open destination, so keep this handle short.
+func openLibraryIndex(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open index", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+type libraryIndexSnapshot struct {
+	modified time.Time
+	data     []byte
+}
+
+func (s libraryIndexSnapshot) rows() ([]struct{ Path string }, error) {
+	var rows []struct{ Path string }
+	if err := json.Unmarshal(s.data, &rows); err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return nil, errors.New("index must be an array")
+	}
+	return rows, nil
+}
+
+func libraryIndexAfter(path string, last time.Time) (snap libraryIndexSnapshot, err error) {
+	// A stale timestamp is only a polling hint. Avoid opening every old
+	// generation for data access while the player is about to replace it.
+	if !last.IsZero() {
+		hint, e := os.Stat(path)
+		if e != nil || !hint.ModTime().After(last) {
+			return snap, e
+		}
+	}
+	f, err := openLibraryIndex(path)
+	if err != nil {
+		// The first cold scan has not published its file yet.
+		if last.IsZero() && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			return snap, nil
+		}
+		return snap, err
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil || !info.ModTime().After(last) {
+		return snap, err
+	}
+	snap.modified = info.ModTime()
+	snap.data = make([]byte, info.Size())
+	_, err = io.ReadFull(f, snap.data)
+	return snap, err
+}
+
+type libraryIndexReader struct {
+	path           string
+	deadline       time.Time
+	sharingRetries int
+}
+
+// Reuse one absolute deadline across intermediate watcher snapshots.
+func (r *libraryIndexReader) wait(last time.Time, interval time.Duration, before func(time.Time)) (libraryIndexSnapshot, error) {
+	for time.Now().Before(r.deadline) {
+		if before != nil {
+			before(time.Now())
+		}
+		next, err := libraryIndexAfter(r.path, last)
+		wait := interval
+		switch {
+		case errors.Is(err, windows.ERROR_SHARING_VIOLATION):
+			r.sharingRetries++
+			wait = min(wait, 10*time.Millisecond)
+		case err != nil:
+			return libraryIndexSnapshot{}, err
+		case !next.modified.IsZero():
+			if !time.Now().Before(r.deadline) {
+				return libraryIndexSnapshot{}, os.ErrDeadlineExceeded
+			}
+			return next, nil
+		}
+		time.Sleep(min(wait, time.Until(r.deadline)))
+	}
+	return libraryIndexSnapshot{}, os.ErrDeadlineExceeded
+}
+
+func TestLibraryIndexSharedRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "曲库.json")
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const old = `[{"Path":"old"}]`
+	const next = `[{"Path":"next"}]`
+	write(path, old)
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openLibraryIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatal("unexpected initial stamp", err)
+	}
+	write(path+".part", next)
+	// The reader must permit a second writer and allow moving the open
+	// generation aside. Moving a new file over an open target directly
+	// can still be denied by Windows even with FILE_SHARE_DELETE.
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal("observer blocked writing", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".previous"); err != nil {
+		t.Fatal("observer blocked moving the open generation", err)
+	}
+	if err := os.Rename(path+".part", path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil || string(raw) != old {
+		t.Fatal("read changed generation", err)
+	}
+	snap, err := libraryIndexAfter(path, stamp)
+	if err != nil || string(snap.data) != next {
+		t.Fatal("missing replacement", err)
+	}
+}
+
+func TestLibraryIndexSharingDeadline(t *testing.T) {
+	for _, release := range []bool{true, false} {
+		t.Run(fmt.Sprintf("release=%t", release), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.json")
+			if err := os.WriteFile(path, []byte("[]"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			name, err := windows.UTF16PtrFromString(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if h != windows.InvalidHandle {
+					windows.CloseHandle(h)
+				}
+			}()
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				reader := libraryIndexReader{path: path, deadline: start.Add(25 * time.Millisecond)}
+				snap, err := reader.wait(time.Time{}, 50*time.Millisecond, func(time.Time) {
+					if release && reader.sharingRetries == 1 {
+						if err := windows.CloseHandle(h); err != nil {
+							t.Fatal(err)
+						}
+						h = windows.InvalidHandle
+					}
+				})
+				if release {
+					if err != nil || reader.sharingRetries != 1 || string(snap.data) != "[]" || time.Since(start) != 10*time.Millisecond {
+						t.Fatal("transient sharing failure", reader.sharingRetries, err)
+					}
+				} else if !errors.Is(err, os.ErrDeadlineExceeded) || reader.sharingRetries != 3 || !time.Now().Equal(reader.deadline) {
+					t.Fatal("exclusive handle evaded deadline", reader.sharingRetries, err)
+				}
+			})
+		})
+	}
+}
+
+func TestLibraryIndexBadInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.json")
+	if snap, err := libraryIndexAfter(path, time.Time{}); err != nil || !snap.modified.IsZero() {
+		t.Fatal("cold scan should wait for first file", err)
+	}
+	badPath := libraryIndexReader{path: filepath.Dir(path), deadline: time.Now().Add(time.Second)}
+	if _, err := badPath.wait(time.Time{}, time.Millisecond, nil); err == nil || errors.Is(err, os.ErrDeadlineExceeded) || badPath.sharingRetries != 0 {
+		t.Fatal("non-sharing open error should fail immediately", err)
+	}
+	reader := libraryIndexReader{path: path, deadline: time.Now().Add(5 * time.Second)}
+	if _, err := reader.wait(time.Unix(1, 0), time.Millisecond, nil); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || reader.sharingRetries != 0 {
+		t.Fatal("missing existing index retried", err)
+	}
+	for _, bad := range []string{"", "null", "[{"} {
+		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := reader.wait(time.Time{}, time.Millisecond, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snap.rows(); err == nil {
+			t.Fatal("accepted invalid index")
+		}
+	}
 }
