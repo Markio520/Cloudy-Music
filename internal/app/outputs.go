@@ -34,7 +34,7 @@ func (a *app) outputs() []audio.Output {
 // they asked for it.
 func (a *app) applyOutput() {
 	audio.SetOutput(a.settings.OutputDevice)
-	audio.SetExclusive(a.settings.Exclusive && exclusiveOffered)
+	audio.SetExclusive(a.settings.Exclusive && exclusiveOffered && !isolatedProfile)
 }
 
 // exclusiveOffered is whether the output can have its device to itself:
@@ -58,7 +58,9 @@ func (a *app) exclusiveRow(k *settingsKit) {
 	}
 	s := &a.settings
 	r := settingRow{label: "独占模式", desc: exclusiveDesc()}
-	if s.Exclusive {
+	if isolatedProfile {
+		r.desc = "隔离测试使用共享输出，不独占音频设备"
+	} else if s.Exclusive {
 		if f, open := audio.OutputFormat(); open {
 			switch {
 			case f.Exclusive:
@@ -72,7 +74,7 @@ func (a *app) exclusiveRow(k *settingsKit) {
 		}
 	}
 	k.rowOf(r, func() {
-		k.toggle("exclusive", "独占模式", &s.Exclusive, false, a.applyOutput)
+		k.toggle("exclusive", "独占模式", &s.Exclusive, isolatedProfile, a.applyOutput)
 	})
 }
 

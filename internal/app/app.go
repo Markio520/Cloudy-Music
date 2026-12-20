@@ -393,10 +393,7 @@ func Run() error {
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		a.updates = true
-		if isolatedProfile {
-			a.settings.GlobalKeys = false
-			a.settings.Volume = isolatedVolume()
-		}
+		a.applySessionIsolation()
 		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
 			diag.Start(dir)
 		}
@@ -493,7 +490,9 @@ func Run() error {
 		}
 		a.syncAutomation()
 		a.applyGlobalKeys()
-		a.watchAltTab()
+		if !isolatedProfile {
+			a.watchAltTab()
+		}
 		// The notch player is macOS's, over its menu bar: elsewhere it would
 		// hang at the top of the screen as a black box.
 		if runtime.GOOS == "darwin" {
@@ -555,7 +554,9 @@ func Run() error {
 			}
 		})
 	})
-	a.followProgress()
+	if !isolatedProfile {
+		a.followProgress()
+	}
 	keep := func() {
 		a.sources.packs.stop()
 		a.sources.lx.stop()

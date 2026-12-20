@@ -33,7 +33,7 @@ type thumbState struct {
 // syncThumbs puts the thumbnail as the player is. It is cheap when nothing
 // changed, as it is called often: by every frame and every post.
 func (a *app) syncThumbs() {
-	if a.win == nil || a.pl == nil {
+	if isolatedProfile || a.win == nil || a.pl == nil {
 		return
 	}
 	var st thumbState

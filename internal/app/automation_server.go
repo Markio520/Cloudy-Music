@@ -67,8 +67,20 @@ func prepareIsolatedProfile() error {
 	return nil
 }
 
-// isolatedVolume is an isolated profile's: silent unless the MCP server
-// asked for sound, as tests run beside the listener's music.
+// Apply after loading preferences but before opening any audio or windows.
+func (a *app) applySessionIsolation() {
+	if !isolatedProfile {
+		return
+	}
+	a.settings.GlobalKeys = false
+	a.settings.Volume = isolatedVolume()
+	a.settings.Exclusive = false
+	if a.startsHidden() {
+		a.settings.DeskLyrics = false
+	}
+}
+
+// Silent unless the MCP server explicitly asked for sound.
 func isolatedVolume() float64 {
 	if os.Getenv("CLOUDY_MCP_AUDIBLE") == "1" {
 		return 0.08

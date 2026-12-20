@@ -46,6 +46,9 @@ func (a *app) syncDock() {
 // applyTray adds or removes the icon in the menu bar or notification area,
 // as the settings say.
 func (a *app) applyTray() {
+	if isolatedProfile {
+		return
+	}
 	switch show := showsTray(a.settings); {
 	case show && a.tray == nil:
 		icon, template := trayIcon(a.thumbDark)
