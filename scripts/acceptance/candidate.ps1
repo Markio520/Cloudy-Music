@@ -5,7 +5,6 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Set-Location "$PSScriptRoot/../.."
 $root=(Resolve-Path -LiteralPath $Candidate).Path
-$work=New-Item -ItemType Directory "build/验收 隔离 $([guid]::NewGuid())"
 $files=@('Cloudy Server.exe','cloudyd.exe','cloudyd-ctl.exe','LICENSE','README.txt','SHA256SUMS.txt')
 $player=@('Cloudy Music.exe') + @(Get-Content "$PSScriptRoot/../signedupdate/resources.txt") + @($files | ForEach-Object {"Server/$_"})
 $payload=@($player | ForEach-Object {"Player/$_"}) + @($files | ForEach-Object {"Server/$_"}) +
@@ -20,26 +19,90 @@ function Get-RelativeInventory([string]$Base) {
         [IO.Path]::GetRelativePath($Base,$_.FullName).Replace('\','/')
     }
 }
-function Assert-ZipInventory([string]$Path, [string[]]$Required) {
+# Reject links before hashing through them. Both source directories include the
+# same six regular files, while only the five payloads are listed in each sum file.
+function Assert-ServerPath([string]$Relative, [switch]$Folder) {
+    $item=Get-Item -LiteralPath (Join-Path $root $Relative) -Force
+    if (($item.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Device)) -or
+        $item.PSIsContainer -ne $Folder.IsPresent -or (!$Folder -and $item.Length -eq 0)) {
+        throw "Invalid Server path or empty file: $Relative"
+    }
+}
+function Assert-ServerManifest([string]$Directory, [hashtable]$Digests) {
+    $path=Join-Path $root "$Directory/SHA256SUMS.txt"
+    if ((Get-Item -LiteralPath $path).Length -gt 1024) {throw "Oversized manifest in $Directory"}
+    # Read raw ASCII like the native verifier. Do not strip a BOM or whitespace
+    # from a filename. Accept CRLF or LF and at most one final line break.
+    $raw=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($path))
+    $lines=($raw -creplace '\r?\n\z','') -csplit '\r?\n'
+    $remaining=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $files) {
+        if ($name -cne 'SHA256SUMS.txt') { [void]$remaining.Add($name) }
+    }
+    foreach ($line in $lines) {
+        $entry=[regex]::Match($line,'\A([0-9a-fA-F]{64})  ([ -~]+)\z')
+        if (!$entry.Success) {throw "Malformed manifest in $Directory"}
+        $name=$entry.Groups[2].Value
+        if (!$remaining.Remove($name)) {throw "Unexpected or duplicate entry in $Directory"}
+        if ($Digests["$Directory/$name"] -ne $entry.Groups[1].Value) {throw "Inner checksum mismatch in $Directory"}
+    }
+    if ($remaining.Count) {throw "Missing entry in $Directory"}
+}
+function Assert-ZipInventory([string]$Path, [string[]]$Required, [string]$Prefix, [hashtable]$Digests) {
     $zip=[IO.Compression.ZipFile]::OpenRead($Path)
-    try { Assert-FileInventory $Required @($zip.Entries | ForEach-Object {$_.FullName}) 'ZIP' }
+    try {
+        Assert-FileInventory $Required @($zip.Entries | ForEach-Object {$_.FullName}) 'ZIP'
+        # A valid directory manifest cannot vouch for substituted ZIP members.
+        foreach ($entry in $zip.Entries) {
+            $key="$Prefix/$($entry.FullName)"
+            if ($Prefix -eq 'Player' -and !$entry.FullName.StartsWith('Server/',[StringComparison]::Ordinal)) {continue}
+            # Accept unspecified or regular UNIX types only. The low Windows
+            # bits 0x400, 0x40 and 0x10 indicate reparse, device and directory.
+            $kind=($entry.ExternalAttributes -shr 16) -band 0xf000
+            if ($kind -notin 0,0x8000 -or ($entry.ExternalAttributes -band 0x450) -or $entry.Length -eq 0) {
+                throw "Invalid Server ZIP file: $key"
+            }
+            if ($entry.Length -ne (Get-Item -LiteralPath (Join-Path $root $key) -Force).Length) {
+                throw "Server ZIP length mismatch: $key"
+            }
+            $stream=$entry.Open()
+            try { $hash=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+            finally { $stream.Dispose() }
+            if ($hash -ne $Digests[$key]) {throw "Server ZIP checksum mismatch: $key"}
+        }
+    }
     finally { $zip.Dispose() }
 }
+Assert-ServerPath 'Player' -Folder
+foreach ($dir in 'Player/Server','Server') {
+    Assert-ServerPath $dir -Folder
+    foreach ($file in $files) {Assert-ServerPath "$dir/$file"}
+}
+Assert-ServerPath 'Server/Cloudy-Server.exe'
 $actual=foreach($dir in 'Server','Player','Portable','Installer'){
     Get-RelativeInventory "$root/$dir" | ForEach-Object {"$dir/$_"}
 }
 Assert-FileInventory $payload $actual 'candidate'
-$listed=foreach($line in Get-Content "$root/SHA256SUMS.txt"){
+$digests=@{}
+$listed=foreach($line in Get-Content -LiteralPath "$root/SHA256SUMS.txt"){
     if($line -notmatch '^([a-fA-F0-9]{64})  (.+)$'){throw 'malformed checksum'}
     $path=$Matches[2].Replace('\','/')
     if($path -cnotin $payload){throw 'unknown checksum entry'}
-    if((Get-FileHash -LiteralPath (Join-Path $root $path)).Hash -ne $Matches[1]){throw 'checksum mismatch'}
+    $digests[$path]=(Get-FileHash -LiteralPath (Join-Path $root $path)).Hash
+    if($digests[$path] -ne $Matches[1]){throw 'checksum mismatch'}
     $path
 }
 Assert-FileInventory $payload $listed 'checksum manifest'
 "Verified $($listed.Count) SHA256 entries"
-Assert-ZipInventory "$root/Portable/Cloudy-Music-Portable.zip" $player
-Assert-ZipInventory "$root/Server/Cloudy-Server-Windows.zip" $files
+foreach ($dir in 'Player/Server','Server') {Assert-ServerManifest $dir $digests}
+foreach ($file in $files) {
+    if ($digests["Player/Server/$file"] -ne $digests["Server/$file"]) {throw 'Standalone file differs'}
+}
+if ($digests['Server/Cloudy-Server.exe'] -ne $digests['Server/Cloudy Server.exe']) {throw 'Standalone alias differs'}
+"Verified both Server manifests (five payloads each)"
+Assert-ZipInventory "$root/Portable/Cloudy-Music-Portable.zip" $player 'Player' $digests
+Assert-ZipInventory "$root/Server/Cloudy-Server-Windows.zip" $files 'Server' $digests
+$work=New-Item -ItemType Directory "build/验收 隔离 $([guid]::NewGuid())"
 Expand-Archive -LiteralPath "$root/Portable/Cloudy-Music-Portable.zip" -DestinationPath "$work/便携"
 Expand-Archive -LiteralPath "$root/Server/Cloudy-Server-Windows.zip" -DestinationPath "$work/独立服务"
 & $SevenZip x "$root/Installer/Cloudy-Music-Setup.exe" "-o$work/安装内容" -y | Out-Null
