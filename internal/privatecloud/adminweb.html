@@ -26,7 +26,8 @@ button,summary {cursor:pointer}
 summary {padding:10px 0}
 button {background:color-mix(in srgb,Highlight 12%,Canvas);color:CanvasText}
 button:hover {background:Highlight;color:HighlightText}
-[role=alert],details button {color:#e5484d}
+[role=alert],form:is([action="/admin/revoke"],[action="/admin/disable"],[action="/admin/packages/delete"]) button:not(:hover) {color:color-mix(in srgb,#e5484d 62%,CanvasText)}
+.local-note {padding:12px;border-inline-start:3px solid Highlight;background:color-mix(in srgb,Highlight 9%,Canvas)}
 code,strong {user-select:all}
 strong {letter-spacing:.15em;font-size:1.4rem}
 img {width:232px;image-rendering:pixelated}

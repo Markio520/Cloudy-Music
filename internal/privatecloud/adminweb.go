@@ -4,7 +4,6 @@ package privatecloud
 
 import (
 	_ "embed"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"rsc.io/qr"
 )
 
 //go:embed adminweb.html
@@ -38,30 +35,7 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	case "/admin/disable", "/admin/enable":
 		err = a.srv.SetUserDisabled(id, r.URL.Path == "/admin/disable")
 	case "/admin/invite", "/admin/register-invite":
-		if id == "" {
-			id = "admin"
-		}
-		var pair Pairing
-		var e error
-		if r.URL.Path == "/admin/register-invite" {
-			pair, e = a.srv.InviteRegistration()
-		} else {
-			pair, e = a.srv.InviteUser(id)
-		}
-		if e != nil {
-			err = e
-			break
-		}
-		// Never store an invitation in shared dashboard state, redirects or logs.
-		if pair.Code == "" {
-			fmt.Fprintf(w, `%s<main><h1>邀请新用户</h1><p>请受邀者在播放器选择「接受用户邀请」，粘贴链接后核对地址并设置自己的用户名和密码。链接只能使用一次，有效至 %s（服务器时间）。</p>`, adminHeader, time.Unix(pair.Expires, 0).Format("15:04:05 MST"))
-		} else {
-			fmt.Fprintf(w, `%s<main><h1>添加设备</h1><p>仅交给受邀者。使用一次后失效，有效至 %s（服务器时间）。</p><p>服务器地址 <code>%s</code></p><p>配对码 <strong>%s</strong></p>`, adminHeader, time.Unix(pair.Expires, 0).Format("15:04:05 MST"), html.EscapeString(a.srv.Base), html.EscapeString(pair.Code))
-		}
-		if code, e := qr.Encode(pair.Link, qr.M); e == nil {
-			fmt.Fprintf(w, `<img alt="一次性邀请二维码" src="data:image/png;base64,%s">`, base64.StdEncoding.EncodeToString(code.PNG()))
-		}
-		fmt.Fprintf(w, `<label>一次性邀请链接<textarea readonly rows="4">%s</textarea></label><a href="/admin">返回管理页</a></main></body></html>`, html.EscapeString(pair.Link))
+		a.userInvitation(w, r)
 		return
 	case "/admin/revoke":
 		hash := r.PostForm.Get("hash")
@@ -145,19 +119,16 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 	fmt.Fprint(w, adminHeader, `<main><header><h1>私人云管理</h1>`)
 	adminButton(w, csrf, "logout", "", "", "退出")
 	fmt.Fprintf(w, `</header><p>运行中 · Server %s · 协议 %s · 已运行 %s</p><p>Go 堆 %.2f MB · %s</p><a href="/admin">刷新状态</a>`, m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
-	fmt.Fprintf(w, `<section><h2>用户与设备</h2><p>先建立独立空间，再为该用户生成一次性邀请。禁用用户会暂停其访问。</p><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button>创建用户</button></form>`, csrf)
+	fmt.Fprintf(w, `<section id="users"><h2>用户与设备</h2><p>为新用户发送注册邀请，或为已有用户添加设备。禁用用户会暂停其访问。</p><form method="post" action="/admin/users">%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button>创建用户</button></form>`, csrf)
 	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户")
 	users, err := a.srv.Users()
 	if err != nil {
 		fmt.Fprint(w, "无法读取用户列表")
 	}
 	for _, u := range users {
-		fmt.Fprintf(w, `<article><b>%s</b> `, html.EscapeString(u.Name))
+		fmt.Fprintf(w, `<article><b><bdi>%s</bdi></b> `, html.EscapeString(u.Name))
 		if u.Admin {
 			fmt.Fprint(w, "管理员")
-		}
-		if rev, e := a.srv.UserRevision(u.ID); e == nil {
-			fmt.Fprintf(w, " · 同步修订 %d", rev)
 		}
 		if u.Disabled {
 			fmt.Fprint(w, " · 已禁用")
@@ -168,17 +139,27 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 				adminButton(w, csrf, "disable", "id", u.ID, "禁用")
 			}
 		}
+		a.userSyncSummary(w, u.ID)
 		if used, quota, e := a.srv.UserStorage(u.ID); e == nil {
+			if quota > 0 && used >= quota {
+				fmt.Fprint(w, `<p role="alert">已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</p>`)
+			}
 			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>按同步数据和操作标识计量，不含数据库索引。当前上限 %d 字节，0 表示不限。</p>
  <form method="post" action="/admin/quota">%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="1" required name="mb"></label><button>应用上限</button></form>`, float64(used)/1e6, quota, csrf, html.EscapeString(u.ID))
 			adminButton(w, csrf, "space", "id", u.ID, "备份个人空间")
 			fmt.Fprint(w, "</details>")
+		} else {
+			fmt.Fprint(w, `<p role="alert">暂时无法读取容量，请刷新重试。</p>`)
 		}
 		devices, e := a.srv.UserDevices(u.ID)
 		if e != nil {
-			fmt.Fprint(w, "<p>无法读取设备</p>")
+			fmt.Fprint(w, `<p role="alert">暂时无法读取设备，请刷新重试。</p>`)
 		} else if len(devices) == 0 {
 			fmt.Fprint(w, "<p>尚未添加设备</p>")
+		} else if u.Disabled {
+			fmt.Fprintf(w, "<p>已绑定设备 %d 台 · 访问已暂停</p>", len(devices))
+		} else {
+			fmt.Fprintf(w, "<p>已授权设备 %d 台</p>", len(devices))
 		}
 		for _, h := range devices {
 			label, _ := a.srv.DeviceName(h)
