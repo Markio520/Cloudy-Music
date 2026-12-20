@@ -411,7 +411,11 @@ func Run() error {
 		if dir := otherCacheDir(a.settings.CacheFolder); dir != "" {
 			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
 		}
-		a.pl = player.New(a.post)
+		if isolatedProfile {
+			a.pl = player.NewIsolated(a.post)
+		} else {
+			a.pl = player.New(a.post)
+		}
 		a.pl.Independent = true
 		coverfile.Remote = a.fetchIndependentCover
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed

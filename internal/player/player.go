@@ -187,17 +187,32 @@ type Player struct {
 	// timeline is set while the system is told the position every
 	// second, as it plays (keepTimeline).
 	timeline bool
+	// Nil for automation profiles. They must neither publish test tracks
+	// to the OS nor receive media controls meant for the desktop player.
+	media *mygo.NowPlayingModule
 }
 
 func New(post func(func())) *Player {
-	p := &Player{post: post, at: -1, volume: 0.8, gain: 1}
+	return newPlayer(post, mygo.NowPlaying)
+}
+
+// NewIsolated keeps local playback and events without a system media session.
+func NewIsolated(post func(func())) *Player {
+	return newPlayer(post, nil)
+}
+
+func newPlayer(post func(func()), media *mygo.NowPlayingModule) *Player {
+	p := &Player{post: post, at: -1, volume: 0.8, gain: 1, media: media}
 	// Music, mixed far enough ahead to play on while macOS keeps the app
 	// waiting, as it does while its appearance changes: 250 ms there and on
 	// Linux, 100 ms on Windows, whose mixing thread MMCSS schedules first,
 	// so that volume, pause and seek are heard sooner (#38).
 	audio.SetLatency(audio.LatencyPlayback)
+	if media == nil {
+		return p
+	}
 	// The media keys, and the controls of Control Center.
-	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
+	media.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
 		switch cmd {
 		case mygo.MediaPlay, mygo.MediaPause:
 			if (cmd == mygo.MediaPlay) != p.playing {
@@ -230,14 +245,18 @@ func (p *Player) sync() {
 		defer p.Changed()
 	}
 	if p.track == nil {
-		mygo.NowPlaying.Clear()
+		if p.media != nil {
+			p.media.Clear()
+		}
 		return
 	}
-	state := mygo.PlaybackPaused
-	if p.playing {
-		state = mygo.PlaybackPlaying
+	if p.media != nil {
+		state := mygo.PlaybackPaused
+		if p.playing {
+			state = mygo.PlaybackPlaying
+		}
+		p.media.SetPlayback(state, p.Position())
 	}
-	mygo.NowPlaying.SetPlayback(state, p.Position())
 	if p.playing {
 		p.keepTimeline()
 	}
@@ -263,8 +282,8 @@ func (p *Player) keepTimeline() {
 					p.timeline = false
 					return
 				}
-				if !p.seeking {
-					mygo.NowPlaying.SetPlayback(mygo.PlaybackPlaying, p.Position())
+				if p.media != nil && !p.seeking {
+					p.media.SetPlayback(mygo.PlaybackPlaying, p.Position())
 				}
 				// It is not told of otherwise: nothing else changed.
 				if now := p.stalled(); now != stalled {
@@ -283,11 +302,14 @@ func (p *Player) keepTimeline() {
 // announce shows the system the track, and its cover once loaded.
 func (p *Player) announce(t *model.Track, artwork []byte) {
 	p.cover, p.coverOf = artwork, t.ID
+	if p.media == nil {
+		return
+	}
 	state := mygo.PlaybackPaused
 	if p.playing {
 		state = mygo.PlaybackPlaying
 	}
-	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+	p.media.Set(mygo.NowPlayingInfo{
 		Title:    t.Name,
 		Artist:   t.ArtistNames(),
 		Album:    t.Album.Name,
