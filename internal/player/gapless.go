@@ -407,10 +407,37 @@ func (p *Player) crossfade() time.Duration {
 	return p.Crossfade()
 }
 
+// Manual Next wraps, but automatic playback in order stops at the end.
+// Don't fetch or fade into a song that won't play. A mode switch or a
+// queue edit may also have invalidated an already prepared transition.
+func (p *Player) stopsAtQueueEnd() bool {
+	return p.repeat == RepeatOff && p.feed == nil && p.at+1 >= len(p.order)
+}
+
+func (p *Player) cancelQueueWrap() {
+	if n := p.pre; n != nil {
+		p.pre = nil
+		n.discard()
+	}
+	if p.isArmed() {
+		p.disarm()
+	}
+	if p.endFade != 0 && p.endFade == p.gen {
+		p.endFade, p.fadeInNext = 0, 0
+		if p.playing {
+			p.fade.fade(1, fadeIn, nil)
+		}
+	}
+}
+
 // nearEnd readies what plays next, left before the track playing ends:
 // loads it, and as the end comes, fades one into the other.
 func (p *Player) nearEnd(left time.Duration) {
 	if !p.playing || p.out == nil || p.seeking || p.track == nil {
+		return
+	}
+	if p.stopsAtQueueEnd() {
+		p.cancelQueueWrap()
 		return
 	}
 	at := p.nextPosition()

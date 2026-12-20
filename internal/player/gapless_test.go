@@ -76,6 +76,56 @@ func TestGaplessNextStartsAtOnce(t *testing.T) {
 	}
 }
 
+func TestOrderedQueueEndDoesNotWrap(t *testing.T) {
+	p, ch := gaplessPlayer(t)
+	p.SetMode(ModeOrder)
+	p.Next()
+	finishNavigation(t, p, ch)
+	p.Crossfade = func() time.Duration { return 3 * time.Second }
+	p.nearEnd(10 * time.Second)
+	if p.pre != nil {
+		t.Fatal("ordered queue end preloaded the first track")
+	}
+	p.nearEnd(2 * time.Second)
+	if p.Current().ID != 2 || p.pre != nil || p.isArmed() || p.fadeInNext != 0 {
+		t.Fatal("ordered queue end started a transition")
+	}
+	p.ended()
+	if p.Playing() || p.Current().ID != 2 {
+		t.Fatal("ordered queue did not stop at its last song")
+	}
+	p.Next()
+	finishNavigation(t, p, ch)
+	if p.Current().ID != 1 || !p.Playing() {
+		t.Fatal("manual next must still wrap")
+	}
+}
+
+func TestOrderedQueueCancelsLoopPreload(t *testing.T) {
+	p, ch := gaplessPlayer(t)
+	p.SetMode(ModeLoop)
+	p.Next()
+	finishNavigation(t, p, ch)
+	p.Crossfade = func() time.Duration { return 3 * time.Second }
+	p.nearEnd(10 * time.Second)
+	waitPreload(t, p, ch)
+	p.nearEnd(4 * time.Second)
+	if p.pre.at != 0 || !p.isArmed() {
+		t.Fatal("loop mode must prepare a return to the first song")
+	}
+	p.SetMode(ModeOrder)
+	if p.pre != nil || p.isArmed() {
+		t.Fatal("switch to ordered mode kept a loop transition")
+	}
+	p.AddToQueue([]model.Track{{ID: 3, Duration: 60000}})
+	cacheNavigationTrack(t, p, 3)
+	p.nearEnd(10 * time.Second)
+	waitPreload(t, p, ch)
+	if p.pre.id != 3 {
+		t.Fatal("newly appended song not preloaded")
+	}
+}
+
 // A preload of a track no longer next is dropped, not played.
 func TestGaplessStalePreloadDropped(t *testing.T) {
 	p, ch := gaplessPlayer(t)

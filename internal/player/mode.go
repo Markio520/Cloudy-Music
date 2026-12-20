@@ -46,6 +46,9 @@ func (p *Player) SetMode(m PlayMode) {
 	switch m {
 	case ModeOrder:
 		p.repeat = RepeatOff
+		if p.stopsAtQueueEnd() {
+			p.cancelQueueWrap()
+		}
 	case ModeOne:
 		p.repeat = RepeatOne
 	default:

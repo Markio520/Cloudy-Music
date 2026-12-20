@@ -353,7 +353,7 @@ func (p *Player) ended() {
 		p.awaitFeed()
 		return
 	}
-	if p.at+1 >= len(p.order) && p.repeat == RepeatOff {
+	if p.stopsAtQueueEnd() {
 		p.playing = false
 		p.sync()
 		return
@@ -570,7 +570,12 @@ func (p *Player) ToggleShuffle() {
 	}
 }
 
-func (p *Player) CycleRepeat() { p.repeat = (p.repeat + 1) % 3 }
+func (p *Player) CycleRepeat() {
+	p.repeat = (p.repeat + 1) % 3
+	if p.stopsAtQueueEnd() {
+		p.cancelQueueWrap()
+	}
+}
 
 // Current returns the track playing or loading, or nil.
 func (p *Player) Current() *model.Track { return p.track }
