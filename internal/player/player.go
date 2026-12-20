@@ -241,6 +241,8 @@ func (p *Player) Cover() []byte {
 
 // sync shows the system, and Changed, where playback is.
 func (p *Player) sync() {
+	// Queue edits also reach here while paused, when nearEnd won't run.
+	p.cancelUnusedNext()
 	if p.Changed != nil {
 		defer p.Changed()
 	}
@@ -572,9 +574,7 @@ func (p *Player) ToggleShuffle() {
 
 func (p *Player) CycleRepeat() {
 	p.repeat = (p.repeat + 1) % 3
-	if p.stopsAtQueueEnd() {
-		p.cancelQueueWrap()
-	}
+	p.cancelUnusedNext()
 }
 
 // Current returns the track playing or loading, or nil.

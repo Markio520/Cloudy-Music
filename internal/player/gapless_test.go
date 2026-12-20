@@ -126,6 +126,39 @@ func TestOrderedQueueCancelsLoopPreload(t *testing.T) {
 	}
 }
 
+func TestCancelPreparedTransition(t *testing.T) {
+	for _, action := range []string{"remove", "clear", "reorder", "repeat-one", "cycle"} {
+		t.Run(action, func(t *testing.T) {
+			p, ch := gaplessPlayer(t)
+			p.SetMode(ModeOrder)
+			p.Crossfade = func() time.Duration { return 3 * time.Second }
+			p.nearEnd(10 * time.Second)
+			waitPreload(t, p, ch)
+			p.nearEnd(4 * time.Second)
+			if !p.isArmed() {
+				t.Fatal("missing outgoing fade")
+			}
+			switch action {
+			case "remove":
+				p.TogglePlay()
+				p.RemoveAt(1)
+			case "clear":
+				p.ClearUpcoming()
+			case "reorder":
+				p.Reorder([]int{0}, 2)
+			case "repeat-one":
+				p.SetMode(ModeOne)
+			case "cycle":
+				p.SetMode(ModeLoop)
+				p.CycleRepeat()
+			}
+			if p.pre != nil || p.isArmed() || p.fadeInNext != 0 || p.Current().ID != 1 {
+				t.Fatal("unavailable next song retained a transition")
+			}
+		})
+	}
+}
+
 // A preload of a track no longer next is dropped, not played.
 func TestGaplessStalePreloadDropped(t *testing.T) {
 	p, ch := gaplessPlayer(t)

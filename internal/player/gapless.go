@@ -414,7 +414,10 @@ func (p *Player) stopsAtQueueEnd() bool {
 	return p.repeat == RepeatOff && p.feed == nil && p.at+1 >= len(p.order)
 }
 
-func (p *Player) cancelQueueWrap() {
+func (p *Player) cancelUnusedNext() {
+	if !p.stopsAtQueueEnd() && p.repeat != RepeatOne {
+		return
+	}
 	if n := p.pre; n != nil {
 		p.pre = nil
 		n.discard()
@@ -423,7 +426,7 @@ func (p *Player) cancelQueueWrap() {
 		p.disarm()
 	}
 	if p.endFade != 0 && p.endFade == p.gen {
-		p.endFade, p.fadeInNext = 0, 0
+		p.endFade, p.fadeInNext, p.startAt = 0, 0, 0
 		if p.playing {
 			p.fade.fade(1, fadeIn, nil)
 		}
@@ -437,7 +440,7 @@ func (p *Player) nearEnd(left time.Duration) {
 		return
 	}
 	if p.stopsAtQueueEnd() {
-		p.cancelQueueWrap()
+		p.cancelUnusedNext()
 		return
 	}
 	at := p.nextPosition()

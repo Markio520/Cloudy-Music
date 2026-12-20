@@ -46,14 +46,12 @@ func (p *Player) SetMode(m PlayMode) {
 	switch m {
 	case ModeOrder:
 		p.repeat = RepeatOff
-		if p.stopsAtQueueEnd() {
-			p.cancelQueueWrap()
-		}
 	case ModeOne:
 		p.repeat = RepeatOne
 	default:
 		p.repeat = RepeatAll
 	}
+	p.cancelUnusedNext()
 }
 
 // CycleMode goes on to the next mode: in order, round and round, the one
