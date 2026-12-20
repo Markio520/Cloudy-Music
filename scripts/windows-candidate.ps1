@@ -28,12 +28,12 @@ try {
     $env:GOTOOLCHAIN='go'+(Get-Content -Raw .go-version).Trim()
     if ((go env GOVERSION) -cne $env:GOTOOLCHAIN) { throw 'Incorrect Go toolchain' }
     $server=New-Item -ItemType Directory resources/windows-amd64/Server
+    go run ./scripts/buildproof -archive "$stage/source.zip" -revision $rev -server-license "$server/LICENSE"
     $env:GOFIPS140='certified'
     go build -trimpath -ldflags='-s -w' -o "$server/cloudyd.exe" ./cmd/cloudyd
     go build -trimpath -ldflags='-s -w' -o "$server/cloudyd-ctl.exe" ./cmd/cloudyd-ctl
     go build -trimpath -ldflags='-s -w -H=windowsgui' -o "$server/Cloudy Server.exe" ./cmd/cloudy-server
     $env:GOFIPS140=$null
-    go run ./scripts/buildproof -archive "$stage/source.zip" -revision $rev -server-license "$server/LICENSE"
     Copy-Item docs/windows-server.txt "$server/README.txt"
     Get-ChildItem $server -File | Get-FileHash | ForEach-Object {
         "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))"
