@@ -82,21 +82,29 @@ func TestPackagedCatalogNatural(t *testing.T) {
 		}
 		start := time.Now()
 		a.call("play_song", map[string]any{"args": map[string]any{"id": id}})
+		last := time.Now()
+		command := last.Sub(start)
+		var maxGap time.Duration
+		polls := 0
 		var first time.Duration
 		var src string
 		var pos int64
 		for time.Since(start) < 6*time.Second {
 			st = a.call("state", nil).State
+			now := time.Now()
+			maxGap = max(maxGap, now.Sub(last))
+			last = now
+			polls++
 			if st == nil || st.Volume != 0 || st.PlaybackError != "" {
 				t.Fatalf("playback failed at %d", i+1)
 			}
 			if end := st.LastEnded; end != nil && end.ID == id {
 				if first == 0 || src == "" || end.Source != src || end.Key != row.Key || fmt.Sprint(customsource.GlobalID(src, row.Key)) != id || pos < row.DurationMS*7/10 {
-					t.Fatalf("invalid completion at %d, position=%d first=%v", i+1, pos, first)
+					t.Fatalf("invalid completion at %d, position=%d first=%v command=%v polls=%d max_gap=%v", i+1, pos, first, command, polls, maxGap)
 				}
 				seen[id] = true
 				times = append(times, first)
-				t.Logf("row=%d id=%s key=%s first=%v position=%d natural=true elapsed=%v", i+1, id, row.Key, first, pos, time.Since(start))
+				t.Logf("row=%d id=%s key=%s first=%v position=%d natural=true elapsed=%v command=%v polls=%d max_gap=%v", i+1, id, row.Key, first, pos, time.Since(start), command, polls, maxGap)
 				break
 			}
 			if tr := st.Track; tr != nil && tr.ID == id && st.Playing && st.Ready && st.PositionMS > 0 {
@@ -112,7 +120,7 @@ func TestPackagedCatalogNatural(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if !seen[id] {
-			t.Fatalf("no natural end for row %d", i+1)
+			t.Fatalf("no natural end for row %d elapsed=%v command=%v polls=%d max_gap=%v first=%v position=%d", i+1, time.Since(start), command, polls, max(maxGap, time.Since(last)), first, pos)
 		}
 	}
 	slices.Sort(times)
