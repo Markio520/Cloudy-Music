@@ -197,29 +197,52 @@ func TestContinuousQueue(t *testing.T) {
 	}
 	defer windows.CloseHandle(h)
 	a.call("set_play_mode", map[string]any{"args": map[string]any{"mode": "order"}})
+	observeContinuousQueue(t, a, h, paths)
+	a.quit()
+}
+
+func observeContinuousQueue(t *testing.T, a *packagedApp, h windows.Handle, paths []string) {
 	start := time.Now()
-	a.call("play_files", map[string]any{"paths": paths})
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	prev, last := start, start
-	var gap time.Duration
-	var peakWS, peakPrivate uintptr
-	var n int
-	active, prior := "", ""
-	ended := map[string]bool{}
-	for range tick.C {
-		now := time.Now()
-		gap = max(gap, now.Sub(prev))
-		prev = now
+	poll := queueClock{epoch: start}
+	meter := startQueueMeter(start, func() (counters, bool) {
 		var c counters
 		c.size = uint32(unsafe.Sizeof(c))
-		if ok, _, _ := getMemory.Call(uintptr(h), uintptr(unsafe.Pointer(&c)), uintptr(c.size)); ok == 0 || c.ws == 0 || c.private == 0 {
-			t.Fatal("missing process sample")
+		ok, _, _ := getMemory.Call(uintptr(h), uintptr(unsafe.Pointer(&c)), uintptr(c.size))
+		return c, ok != 0
+	})
+	ended := map[string]bool{}
+	defer func() {
+		m := meter.finish()
+		t.Logf("queue_summary completions=%d elapsed=%v period=%v poll={%v} memory={%v} missing=%d sampled_peak_ws=%d lifetime_peak_ws=%d sampled_peak_private=%d", len(ended), time.Since(start), queuePeriod, poll.total, m.clock.total, m.missing, m.ws, m.lifetime, m.private)
+		if m.clock.total.count == 0 || m.missing != 0 {
+			t.Error("missing process sample")
 		}
-		n++
-		peakWS = max(peakWS, c.peakWS)
-		peakPrivate = max(peakPrivate, c.private)
-		st := a.call("state", nil).State
+	}()
+	const timeout = 25 * time.Second
+	last := start
+	resp, err := a.callUntil("play_files", map[string]any{"paths": paths}, last.Add(timeout))
+	t.Logf("play_files_response=%v", time.Since(start))
+	if err != nil || resp.Error != "" {
+		t.Fatalf("play_files failed: %v %s", err, resp.Error)
+	}
+	tick := time.NewTicker(queuePeriod)
+	defer tick.Stop()
+	active, prior := "", ""
+	for due := range tick.C {
+		request := time.Now()
+		resp, err := a.callUntil("state", nil, last.Add(timeout))
+		now := time.Now()
+		span := poll.record(due, request, now)
+		if span.call > queuePeriod || span.gap > queuePeriod*2 || span.skipped > 0 || err != nil {
+			t.Logf("delayed_poll after=%d start=%v end=%v rpc=%v start_gap=%v response_gap=%v late=%v skipped_ticks=%d", len(ended), span.start, span.end, span.call, span.gap, span.responseGap, span.late, span.skipped)
+		}
+		if err != nil || resp.Error != "" {
+			t.Fatalf("state after %d completions: %v %s", len(ended), err, resp.Error)
+		}
+		if now.Sub(last) > timeout {
+			t.Fatalf("stalled after %d completions, active=%q", len(ended), active)
+		}
+		st := resp.State
 		if st == nil || st.Volume != 0 || st.QueueCount != len(paths) || st.PlaybackError != "" {
 			t.Fatal("unexpected playback state")
 		}
@@ -229,10 +252,15 @@ func TestContinuousQueue(t *testing.T) {
 			}
 			ended[end.ID] = true
 			prior = end.ID
-			t.Logf("natural=%d id=%s elapsed=%v interval=%v samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d", len(ended), end.ID, now.Sub(start), now.Sub(last), n, gap, peakWS, peakPrivate)
+			// Completion is observed at response receipt, not the RPC start.
+			m := meter.section()
+			t.Logf("natural=%d id=%s elapsed=%v interval=%v samples=%d max_gap=%v lifetime_peak_ws=%d sampled_peak_private=%d poll_start=%v poll_end=%v rpc=%v poll={%v} memory={%v} missing=%d", len(ended), end.ID, now.Sub(start), now.Sub(last), m.clock.total.count, m.clock.total.maxGap, m.lifetime, m.private, span.start, span.end, span.call, poll.section, m.clock.section, m.missing)
+			poll.section = queueStats{}
+			if m.missing != 0 {
+				t.Fatal("missing process sample")
+			}
 			last = now
 			if len(ended) == len(paths) {
-				a.quit()
 				return
 			}
 			active = ""
@@ -242,9 +270,6 @@ func TestContinuousQueue(t *testing.T) {
 				t.Fatal("track changed without natural end")
 			}
 			active = st.Track.ID
-		}
-		if now.Sub(last) > 25*time.Second {
-			t.Fatalf("stalled after %d completions, active=%q", len(ended), active)
 		}
 	}
 }

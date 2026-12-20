@@ -22,6 +22,7 @@ import (
 type packagedTrack struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
+	Artist     string `json:"artist"`
 	DurationMS int64  `json:"duration_ms"`
 	Source     string `json:"source"`
 	Key        string `json:"key"`
@@ -45,21 +46,18 @@ type packagedPCResponse struct {
 		Version  string `json:"version"`
 	} `json:"app"`
 	State *struct {
-		Playing       bool           `json:"playing"`
-		Ready         bool           `json:"ready"`
-		PositionMS    int64          `json:"position_ms"`
-		DurationMS    int64          `json:"duration_ms"`
-		Volume        float64        `json:"volume"`
-		CanLike       bool           `json:"can_like"`
-		Liked         bool           `json:"liked"`
-		PlaybackError string         `json:"playback_error"`
-		QueueCount    int            `json:"queue_count"`
-		Track         *packagedTrack `json:"track"`
-		LastEnded     *packagedTrack `json:"last_ended"`
-		SearchResults []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"search_results"`
+		Playing       bool            `json:"playing"`
+		Ready         bool            `json:"ready"`
+		PositionMS    int64           `json:"position_ms"`
+		DurationMS    int64           `json:"duration_ms"`
+		Volume        float64         `json:"volume"`
+		CanLike       bool            `json:"can_like"`
+		Liked         bool            `json:"liked"`
+		PlaybackError string          `json:"playback_error"`
+		QueueCount    int             `json:"queue_count"`
+		Track         *packagedTrack  `json:"track"`
+		LastEnded     *packagedTrack  `json:"last_ended"`
+		SearchResults []packagedTrack `json:"search_results"`
 	} `json:"state"`
 	Extra map[string]any `json:"extra"`
 }
@@ -138,22 +136,34 @@ func (a *packagedApp) shutdown() {
 // the request (paths, query, enabled, args, ...).
 func (a *packagedApp) callRaw(action string, fields map[string]any) packagedPCResponse {
 	a.t.Helper()
-	if a.conn == nil {
-		a.t.Fatal("app is not running")
+	resp, err := a.callUntil(action, fields, time.Now().Add(90*time.Second))
+	if err != nil {
+		a.t.Fatalf("%s: %v", action, err)
 	}
-	_ = a.conn.SetDeadline(time.Now().Add(90 * time.Second))
+	return resp
+}
+
+// A row with a fixed playback budget must not spend 90 seconds waiting
+// for its last reply. A timed-out stream is terminal; never retry on it.
+func (a *packagedApp) callUntil(action string, fields map[string]any, deadline time.Time) (packagedPCResponse, error) {
+	var resp packagedPCResponse
+	if a.conn == nil {
+		return resp, fmt.Errorf("app is not running")
+	}
+	if err := a.conn.SetDeadline(deadline); err != nil {
+		return resp, fmt.Errorf("deadline: %w", err)
+	}
 	req := map[string]any{"action": action}
 	for k, v := range fields {
 		req[k] = v
 	}
 	if err := a.enc.Encode(req); err != nil {
-		a.t.Fatalf("%s: encode: %v", action, err)
+		return resp, fmt.Errorf("encode: %w", err)
 	}
-	var resp packagedPCResponse
 	if err := a.dec.Decode(&resp); err != nil {
-		a.t.Fatalf("%s: decode: %v", action, err)
+		return resp, fmt.Errorf("decode: %w", err)
 	}
-	return resp
+	return resp, nil
 }
 
 func (a *packagedApp) call(action string, fields map[string]any) packagedPCResponse {

@@ -2,7 +2,9 @@ package acceptance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +14,59 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 )
+
+type catalogRow struct {
+	Title, Artist, Key string
+	DurationMS         int64
+}
+
+func (r catalogRow) matches(track packagedTrack) bool {
+	return r.Title != "" && r.Artist != "" && r.Key != "" && r.DurationMS > 0 &&
+		track.Source != "" && track.Name == r.Title && track.Artist == r.Artist &&
+		track.Key == r.Key && track.DurationMS == r.DurationMS &&
+		track.ID == fmt.Sprint(customsource.GlobalID(track.Source, r.Key))
+}
+
+func TestCatalogIdentity(t *testing.T) {
+	r := catalogRow{"same title", "expected", "123", 1000}
+	tr := packagedTrack{Source: "fixture", ID: fmt.Sprint(customsource.GlobalID("fixture", r.Key)), Key: r.Key, Artist: r.Artist, Name: r.Title, DurationMS: r.DurationMS}
+	if !r.matches(tr) {
+		t.Fatal("valid fixture rejected")
+	}
+	for _, change := range []func(*packagedTrack){
+		func(p *packagedTrack) { p.Artist = "different" },
+		func(p *packagedTrack) { p.Artist = "" },
+		func(p *packagedTrack) { p.Name += " (live)" },
+		func(p *packagedTrack) { p.DurationMS++ },
+		func(p *packagedTrack) { p.Key = "124" },
+		func(p *packagedTrack) { p.Source = "other" },
+		func(p *packagedTrack) { p.ID = "" },
+	} {
+		copy := tr
+		change(&copy)
+		if r.matches(copy) {
+			t.Fatal("incorrect recording accepted", copy)
+		}
+	}
+}
+
+func TestCatalogDeadline(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	a := &packagedApp{conn: client, enc: json.NewEncoder(client), dec: json.NewDecoder(client)}
+	// The peer consumes the request, but deliberately sends no state.
+	read := make(chan error, 1)
+	go func() { read <- json.NewDecoder(server).Decode(&struct{ Action string }{}) }()
+	_, err := a.callUntil("state", nil, time.Now().Add(200*time.Millisecond))
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("expected a bounded wait for the reply", err)
+	}
+	client.Close()
+	if err := <-read; err != nil {
+		t.Fatal(err)
+	}
+}
 
 // The external fixture owner supplies the same catalogue used by its
 // decoder checks. Never send these queries to a non-loopback service.
@@ -24,10 +79,7 @@ func TestPackagedCatalogNatural(t *testing.T) {
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || base != "http://"+u.Host {
 		t.Fatal("expected local fixture")
 	}
-	var rows []struct {
-		Title, Key string
-		DurationMS int64
-	}
+	var rows []catalogRow
 	b, err := os.ReadFile(os.Getenv("CLOUDY_TEST_CATALOG_ROWS"))
 	if err != nil || json.Unmarshal(b, &rows) != nil || len(rows) != 100 {
 		t.Fatal("expected 100 fixture rows")
@@ -73,47 +125,56 @@ func TestPackagedCatalogNatural(t *testing.T) {
 		begin := time.Now()
 		st := a.call("search", map[string]any{"query": row.Title}).State
 		searches = append(searches, time.Since(begin))
-		if st == nil || len(st.SearchResults) != 1 || st.SearchResults[0].Name != row.Title {
+		if st == nil || len(st.SearchResults) != 1 || !row.matches(st.SearchResults[0]) {
 			t.Fatalf("wrong match %d", i+1)
 		}
-		id := st.SearchResults[0].ID
+		id, src := st.SearchResults[0].ID, st.SearchResults[0].Source
 		if seen[id] || id == "" {
 			t.Fatal("missing or repeated identity")
 		}
 		start := time.Now()
-		a.call("play_song", map[string]any{"args": map[string]any{"id": id}})
+		deadline := start.Add(6 * time.Second)
+		play, err := a.callUntil("play_song", map[string]any{"args": map[string]any{"id": id}}, deadline)
 		last := time.Now()
 		command := last.Sub(start)
-		var maxGap time.Duration
+		if err != nil || play.Error != "" || !last.Before(deadline) {
+			t.Fatalf("row %d play_song failed or late: elapsed=%v transport=%v app_error=%t", i+1, command, err, play.Error != "")
+		}
+		var maxGap, maxRPC, maxWait time.Duration
 		polls := 0
 		var first time.Duration
-		var src string
 		var pos int64
-		for time.Since(start) < 6*time.Second {
-			st = a.call("state", nil).State
+		for time.Now().Before(deadline) {
+			sent := time.Now()
+			maxWait = max(maxWait, sent.Sub(last))
+			resp, err := a.callUntil("state", nil, deadline)
 			now := time.Now()
+			maxRPC = max(maxRPC, now.Sub(sent))
 			maxGap = max(maxGap, now.Sub(last))
 			last = now
 			polls++
+			if err != nil || resp.Error != "" || !now.Before(deadline) {
+				t.Fatalf("row %d state failed or late: elapsed=%v command=%v polls=%d max_rpc=%v max_wait=%v position=%d transport=%v app_error=%t", i+1, now.Sub(start), command, polls, maxRPC, maxWait, pos, err, resp.Error != "")
+			}
+			st = resp.State
 			if st == nil || st.Volume != 0 || st.PlaybackError != "" {
 				t.Fatalf("playback failed at %d", i+1)
 			}
 			if end := st.LastEnded; end != nil && end.ID == id {
-				if first == 0 || src == "" || end.Source != src || end.Key != row.Key || fmt.Sprint(customsource.GlobalID(src, row.Key)) != id || pos < row.DurationMS*7/10 {
+				if first == 0 || end.Source != src || !row.matches(*end) || pos < row.DurationMS*7/10 {
 					t.Fatalf("invalid completion at %d, position=%d first=%v command=%v polls=%d max_gap=%v", i+1, pos, first, command, polls, maxGap)
 				}
 				seen[id] = true
 				times = append(times, first)
-				t.Logf("row=%d id=%s key=%s first=%v position=%d natural=true elapsed=%v command=%v polls=%d max_gap=%v", i+1, id, row.Key, first, pos, time.Since(start), command, polls, maxGap)
+				t.Logf("row=%d id=%s key=%s first=%v position=%d natural=true elapsed=%v command=%v polls=%d max_gap=%v max_rpc=%v max_wait=%v", i+1, id, row.Key, first, pos, now.Sub(start), command, polls, maxGap, maxRPC, maxWait)
 				break
 			}
 			if tr := st.Track; tr != nil && tr.ID == id && st.Playing && st.Ready && st.PositionMS > 0 {
-				if tr.Key != row.Key || st.DurationMS != row.DurationMS {
+				if tr.Source != src || !row.matches(*tr) || st.DurationMS != row.DurationMS {
 					t.Fatal("wrong key or duration")
 				}
 				if first == 0 {
-					first = time.Since(start)
-					src = tr.Source
+					first = now.Sub(start)
 				}
 				pos = max(pos, st.PositionMS)
 			}
