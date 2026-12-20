@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,24 +14,19 @@ var runtimeResources string
 
 // A development resource directory can contain private configuration or
 // unpacked adapters. Only known release files may enter a signed update.
-func stageResources(src, dst string) error {
-	root, err := os.OpenRoot(src)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
+func stageResources(src fs.FS, dst string) error {
 	for _, name := range strings.Fields(runtimeResources + " icon-dev.png") {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("invalid resource path %q", name)
 		}
-		st, err := root.Lstat(name)
+		st, err := fs.Lstat(src, name)
 		if err != nil {
 			return err
 		}
 		if !st.Mode().IsRegular() || st.Size() == 0 {
 			return fmt.Errorf("invalid release resource %q", name)
 		}
-		data, err := root.ReadFile(name)
+		data, err := fs.ReadFile(src, name)
 		if err != nil {
 			return err
 		}
