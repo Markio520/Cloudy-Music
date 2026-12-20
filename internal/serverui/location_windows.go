@@ -142,6 +142,10 @@ func (w *window) migrationView(c *ui.Context) {
 }
 
 func (w *window) startService(approved *cloud.MigrationPreview) {
+	// Validate the draft before handing the one-run password to the worker.
+	if w.busy || !w.checkStartOptions() {
+		return
+	}
 	w.perform(w.startTask(approved))
 }
 
@@ -160,7 +164,7 @@ func (w *window) startTask(approved *cloud.MigrationPreview) task {
 				return func() { w.saved = cfg.version() }, nil
 			}
 		}
-		if first && err != nil {
+		if err != nil && (first || password != "") {
 			return func() { w.setupFailure(err, password != "") }, nil
 		}
 		return nil, err

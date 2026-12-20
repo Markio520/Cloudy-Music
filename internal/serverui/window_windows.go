@@ -164,7 +164,7 @@ func (w *window) perform(job task) {
 		}
 		mygo.RunOnMain(func() {
 			w.busy = false
-			w.state = s
+			w.updateState(s)
 			if err != nil {
 				w.notice = err.Error()
 			} else if apply != nil {
@@ -177,6 +177,37 @@ func (w *window) perform(job task) {
 		})
 	}()
 }
+
+// A different window may have started the service. The password draft
+// belonged to the stopped state and must not reappear on the next stop.
+func (w *window) updateState(next state) {
+	if w.online || next.online {
+		w.password = ""
+	}
+	w.state = next
+}
+
+// perform refreshes the authenticated local status before applying this
+// callback. A stale window must not open a port now owned by another server.
+func (w *window) adminPageTask(open func(string) error) task {
+	previous := w.status
+	return func() (func(), error) {
+		if err := w.checkLocation(); err != nil {
+			return nil, err
+		}
+		return func() {
+			switch {
+			case !w.online || w.status.AdminAddr != webAddr:
+				w.notice = "本机网页管理当前不可用，请核对服务状态。"
+			case previous.AdminAddr != webAddr || previous.Library == "" || previous.Library != w.status.Library:
+				w.notice = "服务对应的曲库已变化，请核对后重新打开网页管理。"
+			case open("http://"+webAddr+"/admin") != nil:
+				w.notice = "无法打开浏览器"
+			}
+		}, nil
+	}
+}
+
 func (w *window) resetSelection() {
 	if w.firstRun {
 		w.password = ""
@@ -341,13 +372,13 @@ func (w *window) overview(c *ui.Context) {
 				w.do("服务已停止", func() error { return stop(w.dir) })
 			}
 			if w.status.AdminAddr == webAddr && w.pressed(c, "open", "打开网页管理", true) {
-				if mygo.Shell.OpenExternal("http://"+webAddr+"/admin") != nil {
-					w.notice = "无法打开浏览器"
-				}
+				w.perform(w.adminPageTask(mygo.Shell.OpenExternal))
 			}
 		})
-		if w.status.AdminAddr != webAddr {
-			hint(c, "要启用本机网页管理或更改网络配置，请先停止服务。")
+		if w.status.AdminAddr == webAddr {
+			hint(c, "本机网页管理已开启。停止服务后登录失效，重新启用需再次填写密码。")
+		} else {
+			hint(c, "当前没有本机网页管理入口。请先停止服务，填写管理密码后重新启动。")
 		}
 		if w.settingsConflict() {
 			hint(c, "启动设置已在其他窗口更改或无法读取。停止服务后可重新核对。")
@@ -369,7 +400,9 @@ func (w *window) overview(c *ui.Context) {
 		return
 	}
 	heading(c, "在本机启动私人云")
-	hint(c, "首次启动会建立管理员空间。默认仅此电脑可连接，跨设备使用需先配置 HTTPS 反向代理。")
+	if w.notice == "" {
+		hint(c, "默认仅此电脑可连接，跨设备使用需先配置 HTTPS 反向代理。")
+	}
 	w.directory(c)
 	if w.migrationErr != nil {
 		hint(c, w.migrationErr.Error())
