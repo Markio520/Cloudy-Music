@@ -3,8 +3,10 @@ package download
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -96,9 +98,12 @@ func TestIndexWriteFailures(t *testing.T) {
 	}
 }
 
-func BenchmarkIndexLoad5000(b *testing.B) {
+func BenchmarkIndexLoad5000(b *testing.B)   { benchmarkIndexLoad(b, 5000) }
+func BenchmarkIndexLoad100000(b *testing.B) { benchmarkIndexLoad(b, 100000) }
+
+func benchmarkIndexLoad(b *testing.B, n int) {
 	store := Store{Path: filepath.Join(b.TempDir(), "library.json")}
-	items := makeIndexItems(5000)
+	items := makeIndexItems(n)
 	if err := store.Save(items); err != nil {
 		b.Fatal(err)
 	}
@@ -137,5 +142,79 @@ func TestStreamingIndexCompatibility(t *testing.T) {
 	rows, err := s.Load()
 	if err != nil || len(rows) != 1 || rows[0].Path != "曲目.flac" || rows[0].Track.Name != "音乐" {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestIndexReserveHint(t *testing.T) {
+	const offset = indexLoadSample * 500
+	for _, tc := range []struct {
+		size, offset int64
+		want         int
+	}{
+		{0, 0, 0}, {-1, offset, 0}, {offset, offset, 0}, {offset - 1, offset, 0},
+		{math.MaxInt64, -1, 0}, {math.MaxInt64, 0, 0}, {math.MaxInt64, indexLoadSample - 1, 0},
+		{offset + 1, offset, indexLoadSample + 1}, {offset + 500, offset, indexLoadSample + 1},
+		{offset + 501, offset, indexLoadSample + 2}, {500 * 50000, offset, 50000},
+		{math.MaxInt64, indexLoadSample, 100000}, {math.MaxInt64, math.MaxInt64 - 1, indexLoadSample + 1},
+	} {
+		if got := indexReserveHint(tc.size, tc.offset); got != tc.want {
+			t.Errorf("size=%d offset=%d: got %d want %d", tc.size, tc.offset, got, tc.want)
+		}
+	}
+}
+
+func TestIndexReserveAfterValidPrefix(t *testing.T) {
+	store := Store{Path: filepath.Join(t.TempDir(), "index.json")}
+	prefix := makeIndexItems(indexLoadSample)
+	if err := store.Save(prefix); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(n int) []Item {
+		t.Helper()
+		rows, err := store.Load()
+		if err != nil || len(rows) != n {
+			t.Fatalf("got %d rows, want %d: %v", len(rows), n, err)
+		}
+		return rows
+	}
+	if got := cap(check(indexLoadSample)); got != indexLoadSample {
+		t.Fatalf("extra reserve at end: %d", got)
+	}
+	// A large tail of whitespace must not trigger the second reservation
+	// just because the decoder has processed enough syntactically valid rows.
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(store.Path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const row = `{"path":"a.flac","track":{"name":"A"}}`
+	write("[" + strings.Repeat(row+",", indexLoadSample-1) + strings.Repeat("null,{},", indexLoadSample) + "null]" + strings.Repeat(" ", 4<<20))
+	if got := cap(check(indexLoadSample - 1)); got != indexLoadSample {
+		t.Fatalf("invalid rows triggered reserve: %d", got)
+	}
+	start := string(raw[:len(raw)-1])
+	write(start + ",null,{}," + row + "]" + strings.Repeat(" ", 1<<20))
+	rows := check(indexLoadSample + 1)
+	if cap(rows) <= indexLoadSample+1 || cap(rows) > maxIndexReserve {
+		t.Fatalf("bad reservation: %d", cap(rows))
+	}
+	for i, tr := range prefix {
+		if rows[i].Path != tr.Path || rows[i].Track.Name != tr.Track.Name {
+			t.Fatalf("lost item %d", i)
+		}
+	}
+	if rows[indexLoadSample].Path != "a.flac" || rows[indexLoadSample].Track.Name != "A" {
+		t.Fatal("wrong final entry")
+	}
+	for _, tail := range []string{"," + row, "," + row + "] null", ",42]"} {
+		write(start + tail)
+		if got, err := store.Load(); err == nil || got != nil {
+			t.Fatal("accepted late corruption")
+		}
 	}
 }
