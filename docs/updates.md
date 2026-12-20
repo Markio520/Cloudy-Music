@@ -24,7 +24,7 @@ try {
 }
 ```
 
-如需自托管，将 `-github` 替换成 `-url $Channel`，其中 $Channel 是无凭据、查询参数和片段的 HTTPS 发布目录。两种渠道互斥。工具读取根 mygo.json 的版本，在临时副本中写入渠道和公钥，用锁定的 MyGo 构建。
+如需自托管，将 `-github` 替换成 `-url $Channel`，其中 $Channel 是无凭据、查询参数和片段的 HTTPS 发布目录。两种渠道互斥。先提交根目录 mygo.json 的版本变更并核对 git show HEAD:mygo.json。工具从同一份 HEAD 归档读取版本、源码、许可和资源，忽略未提交的修改（包括暂存区），在临时副本中写入渠道和公钥，用锁定的 MyGo 构建。
 
 ### 增量发布
 

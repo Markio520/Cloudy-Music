@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: .go-version
       - name: gofmt
         run: |
           out=$(gofmt -l .)
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: .go-version
       - name: go test internal/app
         run: go run ./scripts/testshard -n ${{ strategy.job-total }} -i ${{ matrix.shard }} -times
 
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: .go-version
       - name: go build amd64
         run: GOARCH=amd64 go build ./...
       - name: go build arm64
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: .go-version
       - name: Build unsigned local Windows candidate
         shell: pwsh
         run: ./scripts/windows-candidate.ps1
@@ -103,6 +103,12 @@ jobs:
         run: |
           $extractor = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           ./scripts/acceptance/candidate.ps1 -InventoryOnly -SevenZip $extractor
+
+      - name: Exercise local signed upgrades with an ephemeral test identity
+        shell: pwsh
+        env:
+          CLOUDY_UPGRADE_TEST: '1'
+        run: go test ./scripts/signedupdate -count=1 -v -timeout=15m
 
   test:
     needs: [check, app, platforms, windows-candidate]
