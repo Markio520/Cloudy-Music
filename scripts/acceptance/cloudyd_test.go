@@ -4,9 +4,11 @@ package acceptance
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"net"
 	"os"
 	"os/exec"
@@ -171,6 +173,51 @@ func TestCloudydBackupRestoreAndOldProtocol(t *testing.T) {
 	runCLI("-verify-backup", backups[len(backups)-1])
 	runCLI("-restore", backups[len(backups)-1])
 	runCLI("-restore", backups[len(backups)-1], "-confirm")
+
+	// Damage only an isolated copy, leaving the SQLite structure valid.
+	// A rejected confirmed restore must leave the live file byte-identical.
+	bad := filepath.Join(t.TempDir(), "invalid.sqlite")
+	original, err := os.ReadFile(backups[len(backups)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(bad, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := db.Exec("UPDATE changes SET data=x'7B'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatal("wrong fixture size")
+	}
+	var integrity string
+	if err = db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatal("expected structurally valid snapshot")
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(dir, "server.sqlite")
+	before, err := os.ReadFile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-verify-backup", bad}, {"-restore", bad}, {"-restore", bad, "-confirm"}} {
+		msg, err := exec.Command(exe, append([]string{"-dir", dir}, args...)...).CombinedOutput()
+		if err == nil || !bytes.Contains(msg, []byte("changes")) {
+			t.Fatalf("%s did not reject damaged history", args[0])
+		}
+		if after, err := os.ReadFile(live); err != nil || !bytes.Equal(before, after) {
+			t.Fatal("damaged restore changed current data")
+		}
+	}
+	t.Log("malformed history rejected at verification, preview and confirmation; unchanged live file")
 
 	// Restart on the same address: the device is still authorized and its
 	// change is still there.
