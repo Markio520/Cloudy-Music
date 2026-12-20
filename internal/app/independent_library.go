@@ -60,7 +60,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				// A pending bind becomes a confirmed library binding on the
 				// first successful sync; a switch binds a new cloud library.
 				firstBind := a.privateCloud.pendingBind || c.kind == "switch_library"
-				a.privateCloud.busy = false
+				s.busy, s.syncing = false, false
 				a.privateCloud.cancel = nil
 				// A denial can arrive from the bridge while a sync is in flight,
 				// or from manifest exchange after the main transaction committed.
@@ -136,7 +136,6 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 				a.privateCloud.busy = false
 				if err != nil {
-					a.privateCloud.lastError = err.Error()
 					a.say("cloud", err.Error())
 					a.afterCloudBusy()
 					return

@@ -40,42 +40,78 @@ func (a *app) accountField(k *settingsKit, label, hint string, value *string, se
 	})
 }
 
-func (a *app) accountEntry(k *settingsKit, dir string) bool {
+func (a *app) useCloudInvitation(dir, link string) {
+	s := &a.privateCloud
+	if s.busy || s.device.Token != "" || s.mode == 2 {
+		return
+	}
+	link = strings.TrimSpace(link)
+	if base, err := cloud.RegistrationBase(link); err == nil {
+		s.mode = 1
+		s.pairBase, s.pairCode, s.lastError = base, "", ""
+		s.account = accountForm{mode: accountRegistration, invitation: link}
+		return
+	}
+	if !strings.Contains(link, "#") {
+		s.lastError = "请复制完整的邀请链接。如果只有六位数字，请选择配对码。"
+		return
+	}
+	s.mode = 1
+	s.lastError = ""
+	s.account = accountForm{}
+	s.pairCode = ""
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
+}
+
+func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 	s := &a.privateCloud
 	f := &s.account
-	labels := []string{"添加设备", "账号登录", "接受用户邀请"}
-	k.row("连接方式", "只有新用户邀请可以创建账号，已有用户可直接添加设备", func() {
-		k.choose("account-entry", "选择连接方式", labels[f.mode], labels, func(i int) {
-			if !s.busy && f.mode != i {
-				*f = accountForm{mode: i}
-				s.pairCode = ""
-				s.lastError = ""
+	selectMethod := func(i int) {
+		if s.busy {
+			return
+		}
+		s.mode = 1
+		*f = accountForm{mode: i}
+		s.pairCode, s.lastError = "", ""
+	}
+	if f.mode != accountRegistration {
+		title, help := "同步收藏和歌单", "在另一台设备的「我的设备」生成配对码并复制邀请链接，也可使用管理员发来的邀请。"
+		if s.busy && s.cancel != nil {
+			title, help = "正在连接私人云", "正在读取云端内容，确认前不会上传本机音乐库。"
+		}
+		a.cloudAction(k, title, help, "粘贴邀请链接", func() {
+			raw, err := mygo.Clipboard.ReadFormat(transfer.Text)
+			if err != nil {
+				s.lastError = "无法读取剪贴板，请重新复制邀请链接。"
+				return
 			}
+			a.useCloudInvitation(dir, string(raw))
 		})
-	})
-	if f.mode == devicePairing {
-		return false
+	}
+	if s.mode == 0 {
+		a.cloudButton(k, "enter-code", "有服务器地址和六位配对码", "", "输入配对码", func() { selectMethod(devicePairing) })
+		a.cloudButton(k, "enter-login", "已有私人云账号", "", "账号登录", func() { selectMethod(accountLogin) })
+		k.helpRow("只在这台电脑听歌？", "无需设置。音乐库会保存在本机，也可以在下方手动备份。", func() {})
+		return
 	}
 	if f.mode == accountRegistration {
-		k.row("新用户邀请", "仅接受管理员发给你的邀请，创建独立的私人空间", func() {
-			if k.button("account-link", "粘贴用户邀请", nil, s.busy, false).Clicked() {
-				raw, err := mygo.Clipboard.ReadFormat(transfer.Text)
-				link := strings.TrimSpace(string(raw))
-				base, e := cloud.RegistrationBase(link)
-				*f = accountForm{mode: accountRegistration}
-				if err != nil || e != nil {
-					a.say("cloud", "请复制有效的新用户邀请链接")
-					return
-				}
-				s.pairBase = base
-				f.invitation = link
+		k.helpRow("创建私人云账号", "请核对邀请中的服务器地址，确认来自可信的管理员。", func() {
+			if k.button("cancel-registration", "返回", nil, s.busy, false).Clicked() {
+				selectMethod(devicePairing)
 			}
 		})
-		if f.invitation == "" {
-			return true
-		}
-		k.rowOf(settingRow{label: "请核对服务器地址", desc: s.pairBase, keep: true, warn: true}, func() {})
+		k.stateRow("服务器地址", s.pairBase, func() {})
 	} else {
+		k.row("连接方式", "", func() {
+			mode := f.mode
+			if k.pick("account-entry", "选择连接方式", &mode, "配对码", "账号登录") {
+				selectMethod(mode)
+			}
+		})
+		if f.mode == devicePairing {
+			a.cloudPairFields(k, dir)
+			return
+		}
 		a.accountField(k, "服务器地址", "https://music.example.com", &s.pairBase, false)
 	}
 	a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
@@ -86,12 +122,11 @@ func (a *app) accountEntry(k *settingsKit, dir string) bool {
 		label = "创建账号并预览"
 	}
 	a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
-	k.rowOf(settingRow{label: "此设备", desc: "不保存密码，确认绑定前不上传。", keep: true}, func() {
+	k.helpRow("预览音乐库", "不会保存密码，确认前不上传音乐库。", func() {
 		if k.button("account-submit", label, nil, s.busy, false).Clicked() {
 			a.submitAccount(dir)
 		}
 	})
-	return true
 }
 
 func (a *app) submitAccount(dir string) {
@@ -133,9 +168,9 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 	if s.mode != 1 || s.device.Token == "" || s.identity.UserID == "" || s.revoked {
 		return
 	}
-	k.group("我的设备", func() {
+	k.cloudSection("devices", "我的设备", &s.devicesOpen, func() {
 		if s.canUpload() {
-			k.row("添加设备", "为当前用户生成一次性授权，五分钟内有效", func() {
+			k.helpRow("添加另一台设备", "在新设备上粘贴邀请链接，或输入服务器地址和配对码。", func() {
 				if k.button("own-invite", "生成配对码", nil, s.busy, false).Clicked() {
 					s.own.pairing = cloud.Pairing{}
 					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
@@ -160,6 +195,7 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 							}
 						}
 					})
+					k.stateRow("服务器地址", s.device.Base, func() {})
 					if code := s.own.qr; code != nil {
 						k.block("扫码添加设备", func() {
 							ui.Row(k.context()).Center().Padding(10).Children(func() {
@@ -201,7 +237,7 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 				})
 			}
 		}
-		k.row("退出登录", "撤销此设备的服务器授权，保留本地音乐库", func() {
+		k.helpRow("退出登录", "撤销这台设备的授权，保留本机音乐库。", func() {
 			k.confirm("account-logout", "退出登录", s.busy, func() { a.logoutAccount(dir) })
 		})
 	})

@@ -122,7 +122,7 @@ func runPackagedRestore(t *testing.T, concurrent bool) {
 		find("恢复并同步队列", "恢复并同步队列开关")
 		find("恢复外观和歌词", "恢复外观和歌词开关")
 		changeQueue.Store(true)
-		find("确认绑定", "先备份并确认绑定")
+		find("确认同步", "备份并同步")
 		a.cloudState("unconfirmed after concurrent edit", 15*time.Second, func(s map[string]any) bool {
 			return !changeQueue.Load() && stateTrue(s, "pending_bind") && !stateTrue(s, "busy") && len(extraStrings(s, "likes")) == 0
 		})
@@ -131,7 +131,7 @@ func runPackagedRestore(t *testing.T, concurrent bool) {
 		}
 		find("恢复并同步队列", "恢复并同步队列开关")
 	}
-	find("确认绑定", "先备份并确认绑定")
+	find("确认同步", "备份并同步")
 	check(1, 0)
 	if concurrent {
 		h := a.call("hello", nil)

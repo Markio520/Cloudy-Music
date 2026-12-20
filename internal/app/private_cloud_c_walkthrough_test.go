@@ -125,11 +125,11 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	a.settingsView.tab = settingsHome
 	a.privateCloud.mode = 1
 	tt := newTester(1180, 800, false)
-	if !tt.HasText("同步范围") || !tt.HasText("默认开启收藏与歌单自动同步") {
+	if !tt.HasText("粘贴邀请链接") || !tt.HasText("确认前不会上传本机内容") {
 		t.Fatal("pairing scope note missing before pairing")
 	}
 	shot(tt, "c-01-pair-scope-light-1180.png")
-	note("pair scope: %v", tt.HasText("同步范围"))
+	note("pair scope: %v", tt.HasText("确认前不会上传本机内容"))
 
 	// --- 2. Bound device: default-on auto sync, optional ranges, package metadata ---
 	a.privateCloud.device = device
@@ -147,10 +147,15 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	a.bridge.comp.rejected = 1
 
 	tt = newTester(1180, 2400, false)
+	if err := tt.Click("私人音源包"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
 	if !tt.HasText("cloudy-sample-studio · v1.1.0") || !tt.HasText("查看并安装…") {
 		t.Fatal("package metadata row missing")
 	}
 	shot(tt, "c-02-bound-settings-light-1180-tall.png")
+	a.privateCloud.packsOpen = false
 
 	tt = newTester(1180, 800, false)
 	shot(tt, "c-03-bound-settings-light-1180.png")

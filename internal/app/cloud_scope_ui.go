@@ -17,8 +17,8 @@ func (a *app) scopeSwitches(k *settingsKit, choice *libraryScope) {
 			}
 		})
 	}
-	row("likes", "同步收藏", "合并两端的喜欢，保留本机播放来源", &likes)
-	row("playlists", "同步歌单", "包含歌曲顺序和原始导入清单", &lists)
+	row("likes", "同步收藏", "合并本机和云端的收藏", &likes)
+	row("playlists", "同步歌单", "保留歌曲顺序和导入记录", &lists)
 }
 
 func (a *app) boundScopeRows(k *settingsKit, dir string) {

@@ -900,6 +900,13 @@ func TestBridgeComponentAndPackageRowsRender(t *testing.T) {
 	}, 1100, 1600)
 	tt2.SetPreferences(ui.Preferences{ReduceMotion: true})
 	settle(tt2)
+	if tt2.HasText("library · v1.2.0") {
+		t.Fatal("package list should start collapsed")
+	}
+	if err := tt2.Click("私人音源包"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt2)
 	for _, want := range []string{"library · v1.2.0", "查看并安装…"} {
 		if !tt2.HasText(want) {
 			t.Fatalf("package metadata row missing %q", want)

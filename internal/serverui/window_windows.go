@@ -483,7 +483,7 @@ func (w *window) people(c *ui.Context) {
 		hint(c, "对方可自行设置用户名和密码。")
 	})
 	if w.selected == "" && w.code != nil {
-		hint(c, "请在播放器选择「接受用户邀请」，粘贴邀请链接并输入用户名和密码。")
+		hint(c, "请在播放器选择「私人云与同步 → 粘贴邀请链接」，再输入用户名和密码。")
 		w.invitation(c)
 	}
 	heading(c, "直接创建用户")

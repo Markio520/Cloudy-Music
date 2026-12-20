@@ -263,6 +263,7 @@ type settingsKit struct {
 type settingRow struct {
 	label, desc string
 	tip         string // said in full as the pointer is over the ⓘ
+	detail      bool   // always show instructions below the label
 	warn        bool   // its desc is a word of caution
 	badge       string // a word on a capsule beside its label, as 未开放
 	sub         bool   // it belongs to the row above it
@@ -361,6 +362,10 @@ func (k *settingsKit) stateRow(label, desc string, control func()) {
 	k.rowOf(settingRow{label: label, desc: desc, keep: true}, control)
 }
 
+func (k *settingsKit) helpRow(label, desc string, control func()) {
+	k.rowOf(settingRow{label: label, desc: desc, detail: true}, control)
+}
+
 // row is a setting and its control.
 func (k *settingsKit) row(label, desc string, control func()) {
 	k.rowOf(settingRow{label: label, desc: desc}, control)
@@ -441,10 +446,10 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	c, ink := k.context(), k.ink
 	line := ink.line.Alpha(0.75)
-	// Under its name only a caution, or anything while searching, where it
-	// may be what was found. How things stand is its value, at its end
+	// Under its name show instructions, cautions, or a search result that
+	// may have matched. How things stand is its value, at its end
 	// (keep); what it is, said as the pointer rests on its name.
-	said := r.desc != "" && (r.warn || k.searching)
+	said := r.desc != "" && (r.warn || r.detail || k.searching)
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
 	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).

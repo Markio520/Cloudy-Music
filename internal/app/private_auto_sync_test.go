@@ -152,7 +152,7 @@ func TestAutoSyncDefaultOnAfterFirstBind(t *testing.T) {
 		t.Fatal("unexpected server change before bind")
 	}
 
-	// The listener confirms the first bind (the UI's "先备份并确认绑定").
+	// The listener confirms the first bind (the UI's "备份并同步").
 	h.a.startLibrarySync(dir, false)
 	h.wait("first bind sync", func(a *app) bool {
 		return !a.privateCloud.pendingBind && !a.privateCloud.busy && !a.privateCloud.lastSuccess.IsZero()
@@ -332,7 +332,7 @@ func TestAutoSyncRestartRestoresDeviceAndPulls(t *testing.T) {
 		a.flushLibrary()
 	}()
 
-	// No click on "读取授权" and no manual sync: the restart restores the
+	// No click on "恢复上次连接" and no manual sync: the restart restores the
 	// device and the poll pulls A's change.
 	a.autoRestoreCloudDevice()
 	if a.privateCloud.device.Token != devB.Token || a.privateCloud.pendingBind {

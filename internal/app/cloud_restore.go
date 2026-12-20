@@ -16,6 +16,7 @@ import (
 
 // Choices remain local to the preview until backup and confirmation.
 type firstRestore struct {
+	moreOpen                                             bool
 	scope                                                libraryScope
 	checking                                             bool
 	notice                                               string
@@ -103,35 +104,84 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 	if s.lastError != "" {
 		k.rowOf(settingRow{label: "绑定提示", warn: true, desc: s.lastError}, func() {})
 	}
-	k.row("首次绑定预览", "只读取云端内容，重新预览会清除未确认的选择", func() {
-		if k.button("restore-refresh", "重新预览", nil, s.busy || s.revoked, false).Clicked() {
-			a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-				summary, err := previewCloudCtx(ctx, n.device)
-				if err != nil {
-					return err
-				}
-				n.summary = summary
-				n.restore, err = firstRestorePreview(ctx, n.device)
-				return err
-			})
-		}
-	})
-	if r == nil {
-		if s.summary == "" && !s.busy && !s.revoked {
-			k.rowOf(settingRow{label: "无法读取云端内容", desc: "请确认连接后重新预览，本机内容尚未上传", warn: true}, func() {})
-		}
+	if r == nil || s.summary == "" {
+		k.helpRow("需要重新预览", "本机内容尚未上传。请检查连接后重新读取云端内容。", func() {
+			a.refreshRestoreButton(k)
+		})
 		return
 	}
 	if r.scope == 0 {
 		r.scope = a.currentScope()
 	}
 	a.scopeSwitches(k, &r.scope)
-	k.stateRow("未选择的项目", "仅保留原有内容，可稍后补选", func() {})
-	if a.settings.autoSyncChoice() == "off" {
-		k.stateRow("自动同步", "保持关闭，仅执行这次合并", func() {})
-	} else {
-		k.stateRow("自动同步", "确认后自动同步所选内容", func() {})
+	more := "恢复播放记录和个人设置（可选）"
+	if r.history || r.progress || r.queue || r.offset || r.preferences || r.packs {
+		more = "恢复播放记录和个人设置（已选择）"
 	}
+	k.cloudSection("restore-more", more, &r.moreOpen, func() {
+		a.restoreOptions(k, r)
+		k.helpRow("更新预览", "重新预览会清除未确认的选择。", func() {
+			if k.button("restore-cancel", "取消恢复", nil, s.busy, false).Clicked() {
+				s.restore = nil
+				return
+			}
+			a.refreshRestoreButton(k)
+		})
+	})
+	if r.notice != "" {
+		k.rowOf(settingRow{label: "恢复提示", desc: r.notice, warn: true}, func() {})
+	}
+	if r.checking {
+		k.row("正在核对所选内容", "尚未发送本地更改", func() {
+			if k.button("restore-stop", "取消核对", nil, s.cancel == nil, false).Clicked() {
+				s.cancel()
+			}
+		})
+		return
+	}
+	if s.syncing {
+		k.helpRow("正在同步", "正在备份并合并所选内容，请稍候。", func() {})
+		return
+	}
+	help := "先备份本机，再合并所选内容。之后自动同步，不上传音频文件。"
+	if a.settings.autoSyncChoice() == "off" {
+		help = "先备份本机，再合并所选内容。自动同步仍然关闭。"
+	}
+	if r.scope == scopeNeither {
+		help = "不合并收藏和歌单。之后可在同步范围中重新开启。"
+	}
+	if a.restoreNeedsSwitch() {
+		help = "本机之前使用另一个音乐库。先备份，再切换到当前账号并合并所选内容。"
+	}
+	k.helpRow("确认同步", help, func() {
+		blocked := s.busy || s.revoked || s.summary == "" || r.packs && (a.sources.saving || a.sources.loading || a.sources.invalid || a.sources.packs.invalid)
+		switchLibrary := a.restoreNeedsSwitch()
+		bind := func() { r.dir = dir; a.startLibrarySync(dir, switchLibrary) }
+		if switchLibrary {
+			k.confirm("restore-switch", "备份并切换库", blocked, bind)
+		} else if k.cloudPrimary("restore-bind", "备份并同步", blocked) {
+			bind()
+		}
+	})
+}
+
+func (a *app) refreshRestoreButton(k *settingsKit) {
+	s := &a.privateCloud
+	if k.button("restore-refresh", "重新预览", nil, s.busy || s.revoked, false).Clicked() {
+		a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+			summary, err := previewCloudCtx(ctx, n.device)
+			if err != nil {
+				return err
+			}
+			n.summary = summary
+			n.restore, err = firstRestorePreview(ctx, n.device)
+			return err
+		})
+	}
+}
+
+func (a *app) restoreOptions(k *settingsKit, r *firstRestore) {
+	s := &a.privateCloud
 	choose := func(key, label, desc string, enabled bool, value *bool) {
 		k.stateRow(label, desc, func() {
 			if enabled {
@@ -177,31 +227,6 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 	} else {
 		k.stateRow("个人配置", "当前服务器不支持", func() {})
 	}
-	if r.notice != "" {
-		k.rowOf(settingRow{label: "恢复提示", desc: r.notice, warn: true}, func() {})
-	}
-	if r.checking {
-		k.row("正在核对所选内容", "尚未发送本地更改", func() {
-			if k.button("restore-stop", "取消核对", nil, s.cancel == nil, false).Clicked() {
-				s.cancel()
-			}
-		})
-		return
-	}
-	k.row("确认绑定", "先备份，再双向同步所选内容。未选择的项目保留在本机，可稍后补选", func() {
-		if k.button("restore-cancel", "取消恢复", nil, s.busy, false).Clicked() {
-			s.restore = nil
-			return
-		}
-		blocked := s.busy || s.revoked || s.summary == "" || r.packs && (a.sources.saving || a.sources.loading || a.sources.invalid || a.sources.packs.invalid)
-		switchLibrary := a.restoreNeedsSwitch()
-		bind := func() { r.dir = dir; a.startLibrarySync(dir, switchLibrary) }
-		if switchLibrary {
-			k.confirm("restore-switch", "备份并切换库", blocked, bind)
-		} else if k.button("restore-bind", "先备份并确认绑定", nil, blocked, false).Clicked() {
-			bind()
-		}
-	})
 }
 
 // A restored local-only snapshot keeps a paused replica with an empty

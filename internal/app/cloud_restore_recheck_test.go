@@ -110,7 +110,7 @@ func TestFirstRestoreRecheckCancelAndRetry(t *testing.T) {
 		}
 		settle(tt)
 	}
-	click("先备份并确认绑定")
+	click("备份并同步")
 	wait(t, posts, "failed check")()
 	settle(tt)
 	if !strings.Contains(r.notice, "选择已保留") || !r.queue || s.busy || !s.pendingBind {
@@ -118,7 +118,7 @@ func TestFirstRestoreRecheckCancelAndRetry(t *testing.T) {
 	}
 	saveFixFrame(t, tt, "restore-rc6-retry.png")
 	s.device = dev
-	click("先备份并确认绑定")
+	click("备份并同步")
 	// Even a completed HTTP response must not commit once the user cancels
 	// while the main thread is waiting to process its completion callback.
 	done := wait(t, posts, "successful read")

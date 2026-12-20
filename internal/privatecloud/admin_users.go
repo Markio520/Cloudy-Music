@@ -50,7 +50,7 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 	// Never store the invitation in dashboard state, redirects or logs.
 	expires := time.Unix(pair.Expires, 0).Format("15:04:05 MST")
 	if register {
-		fmt.Fprintf(w, `%s<main><h1>邀请新用户</h1><p>请受邀者在播放器选择「接受用户邀请」，粘贴链接后核对地址并设置自己的用户名和密码。链接只能使用一次，有效至 %s（服务器时间）。</p>`, adminHeader, expires)
+		fmt.Fprintf(w, `%s<main><h1>邀请新用户</h1><p>请受邀者在播放器选择「私人云与同步 → 粘贴邀请链接」，核对地址并设置自己的用户名和密码。链接只能使用一次，有效至 %s（服务器时间）。</p>`, adminHeader, expires)
 	} else {
 		fmt.Fprintf(w, `%s<main><h1>添加设备</h1><p>目标用户 <bdi>%s</bdi></p><p>新设备将访问此用户的私人空间。请核对后再分享，切勿发给其他用户。此次生成会替换该用户此前的配对邀请。</p><p>仅可使用一次，有效至 %s（服务器时间）。</p><p>服务器地址 <code>%s</code></p><p>配对码 <strong>%s</strong></p>`, adminHeader, html.EscapeString(name), expires, html.EscapeString(a.srv.Base), html.EscapeString(pair.Code))
 	}

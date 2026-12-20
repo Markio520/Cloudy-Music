@@ -123,6 +123,7 @@ func TestFirstRestoreCancelAndRetry(t *testing.T) {
 		}
 		settle(tt)
 	}
+	click("恢复播放记录和个人设置（可选）")
 	click("恢复并同步历史开关")
 	click("恢复并同步歌词偏移开关")
 	click("恢复签名包配置开关")

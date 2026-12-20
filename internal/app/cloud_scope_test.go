@@ -89,7 +89,7 @@ func TestLibraryScopeUI(t *testing.T) {
 		if r.scope != scopeLikes || a.currentScope() != scopeBoth {
 			t.Error("premature choice")
 		}
-		if err := tt.Click("先备份并确认绑定"); err != nil {
+		if err := tt.Click("备份并同步"); err != nil {
 			t.Error(err)
 		}
 		return true
