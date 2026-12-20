@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -51,13 +52,14 @@ func TestSandboxTemplate(t *testing.T) {
 		t.Fatal(e)
 	}
 	var cfg struct {
-		Networking, ClipboardRedirection, LogonCommand string
-		Folders                                        []struct{ HostFolder, SandboxFolder, ReadOnly string } `xml:"MappedFolders>MappedFolder"`
+		Networking, ClipboardRedirection, AudioInput, VideoInput, PrinterRedirection string
+		LogonCommand                                                                 *struct{}
+		Folders                                                                      []struct{ HostFolder, SandboxFolder, ReadOnly string } `xml:"MappedFolders>MappedFolder"`
 	}
 	if e = xml.Unmarshal(data, &cfg); e != nil {
 		t.Fatal(e)
 	}
-	if cfg.Networking != "Disable" || cfg.ClipboardRedirection != "Disable" || cfg.LogonCommand != "" || len(cfg.Folders) != 1 || cfg.Folders[0].ReadOnly != "true" || cfg.Folders[0].SandboxFolder != inputs || cfg.Folders[0].HostFolder != "@STAGE@" {
+	if cfg.Networking != "Disable" || cfg.ClipboardRedirection != "Disable" || cfg.AudioInput != "Disable" || cfg.VideoInput != "Disable" || cfg.PrinterRedirection != "Disable" || cfg.LogonCommand != nil || len(cfg.Folders) != 1 || cfg.Folders[0].ReadOnly != "true" || cfg.Folders[0].SandboxFolder != inputs || cfg.Folders[0].HostFolder != "@STAGE@" {
 		t.Fatal("unsafe guest mapping")
 	}
 }
@@ -66,6 +68,19 @@ func TestReadOnlyCandidate(t *testing.T) {
 	if root == "" {
 		t.Skip("optional read-only candidate validation")
 	}
+	files := checkReadOnly(t, root)
+	if previous := os.Getenv("CLOUDY_SANDBOX_PREVIOUS"); previous != "" {
+		oldFiles := checkReadOnly(t, previous)
+		old := inspectRelease(previous, filepath.Join(previous, "Player"), oldFiles)
+		next := inspectRelease(root, filepath.Join(root, "Player"), files)
+		var report strings.Builder
+		describePair(&report, old, next)
+		t.Log("static upgrade pair (no installer executed)\n" + report.String())
+	}
+}
+
+func checkReadOnly(t *testing.T, root string) manifest {
+	t.Helper()
 	files := inputFiles(root)
 	portableCheck(root, "", files)
 	raw, e := os.ReadFile(root + "\\" + setup)
@@ -76,4 +91,5 @@ func TestReadOnlyCandidate(t *testing.T) {
 		t.Fatal("missing PE or NSIS marker")
 	}
 	t.Logf("static only: NSIS marker, setup SHA256 %s, portable SHA256 %s, portable files match Player; no program executed", files[setup], files[portable])
+	return files
 }
