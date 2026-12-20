@@ -83,3 +83,53 @@ func TestUpgradeSyntheticTreeAndData(t *testing.T) {
 	}
 	mustRefuse(t, intact)
 }
+
+func TestRetainedGuestArtifacts(t *testing.T) {
+	// No real profiles, executables or registry access. Repeat the exact same
+	// checks with and without the optional previous-candidate fixtures.
+	for _, name := range []string{"single", "upgrade", "old portable", "new portable", "extra file", "settings", "new marker", "server directory"} {
+		t.Run(name, func(t *testing.T) {
+			data, previous, next := t.TempDir(), t.TempDir(), t.TempDir()
+			write := func(root, name, value string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			portable := func(root, text string) manifest {
+				write(root, player, text)
+				return manifest{`Player\` + player: hashReader(strings.NewReader(text))}
+			}
+			r := retainedState{
+				serverDir: filepath.Join(t.TempDir(), "Cloudy Server"),
+				portables: map[string]manifest{next: portable(next, "new")},
+				markers:   []func(){seedUserData(data)},
+			}
+			if name != "single" {
+				r.portables[previous] = portable(previous, "old")
+				r.check()
+				r.markers = append(r.markers, seedUpgradeData(data))
+				mustRefuse(t, func() { seedUpgradeData(data) })
+			}
+			r.check()
+			switch name {
+			case "single", "upgrade":
+				r.check()
+				return
+			case "old portable":
+				write(previous, player, "new")
+			case "new portable":
+				write(next, player, "old")
+			case "extra file":
+				write(previous, "Uninstall.exe", "unexpected")
+			case "settings":
+				write(data, "settings.json", "changed")
+			case "new marker":
+				must(os.Remove(filepath.Join(data, upgradedMarker)))
+			case "server directory":
+				must(os.Mkdir(r.serverDir, 0700))
+			}
+			mustRefuse(t, r.check)
+		})
+	}
+}
