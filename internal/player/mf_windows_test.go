@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestADTSRepeatedRewind(t *testing.T) {
@@ -48,6 +49,53 @@ func TestADTSRepeatedRewind(t *testing.T) {
 		if n, err := s.Read(buf[:]); n != 0 || err != io.EOF {
 			t.Fatal("expected stable EOF", n, err)
 		}
+	}
+}
+
+func TestADTSRewindAfterEOFReleasesCursors(t *testing.T) {
+	data, err := os.ReadFile("testdata/sine.aac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl := downloaded(data)
+	s, err := openMFStream(dl, 2000, "AAC")
+	if err != nil {
+		dl.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first, _, _ := decodeTone(t, s)
+	if first < 80000 {
+		t.Fatal("incomplete initial stream", first)
+	}
+	for range 4 {
+		if err := s.SetPosition(0); err != nil {
+			t.Fatal(err)
+		}
+		if frames, _, _ := decodeTone(t, s); frames != first {
+			t.Fatalf("rewound %d frames, expected %d", frames, first)
+		}
+	}
+	s.Close()
+	// A native work queue may finish releasing references after Close.
+	// Only count cursors belonging to this test's own download.
+	until := time.Now().Add(5 * time.Second)
+	for {
+		live := 0
+		streamsMu.Lock()
+		for gs := range streams {
+			if gs.dl == dl {
+				live++
+			}
+		}
+		streamsMu.Unlock()
+		if live == 0 {
+			return
+		}
+		if time.Now().After(until) {
+			t.Fatalf("%d native cursors remained after closing the decoder", live)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
