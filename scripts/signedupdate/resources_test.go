@@ -19,7 +19,7 @@ func TestStagedResourcesExcludePrivateFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := stageResources(src, dst); err != nil {
+	if err := stageResources(os.DirFS(src), dst); err != nil {
 		t.Fatal(err)
 	}
 	count := 0
@@ -43,7 +43,7 @@ func TestStagedResourcesExcludePrivateFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, names[0]), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if stageResources(src, t.TempDir()) == nil {
+	if stageResources(os.DirFS(src), t.TempDir()) == nil {
 		t.Fatal("empty resource accepted")
 	}
 }

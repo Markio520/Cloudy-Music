@@ -84,7 +84,15 @@ func buildRelease(ch channel, pub, key, out, version string, probe []byte, inclu
 	if !derived.Equal(ed25519.PrivateKey(raw)) || base64.StdEncoding.EncodeToString(derived[ed25519.SeedSize:]) != pub {
 		return fmt.Errorf("missing or mismatched MYGO_UPDATER_PRIVATE_KEY")
 	}
-	data, err := os.ReadFile("mygo.json")
+	stage, err := os.MkdirTemp("", "cloudy-build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err = stageReleaseSource(".", stage); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(stage, "mygo.json"))
 	if err != nil {
 		return err
 	}
@@ -99,28 +107,6 @@ func buildRelease(ch channel, pub, key, out, version string, probe []byte, inclu
 	data, err = json.Marshal(cfg)
 	if err != nil {
 		return err
-	}
-	stage, err := os.MkdirTemp("", "cloudy-build-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	if err = stageResources("resources", filepath.Join(stage, "resources")); err != nil {
-		return err
-	}
-	for _, name := range []string{"internal", "icon"} {
-		if err = os.CopyFS(filepath.Join(stage, name), os.DirFS(name)); err != nil {
-			return err
-		}
-	}
-	for _, name := range []string{"go.mod", "go.sum", "main.go", "LICENSE"} {
-		b, err := os.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		if err = os.WriteFile(filepath.Join(stage, name), b, 0600); err != nil {
-			return err
-		}
 	}
 	// Never reuse executable files from the resource tree. The server belongs
 	// in the signed archive and delta as well as the first-install bundle.
@@ -146,7 +132,11 @@ func buildRelease(ch channel, pub, key, out, version string, probe []byte, inclu
 	}
 	cmd := exec.Command("go", "tool", "mygo", "build", "-platform", "windows/amd64", "-skip-build-command", "-o", dest)
 	cmd.Dir = stage
-	cmd.Env = append(os.Environ(), "GOWORK=off", "MYGO_UPDATER_PRIVATE_KEY="+strings.TrimSpace(key))
+	cmd.Env = append(buildEnvironment(os.Environ()), "MYGO_UPDATER_PRIVATE_KEY="+strings.TrimSpace(key))
+	if probe != nil {
+		// TestUpgrade serves its own archive history over an ephemeral loopback endpoint.
+		cmd.Env = append(cmd.Env, "MYGO_UPDATER_DELTA_FEEDS="+os.Getenv("MYGO_UPDATER_DELTA_FEEDS"))
+	}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err = cmd.Run(); err != nil {
 		return err

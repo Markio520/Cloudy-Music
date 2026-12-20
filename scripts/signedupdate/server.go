@@ -8,11 +8,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Markio520/Cloudy-Music/internal/buildproof"
 )
 
-// stageServer builds from the checkout into a new directory in the staging
+// stageServer builds from the same archive into a new directory in the staging
 // tree. Never copy a local server installation, configuration or signing key.
 func stageServer(stage string) error {
+	license, err := buildproof.ServerLicense(stage)
+	if err != nil {
+		return err
+	}
+	readme, err := os.ReadFile(filepath.Join(stage, "docs", "windows-server.txt"))
+	if err != nil {
+		return err
+	}
 	root := filepath.Join(stage, "resources", "windows-amd64")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
@@ -21,36 +31,24 @@ func stageServer(stage string) error {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
-	var env []string
-	for _, pair := range os.Environ() {
-		name, _, _ := strings.Cut(pair, "=")
-		switch strings.ToUpper(name) {
-		case "GOOS", "GOARCH", "GOWORK", "GOFIPS140", "MYGO_UPDATER_PRIVATE_KEY", "MYGO_UPDATER_DELTA_FEEDS":
-			continue
-		}
-		env = append(env, pair)
-	}
-	env = append(env, "GOOS=windows", "GOARCH=amd64", "GOWORK=off", "GOFIPS140=certified")
 	for _, exe := range []struct{ pkg, name, flags string }{
 		{"./cmd/cloudyd", "cloudyd.exe", "-s -w"},
 		{"./cmd/cloudyd-ctl", "cloudyd-ctl.exe", "-s -w"},
 		{"./cmd/cloudy-server", "Cloudy Server.exe", "-s -w -H=windowsgui"},
 	} {
 		cmd := exec.Command("go", "build", "-trimpath", "-ldflags="+exe.flags, "-o", filepath.Join(dir, exe.name), exe.pkg)
-		cmd.Env = env
+		cmd.Dir = stage
+		cmd.Env = append(buildEnvironment(os.Environ()), "GOOS=windows", "GOARCH=amd64", "GOFIPS140=certified")
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return err
 		}
 	}
-	for _, file := range []struct{ src, dst string }{{"LICENSE", "LICENSE"}, {"docs/windows-server.txt", "README.txt"}} {
-		data, err := os.ReadFile(file.src)
-		if err != nil {
-			return err
-		}
-		if err = os.WriteFile(filepath.Join(dir, file.dst), data, 0600); err != nil {
-			return err
-		}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), license, 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.txt"), readme, 0600); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
