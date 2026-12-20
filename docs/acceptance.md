@@ -1,5 +1,22 @@
 # Windows 隔离验收
 
+## 构建与来源核对
+
+从干净的 Git 检出执行。使用临时输出目录，保留已有候选及证据。构建脚本在子进程中隔离 Go 工作区、编译覆盖和签名环境。
+
+```powershell
+$dest = "build/windows-candidate/check-$([guid]::NewGuid())"
+pwsh -NoProfile -File scripts/windows-candidate.ps1 -Output $dest
+if ($LASTEXITCODE -ne 0) { throw '构建失败，保留现场并检查日志' }
+$sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+pwsh -NoProfile -File scripts/acceptance/candidate.ps1 -Candidate $dest -SevenZip $sevenZip -InventoryOnly
+```
+
+- 构建读取 HEAD 的归档和 `.go-version`，编译前逐项比对输入，打包后仅允许增加六份 Server 文件。Go 会从外层 Git 检出获取修订信息，脏工作树或期间切换分支可能导致失败。建议另建干净的独立工作树。
+- `Evidence/build-info.json` 保存归档与程序 SHA-256、Go 版本、提交、构建选项、许可文件摘要和实际链接模块。检查替换后的依赖是否有 go.sum 和对应版本的署名。控制工具目前只有标准库和项目内代码。服务端独立 LICENSE 同时保留 AGPL 与第三方声明。
+- `Evidence/packaging.json` 记录应用版本、NSIS 版本、编译器摘要和 Windows 可执行文件签名状态。版本随源码固定，安装器编译器按 MyGo 的查找顺序确认。工作流仅手动触发，升级演练使用一次性签名身份。摘要能核对本地文件的一致性，不能证明外部发布者的身份。
+- 仅在顶层 SHA256SUMS.txt 出现且核验通过后使用候选。两份 Server 内部清单须各列五个不同文件，两个 ZIP 对应的六个 Server 成员逐项核对。实际安装、覆盖、卸载另见[隔离沙盒指南](../scripts/acceptance/sandbox/README.md)。
+
 ## 复验本机 Windows 候选包
 
 以下命令只用于自己从可信源码构建的候选。请从主仓库根目录执行，传入本机 7-Zip 命令行工具的实际路径。建议使用独立的 PowerShell 进程。验收前请先等待候选构建和摘要生成结束。
@@ -13,7 +30,7 @@ pwsh -NoProfile -File scripts/acceptance/experience.ps1 -SevenZip $sevenZip -Con
 第一条验收命令只核对清单、压缩包和安装包解出的内容，不执行安装器。第二条先做同样校验，再开启使用临时配置的隐藏静音播放器和临时回环服务。各测试分别核对实际 PASS 行，跳过不算通过。输出写入候选目录下 Tests/experience-随机编号，包括本次程序摘要、日志及窗口截图。可另传 `-Candidate` 指定其他候选目录。
 
 - 首次导入测试用本地回环 HTTP 夹具，检查权限预览、确认前后的请求、手动开关、输入搜索词、点击歌曲、播放状态与自然结束事件。
-- 大曲库测试用 5,000 个临时 FLAC 路径，要求所在文件系统支持硬链接。重启、改名、模拟断盘和再次接入后还会连续验证两次自动刷新。
+- 大曲库测试用 5,000 个临时 FLAC 路径，要求所在文件系统支持硬链接。可在独立验收进程内设定 `$env:CLOUDY_TEST_LIBRARY_PATHS='100000'`，使用 400 个目录、每目录 250 个路径。所有路径都来自同一个短样本，不能代表十万份不同音频和封面。重启、改名、模拟断盘和再次接入后还会连续验证两次自动刷新。
 - 网关只使用临时证书和回环转发，不改系统证书或公网服务。
 - 播放器的切换、搜索和内存单独计量。可选的 `-Continuous` 增加约五分半钟，验证 32 条不同的静音 WAV 顺序自然结束。
 - 测试端每 200 ms 轮询状态，另用独立协程每 200 ms 读取进程内存。以收到响应的时间标记结束事件。分别检查 `queue_summary` 的 poll、memory、skipped_ticks、missing 和 max_call。旧日志里的 max_gap 同时受内存读取与状态请求影响，不能直接解释成音频中断时长。
