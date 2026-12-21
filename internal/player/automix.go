@@ -128,6 +128,9 @@ func (m tempoMatch) unbent() tempoMatch {
 
 // foldRatio counts half and double time as the same tempo.
 func foldRatio(r float64) float64 {
+	if !(r > 0) || math.IsInf(r, 0) {
+		return 1
+	}
 	for r > math.Sqrt2 {
 		r /= 2
 	}
@@ -138,7 +141,7 @@ func foldRatio(r float64) float64 {
 }
 
 func matchTempo(from, to float64) tempoMatch {
-	if !(from > 0) || !(to > 0) {
+	if !(from > 0) || !(to > 0) || math.IsInf(from, 0) || math.IsInf(to, 0) {
 		return tempoMatch{rel: tempoUnknown, stretch: 1, ratio: 1}
 	}
 	r := foldRatio(to / from)
@@ -399,6 +402,9 @@ func (g grid) snap(t, tol time.Duration) time.Duration {
 
 // phase is how long from t to the grid's next line.
 func (g grid) phase(t time.Duration) time.Duration {
+	if g.period <= 0 {
+		return 0
+	}
 	p := (g.offset - t) % g.period
 	if p < 0 {
 		p += g.period

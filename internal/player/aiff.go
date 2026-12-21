@@ -78,6 +78,9 @@ func readAIFFHeader(dl *download, off int64) (wavFormat, error) {
 			if size := dl.totalSize(); size > 0 && (n <= 0 || start+n > size) {
 				n = size - start
 			}
+			if n < 0 {
+				n = 0
+			}
 			f.start, f.length = start, n
 			return f, nil
 		}
@@ -90,7 +93,7 @@ func openAIFFStream(dl *download) (*wavStream, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &wavStream{dl: dl, wavFormat: f, frames: f.length / int64(f.align), drop: dl.Close}
+	s := &wavStream{dl: dl, wavFormat: f, frames: max(int64(0), f.length/int64(f.align)), drop: dl.Close}
 	s.spec = dl.spectrum(f.rate, s.frames)
 	s.seek(0)
 	return s, nil

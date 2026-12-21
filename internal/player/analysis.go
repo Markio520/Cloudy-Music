@@ -2,7 +2,6 @@ package player
 
 import (
 	"math"
-	"math/cmplx"
 	"sync"
 	"sync/atomic"
 )
@@ -76,17 +75,23 @@ type analyzer struct {
 }
 
 func newAnalyzer(rate int) *analyzer {
+	if rate <= 0 {
+		rate = 44100
+	}
 	an := &analyzer{slots: make([]anSlot, anSlots), fl: make([]complex128, fftSize), fr: make([]complex128, fftSize)}
 	for i := range an.slots {
 		an.slots[i].chunk = -1
 	}
-	lo, hi := math.Log(30), math.Log(16000)
+	nyquist := float64(rate) / 2
+	hiFreq := min(16000.0, nyquist*0.95)
+	loFreq := min(30.0, hiFreq*0.5)
+	lo, hi := math.Log(max(loFreq, 1)), math.Log(max(hiFreq, 2))
 	for i := range an.edges {
 		f := math.Exp(lo + (hi-lo)*float64(i)/AnBands)
-		an.edges[i] = max(1, min(fftSize/2-1, int(f*fftSize/float64(rate))))
+		an.edges[i] = max(1, min(fftSize/2, int(f*fftSize/float64(rate))))
 	}
 	for i := 1; i < len(an.edges); i++ {
-		an.edges[i] = max(an.edges[i], an.edges[i-1]+1)
+		an.edges[i] = min(fftSize/2, max(an.edges[i], an.edges[i-1]+1))
 	}
 	km := newLoudMeter(rate, 2)
 	an.kPre, an.kRLB, an.rate = km.preB, km.rlbB, rate
@@ -130,11 +135,16 @@ func (an *analyzer) analyze(chunk int64, l, r []float32, window *[fftSize]float3
 		slot.corr = float32(slr / den)
 	}
 	level := func(x []complex128, b int) float64 {
+		span := an.edges[b+1] - an.edges[b]
+		if span <= 0 {
+			return 0
+		}
 		var sum float64
 		for k := an.edges[b]; k < an.edges[b+1]; k++ {
-			sum += cmplx.Abs(x[k])
+			re, im := real(x[k]), imag(x[k])
+			sum += math.Sqrt(re*re + im*im)
 		}
-		mag := sum / float64(an.edges[b+1]-an.edges[b]) / (fftSize / 4)
+		mag := sum / float64(span) / (fftSize / 4)
 		// Tilted up a little as the bands rise, as the ear hears them.
 		mag *= 1 + float64(b)/24
 		db := 20 * math.Log10(mag+1e-9)

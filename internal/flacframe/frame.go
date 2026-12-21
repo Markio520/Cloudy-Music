@@ -107,6 +107,9 @@ func Parse(r io.Reader) (frame *Frame, err error) {
 //
 // ref: https://www.xiph.org/flac/format.html#interchannel
 func (frame *Frame) Parse() error {
+	if frame.BitsPerSample < 4 || frame.BitsPerSample > 32 {
+		return fmt.Errorf("frame.Frame.Parse: invalid bits per sample (%d)", frame.BitsPerSample)
+	}
 	// Parse subframes.
 	frame.Subframes = make([]*Subframe, frame.Channels.Count())
 	var err error
@@ -322,6 +325,9 @@ func (frame *Frame) parseHeader() error {
 		return fmt.Errorf("frame.Frame.parseHeader: CRC-8 checksum mismatch; expected 0x%02X, got 0x%02X", want, got)
 	}
 
+	// Disconnect the header CRC-8 TeeReader before decoding subframes.
+	br.Reset(frame.hr)
+
 	return nil
 }
 
@@ -432,6 +438,9 @@ func (frame *Frame) parseBlockSize(br *bits.Reader, blockSize uint64) error {
 		if err != nil {
 			return unexpected(err)
 		}
+		if x == 0xFFFF {
+			return errors.New("frame.Frame.parseHeader: invalid 16-bit block size (0xFFFF)")
+		}
 		frame.BlockSize = uint16(x + 1)
 	default:
 		//    1000-1111: 256 * 2^(n-8) samples.
@@ -468,8 +477,6 @@ func (frame *Frame) parseSampleRate(br *bits.Reader, sampleRate uint64) error {
 	case 0x2:
 		// 0010: 176.4 kHz.
 		frame.SampleRate = 176400
-		// TODO(u): Remove log message when the test cases have been extended.
-		log.Printf("frame.Frame.parseHeader: The flac library test cases do not yet include any audio files with sample rate %d. If possible please consider contributing this audio sample to improve the reliability of the test cases.", frame.SampleRate)
 	case 0x3:
 		// 0011: 192 kHz.
 		frame.SampleRate = 192000
@@ -485,8 +492,6 @@ func (frame *Frame) parseSampleRate(br *bits.Reader, sampleRate uint64) error {
 	case 0x7:
 		// 0111: 24 kHz.
 		frame.SampleRate = 24000
-		// TODO(u): Remove log message when the test cases have been extended.
-		log.Printf("frame.Frame.parseHeader: The flac library test cases do not yet include any audio files with sample rate %d. If possible please consider contributing this audio sample to improve the reliability of the test cases.", frame.SampleRate)
 	case 0x8:
 		// 1000: 32 kHz.
 		frame.SampleRate = 32000

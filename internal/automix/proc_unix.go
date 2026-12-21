@@ -3,6 +3,7 @@
 package automix
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -12,3 +13,8 @@ import (
 func lowerPriority() { syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10) }
 
 func hide(*exec.Cmd) {}
+
+type helperJob struct{}
+
+func attachJob(*os.Process) *helperJob { return nil }
+func (*helperJob) close()              {}

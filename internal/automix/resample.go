@@ -19,6 +19,9 @@ type Resampler struct {
 
 // NewResampler resamples channels at rate to mono at to.
 func NewResampler(rate, channels, to int) *Resampler {
+	if rate <= 0 || to <= 0 {
+		return &Resampler{ch: max(channels, 1)}
+	}
 	step := float64(rate) / float64(to)
 	r := &Resampler{ch: max(channels, 1), step: step}
 	r.fc = 0.45 / max(step, 1)
@@ -28,6 +31,9 @@ func NewResampler(rate, channels, to int) *Resampler {
 
 // Push resamples in, appending what it can of the output to out.
 func (r *Resampler) Push(out, in []float32) []float32 {
+	if r == nil || r.step <= 0 || r.half <= 0 {
+		return out
+	}
 	for i := 0; i+r.ch <= len(in); i += r.ch {
 		var sum float32
 		for c := range r.ch {
@@ -48,7 +54,11 @@ func (r *Resampler) Push(out, in []float32) []float32 {
 				acc += w * float64(r.buf[k])
 			}
 		}
-		out = append(out, float32(acc/norm))
+		if norm != 0 {
+			out = append(out, float32(acc/norm))
+		} else {
+			out = append(out, 0)
+		}
 		r.t += r.step
 	}
 	if drop := int64(math.Floor(r.t)) - int64(r.half) - r.base; drop > 0 {

@@ -15,6 +15,9 @@ package bits
 //	0b101 -> -3
 //	0b100 -> -4
 func IntN(x uint64, n uint) int64 {
+	if n == 0 {
+		return 0
+	}
 	signBitMask := uint64(1 << (n - 1))
 	if x&signBitMask == 0 {
 		// positive.

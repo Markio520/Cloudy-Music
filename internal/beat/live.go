@@ -64,7 +64,8 @@ type Live struct {
 	// loud is the strongest rise heard lately, falling slowly, which
 	// an onset has to reach a part of: in a break, hiss stands out
 	// against hiss, and must not pull the beat.
-	loud float32
+	loud      float32
+	loudDecay float32
 	// shift is how far a look last found the beat out of place, which
 	// the next look has to find again before the beat is moved.
 	shift float64
@@ -79,7 +80,11 @@ type Live struct {
 // NewLive returns a beat follower of sound at rate. A rate of zero or
 // less is taken as [DefaultRate].
 func NewLive(rate int) *Live {
-	return &Live{d: newDetector(rate)}
+	d := newDetector(rate)
+	return &Live{
+		d:         d,
+		loudDecay: float32(math.Exp2(-1 / (loudFor * d.fps()))),
+	}
 }
 
 func (l *Live) hear() time.Duration {
@@ -148,7 +153,7 @@ func (l *Live) Write(frames []float32) []time.Duration {
 func (l *Live) column(rise float32) (time.Duration, bool) {
 	fps := l.d.fps()
 	l.hist[l.col%int64(len(l.hist))] = rise
-	l.recent[l.col%int64(len(l.recent))] = rise
+	l.recent[l.col&int64(len(l.recent)-1)] = rise
 	l.col++
 	every := int64(lookEvery * fps)
 	if l.col%max(every, 1) == 0 && l.col >= int64(len(l.hist)/2) {
@@ -169,7 +174,7 @@ func (l *Live) column(rise float32) (time.Duration, bool) {
 	if sd > 1e-6 {
 		o = float32((float64(rise) - mean) / sd)
 	}
-	l.loud = max(l.loud*float32(math.Exp2(-1/(loudFor*fps))), rise)
+	l.loud = max(l.loud*l.loudDecay, rise)
 	if rise < loudPart*l.loud {
 		o = 0
 	}

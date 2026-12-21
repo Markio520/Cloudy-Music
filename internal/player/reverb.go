@@ -97,6 +97,20 @@ func newReverb(r *Room, rate float64) *reverb {
 	return v
 }
 
+func (v *reverb) reset() {
+	for ch := range 2 {
+		for i := range v.combs[ch] {
+			clear(v.combs[ch][i].buf)
+			v.combs[ch][i].at = 0
+			v.combs[ch][i].store = 0
+		}
+		for i := range v.all[ch] {
+			clear(v.all[ch][i].buf)
+			v.all[ch][i].at = 0
+		}
+	}
+}
+
 // run adds the room's echoes of l and r to them.
 func (v *reverb) run(l, r float64) (float64, float64) {
 	in := (l + r) * 0.015

@@ -331,10 +331,11 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 		d.mu.Lock()
 		keepable := d.keep != nil && d.part != "" && (d.size <= 0 || d.n == d.size)
 		d.mu.Unlock()
+		var herr error
 		if keepable {
-			d.hand()
+			herr = d.hand()
 		}
-		finish(nil)
+		finish(herr)
 	}
 	canResumeHead := func(at int64, resumes, total int) bool {
 		d.mu.Lock()
@@ -758,12 +759,12 @@ func (d *download) toMemory() error {
 // hand gives the song, all in, to the cache, and reads it from where it
 // is kept. Windows moves no file that is open: it closes the file first,
 // and opens it again where it went, while no one reads it.
-func (d *download) hand() {
+func (d *download) hand() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.waitWriters()
 	if d.file == nil {
-		return
+		return nil
 	}
 	d.file.Close()
 	path, ok := d.keep(d.part, d.n)
@@ -773,12 +774,13 @@ func (d *download) hand() {
 	}
 	if err != nil {
 		d.file, d.n, d.done, d.err = nil, 0, true, err
-		return
+		return err
 	}
 	d.file = f
 	if ok {
 		d.part = ""
 	}
+	return nil
 }
 
 // Close stops the download and wakes its readers: the stream lets the
@@ -1651,6 +1653,9 @@ type spectrum struct {
 func (s *spectrum) analyzer() *analyzer { return s.an.Load() }
 
 func newSpectrum(rate int, _ int64) *spectrum {
+	if rate <= 0 {
+		rate = 44100
+	}
 	s := &spectrum{rate: rate, accAt: -1}
 	for i := range s.slots {
 		s.slots[i].chunk = -1
@@ -1658,14 +1663,17 @@ func newSpectrum(rate int, _ int64) *spectrum {
 	for i := range s.window {
 		s.window[i] = float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/float64(fftSize-1)))
 	}
-	// Bands spaced evenly in pitch, from 40 Hz to 14 kHz.
-	lo, hi := math.Log(40), math.Log(14000)
+	// Bands spaced evenly in pitch, from 40 Hz to 14 kHz (clamped under Nyquist).
+	nyquist := float64(rate) / 2
+	hiFreq := min(14000.0, nyquist*0.95)
+	loFreq := min(40.0, hiFreq*0.5)
+	lo, hi := math.Log(max(loFreq, 1)), math.Log(max(hiFreq, 2))
 	for i := range s.edges {
 		f := math.Exp(lo + (hi-lo)*float64(i)/Bands)
-		s.edges[i] = max(1, min(fftSize/2-1, int(f*fftSize/float64(rate))))
+		s.edges[i] = max(1, min(fftSize/2, int(f*fftSize/float64(rate))))
 	}
 	for i := 1; i < len(s.edges); i++ {
-		s.edges[i] = max(s.edges[i], s.edges[i-1]+1)
+		s.edges[i] = min(fftSize/2, max(s.edges[i], s.edges[i-1]+1))
 	}
 	s.fft = make([]complex128, fftSize)
 	return s
@@ -1733,11 +1741,16 @@ func (s *spectrum) analyze(chunk int64) {
 	fft(s.fft)
 	var bands [Bands]float32
 	for b := range Bands {
+		span := s.edges[b+1] - s.edges[b]
+		if span <= 0 {
+			continue
+		}
 		var sum float64
 		for k := s.edges[b]; k < s.edges[b+1]; k++ {
-			sum += cmplx.Abs(s.fft[k])
+			re, im := real(s.fft[k]), imag(s.fft[k])
+			sum += math.Sqrt(re*re + im*im)
 		}
-		mag := sum / float64(s.edges[b+1]-s.edges[b]) / (fftSize / 4)
+		mag := sum / float64(span) / (fftSize / 4)
 		// Higher bands carry less energy: tilt them up, as the ear hears.
 		mag *= 1 + float64(b)/6
 		db := 20 * math.Log10(mag+1e-9)

@@ -20,6 +20,7 @@ type Analyzer struct {
 	mu  sync.Mutex
 	cmd *exec.Cmd
 	in  io.WriteCloser
+	job *helperJob
 	w   *bufio.Writer
 	r   *bufio.Reader
 }
@@ -82,18 +83,22 @@ var errGone = errors.New("automix: the helper quit")
 
 // ask sends q and data and reads the answer into res.
 func (a *Analyzer) ask(ctx context.Context, q request, data []float32, res *response) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if a.cmd == nil {
 		if err := a.start(); err != nil {
 			return err
 		}
 	}
+	w, r := a.w, a.r
 	done := make(chan error, 1)
 	go func() {
-		if err := writeMessage(a.w, q, data); err != nil {
+		if err := writeMessage(w, q, data); err != nil {
 			done <- errGone
 			return
 		}
-		_, err := readFrame(a.r, res, func() int { return res.N })
+		_, err := readFrame(r, res, func() int { return res.N })
 		if err == io.EOF {
 			err = errGone
 		}
@@ -107,9 +112,11 @@ func (a *Analyzer) ask(ctx context.Context, q request, data []float32, res *resp
 		return err
 	case <-ctx.Done():
 		// Its answer would come too late to use, and it holds the
-		// pipe: it goes, and the next request starts another.
-		a.stop()
+		// pipe: kill it so the goroutine unblocks before cmd.Wait
+		// closes the stdout pipe.
+		a.kill()
 		<-done
+		a.wait()
 		return ctx.Err()
 	}
 }
@@ -124,26 +131,49 @@ func (a *Analyzer) start() error {
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		in.Close()
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		in.Close()
+		out.Close()
 		return err
 	}
-	a.cmd, a.in = cmd, in
+	a.cmd, a.in, a.job = cmd, in, attachJob(cmd.Process)
 	a.w, a.r = bufio.NewWriterSize(in, 1<<16), bufio.NewReaderSize(out, 1<<16)
 	return nil
+}
+
+func (a *Analyzer) kill() {
+	if a.in != nil {
+		a.in.Close()
+		a.in = nil
+	}
+	if a.job != nil {
+		a.job.close()
+		a.job = nil
+	}
+	if a.cmd != nil && a.cmd.Process != nil {
+		a.cmd.Process.Kill()
+	}
+}
+
+func (a *Analyzer) wait() {
+	if a.cmd == nil {
+		return
+	}
+	a.cmd.Wait()
+	a.cmd = nil
+	a.w = nil
+	a.r = nil
 }
 
 func (a *Analyzer) stop() {
 	if a.cmd == nil {
 		return
 	}
-	a.in.Close()
-	if a.cmd.Process != nil {
-		a.cmd.Process.Kill()
-	}
-	a.cmd.Wait()
-	a.cmd = nil
+	a.kill()
+	a.wait()
 }
 
 // Close stops the helper.

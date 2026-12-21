@@ -403,15 +403,16 @@ func (s *shaper) SetPosition(frame int64) error {
 	for _, d := range s.delay {
 		clear(d)
 	}
+	s.delayAt = 0
 	if s.room != nil {
 		// A room still ringing with what played before would ring on.
-		s.room = newReverb(roomOf(s.roomID), s.rate)
+		s.room.reset()
 	}
 	if s.orbit != nil {
-		s.orbit = newOrbit(s.rate)
+		s.orbit.reset()
 	}
 	if s.virtual != nil {
-		s.virtual = newVirtualizer(s.rate)
+		s.virtual.reset()
 	}
 	return s.Decoder.SetPosition(frame)
 }

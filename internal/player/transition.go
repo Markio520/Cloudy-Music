@@ -2,17 +2,38 @@ package player
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
+	"hash/fnv"
 	"io"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/audio"
 
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
+
+var stemKeySeq atomic.Uint64
+
+// stemCacheKey generates a collision-free stem cache file key for any track
+// (including local files and custom sources whose numeric ID is 0).
+func stemCacheKey(t *model.Track, side string) string {
+	id := queueIdentity(t)
+	h := fnv.New64a()
+	var buf [16]byte
+	binary.LittleEndian.PutUint64(buf[0:8], uint64(id.id))
+	binary.LittleEndian.PutUint64(buf[8:16], uint64(id.program))
+	h.Write(buf[:])
+	for _, s := range [3]string{id.source, id.key, id.path} {
+		h.Write([]byte{0})
+		h.Write([]byte(s))
+	}
+	return fmt.Sprintf("%016x-%d-%s", h.Sum64(), stemKeySeq.Add(1), side)
+}
 
 // A smart transition goes from one song to the next by how the one ends and
 // the other begins, as measured of their sound, rather than over a length
@@ -324,7 +345,7 @@ func (p *Player) measureEnding() {
 	p.ending = e
 	durationMs := p.track.Duration
 	find, part := p.Beats, p.Stems
-	key := fmt.Sprintf("%d-end", p.track.ID)
+	key := stemCacheKey(p.track, "end")
 	// Parted once the next one's start is heard.
 	var after <-chan struct{}
 	if n := p.pre; n != nil {
@@ -380,7 +401,7 @@ func (n *preload) measureStart(find BeatFinder, part StemFinder) {
 		if n.startOK {
 			n.start.edge = m.heard(n.starting, find)
 			if m.part && len(m.pcm) > 0 {
-				n.stems = partWindow(n.starting, part, fmt.Sprintf("%d-start", n.track.ID), m.pcm, 0, ms.SampleRate(), nil)
+				n.stems = partWindow(n.starting, part, stemCacheKey(&n.track, "start"), m.pcm, 0, ms.SampleRate(), nil)
 			}
 		}
 	}
@@ -757,7 +778,11 @@ func (p *Player) due(pos time.Duration) bool {
 				}
 				p.endWait = 0
 				if p.out != nil {
-					p.nearEnd(p.out.Duration() - p.out.Position())
+					total := p.out.Duration()
+					if total <= 0 && p.track != nil {
+						total = p.heard(p.track.Length())
+					}
+					p.nearEnd(total - p.out.Position())
 				}
 			})
 		})

@@ -76,17 +76,23 @@ func beatPeriod(beats []float64) (period, on, last float64) {
 		// The run from beats[i], each counted by the periods from it.
 		xs := []float64{0}
 		p := beats[i+1] - beats[i]
+		if !(p > 0) || math.IsInf(p, 0) {
+			continue
+		}
 		j, missed := i+1, false
 		for ; j < len(beats); j++ {
 			gap := beats[j] - beats[j-1]
 			k := math.Round(gap / p)
-			if k < 1 || k > 2 || k == 2 && missed || math.Abs(gap-k*p) > steadyTol*p {
+			if !(k >= 1 && k <= 2) || k == 2 && missed || math.Abs(gap-k*p) > steadyTol*p {
 				break
 			}
 			missed = k == 2
 			x := xs[len(xs)-1] + k
 			xs = append(xs, x)
 			p = (beats[j] - beats[i]) / x
+			if !(p > 0) || math.IsInf(p, 0) {
+				break
+			}
 		}
 		if n := len(xs); n > bestN && n >= leastRun {
 			// Not a run of hi-hats, nor of every other beat.

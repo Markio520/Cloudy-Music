@@ -56,6 +56,7 @@ type stretch struct {
 	prev    int64   // where the last piece did start, -1 before the first
 	acc     []float32
 	out     []float32 // ready to be read
+	outOff  int       // unread offset in out
 	window  []float32
 	scratch []float32
 	ref     []float64 // the sound a piece is to continue, in fours (best)
@@ -110,6 +111,14 @@ func newStretch(d audio.Decoder, speed float64) *stretch {
 // setSpeed asks for another speed, heard from the next SetPosition.
 func (s *stretch) setSpeed(speed float64) { s.next.Store(math.Float64bits(speed)) }
 
+// setSpeedNow updates speed immediately while no decoder goroutine is reading.
+func (s *stretch) setSpeedNow(speed float64) {
+	s.next.Store(math.Float64bits(speed))
+	s.speed = speed
+	s.baseOut, s.baseIn = 0, 0
+	s.glideN = 0
+}
+
 func (s *stretch) Channels() int { return 2 }
 
 func (s *stretch) Len() int64 {
@@ -126,7 +135,7 @@ func (s *stretch) SetPosition(frame int64) error {
 	s.in, s.inStart, s.eof = s.in[:0], at, false
 	s.ana, s.prev = float64(at), -1
 	clear(s.acc)
-	s.out = s.out[:0]
+	s.out, s.outOff = s.out[:0], 0
 	s.baseOut, s.baseIn, s.outPos, s.inPos = frame, at, frame, at
 	s.glideN = 0 // a slide under way was of where it was
 	return s.Decoder.SetPosition(at)
@@ -190,7 +199,7 @@ func (s *stretch) startBend(speed float64, glide int64) {
 	// At the speed it starts at, which sliding is about 1: the next piece
 	// is looked for about where the one before goes on.
 	s.ana = float64(x-s.hop) + float64(s.hop)*s.speed
-	s.out = s.out[:0]
+	s.out, s.outOff = s.out[:0], 0
 }
 
 func (s *stretch) Close() error {
@@ -226,7 +235,7 @@ func (s *stretch) Read(dst []float32) (int, error) {
 		s.inPos += int64(n / 2)
 		return n, err
 	}
-	for len(s.out) < len(dst) {
+	for len(s.out)-s.outOff < len(dst) {
 		if !s.piece() {
 			break
 		}
@@ -238,8 +247,14 @@ func (s *stretch) Read(dst []float32) (int, error) {
 			dst = dst[:2*min(int64(len(dst)/2), max(0, end-s.outPos))]
 		}
 	}
-	n := copy(dst, s.out)
-	s.out = s.out[n:]
+	n := copy(dst, s.out[s.outOff:])
+	s.outOff += n
+	if s.outOff == len(s.out) {
+		s.out, s.outOff = s.out[:0], 0
+	} else if s.outOff >= cap(s.out)/2 {
+		rem := copy(s.out, s.out[s.outOff:])
+		s.out, s.outOff = s.out[:rem], 0
+	}
 	s.outPos += int64(n / 2)
 	if n == 0 {
 		return 0, io.EOF

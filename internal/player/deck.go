@@ -87,9 +87,10 @@ func (d *deck) shape(from, n int64, f func(float64) float64) {
 	d.env = &curve{from: from, n: n, f: f}
 }
 
-// join shapes the deck as m says. A join whose start was already read
-// starts with the next frame read instead, all of it later by as much.
-func (d *deck) join(m deckMix) {
+// join shapes the deck as m says and returns the actual start frame. A join
+// whose start was already read starts with the next frame read instead, all
+// of it later by as much.
+func (d *deck) join(m deckMix) int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	from := max(m.from, d.pos)
@@ -108,6 +109,7 @@ func (d *deck) join(m deckMix) {
 		at := max(m.from-m.glide, d.pos)
 		d.st.bend(at, max(0, from-at), m.speed)
 	}
+	return from
 }
 
 // unshape puts the gain back to 1, the regions as they are and the speed,

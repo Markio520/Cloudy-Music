@@ -2,6 +2,7 @@ package lyrics
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -46,14 +47,18 @@ func align(to, from []Line) (pair []int, matched, worded int) {
 	for i := range pair {
 		pair[i] = -1
 	}
-	toKeys := make([]string, len(to))
-	count := map[string]int{}
+	toByKey := make(map[string][]int, len(to))
+	sorted := true
 	for j, l := range to {
-		toKeys[j] = textKey(l.Text)
-		count[toKeys[j]]++
+		if j > 0 && to[j].At < to[j-1].At {
+			sorted = false
+		}
+		if k := textKey(l.Text); k != "" {
+			toByKey[k] = append(toByKey[k], j)
+		}
 	}
 	fromKeys := make([]string, len(from))
-	fromCount := map[string]int{}
+	fromCount := make(map[string]int, len(from))
 	for i, l := range from {
 		fromKeys[i] = textKey(l.Text)
 		fromCount[fromKeys[i]]++
@@ -61,11 +66,12 @@ func align(to, from []Line) (pair []int, matched, worded int) {
 	// The offset, from the lines sung once in each.
 	var gaps []time.Duration
 	for i, k := range fromKeys {
-		if k == "" || fromCount[k] != 1 || count[k] != 1 {
+		if k == "" || fromCount[k] != 1 {
 			continue
 		}
-		j := slices.Index(toKeys, k)
-		gaps = append(gaps, to[j].At-from[i].At)
+		if js := toByKey[k]; len(js) == 1 {
+			gaps = append(gaps, to[js[0]].At-from[i].At)
+		}
 	}
 	var offset time.Duration
 	if len(gaps) > 0 {
@@ -73,13 +79,18 @@ func align(to, from []Line) (pair []int, matched, worded int) {
 		offset = gaps[len(gaps)/2]
 	}
 	taken := make([]bool, len(to))
-	closest := func(at time.Duration, reach time.Duration, same func(j int) bool) int {
-		best, bestGap := -1, reach
-		for j := range to {
-			if taken[j] || !same(j) {
+	for i, k := range fromKeys {
+		if k == "" {
+			continue
+		}
+		worded++
+		target := from[i].At + offset
+		best, bestGap := -1, sameWordsReach
+		for _, j := range toByKey[k] {
+			if taken[j] {
 				continue
 			}
-			gap := to[j].At - at
+			gap := to[j].At - target
 			if gap < 0 {
 				gap = -gap
 			}
@@ -87,24 +98,37 @@ func align(to, from []Line) (pair []int, matched, worded int) {
 				best, bestGap = j, gap
 			}
 		}
-		return best
-	}
-	for i, k := range fromKeys {
-		if k == "" {
-			continue
-		}
-		worded++
-		if j := closest(from[i].At+offset, sameWordsReach, func(j int) bool { return toKeys[j] == k }); j >= 0 {
-			pair[i], taken[j] = j, true
+		if best >= 0 {
+			pair[i], taken[best] = best, true
 			matched++
 		}
 	}
+	const timeReach = 1500 * time.Millisecond
 	for i := range from {
 		if pair[i] >= 0 {
 			continue
 		}
-		if j := closest(from[i].At+offset, 1500*time.Millisecond, func(int) bool { return true }); j >= 0 {
-			pair[i], taken[j] = j, true
+		target := from[i].At + offset
+		lo, hi := 0, len(to)
+		if sorted {
+			lo = sort.Search(len(to), func(j int) bool { return to[j].At > target-timeReach })
+			hi = sort.Search(len(to), func(j int) bool { return to[j].At >= target+timeReach })
+		}
+		best, bestGap := -1, timeReach
+		for j := lo; j < hi; j++ {
+			if taken[j] {
+				continue
+			}
+			gap := to[j].At - target
+			if gap < 0 {
+				gap = -gap
+			}
+			if gap < bestGap {
+				best, bestGap = j, gap
+			}
+		}
+		if best >= 0 {
+			pair[i], taken[best] = best, true
 		}
 	}
 	return pair, matched, worded

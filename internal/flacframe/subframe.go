@@ -34,6 +34,9 @@ func (frame *Frame) parseSubframe(br *bits.Reader, bps uint, channel int) (subfr
 		return subframe, err
 	}
 	// Adjust bps of subframe for wasted bits-per-sample.
+	if subframe.Wasted >= bps {
+		return subframe, fmt.Errorf("frame.Frame.parseSubframe: wasted bits (%d) >= bits per sample (%d)", subframe.Wasted, bps)
+	}
 	bps -= subframe.Wasted
 
 	// Decode subframe audio samples.
@@ -290,6 +293,9 @@ var FixedCoeffs = [...][]int32{
 //
 // ref: https://www.xiph.org/flac/format.html#subframe_fixed
 func (subframe *Subframe) decodeFixed(br *bits.Reader, bps uint) error {
+	if subframe.Order > subframe.NSamples {
+		return fmt.Errorf("frame.Subframe.decodeFixed: predictor order (%d) exceeds block size (%d)", subframe.Order, subframe.NSamples)
+	}
 	// Parse unencoded warm-up samples.
 	for i := 0; i < subframe.Order; i++ {
 		// (bits-per-sample) bits: Unencoded warm-up sample.
@@ -318,6 +324,9 @@ func (subframe *Subframe) decodeFixed(br *bits.Reader, bps uint) error {
 //
 // ref: https://www.xiph.org/flac/format.html#subframe_lpc
 func (subframe *Subframe) decodeFIR(br *bits.Reader, bps uint) error {
+	if subframe.Order > subframe.NSamples {
+		return fmt.Errorf("frame.Subframe.decodeFIR: predictor order (%d) exceeds block size (%d)", subframe.Order, subframe.NSamples)
+	}
 	// Parse unencoded warm-up samples.
 	for i := 0; i < subframe.Order; i++ {
 		// (bits-per-sample) bits: Unencoded warm-up sample.
@@ -431,6 +440,13 @@ func (subframe *Subframe) decodeRicePart(br *bits.Reader, paramSize uint) error 
 	// ref: https://www.xiph.org/flac/format.html#rice_partition
 	// ref: https://www.xiph.org/flac/format.html#rice2_partition
 	nparts := 1 << partOrder
+	if nparts > subframe.NSamples || subframe.NSamples%nparts != 0 {
+		return fmt.Errorf("frame.Subframe.decodeRicePart: invalid partition order (%d) for block size (%d)", partOrder, subframe.NSamples)
+	}
+	partSamples := subframe.NSamples / nparts
+	if partSamples < subframe.Order {
+		return fmt.Errorf("frame.Subframe.decodeRicePart: partition size (%d) smaller than predictor order (%d)", partSamples, subframe.Order)
+	}
 	partitions := make([]RicePartition, nparts)
 	riceSubframe.Partitions = partitions
 	for i := 0; i < nparts; i++ {

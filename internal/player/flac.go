@@ -48,7 +48,7 @@ func openFLACStream(dl *download) (*flacStream, error) {
 		return nil, err
 	}
 	s := &flacStream{dl: dl, info: info, start: start, drop: dl.Close}
-	if s.info.NChannels == 0 || s.info.SampleRate == 0 {
+	if s.info.NChannels == 0 || s.info.SampleRate == 0 || s.info.BitsPerSample < 4 || s.info.BitsPerSample > 32 {
 		return nil, errors.New("flac: no stream info")
 	}
 	s.spec = dl.spectrum(int(s.info.SampleRate), int64(s.info.NSamples))
@@ -135,6 +135,9 @@ func (s *flacStream) parse(r io.Reader) (*frame.Frame, error) {
 	}
 	if f.BitsPerSample == 0 {
 		f.BitsPerSample = s.info.BitsPerSample
+	}
+	if f.BitsPerSample < 4 || f.BitsPerSample > 32 {
+		return nil, errors.New("flac: invalid bits per sample")
 	}
 	if f.SampleRate == 0 {
 		f.SampleRate = s.info.SampleRate

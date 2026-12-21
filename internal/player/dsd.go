@@ -29,6 +29,8 @@ type dsdStream struct {
 	dsfSkip       int            // bytes of the first block to drop, after a seek
 	tables        [][256]float32 // for each byte of the window
 	win           [][]byte       // each channel's bytes, the window's first
+	winPos        int            // read offset within each channel's window
+	raw           []byte         // reusable read buffer for DSF/DFF chunks
 	r             *bufio.Reader
 	at            int64 // the byte of each channel r reads next
 	pos           int64 // the frame Read returns next
@@ -367,26 +369,43 @@ func (s *dsdStream) format() (rate, bits int) { return s.outRate * s.step * 8, 1
 // silence before it: DSD's silence is ones and zeros by turns.
 func (s *dsdStream) seekBytes(at int64) {
 	n := len(s.tables)
-	s.win = make([][]byte, s.channels)
-	for c := range s.win {
-		w := make([]byte, n-s.step, n*4)
-		for i := range w {
-			w[i] = 0x69 // 01101001: as many ones as zeros
-		}
-		s.win[c] = w
+	if len(s.win) != s.channels {
+		s.win = make([][]byte, s.channels)
 	}
+	for c := range s.win {
+		if cap(s.win[c]) < n*4 {
+			s.win[c] = make([]byte, n-s.step, n*4)
+		} else {
+			s.win[c] = s.win[c][:n-s.step]
+		}
+		for i := range s.win[c] {
+			s.win[c][i] = 0x69 // 01101001: as many ones as zeros
+		}
+	}
+	s.winPos = 0
 	s.at = at
 	off := s.start + at*int64(s.channels)
 	if s.dsf {
 		group := at / int64(s.block)
 		off = s.start + group*int64(s.block)*int64(s.channels)
 	}
-	s.r = bufio.NewReaderSize(io.LimitReader(&downloadReader{d: s.dl, pos: off}, s.start+s.length-off), 64<<10)
+	s.r = bufio.NewReaderSize(io.LimitReader(&downloadReader{d: s.dl, pos: off, rebuffer: s.dl.parent == nil}, s.start+s.length-off), 64<<10)
 	s.readErr = nil
 	s.dsfSkip = 0
 	if s.dsf {
 		s.dsfSkip = int(at % int64(s.block))
 	}
+}
+
+func (s *dsdStream) compactWin() {
+	if s.winPos == 0 {
+		return
+	}
+	for c := range s.win {
+		rem := copy(s.win[c], s.win[c][s.winPos:])
+		s.win[c] = s.win[c][:rem]
+	}
+	s.winPos = 0
 }
 
 // fill reads more of each channel into its window: a block group of DSF,
@@ -396,8 +415,13 @@ func (s *dsdStream) fill() error {
 	if s.at >= total {
 		return io.ErrUnexpectedEOF
 	}
+	s.compactWin()
 	if s.dsf {
-		group := make([]byte, s.block*s.channels)
+		need := s.block * s.channels
+		if cap(s.raw) < need {
+			s.raw = make([]byte, need)
+		}
+		group := s.raw[:need]
 		if err := readDSDFull(s.r, group); err != nil {
 			return err
 		}
@@ -410,7 +434,10 @@ func (s *dsdStream) fill() error {
 		return nil
 	}
 	n := int(min(4096, total-s.at)) * s.channels
-	chunk := make([]byte, n)
+	if cap(s.raw) < n {
+		s.raw = make([]byte, n)
+	}
+	chunk := s.raw[:n]
 	if err := readDSDFull(s.r, chunk); err != nil {
 		return err
 	}
@@ -434,7 +461,7 @@ func (s *dsdStream) Read(dst []float32) (int, error) {
 	want := min(int64(len(dst)/2), s.frames-s.pos)
 	out := dst[:0]
 	for int64(len(out)/2) < want {
-		if len(s.win[0]) < n {
+		if len(s.win[0])-s.winPos < n {
 			if err := s.fill(); err != nil {
 				s.readErr = err
 				break
@@ -443,7 +470,7 @@ func (s *dsdStream) Read(dst []float32) (int, error) {
 		}
 		var l, r float32
 		for c := 0; c < min(s.channels, 2); c++ {
-			w := s.win[c][:n]
+			w := s.win[c][s.winPos : s.winPos+n]
 			v := float32(0)
 			for j, b := range w {
 				v += s.tables[j][b]
@@ -458,15 +485,10 @@ func (s *dsdStream) Read(dst []float32) (int, error) {
 			r = l
 		}
 		out = append(out, l, r)
-		for c := range s.win {
-			s.win[c] = s.win[c][s.step:]
-		}
+		s.winPos += s.step
 	}
-	// Keep the windows from growing past what is read next.
-	for c := range s.win {
-		if cap(s.win[c]) > 8*n && len(s.win[c]) < 2*n {
-			s.win[c] = append(make([]byte, 0, 4*n), s.win[c]...)
-		}
+	if s.winPos > 0 && s.winPos >= len(s.win[0])/2 {
+		s.compactWin()
 	}
 	if len(out) != 0 {
 		s.spec.feed(s.pos, out)

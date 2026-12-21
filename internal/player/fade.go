@@ -99,9 +99,16 @@ func (f *fader) setGain(g float64) {
 func (f *fader) glideGain(g float64, d time.Duration) {
 	f.mu.Lock()
 	now := time.Now()
-	f.gainFrom, f.gain, f.gainStart, f.gainDur = f.gainAt(now), g, now, d
+	from := f.gainAt(now)
 	f.gainGen++
 	gen := f.gainGen
+	if d <= 0 || from == g {
+		f.gainFrom, f.gain, f.gainStart, f.gainDur = g, g, now, 0
+		f.apply(now)
+		f.mu.Unlock()
+		return
+	}
+	f.gainFrom, f.gain, f.gainStart, f.gainDur = from, g, now, d
 	f.mu.Unlock()
 	go func() {
 		tick := time.NewTicker(15 * time.Millisecond)
@@ -142,6 +149,15 @@ func (f *fader) fade(to float64, d time.Duration, done func()) {
 	// Part of the way already: the rest of the time.
 	if span := math.Abs(to - from); span < 1 {
 		d = time.Duration(float64(d) * span)
+	}
+	if d <= 0 || from == to {
+		f.from, f.to, f.start, f.dur = to, to, now, 0
+		f.apply(now)
+		f.mu.Unlock()
+		if done != nil {
+			done()
+		}
+		return
 	}
 	f.from, f.to, f.start, f.dur = from, to, now, d
 	f.mu.Unlock()

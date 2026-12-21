@@ -207,10 +207,12 @@ func (v *tempoVote) step(at, bpm, conf float64) {
 	if bpm <= 0 {
 		return
 	}
-	v.samples = append(v.samples, voteSample{at: at, bpm: bpm, conf: conf})
-	if len(v.samples) > voteCap {
-		v.samples = v.samples[len(v.samples)-voteCap:]
+	if len(v.samples) >= voteCap {
+		drop := len(v.samples) - voteCap + 1
+		copy(v.samples, v.samples[drop:])
+		v.samples = v.samples[:voteCap-1]
 	}
+	v.samples = append(v.samples, voteSample{at: at, bpm: bpm, conf: conf})
 	if conf < voteSure {
 		return
 	}
@@ -218,7 +220,8 @@ func (v *tempoVote) step(at, bpm, conf float64) {
 		v.shown = bpm
 		return
 	}
-	var same, fast, double, slow, other []voteSample
+	var sameBuf, fastBuf, doubleBuf, slowBuf, otherBuf [voteCap]voteSample
+	same, fast, double, slow, other := sameBuf[:0], fastBuf[:0], doubleBuf[:0], slowBuf[:0], otherBuf[:0]
 	for _, s := range v.samples {
 		if s.conf < voteSure {
 			continue
@@ -264,7 +267,11 @@ func held(class []voteSample, need int, span, sure float64) bool {
 	if len(class) < need {
 		return false
 	}
-	var confs []float64
+	var stack [voteCap]float64
+	confs := stack[:0]
+	if len(class) > len(stack) {
+		confs = make([]float64, 0, len(class))
+	}
 	for _, s := range class {
 		confs = append(confs, s.conf)
 	}
@@ -286,9 +293,13 @@ func lastAt(class []voteSample) float64 {
 // medianOf is the middle of a class of readings, which is the reading the
 // class stands for.
 func medianOf(class []voteSample) float64 {
-	vals := make([]float64, len(class))
-	for i, s := range class {
-		vals[i] = s.bpm
+	var stack [voteCap]float64
+	vals := stack[:0]
+	if len(class) > len(stack) {
+		vals = make([]float64, 0, len(class))
+	}
+	for _, s := range class {
+		vals = append(vals, s.bpm)
 	}
 	return medianFloats(vals)
 }

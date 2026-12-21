@@ -152,6 +152,8 @@ func period(f []float32, fps, minBPM, maxBPM float64) (per, clarity float64, ok 
 	return per, clarity, true
 }
 
+var spreadWeights = [5]float64{0.2, 0.6, 1, 0.6, 0.2}
+
 // spread softens the onsets, each column taking in a little of the
 // columns either side.
 func spread(f []float32) []float32 {
@@ -162,7 +164,7 @@ func spread(f []float32) []float32 {
 			if i+k < 0 || i+k >= len(f) {
 				continue
 			}
-			w := []float64{0.2, 0.6, 1, 0.6, 0.2}[k+2]
+			w := spreadWeights[k+2]
 			sum += w * float64(f[i+k])
 			weight += w
 		}

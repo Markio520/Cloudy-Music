@@ -24,6 +24,13 @@ func NewReader(r io.Reader) *Reader {
 	return &Reader{r: r}
 }
 
+// Reset switches the underlying reader and clears any buffered bits.
+func (br *Reader) Reset(r io.Reader) {
+	br.r = r
+	br.x = 0
+	br.n = 0
+}
+
 // Read reads and returns the next n bits, at most 64. It buffers bits up to the
 // next byte boundary.
 func (br *Reader) Read(n uint) (x uint64, err error) {

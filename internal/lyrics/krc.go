@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,7 @@ func ParseKRC(text string) []Line {
 			kept = append(kept, l)
 		}
 	}
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].At < kept[j].At })
 	return kept
 }
 

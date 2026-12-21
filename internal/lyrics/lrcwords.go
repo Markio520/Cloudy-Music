@@ -23,7 +23,7 @@ var lrcWordTime = regexp.MustCompile(`<(\d+):(\d+)(?:[.:](\d+))?>`)
 // hasYRC reports whether text holds NetEase's word-timed lyrics.
 func hasYRC(text string) bool {
 	for _, raw := range strings.Split(text, "\n") {
-		if yrcLine.MatchString(strings.TrimSpace(raw)) && yrcWord.MatchString(raw) {
+		if yrcLine.MatchString(strings.TrimSpace(raw)) && yrcWordTag.MatchString(raw) {
 			return true
 		}
 	}
@@ -37,6 +37,7 @@ func hasYRC(text string) bool {
 func parseWordLRC(text string) []Line {
 	var out []tagged
 	for _, raw := range strings.Split(text, "\n") {
+		raw = strings.TrimRight(raw, "\r")
 		times := lrcTime.FindAllStringSubmatchIndex(raw, -1)
 		if len(times) == 0 {
 			continue
@@ -135,12 +136,13 @@ type tagged struct {
 // in is in the order of the times.
 func foldSameTime(in []tagged) []Line {
 	var groups [][]Line
+	var lastAt time.Duration
 	shared := 0
-	for i, t := range in {
+	for _, t := range in {
 		if t.Text == "" {
 			continue
 		}
-		if n := len(groups); n > 0 && i > 0 && in[i-1].at == t.at && in[i-1].Text != "" {
+		if n := len(groups); n > 0 && lastAt == t.at {
 			groups[n-1] = append(groups[n-1], t.Line)
 			if len(groups[n-1]) == 2 {
 				shared++
@@ -148,6 +150,7 @@ func foldSameTime(in []tagged) []Line {
 			continue
 		}
 		groups = append(groups, []Line{t.Line})
+		lastAt = t.at
 	}
 	fold := shared*2 >= len(groups)
 	var out []Line
@@ -203,12 +206,22 @@ func clockAt(s string, m []int) time.Duration {
 	sec, _ := strconv.Atoi(s[m[4]:m[5]])
 	var frac time.Duration
 	if m[6] >= 0 {
-		f := s[m[6]:m[7]]
-		n, _ := strconv.Atoi(f)
-		frac = time.Duration(n) * time.Second
-		for range len(f) {
-			frac /= 10
-		}
+		frac = parseFrac(s[m[6]:m[7]])
 	}
 	return time.Duration(min)*time.Minute + time.Duration(sec)*time.Second + frac
+}
+
+// parseFrac parses fractional-second digits (truncated to at most 9 digits)
+// without int64 multiplication overflow.
+func parseFrac(f string) time.Duration {
+	if len(f) > 9 {
+		f = f[:9]
+	}
+	var ns int64
+	scale := int64(time.Second)
+	for i := 0; i < len(f); i++ {
+		scale /= 10
+		ns += int64(f[i]-'0') * scale
+	}
+	return time.Duration(ns)
 }

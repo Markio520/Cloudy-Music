@@ -15,8 +15,9 @@ import (
 
 // Sized marks local artwork for downsampling without rewriting signed URLs.
 func Sized(pic string, n int) string {
-	if _, ok := localPath(pic); ok && n > 0 {
-		return fmt.Sprintf("%s%s%d", pic, localSizeMark, n)
+	base, _ := LocalSize(pic)
+	if _, ok := localPath(base); ok && n > 0 {
+		return fmt.Sprintf("%s%s%d", base, localSizeMark, n)
 	}
 	return pic
 }
@@ -57,6 +58,9 @@ func FetchLimited(raw string, limit int64) ([]byte, error) {
 			return nil, err
 		}
 		defer file.Close()
+		if info, err := file.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > limit {
+			return nil, errFetchTooLarge
+		}
 		return readImageBytes(file, limit)
 	}
 	if Remote == nil {
@@ -87,14 +91,27 @@ func readImageBytes(r io.Reader, limit int64) ([]byte, error) {
 // localPath returns the file raw names, if it names one rather than a
 // picture on the image CDN.
 func localPath(raw string) (string, bool) {
-	if strings.HasPrefix(raw, "file://") {
+	if len(raw) >= 7 && strings.EqualFold(raw[:7], "file://") {
 		u, err := url.Parse(raw)
 		if err != nil {
 			return "", false
 		}
 		path := u.Path
 		if runtime.GOOS == "windows" {
-			path = strings.TrimPrefix(path, "/")
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				if isDriveHost(u.Host) {
+					return filepath.FromSlash(u.Host + path), true
+				}
+				return filepath.FromSlash("//" + u.Host + path), true
+			}
+			if len(path) >= 3 && path[0] == '/' && isASCIIAlpha(path[1]) && path[2] == ':' {
+				path = path[1:]
+			}
+		} else if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return "", false
+		}
+		if path == "" {
+			return "", false
 		}
 		return filepath.FromSlash(path), true
 	}
@@ -102,4 +119,12 @@ func localPath(raw string) (string, bool) {
 		return "", false
 	}
 	return raw, filepath.IsAbs(raw)
+}
+
+func isASCIIAlpha(b byte) bool {
+	return ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+}
+
+func isDriveHost(host string) bool {
+	return len(host) == 2 && isASCIIAlpha(host[0]) && host[1] == ':'
 }

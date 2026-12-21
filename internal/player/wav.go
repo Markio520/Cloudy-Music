@@ -134,6 +134,9 @@ func readWAVHeader(dl *download, off int64) (wavFormat, error) {
 				f.truncated = n > 0 && n != 0xffffffff
 				n = size - body
 			}
+			if n < 0 {
+				n = 0
+			}
 			f.start, f.length = body, n
 			return f, nil
 		}
@@ -146,7 +149,7 @@ func openWAVStream(dl *download) (*wavStream, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &wavStream{dl: dl, wavFormat: f, frames: f.length / int64(f.align), drop: dl.Close}
+	s := &wavStream{dl: dl, wavFormat: f, frames: max(int64(0), f.length/int64(f.align)), drop: dl.Close}
 	s.spec = dl.spectrum(f.rate, s.frames)
 	s.seek(0)
 	return s, nil

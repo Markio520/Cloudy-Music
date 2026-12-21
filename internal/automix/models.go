@@ -96,11 +96,16 @@ func Installed(root string) bool {
 // progress how many bytes are in, until ctx ends. What came in before goes
 // on from where it stopped.
 func Download(ctx context.Context, root string, progress func(done, total int64)) error {
+	report := func(done, total int64) {
+		if progress != nil {
+			progress(done, total)
+		}
+	}
 	total := Size(root)
 	var before int64
 	if !speech.RuntimeInstalled(root) {
 		// Its progress is of the whole download.
-		if err := speech.DownloadRuntime(ctx, root, func(done, _ int64) { progress(done, total) }); err != nil {
+		if err := speech.DownloadRuntime(ctx, root, func(done, _ int64) { report(done, total) }); err != nil {
 			return err
 		}
 		before = speech.RuntimeSize()
@@ -110,11 +115,11 @@ func Download(ctx context.Context, root string, progress func(done, total int64)
 		return err
 	}
 	for _, f := range modelFiles {
-		if err := speech.FetchGzip(ctx, dir, f, func(n int64) { progress(before+n, total) }); err != nil {
+		if err := speech.FetchGzip(ctx, dir, f, func(n int64) { report(before+n, total) }); err != nil {
 			return err
 		}
 		before += f.GzSize
-		progress(before, total)
+		report(before, total)
 	}
 	return nil
 }

@@ -303,7 +303,15 @@ func rise(from, to, at float64) float64 {
 	return math.Sin((at - from) / (to - from) * math.Pi / 2)
 }
 
-func fall(from, to, at float64) float64 { return math.Cos(rise(from, to, at) * math.Pi / 2) }
+func fall(from, to, at float64) float64 {
+	if at <= from {
+		return 1
+	}
+	if at >= to {
+		return 0
+	}
+	return math.Cos((at - from) / (to - from) * math.Pi / 2)
+}
 
 // envelopeOf is the level of each cell frames of pcm, two channels
 // interleaved: the root mean square of their mean.
@@ -406,19 +414,20 @@ func newStemLayer(d audio.Decoder) *stemLayer {
 
 // use takes the song into its stems as p says, from where it is, letting
 // go of a plan before.
-func (l *stemLayer) use(p *stemPlan) {
+func (l *stemLayer) use(p *stemPlan) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.drop()
 	if p == nil || p.w == nil {
-		return
+		return nil
 	}
 	f, err := os.Open(p.w.Path)
 	if err != nil {
-		return
+		return err
 	}
 	l.plan, l.f = p, f
 	l.hp, l.hpAt = [2]biquadState{}, 0
+	return nil
 }
 
 // drop lets the plan go; l.mu is held.
@@ -655,10 +664,7 @@ func (p *Player) stemsFor(t *transition, n *preload) *stemPlan {
 	if o == nil {
 		return nil
 	}
-	t.in = t.out
-	t.bands, t.sweep, t.echo, t.tilt, t.stems = false, false, false, [2]float64{}, true
-	t.why += fmt.Sprintf("; handed over voice by voice: drums at %.1f s, bass at %.1f, vocals out %v at %.1f, in at %.1f",
-		h.swap, h.bassAt, h.exit.kind, h.exit.from, h.vocalIn)
+	buildWhy := ""
 	if p.BuildUp != nil && p.BuildUp() {
 		lift, hot := math.NaN(), false
 		if start, ok := n.begins(); ok {
@@ -670,10 +676,16 @@ func (p *Player) stemsFor(t *transition, n *preload) *stemPlan {
 		}
 		if b := buildFor(o, chooseIntensity(hot, lift), bar, beats); b != nil {
 			o.build = b
-			t.why += "; " + b.plan.reason
+			buildWhy = "; " + b.plan.reason
 		}
 	}
-	p.layer.use(o)
+	if err := p.layer.use(o); err != nil {
+		return nil
+	}
+	t.in = t.out
+	t.bands, t.sweep, t.echo, t.tilt, t.stems = false, false, false, [2]float64{}, true
+	t.why += fmt.Sprintf("; handed over voice by voice: drums at %.1f s, bass at %.1f, vocals out %v at %.1f, in at %.1f",
+		h.swap, h.bassAt, h.exit.kind, h.exit.from, h.vocalIn) + buildWhy
 	return i
 }
 

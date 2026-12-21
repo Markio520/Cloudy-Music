@@ -110,6 +110,8 @@ func Decode(r io.Reader) (x uint64, err error) {
 		// total: 36 bits (0 + 6 + 6 + 6 + 6 + 6 + 6)
 		l = 6
 		x = 0
+	default:
+		return 0, errors.New("frame.decodeUTF8Int: invalid leading byte 0xFF")
 	}
 
 	// store bits from continuation bytes.

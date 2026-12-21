@@ -52,6 +52,11 @@ type line struct {
 
 func newLine(n int) line { return line{buf: make([]float64, n)} }
 
+func (l *line) reset() {
+	clear(l.buf)
+	l.at = 0
+}
+
 func (l *line) push(x float64) {
 	l.buf[l.at] = x
 	if l.at++; l.at == len(l.buf) {
@@ -76,7 +81,7 @@ func (l *line) back(d float64) float64 {
 type orbit struct {
 	rate, angle float64
 	in          line
-	near, far   [2]shadow // each ear's: as it faces the sound, and away
+	earFilter   [2]shadow // continuous per-ear shadow filter across zero crossings
 	tuneIn      int       // samples until shadow filter coefficients retune
 }
 
@@ -84,9 +89,23 @@ func newOrbit(rate float64) *orbit {
 	return &orbit{rate: rate, in: newLine(int(rate*0.002) + 4)}
 }
 
+func (o *orbit) reset() {
+	o.angle = 0
+	o.in.reset()
+	o.earFilter = [2]shadow{}
+	o.tuneIn = 0
+}
+
 // orbitPeriod is how long a round takes, in seconds: from 16 at speed 0 to
 // 4 at speed 1.
-func orbitPeriod(speed float64) float64 { return 16 - 12*speed }
+func orbitPeriod(speed float64) float64 {
+	if !(speed > 0) {
+		speed = 0
+	} else if speed > 1 {
+		speed = 1
+	}
+	return 16 - 12*speed
+}
 
 func (o *orbit) run(l, r, speed float64) (float64, float64) {
 	o.angle += 2 * math.Pi / (orbitPeriod(speed) * o.rate)
@@ -112,13 +131,16 @@ func (o *orbit) run(l, r, speed float64) (float64, float64) {
 	for ch := range 2 {
 		facing := (ch == 1) == (s >= 0)
 		if retune {
-			o.near[ch].set(o.rate, 0.25*behind)
-			o.far[ch].set(o.rate, math.Abs(s)*0.9+0.25*behind)
+			amount := 0.25 * behind
+			if !facing {
+				amount += math.Abs(s) * 0.9
+			}
+			o.earFilter[ch].set(o.rate, amount)
 		}
 		if facing {
-			ear[ch] = o.near[ch].run(toward) * gainNear
+			ear[ch] = o.earFilter[ch].run(toward) * gainNear
 		} else {
-			ear[ch] = o.far[ch].run(away) * gainFar
+			ear[ch] = o.earFilter[ch].run(away) * gainFar
 		}
 	}
 	return ear[0] + side*0.35, ear[1] - side*0.35
@@ -150,6 +172,17 @@ func newVirtualizer(rate float64) *virtualizer {
 	v.rearR.set(rate, 0.7)
 	v.early = newReverb(&Room{size: 0.35, damp: 0.6, wet: 0.14}, rate)
 	return v
+}
+
+func (v *virtualizer) reset() {
+	v.l.reset()
+	v.r.reset()
+	v.s.reset()
+	v.crossL.y, v.crossR.y = 0, 0
+	v.rearL.y, v.rearR.y = 0, 0
+	if v.early != nil {
+		v.early.reset()
+	}
 }
 
 func (v *virtualizer) run(l, r float64) (float64, float64) {

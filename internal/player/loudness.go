@@ -3,7 +3,7 @@ package player
 import (
 	"context"
 	"encoding/json"
-	"github.com/Markio520/Cloudy-Music/internal/model"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/audio"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // Many songs come from the provider without their loudness: gain 0, and only
@@ -67,9 +69,10 @@ func loudGain(l loudness) float64 {
 type Loudness struct {
 	path string
 
-	mu    sync.Mutex
-	known map[string]loudness
-	due   bool // a save is waiting to run
+	mu     sync.Mutex
+	known  map[string]loudness
+	due    bool // a save is waiting to run
+	saveMu sync.Mutex
 }
 
 // loudLimit is how many tracks the file keeps at most: some 30 bytes each.
@@ -144,6 +147,8 @@ func (l *Loudness) put(key string, v loudness) {
 
 // save writes the file, in place of the one before.
 func (l *Loudness) save() {
+	l.saveMu.Lock()
+	defer l.saveMu.Unlock()
 	l.mu.Lock()
 	kept := make(map[string][2]float64, len(l.known))
 	for k, v := range l.known {
@@ -189,6 +194,9 @@ func loudKey(t model.Track, path string) string {
 	if t.ID > 0 {
 		return "n" + strconv.FormatInt(t.ID, 10)
 	}
+	if t.SourceID != "" && t.SourceKey != "" {
+		return "s" + t.SourceID + "|" + t.SourceKey
+	}
 	return ""
 }
 
@@ -210,6 +218,9 @@ func measure(ctx context.Context, s audio.Decoder) (loudMeasurement, error) {
 		return loudMeasurement{}, ctx.Err()
 	}
 	defer func() { <-measuring }()
+	if s.SampleRate() <= 0 || s.Channels() <= 0 {
+		return loudMeasurement{}, errors.New("loudness: invalid audio format")
+	}
 	m := newLoudMeter(s.SampleRate(), s.Channels())
 	buf := make([]float32, 8192*s.Channels())
 	for n := 0; ; n++ {
@@ -256,6 +267,12 @@ type loudMeter struct {
 }
 
 func newLoudMeter(rate, channels int) *loudMeter {
+	if rate <= 0 {
+		rate = 44100
+	}
+	if channels <= 0 {
+		channels = 2
+	}
 	m := &loudMeter{channels: channels, rate: rate, pre: make([][4]float64, channels), rlb: make([][4]float64, channels)}
 	m.step = max(1, rate/10)
 	fs := float64(rate)

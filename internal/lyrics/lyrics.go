@@ -46,19 +46,7 @@ func parseLRC(lrc string) []Line {
 		}
 		text := strings.TrimSpace(raw[times[len(times)-1][1]:])
 		for _, m := range times {
-			min, _ := strconv.Atoi(raw[m[2]:m[3]])
-			sec, _ := strconv.Atoi(raw[m[4]:m[5]])
-			var frac time.Duration
-			if m[6] >= 0 {
-				f := raw[m[6]:m[7]]
-				n, _ := strconv.Atoi(f)
-				frac = time.Duration(n) * time.Second
-				for range len(f) {
-					frac /= 10
-				}
-			}
-			at := time.Duration(min)*time.Minute + time.Duration(sec)*time.Second + frac
-			out = append(out, Line{At: at, Text: text})
+			out = append(out, Line{At: clockAt(raw, m), Text: text})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
@@ -66,8 +54,8 @@ func parseLRC(lrc string) []Line {
 }
 
 var (
-	yrcLine = regexp.MustCompile(`^\[(\d+),(\d+)\]`)
-	yrcWord = regexp.MustCompile(`\((\d+),(\d+),\d+\)([^(]*)`)
+	yrcLine    = regexp.MustCompile(`^\[(\d+),(\d+)\]`)
+	yrcWordTag = regexp.MustCompile(`\((\d+),(\d+),\d+\)`)
 )
 
 // parseYRC reads NetEase's word-timed lyrics: a line is
@@ -80,15 +68,23 @@ func parseYRC(yrc string) []Line {
 	}
 	var out []Line
 	for _, raw := range strings.Split(yrc, "\n") {
+		raw = strings.TrimRight(raw, "\r")
 		m := yrcLine.FindStringSubmatch(raw)
 		if m == nil {
 			continue
 		}
 		l := Line{At: ms(m[1]), Timed: true}
 		l.End = l.At + ms(m[2])
-		for _, w := range yrcWord.FindAllStringSubmatch(raw[len(m[0]):], -1) {
-			start := ms(w[1])
-			word := Word{Text: w[3], Start: start, End: start + ms(w[2])}
+		body := raw[len(m[0]):]
+		tags := yrcWordTag.FindAllStringSubmatchIndex(body, -1)
+		for i, tag := range tags {
+			start := ms(body[tag[2]:tag[3]])
+			dur := ms(body[tag[4]:tag[5]])
+			endIdx := len(body)
+			if i+1 < len(tags) {
+				endIdx = tags[i+1][0]
+			}
+			word := Word{Text: body[tag[1]:endIdx], Start: start, End: start + dur}
 			if strings.TrimSpace(word.Text) == "" {
 				// A space between words: it belongs to the word before.
 				if n := len(l.Words); n > 0 {
@@ -98,10 +94,11 @@ func parseYRC(yrc string) []Line {
 			}
 			l.Words = append(l.Words, word)
 		}
+		var text strings.Builder
 		for _, w := range l.Words {
-			l.Text += w.Text
+			text.WriteString(w.Text)
 		}
-		l.Text = strings.TrimSpace(l.Text)
+		l.Text = strings.TrimSpace(text.String())
 		if l.Text != "" {
 			out = append(out, l)
 		}
@@ -136,6 +133,8 @@ func Build(lrc, translation, yrc string) []Line {
 	// Translations go to the line nearest their time.
 	trans := parseLRC(translation)
 	used := make([]bool, len(trans))
+	unmatchedTrans := 0
+	matchedLines := 0
 	for k, t := range trans {
 		if t.Text == "" {
 			continue
@@ -143,9 +142,12 @@ func Build(lrc, translation, yrc string) []Line {
 		if best := nearest(lines, t.At); best >= 0 && lines[best].Translation == "" {
 			lines[best].Translation = t.Text
 			used[k] = true
+			matchedLines++
+		} else {
+			unmatchedTrans++
 		}
 	}
-	if yrc == "" || len(trans) == 0 {
+	if yrc == "" || unmatchedTrans == 0 || matchedLines == len(lines) {
 		return lines
 	}
 	// Word-timed lines can start well off the timed lines a translation
@@ -180,28 +182,55 @@ func Build(lrc, translation, yrc string) []Line {
 // sources' offset taken off (align), in place of more's own (Kugou's are
 // often a machine's). Without any in from, more keeps its own.
 func KeepTranslations(more, from []Line) []Line {
-	has := false
+	hasTrans, hasRoman := false, false
 	for _, f := range from {
-		has = has || f.Translation != ""
-	}
-	if !has {
-		return KeepRoman(more, from)
-	}
-	for i := range more {
-		more[i].Translation = ""
-	}
-	pair, _, _ := align(more, from)
-	for i, f := range from {
-		if best := pair[i]; f.Translation != "" && best >= 0 && more[best].Translation == "" {
-			more[best].Translation = f.Translation
+		if f.Translation != "" {
+			hasTrans = true
+		}
+		if f.Roman != "" {
+			hasRoman = true
+		}
+		if hasTrans && hasRoman {
+			break
 		}
 	}
-	return KeepRoman(more, from)
+	if !hasTrans && !hasRoman {
+		return more
+	}
+	pair, _, _ := align(more, from)
+	if hasTrans {
+		for i := range more {
+			more[i].Translation = ""
+		}
+		for i, f := range from {
+			if best := pair[i]; f.Translation != "" && best >= 0 && more[best].Translation == "" {
+				more[best].Translation = f.Translation
+			}
+		}
+	}
+	if hasRoman {
+		for i, f := range from {
+			if best := pair[i]; f.Roman != "" && best >= 0 && more[best].Roman == "" {
+				more[best].Roman = f.Roman
+			}
+		}
+	}
+	return more
 }
 
 // KeepRoman gives the lines of more the romanizations of from, each to the
 // line paired with it as translations are, where more has none of its own.
 func KeepRoman(more, from []Line) []Line {
+	hasRoman := false
+	for _, f := range from {
+		if f.Roman != "" {
+			hasRoman = true
+			break
+		}
+	}
+	if !hasRoman {
+		return more
+	}
 	pair, _, _ := align(more, from)
 	for i, f := range from {
 		if f.Roman == "" {
@@ -229,16 +258,25 @@ func AddRoman(lines []Line, roman string) []Line {
 }
 
 // nearest returns the line of lines nearest at, within a second and a half,
-// or -1.
+// or -1. lines is sorted by At.
 func nearest(lines []Line, at time.Duration) int {
+	if len(lines) == 0 {
+		return -1
+	}
 	best, bestGap := -1, 1500*time.Millisecond
-	for i := range lines {
-		gap := lines[i].At - at
-		if gap < 0 {
-			gap = -gap
+	idx := sort.Search(len(lines), func(i int) bool { return lines[i].At >= at })
+	if idx > 0 {
+		left := idx - 1
+		for left > 0 && lines[left-1].At == lines[left].At {
+			left--
 		}
-		if gap < bestGap {
-			best, bestGap = i, gap
+		if gap := at - lines[left].At; gap < bestGap {
+			best, bestGap = left, gap
+		}
+	}
+	if idx < len(lines) {
+		if gap := lines[idx].At - at; gap < bestGap {
+			best = idx
 		}
 	}
 	return best

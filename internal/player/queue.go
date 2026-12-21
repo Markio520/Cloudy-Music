@@ -216,6 +216,13 @@ func (p *Player) Clear() {
 		p.endRadio()
 	}
 	p.tellListened(false)
+	if n := p.pre; n != nil {
+		p.pre = nil
+		n.discard()
+	}
+	p.disarm()
+	p.endFade, p.endWait, p.fadeInNext, p.startAt = 0, 0, 0, 0
+	p.crossNext, p.crossing, p.again = nil, nil, 0
 	p.stop()
 	p.queue, p.order, p.at = nil, nil, -1
 	p.track, p.playing, p.err, p.awaiting = nil, false, "", false

@@ -47,7 +47,10 @@ const (
 	mfReaderEndOfStream  = 0x2
 	mfReaderTypeChanged  = 0x20
 	coinitMultithreaded  = 0
+	eNotImpl             = 0x80004001
 	eNoInterface         = 0x80004002
+	stgEInvalidPointer   = 0x80030009
+	stgEReadFault        = 0x8003001e
 	sFalse               = 1
 	vtI8                 = 20
 	stgTypeStream        = 2
@@ -57,6 +60,7 @@ const (
 	hundredNsPerSecond   = 10_000_000
 	sourceReaderMethods  = 13
 	attributeMethodCount = 33 // IUnknown's and IMFAttributes'
+	mfMaxEmptyReads      = 64
 )
 
 var (
@@ -117,7 +121,7 @@ type goStream struct {
 	refs int32
 	dl   *download
 	mu   sync.Mutex
-	pos  int64
+	r    downloadReader
 }
 
 var (
@@ -134,7 +138,10 @@ type statStg struct {
 }
 
 var goStreamVtbl = sync.OnceValue(func() *[14]uintptr {
-	notImpl := syscall.NewCallback(func(this *goStream) uintptr { return 0x80004001 })
+	notImpl1 := syscall.NewCallback(func(this *goStream) uintptr { return eNotImpl })
+	notImpl2 := syscall.NewCallback(func(this *goStream, _ uintptr) uintptr { return eNotImpl })
+	notImpl4 := syscall.NewCallback(func(this *goStream, _, _, _ uintptr) uintptr { return eNotImpl })
+	notImpl5 := syscall.NewCallback(func(this *goStream, _, _, _, _ uintptr) uintptr { return eNotImpl })
 	var v [14]uintptr
 	v[0] = syscall.NewCallback(func(this *goStream, riid *guid, out **goStream) uintptr {
 		if *riid == iidIUnknown || *riid == iidISequentialStream || *riid == iidIStream {
@@ -168,49 +175,62 @@ var goStreamVtbl = sync.OnceValue(func() *[14]uintptr {
 	v[3] = syscall.NewCallback(func(this *goStream, pv *byte, cb uint32, read *uint32) uintptr {
 		this.mu.Lock()
 		defer this.mu.Unlock()
+		if cb == 0 {
+			if read != nil {
+				*read = 0
+			}
+			return 0
+		}
+		if pv == nil {
+			return stgEInvalidPointer
+		}
 		buf := unsafe.Slice(pv, cb)
-		r := downloadReader{d: this.dl, pos: this.pos}
-		n, _ := io.ReadFull(&r, buf)
-		this.pos += int64(n)
+		n, err := io.ReadFull(&this.r, buf)
 		if read != nil {
 			*read = uint32(n)
+		}
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return stgEReadFault
 		}
 		if n < int(cb) {
 			return sFalse
 		}
 		return 0
 	})
-	v[4] = notImpl // Write
+	v[4] = notImpl4 // Write(this, pv, cb, pcbWritten)
 	v[5] = syscall.NewCallback(func(this *goStream, move int64, origin uint32, at *uint64) uintptr {
 		this.mu.Lock()
 		defer this.mu.Unlock()
 		switch origin {
 		case streamSeekSet:
-			this.pos = move
+			this.r.pos = move
 		case streamSeekCur:
-			this.pos += move
+			this.r.pos += move
 		case streamSeekEnd:
-			this.pos = this.size() + move
+			this.r.pos = this.size() + move
 		}
-		if this.pos < 0 {
-			this.pos = 0
+		if this.r.pos < 0 {
+			this.r.pos = 0
 		}
 		if at != nil {
-			*at = uint64(this.pos)
+			*at = uint64(this.r.pos)
 		}
 		return 0
 	})
-	for i := 6; i <= 12; i++ { // SetSize, CopyTo, Commit, Revert, LockRegion, UnlockRegion, ...
-		v[i] = notImpl
-	}
+	v[6] = notImpl2  // SetSize(this, libNewSize)
+	v[7] = notImpl5  // CopyTo(this, pstm, cb, pcbRead, pcbWritten)
+	v[8] = notImpl2  // Commit(this, grfCommitFlags)
+	v[9] = notImpl1  // Revert(this)
+	v[10] = notImpl4 // LockRegion(this, libOffset, cb, dwLockType)
+	v[11] = notImpl4 // UnlockRegion(this, libOffset, cb, dwLockType)
 	v[12] = syscall.NewCallback(func(this *goStream, st *statStg, flag uint32) uintptr {
 		if st == nil {
-			return 0x80030009 // STG_E_INVALIDPOINTER
+			return stgEInvalidPointer
 		}
 		*st = statStg{typ: stgTypeStream, size: uint64(this.size())}
 		return 0
 	})
-	v[13] = notImpl // Clone
+	v[13] = notImpl2 // Clone(this, ppstm)
 	return &v
 })
 
@@ -233,6 +253,7 @@ type mfStream struct {
 	pos      int64 // the frame Read returns next
 	skip     int64 // frames to drop, after a seek
 	pend     []float32
+	buf      []float32 // owns decoded sample buffer after pend is consumed
 	ended    bool
 	spec     *spectrum
 	drop     func()
@@ -256,7 +277,12 @@ func openMFReader(dl *download, format string) (*mfStream, error) {
 	if err := mfReady(); err != nil {
 		return nil, err
 	}
-	gs := &goStream{vtbl: goStreamVtbl(), refs: 1, dl: dl}
+	gs := &goStream{
+		vtbl: goStreamVtbl(),
+		refs: 1,
+		dl:   dl,
+		r:    downloadReader{d: dl, rebuffer: dl.parent == nil},
+	}
 	streamsMu.Lock()
 	streams[gs] = true
 	streamsMu.Unlock()
@@ -384,8 +410,8 @@ func (s *mfStream) Len() int64 {
 }
 
 // next decodes the next sample into pend, in stereo, but the frames to
-// skip.
-func (s *mfStream) next() error {
+// skip. It reports whether the call returned an empty S_OK sample with flags==0.
+func (s *mfStream) next() (empty bool, err error) {
 	var index, flags uint32
 	var at int64
 	var sample *comObject
@@ -393,7 +419,7 @@ func (s *mfStream) next() error {
 		uintptr(unsafe.Pointer(&index)), uintptr(unsafe.Pointer(&flags)),
 		uintptr(unsafe.Pointer(&at)), uintptr(unsafe.Pointer(&sample)))
 	if failed(hr) {
-		return fmt.Errorf("mf: read %#x", hr)
+		return false, fmt.Errorf("mf: read %#x", hr)
 	}
 	if flags&mfReaderTypeChanged != 0 {
 		s.readFormat()
@@ -401,13 +427,13 @@ func (s *mfStream) next() error {
 	if sample == nil {
 		if flags&mfReaderEndOfStream != 0 {
 			s.ended = true
-			return io.EOF
+			return false, io.EOF
 		}
-		return nil
+		return flags == 0, nil
 	}
 	s.feedSample(sample)
 	sample.release()
-	return nil
+	return false, nil
 }
 
 func max2(a, b int) int {
@@ -418,12 +444,22 @@ func max2(a, b int) int {
 }
 
 func (s *mfStream) Read(dst []float32) (int, error) {
+	emptyReads := 0
 	for len(s.pend) == 0 {
 		if s.ended {
 			return 0, io.EOF
 		}
-		if err := s.next(); err != nil {
+		empty, err := s.next()
+		if err != nil {
 			return 0, err
+		}
+		if empty {
+			emptyReads++
+			if emptyReads >= mfMaxEmptyReads {
+				return 0, errors.New("mf: no audio samples")
+			}
+		} else {
+			emptyReads = 0
 		}
 	}
 	n := copy(dst[:len(dst)/2*2], s.pend)
@@ -511,7 +547,16 @@ func (s *mfStream) feedSample(sample *comObject) {
 	frames := len(samples) / ch
 	from := min(int(s.skip), frames)
 	s.skip -= int64(from)
-	out := s.pend[:0]
+	need := (frames - from) * 2
+	if need <= 0 {
+		s.pend = s.buf[:0]
+		syscall.SyscallN(buf.vtbl[4], uintptr(unsafe.Pointer(buf)))
+		return
+	}
+	if cap(s.buf) < need {
+		s.buf = make([]float32, 0, need)
+	}
+	out := s.buf[:0]
 	for i := from; i < frames; i++ {
 		l := samples[i*ch]
 		r := l
@@ -521,7 +566,7 @@ func (s *mfStream) feedSample(sample *comObject) {
 		out = append(out, l, r)
 	}
 	syscall.SyscallN(buf.vtbl[4], uintptr(unsafe.Pointer(buf)))
-	s.pend = out
+	s.buf, s.pend = out, out
 }
 
 func (s *mfStream) source() (*download, *spectrum) { return s.dl, s.spec }

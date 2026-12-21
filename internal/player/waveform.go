@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"io"
 	"math"
 	"sync"
 	"time"
@@ -158,8 +159,14 @@ func measureWave(ctx context.Context, dec audio.Decoder, durationMs int64, w *wa
 			}
 		}
 		if err != nil || k == 0 {
+			if ctx.Err() != nil || (err != nil && err != io.EOF) {
+				return
+			}
 			break
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	for bucket < WaveBuckets {
 		finish()

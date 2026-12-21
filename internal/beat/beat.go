@@ -36,7 +36,6 @@ package beat
 
 import (
 	"math"
-	"math/cmplx"
 	"slices"
 	"time"
 )
@@ -146,8 +145,9 @@ func (s *detector) fps() float64 { return float64(s.rate) / float64(s.hop) }
 // write takes frames, interleaved stereo, calling column with each
 // column's rise, all over and in the bass, as one is taken.
 func (s *detector) write(frames []float32, column func(all, bass float32)) {
+	mask := s.size - 1
 	for i := 0; i+1 < len(frames); i += 2 {
-		s.ring[s.n%s.size] = float64(frames[i]+frames[i+1]) / 2
+		s.ring[s.n&mask] = float64(frames[i]+frames[i+1]) / 2
 		s.n++
 		s.since++
 		if s.since == s.hop {
@@ -160,8 +160,9 @@ func (s *detector) write(frames []float32, column func(all, bass float32)) {
 // column measures the last window's bands, and returns how far they
 // rose, all over and in the bass.
 func (s *detector) column() (rise, bassRise float32) {
+	mask := s.size - 1
 	for i := range s.size {
-		s.x[i] = complex(s.ring[(s.n+i)%s.size]*s.window[i], 0)
+		s.x[i] = complex(s.ring[(s.n+i)&mask]*s.window[i], 0)
 	}
 	s.fft.Transform(s.x)
 	// A full-scale sine is a magnitude of a quarter of the size,
@@ -169,9 +170,13 @@ func (s *detector) column() (rise, bassRise float32) {
 	norm := 4.0 / float64(s.size)
 	var all, bass float64
 	for b, span := range &s.bands {
+		if span[0] >= span[1] {
+			continue
+		}
 		var sum float64
 		for k := span[0]; k < span[1]; k++ {
-			sum += cmplx.Abs(s.x[k])
+			re, im := real(s.x[k]), imag(s.x[k])
+			sum += math.Sqrt(re*re + im*im)
 		}
 		// Below about -90 dB is silence. Without a floor, sound rising
 		// out of digital silence would count tens of decibels of rise

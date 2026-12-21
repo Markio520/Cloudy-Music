@@ -105,6 +105,7 @@ type Player struct {
 
 	track  *model.Track
 	out    *audio.Player
+	outDec *playerDecoder
 	stream stream
 	info   *model.Stream // what the current track streams
 	fade   fader
@@ -791,7 +792,7 @@ func (p *Player) resume(restartAtEnd bool) {
 	out := p.out
 	p.playing = true
 	if !p.seeking && !out.Playing() {
-		if d := out.Duration(); restartAtEnd && d > 0 && out.Position() >= d-time.Second {
+		if d := p.streamDuration(); restartAtEnd && d > 0 && p.Position() >= d-time.Second {
 			out.Seek(0)
 		}
 		out.Play()
@@ -1037,7 +1038,9 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 	return spec.at(frame)
 }
 
-func (p *Player) stop() {
+func (p *Player) stop() { p.stopClose(false) }
+
+func (p *Player) stopClose(syncClose bool) {
 	p.gen++
 	p.currentLyrics.stop()
 	p.currentLyrics = nil
@@ -1084,19 +1087,36 @@ func (p *Player) stop() {
 		// Paused first, it fades out over a few milliseconds, rather than
 		// stopping with a click.
 		out.Pause()
-		s := p.stream
-		time.AfterFunc(100*time.Millisecond, func() {
-			// Closing the audio player alone cannot wake a decoder waiting
-			// for network bytes, so cancel its download after fading out.
+		s, pd := p.stream, p.outDec
+		if syncClose {
+			// Stopping on an error: wake any blocked download read, close out
+			// synchronously and wait for the decode goroutine to release s
+			// (including COM objects and cache file handles) before deleting cache.
 			if s != nil {
 				if dl, _ := s.source(); dl != nil {
 					dl.Close()
 				}
 			}
 			out.Close()
-		})
+			if pd != nil {
+				<-pd.closed
+			} else if s != nil {
+				s.Close()
+			}
+		} else {
+			time.AfterFunc(100*time.Millisecond, func() {
+				// Closing the audio player alone cannot wake a decoder waiting
+				// for network bytes, so cancel its download after fading out.
+				if s != nil {
+					if dl, _ := s.source(); dl != nil {
+						dl.Close()
+					}
+				}
+				out.Close()
+			})
+		}
 	}
-	p.out, p.stream, p.info, p.stretcher, p.layer, p.curSpeed = nil, nil, nil, nil, nil, 1
+	p.out, p.outDec, p.stream, p.info, p.stretcher, p.layer, p.deck, p.armed, p.curSpeed = nil, nil, nil, nil, nil, nil, nil, nil, 1
 	p.loading = false
 	p.seeking = false
 	p.fade.attach(nil, 1)
@@ -1309,7 +1329,9 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 	audio.SetRate(shaped.SampleRate())
 	dk.st = p.stretcher
 	p.deck, p.armed = dk, nil
-	p.out = audio.NewPlayer(dk)
+	pd := newPlayerDecoder(dk)
+	p.outDec = pd
+	p.out = audio.NewPlayer(pd)
 	// Coming in under the one before, its deck brings it in on the frame
 	// planned; from its middle, as a session picked up again, it fades
 	// in, as it does with no song to come in under.
@@ -1319,7 +1341,14 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 		cw = nil
 	}
 	if cw != nil && cw.stems != nil {
-		p.layer.use(cw.stems)
+		if err := p.layer.use(cw.stems); err != nil {
+			cw.stems = nil
+			if cw.join != nil {
+				j := *cw.join
+				j.stems = false
+				cw.join = &j
+			}
+		}
 	}
 	level := 1.0
 	if (p.pending > 0 || crossIn > 0) && cw == nil {
@@ -1330,9 +1359,10 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 	}
 	p.fade.attach(p.out, level)
 	p.applyGain()
-	p.out.OnEnd(func() {
+	out := p.out
+	out.OnEnd(func() {
 		p.post(func() {
-			if gen == p.gen {
+			if gen == p.gen && p.out == out {
 				p.finish(checked)
 			}
 		})
@@ -1355,7 +1385,7 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 		}
 	}
 	p.watchDone = make(chan struct{})
-	p.watchEnd(gen, p.out, time.Duration(float64(t.Length())/p.curSpeed), p.watchDone)
+	p.watchEnd(gen, p.out, p.heard(t.Length()), p.watchDone)
 	p.sync()
 }
 
@@ -1523,32 +1553,37 @@ func (p *Player) Restore(s Session) bool {
 // finish keeps a broken stream from looking like a song played to its end.
 func (p *Player) finish(s *checkedStream) {
 	err := s.Err()
-	gap := p.out.Duration() - p.out.Position()
+	srcPos := p.Position()
+	gap := p.streamDuration() - srcPos
 	// A complete download whose real audio is slightly shorter than the provider's
 	// metadata duration (common on edits/remasters and cloud drive files)
 	// finished naturally; a truly cut-off or zero-byte stream still retries.
-	wholeComplete := (s.whole() || s.endFetched()) && (p.cloudSong() || (s.hasBytes() && p.out.Position() > 0 && gap <= 15*time.Second))
+	wholeComplete := (s.whole() || s.endFetched()) && (p.cloudSong() || (s.hasBytes() && srcPos > 0 && gap <= 15*time.Second))
 	if err == nil && gap > 2*time.Second && !wholeComplete {
 		err = errors.New("歌曲音频不完整，请重新加载")
 	}
 	if err != nil {
-		p.pending = p.Position()
+		p.pending = srcPos
 		p.err = "播放中断：" + err.Error()
-		p.stop()
+		cachePath := ""
 		if !p.Independent && p.Cache != nil {
 			// A stream can open from its header and fail on its audio later.
 			// Let a retry fetch a fresh copy instead of reopening that cache.
-			dl, _ := s.source()
-			dl.mu.Lock()
-			path := ""
-			if dl.file != nil && dl.part == "" {
-				path = dl.file.Name()
+			if dl, _ := s.source(); dl != nil {
+				dl.mu.Lock()
+				if dl.file != nil && dl.part == "" {
+					cachePath = dl.file.Name()
+				}
+				dl.mu.Unlock()
 			}
-			dl.mu.Unlock()
-			if filepath.Dir(path) == p.Cache.Dir() {
-				s.Close()
-				p.Cache.remove(path)
-			}
+		}
+		hadOut := p.out != nil
+		p.stopClose(true)
+		if !hadOut && s != nil {
+			s.Close()
+		}
+		if cachePath != "" && filepath.Dir(cachePath) == p.Cache.Dir() {
+			p.Cache.remove(cachePath)
 		}
 		if p.retryLoad(0, 1, err) {
 			return

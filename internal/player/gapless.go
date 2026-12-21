@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -390,7 +391,7 @@ func (p *Player) watchEnd(gen int, out *audio.Player, length time.Duration, done
 				continue
 			}
 			p.post(func() {
-				if gen == p.gen {
+				if gen == p.gen && p.out == out {
 					p.nearEnd(left)
 				}
 			})
@@ -415,20 +416,30 @@ func (p *Player) stopsAtQueueEnd() bool {
 }
 
 func (p *Player) cancelUnusedNext() {
-	if !p.stopsAtQueueEnd() && p.repeat != RepeatOne {
+	if p.stopsAtQueueEnd() || p.repeat == RepeatOne || len(p.order) == 0 {
+		if n := p.pre; n != nil {
+			p.pre = nil
+			n.discard()
+		}
+		if p.isArmed() {
+			p.disarm()
+		}
+		if p.endFade != 0 && p.endFade == p.gen {
+			p.endFade, p.fadeInNext, p.startAt = 0, 0, 0
+			if p.playing {
+				p.fade.fade(1, fadeIn, nil)
+			}
+		}
 		return
 	}
 	if n := p.pre; n != nil {
-		p.pre = nil
-		n.discard()
-	}
-	if p.isArmed() {
-		p.disarm()
-	}
-	if p.endFade != 0 && p.endFade == p.gen {
-		p.endFade, p.fadeInNext, p.startAt = 0, 0, 0
-		if p.playing {
-			p.fade.fade(1, fadeIn, nil)
+		at := p.nextPosition()
+		if at < 0 || at >= len(p.order) || n.at != at || !n.matches(&p.queue[p.order[at]]) || n.level != p.level() {
+			p.pre = nil
+			n.discard()
+			if p.isArmed() && p.armed.pre == n {
+				p.disarm()
+			}
 		}
 	}
 }
@@ -518,6 +529,7 @@ const (
 type armed struct {
 	gen   int
 	at, d time.Duration
+	frame int64
 	join  *shape
 	in    *stemPlan // how the next one's stems come in, nil for none
 	// A smart join's plan as armed, and the next song it is for: the
@@ -561,8 +573,12 @@ func (p *Player) arm(at, d time.Duration, join *shape) {
 			m.repeat = throwRepeat(bentBeat(join))
 		}
 	}
-	dk.join(m)
-	p.armed = &armed{gen: p.gen, at: at, d: d, join: join}
+	actualFrom := dk.join(m)
+	actualAt := at
+	if actualFrom != m.from && dk.rate > 0 {
+		actualAt = time.Duration(float64(actualFrom) / dk.rate * float64(time.Second))
+	}
+	p.armed = &armed{gen: p.gen, at: actualAt, frame: actualFrom, d: d, join: join}
 }
 
 // bentBeat is how long a beat of the song ending is as it plays, bent.
@@ -598,12 +614,38 @@ func (p *Player) disarm() {
 	}
 }
 
+var (
+	softClipMu  sync.Mutex
+	activeTails int
+)
+
+func retainTailClip() {
+	softClipMu.Lock()
+	activeTails++
+	if activeTails == 1 {
+		audio.SetSoftClip(true)
+	}
+	softClipMu.Unlock()
+}
+
+func releaseTailClip() {
+	softClipMu.Lock()
+	if activeTails > 0 {
+		activeTails--
+		if activeTails == 0 {
+			audio.SetSoftClip(false)
+		}
+	}
+	softClipMu.Unlock()
+}
+
 // A tail is a track faded out on its own, under the next fading in.
 type tail struct {
-	fade   fader
-	out    *audio.Player
-	s      stream
-	closed bool
+	fade     fader
+	out      *audio.Player
+	s        stream
+	clipping bool
+	closed   bool
 }
 
 // close stops the tail's player and its download, once.
@@ -612,14 +654,17 @@ func (t *tail) close() {
 		return
 	}
 	t.closed = true
-	// Alone again, the track playing cannot pass full scale on its own.
-	audio.SetSoftClip(false)
+	if t.clipping {
+		t.clipping = false
+		releaseTailClip()
+	}
 	t.out.Pause()
 	s, out := t.s, t.out
 	time.AfterFunc(100*time.Millisecond, func() {
 		if s != nil {
-			dl, _ := s.source()
-			dl.Close()
+			if dl, _ := s.source(); dl != nil {
+				dl.Close()
+			}
 		}
 		out.Close()
 	})
@@ -633,19 +678,23 @@ func (p *Player) crossTo(at int, d, in time.Duration) {
 		// Late: it fades from the next frame decoded.
 		p.arm(p.out.Position(), d, nil)
 	}
-	a, dk := p.armed, p.deck
+	a := p.armed
 	out, s := p.out, p.stream
 	level, gain := p.fade.detach()
-	p.out, p.stream, p.deck, p.armed = nil, nil, nil, nil
+	p.out, p.outDec, p.stream, p.deck, p.armed = nil, nil, nil, nil, nil
 	p.fadeInNext = in
-	p.crossNext = &crossing{with: out, frame: dk.frame(a.at), join: a.join, stems: a.in}
+	p.crossNext = &crossing{with: out, frame: a.frame, join: a.join, stems: a.in}
 	p.loadAttempt(at, 0, true, 0, 1, 0)
 	// Two songs together may pass full scale where neither does alone.
-	audio.SetSoftClip(true)
-	t := &tail{out: out, s: s}
+	retainTailClip()
+	t := &tail{out: out, s: s, clipping: true}
 	t.fade.gain = gain
 	t.fade.attach(out, level)
 	p.tail = t
+	if !p.playing {
+		p.cutTail()
+		return
+	}
 	// Its deck takes it down; it goes once that is done, and its echo,
 	// if it is thrown into one, has rung out.
 	left := a.at + a.d - out.Position() + 200*time.Millisecond
@@ -692,14 +741,17 @@ func (p *Player) leave() *tail {
 	t := &tail{out: p.out, s: p.stream}
 	t.fade.gain = gain
 	t.fade.attach(t.out, level)
-	p.out, p.stream, p.deck, p.armed = nil, nil, nil, nil
+	p.out, p.outDec, p.stream, p.deck, p.armed = nil, nil, nil, nil, nil
 	return t
 }
 
 // fadeAway fades the tail t out over d under what plays next, and closes it.
 func (p *Player) fadeAway(t *tail, d time.Duration) {
 	p.tail = t
-	audio.SetSoftClip(true)
+	if !t.clipping {
+		t.clipping = true
+		retainTailClip()
+	}
 	t.fade.fade(0, d, func() {
 		p.post(func() {
 			if p.tail == t {

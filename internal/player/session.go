@@ -159,7 +159,7 @@ func (w *SessionWriter) drain() {
 		nextSession := lastSession
 		switch {
 		case job.RemoveSession:
-			if lastSession != "" && job.SessionPath != "" {
+			if job.SessionPath != "" {
 				if err := os.Remove(job.SessionPath); err == nil || os.IsNotExist(err) {
 					nextSession = ""
 				}

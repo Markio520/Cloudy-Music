@@ -80,12 +80,15 @@ func xingTOC(h []byte, base, total int64) []seekPoint {
 // vbriTOC reads a Fraunhofer VBRI header: the frame count, then entries of
 // how many bytes each run of frames takes.
 func vbriTOC(h []byte, base int64) []seekPoint {
+	if len(h) < 26 {
+		return nil
+	}
 	frames := int64(binary.BigEndian.Uint32(h[14:]))
 	entries := int(binary.BigEndian.Uint16(h[18:]))
 	scale := int64(binary.BigEndian.Uint16(h[20:]))
 	width := int(binary.BigEndian.Uint16(h[22:]))
 	per := int64(binary.BigEndian.Uint16(h[24:]))
-	if frames <= 0 || entries <= 0 || width < 1 || width > 4 || len(h) < 26+entries*width {
+	if frames <= 0 || entries <= 0 || scale <= 0 || per <= 0 || width < 1 || width > 4 || len(h) < 26+entries*width {
 		return nil
 	}
 	toc := make([]seekPoint, 0, entries+1)
@@ -117,5 +120,8 @@ func tocOffset(toc []seekPoint, at float64) int64 {
 		return toc[len(toc)-1].off
 	}
 	a, b := toc[i-1], toc[i]
+	if b.at <= a.at {
+		return a.off
+	}
 	return a.off + int64(float64(b.off-a.off)*(at-a.at)/(b.at-a.at))
 }
