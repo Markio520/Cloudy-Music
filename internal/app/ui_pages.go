@@ -54,7 +54,7 @@ func (a *app) coverCardOf(c *ui.Context, name, cover string, playCount float64, 
 	// tallest, whose name or line under it takes two lines.
 	card := actionBase(c).Column().Gap(10).AlignItems(ui.Stretch).Justify(ui.Start).Label(name)
 	a.cardIn(card, 0)
-	hovered := card.Hovered() || a.menuHeld(card)
+	hovered := card.Hovered() || card.FocusVisible() || a.menuHeld(card)
 	var artAt ui.Rect
 	card.Children(func() {
 		art := ui.Box(c).AspectRatio(1).Radius(14)
@@ -67,7 +67,9 @@ func (a *app) coverCardOf(c *ui.Context, name, cover string, playCount float64, 
 		} else {
 			art.Shadow(0, 2, 8, -2, p.cardShade)
 		}
-		art.AnimatePose(a.pressedLift(card, lift), motionPress)
+		if a.motion == motionFull {
+			art.AnimatePose(a.pressedLift(card, lift), motionPress)
+		}
 		art.Children(func() {
 			a.coverFill(c, cover, 400, 14)
 			if playCount > 0 {
@@ -79,9 +81,9 @@ func (a *app) coverCardOf(c *ui.Context, name, cover string, playCount float64, 
 			}
 			a.coverPlayButton(c, hovered, play)
 		})
-		ui.Text(c, name).FontSize(13).FontWeight(500).MaxLines(2).LineHeight(1.35)
+		ui.Text(c, name).FontSize(13).FontWeight(500).MaxLines(2).LineHeight(1.35).Tooltip(name)
 		if sub != "" {
-			ui.Text(c, sub).FontSize(12).TextColor(p.muted).SingleLine().Margin(-6, 0, 0, 0)
+			ui.Text(c, sub).FontSize(12).TextColor(p.muted).SingleLine().Margin(-6, 0, 0, 0).Tooltip(sub)
 		}
 	})
 	clicked := card.Clicked()
@@ -114,7 +116,7 @@ func (a *app) coverFillBox(c *ui.Context, key any, url string, px, fallbackPx in
 // coverPlayButton plays a playlist from its card, without
 // opening it.
 func (a *app) coverPlayButton(c *ui.Context, shown bool, play func()) {
-	b := a.coverPlay(c.Key("play"), shown, 38, "播放", false).Absolute().Bottom(10).Right(10)
+	b := a.coverPlay(c.Key("play"), shown, 38, "播放", true).Absolute().Bottom(10).Right(10)
 	if b.Clicked() {
 		play()
 	}
@@ -128,17 +130,29 @@ func (a *app) coverPlayControl(c *ui.Context, shown bool, size float32, label st
 func (a *app) coverPlay(c *ui.Context, shown bool, size float32, label string, revealOnFocus bool) ui.Element {
 	scale := size / 38
 	b := actionBase(c).Size(size, size).Radius(999).Center().
-		TextColor(ui.RGB(255, 255, 255)).Label(label).
+		TextColor(a.pal.onAccent).Label(label).Tooltip(label).
 		Shadow(0, 4*scale, 12*scale, 0, ui.RGBA(0, 0, 0, 0.3))
 	b.Background(a.pal.accent)
-	pose := ui.Pose{Fade: 1, Scale: 0.8, Y: 6 * scale}
-	if shown || b.Hovered() || (revealOnFocus && b.FocusVisible()) {
-		pose = ui.Pose{Scale: 1}
-		if b.Hovered() {
-			pose.Scale = 1.08
+	visible := shown || b.Hovered() || (revealOnFocus && b.FocusVisible())
+	if a.motion == motionOff {
+		if !visible {
+			b.Opacity(0)
 		}
+	} else {
+		pose := ui.Pose{Fade: 1, Scale: 0.8, Y: 6 * scale}
+		if visible {
+			pose = ui.Pose{Scale: 1}
+			if b.Hovered() && a.motion == motionFull {
+				pose.Scale = 1.08
+			}
+		}
+		anim := ui.Snappy
+		if a.motion == motionLite {
+			pose.Scale, pose.Y = 0, 0
+			anim = motionHover
+		}
+		b.AnimatePose(pose, anim)
 	}
-	b.AnimatePose(pose, ui.Snappy)
 	b.Children(func() { ui.Icon(c, iconPlay).Size(15*scale, 15*scale).Margin(0, 0, 0, 2*scale) })
 	return b
 }
@@ -154,18 +168,47 @@ func (a *app) trackRows(c *ui.Context, tracks []model.Track, covers bool, header
 func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []albumGroup, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
 	p := a.pal
 	// What each row of the list is, after the header: a song, by where it
-	// is in tracks, or the title of an album, as -1 - which.
-	items := make([]int, 0, len(tracks)+len(groups))
-	a.trackRow = a.trackRow[:0]
-	a.groupRow = a.groupRow[:0]
-	for g, i := 0, 0; i < len(tracks); i++ {
-		if g < len(groups) && groups[g].start == i {
-			a.groupRow = append(a.groupRow, len(items)+1)
-			items = append(items, -1-g)
-			g++
+	// is in tracks, or the title of an album, as -1 - which. Cached in plView
+	// to avoid re-building O(N) row tables every frame.
+	var tracksPtr *model.Track
+	if len(tracks) > 0 {
+		tracksPtr = &tracks[0]
+	}
+	var groupsPtr *albumGroup
+	var firstStart, lastStart int
+	if len(groups) > 0 {
+		groupsPtr = &groups[0]
+		firstStart, lastStart = groups[0].start, groups[len(groups)-1].start
+	}
+	v := &a.plView
+	var items []int
+	if v.rowsValid && v.rowsRoute == a.route &&
+		v.rowsTracksOf == tracksPtr && v.rowsTracksN == len(tracks) &&
+		v.rowsGroupsOf == groupsPtr && v.rowsGroupsN == len(groups) &&
+		v.rowsFirstGroupStart == firstStart && v.rowsLastGroupStart == lastStart {
+		items = v.rowsItems
+		a.trackRow = v.rowsTrackRow
+		a.groupRow = v.rowsGroupRow
+	} else {
+		items = v.rowsItems[:0]
+		trackRow := v.rowsTrackRow[:0]
+		groupRow := v.rowsGroupRow[:0]
+		for g, i := 0, 0; i < len(tracks); i++ {
+			if g < len(groups) && groups[g].start == i {
+				groupRow = append(groupRow, len(items)+1)
+				items = append(items, -1-g)
+				g++
+			}
+			trackRow = append(trackRow, len(items)+1)
+			items = append(items, i)
 		}
-		a.trackRow = append(a.trackRow, len(items)+1)
-		items = append(items, i)
+		v.rowsValid = true
+		v.rowsRoute = a.route
+		v.rowsTracksOf, v.rowsTracksN = tracksPtr, len(tracks)
+		v.rowsGroupsOf, v.rowsGroupsN = groupsPtr, len(groups)
+		v.rowsFirstGroupStart, v.rowsLastGroupStart = firstStart, lastStart
+		v.rowsItems, v.rowsTrackRow, v.rowsGroupRow = items, trackRow, groupRow
+		a.trackRow, a.groupRow = trackRow, groupRow
 	}
 	a.shownTracks = tracks
 	batch := a.rowsBatchActive()
@@ -235,14 +278,14 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 	cells := func(c *ui.Context, row ui.Element, tr *model.Track, at int, hovered bool) {
 		playing := cur != nil && cur.ID == tr.ID
 		selected := batch && a.batch.selected[tr.ID]
-		length, faint := clock(tr.Length()), p.faint
+		length, timeInk := clock(tr.Length()), p.muted
 		if d.moving() && tr.ID == d.id && len(d.ids) > 1 {
 			// How many its card stands for.
-			length, faint = fmt.Sprintf("%d 首", len(d.ids)), p.accent
+			length, timeInk = fmt.Sprintf("%d 首", len(d.ids)), p.accent
 		}
 		ui.Box(c).Width(26).Center().Children(func() {
 			if ordering && !selected && !hovered {
-				ui.Textf(c, "%d", at+1).FontSize(13).FontFeatures("tnum").TextColor(p.faint)
+				ui.Textf(c, "%d", at+1).FontSize(13).FontFeatures("tnum").TextColor(p.muted)
 				return
 			}
 			if batch {
@@ -253,14 +296,17 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				a.nowPlayingBars(c)
 				return
 			}
-			a.indexOrPlay(c, row, at+1, hovered && tr.Playable(), p.text, p.faint)
+			a.indexOrPlay(c, row, at+1, hovered && tr.Playable(), p.text, p.muted)
 		})
 		if covers {
-			grown := float32(1)
-			if hovered {
-				grown = 1.08
+			cov := a.trackCover(c, tr, 96, 38, 8)
+			if a.motion == motionFull {
+				grown := float32(1)
+				if hovered {
+					grown = 1.08
+				}
+				cov.AnimatePose(ui.Pose{Scale: grown}, ui.Snappy)
 			}
-			a.trackCover(c, tr, 96, 38, 8).AnimatePose(ui.Pose{Scale: grown}, ui.Snappy)
 		}
 		ui.Column(c).Grow(3).Basis(0).MinWidth(0).Gap(3).Children(func() {
 			name := p.text
@@ -268,10 +314,12 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				name = p.accent
 			}
 			spans := []ui.Span{{Text: tr.Name, Weight: 600, Color: name}}
+			titleTip := tr.Name
 			if len(tr.Alias) > 0 {
 				spans = append(spans, ui.Span{Text: "（" + tr.Alias[0] + "）", Color: p.faint})
+				titleTip += "（" + tr.Alias[0] + "）"
 			}
-			ui.RichText(c, spans...).FontSize(14).SingleLine()
+			ui.RichText(c, spans...).FontSize(14).SingleLine().Tooltip(titleTip)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				if tr.Explicit() {
 					explicitBadge(c, p.muted, p.bg, 13)
@@ -279,10 +327,17 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				if a.route.page == pageSearch && a.isSearchOriginal(tr) {
 					originalBadge(c, p.muted)
 				}
+				artists := tr.ArtistNames()
 				if batch {
-					ui.Text(c, tr.ArtistNames()).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+					artEl := ui.Text(c, artists).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+					if artists != "" {
+						artEl.Tooltip(artists)
+					}
 				} else {
-					a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
+					artEl := a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
+					if artists != "" {
+						artEl.Tooltip(artists)
+					}
 				}
 				if len(tr.Candidates) > 0 {
 					candidate := tr.Candidates[0]
@@ -305,7 +360,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 					metaTag := strings.Join(tagParts, " ")
 					if srcLabel != "" {
 						text := srcLabel
-						if tr.ArtistNames() != "" {
+						if artists != "" {
 							text = "· " + srcLabel
 						}
 						ui.Text(c, text).MaxWidth(120).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
@@ -318,9 +373,6 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				}
 			})
 		})
-		if actsFit && (hovered || a.rowActsHeld(tr)) {
-			a.rowActs(c, tr, pid)
-		}
 		if wide {
 			// As quiet as the artists under the title, a column of the
 			// list rather than a word floating in it; brighter as the row
@@ -329,13 +381,23 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			if hovered {
 				shade = p.text.Alpha(0.85)
 			}
+			shade = a.animColor(row, "album-ink", shade)
 			album := ui.RichText(c.Key("album-column")).Grow(2).Basis(0).MinWidth(0).FontSize(12.5).TextColor(shade).SingleLine()
-			if a.motion != motionOff {
-				// Coming and going as the drawer takes its room.
-				album.Transition(ui.ElementTransition{Animation: &motionFade, Colors: true, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
+			if tr.Album.Name != "" {
+				album.Tooltip(tr.Album.Name)
 			}
 			album.Children(func() {
 				ui.Text(c, tr.Album.Name)
+			})
+		}
+		// Keep a steady fixed-width slot for hover actions before the heart so
+		// hovering a row never shifts the title or album columns horizontally.
+		if actsFit {
+			showActs := hovered || a.rowActsHeld(tr)
+			ui.Row(c.Key("row-acts-slot")).Width(rowActsW + 10).Height(32).Shrink(0).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+				if showActs {
+					a.rowActs(c, tr, pid)
+				}
 			})
 		}
 		// A liked song's heart shows; the others' as the pointer is on them.
@@ -346,7 +408,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				}
 			})
 		}
-		ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(faint).Width(44).TextAlign(ui.End)
+		ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(timeInk).Width(44).TextAlign(ui.End)
 		if ordering {
 			songGrip(c, p, hovered || d.moving() && tr.ID == d.id)
 		}
@@ -390,6 +452,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			a.songContext(row, tr, pid)
 		}
 		hovered := row.Hovered() && !d.on
+		focused := row.FocusVisible() && !d.on
+		active := hovered || focused
 		switch {
 		case d.moving():
 			row.Cursor(ui.CursorGrabbing)
@@ -397,7 +461,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			row.Cursor(ui.CursorGrab)
 		}
 		// Its menu open, the row keeps its hover, as on macOS.
-		held := hovered || a.menuHeld(row) || a.rowActsHeld(tr)
+		held := active || a.menuHeld(row) || a.rowActsHeld(tr)
 		a.trackRowBuilt(tr, held)
 		bg := ui.Transparent
 		switch {
@@ -411,7 +475,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				bg = tint.Alpha(0.16)
 			}
 		}
-		row.Background(row.AnimateColor("bg", bg, motionHover))
+		row.Background(a.animColor(row, "bg", bg))
 		if playing && !batch {
 			a.rowGlow(row)
 		}
@@ -419,7 +483,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		if shown < 1 {
 			shift += 10 * (1 - shown)
 		}
-		row.Translate(0, shift)
+		if shift != 0 {
+			row.Translate(0, shift)
+		}
 		if !tr.Playable() {
 			shown *= 0.75
 		}
@@ -438,7 +504,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			row.Opacity(shown)
 		}
 		a.pressPose(row, 0.99)
-		row.Children(func() { cells(c, row, tr, i+d.part(i), hovered) })
+		row.Children(func() { cells(c, row, tr, i+d.part(i), active) })
 		if row.Clicked() {
 			switch {
 			case batch:
@@ -520,6 +586,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			a.albumGridLine(c, i-1, cols, groups, tracks)
 		})
 	}).Grow(1).Padding(top+pageGap, pagePad-12, listBottom+32, pagePad-12).ScrollbarInsets(top, 0, listBottom, 0)
+	if a.settings.mainGlass() && !a.settings.TopVeil && a.underTop {
+		list.Effect(scrollEdgeFade{topClear: max(0, top-10), depth: 26, top: 1})
+	}
 	// Only while it glides (listFloats): kept always, the offset it wrote
 	// put the list a pixel off its rows where it was built again, as Now
 	// Playing closed over it. A glide starts from where the list shows.

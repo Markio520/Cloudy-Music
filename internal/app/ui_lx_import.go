@@ -2,40 +2,11 @@ package app
 
 import (
 	"fmt"
-	"runtime"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/lxwire"
-	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
-
-func (a *app) addSourceRow(k *settingsKit) {
-	s := &a.sources
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		k.addRow("source-add", "添加音源…", func() { s.edit(-1, false) })
-		return
-	}
-	k.row("接口与脚本", "添加音源时手动填写接口，或导入脚本。可拖入单个 .js 文件，默认停用", func() {
-		if k.button("source-add", "添加音源…", iconPlus, s.saving, false).Clicked() {
-			s.edit(-1, false)
-		}
-		k.menu("lx-add", "脚本", "脚本", []string{"导入脚本…", "脚本链接…"}, func(i int) {
-			if s.saving {
-				return
-			}
-			if s.packs.invalid {
-				a.say("sources", "请先修复无法读取的音源包配置")
-				return
-			}
-			if i == 0 {
-				a.previewLX("")
-			} else {
-				s.openPack("lx-link", sourcepack.Preview{})
-			}
-		})
-	})
-}
 
 func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32) {
 	s := &a.sources

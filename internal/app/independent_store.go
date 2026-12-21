@@ -3,7 +3,13 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -11,6 +17,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
 // Two built-in lists live alongside the listener's playlists, whose IDs
@@ -46,6 +53,10 @@ type libraryCommand struct {
 	conflictsOut []conflictCopy
 	noticeOut    string
 	importCmd    *playlistImportCommand
+	silent       bool
+	autoPoll     bool
+	backupDir    string
+	noOpOut      bool
 }
 
 // libraryRows returns all lists at startup, or just the changed list on a
@@ -191,6 +202,231 @@ func backupLibrary(dir string) (string, error) {
 	})
 }
 
+// backupAutoLibrary writes a decoupled automatic-sync backup into
+// dir/backups/autosync-<ts>.sqlite and prunes only autosync-*.sqlite files,
+// never crowding out or deleting the listener's manual library-*.sqlite backups.
+func backupAutoLibrary(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	target := filepath.Join(dir, "backups")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		return "", err
+	}
+	livePath := filepath.Join(dir, "library.sqlite")
+	if _, err := os.Stat(livePath); err != nil {
+		return "", err
+	}
+	db, err := sql.Open("sqlite", livePath)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return "", err
+	}
+	if _, err := library.Version(db); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(dir, ".autosnapshot-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stage)
+	tmp := filepath.Join(stage, "autosync.sqlite")
+	if _, err := db.Exec("VACUUM INTO ?", tmp); err != nil {
+		return "", err
+	}
+	snapshot, err := sql.Open("sqlite", tmp)
+	if err != nil {
+		return "", err
+	}
+	dirty, err := library.HasTemporaryCovers(snapshot)
+	closeErr := snapshot.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if dirty {
+		return "", fmt.Errorf("曲库封面尚未完成清理，已取消自动备份")
+	}
+	if _, err := inspectLocalBackup(tmp); err != nil {
+		return "", err
+	}
+	path := filepath.Join(target, "autosync-"+time.Now().Format("20060102-150405.000000000")+".sqlite")
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	pruneAutoBackups(dir, 5)
+	return path, nil
+}
+
+func pruneAutoBackups(dir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	target := filepath.Join(dir, "backups")
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return
+	}
+	var list []localBackupInfo
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "autosync-") || !strings.HasSuffix(e.Name(), ".sqlite") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		list = append(list, localBackupInfo{
+			Path:      filepath.Join(target, e.Name()),
+			SizeBytes: info.Size(),
+			CreatedAt: info.ModTime(),
+		})
+	}
+	if len(list) <= keep {
+		return
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.After(list[j].CreatedAt)
+		}
+		return list[i].Path > list[j].Path
+	})
+	for _, item := range list[keep:] {
+		_ = os.Remove(item.Path)
+	}
+}
+
+type autoPollProbe struct {
+	device       privatecloud.Device
+	prepGen      int64
+	r            *syncclient.Replica
+	piAfter      int64
+	allowLists   bool
+	changesAfter int64
+	ordersAfter  int64
+}
+
+func prepareAutoPollProbe(db *sql.DB, d privatecloud.Device, writeGen int64) *autoPollProbe {
+	var raw []byte
+	if err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw); err != nil {
+		return nil
+	}
+	var r syncclient.Replica
+	if json.Unmarshal(raw, &r) != nil {
+		return nil
+	}
+	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > syncclient.ScopedReplicaVersion {
+		return nil
+	}
+	if r.Reconfirm || r.NeedsAudit() || r.ValidateListMap() != nil {
+		return nil
+	}
+	if len(r.Pending) > 0 || len(r.PendingOrders) > 0 || len(r.Blocked) > 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil
+	}
+	lists, err := libraryRows(tx, 0)
+	_ = tx.Rollback()
+	if err != nil {
+		return nil
+	}
+	r.Capture(lists)
+	r.HoldPaused()
+	if len(r.Pending) > 0 || len(r.PendingOrders) > 0 || len(r.Blocked) > 0 {
+		return nil
+	}
+	var piAfter int64
+	allowLists := r.ScopeChoice().Allows(false)
+	if allowLists {
+		cur := readPlaylistImportCursor(db)
+		if !cur.init || cur.library != d.Library {
+			return nil
+		}
+		localPI, err := playlistImportExtraLocal(db, (*replica)(&r))
+		if err != nil || playlistImportExtraHash(localPI) != cur.localHash {
+			return nil
+		}
+		piAfter = cur.after
+	}
+	start := r.StartCursor()
+	return &autoPollProbe{
+		device:       d,
+		prepGen:      writeGen,
+		r:            &r,
+		piAfter:      piAfter,
+		allowLists:   allowLists,
+		changesAfter: start.Changes,
+		ordersAfter:  start.Orders,
+	}
+}
+
+func executeAutoPollProbe(parent context.Context, probe *autoPollProbe) (needsFull bool, nextPIAfter int64, err error) {
+	if err := parent.Err(); err != nil {
+		return false, 0, err
+	}
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	r := probe.r
+	d := probe.device
+	if r.ScopeChoice() == syncclient.ScopeNeither {
+		_, err := d.Exchange(ctx, privatecloud.Batch{After: r.Revision})
+		return false, probe.piAfter, err
+	}
+	out, err := d.Exchange(ctx, privatecloud.Batch{After: probe.changesAfter})
+	if err != nil {
+		return false, 0, err
+	}
+	if out.After < r.Revision {
+		return true, 0, nil
+	}
+	for i, op := range out.Changes {
+		likes := op.List == "likes"
+		if r.ScopeChoice().Allows(likes) && probe.changesAfter+int64(i)+1 > r.Cursor(likes).Changes {
+			return true, 0, nil
+		}
+	}
+	orderOut, supported, err := d.ExchangeOrder(ctx, privatecloud.OrderBatch{After: probe.ordersAfter})
+	if err != nil {
+		return false, 0, err
+	}
+	if supported {
+		if orderOut.After < r.OrderRevision {
+			return true, 0, nil
+		}
+		for _, rec := range orderOut.Records {
+			likes := rec.List == "likes"
+			if r.ScopeChoice().Allows(likes) && (r.Scope == nil || rec.Version > r.Cursor(likes).Orders) {
+				return true, 0, nil
+			}
+		}
+	}
+	nextPIAfter = probe.piAfter
+	if probe.allowLists {
+		batch, exSupported, exErr := d.ExchangeExtras(ctx, privatecloud.ExtrasBatch{After: probe.piAfter})
+		if errors.Is(exErr, privatecloud.ErrUnauthorized) {
+			return false, 0, exErr
+		}
+		if exErr == nil && exSupported {
+			if playlistImportExtraFromItems(batch.Items) != nil {
+				return true, 0, nil
+			}
+			if batch.After > nextPIAfter {
+				nextPIAfter = batch.After
+			}
+		}
+	}
+	return false, nextPIAfter, nil
+}
+
 // A single writer reads and commits in gesture order, never blocking a
 // frame on SQLite. Sync network exchanges run off the writer loop so slow
 // networks never stall local writes; the final merge preserves edits made
@@ -223,6 +459,13 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		plan *syncPlan
 		err  error
 	}
+	type asyncProbeDone struct {
+		cmd         libraryCommand
+		probe       *autoPollProbe
+		needsFull   bool
+		nextPIAfter int64
+		err         error
+	}
 	type asyncExtrasDone struct {
 		cmd   libraryCommand
 		plan  *syncPlan
@@ -230,6 +473,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		out   playlistImportSyncOutcome
 	}
 	syncDoneCh := make(chan asyncSyncDone, 1)
+	probeDoneCh := make(chan asyncProbeDone, 1)
 	extrasDoneCh := make(chan asyncExtrasDone, 1)
 	var syncInFlight bool
 	var extrasInFlight bool
@@ -249,14 +493,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		// 交换期间本协程继续处理本地写库（喜欢、歌单等），不被慢网挡住；
 		// 结果经 extrasDoneCh 回到本协程，在写入协程里提交后再交付。
 		if err == nil && res.plan != nil && !extrasInFlight {
-			if local, ok := playlistImportSyncSnapshot(db, res.plan); ok {
+			if snap, ok := playlistImportSyncSnapshotWithCursor(db, res.plan); ok {
 				ctx := c.ctx
 				if ctx == nil {
 					ctx = context.Background()
 				}
 				extrasInFlight = true
 				go func() {
-					out := playlistImportSyncNetwork(ctx, res.plan, local)
+					out := playlistImportSyncNetworkWithCursor(ctx, res.plan, snap)
 					extrasDoneCh <- asyncExtrasDone{cmd: c, plan: res.plan, lists: lists, out: out}
 				}()
 				return
@@ -294,22 +538,20 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		deliver(c, lists, res.out.authErr)
 	}
 
-	startAsyncSync := func(c libraryCommand) {
-		if syncInFlight {
-			deliver(c, nil, errors.New("已有同步任务正在进行"))
-			return
-		}
+	startFullAsyncSync := func(c libraryCommand) {
 		ctx := c.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		if err := ctx.Err(); err != nil {
+			syncInFlight = false
 			c.pendingOut = pendingSyncCount(db)
 			deliver(c, nil, err)
 			return
 		}
 		plan, err := prepareScopedSyncPlan(db, c.device, c.kind == "switch_library", writeGen, c.scopeChoice)
 		if err != nil {
+			syncInFlight = false
 			c.pendingOut = pendingSyncCount(db)
 			deliver(c, nil, err)
 			return
@@ -317,12 +559,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if plan.needAudit {
 			// Rare one-time v1->v2 migration audit: run synchronously before exchange.
 			if aErr := auditReplicaCtx(ctx, db, c.device); aErr != nil {
+				syncInFlight = false
 				c.pendingOut = pendingSyncCount(db)
 				deliver(c, nil, aErr)
 				return
 			}
 			plan, err = prepareScopedSyncPlan(db, c.device, false, writeGen, c.scopeChoice)
 			if err != nil {
+				syncInFlight = false
 				c.pendingOut = pendingSyncCount(db)
 				deliver(c, nil, err)
 				return
@@ -331,6 +575,10 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		syncInFlight = true
 		go func() {
 			exErr := executeSyncPlan(ctx, plan)
+			if exErr == nil && c.silent && c.backupDir != "" {
+				// Decoupled auto-sync backup only right before committing actual changes.
+				_, _ = backupAutoLibrary(c.backupDir)
+			}
 			syncDoneCh <- asyncSyncDone{cmd: c, plan: plan, err: exErr}
 		}()
 		// Allow fast local exchanges (even under heavy CPU contention) to preserve
@@ -345,9 +593,78 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 	}
 
+	finishProbe := func(res asyncProbeDone) {
+		c := res.cmd
+		err := res.err
+		if err == nil && c.ctx != nil {
+			err = c.ctx.Err()
+		}
+		if err != nil {
+			syncInFlight = false
+			c.pendingOut = pendingSyncCount(db)
+			c.noticeOut = playlistImportSyncNotice(db)
+			if copies, cErr := listConflictCopies(db); cErr == nil {
+				c.conflictsOut = copies
+			}
+			deliver(c, nil, err)
+			return
+		}
+		if res.needsFull || (res.probe != nil && writeGen != res.probe.prepGen) {
+			startFullAsyncSync(c)
+			return
+		}
+		if res.probe != nil && res.probe.allowLists && res.nextPIAfter > res.probe.piAfter {
+			updatePlaylistImportCursorAfter(db, res.nextPIAfter)
+		}
+		syncInFlight = false
+		c.noOpOut = true
+		c.pendingOut = 0
+		c.noticeOut = playlistImportSyncNotice(db)
+		if copies, cErr := listConflictCopies(db); cErr == nil {
+			c.conflictsOut = copies
+		}
+		deliver(c, nil, nil)
+	}
+
+	startAsyncSync := func(c libraryCommand) {
+		if syncInFlight {
+			deliver(c, nil, errors.New("已有同步任务正在进行"))
+			return
+		}
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := ctx.Err(); err != nil {
+			c.pendingOut = pendingSyncCount(db)
+			deliver(c, nil, err)
+			return
+		}
+		if c.autoPoll && c.kind == "sync" && c.scopeChoice == nil {
+			if probe := prepareAutoPollProbe(db, c.device, writeGen); probe != nil {
+				syncInFlight = true
+				go func() {
+					needsFull, nextAfter, pErr := executeAutoPollProbe(ctx, probe)
+					probeDoneCh <- asyncProbeDone{cmd: c, probe: probe, needsFull: needsFull, nextPIAfter: nextAfter, err: pErr}
+				}()
+				timer := time.NewTimer(200 * time.Millisecond)
+				select {
+				case res := <-probeDoneCh:
+					timer.Stop()
+					finishProbe(res)
+				case <-timer.C:
+				}
+				return
+			}
+		}
+		startFullAsyncSync(c)
+	}
+
 	cmdCh := commands
 	for cmdCh != nil || syncInFlight || extrasInFlight {
 		select {
+		case res := <-probeDoneCh:
+			finishProbe(res)
 		case res := <-syncDoneCh:
 			finishSync(res)
 		case res := <-extrasDoneCh:

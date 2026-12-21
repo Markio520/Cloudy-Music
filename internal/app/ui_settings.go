@@ -69,6 +69,9 @@ func (a *app) openSettings() {
 	if settingsCategories[a.settingsView.tab].label == "" {
 		a.settingsView.tab = settingsAccount
 	}
+	if a.settingsView.tab == settingsMyAccount {
+		a.refreshAccountInfo(false)
+	}
 	a.measureCache()
 	a.measureOtherCache()
 	a.dl.pathDraft = a.downloadFolder()
@@ -82,15 +85,14 @@ func (a *app) openSettings() {
 // openSettingsAt shows the settings at a category.
 func (a *app) openSettingsAt(category settingsCategory) {
 	a.settingsView.tab = category
-	if category == settingsMyAccount {
-		a.refreshAccountInfo(false)
-	}
 	a.openSettings()
 }
 
 // changed applies the settings everywhere and keeps them.
 func (a *app) changed() {
-	a.settings.save()
+	if err := a.settings.save(); err != nil {
+		a.say("settings", "保存设置失败，请检查目录写入权限")
+	}
 	// Every window, the floating ones too, from their next frame.
 	ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
 	if a.win != nil {
@@ -108,9 +110,19 @@ func (a *app) changed() {
 	a.invalidateWindows(redrawPlayback)
 }
 
+func (a *app) flushDirtySlider() {
+	if a.settingsView.dirtySlider != "" {
+		a.settingsView.dirtySlider = ""
+		if err := a.settings.save(); err != nil {
+			a.say("settings", "保存设置失败，请检查目录写入权限")
+		}
+	}
+}
+
 // settingsPanel is the settings, a pane over the window while they are open.
 func (a *app) settingsPanel(c *ui.Context) {
 	defer a.cancelProfileCheckOnLeave()
+	wasOpen := a.settingsView.open
 	w, h := c.Size()
 	ink := a.inkOn(false)
 	a.settingsView.drawn = a.dialogProgress(c, "settings", 0.3, &a.settingsView.open, func(panel ui.Element, _ float32, _ bool) {
@@ -139,6 +151,12 @@ func (a *app) settingsPanel(c *ui.Context) {
 			})
 		})
 	})
+	if wasOpen && !a.settingsView.open {
+		a.flushDirtySlider()
+		a.privateCloud.stopAccountPolling()
+	} else if !a.settingsView.open || a.settingsView.tab != settingsMyAccount {
+		a.privateCloud.stopAccountPolling()
+	}
 }
 
 func (a *app) globalGlassDialog(c *ui.Context) {
@@ -153,7 +171,7 @@ func (a *app) globalGlassDialog(c *ui.Context) {
 		panel.Children(func() {
 			dialogHeader(c, ink, "开启全局液态玻璃？", "", func() { sv.confirmGlass = false })
 			ui.Row(c).PaddingX(28).Gap(8).AlignItems(ui.Start).Children(func() {
-				ui.Icon(c, iconWarn).Size(16, 16).Shrink(0).TextColor(warnColor)
+				ui.Icon(c, iconWarn).Size(16, 16).Shrink(0).TextColor(a.warnInk())
 				ui.Text(c, "实时折射会增加性能开销，部分背景下文字可能略难读。").
 					FontSize(13).LineHeight(1.4).TextColor(ink.muted).Shrink(1).MinWidth(0)
 			})
@@ -193,6 +211,10 @@ func (a *app) settingsSidebar(c *ui.Context) {
 			if in.Changed() {
 				a.settingsView.searchScroll = ui.ScrollState{}
 			}
+			if a.settingsView.query != "" && in.Shortcut(0, ui.KeyEscape) {
+				a.settingsView.query = ""
+				a.settingsView.searchScroll = ui.ScrollState{}
+			}
 			if a.settingsView.query != "" {
 				if iconButton(c.Key("settings-clear"), iconX, 11, ink.muted, "清除搜索").Size(22, 22).Clicked() {
 					a.settingsView.query = ""
@@ -203,8 +225,7 @@ func (a *app) settingsSidebar(c *ui.Context) {
 	})
 }
 
-// settingsNavItems highlights the selected category with the accent.
-func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
+func settingsCategoryOrder() []settingsCategory {
 	order := make([]settingsCategory, 0, settingsCategoryCount)
 	order = append(order, settingsMyAccount)
 	for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
@@ -212,7 +233,12 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			order = append(order, cat)
 		}
 	}
-	for _, cat := range order {
+	return order
+}
+
+// settingsNavItems highlights the selected category with the accent.
+func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
+	for _, cat := range settingsCategoryOrder() {
 		category := settingsCategories[cat]
 		if category.label == "" {
 			continue
@@ -483,9 +509,10 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 				})
 				if r.desc != "" {
 					if r.warn {
+						wc := k.a.warnInk()
 						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, iconWarn).Size(13, 13).Shrink(0).TextColor(warnColor)
-							ui.Text(c, r.desc).FontSize(12.5).TextColor(warnColor).LineHeight(1.4).Shrink(1).MinWidth(0)
+							ui.Icon(c, iconWarn).Size(13, 13).Shrink(0).TextColor(wc)
+							ui.Text(c, r.desc).FontSize(12.5).TextColor(wc).LineHeight(1.4).Shrink(1).MinWidth(0)
 						})
 					} else {
 						ui.Text(c, r.desc).FontSize(12.5).TextColor(ink.muted).LineHeight(1.4)
@@ -528,9 +555,16 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 			}
 		}
 	}
-	inset, height := float32(16), float32(50)
+	inset, height := float32(16), float32(48)
 	if r.sub {
 		inset, height = 36, 44
+	}
+	tip := r.tip
+	if r.desc != "" && !said && !state {
+		tip = strings.TrimSpace(r.desc + "\n" + r.tip)
+	}
+	if tip != "" && !menuSplit && r.menu != nil {
+		row.Tooltip(tip)
 	}
 	row.Padding(4, 12, 4, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(p *ui.Painter, b ui.Rect) {
@@ -566,20 +600,8 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 							label.FontSize(13)
 						}
 					}
-					tip := r.tip
-					if r.desc != "" && !said && !state {
-						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
-					}
-					if tip != "" {
-						if r.info && r.menu == nil {
-							ui.Box(c.Key("row-info")).Size(16, 16).Center().Cursor(ui.CursorPointer).Tooltip(tip).Label("说明").Children(func() { ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.muted) })
-						} else if menuSplit {
-							lead.Tooltip(tip)
-						} else if r.menu != nil {
-							row.Tooltip(tip)
-						} else {
-							label.Tooltip(tip)
-						}
+					if tip != "" && r.info && r.menu == nil {
+						ui.Box(c.Key("row-info")).Size(16, 16).Center().Cursor(ui.CursorPointer).Tooltip(tip).Label("说明").Children(func() { ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.muted) })
 					}
 					if r.meta != "" {
 						ui.Text(c, r.meta).FontSize(12).TextColor(ink.muted).SingleLine().Shrink(0).Margin(0, 0, 0, 3)
@@ -593,13 +615,16 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 				if said {
 					color := ink.muted
 					if r.warn {
-						color = warnColor
+						color = k.a.warnInk()
 					}
 					ui.Text(c, r.desc).FontSize(12).TextColor(color).LineHeight(1.4)
 				}
 			}
 			if menuSplit {
 				lead = actionBase(c.Key("ctx-" + r.label)).Background(ui.Transparent).Label(r.label).Grow(1).Shrink(1).MinWidth(88).MinHeight(height - 8).AlignItems(ui.Center)
+				if tip != "" {
+					lead.Tooltip(tip)
+				}
 				k.a.contextMenu(lead, false, r.menu, nil)
 				if lead.Clicked() {
 					if r.activate != nil {
@@ -612,7 +637,11 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(leadContent)
 				})
 			} else {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(leadContent)
+				leadCol := ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3)
+				if tip != "" && r.menu == nil {
+					leadCol.Tooltip(tip)
+				}
+				leadCol.Children(leadContent)
 			}
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				if state {
@@ -655,6 +684,14 @@ func (k *settingsKit) block(words string, fn func()) {
 	fn()
 }
 
+type settingActionKind int
+
+const (
+	settingActionNeutral settingActionKind = iota
+	settingActionAccent
+	settingActionDanger
+)
+
 // button is an action of the settings: its words, with no capsule round
 // them, in the accent; grey, red under the pointer, for one that takes
 // something away (danger). A row has one control: a switch, a value with
@@ -667,20 +704,62 @@ func (k *settingsKit) button(key any, label string, icon *ui.SVG, disabled, dang
 	return b
 }
 
+// secondary is a neutral secondary settings action (less prominent than accent).
+func (k *settingsKit) secondary(key any, label string, icon *ui.SVG, disabled bool) ui.Element {
+	b := settingActionTone(k.context().Key(key), k.ink, k.a.pal.accent, label, icon, disabled, settingActionNeutral, false)
+	if b.Clicked() {
+		k.a.pressedFrom(b, 14)
+	}
+	return b
+}
+
 // settingAction is an action of the settings' rows (settingsKit.button).
 func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
-	b := actionBase(c).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
+	kind := settingActionAccent
+	if danger {
+		kind = settingActionDanger
+	}
+	return settingActionTone(c, ink, accent, label, icon, disabled, kind, false)
+}
+
+// settingActionTone renders a settings row action across 3 semantic tiers
+// (neutral secondary, accent primary, danger) with an optional highlighted
+// confirmation state for two-step confirmations.
+func settingActionTone(c *ui.Context, ink paneInk, accent ui.Color, label string, icon *ui.SVG, disabled bool, kind settingActionKind, confirmed bool) ui.Element {
+	b := actionBase(c).Height(32).PaddingX(10).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
 		Label(label).Disabled(disabled)
 	hot := b.Hovered() && !disabled
-	bg, fg := ui.Transparent, accent
-	if danger {
-		fg = dangerColor.Mix(ink.text, .18)
+	var bg, fg ui.Color
+	switch kind {
+	case settingActionNeutral:
+		bg, fg = ui.Transparent, ink.text.Alpha(0.78)
 		if hot {
-			fg = dangerColor
+			bg, fg = ink.hover, ink.text
 		}
-	}
-	if hot {
-		bg = ink.hover
+	case settingActionDanger:
+		if confirmed {
+			bg, fg = dangerColor, white
+			if hot {
+				bg = dangerColor.Mix(white, 0.12)
+			}
+		} else {
+			bg, fg = ui.Transparent, dangerColor.Mix(ink.text, 0.14)
+			if hot {
+				bg, fg = dangerColor.Alpha(0.12), dangerColor
+			}
+		}
+	default: // settingActionAccent
+		if confirmed {
+			bg, fg = accent.Alpha(0.16), accent
+			if hot {
+				bg = accent.Alpha(0.24)
+			}
+		} else {
+			bg, fg = ui.Transparent, accent
+			if hot {
+				bg = accent.Alpha(0.12)
+			}
+		}
 	}
 	b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(b.AnimateColor("fg", fg, motionHover))
 	if disabled {
@@ -733,17 +812,26 @@ func (k *settingsKit) actionMenu(key, label, value string, actions []string, sep
 	}
 }
 
-// confirm is an action that takes something away for good, as 清除: asked
-// once, it asks again, red, for a few seconds, and does it only then.
+// confirm is a destructive two-step action: first click arms a red confirmation
+// pill for 4 seconds; second click executes run.
 func (k *settingsKit) confirm(key, label string, disabled bool, run func()) {
+	k.confirmKind(key, label, disabled, settingActionDanger, run)
+}
+
+// confirmSafe is a non-destructive two-step action (e.g. save to cloud, backup &
+// restore/merge): uses accent styling rather than red danger styling.
+func (k *settingsKit) confirmSafe(key, label string, disabled bool, run func()) {
+	k.confirmKind(key, label, disabled, settingActionAccent, run)
+}
+
+func (k *settingsKit) confirmKind(key, label string, disabled bool, kind settingActionKind, run func()) {
 	v := &k.a.settingsView
 	asking := v.confirming == key && time.Since(v.confirmAt) < 4*time.Second
-	words, ink := label, k.ink
+	words := label
 	if asking {
 		words = "确认" + label
-		ink.muted = dangerColor
 	}
-	b := settingAction(k.context().Key(key), ink, k.a.pal.accent, words, nil, disabled, true)
+	b := settingActionTone(k.context().Key(key), k.ink, k.a.pal.accent, words, nil, disabled, kind, asking)
 	if !b.Clicked() {
 		return
 	}
@@ -754,7 +842,7 @@ func (k *settingsKit) confirm(key, label string, disabled bool, run func()) {
 	}
 	v.confirming, v.confirmAt = key, time.Now()
 	a := k.a
-	time.AfterFunc(4*time.Second, func() { a.post(a.redraw) })
+	time.AfterFunc(4*time.Second+50*time.Millisecond, func() { a.post(a.redraw) })
 }
 
 // addRow is a row that adds to the list over it, all of it a button: a +
@@ -771,7 +859,7 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 	first := k.rows == 0
 	k.rows++
 	line := ink.line.Alpha(0.75)
-	b := actionBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).AlignItems(ui.Center).Justify(ui.Start).Label(label)
+	b := actionBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(48).AlignItems(ui.Center).Justify(ui.Start).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = ink.hover
@@ -900,7 +988,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			}
 			ui.Text(c, "搜索结果").FontSize(26).FontWeight(700).Margin(0, 40, 0, 4)
 			found := false
-			for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
+			for _, cat := range settingsCategoryOrder() {
 				if tabs[cat].label == "" || k.count(func() { a.settingsPage(k, cat) }) == 0 {
 					continue
 				}
@@ -1252,15 +1340,34 @@ func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool,
 	return b.Clicked()
 }
 
+func openInFileManagerLabel() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "在访达中打开"
+	case "windows":
+		return "在资源管理器中打开"
+	default:
+		return "在文件管理器中打开"
+	}
+}
+
+func cmdKeyName() string {
+	if runtime.GOOS == "darwin" {
+		return "⌘"
+	}
+	return "Ctrl"
+}
+
 func (a *app) settingsStoragePage(k *settingsKit) {
 	s := &a.settings
+	openLabel := openInFileManagerLabel()
 	k.group("下载", func() {
 
 		folder := a.downloadFolder()
 		tip := "下载文件夹：" + folder
 
 		k.row("存放位置", tip, func() {
-			k.menu("download-folder", "下载文件夹", shortPath(folder), []string{"在资源管理器中打开", "更改位置…"}, func(i int) {
+			k.menu("download-folder", "下载文件夹", shortPath(folder), []string{openLabel, "更改位置…"}, func(i int) {
 				if i == 0 {
 					a.openDownloadFolder()
 				} else {
@@ -1272,8 +1379,9 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 	})
 	k.group("本地音乐", func() {
 		for _, dir := range s.LocalFolders {
+			dir := dir
 			k.row(filepath.Base(dir), dir, func() {
-				k.actionMenu("local-"+dir, filepath.Base(dir), shortPath(dir), []string{"在资源管理器中打开", "从本地音乐移除"}, true, func(i int) {
+				k.actionMenu("local-"+dir, "本地文件夹："+dir, shortPath(dir), []string{openLabel, "从本地音乐移除"}, true, func(i int) {
 					if i == 0 {
 						mygo.Shell.OpenPath(dir)
 					} else {
@@ -1330,7 +1438,7 @@ func (k *settingsKit) cacheMeter(key, label string, used int64, limitMB int, lit
 	case limitMB == 0:
 		words = cacheAmount(used) + "，已关闭"
 	}
-	ui.Row(c.Key(key)).Padding(4, 12, 4, 16).Gap(16).MinHeight(52).AlignItems(ui.Center).
+	ui.Row(c.Key(key)).Padding(4, 12, 4, 16).Gap(16).MinHeight(48).AlignItems(ui.Center).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			if !first {
 				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 32, H: 1}, line, 0)
@@ -1508,22 +1616,26 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 
 // settingSlider is a slider of a setting, from 0 to 1, with how far it is
 // said beside it. It keeps the settings as the pointer lets go, rather than
-// at each step of a drag.
-func (a *app) settingSlider(c *ui.Context, label string, v *float64, on bool, ink paneInk) {
+// at each step of a drag, and reports whether the value changed on this frame.
+func (a *app) settingSlider(c *ui.Context, label string, v *float64, on bool, ink paneInk) bool {
 	opacity := float32(1)
 	if !on {
 		opacity = 0.4
 	}
+	changed := false
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Opacity(opacity).Children(func() {
 		s := ui.SliderBase(c.Key("slider"), v, 0, 1).Width(200).Height(22).Step(0.01).Label(label).Disabled(!on).Cursor(ui.CursorPointer)
 		if s.Changed() {
+			changed = true
 			a.settingsView.dirtySlider = label
 			a.redraw()
 		}
 		held := s.Pressed()
 		if a.settingsView.dirtySlider == label && !held {
 			a.settingsView.dirtySlider = ""
-			a.settings.save()
+			if err := a.settings.save(); err != nil {
+				a.say("settings", "保存设置失败，请检查目录写入权限")
+			}
 		}
 		thick := float32(4)
 		if s.Hovered() || held {
@@ -1542,6 +1654,7 @@ func (a *app) settingSlider(c *ui.Context, label string, v *float64, on bool, in
 		})
 		ui.Text(c, fmt.Sprintf("%d%%", int(*v*100+0.5))).FontSize(12).FontFeatures("tnum").TextColor(ink.muted).Width(36).TextAlign(ui.End)
 	})
+	return changed
 }
 
 // searching reports whether the settings show what a search found.

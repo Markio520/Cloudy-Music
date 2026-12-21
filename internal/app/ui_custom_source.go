@@ -344,7 +344,7 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 				},
 			})
 		}
-		mainActions = append(mainActions, menuAction{
+		deleteAction := menuAction{
 			label: "删除音源…", icon: iconTrash,
 			danger: true,
 			do: func() {
@@ -352,8 +352,8 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 					s.edit(i, true)
 				}
 			},
-		})
-		return [][]menuAction{mainActions}
+		}
+		return [][]menuAction{mainActions, {deleteAction}}
 	}
 	k.rowOf(settingRow{label: label, title: name, meta: kind, desc: desc, keep: desc != "", tip: tip, menu: srcMenu}, func() {
 		if fullRunning {
@@ -447,16 +447,19 @@ func (a *app) sourceDialog(c *ui.Context) {
 				ui.Scroll(c.Key("source-fields")).Height(min(height, max(h-226, 96))).Padding(4, 28).Gap(10).Children(func() {
 					if library != "" && s.index < 0 {
 						protocols := customsource.LibraryProtocols()
-						sel := 0
-						for i, p := range protocols {
+						chosen := ""
+						if len(protocols) > 0 {
+							chosen = protocols[0]
+						}
+						for _, p := range protocols {
 							if strings.EqualFold(p, s.draft.Type) {
-								sel = i
+								chosen = p
 							}
 						}
 						ui.Row(c.Key("lib-proto")).Height(34).AlignItems(ui.Center).Gap(12).Children(func() {
 							ui.Text(c, "协议").Width(62).FontSize(14).Shrink(0)
-							if a.segmentedControl(c.Key("lib-proto-seg"), &sel, protocols, true, nil) {
-								s.draft.Type = strings.ToLower(protocols[sel])
+							if a.valueSelect(c.Key("lib-proto-sel"), "协议", &chosen, protocols) {
+								s.draft.Type = strings.ToLower(chosen)
 								s.username, s.secret = "", ""
 							}
 						})

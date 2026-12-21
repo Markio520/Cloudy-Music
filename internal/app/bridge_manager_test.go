@@ -9,8 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 )
 
 func TestRound5BridgeProbeStatesAndBinaryValidation(t *testing.T) {
@@ -161,5 +165,78 @@ func TestStopManagedBridgeAfterExit(t *testing.T) {
 	defer p.mu.Unlock()
 	if p.cmd != nil || p.pid != 0 || p.done != nil {
 		t.Fatalf("process handle not cleared: cmd=%v pid=%d done=%v", p.cmd, p.pid, p.done)
+	}
+}
+
+func TestBridgeCappedBufferStopFlagsAndProtocolRecheck(t *testing.T) {
+	// 1. cappedBuffer bounds memory strictly at 8 KiB under concurrent writes.
+	cb := newCappedBuffer(8 << 10)
+	var wg sync.WaitGroup
+	chunk := []byte(strings.Repeat("x", 1024))
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 32 {
+				_, _ = cb.Write(chunk)
+			}
+		}()
+	}
+	wg.Wait()
+	if cb.Len() != 8<<10 {
+		t.Fatalf("expected cappedBuffer Len=%d, got %d", 8<<10, cb.Len())
+	}
+
+	// 2. stopManagedBridge cancels opCancel and resets checking/starting.
+	a := newTestApp()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.bridge.opCancel = cancel
+	a.bridge.checking = true
+	a.bridge.starting = true
+	a.stopManagedBridge()
+	if a.bridge.checking || a.bridge.starting {
+		t.Fatalf("stopManagedBridge did not reset checking=%v starting=%v", a.bridge.checking, a.bridge.starting)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("stopManagedBridge did not cancel opCancel")
+	}
+
+	// 3. probeBridgeHealth re-checks protocol version returned by /bridge-info.
+	badInfoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.Header().Set("X-Cloudy-Bridge", "cloudy-sources-bridge")
+			w.Header().Set("X-Cloudy-Bridge-Version", "2.0.0")
+			w.WriteHeader(http.StatusNoContent)
+		case "/bridge-info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"component":"cloudy-sources-bridge","version":"2.0.0","protocol":"http-v2"}`))
+		}
+	}))
+	defer badInfoSrv.Close()
+	addr := strings.TrimPrefix(badInfoSrv.URL, "http://")
+	st, _, proto, _ := probeBridgeHealth(t.Context(), addr)
+	if st != bridgeWrongService || proto != "http-v2" {
+		t.Fatalf("expected bridgeWrongService for /bridge-info http-v2, got st=%v proto=%q", st, proto)
+	}
+
+	// 4. bridgeTargetAddr prioritizes enabled loopback source over disabled source.
+	a.sources.config = customsource.Config{
+		Enabled: true,
+		Sources: []customsource.SourceConfig{
+			{Name: "disabled", Enabled: false, Endpoint: "http://127.0.0.1:18101/resolve"},
+			{Name: "enabled", Enabled: true, Endpoint: "http://127.0.0.1:18102/resolve"},
+		},
+	}
+	if got := a.bridgeTargetAddr(); got != "127.0.0.1:18102" {
+		t.Fatalf("expected enabled bridge addr 127.0.0.1:18102, got %q", got)
+	}
+
+	// 5. bridgeComponentFileName appends .exe ONLY for Windows.
+	if got := bridgeComponentFileName(bridgecomponent.Preview{Manifest: bridgecomponent.Manifest{Component: "cloudy-sources-bridge", Version: "1.0.0", OS: "linux", Arch: "amd64"}}); strings.HasSuffix(got, ".exe") {
+		t.Fatalf("non-Windows bridge filename must not end with .exe: %q", got)
+	}
+	if got := bridgeComponentFileName(bridgecomponent.Preview{Manifest: bridgecomponent.Manifest{Component: "cloudy-sources-bridge", Version: "1.0.0", OS: "windows", Arch: "amd64"}}); !strings.HasSuffix(got, ".exe") {
+		t.Fatalf("Windows bridge filename must end with .exe: %q", got)
 	}
 }

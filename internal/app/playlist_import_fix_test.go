@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 func importTestTester(t *testing.T, a *app, w int) *ui.Tester {
@@ -582,4 +584,129 @@ func itoaTest(i int) string {
 		i /= 10
 	}
 	return string(b)
+}
+
+// Regression: reimport deletes auto-matched rows (ChosenSourceKey != "" without Locked/Manual)
+// while keeping Locked and Manual rows; DB match apply protects manual=1 rows; tryChangeLibrary
+// resets confirming when the command queue is full; O(N+M) local index matches cleanly.
+func TestPlaylistImportReimportDeletesAutoMatchedAndProtectsManual(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "library.sqlite")
+	a, next := openTestLibrary(t, dbPath)
+	next()
+
+	a.openPlaylistImport()
+	s := &a.playlistImport
+	s.auto = false
+	s.text = "title,artist,album,duration\nAutoSong,Lee,A1,180000\nManualSong,Lee,A2,190000\nLockedSong,Lee,A3,200000\n"
+	if !a.playlistImportPrepare() {
+		t.Fatal(s.previewErr)
+	}
+	a.playlistImportConfirm()
+	next()
+	id := s.playlistID
+
+	s.search = func(_ context.Context, q string) ([]customsource.Track, error) {
+		switch {
+		case strings.Contains(q, "AutoSong"):
+			return []customsource.Track{playlistImportTestHit("demo", "k-auto", "AutoSong", []string{"Lee"}, "A1", 180000)}, nil
+		case strings.Contains(q, "ManualSong"):
+			return []customsource.Track{playlistImportTestHit("demo", "k-man", "ManualSong", []string{"Lee"}, "A2", 190000)}, nil
+		case strings.Contains(q, "LockedSong"):
+			return []customsource.Track{playlistImportTestHit("demo", "k-lock", "LockedSong", []string{"Lee"}, "A3", 200000)}, nil
+		}
+		return nil, nil
+	}
+	a.playlistImportBeginMatch([]int{1, 2, 3})
+	next()
+	// Mark pos 2 as Manual and pos 3 as Locked; pos 1 stays auto-matched only.
+	a.playlistImportChoose(2, "demo", "k-man")
+	next()
+	a.playlistImportSetLocked(3, true)
+	next()
+
+	// Reimport with only one new song: AutoSong MUST be deleted, ManualSong & LockedSong kept!
+	a.playlistImportStartReimport()
+	s.text = "title,artist,album,duration\nBrandNew,Lee,A4,210000\n"
+	if !a.playlistImportPrepare() {
+		t.Fatal(s.previewErr)
+	}
+	d := playlistImportDiffOf(s.rows, s.preview.Entries)
+	if len(d.Removed) != 3 || len(d.Protected) != 2 {
+		t.Fatalf("expected 3 removed with 2 protected, got removed=%d protected=%d", len(d.Removed), len(d.Protected))
+	}
+	a.playlistImportReimportConfirm()
+	next()
+
+	var titles []string
+	for _, r := range s.rows {
+		titles = append(titles, r.Title)
+	}
+	joined := strings.Join(titles, ",")
+	if strings.Contains(joined, "AutoSong") {
+		t.Fatalf("auto-matched track AutoSong was NOT deleted on reimport: %v", titles)
+	}
+	if !strings.Contains(joined, "BrandNew") || !strings.Contains(joined, "ManualSong") || !strings.Contains(joined, "LockedSong") {
+		t.Fatalf("expected BrandNew, ManualSong, LockedSong after reimport, got: %v", titles)
+	}
+
+	// Verify DB-level playlistImportApplyMatchesTx refuses to overwrite manual=1 rows.
+	a.flushLibrary()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manualPos int
+	if err := tx.QueryRow("SELECT pos FROM playlist_import_entries WHERE playlist=? AND title='ManualSong'", id).Scan(&manualPos); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := playlistImportApplyMatchesTx(tx, id, []playlistImportMatchUpdate{{
+		Pos: manualPos, Status: playlistImportUnmatched,
+	}}); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	var gotStatus, gotKey string
+	if err := tx.QueryRow("SELECT status, chosen_source_key FROM playlist_import_entries WHERE playlist=? AND pos=?", id, manualPos).Scan(&gotStatus, &gotKey); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	if gotStatus != playlistImportMatched || gotKey != "k-man" {
+		t.Fatalf("playlistImportApplyMatchesTx overwrote manual row: status=%q key=%q", gotStatus, gotKey)
+	}
+
+	// Verify tryChangeLibrary resets confirming when channel is full/closed.
+	aFull := newTestApp()
+	aFull.library.commands = make(chan libraryCommand, 1)
+	aFull.library.done = make(chan struct{})
+	aFull.library.commands <- libraryCommand{kind: "load"} // fill buffer
+	aFull.openPlaylistImport()
+	aFull.playlistImport.text = "title,artist\nFullTest,Lee\n"
+	if !aFull.playlistImportPrepare() {
+		t.Fatal(aFull.playlistImport.previewErr)
+	}
+	aFull.playlistImportConfirm()
+	if aFull.playlistImport.confirming {
+		t.Fatal("confirming remained stuck true after tryChangeLibrary failed on full queue")
+	}
+
+	// Verify O(N+M) local title index matches local tracks without full-library copy per entry.
+	aIdx := newTestApp()
+	aIdx.library.likes.Tracks = []model.Track{{
+		ID: 42, Name: "晴天", SourceID: "src-local", SourceKey: "k-42",
+		Artists: []model.Artist{{Name: "周杰伦"}}, Duration: 269000,
+	}}
+	aIdx.playlistImport.playlistID = 99
+	aIdx.playlistImport.rows = []playlistImportRow{{Pos: 1, Title: "晴天", Artists: []string{"周杰伦"}, DurationMS: 269000}}
+	aIdx.playlistImport.search = func(context.Context, string) ([]customsource.Track, error) { return nil, nil }
+	plan := aIdx.playlistImportBuildPlan([]int{1})
+	if plan == nil || len(plan.local[1]) != 1 || plan.local[1][0].Key != "k-42" {
+		t.Fatalf("O(N+M) local title index did not hit track: %+v", plan)
+	}
 }

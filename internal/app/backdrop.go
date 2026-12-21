@@ -137,6 +137,7 @@ type backdropCache struct {
 	latentAt   time.Time
 	latentMesh *ui.Canvas
 	latentTune latentTune // the tune it was last painted to
+	latentPal  latentPalette
 }
 
 // backdrop paints the backdrop behind Now Playing, still or fog.
@@ -214,8 +215,9 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 					// Following the pointer, at the display's pace, as
 					// anything the hand moves.
 					frame, moved = silkFrame, true
-				} else if !moved && bd.pointer.in {
-					// Still: the silk waits for the pointer to move.
+				} else if !moved && pl.Playing() && bd.pointer.in {
+					// Still while playing: check whether the pointer starts moving.
+					// When paused and settled, stop scheduling wakeups.
 					p.After(silkWatch)
 				}
 			}
@@ -235,6 +237,10 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 			if art != nil {
 				latent.palette = art.palette
 			}
+			latent.colors = bd.latentColorsFor(tint, latent.palette)
+		}
+		if latent == nil || !gpu || latent.tune.Layers == 1 {
+			bd.latentMesh = nil
 		}
 		due := now.Sub(bd.at) >= frame-2*time.Millisecond
 		if bd.canvas == nil || bd.art != art || bd.tint != tint || bd.fog != fog || bd.style != style || latent != nil && latent.tune != bd.latentTune || moved && due {

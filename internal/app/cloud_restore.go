@@ -137,7 +137,7 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 		switchLibrary := a.restoreNeedsSwitch()
 		bind := func() { r.dir = dir; a.startLibrarySync(dir, switchLibrary) }
 		if switchLibrary {
-			k.confirm("restore-switch", "备份并切换库", blocked, bind)
+			k.confirmSafe("restore-switch", "备份并切换库", blocked, bind)
 		} else if k.cloudPrimary("restore-bind", "备份并同步", blocked) {
 			bind()
 		}

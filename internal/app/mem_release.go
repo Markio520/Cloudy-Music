@@ -45,6 +45,8 @@ const (
 // memRelease is when memory last went back, and the release on its way.
 type memRelease struct {
 	t       *time.Timer
+	stop    chan struct{}
+	samples []metrics.Sample
 	pending bool
 	worth   uint64 // the least memory the release on its way needs to get back; 0, any
 	last    time.Time
@@ -93,7 +95,7 @@ func (a *app) releaseDue() {
 		return
 	}
 	m.pending = false
-	if m.worth > 0 && (time.Since(m.last) < eventGap || reclaimable() < m.worth) {
+	if m.worth > 0 && (time.Since(m.last) < eventGap || m.reclaimable() < m.worth) {
 		return
 	}
 	a.freeOSMemory()
@@ -103,20 +105,43 @@ func (a *app) releaseDue() {
 // finds quietWorth of it quietGap after it last went back.
 func (a *app) quietCheck() {
 	m := &a.mem
-	if m.pending || a.npMoving() || time.Since(m.last) < quietGap || reclaimable() < quietWorth {
+	if a.quitting || m.pending || a.npMoving() || time.Since(m.last) < quietGap || m.reclaimable() < quietWorth {
 		return
 	}
 	a.freeOSMemory()
 }
 
-// watchQuiet has quietCheck look every quietEvery for as long as the app
-// runs.
+// watchQuiet has quietCheck look every quietEvery until stopMemRelease stops it.
 func (a *app) watchQuiet() {
+	a.stopMemRelease()
+	stop := make(chan struct{})
+	a.mem.stop = stop
 	go func() {
-		for range time.Tick(quietEvery) {
-			mygo.RunOnMain(a.quietCheck)
+		t := time.NewTicker(quietEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				mygo.RunOnMain(a.quietCheck)
+			}
 		}
 	}()
+}
+
+// stopMemRelease cancels any pending memory-release timer and stops watchQuiet.
+func (a *app) stopMemRelease() {
+	m := &a.mem
+	if m.t != nil {
+		m.t.Stop()
+		m.t = nil
+	}
+	m.pending = false
+	if m.stop != nil {
+		close(m.stop)
+		m.stop = nil
+	}
 }
 
 // releaseHidden lets go of what a hidden window has no use for, then gives
@@ -134,11 +159,16 @@ func (a *app) releaseHidden(tray bool) {
 
 // releaseViews lets go of what the window drew, each of it drawn again for
 // what it shows when it is back: the backdrop Now Playing paints, the
-// record's label and spectrogram, the window a theme change keeps for its
-// reveal, and the gallery's previews, a megabyte each.
+// record's label and spectrogram, heavy stages (换景, 尺素), the page
+// background image, the window a theme change keeps for its reveal, and
+// the gallery's previews, a megabyte each.
 func (a *app) releaseViews() {
 	a.backdropCache = backdropCache{}
 	a.an.drop()
+	a.scene = sceneState{}
+	a.chisu = nil
+	a.chisuCam = chisuCam{}
+	a.dropPageImage()
 	if r := a.reveal; r != nil && !r.applied.IsZero() {
 		// The theme changed already: the reveal of a window out of sight
 		// is over. One not yet applied stays, to apply it.
@@ -175,6 +205,19 @@ func (a *app) freeOSMemory() {
 	go debug.FreeOSMemory()
 }
 
+// reclaimable reuses m.samples on the main thread to avoid allocating a fresh
+// []metrics.Sample slice on every periodic quiet check.
+func (m *memRelease) reclaimable() uint64 {
+	if len(m.samples) != 3 {
+		m.samples = []metrics.Sample{
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/gc/heap/live:bytes"},
+			{Name: "/memory/classes/heap/free:bytes"},
+		}
+	}
+	return readReclaimable(m.samples)
+}
+
 // reclaimable is how many bytes of the heap a collection would free and
 // give back: the garbage made since the last one, and the pages freed
 // that Go still holds.
@@ -184,6 +227,10 @@ func reclaimable() uint64 {
 		{Name: "/gc/heap/live:bytes"},
 		{Name: "/memory/classes/heap/free:bytes"},
 	}
+	return readReclaimable(s)
+}
+
+func readReclaimable(s []metrics.Sample) uint64 {
 	metrics.Read(s)
 	for _, x := range s {
 		if x.Value.Kind() != metrics.KindUint64 {

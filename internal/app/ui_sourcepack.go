@@ -137,7 +137,7 @@ func (a *app) packListRows(k *settingsKit) {
 					},
 				})
 			}
-			mainActions = append(mainActions, menuAction{
+			removeAction := menuAction{
 				label: "卸载…", icon: iconTrash,
 				danger: true,
 				do: func() {
@@ -145,8 +145,8 @@ func (a *app) packListRows(k *settingsKit) {
 						s.openPack("remove", entry.Preview)
 					}
 				},
-			})
-			return [][]menuAction{mainActions}
+			}
+			return [][]menuAction{mainActions, {removeAction}}
 		}
 		k.rowOf(settingRow{label: label, desc: desc, keep: desc != "", tip: tip, menu: packMenu, title: packLabel(name), meta: meta, expanded: open, activate: toggleChildren}, func() {
 			on := entry.Enabled
@@ -356,7 +356,7 @@ func packLabel(name string) string {
 	return name
 }
 func (a *app) packIdentity(c *ui.Context, ink paneInk, p sourcepack.Preview) {
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(13, 14).Radius(13).Background(ink.hover).Children(func() {
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(13, 14).Radius(14).Background(ink.hover).Children(func() {
 		ui.Box(c).Size(36, 36).Radius(8).Center().Shrink(0).Background(a.pal.accent.Alpha(.11)).Children(func() {
 			ui.Icon(c, iconWave).Size(20, 20).TextColor(a.pal.accent)
 		})

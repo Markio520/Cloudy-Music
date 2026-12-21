@@ -211,6 +211,9 @@ type growSpec struct {
 	guess      float32 // how tall it is before its content has been laid out
 	radius     float32
 	onDark     bool
+	// plain paints a solid surface instead of glass, for a pane whose own
+	// body fills it solidly (such as the background gallery over the settings).
+	plain bool
 	// easeH eases the pane's height as its content's changes
 	// (growEasedH), for a pane with no height of its own.
 	easeH bool
@@ -260,7 +263,12 @@ func (a *app) growPane(c *ui.Context, s growSpec, fill func(body ui.Element)) (s
 		// on the button closes it, or mutes, rather than land on glass.
 		shape.PassThrough()
 	}
-	a.paneGrowing(shape, radius, s.onDark, min(full.W, full.H))
+	if s.plain {
+		shape.Radius(radius).Shadow(0, 18, 44, -12, ui.RGBA(0, 0, 0, 0.45))
+		a.plainPane(shape, s.onDark)
+	} else {
+		a.paneGrowing(shape, radius, s.onDark, min(full.W, full.H))
+	}
 	if a.motion == motionLite {
 		shape.Opacity(clamp01(s.k))
 	} else if f := smoothstep(0, 0.18, s.k); f < 1 {

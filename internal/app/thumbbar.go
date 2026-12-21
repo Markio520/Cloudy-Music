@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"log"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"golang.org/x/image/vector"
@@ -23,6 +24,9 @@ import (
 // thumbState is what the thumbnail shows; it changes only when this does.
 type thumbState struct {
 	track          int64 // 0: no song, nothing shown
+	trackName      string
+	artistCount    int
+	firstArtist    string
 	title          string
 	cover          bool // the cover is in, and shows
 	switcher       bool // Alt+Tab is open: the window shows, not the cover
@@ -36,22 +40,35 @@ func (a *app) syncThumbs() {
 	if isolatedProfile || a.win == nil || a.pl == nil {
 		return
 	}
+	at := a.thumbsAt
 	var st thumbState
 	if a.hasSong() {
 		tr := a.pl.Current()
+		firstArtist := ""
+		if len(tr.Artists) > 0 {
+			firstArtist = tr.Artists[0].Name
+		}
+		var title string
+		if at != nil && at.track == tr.ID && at.trackName == tr.Name && at.artistCount == len(tr.Artists) && at.firstArtist == firstArtist {
+			title = at.title
+		} else {
+			title = songTitle(tr.Name, tr.ArtistNames(), mygo.App.Name())
+		}
 		st = thumbState{
-			track:   tr.ID,
-			title:   songTitle(tr.Name, tr.ArtistNames(), mygo.App.Name()),
-			cover:   a.pl.Cover() != nil,
-			playing: a.pl.Playing(),
-			dark:    a.thumbDark,
-			liked:   a.isLiked(tr),
-			canLike: !heartless(tr),
+			track:       tr.ID,
+			trackName:   tr.Name,
+			artistCount: len(tr.Artists),
+			firstArtist: firstArtist,
+			title:       title,
+			cover:       a.pl.Cover() != nil,
+			playing:     a.pl.Playing(),
+			dark:        a.thumbDark,
+			liked:       a.isLiked(tr),
+			canLike:     !heartless(tr),
 		}
 	}
 	st.switcher = a.altTab
 	a.syncProgress()
-	at := a.thumbsAt
 	if at != nil && *at == st {
 		return
 	}
@@ -133,6 +150,9 @@ func songTitle(name, artists, app string) string {
 // hasSong reports whether there is a song to play: none at the start,
 // before one is chosen.
 func (a *app) hasSong() bool {
+	if a.pl == nil {
+		return false
+	}
 	tr := a.pl.Current()
 	return tr != nil && tr.ID != 0
 }
@@ -172,8 +192,25 @@ const (
 // thumbnail button's icon 16 across at 100%, 32 at 200%, from this.
 const thumbSize = 48
 
-// thumbGlyph draws g in ink, as a PNG.
+type thumbGlyphKey struct {
+	g   glyph
+	ink color.NRGBA
+}
+
+var (
+	thumbGlyphMu    sync.RWMutex
+	thumbGlyphCache = map[thumbGlyphKey][]byte{}
+)
+
+// thumbGlyph draws g in ink, as a PNG, caching the encoded bytes per (glyph, color).
 func thumbGlyph(g glyph, ink color.Color) []byte {
+	key := thumbGlyphKey{g: g, ink: color.NRGBAModel.Convert(ink).(color.NRGBA)}
+	thumbGlyphMu.RLock()
+	cached := thumbGlyphCache[key]
+	thumbGlyphMu.RUnlock()
+	if cached != nil {
+		return cached
+	}
 	const s = thumbSize
 	img := image.NewNRGBA(image.Rect(0, 0, s, s))
 	switch g {
@@ -215,7 +252,11 @@ func thumbGlyph(g glyph, ink color.Color) []byte {
 	}
 	var buf bytes.Buffer
 	png.Encode(&buf, img)
-	return buf.Bytes()
+	out := buf.Bytes()
+	thumbGlyphMu.Lock()
+	thumbGlyphCache[key] = out
+	thumbGlyphMu.Unlock()
+	return out
 }
 
 // heartMask is the coverage of a heart, scaled by k about the middle.

@@ -364,6 +364,34 @@ func (ls *latentState) step(dt, going float64, lv [player.Bands]float32, live, l
 	ls.mesh += dt * flow(tune.meshSpeed(), tune.meshBeat())
 }
 
+// latentPalette caches latentColors across the mesh and grain passes within a
+// frame and across frames of the same cover/tint.
+type latentPalette struct {
+	valid           bool
+	tint            ui.Color
+	palHead         *ui.Color
+	palLen          int
+	bg, back, front ui.Color
+	mesh            [6]ui.Color
+}
+
+func (bd *backdropCache) latentColorsFor(tint ui.Color, pal []ui.Color) *latentPalette {
+	var head *ui.Color
+	if len(pal) > 0 {
+		head = &pal[0]
+	}
+	lp := &bd.latentPal
+	if lp.valid && lp.tint == tint && lp.palHead == head && lp.palLen == len(pal) {
+		return lp
+	}
+	bg, back, front, mesh := latentColors(tint, pal)
+	*lp = latentPalette{
+		valid: true, tint: tint, palHead: head, palLen: len(pal),
+		bg: bg, back: back, front: front, mesh: mesh,
+	}
+	return lp
+}
+
 // latentInput is what the scene is given besides the scenes' own: the
 // cover's colors, the music as it takes it, the mesh painted at half size
 // (nil to paint it in the same pass), whether to lay the grain over it
@@ -371,6 +399,7 @@ func (ls *latentState) step(dt, going float64, lv [player.Bands]float32, live, l
 // of it (its card, a test), paints a moment of it in tint's colors.
 type latentInput struct {
 	palette []ui.Color
+	colors  *latentPalette
 	state   latentState
 	mesh    *ui.Canvas
 	grain   bool
@@ -414,16 +443,27 @@ func latentMeshUniformsOf(in *latentInput, mesh [6]ui.Color) map[string]any {
 	}
 }
 
+func (in *latentInput) resolvedColors(tint ui.Color) (bg, back, front ui.Color, mesh [6]ui.Color) {
+	if in != nil && in.colors != nil && in.colors.valid {
+		return in.colors.bg, in.colors.back, in.colors.front, in.colors.mesh
+	}
+	var pal []ui.Color
+	if in != nil {
+		pal = in.palette
+	}
+	return latentColors(tint, pal)
+}
+
 // drawLatentMesh paints the mesh alone, for a cover of tint, in r.
 func drawLatentMesh(p *ui.Painter, r ui.Rect, tint ui.Color, in *latentInput) {
-	_, _, _, mesh := latentColors(tint, in.palette)
+	_, _, _, mesh := in.resolvedColors(tint)
 	latentMeshShader().Draw(p, r, shader.Options{Uniforms: latentMeshUniformsOf(in, mesh)})
 }
 
 // drawLatent paints the scene for a cover of tint in r, whose units are
 // in.scale of a DIP.
 func drawLatent(p *ui.Painter, r ui.Rect, tint ui.Color, in *latentInput) {
-	bg, back, front, mesh := latentColors(tint, in.palette)
+	bg, back, front, mesh := in.resolvedColors(tint)
 	u := latentMeshUniformsOf(in, mesh)
 	ls := &in.state
 	u["Time"] = float32(ls.grain)

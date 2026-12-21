@@ -1,13 +1,20 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Markio520/Cloudy-Music/internal/local"
 )
 
-// watchFolder calls changed, on a goroutine of its own, each time something
-// in dir or the folders below it is added, removed, renamed or written.
+// watchFolder calls changed, on a goroutine of its own, each time relevant
+// audio files or directories in dir or below it are added, removed, renamed
+// or written. Clearly non-audio temporary/system files are ignored.
 // It returns what stops it, or nil when dir cannot be watched.
 func watchFolder(dir string, changed func()) (stop func()) {
 	path, err := windows.UTF16PtrFromString(dir)
@@ -45,7 +52,6 @@ func watchFolder(dir string, changed func()) (stop func()) {
 			windows.CloseHandle(quit)
 			windows.CloseHandle(h)
 		}()
-		// What changed is not read: the folders are read again.
 		buf := make([]byte, 16<<10)
 		first := true
 		for {
@@ -69,7 +75,17 @@ func watchFolder(dir string, changed func()) (stop func()) {
 				windows.GetOverlappedResult(h, &ov, &n, true)
 				return
 			}
-			changed()
+			var n uint32
+			if err := windows.GetOverlappedResult(h, &ov, &n, false); err != nil {
+				if err == windows.ERROR_NOTIFY_ENUM_DIR {
+					changed()
+				}
+				continue
+			}
+			// n == 0 signals buffer overflow on Windows: conservatively rescan.
+			if n == 0 || watchNotifyRelevant(dir, buf[:min(int(n), len(buf))]) {
+				changed()
+			}
 		}
 	}()
 	// Wait for the first async request to be armed, not for an event.
@@ -84,4 +100,84 @@ func watchFolder(dir string, changed func()) (stop func()) {
 			closed = true
 		}
 	}
+}
+
+// watchNotifyRelevant parses FILE_NOTIFY_INFORMATION entries from buf and
+// reports whether any entry might affect the audio library.
+func watchNotifyRelevant(dir string, buf []byte) bool {
+	const headerSize = int(unsafe.Offsetof(windows.FileNotifyInformation{}.FileName))
+	if len(buf) < headerSize {
+		return true
+	}
+	for off := 0; off+headerSize <= len(buf); {
+		info := (*windows.FileNotifyInformation)(unsafe.Pointer(&buf[off]))
+		nameBytes := int(info.FileNameLength)
+		if nameBytes < 0 || off+headerSize+nameBytes > len(buf) {
+			return true
+		}
+		var name string
+		if nameBytes >= 2 {
+			u16 := unsafe.Slice(&info.FileName, nameBytes/2)
+			name = windows.UTF16ToString(u16)
+		}
+		if watchPathRelevant(dir, name) {
+			return true
+		}
+		if info.NextEntryOffset == 0 {
+			break
+		}
+		next := off + int(info.NextEntryOffset)
+		if next <= off {
+			break
+		}
+		off = next
+	}
+	return false
+}
+
+// watchIgnoredExts lists clearly non-audio temporary, metadata and sidecar
+// file extensions that should not trigger full library rescans.
+var watchIgnoredExts = map[string]bool{
+	".tmp": true, ".temp": true, ".part": true, ".partial": true,
+	".crdownload": true, ".download": true, ".swp": true, ".swo": true,
+	".bak": true, ".old": true, ".log": true, ".ini": true,
+	".db": true, ".db-wal": true, ".db-shm": true, ".db-journal": true,
+	".sqlite": true, ".sqlite-wal": true, ".sqlite-shm": true,
+	".txt": true, ".md": true, ".nfo": true, ".pdf": true,
+	".json": true, ".xml": true, ".yaml": true, ".yml": true, ".toml": true,
+	".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".bmp": true,
+	".webp": true, ".ico": true, ".svg": true,
+	".lrc": true, ".srt": true, ".ass": true, ".cue": true, ".m3u": true, ".m3u8": true,
+	".zip": true, ".rar": true, ".7z": true, ".exe": true, ".dll": true, ".lnk": true,
+}
+
+// watchPathRelevant reports whether a relative change name under dir can
+// affect scanned audio tracks. Audio extensions and extensionless/directory
+// entries are conservatively passed through; known non-audio temp files are
+// ignored.
+func watchPathRelevant(dir, name string) bool {
+	if name == "" {
+		return true
+	}
+	base := filepath.Base(name)
+	lowBase := strings.ToLower(base)
+	if lowBase == "desktop.ini" || lowBase == "thumbs.db" || lowBase == ".ds_store" ||
+		strings.HasPrefix(base, "~$") || strings.HasSuffix(base, "~") {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	if ext == "" || local.Playable(ext) {
+		return true
+	}
+	if watchIgnoredExts[ext] {
+		return false
+	}
+	// Unknown extension (e.g. a dotted album folder name like "Vol.2"):
+	// ignore only if it is confirmed to be an existing regular non-audio file.
+	if dir != "" {
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+			return false
+		}
+	}
+	return true
 }

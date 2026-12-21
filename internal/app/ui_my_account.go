@@ -14,6 +14,7 @@ import (
 var (
 	okColor              = ui.Hex("#30a46c")
 	approvalPollInterval = 2 * time.Second
+	accountPollInterval  = 6 * time.Second
 )
 
 const (
@@ -21,8 +22,79 @@ const (
 	passwordModeChange
 )
 
+const maxDeviceQuotaRequest = 1000
+
+func (a *app) warnInk() ui.Color {
+	if a.pal.dark {
+		return warnColor
+	}
+	return ui.Hex("#9a5200")
+}
+
+func (a *app) okInk() ui.Color {
+	if a.pal.dark {
+		return okColor
+	}
+	return ui.Hex("#18794e")
+}
+
+func hasChineseRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}
+
+func friendlyCloudError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return "操作未完成，请检查网络连接后重试"
+	}
+	if hasChineseRune(msg) {
+		return msg
+	}
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timeout"):
+		return "连接超时，请检查网络或服务器地址后重试"
+	case strings.Contains(low, "canceled"):
+		return "操作已取消"
+	case strings.Contains(low, "connection refused") || strings.Contains(low, "connectex"):
+		return "无法连接到服务器，请确认服务端已启动且地址正确"
+	case strings.Contains(low, "no such host"):
+		return "无法解析服务器域名，请检查服务器地址和网络连接"
+	case strings.Contains(low, "tls") || strings.Contains(low, "x509") || strings.Contains(low, "certificate"):
+		return "安全连接校验失败，请检查服务器 HTTPS 证书配置"
+	case strings.Contains(low, "unsupported protocol") || strings.Contains(low, "missing protocol") || strings.Contains(low, "invalid url"):
+		return "服务器地址格式无效，请填写完整的 http:// 或 https:// 地址"
+	case strings.Contains(low, "eof"):
+		return "服务器意外断开连接，请稍后重试"
+	default:
+		return "请求未完成，请检查服务器地址和网络连接后重试"
+	}
+}
+
+func validateNewPassword(pw, repeat, label string) string {
+	if strings.TrimSpace(pw) == "" {
+		return label + "不能为空或仅包含空格"
+	}
+	if utf8.RuneCountInString(pw) < cloud.MinPasswordLength || len(pw) > 256 {
+		return label + "至少需要 8 个字符"
+	}
+	if pw != repeat {
+		return "两次输入的密码不一致，请核对后重试"
+	}
+	return ""
+}
+
 type firstJoinPrompt struct {
 	open     bool
+	drawn    bool
 	nickname string
 	username string
 	password string
@@ -34,6 +106,7 @@ type firstJoinPrompt struct {
 
 type accountPasswordModal struct {
 	open            bool
+	drawn           bool
 	mode            int
 	username        string
 	currentPassword string
@@ -45,6 +118,7 @@ type accountPasswordModal struct {
 
 type passwordResetModal struct {
 	open        bool
+	drawn       bool
 	base        string
 	username    string
 	resetCode   string
@@ -56,6 +130,7 @@ type passwordResetModal struct {
 
 type deviceLimitModal struct {
 	open           bool
+	drawn          bool
 	current        int
 	limit          int
 	user           string
@@ -72,6 +147,7 @@ type deviceLimitModal struct {
 
 type pendingApprovalModal struct {
 	open       bool
+	drawn      bool
 	base       string
 	dir        string
 	approvalID string
@@ -89,9 +165,110 @@ type pendingApprovalModal struct {
 
 type deviceApproveModal struct {
 	open     bool
+	drawn    bool
 	requests []cloud.ApprovalRequest
+	lastReq  cloud.ApprovalRequest
 	busy     bool
 	err      string
+}
+
+func (s *privateCloudState) closeFirstJoinPrompt() {
+	if p := s.firstJoinPrompt; p != nil {
+		p.open = false
+		p.password = ""
+		p.repeat = ""
+		if !p.drawn {
+			s.firstJoinPrompt = nil
+		}
+	}
+}
+
+func (s *privateCloudState) closePasswordModal() {
+	if m := s.passwordModal; m != nil {
+		m.open = false
+		m.currentPassword = ""
+		m.newPassword = ""
+		m.repeat = ""
+		if !m.drawn {
+			s.passwordModal = nil
+		}
+	}
+}
+
+func (s *privateCloudState) closeResetModal() {
+	if m := s.resetModal; m != nil {
+		m.open = false
+		m.newPassword = ""
+		m.repeat = ""
+		m.resetCode = ""
+		if !m.drawn {
+			s.resetModal = nil
+		}
+	}
+}
+
+func (s *privateCloudState) closeLimitModal() {
+	if m := s.limitModal; m != nil {
+		m.open = false
+		m.password = ""
+		if !m.drawn {
+			s.limitModal = nil
+		}
+	}
+}
+
+func (s *privateCloudState) closePendingApproval() {
+	s.stopApprovalPolling()
+	if m := s.pendingApproval; m != nil {
+		m.open = false
+		m.pollToken = ""
+		if !m.drawn {
+			s.pendingApproval = nil
+		}
+	}
+}
+
+func (s *privateCloudState) closeApproveModal() {
+	if m := s.approveModal; m != nil {
+		m.open = false
+		if !m.drawn {
+			s.approveModal = nil
+		}
+	}
+}
+
+func (s *privateCloudState) stopAccountPolling() {
+	if s.accountPollTimer != nil {
+		s.accountPollTimer.Stop()
+		s.accountPollTimer = nil
+	}
+}
+
+func (a *app) ensureAccountInfoPolling() {
+	s := &a.privateCloud
+	if !s.canUpload() || s.accountPollTimer != nil {
+		return
+	}
+	interval := accountPollInterval
+	if interval <= 0 {
+		interval = 6 * time.Second
+	}
+	gen := s.gen
+	s.accountPollTimer = time.AfterFunc(interval, func() {
+		a.cloudPost(func() {
+			s := &a.privateCloud
+			s.accountPollTimer = nil
+			if gen != s.gen || !a.settingsView.open || a.settingsView.tab != settingsMyAccount || !s.canUpload() {
+				return
+			}
+			if s.myDevicesSubpage {
+				a.loadMyDevicesBackground()
+			} else {
+				a.refreshAccountInfo(false)
+			}
+			a.ensureAccountInfoPolling()
+		})
+	})
 }
 
 func firstRuneString(s string) string {
@@ -214,6 +391,11 @@ func (a *app) sidebarAccountSummary(p palette) (name, sub string, subColor ui.Co
 		name = "家庭成员"
 	}
 	initial = firstRuneString(name)
+	warn := a.warnInk()
+	ok := a.okInk()
+	if n := len(info.PendingApprovals); n > 0 {
+		return name, fmt.Sprintf("%d 项新设备待确认", n), warn, initial, warn.Alpha(0.16), warn, warn.Alpha(0.45), true
+	}
 	prefix := "已同步"
 	if s.pendingBind {
 		prefix = "待确认"
@@ -221,7 +403,7 @@ func (a *app) sidebarAccountSummary(p palette) (name, sub string, subColor ui.Co
 		prefix = "同步中"
 	}
 	if !info.HasPassword {
-		return name, prefix + " · 未设密码", warnColor, initial, warnColor.Alpha(0.16), warnColor, p.hairline, true
+		return name, prefix + " · 未设密码", warn, initial, warn.Alpha(0.16), warn, p.hairline, true
 	}
 	if info.DeviceLimit > 0 {
 		sub = fmt.Sprintf("%s · %d/%d 台", prefix, info.DeviceCount, info.DeviceLimit)
@@ -230,7 +412,30 @@ func (a *app) sidebarAccountSummary(p palette) (name, sub string, subColor ui.Co
 	} else {
 		sub = prefix
 	}
-	return name, sub, okColor, initial, p.accent.Alpha(0.16), p.accent, p.accent.Alpha(0.32), true
+	return name, sub, ok, initial, p.accent.Alpha(0.16), p.accent, p.accent.Alpha(0.32), true
+}
+
+func (a *app) syncAccountInfoToState(info cloud.AccountInfo) {
+	s := &a.privateCloud
+	cp := info
+	s.accountInfo = &cp
+	if info.Nickname != "" {
+		s.identity.Nickname = info.Nickname
+		s.identity.UserName = info.Nickname
+	}
+	s.identity.Username = info.Username
+	s.identity.HasPassword = info.HasPassword
+	s.identity.Admin = info.Admin
+	s.identity.JoinedAt = info.JoinedAt
+	s.identity.DeviceLimit = info.DeviceLimit
+	s.identity.DeviceCount = info.DeviceCount
+	s.identity.OnlineCount = info.OnlineCount
+	s.identity.ApprovalMode = info.ApprovalMode
+	s.identity.AllowSelfRemove = info.AllowSelfRemove
+	s.identity.AllowPassword = info.AllowPassword
+	if info.CurrentDeviceName != "" {
+		s.identity.DeviceName = info.CurrentDeviceName
+	}
 }
 
 func (a *app) refreshAccountInfo(force bool) {
@@ -255,27 +460,7 @@ func (a *app) refreshAccountInfo(force bool) {
 				a.noteCloudError(err)
 				return
 			}
-			cp := info
-			s.accountInfo = &cp
-			if info.Nickname != "" {
-				s.identity.Nickname = info.Nickname
-				if s.identity.UserName == "" {
-					s.identity.UserName = info.Nickname
-				}
-			}
-			s.identity.Username = info.Username
-			s.identity.HasPassword = info.HasPassword
-			s.identity.Admin = info.Admin
-			s.identity.JoinedAt = info.JoinedAt
-			s.identity.DeviceLimit = info.DeviceLimit
-			s.identity.DeviceCount = info.DeviceCount
-			s.identity.OnlineCount = info.OnlineCount
-			s.identity.ApprovalMode = info.ApprovalMode
-			s.identity.AllowSelfRemove = info.AllowSelfRemove
-			s.identity.AllowPassword = info.AllowPassword
-			if info.CurrentDeviceName != "" {
-				s.identity.DeviceName = info.CurrentDeviceName
-			}
+			a.syncAccountInfoToState(info)
 			a.redraw()
 		})
 	}()
@@ -303,8 +488,7 @@ func (a *app) loadMyDevicesBackground() {
 			}
 			s.own.devices = devices
 			if infoErr == nil && info.UserID != "" {
-				cp := info
-				s.accountInfo = &cp
+				a.syncAccountInfoToState(info)
 			}
 			a.redraw()
 		})
@@ -340,18 +524,19 @@ func (a *app) saveMyNickname(nickname string) {
 			s.busy = false
 			if err != nil {
 				a.noteCloudError(err)
-				a.say("cloud", err.Error())
+				a.say("cloud", friendlyCloudError(err))
 				a.afterCloudBusy()
 				return
 			}
 			s.editingNickname = false
 			s.nicknameDraft = ""
 			if refreshed != nil {
-				s.accountInfo = refreshed
+				a.syncAccountInfoToState(*refreshed)
 			} else if s.accountInfo != nil {
 				s.accountInfo.Nickname = nickname
 			}
 			s.identity.Nickname = nickname
+			s.identity.UserName = nickname
 			a.say("cloud", "昵称已更新")
 			a.afterCloudBusy()
 			a.redraw()
@@ -390,7 +575,7 @@ func (a *app) renameMyDevice(hash, name string) {
 			s.busy = false
 			if err != nil {
 				a.noteCloudError(err)
-				a.say("cloud", err.Error())
+				a.say("cloud", friendlyCloudError(err))
 				a.afterCloudBusy()
 				return
 			}
@@ -400,10 +585,7 @@ func (a *app) renameMyDevice(hash, name string) {
 				s.own.devices = devices
 			}
 			if info != nil {
-				s.accountInfo = info
-				if info.CurrentDeviceName != "" {
-					s.identity.DeviceName = info.CurrentDeviceName
-				}
+				a.syncAccountInfoToState(*info)
 			}
 			a.say("cloud", "设备名称已更新")
 			a.afterCloudBusy()
@@ -438,7 +620,7 @@ func (a *app) removeMyDevice(hash string) {
 			s.busy = false
 			if err != nil {
 				a.noteCloudError(err)
-				a.say("cloud", err.Error())
+				a.say("cloud", friendlyCloudError(err))
 				a.afterCloudBusy()
 				return
 			}
@@ -447,7 +629,7 @@ func (a *app) removeMyDevice(hash string) {
 				s.own.devices = devices
 			}
 			if info != nil {
-				s.accountInfo = info
+				a.syncAccountInfoToState(*info)
 			}
 			a.say("cloud", "已移除该设备授权")
 			a.afterCloudBusy()
@@ -484,8 +666,8 @@ func (a *app) openDeviceLimitModal(current, limit int, user string, loggedIn boo
 	if reqLimit < 2 {
 		reqLimit = 2
 	}
-	if reqLimit > 20 {
-		reqLimit = 20
+	if reqLimit > maxDeviceQuotaRequest {
+		reqLimit = maxDeviceQuotaRequest
 	}
 	a.privateCloud.limitModal = &deviceLimitModal{
 		open:           true,
@@ -602,11 +784,23 @@ func (a *app) pollPendingApprovalOnce(seq uint64) {
 				return
 			}
 			switch res.Status {
-			case cloud.ApprovalStatusApproved, cloud.ApprovalStatusClaimed:
+			case cloud.ApprovalStatusApproved:
 				if res.Token != "" && res.Library != "" {
-					s.stopApprovalPolling()
-					s.pendingApproval = nil
+					s.closePendingApproval()
 					d := cloud.Device{Base: base, Token: res.Token, Library: res.Library}
+					// Preserve the newly issued device token immediately so an acceptDevice
+					// preview timeout cannot discard it and permanently leak a device slot.
+					s.cancelPending()
+					s.resetExtrasState()
+					s.account = accountForm{}
+					s.own = ownDeviceState{}
+					s.mode = 1
+					s.device = d
+					s.pendingBind = true
+					s.pendingDir = dir
+					s.revoked = false
+					s.libraryMismatch = false
+					s.lastError = ""
 					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 						return n.acceptDevice(ctx, dir, d)
 					})
@@ -615,6 +809,31 @@ func (a *app) pollPendingApprovalOnce(seq uint64) {
 					return
 				}
 				a.scheduleApprovalPoll(seq, approvalPollInterval)
+			case cloud.ApprovalStatusClaimed:
+				if res.Token != "" && res.Library != "" {
+					s.closePendingApproval()
+					d := cloud.Device{Base: base, Token: res.Token, Library: res.Library}
+					s.cancelPending()
+					s.resetExtrasState()
+					s.account = accountForm{}
+					s.own = ownDeviceState{}
+					s.mode = 1
+					s.device = d
+					s.pendingBind = true
+					s.pendingDir = dir
+					s.revoked = false
+					s.libraryMismatch = false
+					s.lastError = ""
+					a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+						return n.acceptDevice(ctx, dir, d)
+					})
+					a.say("cloud", "新设备已获授权")
+					a.redraw()
+					return
+				}
+				cur.status = cloud.ApprovalStatusClaimed
+				cur.message = "此授权凭证已被使用，请重新发起连接"
+				s.stopApprovalPolling()
 			case cloud.ApprovalStatusRejected:
 				cur.status = cloud.ApprovalStatusRejected
 				cur.message = "授权请求已被拒绝"
@@ -647,19 +866,20 @@ func (a *app) openDeviceApproveModal(reqs []cloud.ApprovalRequest) {
 	a.privateCloud.approveModal = &deviceApproveModal{
 		open:     true,
 		requests: cp,
+		lastReq:  cp[0],
 	}
 	a.redraw()
 }
 
 func (a *app) resolvePendingDeviceApproval(id string, approve bool) {
 	s := &a.privateCloud
-	m := s.approveModal
-	if m == nil || m.busy || !s.canUpload() {
+	orig := s.approveModal
+	if orig == nil || orig.busy || !s.canUpload() {
 		return
 	}
 	d, gen := s.device, s.gen
-	m.busy = true
-	m.err = ""
+	orig.busy = true
+	orig.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -677,35 +897,42 @@ func (a *app) resolvePendingDeviceApproval(id string, approve bool) {
 				return
 			}
 			cur := s.approveModal
-			if cur == nil {
-				return
-			}
-			cur.busy = false
 			if err != nil {
 				a.noteCloudError(err)
-				cur.err = err.Error()
+				if cur == orig {
+					cur.busy = false
+					cur.err = friendlyCloudError(err)
+				} else {
+					a.say("cloud", friendlyCloudError(err))
+				}
 				a.redraw()
 				return
 			}
+			// Always refresh global account/device state even if modal was closed or replaced.
 			if info != nil {
-				s.accountInfo = info
+				a.syncAccountInfoToState(*info)
 			}
 			if devices != nil {
 				s.own.devices = devices
 			}
-			remaining := make([]cloud.ApprovalRequest, 0, len(cur.requests))
-			for _, r := range cur.requests {
-				if r.ID != id {
-					remaining = append(remaining, r)
+			if cur == orig {
+				cur.busy = false
+				remaining := make([]cloud.ApprovalRequest, 0, len(cur.requests))
+				for _, r := range cur.requests {
+					if r.ID != id {
+						remaining = append(remaining, r)
+					}
 				}
-			}
-			if info != nil && len(info.PendingApprovals) > 0 {
-				remaining = append([]cloud.ApprovalRequest(nil), info.PendingApprovals...)
-			}
-			if len(remaining) == 0 {
-				s.approveModal = nil
-			} else {
-				cur.requests = remaining
+				if info != nil {
+					remaining = append([]cloud.ApprovalRequest(nil), info.PendingApprovals...)
+				}
+				if len(remaining) == 0 {
+					cur.requests = nil
+					s.closeApproveModal()
+				} else {
+					cur.requests = remaining
+					cur.lastReq = remaining[0]
+				}
 			}
 			if approve {
 				a.say("cloud", "已允许新设备登录")
@@ -772,9 +999,13 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 		return
 	}
 
-	// Auto-fetch fresh AccountInfo once when visiting My Account without blocking sync.
-	if !k.probe && !k.searching && s.accountInfo == nil && s.accountInfoRead == 0 {
-		a.refreshAccountInfo(false)
+	// Auto-fetch fresh AccountInfo once when visiting My Account without blocking sync,
+	// and keep low-frequency polling alive while this tab is visible.
+	if !k.probe && !k.searching {
+		if s.accountInfo == nil && s.accountInfoRead == 0 {
+			a.refreshAccountInfo(false)
+		}
+		a.ensureAccountInfoPolling()
 	}
 
 	if s.myDevicesSubpage && !k.searching && !k.probe {
@@ -791,9 +1022,11 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 	// Profile Header Card
 	k.group("", func() {
 		k.block("我的账号 "+nickname+" "+s.device.Base, func() {
+			warn := a.warnInk()
+			ok := a.okInk()
 			avBg, avFg := a.pal.accent.Alpha(0.16), a.pal.accent
 			if !info.HasPassword {
-				avBg, avFg = warnColor.Alpha(0.16), warnColor
+				avBg, avFg = warn.Alpha(0.16), warn
 			}
 			syncState := "已同步"
 			if s.pendingBind {
@@ -809,7 +1042,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 				})
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, nickname).FontSize(16).FontWeight(700).SingleLine().Shrink(1).MinWidth(0)
+						ui.Text(c, nickname).FontSize(16).FontWeight(700).SingleLine().Shrink(1).MinWidth(0).Tooltip(nickname)
 						if info.Admin {
 							ui.Box(c).Height(20).PaddingX(8).Radius(999).Center().Shrink(0).Background(a.pal.accent.Alpha(0.14)).Children(func() {
 								ui.Text(c, "管理员").FontSize(11).FontWeight(600).TextColor(a.pal.accent)
@@ -817,21 +1050,25 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 						}
 					})
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(7, 7).Radius(999).Shrink(0).Background(okColor)
-						ui.Text(c, s.device.Base+" · "+syncState).FontSize(12.5).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0)
+						ui.Box(c).Size(7, 7).Radius(999).Shrink(0).Background(ok)
+						baseStatus := s.device.Base + " · " + syncState
+						ui.Text(c, baseStatus).FontSize(12.5).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(baseStatus)
 					})
 				})
-				if !info.HasPassword && info.AllowPassword {
-					if k.button("header-set-pwd", "设置账号密码", nil, s.busy, false).Clicked() {
-						a.openPasswordModal(passwordModeSetup)
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					if !info.HasPassword && info.AllowPassword {
+						if k.button("header-set-pwd", "设置账号密码", nil, s.busy, false).Clicked() {
+							a.openPasswordModal(passwordModeSetup)
+						}
+					} else if s.pendingBind {
+						if k.button("header-complete-bind", "去完成连接", nil, s.busy, false).Clicked() {
+							a.settingsView.tab = settingsHome
+						}
 					}
-				} else if s.pendingBind {
-					if k.button("header-complete-bind", "去完成连接", nil, s.busy, false).Clicked() {
-						a.settingsView.tab = settingsHome
+					if k.secondary("header-refresh", "刷新", nil, s.busy).Clicked() {
+						a.refreshAccountInfo(true)
 					}
-				} else if k.button("header-refresh", "刷新", nil, s.busy, false).Clicked() {
-					a.refreshAccountInfo(true)
-				}
+				})
 			})
 		})
 	})
@@ -841,15 +1078,19 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 		if s.editingNickname && !k.searching {
 			k.row("昵称", "", func() {
 				ui.Row(c.Key("nick-edit-box")).Width(170).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(ink.hover).Children(func() {
-					in := a.editor(ui.TextInputBase(c.Key("nick-input"), &s.nicknameDraft)).Grow(1).MinWidth(0).FontSize(13).Label("修改昵称").Placeholder("输入新昵称").Disabled(s.busy)
+					in := a.editor(ui.TextInputBase(c.Key("nick-input"), &s.nicknameDraft)).Grow(1).MinWidth(0).FontSize(13).Label("修改昵称").Placeholder("输入新昵称").AutoFocus().Disabled(s.busy)
 					if in.Submitted() {
 						a.saveMyNickname(s.nicknameDraft)
+					}
+					if in.Shortcut(0, ui.KeyEscape) {
+						s.editingNickname = false
+						s.nicknameDraft = ""
 					}
 				})
 				if k.button("nick-save", "保存", nil, s.busy, false).Clicked() {
 					a.saveMyNickname(s.nicknameDraft)
 				}
-				if k.button("nick-cancel", "取消", nil, s.busy, false).Clicked() {
+				if k.secondary("nick-cancel", "取消", nil, s.busy).Clicked() {
 					s.editingNickname = false
 					s.nicknameDraft = ""
 				}
@@ -966,18 +1207,18 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 	isFull := info.DeviceLimit > 0 && devCount >= info.DeviceLimit
 
 	ui.Row(c.Key("my-devices-top")).AlignItems(ui.Center).Justify(ui.SpaceBetween).Margin(0, 40, 8, 0).Children(func() {
-		if k.button("back-my-account", "‹ 我的账号", nil, false, false).Clicked() {
+		if k.secondary("back-my-account", "‹ 我的账号", nil, false).Clicked() {
 			s.myDevicesSubpage = false
 			s.renamingHash = ""
 			s.confirmRemoveHash = ""
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			quotaCol := okColor
+			quotaCol := a.okInk()
 			if isFull {
-				quotaCol = warnColor
+				quotaCol = a.warnInk()
 			}
 			ui.Text(c, formatDeviceQuota(devCount, info.DeviceLimit)).FontSize(13).FontWeight(600).TextColor(quotaCol)
-			if k.button("refresh-my-devices", "刷新", nil, s.busy, false).Clicked() {
+			if k.secondary("refresh-my-devices", "刷新", nil, s.busy).Clicked() {
 				a.loadMyDevicesBackground()
 			}
 		})
@@ -1018,21 +1259,25 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 			k.rowOf(settingRow{label: name, desc: detail, detail: true}, func() {
 				if s.renamingHash == dev.Hash {
 					ui.Row(c.Key("rename-box-" + dev.Hash)).Width(150).Height(30).PaddingX(8).Radius(8).AlignItems(ui.Center).Background(ink.hover).Children(func() {
-						in := a.editor(ui.TextInputBase(c.Key("rename-in-"+dev.Hash), &s.renameDraft)).Grow(1).MinWidth(0).FontSize(12.5).Label("设备名称").Placeholder("输入设备名").Disabled(s.busy)
+						in := a.editor(ui.TextInputBase(c.Key("rename-in-"+dev.Hash), &s.renameDraft)).Grow(1).MinWidth(0).FontSize(12.5).Label("设备名称").Placeholder("输入设备名").AutoFocus().Disabled(s.busy)
 						if in.Submitted() {
 							a.renameMyDevice(dev.Hash, s.renameDraft)
+						}
+						if in.Shortcut(0, ui.KeyEscape) {
+							s.renamingHash = ""
+							s.renameDraft = ""
 						}
 					})
 					if k.button("rename-save-"+dev.Hash, "保存", nil, s.busy, false).Clicked() {
 						a.renameMyDevice(dev.Hash, s.renameDraft)
 					}
-					if k.button("rename-cancel-"+dev.Hash, "取消", nil, s.busy, false).Clicked() {
+					if k.secondary("rename-cancel-"+dev.Hash, "取消", nil, s.busy).Clicked() {
 						s.renamingHash = ""
 						s.renameDraft = ""
 					}
 					return
 				}
-				if k.button("rename-"+dev.Hash, "改名", nil, s.busy, false).Clicked() {
+				if k.secondary("rename-"+dev.Hash, "改名", nil, s.busy).Clicked() {
 					s.renamingHash = dev.Hash
 					s.renameDraft = name
 					s.confirmRemoveHash = ""
@@ -1042,7 +1287,7 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 						if k.button("confirm-remove-"+dev.Hash, "确认移除", nil, s.busy, true).Clicked() {
 							a.removeMyDevice(dev.Hash)
 						}
-						if k.button("cancel-remove-"+dev.Hash, "取消", nil, s.busy, false).Clicked() {
+						if k.secondary("cancel-remove-"+dev.Hash, "取消", nil, s.busy).Clicked() {
 							s.confirmRemoveHash = ""
 						}
 					} else if k.button("remove-"+dev.Hash, "移除", nil, s.busy, true).Clicked() {
@@ -1054,14 +1299,15 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 		}
 
 		if !isFull {
-			k.addRow("add-new-device", "添加新设备…", func() {
-				a.startInviteDevice()
-			})
+			if isLoopbackBase(s.device.Base) {
+				k.rowOf(settingRow{label: "添加新设备", desc: "当前连接的是本机回环地址，无法跨设备扫码；请先配置局域网或公网访问地址。", detail: true}, func() {})
+			} else {
+				k.addRow("add-new-device", "添加新设备…", func() {
+					a.startInviteDevice()
+				})
+			}
 		} else {
 			k.rowOf(settingRow{label: "添加新设备", desc: "已达到设备数量上限", warn: true, keep: true}, func() {
-				if k.button("add-device-full", "添加新设备…", iconPlus, s.busy, false).Clicked() {
-					a.openDeviceLimitModal(devCount, info.DeviceLimit, info.Nickname, true, s.device.Base, info.Username, "")
-				}
 				if k.button("request-quota-inline", "申请增加额度", nil, s.busy, false).Clicked() {
 					a.openDeviceLimitModal(devCount, info.DeviceLimit, info.Nickname, true, s.device.Base, info.Username, "")
 				}
@@ -1069,7 +1315,11 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 		}
 	})
 
-	settingsFootnote(c, ink, "离线设备同样占用授权名额；同一台已授权设备重连不会重复计数。")
+	footnote := "离线设备同样占用授权名额；同一台已授权设备重连不会重复计数。"
+	if !info.AllowSelfRemove && !info.Admin {
+		footnote += "管理员已关闭成员自助移除设备，如需解绑旧设备请联系管理员。"
+	}
+	settingsFootnote(c, ink, footnote)
 }
 
 // dialogCard wraps a list of rows in a native rounded settings card inside a modal.
@@ -1078,7 +1328,7 @@ func (a *app) dialogCard(c *ui.Context, ink paneInk, body func()) {
 	ui.Column(c).Margin(0, 24, 0, 24).Radius(14).Background(fill).Border(0.5, edge).Children(body)
 }
 
-func (a *app) dialogFieldRow(c *ui.Context, ink paneInk, first bool, key, label, placeholder string, value *string, secret, disabled bool) {
+func (a *app) dialogFieldRow(c *ui.Context, ink paneInk, first bool, key, label, placeholder string, value *string, secret, disabled bool, autoFocus bool, onChange, onSubmit func()) {
 	line := ink.line.Alpha(0.75)
 	ui.Row(c.Key(key)).Padding(8, 14).Gap(12).MinHeight(46).AlignItems(ui.Center).Draw(func(p *ui.Painter, b ui.Rect) {
 		if !first {
@@ -1090,6 +1340,15 @@ func (a *app) dialogFieldRow(c *ui.Context, ink paneInk, first bool, key, label,
 			in := a.editor(ui.TextInputBase(c.Key(key+"-in"), value)).Grow(1).MinWidth(0).FontSize(13).Label(label).Placeholder(placeholder).Disabled(disabled)
 			if secret {
 				in.Password()
+			}
+			if autoFocus {
+				in.AutoFocus()
+			}
+			if in.Changed() && onChange != nil {
+				onChange()
+			}
+			if in.Submitted() && !disabled && onSubmit != nil {
+				onSubmit()
 			}
 		})
 	})
@@ -1103,7 +1362,7 @@ func (a *app) dialogValueRow(c *ui.Context, ink paneInk, first bool, label, valu
 		}
 	}).Children(func() {
 		ui.Text(c, label).FontSize(13.5).Shrink(0)
-		ui.Text(c, value).FontSize(13).TextColor(valColor).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, value).FontSize(13).TextColor(valColor).SingleLine().Shrink(1).MinWidth(0).Tooltip(value)
 	})
 }
 
@@ -1111,22 +1370,33 @@ func (a *app) dialogValueRow(c *ui.Context, ink paneInk, first bool, label, valu
 func (a *app) firstJoinSetupDialog(c *ui.Context) {
 	s := &a.privateCloud
 	p := s.firstJoinPrompt
-	open := p != nil && p.open && s.device.Token != "" && !s.revoked
-	a.dialog(c, "first-join-setup", 0.3, &open, func(panel ui.Element) {
+	canShow := s.device.Token != "" && !s.revoked
+	wasBusy := p != nil && p.busy
+	open := p != nil && p.open && canShow
+	drawn := a.dialogProgress(c, "first-join-setup", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if p == nil {
+			return
+		}
 		ink := a.inkOn(false)
 		w, _ := c.Size()
 		panel.Width(min(430, w-40)).TextColor(ink.text).Label("设置登录账号")
 		a.dialogPane(panel, 26, false)
+		clearErr := func() { p.err = "" }
+		submit := func() { a.submitFirstJoinPassword() }
 		panel.Children(func() {
-			dialogHeader(c, ink, "设置登录账号", "已连接 "+s.device.Base+" · 可暂时跳过", func() { open = false })
+			dialogHeader(c, ink, "设置登录账号", "已连接 "+s.device.Base+" · 可暂时跳过", func() {
+				if !p.busy {
+					open = false
+				}
+			})
 			a.dialogCard(c, ink, func() {
-				a.dialogFieldRow(c, ink, true, "fj-nick", "昵称", "可选，例如小明", &p.nickname, false, p.busy)
-				a.dialogFieldRow(c, ink, false, "fj-user", "用户名", "最多 48 个字符", &p.username, false, p.busy)
-				a.dialogFieldRow(c, ink, false, "fj-pass", "密码", "至少 8 个字符", &p.password, !p.showPass, p.busy)
-				a.dialogFieldRow(c, ink, false, "fj-repeat", "确认密码", "再次输入密码", &p.repeat, !p.showPass, p.busy)
+				a.dialogFieldRow(c, ink, true, "fj-nick", "昵称", "可选，例如小明", &p.nickname, false, p.busy, true, clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "fj-user", "用户名", "最多 48 个字符", &p.username, false, p.busy, false, clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "fj-pass", "密码", "至少 8 个字符", &p.password, !p.showPass, p.busy, false, clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "fj-repeat", "确认密码", "再次输入密码", &p.repeat, !p.showPass, p.busy, false, clearErr, submit)
 			})
 			if p.err != "" {
-				ui.Text(c, p.err).FontSize(12.5).TextColor(warnColor).Margin(10, 28, 0, 28)
+				ui.Text(c, p.err).FontSize(12.5).TextColor(a.warnInk()).Margin(10, 28, 0, 28)
 			}
 			ui.Text(c, "稍后可在「我的账号」中补设登录密码").FontSize(12).TextColor(ink.muted).Margin(10, 28, 0, 28)
 			dialogFooter(c, func() {
@@ -1134,39 +1404,53 @@ func (a *app) firstJoinSetupDialog(c *ui.Context) {
 					open = false
 				}
 				if primaryButton(c.Key("fj-submit"), "设置并继续", nil, a.pal, p.busy).Clicked() {
-					a.submitFirstJoinPassword()
+					submit()
 				}
 			})
 		})
 	})
-	if !open && s.firstJoinPrompt != nil {
-		s.firstJoinPrompt = nil
+	if p != nil {
+		if (wasBusy || p.busy) && p.open && canShow {
+			open = true
+		}
+		p.drawn = drawn
+		if !open {
+			if p.open {
+				p.open = false
+				p.password = ""
+				p.repeat = ""
+			}
+			if !drawn && s.firstJoinPrompt == p {
+				s.firstJoinPrompt = nil
+			}
+		}
 	}
 }
 
 func (a *app) submitFirstJoinPassword() {
 	s := &a.privateCloud
-	p := s.firstJoinPrompt
-	if p == nil || p.busy || s.device.Token == "" {
+	orig := s.firstJoinPrompt
+	if orig == nil || orig.busy || s.device.Token == "" {
 		return
 	}
-	user := strings.TrimSpace(p.username)
-	if user == "" {
-		p.err = "请输入登录用户名"
+	nick := strings.TrimSpace(orig.nickname)
+	if nick != "" && utf8.RuneCountInString(nick) > 48 {
+		orig.err = "昵称最多 48 个字符"
 		return
 	}
-	if utf8.RuneCountInString(p.password) < cloud.MinPasswordLength || len(p.password) > 256 {
-		p.err = "密码至少需要 8 个字符"
+	user := strings.TrimSpace(orig.username)
+	if user == "" || utf8.RuneCountInString(user) > 48 {
+		orig.err = "用户名需为 1 到 48 个字符"
 		return
 	}
-	if p.password != p.repeat {
-		p.err = "两次输入的密码不一致，请核对后重试"
+	if msg := validateNewPassword(orig.password, orig.repeat, "密码"); msg != "" {
+		orig.err = msg
 		return
 	}
 	d, gen := s.device, s.gen
-	nick, pw := strings.TrimSpace(p.nickname), p.password
-	p.busy = true
-	p.err = ""
+	pw := orig.password
+	orig.busy = true
+	orig.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1176,17 +1460,21 @@ func (a *app) submitFirstJoinPassword() {
 				return
 			}
 			cur := s.firstJoinPrompt
-			if cur == nil {
-				return
-			}
-			cur.busy = false
 			if err != nil {
 				a.noteCloudError(err)
-				cur.err = err.Error()
+				if cur == orig {
+					cur.busy = false
+					cur.err = friendlyCloudError(err)
+				} else {
+					a.say("cloud", friendlyCloudError(err))
+				}
 				a.redraw()
 				return
 			}
-			s.firstJoinPrompt = nil
+			if cur == orig {
+				cur.busy = false
+				s.closeFirstJoinPrompt()
+			}
 			a.refreshAccountInfo(true)
 			a.say("cloud", "已设置登录账号和密码")
 			a.redraw()
@@ -1198,82 +1486,108 @@ func (a *app) submitFirstJoinPassword() {
 func (a *app) accountPasswordDialog(c *ui.Context) {
 	s := &a.privateCloud
 	m := s.passwordModal
-	open := m != nil && m.open && s.device.Token != "" && !s.revoked
-	a.dialog(c, "account-password-modal", 0.3, &open, func(panel ui.Element) {
+	canShow := s.device.Token != "" && !s.revoked
+	wasBusy := m != nil && m.busy
+	open := m != nil && m.open && canShow
+	drawn := a.dialogProgress(c, "account-password-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if m == nil {
+			return
+		}
 		ink := a.inkOn(false)
 		w, _ := c.Size()
 		title := "修改密码"
+		hint := "忘记当前密码时，可请管理员在服务端发起一次性重置。"
 		if m.mode == passwordModeSetup {
 			title = "补设登录密码"
+			hint = "设置后可在其他设备使用用户名和密码登录，忘记密码时可请管理员发起重置。"
 		}
 		panel.Width(min(420, w-40)).TextColor(ink.text).Label(title)
 		a.dialogPane(panel, 26, false)
+		clearErr := func() { m.err = "" }
+		submit := func() { a.submitAccountPassword() }
 		panel.Children(func() {
-			dialogHeader(c, ink, title, "", func() { open = false })
+			dialogHeader(c, ink, title, "", func() {
+				if !m.busy {
+					open = false
+				}
+			})
 			a.dialogCard(c, ink, func() {
 				if m.mode == passwordModeSetup {
-					a.dialogFieldRow(c, ink, true, "ap-user", "用户名", "最多 48 个字符", &m.username, false, m.busy)
-					a.dialogFieldRow(c, ink, false, "ap-new", "登录密码", "至少 8 个字符", &m.newPassword, true, m.busy)
-					a.dialogFieldRow(c, ink, false, "ap-rep", "确认密码", "再次输入密码", &m.repeat, true, m.busy)
+					a.dialogFieldRow(c, ink, true, "ap-user", "用户名", "最多 48 个字符", &m.username, false, m.busy, true, clearErr, submit)
+					a.dialogFieldRow(c, ink, false, "ap-new", "登录密码", "至少 8 个字符", &m.newPassword, true, m.busy, false, clearErr, submit)
+					a.dialogFieldRow(c, ink, false, "ap-rep", "确认密码", "再次输入密码", &m.repeat, true, m.busy, false, clearErr, submit)
 				} else {
-					a.dialogFieldRow(c, ink, true, "ap-cur", "当前密码", "输入当前密码", &m.currentPassword, true, m.busy)
-					a.dialogFieldRow(c, ink, false, "ap-new", "新密码", "至少 8 个字符", &m.newPassword, true, m.busy)
-					a.dialogFieldRow(c, ink, false, "ap-rep", "确认密码", "再次输入新密码", &m.repeat, true, m.busy)
+					a.dialogFieldRow(c, ink, true, "ap-cur", "当前密码", "输入当前密码", &m.currentPassword, true, m.busy, true, clearErr, submit)
+					a.dialogFieldRow(c, ink, false, "ap-new", "新密码", "至少 8 个字符", &m.newPassword, true, m.busy, false, clearErr, submit)
+					a.dialogFieldRow(c, ink, false, "ap-rep", "确认密码", "再次输入新密码", &m.repeat, true, m.busy, false, clearErr, submit)
 				}
 			})
 			if m.err != "" {
-				ui.Text(c, m.err).FontSize(12.5).TextColor(warnColor).Margin(10, 28, 0, 28)
+				ui.Text(c, m.err).FontSize(12.5).TextColor(a.warnInk()).Margin(10, 28, 0, 28)
 			}
-			ui.Text(c, "忘记当前密码时，可请管理员在服务端发起一次性重置。").FontSize(12).TextColor(ink.muted).Margin(10, 28, 0, 28)
+			ui.Text(c, hint).FontSize(12).TextColor(ink.muted).Margin(10, 28, 0, 28)
 			dialogFooter(c, func() {
 				if settingButton(c.Key("ap-cancel"), ink, "取消", nil, m.busy, false).Clicked() {
 					open = false
 				}
 				if primaryButton(c.Key("ap-save"), "保存", nil, a.pal, m.busy).Clicked() {
-					a.submitAccountPassword()
+					submit()
 				}
 			})
 		})
 	})
-	if !open && s.passwordModal != nil {
-		s.passwordModal = nil
+	if m != nil {
+		if (wasBusy || m.busy) && m.open && canShow {
+			open = true
+		}
+		m.drawn = drawn
+		if !open {
+			if m.open {
+				m.open = false
+				m.currentPassword = ""
+				m.newPassword = ""
+				m.repeat = ""
+			}
+			if !drawn && s.passwordModal == m {
+				s.passwordModal = nil
+			}
+		}
 	}
 }
 
 func (a *app) submitAccountPassword() {
 	s := &a.privateCloud
-	m := s.passwordModal
-	if m == nil || m.busy || s.device.Token == "" {
+	orig := s.passwordModal
+	if orig == nil || orig.busy || s.device.Token == "" {
 		return
 	}
-	if m.mode == passwordModeSetup && strings.TrimSpace(m.username) == "" {
-		m.err = "请输入登录用户名"
+	user := strings.TrimSpace(orig.username)
+	if orig.mode == passwordModeSetup {
+		if user == "" || utf8.RuneCountInString(user) > 48 {
+			orig.err = "用户名需为 1 到 48 个字符"
+			return
+		}
+	}
+	if orig.mode == passwordModeChange && orig.currentPassword == "" {
+		orig.err = "请输入当前密码"
 		return
 	}
-	if m.mode == passwordModeChange && m.currentPassword == "" {
-		m.err = "请输入当前密码"
-		return
-	}
-	if utf8.RuneCountInString(m.newPassword) < cloud.MinPasswordLength || len(m.newPassword) > 256 {
-		m.err = "新密码至少需要 8 个字符"
-		return
-	}
-	if m.newPassword != m.repeat {
-		m.err = "两次输入的密码不一致，请核对后重试"
+	if msg := validateNewPassword(orig.newPassword, orig.repeat, "新密码"); msg != "" {
+		orig.err = msg
 		return
 	}
 	d, gen := s.device, s.gen
-	mode := m.mode
-	user, curPw, newPw := strings.TrimSpace(m.username), m.currentPassword, m.newPassword
-	nick := a.effectiveAccountInfo().Nickname
-	m.busy = true
-	m.err = ""
+	mode := orig.mode
+	curPw, newPw := orig.currentPassword, orig.newPassword
+	orig.busy = true
+	orig.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		var err error
 		if mode == passwordModeSetup {
-			err = d.SetInitialPassword(ctx, user, newPw, nick)
+			// Pass "" nickname so server preserves the member's existing nickname.
+			err = d.SetInitialPassword(ctx, user, newPw, "")
 		} else {
 			err = d.ChangePassword(ctx, curPw, newPw)
 		}
@@ -1282,17 +1596,21 @@ func (a *app) submitAccountPassword() {
 				return
 			}
 			cur := s.passwordModal
-			if cur == nil {
-				return
-			}
-			cur.busy = false
 			if err != nil {
 				a.noteCloudError(err)
-				cur.err = err.Error()
+				if cur == orig {
+					cur.busy = false
+					cur.err = friendlyCloudError(err)
+				} else {
+					a.say("cloud", friendlyCloudError(err))
+				}
 				a.redraw()
 				return
 			}
-			s.passwordModal = nil
+			if cur == orig {
+				cur.busy = false
+				s.closePasswordModal()
+			}
 			a.refreshAccountInfo(true)
 			if mode == passwordModeSetup {
 				a.say("cloud", "已设置登录密码")
@@ -1308,14 +1626,24 @@ func (a *app) submitAccountPassword() {
 func (a *app) passwordResetDialog(c *ui.Context) {
 	s := &a.privateCloud
 	m := s.resetModal
+	wasBusy := m != nil && m.busy
 	open := m != nil && m.open
-	a.dialog(c, "password-reset-modal", 0.3, &open, func(panel ui.Element) {
+	drawn := a.dialogProgress(c, "password-reset-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if m == nil {
+			return
+		}
 		ink := a.inkOn(false)
 		w, _ := c.Size()
 		panel.Width(min(440, w-40)).TextColor(ink.text).Label("重置登录密码")
 		a.dialogPane(panel, 26, false)
+		clearErr := func() { m.err = "" }
+		submit := func() { a.submitPasswordReset() }
 		panel.Children(func() {
-			dialogHeader(c, ink, "重置登录密码", "使用管理员提供的一次性重置码设置新密码", func() { open = false })
+			dialogHeader(c, ink, "重置登录密码", "使用管理员提供的一次性重置码设置新密码", func() {
+				if !m.busy {
+					open = false
+				}
+			})
 			// If user pastes a full #reset-<token> link into resetCode or base, split it cleanly.
 			if base, token, ok := cloud.ResetBase(m.resetCode); ok {
 				m.base, m.resetCode = base, token
@@ -1323,78 +1651,99 @@ func (a *app) passwordResetDialog(c *ui.Context) {
 				m.base, m.resetCode = base, token
 			}
 			a.dialogCard(c, ink, func() {
-				a.dialogFieldRow(c, ink, true, "pr-base", "服务器地址", "https://…", &m.base, false, m.busy)
-				a.dialogFieldRow(c, ink, false, "pr-user", "用户名", "输入要重置的用户名", &m.username, false, m.busy)
-				a.dialogFieldRow(c, ink, false, "pr-code", "重置码", "粘贴一次性重置码或链接", &m.resetCode, false, m.busy)
-				a.dialogFieldRow(c, ink, false, "pr-new", "新密码", "至少 8 个字符", &m.newPassword, true, m.busy)
-				a.dialogFieldRow(c, ink, false, "pr-rep", "确认密码", "再次输入新密码", &m.repeat, true, m.busy)
+				a.dialogFieldRow(c, ink, true, "pr-base", "服务器地址", "https://…", &m.base, false, m.busy, m.base == "", clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "pr-user", "用户名", "可选，留空沿用原用户名", &m.username, false, m.busy, false, clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "pr-code", "重置码", "粘贴一次性重置码或链接", &m.resetCode, false, m.busy, m.base != "" && m.resetCode == "", clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "pr-new", "新密码", "至少 8 个字符", &m.newPassword, true, m.busy, m.base != "" && m.resetCode != "", clearErr, submit)
+				a.dialogFieldRow(c, ink, false, "pr-rep", "确认密码", "再次输入新密码", &m.repeat, true, m.busy, false, clearErr, submit)
 			})
 			if m.err != "" {
-				ui.Text(c, m.err).FontSize(12.5).TextColor(warnColor).Margin(10, 28, 0, 28)
+				ui.Text(c, m.err).FontSize(12.5).TextColor(a.warnInk()).Margin(10, 28, 0, 28)
 			}
 			dialogFooter(c, func() {
 				if settingButton(c.Key("pr-cancel"), ink, "取消", nil, m.busy, false).Clicked() {
 					open = false
 				}
 				if primaryButton(c.Key("pr-submit"), "重置密码", nil, a.pal, m.busy).Clicked() {
-					a.submitPasswordReset()
+					submit()
 				}
 			})
 		})
 	})
-	if !open && s.resetModal != nil {
-		s.resetModal = nil
+	if m != nil {
+		if (wasBusy || m.busy) && m.open {
+			open = true
+		}
+		m.drawn = drawn
+		if !open {
+			if m.open {
+				m.open = false
+				m.newPassword = ""
+				m.repeat = ""
+				m.resetCode = ""
+			}
+			if !drawn && s.resetModal == m {
+				s.resetModal = nil
+			}
+		}
 	}
 }
 
 func (a *app) submitPasswordReset() {
 	s := &a.privateCloud
-	m := s.resetModal
-	if m == nil || m.busy {
+	orig := s.resetModal
+	if orig == nil || orig.busy {
 		return
 	}
-	base := strings.TrimRight(strings.TrimSpace(m.base), "/")
-	user := strings.TrimSpace(m.username)
-	code := strings.TrimSpace(m.resetCode)
+	base := strings.TrimRight(strings.TrimSpace(orig.base), "/")
+	user := strings.TrimSpace(orig.username)
+	code := strings.TrimSpace(orig.resetCode)
 	if parsedBase, parsedToken, ok := cloud.ResetBase(code); ok {
 		base, code = parsedBase, parsedToken
 	}
-	if base == "" || user == "" || code == "" {
-		m.err = "请填写服务器地址、用户名和重置码"
+	if base == "" || code == "" {
+		orig.err = "请填写服务器地址和重置码"
 		return
 	}
-	if utf8.RuneCountInString(m.newPassword) < cloud.MinPasswordLength || len(m.newPassword) > 256 {
-		m.err = "新密码至少需要 8 个字符"
+	if user != "" && utf8.RuneCountInString(user) > 48 {
+		orig.err = "用户名最多 48 个字符"
 		return
 	}
-	if m.newPassword != m.repeat {
-		m.err = "两次输入的密码不一致，请核对后重试"
+	if msg := validateNewPassword(orig.newPassword, orig.repeat, "新密码"); msg != "" {
+		orig.err = msg
 		return
 	}
-	newPw := m.newPassword
-	m.busy = true
-	m.err = ""
+	newPw := orig.newPassword
+	orig.busy = true
+	orig.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		err := cloud.ResetPasswordWithCode(ctx, base, user, code, newPw)
 		a.cloudPost(func() {
 			cur := s.resetModal
-			if cur == nil {
-				return
-			}
-			cur.busy = false
 			if err != nil {
-				cur.err = err.Error()
+				if cur == orig {
+					cur.busy = false
+					cur.err = friendlyCloudError(err)
+				} else {
+					a.say("cloud", friendlyCloudError(err))
+				}
 				a.redraw()
 				return
 			}
-			s.resetModal = nil
+			if cur == orig {
+				cur.busy = false
+				s.closeResetModal()
+			}
 			if s.device.Token == "" {
 				s.pairBase = base
 				s.account.mode = accountLogin
-				s.account.user = user
+				if user != "" {
+					s.account.user = user
+				}
 				s.lastError = ""
+				a.settingsView.tab = settingsHome
 			}
 			a.say("cloud", "密码已重置，请使用新密码登录")
 			a.redraw()
@@ -1406,20 +1755,30 @@ func (a *app) submitPasswordReset() {
 func (a *app) deviceLimitDialog(c *ui.Context) {
 	s := &a.privateCloud
 	m := s.limitModal
+	wasBusy := m != nil && m.busy
 	open := m != nil && m.open
-	a.dialog(c, "device-limit-modal", 0.3, &open, func(panel ui.Element) {
+	drawn := a.dialogProgress(c, "device-limit-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if m == nil {
+			return
+		}
 		ink := a.inkOn(false)
 		w, _ := c.Size()
 		panel.Width(min(430, w-40)).TextColor(ink.text).Label("已达到设备数量上限")
 		a.dialogPane(panel, 26, false)
+		clearErr := func() { m.err = "" }
+		submit := func() { a.submitQuotaIncreaseRequest() }
 		panel.Children(func() {
 			sub := fmt.Sprintf("当前账号已授权 %d / %d 台设备，请先移除旧设备或申请增加额度。", m.current, m.limit)
 			if m.limit <= 0 {
 				sub = "当前账号已达到设备数量上限，请先移除旧设备或申请增加额度。"
 			}
-			dialogHeader(c, ink, "已达到设备数量上限", sub, func() { open = false })
+			dialogHeader(c, ink, "已达到设备数量上限", sub, func() {
+				if !m.busy {
+					open = false
+				}
+			})
 			a.dialogCard(c, ink, func() {
-				a.dialogValueRow(c, ink, true, "已授权设备", formatDeviceQuota(m.current, m.limit), warnColor)
+				a.dialogValueRow(c, ink, true, "已授权设备", formatDeviceQuota(m.current, m.limit), a.warnInk())
 				if m.loggedIn {
 					for i, dev := range s.own.devices {
 						if i >= 3 {
@@ -1447,18 +1806,18 @@ func (a *app) deviceLimitDialog(c *ui.Context) {
 							m.requestedLimit--
 						}
 						ui.Text(c, fmt.Sprintf("%d 台", m.requestedLimit)).FontSize(13.5).FontWeight(600)
-						if settingButton(c.Key("lim-inc"), ink, "＋", nil, m.busy || m.submitted || m.requestedLimit >= 20, false).Clicked() {
+						if settingButton(c.Key("lim-inc"), ink, "＋", nil, m.busy || m.submitted || m.requestedLimit >= maxDeviceQuotaRequest, false).Clicked() {
 							m.requestedLimit++
 						}
 					})
 				})
-				a.dialogFieldRow(c, ink, false, "lim-reason", "申请说明", "可选，例如新换了电脑或手机", &m.reason, false, m.busy || m.submitted)
+				a.dialogFieldRow(c, ink, false, "lim-reason", "申请说明", "可选，例如新换了电脑或手机", &m.reason, false, m.busy || m.submitted, !m.submitted, clearErr, submit)
 			})
 			if m.submitted {
-				ui.Text(c, "已提交增加额度申请，等待管理员审批。").FontSize(12.5).FontWeight(600).TextColor(okColor).Margin(10, 28, 0, 28)
+				ui.Text(c, "已提交增加额度申请，等待管理员审批。").FontSize(12.5).FontWeight(600).TextColor(a.okInk()).Margin(10, 28, 0, 28)
 			}
 			if m.err != "" {
-				ui.Text(c, m.err).FontSize(12.5).TextColor(warnColor).Margin(10, 28, 0, 28)
+				ui.Text(c, m.err).FontSize(12.5).TextColor(a.warnInk()).Margin(10, 28, 0, 28)
 			}
 			dialogFooter(c, func() {
 				if m.loggedIn && s.canUpload() {
@@ -1474,30 +1833,41 @@ func (a *app) deviceLimitDialog(c *ui.Context) {
 				}
 				if !m.submitted {
 					if primaryButton(c.Key("lim-request"), "申请增加额度", nil, a.pal, m.busy).Clicked() {
-						a.submitQuotaIncreaseRequest()
+						submit()
 					}
 				}
 			})
 		})
 	})
-	if !open && s.limitModal != nil {
-		s.limitModal.password = ""
-		s.limitModal = nil
+	if m != nil {
+		if (wasBusy || m.busy) && m.open {
+			open = true
+		}
+		m.drawn = drawn
+		if !open {
+			if m.open {
+				m.open = false
+				m.password = ""
+			}
+			if !drawn && s.limitModal == m {
+				s.limitModal = nil
+			}
+		}
 	}
 }
 
 func (a *app) submitQuotaIncreaseRequest() {
 	s := &a.privateCloud
-	m := s.limitModal
-	if m == nil || m.busy || m.submitted {
+	orig := s.limitModal
+	if orig == nil || orig.busy || orig.submitted {
 		return
 	}
-	reqLimit := m.requestedLimit
-	reason := strings.TrimSpace(m.reason)
-	if m.loggedIn && s.canUpload() {
+	reqLimit := orig.requestedLimit
+	reason := strings.TrimSpace(orig.reason)
+	if orig.loggedIn && s.canUpload() {
 		d, gen := s.device, s.gen
-		m.busy = true
-		m.err = ""
+		orig.busy = true
+		orig.err = ""
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -1507,47 +1877,55 @@ func (a *app) submitQuotaIncreaseRequest() {
 					return
 				}
 				cur := s.limitModal
-				if cur == nil {
-					return
-				}
-				cur.busy = false
 				if err != nil {
 					a.noteCloudError(err)
-					cur.err = err.Error()
+					if cur == orig {
+						cur.busy = false
+						cur.err = friendlyCloudError(err)
+					} else {
+						a.say("cloud", friendlyCloudError(err))
+					}
 					a.redraw()
 					return
 				}
-				cur.submitted = true
+				if cur == orig {
+					cur.busy = false
+					cur.submitted = true
+				}
 				a.say("cloud", "已提交增加额度申请，等待管理员审批")
 				a.redraw()
 			})
 		}()
 		return
 	}
-	if m.base == "" || m.username == "" || m.password == "" {
-		m.err = "请在已授权设备上申请增加额度，或使用账号密码登录发起申请"
+	if orig.base == "" || orig.username == "" || orig.password == "" {
+		orig.err = "请在已授权设备上申请增加额度，或使用账号密码登录发起申请"
 		return
 	}
-	base, user, pw := m.base, m.username, m.password
-	m.busy = true
-	m.err = ""
+	base, user, pw := orig.base, orig.username, orig.password
+	orig.busy = true
+	orig.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_, err := cloud.RequestQuotaWithLogin(ctx, base, user, pw, reqLimit, reason)
 		a.cloudPost(func() {
 			cur := s.limitModal
-			if cur == nil {
-				return
-			}
-			cur.busy = false
 			if err != nil {
-				cur.err = err.Error()
+				if cur == orig {
+					cur.busy = false
+					cur.err = friendlyCloudError(err)
+				} else {
+					a.say("cloud", friendlyCloudError(err))
+				}
 				a.redraw()
 				return
 			}
-			cur.password = ""
-			cur.submitted = true
+			if cur == orig {
+				cur.busy = false
+				cur.password = ""
+				cur.submitted = true
+			}
 			a.say("cloud", "已提交增加额度申请，等待管理员审批")
 			a.redraw()
 		})
@@ -1559,7 +1937,10 @@ func (a *app) pendingApprovalDialog(c *ui.Context) {
 	s := &a.privateCloud
 	m := s.pendingApproval
 	open := m != nil && m.open
-	a.dialog(c, "pending-approval-modal", 0.3, &open, func(panel ui.Element) {
+	drawn := a.dialogProgress(c, "pending-approval-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if m == nil {
+			return
+		}
 		ink := a.inkOn(false)
 		w, _ := c.Size()
 		panel.Width(min(420, w-40)).TextColor(ink.text).Label("等待授权确认")
@@ -1576,21 +1957,35 @@ func (a *app) pendingApprovalDialog(c *ui.Context) {
 					a.dialogValueRow(c, ink, false, "当前设备名额", formatDeviceQuota(m.current, m.limit), ink.muted)
 				}
 				stateCol := ink.muted
-				if m.status == cloud.ApprovalStatusRejected || m.status == cloud.ApprovalStatusExpired {
-					stateCol = warnColor
+				terminal := m.status == cloud.ApprovalStatusRejected || m.status == cloud.ApprovalStatusExpired || m.status == cloud.ApprovalStatusClaimed
+				if terminal {
+					stateCol = a.warnInk()
 				}
 				a.dialogValueRow(c, ink, false, "当前状态", m.message, stateCol)
 			})
 			dialogFooter(c, func() {
-				if settingButton(c.Key("pa-cancel"), ink, "取消", nil, false, false).Clicked() {
+				btnLabel := "取消"
+				if m.status == cloud.ApprovalStatusRejected || m.status == cloud.ApprovalStatusExpired || m.status == cloud.ApprovalStatusClaimed {
+					btnLabel = "关闭"
+				}
+				if settingButton(c.Key("pa-cancel"), ink, btnLabel, nil, false, false).AutoFocus().Clicked() {
 					open = false
 				}
 			})
 		})
 	})
-	if !open && s.pendingApproval != nil {
-		s.stopApprovalPolling()
-		s.pendingApproval = nil
+	if m != nil {
+		m.drawn = drawn
+		if !open {
+			if m.open {
+				m.open = false
+				m.pollToken = ""
+				s.stopApprovalPolling()
+			}
+			if !drawn && s.pendingApproval == m {
+				s.pendingApproval = nil
+			}
+		}
 	}
 }
 
@@ -1598,15 +1993,28 @@ func (a *app) pendingApprovalDialog(c *ui.Context) {
 func (a *app) deviceApproveDialog(c *ui.Context) {
 	s := &a.privateCloud
 	m := s.approveModal
-	open := m != nil && m.open && len(m.requests) > 0 && s.canUpload()
-	a.dialog(c, "device-approve-modal", 0.3, &open, func(panel ui.Element) {
+	canShow := s.canUpload()
+	wasBusy := m != nil && m.busy
+	open := m != nil && m.open && len(m.requests) > 0 && canShow
+	drawn := a.dialogProgress(c, "device-approve-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if m == nil {
+			return
+		}
+		req := m.lastReq
+		if len(m.requests) > 0 {
+			req = m.requests[0]
+			m.lastReq = req
+		}
 		ink := a.inkOn(false)
 		w, _ := c.Size()
-		req := m.requests[0]
 		panel.Width(min(400, w-40)).TextColor(ink.text).Label("新设备登录请求")
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
-			dialogHeader(c, ink, "新设备登录请求", "是否允许此设备访问你的私人云？", func() { open = false })
+			dialogHeader(c, ink, "新设备登录请求", "是否允许此设备访问你的私人云？", func() {
+				if !m.busy {
+					open = false
+				}
+			})
 			a.dialogCard(c, ink, func() {
 				devName := strings.TrimSpace(req.DeviceName)
 				if devName == "" {
@@ -1614,9 +2022,9 @@ func (a *app) deviceApproveDialog(c *ui.Context) {
 				}
 				a.dialogValueRow(c, ink, true, "设备名称", devName, ink.text)
 				a.dialogValueRow(c, ink, false, "系统类型", formatPlatformLabel(req.Platform), ink.muted)
-				quotaCol := okColor
+				quotaCol := a.okInk()
 				if req.DeviceLimit > 0 && req.CurrentDevices >= req.DeviceLimit {
-					quotaCol = warnColor
+					quotaCol = a.warnInk()
 				}
 				a.dialogValueRow(c, ink, false, "设备名额", formatDeviceQuota(req.CurrentDevices, req.DeviceLimit), quotaCol)
 			})
@@ -1624,19 +2032,28 @@ func (a *app) deviceApproveDialog(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("还有 %d 项待处理请求", len(m.requests)-1)).FontSize(12).TextColor(ink.muted).Margin(8, 28, 0, 28)
 			}
 			if m.err != "" {
-				ui.Text(c, m.err).FontSize(12.5).TextColor(warnColor).Margin(10, 28, 0, 28)
+				ui.Text(c, m.err).FontSize(12.5).TextColor(a.warnInk()).Margin(10, 28, 0, 28)
 			}
 			dialogFooter(c, func() {
 				if settingButton(c.Key("da-reject"), ink, "拒绝", nil, m.busy, false).Clicked() {
 					a.resolvePendingDeviceApproval(req.ID, false)
 				}
-				if primaryButton(c.Key("da-approve"), "允许", nil, a.pal, m.busy).Clicked() {
+				if primaryButton(c.Key("da-approve"), "允许", nil, a.pal, m.busy).AutoFocus().Clicked() {
 					a.resolvePendingDeviceApproval(req.ID, true)
 				}
 			})
 		})
 	})
-	if !open && s.approveModal != nil {
-		s.approveModal = nil
+	if m != nil {
+		if (wasBusy || m.busy) && m.open && len(m.requests) > 0 && canShow {
+			open = true
+		}
+		m.drawn = drawn
+		if !open {
+			m.open = false
+			if !drawn && s.approveModal == m {
+				s.approveModal = nil
+			}
+		}
 	}
 }

@@ -354,6 +354,9 @@ func (a *app) startDeskTurn(src []deskSprite, old, nb mygo.Rectangle, v bool) bo
 	top := min(old.Y, nb.Y) - room
 	right := max(old.X+old.Width, nb.X+nb.Width) + room
 	bottom := max(old.Y+old.Height, nb.Y+nb.Height) + room
+	if !floatOverlayAllowed(old, nb, left, top, right, bottom) {
+		return false
+	}
 	f := &a.deskFly
 	*f = deskFlight{opening: true, sprites: true, turning: true, src: src,
 		origin:      ui.Point{X: float32(left), Y: float32(top)},
@@ -380,6 +383,9 @@ func (a *app) startDeskStandFly(opening bool, desk mygo.Rectangle, btn ui.Rect, 
 	top := int(min(btn.Y, float32(desk.Y)) - size)
 	right := int(max(btn.X+btn.W, float32(desk.X+desk.Width)) + size)
 	bottom := int(max(btn.Y+btn.H, float32(desk.Y+desk.Height)) + size)
+	if !floatOverlayAllowed(rectFromUI(btn), desk, left, top, right, bottom) {
+		return false
+	}
 	f := &a.deskFly
 	*f = deskFlight{opening: opening, sprites: true, src: src,
 		origin: ui.Point{X: float32(left), Y: float32(top)},

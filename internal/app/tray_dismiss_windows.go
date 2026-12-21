@@ -36,10 +36,11 @@ var (
 type trayPoint struct{ x, y int32 }
 type trayRect struct{ left, top, right, bottom int32 }
 
-// mouseHeld reports whether the left mouse button is down, as in a drag.
+// mouseHeld reports whether the primary mouse button is down, as in a drag,
+// respecting SM_SWAPBUTTON for left-handed mice.
 func mouseHeld() bool {
-	r, _, _ := procGetAsyncKeyState.Call(0x01)
-	return r&0x8000 != 0
+	down, _ := primaryButtonDown()
+	return down
 }
 
 func cursorPos() trayPoint {
@@ -136,7 +137,9 @@ func watchTrayPopup(hwnd, host uintptr, done <-chan struct{}, dismiss func()) {
 			}
 			pt := cursorPos()
 			var r trayRect
-			procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+			if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+				continue
+			}
 			if pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom {
 				dismiss()
 				return
@@ -146,25 +149,25 @@ func watchTrayPopup(hwnd, host uintptr, done <-chan struct{}, dismiss func()) {
 	}()
 }
 
-// captureBehind copies what the monitor under the pointer shows, before the
-// menu covers it, for the menu's glass to blur as the app's glass blurs the
-// page under it. crop then cuts out what is behind the menu's window, once
-// it is placed, and frees the copy; nil where the copy failed.
+// captureBehind returns a capture function invoked once the hidden flyout
+// window has been positioned and before Show(), copying only the popup's own
+// rectangle from the desktop rather than the whole monitor.
 func captureBehind() (crop func(hwnd uintptr) image.Image) {
-	pt := cursorPos()
-	mon, _, _ := procMonitorFromPointTray.Call(uintptr(*(*int64)(unsafe.Pointer(&pt))), 2 /* nearest */)
-	var mi struct {
-		size          uint32
-		monitor, work trayRect
-		flags         uint32
-	}
-	mi.size = uint32(unsafe.Sizeof(mi))
-	if r, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+	return captureWindowBehind
+}
+
+const maxTrayCaptureDim = 4096
+
+func captureWindowBehind(hwnd uintptr) image.Image {
+	if hwnd == 0 {
 		return nil
 	}
-	m := mi.monitor
-	w, h := m.right-m.left, m.bottom-m.top
-	if w <= 0 || h <= 0 {
+	var r trayRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return nil
+	}
+	w, h := r.right-r.left, r.bottom-r.top
+	if w <= 0 || h <= 0 || w > maxTrayCaptureDim || h > maxTrayCaptureDim {
 		return nil
 	}
 	screen, _, _ := procGetDC.Call(0)
@@ -176,6 +179,7 @@ func captureBehind() (crop func(hwnd uintptr) image.Image) {
 	if dc == 0 {
 		return nil
 	}
+	defer procDeleteDC.Call(dc)
 	var bi struct {
 		size                 uint32
 		width, height        int32
@@ -189,44 +193,19 @@ func captureBehind() (crop func(hwnd uintptr) image.Image) {
 	var bits unsafe.Pointer
 	bmp, _, _ := procCreateDIBSection.Call(dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	if bmp == 0 || bits == nil {
-		procDeleteDC.Call(dc)
 		return nil
 	}
+	defer procDeleteObject.Call(bmp)
 	old, _, _ := procSelectObject.Call(dc, bmp)
-	free := func() {
-		procSelectObject.Call(dc, old)
-		procDeleteObject.Call(bmp)
-		procDeleteDC.Call(dc)
-	}
+	defer procSelectObject.Call(dc, old)
 	// CAPTUREBLT takes layered windows too, as the overflow of hidden icons.
-	if r, _, _ := procBitBlt.Call(dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(m.left), uintptr(m.top), 0x00CC0020|0x40000000); r == 0 {
-		free()
+	if ok, _, _ := procBitBlt.Call(dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(r.left), uintptr(r.top), 0x00CC0020|0x40000000); ok == 0 {
 		return nil
 	}
 	pix := unsafe.Slice((*byte)(bits), int(w)*int(h)*4)
-	return func(hwnd uintptr) image.Image {
-		defer free()
-		var r trayRect
-		if hwnd == 0 {
-			return nil
-		}
-		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-		out := image.NewRGBA(image.Rect(0, 0, int(r.right-r.left), int(r.bottom-r.top)))
-		for y := r.top; y < r.bottom; y++ {
-			sy := y - m.top
-			if sy < 0 || sy >= h {
-				continue
-			}
-			for x := r.left; x < r.right; x++ {
-				sx := x - m.left
-				if sx < 0 || sx >= w {
-					continue
-				}
-				s := (int(sy)*int(w) + int(sx)) * 4
-				d := out.PixOffset(int(x-r.left), int(y-r.top))
-				out.Pix[d], out.Pix[d+1], out.Pix[d+2], out.Pix[d+3] = pix[s+2], pix[s+1], pix[s], 255
-			}
-		}
-		return out
+	out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
+	for i := 0; i < len(pix); i += 4 {
+		out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = pix[i+2], pix[i+1], pix[i], 255
 	}
+	return out
 }

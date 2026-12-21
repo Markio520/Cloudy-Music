@@ -166,6 +166,7 @@ func (a *app) playlistImportBuildPlan(positions []int) *playlistImportMatchPlan 
 	for _, r := range s.rows {
 		rowsByPos[r.Pos] = r
 	}
+	localByTitle := a.playlistImportLocalIndex(s.playlistID)
 	for _, pos := range positions {
 		r, ok := rowsByPos[pos]
 		if !ok {
@@ -174,7 +175,11 @@ func (a *app) playlistImportBuildPlan(positions []int) *playlistImportMatchPlan 
 		e := playlistimport.Entry{Pos: r.Pos, Title: r.Title, Artists: append([]string(nil), r.Artists...),
 			Album: r.Album, DurationMS: r.DurationMS, SourceID: r.SourceID, SourceKey: r.SourceKey}
 		plan.entries[pos] = e
-		plan.local[pos] = a.playlistImportLocalHits(s.playlistID, e)
+		if key := playlistimport.Fold(e.Title); key != "" {
+			if hits := localByTitle[key]; len(hits) > 0 {
+				plan.local[pos] = hits
+			}
+		}
 	}
 	search := s.search
 	if search == nil {
@@ -202,14 +207,18 @@ func (a *app) playlistImportHasSources() bool {
 	return a.pl.CustomSources.Load() != nil
 }
 
-// playlistImportLocalHits 是“先本地”的那一步：用已有曲库（喜欢的歌、歌单、
-// 最近播放）里同样带稳定来源键的曲目当候选，不发任何网络请求。占位曲
-// （未匹配的导入条目，来源 playlist-import）不是可播放来源，必须排除。
-func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []customsource.Track {
-	var out []customsource.Track
-	seen := map[string]bool{}
+// playlistImportLocalIndex 单次扫描已有曲库（喜欢的歌、其他歌单、最近播放）
+// 并按规范化歌名建倒排索引，将匹配计划构建复杂度从 O(N×M) 降至 O(N+M)。
+// 占位曲（来源 playlist-import）不是可播放来源，必须排除。
+func (a *app) playlistImportLocalIndex(playlist int64) map[string][]customsource.Track {
+	index := make(map[string][]customsource.Track)
+	seen := make(map[string]bool)
 	add := func(t model.Track) {
 		if t.SourceID == "" || t.SourceKey == "" || t.SourceID == playlistImportSourceID {
+			return
+		}
+		titleKey := playlistimport.Fold(t.Name)
+		if titleKey == "" {
 			return
 		}
 		k := t.SourceID + "\x00" + t.SourceKey
@@ -221,7 +230,7 @@ func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []
 		for _, ar := range t.Artists {
 			artists = append(artists, ar.Name)
 		}
-		out = append(out, customsource.Track{
+		index[titleKey] = append(index[titleKey], customsource.Track{
 			ID: t.ID, SourceID: t.SourceID, Key: t.SourceKey, Title: t.Name,
 			Artists: artists, Album: t.Album.Name, DurationMS: t.Duration,
 		})
@@ -240,7 +249,16 @@ func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []
 	for _, t := range a.localRecent() {
 		add(t)
 	}
-	return out
+	return index
+}
+
+// playlistImportLocalHits 是“先本地”的单条查询入口（保留给直接调用方与测试）。
+func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []customsource.Track {
+	key := playlistimport.Fold(e.Title)
+	if key == "" {
+		return nil
+	}
+	return a.playlistImportLocalIndex(playlist)[key]
 }
 
 // playlistImportMatchOutcomes 跑一批条目的匹配：先本地，再网络；并发受限、

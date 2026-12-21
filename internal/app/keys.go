@@ -184,6 +184,18 @@ var sleepChoices = []struct {
 // sleepAfterSong is the choice that pauses as the song playing ends.
 const sleepAfterSong = -1
 
+// stopSleep cancels the sleep timer without touching player state, safe on quit.
+func (a *app) stopSleep() {
+	if a.sleep.timer != nil {
+		a.sleep.timer.Stop()
+		a.sleep.timer = nil
+	}
+	a.sleep.minutes, a.sleep.at = 0, time.Time{}
+	if a.pl != nil {
+		a.pl.StopAfterSong = false
+	}
+}
+
 // setSleep pauses the music after so many minutes, none to not, or as the
 // song playing ends for sleepAfterSong.
 func (a *app) setSleep(minutes int) {
@@ -192,7 +204,9 @@ func (a *app) setSleep(minutes int) {
 		a.sleep.timer = nil
 	}
 	a.sleep.minutes, a.sleep.at = minutes, time.Time{}
-	a.pl.StopAfterSong = minutes == sleepAfterSong
+	if a.pl != nil {
+		a.pl.StopAfterSong = minutes == sleepAfterSong
+	}
 	if minutes <= 0 {
 		return
 	}
@@ -282,6 +296,19 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 		} else {
 			s.LyricShift[id] = shift
 		}
+		if tr := a.pl.Current(); tr != nil && tr.ID == id {
+			if sg, ok := buildSafeExtraSong(*tr); ok {
+				ck := sg.Source + "\x00" + sg.Key
+				if shift == 0 {
+					delete(s.CloudLyricOffsets, ck)
+				} else {
+					if s.CloudLyricOffsets == nil {
+						s.CloudLyricOffsets = map[string]int{}
+					}
+					s.CloudLyricOffsets[ck] = shift
+				}
+			}
+		}
 		a.markCloudExtraDirty("lyric_offset")
 		a.invalidateWindows(redrawDesk | redrawMini)
 	}
@@ -307,7 +334,6 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 			ui.Row(c.Key(key)).Height(32).Padding(2).Radius(999).AlignItems(ui.Center).
 				Background(white.Alpha(0.04)).Children(chips)
 		}
-		fade := ui.Animation{Duration: 120 * time.Millisecond}
 		// Every button keeps its width, whatever it says: one that changed
 		// would move the ones beside it from under the pointer, between two
 		// clicks.
@@ -320,8 +346,8 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 			if b.Hovered() {
 				bg, fg = white.Alpha(0.1), white
 			}
-			b.Background(b.AnimateColor("bg", bg, fade))
-			fg = b.AnimateColor("fg", fg, fade)
+			b.Background(b.AnimateColor("bg", bg, motionHover))
+			fg = b.AnimateColor("fg", fg, motionHover)
 			b.Children(func() { label(fg).FontWeight(600).SingleLine() })
 			if b.Clicked() {
 				a.pressedFrom(b, 13)

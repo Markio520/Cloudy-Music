@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -52,7 +51,9 @@ func (a *app) sinkDesk() {
 // deskSwap is the line of the lying lyrics changing: the new one rising in
 // as the one before goes up and out (#173), from at; zero, none is.
 type deskSwap struct {
-	key      string // the line showing: when it is sung, and its words
+	keySet   bool
+	keyAt    time.Duration // the line showing: when it is sung, and its words
+	keyText  string
 	at       time.Time
 	old      deskMain // the line before, going, and what showed under it
 	oldNext  string
@@ -78,9 +79,8 @@ const (
 func (a *app) deskSwapping(c *ui.Context, m deskMain, next string, flying bool) (in, out float32) {
 	s := &a.desk.swap
 	now := c.Now()
-	key := fmt.Sprintf("%d\x00%s", m.at, m.text)
-	if key != s.key {
-		if s.key != "" && !a.settings.DeskStill && a.motion != motionOff && !flying && s.lastMain.text != "" {
+	if !s.keySet || m.at != s.keyAt || m.text != s.keyText {
+		if s.keySet && !a.settings.DeskStill && a.motion != motionOff && !flying && s.lastMain.text != "" {
 			s.old, s.oldNext, s.at = s.lastMain, s.lastNext, now
 			s.oldOff = 0
 			if sl := &a.deskSlider; sl.line == s.old.text {
@@ -89,7 +89,7 @@ func (a *app) deskSwapping(c *ui.Context, m deskMain, next string, flying bool) 
 		} else {
 			s.at = time.Time{}
 		}
-		s.key = key
+		s.keySet, s.keyAt, s.keyText = true, m.at, m.text
 	}
 	s.lastMain, s.lastNext = m, next
 	if s.at.IsZero() {

@@ -71,7 +71,11 @@ type artCache struct {
 // is still a thousand or more: going back to a page shows its covers as
 // they were rather than loading them again. Hidden to the tray, the cache
 // keeps only hiddenArtLimit (see releaseHidden).
-const artLimit = 32 << 20
+const (
+	artLimit        = 32 << 20
+	failedArtWeight = 1024 // virtual weight so failed entries still count toward eviction
+	maxArtEntries   = 4096 // cap map cardinality even for tiny/failed items
+)
 
 func newArtCache(post func(func())) *artCache {
 	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, 8), post: post, now: time.Now, limit: artLimit}
@@ -91,10 +95,13 @@ func (c *artCache) add(key string, a *artwork) {
 	}
 	c.art[key] = a
 	c.size += a.size
-	if c.size <= c.limit {
+	if c.size > c.limit {
+		c.trim(c.limit * 3 / 4)
 		return
 	}
-	c.trim(c.limit * 3 / 4)
+	if c.limit > 0 && len(c.art) > maxArtEntries {
+		c.trimEntries(maxArtEntries * 3 / 4)
+	}
 }
 
 // trim drops the covers asked for least recently until those kept take
@@ -113,7 +120,33 @@ func (c *artCache) trim(target int) {
 		a := c.art[key]
 		delete(c.art, key)
 		c.size -= a.size
-		c.gone[key] = weak.Make(a)
+		if !a.failed {
+			c.gone[key] = weak.Make(a)
+		}
+	}
+}
+
+// trimEntries evicts the least recently used entries down to maxCount items.
+func (c *artCache) trimEntries(maxCount int) {
+	c.sweepGone()
+	if len(c.art) <= maxCount {
+		return
+	}
+	keys := make([]string, 0, len(c.art))
+	for key := range c.art {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(x, y string) int { return c.art[x].used.Compare(c.art[y].used) })
+	for _, key := range keys {
+		if len(c.art) <= maxCount {
+			break
+		}
+		a := c.art[key]
+		delete(c.art, key)
+		c.size -= a.size
+		if !a.failed {
+			c.gone[key] = weak.Make(a)
+		}
 	}
 }
 
@@ -185,7 +218,7 @@ func (c *artCache) get(url string, backdrop bool) *artwork {
 			delete(c.busy, key)
 			if err != nil {
 				now := c.now()
-				c.add(key, &artwork{failed: true, used: now, retryAt: now.Add(artRetry)})
+				c.add(key, &artwork{failed: true, used: now, retryAt: now.Add(artRetry), size: failedArtWeight})
 				return
 			}
 			a.used = c.now()
@@ -241,8 +274,8 @@ func reserveArtwork(b []byte, target int) (func(), error) {
 		return nil, errors.New("cover exceeds pixel limit")
 	}
 	// Ordinary JPEG row thumbnails need a smaller temporary buffer.
-	// Keep them parallel when both the decoded scan and scratch fit.
-	smallRow := format == "jpeg" && target > 0 && target <= 160 && max(cfg.Width, cfg.Height) <= 3072
+	// Keep them parallel only when the decoded frame itself stays within 2 MP.
+	smallRow := format == "jpeg" && target > 0 && target <= 160 && cfg.Width*cfg.Height <= 2<<20
 	if cfg.Width*cfg.Height > 2<<20 && !smallRow {
 		largeArtworkSlots <- struct{}{}
 		return func() { <-largeArtworkSlots }, nil
@@ -258,12 +291,25 @@ func artOf(b []byte, url string, backdrop bool) (*artwork, error) {
 		return nil, err
 	}
 	defer release()
+	var bmp *ui.Bitmap
+	var img image.Image
 	if n > 0 {
-		b = thumbnail(b, n)
+		var thumbImg image.Image
+		b, thumbImg = thumbnailImage(b, n)
+		if thumbImg != nil {
+			// Reuse the already-scaled RGBA image so we skip a second image.Decode.
+			bmp, err = ui.DecodeBitmap(b)
+			if err != nil {
+				return nil, err
+			}
+			img = thumbImg
+		}
 	}
-	bmp, img, err := decodeArt(b)
-	if err != nil {
-		return nil, err
+	if bmp == nil {
+		bmp, img, err = decodeArt(b)
+		if err != nil {
+			return nil, err
+		}
 	}
 	a := &artwork{bmp: bmp, tint: dominantColor(img), size: len(b)}
 	if backdrop {
@@ -282,29 +328,35 @@ func artOf(b []byte, url string, backdrop bool) (*artwork, error) {
 // quickly as a row comes back into view. Already small, or not a picture
 // it reads, it stays as it is.
 func thumbnail(b []byte, n int) []byte {
+	out, _ := thumbnailImage(b, n)
+	return out
+}
+
+// thumbnailImage scales b down to at most n pixels across and returns both the
+// re-encoded JPEG bytes and the decoded RGBA result so callers can reuse img
+// without decoding the thumbnail a second time.
+func thumbnailImage(b []byte, n int) ([]byte, image.Image) {
 	still := stillCover(b)
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(still))
 	if err != nil || cfg.Width <= n && cfg.Height <= n {
-		return b
+		return b, nil
 	}
 	img, _, err := image.Decode(bytes.NewReader(still))
 	if err != nil {
-		return b
+		return b, nil
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	if w <= n && h <= n || w <= 0 || h <= 0 {
-		return b
+		return b, nil
 	}
 	tw, th := n, max(1, h*n/w)
 	if h > w {
 		tw, th = max(1, w*n/h), n
 	}
 	// CatmullRom allocates a float64 RGBA intermediate of tw × h.
-	// For large reductions, halve both dimensions using an interpolated
-	// 2×2 average before the final high-quality filter.
-	// A half-size RGBA frame costs w*h bytes. Only allocate it if
-	// that is less than the eliminated half of the intermediate.
-	for w >= 2*tw && h >= 2*th && w*h > 2<<20 && w < 16*tw {
+	// Pre-downsample by 2×2 steps with ApproxBiLinear whenever the source is
+	// at least twice the target size in both dimensions.
+	for w >= 2*tw && h >= 2*th {
 		half := image.NewRGBA(image.Rect(0, 0, w/2, h/2))
 		xdraw.ApproxBiLinear.Scale(half, half.Bounds(), img, img.Bounds(), xdraw.Src, nil)
 		img = half
@@ -314,9 +366,9 @@ func thumbnail(b []byte, n int) []byte {
 	xdraw.CatmullRom.Scale(out, out.Bounds(), img, img.Bounds(), xdraw.Src, nil)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: 90}); err != nil {
-		return b
+		return b, nil
 	}
-	return buf.Bytes()
+	return buf.Bytes(), out
 }
 
 // decodeArt decodes a cover twice: as a bitmap, which keeps the data to

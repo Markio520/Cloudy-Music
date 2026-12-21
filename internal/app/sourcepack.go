@@ -129,6 +129,20 @@ func (s *sourceSettings) openPack(mode string, p sourcepack.Preview) {
 	s.packs.dialog = packDialog{mode: mode, preview: p}
 }
 
+func friendlySourceError(err error, fallback string) string {
+	if err == nil {
+		return fallback
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg != "" && hasChineseRune(msg) {
+		return msg
+	}
+	if mapped := friendlyCloudError(err); mapped != "" && mapped != "请求未完成，请检查服务器地址和网络连接后重试" {
+		return mapped
+	}
+	return fallback
+}
+
 // Fetch once for review. Confirmation installs precisely these verified bytes.
 func (a *app) previewPack(local bool, address, expectedID string) {
 	s := &a.sources
@@ -171,7 +185,7 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 			msg := ""
 			switch {
 			case err != nil:
-				msg = "请检查音源包、签名或订阅地址"
+				msg = friendlySourceError(err, "请检查音源包、签名或订阅地址")
 			case expectedID != "" && p.ID != expectedID:
 				msg = "订阅返回了不同的音源包"
 			default:
@@ -223,7 +237,7 @@ func (a *app) commitPack(change func(sourcepack.Store) error, notice, background
 					}
 					return
 				}
-				msg := "操作失败，请检查版本、签名、来源和写入权限"
+				msg := friendlySourceError(err, "操作失败，请检查版本、签名、来源和写入权限")
 				if s.open {
 					s.message, s.failed = msg, true
 				} else {

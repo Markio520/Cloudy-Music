@@ -263,6 +263,7 @@ func (a *app) syncCaptions() {
 // stopCaptions stops the transcription, if one runs, and lets the model
 // go once it has.
 func (a *app) stopCaptions() {
+	a.cancelModelDownload()
 	a.pauseCaptions()
 	a.wantCaptionModel()
 	releaseRecognizer()

@@ -35,8 +35,29 @@ type scrubState struct {
 	lamp bool
 	// wave shows the track's loudness along it behind the bar
 	// (player.Wave), in Now Playing.
-	wave  bool
-	level barState
+	wave      bool
+	waveCache wavePathCache
+	level     barState
+}
+
+// wavePathCache retains the computed waveform outline across frames while the
+// measured loudness buckets and bar geometry are unchanged.
+type wavePathCache struct {
+	rect   ui.Rect
+	cy     float32
+	height float32
+	filled int
+	vals   [player.WaveBuckets]float32
+	path   *ui.Path
+}
+
+// scrubPos returns the active drag target while scrubbing, or the live
+// playback position at rest, so displayed timestamps track drags in real time.
+func (a *app) scrubPos(st *scrubState) time.Duration {
+	if st != nil && (st.held || st.active) {
+		return secs(max(0, st.v))
+	}
+	return a.pl.Position()
 }
 
 func secs(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
@@ -92,26 +113,38 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	if hot {
 		thick = 6
 	}
-	thick = s.AnimateTo("thick", thick, ui.Snappy)
+	switch a.motion {
+	case motionFull:
+		thick = s.AnimateTo("thick", thick, ui.Snappy)
+	case motionLite:
+		thick = s.AnimateTo("thick", thick, motionHover)
+	}
 	knob := float32(0)
 	if hot {
 		knob = 1
 	}
-	if st.lens {
-		// The lens swells as it is held, and settles with a little spring.
-		if pressed {
-			knob = 1.25
+	if st.lens && pressed {
+		knob = 1.25
+	}
+	switch a.motion {
+	case motionFull:
+		if st.lens {
+			// The lens swells as it is held, and settles with a little spring.
+			knob = s.AnimateTo("knob", knob, ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.3}})
+		} else {
+			knob = s.AnimateTo("knob", knob, ui.Snappy)
 		}
-		knob = s.AnimateTo("knob", knob, ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.3}})
-	} else {
-		knob = s.AnimateTo("knob", knob, ui.Snappy)
+	case motionLite:
+		knob = s.AnimateTo("knob", knob, motionHover)
 	}
 	// The smoke settles away as the music pauses, and while dragging.
 	smoking := float32(0)
-	if smoke.A > 0 && a.settings.Smoke && pl.Playing() && !pl.Loading() && !st.active {
+	if smoke.A > 0 && a.settings.Smoke && pl.Playing() && !pl.Loading() && !st.active && a.motion != motionOff {
 		smoking = 1
 	}
-	smoking = s.AnimateTo("smoke", smoking, ui.Animation{Duration: 600 * time.Millisecond})
+	if a.motion != motionOff {
+		smoking = s.AnimateTo("smoke", smoking, ui.Animation{Duration: 600 * time.Millisecond})
+	}
 	// Where the choruses are, coming in as they are known, each named
 	// while the pointer is over it (#94).
 	choruses, chorusSince := a.choruses(c.Now())
@@ -123,8 +156,11 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 			}
 		}
 	}
-	named = s.AnimateTo("chorus-name", named, ui.Animation{Duration: 120 * time.Millisecond})
-	near := s.AnimateTo("chorus-near", b2f(s.Hovered() || pressed), motionHover)
+	near := b2f(s.Hovered() || pressed)
+	if a.motion != motionOff {
+		named = s.AnimateTo("chorus-name", named, motionHover)
+		near = s.AnimateTo("chorus-near", near, motionHover)
+	}
 	chorusIn := chorusColor(fill, smoke)
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
 		at := st.v
@@ -138,7 +174,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		y := r.Y + (r.H-thick)/2
 		head, cy := r.X+r.W*frac, r.Y+r.H/2
 		if st.wave {
-			drawWave(p, r, head, cy, height, thick, pl)
+			drawWaveCached(p, r, head, cy, height, thick, pl, &st.waveCache)
 		}
 		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: thick}, track, thick/2)
 		// What has downloaded, a shade lighter.
@@ -213,6 +249,10 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 // own loudest, what has played (left of head) lighter; as far as it is
 // measured yet.
 func drawWave(p *ui.Painter, r ui.Rect, head, cy, height, thick float32, pl *player.Player) {
+	drawWaveCached(p, r, head, cy, height, thick, pl, nil)
+}
+
+func drawWaveCached(p *ui.Painter, r ui.Rect, head, cy, height, thick float32, pl *player.Player, cache *wavePathCache) {
 	vals, filled := pl.Wave()
 	if filled < 2 {
 		if pl.Current() != nil {
@@ -220,7 +260,7 @@ func drawWave(p *ui.Painter, r ui.Rect, head, cy, height, thick float32, pl *pla
 		}
 		return
 	}
-	drawWaveOf(p, r, head, cy, height, thick, &vals, filled)
+	drawWaveWithCache(p, r, head, cy, height, &vals, filled, cache)
 	if filled < player.WaveBuckets {
 		// Measuring still: it fills in as it goes.
 		p.After(250 * time.Millisecond)
@@ -229,20 +269,54 @@ func drawWave(p *ui.Painter, r ui.Rect, head, cy, height, thick float32, pl *pla
 
 // drawWaveOf is drawWave of vals, measured as far as filled.
 func drawWaveOf(p *ui.Painter, r ui.Rect, head, cy, height, thick float32, vals *[player.WaveBuckets]float32, filled int) {
+	drawWaveWithCache(p, r, head, cy, height, vals, filled, nil)
+}
+
+func drawWaveWithCache(p *ui.Painter, r ui.Rect, head, cy, height float32, vals *[player.WaveBuckets]float32, filled int, cache *wavePathCache) {
+	var path *ui.Path
+	if cache != nil && cache.path != nil &&
+		cache.rect == r && cache.cy == cy && cache.height == height &&
+		cache.filled == filled && cache.vals == *vals {
+		path = cache.path
+	} else {
+		path = buildWavePath(r, cy, height, vals, filled)
+		if cache != nil {
+			cache.rect, cache.cy, cache.height, cache.filled, cache.vals, cache.path = r, cy, height, filled, *vals, path
+		}
+	}
+	if path == nil {
+		return
+	}
+	full := height + 16
+	p.FillPath(path, white.Alpha(0.14))
+	if head > r.X {
+		p.Clip(ui.Rect{X: r.X, Y: cy - full, W: head - r.X, H: 2 * full}, 0, func() { p.FillPath(path, white.Alpha(0.3)) })
+	}
+}
+
+// buildWavePath computes the smoothed waveform polygon in a single pass using
+// stack arrays so painting avoids per-frame slice allocations and duplicate math.
+func buildWavePath(r ui.Rect, cy, height float32, vals *[player.WaveBuckets]float32, filled int) *ui.Path {
+	if filled < 2 || filled > player.WaveBuckets {
+		return nil
+	}
 	// Against the loud parts of the song, not its one loudest moment,
 	// which would flatten the rest.
-	sorted := slices.Clone(vals[:filled])
-	slices.Sort(sorted)
+	var sorted [player.WaveBuckets]float32
+	copy(sorted[:filled], vals[:filled])
+	slices.Sort(sorted[:filled])
 	loudest := sorted[int(0.97*float32(filled-1))]
 	if loudest <= 0 {
-		return
+		return nil
 	}
 	// Eased over its neighbors, for an outline rather than a comb, and
 	// curved, for the swells and the quiet parts to stand apart.
 	full := height + 16
-	at := func(i int) (x, h float32) {
+	var xs, hs [player.WaveBuckets]float32
+	weights := [5]float32{0.1, 0.2, 0.4, 0.2, 0.1}
+	for i := range filled {
 		var v, wsum float32
-		for d, wt := range [5]float32{0.1, 0.2, 0.4, 0.2, 0.1} {
+		for d, wt := range weights {
 			if j := i + d - 2; j >= 0 && j < filled {
 				v += vals[j] * wt
 				wsum += wt
@@ -251,25 +325,20 @@ func drawWaveOf(p *ui.Painter, r ui.Rect, head, cy, height, thick float32, vals 
 		v /= wsum
 		k := float32(math.Pow(float64(clamp01(v/loudest)), 2.2))
 		// The quiet goes thinner than the bar, the loud well over it.
-		return r.X + r.W*(float32(i)+0.5)/player.WaveBuckets, 1.5 + k*(full-1.5)
+		xs[i] = r.X + r.W*(float32(i)+0.5)/player.WaveBuckets
+		hs[i] = 1.5 + k*(full-1.5)
 	}
-	var path ui.Path
-	x0, h0 := at(0)
-	path.MoveTo(r.X, cy-h0/2)
-	path.LineTo(x0, cy-h0/2)
+	path := &ui.Path{}
+	path.MoveTo(r.X, cy-hs[0]/2)
+	path.LineTo(xs[0], cy-hs[0]/2)
 	for i := 1; i < filled; i++ {
-		x, h := at(i)
-		path.LineTo(x, cy-h/2)
+		path.LineTo(xs[i], cy-hs[i]/2)
 	}
 	for i := filled - 1; i >= 0; i-- {
-		x, h := at(i)
-		path.LineTo(x, cy+h/2)
+		path.LineTo(xs[i], cy+hs[i]/2)
 	}
-	path.LineTo(r.X, cy+h0/2).Close()
-	p.FillPath(&path, white.Alpha(0.14))
-	if head > r.X {
-		p.Clip(ui.Rect{X: r.X, Y: cy - full, W: head - r.X, H: 2 * full}, 0, func() { p.FillPath(&path, white.Alpha(0.3)) })
-	}
+	path.LineTo(r.X, cy+hs[0]/2).Close()
+	return path
 }
 
 // drawScrubTime draws the time at, in seconds, in a little bubble over
@@ -352,32 +421,60 @@ func (a *app) tickTimes(c *ui.Context) {
 
 // Click pins the slider. Right-click toggles mute without opening it.
 func (a *app) volumeButton(c *ui.Context, color ui.Color, size float32) {
-	b := iconButton(c.Key("volume-button"), crisp(volumeIcon(a.volume)), size, color, "音量").Size(size+18, size+18)
+	a.volumeButtonOn(c, color, size, false)
+}
+
+// volumeButtonOn renders the volume trigger and its popover, adapting the pane
+// material, ink, and accent to dark stages when onDark is true.
+func (a *app) volumeButtonOn(c *ui.Context, color ui.Color, size float32, onDark bool) {
+	tint := color
+	accent := a.pal.accent
+	if onDark {
+		accent = accentFor(accent, true)
+	}
+	if a.volumeOpen {
+		tint = accent
+	}
+	b := iconButton(c.Key("volume-button"), crisp(volumeIcon(a.volume)), size, tint, "音量").Size(size+18, size+18)
 	if b.Clicked() {
-		a.volumeOpen = !a.volumeOpen
+		switch {
+		case a.volumeOpen:
+			a.volumeOpen = false
+		case !a.growJustShut("volume"):
+			a.volumeOpen = true
+		}
 	}
 	if b.RightClicked() {
 		a.toggleMute()
 	}
 	b.Tooltip("音量 · 右键静音")
 	b.HandleInput(func(ev ui.InputEvent) bool { return a.scrollVolume(ev) })
-	pop := popoverColors(a.pal.dark)
+	ink := a.inkOn(onDark)
+	pop := popoverColors(onDark || a.pal.dark)
 	k := a.growK(c, "volume", a.volumeOpen, growQuick)
 	if r := b.Bounds(); (a.volumeOpen || k > growGone) && r.W > 0 && r.H > 0 {
-		const w, tall = 52, 210
-		full := ui.Rect{X: r.X + r.W/2 - w/2, Y: r.Y - tall, W: w, H: tall}
+		winW, winH := c.Size()
+		const w, tall, gap = 52, 210, 8
+		px := min(max(r.X+r.W/2-w/2, 8), max(8, winW-w-8))
+		py := r.Y - tall - gap
+		if py < 8 {
+			py = min(r.Y+r.H+gap, max(8, winH-tall-8))
+		}
+		py = min(max(py, 8), max(8, winH-tall-8))
+		full := ui.Rect{X: px, Y: py, W: w, H: tall}
 		ui.Overlay(c, func() {
-			spec := growSpec{key: "volume", k: k, open: a.volumeOpen, from: r, fromRadius: min(r.H/2, 14), full: full, radius: 26}
+			spec := growSpec{key: "volume", k: k, open: a.volumeOpen, from: r, fromRadius: min(r.H/2, 14), full: full, radius: 26, onDark: onDark}
 			shape, _ := a.growPane(c, spec, func(panel ui.Element) {
 				panel.Padding(11, 0, 12, 0).AlignItems(ui.Center).Gap(8).Label("音量")
 				panel.Children(func() {
-					ui.Textf(c, "%d%%", int(a.volume*100+0.5)).FontSize(11).FontWeight(500).FontFeatures("tnum").TextColor(a.pal.muted)
-					a.nativeVolumeSlider(c, pop)
-					a.muteButton(c, a.pal.muted)
+					ui.Textf(c, "%d%%", int(a.volume*100+0.5)).FontSize(11).FontWeight(500).FontFeatures("tnum").TextColor(ink.muted)
+					a.nativeVolumeSliderOn(c, pop, accent)
+					a.muteButton(c, ink.muted)
 				})
 			})
-			if shape.PressedOutside() && !b.Hovered() || shape.OverlayShortcut(0, ui.KeyEscape) {
+			if a.volumeOpen && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
 				a.volumeOpen = false
+				a.growShut("volume")
 			}
 		})
 	}
@@ -398,6 +495,10 @@ func popoverColors(dark bool) popover {
 // nativeVolumeSlider is a vertical slider as AppKit draws one: a thin
 // track, filled with the accent from the foot to a round knob.
 func (a *app) nativeVolumeSlider(c *ui.Context, pop popover) {
+	a.nativeVolumeSliderOn(c, pop, a.pal.accent)
+}
+
+func (a *app) nativeVolumeSliderOn(c *ui.Context, pop popover, accent ui.Color) {
 	const knob, track = 20, 4
 	s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Cursor(ui.CursorPointer).Vertical().Size(knob+8, 124).PaddingY(knob / 2).
 		Step(0.01).Label("音量")
@@ -409,7 +510,6 @@ func (a *app) nativeVolumeSlider(c *ui.Context, pop popover) {
 	s.HandleInput(func(ev ui.InputEvent) bool { return a.scrollVolume(ev) })
 	pressed := s.Pressed()
 	v := float32(a.volume)
-	accent := a.pal.accent
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
 		top, foot := r.Y+knob/2, r.Y+r.H-knob/2
 		x := r.X + (r.W-track)/2
@@ -455,11 +555,11 @@ func volumeIcon(v float64) *ui.SVG {
 
 // muteButton is the speaker, which mutes and unmutes.
 func (a *app) muteButton(c *ui.Context, color ui.Color) {
-	icon := iconVolume
+	label := "静音"
 	if a.volume == 0 {
-		icon = iconMute
+		label = "取消静音"
 	}
-	if iconButton(c.Key("mute"), icon, 16, color, "静音").Clicked() {
+	if iconButton(c.Key("mute"), volumeIcon(a.volume), 16, color, label).Clicked() {
 		a.toggleMute()
 	}
 }
@@ -565,19 +665,19 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	a.barScrub.lens = liquid && floats
 	// Glass shows anything through: what is on it keeps its contrast by
 	// being stronger than over the plain page.
-	muted, faint, track, cover := p.muted, p.faint, p.press, float32(8)
+	muted, faint, timeInk, track, cover := p.muted, p.faint, p.muted, p.press, float32(8)
 	glassH := float32(playerBarHeight - glassBarFoot)
 	if liquid {
-		muted, faint, track = p.text.Alpha(0.84), p.text.Alpha(0.74), p.text.Alpha(0.22)
+		muted, faint, timeInk, track = p.text.Alpha(0.84), p.text.Alpha(0.74), p.text.Alpha(0.74), p.text.Alpha(0.22)
 	}
 	if floats {
-		cover = glassH/2 - glassBarInset - 8
+		cover = 14
 	} else {
 		// Over the foot of the page: while content is under it, its edge
 		// frosts it, with a hairline along the top.
 		edge := ui.Box(c.Key("bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).Height(playerBarHeight).
 			Material(glass.ScrollEdge{Hard: true, Bottom: true, Background: p.bg})
-		edge.Opacity(edgeShown(edge, a.underBottom))
+		edge.Opacity(a.edgeFade(edge, a.underBottom))
 	}
 	// A record, as it turns.
 	spinning := tr != nil && a.spins()
@@ -739,7 +839,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 							})
 						})
 					} else {
-						a.artistLinks(c, tr, muted, p.text).FontSize(12).SingleLine().Label("播放栏歌手").Tooltip(artistTip)
+						a.artistLinks(c, tr, muted, p.text).FontSize(12).SingleLine().Shrink(1).MinWidth(0).Label("播放栏歌手").Tooltip(artistTip)
 					}
 				})
 			})
@@ -759,12 +859,12 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 				return
 			}
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, clock(pl.Position())).FontSize(10.5).FontFeatures("tnum").TextColor(faint).Width(34).TextAlign(ui.End)
+				ui.Text(c, clock(a.scrubPos(&a.barScrub))).FontSize(10.5).FontFeatures("tnum").TextColor(timeInk).Width(34).TextAlign(ui.End)
 				scrub := a.scrubber(c.Key("bar-scrub"), &a.barScrub, track, p.text.Alpha(0.75), 14, p.accent).Grow(1)
 				a.barSpot.scrub = scrub.LayoutBounds()
 				a.barSpot.radius, a.barSpot.track, a.barSpot.fill, a.barSpot.smoke = cover, track, p.text.Alpha(0.75), p.accent
 				a.lifted(scrub)
-				ui.Text(c, clock(pl.Duration())).FontSize(10.5).FontFeatures("tnum").TextColor(faint).Width(34)
+				ui.Text(c, clock(pl.Duration())).FontSize(10.5).FontFeatures("tnum").TextColor(timeInk).Width(34)
 			})
 		})
 

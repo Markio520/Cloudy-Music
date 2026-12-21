@@ -124,11 +124,19 @@ func (a *app) deskLines() (main deskMain, next string) {
 	}
 	if s.DeskVertical {
 		// Standing, too tall for its column, it slides up it as it is sung.
+		room := a.deskStandRoom()
+		fam := a.deskFamily()
+		fc := &a.desk.shapeCache.fit
+		if fc.valid && fc.vertical && fc.size == main.size && fc.family == fam && fc.standRoom == room && fc.text == main.text {
+			main.scroll = fc.scroll
+			return main, next
+		}
 		var tall float32
-		for _, p := range deskPieces([]rune(main.text), main.size, 800, a.deskFamily()) {
+		for _, p := range deskPieces([]rune(main.text), main.size, 800, fam) {
 			tall += p.h
 		}
-		main.scroll = tall > a.deskStandRoom()
+		main.scroll = tall > room
+		*fc = deskFitCache{valid: true, text: main.text, size: main.size, family: fam, vertical: true, standRoom: room, fitSize: main.size, scroll: main.scroll}
 		return main, next
 	}
 	main.size, main.scroll = a.deskFit(main)
@@ -143,10 +151,23 @@ const deskReadingSize = 16
 // large as it is, sliding along as it is sung if it does not fit. On two
 // lines, a long line was hard to follow; cut short, only its start showed.
 func (a *app) deskFit(m deskMain) (float32, bool) {
+	fam := a.deskFamily()
+	hasWords := len(m.words) > 0
+	fc := &a.desk.shapeCache.fit
+	if fc.valid && !fc.vertical && fc.size == m.size && fc.family == fam && fc.hasWords == hasWords && fc.wordsN == len(m.words) {
+		if (!hasWords && fc.text == m.text) || (hasWords && sweepTextMatches(fc.text, m.words)) {
+			return fc.fitSize, fc.scroll
+		}
+	}
 	w, _ := a.deskShape(m, deskLook{}, 0, false).Size()
+	scroll := w > deskRoom
+	*fc = deskFitCache{
+		valid: true, text: m.shaped(), hasWords: hasWords, wordsN: len(m.words),
+		size: m.size, family: fam, vertical: false, fitSize: m.size, scroll: scroll,
+	}
 	// Too long, it slides at its own size: made smaller first, it read
 	// as a smaller line, where the listener wanted it to scroll (1.3.10).
-	return m.size, w > deskRoom
+	return m.size, scroll
 }
 
 // deskNextSize returns the size the line under the one sung shows at: as
@@ -156,11 +177,27 @@ func (a *app) deskNextSize(text string, size float32) float32 {
 	if text == "" {
 		return size
 	}
-	w, _ := ui.ShapeText(text, ui.Font{Family: a.deskFamily(), Size: size, Weight: 700}, 0).Size()
-	if w <= deskRoom {
-		return size
+	fam := a.deskFamily()
+	cache := &a.desk.shapeCache.next
+	for i := range cache {
+		e := &cache[i]
+		if e.valid && e.text == text && e.size == size && e.family == fam {
+			if i > 0 {
+				entry := *e
+				copy(cache[1:i+1], cache[:i])
+				cache[0] = entry
+			}
+			return e.out
+		}
 	}
-	return max(size*deskRoom/w*0.98, size*deskShrink)
+	w, _ := ui.ShapeText(text, ui.Font{Family: fam, Size: size, Weight: 700}, 0).Size()
+	out := size
+	if w > deskRoom {
+		out = max(size*deskRoom/w*0.98, size*deskShrink)
+	}
+	copy(cache[1:], cache[:len(cache)-1])
+	cache[0] = deskNextSizeCache{valid: true, text: text, size: size, family: fam, out: out}
+	return out
 }
 
 // deskFlyShown says how much of the lyrics' window's text shows while they
@@ -232,6 +269,9 @@ func (a *app) startDeskFly(opening bool, desk mygo.Rectangle) bool {
 	top := int(min(btn.Y, line.Y) - room)
 	right := int(max(btn.X+btn.W, line.X+line.W) + room)
 	bottom := int(max(btn.Y+btn.H, line.Y+line.H) + room)
+	if !floatOverlayAllowed(rectFromUI(btn), desk, left, top, right, bottom) {
+		return false
+	}
 	f := &a.deskFly
 	*f = deskFlight{opening: opening, line: main, at: at,
 		from: ui.Rect{X: btn.X - float32(left), Y: btn.Y - float32(top), W: btn.W, H: btn.H},
@@ -251,7 +291,7 @@ func (a *app) deskFlyView(c *ui.Context) {
 	a.floatTheme(c)
 	a.lyricFace(c.Root())
 	f := &a.deskFly
-	if f.win == nil {
+	if f.win == nil || a.quitting {
 		return
 	}
 	// Time goes on as frames come, a slow one moving them on no more than

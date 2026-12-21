@@ -99,7 +99,11 @@ func shortHash(s string) string {
 }
 
 func bridgeComponentFileName(p bridgecomponent.Preview) string {
-	return fmt.Sprintf("%s-%s-%s-%s.exe", p.Component, p.Version, p.OS, p.Arch)
+	name := fmt.Sprintf("%s-%s-%s-%s", p.Component, p.Version, p.OS, p.Arch)
+	if p.OS == "windows" {
+		name += ".exe"
+	}
+	return name
 }
 
 // listBridgeComponents asks the paired private cloud for signed component
@@ -151,7 +155,7 @@ func (a *app) listBridgeComponents() {
 				if errors.Is(err, cloud.ErrUnsupported) {
 					comp.lastListErr = "服务器版本过旧，不支持可信组件分发"
 				} else {
-					comp.lastListErr = "获取组件列表失败：" + err.Error()
+					comp.lastListErr = "获取组件列表失败：" + friendlyCloudError(err)
 				}
 				comp.message = comp.lastListErr
 				return
@@ -285,13 +289,13 @@ func (a *app) confirmBridgeComponentInstall() {
 			}
 			if err != nil {
 				a.noteCloudError(err)
-				comp.message = "组件安装失败：" + err.Error()
+				comp.message = "组件安装失败：" + friendlyCloudError(err)
 				a.say("bridge", comp.message)
 				return
 			}
 			if err := a.installBridgeComponent(verified, tmp, finalPath); err != nil {
 				_ = os.Remove(tmp)
-				comp.message = "组件安装失败：" + err.Error()
+				comp.message = "组件安装失败：" + friendlyCloudError(err)
 				a.say("bridge", comp.message)
 				return
 			}
@@ -343,7 +347,7 @@ func (a *app) downloadBridgeComponent(ctx context.Context, device cloud.Device, 
 		_ = os.Remove(tmp)
 		return "", errors.New("写入组件文件失败")
 	}
-	_ = os.Chmod(tmp, 0600)
+	_ = os.Chmod(tmp, 0700)
 	return tmp, nil
 }
 
@@ -357,14 +361,16 @@ func (a *app) installBridgeComponent(p bridgecomponent.Preview, tmp, finalPath s
 	}
 	a.stopManagedBridge()
 	if err := os.Rename(tmp, finalPath); err != nil {
-		return fmt.Errorf("写入组件文件失败：%w", err)
+		return errors.New("写入组件文件失败，请检查文件占用与目录权限")
 	}
 	if cur := strings.TrimSpace(s.BridgePath); cur != "" && (cur != finalPath || s.BridgeSHA256 != p.SHA256 || s.BridgeComponentVersion != p.Version) {
 		s.BridgePrevPath, s.BridgePrevVersion, s.BridgePrevSHA256 = s.BridgePath, s.BridgeComponentVersion, s.BridgeSHA256
 	}
+	a.bridge.pendingPath, a.bridge.pendingSHA, a.bridge.confirm = "", "", false
 	s.BridgePath = finalPath
 	s.BridgeSHA256 = p.SHA256
 	s.BridgeComponentVersion = p.Version
+	s.BridgeAutoStart = false
 	_ = s.save()
 	return nil
 }
@@ -388,6 +394,7 @@ func (a *app) rollbackBridgeComponent() {
 		return
 	}
 	a.stopManagedBridge()
+	a.bridge.pendingPath, a.bridge.pendingSHA, a.bridge.confirm = "", "", false
 	curPath, curVer, curSHA := s.BridgePath, s.BridgeComponentVersion, s.BridgeSHA256
 	s.BridgePath, s.BridgeComponentVersion, s.BridgeSHA256 = s.BridgePrevPath, s.BridgePrevVersion, s.BridgePrevSHA256
 	if curPath != "" && curPath != s.BridgePath {
@@ -395,6 +402,7 @@ func (a *app) rollbackBridgeComponent() {
 	} else {
 		s.BridgePrevPath, s.BridgePrevVersion, s.BridgePrevSHA256 = "", "", ""
 	}
+	s.BridgeAutoStart = false
 	_ = s.save()
 	comp.message = ""
 	a.say("bridge", "已回滚桥接组件到上一版本，请重新点击「启动…」核对指纹")
@@ -410,6 +418,7 @@ func (a *app) disableBridgeComponent() {
 		return
 	}
 	a.stopManagedBridge()
+	a.bridge.pendingPath, a.bridge.pendingSHA, a.bridge.confirm = "", "", false
 	s.BridgePath, s.BridgeSHA256, s.BridgeComponentVersion = "", "", ""
 	s.BridgePrevPath, s.BridgePrevVersion, s.BridgePrevSHA256 = "", "", ""
 	s.BridgeAutoStart = false
@@ -442,7 +451,17 @@ func (a *app) bridgeComponentInnerRows(k *settingsKit) {
 		k.stateRow("组件列表", "正在获取并校验…", func() {})
 	}
 	if comp.downloading {
-		k.stateRow("组件下载", "正在下载并校验…", func() {})
+		k.stateRow("组件下载", "正在下载并校验…", func() {
+			if k.button("bridge-download-cancel", "取消", nil, comp.cancel == nil, false).Clicked() {
+				if comp.cancel != nil {
+					comp.cancel()
+					comp.cancel = nil
+				}
+				comp.gen++
+				comp.downloading = false
+				comp.message = "已取消下载"
+			}
+		})
 	}
 	if comp.rejected > 0 {
 		k.rowOf(settingRow{label: "已拒绝清单", desc: fmt.Sprintf("已拒绝 %d 个未受信或损坏的清单", comp.rejected), warn: true, keep: true}, func() {})
@@ -490,7 +509,7 @@ func (a *app) bridgeLocalMaintenance(k *settingsKit) {
 		}
 		prev += " · SHA-256 " + shortHash(s.BridgePrevSHA256)
 		k.row("回滚桥接组件", prev+"；仅当上一版本文件仍存在且指纹一致时可回滚", func() {
-			k.confirm("bridge-rollback", "回滚到上一版", a.bridge.starting || comp.downloading, func() {
+			k.confirmSafe("bridge-rollback", "回滚到上一版", a.bridge.starting || comp.downloading, func() {
 				a.rollbackBridgeComponent()
 			})
 		})
@@ -527,8 +546,10 @@ func (a *app) bridgeInstallDialog(c *ui.Context) {
 				ui.Text(c, "组件："+p.Component).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "版本："+p.Version+" · 平台："+p.OS+"/"+p.Arch+" · 协议："+p.Protocol).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "大小："+sizeText(p.Size)+fmt.Sprintf("（%d 字节）", p.Size)).FontSize(12.5).TextColor(ink.muted)
-				ui.Text(c, "完整 SHA-256："+p.SHA256).FontSize(11.5).Font("Cascadia Mono, Consolas, monospace").TextColor(ink.muted).LineHeight(1.4)
-				ui.Text(c, "签名者指纹："+p.Fingerprint).FontSize(11.5).Font("Cascadia Mono, Consolas, monospace").TextColor(ink.muted).LineHeight(1.4)
+				ui.Text(c, "完整 SHA-256：").FontSize(12).TextColor(ink.muted)
+				fingerprintBlock(c, ink, p.SHA256)
+				ui.Text(c, "签名者指纹：").FontSize(12).TextColor(ink.muted)
+				fingerprintBlock(c, ink, p.Fingerprint)
 				if p.Notes != "" {
 					ui.Text(c, "说明："+p.Notes).FontSize(12.5).LineHeight(1.4)
 				}

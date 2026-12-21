@@ -463,3 +463,55 @@ func TestSettingsCacheMeterSingleLine(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsDarkModeBrowseNoGlassClearDarkAndEscSearchAndBadReplace(t *testing.T) {
+	// 1. Browsing custom material in dark mode must NOT allocate/write GlassClearDark.
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.LiquidGlass = true
+	a.settings.BarFrost = false
+	a.settingsView.open = true
+	a.settingsView.tab = settingsAppearance
+	a.settingsView.materialOpen = true
+	tt := ui.NewTester(a.view, 1000, 760)
+	tt.SetDark(true)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	if a.settings.GlassClearDark != nil {
+		t.Fatalf("browsing dark mode unexpectedly wrote GlassClearDark=%v", *a.settings.GlassClearDark)
+	}
+
+	// 2. Pressing Esc in settings search box with non-empty query clears query without closing settings.
+	a.settingsView.query = "歌词"
+	settle(tt)
+	if err := tt.Click("搜索设置"); err != nil {
+		t.Fatalf("focus search box: %v", err)
+	}
+	settle(tt)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if !a.settingsView.open {
+		t.Fatal("Esc with non-empty search query closed settings dialog")
+	}
+	if a.settingsView.query != "" {
+		t.Fatalf("Esc did not clear settings search query: %q", a.settingsView.query)
+	}
+
+	// 3. loadSettingsFrom corrupt JSON replaces pre-existing settings.json.bad atomically.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path+".bad", []byte("older-bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{corrupt-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_ = loadSettingsFrom(path)
+	got, err := os.ReadFile(path + ".bad")
+	if err != nil {
+		t.Fatalf("read .bad backup: %v", err)
+	}
+	if string(got) != "{corrupt-json" {
+		t.Fatalf("expected .bad replaced with latest corrupt settings, got %q", string(got))
+	}
+}

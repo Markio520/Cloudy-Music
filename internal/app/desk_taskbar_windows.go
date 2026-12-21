@@ -14,14 +14,22 @@ var (
 // those of the others.
 var taskbarClasses = []string{"Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
-// taskbars returns the taskbars' windows.
-func taskbars() []uintptr {
-	var out []uintptr
+// taskbarClassPtrs pre-encodes taskbarClasses as UTF-16 pointers once to avoid
+// per-tick allocations.
+var taskbarClassPtrs = func() []*uint16 {
+	out := make([]*uint16, 0, len(taskbarClasses))
 	for _, class := range taskbarClasses {
-		name, err := syscall.UTF16PtrFromString(class)
-		if err != nil {
-			continue
+		if p, err := syscall.UTF16PtrFromString(class); err == nil {
+			out = append(out, p)
 		}
+	}
+	return out
+}()
+
+// taskbars appends the taskbars' windows to dst and returns the resulting slice.
+func taskbars(dst []uintptr) []uintptr {
+	out := dst[:0]
+	for _, name := range taskbarClassPtrs {
 		var after uintptr
 		for range 16 {
 			h, _, _ := procFindWindowExW.Call(0, after, uintptr(unsafe.Pointer(name)), 0)
@@ -49,7 +57,8 @@ func keepOverTaskbar(hwnd uintptr) bool {
 	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
 		return false
 	}
-	for _, bar := range taskbars() {
+	var buf [8]uintptr
+	for _, bar := range taskbars(buf[:0]) {
 		if v, _, _ := procIsWindowVisible.Call(bar); v == 0 {
 			continue
 		}

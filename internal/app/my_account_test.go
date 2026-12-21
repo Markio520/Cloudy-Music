@@ -1,6 +1,9 @@
 package app
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -604,5 +607,262 @@ func TestAccountPasswordMin8ResetLinkLoginLimitAndPendingApprovalPoll(t *testing
 	takeCloudReply(t, replies3)()
 	if !a3.privateCloud.limitModal.submitted {
 		t.Fatalf("expected RequestQuotaWithLogin to succeed, got %+v", a3.privateCloud.limitModal)
+	}
+}
+
+// Regression: closing any of the 6 account modals or cloudInvitationDialog while
+// exit animations are active (ReduceMotion: false, both motionFull and motionLite)
+// must never dereference a nil modal pointer, must wipe secrets immediately, and
+// must clear the modal pointer once the exit animation finishes.
+func TestMyAccountModalsAnimatedExitNoPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		motion string
+	}{
+		{"motionFull", ""},
+		{"motionLite", "lite"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.settings.Motion = tc.motion
+			a.settingsView.open = true
+			a.settingsView.tab = settingsMyAccount
+			a.privateCloud.device = cloud.Device{Base: "http://127.0.0.1:19888", Token: "tok-anim", Library: "lib-anim"}
+			a.privateCloud.accountInfo = &cloud.AccountInfo{UserID: "u1", Nickname: "小明", Username: "ming", HasPassword: true, DeviceLimit: 2, DeviceCount: 2}
+
+			tt := ui.NewTester(a.view, 1180, 780)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+			stepFrames := func(n int) {
+				for range n {
+					tt.Frame()
+					tt.Advance(20 * time.Millisecond)
+				}
+			}
+
+			// 1. firstJoinSetupDialog
+			a.privateCloud.firstJoinPrompt = &firstJoinPrompt{open: true, nickname: "小明", username: "ming", password: "secret88", repeat: "secret88"}
+			stepFrames(12)
+			if !a.privateCloud.firstJoinPrompt.drawn {
+				t.Fatal("firstJoinPrompt did not draw")
+			}
+			a.privateCloud.closeFirstJoinPrompt()
+			if a.privateCloud.firstJoinPrompt == nil || a.privateCloud.firstJoinPrompt.password != "" || a.privateCloud.firstJoinPrompt.repeat != "" {
+				t.Fatalf("firstJoinPrompt should stay alive for exit animation with secrets wiped: %+v", a.privateCloud.firstJoinPrompt)
+			}
+			stepFrames(30)
+			if a.privateCloud.firstJoinPrompt != nil {
+				t.Fatalf("firstJoinPrompt not cleared after exit animation: %+v", a.privateCloud.firstJoinPrompt)
+			}
+
+			// 2. accountPasswordDialog
+			a.openPasswordModal(passwordModeChange)
+			a.privateCloud.passwordModal.currentPassword = "oldpass88"
+			a.privateCloud.passwordModal.newPassword = "newpass88"
+			a.privateCloud.passwordModal.repeat = "newpass88"
+			stepFrames(12)
+			a.privateCloud.closePasswordModal()
+			if a.privateCloud.passwordModal == nil || a.privateCloud.passwordModal.currentPassword != "" || a.privateCloud.passwordModal.newPassword != "" {
+				t.Fatalf("passwordModal should wipe secrets immediately: %+v", a.privateCloud.passwordModal)
+			}
+			stepFrames(30)
+			if a.privateCloud.passwordModal != nil {
+				t.Fatalf("passwordModal not cleared after exit: %+v", a.privateCloud.passwordModal)
+			}
+
+			// 3. passwordResetDialog
+			a.openPasswordReset("http://127.0.0.1:19888", "reset-code", "ming")
+			a.privateCloud.resetModal.newPassword = "newpass88"
+			a.privateCloud.resetModal.repeat = "newpass88"
+			stepFrames(12)
+			a.privateCloud.closeResetModal()
+			if a.privateCloud.resetModal == nil || a.privateCloud.resetModal.newPassword != "" || a.privateCloud.resetModal.resetCode != "" {
+				t.Fatalf("resetModal should wipe secrets immediately: %+v", a.privateCloud.resetModal)
+			}
+			stepFrames(30)
+			if a.privateCloud.resetModal != nil {
+				t.Fatalf("resetModal not cleared after exit: %+v", a.privateCloud.resetModal)
+			}
+
+			// 4. deviceLimitDialog
+			a.openDeviceLimitModal(2, 2, "小明", false, "http://127.0.0.1:19888", "ming", "secret88")
+			stepFrames(12)
+			a.privateCloud.closeLimitModal()
+			if a.privateCloud.limitModal == nil || a.privateCloud.limitModal.password != "" {
+				t.Fatalf("limitModal should wipe password immediately: %+v", a.privateCloud.limitModal)
+			}
+			stepFrames(30)
+			if a.privateCloud.limitModal != nil {
+				t.Fatalf("limitModal not cleared after exit: %+v", a.privateCloud.limitModal)
+			}
+
+			// 5. pendingApprovalDialog
+			a.privateCloud.pendingApproval = &pendingApprovalModal{
+				open: true, base: "http://127.0.0.1:19888", mode: cloud.ApprovalDevice,
+				pollToken: "ptok", status: cloud.ApprovalStatusPending, message: "等待确认",
+			}
+			stepFrames(12)
+			a.privateCloud.closePendingApproval()
+			if a.privateCloud.pendingApproval == nil || a.privateCloud.pendingApproval.pollToken != "" {
+				t.Fatalf("pendingApproval should wipe pollToken immediately: %+v", a.privateCloud.pendingApproval)
+			}
+			stepFrames(30)
+			if a.privateCloud.pendingApproval != nil {
+				t.Fatalf("pendingApproval not cleared after exit: %+v", a.privateCloud.pendingApproval)
+			}
+
+			// 6. deviceApproveDialog (including len(requests) == 0 during exit animation!)
+			a.openDeviceApproveModal([]cloud.ApprovalRequest{{ID: "ar-1", DeviceName: "客厅电脑", Platform: "windows", CurrentDevices: 1, DeviceLimit: 2}})
+			stepFrames(12)
+			a.privateCloud.approveModal.requests = nil
+			a.privateCloud.closeApproveModal()
+			stepFrames(30)
+			if a.privateCloud.approveModal != nil {
+				t.Fatalf("approveModal not cleared after exit: %+v", a.privateCloud.approveModal)
+			}
+
+			// 7. cloudInvitationDialog
+			a.privateCloud.own.pairing = cloud.Pairing{Code: "123456", Link: "https://cloud.example#123456", Expires: time.Now().Add(5 * time.Minute).Unix()}
+			stepFrames(12)
+			if err := tt.Click("完成"); err != nil {
+				t.Fatalf("click 完成 on cloudInvitationDialog: %v", err)
+			}
+			stepFrames(30)
+			if a.privateCloud.own.pairing.Link != "" {
+				t.Fatalf("cloudInvitationDialog pairing not cleared after exit: %+v", a.privateCloud.own.pairing)
+			}
+
+			// 8. Defense-in-depth: resetDisconnected mid-animation must never panic.
+			a.openPasswordModal(passwordModeSetup)
+			stepFrames(6)
+			a.privateCloud.resetDisconnected(1)
+			stepFrames(25)
+		})
+	}
+}
+
+// Regression: busy modal close interception, quota cap raised to 1000 (no 20/20 deadlock),
+// password reset allowing empty username + switching to settingsHome, setup password
+// preserving nickname, claimed-without-token stopping polling, and Esc in inline edit.
+func TestMyAccountStateMachineFixes(t *testing.T) {
+	// 1. Quota cap raised to 1000 (20/20 is not deadlocked).
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.openDeviceLimitModal(20, 20, "小明", true, "http://127.0.0.1:19888", "ming", "")
+	if a.privateCloud.limitModal.requestedLimit != 21 {
+		t.Fatalf("expected requestedLimit 21 for 20/20 quota, got %d", a.privateCloud.limitModal.requestedLimit)
+	}
+	a.openDeviceLimitModal(1000, 1000, "小明", true, "http://127.0.0.1:19888", "ming", "")
+	if a.privateCloud.limitModal.requestedLimit != maxDeviceQuotaRequest {
+		t.Fatalf("expected requestedLimit capped at %d, got %d", maxDeviceQuotaRequest, a.privateCloud.limitModal.requestedLimit)
+	}
+
+	// 2. Busy modal intercepts Esc close.
+	a.settingsView.open = true
+	a.settingsView.tab = settingsMyAccount
+	a.privateCloud.device = cloud.Device{Base: "http://127.0.0.1:19888", Token: "tok", Library: "lib"}
+	a.openPasswordModal(passwordModeChange)
+	a.privateCloud.passwordModal.busy = true
+	tt := ui.NewTester(a.view, 1180, 780)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if a.privateCloud.passwordModal == nil || !a.privateCloud.passwordModal.open {
+		t.Fatalf("Esc closed passwordModal while busy: %+v", a.privateCloud.passwordModal)
+	}
+	a.privateCloud.passwordModal.busy = false
+	a.privateCloud.closePasswordModal()
+	settle(tt)
+
+	// 3. Esc in inline nickname edit cancels edit WITHOUT closing Settings.
+	a.privateCloud.accountInfo = &cloud.AccountInfo{UserID: "u1", Nickname: "小明", HasPassword: true}
+	a.privateCloud.editingNickname = true
+	a.privateCloud.nicknameDraft = "临时修改"
+	settle(tt)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if !a.settingsView.open {
+		t.Fatal("Esc in inline nickname edit unexpectedly closed Settings dialog")
+	}
+	if a.privateCloud.editingNickname {
+		t.Fatal("Esc did not cancel inline nickname edit")
+	}
+
+	// 4. pollPendingApprovalOnce stops polling on ApprovalStatusClaimed with empty token.
+	claimedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(cloud.ApprovalPollResult{Status: cloud.ApprovalStatusClaimed})
+	}))
+	defer claimedSrv.Close()
+	aClaim := newTestApp()
+	aClaim.settings = defaultSettings()
+	replies := make(chan func(), 4)
+	aClaim.privateCloud.postOverride = func(fn func()) { replies <- fn }
+	aClaim.privateCloud.pendingApproval = &pendingApprovalModal{
+		open: true, base: claimedSrv.URL, pollToken: "ptok-1",
+		status: cloud.ApprovalStatusPending, seq: 1,
+	}
+	aClaim.pollPendingApprovalOnce(1)
+	takeCloudReply(t, replies)()
+	if aClaim.privateCloud.pendingApproval.status != cloud.ApprovalStatusClaimed {
+		t.Fatalf("expected terminal claimed status, got %+v", aClaim.privateCloud.pendingApproval)
+	}
+	if aClaim.privateCloud.pendingApproval.timer != nil {
+		t.Fatal("polling timer must stop on claimed without token")
+	}
+
+	// 5. Real server: passwordModeSetup preserves server nickname & password reset allows empty username and switches to settingsHome.
+	srv, err := cloud.Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	inv, err := srv.InviteMember(cloud.MemberInviteOptions{Nickname: "真名成员"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := cloud.PairDetailed(t.Context(), srv.Base+"#"+inv.Code, "主力电脑", "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aSetup := newTestApp()
+	aSetup.settings = defaultSettings()
+	aSetup.privateCloud.device = pr.Device
+	aSetup.privateCloud.accountInfo = nil // fallback effectiveAccountInfo would say "家庭成员"
+	setupReplies := make(chan func(), 8)
+	aSetup.privateCloud.postOverride = func(fn func()) { setupReplies <- fn }
+	aSetup.openPasswordModal(passwordModeSetup)
+	aSetup.privateCloud.passwordModal.username = "realuser"
+	aSetup.privateCloud.passwordModal.newPassword = "validpass88"
+	aSetup.privateCloud.passwordModal.repeat = "validpass88"
+	aSetup.submitAccountPassword()
+	takeCloudReply(t, setupReplies)()
+	info, err := pr.Device.AccountInfo(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Nickname != "真名成员" {
+		t.Fatalf("passwordModeSetup overwrote member nickname: got %q, want 真名成员", info.Nickname)
+	}
+
+	resetInfo, err := srv.IssuePasswordReset(info.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aReset := newTestApp()
+	aReset.settings = defaultSettings()
+	aReset.settingsView.tab = settingsMyAccount
+	resetReplies := make(chan func(), 4)
+	aReset.privateCloud.postOverride = func(fn func()) { resetReplies <- fn }
+	aReset.openPasswordReset(srv.Base, resetInfo.Code, "") // empty username!
+	aReset.privateCloud.resetModal.newPassword = "resetpass99"
+	aReset.privateCloud.resetModal.repeat = "resetpass99"
+	aReset.submitPasswordReset()
+	takeCloudReply(t, resetReplies)()
+	if aReset.privateCloud.resetModal != nil {
+		t.Fatalf("reset with empty username failed: %+v", aReset.privateCloud.resetModal)
+	}
+	if aReset.settingsView.tab != settingsHome {
+		t.Fatalf("expected tab switched to settingsHome after password reset, got %v", aReset.settingsView.tab)
 	}
 }

@@ -25,9 +25,11 @@ type accountForm struct {
 	user, password, repeat, invitation string
 }
 type ownDeviceState struct {
-	devices []cloud.AccountDevice
-	pairing cloud.Pairing
-	qr      *qr.Code
+	devices   []cloud.AccountDevice
+	pairing   cloud.Pairing
+	qr        *qr.Code
+	dismissed bool
+	drawn     bool
 }
 
 func (a *app) accountField(k *settingsKit, label, hint string, value *string, secret bool) {
@@ -128,7 +130,7 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 	}
 	if f.mode == accountRegistration {
 		k.helpRow("创建私人云账号", "请核对邀请中的服务器地址，确认来自可信的管理员。", func() {
-			if k.button("cancel-registration", "返回", nil, s.busy, false).Clicked() {
+			if k.secondary("cancel-registration", "返回", nil, s.busy).Clicked() {
 				selectMethod(inviteLink)
 			}
 		})
@@ -226,8 +228,9 @@ func (a *app) submitAccount(dir string) {
 		a.say("cloud", s.lastError)
 		return
 	}
-	if strings.TrimSpace(f.user) == "" || utf8.RuneCountInString(f.password) < cloud.MinPasswordLength || len(f.password) > 256 {
-		s.lastError = "请填写用户名和至少 8 个字符的密码"
+	user := strings.TrimSpace(f.user)
+	if user == "" || utf8.RuneCountInString(user) > 48 || strings.TrimSpace(f.password) == "" || utf8.RuneCountInString(f.password) < cloud.MinPasswordLength || len(f.password) > 256 {
+		s.lastError = "请填写 1 到 48 个字符的用户名和至少 8 个字符的密码"
 		a.say("cloud", s.lastError)
 		return
 	}
@@ -282,8 +285,13 @@ func (a *app) startInviteDevice() {
 	if s.busy || !s.canUpload() {
 		return
 	}
+	if isLoopbackBase(s.device.Base) {
+		a.say("cloud", "当前为本机回环地址，无法跨设备扫码连接，请先配置局域网或公网地址")
+		return
+	}
 	s.own.pairing = cloud.Pairing{}
 	s.own.qr = nil
+	s.own.dismissed = false
 	var jobErr error
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 		p, err := n.device.InviteDevice(ctx)
@@ -293,6 +301,7 @@ func (a *app) startInviteDevice() {
 		}
 		n.own.pairing = p
 		n.own.qr, _ = qr.Encode(p.Link, qr.M)
+		n.own.dismissed = false
 		time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() { a.post(func() {}) })
 		return nil
 	}, func() {
@@ -321,8 +330,11 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 	s := &a.privateCloud
 	p := s.own.pairing
 	onAllowedTab := a.settingsView.tab == settingsHome || a.settingsView.tab == settingsMyAccount
-	open := p.Link != "" && a.settingsView.open && onAllowedTab && !a.settingsView.searching() && s.canUpload()
-	a.dialog(c, "cloud-device-invite", 0.3, &open, func(panel ui.Element) {
+	open := p.Link != "" && !s.own.dismissed && a.settingsView.open && onAllowedTab && !a.settingsView.searching() && s.canUpload()
+	drawn := a.dialogProgress(c, "cloud-device-invite", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
+		if p.Link == "" {
+			return
+		}
 		ink := a.inkOn(false)
 		w, h := c.Size()
 		panel.Width(min(460, w-40)).TextColor(ink.text).Label("邀请新设备")
@@ -331,7 +343,7 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 		panel.Children(func() {
 			dialogHeader(c, ink, "邀请新设备", "请在自己的设备上扫码，或粘贴邀请链接。", func() { open = false })
 			if expired {
-				ui.Text(c, "邀请已过期，请重新生成。").Margin(12, 28).TextColor(warnColor)
+				ui.Text(c, "邀请已过期，请重新生成。").Margin(12, 28).TextColor(a.warnInk())
 			} else {
 				ui.Row(c).Padding(4, 24).Gap(18).AlignItems(ui.Center).Children(func() {
 					if code := s.own.qr; code != nil {
@@ -360,9 +372,16 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 			})
 		})
 	})
+	s.own.drawn = drawn
 	if !open {
-		s.own.pairing = cloud.Pairing{}
-		s.own.qr = nil
+		if p.Link != "" {
+			s.own.dismissed = true
+		}
+		if !drawn {
+			s.own.pairing = cloud.Pairing{}
+			s.own.qr = nil
+			s.own.dismissed = false
+		}
 	}
 }
 
@@ -371,29 +390,35 @@ func (a *app) ownDevices(k *settingsKit, dir string) {
 	if s.device.Token == "" || s.identity.UserID == "" || s.revoked {
 		return
 	}
+	info := a.effectiveAccountInfo()
 	k.cloudSection("devices", "我的设备", &s.devicesOpen, func() {
 		if s.canUpload() {
 			k.row("已授权设备", "只能查看和撤销自己的设备", func() {
-				if k.button("own-refresh", "刷新设备", nil, s.busy, false).Clicked() {
+				if k.secondary("own-refresh", "刷新设备", nil, s.busy).Clicked() {
 					a.loadOwnDevices()
 				}
 			})
 			for _, d := range s.own.devices {
-				label := d.Name
+				dev := d
+				label := dev.Name
 				if label == "" {
 					label = "未命名设备"
 				}
-				if d.Current {
+				if dev.Current {
 					label += " · 本机"
 				}
-				k.stateRow(label, "设备标识  "+d.Hash[:min(12, len(d.Hash))], func() {
-					if !d.Current {
-						k.confirm("own-remove-"+d.Hash, "撤销授权", s.busy, func() {
+				k.stateRow(label, "设备标识  "+dev.Hash[:min(12, len(dev.Hash))], func() {
+					if !dev.Current && (info.AllowSelfRemove || info.Admin) {
+						k.confirm("own-remove-"+dev.Hash, "撤销授权", s.busy, func() {
 							a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-								if err := n.device.RemoveDevice(ctx, d.Hash); err != nil {
+								if err := n.device.RemoveDevice(ctx, dev.Hash); err != nil {
 									return err
 								}
-								n.own.devices = nil
+								devices, _ := n.device.MyDevices(ctx)
+								n.own.devices = devices
+								if inf, iErr := n.device.AccountInfo(ctx); iErr == nil && inf.UserID != "" {
+									n.accountInfo = &inf
+								}
 								return nil
 							})
 						})
@@ -444,6 +469,11 @@ func (a *app) loadOwnDevices() {
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 		devices, err := n.device.MyDevices(ctx)
 		n.own.devices = devices
+		if err == nil {
+			if info, iErr := n.device.AccountInfo(ctx); iErr == nil && info.UserID != "" {
+				n.accountInfo = &info
+			}
+		}
 		return err
 	})
 }
@@ -460,6 +490,7 @@ func (a *app) previewOwnDevices() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		devices, err := d.MyDevices(ctx)
+		info, infoErr := d.AccountInfo(ctx)
 		a.cloudPost(func() {
 			if !s.owns(d, gen) || read != s.deviceRead || s.busy || !s.devicesOpen {
 				return
@@ -469,6 +500,9 @@ func (a *app) previewOwnDevices() {
 				return
 			}
 			s.own.devices = devices
+			if infoErr == nil && info.UserID != "" {
+				a.syncAccountInfoToState(info)
+			}
 			a.redraw()
 		})
 	}()

@@ -119,15 +119,16 @@ func (a *app) librarySearchField(c *ui.Context) {
 			if b.Clicked() {
 				items := make([]menuAction, 0, len(a.settings.SearchHistory))
 				for _, q := range a.settings.SearchHistory {
-					items = append(items, menuAction{label: q, do: func() {
-						a.query = q
-						a.search(q)
+					query := q
+					items = append(items, menuAction{label: query, icon: iconHistory, do: func() {
+						a.query = query
+						a.search(query)
 						if a.catalog.filter == "local" {
 							a.stopCatalogSearch()
 						}
 					}})
 				}
-				a.menuBelow(field, false, [][]menuAction{items, {{label: "清空搜索历史", icon: iconTrash, do: a.clearSearchHistory}}}, nil)
+				a.menuBelow(field, false, [][]menuAction{items, {{label: "清空搜索历史", icon: iconTrash, danger: true, do: a.clearSearchHistory}}}, nil)
 			}
 		}
 		if box.Submitted() || submit.Clicked() {
@@ -186,7 +187,7 @@ func (a *app) sourceShortcut(c *ui.Context) {
 	}
 	b.Background(b.AnimateColor("background", bg, motionHover))
 	b.Children(func() {
-		ui.Icon(c, iconHeadset).Size(18, 18).TextColor(p.accent)
+		ui.Icon(c, iconWave).Size(18, 18).TextColor(p.accent)
 		ui.Text(c, "音源管理").FontSize(13).FontWeight(600).Grow(1).SingleLine()
 		count := 0
 		if cfg := a.sources.runtimeConfig(); cfg.Enabled {
@@ -225,8 +226,12 @@ func (a *app) accountShortcut(c *ui.Context) {
 				ui.Icon(c, iconUser).Size(15, 15).TextColor(avFg)
 			}
 			if online {
+				dotCol := a.okInk()
+				if len(a.effectiveAccountInfo().PendingApprovals) > 0 {
+					dotCol = a.warnInk()
+				}
 				ui.Box(c).Absolute().Bottom(0).Right(0).Size(8, 8).Radius(999).
-					Background(okColor).Border(1.5, p.bg)
+					Background(dotCol).Border(1.5, p.bg)
 			}
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
@@ -530,7 +535,7 @@ func (a *app) welcomeStepCard(c *ui.Context, key string, icon *ui.SVG, title, de
 		}
 	}
 	card.Background(card.AnimateColor("bg", bg, motionHover)).Border(1, border)
-	a.pressPose(card, 0.98)
+	a.pressPose(card, 0.97)
 	card.Children(func() {
 		badgeBg, badgeFg := p.hover, p.text
 		if primary {
@@ -607,7 +612,8 @@ func (a *app) emptyCatalog(c *ui.Context) {
 					a.sources.listOpen = true
 					a.openImportChoice()
 				}
-				if a.welcomeStepCard(c, "connect-cloud", iconCloud, "连接私人云", "同步收藏与歌单", false).Clicked() {
+				if b := a.welcomeStepCard(c, "connect-cloud", iconCloud, "连接私人云", "同步收藏与歌单", false); b.Clicked() {
+					a.growFrom("settings", b, 14)
 					if a.privateCloud.mode == 0 && !a.privateCloud.busy {
 						a.privateCloud.mode = 1
 					}

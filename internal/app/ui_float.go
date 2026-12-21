@@ -143,6 +143,11 @@ func (a *app) applyDeskLyrics() {
 	if !s.DeskLyrics || !s.DeskLock {
 		a.showDeskUnlock(false) // unlocked, at once rather than on the clock
 	}
+	if !s.DeskHideStopped && a.desk.idle {
+		a.desk.idle = false
+		a.desk.idleSince = time.Time{}
+		a.wakeDeskWatch()
+	}
 	if s.DeskLyrics && (a.desk.covered || a.desk.idle) && a.deskFly.win == nil {
 		// A game or a video is full screen in front, or nothing plays and
 		// they are to hide then: out of the way until that ends.
@@ -359,6 +364,10 @@ func (a *app) dropFloat(slot **mygo.Window) {
 	}
 	*slot = nil
 	win.Hide()
+	if a.quitting {
+		win.Destroy()
+		return
+	}
 	a.post(win.Destroy)
 	a.releaseSoon()
 }
@@ -715,32 +724,68 @@ func deskPieces(chars []rune, size float32, weight int, family string) []deskPie
 	return out
 }
 
+func runesEqualString(rs []rune, s string) bool {
+	i := 0
+	for _, r := range s {
+		if i >= len(rs) || rs[i] != r {
+			return false
+		}
+		i++
+	}
+	return i == len(rs)
+}
+
 // deskColumns stands chars up in room, in as many columns as they take,
 // the first on the right.
 func (a *app) deskColumns(c *ui.Context, key string, chars []rune, color func(int) ui.Color, size float32, weight int, room float32, look deskLook, record bool) ui.Element {
-	pieces := deskPieces(chars, size, weight, a.deskFamily())
-	// A word longer than a column is made small enough to fit in one; the
-	// rest keep their size, in columns as many as they take.
-	var longest float32
-	for _, p := range pieces {
-		longest = max(longest, p.h)
-	}
-	if longest > room {
-		size *= room / longest
-		pieces = deskPieces(chars, size, weight, a.deskFamily())
-	}
+	fam := a.deskFamily()
+	var fitSize float32
 	var cols [][]deskPiece
-	var h float32
-	for _, p := range pieces {
-		if len(cols) == 0 || h+p.h > room {
-			cols, h = append(cols, nil), 0
+	cache := &a.desk.shapeCache.cols
+	hit := false
+	for idx := range cache {
+		e := &cache[idx]
+		if e.valid && e.size == size && e.weight == weight && e.room == room && e.family == fam && runesEqualString(chars, e.text) {
+			fitSize, cols = e.fitSize, e.cols
+			if idx > 0 {
+				entry := *e
+				copy(cache[1:idx+1], cache[:idx])
+				cache[0] = entry
+			}
+			hit = true
+			break
 		}
-		cols[len(cols)-1] = append(cols[len(cols)-1], p)
-		h += p.h
+	}
+	if !hit {
+		fitSize = size
+		pieces := deskPieces(chars, fitSize, weight, fam)
+		// A word longer than a column is made small enough to fit in one; the
+		// rest keep their size, in columns as many as they take.
+		var longest float32
+		for _, p := range pieces {
+			longest = max(longest, p.h)
+		}
+		if longest > room && longest > 0 {
+			fitSize *= room / longest
+			pieces = deskPieces(chars, fitSize, weight, fam)
+		}
+		var h float32
+		for _, p := range pieces {
+			if len(cols) == 0 || h+p.h > room {
+				cols, h = append(cols, nil), 0
+			}
+			cols[len(cols)-1] = append(cols[len(cols)-1], p)
+			h += p.h
+		}
+		copy(cache[1:], cache[:len(cache)-1])
+		cache[0] = deskColsCache{
+			valid: true, text: string(chars), size: size, weight: weight, room: room, family: fam,
+			fitSize: fitSize, cols: cols,
+		}
 	}
 	return ui.Row(c.Key(key)).Gap(4).AlignItems(ui.Start).PassThrough().Children(func() {
 		for i := len(cols) - 1; i >= 0; i-- {
-			a.deskColumn(c, i, cols[i], color, size, weight, look, record, nil)
+			a.deskColumn(c, i, cols[i], color, fitSize, weight, look, record, nil)
 		}
 	})
 }
@@ -878,13 +923,12 @@ func (a *app) deskUnlockView(c *ui.Context) {
 		}
 	}
 	ui.Row(c.Key("unlock-row")).Fill().Justify(ui.Center).AlignItems(ui.Center).Opacity(k).Scale(0.85+0.15*k, 0.85+0.15*k).Children(func() {
-		b := actionBase(c.Key("unlock")).Size(30, 30).Radius(999).Center().FocusRing(false).Label("解锁桌面歌词")
-		fade := ui.Animation{Duration: 120 * time.Millisecond}
+		b := actionBase(c.Key("unlock")).Size(30, 30).Radius(999).Center().FocusRing(false).Label("解锁桌面歌词").Tooltip("解锁桌面歌词")
 		bg, fg := a.miniSurface().Alpha(0.78), white.Alpha(0.8)
 		if b.Hovered() {
 			bg, fg = a.miniSurface().Alpha(0.96), white
 		}
-		b.Background(b.AnimateColor("bg", bg, fade)).TextColor(b.AnimateColor("fg", fg, fade)).
+		b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(b.AnimateColor("fg", fg, motionHover)).
 			Border(1, white.Alpha(0.14)).Shadow(0, 6, 16, -6, ui.RGBA(0, 0, 0, 0.5))
 		b.Children(func() { ui.Icon(c, iconUnlock).Size(14, 14) })
 		if b.Clicked() {
@@ -978,7 +1022,6 @@ func (a *app) deskTools(c *ui.Context, look deskLook, shown bool) {
 			style = i
 		}
 	}
-	fade := ui.Animation{Duration: 120 * time.Millisecond}
 	// Each side the tools may be on has a capsule of its own, deskToolsGap
 	// from the lyrics, which grows out of their edge as it comes and goes
 	// back into it as it leaves (desk_edge.go): the tools going over to the
@@ -1010,7 +1053,7 @@ func (a *app) deskTools(c *ui.Context, look deskLook, shown bool) {
 		if k <= 0.002 {
 			continue
 		}
-		holder.Children(func() { a.deskToolsBar(c, look, side, on, k, style, size, fade) })
+		holder.Children(func() { a.deskToolsBar(c, look, side, on, k, style, size) })
 	}
 }
 
@@ -1043,7 +1086,7 @@ func (a *app) deskToolsFollow(e ui.Element, r ui.Rect, k float32) (float32, floa
 
 // deskToolsBar is the capsule of tools on side of the lyrics, come in as far
 // as k: on is whether it is the side they are on, the one the pointer finds.
-func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool, k float32, style int, size func(float64), fade ui.Animation) {
+func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool, k float32, style int, size func(float64)) {
 	s := &a.settings
 	vertical := a.desk.vertical
 	var bar ui.Element
@@ -1079,12 +1122,12 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 		// would move those beside it from under the pointer, between two
 		// clicks.
 		chip := func(key, says string, wide float32, hot ui.Color, do func(), inside func()) ui.Element {
-			b := actionBase(c.Key(key)).Size(wide, 26).Radius(13).Gap(6).Center().FocusRing(false).Label(says)
+			b := actionBase(c.Key(key)).Size(wide, 26).Radius(13).Gap(6).Center().FocusRing(false).Label(says).Tooltip(says)
 			bg, fg := ui.Transparent, white.Alpha(0.8)
 			if b.Hovered() {
 				bg, fg = hot, white
 			}
-			b.Background(b.AnimateColor("bg", bg, fade)).TextColor(b.AnimateColor("fg", fg, fade))
+			b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(b.AnimateColor("fg", fg, motionHover))
 			press := ui.Pose{}
 			if b.Pressed() {
 				press.Scale = 0.9
@@ -1139,12 +1182,46 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 		})
 		rule()
 		// The size, between a small A and a large one.
-		chip("smaller", "歌词字号减小", 28, hover, func() { size(-0.1) }, func() {
+		curScale := s.DeskScale
+		if curScale == 0 {
+			curScale = 1
+		}
+		atMin := curScale <= deskScaleMin+1e-6
+		atMax := curScale >= deskScaleMax-1e-6
+		smallerTip := "歌词字号减小"
+		if atMin {
+			smallerTip = "歌词字号已达最小"
+		}
+		smaller := chip("smaller", "歌词字号减小", 28, hover, func() {
+			if atMin {
+				a.say("desk-size", "桌面歌词已是最小字号")
+				return
+			}
+			size(-0.1)
+		}, func() {
 			ui.Text(c, "A").FontSize(11).FontWeight(700)
 		})
-		chip("larger", "歌词字号增大", 28, hover, func() { size(0.1) }, func() {
+		if atMin {
+			smaller.Opacity(0.4)
+		}
+		_ = smallerTip
+		largerTip := "歌词字号增大"
+		if atMax {
+			largerTip = "歌词字号已达最大"
+		}
+		larger := chip("larger", "歌词字号增大", 28, hover, func() {
+			if atMax {
+				a.say("desk-size", "桌面歌词已是最大字号")
+				return
+			}
+			size(0.1)
+		}, func() {
 			ui.Text(c, "A").FontSize(16).FontWeight(700)
 		})
+		if atMax {
+			larger.Opacity(0.4)
+		}
+		_ = largerTip
 		stand, standLabel := "竖", "竖排显示"
 		if s.DeskVertical {
 			stand, standLabel = "横", "横排显示"
@@ -1169,7 +1246,7 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 				a.toast = "桌面歌词已锁定，鼠标移到歌词上点锁形按钮即可解锁"
 			}
 		}, func() { ui.Icon(c, iconLock).Size(13, 13) })
-		chip("close", "关闭桌面歌词", 28, ui.RGBA(232, 66, 63, 0.9), a.toggleDeskLyrics, func() {
+		chip("close", "关闭桌面歌词", 28, dangerColor.Alpha(0.9), a.toggleDeskLyrics, func() {
 			ui.Icon(c, iconX).Size(13, 13)
 		})
 	})
@@ -1204,9 +1281,36 @@ type floatMorph struct {
 	ending    int  // frames since it arrived, to leave the mini window showing
 }
 
+const maxFloatOverlayArea = 2560 * 1600
+
+func rectFromUI(r ui.Rect) mygo.Rectangle {
+	return mygo.Rectangle{X: int(r.X), Y: int(r.Y), Width: int(r.W), Height: int(r.H)}
+}
+
+// floatOverlayAllowed reports whether a transient transparent overlay spanning
+// [left, top, right, bottom] between src and dst is safe to allocate: it must
+// stay within maxFloatOverlayArea and on a single display.
+func floatOverlayAllowed(src, dst mygo.Rectangle, left, top, right, bottom int) bool {
+	w, h := right-left, bottom-top
+	if w <= 0 || h <= 0 || int64(w)*int64(h) > maxFloatOverlayArea {
+		return false
+	}
+	if mygo.App.IsReady() {
+		d1 := mygo.Screen.DisplayMatching(src)
+		d2 := mygo.Screen.DisplayMatching(dst)
+		if d1.Bounds != d2.Bounds {
+			return false
+		}
+	}
+	return true
+}
+
 // barOnScreen returns where the bar of the main window and its cover are, on
 // the screen.
 func (a *app) barOnScreen() (bar, cover ui.Rect) {
+	if a.win == nil {
+		return ui.Rect{}, ui.Rect{}
+	}
 	cb := a.win.ContentBounds()
 	at := func(r ui.Rect) ui.Rect {
 		return ui.Rect{X: float32(cb.X) + r.X, Y: float32(cb.Y) + r.Y, W: r.W, H: r.H}
@@ -1217,6 +1321,9 @@ func (a *app) barOnScreen() (bar, cover ui.Rect) {
 // startMorph sends the player between the bar and the mini window at x and y,
 // and reports whether it could: otherwise it is there at once.
 func (a *app) startMorph(x, y int, toMini bool) bool {
+	if a.win == nil || (!toMini && a.miniWin == nil) {
+		return false
+	}
 	bar, cover := a.barOnScreen()
 	if a.motion != motionFull || a.tray == nil || a.morph.win != nil || bar.W == 0 || automationQuiet() {
 		return false
@@ -1229,8 +1336,12 @@ func (a *app) startMorph(x, y int, toMini bool) bool {
 	}
 	left := int(min(bar.X, mini.X)) - 8
 	top := int(min(bar.Y, mini.Y)) - 8
-	w := int(max(bar.X+bar.W, mini.X+mini.W)) + 8 - left
-	h := int(max(bar.Y+bar.H, mini.Y+mini.H)) + 8 - top
+	right := int(max(bar.X+bar.W, mini.X+mini.W)) + 8
+	bottom := int(max(bar.Y+bar.H, mini.Y+mini.H)) + 8
+	if !floatOverlayAllowed(rectFromUI(bar), rectFromUI(mini), left, top, right, bottom) {
+		return false
+	}
+	w, h := right-left, bottom-top
 	in := func(r ui.Rect) ui.Rect {
 		return ui.Rect{X: r.X - float32(left), Y: r.Y - float32(top), W: r.W, H: r.H}
 	}
@@ -1266,12 +1377,27 @@ func (a *app) startMorph(x, y int, toMini bool) bool {
 	return true
 }
 
+// abortMorph cancels any in-flight morph transition and restores window opacity.
+func (a *app) abortMorph() {
+	if a.morph.win == nil {
+		return
+	}
+	a.dropFloat(&a.morph.win)
+	a.morph = floatMorph{}
+	if a.win != nil {
+		a.win.SetOpacity(1)
+	}
+	if a.miniWin != nil {
+		a.miniWin.SetOpacity(1)
+	}
+}
+
 // morphView draws the player on its way, and fades the main window as it
 // goes from it or comes back to it.
 func (a *app) morphView(c *ui.Context) {
 	a.floatTheme(c)
 	m := &a.morph
-	if m.win == nil {
+	if m.win == nil || a.quitting {
 		return
 	}
 	now := c.Now()
@@ -1285,7 +1411,9 @@ func (a *app) morphView(c *ui.Context) {
 	var move float32
 	if m.toMini {
 		move = t
-		a.win.SetOpacity(float64(1 - easeRange(t, 0, 0.75)))
+		if a.win != nil {
+			a.win.SetOpacity(float64(1 - easeRange(t, 0, 0.75)))
+		}
 		// The window is made at the start, but shown only as the capsule
 		// arrives, as before: made as it should show, its making is a
 		// stall the capsule waits on; shown unseen, it draws nothing until
@@ -1299,19 +1427,27 @@ func (a *app) morphView(c *ui.Context) {
 				m.handed = true
 				a.placeMini()
 			}
-			a.miniWin.SetOpacity(float64(easeRange(t, handOver, 1)))
+			if a.miniWin != nil {
+				a.miniWin.SetOpacity(float64(easeRange(t, handOver, 1)))
+			}
 		}
 	} else {
 		move = clamp01((t - 0.14) / 0.86)
 		// The window is all there before the capsule lands, for the bar's
 		// glass to be there to melt into.
-		a.win.SetOpacity(float64(easeRange(t, 0.2, 0.72)))
+		if a.win != nil {
+			a.win.SetOpacity(float64(easeRange(t, 0.2, 0.72)))
+		}
 		if !m.handed {
-			a.miniWin.SetOpacity(float64(1 - easeRange(t, 0, 0.2)))
+			if a.miniWin != nil {
+				a.miniWin.SetOpacity(float64(1 - easeRange(t, 0, 0.2)))
+			}
 			if t >= 0.2 {
 				m.handed = true
-				a.miniWin.Hide()
-				a.miniWin.SetOpacity(1)
+				if a.miniWin != nil {
+					a.miniWin.Hide()
+					a.miniWin.SetOpacity(1)
+				}
 			}
 		}
 	}
@@ -1389,7 +1525,9 @@ func (a *app) morphView(c *ui.Context) {
 		} else {
 			a.dropFloat(&a.miniWin)
 		}
-		a.win.SetOpacity(1)
+		if a.win != nil {
+			a.win.SetOpacity(1)
+		}
 	})
 }
 
@@ -1465,9 +1603,8 @@ func (a *app) closeMini() {
 		onCloseMini(a)
 		return
 	}
-	if a.morph.win != nil {
-		return
-	}
+	a.endMiniResize()
+	a.abortMorph()
 	a.closeMiniMore()
 	var x, y int
 	if a.miniWin != nil {
@@ -1475,7 +1612,9 @@ func (a *app) closeMini() {
 		x, y = b.X, b.Y
 	}
 	if a.miniWin != nil && a.startMorph(x, y, false) {
-		a.win.SetOpacity(0)
+		if a.win != nil {
+			a.win.SetOpacity(0)
+		}
 	} else if a.miniWin != nil {
 		a.dropFloat(&a.miniWin)
 	}

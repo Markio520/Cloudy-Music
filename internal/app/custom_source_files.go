@@ -90,6 +90,9 @@ func (a *app) previewJSON(path, address string) {
 			valid := s.importCandidates(specs)
 			if err != nil || len(valid) == 0 {
 				msg := "未找到新的有效音源，请检查 JSON 配置和地址"
+				if err != nil {
+					msg = friendlySourceError(err, msg)
+				}
 				if remote {
 					s.message, s.failed = msg, true
 				} else {

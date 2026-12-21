@@ -25,6 +25,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/player"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
 var autoSyncPollInterval = 30 * time.Second
@@ -101,8 +102,12 @@ type privateCloudState struct {
 	extrasReqSeq       uint64
 	autoSyncTimer      *time.Timer
 	autoPullTimer      *time.Timer
+	accountPollTimer   *time.Timer
 	autoSyncFailures   int
 	autoSyncQueued     bool
+	savedCredDir       string
+	savedCredAt        time.Time
+	savedCredExists    bool
 	// revoked marks a device the server refused (ErrUnauthorized): automatic
 	// upload, polling and queued work stop until a new pairing confirms.
 	revoked         bool
@@ -151,6 +156,7 @@ func (a *app) markCloudRevoked() {
 	s := &a.privateCloud
 	s.revoked = true
 	s.stopAutoTimers()
+	s.stopAccountPolling()
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -200,7 +206,36 @@ func (a *app) afterCloudBusy() {
 		a.triggerAutoSyncDebounced()
 		return
 	}
+	if s.autoSyncFailures > 0 {
+		// Preserve exponential retry backoff instead of overriding it with a 30s poll.
+		return
+	}
 	a.scheduleAutoSyncPoll()
+}
+
+func (a *app) invalidateSavedCredCache() {
+	a.privateCloud.savedCredAt = time.Time{}
+}
+
+func (a *app) hasSavedCloudCredential(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	s := &a.privateCloud
+	if s.savedCredDir == dir && !s.savedCredAt.IsZero() && time.Since(s.savedCredAt) < time.Second {
+		return s.savedCredExists
+	}
+	exists := false
+	for _, name := range []string{syncclient.ProtectedDeviceFile, syncclient.LegacyDeviceFile} {
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() && st.Size() > 0 {
+			exists = true
+			break
+		}
+	}
+	s.savedCredDir = dir
+	s.savedCredAt = time.Now()
+	s.savedCredExists = exists
+	return exists
 }
 
 // applyJob copies the fields a background cloud job may change, keeping the
@@ -217,10 +252,14 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 	}
 	s.own = next.own
 	s.accountInfo = next.accountInfo
+	if next.accountInfo != nil && next.accountInfo.Nickname != "" {
+		s.identity.Nickname = next.accountInfo.Nickname
+		s.identity.UserName = next.accountInfo.Nickname
+	}
 	if next.firstJoinPrompt != nil {
 		s.firstJoinPrompt = next.firstJoinPrompt
 	} else if switched {
-		s.firstJoinPrompt = nil
+		s.closeFirstJoinPrompt()
 	}
 	s.profile = next.profile
 	s.restore = next.restore
@@ -237,8 +276,8 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 		s.renamingHash = ""
 		s.renameDraft = ""
 		s.confirmRemoveHash = ""
-		s.passwordModal = nil
-		s.approveModal = nil
+		s.closePasswordModal()
+		s.closeApproveModal()
 		s.cancelPending()
 		s.resetExtrasState()
 		s.revoked = next.revoked
@@ -251,7 +290,8 @@ func (s *privateCloudState) cancelPending() {
 	s.extraDraft = nil
 	s.profileCheck = nil
 	s.profileNotice = ""
-	s.stopApprovalPolling()
+	s.closePendingApproval()
+	s.stopAccountPolling()
 	s.gen++
 	if s.cancel != nil {
 		s.cancel()
@@ -422,7 +462,7 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error, onFa
 					onFailure[0]()
 				}
 				if s.device.Token == "" || s.pendingBind {
-					s.lastError = err.Error()
+					s.lastError = friendlyCloudError(err)
 					if errors.Is(err, cloud.ErrUnauthorized) {
 						s.lastError = "配对码或邀请已失效，请在原设备上重新生成。"
 					}
@@ -708,7 +748,11 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 			label = filepath.Base(s.backupPath)
 		}
 		k.row("本地备份", "选择其他日期后请重新检查", func() {
-			k.actionMenu("backup-list", "本地备份", label, names, !s.busy, func(i int) { s.backupPath = s.backups[i].Path; s.restorePreview = nil })
+			if s.busy {
+				ui.Text(k.context(), label).FontSize(13.5).TextColor(k.ink.muted).SingleLine()
+			} else {
+				k.actionMenu("backup-list", "本地备份", label, names, false, func(i int) { s.backupPath = s.backups[i].Path; s.restorePreview = nil })
+			}
 		})
 	}
 	k.row("从备份恢复", "选择备份并检查完整性，确认后再替换本机音乐库。", func() {
@@ -754,18 +798,23 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 	if p := s.restorePreview; p != nil {
 		desc := fmt.Sprintf("%s · %d 首收藏 · %d 张歌单 · 完整性正常", filepath.Base(p.Path), p.Likes, p.Playlists)
 		k.helpRow("待恢复的备份", desc, func() {
-			k.confirm("confirm-restore", "先备份并恢复", s.busy, func() {
+			k.confirmSafe("confirm-restore", "先备份并恢复", s.busy, func() {
+				prev := p
 				target := p.Path
 				targetSHA := p.SHA256
 				s.busy = true
 				s.restorePreview = nil
-				a.changeLibrary(libraryCommand{
+				if !a.tryChangeLibrary(libraryCommand{
 					kind:        "restore_backup",
 					restoreDir:  dir,
 					restorePath: target,
 					restoreSHA:  targetSHA,
 					cloudGen:    s.gen,
-				})
+				}) {
+					s.busy = false
+					s.restorePreview = prev
+					a.afterCloudBusy()
+				}
 			})
 		})
 	}
@@ -809,7 +858,7 @@ func (a *app) cloudConnectRows(k *settingsKit, dir string) {
 	}
 	k.group(title, func() {
 		a.cloudConnectionForm(k, dir)
-		if s.account.mode != accountRegistration && (a.library.scopeLibrary != "" || len(a.settings.CloudBoundLibraries) > 0) {
+		if s.account.mode != accountRegistration && a.hasSavedCloudCredential(dir) {
 			a.cloudButton(k, "load", "上次连接", "", "恢复上次连接", func() {
 				s.mode = 1
 				a.loadCloudDevice(dir)
@@ -896,7 +945,7 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 	k.group("当前连接", func() {
 		if s.libraryMismatch {
 			k.helpRow("需要切换音乐库", "本机之前同步的是另一个音乐库。切换前会先备份本机内容。", func() {
-				k.confirm("switch-cloud-lib", "备份并切换库", s.busy, func() { a.startLibrarySync(dir, true) })
+				k.confirmSafe("switch-cloud-lib", "备份并切换库", s.busy, func() { a.startLibrarySync(dir, true) })
 			})
 			return
 		}
@@ -952,6 +1001,7 @@ func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) 
 		a.say("cloud", "无法备份播放设置，已取消绑定")
 		return
 	}
+	s.stopAutoTimers()
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -1005,6 +1055,47 @@ func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) 
 	}()
 }
 
+// startAutoSync starts a background automatic sync (debounced upload, retry, or
+// periodic poll) without taking an eager manual library-*.sqlite backup. When
+// autoPoll is true and local pendingOps == 0, the library worker probes the
+// server read-only first and skips disk writes, backups, toasts and UI rewrites
+// when nothing changed.
+func (a *app) startAutoSync(dir string, autoPoll bool) {
+	s := &a.privateCloud
+	if a.library.commands == nil || s.device.Token == "" || s.busy {
+		return
+	}
+	s.stopAutoTimers()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	s.cancel = cancel
+	s.busy, s.syncing = true, true
+	gen := s.gen
+	dev := s.device
+	select {
+	case <-a.library.done:
+		cancel()
+		s.cancel = nil
+		s.busy, s.syncing = false, false
+	case a.library.commands <- libraryCommand{
+		kind:      "sync",
+		device:    dev,
+		ctx:       ctx,
+		cloudGen:  gen,
+		silent:    true,
+		autoPoll:  autoPoll,
+		backupDir: dir,
+	}:
+	default:
+		cancel()
+		s.cancel = nil
+		s.busy, s.syncing = false, false
+		a.afterCloudBusy()
+	}
+}
+
 func (a *app) rememberBoundLibrary(libID string) {
 	if libID == "" {
 		return
@@ -1039,6 +1130,7 @@ func (a *app) completeCloudBind() {
 			a.say("cloud", s.lastError)
 		}
 		s.pendingDir = ""
+		a.invalidateSavedCredCache()
 	}
 	// The bind is confirmed: a revocation recorded for this library is over,
 	// and automatic sync resumes per the listener's choice.
@@ -1225,7 +1317,7 @@ func (a *app) triggerAutoSyncDebounced() {
 				return
 			}
 			if dir, err := a.cloudDataDir(); err == nil {
-				a.startLibrarySync(dir, false)
+				a.startAutoSync(dir, false)
 			}
 		})
 	})
@@ -1254,7 +1346,7 @@ func (a *app) scheduleAutoSyncPoll() {
 				return
 			}
 			if dir, err := a.cloudDataDir(); err == nil {
-				a.startLibrarySync(dir, false)
+				a.startAutoSync(dir, true)
 			}
 		})
 	})
@@ -1298,7 +1390,7 @@ func (a *app) scheduleAutoSyncRetry() {
 				return
 			}
 			if dir, err := a.cloudDataDir(); err == nil {
-				a.startLibrarySync(dir, false)
+				a.startAutoSync(dir, false)
 			}
 		})
 	})
@@ -1710,6 +1802,10 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 				a.settings.save()
 			}
 		} else {
+			prevOffsets := make(map[string]int, len(a.settings.CloudLyricOffsets))
+			for k, v := range a.settings.CloudLyricOffsets {
+				prevOffsets[k] = v
+			}
 			if a.settings.CloudLyricOffsets == nil {
 				a.settings.CloudLyricOffsets = make(map[string]int, len(res.LyricOffset.Offsets))
 			}
@@ -1717,7 +1813,17 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 				a.settings.LyricShift = make(map[int64]int)
 			}
 			changed := false
+			// Remote offsets map is authoritative: remove keys reset to 0 or dropped on peer.
+			for k := range prevOffsets {
+				if v, ok := res.LyricOffset.Offsets[k]; !ok || v == 0 {
+					delete(a.settings.CloudLyricOffsets, k)
+					changed = true
+				}
+			}
 			for k, v := range res.LyricOffset.Offsets {
+				if v == 0 {
+					continue
+				}
 				if a.settings.CloudLyricOffsets[k] != v {
 					a.settings.CloudLyricOffsets[k] = v
 					changed = true
@@ -1725,9 +1831,17 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 			}
 			for _, tr := range a.allLocalTracksForExtras() {
 				if sg, ok := buildSafeExtraSong(tr); ok {
-					if off, ok := a.settings.CloudLyricOffsets[sg.Source+"\x00"+sg.Key]; ok && a.settings.LyricShift[tr.ID] != off {
-						a.settings.LyricShift[tr.ID] = off
-						changed = true
+					key := sg.Source + "\x00" + sg.Key
+					if off, ok := a.settings.CloudLyricOffsets[key]; ok && off != 0 {
+						if a.settings.LyricShift[tr.ID] != off {
+							a.settings.LyricShift[tr.ID] = off
+							changed = true
+						}
+					} else if _, wasSynced := prevOffsets[key]; wasSynced {
+						if _, hadShift := a.settings.LyricShift[tr.ID]; hadShift {
+							delete(a.settings.LyricShift, tr.ID)
+							changed = true
+						}
 					}
 				}
 			}

@@ -36,6 +36,7 @@ const pageImageRetry = 10 * time.Second
 
 // pageImageState is the picture as loaded: for which file, blurred or not.
 type pageImageState struct {
+	gen     uint64
 	path    string
 	blur    bool
 	loading time.Time // when the load on its way began, zero for none
@@ -44,6 +45,14 @@ type pageImageState struct {
 	w, h    int
 	tone    ui.Color // its color on the whole, for the home page's calendar
 	show    float32  // how much of it shows, as it fades in and out
+}
+
+// dropPageImage releases decoded background bitmaps while hidden and bumps gen
+// so any in-flight decode completes harmlessly without repopulating memory.
+func (a *app) dropPageImage() {
+	nextGen := a.pageImg.gen + 1
+	a.pageImg = pageImageState{gen: nextGen}
+	a.pageImgOut = pageImageState{}
 }
 
 // pageImageShowOf is how much of the picture shows through its veil.
@@ -86,6 +95,8 @@ func (a *app) loadPageImage() {
 		return
 	}
 	path, blur := s.PageImage, s.PageImageBlur
+	g.gen++
+	gen := g.gen
 	g.loading = time.Now()
 	go func() {
 		img, err := readPageImage(path, blur)
@@ -94,6 +105,9 @@ func (a *app) loadPageImage() {
 			tone = meanColor(img)
 		}
 		a.post(func() {
+			if g.gen != gen {
+				return
+			}
 			g.loading = time.Time{}
 			g.path, g.blur, g.failed = path, blur, err != nil
 			if err != nil {

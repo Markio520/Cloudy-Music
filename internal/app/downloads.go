@@ -74,7 +74,9 @@ func (songKey) key(tr model.Track) string { return strconv.FormatInt(tr.ID, 10) 
 func (a *app) defaultDownloadFolder() string {
 	dir, err := mygo.App.Path(mygo.PathMusic)
 	if err != nil || dir == "" {
-		dir = os.Getenv("USERPROFILE")
+		if home, herr := os.UserHomeDir(); herr == nil {
+			dir = home
+		}
 	}
 	if dir == "" {
 		dir = "."
@@ -723,8 +725,8 @@ func (a *app) finishDownload(item download.Item, err error) {
 			keep = append(keep, it)
 		}
 		a.dl.items = keep
-		a.noteDownloads()
 		sortDownloads(a.dl.items)
+		a.noteDownloads()
 		a.dl.loaded = true
 		if saveErr := a.saveDownloads(); saveErr != nil {
 			a.toast = "已下载：" + item.Track.Name + "，但下载记录没有保存"

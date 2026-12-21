@@ -209,6 +209,19 @@ func (a *app) cancelAutomixDownload() {
 	}
 }
 
+// stopAutomix shuts down the ONNX helper process and cancels any active model
+// download when the app exits.
+func (a *app) stopAutomix() {
+	a.cancelAutomixDownload()
+	if a.pl != nil {
+		a.pl.Beats, a.pl.Stems = nil, nil
+	}
+	if st := &a.automix; st.finder != nil {
+		st.finder.Close()
+		st.finder = nil
+	}
+}
+
 // deleteAutomix lets the helper go and removes the models, and the
 // runtime too unless captions use it.
 func (a *app) deleteAutomix() {

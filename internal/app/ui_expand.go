@@ -610,10 +610,20 @@ func (a *app) barDisc(c *ui.Context, tr *model.Track, size float32, frame time.D
 		s.angle, s.since, s.on = s.at(now), now, playing
 	}
 	bmp := bitmap(a.art.get(coverfile.Sized(tr.Album.PicURL, 120), false))
-	box := ui.Box(c.Key(tr.ID)).Size(size, size).Radius(999)
+	box := ui.Box(c.Key(tr.ID)).Size(size, size).Radius(999).Center()
 	in := artIn(box, bmp)
 	if in < 1 {
-		box.Background(a.pal.hover)
+		bg, noteInk := a.pal.hover, a.pal.faint
+		if bg.A == 0 {
+			bg = white.Alpha(0.1)
+		}
+		if noteInk.A == 0 {
+			noteInk = white.Alpha(0.42)
+		}
+		box.Background(bg)
+		box.Children(func() {
+			ui.Icon(c, iconNote).Size(size*0.36, size*0.36).TextColor(noteInk).Opacity(1 - in)
+		})
 	}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		now := p.Now()
@@ -696,7 +706,8 @@ func (a *app) coverAccent() (ui.Color, bool) {
 	if s < 0.12 {
 		return ui.Color{}, false
 	}
-	return hsvColor(h, min(max(s, 0.5), 0.8), 0.8), true
+	raw := hsvColor(h, min(max(s, 0.5), 0.8), 0.8)
+	return accentFor(raw, a.pal.dark), true
 }
 
 // followCover takes the cover playing, which the colors that follow it read

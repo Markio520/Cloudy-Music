@@ -122,6 +122,15 @@ func (a *app) startLibrary(path string, post func(func())) {
 					}
 					return
 				}
+				if c.noOpOut && !firstBind {
+					a.privateCloud.lastSuccess = time.Now()
+					a.privateCloud.lastError = ""
+					a.privateCloud.libraryMismatch = false
+					a.privateCloud.autoSyncFailures = 0
+					a.syncCloudExtras(false)
+					a.afterCloudBusy()
+					return
+				}
 				if c.kind == "switch_library" {
 					a.privateCloud.resetExtrasState()
 					a.playlistImportInvalidate()
@@ -134,10 +143,12 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.privateCloud.pendingBind = false
 				a.privateCloud.autoSyncFailures = 0
 				a.rememberBoundLibrary(c.device.Library)
-				if l.scope == scopeNeither {
-					a.say("cloud", "已保留本机收藏和歌单")
-				} else {
-					a.say("cloud", "已同步："+l.scope.label())
+				if !c.silent || firstBind {
+					if l.scope == scopeNeither {
+						a.say("cloud", "已保留本机收藏和歌单")
+					} else {
+						a.say("cloud", "已同步："+l.scope.label())
+					}
 				}
 				if c.noticeOut != "" {
 					a.say("cloud", c.noticeOut)
@@ -235,19 +246,31 @@ func (a *app) flushLibrary() {
 	}
 }
 
-func (a *app) changeLibrary(c libraryCommand) {
+func (a *app) tryChangeLibrary(c libraryCommand) bool {
 	l := &a.library
-	select {
-	case <-l.done:
+	if l.commands == nil {
 		a.say("library", "本地音乐库不可用")
-		return
-	default:
+		return false
+	}
+	if l.done != nil {
+		select {
+		case <-l.done:
+			a.say("library", "本地音乐库不可用")
+			return false
+		default:
+		}
 	}
 	select {
 	case l.commands <- c:
+		return true
 	default:
 		a.say("library", "音乐库正忙，请稍后重试")
+		return false
 	}
+}
+
+func (a *app) changeLibrary(c libraryCommand) {
+	_ = a.tryChangeLibrary(c)
 }
 
 func (a *app) localPlaylist(id int64) *model.Playlist {

@@ -22,11 +22,24 @@ const (
 
 // miniMore is the panel's own state.
 type miniMore struct {
-	win    *mygo.Window
-	shut   time.Time // when it last closed
-	frames int
-	list   ui.ListState
-	at     int // the queue's row brought into view, -1 as it opens
+	win     *mygo.Window
+	shut    time.Time // when it last closed
+	frames  int
+	list    ui.ListState
+	at      int // the queue's row brought into view, -1 as it opens
+	pos     mygo.Point
+	placing bool
+}
+
+func nearPoint(a, b mygo.Point, tol int) bool {
+	dx, dy := a.X-b.X, a.Y-b.Y
+	if dx < 0 {
+		dx = -dx
+	}
+	if dy < 0 {
+		dy = -dy
+	}
+	return dx <= tol && dy <= tol
 }
 
 // toggleMiniMore opens the panel, or closes it.
@@ -69,11 +82,15 @@ func (a *app) openMiniMore() {
 		}
 	})
 	m := &a.more.miniMore
-	m.win, m.frames, m.at = win, 0, -1
+	m.win, m.frames, m.at, m.placing = win, 0, -1, false
 	// A flyout goes back by its anchor as the app's windows move: put
-	// back beside the mini window then.
+	// back beside the mini window then, ignoring ±2 DIP fractional-DPI jitter.
 	win.OnMove(func() {
-		if m.win == win {
+		if m.win != win || m.placing {
+			return
+		}
+		cur := win.Bounds()
+		if !nearPoint(mygo.Point{X: cur.X, Y: cur.Y}, m.pos, 2) {
 			a.post(a.placeMiniMore)
 		}
 	})
@@ -85,15 +102,21 @@ func (a *app) openMiniMore() {
 // placeMiniMore puts the panel beside the mini window: under it, over it,
 // to its right or its left, the first where it is on the screen whole.
 func (a *app) placeMiniMore() {
-	win := a.more.miniMore.win
-	if win == nil || a.miniWin == nil {
+	m := &a.more.miniMore
+	win := m.win
+	if win == nil || a.miniWin == nil || m.placing {
 		return
 	}
 	b := a.miniWin.Bounds()
 	w, h := miniMoreW+2*deskMoreEdge, miniMoreH+2*deskMoreEdge
 	wa := mygo.Screen.DisplayNearestPoint(mygo.Point{X: b.X + b.Width/2, Y: b.Y + b.Height/2}).WorkArea
 	x, y := miniMoreSpot(b, wa, w, h)
-	if cur := win.Bounds(); cur.X != x || cur.Y != y {
+	target := mygo.Point{X: x, Y: y}
+	m.pos = target
+	cur := win.Bounds()
+	if !nearPoint(mygo.Point{X: cur.X, Y: cur.Y}, target, 2) {
+		m.placing = true
+		defer func() { m.placing = false }()
 		win.SetPosition(x, y)
 	}
 }
@@ -184,7 +207,6 @@ func (a *app) miniMoreView(c *ui.Context) {
 
 // miniMoreHead is the panel's head: what it is, and a button that closes it.
 func (a *app) miniMoreHead(c *ui.Context) {
-	fade := ui.Animation{Duration: 140 * time.Millisecond}
 	ui.Row(c.Key("head")).Padding(16, 14, 6, 18).Gap(11).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "迷你窗口").FontSize(15).FontWeight(700).TextColor(white).Grow(1)
 		b := actionBase(c.Key("close")).Size(28, 28).Radius(14).Center().FocusRing(false).Label("关闭")
@@ -192,7 +214,7 @@ func (a *app) miniMoreHead(c *ui.Context) {
 		if b.Hovered() {
 			bg, fg = white.Alpha(0.14), white
 		}
-		b.Background(b.AnimateColor("bg", bg, fade)).TextColor(b.AnimateColor("fg", fg, fade)).Children(func() {
+		b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(b.AnimateColor("fg", fg, motionHover)).Children(func() {
 			ui.Icon(c, iconX).Size(11, 11)
 		})
 		if b.Clicked() {
@@ -204,13 +226,12 @@ func (a *app) miniMoreHead(c *ui.Context) {
 // miniToggle is a row of the panel that turns a setting on or off: on
 // shows it on, or, inverted, off.
 func (a *app) miniToggle(c *ui.Context, key, label string, on *bool, inverted bool, lamp ui.Color) {
-	fade := ui.Animation{Duration: 140 * time.Millisecond}
 	b := actionBase(c.Key(key)).Height(44).PaddingX(10).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = white.Alpha(0.05)
 	}
-	b.Background(b.AnimateColor("bg", bg, fade)).Children(func() {
+	b.Background(b.AnimateColor("bg", bg, motionHover)).Children(func() {
 		ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(white.Alpha(0.94)).Grow(1).PassThrough()
 		a.deskSwitch(c, *on != inverted, lamp)
 	})

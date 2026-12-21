@@ -79,9 +79,10 @@ type app struct {
 	// thumbsAt is what the taskbar thumbnail shows (thumbbar.go),
 	// thumbDark whether the taskbar is dark, and altTab whether Alt+Tab is
 	// open (thumbswitch_windows.go).
-	thumbsAt  *thumbState
-	thumbDark bool
-	altTab    bool
+	thumbsAt    *thumbState
+	thumbDark   bool
+	altTab      bool
+	altTabHooks [3]uintptr
 
 	route   route
 	history []route
@@ -258,6 +259,7 @@ type app struct {
 	automix               automixState // the models of smart transitions, and the helper running them
 	sig                   playerSig
 	quitting              bool
+	cleanedUp             bool
 
 	settings     settings
 	settingsView settingsView    // the settings panel
@@ -289,6 +291,8 @@ type app struct {
 	lyricDownload  lyricDownloadState
 	progressAt     progressShown // what the taskbar button last showed of the song
 	progressActive *atomic.Bool  // whether followProgress should poll on the main thread
+	progressWake   chan struct{} // wakes followProgress when playback resumes
+	progressStop   chan struct{} // stops followProgress on quit
 }
 
 // Update schedules the callback asynchronously and already redraws the
@@ -635,57 +639,100 @@ func Run() error {
 	if !isolatedProfile {
 		a.followProgress()
 	}
-	keep := func() {
-		a.releaseGlobalKeys()
-		a.stopDeskWatch()
-		stopLibraryWatchers(a.lib.unwatch)
-		a.lib.unwatch = nil
-		a.sources.packs.stop()
-		a.sources.lx.stop()
-		a.shutdownOffline()
-		a.flushCloudProgressOnQuit(500 * time.Millisecond)
-		a.stopManagedBridge()
-		a.flushLibrary()
-		if srv := a.privateCloud.server; srv != nil {
-			srv.Close()
-			a.privateCloud.server = nil
-		}
-		a.settings.Volume = a.volume
-		a.settings.save()
-		a.flushSession()
-		if a.pl != nil && a.pl.Playing() {
-			a.pl.TogglePlay()
-		}
-		if write := a.transcriptWrite(); write != nil {
-			write()
-		}
-	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		a.stopAutomation()
-		// Out of full screen before the window's state is kept, or the
-		// next run opens in it.
-		a.setNpFull(false)
-		a.quitting = true
-		keep()
+		a.cleanupOnQuit()
 	})
 	// Windows ending the session (shutting down, signing out) ends the app
 	// without a quit: what was kept would be lost, the volume back at 80%
 	// at every start (a viewer, 1.3.2).
 	mygo.App.OnQuit(func() {
-		if !a.quitting {
-			a.quitting = true
-			keep()
-		}
+		a.cleanupOnQuit()
 	})
 	// Windows leaves an icon in the notification area after its app until
 	// the pointer passes over it.
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		a.closeTrayPopup()
 		if a.tray != nil {
-			a.tray.Destroy()
+			t := a.tray
+			a.tray = nil
+			t.Destroy()
 		}
 	})
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnActivate(func(bool) { a.showMain() })
 	return mygo.App.Run()
+}
+
+// cleanupOnQuit releases native hooks, timers, floating windows, helper
+// processes and pending state once across OnBeforeQuit and OnQuit (session end).
+func (a *app) cleanupOnQuit() {
+	a.quitting = true
+	if a.cleanedUp {
+		return
+	}
+	a.cleanedUp = true
+
+	// Out of full screen before the window's state is kept, or the next run
+	// opens in it.
+	a.setNpFull(false)
+	a.stopAutomation()
+	a.releaseGlobalKeys()
+	a.unwatchAltTab()
+	a.stopProgress()
+	a.stopMemRelease()
+	a.stopSleep()
+	if a.volumeSave != nil {
+		a.volumeSave.Stop()
+		a.volumeSave = nil
+	}
+	if a.lib.changed != nil {
+		a.lib.changed.Stop()
+		a.lib.changed = nil
+	}
+	if a.art != nil && a.art.disk != nil {
+		a.art.disk.stop()
+	}
+	a.endMiniResize()
+	a.stopDeskWatch()
+	a.closeDeskMore()
+	a.closeMiniMore()
+	a.closeTrayPopup()
+	a.dropFloat(&a.morph.win)
+	a.dropFloat(&a.deskFly.win)
+	a.dropFloat(&a.deskWin)
+	a.dropFloat(&a.miniWin)
+	if a.notch != nil {
+		if a.notch.unwatch != nil {
+			a.notch.unwatch()
+			a.notch.unwatch, a.notch.watched = nil, false
+		}
+		a.dropFloat(&a.notch.win)
+	}
+	a.stopLibraryWatch()
+	a.stopAutomix()
+	if write := a.transcriptWrite(); write != nil {
+		write()
+	}
+	a.stopCaptions()
+	a.sources.packs.stop()
+	a.sources.lx.stop()
+	a.shutdownOffline()
+	a.flushCloudProgressOnQuit(500 * time.Millisecond)
+	a.stopManagedBridge()
+	a.flushLibrary()
+	if srv := a.privateCloud.server; srv != nil {
+		srv.Close()
+		a.privateCloud.server = nil
+	}
+	a.settings.Volume = a.volume
+	a.settings.save()
+	a.flushSession()
+	if a.pl != nil && a.pl.Playing() {
+		a.pl.TogglePlay()
+	}
+	if a.tray != nil {
+		t := a.tray
+		a.tray = nil
+		t.Destroy()
+	}
 }

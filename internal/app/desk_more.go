@@ -41,6 +41,7 @@ type deskMore struct {
 	opacityDrag bool
 	names       []string
 	at          mygo.Point // where placeDeskMore put it
+	placing     bool       // guards OnMove -> SetPosition re-entrancy under fractional DPI
 	list        ui.ScrollState
 	// query is the font search; seen what the list was scrolled for.
 	query, seen string
@@ -172,7 +173,7 @@ func (a *app) openDeskMore() {
 		}
 	})
 	m := &a.desk.more
-	m.opened, m.frames, m.fonts, m.query = time.Now(), 0, false, ""
+	m.opened, m.frames, m.fonts, m.query, m.placing = time.Now(), 0, false, "", false
 	c, _ := deskColorOf(a.settings.DeskColor)
 	if strings.HasPrefix(a.settings.DeskColor, "#") {
 		m.h, m.sat, m.val = toHSV(c)
@@ -182,12 +183,13 @@ func (a *app) openDeskMore() {
 	a.desk.moreWin = win
 	// A flyout goes back by its anchor, the tray's icon, as windows of the
 	// app move or change size (the lyrics' own, as a line is added): put
-	// back beside the lyrics then.
+	// back beside the lyrics then, ignoring ±2 DIP fractional-DPI jitter.
 	win.OnMove(func() {
-		if a.desk.moreWin == win {
-			if b := win.Bounds(); (mygo.Point{X: b.X, Y: b.Y}) != a.desk.more.at {
-				a.post(a.placeDeskMore)
-			}
+		if a.desk.moreWin != win || a.desk.more.placing {
+			return
+		}
+		if b := win.Bounds(); !nearPoint(mygo.Point{X: b.X, Y: b.Y}, a.desk.more.at, 2) {
+			a.post(a.placeDeskMore)
 		}
 	})
 	win.Show()
@@ -200,7 +202,7 @@ func (a *app) openDeskMore() {
 // it is on their screen whole, else where most of it is.
 func (a *app) placeDeskMore() {
 	win := a.desk.moreWin
-	if win == nil || a.deskWin == nil {
+	if win == nil || a.deskWin == nil || a.desk.more.placing {
 		return
 	}
 	b := a.deskWin.Bounds()
@@ -233,20 +235,34 @@ func (a *app) placeDeskMore() {
 			best, bestIn = s, in
 		}
 	}
-	a.desk.more.at = mygo.Point{X: clampX(best.x), Y: clampY(best.y)}
-	win.SetPosition(a.desk.more.at.X, a.desk.more.at.Y)
+	target := mygo.Point{X: clampX(best.x), Y: clampY(best.y)}
+	a.desk.more.at = target
+	cur := win.Bounds()
+	if !nearPoint(mygo.Point{X: cur.X, Y: cur.Y}, target, 2) {
+		a.desk.more.placing = true
+		defer func() { a.desk.more.placing = false }()
+		win.SetPosition(target.X, target.Y)
+	}
 }
 
 // closeDeskMore closes the more panel, if open.
 func (a *app) closeDeskMore() {
+	save := false
+	if a.desk.more.dragging {
+		a.desk.more.dragging = false
+		save = true
+	}
+	if a.desk.more.opacityDrag {
+		a.desk.more.opacityDrag = false
+		save = true
+	}
+	if save {
+		a.changed()
+	}
 	if a.desk.moreWin == nil {
 		return
 	}
 	a.desk.moreShut = time.Now()
-	if a.desk.more.dragging {
-		a.desk.more.dragging = false
-		a.changed()
-	}
 	a.dropFloat(&a.desk.moreWin)
 	if a.deskWin != nil {
 		a.deskWin.Invalidate()
@@ -271,7 +287,6 @@ func (a *app) deskMoreView(c *ui.Context) {
 	a.floatTheme(c)
 	s, m := &a.settings, &a.desk.more
 	lamp := a.deskLookOf("glass").sung
-	fade := ui.Animation{Duration: 140 * time.Millisecond}
 	lines, _ := a.shownLyrics()
 	hasTrans, hasRoman := false, false
 	for _, l := range lines {
@@ -350,7 +365,6 @@ func (a *app) deskMoreView(c *ui.Context) {
 				a.deskGroup(c, "样式", func(func()) { a.deskStylePicks(c, lamp) })
 				a.deskGroup(c, "配色", func(func()) { a.deskSwatches(c, lamp) })
 				a.deskGroup(c, "字体", func(func()) { a.deskFontSelect(c, lamp) })
-				_ = fade
 			})
 		})
 	})
@@ -359,7 +373,6 @@ func (a *app) deskMoreView(c *ui.Context) {
 // deskMoreHead is the panel's head: what it is, over what it does, and a
 // button that closes it.
 func (a *app) deskMoreHead(c *ui.Context, lamp ui.Color) {
-	fade := ui.Animation{Duration: 140 * time.Millisecond}
 	ui.Row(c.Key("head")).Padding(16, 14, 10, 16).Gap(11).AlignItems(ui.Center).Children(func() {
 		ui.Box(c.Key("tile")).Size(34, 34).Radius(8).Center().Background(lamp.Alpha(0.18)).
 			Border(1, lamp.Alpha(0.3)).TextColor(lamp).Children(func() {
@@ -374,7 +387,7 @@ func (a *app) deskMoreHead(c *ui.Context, lamp ui.Color) {
 		if b.Hovered() {
 			bg, fg = white.Alpha(0.14), white
 		}
-		b.Background(b.AnimateColor("bg", bg, fade)).TextColor(b.AnimateColor("fg", fg, fade)).Children(func() {
+		b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(b.AnimateColor("fg", fg, motionHover)).Children(func() {
 			ui.Icon(c, iconX).Size(11, 11)
 		})
 		if b.Clicked() {
@@ -401,13 +414,12 @@ func (a *app) deskGroup(c *ui.Context, heading string, body func(rule func())) {
 
 // deskToggle is a row of a group that turns a setting on or off.
 func (a *app) deskToggle(c *ui.Context, key, label, note string, on *bool, fit bool, lamp ui.Color) {
-	fade := ui.Animation{Duration: 140 * time.Millisecond}
 	b := actionBase(c.Key(key)).Padding(9, 10).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(label)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = white.Alpha(0.05)
 	}
-	b.Background(b.AnimateColor("bg", bg, fade)).Children(func() {
+	b.Background(b.AnimateColor("bg", bg, motionHover)).Children(func() {
 		ui.Column(c.Key("words")).Grow(1).Shrink(1).MinWidth(0).Gap(3).PassThrough().Children(func() {
 			ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(white.Alpha(0.94))
 			if note != "" {

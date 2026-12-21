@@ -444,7 +444,7 @@ func (a *app) materialGroup(k *settingsKit) {
 				s.MenuLiquid, s.DialogLiquid = nil, nil
 				a.leavePowerSaver()
 				if a.chosenAccent() != "" {
-					a.toast = "已改用柔和磨砂背景，所选主题色将不再显示"
+					a.say("appearance", "已改用柔和磨砂背景，所选主题色将不再显示")
 				}
 			}
 			a.changed()
@@ -482,7 +482,7 @@ func (a *app) materialGroup(k *settingsKit) {
 				return func() {
 					a.leavePowerSaver()
 					if *on && a.chosenAccent() != "" {
-						a.toast = "已改用封面色背景，所选主题色将不再显示"
+						a.say("appearance", "已改用封面色背景，所选主题色将不再显示")
 					}
 				}
 			}
@@ -508,7 +508,7 @@ func (a *app) materialGroup(k *settingsKit) {
 				s.GlobalGlass, s.SidebarGlass, s.MainGlass, s.LiquidGlass, s.GlassPanels = false, true, true, true, true
 				s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
 				s.BarFrost = false
-				a.toast = "已关闭全局液态玻璃"
+				a.say("appearance", "已关闭全局液态玻璃")
 			}
 			glassKind := func(key, label string, scene glassScene, glazed bool, pick func(i int)) {
 				i := 0
@@ -583,15 +583,18 @@ func (a *app) materialGroup(k *settingsKit) {
 				})
 			}
 			k.sub("玻璃透明度", "浅色和深色模式各自记住", refractive, func() {
-				clear := &s.GlassClear
 				if a.pal.dark {
-					if s.GlassClearDark == nil {
-						v := s.GlassClear
+					val := s.GlassClear
+					if s.GlassClearDark != nil {
+						val = *s.GlassClearDark
+					}
+					if a.settingSlider(c.Key("玻璃透明度"), "玻璃透明度", &val, true, k.ink) {
+						v := val
 						s.GlassClearDark = &v
 					}
-					clear = s.GlassClearDark
+					return
 				}
-				a.settingSlider(c.Key("玻璃透明度"), "玻璃透明度", clear, true, k.ink)
+				a.settingSlider(c.Key("玻璃透明度"), "玻璃透明度", &s.GlassClear, true, k.ink)
 			})
 			k.sub("折射强度", "", refractive, func() {
 				a.settingSlider(c.Key("折射强度"), "折射强度", &s.GlassBend, true, k.ink)
@@ -644,7 +647,8 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 		})
 	})
 	k.group("文字", func() {
-		k.row("界面缩放", "也可以按 Ctrl 加 + 或 - 调整，Ctrl 加 0 恢复", func() {
+		mod := cmdKeyName()
+		k.row("界面缩放", "也可以按 "+mod+" 加 + 或 - 调整，"+mod+" 加 0 恢复", func() {
 			labels, values := scaleChoices(80, 200)
 			k.choose("ui-zoom", "界面缩放", scaleLabel(s.UIZoom), labels, func(i int) {
 				s.UIZoom = values[i]
@@ -749,7 +753,7 @@ func previewDrops(drift float32) []float32 {
 func (a *app) nowPlayingPreview(c *ui.Context, pinned bool) {
 	s := &a.settings
 	pv := &a.settingsView.preview
-	still := c.Preferences().ReduceMotion
+	still := a.motion == motionOff
 	cover := a.thumbTint()
 	style := s.FogStyle
 	scene := backdropSceneOf(style)
@@ -910,8 +914,16 @@ func (a *app) latentSettings(k *settingsKit, on bool) {
 func (a *app) latentRows(k *settingsKit, t *latentTune, shown bool) {
 	c, s := k.context(), &a.settings
 	before := *t
+	saved := false
+	attach := func() {
+		if !s.LatentTuned || s.Latent != t {
+			s.Latent = t
+			s.LatentTuned = true
+		}
+		saved = true
+	}
 	defer func() {
-		if before != *t && (!s.LatentTuned || s.Latent != t) {
+		if before != *t && !saved && (!s.LatentTuned || s.Latent != t) {
 			s.Latent = t
 			s.LatentTuned = true
 			a.changed()
@@ -925,6 +937,7 @@ func (a *app) latentRows(k *settingsKit, t *latentTune, shown bool) {
 	}
 	k.sub("图层", "叠加是像素光带以柔光叠在流动的网格上；也可以只看其中一层", shown, func() {
 		if k.pick("latent-layers", "图层", &t.Layers, "叠加", "只像素", "只网格") {
+			attach()
 			a.changed()
 		}
 	})
@@ -932,11 +945,14 @@ func (a *app) latentRows(k *settingsKit, t *latentTune, shown bool) {
 	slider("px", "像素大小", "每个像素方格的大小", &t.Px, grain)
 	slider("opacity", "像素浓度", "像素光带有多浓", &t.Opacity, grain)
 	k.sub("像素随低音变小", "Folia 的做法：低音越重像素越小，鼓点时整片像素会跟着跳动", shown, func() {
-		k.toggle("latent-bass-px", "像素随低音变小", &t.BassPx, !grain, nil)
+		k.toggle("latent-bass-px", "像素随低音变小", &t.BassPx, !grain, attach)
 	})
 	k.sub("对齐整像素", "像素方格对齐屏幕的像素，缩放 125%、150% 时不出现一宽一窄的条纹", shown, func() {
 		snap := !t.Loose
-		k.toggle("latent-snap", "对齐整像素", &snap, !grain, func() { t.Loose = !snap })
+		k.toggle("latent-snap", "对齐整像素", &snap, !grain, func() {
+			t.Loose = !snap
+			attach()
+		})
 	})
 	slider("grain-speed", "光带流速", "安静时像素光带流动的速度", &t.GrainSpeed, grain)
 	slider("grain-beat", "光带随乐加速", "鼓点时像素光带最快流多快", &t.GrainBeat, grain)
@@ -947,6 +963,7 @@ func (a *app) latentRows(k *settingsKit, t *latentTune, shown bool) {
 	k.sub("恢复默认", "隐现的参数都回到默认值", shown, func() {
 		if k.button("latent-reset", "恢复", nil, *t == defaultLatentTune(), false).Clicked() {
 			*t = defaultLatentTune()
+			attach()
 			a.changed()
 		}
 	})

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"image"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -133,12 +132,6 @@ func (a *app) toggleTrayPopup() {
 	}
 	a.trayPopupGlass, a.trayBackdrop = trayGlass(a), nil
 	a.trayPopupEnter, a.trayPopupOrigin = true, ui.Point{}
-	var crop func(uintptr) image.Image
-	if a.trayPopupGlass {
-		// What the menu is about to cover, for its glass to blur as the
-		// app's glass blurs the page: a desktop window has no page under it.
-		crop = trayCaptureBehind()
-	}
 	var w trayPopupWindow
 	w = newTrayPopupWindow(opts, func(e *mygo.CloseEvent) {
 		if !a.quitting {
@@ -168,13 +161,16 @@ func (a *app) toggleTrayPopup() {
 			}
 		}
 	}
-	w.Show()
-	if crop != nil {
-		if img := crop(hwnd); img != nil {
-			a.trayBackdrop = ui.NewBitmap(img)
-			w.Invalidate()
+	if a.trayPopupGlass {
+		// Capture only the positioned popup rect before Show(), while the
+		// flyout is still hidden and the desktop behind it is unobstructed.
+		if crop := trayCaptureBehind(); crop != nil {
+			if img := crop(hwnd); img != nil {
+				a.trayBackdrop = ui.NewBitmap(img)
+			}
 		}
 	}
+	w.Show()
 	done := make(chan struct{})
 	a.trayPopupDone = done
 	watchTrayPopup(hwnd, host, done, func() {

@@ -250,9 +250,9 @@ func (a *app) pageImageRows(k *settingsKit) {
 			bg = k.ink.hover
 		}
 		ui.Row(c.Key("page-gallery-value")).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, value).FontSize(13).TextColor(k.ink.muted).SingleLine().MaxWidth(180)
+			ui.Text(c, value).FontSize(13).TextColor(k.ink.muted).SingleLine().MaxWidth(180).Tooltip(value)
 			chevron := ui.Box(c.Key("page-gallery-chevron")).Size(30, 30).Radius(999).Center().Shrink(0)
-			chevron.Background(chevron.AnimateColor("bg", bg, motionHover))
+			chevron.Background(a.animColor(chevron, "bg", bg))
 			chevron.Children(func() {
 				ui.Icon(c, iconForward).Size(13, 13).TextColor(k.ink.muted)
 			})
@@ -307,7 +307,7 @@ func (a *app) pageGalleryPane(c *ui.Context, from ui.Rect) {
 	}
 	full := ui.Rect{X: (ww - w) / 2, Y: max(24, (wh-h)/2), W: w}
 	ui.Overlay(c, func() {
-		spec := growSpec{key: "page-gallery", k: k, open: g.open, from: from, fromRadius: 14, full: full, guess: h, radius: 26, easeH: true}
+		spec := growSpec{key: "page-gallery", k: k, open: g.open, from: from, fromRadius: 14, full: full, guess: h, radius: 26, easeH: true, plain: true}
 		shape, _ := a.growPane(c, spec, func(panel ui.Element) {
 			// Solid, not glass: it opens over the settings, a pane of their
 			// own, and a light glass over another let their rows read
@@ -315,12 +315,17 @@ func (a *app) pageGalleryPane(c *ui.Context, from ui.Rect) {
 			panel.Radius(26).Background(a.pal.bg).Padding(14, 16, 18, 16).Gap(12).TextColor(ink.text).Label("自定义背景")
 			panel.Children(func() {
 				ui.Row(c).Height(32).AlignItems(ui.Center).PaddingX(4).Children(func() {
-					ui.Text(c, "自定义背景").FontSize(17).FontWeight(700).LetterSpacing(-0.2).Grow(1)
+					ui.Text(c, "自定义背景").FontSize(19).FontWeight(700).LetterSpacing(-0.2).Grow(1)
 					// The picture last deleted can be put back for a while.
 					undo := ui.Box(c.Key("page-undo-room"))
-					offered := undo.AnimateTo("in", b2f(g.undo != nil), motionFast)
+					offered := b2f(g.undo != nil)
+					if a.motion != motionOff {
+						offered = undo.AnimateTo("in", offered, motionFast)
+					}
 					if g.undo != nil {
-						c.After(time.Until(g.undo.at.Add(pageUndoFor)))
+						if left := g.undo.at.Add(pageUndoFor).Sub(c.Now()); left > 0 {
+							c.After(left)
+						}
 					}
 					if offered > 0.01 {
 						undo.Opacity(offered).Margin(0, 4, 0, 0).Children(func() {
@@ -411,16 +416,24 @@ func (a *app) pageCard(c *ui.Context, it pageImageItem, ink paneInk, shift func(
 		col.Translate(dx, dy)
 	}
 	col.Children(func() {
-		card := actionBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).FocusRing(false).
+		card := actionBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).
 			Role(ui.RoleRadio).Checked(chosen).Label("背景：" + label)
-		hot := card.Hovered() && !leaving
-		lift := card.AnimateTo("lift", b2f(hot && !card.Pressed()), motionFast)
-		press := ui.Pose{}
-		if card.Pressed() && !leaving {
-			press.Scale = 0.97
+		hot := (card.Hovered() || card.FocusVisible()) && !leaving
+		lift := b2f(hot && !card.Pressed())
+		if a.motion != motionOff {
+			lift = card.AnimateTo("lift", lift, motionFast)
 		}
-		card.AnimatePose(press, ui.Snappy)
-		ring := card.AnimateTo("ring", b2f(chosen), motionFast)
+		if a.motion == motionFull {
+			press := ui.Pose{}
+			if card.Pressed() && !leaving {
+				press.Scale = 0.97
+			}
+			card.AnimatePose(press, ui.Snappy)
+		}
+		ring := b2f(chosen)
+		if a.motion != motionOff {
+			ring = card.AnimateTo("ring", ring, motionFast)
+		}
 		if leaving {
 			a.pageLeaveCard(card, look)
 		}
@@ -472,7 +485,7 @@ func (a *app) pageCard(c *ui.Context, it pageImageItem, ink paneInk, shift func(
 		if chosen {
 			weight = 600
 		}
-		name := ui.Text(c, label).FontSize(12.5).FontWeight(weight).TextColor(ink.text.Alpha(0.86)).SingleLine().MaxWidth(pageCardW).TextAlign(ui.Center).Width(pageCardW)
+		name := ui.Text(c, label).FontSize(12.5).FontWeight(weight).TextColor(ink.text.Alpha(0.86)).SingleLine().MaxWidth(pageCardW).TextAlign(ui.Center).Width(pageCardW).Tooltip(label)
 		if leaving {
 			name.Opacity(1 - look.name)
 			// Its sparks, over it, not burnt with it.
@@ -486,23 +499,26 @@ func (a *app) pageCard(c *ui.Context, it pageImageItem, ink paneInk, shift func(
 // says 删除 in red, and a second click in pageDeleteFor deletes it.
 func (a *app) pageDeleteButton(c *ui.Context, it pageImageItem) {
 	g := &a.pageGallery
-	asking := g.deleting == it.Path && time.Since(g.deleteAt) < pageDeleteFor
+	now := c.Now()
+	asking := g.deleting == it.Path && now.Sub(g.deleteAt) < pageDeleteFor
 	if g.deleting == it.Path && !asking {
 		g.deleting = ""
 	}
-	b := actionBase(c.Key("delete")).Absolute().Left(8).Top(8).Height(24).Radius(999).Center().FocusRing(false)
+	b := actionBase(c.Key("delete")).Absolute().Left(8).Top(8).Height(24).Radius(999).Center()
 	fill := ui.RGBA(20, 20, 24, 0.62)
 	if asking {
 		fill = dangerColor
 		b.PaddingX(10).Label("确认删除 " + it.Label)
-		c.After(time.Until(g.deleteAt.Add(pageDeleteFor)))
+		if left := g.deleteAt.Add(pageDeleteFor).Sub(now); left > 0 {
+			c.After(left)
+		}
 	} else {
 		b.Width(24).Label("删除 " + it.Label)
 	}
-	if b.Hovered() && !asking {
+	if (b.Hovered() || b.FocusVisible()) && !asking {
 		fill = ui.RGBA(20, 20, 24, 0.8)
 	}
-	b.Background(b.AnimateColor("bg", fill, motionHover)).Children(func() {
+	b.Background(a.animColor(b, "bg", fill)).Children(func() {
 		if asking {
 			ui.Text(c, "删除").FontSize(12).FontWeight(600).TextColor(white)
 		} else {
@@ -512,10 +528,10 @@ func (a *app) pageDeleteButton(c *ui.Context, it pageImageItem) {
 	if b.Clicked() {
 		if asking {
 			g.deleting = ""
-			a.startPageDelete(it, b.LayoutBounds().W, c.Now())
+			a.startPageDelete(it, b.LayoutBounds().W, now)
 			return
 		}
-		g.deleting, g.deleteAt = it.Path, time.Now()
+		g.deleting, g.deleteAt = it.Path, now
 	}
 }
 
@@ -526,18 +542,20 @@ func (a *app) pageAddCard(c *ui.Context, ink paneInk, shift func() (float32, flo
 		col.Translate(dx, dy)
 	}
 	col.Children(func() {
-		card := actionBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).FocusRing(false).Center().Label("添加图片")
+		card := actionBase(c.Key("card")).Size(pageCardW, pageCardH).Radius(14).Center().Label("添加图片")
 		fill := ink.hover.Alpha(0)
-		if card.Hovered() {
+		if card.Hovered() || card.FocusVisible() {
 			fill = ink.hover
 		}
-		press := ui.Pose{}
-		if card.Pressed() {
-			press.Scale = 0.97
+		if a.motion == motionFull {
+			press := ui.Pose{}
+			if card.Pressed() {
+				press.Scale = 0.97
+			}
+			card.AnimatePose(press, ui.Snappy)
 		}
-		card.AnimatePose(press, ui.Snappy)
 		line := ink.faint
-		card.Background(card.AnimateColor("bg", fill, motionHover)).Draw(func(p *ui.Painter, r ui.Rect) {
+		card.Background(a.animColor(card, "bg", fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Stroke(r, line, 14, 1)
 		}).Children(func() {
 			ui.Icon(c, iconPlus).Size(20, 20).TextColor(ink.muted)

@@ -108,6 +108,7 @@ type anView struct {
 	key                string
 	keySure            float32
 	of                 int64
+	trackSince         time.Time
 	// paused is 0 playing to 1 paused, eased: paused, all holds as it was,
 	// greyed.
 	paused float32
@@ -220,6 +221,7 @@ func (v *anView) step(now time.Time, pl *player.Player) {
 	if cur := pl.Current(); cur != nil && cur.ID != v.of {
 		// Another song: what was of the last one goes.
 		v.of = cur.ID
+		v.trackSince = now
 		v.peakSong, v.clips, v.key, v.keySure, v.songOK = 0, 0, "", 0, false
 		v.readAt = time.Time{}
 	}
@@ -1198,13 +1200,31 @@ func (a *app) anLyrics(c *ui.Context, s float32) {
 	a.lyricLines(c, "an-lyric", main, next, 36*s, 4*s, 8*s, true)
 }
 
+// anLoudRunning reports whether a background track-loudness measurement can
+// still deliver a result for the current track.
+func (a *app) anLoudRunning() bool {
+	if a.pl == nil || a.pl.Current() == nil {
+		return false
+	}
+	if !(a.settings.Normalize || a.settings.StageStyle == "scene") {
+		return false
+	}
+	if _, _, ok := a.pl.TrackLoudness(); ok {
+		return false
+	}
+	if a.pl.Playing() || a.pl.Loading() {
+		return true
+	}
+	return a.pl.Ready() && !a.an.trackSince.IsZero() && time.Since(a.an.trackSince) < 15*time.Second
+}
+
 // anSourceChips are what is known of where tr plays from, a chip each, and
 // whether more is to come (the stream loading, the loudness measured).
 func (a *app) anSourceChips() (chips []string, more bool) {
 	pl := a.pl
 	st := pl.Stream()
 	if st == nil {
-		return nil, true
+		return nil, pl.Playing() || pl.Loading()
 	}
 	kind := strings.ToUpper(st.Type)
 	if kind == "" && st.Path != "" {
@@ -1232,7 +1252,7 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 		}
 		chips = append(chips, hz)
 	default:
-		more = true
+		more = pl.Playing() || pl.Loading()
 	}
 	if d := pl.Duration().Seconds(); st.Size > 0 && d > 1 {
 		chips = append(chips, fmt.Sprintf("%d kbps", int(float64(st.Size)*8/d/1000+0.5)))
@@ -1243,7 +1263,7 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 			t += fmt.Sprintf(" · 均衡 %+.1f dB", gain)
 		}
 		chips = append(chips, t)
-	} else {
+	} else if a.anLoudRunning() {
 		more = true
 	}
 	return chips, more
@@ -1253,8 +1273,8 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 // r, at scale s, as many as fit.
 func (a *app) anSource(p *ui.Painter, r ui.Rect, s float32) {
 	chips, more := a.anSourceChips()
-	if more {
-		// Asked again until all is known.
+	if more && (a.pl.Playing() || a.pl.Loading() || a.anLoudRunning()) {
+		// Asked again while playback/loading or background loudness is still running.
 		p.After(time.Second)
 	}
 	gap := 6 * s

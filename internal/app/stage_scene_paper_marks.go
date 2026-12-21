@@ -21,9 +21,10 @@ import (
 // little out of register.
 
 type (
-	sceneFibresKey struct{}
-	sceneSpecksKey struct{}
-	sceneScreenKey struct{ w, h int }
+	sceneFibresKey  struct{}
+	sceneSpecksKey  struct{}
+	sceneScreensKey struct{}
+	sceneScreenKey  struct{ w, h int }
 )
 
 var (
@@ -34,7 +35,7 @@ var (
 
 // fibres are the paper's own fibres, a tile of them.
 func (g *sceneG) fibres() *ui.Bitmap {
-	return sceneCached(g, sceneFibresKey{}, func() *ui.Bitmap {
+	return sceneCachedShared(g, sceneFibresKey{}, func() *ui.Bitmap {
 		const n = 384
 		img := image.NewNRGBA(image.Rect(0, 0, n, n))
 		r := rand.New(rand.NewPCG(7, 21))
@@ -58,7 +59,7 @@ func (g *sceneG) fibres() *ui.Bitmap {
 // specks are a copier's dust and the streak its drum leaves, a tile of
 // them.
 func (g *sceneG) specks() *ui.Bitmap {
-	return sceneCached(g, sceneSpecksKey{}, func() *ui.Bitmap {
+	return sceneCachedShared(g, sceneSpecksKey{}, func() *ui.Bitmap {
 		const n = 256
 		img := image.NewNRGBA(image.Rect(0, 0, n, n))
 		r := rand.New(rand.NewPCG(9, 3))
@@ -390,9 +391,13 @@ func (g *sceneG) ransom(it *sceneItem, x, y, rot, k float64, c ui.Color) {
 			sd := float64(it.wi)*17 + float64(i)
 			cx := lx + l.w/2
 			w, h := l.w+l.size*0.2, l.size*1.04
+			if w <= 0 || h <= 0 {
+				lx += l.w + it.size*k*0.08
+				continue
+			}
 			// A scrap of one shape, stretched to the letter: its torn edge
 			// is made once for the few shapes there are.
-			ar := math.Round(h/w*4) / 4
+			ar := max(0.25, math.Round(h/w*4)/4)
 			p := g.torn(100, 100*ar, math.Floor(sd))
 			g.in(sim{x: cx, y: (rnd(sd, 403) - 0.5) * l.size * 0.12, r: (rnd(sd, 404) - 0.5) * 0.3, s: 1}, func() {
 				g.p.Transform(ui.Scaling(f32(w/100), f32(h/100/ar)), 0, 0, func() {
@@ -411,7 +416,9 @@ func (g *sceneG) ransom(it *sceneItem, x, y, rot, k float64, c ui.Color) {
 func (g *sceneG) halftone(x, y, w, h, rot, q float64) {
 	b, _ := g.view()
 	key := sceneScreenKey{int(w/8) * 8, int(h/8) * 8}
-	screen := sceneCached(g, key, func() *ui.Bitmap {
+	screens := sceneCachedShared(g, sceneScreensKey{}, func() map[sceneScreenKey]*ui.Bitmap { return map[sceneScreenKey]*ui.Bitmap{} })
+	screen := screens[key]
+	if screen == nil {
 		iw, ih := max(key.w, 8), max(key.h, 8)
 		img := image.NewNRGBA(image.Rect(0, 0, iw, ih))
 		const pitch = 5.0
@@ -424,8 +431,12 @@ func (g *sceneG) halftone(x, y, w, h, rot, q float64) {
 				img.SetNRGBA(px, py, color.NRGBA{233, 228, 216, uint8(a * 255)})
 			}
 		}
-		return ui.NewBitmap(img)
-	})
+		if len(screens) >= 16 {
+			clear(screens)
+		}
+		screen = ui.NewBitmap(img)
+		screens[key] = screen
+	}
 	g.in(sim{x: x, y: y, r: rot, s: mix(1.12, 1, q)}, func() {
 		pw, ph := float64(key.w), float64(key.h)
 		g.rect(-pw/2-8+4, -ph/2-8+6, pw+16, ph+16+ph*0.2, black.Alpha(0.2))

@@ -73,8 +73,9 @@ type miniResize struct {
 	from           mygo.Rectangle
 	pointer        mygo.Point
 	shownW, shownH int
-	gen            int  // which resize, for what the goroutine posts
-	tracked        bool // the goroutine follows it
+	gen            int           // which resize, for what the goroutine posts
+	tracked        bool          // the goroutine follows it
+	stop           chan struct{} // closed to stop the active tracker immediately
 }
 
 // miniGrips are the mini window's edges and corners, which resize it.
@@ -142,29 +143,43 @@ func (a *app) miniGrips(c *ui.Context) {
 }
 
 func (a *app) startMiniResize(key string, left, top, horiz, vert bool) {
+	if a.miniWin == nil {
+		return
+	}
 	r := &a.more.miniResize
+	if r.stop != nil {
+		close(r.stop)
+	}
 	gen := r.gen + 1
 	*r = miniResize{key: key, left: left, top: top, horiz: horiz, vert: vert, gen: gen,
 		from: a.miniWin.Bounds(), pointer: mygo.Screen.CursorScreenPoint()}
 	if _, known := primaryButtonDown(); !known {
 		return
 	}
+	stop := make(chan struct{})
 	r.tracked = true
+	r.stop = stop
 	go func() {
-		tick := time.NewTicker(8 * time.Millisecond)
+		tick := time.NewTicker(16 * time.Millisecond)
 		defer tick.Stop()
 		var last mygo.Point
-		for range tick.C {
-			down, _ := primaryButtonDown()
-			p := mygo.Screen.CursorScreenPoint()
-			if down && p == last {
-				continue
+		hasLast := false
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
 			}
-			last = p
-			a.post(func() {
-				if r.gen != gen || r.key == "" {
+			down, _ := primaryButtonDown()
+			mygo.RunOnMain(func() {
+				if r.gen != gen || r.key == "" || a.miniWin == nil || a.quitting {
 					return
 				}
+				p := mygo.Screen.CursorScreenPoint()
+				if down && hasLast && p == last {
+					return
+				}
+				last, hasLast = p, true
 				a.miniResizeTo(p)
 				if !down {
 					a.endMiniResize()
@@ -212,16 +227,22 @@ func (a *app) miniResizeTo(p mygo.Point) {
 // endMiniResize keeps the size let go at for the next time.
 func (a *app) endMiniResize() {
 	r := &a.more.miniResize
+	if r.stop != nil {
+		close(r.stop)
+	}
 	if r.shownW > 0 {
 		a.settings.MiniW, a.settings.MiniH = r.shownW, r.shownH
 		a.settings.save()
 	}
-	*r = miniResize{gen: r.gen}
+	*r = miniResize{gen: r.gen + 1}
 }
 
 // miniBoundsFor is the mini window at size w by h, keeping the edges that
 // do not move where they are.
 func (a *app) miniBoundsFor(w, h int, left, top bool) mygo.Rectangle {
+	if a.miniWin == nil {
+		return mygo.Rectangle{}
+	}
 	b := a.miniWin.Bounds()
 	nb := mygo.Rectangle{X: b.X, Y: b.Y, Width: w, Height: h}
 	if left {
@@ -245,6 +266,8 @@ func (a *app) setMiniBounds(b mygo.Rectangle) {
 // with how far it has played and how loud along with what controls it.
 func (a *app) miniView(c *ui.Context) {
 	a.floatTheme(c)
+	a.motion = a.motionLevel(c)
+	setMotionContext(c, a.motion)
 	a.followCover()
 	pl := a.pl
 	tr := pl.Current()
@@ -286,8 +309,21 @@ func (a *app) miniView(c *ui.Context) {
 			a.miniGrips(c)
 		}
 	})
-	// ← and → go back and on there too.
-	a.seekKeys(c)
+	// Independent keyboard shortcuts for the mini window: Space toggles play,
+	// Esc closes its panel or returns to the main window, and ←/→ seek.
+	root.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
+	c.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
+	c.OnShortcut(0, ui.KeyEscape, func() {
+		if a.more.miniMore.win != nil {
+			a.toggleMiniMore()
+			return
+		}
+		a.closeMini()
+	})
+	if a.pl.Current() != nil {
+		c.OnShortcut(0, ui.KeyLeft, func() { a.seekBy(-seekStep) })
+		c.OnShortcut(0, ui.KeyRight, func() { a.seekBy(seekStep) })
+	}
 	switch {
 	case layout >= miniCard && pl.Playing():
 		c.After(200 * time.Millisecond) // the line sung
@@ -393,7 +429,7 @@ func (a *app) miniBack(c *ui.Context, over, lock, gear bool) {
 // and the lyrics on the desktop.
 func (a *app) miniControls(c *ui.Context, tr *model.Track, scale float32, extras bool) {
 	pl := a.pl
-	bw, bh := 30*scale, 28*scale
+	bw, bh := 30*scale, 30*scale
 	if iconButton(c.Key("prev"), iconPrev, 14*scale, white, "上一首").Size(bw, bh).Clicked() {
 		pl.Prev()
 	}
@@ -406,8 +442,8 @@ func (a *app) miniControls(c *ui.Context, tr *model.Track, scale float32, extras
 	if !extras {
 		return
 	}
-	if tr != nil && tr.LocalPath == "" {
-		a.heartButton(c.Key("like"), tr, 14*scale, white, ui.Hex("#ff3b43"), iconHeart, iconHeartFill).Size(bw, bh)
+	if !heartless(tr) {
+		a.heartButton(c.Key("like"), tr, 14*scale, white, a.miniAccent(c), iconHeart, iconHeartFill).Size(bw, bh)
 	}
 	desk, tip := white.Alpha(0.45), "打开桌面歌词"
 	if a.settings.DeskLyrics {
@@ -434,7 +470,7 @@ func (a *app) miniScrubber(c *ui.Context) ui.Element {
 // miniStripView is the strip: everything in a row.
 func (a *app) miniStripView(c *ui.Context, tr *model.Track, w, h float32, over bool) {
 	disc := h - 20
-	ui.Row(c.Key("strip")).Fill().Padding(0, 12, 0, 10).Gap(10).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("strip")).Fill().Padding(0, 12, 8, 10).Gap(10).AlignItems(ui.Center).Children(func() {
 		a.miniCover(c, tr, disc, false)
 		a.miniTitle(c, tr, 13.5, true)
 		ui.Row(c).Gap(0).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -442,7 +478,8 @@ func (a *app) miniStripView(c *ui.Context, tr *model.Track, w, h float32, over b
 		})
 		a.miniBack(c, over, w >= 340, w >= 300)
 	})
-	a.miniScrubber(c).Absolute().Left(h / 2).Right(h / 2).Bottom(5)
+	sideInset := max(h/2, float32(miniCorner)+4)
+	a.miniScrubber(c).Absolute().Left(sideInset).Right(sideInset).Bottom(miniGrip + 1)
 }
 
 // miniStandardView is the mini window as it always was.
@@ -463,7 +500,7 @@ func (a *app) miniStandardView(c *ui.Context, tr *model.Track, w float32, over b
 			})
 		})
 	})
-	a.miniScrubber(c).Absolute().Left(18).Right(18).Bottom(5)
+	a.miniScrubber(c).Absolute().Left(18).Right(18).Bottom(miniGrip + 1)
 }
 
 // miniLyric is the line sung, and under it what 原文下方 asks for or the
@@ -515,8 +552,14 @@ func (a *app) lyricLines(c *ui.Context, key, main, next string, size, gap, rise 
 	col := ui.Column(c.Key(key)).Gap(gap).MinWidth(0).AlignItems(ui.Stretch)
 	a.lyricFace(col)
 	col.Children(func() {
-		line := ui.Text(c.Key(main), main).FontSize(size).FontWeight(700).TextColor(white.Alpha(0.95)).
-			Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: rise}, Exit: &ui.Motion{Y: -rise}})
+		line := ui.Text(c.Key(main), main).FontSize(size).FontWeight(700).TextColor(white.Alpha(0.95))
+		if a.motion != motionOff {
+			enter, exit := &ui.Motion{Y: rise}, &ui.Motion{Y: -rise}
+			if a.motion == motionLite {
+				enter, exit = &ui.Motion{}, &ui.Motion{}
+			}
+			line.Transition(ui.ElementTransition{Animation: &motionPane, Enter: enter, Exit: exit})
+		}
 		after := ui.Text(c.Key("next"+next), next).FontSize(size * 0.78).TextColor(white.Alpha(0.5))
 		if center {
 			line.TextAlign(ui.Center).MaxLines(2).LineHeight(1.3)
@@ -586,7 +629,10 @@ func (a *app) miniSquareView(c *ui.Context, tr *model.Track, w, h float32, over 
 	if !idle {
 		dur = 220 * time.Millisecond // back at once for the pointer
 	}
-	k := anim.AnimateTo("k", target, ui.Animation{Duration: dur, Ease: ui.EaseInOut})
+	k := target
+	if a.motion != motionOff {
+		k = anim.AnimateTo("k", target, ui.Animation{Duration: dur, Ease: ui.EaseInOut})
+	}
 
 	if tr != nil {
 		ui.Box(c.Key("square-art")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(26).PassThrough().Children(func() {
@@ -676,9 +722,18 @@ func (a *app) sinkMini() {
 	}
 }
 
-// miniOnInk is the ink of the mini window's buttons for what is on: the
-// lock locked, the panel open.
-var miniOnInk = ui.Hex("#7cc4ff")
+// miniAccent returns the active theme accent lifted for crisp legibility on
+// the mini window's dark surface.
+func (a *app) miniAccent(c *ui.Context) ui.Color {
+	acc := a.pal.accent
+	if acc.A == 0 {
+		acc = paletteFor(c.Theme()).accent
+		if chosen := a.chosenAccent(); chosen != "" {
+			acc = accentFor(ui.Hex(chosen), true)
+		}
+	}
+	return accentFor(acc, true)
+}
 
 // miniLock holds the mini window where it is, at its size, or lets it go
 // (#196): in the place the pin had, which went into the panel. Its
@@ -689,14 +744,16 @@ func (a *app) miniLock(c *ui.Context, over bool) {
 		ink = white.Alpha(0.85)
 	}
 	if a.settings.MiniLocked {
-		ink, tip, icon = miniOnInk, "解除锁定", iconLock
+		ink, tip, icon = a.miniAccent(c), "解除锁定", iconLock
 	}
 	lock := roundButton(c.Key("lock"), 13, ink, tip).Size(26, 26).Shrink(0).Tooltip(tip)
 	lock.Children(func() {
 		// The shackle closes or opens as the icon changes, on a little
 		// spring, the old one fading.
-		ui.Icon(c.Key(icon), icon).Size(13, 13).
-			Transition(ui.ElementTransition{Animation: &motionPress, Enter: &ui.Motion{Scale: 0.7}, Exit: &ui.Motion{Scale: 0.7}})
+		ic := ui.Icon(c.Key(icon), icon).Size(13, 13)
+		if a.motion != motionOff {
+			ic.Transition(ui.ElementTransition{Animation: &motionPress, Enter: &ui.Motion{Scale: 0.7}, Exit: &ui.Motion{Scale: 0.7}})
+		}
 	})
 	if lock.Clicked() {
 		a.settings.MiniLocked = !a.settings.MiniLocked
@@ -711,7 +768,7 @@ func (a *app) miniGear(c *ui.Context, over bool) {
 		ink = white.Alpha(0.85)
 	}
 	if a.more.miniMore.win != nil {
-		ink = miniOnInk
+		ink = a.miniAccent(c)
 	}
 	gear := iconButton(c.Key("gear"), iconSettings, 14, ink, "迷你窗口设置").Size(26, 26).Shrink(0).Tooltip("设置")
 	if gear.Clicked() {

@@ -15,6 +15,7 @@ import (
 // bands blend the layer on the GPU and CPU without drawing a colored veil.
 type scrollEdgeFade struct {
 	depth, top, bottom float32
+	topClear           float32 // height at top kept fully transparent when top == 1
 }
 
 func (scrollEdgeFade) EffectMargin() ui.Point { return ui.Point{} }
@@ -22,27 +23,41 @@ func (scrollEdgeFade) EffectMargin() ui.Point { return ui.Point{} }
 func (f scrollEdgeFade) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap, inset ui.Point) {
 	scale := p.Scale()
 	draw := func(from, to, alpha float32) {
+		if to <= from || alpha <= 0.001 {
+			return
+		}
 		src := ui.Rect{X: inset.X, Y: inset.Y + from*scale, W: box.W * scale, H: (to - from) * scale}
 		dst := ui.Rect{X: box.X, Y: box.Y + from, W: box.W, H: to - from}
 		p.ImageRegion(content, src, dst, ui.ImageOptions{Tint: white.Alpha(alpha)})
 	}
+	clearTop := min(f.topClear, box.H/4)
 	edge := min(f.depth, box.H/4)
 	top, bottom := float32(0), box.H
 	if f.top > 0 {
-		top = edge
+		top = min(clearTop+edge, box.H/2)
 	}
 	if f.bottom > 0 {
-		bottom -= edge
+		bottom = max(top, bottom-edge)
 	}
 	draw(top, bottom, 1)
 	const bands = 24
-	for i := range bands {
-		from, to := edge*float32(i)/bands, edge*float32(i+1)/bands
-		alpha := easeRange((from+to)/2, 0, edge)
-		if f.top > 0 {
-			draw(from, to, lerp(1, alpha, f.top))
+	if f.top > 0 {
+		if clearTop > 0 {
+			draw(0, clearTop, 1-f.top)
 		}
-		if f.bottom > 0 {
+		fadeH := top - clearTop
+		if fadeH > 0 {
+			for i := range bands {
+				from, to := clearTop+fadeH*float32(i)/bands, clearTop+fadeH*float32(i+1)/bands
+				alpha := easeRange((from+to)/2-clearTop, 0, fadeH)
+				draw(from, to, lerp(1, alpha, f.top))
+			}
+		}
+	}
+	if f.bottom > 0 {
+		for i := range bands {
+			from, to := edge*float32(i)/bands, edge*float32(i+1)/bands
+			alpha := easeRange((from+to)/2, 0, edge)
 			draw(box.H-to, box.H-from, lerp(1, alpha, f.bottom))
 		}
 	}
@@ -75,8 +90,8 @@ func paletteFor(t *ui.Theme) palette {
 			bg:        ui.Hex("#141416"),
 			sidebar:   ui.Hex("#1c1c1f"),
 			text:      ui.Hex("#f5f5f7"),
-			muted:     ui.RGBA(235, 235, 245, 0.56),
-			faint:     ui.RGBA(235, 235, 245, 0.59),
+			muted:     ui.RGBA(235, 235, 245, 0.60),
+			faint:     ui.RGBA(235, 235, 245, 0.38),
 			hairline:  ui.RGBA(255, 255, 255, 0.07),
 			hover:     ui.RGBA(255, 255, 255, 0.06),
 			press:     ui.RGBA(255, 255, 255, 0.1),
@@ -90,8 +105,8 @@ func paletteFor(t *ui.Theme) palette {
 		bg:        ui.Hex("#ffffff"),
 		sidebar:   ui.Hex("#f4f4f6"),
 		text:      ui.Hex("#1d1d1f"),
-		muted:     ui.RGBA(60, 60, 67, 0.62),
-		faint:     ui.RGBA(60, 60, 67, 0.68),
+		muted:     ui.RGBA(60, 60, 67, 0.64),
+		faint:     ui.RGBA(60, 60, 67, 0.40),
 		hairline:  ui.RGBA(0, 0, 0, 0.07),
 		hover:     ui.RGBA(0, 0, 0, 0.04),
 		press:     ui.RGBA(0, 0, 0, 0.08),
@@ -102,14 +117,44 @@ func paletteFor(t *ui.Theme) palette {
 	}
 }
 
-// actionBase keeps pointer and press feedback consistent across windows.
-// A short dip leaves the control's layout and hit area in place.
-func actionBase(c *ui.Context) ui.Element {
-	b := ui.ButtonBase(c).Cursor(ui.CursorPointer)
-	if y := b.AnimateTo("press-offset", b2f(b.Pressed()), motionFast); y > 0 {
-		b.Translate(0, y)
+// motionCtxKey stores the active motion level on the window root element so
+// context-only helpers (drawer, roundButton, pillBase, lyricGlide) honor
+// both OS ReduceMotion and the in-app motion preference without globals.
+type motionCtxKey struct{}
+
+func setMotionContext(c *ui.Context, level int) {
+	if c == nil {
+		return
 	}
-	return b
+	if root := c.Root(); root.Valid() {
+		*ui.Local(root, motionCtxKey{}, func() int { return motionFull }) = level
+	}
+}
+
+func contextMotion(c *ui.Context) int {
+	if c == nil {
+		return motionFull
+	}
+	if c.Preferences().ReduceMotion {
+		return motionOff
+	}
+	if root := c.Root(); root.Valid() {
+		return *ui.Local(root, motionCtxKey{}, func() int { return motionFull })
+	}
+	return motionFull
+}
+
+func animColorCtx(c *ui.Context, el ui.Element, key string, target ui.Color) ui.Color {
+	if contextMotion(c) == motionOff {
+		return target
+	}
+	return el.AnimateColor(key, target, motionHover)
+}
+
+// actionBase keeps pointer behavior consistent across windows without layering
+// a competing press Translate over controls that animate their own press pose.
+func actionBase(c *ui.Context) ui.Element {
+	return ui.ButtonBase(c).Cursor(ui.CursorPointer)
 }
 
 // iconButton is a borderless button showing an icon, which a soft circle
@@ -136,7 +181,13 @@ func playPause(c *ui.Context, b ui.Element, playing bool, size float32) {
 	if playing {
 		to = 1
 	}
-	v := b.AnimateTo("playing", to, ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.3}})
+	v := to
+	switch contextMotion(c) {
+	case motionFull:
+		v = b.AnimateTo("playing", to, ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.3}})
+	case motionLite:
+		v = b.AnimateTo("playing", to, motionHover)
+	}
 	ui.Box(c).Size(size, size).Children(func() {
 		for _, icon := range []struct {
 			svg   *ui.SVG
@@ -154,16 +205,30 @@ func playPause(c *ui.Context, b ui.Element, playing bool, size float32) {
 // roundButton is the button of iconButton, without its icon.
 func roundButton(c *ui.Context, size float32, color ui.Color, label string) ui.Element {
 	b := actionBase(c).Size(size+16, size+16).Center().Radius(999).Label(label).TextColor(color)
+	lightVeil := c.Theme().Dark || luminance(color) > 0.55
 	bg := ui.Transparent
-	if b.Hovered() {
-		bg = ui.RGBA(128, 128, 128, 0.14)
+	switch {
+	case b.Pressed():
+		if lightVeil {
+			bg = white.Alpha(0.17)
+		} else {
+			bg = ui.RGBA(0, 0, 0, 0.10)
+		}
+	case b.Hovered() || b.FocusVisible():
+		if lightVeil {
+			bg = white.Alpha(0.11)
+		} else {
+			bg = ui.RGBA(0, 0, 0, 0.06)
+		}
 	}
-	b.Background(b.AnimateColor("bg", bg, motionHover))
-	pose := ui.Pose{}
-	if b.Pressed() {
-		pose.Scale = 0.88
+	b.Background(animColorCtx(c, b, "bg", bg))
+	if contextMotion(c) == motionFull {
+		pose := ui.Pose{}
+		if b.Pressed() {
+			pose.Scale = 0.88
+		}
+		b.AnimatePose(pose, ui.Snappy)
 	}
-	b.AnimatePose(pose, ui.Snappy)
 	return b
 }
 
@@ -190,17 +255,19 @@ func pillIcon(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.Ele
 func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
 	b := actionBase(c).Height(36).PaddingX(18).Gap(8).Radius(999).AlignItems(ui.Center).TextColor(fg)
 	fill := bg
-	if b.Hovered() {
+	if b.Hovered() || b.FocusVisible() {
 		fill = bg.Mix(fg, 0.10)
 	}
-	b.Background(b.AnimateColor("bg", fill, motionHover))
-	pose := ui.Pose{}
-	if b.Pressed() {
-		pose.Scale = 0.96
-	} else if b.Hovered() {
-		pose.Y = -1
+	b.Background(animColorCtx(c, b, "bg", fill))
+	if contextMotion(c) == motionFull {
+		pose := ui.Pose{}
+		if b.Pressed() {
+			pose.Scale = 0.96
+		} else if b.Hovered() {
+			pose.Y = -1
+		}
+		b.AnimatePose(pose, ui.Snappy)
 	}
-	b.AnimatePose(pose, ui.Snappy)
 	return b
 }
 
@@ -510,11 +577,17 @@ func (a *app) segmentedOf(c *ui.Context, name string, selected *int, segs []segm
 	if a.motion == motionFull {
 		a.mk.fullAt = time.Now()
 	}
-	slide := ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}}
-	if liquid {
-		slide = lensSlide
+	at := float32(*selected)
+	switch a.motion {
+	case motionFull:
+		slide := ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}}
+		if liquid {
+			slide = lensSlide
+		}
+		at = parts.Track.AnimateTo("at", at, slide)
+	case motionLite:
+		at = parts.Track.AnimateTo("at", at, motionHover)
 	}
-	at := parts.Track.AnimateTo("at", float32(*selected), slide)
 	n := len(segs)
 	hasSelection := active && *selected >= 0 && *selected < n
 	dark := t.Dark
@@ -607,7 +680,7 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 			ui.Text(c, "正在加载…").FontSize(12.5).TextColor(a.pal.muted)
 		case pg.err != "":
 			ui.Text(c, pg.err).FontSize(12.5).TextColor(a.pal.muted)
-			if ui.Button(c.Key("retry"), "重试").Cursor(ui.CursorPointer).Clicked() {
+			if pillButton(c.Key("retry"), iconReload, "重试", a.pal.hover.Over(a.pal.bg), a.pal.text).Height(30).PaddingX(14).Clicked() {
 				next()
 			}
 		}
@@ -620,14 +693,20 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 
 func drawer(c *ui.Context, key string, open bool, fn func()) {
 	box := ui.Column(c.Key(key)).Shrink(0)
-	p := box.AnimateTo("open", b2f(open), ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut})
+	p := b2f(open)
+	if contextMotion(c) != motionOff {
+		p = box.AnimateTo("open", p, ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut})
+	}
 	if p < 0.001 {
 		return
 	}
 	var inner ui.Element
 	box.Children(func() {
 		inner = ui.Column(c).Shrink(0)
-		inner.Opacity(min(1, p*1.4)).Children(fn)
+		if p < 1 {
+			inner.Opacity(min(1, p*1.4))
+		}
+		inner.Children(fn)
 	})
 	if p < 1 {
 		box.ClipY().Height(p * inner.Bounds().H)

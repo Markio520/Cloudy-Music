@@ -35,8 +35,12 @@ func TestSourcePackPresentation(t *testing.T) {
 	var prev float32
 	for i, name := range []string{"查看子源（10）", "查看权限…", "停用", "卸载…"} {
 		r, ok := tt.Find(name)
-		if !ok || i > 0 && math.Abs(float64(r.Y-prev-menuRowHeight)) > 1 {
-			t.Fatalf("menu spacing %s: %v after %v", name, r, prev)
+		wantGap := float64(menuRowHeight)
+		if name == "卸载…" {
+			wantGap += float64(menuLineHeight)
+		}
+		if !ok || i > 0 && math.Abs(float64(r.Y-prev)-wantGap) > 1 {
+			t.Fatalf("menu spacing %s: %v after %v (want gap %.1f)", name, r, prev, wantGap)
 		}
 		prev = r.Y
 	}

@@ -17,6 +17,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/cloudmark"
+	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
 // Where the app's source is, as the AGPL asks of a modified version, and what
@@ -138,8 +140,13 @@ func (a *app) aboutCopyText(meta buildMeta) string {
 	if date == "" {
 		date = "unknown"
 	}
-	return fmt.Sprintf("Cloudy Music %s\n提交: %s\n构建日期: %s\n平台架构: %s\n私人云服务: cloudyd 1.1.0 (兼容客户端 ≥ 1.0.0)\n音源扩展包: sourcepack v1 / v2 (minClient ≤ 1.0.0)\n本机桥接组件: %s",
-		meta.desktopLabel(), commit, date, meta.platform, bridgeVer)
+	clientVer := strings.TrimSpace(mygo.App.Version())
+	if clientVer == "" {
+		clientVer = sourcepack.ClientVersion
+	}
+	return fmt.Sprintf("Cloudy Music %s\n提交: %s\n构建日期: %s\n平台架构: %s\n私人云服务: cloudyd %s (客户端 %s / 兼容 ≥ %s)\n音源扩展包: sourcepack v1 / v2 (minClient ≤ %s)\n本机桥接组件: %s",
+		meta.desktopLabel(), commit, date, meta.platform,
+		privatecloud.ServerVersion, clientVer, sourcepack.ClientVersion, sourcepack.ClientVersion, bridgeVer)
 }
 
 func embeddedBitmap(b []byte) func() *ui.Bitmap {
@@ -199,12 +206,12 @@ func (a *app) aboutCard(k *settingsKit) {
 
 // aboutLink is a link under the about card: its words and an arrow out.
 func aboutLink(c *ui.Context, ink paneInk, accent ui.Color, label string) ui.Element {
-	b := actionBase(c).Height(28).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).FocusRing(false).Label(label)
+	b := actionBase(c).Height(28).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).Label(label)
 	bg := ui.Transparent
-	if b.Hovered() {
+	if b.Hovered() || b.FocusVisible() {
 		bg = ink.hover
 	}
-	b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(accent)
+	b.Background(animColorCtx(c, b, "bg", bg)).TextColor(accent)
 	b.Children(func() {
 		ui.Text(c, label).FontSize(13).SingleLine()
 		ui.Icon(c, iconExternal).Size(12, 12)

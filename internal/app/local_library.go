@@ -67,9 +67,10 @@ type localLibrary struct {
 	// scanGen the last begun; scanned says how far it has read.
 	scanning, scanGen int
 	scanned           *scanCount
-	index             string // where the index is kept
-	artDir            string // where the covers of the files are kept
-	unwatch           []func()
+	index             string            // where the index is kept
+	artDir            string            // where the covers of the files are kept
+	watchers          map[string]func() // active folder watchers keyed by downloadPathKey
+	watchGen          int               // invalidates stale async watch registrations
 	writes            *libraryWrites
 	changed           *time.Timer // a change in a folder, waiting for the rest
 }
@@ -136,19 +137,98 @@ func (lib *localLibrary) snapshot() []download.Item {
 	return slices.Concat(lib.items, lib.offline)
 }
 
+// syncLibraryWatchers reconciles directory watchers with dirs without tearing
+// down existing healthy watchers on every rescan, and guards against quit leaks.
+func (a *app) syncLibraryWatchers(dirs []string) {
+	if a.win == nil || a.quitting {
+		return
+	}
+	want := make(map[string]string, len(dirs))
+	for _, dir := range dirs {
+		want[downloadPathKey(dir)] = dir
+	}
+	for key, stop := range a.lib.watchers {
+		if _, keep := want[key]; !keep {
+			stop()
+			delete(a.lib.watchers, key)
+		}
+	}
+	var missing []string
+	for key, dir := range want {
+		if a.lib.watchers[key] == nil {
+			missing = append(missing, dir)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	a.lib.watchGen++
+	gen := a.lib.watchGen
+	go func() {
+		added := make(map[string]func(), len(missing))
+		for _, dir := range missing {
+			if off := watchFolder(dir, func() { a.post(a.libraryChanged) }); off != nil {
+				added[downloadPathKey(dir)] = off
+			}
+		}
+		if len(added) == 0 {
+			return
+		}
+		a.post(func() {
+			if a.quitting || gen != a.lib.watchGen {
+				for _, stop := range added {
+					stop()
+				}
+				return
+			}
+			curWant := make(map[string]bool, len(a.settings.LocalFolders))
+			for _, dir := range a.settings.LocalFolders {
+				curWant[downloadPathKey(dir)] = true
+			}
+			if a.lib.watchers == nil {
+				a.lib.watchers = make(map[string]func(), len(added))
+			}
+			for key, stop := range added {
+				if !curWant[key] || a.lib.watchers[key] != nil {
+					stop()
+					continue
+				}
+				a.lib.watchers[key] = stop
+			}
+		})
+	}()
+}
+
+// stopLibraryWatch stops all active directory watchers and invalidates any
+// pending watcher registrations.
+func (a *app) stopLibraryWatch() {
+	a.lib.watchGen++
+	if a.lib.changed != nil {
+		a.lib.changed.Stop()
+		a.lib.changed = nil
+	}
+	for key, stop := range a.lib.watchers {
+		stop()
+		delete(a.lib.watchers, key)
+	}
+	a.lib.watchers = nil
+}
+
 // scanLibraryLater reads the folders away from the window.
 func (a *app) scanLibraryLater() {
+	if a.quitting {
+		return
+	}
 	a.lib.scanGen++
 	gen := a.lib.scanGen
 	dirs := slices.Clone(a.settings.LocalFolders)
+	a.syncLibraryWatchers(dirs)
 	indexed := a.lib.snapshot()
 	store := a.libraryStore()
 	loadIndex := !a.lib.indexLoaded
 	var offline []download.Item
 	var stats localScanStats
 	var loadErr error
-	var watchers []func()
-	watch := a.win != nil
 	count := &scanCount{}
 	a.lib.scanned = count
 	art := a.libraryArt()
@@ -156,28 +236,16 @@ func (a *app) scanLibraryLater() {
 		if loadIndex {
 			indexed, loadErr = store.Load()
 		}
-		// Keep old watchers alive until the new generation is installed. Every
-		// scan attempts all roots, including previously disconnected drives.
-		if watch {
-			for _, dir := range dirs {
-				if off := watchFolder(dir, func() { a.post(a.libraryChanged) }); off != nil {
-					watchers = append(watchers, off)
-				}
-			}
-		}
 		return scanLibraryWithStats(dirs, indexed, art, &offline, &stats, func(n, all int) {
 			count.all.Store(int64(all))
 			count.done.Store(int64(n))
 		})
 	}
 	finish := func(items []download.Item, err error) {
-		if gen != a.lib.scanGen {
-			stopLibraryWatchers(watchers)
-			return // other folders, or another scan, since
+		if a.quitting || gen != a.lib.scanGen {
+			return // quitting, other folders, or another scan, since
 		}
 		a.lib.scanning = 0
-		stopLibraryWatchers(a.lib.unwatch)
-		a.lib.unwatch = watchers
 		a.lib.stats = stats
 		a.lib.err = ""
 		if err != nil {
@@ -575,6 +643,9 @@ func (a *app) pickLibraryFolder() {
 
 // libraryChanged hears that a folder of the library changed.
 func (a *app) libraryChanged() {
+	if a.quitting {
+		return
+	}
 	if a.lib.changed != nil {
 		a.lib.changed.Reset(localSettle)
 		return
@@ -582,6 +653,9 @@ func (a *app) libraryChanged() {
 	a.lib.changed = time.AfterFunc(localSettle, func() {
 		a.post(func() {
 			a.lib.changed = nil
+			if a.quitting {
+				return
+			}
 			a.scanLibraryLater()
 		})
 	})
@@ -600,5 +674,12 @@ func (a *app) loadLibraryLater() {
 	if len(a.settings.LocalFolders) == 0 {
 		return
 	}
-	time.AfterFunc(3*time.Second, func() { a.post(func() { a.loadLibrary(false) }) })
+	time.AfterFunc(3*time.Second, func() {
+		a.post(func() {
+			if a.quitting {
+				return
+			}
+			a.loadLibrary(false)
+		})
+	})
 }

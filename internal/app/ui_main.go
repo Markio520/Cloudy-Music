@@ -22,7 +22,9 @@ func (a *app) editor(e ui.Element) ui.Element {
 func (a *app) view(c *ui.Context) {
 	a.editing = false
 	if !a.settingsView.open || a.settingsView.tab != settingsHome {
-		a.privateCloud.account = accountForm{}
+		a.privateCloud.account.password = ""
+		a.privateCloud.account.repeat = ""
+		a.privateCloud.account.invitation = ""
 		a.privateCloud.pairCode = ""
 	}
 	if !a.settingsView.open || (a.settingsView.tab != settingsHome && a.settingsView.tab != settingsMyAccount) {
@@ -41,6 +43,7 @@ func (a *app) view(c *ui.Context) {
 		a.pal = themeAccent(a.pal, accent)
 	}
 	a.motion = a.motionLevel(c)
+	setMotionContext(c, a.motion)
 	a.followCover()
 	if accent, ok := a.coverAccent(); ok && a.settings.AccentCover {
 		// Following the cover, the buttons take its color, and the ink on
@@ -184,20 +187,25 @@ func (a *app) view(c *ui.Context) {
 	a.fontPickerDialog(c)
 	a.effectsDialog(c)
 
-	a.menuOverlay(c)
-
 	a.paneToasts(c)
+
+	a.menuOverlay(c)
 	editing := a.editing || a.sources.open || a.library.edit.open || a.playlistImport.open
+	blocked := a.dialogsUp > 0 || a.menu.open || a.volumeOpen || a.pageGallery.open
 	if !editing && a.keys.setup.recording == "" {
-		// Space plays and pauses wherever the focus is, as in Music. On
-		// the container around everything, it comes before a button the
-		// pointer focused, which would take Space as a click; on the
-		// window, it would come after.
-		root.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
-		// And where nothing has the focus, as once Now Playing covers the
-		// button that had it.
-		c.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
-		a.seekKeys(c)
+		if !blocked {
+			// Space plays and pauses wherever the focus is, as in Music. On
+			// the container around everything, it comes before a button the
+			// pointer focused, which would take Space as a click; on the
+			// window, it would come after.
+			root.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
+			// And where nothing has the focus, as once Now Playing covers the
+			// button that had it.
+			c.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
+		}
+		if !a.pageGallery.open {
+			a.seekKeys(c)
+		}
 	}
 	if a.toast != "" {
 		if a.toastAs != "" {
@@ -542,20 +550,26 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	d := a.side()
 	b := actionBase(c.Key(r)).Height(d.row).Radius(8).Label(label)
 	bg := ui.Transparent
-	if b.Hovered() && !selected {
+	if (b.Hovered() || b.FocusVisible()) && !selected {
 		bg = p.hover
 	}
-	b.Background(b.AnimateColor("bg", bg, motionHover))
+	b.Background(a.animColor(b, "bg", bg))
 	color := p.text
 	if selected {
 		color = p.accent
 	}
 	// The icon takes its color as the pill slides to it, in step, rather
 	// than before it gets there.
-	color = b.AnimateColor("ink", color, navMotion(a.motion))
+	if a.motion != motionOff {
+		color = b.AnimateColor("ink", color, navMotion(a.motion))
+	}
+	weight := 400
+	if selected {
+		weight = 600
+	}
 	a.navRowContent(c, b, selected, 10, func() {
 		ui.Icon(c, icon).Size(d.icon, d.icon).TextColor(color)
-		ui.Text(c, label).FontSize(d.navText).FontWeight(500).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, label).FontSize(d.navText).FontWeight(weight).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0).Tooltip(label)
 	})
 	if b.Clicked() {
 		a.open(r)
@@ -571,15 +585,19 @@ func (a *app) sidebarNowPlaying(c *ui.Context, tr *model.Track) {
 	p := a.pal
 	card := actionBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).Label("正在播放")
 	bg := p.hover
-	if card.Hovered() {
+	if card.Hovered() || card.FocusVisible() {
 		bg = p.press
 	}
-	card.Background(card.AnimateColor("bg", bg, motionHover))
+	card.Background(a.animColor(card, "bg", bg))
 	card.Children(func() {
 		a.cover(c, tr.Album.PicURL, 96, 40, 8).Shadow(0, 2, 6, 0, p.cardShade)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, tr.Name).FontSize(12.5).FontWeight(600).SingleLine()
-			a.artistLinks(c, tr, p.muted, p.text).FontSize(11.5).SingleLine()
+			ui.Text(c, tr.Name).FontSize(12.5).FontWeight(600).SingleLine().Tooltip(tr.Name)
+			artists := tr.ArtistNames()
+			art := a.artistLinks(c, tr, p.muted, p.text).FontSize(11.5).SingleLine()
+			if artists != "" {
+				art.Tooltip(artists)
+			}
 		})
 	})
 	if card.Clicked() {
@@ -660,6 +678,14 @@ func edgeShown(el ui.Element, under bool) float32 {
 	return el.AnimateTo("shown", target, ui.Animation{Duration: 180 * time.Millisecond})
 }
 
+// edgeFade returns edgeShown(el, under), or snaps immediately with motion off.
+func (a *app) edgeFade(el ui.Element, under bool) float32 {
+	if a.motion == motionOff {
+		return b2f(under)
+	}
+	return edgeShown(el, under)
+}
+
 // topVeilIdle is how much of the edge over the top shows at rest with
 // TopVeil, over a page with a cover behind the strip (PR #40, mengzi0771).
 const topVeilIdle = 0.5
@@ -677,6 +703,9 @@ func (a *app) topShade(el ui.Element) float32 {
 	case a.settings.TopVeil && a.pageArt() != "":
 		target = topVeilIdle
 	}
+	if a.motion == motionOff {
+		return target
+	}
 	return el.AnimateTo("shown", target, ui.Animation{Duration: 180 * time.Millisecond})
 }
 
@@ -688,9 +717,9 @@ func (a *app) topShade(el ui.Element) float32 {
 func (a *app) pageTop(c *ui.Context, foreground float32) {
 	top, _ := a.insets(c)
 	if a.settings.mainGlass() && !a.settings.TopVeil {
-		// The fade lays the page's plain color over what scrolls under the
-		// top, which over the cover's colors shows as a pale band: none,
-		// unless the listener asked for the veil (TopVeil, PR #40).
+		// The scrolling list fades its own top via scrollEdgeFade when content
+		// scrolls under the strip, avoiding a pale colored band over the cover
+		// backdrop while preventing rows from bleeding behind the top controls.
 		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
 	} else if a.settings.mainGlass() || a.settings.barFloats() {
 		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 24).PassThrough()
@@ -705,29 +734,33 @@ func (a *app) pageTop(c *ui.Context, foreground float32) {
 	// The settings, left of the window's own buttons, where apps keep them;
 	// the mini window beside them, at any width (PR #11, kept in 1.3.2).
 	ui.Row(c.Key("top-settings")).Absolute().Top(0).Right(c.TitleBar().Right + 10).Height(topBar(c)).Gap(4).AlignItems(ui.Center).Opacity(foreground).Children(func() {
-		if iconButton(c.Key("mini"), iconMiniWin, 17, a.pal.muted, "迷你窗口").Clicked() {
+		if iconButton(c.Key("mini"), iconMiniWin, 17, a.pal.muted, "迷你窗口").Tooltip("迷你窗口").Clicked() {
 			a.showMini()
 		}
-		gear := iconButton(c.Key("settings"), iconSettings, 17, a.pal.muted, "设置")
+		gear := iconButton(c.Key("settings"), iconSettings, 17, a.pal.muted, "设置").Tooltip("设置")
 		a.mk.gear = gear.Bounds()
 		if gear.Clicked() {
 			a.growFrom("settings", gear, 14)
 			a.openSettings()
 		}
 	})
-	if len(a.history) > 0 || len(a.forward) > 0 {
-		ui.Row(c).Absolute().Top(0).Left(20).Height(topBar(c)).AlignItems(ui.Center).Opacity(foreground).Children(func() {
-			back := iconButton(c.Key("back"), iconBack, 18, a.pal.muted, "返回").Disabled(len(a.history) == 0)
-			if len(a.history) == 0 {
-				back.Opacity(0.35)
+	hasNav := len(a.history) > 0 || len(a.forward) > 0
+	hasTop := a.route.page == pagePlaylist && a.localPlaylist(a.route.id) != nil && !a.batchActive(a.route.id)
+	if hasNav || hasTop {
+		ui.Row(c.Key("top-left")).Absolute().Top(0).Left(20).Height(topBar(c)).AlignItems(ui.Center).Opacity(foreground).Children(func() {
+			if hasNav {
+				back := iconButton(c.Key("back"), iconBack, 18, a.pal.muted, "返回").Tooltip("返回").Disabled(len(a.history) == 0)
+				if len(a.history) == 0 {
+					back.Opacity(0.35)
+				}
+				if back.Clicked() {
+					a.back()
+				}
+				if len(a.forward) > 0 && iconButton(c.Key("forward"), iconForward, 18, a.pal.muted, "前进").Tooltip("前进").Clicked() {
+					a.goForward()
+				}
 			}
-			if back.Clicked() {
-				a.back()
-			}
-			if len(a.forward) > 0 && iconButton(c.Key("forward"), iconForward, 18, a.pal.muted, "前进").Clicked() {
-				a.goForward()
-			}
-
+			a.playlistTop(c)
 		})
 	}
 }

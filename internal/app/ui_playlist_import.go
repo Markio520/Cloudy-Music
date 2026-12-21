@@ -50,6 +50,43 @@ func (a *app) playlistImportEnabledSourceNames() []string {
 	return names
 }
 
+// playlistImportSourceName 将音源 ID 映射为可读音源名称（避免改选菜单暴露 32 位哈希）。
+func (a *app) playlistImportSourceName(id string) string {
+	if id == "" {
+		return "未知音源"
+	}
+	if m := a.pl.CustomSources.Load(); m != nil {
+		if name := m.Name(id); name != "" {
+			return name
+		}
+	}
+	for _, spec := range a.sources.runtimeConfig().Sources {
+		if customsource.Describe(spec).ID == id && spec.Name != "" {
+			return spec.Name
+		}
+	}
+	for _, spec := range a.sources.config.Sources {
+		if customsource.Describe(spec).ID == id && spec.Name != "" {
+			return spec.Name
+		}
+	}
+	for _, entry := range a.sources.packs.entries {
+		for _, ch := range entry.Sources {
+			if customsource.Describe(ch.Source).ID == id && ch.Source.Name != "" {
+				return ch.Source.Name
+			}
+		}
+	}
+	return id
+}
+
+func (a *app) playlistImportAutoRow(c *ui.Context, ink paneInk, s *playlistImportState) {
+	ui.Row(c.Key("import-auto-row")).Gap(10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Margin(4, 0, 2, 0).Children(func() {
+		ui.Text(c, "用已启用的音源自动匹配").FontSize(13.5).TextColor(ink.text).Grow(1).Shrink(1).MinWidth(0)
+		settingSwitch(c.Key("import-auto"), &s.auto).Label("用已启用的音源自动匹配")
+	})
+}
+
 // playlistImportPickFile 用系统的文件选择器选歌单文件（只读文件，不执行）。
 func (a *app) playlistImportPickFile() {
 	win := a.win
@@ -60,7 +97,11 @@ func (a *app) playlistImportPickFile() {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.post(func() { s.path = paths[0] })
+		a.post(func() {
+			s.path = paths[0]
+			s.text = ""
+			s.previewErr = ""
+		})
 	}()
 }
 
@@ -89,8 +130,12 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
 	dialogHeader(c, ink, "导入歌单", "粘贴分享文本或链接，或选择一个歌单文件（CSV、XLSX、TXT、JSON、M3U、M3U8）。", func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(8).Children(func() {
-		a.editor(ui.TextArea(c.Key("import-text"), &s.text)).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
+		ta := a.editor(ui.TextArea(c.Key("import-text"), &s.text)).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
 			FontSize(13).Height(120).Label("歌单文本")
+		if ta.Changed() && strings.TrimSpace(s.text) != "" {
+			s.path = ""
+			s.previewErr = ""
+		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if settingButton(c.Key("import-file"), ink, "选择文件…", iconFolder, false, false).Clicked() {
 				a.playlistImportPickFile()
@@ -103,7 +148,7 @@ func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistIm
 				ui.Text(c, s.path).Tooltip(s.path).FontSize(12).TextColor(ink.muted).SingleLine().MinWidth(0).Shrink(1)
 			}
 		})
-		ui.Switch(c.Key("import-auto"), &s.auto).Label("用已启用的音源自动匹配")
+		a.playlistImportAutoRow(c, ink, s)
 		ui.Text(c, "确认后会向已启用的音源查询 歌曲名 + 歌手（不会发送整张歌单或链接）。").
 			FontSize(12).TextColor(ink.muted).LineHeight(1.4)
 		if s.preparing {
@@ -177,8 +222,13 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.reimport != 0 {
 			d := playlistImportDiffOf(s.rows, p.Entries)
-			ui.Text(c, fmt.Sprintf("重导差异：新增 %d · 删除 %d · 变化 %d · 保留 %d",
-				len(d.Added), len(d.Removed), len(d.Changed), d.Kept)).FontSize(12.5).TextColor(ink.muted)
+			actualRemoved := len(d.Removed) - len(d.Protected)
+			diffText := fmt.Sprintf("重导差异：新增 %d · 删除 %d · 变化 %d · 保留 %d",
+				len(d.Added), actualRemoved, len(d.Changed), d.Kept+len(d.Protected))
+			if len(d.Protected) > 0 {
+				diffText += fmt.Sprintf("（含 %d 条锁定/人工保留）", len(d.Protected))
+			}
+			ui.Text(c, diffText).FontSize(12.5).TextColor(ink.muted)
 			ui.Text(c, "锁定与人工改选过的条目会保留，不会被覆盖。").FontSize(11.5).TextColor(ink.faint)
 		}
 		if p.Partial && p.LimitNote != "" {
@@ -224,7 +274,7 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 			}
 			ui.Text(c, "提示："+w).FontSize(12).TextColor(ink.muted)
 		}
-		ui.Switch(c.Key("import-auto"), &s.auto).Label("用已启用的音源自动匹配")
+		a.playlistImportAutoRow(c, ink, s)
 		names := a.playlistImportEnabledSourceNames()
 		note := "确认后会向已启用的音源查询 歌曲名 + 歌手。"
 		if len(names) > 0 {
@@ -282,8 +332,8 @@ func playlistImportPageOf(n, page int) (start, end, pages int) {
 func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
 	st := playlistImportStatsOf(s.rows, s.candidates)
 	title := "导入歌单"
-	sub := fmt.Sprintf("已匹配 %d · 待确认 %d · 未匹配 %d · 查询失败 %d · 候选命中 %d · 目录可播 %d · 已验证 %d",
-		st.Matched, st.Pending, st.Unmatched, st.QueryFailed, st.CandidateHits, st.Playable, st.Verified)
+	sub := fmt.Sprintf("已匹配 %d · 待确认 %d · 未匹配 %d · 查询失败 %d · 候选命中 %d · 目录可播 %d",
+		st.Matched, st.Pending, st.Unmatched, st.QueryFailed, st.CandidateHits, st.Playable)
 	dialogHeader(c, ink, title, sub, func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.notice != "" {
@@ -293,7 +343,11 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 			ui.Text(c, s.syncNotice).FontSize(12.5).TextColor(ink.muted)
 		}
 		if s.matching {
-			ui.Text(c, "正在匹配…（可点“取消匹配”停止，已导入的条目保留）").FontSize(12).TextColor(ink.muted)
+			progressText := "正在匹配…（可点“取消匹配”停止，已完成的条目保留）"
+			if s.matchTotal > 0 {
+				progressText = fmt.Sprintf("正在匹配 %d / %d…（可点“取消匹配”停止，已完成的条目保留）", s.matchDone, s.matchTotal)
+			}
+			ui.Text(c, progressText).FontSize(12).TextColor(ink.muted)
 		}
 		pages := (len(s.rows) + playlistImportPageSize - 1) / playlistImportPageSize
 		if s.page >= pages {
@@ -343,7 +397,7 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 									if len(cc.Artists) > 0 {
 										cl += " — " + strings.Join(cc.Artists, " / ")
 									}
-									cl += " · " + cc.SourceID
+									cl += " · " + a.playlistImportSourceName(cc.SourceID)
 									if cc.Playable {
 										cl += " · 目录可播"
 									}

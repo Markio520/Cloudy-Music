@@ -345,16 +345,16 @@ func playlistImportCreateTx(tx *sql.Tx, cmd *playlistImportCommand) ([]model.Pla
 
 func playlistImportApplyMatchesTx(tx *sql.Tx, playlist int64, updates []playlistImportMatchUpdate) error {
 	for _, u := range updates {
-		var locked int
-		if err := tx.QueryRow("SELECT locked FROM playlist_import_entries WHERE playlist=? AND pos=?",
-			playlist, u.Pos).Scan(&locked); err != nil {
+		var locked, manual int
+		if err := tx.QueryRow("SELECT locked, manual FROM playlist_import_entries WHERE playlist=? AND pos=?",
+			playlist, u.Pos).Scan(&locked, &manual); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			return err
 		}
-		if locked != 0 {
-			continue // 锁定的条目不被匹配结果覆盖
+		if locked != 0 || manual != 0 {
+			continue // 锁定或人工改选过的条目不被自动匹配结果覆盖
 		}
 		if _, err := tx.Exec(`UPDATE playlist_import_entries SET status=?, chosen_source_id=?, chosen_source_key=?, playable=?
 			WHERE playlist=? AND pos=?`, u.Status, u.ChosenSourceID, u.ChosenSourceKey, playlistImportBoolInt(u.Playable), playlist, u.Pos); err != nil {
@@ -375,8 +375,8 @@ func playlistImportApplyMatchesTx(tx *sql.Tx, playlist int64, updates []playlist
 		if u.Status == playlistImportMatched && u.ChosenSourceKey != "" {
 			t := playlistImportCandidateTrack(playlistImportCandidate{
 				SourceID: u.ChosenSourceID, SourceKey: u.ChosenSourceKey,
-				Title: candidateTitle(updates, u), Artists: candidateArtists(updates, u),
-				Album: candidateAlbum(updates, u), DurationMS: candidateDuration(updates, u),
+				Title: candidateTitle(u), Artists: candidateArtists(u),
+				Album: candidateAlbum(u), DurationMS: candidateDuration(u),
 			})
 			if err := playlistImportSetTrackTx(tx, playlist, u.Pos, t); err != nil {
 				return err
@@ -417,7 +417,7 @@ func playlistImportResetTrackTx(tx *sql.Tx, playlist int64, pos int) error {
 	return playlistImportSetTrackTx(tx, playlist, pos, tr)
 }
 
-func candidateTitle(updates []playlistImportMatchUpdate, u playlistImportMatchUpdate) string {
+func candidateTitle(u playlistImportMatchUpdate) string {
 	for _, c := range u.Candidates {
 		if c.SourceID == u.ChosenSourceID && c.SourceKey == u.ChosenSourceKey {
 			return c.Title
@@ -425,7 +425,7 @@ func candidateTitle(updates []playlistImportMatchUpdate, u playlistImportMatchUp
 	}
 	return ""
 }
-func candidateArtists(updates []playlistImportMatchUpdate, u playlistImportMatchUpdate) []string {
+func candidateArtists(u playlistImportMatchUpdate) []string {
 	for _, c := range u.Candidates {
 		if c.SourceID == u.ChosenSourceID && c.SourceKey == u.ChosenSourceKey {
 			return c.Artists
@@ -433,7 +433,7 @@ func candidateArtists(updates []playlistImportMatchUpdate, u playlistImportMatch
 	}
 	return nil
 }
-func candidateAlbum(updates []playlistImportMatchUpdate, u playlistImportMatchUpdate) string {
+func candidateAlbum(u playlistImportMatchUpdate) string {
 	for _, c := range u.Candidates {
 		if c.SourceID == u.ChosenSourceID && c.SourceKey == u.ChosenSourceKey {
 			return c.Album
@@ -441,7 +441,7 @@ func candidateAlbum(updates []playlistImportMatchUpdate, u playlistImportMatchUp
 	}
 	return ""
 }
-func candidateDuration(updates []playlistImportMatchUpdate, u playlistImportMatchUpdate) int64 {
+func candidateDuration(u playlistImportMatchUpdate) int64 {
 	for _, c := range u.Candidates {
 		if c.SourceID == u.ChosenSourceID && c.SourceKey == u.ChosenSourceKey {
 			return c.DurationMS
@@ -586,7 +586,7 @@ func playlistImportReimportTx(tx *sql.Tx, cmd *playlistImportCommand) ([]model.P
 		if usedOld[i] {
 			continue
 		}
-		if r.Locked || r.Manual || r.ChosenSourceKey != "" {
+		if r.Locked || r.Manual {
 			rr := r
 			targets = append(targets, playlistImportRebuildTarget{Entry: playlistimport.Entry{
 				Title: r.Title, Artists: r.Artists, Album: r.Album, DurationMS: r.DurationMS,

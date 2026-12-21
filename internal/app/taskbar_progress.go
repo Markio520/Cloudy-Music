@@ -24,7 +24,13 @@ func (a *app) setProgressActive(on bool) {
 	if a.progressActive == nil {
 		a.progressActive = new(atomic.Bool)
 	}
-	a.progressActive.Store(on)
+	was := a.progressActive.Swap(on)
+	if on && !was && a.progressWake != nil {
+		select {
+		case a.progressWake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // syncProgress shows on the taskbar button how far the song has played, if
@@ -61,20 +67,52 @@ func (a *app) syncProgress() {
 
 // followProgress moves the taskbar's progress on every second while playing,
 // whether the window draws or not: minimized or in the tray, it doesn't.
-// When paused, stopped, or disabled it skips waking the main thread.
+// When paused, stopped, or disabled it parks with zero timer wakeups until
+// playback resumes, and exits cleanly when stopProgress is called.
 func (a *app) followProgress() {
+	a.stopProgress()
 	if a.progressActive == nil {
 		a.progressActive = new(atomic.Bool)
 	}
 	flag := a.progressActive
+	wake := make(chan struct{}, 1)
+	stop := make(chan struct{})
+	a.progressWake = wake
+	a.progressStop = stop
 	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		for range t.C {
+		for {
 			if !flag.Load() {
-				continue
+				select {
+				case <-stop:
+					return
+				case <-wake:
+					continue
+				}
 			}
-			mygo.RunOnMain(a.syncProgress)
+			t := time.NewTicker(time.Second)
+			for flag.Load() {
+				select {
+				case <-stop:
+					t.Stop()
+					return
+				case <-wake:
+				case <-t.C:
+					if !flag.Load() {
+						break
+					}
+					mygo.RunOnMain(a.syncProgress)
+				}
+			}
+			t.Stop()
 		}
 	}()
+}
+
+// stopProgress terminates the taskbar progress polling goroutine, if running.
+func (a *app) stopProgress() {
+	if a.progressStop != nil {
+		close(a.progressStop)
+		a.progressStop = nil
+	}
+	a.progressWake = nil
 }

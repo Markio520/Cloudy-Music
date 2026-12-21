@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/playlistimport"
@@ -93,15 +92,28 @@ func playlistImportBridgePostAddr(ctx context.Context, addr, endpoint string, in
 		return errors.New(bridgeImportUnavailableMsg)
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	const maxBridgeImportBody = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxBridgeImportBody+1))
 	if err != nil {
-		return err
+		return errors.New("读取桥接响应失败，请重试或改用 CSV/M3U8 文件导入")
+	}
+	if len(data) > maxBridgeImportBody {
+		return errors.New("桥接响应内容过大，请改用 CSV/M3U8 文件导入")
 	}
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("桥接服务返回 %d: %s", res.StatusCode, strings.TrimSpace(string(data)))
+		switch res.StatusCode {
+		case http.StatusNotFound:
+			return errors.New("当前桥接版本不支持歌单链接读取，请更新桥接组件或改用 CSV/M3U8 文件导入")
+		case http.StatusTooManyRequests:
+			return errors.New("来源请求过于频繁，请稍后重试或改用 CSV/M3U8 文件导入")
+		case http.StatusBadRequest:
+			return errors.New("无法识别该歌单链接，请核对链接或改用 CSV/M3U8 文件导入")
+		default:
+			return fmt.Errorf("桥接服务暂时无法读取歌单（状态 %d），请检查桥接组件后重试或改用 CSV/M3U8 文件导入", res.StatusCode)
+		}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("桥接响应无法解析: %w", err)
+		return errors.New("桥接响应格式异常，请更新桥接组件或改用 CSV/M3U8 文件导入")
 	}
 	return nil
 }

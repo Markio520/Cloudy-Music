@@ -162,7 +162,8 @@ func (a *app) songCard(c *ui.Context, pl *model.Playlist, top, bottom float32, c
 	}
 	p := a.pal
 	tr := &pl.Tracks[at]
-	over := ui.Box(c.Key("song-drag")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Inert()
+	_, winH := c.Size()
+	over := ui.Box(c.Key("song-drag")).Absolute().Top(top).Left(0).Right(0).Bottom(max(0, winH-bottom)).Clip().Inert()
 	o := over.LayoutBounds()
 	if o.H <= 0 {
 		// Not laid out yet: its place is known in the next frame.

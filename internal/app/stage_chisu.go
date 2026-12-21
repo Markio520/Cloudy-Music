@@ -683,7 +683,7 @@ func (a *app) paintChisu(p *ui.Painter, r ui.Rect, page *chisuPage, accent ui.Co
 				default:
 					cam.cx += (caret.X - cam.cx) * (1 - float32(math.Exp(-float64(dt)/0.045)))
 				}
-				if chisuCaretOn(now.Sub(cam.typedAt)) {
+				if !a.pl.Playing() || chisuCaretOn(now.Sub(cam.typedAt)) {
 					paintChisuCaret(p, tune.Caret, cam.cx, cam.cy, caret.H, cb.size, nextW, cam.s, accent)
 				}
 			}
@@ -727,9 +727,9 @@ func (a *app) chisuNextFrame(p *ui.Painter, page *chisuPage, cur, n int, pos tim
 			soon(page.blocks[cur].g[n].at - pos)
 		}
 		soon(page.overviewAt - pos)
-	}
-	if a.settings.Chisu.Caret != "none" && !overview && cur >= 0 {
-		soon(chisuBlinkWait(since))
+		if a.settings.Chisu.Caret != "none" && !overview && cur >= 0 {
+			soon(chisuBlinkWait(since))
+		}
 	}
 	if wait > 0 {
 		p.After(wait)

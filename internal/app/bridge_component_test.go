@@ -881,7 +881,13 @@ func TestBridgeComponentAndPackageRowsRender(t *testing.T) {
 	if !a.bridge.comp.confirm {
 		t.Fatalf("install dialog did not open: %q", a.bridge.comp.message)
 	}
-	for _, want := range []string{"确认下载并安装", "完整 SHA-256：" + p.SHA256, "签名者指纹：" + p.Fingerprint} {
+	for _, want := range []string{
+		"确认下载并安装",
+		"完整 SHA-256：",
+		p.SHA256[:32] + "\n" + p.SHA256[32:],
+		"签名者指纹：",
+		p.Fingerprint[:32] + "\n" + p.Fingerprint[32:],
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("install dialog missing %q", want)
 		}

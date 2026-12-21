@@ -16,9 +16,18 @@ var (
 	iconLeaveFull  = strokeIcon(`<path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/>`)
 )
 
+// isNpFull reads the main window's real fullscreen state when a window exists
+// so system shortcuts or OS transitions cannot desync a.npFull.
+func (a *app) isNpFull() bool {
+	if a.win != nil {
+		a.npFull = a.win.IsFullScreen()
+	}
+	return a.npFull
+}
+
 // setNpFull puts the main window in full screen, or takes it out.
 func (a *app) setNpFull(v bool) {
-	if a.npFull == v {
+	if a.isNpFull() == v {
 		return
 	}
 	a.npFull = v
@@ -56,13 +65,14 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 	if a.fullHintAt.IsZero() {
 		a.fullHintAt = now
 	}
+	full := a.isNpFull()
 	hint := false
-	if left := fullHintFor - now.Sub(a.fullHintAt); left > 0 && !a.npFull {
+	if left := fullHintFor - now.Sub(a.fullHintAt); left > 0 && !full {
 		hint = true
 		c.After(left)
 	}
 	icon, label := iconFullScreen, "全屏 (F11)"
-	if a.npFull {
+	if full {
 		icon, label = iconLeaveFull, "退出全屏 (Esc)"
 	}
 	bar := c.TitleBar()
@@ -79,7 +89,7 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 			a.npCloseButton(c, shown)
 		}
 		if iconButton(c.Key("full"), icon, 18, white.Alpha(0.7), label).Clicked() {
-			a.setNpFull(!a.npFull)
+			a.setNpFull(!full)
 		}
 		// The settings at the corner, as on the main window: those of
 		// the tab showing (#111, whose pure music had no way there).

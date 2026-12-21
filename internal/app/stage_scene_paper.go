@@ -337,7 +337,7 @@ type (
 )
 
 func (g *sceneG) torn(w, h, seed float64) *ui.Path {
-	torn := sceneCached(g, sceneTornsKey{}, func() map[sceneTornKey]*ui.Path { return map[sceneTornKey]*ui.Path{} })
+	torn := sceneCachedShared(g, sceneTornsKey{}, func() map[sceneTornKey]*ui.Path { return map[sceneTornKey]*ui.Path{} })
 	key := sceneTornKey{seed, w, h}
 	if p := torn[key]; p != nil {
 		return p

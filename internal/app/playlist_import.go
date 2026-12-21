@@ -41,10 +41,12 @@ type playlistImportState struct {
 	// reimport 非 0 时，这次预览是在重导这张已导入的歌单：确认前先显示差异。
 	reimport int64
 
-	gen      int
-	cloudGen int
-	cancel   context.CancelFunc
-	matching bool
+	gen        int
+	cloudGen   int
+	cancel     context.CancelFunc
+	matching   bool
+	matchDone  int
+	matchTotal int
 
 	// 写库防重与回调绑定：confirming 期间再次点确认无效；writeToken 把写回
 	// 绑定到这一次确认（旧回调不会改新状态）。loadToken 同理用于读回。
@@ -140,6 +142,8 @@ func (a *app) playlistImportInvalidateMatch() {
 		s.cancel = nil
 	}
 	s.matching = false
+	s.matchDone = 0
+	s.matchTotal = 0
 }
 
 // playlistImportInvalidate 是切库/切换账号时对整个导入状态的作废。
@@ -387,7 +391,12 @@ func (a *app) playlistImportConfirm() {
 	kind := string(s.preview.Format)
 	cmd := &playlistImportCommand{Op: "create", Token: s.writeToken, Name: s.preview.Name, Kind: kind,
 		Platform: s.platform, OriginID: s.originID, Entries: s.preview.Entries}
-	a.changeLibrary(libraryCommand{kind: "playlist_import", importCmd: cmd})
+	if !a.tryChangeLibrary(libraryCommand{kind: "playlist_import", importCmd: cmd}) {
+		s.confirming = false
+		s.writeOp = ""
+		s.autoAfterWrite = false
+		s.notice = "本地音乐库正忙，请稍后重试"
+	}
 }
 
 // playlistImportAfterConfirm 把确认写回的状态装进状态机（在 applyLibraryWrite 里调）。
@@ -565,10 +574,12 @@ func (a *app) playlistImportLoad(playlist int64) {
 	}})
 }
 
-// playlistImportStartMatch 把一次匹配放到后台（界面不卡在几千条搜索上）。
+const playlistImportBatchSize = 20
+
+// playlistImportStartMatch 把一次匹配分批放到后台（界面不卡在几千条搜索上）。
 // 先在主线程取快照（rows、来源顺序、本地命中、搜索函数、generation）；
-// 后台只读快照，结果经 a.post 回主线程，generation 变了（切库、切换账号、
-// 重新打开、取消）就丢弃。取消走同一份 s.cancel。
+// 后台按批推进进度并在每批完成时回主线程落地，取消时已完成的批次保留，
+// 在途未完成批次及旧代次回调一概丢弃。
 func (a *app) playlistImportStartMatch(positions []int) {
 	s := &a.playlistImport
 	if s.playlistID == 0 || len(positions) == 0 || s.matching {
@@ -589,19 +600,56 @@ func (a *app) playlistImportStartMatch(positions []int) {
 	}
 	s.cloudGen = plan.cloudGen
 	s.matching = true
+	s.matchDone = 0
+	s.matchTotal = len(plan.positions)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	go func() {
-		out := a.playlistImportMatchOutcomes(ctx, plan)
-		a.playlistImportDeliver(func() {
-			if plan.gen != s.gen || !s.open {
+		defer cancel()
+		total := len(plan.positions)
+		for start := 0; start < total; start += playlistImportBatchSize {
+			end := min(start+playlistImportBatchSize, total)
+			subPlan := &playlistImportMatchPlan{
+				gen:       plan.gen,
+				cloudGen:  plan.cloudGen,
+				playlist:  plan.playlist,
+				positions: plan.positions[start:end],
+				entries:   plan.entries,
+				order:     plan.order,
+				local:     plan.local,
+				search:    plan.search,
+				calls:     plan.calls,
+			}
+			prevCalls := plan.calls.Load()
+			out := a.playlistImportMatchOutcomes(ctx, subPlan)
+			deltaCalls := int(plan.calls.Load() - prevCalls)
+			isLast := end >= total
+			cancelled := ctx.Err() != nil
+			doneCount := end
+			if cancelled {
+				a.playlistImportDeliver(func() {
+					if plan.gen != s.gen || !s.open {
+						return
+					}
+					s.matching = false
+					s.cancel = nil
+					s.searchCalls += deltaCalls
+				})
 				return
 			}
-			s.matching = false
-			s.cancel = nil
-			s.searchCalls += int(plan.calls.Load())
-			a.playlistImportApplyOutcomes(plan.gen, plan.cloudGen, out)
-		})
+			a.playlistImportDeliver(func() {
+				if plan.gen != s.gen || !s.open {
+					return
+				}
+				s.searchCalls += deltaCalls
+				s.matchDone = doneCount
+				a.playlistImportApplyOutcomes(plan.gen, plan.cloudGen, out)
+				if isLast {
+					s.matching = false
+					s.cancel = nil
+				}
+			})
+		}
 	}()
 }
 
@@ -660,10 +708,11 @@ func (a *app) playlistImportCancelMatch() {
 
 // playlistImportDiff 是重导同一歌单时的差异。
 type playlistImportDiff struct {
-	Added   []playlistimport.Entry
-	Removed []playlistImportRow
-	Changed []playlistImportChange
-	Kept    int
+	Added     []playlistimport.Entry
+	Removed   []playlistImportRow
+	Protected []playlistImportRow
+	Changed   []playlistImportChange
+	Kept      int
 }
 
 type playlistImportChange struct {
@@ -765,6 +814,9 @@ func playlistImportDiffOf(rows []playlistImportRow, next []playlistimport.Entry)
 	for i, r := range rows {
 		if !used[i] {
 			d.Removed = append(d.Removed, r)
+			if r.Locked || r.Manual {
+				d.Protected = append(d.Protected, r)
+			}
 		}
 	}
 	return d
@@ -777,9 +829,13 @@ func (a *app) playlistImportReimport(playlist int64, entries []playlistimport.En
 	s.writeOp = "reimport"
 	s.confirming = true
 	s.autoAfterWrite = false
-	a.changeLibrary(libraryCommand{kind: "playlist_import", importCmd: &playlistImportCommand{
+	if !a.tryChangeLibrary(libraryCommand{kind: "playlist_import", importCmd: &playlistImportCommand{
 		Op: "reimport", Playlist: playlist, Token: s.writeToken, Entries: entries,
-	}})
+	}}) {
+		s.confirming = false
+		s.writeOp = ""
+		s.notice = "本地音乐库正忙，请稍后重试"
+	}
 }
 
 // playlistImportStartReimport 从状态页进入重导：回到输入步，但记住要重导的
@@ -807,17 +863,27 @@ func (a *app) playlistImportReimportConfirm() {
 		return
 	}
 	d := playlistImportDiffOf(s.rows, s.preview.Entries)
-	s.notice = "已重新导入：新增 " + strconv.Itoa(len(d.Added)) + "，删除 " +
-		strconv.Itoa(len(d.Removed)) + "，变化 " + strconv.Itoa(len(d.Changed)) +
-		"，保留 " + strconv.Itoa(d.Kept)
+	actualRemoved := len(d.Removed) - len(d.Protected)
+	notice := "已重新导入：新增 " + strconv.Itoa(len(d.Added)) + "，删除 " +
+		strconv.Itoa(actualRemoved) + "，变化 " + strconv.Itoa(len(d.Changed)) +
+		"，保留 " + strconv.Itoa(d.Kept+len(d.Protected))
+	if len(d.Protected) > 0 {
+		notice += "（含 " + strconv.Itoa(len(d.Protected)) + " 条锁定/人工保护项）"
+	}
+	s.notice = notice
 	a.playlistImportInvalidateMatch()
 	s.confirming = true
 	s.writeToken++
 	s.writeOp = "reimport"
 	s.autoAfterWrite = s.auto
-	a.changeLibrary(libraryCommand{kind: "playlist_import", importCmd: &playlistImportCommand{
+	if !a.tryChangeLibrary(libraryCommand{kind: "playlist_import", importCmd: &playlistImportCommand{
 		Op: "reimport", Playlist: s.reimport, Token: s.writeToken, Entries: s.preview.Entries,
-	}})
+	}}) {
+		s.confirming = false
+		s.writeOp = ""
+		s.autoAfterWrite = false
+		s.notice = "本地音乐库正忙，请稍后重试"
+	}
 }
 
 // playlistImportRetryUnresolved 只重试未解决项（待确认/未匹配/查询失败），

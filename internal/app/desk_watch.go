@@ -13,11 +13,50 @@ const (
 	deskWatchSlow   = time.Second
 )
 
+type deskFitCache struct {
+	valid     bool
+	text      string
+	hasWords  bool
+	wordsN    int
+	size      float32
+	family    string
+	vertical  bool
+	standRoom float32
+	fitSize   float32
+	scroll    bool
+}
+
+type deskNextSizeCache struct {
+	valid  bool
+	text   string
+	size   float32
+	family string
+	out    float32
+}
+
+type deskColsCache struct {
+	valid   bool
+	text    string
+	size    float32
+	weight  int
+	room    float32
+	family  string
+	fitSize float32
+	cols    [][]deskPiece
+}
+
+type deskShapeCache struct {
+	fit  deskFitCache
+	next [2]deskNextSizeCache
+	cols [3]deskColsCache
+}
+
 // deskState is what the desktop lyrics follow outside their window: the
 // pointer over them while they are locked, which lets nothing else through
 // to them, and whether a game or a video is full screen in front.
 type deskState struct {
 	stop      chan struct{} // stops watchDesk
+	wake      chan struct{} // wakes watchDesk when idle sleep ends
 	placed    mygo.Point    // where placeDesk last put the window
 	placedSet bool          // and the window hasn't been moved since
 	near      bool          // the pointer is over the locked lyrics
@@ -52,15 +91,20 @@ type deskState struct {
 	more      deskMore
 	swap      deskSwap // the lying line changing (desk_options.go)
 
+	shapeCache deskShapeCache
+
 	// gpu is whether the lyrics paint on the GPU, as last painted, once
 	// gpuKnown: a line sliding fades as one there (deskFadeAsOne).
 	gpu, gpuKnown bool
 
-	// watchInterval is the desired watchDesk tick period in nanoseconds.
+	// watchInterval is the desired watchDesk tick period in nanoseconds (0 = suspended while idle).
 	watchInterval *atomic.Int64
 }
 
 func (a *app) deskWatchInterval() time.Duration {
+	if a.desk.idle && (a.pl == nil || !a.pl.Playing()) {
+		return 0
+	}
 	if a.deskWin == nil || a.desk.idle || a.desk.covered || !a.deskWin.IsVisible() {
 		return deskWatchSlow
 	}
@@ -70,15 +114,26 @@ func (a *app) deskWatchInterval() time.Duration {
 	return deskWatchActive
 }
 
+func (a *app) wakeDeskWatch() {
+	if a.desk.wake != nil {
+		select {
+		case a.desk.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // watchDesk follows, while the desktop lyrics are open, the pointer over
 // them and what is full screen, from a clock off the main thread: the
 // window, locked, hears nothing of the pointer, and drawing it on a clock
-// would take frames from a game. When the lyrics are hidden, idle, or
-// covered by a fullscreen window, the ticker backs off to reduce main-thread wakes.
+// would take frames from a game. When the lyrics are hidden while idle and
+// paused, the ticker parks completely until playback or settings wake it.
 func (a *app) watchDesk() {
 	a.stopDeskWatch()
 	stop := make(chan struct{})
+	wake := make(chan struct{}, 1)
 	a.desk.stop = stop
+	a.desk.wake = wake
 	iv := new(atomic.Int64)
 	iv.Store(int64(deskWatchActive))
 	a.desk.watchInterval = iv
@@ -86,16 +141,39 @@ func (a *app) watchDesk() {
 		cur := deskWatchActive
 		t := time.NewTicker(cur)
 		defer t.Stop()
+		running := true
 		for {
+			want := time.Duration(iv.Load())
+			if want <= 0 {
+				if running {
+					t.Stop()
+					running = false
+				}
+				select {
+				case <-stop:
+					return
+				case <-wake:
+					if next := time.Duration(iv.Load()); next > 0 {
+						cur = next
+					} else {
+						cur = deskWatchActive
+					}
+					t.Reset(cur)
+					running = true
+				}
+				continue
+			}
+			if !running || want != cur {
+				cur = want
+				t.Reset(cur)
+				running = true
+			}
 			select {
 			case <-stop:
 				return
+			case <-wake:
 			case <-t.C:
 				mygo.RunOnMain(a.deskTick)
-				if want := time.Duration(iv.Load()); want > 0 && want != cur {
-					cur = want
-					t.Reset(cur)
-				}
 			}
 		}
 	}()
@@ -107,16 +185,46 @@ func (a *app) stopDeskWatch() {
 		close(a.desk.stop)
 		a.desk.stop = nil
 	}
+	a.desk.wake = nil
 	a.desk.near, a.desk.covered, a.desk.idle = false, false, false
 	a.desk.idleSince = time.Time{}
 	a.dropFloat(&a.desk.unlockWin)
+}
+
+// deskMayTouchTaskbar reports whether a window at b overlaps the taskbar band
+// (outside its display's WorkArea) or sits along a display edge (for auto-hide
+// taskbars). When false, keepOverTaskbar can be skipped completely.
+func deskMayTouchTaskbar(b mygo.Rectangle) bool {
+	if !mygo.App.IsReady() {
+		return true
+	}
+	d := mygo.Screen.DisplayMatching(b)
+	wa := d.WorkArea
+	if wa.Width <= 0 || wa.Height <= 0 {
+		return true
+	}
+	if b.X < wa.X || b.Y < wa.Y || b.X+b.Width > wa.X+wa.Width || b.Y+b.Height > wa.Y+wa.Height {
+		return true
+	}
+	if wa == d.Bounds {
+		// Auto-hide taskbar: only check when close to a display edge.
+		const edge = 8
+		return b.X <= d.Bounds.X+edge || b.Y <= d.Bounds.Y+edge ||
+			b.X+b.Width >= d.Bounds.X+d.Bounds.Width-edge ||
+			b.Y+b.Height >= d.Bounds.Y+d.Bounds.Height-edge
+	}
+	return false
 }
 
 // deskTick is a tick of watchDesk, on the main thread.
 func (a *app) deskTick() {
 	defer func() {
 		if a.desk.watchInterval != nil {
-			a.desk.watchInterval.Store(int64(a.deskWatchInterval()))
+			next := a.deskWatchInterval()
+			prev := time.Duration(a.desk.watchInterval.Swap(int64(next)))
+			if next > 0 && prev <= 0 {
+				a.wakeDeskWatch()
+			}
 		}
 	}()
 	w := a.deskWin
@@ -147,10 +255,12 @@ func (a *app) deskTick() {
 	if !s.DeskDown && w.IsVisible() && a.deskFly.win == nil {
 		// Left on the taskbar, over it, as it comes over them (#360): the
 		// unlock button first, for the lyrics to go under it.
-		if u := a.desk.unlockWin; u != nil && u.IsVisible() {
+		if u := a.desk.unlockWin; u != nil && u.IsVisible() && deskMayTouchTaskbar(u.Bounds()) {
 			keepOverTaskbar(u.NativeHandle())
 		}
-		keepOverTaskbar(w.NativeHandle())
+		if deskMayTouchTaskbar(w.Bounds()) {
+			keepOverTaskbar(w.NativeHandle())
+		}
 	}
 	if !w.IsVisible() || !s.DeskLock || a.deskFly.win != nil {
 		a.desk.near = false

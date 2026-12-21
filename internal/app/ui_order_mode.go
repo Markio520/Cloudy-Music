@@ -1,8 +1,10 @@
 package app
 
 import (
-	"github.com/Markio520/Cloudy-Music/internal/model"
+	"strings"
 	"time"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -17,6 +19,9 @@ func (a *app) startOrder(pl *model.Playlist) {
 	a.batch = batchSelection{on: true, order: true, playlist: pl.ID, selected: map[int64]bool{}}
 	// In the playlist's own order, all of it.
 	v := &a.plView
+	if v.sort != 0 || strings.TrimSpace(v.query) != "" || v.album != "" {
+		a.say("order", "已切回歌单默认顺序以调整排序")
+	}
 	v.sort, v.query, v.album = 0, "", ""
 	a.orderGlide = 4
 	a.redraw()
@@ -58,7 +63,7 @@ func songGrip(c *ui.Context, p palette, held bool) {
 		ink = p.muted
 	}
 	grip := ui.Box(c.Key("grip")).Size(16, 20).Shrink(0)
-	ink = grip.AnimateColor("ink", ink, motionHover)
+	ink = animColorCtx(c, grip, "ink", ink)
 	grip.Draw(func(pt *ui.Painter, b ui.Rect) {
 		for x := range 2 {
 			for y := range 3 {

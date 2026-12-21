@@ -112,27 +112,29 @@ type menuAction struct {
 // paneMenu is the menu open, one at a time, in a pane of its own over all:
 // behind a button, or where the pointer pressed.
 type paneMenu struct {
-	open     bool
-	x, y     float32
-	up       float32 // what it rises from, where there is no room below y
-	onDark   bool
-	groups   [][]menuAction
-	head     func(c *ui.Context, ink paneInk)
-	sub      *menuAction // what shows in place of groups, if anything
-	anchor   ui.Handle   // the control it opens under, for a window that changes size
-	anchored bool
-	closedAt time.Time // when a press outside closed it
-	query    string    // what a long list in it is searched for
-	at       ui.Rect   // where it showed, which it goes from as it closes
-	from     ui.Rect   // what it grows out of: its button, or a little of itself round the pointer
-	fromR    float32   // the corner radius of from
-	source   uint64    // the element pressed for it with the secondary button, which keeps its hover
-	src      ui.Handle // that element, to close the menu once it moves, as its list scrolls
-	srcAt    ui.Rect   // where it was laid out as the menu opened
-	natural  float32   // how tall the page showing is, laid out, for the pane to ease to as pages change
-	rise     bool      // it opened upward from up, chosen as it opened
-	page     string    // the page showing: "" the menu, else the label of its sub
-	pageAt   time.Time // when page came, for the page coming in to wait for the one going
+	open         bool
+	x, y         float32
+	up           float32 // what it rises from, where there is no room below y
+	onDark       bool
+	groups       [][]menuAction
+	head         func(c *ui.Context, ink paneInk)
+	sub          *menuAction // what shows in place of groups, if anything
+	anchor       ui.Handle   // the control it opens under, for a window that changes size
+	anchorID     uint64      // the element ID of anchor, to suppress only same-button reopen
+	anchored     bool
+	closedAt     time.Time // when a press outside closed it
+	closedAnchor uint64    // the anchor ID that was closed by a press outside
+	query        string    // what a long list in it is searched for
+	at           ui.Rect   // where it showed, which it goes from as it closes
+	from         ui.Rect   // what it grows out of: its button, or a little of itself round the pointer
+	fromR        float32   // the corner radius of from
+	source       uint64    // the element pressed for it with the secondary button, which keeps its hover
+	src          ui.Handle // that element, to close the menu once it moves, as its list scrolls
+	srcAt        ui.Rect   // where it was laid out as the menu opened
+	natural      float32   // how tall the page showing is, laid out, for the pane to ease to as pages change
+	rise         bool      // it opened upward from up, chosen as it opened
+	page         string    // the page showing: "" the menu, else the label of its sub
+	pageAt       time.Time // when page came, for the page coming in to wait for the one going
 }
 
 // menuSearchFrom is how many rows a menu's list has for a search over it:
@@ -243,18 +245,22 @@ func (m *paneMenu) room(winH float32) float32 {
 // openMenu opens a menu at x, y, rising from up where there is no room below.
 func (a *app) openMenu(x, y, up float32, onDark bool, groups [][]menuAction, head func(c *ui.Context, ink paneInk)) {
 	a.menu = paneMenu{open: true, x: x, y: y, up: up, onDark: onDark, groups: groups, head: head}
+	if g := a.growKeep("menu"); g != nil {
+		g.h = 0
+	}
 	a.redraw()
 }
 
 // menuBelow opens a menu under b, a button, unless the press on b just closed
-// it: a click on a button of an open menu closes it, as a press outside it.
+// its own open menu: clicking another button opens that button's menu at once.
 func (a *app) menuBelow(b ui.Element, onDark bool, groups [][]menuAction, head func(c *ui.Context, ink paneInk)) {
-	if time.Since(a.menu.closedAt) < 300*time.Millisecond {
+	if a.menu.closedAnchor != 0 && a.menu.closedAnchor == b.ID() && time.Since(a.menu.closedAt) < 300*time.Millisecond {
 		return
 	}
 	r := b.Bounds()
 	a.openMenu(r.X, r.Y+r.H+8, r.Y-8, onDark, groups, head)
 	b.Bind(&a.menu.anchor)
+	a.menu.anchorID = b.ID()
 	a.menu.anchored = true
 }
 
@@ -304,7 +310,7 @@ func (a *app) menuOverlay(c *ui.Context) {
 			if m.srcAt.H == 0 {
 				m.srcAt = b
 			} else if abs32(b.Y-m.srcAt.Y) > 8 || abs32(b.X-m.srcAt.X) > 8 {
-				m.open, m.closedAt = false, time.Now()
+				m.open, m.closedAt, m.closedAnchor = false, time.Now(), m.anchorID
 			}
 		}
 	}
@@ -392,8 +398,9 @@ func (a *app) menuOverlay(c *ui.Context) {
 							m.sub, m.query = nil, ""
 						}
 						menuLine(c.Key("back-line"), ink)
-						a.menuSearch(c, ink)
-						ui.Scroll(c.Key("menu-list")).MaxHeight(menuListHeight).Gap(1).Children(func() { a.menuGroups(c, matching(sub.sub, m.query), max(slot, menuIcon), ink) })
+						matched := matching(sub.sub, m.query)
+						a.menuSearch(c, ink, len(matched) == 0)
+						ui.Scroll(c.Key("menu-list")).MaxHeight(menuListHeight).Gap(1).Children(func() { a.menuGroups(c, matched, max(slot, menuIcon), ink) })
 					})
 					return
 				}
@@ -405,8 +412,8 @@ func (a *app) menuOverlay(c *ui.Context) {
 						m.head(c, ink)
 						menuLine(c.Key("head-line"), ink)
 					}
-					a.menuSearch(c, ink)
 					groups, slot := matching(m.groups, m.query), menuSlot(m.groups)
+					a.menuSearch(c, ink, len(groups) == 0)
 					if room := m.room(h); menuRows(m.groups) > room {
 						ui.Scroll(c.Key("menu-groups")).MaxHeight(room).Gap(1).Children(func() { a.menuGroups(c, groups, slot, ink) })
 					} else {
@@ -419,7 +426,7 @@ func (a *app) menuOverlay(c *ui.Context) {
 			// The page showing stays as it goes: put back to the menu's first
 			// page now, it would change pages and height while it shrank.
 			// It opens next at its first page (openMenu).
-			m.open, m.closedAt = false, time.Now()
+			m.open, m.closedAt, m.closedAnchor = false, time.Now(), m.anchorID
 		}
 	})
 }
@@ -432,7 +439,7 @@ func (a *app) menuHeld(el ui.Element) bool {
 
 // menuSearch searches a long list of the menu open, as of the playlists to
 // add a song to; a list that finds nothing says so.
-func (a *app) menuSearch(c *ui.Context, ink paneInk) {
+func (a *app) menuSearch(c *ui.Context, ink paneInk, empty bool) {
 	m := &a.menu
 	if !m.searchable() {
 		return
@@ -446,7 +453,7 @@ func (a *app) menuSearch(c *ui.Context, ink paneInk) {
 			m.query = ""
 		}
 	})
-	if len(matching(m.listed(), m.query)) == 0 {
+	if empty {
 		ui.Text(c.Key("menu-search-none"), "没有找到").FontSize(12.5).TextColor(ink.muted).Padding(10, 12)
 	}
 }
@@ -473,10 +480,18 @@ func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink
 				ui.Row(c.Key(act.label)).Gap(2).AlignItems(ui.Center).Children(func() {
 					row = a.menuRowIn(c, act, false, slot, ink).Grow(1).MinWidth(0)
 					b := actionBase(c.Key(alt.label)).Label(alt.label).Tooltip(alt.label).Padding(6, 8).Radius(8)
-					if b.Hovered() {
-						b.Background(ink.hover)
+					altBg := ui.Transparent
+					if b.Pressed() {
+						altBg = ink.press
+					} else if b.Hovered() || b.FocusVisible() {
+						altBg = ink.hover
 					}
-					b.Children(func() { ui.Text(c, "含歌手").FontSize(12).TextColor(ink.muted) })
+					b.Background(a.animColor(b, "bg", altBg))
+					altText := alt.title
+					if altText == "" {
+						altText = "含歌手"
+					}
+					b.Children(func() { ui.Text(c, altText).FontSize(12).TextColor(ink.muted) })
 					if b.Clicked() {
 						a.menu.open = false
 						alt.do()
@@ -487,7 +502,7 @@ func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink
 			}
 			if row.Clicked() {
 				if act.locked != "" {
-					a.toast = act.locked
+					a.say("locked", act.locked)
 					continue
 				}
 				if act.sub != nil {
@@ -567,7 +582,7 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 	case b.Hovered() || b.FocusVisible():
 		bg = ink.hover
 	}
-	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
+	b.Background(a.animColor(b, "bg", bg))
 	title := act.title
 	if title == "" {
 		title = act.label
@@ -577,7 +592,7 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 		if b.Hovered() || b.FocusVisible() {
 			mark, words = dangerColor, dangerColor
 		}
-		mark, words = b.AnimateColor("mark", mark, motionHover), b.AnimateColor("words", words, motionHover)
+		mark, words = a.animColor(b, "mark", mark), a.animColor(b, "words", words)
 	}
 	b.Children(func() {
 		switch {
@@ -667,22 +682,26 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 		// In the settings, a value and its ⌄, with no capsule round it:
 		// the rows there have three controls, not a capsule of each kind.
 		bg := ui.Transparent
-		if sel.Trigger.Hovered() || sel.Open() {
+		if sel.Trigger.Hovered() || sel.Trigger.FocusVisible() || sel.Open() {
 			bg = ink.hover
 		}
+		rot := turn
+		if a.motion != motionOff {
+			rot = sel.Trigger.AnimateTo("turn", turn, motionHover)
+		}
 		sel.Trigger.MinWidth(0).MaxWidth(320).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).Label(label).Tooltip(*selected).
-			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
+			Background(a.animColor(sel.Trigger, "bg", bg)).Children(func() {
 			font(ui.Text(c, *selected).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(ink.muted), *selected)
 
-			ui.Icon(c, iconDown).Size(13, 13).Shrink(0).TextColor(ink.muted).Rotate(sel.Trigger.AnimateTo("turn", turn, motionHover))
+			ui.Icon(c, iconDown).Size(13, 13).Shrink(0).TextColor(ink.muted).Rotate(rot)
 		})
 	} else {
 		bg := ink.hover
-		if sel.Trigger.Hovered() {
+		if sel.Trigger.Hovered() || sel.Trigger.FocusVisible() || sel.Open() {
 			bg = ink.press
 		}
-		sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).Label(label).
-			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
+		sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).Label(label).Tooltip(*selected).
+			Background(a.animColor(sel.Trigger, "bg", bg)).Children(func() {
 			font(ui.Text(c, *selected).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(ink.text), *selected)
 
 			ui.Icon(c, iconUpDown).Size(13, 13).Shrink(0).TextColor(ink.faint)
@@ -694,21 +713,19 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 	key := "select:" + label
 	open := sel.Open()
 	grown := a.growK(c, key, open, growOpen)
-	list := func(item func(o string) ui.Element, after func()) func(body ui.Element) {
+	list := func(item func(o string, chosen bool) ui.Element, after func()) func(body ui.Element) {
 		return func(body ui.Element) {
 			build := func() {
 				for i, o := range options {
 					if split && i == len(options)-1 {
-						ui.Box(c).Height(1).Margin(4, 10).Background(ink.line)
+						ui.Box(c).Height(0.5).Margin(4, 10).Background(ink.line)
 					}
-					row := item(o).Height(rowH).Shrink(0).PaddingX(10).Gap(8).Radius(8).AlignItems(ui.Center)
-					if o == *selected {
-						row.Background(a.pal.accent.Alpha(0.10))
-					}
+					chosen := o == *selected
+					row := item(o, chosen).Height(rowH).Shrink(0).PaddingX(10).Gap(8).Radius(14).AlignItems(ui.Center)
 					row.Children(func() {
 						font(ui.Text(c, o).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0), o)
 
-						if o == *selected {
+						if chosen {
 							ui.Icon(c, iconCheck).Size(14, 14).Shrink(0).TextColor(a.pal.accent)
 						}
 					})
@@ -728,7 +745,7 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 	}
 	sel.Popup(func(panel ui.Element) {
 		panel.Width(width).Margin(6, 0, 0, 0).TextColor(ink.text)
-		a.growInside(c, panel, key, grown, true, from, 12, 16, width, height, func(body ui.Element) {
+		a.growInside(c, panel, key, grown, true, from, 14, 20, width, height, func(body ui.Element) {
 			// The highlight slides from row to row under the pointer,
 			// rising into a lens of liquid glass on its way, or as its row
 			// is held, and landing as it gets there.
@@ -741,16 +758,25 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 						return
 					}
 					f := ink.hover
-					p.Fill(ui.Rect{X: b.X + pad, Y: b.Y + pad + pos*(rowH+rowGap), W: b.W - 2*pad, H: rowH}, f.Alpha(1-lift), 10)
+					p.Fill(ui.Rect{X: b.X + pad, Y: b.Y + pad + pos*(rowH+rowGap), W: b.W - 2*pad, H: rowH}, f.Alpha(1-lift), 14)
 				})
 			}
-			list(func(o string) ui.Element {
+			list(func(o string, chosen bool) ui.Element {
 				item := sel.Item(o).Cursor(ui.CursorPointer)
+				bg := ui.Transparent
+				if chosen {
+					bg = a.pal.accent.Alpha(0.10)
+				}
 				if item.Highlighted() {
 					hl, held = i, item.Pressed()
 					if !liquid {
-						item.Background(ink.hover)
+						bg = ink.hover
 					}
+				}
+				if !liquid {
+					item.Background(a.animColor(item, "bg", bg))
+				} else if bg.A > 0 {
+					item.Background(bg)
 				}
 				i++
 				return item
@@ -767,9 +793,15 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 		})
 	})
 	if !open {
-		a.growGhost(c, key, grown, from, 12, 16, width, height, func(body ui.Element) {
+		a.growGhost(c, key, grown, from, 14, 20, width, height, func(body ui.Element) {
 			body.TextColor(ink.text)
-			list(func(o string) ui.Element { return ui.Row(c.Key(o)) }, nil)(body)
+			list(func(o string, chosen bool) ui.Element {
+				row := ui.Row(c.Key(o))
+				if chosen {
+					row.Background(a.pal.accent.Alpha(0.10))
+				}
+				return row
+			}, nil)(body)
 		})
 	}
 	return *selected != before
@@ -778,17 +810,31 @@ func (a *app) selectList(c *ui.Context, label string, selected *string, options 
 // paneToasts builds the window's toasts as panes, above the player.
 func (a *app) paneToasts(c *ui.Context) {
 	ink := a.inkOn(a.nowPlaying)
+	w, _ := c.Size()
+	maxW := min(float32(480), max(220, w-48))
 	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
 		viewport.Padding(0, 0, playerBarHeight+10, 0).AlignItems(ui.Center).Justify(ui.End).Gap(8)
 		for _, t := range toasts {
 			toast := ui.ToastBase(c, t)
 			a.pane(toast.Root, 20, a.nowPlaying)
-			toast.Root.Row().Padding(10, 16).TextColor(ink.text).
-				Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{}})
+			toast.Root.Row().Padding(10, 16).MaxWidth(maxW).TextColor(ink.text)
+			if a.motion != motionOff {
+				toast.Root.Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{}})
+			}
 			toast.Root.Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t.Title).FontSize(13).FontWeight(500)
+				ui.Text(c, t.Title).FontSize(13).FontWeight(500).Shrink(1).MinWidth(0).MaxLines(2).LineHeight(1.35)
 				if t.Action != "" {
-					toast.ActionButton().Label(t.Action).Padding(4, 8).Children(func() { ui.Text(c, t.Action).TextColor(ink.text).FontWeight(700) })
+					actBtn := toast.ActionButton().Cursor(ui.CursorPointer).Label(t.Action).Padding(4, 10).Radius(8).Shrink(0)
+					actBg := ink.hover
+					if actBtn.Pressed() || actBtn.Hovered() || actBtn.FocusVisible() {
+						actBg = ink.press
+					}
+					actBtn.Background(a.animColor(actBtn, "bg", actBg))
+					actInk := a.pal.accent
+					if a.nowPlaying {
+						actInk = accentFor(actInk, true)
+					}
+					actBtn.Children(func() { ui.Text(c, t.Action).FontSize(12.5).TextColor(actInk).FontWeight(600).SingleLine() })
 				}
 			})
 		}

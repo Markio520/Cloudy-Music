@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -644,7 +645,7 @@ func loadSettingsFrom(path string) settings {
 	if b, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(b, &s); err != nil {
 			log.Println("settings:", err)
-			os.Rename(path, path+".bad")
+			_ = atomicfile.Replace(path, path+".bad")
 			s = defaultSettings()
 		} else {
 			// Keep the explicit choice and the boolean consistent even if a

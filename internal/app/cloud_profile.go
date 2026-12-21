@@ -75,7 +75,7 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 	}
 	k.stateRow("云端版本", fmt.Sprintf("%d · %d 个音源包", p.Version, len(p.Sources)), func() {})
 	k.row("外观和歌词", "保存本机主题、玻璃、动效、歌词翻译与模糊设置，将替换云端对应项", func() {
-		k.confirm("save-prefs", "保存到云端", s.busy, func() { p.Preferences = portablePreferences(a.settings); save(p) })
+		k.confirmSafe("save-prefs", "保存到云端", s.busy, func() { p.Preferences = portablePreferences(a.settings); save(p) })
 	})
 	if prefs := p.Preferences; prefs != nil {
 		theme := map[string]string{"dark": "深色", "light": "浅色"}[prefs.Appearance]
@@ -87,7 +87,7 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 			motion = "完整"
 		}
 		k.row("恢复外观和歌词", fmt.Sprintf("%s · 动效%s。先备份本机偏好，再替换对应项", theme, motion), func() {
-			k.confirm("restore-prefs", "备份并恢复", s.busy, func() {
+			k.confirmSafe("restore-prefs", "备份并恢复", s.busy, func() {
 				before := *portablePreferences(a.settings)
 				a.confirmBoundProfile(preview, nil, func() {
 					if before != *portablePreferences(a.settings) {
@@ -107,13 +107,13 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 	entries := a.sources.packs.entries
 	blocked := s.busy || a.sources.saving || a.sources.loading || a.sources.packs.invalid || a.sources.invalid
 	k.row("音源包顺序与启停", "仅保存已签名包的标识、发布者指纹和开关，不上传包文件", func() {
-		k.confirm("save-layout", "保存到云端", blocked || len(entries) == 0, func() { p.Sources = portablePacks(entries); save(p) })
+		k.confirmSafe("save-layout", "保存到云端", blocked || len(entries) == 0, func() { p.Sources = portablePacks(entries); save(p) })
 	})
 	if len(p.Sources) > 0 {
 		a.profileSourceRows(k, s.profile, blocked || !s.canUpload() || a.sources.open)
 	}
 	k.row("关闭预览", "已保存或恢复的项目会保留", func() {
-		if k.button("close-profile", "关闭", nil, s.busy, false).Clicked() {
+		if k.secondary("close-profile", "关闭", nil, s.busy).Clicked() {
 			s.profile = nil
 			s.profileNotice = ""
 			a.settingsView.confirming = ""

@@ -17,9 +17,10 @@ import (
 // plView is how a list of songs is looked at: what it is searched for and how
 // it is sorted, for as long as its page stays open.
 type plView struct {
-	route route
-	query string
-	sort  int
+	route       route
+	query       string
+	filterFocus bool
+	sort        int
 	// What these gave last, sorting and searching a thousand songs being more
 	// than a frame should do each time.
 	of      *model.Track
@@ -51,6 +52,18 @@ type plView struct {
 	catN      int
 	catFilter string
 	catTracks []model.Track
+	// Cached trackRowsGrouped index maps to avoid O(N) rebuilds per frame.
+	rowsValid           bool
+	rowsRoute           route
+	rowsTracksOf        *model.Track
+	rowsTracksN         int
+	rowsGroupsOf        *albumGroup
+	rowsGroupsN         int
+	rowsFirstGroupStart int
+	rowsLastGroupStart  int
+	rowsItems           []int
+	rowsTrackRow        []int
+	rowsGroupRow        []int
 }
 
 // albumGroup is an album's songs, together in a list sorted by album: from
@@ -582,7 +595,15 @@ func (a *app) coverStackItems(c *ui.Context, items []stackCover) {
 			}
 			cov := ui.Box(c.Key(i)).Absolute().Right(0).Top(16).Size(132, 132).Radius(14).
 				Opacity(1-0.14*k).Shadow(0, 10, 22, -6, ui.RGBA(0, 0, 0, 0.4))
-			cov.AnimatePose(pose, spring)
+			if a.motion == motionOff {
+				cov.Rotate(pose.Rotate).Translate(pose.X, pose.Y)
+			} else {
+				anim := spring
+				if a.motion == motionLite {
+					anim = motionHover
+				}
+				cov.AnimatePose(pose, anim)
+			}
 			cov.Children(func() { a.coverFillBox(c, items[i].key, items[i].url, 240, 96, 14) })
 		}
 	})
@@ -654,6 +675,44 @@ func (a *app) filterCatalogBySource(tracks []model.Track, id string) []model.Tra
 	return filtered
 }
 
+// listBatchButton renders the 32px batch-selection trigger in listTools,
+// collapsing to an icon-only capsule on narrow pages to prevent truncation.
+func (a *app) listBatchButton(c *ui.Context, compact bool) {
+	if a.rowsBatchActive() {
+		return
+	}
+	p := a.pal
+	b := actionBase(c.Key("batch-start")).Height(32).Radius(999).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).Label("批量操作").Tooltip("批量操作")
+	if compact {
+		b.Width(32)
+	} else {
+		b.PaddingX(12).Gap(6)
+	}
+	bg := p.hover
+	if b.Pressed() || b.Hovered() || b.FocusVisible() {
+		bg = p.press
+	}
+	b.Background(a.animColor(b, "bg", bg))
+	b.Children(func() {
+		ui.Icon(c, iconCheck).Size(13, 13).TextColor(p.muted)
+		if !compact {
+			ui.Text(c, "批量操作").FontSize(12.5).TextColor(p.text).SingleLine()
+		}
+	})
+	if b.Clicked() {
+		switch a.route.page {
+		case pageDownloads:
+			a.startDownloadBatch()
+		case pagePlaylist:
+			if pl := a.localPlaylist(a.route.id); pl != nil {
+				a.startBatch(pl)
+			}
+		default:
+			a.startSongsBatch()
+		}
+	}
+}
+
 // listTools are over a list of songs: how many there are and how long they
 // play, a search among them, and how they are sorted.
 func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
@@ -661,7 +720,8 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		return
 	}
 	p, v := a.pal, &a.plView
-	ui.Row(c.Key("tools")).MinHeight(32).Gap(10).AlignItems(ui.Center).Margin(0, 12, 10, 12).Children(func() {
+	narrow := a.pageWidth(c) < 760
+	ui.Row(c.Key("tools")).MinHeight(32).Gap(8).AlignItems(ui.Center).Wrap().Margin(0, 12, 10, 12).Children(func() {
 		// An album open counts its own songs (ui_album_open.go).
 		_, open := a.albumOpen()
 		counted := tracks
@@ -672,9 +732,11 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		if strings.TrimSpace(v.query) != "" {
 			line = fmt.Sprintf("找到 %d 首 / 共 %d 首", len(shown), len(counted))
 		}
-		count := ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+		count := ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(100).SingleLine()
 		if a.orderable(tracks) != nil {
 			count.Tooltip("拖动歌曲可调整顺序")
+		} else {
+			count.Tooltip(line)
 		}
 		if a.route.page == pagePlaylist && a.ordering(a.route.id) {
 			// In its own order, all of it: nothing to search or sort.
@@ -682,8 +744,12 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		// Back to the song playing is a button floating over the list
 		// (listFloats), as it scrolls out of view.
-		a.batchEntry(c)
-		field := ui.Row(c).Width(210).Shrink(1).MinWidth(100).Height(34).PaddingX(12).Gap(7).Radius(17).AlignItems(ui.Center)
+		a.listBatchButton(c, narrow)
+		filterW := float32(210)
+		if narrow {
+			filterW = 160
+		}
+		field := ui.Row(c).Width(filterW).Shrink(1).MinWidth(100).Height(32).PaddingX(12).Gap(7).Radius(999).AlignItems(ui.Center)
 		if c.Focused(a.filterBox) {
 			field.Background(p.bg).Shadow(0, 0, 0, 3, p.accent.Alpha(0.25)).Border(1, p.accent.Alpha(0.6))
 		} else {
@@ -691,18 +757,26 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(13, 13).TextColor(p.muted)
-			a.editor(ui.TextInputBase(c.Key("filter"), &v.query)).Bind(&a.filterBox).Grow(1).MinWidth(0).
+			input := a.editor(ui.TextInputBase(c.Key("filter"), &v.query)).Bind(&a.filterBox).FocusBind(&v.filterFocus, true).Grow(1).MinWidth(0).
 				Placeholder("筛选当前列表").FontSize(12.5).Label("筛选当前列表")
+			input.OnShortcut(0, ui.KeyEscape, func() {
+				if v.query != "" {
+					v.query = ""
+				} else {
+					v.filterFocus = false
+					a.filterBox.CancelFocus(c)
+				}
+			})
 			if v.query != "" && iconButton(c.Key("clear"), iconX, 11, p.muted, "清除筛选").Size(20, 20).Clicked() {
 				v.query = ""
 			}
 		})
-		sort := actionBase(c.Key("sort")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).Label("排序")
+		sort := actionBase(c.Key("sort")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).Shrink(0).Label("排序")
 		bg := p.hover
-		if sort.Hovered() {
+		if sort.Hovered() || sort.FocusVisible() {
 			bg = p.press
 		}
-		sort.Background(sort.AnimateColor("bg", bg, motionHover))
+		sort.Background(a.animColor(sort, "bg", bg))
 		sort.Children(func() {
 			ui.Text(c, plSorts[v.sort]).FontSize(12.5).SingleLine()
 			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.muted)
@@ -735,10 +809,13 @@ func (a *app) playlistTop(c *ui.Context) {
 		return
 	}
 	p := a.pal
-	bar := ui.Row(c.Key("list-top")).Gap(10).AlignItems(ui.Center).Margin(0, 0, 0, 8).Padding(4, 4, 4, 4)
-	k := b2f(a.headGone > 250)
-	if a.motion != motionOff {
-		k = bar.AnimateTo("in", k, motionPane)
+	bar := ui.Row(c.Key("list-top")).Gap(10).AlignItems(ui.Center).Padding(4, 4, 4, 4)
+	if len(a.history) > 0 || len(a.forward) > 0 {
+		bar.Margin(0, 0, 0, 8)
+	}
+	k := easeRange(a.headGone, 220, 280)
+	if a.motion == motionOff {
+		k = b2f(a.headGone > 250)
 	}
 	if k <= 0 {
 		return
@@ -749,11 +826,12 @@ func (a *app) playlistTop(c *ui.Context) {
 		bar.Translate(0, 6*(1-k))
 	}
 	shown := a.listShown(pl.Tracks)
+	maxNameW := min(float32(320), max(120, a.pageWidth(c)-280))
 	bar.Children(func() {
-		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).Label("回到歌单开头")
+		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).Label("回到歌单开头").Tooltip("回到歌单开头")
 		up.Children(func() {
 			a.cover(c, pl.Cover(), 96, 28, 8)
-			ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(320)
+			ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(maxNameW).Tooltip(pl.Name)
 		})
 		if up.Clicked() {
 			a.trackList.ScrollTo(0, ui.Start)

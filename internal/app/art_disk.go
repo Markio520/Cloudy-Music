@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -53,18 +54,39 @@ func otherCacheDir(folder string) string {
 // folder, up to limit bytes: those read or written least recently go first.
 // Its methods may run on any goroutine.
 type artDisk struct {
-	mu    sync.Mutex
-	dir   string
-	limit int64
-	size  int64 // what the files take, -1 until measured
-	// pruning says a prune is on its way.
-	pruning bool
+	pruneMu   sync.Mutex // serializes prune and Clear against each other
+	mu        sync.Mutex
+	dir       string
+	limit     int64
+	size      int64 // what the files take, -1 until measured
+	pruning   bool  // a prune is on its way
+	initTimer *time.Timer
 }
+
+const (
+	artDiskInitPruneDelay = 12 * time.Second
+	artDiskTouchAge       = 24 * time.Hour
+)
 
 func newArtDisk(dir string, limit int64) *artDisk {
 	d := &artDisk{dir: dir, limit: limit, size: -1}
-	go d.prune() // measures, and trims what a smaller limit left over
+	// Stagger the initial disk walk past startup UI & library warm-up.
+	d.initTimer = time.AfterFunc(artDiskInitPruneDelay, d.prune)
 	return d
+}
+
+// stop cancels the deferred startup prune timer if it has not fired yet.
+func (d *artDisk) stop() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	t := d.initTimer
+	d.initTimer = nil
+	d.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
 }
 
 // path is where the bytes of url are kept: in one of 256 folders, by its
@@ -93,12 +115,20 @@ func (d *artDisk) read(url string) ([]byte, bool) {
 		return nil, false
 	}
 	p := d.path(dir, url)
-	b, err := os.ReadFile(p)
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, false
+	}
+	info, statErr := f.Stat()
+	b, err := io.ReadAll(f)
+	f.Close()
 	if err != nil || len(b) == 0 {
 		return nil, false
 	}
-	now := time.Now()
-	os.Chtimes(p, now, now)
+	if statErr == nil && time.Since(info.ModTime()) > artDiskTouchAge {
+		now := time.Now()
+		os.Chtimes(p, now, now)
+	}
 	return b, true
 }
 
@@ -139,9 +169,15 @@ func (d *artDisk) write(url string, b []byte) {
 // prune measures the pool, and drops the files used least recently until
 // it is within nine tenths of its limit.
 func (d *artDisk) prune() {
+	d.pruneMu.Lock()
+	defer d.pruneMu.Unlock()
 	d.mu.Lock()
 	dir, limit := d.dir, d.limit
 	d.pruning = true
+	if d.initTimer != nil {
+		d.initTimer.Stop()
+		d.initTimer = nil
+	}
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
@@ -232,6 +268,8 @@ func (d *artDisk) SetDir(dir string) {
 
 // Clear drops all that the pool keeps.
 func (d *artDisk) Clear() {
+	d.pruneMu.Lock()
+	defer d.pruneMu.Unlock()
 	d.mu.Lock()
 	dir := d.dir
 	d.mu.Unlock()

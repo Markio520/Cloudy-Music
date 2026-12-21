@@ -77,6 +77,7 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 						a.scheduleAutoSyncPoll()
 					}
 				}
+				anyEnabled := false
 				for _, o := range []struct {
 					key     string
 					setting *bool
@@ -89,10 +90,16 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 				} {
 					if *o.setting != o.value {
 						*o.setting = o.value
-						a.onCloudExtraToggle(o.key, o.value)
+						a.resetCloudExtraKind(o.key)
+						if o.value {
+							anyEnabled = true
+						}
 					}
 				}
 				a.changed()
+				if anyEnabled && s.canUpload() {
+					a.syncCloudExtras(false)
+				}
 			}
 			if libraryChanged {
 				a.startSyncChoice(dir, false, &choice)

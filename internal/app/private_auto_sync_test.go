@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -480,5 +482,161 @@ func TestAutoSyncOfflineEditRecoversAndRevocationStops(t *testing.T) {
 	}
 	if serverHasLiked(t, devA, "after-revoke-edit") {
 		t.Fatal("local edit reached the server while revoked")
+	}
+}
+
+// Regression: 30s idle auto-poll must NOT trigger VACUUM INTO / prune manual backups,
+// must NOT pop "已同步" toast, must NOT rewrite UI slices (revision unchanged),
+// and must reuse incremental extras cursor instead of repeatedly requesting After: 0.
+func TestAutoSyncIdlePollPreservesManualBackupsAndAvoidsSpam(t *testing.T) {
+	origInterval := autoSyncPollInterval
+	autoSyncPollInterval = 40 * time.Millisecond
+	defer func() { autoSyncPollInterval = origInterval }()
+
+	_, devA := round2Cloud(t)
+	proxy := newSwitchProxy(t, devA.Base)
+	var extrasZero atomic.Int32
+	var extrasNonZero atomic.Int32
+	var syncHits atomic.Int32
+	inspectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sync") {
+			syncHits.Add(1)
+		}
+		if strings.HasSuffix(r.URL.Path, "/extras") {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req struct {
+				After int64 `json:"after"`
+			}
+			if json.Unmarshal(body, &req) == nil {
+				if req.After == 0 {
+					extrasZero.Add(1)
+				} else {
+					extrasNonZero.Add(1)
+				}
+			}
+		}
+		proxy.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer inspectSrv.Close()
+
+	dev := devA
+	dev.Base = inspectSrv.URL
+	dir := t.TempDir()
+	s := loadSettingsFrom(filepath.Join(dir, "settings.json"))
+	s.setAutoSyncChoice(true)
+	h := newAutoSyncHarness(t, dir, s, dev, true)
+
+	// Confirm initial bind first.
+	h.a.startLibrarySync(dir, false)
+	h.wait("initial bind", func(a *app) bool {
+		return !a.privateCloud.pendingBind && !a.privateCloud.busy && !a.privateCloud.lastSuccess.IsZero()
+	})
+	// Seed a non-zero extras sequence on the server so subsequent incremental cursors have after > 0.
+	rawPayload, _ := json.Marshal(cloud.HistoryExtra{UpdatedAt: time.Now().Unix()})
+	_, _, _ = devA.ExchangeExtras(t.Context(), cloud.ExtrasBatch{Items: []cloud.ExtraItem{{Kind: "history", UpdatedAt: time.Now().Unix(), Payload: rawPayload}}})
+	// Run one sync to advance pi_cursor_after > 0.
+	h.mu.Lock()
+	h.a.startLibrarySync(dir, false)
+	h.mu.Unlock()
+	h.wait("cursor sync", func(a *app) bool { return !a.privateCloud.busy })
+
+	// Create 10 manual backups to ensure idle polls never delete or crowd them out.
+	backupDir := filepath.Join(dir, "backups")
+	if err := os.MkdirAll(backupDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Clear any initial bind backups first and plant 10 deterministic manual backups.
+	existing, _ := filepath.Glob(filepath.Join(backupDir, "*.sqlite"))
+	for _, f := range existing {
+		_ = os.Remove(f)
+	}
+	for i := 1; i <= 10; i++ {
+		p := filepath.Join(backupDir, fmt.Sprintf("library-20260101-0000%02d.sqlite", i))
+		if err := os.WriteFile(p, []byte("manual-backup"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.mu.Lock()
+	h.a.toast = ""
+	revBefore := h.a.library.revision
+	h.mu.Unlock()
+	zeroBefore := extrasZero.Load()
+	syncBefore := syncHits.Load()
+
+	// Wait for at least 4 idle auto-polls to complete.
+	waitUntil(t, "at least 4 idle polls", 5*time.Second, func() bool {
+		return syncHits.Load()-syncBefore >= 4
+	})
+	h.wait("idle poll settled", func(a *app) bool { return !a.privateCloud.busy })
+
+	// 1. All 10 manual backups must survive untouched, and 0 autosync backups created.
+	manualLeft, _ := filepath.Glob(filepath.Join(backupDir, "library-*.sqlite"))
+	if len(manualLeft) != 10 {
+		t.Fatalf("idle poll altered manual backups: got %d, want 10 (%v)", len(manualLeft), manualLeft)
+	}
+	autoCreated, _ := filepath.Glob(filepath.Join(backupDir, "autosync-*.sqlite"))
+	if len(autoCreated) != 0 {
+		t.Fatalf("idle poll created unexpected autosync backups: %v", autoCreated)
+	}
+	// 2. No "已同步" toast and no UI library slice rewrite.
+	h.mu.Lock()
+	toastAfter := h.a.toast
+	revAfter := h.a.library.revision
+	h.mu.Unlock()
+	if strings.Contains(toastAfter, "已同步") {
+		t.Fatalf("idle poll spammed sync toast: %q", toastAfter)
+	}
+	if revAfter != revBefore {
+		t.Fatalf("idle poll rewrote UI library slices: revision %d -> %d", revBefore, revAfter)
+	}
+	// 3. No repeated After: 0 full extras pull during idle polls.
+	if got := extrasZero.Load() - zeroBefore; got != 0 {
+		t.Fatalf("idle poll sent %d full After=0 /v1/extras requests", got)
+	}
+	if extrasNonZero.Load() == 0 {
+		t.Fatal("expected incremental /v1/extras requests with after > 0")
+	}
+
+	// 4. afterCloudBusy must NOT override retry backoff when autoSyncFailures > 0.
+	h.mu.Lock()
+	h.a.privateCloud.stopAutoTimers()
+	h.a.privateCloud.autoSyncFailures = 3
+	h.a.afterCloudBusy()
+	pullScheduled := h.a.privateCloud.autoPullTimer != nil
+	h.a.privateCloud.autoSyncFailures = 0
+	h.mu.Unlock()
+	if pullScheduled {
+		t.Fatal("afterCloudBusy broke retry backoff by scheduling 30s autoPullTimer")
+	}
+
+	// 5. Remote lyric offsets authoritative cleanup removes zeroed/dropped keys.
+	aOff := newTestApp()
+	aOff.settings = defaultSettings()
+	aOff.settings.CloudSyncLyricOffset = true
+	tr1 := round2bTrack("song-1")
+	tr2 := round2bTrack("song-2")
+	aOff.library.likes.Tracks = []model.Track{tr1, tr2}
+	sg1, _ := buildSafeExtraSong(tr1)
+	sg2, _ := buildSafeExtraSong(tr2)
+	k1 := sg1.Source + "\x00" + sg1.Key
+	k2 := sg2.Source + "\x00" + sg2.Key
+	aOff.settings.CloudLyricOffsets = map[string]int{k1: 500, k2: -300}
+	aOff.settings.LyricShift = map[int64]int{tr1.ID: 500, tr2.ID: -300}
+	// Peer reset tr1 to 0 (removed from map), kept tr2 at -200.
+	aOff.applyCloudExtrasResult(extrasSyncResult{
+		Supported:   true,
+		After:       2,
+		LyricOffset: &cloud.LyricOffsetExtra{Offsets: map[string]int{k2: -200}},
+	})
+	if _, ok := aOff.settings.CloudLyricOffsets[k1]; ok {
+		t.Fatalf("stale lyric offset key %q not cleaned up", k1)
+	}
+	if _, ok := aOff.settings.LyricShift[tr1.ID]; ok {
+		t.Fatalf("stale local LyricShift for tr1 not cleaned up")
+	}
+	if aOff.settings.LyricShift[tr2.ID] != -200 {
+		t.Fatalf("expected tr2 offset -200, got %d", aOff.settings.LyricShift[tr2.ID])
 	}
 }

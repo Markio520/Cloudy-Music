@@ -176,8 +176,17 @@ func (g *sceneG) view() (b *ui.Bitmap, dark float64) {
 
 // coverCrop is the part of b to show in a w by h rect, as a cover fills it.
 func coverCrop(b *ui.Bitmap, w, h float64) ui.Rect {
+	if b == nil || w <= 0 || h <= 0 {
+		return ui.Rect{}
+	}
 	bw, bh := b.Size()
+	if bw <= 0 || bh <= 0 {
+		return ui.Rect{}
+	}
 	k := max(w/float64(bw), h/float64(bh))
+	if k <= 0 {
+		return ui.Rect{}
+	}
 	sw, sh := w/k, h/k
 	return ui.Rect{X: f32((float64(bw) - sw) / 2), Y: f32((float64(bh) - sh) / 2), W: f32(sw), H: f32(sh)}
 }
@@ -496,11 +505,13 @@ func init() {
 	sceneDraw[setSky] = (*sceneG).drawSky
 }
 
-// sceneSetCache keeps the sets' textures and seeded props for the stage's
-// size, each under a key of a type of its set's own.
+// sceneSetCache keeps the sets' textures and seeded props: props depends on
+// the stage's size and resets on resize, while shared holds size-independent
+// textures and path caches so a 1px resize does not rebuild them.
 type sceneSetCache struct {
-	w, h  float64
-	props map[any]any
+	w, h   float64
+	props  map[any]any
+	shared map[any]any
 }
 
 // sceneCached returns what mk makes for key, made once for the stage's
@@ -508,13 +519,28 @@ type sceneSetCache struct {
 func sceneCached[V any](g *sceneG, key any, mk func() V) V {
 	c := &g.plan.sets
 	if c.w != g.W || c.h != g.H || c.props == nil {
-		*c = sceneSetCache{w: g.W, h: g.H, props: map[any]any{}}
+		c.w, c.h, c.props = g.W, g.H, map[any]any{}
 	}
 	if v, ok := c.props[key]; ok {
 		return v.(V)
 	}
 	v := mk()
 	c.props[key] = v
+	return v
+}
+
+// sceneCachedShared returns a size-independent cached value that survives
+// stage resizes.
+func sceneCachedShared[V any](g *sceneG, key any, mk func() V) V {
+	c := &g.plan.sets
+	if c.shared == nil {
+		c.shared = map[any]any{}
+	}
+	if v, ok := c.shared[key]; ok {
+		return v.(V)
+	}
+	v := mk()
+	c.shared[key] = v
 	return v
 }
 
