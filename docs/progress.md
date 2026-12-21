@@ -2,6 +2,27 @@
 
 快照日期 2026-12-21 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-21 第二阶段：Windows 客户端全面完善与体验优化（已完成）
+
+基线提交 `main @ 6033a53`，本阶段未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未变更 SQLite v5 业务结构与 v0→v5 迁移，未删除任何历史测试或证据。完整明细见 [第二阶段问题与体检台账](testing/phase-2-audit.md)、[性能基线与优化对比](testing/phase-2-performance.md)、[第二阶段最终验收报告](testing/phase-2-report.md) 与 [Windows 客户端使用指南](desktop/windows-guide.md)；原始测试、性能与截图证据归档于 `build/tests/phase2-20261221/`、`build/performance/phase2-20261221/` 与 `build/evidence/phase2-20261221/`。
+
+- **已知遗留问题根治**：
+  - **下载队列性能退化（P1）**：`internal/app/jobqueue.go` 改为直接嵌入 `download.JobQueue` 作为单一可信状态，删除 `pushCore`/`pullCore` 重复拷贝。失败任务 100 / 1,000 条时 `count()` 从 `6,629 ns/op (40,960 B/op)` / `49,370 ns/op (401,408 B/op)` 均降至 **`0.41 ns/op, 0 B/op, 0 allocs/op`**，`current()` / `pending()` 亦实现全规模零分配（新增 `TestJobQueueReadOnlyZeroAllocs` 与基准）。
+  - **AAC 偶发回零丢帧（P0）**：定位根因为 `internal/player/mf_windows.go` 的 `comObject.call` 缺少 `//go:uintptrescapes` 导致栈移动时 `IMFSourceReader::ReadSample` 静默丢失 38,912 帧（`90112 - 38912 = 51200`）。修复为直接 `syscall.SyscallN` 调用，并补齐 `goStream.mu` 锁与 `dl.totalSize()` 竞态保护。修复后空闲 30/30、扩展 200/200、并发+每 2ms GC 压测 800 轮、4 进程并行 80/80 全部 **0 失败**；实包 `TestPackagedADTSRewind` 通过。
+- **各专项修复（共修复 21 项代码缺陷，P0: 1 / P1: 4 / P2: 10 / P3: 6）**：
+  - **播放与音频**：`Player.Restore` 负值清洗与 nil 保护、`checkedStream.Err()` 空安全与根下载锁；`internal/player` 269 通过、0 失败、1 跳过。
+  - **音源、导入、本地、下载与推荐/FM**：修复 `SearchPlayableFor` 来源名回退、`playlistimport.Classify` 2000ms 分桶边界拆裂与缺失元数据合并、`BaseTitle` UTF-8 括号切片、FLAC 封面类型大端 32 位解析、0 字节元数据块与时长溢出、ID3v2 截断保护与 UTF-16BE 解码、`JobQueue.Restore` 切片别名、Windows `COM4-9`/`LPT4-9` 转义、`GroupDigits` 负数格式、推荐英文词边界误判及 `FMState.Ensure` 耗尽态重复计算与停用源/非无损回流；新增 7 份共享核心回归测试，8 个共享包保持 **0 处 `mygo` 依赖**。
+  - **桌面 UI、歌词与 Windows 系统集成**：核查深浅色与窄宽窗渲染，修复深色模式 `motionOff` 下设置图标/关闭按钮/分段控件暗字问题（已留存修复后实拍截图 `ui-after/`，清理过期旧截图）、退出期显式注销全局快捷键/停止桌面歌词与目录监视/暂停播放与即时销毁托盘弹层、`marqueeLine` 遵循 `motionOff`、`lyric_sweep.go` 60 FPS `sweepFor` 缓存命中零分配。
+- **性能与大曲库实测对照（同机串行）**：
+  - `TestPlayerMemory`：冷/暖启动 `348.6ms` / `305.0ms`，静置 0 CPU，播放 3s CPU `156.25ms` → `62.50ms`，全生命周期峰值工作集 `102.83 MiB` → **`100.81 MiB`**（远低于历史 674 MB 峰值）。
+  - `TestPackagedLargeLibrary`：5,000 路径首次索引 `819ms` → `755ms`、重连 `523ms` → `381ms`；100,000 路径首次/重启/离线/重连及 2 次实时目录监听自动刷新全部通过（0 缺样、0 共享冲突）。
+- **全量回归、候选包与独立复核**：
+  - `git diff --check`、`gofmt`、Windows/Linux/macOS `go vet`、`go tool mygo vet .`、Linux/macOS 四架构交叉构建、`mobile/` 主机测试与 `android/arm64` 编译全部通过。
+  - 54 个非 `app` 包：53 包首轮通过（含 `internal/player` 并行 0 波动）；`cmd/bridgepack/TestConcurrentPublication` 并行首轮出现 1 次 Windows 文件共享冲突，单独复测 `0.395s` 通过（两份日志均保留）。
+  - `internal/app` 8 分片回归：**929 通过、63 跳过、0 失败**（较第一阶段 924 新增 5 项通过）。
+  - 候选交付包：`build/release/phase2-candidate-20261221-01/`（含播放器 `38.2 MB`、NSIS 安装器 `42.0 MB`、便携 ZIP `55.6 MB`、独立服务端 ZIP `13.9 MB`），26/26 文件 `SHA256SUMS.txt` 校验通过；便携中文空格路径与 `TestPackaged` / `ServerLaunch` / `RestoreScope` / `RestoreConcurrent` / `LX` / `signedupdate` / `cmd/cloudyd` 均通过。
+  - **如实记录未掩盖项与环境限制**：`TestPackagedWelcomeImport` 在基线与候选包均于 `音源开关 1. Cloudy Lab` 控件查找超时（截图已确认开关渲染）；`TestPackagedCatalogNatural` 因缺外部回环夹具跳过；本机无 `pwsh` 7.3+、`7z.exe`、Windows Sandbox 与 `gcc` (`-race`)，未运行 24 小时不间断长测。独立代码与证据复核结论：**PASS WITH NOTES**（0 阻断项）。
+
 ## 2026-12-21 第一阶段：共享核心抽离与架构整理（已完成）
 
 基线提交 `main @ 0323041`，本阶段未执行 `git commit` / `git push`，未改动 `D:\Cloudy-Sources`，未修改数据库业务结构（维持 SQLite v5 与 v0→v5 迁移），未删除任何历史测试或证据。完整验证与架构明细见 [第一阶段验收报告](testing/phase-1-report.md) 与 [共享核心架构](architecture/shared-core.md)，原始测试日志保存于 `build/tests/phase1-verify/`。

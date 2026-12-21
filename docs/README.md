@@ -24,6 +24,7 @@
 
 | 文档 | 内容说明 |
 |---|---|
+| [Windows 客户端使用指南](desktop/windows-guide.md) | Windows 端安装/便携运行、离线无损本地曲库、音源导入、播放与快捷键说明 |
 | [MyGo 界面与视觉规范](desktop/ui.md) | 桌面端布局、主题、圆角、玻璃与动效约束 |
 | [旧库副本迁移指南](desktop/migration.md) | Windows 离线迁移旧版 `library.sqlite` 的方法与保护机制 |
 | [签名软件更新说明](desktop/updates.md) | 签名更新、随包 Server 升级与隔离回退验证流程 |
@@ -61,6 +62,9 @@
 | [Windows 隔离验收指南](testing/acceptance.md) | 干净检出构建、清单核对、实包体验、沙盒验收与早期 MCP 记录 |
 | [第零阶段验收报告](testing/phase-0-report.md) | 目录规范化、构建隔离、跨平台检查与第零阶段完整验证结果 |
 | [第一阶段验收报告](testing/phase-1-report.md) | 共享核心抽离、跨平台历史修复、全量回归与第一阶段完整验证结果 |
+| [第二阶段问题与体检台账](testing/phase-2-audit.md) | 第二阶段 Windows 客户端全面体检发现的 21 项缺陷分级、根因、修复与复测记录 |
+| [第二阶段性能基线与优化对比](testing/phase-2-performance.md) | 下载队列零分配、逐字歌词热路径、客户端内存与 5k/100k 大曲库前后对照实测 |
+| [第二阶段最终验收报告](testing/phase-2-report.md) | 第二阶段 12 个专项验收结论、全量回归统计、候选包摘要与跨平台复测汇总 |
 
 ### 常用本地检查与构建命令（仓库根目录）
 

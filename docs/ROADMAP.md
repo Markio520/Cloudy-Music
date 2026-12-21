@@ -2,7 +2,7 @@
 
 2026-12-21 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心架构](architecture/shared-core.md)、[桌面优先设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
 
-**第零阶段（目录规范化）与第一阶段（共享核心抽离）已完成，下一阶段进入第二阶段（Windows 功能完善与体验优化）。** 桌面端保留 Go 与 MyGo。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。先完成 Windows、Linux、macOS 桌面端，再评估移动端。暂不开发 Android、iOS 或 iPadOS 新功能。
+**第零阶段（目录规范化）、第一阶段（共享核心抽离）与第二阶段（Windows 功能完善与体验优化）已完成，下一阶段进入第三阶段（私人云与服务端完善）。** 桌面端保留 Go 与 MyGo。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。先完成 Windows、Linux、macOS 桌面端，再评估移动端。暂不开发 Android、iOS 或 iPadOS 新功能。
 
 ## 正式阶段交付计划（第零阶段～第六阶段）
 
@@ -10,8 +10,8 @@
 |---|---|---|---|
 | **第零阶段 · 项目目录规范化与架构准备** | 已完成 | 完成全仓源码/文档/构建盘点；制定并落地 `docs/` 与 `build/` 目录规范；消除 `build/` 对 Go 主模块的污染；修正脚本路径；完成共享核心抽离清单、跨平台矩阵、长期协作规范 `AGENTS.md` 与总计划统一 | 交付 [目录规范](architecture/directory-standard.md)、[项目审计](architecture/project-audit.md)、[抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)、[AGENTS.md](../AGENTS.md) 与 [第零阶段验收报告](testing/phase-0-report.md)；全量编译、vet、测试与交叉构建回归通过 |
 | **第一阶段 · 共享核心抽离与架构整理** | 已完成 | 修复历史跨平台构建与格式问题；新建 `internal/library`、`internal/recommend`、`internal/history`、`internal/syncclient` 四个零 `mygo` 共享核心包；强化 `internal/local`、`playlistimport`、`customsource`、`download`、`player/session.go`；消除 `ui_private_cloud.go` 直接 SQL 依赖；完成播放引擎解耦评估与孤立包审查 | 交付 [共享核心架构](architecture/shared-core.md) 与 [第一阶段验收报告](testing/phase-1-report.md)；`internal/app` 业务代码减少 4,209 行；新增共享包全部脱离窗口独立单测通过，全仓与跨平台回归通过 |
-| **第二阶段 · Windows 功能完善与体验优化** | 待开始（下一阶段） | 检查播放与断线恢复、音源匹配、本地扫描、下载、歌词、封面、推荐、设置、快捷键、托盘和动效。补性能、安装、升级、卸载与回退验证 | 交付可独立体验的 Windows 候选包。新装能播完一首歌，升级保留曲库和设置，卸载与回退结果可复核。补齐 [Windows 验收](testing/acceptance.md) 中的缺口 |
-| **第三阶段 · 私人云与服务端完善** | 待开始 | 复核 Windows 一键创建、独立部署、多用户隔离、邀请配对、网页管理、可选同步和备份恢复。按 L1 验证 Linux Server、Docker 和 NAS | 交付独立服务端包及部署说明。真实双机验证离线修改、冲突、撤权和恢复。服务器停机后仍可本地听歌。沿用 C、D、E、I、J 验收要求 |
+| **第二阶段 · Windows 功能完善与体验优化** | 已完成 | 完成 P2-01～P2-12 全面体检与专项修复（共修 21 项代码缺陷）：根治 WinMF AAC COM 栈逃逸丢帧（P0）与下载队列重复分配退化（1000 失败任务降至 `0 B/op`）；完善音源/导入匹配、FLAC/ID3v2 本地解析、推荐词边界与 FM 状态机、60 FPS 逐字歌词零分配缓存、Windows 退出资源清理与深色模式 `motionOff` 对比度；完成 5k/100k 大曲库、实包验收与候选包交付 | 交付 [问题台账](testing/phase-2-audit.md)、[性能对比](testing/phase-2-performance.md)、[第二阶段验收报告](testing/phase-2-report.md)、[Windows 使用指南](desktop/windows-guide.md) 与候选包 `build/release/phase2-candidate-20261221-01/`；`internal/app` 8 分片 **929 通过、63 跳过、0 失败**，全量跨平台编译通过 |
+| **第三阶段 · 私人云与服务端完善** | 待开始（下一阶段） | 复核 Windows 一键创建、独立部署、多用户隔离、邀请配对、网页管理、可选同步和备份恢复。按 L1 验证 Linux Server、Docker 和 NAS | 交付独立服务端包及部署说明。真实双机验证离线修改、冲突、撤权和恢复。服务器停机后仍可本地听歌。沿用 C、D、E、I、J 验收要求 |
 | **第四阶段 · Linux、macOS 桌面适配** | 待开始 | 复用一套桌面界面。补音频输出、补充解码、媒体控制、文件访问、凭据保护（Secret Service / Keychain）、安装分发。按平台单独评估 LX 脚本隔离 | 各平台交付可运行包，记录系统、架构、支持格式与限制。在目标系统实测本地和授权音源播放、拖动、自然结束、重启及同步 |
 | **第五阶段 · 桌面正式版交付** | 待开始 | 三端复测主要听歌流程、大库、长稳、真实网络、迁移、更新与回退。复核安全、签名、分发、使用说明和下载页 | 各平台独立验收，发布阻断项清零，限制写入发行说明。按 K 完成预览和发布确认后进入维护 |
 | **第六阶段 · 移动端开发（暂缓）** | 暂缓 | 三端桌面主流程通过后，先评估[现有原型](mobile/android.md)、移动界面共用方案、iOS 音频与 SQLite 方案及分发成本。立项后再接入共享核心，依次推进 Android、iOS 与 iPadOS | 先提交可行性和工作量评估。后续按真机验证后台播放、锁屏控制、离线使用与跨设备接续。技术栈、上架日期和代码复用比例待评估 |
@@ -27,10 +27,10 @@
 1. **并行复测与 Windows 收尾**：
    - [x] **目录与架构基线**　第零阶段已完成目录规范、模块依赖审计、15 项能力归属与跨平台矩阵。
    - [x] **共享核心抽离**　第一阶段已完成 `internal/library`、`recommend`、`history`、`syncclient` 等共享包抽离与跨平台编译修复。
-   - [ ] **功能**　按添加音乐、搜索、播放、收藏、歌单、下载和可选同步逐步复测，区分功能缺失、缺陷和缺少验收证据。
-   - [ ] **性能**　记录冷启动、空闲、连续切歌、大库扫描时的 CPU、GPU、内存、首帧延迟和重复读写。
-   - [ ] **跨平台**　核对 Windows 专属依赖，在实机分别记录 Linux、macOS 的运行结果和未测项。
-   - [ ] **界面**　检查不同窗口尺寸下的布局、操作反馈、空状态、错误提示、设置和播放控制。
+   - [x] **功能**　第二阶段已完成添加音乐、搜索、播放、收藏、歌单、下载、推荐/FM、歌词封面与系统集成全面体检与 21 项缺陷修复。
+   - [x] **性能**　第二阶段已完成冷/暖启动、空闲、播放、30 次切歌、100 次检索与 5,000/100,000 路径大曲库实测对照，修复下载队列分配与逐字歌词热路径。
+   - [ ] **跨平台**　已核对 Windows 专属依赖并通过 Linux/macOS/Android 交叉编译与 `go vet`；Linux/macOS 实机运行按总计划留至第四阶段。
+   - [x] **界面**　第二阶段已核查深浅色与窄宽窗渲染，修复设置深色模式 `motionOff` 对比度与跑马灯行为并留存修复后截图（过期的旧截图已清理）。
 
 每批交付均记录涉及文件、复现条件、现象与预期、影响平台、验收方法和证据位置，并将实测结论写入[进度台账](progress.md)。
 
