@@ -21,10 +21,18 @@ func TestNativeViews(t *testing.T) {
 		if !tester.HasText("启动服务") {
 			t.Fatal(tester.Texts())
 		}
-		for j, tab := range []string{"概览", "设备与成员", "备份", "共享音源", "日志与诊断", "设置", "外网与部署"} {
+		for j, tab := range []string{"概览", "设备与成员", "审批请求", "备份", "共享音源", "日志与诊断", "设置", "外网与部署"} {
 			if j == 1 {
 				w.online = true
-				w.users = []cloud.User{{Name: "管理员", ID: "admin", Admin: true}, {Name: strings.Repeat("试用用户", 15), ID: "user"}}
+				w.users = []cloud.User{
+					{Name: "管理员", Nickname: "管理员", Username: "admin", HasPassword: true, ID: "admin", Admin: true, DeviceCount: 2, DeviceLimit: 0, ApprovalMode: cloud.ApprovalSelf, AllowSelfRemove: true, AllowPassword: true},
+					{Name: strings.Repeat("试用用户", 15), ID: "user", DeviceCount: 1, DeviceLimit: 2, ApprovalMode: cloud.ApprovalDevice, AllowSelfRemove: true, AllowPassword: true},
+				}
+				w.defaults = cloud.ServerDefaults{DefaultDeviceLimit: 2, DefaultApprovalMode: cloud.ApprovalDevice, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}
+				w.defaultsOK = true
+				w.approvals = []cloud.ApprovalRequest{
+					{ID: "req-1", Kind: cloud.ApprovalKindDeviceAuth, Owner: "user", Nickname: "小明", Status: cloud.ApprovalStatusPending, DeviceName: "小米 15", Platform: "Android", CurrentDevices: 1, DeviceLimit: 2},
+				}
 			}
 			if err := tester.Click(tab); err != nil || w.page != j {
 				t.Fatal(tab, w.page, err)

@@ -1,6 +1,7 @@
 package serverui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -79,6 +80,7 @@ func strokeIcon(inner string) *ui.SVG {
 var (
 	iconHome     = strokeIcon(`<path d="M12 3 4 9v11a1 1 0 0 0 1 1h4v-6h6v6h4a1 1 0 0 0 1-1V9z"/>`)
 	iconUsers    = strokeIcon(`<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`)
+	iconBell     = strokeIcon(`<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>`)
 	iconArchive  = strokeIcon(`<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>`)
 	iconWave     = strokeIcon(`<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>`)
 	iconTerminal = strokeIcon(`<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>`)
@@ -112,6 +114,7 @@ type navItem struct {
 var navItems = [...]navItem{
 	{"概览", false, iconHome},
 	{"设备与成员", false, iconUsers},
+	{"审批请求", false, iconBell},
 	{"备份", false, iconArchive},
 	{"共享音源", false, iconWave},
 	{"日志与诊断", false, iconTerminal},
@@ -122,6 +125,7 @@ var navItems = [...]navItem{
 const (
 	pageOverview = iota
 	pagePeople
+	pageApprovals
 	pageBackup
 	pageShare
 	pageLogs
@@ -192,10 +196,18 @@ func (k *kit) card(rows func()) {
 }
 
 func (k *kit) foot(text string) {
+	k.footColor(text, k.p.muted)
+}
+
+func (k *kit) footWarn(text string) {
+	k.footColor(text, warnColor)
+}
+
+func (k *kit) footColor(text string, col ui.Color) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	ui.Text(k.ctx(), text).FontSize(12).TextColor(k.p.muted).LineHeight(1.45).Margin(8, 16, 0, 16)
+	ui.Text(k.ctx(), text).FontSize(12).TextColor(col).LineHeight(1.45).Margin(8, 16, 0, 16)
 }
 
 type rowSpec struct {
@@ -317,6 +329,30 @@ func (k *kit) block(fn func()) {
 // action renders the native borderless accent text action (or muted-to-red danger action).
 func (k *kit) action(key, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
 	return k.actionColor(key, label, icon, k.p.accent, disabled, danger)
+}
+
+// primaryAction renders an accent-filled compact button matching primary CTA keys.
+func (k *kit) primaryAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	c := k.ctx()
+	b := k.button(c.Key(key)).Height(32).PaddingX(14).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
+		Label(label).Disabled(disabled)
+	hot := b.Hovered() && !disabled
+	bg, fg := k.p.accent, k.p.onAccent
+	if hot {
+		bg = bg.Mix(k.p.text, .12)
+	}
+	fg = k.tint(b, "fg", fg)
+	b.Background(k.tint(b, "bg", bg)).TextColor(fg)
+	if disabled {
+		b.Opacity(0.4)
+	}
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(13, 13)
+		}
+		ui.Text(c, label).FontSize(13.5).FontWeight(600).SingleLine().TextColor(fg)
+	})
+	return b
 }
 
 func (k *kit) actionColor(key, label string, icon *ui.SVG, accent ui.Color, disabled, danger bool) ui.Element {
@@ -527,9 +563,86 @@ func (k *kit) addRow(key, label string, run func()) {
 }
 
 // Keep page IDs stable while grouping the two navigation layouts identically.
-var navigationOrder = [...]int{pageOverview, pagePeople, pageShare, pageBackup, pageHelp, pageLogs, pageSettings}
+var navigationOrder = [...]int{pageOverview, pagePeople, pageApprovals, pageShare, pageBackup, pageHelp, pageLogs, pageSettings}
 
-func (k *kit) memberRow(id, name, summary string, run func()) {
+func (k *kit) stepper(key string, val *int, minVal, maxVal int, unlimited *bool, disabled bool) bool {
+	c := k.ctx()
+	changed := false
+	isUnlim := unlimited != nil && *unlimited
+	ui.Row(c.Key(key)).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		decDisabled := disabled || (!isUnlim && *val <= minVal)
+		dec := k.button(c.Key("dec")).Size(28, 28).Radius(7).Center().Label("减少设备上限").Disabled(decDisabled)
+		decBg := k.p.hover
+		if dec.Hovered() && !decDisabled {
+			decBg = k.p.press
+		}
+		dec.Background(k.tint(dec, "bg", decBg)).Border(1, k.p.hairline)
+		if decDisabled {
+			dec.Opacity(0.4)
+		}
+		dec.Children(func() {
+			ui.Text(c, "－").FontSize(14).FontWeight(600).TextColor(k.p.text).SingleLine()
+		})
+		if dec.Clicked() && !decDisabled {
+			if isUnlim {
+				*unlimited = false
+				if *val < minVal {
+					*val = minVal
+				} else if *val > maxVal {
+					*val = maxVal
+				}
+			} else if *val > minVal {
+				*val--
+			}
+			changed = true
+		}
+
+		display := fmt.Sprintf("%d 台", *val)
+		if unlimited != nil && *unlimited {
+			display = "不限"
+		}
+		ui.Box(c).MinWidth(46).Center().Children(func() {
+			ui.Text(c, display).FontSize(13.5).FontWeight(600).TextColor(k.p.text).SingleLine()
+		})
+
+		incDisabled := disabled || (!isUnlim && *val >= maxVal)
+		inc := k.button(c.Key("inc")).Size(28, 28).Radius(7).Center().Label("增加设备上限").Disabled(incDisabled)
+		incBg := k.p.hover
+		if inc.Hovered() && !incDisabled {
+			incBg = k.p.press
+		}
+		inc.Background(k.tint(inc, "bg", incBg)).Border(1, k.p.hairline)
+		if incDisabled {
+			inc.Opacity(0.4)
+		}
+		inc.Children(func() {
+			ui.Text(c, "＋").FontSize(14).FontWeight(600).TextColor(k.p.text).SingleLine()
+		})
+		if inc.Clicked() && !incDisabled {
+			if isUnlim {
+				*unlimited = false
+				if *val < minVal {
+					*val = minVal
+				} else if *val > maxVal {
+					*val = maxVal
+				}
+			} else if *val < maxVal {
+				*val++
+			}
+			changed = true
+		}
+
+		if unlimited != nil {
+			ui.Text(c, "不限").FontSize(12.5).TextColor(k.p.muted).SingleLine().Margin(0, 2, 0, 6)
+			if k.toggle(key+"-unlimited", "不限设备数量", unlimited, disabled) {
+				changed = true
+			}
+		}
+	})
+	return changed
+}
+
+func (k *kit) memberRow(id, name string, admin bool, summary string, warnSummary bool, run func()) {
 	c := k.ctx()
 	first := k.rows == 0
 	k.rows++
@@ -546,8 +659,19 @@ func (k *kit) memberRow(id, name, summary string, run func()) {
 			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
 		}
 	}).Children(func() {
-		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).TextColor(k.p.text)
-		ui.Text(c, summary).SingleLine().Shrink(0).FontSize(13).TextColor(k.p.muted)
+		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, name).Shrink(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).FontWeight(500).TextColor(k.p.text)
+			if admin {
+				ui.Box(c).Padding(2, 8).Radius(999).Shrink(0).Background(k.p.accent.Alpha(0.14)).Children(func() {
+					ui.Text(c, "管理员").FontSize(11.5).FontWeight(600).TextColor(k.p.accent).SingleLine()
+				})
+			}
+		})
+		sumCol := k.p.muted
+		if warnSummary {
+			sumCol = warnColor
+		}
+		ui.Text(c, summary).SingleLine().Shrink(0).FontSize(13).TextColor(sumCol)
 		ui.Icon(c, iconNext).Size(14, 14).TextColor(k.p.muted)
 	})
 	if b.Clicked() {

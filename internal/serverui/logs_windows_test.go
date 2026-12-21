@@ -67,18 +67,20 @@ func TestReverseProxyTemplatesForbidAdminPort(t *testing.T) {
 
 func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 	wantLimits := map[string]string{
-		"/v1/login":        "4k",
-		"/v1/register":     "4k",
-		"/v1/my-devices":   "1k",
-		"/v1/pair":         "1k",
-		"/v1/capabilities": "1k",
-		"/v1/packages":     "1k",
-		"/v1/package-info": "1k",
-		"/v1/bridge":       "1k",
-		"/v1/profile":      "1m",
-		"/v1/extras":       "1m",
-		"/v1/order":        "2m",
-		"/v1/sync":         "2m",
+		"/v1/login":            "4k",
+		"/v1/register":         "4k",
+		"/v1/account":          "4k",
+		"/v1/account-recovery": "4k",
+		"/v1/my-devices":       "1k",
+		"/v1/pair":             "1k",
+		"/v1/capabilities":     "1k",
+		"/v1/packages":         "1k",
+		"/v1/package-info":     "1k",
+		"/v1/bridge":           "1k",
+		"/v1/profile":          "1m",
+		"/v1/extras":           "1m",
+		"/v1/order":            "2m",
+		"/v1/sync":             "2m",
 	}
 
 	caddy := reverseProxyCaddy("19763", "https://music.example.com")

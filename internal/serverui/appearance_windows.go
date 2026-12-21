@@ -3,6 +3,7 @@ package serverui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -168,7 +169,14 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 						ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(k.tint(b, "tile", tile)).Children(func() {
 							ui.Icon(c, item.icon).Size(15, 15).TextColor(k.tint(b, "glyph", glyph))
 						})
-						ui.Text(c, item.label).FontSize(14).FontWeight(weight).SingleLine()
+						ui.Text(c, item.label).FontSize(14).FontWeight(weight).SingleLine().Grow(1).MinWidth(0)
+						if i == pageApprovals {
+							if n := w.pendingApprovalCount(); n > 0 {
+								ui.Box(c).MinWidth(18).Height(18).PaddingX(5).Radius(9).Center().Shrink(0).Background(dangerColor).Children(func() {
+									ui.Text(c, fmt.Sprint(n)).FontSize(11).FontWeight(700).TextColor(white).SingleLine()
+								})
+							}
+						}
 					})
 					if locked {
 						b.Opacity(.48).Tooltip("请先在概览中完成首次配置")
@@ -218,6 +226,13 @@ func (w *window) compactNav(c *ui.Context, p palette) {
 				b.Background(k.tint(b, "nav", bg)).TextColor(fg).Children(func() {
 					ui.Icon(c, item.icon).Size(13, 13)
 					ui.Text(c, item.label).FontSize(12.5).FontWeight(weight).SingleLine()
+					if i == pageApprovals {
+						if n := w.pendingApprovalCount(); n > 0 {
+							ui.Box(c).MinWidth(16).Height(16).PaddingX(4).Radius(8).Center().Shrink(0).Background(dangerColor).Children(func() {
+								ui.Text(c, fmt.Sprint(n)).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+							})
+						}
+					}
 				})
 				if locked {
 					b.Opacity(.48)

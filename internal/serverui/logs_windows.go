@@ -54,7 +54,7 @@ func measureDiskUsage(dir string) diskUsage {
 var (
 	secretBearerRe = regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/-]+`)
 	secretParamRe  = regexp.MustCompile(`(?i)((?:token|password|secret|authorization|cookie|csrf|api[_-]?key)=)[^\s&;,"']+`)
-	secretHashRe   = regexp.MustCompile(`(?i)(#(?:register-)?)[a-z0-9_-]{6,}`)
+	secretHashRe   = regexp.MustCompile(`(?i)(#(?:register-|reset-)?)[a-z0-9_-]{6,}`)
 )
 
 func sanitizeLogText(raw string) string {
@@ -198,7 +198,7 @@ func reverseProxyCaddy(port, base string) string {
 %s {
     @cloudy_v1 {
         method POST
-        path /v1/pair /v1/register /v1/login /v1/my-devices /v1/sync /v1/packages /v1/package-info /v1/bridge /v1/capabilities /v1/order /v1/extras /v1/profile
+        path /v1/pair /v1/register /v1/login /v1/my-devices /v1/account /v1/account-recovery /v1/sync /v1/packages /v1/package-info /v1/bridge /v1/capabilities /v1/order /v1/extras /v1/profile
         expression `+"`!{http.request.uri}.contains(\"?\")`"+`
     }
     handle @cloudy_v1 {
@@ -244,7 +244,7 @@ server {
 
     client_max_body_size 1k;
 
-    if ($request_uri !~ "^/v1/(pair|register|login|my-devices|sync|packages|package-info|bridge|capabilities|order|extras|profile)$") { return 404; }
+    if ($request_uri !~ "^/v1/(pair|register|login|my-devices|account|account-recovery|sync|packages|package-info|bridge|capabilities|order|extras|profile)$") { return 404; }
     if ($request_method != POST) { return 405; }
 
     proxy_http_version 1.1;
@@ -261,7 +261,7 @@ server {
     proxy_request_buffering off;
     proxy_buffering off;
 
-    location ~ ^/v1/(login|register)$ {
+    location ~ ^/v1/(login|register|account|account-recovery)$ {
         client_max_body_size 4k;
         proxy_pass http://127.0.0.1:%s;
     }

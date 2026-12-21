@@ -25,6 +25,9 @@ type state struct {
 	online       bool
 	status       cloud.LocalStatus
 	users        []cloud.User
+	defaults     cloud.ServerDefaults
+	defaultsOK   bool
+	approvals    []cloud.ApprovalRequest
 	backups      []cloud.BackupInfo
 	files        []string
 	autorun      bool
@@ -66,6 +69,26 @@ type window struct {
 	limit                           string
 	devices                         []string
 	deviceNames                     map[string]string
+	memberDevices                   []cloud.AccountDevice
+	policyUserID                    string
+	policyLimit                     int
+	policyUnlimited                 bool
+	policyMode                      int
+	policySelfRem                   bool
+	policyAllowPwd                  bool
+	passwordReset                   *cloud.PasswordReset
+	inviteName                      string
+	inviteLimit                     int
+	inviteUnlimited                 bool
+	inviteMode                      int
+	inviteInit                      bool
+	inviteMeta                      string
+	defaultsDraftInit               bool
+	defaultsDraftLimit              int
+	defaultsDraftUnlimited          bool
+	defaultsDraftMode               int
+	defaultsDraftSelfRem            bool
+	defaultsDraftAllowPwd           bool
 	invite                          cloud.Pairing
 	code                            *ui.Bitmap
 	preview                         cloud.BackupInfo
@@ -217,6 +240,15 @@ func snapshot(dir, exe string) (s state, e error) {
 		s.migration, s.migrationErr = cloud.PreviewMigration(dir)
 		return s, e
 	}
+	if e == nil {
+		if def, ok, err := cloud.LocalServerDefaults(dir); ok && err == nil {
+			s.defaults = def
+			s.defaultsOK = true
+		}
+		if list, ok, err := cloud.LocalApprovals(dir, cloud.ApprovalStatusPending); ok && err == nil {
+			s.approvals = list
+		}
+	}
 	s.daemonWS, s.daemonPriv, s.daemonMemOK = queryDaemonMemory(dir)
 	return s, e
 }
@@ -350,6 +382,12 @@ func (w *window) updateState(next state) {
 			w.confirm = ""
 		}
 	}
+	if !next.online {
+		w.defaultsDraftInit = false
+		w.inviteInit = false
+	} else if next.defaultsOK && (!w.defaultsDraftInit || w.defaults != next.defaults) {
+		w.syncDefaultsDraft(next.defaults)
+	}
 	w.state = next
 }
 
@@ -392,6 +430,10 @@ func (w *window) resetSelection() {
 	w.space = cloud.User{}
 	w.devices = nil
 	w.deviceNames = nil
+	w.memberDevices = nil
+	w.policyUserID = ""
+	w.passwordReset = nil
+	w.inviteMeta = ""
 }
 
 func (w *window) do(message string, fn func() error) {
@@ -603,6 +645,8 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 			w.overview(k)
 		case pagePeople:
 			w.people(k)
+		case pageApprovals:
+			w.approvalsView(k)
 		case pageBackup:
 			w.backup(k)
 		case pageShare:
@@ -617,8 +661,93 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 	})
 }
 
+func (w *window) syncDefaultsDraft(d cloud.ServerDefaults) {
+	w.defaultsDraftInit = true
+	if d.DefaultDeviceLimit <= 0 {
+		w.defaultsDraftUnlimited = true
+		w.defaultsDraftLimit = 2
+	} else {
+		w.defaultsDraftUnlimited = false
+		w.defaultsDraftLimit = d.DefaultDeviceLimit
+	}
+	w.defaultsDraftMode = approvalModeToIndex(d.DefaultApprovalMode)
+	w.defaultsDraftSelfRem = d.DefaultAllowSelfRemove
+	w.defaultsDraftAllowPwd = d.DefaultAllowPassword
+}
+
+func (w *window) currentDefaultsDraft() cloud.ServerDefaults {
+	limit := w.defaultsDraftLimit
+	if w.defaultsDraftUnlimited {
+		limit = 0
+	} else if limit < 1 {
+		limit = 1
+	}
+	return cloud.ServerDefaults{
+		PublicRegistration:     false,
+		DefaultDeviceLimit:     limit,
+		DefaultApprovalMode:    indexToApprovalMode(w.defaultsDraftMode),
+		DefaultAllowSelfRemove: w.defaultsDraftSelfRem,
+		DefaultAllowPassword:   w.defaultsDraftAllowPwd,
+	}
+}
+
+func (w *window) saveDefaultsTask(d cloud.ServerDefaults) task {
+	return func() (func(), error) {
+		if err := managed(cloud.LocalSetServerDefaults(w.dir, d)); err != nil {
+			return nil, err
+		}
+		return func() {
+			w.defaults = d
+			w.defaultsOK = true
+			w.syncDefaultsDraft(d)
+			w.inviteInit = false
+			w.notice = "新成员默认规则已保存"
+		}, nil
+	}
+}
+
 func (w *window) settingsView(k *kit) {
 	w.appearanceView(k)
+	if w.online {
+		if !w.defaultsDraftInit {
+			if w.defaultsOK {
+				w.syncDefaultsDraft(w.defaults)
+			} else {
+				w.syncDefaultsDraft(cloud.ServerDefaults{
+					DefaultDeviceLimit:     2,
+					DefaultApprovalMode:    cloud.ApprovalDevice,
+					DefaultAllowSelfRemove: true,
+					DefaultAllowPassword:   true,
+				})
+			}
+		}
+		draft := w.currentDefaultsDraft()
+		dirty := !w.defaultsOK || draft != w.defaults
+		k.group("新成员默认规则", func() {
+			k.stateRow("公开注册", "仅管理员邀请", func() {
+				off := false
+				k.toggle("defaults-public-reg", "公开注册开关", &off, true)
+			})
+			k.row("默认设备上限", "", func() {
+				k.stepper("defaults-limit", &w.defaultsDraftLimit, 1, 20, &w.defaultsDraftUnlimited, w.busy)
+			})
+			k.row("默认新设备审批", "", func() {
+				k.pick("defaults-approval", "默认新设备审批", &w.defaultsDraftMode, "管理员审批", "已授权设备", "自主管理")
+			})
+			k.row("允许自行移除旧设备", "", func() {
+				k.toggle("defaults-self-remove", "默认允许自行移除旧设备", &w.defaultsDraftSelfRem, w.busy)
+			})
+			k.row("允许自行设置密码", "", func() {
+				k.toggle("defaults-allow-pwd", "默认允许自行设置密码", &w.defaultsDraftAllowPwd, w.busy)
+			})
+			k.detailRow("保存默认规则", "保存后立即应用于后续新加入的成员", func() {
+				if k.primaryAction("save-defaults", "保存默认规则", nil, w.busy || !dirty).Clicked() {
+					w.perform(w.saveDefaultsTask(draft))
+				}
+			})
+		})
+		k.foot("修改仅对后续新加入成员生效，已有成员保留各自设置。")
+	}
 	k.group("数据与诊断", func() {
 		w.directory(k)
 		k.row("日志文件夹", "在资源管理器中打开脱敏运行日志目录", func() {
@@ -897,30 +1026,86 @@ func (w *window) people(k *kit) {
 	}
 	adminID := w.adminUserID()
 	hasBase := strings.TrimSpace(w.Base) != ""
-	k.group("添加设备或成员", func() {
-		if !hasBase && w.code == nil {
-			k.row("仅限本机访问", "添加其他设备或发送注册邀请前，请先配置外部地址。", func() {
-				if k.action("setup-remote", "配置外网", iconExternal, w.busy, false).Clicked() {
-					w.selectPage(pageHelp)
-				}
-			})
-			return
+	if !w.inviteInit {
+		w.inviteInit = true
+		if w.defaultsOK {
+			if w.defaults.DefaultDeviceLimit <= 0 {
+				w.inviteUnlimited = true
+				w.inviteLimit = 2
+			} else {
+				w.inviteUnlimited = false
+				w.inviteLimit = w.defaults.DefaultDeviceLimit
+			}
+			if w.defaults.DefaultAllowPassword {
+				w.inviteMode = 0
+			} else {
+				w.inviteMode = 1
+			}
+		} else {
+			w.inviteLimit = 2
+			w.inviteUnlimited = false
+			w.inviteMode = 0
 		}
-		k.row("连接我自己的其他设备", "生成当前管理员账号的一次性配对码与链接", func() {
-			w.inviteAction(k, "invite-own", adminID, "邀请新设备")
+	}
+
+	totalDevices := 0
+	for _, u := range w.users {
+		totalDevices += u.DeviceCount
+	}
+	k.group(fmt.Sprintf("家庭成员 · 共 %d 位，%d 台已授权设备", len(w.users), totalDevices), func() {
+		for _, u := range w.users {
+			u := u
+			summary, warn := memberListSummary(u)
+			k.memberRow(u.ID, userDisplayName(u), u.Admin, summary, warn, func() { w.openMember(u) })
+		}
+	})
+	defaultLimitHint := "默认最多授权 2 台设备"
+	if w.defaultsOK {
+		if w.defaults.DefaultDeviceLimit <= 0 {
+			defaultLimitHint = "默认不限设备数量"
+		} else {
+			defaultLimitHint = fmt.Sprintf("默认最多授权 %d 台设备", w.defaults.DefaultDeviceLimit)
+		}
+	}
+	k.foot("新成员加入须经管理员邀请或同意，" + defaultLimitHint + "。")
+
+	k.group("邀请新成员", func() {
+		k.row("成员名称", "", func() {
+			k.input("invite-name", "成员名称", "例如：小明（选填）", &w.inviteName, 200, false)
 		})
-		k.row("邀请家人或朋友加入", "对方可自行设置用户名和密码，拥有独立私人空间", func() {
-			if k.action("register", "生成注册邀请", nil, w.busy, false).Clicked() {
-				if !hasBase {
-					w.selectPage(pageHelp)
-				} else {
-					w.pair("")
+		k.row("设备上限", "", func() {
+			k.stepper("invite-limit", &w.inviteLimit, 1, 20, &w.inviteUnlimited, w.busy)
+		})
+		k.row("邀请方式", "", func() {
+			k.pick("invite-mode", "邀请方式", &w.inviteMode, "可设密码", "仅配对")
+		})
+		desc := "生成 5 分钟有效的二维码、6 位配对码与一次性邀请链接"
+		if !hasBase {
+			desc = "当前仅配置本机地址；如需跨设备加入，请先在「外网与部署」配置外部 HTTPS 地址"
+		}
+		k.detailRow("一次性成员邀请", desc, func() {
+			if !hasBase && k.action("setup-remote", "配置外网", iconExternal, w.busy, false).Clicked() {
+				w.selectPage(pageHelp)
+			}
+			if k.primaryAction("invite-member", "生成邀请", iconPlus, w.busy).Clicked() {
+				limit := w.inviteLimit
+				if w.inviteUnlimited {
+					limit = 0
+				} else if limit < 1 {
+					limit = 1
 				}
+				allowPwd := w.inviteMode == 0
+				w.pairMember(cloud.MemberInviteOptions{
+					Nickname:      strings.TrimSpace(w.inviteName),
+					DeviceLimit:   &limit,
+					AllowPassword: &allowPwd,
+				})
 			}
 		})
 	})
+
 	if w.code != nil {
-		title := "注册邀请"
+		title := "新成员邀请"
 		if w.selected != "" {
 			title = "设备邀请"
 		}
@@ -928,20 +1113,12 @@ func (w *window) people(k *kit) {
 			k.block(func() { w.invitation(k) })
 		})
 	}
-	k.group("全部成员", func() {
-		for _, u := range w.users {
-			summary := fmt.Sprintf("%d 台设备", u.DeviceCount)
-			if u.Disabled {
-				summary = "已停用"
-			}
-			if u.Admin && u.Name != "管理员" {
-				summary = "管理员 · " + summary
-			}
-			k.memberRow(u.ID, u.Name, summary, func() { w.openMember(u) })
-		}
-	})
-	k.group("手动添加", func() {
-		k.row("创建成员", "创建后点开成员，为对方添加设备", func() {
+
+	k.group("更多操作", func() {
+		k.row("连接我自己的其他设备", "生成当前管理员账号的一次性配对码与链接", func() {
+			w.inviteAction(k, "invite-own", adminID, "邀请新设备")
+		})
+		k.row("手动添加", "创建成员空间后，可点开成员为其添加设备", func() {
 			k.input("name", "新用户名称", "输入用户名", &w.name, 180, false)
 			if k.action("add", "创建", iconPlus, w.busy, false).Clicked() {
 				name := strings.TrimSpace(w.name)
@@ -977,16 +1154,85 @@ func (w *window) invitation(k *kit) {
 			ui.Image(c, w.code).Size(144, 144)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+			if w.inviteMeta != "" {
+				ui.Text(c, w.inviteMeta).FontSize(13.5).FontWeight(600).TextColor(k.p.text).SingleLine()
+			}
 			if w.invite.Code != "" {
 				ui.Text(c, w.invite.Code).FontSize(26).FontWeight(700).TextColor(k.p.text)
 			}
 			ui.Text(c, "单次有效，截止 "+time.Unix(w.invite.Expires, 0).Format("15:04:05")).FontSize(12.5).TextColor(k.p.muted)
 			ui.Text(c, strings.SplitN(w.invite.Link, "#", 2)[0]).FontSize(12).TextColor(k.p.faint).SingleLine()
 			ui.Row(c).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+				if w.invite.Code != "" && k.action("copy-code", "复制配对码", iconCopy, false, false).Clicked() {
+					w.copyWithNotice(w.invite.Code, "已复制 6 位配对码")
+				}
 				if k.action("copy", "复制邀请链接", iconCopy, false, false).Clicked() {
 					w.copyWithNotice(w.invite.Link, "已复制，请仅分享给受邀人")
 				}
 			})
+		})
+	})
+}
+
+func (w *window) inviteMemberTask(opts cloud.MemberInviteOptions) task {
+	return func() (func(), error) {
+		p, ok, e := cloud.LocalInviteMember(w.dir, opts)
+		if ok && e == nil {
+			if _, err := cloud.RegistrationBase(p.Link); err != nil {
+				return nil, errors.New("用户邀请需要服务器根地址，请检查外部 HTTPS 地址")
+			}
+		}
+		if err := managed(ok, e); err != nil {
+			return nil, err
+		}
+		code, e := inviteBitmap(p.Link)
+		if e != nil {
+			return nil, e
+		}
+		limitLabel := "不限"
+		if opts.DeviceLimit != nil && *opts.DeviceLimit > 0 {
+			limitLabel = fmt.Sprintf("%d 台", *opts.DeviceLimit)
+		}
+		modeLabel := "可设密码"
+		if opts.AllowPassword != nil && !*opts.AllowPassword {
+			modeLabel = "仅配对"
+		}
+		meta := fmt.Sprintf("设备上限 %s · %s", limitLabel, modeLabel)
+		if name := strings.TrimSpace(opts.Nickname); name != "" {
+			meta = name + " · " + meta
+		}
+		return func() {
+			w.selected = ""
+			w.invite = p
+			w.code = code
+			w.inviteMeta = meta
+			w.inviteName = ""
+			w.scheduleInviteExpiry(p)
+		}, nil
+	}
+}
+
+func (w *window) pairMember(opts cloud.MemberInviteOptions) {
+	w.resetSelection()
+	w.performSelection(w.inviteMemberTask(opts))
+}
+
+func (w *window) scheduleInviteExpiry(p cloud.Pairing) {
+	if w.win == nil {
+		return
+	}
+	time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() {
+		mygo.RunOnMain(func() {
+			if w.invite.Link == p.Link {
+				w.code = nil
+				w.invite = cloud.Pairing{}
+				w.inviteMeta = ""
+				w.selected = ""
+				w.notice = "邀请已过期，请重新生成"
+				if w.win != nil {
+					w.win.Invalidate()
+				}
+			}
 		})
 	})
 }
@@ -1028,19 +1274,8 @@ func (w *window) pair(id string) {
 			w.selected = id
 			w.invite = p
 			w.code = code
-			time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() {
-				mygo.RunOnMain(func() {
-					if w.invite.Link == p.Link {
-						w.code = nil
-						w.invite = cloud.Pairing{}
-						w.selected = ""
-						w.notice = "邀请已过期，请重新生成"
-						if w.win != nil {
-							w.win.Invalidate()
-						}
-					}
-				})
-			})
+			w.inviteMeta = ""
+			w.scheduleInviteExpiry(p)
 		}, nil
 	})
 }
