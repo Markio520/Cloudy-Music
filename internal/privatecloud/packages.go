@@ -24,30 +24,6 @@ type pkgMeta struct {
 	info    PackageInfo
 }
 
-// PackageSourceInfo describes one declared source inside a signed package so
-// a device can review version, origin and permissions before downloading it.
-type PackageSourceInfo struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Origin      string   `json:"origin"`
-	Permissions []string `json:"permissions"`
-	Codecs      []string `json:"codecs,omitempty"`
-}
-
-// PackageInfo is the server-side summary of one valid signed package file.
-// The file itself is still downloaded and verified by the client; this only
-// lets the device show what is available before asking the user to confirm.
-type PackageInfo struct {
-	ID          string              `json:"id"`
-	Format      int                 `json:"format"`
-	Version     string              `json:"version"`
-	MinClient   string              `json:"minClient"`
-	Size        int64               `json:"size"`
-	SHA256      string              `json:"sha256"`
-	Fingerprint string              `json:"fingerprint"`
-	Sources     []PackageSourceInfo `json:"sources"`
-}
-
 func packageInfoOf(p sourcepack.Preview, size int64, sha string) PackageInfo {
 	info := PackageInfo{
 		ID: p.ID, Format: p.Format, Version: p.Version, MinClient: p.MinClient,
