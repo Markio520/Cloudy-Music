@@ -555,14 +555,14 @@ func (a *app) segmentedOf(c *ui.Context, name string, selected *int, segs []segm
 			if seg.Pressed() && !on {
 				bg = press
 			}
-			seg.Background(seg.AnimateColor("bg", bg, motionHover))
+			seg.Background(a.animColor(seg, "bg", bg))
 			color, weight := t.Text.Alpha(0.62), 400
 			if on {
 				color, weight = t.Text, 600
 			} else if seg.Hovered() {
 				color = t.Text
 			}
-			color = seg.AnimateColor("ink", color, motionHover)
+			color = a.animColor(seg, "ink", color)
 			seg.Children(func() {
 				if s.icon != nil {
 					ui.Icon(c, s.icon).Size(15, 15).TextColor(color)

@@ -3,6 +3,7 @@ package app
 import (
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -65,11 +66,12 @@ type sweepLayout struct {
 // with the letter spacing of Now Playing's lyrics.
 func layoutSweep(words []lyrics.Word, font ui.Font, width, spacing float32, center bool) *sweepLayout {
 	spans := make([]ui.Span, len(words))
-	text := ""
+	var b strings.Builder
 	for i, wd := range words {
 		spans[i] = ui.Span{Text: wd.Text, LetterSpacing: spacing}
-		text += wd.Text
+		b.WriteString(wd.Text)
 	}
+	text := b.String()
 	shape := ui.TextShape{Width: width}
 	if center {
 		shape.Align = ui.Center
@@ -127,16 +129,27 @@ func layoutSweep(words []lyrics.Word, font ui.Font, width, spacing float32, cent
 	return l
 }
 
+func sweepTextMatches(joined string, words []lyrics.Word) bool {
+	i := 0
+	for _, wd := range words {
+		n := len(wd.Text)
+		if i+n > len(joined) || joined[i:i+n] != wd.Text {
+			return false
+		}
+		i += n
+	}
+	return i == len(joined)
+}
+
 // sweepFor returns the line of words laid out as layoutSweep lays it out,
 // laid out again only when what it depends on changes.
 func (a *app) sweepFor(words []lyrics.Word, font ui.Font, width, spacing float32, center bool) *sweepLayout {
-	text := ""
-	for _, wd := range words {
-		text += wd.Text
-	}
-	key := sweepKey{text: text, n: len(words), width: width, size: font.Size, lineHeight: font.LineHeight, weight: font.Weight, family: font.Family, center: center, spacing: spacing}
+	n := len(words)
 	for k, l := range a.sweepLaid {
-		if l != nil && l.key == key {
+		if l != nil && l.key.n == n && l.key.width == width && l.key.size == font.Size &&
+			l.key.lineHeight == font.LineHeight && l.key.weight == font.Weight &&
+			l.key.family == font.Family && l.key.center == center && l.key.spacing == spacing &&
+			sweepTextMatches(l.key.text, words) {
 			if k > 0 {
 				copy(a.sweepLaid[1:k+1], a.sweepLaid[:k])
 				a.sweepLaid[0] = l

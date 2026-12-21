@@ -115,10 +115,7 @@ func droppedTracks(paths []string, artDir string) (tracks []model.Track, other i
 // dropped alone was all there was to skip to, and played again.
 func (a *app) playDropped(tracks []model.Track, other int) {
 	if len(tracks) == 0 {
-		a.toast = "没有找到支持的音频文件"
-
 		a.toast = "请选择 FLAC 或 WAV 无损音乐"
-
 		a.redraw()
 		return
 	}

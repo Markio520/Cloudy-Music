@@ -31,6 +31,15 @@ const (
 	growFresh = time.Second
 )
 
+// animColor animates an element's color with motionHover, or snaps immediately
+// when the listener has turned motion off.
+func (a *app) animColor(el ui.Element, key string, target ui.Color) ui.Color {
+	if a.motion == motionOff {
+		return target
+	}
+	return el.AnimateColor(key, target, motionHover)
+}
+
 // motionKit is what the motion of the app keeps from frame to frame.
 type motionKit struct {
 	skeleton route     // the page whose skeleton showed last

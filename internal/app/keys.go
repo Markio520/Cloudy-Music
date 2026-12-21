@@ -42,15 +42,20 @@ var (
 	unregisterShortcut = mygo.GlobalShortcut.Unregister
 )
 
-// applyGlobalKeys registers the keys that work from any app, or lets them go.
-// Other apps may hold all of those of something: keys.taken has it, and
-// keys.holder says who, where it can tell.
-func (a *app) applyGlobalKeys() {
+// releaseGlobalKeys unregisters every global shortcut currently held.
+func (a *app) releaseGlobalKeys() {
 	for _, key := range a.keys.held {
 		unregisterShortcut(key)
 	}
 	a.keys.held, a.keys.taken, a.keys.holder = nil, map[string]bool{}, ""
 	a.keys.bound = map[string]string{}
+}
+
+// applyGlobalKeys registers the keys that work from any app, or lets them go.
+// Other apps may hold all of those of something: keys.taken has it, and
+// keys.holder says who, where it can tell.
+func (a *app) applyGlobalKeys() {
+	a.releaseGlobalKeys()
 	if isolatedProfile || !a.settings.GlobalKeys {
 		return
 	}

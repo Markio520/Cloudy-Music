@@ -126,7 +126,7 @@ func (a *app) settingsPanel(c *ui.Context) {
 						fg, bg = a.inkOn(true).text, ui.RGBA(0, 0, 0, 0.28)
 					}
 					close := iconButton(c.Key("close"), iconX, 14, fg, "关闭")
-					close.Background(close.AnimateColor("pinned", bg, motionHover)).TextColor(close.AnimateColor("pinned-ink", fg, motionHover))
+					close.Background(a.animColor(close, "pinned", bg)).TextColor(a.animColor(close, "pinned-ink", fg))
 					if close.Clicked() {
 						a.settingsView.open = false
 					}
@@ -217,15 +217,15 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		} else if button.Hovered() {
 			bg = ink.hover.Alpha(0.6)
 		}
-		button.Background(button.AnimateColor("nav", bg, motionHover)).TextColor(ink.text)
+		button.Background(a.animColor(button, "nav", bg)).TextColor(ink.text)
 		button.Children(func() {
 			// One color in the whole list: the accent, on the one chosen.
 			tile, glyph := ink.hover, ink.muted
 			if selected {
 				tile, glyph = a.pal.accent, white
 			}
-			ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(button.AnimateColor("tile", tile, motionHover)).Children(func() {
-				ui.Icon(c, category.icon).Size(15, 15).TextColor(button.AnimateColor("glyph", glyph, motionHover))
+			ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(a.animColor(button, "tile", tile)).Children(func() {
+				ui.Icon(c, category.icon).Size(15, 15).TextColor(a.animColor(button, "glyph", glyph))
 			})
 			ui.Text(c, category.label).FontSize(14).FontWeight(weight)
 		})
@@ -253,7 +253,7 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		if b.Hovered() && !b.IsDisabled() {
 			bg = ink.hover
 		}
-		b.Background(b.AnimateColor("nav", bg, motionHover))
+		b.Background(a.animColor(b, "nav", bg))
 		b.Children(func() {
 			ui.Box(c).Size(24, 24).Radius(8).Center().Background(ink.hover).Children(func() { ui.Icon(c, iconLink).Size(15, 15).TextColor(ink.muted) })
 			ui.Text(c, "服务端管理").FontSize(14).Grow(1).TextColor(ink.text)

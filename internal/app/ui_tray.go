@@ -202,6 +202,10 @@ func (a *app) finishTrayPopup(action func()) {
 		a.trayPopupDone = nil
 	}
 	w.Hide()
+	if a.quitting {
+		w.Destroy()
+		return
+	}
 	w.Update(func() {
 		w.Destroy()
 		if action != nil {

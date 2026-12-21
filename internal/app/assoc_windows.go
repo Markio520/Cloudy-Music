@@ -190,5 +190,8 @@ func dropFromOpenWithList(path, name string) error {
 	if mru != "" {
 		return k.SetStringValue("MRUList", mru)
 	}
+	if err := k.DeleteValue("MRUList"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
 	return nil
 }

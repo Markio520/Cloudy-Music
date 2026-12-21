@@ -636,6 +636,10 @@ func Run() error {
 		a.followProgress()
 	}
 	keep := func() {
+		a.releaseGlobalKeys()
+		a.stopDeskWatch()
+		stopLibraryWatchers(a.lib.unwatch)
+		a.lib.unwatch = nil
 		a.sources.packs.stop()
 		a.sources.lx.stop()
 		a.shutdownOffline()
@@ -649,6 +653,9 @@ func Run() error {
 		a.settings.Volume = a.volume
 		a.settings.save()
 		a.flushSession()
+		if a.pl != nil && a.pl.Playing() {
+			a.pl.TogglePlay()
+		}
 		if write := a.transcriptWrite(); write != nil {
 			write()
 		}

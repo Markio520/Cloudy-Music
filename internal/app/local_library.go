@@ -294,7 +294,7 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 
 func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, stats *localScanStats, progress func(int, int)) ([]download.Item, error) {
 	type candidate struct{ path, key string }
-	var paths []candidate
+	paths := make([]candidate, 0, len(indexed))
 	var failed error
 	unavailable := map[string]bool{}
 	noteFailure := func(path string, err error) {
@@ -312,7 +312,7 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 			stats.permissionErrors++
 		}
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(indexed))
 	seenSkipped := map[string]bool{}
 	for _, dir := range dirs {
 		found, err := local.PathsWithErrors(dir, walkFailure)
@@ -407,6 +407,8 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 	if progress != nil {
 		progress(len(paths), len(paths))
 	}
+	paths = nil
+	byPath = nil
 	if offline != nil && len(unavailable) > 0 {
 		var keep []int
 		for i := range indexed {

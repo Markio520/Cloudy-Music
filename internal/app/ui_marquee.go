@@ -34,7 +34,7 @@ func (a *app) marqueeLine(c *ui.Context, key, text string, size float32, weight 
 		a.more.marquees = map[string]*marqueeState{}
 	}
 	s := a.more.marquees[key]
-	now := time.Now()
+	now := c.Now()
 	if s == nil || s.text != text {
 		s = &marqueeState{text: text, start: now}
 		a.more.marquees[key] = s
@@ -48,7 +48,7 @@ func (a *app) marqueeLine(c *ui.Context, key, text string, size float32, weight 
 	room := box.LayoutBounds().W
 	w, _ := c.MeasureText(0, ui.Span{Text: text, Size: size, Weight: weight, LetterSpacing: spacing})
 	run := w - room
-	if room <= 0 || run <= 1 {
+	if room <= 0 || run <= 1 || a.motion == motionOff {
 		box.Children(func() {
 			label = ui.Text(c, text).FontSize(size).FontWeight(weight).LetterSpacing(spacing).SingleLine()
 		})
