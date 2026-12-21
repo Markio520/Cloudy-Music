@@ -20,6 +20,7 @@ import (
 )
 
 const controlFileName = "control.json"
+const backupTimeout = 5 * time.Minute
 
 type controlDescriptor struct {
 	Addr  string `json:"addr"`
@@ -91,12 +92,18 @@ func startLocalControl(srv *Server) (*localControl, error) {
 	return lc, nil
 }
 
-func (lc *localControl) Close() {
+func (lc *localControl) Shutdown() {
 	if lc == nil {
 		return
 	}
 	if lc.httpSrv != nil {
 		_ = lc.httpSrv.Close()
+	}
+}
+
+func (lc *localControl) RemoveFile() {
+	if lc == nil {
+		return
 	}
 	// Only remove control.json if it still belongs to this process & token.
 	if raw, err := os.ReadFile(lc.path); err == nil {
@@ -105,6 +112,11 @@ func (lc *localControl) Close() {
 			_ = os.Remove(lc.path)
 		}
 	}
+}
+
+func (lc *localControl) Close() {
+	lc.Shutdown()
+	lc.RemoveFile()
 }
 
 func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +152,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			err = lc.srv.SetUserQuota(req.ID, *req.Quota)
 		case "/control/backup-user":
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(backupTimeout))
 			out, err = lc.srv.BackupUser(req.ID)
 		case "/control/device-names":
 			out, err = lc.srv.deviceNames()
@@ -166,10 +179,11 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Keep int `json:"keep"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); req.Keep < 0 || (err != nil && !errors.Is(err, io.EOF)) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(backupTimeout))
 		lc.srv.releaseMemNow()
 		path, err := lc.srv.BackupWithRetention(req.Keep)
 		if err != nil {
@@ -268,7 +282,11 @@ func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
 		return false, nil
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+	timeout := 45 * time.Second
+	if endpoint == "/control/backup-user" || endpoint == "/control/backup" {
+		timeout = backupTimeout
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 
 	var reqBuf bytes.Buffer
 	reqBuf.WriteString("POST ")
@@ -332,10 +350,10 @@ func CallLocalBackup(dir string, keep int) (string, bool, error) {
 		return "", false, nil
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(backupTimeout))
 
 	body := `{"keep":` + strconv.Itoa(keep) + `}`
-	req := "POST /control/backup HTTP/1.1\r\nHost: " + addr +
+	req := "POST /control/backup HTTP/1.0\r\nHost: " + addr +
 		"\r\nConnection: close\r\nContent-Type: application/json\r\nX-Cloudy-Control-Token: " + token +
 		"\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 	if _, err := io.WriteString(conn, req); err != nil {

@@ -117,6 +117,95 @@ func TestBackupFaultAdminMismatch(t *testing.T) {
 	}
 }
 
+func TestBackupReadOnlySpecialPathChars(t *testing.T) {
+	srcDir := t.TempDir()
+	s, err := Start(srcDir, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.Invite()
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	dev, err := Pair(t.Context(), inv)
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if _, err := dev.Exchange(t.Context(), Batch{Changes: []Change{{ID: ID(), Kind: "create", List: ID(), Name: "hash-pct"}}}); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	snap, err := s.BackupWithRetention(0)
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specialDir := filepath.Join(t.TempDir(), "dir#1%20%zz")
+	if err := os.MkdirAll(specialDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	specialPath := filepath.Join(specialDir, "backup#1%25.sqlite")
+	if err := os.WriteFile(specialPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := VerifyBackup(specialPath)
+	if err != nil || info.Changes != 1 {
+		t.Fatalf("VerifyBackup on special path failed: info=%+v err=%v", info, err)
+	}
+	dstDir := filepath.Join(t.TempDir(), "restore#2%20")
+	if err := os.MkdirAll(dstDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreServerBackup(dstDir, specialPath, true)
+	if err != nil || restored.Library != info.Library {
+		t.Fatalf("RestoreServerBackup from special path failed: info=%+v err=%v", restored, err)
+	}
+}
+
+func TestRestoreVersion0WithoutInviteTable(t *testing.T) {
+	snapPath := filepath.Join(t.TempDir(), "legacy-no-invite.sqlite")
+	db, err := sql.Open("sqlite", snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := ID()
+	_, err = db.Exec(`
+		CREATE TABLE library(id TEXT PRIMARY KEY);
+		INSERT INTO library VALUES(?);
+		CREATE TABLE devices(hash TEXT PRIMARY KEY);
+		CREATE TABLE changes(seq INTEGER PRIMARY KEY, id TEXT UNIQUE, data BLOB);
+	`, lib)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := VerifyBackup(snapPath)
+	if err != nil || info.SchemaVersion != 0 || info.Library != lib {
+		t.Fatalf("VerifyBackup v0 without invite failed: info=%+v err=%v", info, err)
+	}
+	dst := t.TempDir()
+	if _, err := RestoreServerBackup(dst, snapPath, true); err != nil {
+		t.Fatalf("RestoreServerBackup v0 without invite failed: %v", err)
+	}
+	srv, err := Start(dst, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatalf("Start restored v0 server failed: %v", err)
+	}
+	defer srv.Close()
+	if srv.Library != lib {
+		t.Fatalf("restored library mismatch: got %s want %s", srv.Library, lib)
+	}
+}
+
 type faultFixture struct {
 	dir, snapshot    string
 	current, revoked Device

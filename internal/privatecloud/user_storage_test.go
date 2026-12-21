@@ -105,3 +105,14 @@ func TestPerUserStorage(t *testing.T) {
 		t.Fatal("usage after restore", err)
 	}
 }
+
+func TestBackupUserMissingChineseError(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.BackupUser("missing-user-id"); err == nil || err.Error() != "用户不存在" {
+		t.Fatalf("expected Chinese error 用户不存在, got %v", err)
+	}
+}

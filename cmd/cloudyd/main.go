@@ -52,23 +52,35 @@ func tryFastLocalBackup() {
 		case a == "-backup" || a == "--backup":
 			isBackup = true
 		case a == "-dir" || a == "--dir":
-			if i+1 < len(args) {
-				i++
-				dir = args[i]
+			if i+1 >= len(args) {
+				return
 			}
+			i++
+			dir = args[i]
 		case strings.HasPrefix(a, "-dir="):
 			dir = strings.TrimPrefix(a, "-dir=")
 		case a == "-backup-keep" || a == "--backup-keep":
-			if i+1 < len(args) {
-				i++
-				if v, err := strconv.Atoi(args[i]); err == nil {
-					keep = v
-				}
+			if i+1 >= len(args) {
+				return
 			}
+			i++
+			v, err := strconv.Atoi(args[i])
+			if err != nil || v < 0 {
+				return
+			}
+			keep = v
 		case strings.HasPrefix(a, "-backup-keep="):
-			if v, err := strconv.Atoi(strings.TrimPrefix(a, "-backup-keep=")); err == nil {
-				keep = v
+			v, err := strconv.Atoi(strings.TrimPrefix(a, "-backup-keep="))
+			if err != nil || v < 0 {
+				return
 			}
+			keep = v
+		case strings.HasPrefix(a, "--backup-keep="):
+			v, err := strconv.Atoi(strings.TrimPrefix(a, "--backup-keep="))
+			if err != nil || v < 0 {
+				return
+			}
+			keep = v
 		default:
 			// Other flags present (e.g. -restore, -verify-backup, -invite); use full flag.Parse().
 			return
@@ -98,6 +110,12 @@ func readAdminHash(r io.Reader) (string, error) {
 
 func main() {
 	tryFastLocalBackup()
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	dir := flag.String("dir", "", "专用数据目录")
 	addr := flag.String("listen", "127.0.0.1:19763", "回环监听地址")
 	tunnel := flag.Bool("tunnel", false, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
@@ -125,7 +143,10 @@ func main() {
 
 	if *showVersion {
 		fmt.Printf("cloudyd %s | 兼容客户端 >= %s | 协议 %s\n", serverVersion, minClientVersion, protocolSummary)
-		return
+		return nil
+	}
+	if *backupKeep < 0 {
+		return errors.New("-backup-keep 不能为负数")
 	}
 	if *memLimitMB > 0 {
 		debug.SetGCPercent(10)
@@ -134,41 +155,41 @@ func main() {
 	if *verifyBackup != "" {
 		info, err := privatecloud.VerifyBackup(*verifyBackup)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		fmt.Printf("integrity=%s library=%s revision=%d devices=%d changes=%d size=%d\n",
 			info.Integrity, info.Library, info.Revision, info.Devices, info.Changes, info.SizeBytes)
-		return
+		return nil
 	}
 	if *dir == "" {
-		log.Fatal("请指定 -dir")
+		return errors.New("请指定 -dir")
 	}
 	if *restore != "" {
 		info, err := privatecloud.RestoreServerBackup(*dir, *restore, *confirm)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		if !*confirm {
 			fmt.Printf("PREVIEW integrity=%s library=%s revision=%d devices=%d changes=%d (加 -confirm 执行恢复)\n",
 				info.Integrity, info.Library, info.Revision, info.Devices, info.Changes)
-			return
+			return nil
 		}
 		fmt.Printf("RESTORED library=%s revision=%d devices=%d changes=%d\n",
 			info.Library, info.Revision, info.Devices, info.Changes)
-		return
+		return nil
 	}
 
 	if *stopRunning {
 		ok, err := privatecloud.CallLocalShutdown(*dir)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		if !ok {
 			fmt.Println("未发现正在运行的本机实例")
-			return
+			return nil
 		}
 		fmt.Println("已发送优雅停止请求")
-		return
+		return nil
 	}
 
 	// For one-shot management commands against a running server, route through the
@@ -182,35 +203,32 @@ func main() {
 	case *backup:
 		if path, ok, err := privatecloud.CallLocalBackup(*dir, *backupKeep); ok {
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 			fmt.Println(path)
-			return
+			return nil
 		}
 	case *status:
 		if st, ok, err := privatecloud.CallLocalStatus(*dir); ok {
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 			fmt.Printf("version=%s library=%s devices=%d backups=%d\n", serverVersion, st.Library, st.Devices, st.Backups)
-			return
+			return nil
 		}
 	case *devices:
 		if ids, ok, err := privatecloud.CallLocalDevices(*dir); ok {
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 			for _, id := range ids {
 				fmt.Println(id)
 			}
-			return
+			return nil
 		}
 	case *revoke != "":
 		if ok, err := privatecloud.CallLocalRevoke(*dir, *revoke); ok {
-			if err != nil {
-				log.Fatal(err)
-			}
-			return
+			return err
 		}
 	}
 
@@ -229,18 +247,18 @@ func main() {
 		if *adminCert != "" || *adminKey != "" {
 			pair, err := tls.LoadX509KeyPair(*adminCert, *adminKey)
 			if err != nil {
-				log.Fatal("管理页 HTTPS 证书或私钥加载失败")
+				return errors.New("管理页 HTTPS 证书或私钥加载失败")
 			}
 			adminTLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 		}
 		if *adminStdin {
 			if passHash != "" {
-				log.Fatal("请只指定一种管理口令来源")
+				return errors.New("请只指定一种管理口令来源")
 			}
 			var err error
 			passHash, err = readAdminHash(os.Stdin)
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 		}
 		if passHash == "" {
@@ -263,14 +281,13 @@ func main() {
 		EnableLocalControl: !oneShot,
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer srv.Close()
 	if generated != "" {
 		secretFile := filepath.Join(*dir, "admin-secret.txt")
 		if err := os.WriteFile(secretFile, []byte(generated+"\n"), 0600); err != nil {
-			srv.Close()
-			log.Fatal("无法保存本次启动的管理口令")
+			return errors.New("无法保存本次启动的管理口令")
 		}
 		defer os.Remove(secretFile)
 		fmt.Println("本次启动的管理口令已写入", secretFile)
@@ -280,42 +297,39 @@ func main() {
 	case *backup:
 		path, err := srv.BackupWithRetention(*backupKeep)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		fmt.Println(path)
-		return
+		return nil
 	case *status:
 		devs, err := srv.Devices()
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		backups, _ := privatecloud.ListBackups(*dir)
 		fmt.Printf("version=%s library=%s devices=%d backups=%d\n", serverVersion, srv.Library, len(devs), len(backups))
-		return
+		return nil
 	case *devices:
 		ids, err := srv.Devices()
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		for _, id := range ids {
 			fmt.Println(id)
 		}
-		return
+		return nil
 	case *revoke != "":
-		if err := srv.Revoke(*revoke); err != nil {
-			log.Fatal(err)
-		}
-		return
+		return srv.Revoke(*revoke)
 	}
 
 	if *invite {
 		text, err := srv.Invite()
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		file := filepath.Join(*dir, "invite.txt")
 		if err = os.WriteFile(file, []byte(text), 0600); err != nil {
-			log.Fatal(err)
+			return err
 		}
 		defer os.Remove(file)
 		fmt.Println("单次配对链接已写入", file)
@@ -323,8 +337,10 @@ func main() {
 	fmt.Println("私人云已启动", *addr)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
 	select {
 	case <-stop:
 	case <-srv.ShutdownCh():
 	}
+	return nil
 }

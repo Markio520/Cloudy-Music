@@ -94,22 +94,35 @@ func (s *Server) SetUserQuota(id string, quota int64) error {
 func (s *Server) BackupUser(id string) (string, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
-	var lib string
-	if err := s.db.QueryRow("SELECT library FROM users WHERE id=?", id).Scan(&lib); err != nil {
-		return "", err
+	select {
+	case <-s.stopCh:
+		return "", errors.New("服务器已停止")
+	default:
 	}
 	name := "space-" + time.Now().Format("20060102-150405") + "-" + ID()[:12] + ".sqlite"
 	path := filepath.Join(s.dir, name)
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	var lib string
+	err := func() error {
+		s.dbRW.RLock()
+		defer s.dbRW.RUnlock()
+		if err := s.db.QueryRow("SELECT library FROM users WHERE id=?", id).Scan(&lib); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errors.New("用户不存在")
+			}
+			return err
+		}
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		if err = f.Close(); err != nil {
+			return err
+		}
+		return writeSpace(tmp, filepath.Join(s.dir, "server.sqlite"), lib, id)
+	}()
+	defer cleanupSnapshot(tmp)
 	if err != nil {
-		return "", err
-	}
-	defer os.Remove(tmp)
-	if err = f.Close(); err != nil {
-		return "", err
-	}
-	if err = writeSpace(tmp, filepath.Join(s.dir, "server.sqlite"), lib, id); err != nil {
 		return "", err
 	}
 	info, err := VerifyBackup(tmp)
@@ -119,7 +132,7 @@ func (s *Server) BackupUser(id string) (string, error) {
 	if info.Devices != 0 || info.Library != lib {
 		return "", errors.New("个人备份校验失败")
 	}
-	if err = os.Rename(tmp, path); err != nil {
+	if err = publishSnapshot(tmp, path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -132,7 +145,10 @@ func writeSpace(tmp, live, lib, id string) error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec("PRAGMA cache_size=-64; ATTACH DATABASE ? AS live", live); err != nil {
+	if _, err = db.Exec("PRAGMA busy_timeout=5000; PRAGMA cache_size=-64; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;"); err != nil {
+		return err
+	}
+	if _, err = db.Exec("ATTACH DATABASE ? AS live", live); err != nil {
 		return err
 	}
 	tx, err := db.Begin()
@@ -157,5 +173,8 @@ func writeSpace(tmp, live, lib, id string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return db.Close()
 }

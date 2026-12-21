@@ -59,6 +59,7 @@ type Server struct {
 	syncSem  chan struct{}
 	pkgSem   chan struct{}
 	backupMu sync.Mutex
+	backupWg sync.WaitGroup
 	dbRW     sync.RWMutex
 	pkgMu    sync.Mutex
 	pkgCache map[string]pkgMeta
@@ -226,7 +227,11 @@ END;`)
 	s.http = &http.Server{Handler: handler, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	go s.http.Serve(ln)
 	if opts.BackupInterval > 0 {
-		go s.backupLoop(opts.BackupInterval)
+		s.backupWg.Add(1)
+		go func() {
+			defer s.backupWg.Done()
+			s.backupLoop(opts.BackupInterval)
+		}()
 	}
 	s.logf("server started listen=%s lib=%s", ln.Addr().String(), s.Library[:min(12, len(s.Library))])
 	lock = nil
@@ -283,7 +288,7 @@ func (s *Server) Close() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 		if s.control != nil {
-			s.control.Close()
+			s.control.Shutdown()
 		}
 		if s.admin != nil {
 			s.admin.Close()
@@ -291,12 +296,20 @@ func (s *Server) Close() {
 		if s.http != nil {
 			_ = s.http.Close()
 		}
+		s.backupWg.Wait()
+		s.backupMu.Lock()
+		defer s.backupMu.Unlock()
+		s.dbRW.Lock()
+		defer s.dbRW.Unlock()
 		if s.db != nil {
 			_ = s.db.Close()
 		}
 		s.logger.Close()
 		if s.dirLock != nil {
 			s.dirLock.Close()
+		}
+		if s.control != nil {
+			s.control.RemoveFile()
 		}
 	})
 }
@@ -400,6 +413,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-s.pkgSem
 			s.maybeReleaseMem()
 		}()
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		s.packages(w, r, hash)
 		return
 	case "/v1/package-info":
@@ -422,6 +436,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-s.pkgSem
 			s.maybeReleaseMem()
 		}()
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		s.bridge(w, r, hash)
 		return
 	case "/v1/profile":

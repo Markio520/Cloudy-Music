@@ -118,17 +118,25 @@ func postControl(addr, token, endpoint, body string) (string, error) {
 		return "", fmt.Errorf("无法连接运行中的 cloudyd (%s): %w", addr, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+	timeout := 45 * time.Second
+	if endpoint == "/control/backup" {
+		timeout = 5 * time.Minute
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 
-	req := "POST " + endpoint + " HTTP/1.1\r\nHost: " + addr +
+	req := "POST " + endpoint + " HTTP/1.0\r\nHost: " + addr +
 		"\r\nConnection: close\r\nContent-Type: application/json\r\nX-Cloudy-Control-Token: " + token +
 		"\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 	if _, err := io.WriteString(conn, req); err != nil {
 		return "", err
 	}
-	raw, err := io.ReadAll(io.LimitReader(conn, 256<<10))
+	const maxResponse = 256 << 10
+	raw, err := io.ReadAll(io.LimitReader(conn, maxResponse+1))
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > maxResponse {
+		return "", errors.New("本机管理通道响应过大")
 	}
 	head, respBody, ok := strings.Cut(string(raw), "\r\n\r\n")
 	if !ok {
@@ -172,7 +180,10 @@ func extractJSONString(s, prefix string) string {
 }
 
 func unescapeJSON(s string) string {
-	s = strings.ReplaceAll(s, `\\`, `\`)
-	s = strings.ReplaceAll(s, `\"`, `"`)
-	return s
+	// The daemon's JSON encoder also escapes '&' in Windows paths as \u0026.
+	value, err := strconv.Unquote(`"` + s + `"`)
+	if err != nil {
+		return ""
+	}
+	return value
 }

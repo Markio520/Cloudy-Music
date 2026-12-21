@@ -155,3 +155,53 @@ func TestLocalControlShutdownAcknowledged(t *testing.T) {
 		}
 	}
 }
+
+func TestShutdownOrderingReleasesLockBeforeRemovingControlFile(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := StartWithOptions(Options{
+		Dir:                dir,
+		Addr:               "127.0.0.1:0",
+		BackupInterval:     15 * time.Millisecond,
+		BackupKeep:         3,
+		EnableLocalControl: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlPath := filepath.Join(dir, controlFileName)
+	if _, err := os.Stat(ctrlPath); err != nil {
+		srv.Close()
+		t.Fatalf("missing control.json: %v", err)
+	}
+	// Let at least one background backup tick overlap or run.
+	time.Sleep(40 * time.Millisecond)
+
+	// Wait concurrently for control.json to vanish, then immediately start a new server on the same dir.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		srv.Close()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ctrlPath); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("control.json not removed before timeout")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Because control.json is only removed AFTER s.dirLock, s.db, and listeners are closed,
+	// starting a replacement Server immediately must succeed without lock contention.
+	srv2, err := StartWithOptions(Options{
+		Dir:                dir,
+		Addr:               "127.0.0.1:0",
+		EnableLocalControl: true,
+	})
+	if err != nil {
+		t.Fatalf("restart immediately after control.json removal failed: %v", err)
+	}
+	srv2.Close()
+	<-closed
+}

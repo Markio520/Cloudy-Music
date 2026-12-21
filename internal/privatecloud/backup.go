@@ -29,6 +29,26 @@ type BackupInfo struct {
 	ModifiedAt    time.Time
 }
 
+// sqliteReadOnlyDSN builds a SQLite file: URI with mode=ro, percent-escaping
+// URI delimiters so paths containing '#', '?' or '%' open reliably on all OSes.
+func sqliteReadOnlyDSN(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	slashed := filepath.ToSlash(path)
+	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(slashed)
+	switch {
+	case strings.HasPrefix(escaped, "//"):
+		return "file:" + escaped + "?mode=ro"
+	case strings.HasPrefix(escaped, "/"):
+		return "file://" + escaped + "?mode=ro"
+	case len(escaped) >= 2 && escaped[1] == ':':
+		return "file:///" + escaped + "?mode=ro"
+	default:
+		return "file:" + escaped + "?mode=ro"
+	}
+}
+
 // VerifyBackup opens a snapshot read-only, runs SQLite integrity_check, and
 // reads library identity and revision metadata without mutating the file.
 func VerifyBackup(path string) (BackupInfo, error) {
@@ -39,7 +59,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return BackupInfo{}, errors.New("备份不是有效的普通文件或文件为空")
 	}
-	db, err := sql.Open("sqlite", path+"?mode=ro")
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(path))
 	if err != nil {
 		return BackupInfo{}, err
 	}
@@ -249,6 +269,11 @@ func (s *Server) BackupWithRetention(keep int) (string, error) {
 func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reader, []byte) (int64, error)) (string, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
+	select {
+	case <-s.stopCh:
+		return "", errors.New("服务器已停止")
+	default:
+	}
 
 	stamp := time.Now().Format("20060102-150405")
 	name := fmt.Sprintf("backup-%s-%s.sqlite", stamp, ID()[:8])
@@ -489,7 +514,7 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 	defer cleanupSnapshot(stage)
 	// A restore must preserve the original snapshot byte-for-byte. Never
 	// switch its journal mode or run the live database startup pragmas here.
-	srcDB, err := sql.Open("sqlite", backupPath+"?mode=ro")
+	srcDB, err := sql.Open("sqlite", sqliteReadOnlyDSN(backupPath))
 	if err != nil {
 		return info, err
 	}
@@ -543,8 +568,14 @@ func filterRestoredAccess(stage, pre string, version int) error {
 	if e := db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); e != nil || mode != "delete" {
 		return errors.New("无法切换恢复临时库的日志模式")
 	}
-	if _, err = db.Exec("DELETE FROM invite"); err != nil {
+	var hasInvite bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='invite')").Scan(&hasInvite); err != nil {
 		return err
+	}
+	if hasInvite {
+		if _, err = db.Exec("DELETE FROM invite"); err != nil {
+			return err
+		}
 	}
 	if pre == "" {
 		return nil

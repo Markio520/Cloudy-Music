@@ -184,39 +184,47 @@ func grantLogin(tx *sql.Tx, owner, lib, deviceName string) (accountReply, error)
 // An outer limit covers username rotation and bounds the number of buckets.
 // Both the lookup and limiter use the same SQLite NOCASE name semantics.
 func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
-	s.dbRW.RLock()
-	defer s.dbRW.RUnlock()
 	now := time.Now().Unix()
-	if _, err := s.db.Exec("DELETE FROM login_limits WHERE expires<=?", now); err != nil {
-		return accountReply{}, err
-	}
-	var folded string
-	if err := s.db.QueryRow("SELECT lower(?)", req.Name).Scan(&folded); err != nil {
-		return accountReply{}, err
-	}
-	bucket := digest(folded)
-	var blocked int
-	if err := s.db.QueryRow("SELECT count(*) FROM login_limits WHERE (bucket=? AND failures>=5) OR (bucket='all' AND failures>=30)", bucket).Scan(&blocked); err != nil {
-		return accountReply{}, err
-	}
-	if blocked != 0 {
-		return accountReply{}, ErrAccountBusy
-	}
-	var owner, lib, salt string
+	var bucket, owner, lib, salt string
 	var verifier []byte
-	err := s.db.QueryRow("SELECT owner,library,salt,verifier FROM accounts JOIN users ON users.id=owner WHERE users.name=? AND disabled=0", req.Name).Scan(&owner, &lib, &salt, &verifier)
-	if errors.Is(err, sql.ErrNoRows) {
-		salt = ID()
-		verifier = make([]byte, 32)
-	} else if err != nil {
+	err := func() error {
+		s.dbRW.RLock()
+		defer s.dbRW.RUnlock()
+		if _, err := s.db.Exec("DELETE FROM login_limits WHERE expires<=?", now); err != nil {
+			return err
+		}
+		var folded string
+		if err := s.db.QueryRow("SELECT lower(?)", req.Name).Scan(&folded); err != nil {
+			return err
+		}
+		bucket = digest(folded)
+		var blocked int
+		if err := s.db.QueryRow("SELECT count(*) FROM login_limits WHERE (bucket=? AND failures>=5) OR (bucket='all' AND failures>=30)", bucket).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked != 0 {
+			return ErrAccountBusy
+		}
+		err := s.db.QueryRow("SELECT owner,library,salt,verifier FROM accounts JOIN users ON users.id=owner WHERE users.name=? AND disabled=0", req.Name).Scan(&owner, &lib, &salt, &verifier)
+		if errors.Is(err, sql.ErrNoRows) {
+			salt = ID()
+			verifier = make([]byte, 32)
+			return nil
+		}
+		return err
+	}()
+	if err != nil {
 		return accountReply{}, err
 	}
 	test, err := passwordVerifier(req.Password, salt)
 	if err != nil {
 		return accountReply{}, err
 	}
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	if subtle.ConstantTimeCompare(test, verifier) != 1 || owner == "" {
-		_, err = s.db.Exec("INSERT INTO login_limits VALUES(?,?,1),('all',?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1", bucket, now+300, now+60)
+		failNow := time.Now().Unix()
+		_, err = s.db.Exec("INSERT INTO login_limits VALUES(?,?,1),('all',?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1", bucket, failNow+300, failNow+60)
 		if err != nil {
 			return accountReply{}, err
 		}
