@@ -3,8 +3,17 @@
 param([string]$Sources = (Join-Path (Resolve-Path "$PSScriptRoot/../../..").Path 'Cloudy-Sources'))
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$env:GOWORK = 'off'
-$env:CLOUDY_MUSIC_SOURCE_CREDENTIALS = ''
+$savedEnv = @{}
+foreach ($envName in @(
+    'GOWORK', 'CLOUDY_MUSIC_SOURCE_CREDENTIALS', 'CLOUDY_OLD_CLOUDYD_EXE',
+    'CLOUDY_TEST_BRIDGE_DIR', 'CLOUDY_TEST_PACK', 'CLOUDY_MUSIC_TEST_EXE'
+)) {
+    if (Test-Path -LiteralPath "Env:$envName") {
+        $savedEnv[$envName] = (Get-Item -LiteralPath "Env:$envName").Value
+    } else {
+        $savedEnv[$envName] = $null
+    }
+}
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $work = (New-Item -ItemType Directory -Force -Path "$root/build/temp/c3-temp/$([guid]::NewGuid())").FullName
 $tests = (New-Item -ItemType Directory -Force -Path "$root/build/windows-candidate/Tests").FullName
@@ -12,6 +21,8 @@ $seed = Join-Path $work 'bridge.seed'
 $sampleSeed = Join-Path $work 'sample.seed'
 Push-Location $root
 try {
+    $env:GOWORK = 'off'
+    $env:CLOUDY_MUSIC_SOURCE_CREDENTIALS = ''
     # The C3 assertions pin the historical 1.3.0 bridge, built from tracked source only.
     git -C $Sources archive --format=zip -o "$work/src.zip" e8edb01 cmd internal go.mod go.sum manifests/cloudy-sample-studio-1.1.0.v2.json
     Expand-Archive -LiteralPath "$work/src.zip" -DestinationPath "$work/src"
@@ -72,7 +83,17 @@ try {
     if ($LASTEXITCODE -or !(Select-String -Quiet -LiteralPath "$tests/c3.log" -Pattern '^--- PASS: TestPackagedNewClientOldServer') -or !(Select-String -Quiet -LiteralPath "$tests/c3.log" -Pattern '^--- PASS: TestPackagedPrivateCloudAndBridge')) {throw 'C3 acceptance failed'}
 } finally {
     Pop-Location
+    foreach ($kv in $savedEnv.GetEnumerator()) {
+        if ($null -eq $kv.Value) {
+            Remove-Item -LiteralPath "Env:$($kv.Key)" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item -LiteralPath "Env:$($kv.Key)" -Value $kv.Value
+        }
+    }
     foreach ($key in $seed,$sampleSeed) {
-        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key }
+        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+    }
+    if ($work -and (Test-Path -LiteralPath $work)) {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

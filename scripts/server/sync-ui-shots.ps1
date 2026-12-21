@@ -10,6 +10,21 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if (-not [string]::IsNullOrWhiteSpace($CloudydExe)) {
+    if ([IO.Path]::IsPathRooted($CloudydExe)) {
+        $CloudydExe = [IO.Path]::GetFullPath($CloudydExe)
+    } else {
+        $fromCwd = [IO.Path]::GetFullPath((Join-Path $PWD.Path $CloudydExe))
+        $fromRepo = [IO.Path]::GetFullPath((Join-Path $repoRoot $CloudydExe))
+        if (Test-Path -LiteralPath $fromCwd -PathType Leaf) {
+            $CloudydExe = $fromCwd
+        } elseif (Test-Path -LiteralPath $fromRepo -PathType Leaf) {
+            $CloudydExe = $fromRepo
+        } else {
+            $CloudydExe = $fromCwd
+        }
+    }
+}
 $destDir = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
 $manifestPath = Join-Path $destDir 'manifest.json'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -37,7 +52,10 @@ $webFiles = @(
     'internal/privatecloud/adminweb.go',
     'internal/privatecloud/admin.go',
     'internal/privatecloud/admin_users.go',
-    'internal/privatecloud/admin_backups.go'
+    'internal/privatecloud/admin_backups.go',
+    'internal/privatecloud/family_auth.go',
+    'internal/privatecloud/account.go',
+    'internal/privatecloud/account_server.go'
 )
 $managerFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'internal\serverui') -Filter '*.go' -File |
     Where-Object { $_.Name -notlike '*_test.go' } |
@@ -132,14 +150,17 @@ try {
         ) | Where-Object { Test-Path $_ } | Select-Object -First 1
         if (-not $browser) { throw 'Edge/Chrome headless browser not found' }
 
-        $pyFile = Join-Path $repoRoot ('build\temp\sync-web-shots-' + [guid]::NewGuid().ToString('N') + '.py')
+        $webTempRoot = Join-Path $repoRoot ('build\temp\ui-shots-web-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $webTempRoot | Out-Null
+        $pyFile = Join-Path $webTempRoot 'sync-web-shots.py'
         $pyCode = @'
 import base64, json, os, pathlib, shutil, socket, struct, subprocess, sys, time, urllib.request
 
-cloudyd, browser, out_dir_s = sys.argv[1], sys.argv[2], sys.argv[3]
+cloudyd, browser, out_dir_s, temp_root_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 out_dir = pathlib.Path(out_dir_s)
-work = out_dir.parent / '_tmp_web_work'
-profile = out_dir.parent / '_tmp_edge_profile'
+temp_root = pathlib.Path(temp_root_s)
+work = temp_root / '_tmp_web_work'
+profile = temp_root / '_tmp_edge_profile'
 for d in (work, profile):
     if d.exists():
         shutil.rmtree(d)
@@ -232,20 +253,44 @@ p_br = subprocess.Popen([
 
 ws = None
 try:
+    health_ok = False
+    last_health_err = None
     for _ in range(60):
+        if p_srv.poll() is not None:
+            print(f'ERROR: cloudyd exited prematurely with code {p_srv.returncode}', file=sys.stderr)
+            sys.exit(1)
         try:
             with urllib.request.urlopen(f'http://127.0.0.1:{sync_port}/healthz', timeout=1) as r:
-                if r.status == 200: break
-        except Exception: time.sleep(0.1)
+                if r.status == 200:
+                    health_ok = True
+                    break
+        except Exception as e:
+            last_health_err = e
+        time.sleep(0.1)
+    if not health_ok:
+        print(f'ERROR: cloudyd /healthz did not become ready on 127.0.0.1:{sync_port} ({last_health_err})', file=sys.stderr)
+        sys.exit(1)
+
     ws_url = None
+    last_cdp_err = None
     for _ in range(60):
+        if p_br.poll() is not None:
+            print(f'ERROR: headless browser exited prematurely with code {p_br.returncode}', file=sys.stderr)
+            sys.exit(1)
         try:
             with urllib.request.urlopen(f'http://127.0.0.1:{cdp_port}/json/list', timeout=1) as r:
                 for t in json.loads(r.read().decode()):
                     if t.get('type') == 'page' and t.get('webSocketDebuggerUrl'):
-                        ws_url = t['webSocketDebuggerUrl']; break
-            if ws_url: break
-        except Exception: time.sleep(0.1)
+                        ws_url = t['webSocketDebuggerUrl']
+                        break
+            if ws_url:
+                break
+        except Exception as e:
+            last_cdp_err = e
+        time.sleep(0.1)
+    if not ws_url:
+        print(f'ERROR: failed to obtain CDP page webSocketDebuggerUrl on 127.0.0.1:{cdp_port} ({last_cdp_err})', file=sys.stderr)
+        sys.exit(1)
     ws = SimpleWS(ws_url)
     ws.call('Page.enable'); ws.call('Runtime.enable')
     def nav(u):
@@ -262,7 +307,11 @@ try:
         m = json.loads(js('JSON.stringify({sw:document.documentElement.scrollWidth,iw:window.innerWidth,sh:document.documentElement.scrollHeight})'))
         assert m['sw'] <= m['iw'], f'overflow on {name}: {m}'
         params = {'format': 'png'}
-        if full: params.update({'captureBeyondViewport': True, 'clip': {'x': 0, 'y': 0, 'width': w, 'height': max(h, m['sh']), 'scale': 1}})
+        if full:
+            full_h = max(h, m['sh'])
+            ws.call('Emulation.setDeviceMetricsOverride', {'width': w, 'height': full_h, 'deviceScaleFactor': 1, 'mobile': (w <= 500)})
+            time.sleep(0.2)
+            params.update({'captureBeyondViewport': True, 'clip': {'x': 0, 'y': 0, 'width': w, 'height': full_h, 'scale': 1}})
         (out_dir / name).write_bytes(base64.b64decode(ws.call('Page.captureScreenshot', params)['data']))
     base = f'http://127.0.0.1:{admin_port}'
     nav(f'{base}/admin')
@@ -304,10 +353,12 @@ finally:
 '@
         [IO.File]::WriteAllText($pyFile, ($pyCode -replace "`r`n", "`n"), $utf8NoBom)
         try {
-            & python $pyFile $CloudydExe $browser $webDir
+            & python $pyFile $CloudydExe $browser $webDir $webTempRoot
             if ($LASTEXITCODE -ne 0) { throw 'Web admin CDP screenshot capture failed' }
         } finally {
-            Remove-Item -LiteralPath $pyFile -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $webTempRoot) {
+                Remove-Item -LiteralPath $webTempRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
         Write-Output 'Updated web-admin screenshots (14 images, stale images cleaned).'
     }

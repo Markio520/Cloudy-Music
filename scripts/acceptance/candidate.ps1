@@ -43,7 +43,6 @@ function Resolve-SevenZip([string]$Explicit) {
     [void]$candidates.Add('C:\Program Files\7-Zip\7z.exe')
     [void]$candidates.Add('C:\Program Files (x86)\7-Zip\7z.exe')
     if ($env:LOCALAPPDATA) {
-        [void]$candidates.Add((Join-Path $env:LOCALAPPDATA 'SourceTree\app-3.4.9\tools\7z.exe'))
         $stDir = Join-Path $env:LOCALAPPDATA 'SourceTree'
         if (Test-Path -LiteralPath $stDir -PathType Container) {
             Get-ChildItem -LiteralPath $stDir -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
@@ -51,7 +50,6 @@ function Resolve-SevenZip([string]$Explicit) {
                 ForEach-Object { [void]$candidates.Add((Join-Path $_.FullName 'tools\7z.exe')) }
         }
     }
-    [void]$candidates.Add('C:\Users\26237\AppData\Local\SourceTree\app-3.4.9\tools\7z.exe')
 
     foreach ($c in $candidates) {
         if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) {
@@ -61,8 +59,24 @@ function Resolve-SevenZip([string]$Explicit) {
     throw '7z.exe not found in PATH or standard locations; pass -SevenZip <path>'
 }
 
-$SevenZip = Resolve-SevenZip $SevenZip
-Set-Location (Resolve-FullPath '../..' $PSScriptRoot)
+if (-not [string]::IsNullOrWhiteSpace($SevenZip)) {
+    $SevenZip = Resolve-FullPath $SevenZip $PWD.Path
+}
+$savedCloudyEnv = @{}
+foreach ($envName in @(
+    'CLOUDY_TEST_BUNDLED_SERVER', 'CLOUDYD_EXE', 'CLOUDY_SERVER_TEST_DAEMON',
+    'CLOUDY_MUSIC_TEST_SERVER', 'CLOUDY_MUSIC_TEST_EXE', 'CLOUDY_TEST_LX_PLAYER',
+    'CLOUDY_LAUNCH_PLAYER', 'CLOUDY_LAUNCH_DESKTOP'
+)) {
+    if (Test-Path -LiteralPath "Env:$envName") {
+        $savedCloudyEnv[$envName] = (Get-Item -LiteralPath "Env:$envName").Value
+    } else {
+        $savedCloudyEnv[$envName] = $null
+    }
+}
+$work = $null
+Push-Location (Resolve-FullPath '../..' $PSScriptRoot)
+try {
 $root = (Resolve-Path -LiteralPath $Candidate).Path
 $files = @('Cloudy Server.exe', 'cloudyd.exe', 'cloudyd-ctl.exe', 'LICENSE', 'README.txt', 'SHA256SUMS.txt')
 $player = @('Cloudy Music.exe') + @(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../signedupdate/resources.txt')) + @($files | ForEach-Object { "Server/$_" })
@@ -167,6 +181,7 @@ if ($digests['Server/Cloudy-Server.exe'] -ne $digests['Server/Cloudy Server.exe'
 "Verified both Server manifests (five payloads each)"
 Assert-ZipInventory "$root/Portable/Cloudy-Music-Portable.zip" $player 'Player' $digests
 Assert-ZipInventory "$root/Server/Cloudy-Server-Windows.zip" $files 'Server' $digests
+$SevenZip = Resolve-SevenZip $SevenZip
 $work = New-Item -ItemType Directory -Force "build/temp/验收 隔离 $([guid]::NewGuid())"
 Expand-Archive -LiteralPath "$root/Portable/Cloudy-Music-Portable.zip" -DestinationPath "$work/便携"
 Expand-Archive -LiteralPath "$root/Server/Cloudy-Server-Windows.zip" -DestinationPath "$work/独立服务"
@@ -223,3 +238,16 @@ Invoke-CandidateTests @('./scripts/acceptance') @('Packaged', 'PackagedServerLau
 New-Item -ItemType Directory -Force -Path "$root/Performance" | Out-Null
 & go run ./scripts/server/measure -bin "$work/独立服务" -out "$root/Performance/server.json"
 if ($LASTEXITCODE -ne 0) { throw "server measure failed with exit code $LASTEXITCODE" }
+} finally {
+    Pop-Location
+    foreach ($kv in $savedCloudyEnv.GetEnumerator()) {
+        if ($null -eq $kv.Value) {
+            Remove-Item -LiteralPath "Env:$($kv.Key)" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item -LiteralPath "Env:$($kv.Key)" -Value $kv.Value
+        }
+    }
+    if ($work -and (Test-Path -LiteralPath $work.FullName)) {
+        Remove-Item -LiteralPath $work.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

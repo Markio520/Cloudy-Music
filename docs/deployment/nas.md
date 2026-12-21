@@ -14,7 +14,7 @@
    - 可在 NAS SSH 执行 `uname -m` 确认（`x86_64` 对应 `amd64`，`aarch64` 对应 `arm64`）。
 2. **确认 HTTPS 外部访问地址（`CLOUDYD_BASE`）**：
    - 跨设备同步需要一个纯粹的 `https://` 根地址（例如 `https://music.example.com`，**不能**带末尾斜杠、子路径、查询串或账号密码）。
-   - 容器内同步端口默认走明文 HTTP（`19763`），必须由前置 HTTPS 反向代理（群晖内置反代、Caddy、Nginx、Nginx Proxy Manager 等）终结 TLS，且**仅转发 12 个 `POST /v1/*` 同步接口**，读取超时 ≥ 120 秒。
+   - 容器内同步端口默认走明文 HTTP（`19763`），必须由前置 HTTPS 反向代理（群晖内置反代、Caddy、Nginx、Nginx Proxy Manager 等）终结 TLS，且**仅转发 14 个 `POST /v1/*` 业务接口**（含 `/v1/account`、`/v1/account-recovery`，请求体上限 4096 B），读取超时 ≥ 120 秒。
 3. **默认安全红线**：
    - 默认**不开启**远程 Web 管理、**不关闭**认证、**不放宽**非回环 HTTPS 校验、**不使用** `privileged: true` 特权模式，也**不擅自修改**宿主机防火墙规则。
 
@@ -69,7 +69,7 @@ sudo chmod 0700 /你的路径/cloudy-server/data /你的路径/cloudy-server/bac
 - **同步端口（`19763`）**：
   - 反向代理与容器在**同一台主机/NAS**上：端口映射写 **`127.0.0.1:19763:19763`**，仅对本机回环开放。
   - 反向代理在局域网**另一台设备**（如软路由/独立网关）上：将绑定前缀改为 NAS 的局域网内网 IP（如 `192.168.1.10:19763:19763`），**严禁**在公网路由器直接映射 `19763`。
-  - 反向代理规则仅放行 12 个 `POST /v1/*` 业务接口（见 `scripts/server/reverse-proxy/`），**绝不转发 `/healthz`、`/admin`、`/control`**。
+  - 反向代理规则仅放行 14 个 `POST /v1/*` 业务接口（含 `/v1/account`、`/v1/account-recovery`，见 `scripts/server/reverse-proxy/`），**绝不转发 `/healthz`、`/admin`、`/control`**。
 - **可选 Web 管理端口（`19764`）**：
   - 默认关闭；启用时**仅映射 `127.0.0.1:19764:19764`**，**绝不映射 `0.0.0.0:19764:19764`**，也**绝不挂到公网反向代理**，仅通过 SSH 隧道临时访问（详见第 7 节）。
 
@@ -247,7 +247,7 @@ Web 管理页**默认关闭**。**切勿**在默认 Bridge 网络下将 `CLOUDYD
 2. **在 Windows 版 Cloudy Music 接入**：打开 **Cloudy Music** → 「设置 → 私人云与同步」：
    - 粘贴一次性配对链接，或填写服务器地址（即 `CLOUDYD_BASE`，如 `https://music.example.com`）与 6 位配对码；
    - 填写本机设备备注名（如“书房台式机”），预览后确认绑定并核对同步范围（默认同步收藏与歌单）。
-3. **邀请家庭成员**：在 Web 管理页点击「邀请新用户」生成 `#register-` 注册邀请发给对方，对方在客户端自行设置用户名与至少 12 位独立密码，即可拥有完全隔离的私人云曲库。
+3. **邀请家庭成员**：在 Web 管理页点击「邀请新成员」生成 `#register-` 邀请链接与 6 位短期邀请码发给对方，对方在客户端自行设置用户名与至少 8 位个人登录密码（该密码与网页管理后台独立口令分开，网页管理口令建议至少 12 位），即可拥有完全隔离的私人云曲库。
 4. **不启用 Web 管理页时的命令行方式**：可在停服状态下临时前台启动带 `-invite` 的容器生成首次配对链接（需显式传入 `CLOUDYD_BASE`，例如 `docker run --rm -u 10001:10001 -v /你的路径/data:/data -e CLOUDYD_BASE=https://你的域名 --entrypoint /usr/local/bin/cloudyd cloudy-server:local -dir /data -invite`）；该命令会在运行期间将一次性配对链接写入 `/data/invite.txt` 并保持前台等待，请在另一终端读取 `/data/invite.txt` 后再按 `Ctrl+C` 停止（退出时会自动删除 `invite.txt`）。日常多成员管理仍推荐按第 7 节通过受限 SSH 隧道使用 Web 管理页。
 
 ---

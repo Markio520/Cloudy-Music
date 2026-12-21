@@ -161,9 +161,13 @@ try {
         }
 
         foreach ($name in 'Player', 'Server', 'Installer', 'Portable') {
-            New-Item -ItemType Directory (Join-Path $dest $name) | Out-Null
+            $subDir = Join-Path $dest $name
+            if (Test-Path -LiteralPath $subDir) {
+                Remove-Item -LiteralPath $subDir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Force -Path $subDir | Out-Null
         }
-        New-Item -ItemType Directory -Force (Join-Path $dest 'Evidence') | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $dest 'Evidence') | Out-Null
 
         if ($AllowWorkingTreeSnapshot) {
             $revLines = @(
@@ -190,10 +194,10 @@ try {
 
         $setupExe = Get-ChildItem -LiteralPath $app.FullName -Filter '*setup*.exe' -File | Select-Object -First 1
         if (-not $setupExe) { throw 'NSIS setup installer not found in mygo build output' }
-        Copy-Item -LiteralPath $setupExe.FullName -Destination (Join-Path $dest 'Installer/Cloudy-Music-Setup.exe')
-        Get-ChildItem -LiteralPath $app.FullName | Where-Object { $_.Name -notlike '*setup*.exe' } | Copy-Item -Recurse -Destination (Join-Path $dest 'Player')
-        Copy-Item -Path (Join-Path $server.FullName '*') -Destination (Join-Path $dest 'Server')
-        Copy-Item -LiteralPath (Join-Path $server.FullName 'Cloudy Server.exe') -Destination (Join-Path $dest 'Server/Cloudy-Server.exe')
+        Copy-Item -LiteralPath $setupExe.FullName -Destination (Join-Path $dest 'Installer/Cloudy-Music-Setup.exe') -Force
+        Get-ChildItem -LiteralPath $app.FullName | Where-Object { $_.Name -notlike '*setup*.exe' } | Copy-Item -Recurse -Force -Destination (Join-Path $dest 'Player')
+        Copy-Item -Path (Join-Path $server.FullName '*') -Destination (Join-Path $dest 'Server') -Force
+        Copy-Item -LiteralPath (Join-Path $server.FullName 'Cloudy Server.exe') -Destination (Join-Path $dest 'Server/Cloudy-Server.exe') -Force
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         function New-StandardZip([string]$SourceDir, [string]$ZipPath) {
@@ -220,13 +224,21 @@ try {
 
         # Follow the pinned MyGo compiler search order, including its download cache.
         $makensisCmd = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        $compilerCandidates = @(
-            $(if ($makensisCmd) { $makensisCmd.Source } else { $null }),
-            "${env:ProgramFiles(x86)}/NSIS/makensis.exe",
-            "$env:ProgramFiles/NSIS/makensis.exe",
-            "$env:LOCALAPPDATA/mygo/nsis-3.13/Bin/makensis.exe",
-            "$env:LOCALAPPDATA/mygo/nsis-3.13/makensis.exe"
-        )
+        $compilerCandidates = New-Object 'System.Collections.Generic.List[string]'
+        if ($makensisCmd -and $makensisCmd.Source) { [void]$compilerCandidates.Add($makensisCmd.Source) }
+        if (${env:ProgramFiles(x86)}) { [void]$compilerCandidates.Add((Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe')) }
+        if ($env:ProgramFiles) { [void]$compilerCandidates.Add((Join-Path $env:ProgramFiles 'NSIS\makensis.exe')) }
+        if ($env:LOCALAPPDATA) {
+            $mygoCache = Join-Path $env:LOCALAPPDATA 'mygo'
+            if (Test-Path -LiteralPath $mygoCache -PathType Container) {
+                Get-ChildItem -LiteralPath $mygoCache -Directory -Filter 'nsis-*' -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending |
+                    ForEach-Object {
+                        [void]$compilerCandidates.Add((Join-Path $_.FullName 'Bin\makensis.exe'))
+                        [void]$compilerCandidates.Add((Join-Path $_.FullName 'makensis.exe'))
+                    }
+            }
+        }
         $compiler = $compilerCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
         if (-not $compiler) { throw 'NSIS compiler not found after build' }
 
@@ -256,7 +268,12 @@ try {
             "$($_.Hash)  $(Get-RelativePathCompat $dest $_.Path)"
         }
         Write-Utf8NoBom $manifest (($manifestLines -join "`r`n") + "`r`n")
-        [IO.File]::Move($manifest, (Join-Path $dest 'SHA256SUMS.txt'))
+        $targetManifest = Join-Path $dest 'SHA256SUMS.txt'
+        if (Test-Path -LiteralPath $targetManifest -PathType Leaf) {
+            [IO.File]::Replace($manifest, $targetManifest, $null)
+        } else {
+            [IO.File]::Move($manifest, $targetManifest)
+        }
 
         # Automatically verify the staged candidate, ZIPs, and NSIS installer internal payload.
         $verifyArgs = @('run', './scripts/buildproof', '-verify-candidate', $dest)

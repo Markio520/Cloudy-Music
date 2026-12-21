@@ -56,7 +56,7 @@ docker load -i cloudy-server-local.tar
 
 ### 2.2 开发者源码构建（多阶段编译）
 
-在仓库根目录直接通过 `scripts/server/docker/Dockerfile` 构建（内置 `golang:1.27.3-alpine` 多阶段交叉编译，BuildKit 会自动读取同目录下的 `Dockerfile.dockerignore`，排除 `.git/`、`build/`、`docs/`、`mobile/`、`*Cloudy-Sources*` 以及本地数据库、密钥与凭据）：
+在仓库根目录直接通过 `scripts/server/docker/Dockerfile` 构建（内置 `golang:1.27.5-alpine` 多阶段交叉编译，BuildKit 会自动读取同目录下的 `Dockerfile.dockerignore`，排除 `.git/`、`build/`、`docs/`、`mobile/`、`*Cloudy-Sources*` 以及本地数据库、密钥与凭据）：
 
 ```bash
 # 从仓库根目录构建 amd64 镜像：
@@ -108,7 +108,7 @@ docker compose ps
 docker compose logs -f cloudy-server
 ```
 
-确认日志中出现服务启动提示且 `docker compose ps` 状态变为 `healthy` 后，配置同机 HTTPS 反向代理（参见 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`），**仅转发 12 个 `POST /v1/*` 同步接口**至 `127.0.0.1:19763`，**绝不转发 `/healthz`、`/admin`、`/control`**。
+确认日志中出现服务启动提示且 `docker compose ps` 状态变为 `healthy` 后，配置同机 HTTPS 反向代理（参见 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`），**仅转发 14 个 `POST /v1/*` 业务接口**（包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限）至 `127.0.0.1:19763`，**绝不转发 `/healthz`、`/admin`、`/control`**。
 
 ---
 

@@ -6,7 +6,7 @@
 # Or via Compose:
 #   docker compose --project-directory . -f scripts/server/docker/docker-compose.build.yml up -d --build
 
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.5
 FROM golang:${GO_VERSION}-alpine AS builder
 
 WORKDIR /src

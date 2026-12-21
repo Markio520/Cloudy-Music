@@ -11,6 +11,7 @@ Group=cloudy
 StateDirectory=cloudy-server
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/cloudy-server
+Environment=CLOUDYD_DIR=/var/lib/cloudy-server
 EnvironmentFile=-/etc/cloudy-server/cloudy-server.env
 ExecStart=/usr/local/bin/cloudyd
 Restart=on-failure

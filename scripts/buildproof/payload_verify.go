@@ -87,13 +87,11 @@ func findSevenZip(explicit string) (string, error) {
 		`C:\Program Files (x86)\7-Zip\7z.exe`,
 	)
 	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		candidates = append(candidates, filepath.Join(localAppData, "SourceTree", "app-3.4.9", "tools", "7z.exe"))
 		if matches, err := filepath.Glob(filepath.Join(localAppData, "SourceTree", "app-*", "tools", "7z.exe")); err == nil {
 			sort.Sort(sort.Reverse(sort.StringSlice(matches)))
 			candidates = append(candidates, matches...)
 		}
 	}
-	candidates = append(candidates, `C:\Users\26237\AppData\Local\SourceTree\app-3.4.9\tools\7z.exe`)
 
 	seen := map[string]bool{}
 	for _, c := range candidates {

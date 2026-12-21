@@ -8,7 +8,7 @@ it is:
 - **Practice**: what the code does now. Follow it rather than adding a new
   look; tightening it into a rule is the owner's call (see "Not decided yet").
 
-The settings' rows have their own rules in `AGENTS.md` ("Settings rows").
+Settings row conventions are covered below (48 DIP height under "Space and size", `k.pick`/`k.pickIcons`/`k.choose` under "Controls") and implemented in `internal/app/ui_settings.go` and `internal/app/ui_settings_pages.go`.
 
 ## Before you start
 
@@ -194,8 +194,10 @@ The tokens are at the top of `ui_expand.go` and `motion_kit.go`. Use them.
   a button): one material and one drop per button at any time; a menu's
   content is cut out by the growing shape, never placed whole and faded in;
   it leaves and returns through the button's edge facing it, with a neck.
-  The whole story, the wrong turns and the parameters are in the owner's
-  `液体UI经验.md`; read it before extending liquid to anything else.
+  Before extending liquid effects to any new control, follow the existing
+  parameters and guards in `internal/app/ui_pane.go`,
+  `internal/app/ui_expand.go`, and `internal/app/motion_kit.go` (and confirm
+  with the owner).
 
 ## Checking it
 

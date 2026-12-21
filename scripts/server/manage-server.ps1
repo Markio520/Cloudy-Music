@@ -18,9 +18,39 @@ $ErrorActionPreference = 'Stop'
 $taskName = 'CloudyMusicPrivateServer'
 $pidMetaFile = Join-Path $DataDir 'cloudyd.pid.json'
 $legacyPidFile = Join-Path $DataDir 'cloudyd.pid'
+
+function Resolve-FullPathSafe([string]$Path) {
+    try {
+        return [System.IO.Path]::GetFullPath($Path)
+    } catch {
+        return $Path
+    }
+}
+
 if ($CtlExe -eq '') {
-    $CtlExe = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $ServerExe -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Select-Object -First 1) -ErrorAction SilentlyContinue) 'cloudyd-ctl.exe' 2>$null
-    if (-not $CtlExe) { $CtlExe = Join-Path $PSScriptRoot 'cloudyd-ctl.exe' }
+    $resolvedServerPath = $null
+    if (-not [string]::IsNullOrWhiteSpace($ServerExe) -and (Test-Path -LiteralPath $ServerExe)) {
+        $resolvedObj = Resolve-Path -LiteralPath $ServerExe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($resolvedObj) { $resolvedServerPath = $resolvedObj.Path }
+    }
+    $serverParent = ''
+    try {
+        if ($resolvedServerPath) {
+            $serverParent = Split-Path -Parent $resolvedServerPath
+        } elseif (-not [string]::IsNullOrWhiteSpace($ServerExe)) {
+            $fullServerPath = Resolve-FullPathSafe $ServerExe
+            if (-not [string]::IsNullOrWhiteSpace($fullServerPath)) {
+                $serverParent = Split-Path -Parent $fullServerPath
+            }
+        }
+    } catch {
+        $serverParent = ''
+    }
+    if (-not [string]::IsNullOrWhiteSpace($serverParent)) {
+        $CtlExe = Join-Path $serverParent 'cloudyd-ctl.exe'
+    } else {
+        $CtlExe = Join-Path $PSScriptRoot 'cloudyd-ctl.exe'
+    }
 }
 
 function Invoke-LocalControl([string]$ResolvedDataDir, [string]$Endpoint, [string]$JsonBody = '', [int]$TimeoutSec = 15) {
@@ -53,14 +83,6 @@ function Format-QuotedArg([string]$Arg) {
         return '"' + ($Arg -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
     }
     return $Arg
-}
-
-function Resolve-FullPathSafe([string]$Path) {
-    try {
-        return [System.IO.Path]::GetFullPath($Path)
-    } catch {
-        return $Path
-    }
 }
 
 function Get-ProcessIdentity([int]$ProcId) {
@@ -149,9 +171,10 @@ function Test-TcpReady([string]$Addr) {
     if ($Addr -notmatch '^(127\.0\.0\.1|\[::1\]):(\d+)$') { return $false }
     $hostAddr = $Matches[1].Trim('[', ']')
     $port = [int]$Matches[2]
-    $client = New-Object System.Net.Sockets.TcpClient
+    $ip = [System.Net.IPAddress]::Parse($hostAddr)
+    $client = New-Object System.Net.Sockets.TcpClient($ip.AddressFamily)
     try {
-        $iar = $client.BeginConnect($hostAddr, $port, $null, $null)
+        $iar = $client.BeginConnect($ip, $port, $null, $null)
         if ($iar.AsyncWaitHandle.WaitOne(250, $false) -and $client.Connected) {
             $client.EndConnect($iar)
             return $true
@@ -164,26 +187,30 @@ function Test-TcpReady([string]$Addr) {
     }
 }
 
+if ($DryRun) {
+    Write-Host "[DryRun] Action=$Action ServerExe=$ServerExe CtlExe=$CtlExe DataDir=$DataDir Listen=$Listen PublicBase=$PublicBase MemLimitMB=$MemLimitMB"
+    exit 0
+}
+
 if ($Action -eq 'preflight') {
     Write-Host "=== Cloudy Server Preflight ==="
     if (!(Test-Path -LiteralPath $ServerExe)) { throw "未找到 cloudyd.exe: $ServerExe" }
-    if (!(Test-LoopbackListen $Listen)) { throw "仅允许回环监听地址: $Listen" }
-    $port = [int]($Listen -split ':')[-1]
-    $occupied = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-    if ($occupied) {
-        Write-Warning "端口 127.0.0.1:$port 已被 PID $($occupied[0].OwningProcess) 占用"
+    if ($Listen -notmatch '^(127\.0\.0\.1|\[::1\]):(\d+)$') { throw "仅允许回环监听地址: $Listen" }
+    $listenHost = $Matches[1].Trim('[', ']')
+    $port = [int]$Matches[2]
+    if ($port -lt 1 -or $port -gt 65535) { throw "无效的监听端口: $Listen" }
+    $checkAddrs = if ($listenHost -eq '::1') { @('::1', '::') } else { @($listenHost, '0.0.0.0') }
+    $occupied = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in $checkAddrs })
+    if ($occupied.Count -gt 0) {
+        Write-Warning "端口 $Listen 已被 PID $($occupied[0].OwningProcess) ($($occupied[0].LocalAddress):$port) 占用"
     } else {
-        Write-Host "端口 127.0.0.1:$port 可用"
+        Write-Host "端口 $Listen 可用"
     }
     $os = Get-CimInstance Win32_OperatingSystem
     $freeMB = [math]::Round($os.FreePhysicalMemory / 1024, 1)
     Write-Host "系统可用内存: $freeMB MB (Cloudy 服务端目标峰值 <= 100 MB)"
     & $ServerExe -version
-    exit 0
-}
-
-if ($DryRun) {
-    Write-Host "[DryRun] Action=$Action ServerExe=$ServerExe DataDir=$DataDir Listen=$Listen PublicBase=$PublicBase MemLimitMB=$MemLimitMB"
     exit 0
 }
 
@@ -247,7 +274,8 @@ switch ($Action) {
             dataDir         = $resolvedData
             listen          = $Listen
         }
-        $meta | ConvertTo-Json -Compress | Set-Content -LiteralPath $pidMetaFile -Encoding UTF8
+        $metaJson = ($meta | ConvertTo-Json -Compress) + "`n"
+        [System.IO.File]::WriteAllText($pidMetaFile, $metaJson, [System.Text.UTF8Encoding]::new($false))
         if (Test-Path -LiteralPath $legacyPidFile) {
             Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
         }
@@ -296,9 +324,9 @@ switch ($Action) {
         Write-Host "cloudyd 已停止"
     }
     'restart' {
-        & $PSCommandPath -Action stop -ServerExe $ServerExe -DataDir $DataDir -Listen $Listen
+        & $PSCommandPath -Action stop -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen
         Start-Sleep -Milliseconds 300
-        & $PSCommandPath -Action start -ServerExe $ServerExe -DataDir $DataDir -Listen $Listen -PublicBase $PublicBase -BackupKeep $BackupKeep -BackupInterval $BackupInterval -MemLimitMB $MemLimitMB
+        & $PSCommandPath -Action start -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen -PublicBase $PublicBase -BackupKeep $BackupKeep -BackupInterval $BackupInterval -MemLimitMB $MemLimitMB
     }
     'status' {
         $resolvedData = Resolve-FullPathSafe $DataDir
@@ -380,9 +408,34 @@ switch ($Action) {
     'install-autostart' {
         $resolvedExe = Resolve-FullPathSafe $ServerExe
         $resolvedData = Resolve-FullPathSafe $DataDir
-        $cmdLine = "`"$resolvedExe`" -dir `"$resolvedData`" -listen `"$Listen`" -backup-keep $BackupKeep -backup-interval $BackupInterval -mem-limit $MemLimitMB"
-        if ($PublicBase -ne '') { $cmdLine += " -base `"$PublicBase`"" }
-        schtasks /Create /TN $taskName /TR $cmdLine /SC ONSTART /RL LIMITED /F | Out-Host
+        $trArgs = @(
+            '-dir', $resolvedData,
+            '-listen', $Listen,
+            '-backup-keep', "$BackupKeep",
+            '-backup-interval', $BackupInterval,
+            '-mem-limit', "$MemLimitMB"
+        )
+        if ($PublicBase -ne '') {
+            $trArgs += @('-base', $PublicBase)
+        }
+        $cmdLine = (Format-QuotedArg $resolvedExe) + ' ' + (($trArgs | ForEach-Object { Format-QuotedArg $_ }) -join ' ')
+        $schArgs = @('/Create', '/TN', $taskName, '/TR', $cmdLine, '/SC', 'ONSTART', '/RL', 'LIMITED', '/F')
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'schtasks.exe'
+        $psi.Arguments = ($schArgs | ForEach-Object { Format-QuotedArg $_ }) -join ' '
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($null -eq $proc) { throw "启动 schtasks.exe 失败" }
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $stdout = $proc.StandardOutput.ReadToEnd()
+        $proc.WaitForExit()
+        $stderr = $errTask.GetAwaiter().GetResult()
+        if ($stdout) { Write-Host $stdout.TrimEnd() }
+        if ($proc.ExitCode -ne 0) {
+            throw ("注册开机启动任务失败 (ExitCode={0}): {1}" -f $proc.ExitCode, $stderr.Trim())
+        }
     }
     'uninstall-autostart' {
         schtasks /Delete /TN $taskName /F | Out-Host

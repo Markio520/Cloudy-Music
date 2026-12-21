@@ -18,7 +18,7 @@
 
 ## 运维脚本与配置模板
 
-- Docker / Compose：`scripts/server/docker/Dockerfile`、`scripts/server/docker/.dockerignore`、`scripts/server/docker/docker-compose.example.yml`
+- Docker / Compose：`scripts/server/docker/Dockerfile`、`scripts/server/docker/Dockerfile.dockerignore`、`scripts/server/docker/docker-compose.example.yml`
 - Linux / systemd：`scripts/server/linux/cloudy-server.service`、`scripts/server/linux/cloudy-server.env.example`、`scripts/server/linux/manage-server.sh`、`scripts/server/linux/build-linux-packages.ps1`
 - 反向代理模板：`scripts/server/reverse-proxy/Caddyfile.example`、`scripts/server/reverse-proxy/nginx.conf.example`
 - Windows 服务管理脚本：`scripts/server/manage-server.ps1`

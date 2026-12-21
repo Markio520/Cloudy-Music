@@ -1,7 +1,12 @@
 #requires -Version 7.3
 # Negative tests run before any executable or extractor can start.
 $ErrorActionPreference='Stop'
+$savedCloudyEnv=@{}
+foreach ($item in (Get-ChildItem Env:CLOUDY* -ErrorAction SilentlyContinue)) {
+    $savedCloudyEnv[$item.Name]=$item.Value
+}
 $root=(New-Item -ItemType Directory -Force -Path "$PSScriptRoot/../../build/temp/inventory-$([guid]::NewGuid())").FullName
+try {
 $server=@('Cloudy Server.exe','cloudyd.exe','cloudyd-ctl.exe','LICENSE','README.txt','SHA256SUMS.txt')
 $player=@('Cloudy Music.exe') + @(Get-Content "$PSScriptRoot/../signedupdate/resources.txt") + @($server | ForEach-Object {"Server/$_"})
 $paths=@($player | ForEach-Object {"Player/$_"}) + @($server | ForEach-Object {"Server/$_"}) +
@@ -130,4 +135,17 @@ foreach ($name in 'Server/cloudyd.exe','Player/Server/SHA256SUMS.txt') {
     Rename-Item -LiteralPath "$root/$name" -NewName 'fixture.bak'
     [IO.Directory]::CreateDirectory("$root/$name") | Out-Null
     Assert-RejectedInventory "Invalid Server path or empty file: $name"
+}
+} finally {
+    foreach ($item in (Get-ChildItem Env:CLOUDY* -ErrorAction SilentlyContinue)) {
+        if (-not $savedCloudyEnv.ContainsKey($item.Name)) {
+            Remove-Item -LiteralPath "Env:$($item.Name)" -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($kv in $savedCloudyEnv.GetEnumerator()) {
+        Set-Item -LiteralPath "Env:$($kv.Key)" -Value $kv.Value
+    }
+    if ($root -and (Test-Path -LiteralPath $root)) {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

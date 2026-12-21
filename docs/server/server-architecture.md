@@ -30,7 +30,7 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 
 | Go 包 | 职责边界 |
 | --- | --- |
-| `internal/privatecloud` | 私人云服务端与客户端协议核心：包含 `Server`、`Options`、SQLite schema（v0→v2 迁移）、同步路由（`/v1/sync`、`/v1/order`、`/v1/extras`、`/v1/profile`、`/v1/capabilities`）、账号与设备配对（`/v1/register`、`/v1/login`、`/v1/pair`、`/v1/my-devices`）、受控分发（`/v1/packages`、`/v1/package-info`、`/v1/bridge`）、热备份与恢复校验（`VerifyBackup`、`RestoreServerBackup`、`BackupUser`）、脱敏轮转日志（`logs/`）、本地控制通道（`control.go`）与零 JS 内嵌 Web 管理页（`admin.go`、`adminweb.go`、`adminweb.html`）。 |
+| `internal/privatecloud` | 私人云服务端与客户端协议核心：包含 `Server`、`Options`、SQLite schema（v0→v2 迁移）、同步路由（`/v1/sync`、`/v1/order`、`/v1/extras`、`/v1/profile`、`/v1/capabilities`）、账号、家庭设备授权与恢复（`/v1/register`、`/v1/login`、`/v1/account`、`/v1/account-recovery`、`/v1/pair`、`/v1/my-devices`，见 `family_auth.go`、`account.go`、`account_server.go`）、受控分发（`/v1/packages`、`/v1/package-info`、`/v1/bridge`）、热备份与恢复校验（`VerifyBackup`、`RestoreServerBackup`、`BackupUser`）、脱敏轮转日志（`logs/`）、本地控制通道（`control.go`）与零 JS 内嵌 Web 管理页（`admin.go`、`adminweb.go`、`adminweb.html`）。 |
 | `internal/syncclient` | 客户端同步副本引擎：管理本地 SQLite `cloud_state` 中的 `Replica` 状态、同步范围裁剪（`ScopeBoth`/`ScopeLikes`/`ScopePlaylists`/`ScopeNeither`）、跨源曲目身份映射（`ShareSong`）、删除冲突副本（`ConflictCopy`）、可选附加状态与换机恢复预览（`ReadRestoreSnapshot`、`RecheckRestoreSnapshot`）以及凭据安全存储（Windows DPAPI 等）。 |
 | `internal/serverui` | Windows 独立管理端界面层（`*_windows.go`）：负责首次配置向导与目录可写/磁盘空间预检（`< 100 MB` 告警）、单机服务托管、系统托盘、成员与空间操作、备份策略、诊断面板与独立 ZIP 导出。 |
 | `internal/serverbundle` | 部署包完整性与目录钉住（pinning）校验模块：限定允许启动和导出的 6 个文件白名单（`Cloudy Server.exe`、`cloudyd.exe`、`cloudyd-ctl.exe`、`README.txt`、`LICENSE`、`SHA256SUMS.txt`），通过 `WithVerified` 锁定目录并在启动或导出前逐文件核对 SHA-256 摘要，防止 TOCTOU 替换。 |
@@ -44,7 +44,7 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 - **纯 Go SQLite 驱动**：使用 `modernc.org/sqlite`（无 CGO 依赖），单连接写入（`MaxOpenConns=1`），启用 `WAL` 日志模式、`busy_timeout=5000`、`cache_size=-64`、`mmap_size=0`、`temp_store=FILE`、`wal_autocheckpoint=100`、`journal_size_limit=1048576`、`synchronous=NORMAL`。
 - **v0（单用户旧库）自动迁移至 v2（多用户隔离库）**：
   - 启动检测 `PRAGMA user_version`：新库或旧版 v0 库在迁移前若已存在表，会先使用 `VACUUM INTO` 生成 `pre-users-<id>.sqlite` 并执行 `VerifyBackup` 校验，确保可无损回退。
-  - v2 结构引入 `users`、`server_identity`、`attempts`、`accounts`、`login_limits`、`user_storage`、`device_names`、`self_invites`、`profiles`，并将 `changes`、`playlist_orders`、`order_ops`、`extras`、`devices`、`invite` 全部按 `owner` 字段隔离，同时将 `devices.hash` 重命名为 `token_hash`，防止旧版二进制误读多用户库。
+  - v2 结构引入 `users`、`server_identity`、`attempts`、`accounts`、`login_limits`、`user_storage`、`device_names`、`self_invites`、`profiles` 以及家庭账号与设备审批表（`server_defaults`、`user_policies`、`device_meta`、`approval_requests`），并将 `changes`、`playlist_orders`、`order_ops`、`extras`、`devices`、`invite` 全部按 `owner` 字段隔离，同时将 `devices.hash` 重命名为 `token_hash`，防止旧版二进制误读多用户库。
   - 启动前可使用 `PreviewMigration(dir)` 在不以 SQLite 打开原库的前提下安全预览 v0 库迁移指纹。
 
 ### 4.2 数据目录排他锁（`.server.lock`）
@@ -85,11 +85,11 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 
 - **默认仅回环监听**：`-listen` 默认 `127.0.0.1:19763`；非回环监听必须同时显式开启 `-allow-non-loopback` 并提供 `https://` 根地址 `-base`（不得含路径、查询串或认证信息），否则拒绝启动。
 - **Tunnel 网关模式**：开启 `-tunnel` 时，启用严格主机名、路径与请求体上限校验，防止直连暴露非预期入口。
-- **协议版本与 12 个 `/v1/*` 客户端业务接口**：
+- **协议版本与 14 个 `/v1/*` 客户端业务接口**：
   - 协议摘要为 `v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1 + profile-v1`，已认证响应统一携带 `X-Cloudy-Capabilities: order-v1,extras-v1,profile-v1`。
-  - 同步端口仅对外提供 12 个 `POST /v1/*` 业务接口（禁止查询字符串），反代模板分级限制请求体上限：
-    - **4 KiB**：`/v1/login`、`/v1/register`
-    - **1 KiB**：`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`
+  - 同步端口仅对外提供 14 个 `POST /v1/*` 业务接口（禁止查询字符串），反代模板分级限制请求体上限：
+    - **4 KiB（4096 B）**：`/v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`
+    - **1 KiB（1024 B）**：`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`
     - **1 MiB**：`/v1/profile`、`/v1/extras`
     - **2 MiB**：`/v1/order`、`/v1/sync`
-- **反向代理前置 TLS**：生产跨设备访问应由 Caddy / Nginx 等反向代理终结 TLS，且**仅转发上述 12 个 `POST /v1/*` 业务接口**（绝不转发 `/healthz`、`/admin`、`/control`）；Web 管理端口（如 `19764`）严禁暴露至公网，Docker/NAS 桥接模式下须启用容器内 TLS 并仅绑定宿主机回环 `127.0.0.1:19764:19764`。
+- **反向代理前置 TLS**：生产跨设备访问应由 Caddy / Nginx 等反向代理终结 TLS，且**仅转发上述 14 个 `POST /v1/*` 业务接口**（绝不转发 `/healthz`、`/admin`、`/control`）；Web 管理端口（如 `19764`）严禁暴露至公网，Docker/NAS 桥接模式下须启用容器内 TLS 并仅绑定宿主机回环 `127.0.0.1:19764:19764`。
