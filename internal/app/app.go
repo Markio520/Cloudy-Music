@@ -443,6 +443,7 @@ func Run() error {
 		// Started out of sight (the MCP server, in the background): the
 		// window stays where it is.
 		if hasArg(args, localCloudFlag) && a.win != nil {
+			a.showMain()
 			a.openLocalCloud()
 			return
 		}

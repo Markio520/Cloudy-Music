@@ -131,8 +131,7 @@ func checkManagerOnPrivateDesktop(t *testing.T) {
 	}
 	click("设置", "click")
 	click("设置分类：私人云与同步", "activate")
-	click("选择使用方式", "click")
-	click("创建服务器", "click")
+	click("自建与部署服务端", "click")
 	click("打开 Cloudy Server", "click")
 	expected := filepath.Join(filepath.Dir(exe), "Server", "Cloudy Server.exe")
 	var manager windows.Handle

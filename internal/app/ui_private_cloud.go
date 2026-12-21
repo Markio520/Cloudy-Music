@@ -65,6 +65,7 @@ type privateCloudState struct {
 	packsOpen      bool
 	profileOpen    bool
 	backupOpen     bool
+	serverOpen     bool
 	extrasOpen     bool
 	devicesOpen    bool
 
@@ -579,7 +580,6 @@ func (a *app) cloudSettings(k *settingsKit) {
 			}
 		})
 	}
-	a.serverSettings(k)
 	if s.pendingBind && !s.revoked {
 		return
 	}
@@ -646,6 +646,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 				})
 			}()
 		})
+		a.serverSettings(k)
 	})
 }
 
@@ -808,6 +809,20 @@ func (a *app) cloudConnectRows(k *settingsKit, dir string) {
 		title = "注册邀请"
 	}
 	k.group(title, func() {
+		if s.account.mode != accountRegistration {
+			k.rowOf(settingRow{
+				label:    "同步我的收藏、歌单与个人配置",
+				desc:     "私人云不存储或串流音频文件；如需接入 Navidrome、WebDAV、Jellyfin、OpenList 等曲库，请前往「音源管理」。",
+				detail:   true,
+				keywords: "Navidrome WebDAV Jellyfin OpenList 音乐服务器 私人曲库 音频文件 串流 接入已有音乐服务器",
+			}, func() {
+				if k.button("goto-music-server", "接入已有音乐服务器…", nil, false, false).Clicked() {
+					a.settingsView.tab = settingsAccount
+					a.settingsView.query = ""
+					a.redraw()
+				}
+			})
+		}
 		a.cloudConnectionForm(k, dir)
 		if s.account.mode != accountRegistration && (a.library.scopeLibrary != "" || len(a.settings.CloudBoundLibraries) > 0) {
 			a.cloudButton(k, "load", "上次连接", "", "恢复上次连接", func() {

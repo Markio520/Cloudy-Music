@@ -92,13 +92,21 @@ func (a *app) serverSettings(k *settingsKit) {
 		return
 	}
 	s := &a.privateCloud
-	k.group("服务端", func() {
-		k.row("本机管理", "关闭播放器后服务仍可运行", func() {
+	k.cloudSection("server", "自建与部署服务端", &s.serverOpen, func() {
+		k.rowOf(settingRow{
+			label:    "本机管理",
+			desc:     "关闭播放器后服务仍可运行",
+			keywords: "打开 Cloudy Server 服务端管理 自建服务端",
+		}, func() {
 			if k.button("server-open", "打开 Cloudy Server", nil, s.server != nil || s.busy || a.update.downloading || a.exportingServer, false).Clicked() {
 				a.openServerManager()
 			}
 		})
-		k.row("部署到其他电脑", "导出 Windows 服务端和部署说明，不含个人数据。解压后打开 Cloudy Server", func() {
+		k.rowOf(settingRow{
+			label:    "部署到其他电脑",
+			desc:     "导出 Windows 服务端和部署说明，不含个人数据。解压后打开 Cloudy Server",
+			keywords: "导出独立服务端 离线部署 自建服务端",
+		}, func() {
 			if k.button("server-export", "导出独立服务端", nil, a.exportingServer || a.update.downloading, false).Clicked() {
 				a.exportingServer = true
 				win := a.win

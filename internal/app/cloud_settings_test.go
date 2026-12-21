@@ -2,6 +2,7 @@ package app
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
@@ -143,4 +144,39 @@ func TestCloudSyncGuidance(t *testing.T) {
 	check("同步遇到问题", "重试")
 	s.syncing = true
 	check("正在同步", "同步中")
+}
+
+func TestCloudDistinctionAndServerSection(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.privateCloud.dataDirOverride = t.TempDir()
+	a.settingsView.open = true
+	a.settingsView.tab = settingsHome
+	tt := ui.NewTester(a.view, 920, 820)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+
+	if !tt.HasText("同步我的收藏、歌单与个人配置") || !tt.HasText("接入已有音乐服务器…") {
+		t.Fatalf("missing private cloud vs music server distinction: %v", tt.Texts())
+	}
+	if runtime.GOOS == "windows" {
+		if !tt.HasText("自建与部署服务端") || tt.HasText("打开 Cloudy Server") {
+			t.Fatalf("server deployment section should be collapsed by default: %v", tt.Texts())
+		}
+		// Searching reveals collapsed server deployment items.
+		a.settingsView.query = "导出独立服务端"
+		settle(tt)
+		if !tt.HasText("部署到其他电脑") || !tt.HasText("导出独立服务端") {
+			t.Fatalf("search did not reveal collapsed server deployment row: %v", tt.Texts())
+		}
+		a.settingsView.query = ""
+		settle(tt)
+	}
+	if err := tt.Click("接入已有音乐服务器…"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.settingsView.tab != settingsAccount {
+		t.Fatalf("clicking 接入已有音乐服务器… navigated to tab %d, want %d", a.settingsView.tab, settingsAccount)
+	}
 }

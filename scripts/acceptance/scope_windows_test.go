@@ -152,7 +152,6 @@ func runPackagedRestore(t *testing.T, concurrent bool) {
 	a.call("cloud_sync", nil)
 	check(2, 0)
 	click("设置")
-	find("音乐库同步范围", "调整范围…")
 	find("同步歌单", "同步歌单开关")
 	find("保存同步范围", "备份并应用")
 	check(2, 2)
