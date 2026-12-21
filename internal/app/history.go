@@ -1,15 +1,13 @@
 package app
 
 import (
-	"encoding/json"
-	"github.com/Markio520/Cloudy-Music/internal/model"
-	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/Markio520/Cloudy-Music/internal/history"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // What the listener played in Cloudy on this computer is kept in
@@ -18,16 +16,13 @@ import (
 // a while, or to its end: one skipped past is not played.
 
 // playedSong is a song played, and when it was last.
-type playedSong struct {
-	Track model.Track `json:"track"`
-	At    int64       `json:"at"` // Unix milliseconds
-}
+type playedSong = history.PlayedSong
 
 // historyLimit is how many songs are kept, and historyAfter how long one
 // is heard before it counts.
 const (
-	historyLimit = 500
-	historyAfter = 10 * time.Second
+	historyLimit = history.Limit
+	historyAfter = history.Threshold
 )
 
 // historyPath is where the songs played are kept; tests replace it.
@@ -42,22 +37,12 @@ var historyPath = func() (string, error) {
 // historyKey tells songs apart by their stable identity: the source identity
 // plus its source-local track key for a source track; a local file by path;
 // an old numeric id keeps its old Key for compatibility.
-func historyKey(t *model.Track) string { return t.IdentityKey() }
+func historyKey(t *model.Track) string { return history.Key(t) }
 
 // addPlayed puts t at the head of played, taking it out from further down,
 // and keeps the list to historyLimit.
 func addPlayed(played []playedSong, t model.Track, at time.Time) []playedSong {
-	out := make([]playedSong, 0, min(len(played)+1, historyLimit))
-	out = append(out, playedSong{Track: t, At: at.UnixMilli()})
-	for _, p := range played {
-		if len(out) == historyLimit {
-			break
-		}
-		if !p.Track.SameRecording(&t) {
-			out = append(out, p)
-		}
-	}
-	return out
+	return history.AddPlayed(played, t, at)
 }
 
 // loadHistory reads the songs played, once.
@@ -71,12 +56,7 @@ func (a *app) loadHistory() {
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var played []playedSong
-	if json.Unmarshal(b, &played) == nil {
+	if played, err := history.LoadPlayed(path); err == nil {
 		r.played = played
 	}
 }
@@ -84,7 +64,7 @@ func (a *app) loadHistory() {
 // remember adds a song the listener moved on from, or heard to its end, to
 // the songs played, if they heard enough of it.
 func (a *app) remember(t model.Track, played time.Duration, ended bool) {
-	if !ended && played < historyAfter {
+	if !history.ShouldRemember(played, ended) {
 		return
 	}
 	a.loadHistory()
@@ -99,55 +79,22 @@ func (a *app) clearHistory() {
 	a.saveHistory()
 }
 
-// historyWrites keeps the file to the latest list written: writes run off
+// historyWriter keeps the file to the latest list written: writes run off
 // the main thread, and one begun later never loses to one begun before.
-var (
-	historyWrites struct {
-		sync.Mutex
-		last int64
-	}
-	historyGen atomic.Int64
-)
+var historyWriter history.AsyncWriter
 
 // saveHistory writes the songs played, off the main thread.
 func (a *app) saveHistory() {
-	b, err := json.Marshal(persistentPlayed(a.recent.played))
-	if err != nil {
-		return
-	}
 	path, err := historyPath()
 	if err != nil {
 		return
 	}
-	gen := historyGen.Add(1)
-	go func() {
-		w := &historyWrites
-		w.Lock()
-		defer w.Unlock()
-		if gen <= w.last {
-			return
-		}
-		if writeFileAtomic(path, b, 0o600) == nil {
-			w.last = gen
-		}
-	}()
+	historyWriter.Save(path, persistentPlayed(a.recent.played))
 }
 
 // recentSongs are the songs the 最近播放 page lists: the one playing,
 // though it has not counted yet, then those played.
 func (a *app) recentSongs() []model.Track {
 	a.loadHistory()
-	played := a.recent.played
-	out := make([]model.Track, 0, len(played)+1)
-	cur := a.pl.Current()
-	if cur != nil {
-		out = append(out, *cur)
-	}
-	for i := range played {
-		if cur != nil && played[i].Track.SameRecording(cur) {
-			continue
-		}
-		out = append(out, played[i].Track)
-	}
-	return out
+	return history.RecentTracks(a.pl.Current(), a.recent.played)
 }

@@ -1,14 +1,14 @@
 package app
 
 import (
-	"encoding/json"
-	"github.com/Markio520/Cloudy-Music/internal/model"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
 // Where each playlist was left (#145): a playlist played, then left for
@@ -18,11 +18,7 @@ import (
 // source belongs to session.json, where it is saved together with the queue.
 
 // listSpot is where a playlist was left.
-type listSpot struct {
-	Song int64 `json:"song"` // the song playing
-	At   int64 `json:"at"`   // how far into it, in milliseconds
-	When int64 `json:"when"` // when, in Unix seconds
-}
+type listSpot = player.ListSpot
 
 // resumeState is what the app knows of where playlists were left.
 type resumeState struct {
@@ -36,23 +32,16 @@ type resumeState struct {
 
 // resumeSource identifies the playlist and its original songs, excluding
 // other tracks added to the queue later.
-type resumeSource struct {
-	ID    int64          `json:"id"`
-	Songs map[int64]bool `json:"songs"`
-}
+type resumeSource = player.ResumeSource
 
 // resumeFile is resume.json.
-type resumeFile struct {
-	// Old files also had a From field, saved separately from the queue.
-	// It cannot identify which queue was restored, so only load the spots.
-	Spots map[int64]listSpot `json:"spots"`
-}
+type resumeFile = player.ResumeFile
 
 // resumeKeep is how many playlists' places are kept, the latest left, and
 // resumeFor how long.
 const (
-	resumeKeep = 200
-	resumeFor  = 60 * 24 * time.Hour
+	resumeKeep = player.ResumeKeep
+	resumeFor  = player.ResumeFor
 )
 
 var resumePath = func() (string, error) {
@@ -75,18 +64,12 @@ func (a *app) loadResume() {
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
+	spots, raw, err := player.LoadResumeFile(path)
 	if err != nil {
 		return
 	}
-	var f resumeFile
-	if json.Unmarshal(b, &f) != nil {
-		return
-	}
-	if f.Spots != nil {
-		r.spots = f.Spots
-	}
-	r.saved = string(b)
+	r.spots = spots
+	r.saved = raw
 }
 
 // saveResume keeps the places, if they changed, the oldest dropped.
@@ -95,42 +78,19 @@ func (a *app) saveResume() {
 	if !r.loaded {
 		return
 	}
-	pruneSpots(r.spots, time.Now())
-	b, err := json.Marshal(resumeFile{Spots: r.spots})
-	if err != nil || string(b) == r.saved {
-		return
-	}
 	path, err := resumePath()
 	if err != nil {
 		return
 	}
-	if writeFileAtomic(path, b, 0o600) == nil {
-		r.saved = string(b)
+	if saved, wrote, err := player.SaveResumeFile(path, r.spots, r.saved, time.Now()); err == nil && wrote {
+		r.saved = saved
 	}
 }
 
 // pruneSpots drops the places too old to go back to, and those beyond the
 // latest resumeKeep.
 func pruneSpots(spots map[int64]listSpot, now time.Time) {
-	type kept struct {
-		id   int64
-		when int64
-	}
-	var all []kept
-	for id, s := range spots {
-		if now.Sub(time.Unix(s.When, 0)) > resumeFor {
-			delete(spots, id)
-			continue
-		}
-		all = append(all, kept{id, s.When})
-	}
-	if len(all) <= resumeKeep {
-		return
-	}
-	slices.SortFunc(all, func(x, y kept) int { return int(y.when - x.when) })
-	for _, k := range all[resumeKeep:] {
-		delete(spots, k.id)
-	}
+	player.PruneSpots(spots, now)
 }
 
 // followResume hears that playback changed: it finds which playlist a new
@@ -171,26 +131,11 @@ func (a *app) findResumeList() {
 
 // queueHolds reports whether all of songs are in the queue still.
 func queueHolds(queue []model.Track, songs map[int64]bool) bool {
-	found := 0
-	seen := map[int64]bool{}
-	for i := range queue {
-		id := queue[i].ID
-		if songs[id] && !seen[id] {
-			seen[id] = true
-			found++
-		}
-	}
-	return found > 0 && found == len(songs)
+	return player.QueueHolds(queue, songs)
 }
 
 func songIDs(tracks []model.Track) map[int64]bool {
-	ids := make(map[int64]bool, len(tracks))
-	for i := range tracks {
-		if tracks[i].ID != 0 {
-			ids[tracks[i].ID] = true
-		}
-	}
-	return ids
+	return player.SongIDs(tracks)
 }
 
 // noteSpot notes where the playlist the queue plays is, if a song of it
@@ -223,30 +168,7 @@ func (a *app) resumeAt(pl *model.Playlist) (int, time.Duration, bool) {
 // spotIn finds s in tracks: a song nearly over goes on with the next that
 // plays, and none is left at the first song's start.
 func spotIn(tracks []model.Track, s listSpot) (int, time.Duration, bool) {
-	i := slices.IndexFunc(tracks, func(t model.Track) bool { return t.ID == s.Song })
-	if i < 0 {
-		return 0, 0, false
-	}
-	at := time.Duration(s.At) * time.Millisecond
-	if n := tracks[i].Length(); n > 0 && at > n-8*time.Second {
-		i, at = i+1, 0
-		for i < len(tracks) && !tracks[i].Playable() {
-			i++
-		}
-		if i >= len(tracks) {
-			return 0, 0, false
-		}
-	}
-	if at < 3*time.Second {
-		at = 0
-	}
-	if i == firstPlayable(tracks) && at < 10*time.Second {
-		return 0, 0, false
-	}
-	if !tracks[i].Playable() {
-		return 0, 0, false
-	}
-	return i, at, true
+	return player.SpotIn(tracks, s)
 }
 
 // resumeList plays pl from where it was left, as the mode is.
