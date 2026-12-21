@@ -4,9 +4,11 @@ package privatecloud
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -131,11 +133,18 @@ func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash strin
 	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
 	s.dbRW.RUnlock()
 	if err != nil {
-		w.WriteHeader(403)
+		if errors.Is(err, sql.ErrNoRows) {
+			w.WriteHeader(403)
+		} else {
+			w.WriteHeader(500)
+		}
 		return
 	}
+	s.touchDeviceSeen(hash)
 	var query struct{}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&query) != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&query) != nil || dec.Decode(new(any)) != io.EOF {
 		w.WriteHeader(400)
 		return
 	}
@@ -156,11 +165,18 @@ func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
 	s.dbRW.RUnlock()
 	if err != nil {
-		w.WriteHeader(403)
+		if errors.Is(err, sql.ErrNoRows) {
+			w.WriteHeader(403)
+		} else {
+			w.WriteHeader(500)
+		}
 		return
 	}
+	s.touchDeviceSeen(hash)
 	var query struct{ ID string }
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&query) != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&query) != nil || dec.Decode(new(any)) != io.EOF {
 		w.WriteHeader(400)
 		return
 	}
@@ -224,11 +240,16 @@ func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 			}
 		}
 		// Stream JSON base64 string directly without holding a second 5.3 MiB buffer in heap.
-		_, _ = w.Write([]byte{'"'})
+		// Never complete a JSON string for a short, overgrown, or failed read.
+		if _, err := w.Write([]byte{'"'}); err != nil {
+			return
+		}
 		enc := base64.NewEncoder(base64.StdEncoding, w)
 		var buf [32 << 10]byte
-		_, _ = io.CopyBuffer(enc, io.LimitReader(file, sourcepack.MaxSize), buf[:])
-		_ = enc.Close()
+		n, err := io.CopyBuffer(enc, io.LimitReader(file, sz+1), buf[:])
+		if err != nil || n != sz || enc.Close() != nil {
+			return
+		}
 		_, _ = w.Write([]byte("\"\n"))
 		return
 	}

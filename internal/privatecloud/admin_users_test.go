@@ -157,7 +157,7 @@ func TestAdminUserDetails(t *testing.T) {
 					t.Error("missing or misattributed status", label)
 				}
 			}
-			if !strings.Contains(second, "尚无同步记录") || !strings.Contains(dashboard, `name="viewport"`) {
+			if !strings.Contains(second, "尚无同步记录") || !strings.Contains(second, `class="user-meta-foot"`) || !strings.Contains(dashboard, `name="viewport"`) {
 				t.Error("missing empty state or mobile markup")
 			}
 			check(s.SetUserDisabled(u.ID, true))

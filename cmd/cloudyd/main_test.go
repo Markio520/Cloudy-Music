@@ -172,11 +172,53 @@ func TestWaitControlRemoval(t *testing.T) {
 		_ = os.Remove(ctrlPath)
 	}()
 	start := time.Now()
-	waitControlRemoval(dir, 2*time.Second)
+	if !waitControlRemoval(dir, 2*time.Second) {
+		t.Fatal("waitControlRemoval returned false even though control.json was removed")
+	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("waitControlRemoval waited too long: %v", elapsed)
 	}
 	if _, err := os.Stat(ctrlPath); !os.IsNotExist(err) {
 		t.Fatalf("expected control.json to be removed")
+	}
+
+	// Timeout returns false when control.json persists.
+	if err := os.WriteFile(ctrlPath, []byte(`{"addr":"127.0.0.1:1","token":"t","pid":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if waitControlRemoval(dir, 100*time.Millisecond) {
+		t.Fatal("waitControlRemoval returned true when control.json was still present")
+	}
+}
+
+func TestProtocolSummaryRoutesAndGuards(t *testing.T) {
+	routes := []string{
+		"/v1/pair", "/v1/sync", "/v1/order", "/v1/extras", "/v1/profile",
+		"/v1/capabilities", "/v1/packages", "/v1/package-info", "/v1/bridge",
+		"/v1/login", "/v1/register", "/v1/account", "/v1/account-recovery", "/v1/my-devices",
+	}
+	for _, r := range routes {
+		if !strings.Contains(protocolSummary, r) {
+			t.Errorf("protocolSummary missing route %s: %s", r, protocolSummary)
+		}
+	}
+	if !validHex64(strings.Repeat("a", 64)) {
+		t.Fatal("valid 64-hex rejected")
+	}
+	for _, bad := range []string{"", strings.Repeat("A", 64), strings.Repeat("a", 63), strings.Repeat("g", 64)} {
+		if validHex64(bad) {
+			t.Fatalf("invalid hex64 accepted: %q", bad)
+		}
+	}
+	// Offline one-shot status against empty directory must fail without creating server.sqlite.
+	emptyDir := t.TempDir()
+	origArgs := os.Args
+	os.Args = []string{"cloudyd", "-dir", emptyDir, "-status", "-tunnel", "-base", "https://example.org"}
+	defer func() { os.Args = origArgs }()
+	if err := run(); err == nil {
+		t.Fatal("expected offline -status on empty dir to fail")
+	}
+	if _, err := os.Stat(filepath.Join(emptyDir, "server.sqlite")); !os.IsNotExist(err) {
+		t.Fatal("offline -status unexpectedly created server.sqlite in empty dir")
 	}
 }

@@ -52,7 +52,7 @@ func (a *adminServer) backupHistory(w http.ResponseWriter, r *http.Request, sess
 		adminError(w, http.StatusNotFound, "该备份页不存在或已被清理。", "/admin#backups")
 		return
 	}
-	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><h1>备份快照</h1><span>Cloudy Server</span></div></div><a class="btn-link" href="/admin#backups">返回管理页</a></header><section class="glass-card panel">`, adminHeader, adminBrandIcon(32, "pg"))
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><h1>备份快照</h1><span>Cloudy Server</span></div></div><div class="topbar-actions"><a class="btn-link" href="/admin#backups">返回管理页</a></div></header><section class="glass-card panel">`, adminHeader, adminBrandIcon(32, "pg"))
 	renderSnapshots(w, adminCSRF(sess), snapshots, page, fmt.Sprintf("%s%d", adminBackupPrefix, page))
 	fmt.Fprint(w, `</section></main></body></html>`)
 }
@@ -61,7 +61,7 @@ func snapshotPages(n int) int { return max(1, (n+snapshotsPerPage-1)/snapshotsPe
 
 func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int, returnTo string) {
 	if len(list) == 0 {
-		fmt.Fprint(w, `<p class="muted-line">暂无备份</p>`)
+		fmt.Fprint(w, `<div class="empty-state"><p>暂无备份</p><small>点击右上角「立即备份」即可生成并校验当前曲库的完整快照。</small></div>`)
 		return
 	}
 	pages := snapshotPages(len(list))
@@ -69,7 +69,7 @@ func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int, retu
 	first := (page - 1) * snapshotsPerPage
 	for _, b := range list[first:min(first+snapshotsPerPage, len(list))] {
 		name := filepath.Base(b.Path)
-		fmt.Fprintf(w, `<article class="snapshot"><div>%s<p>%s · %.1f KB</p></div>`, html.EscapeString(name), b.ModifiedAt.Format("2006-01-02 15:04:05 MST"), float64(b.SizeBytes)/1024)
+		fmt.Fprintf(w, `<article class="snapshot"><div><span class="snap-name">%s</span><p>%s · %.1f KB</p></div>`, html.EscapeString(name), b.ModifiedAt.Format("2006-01-02 15:04:05 MST"), float64(b.SizeBytes)/1024)
 		adminButton(w, csrf, "verify", "id", name, "验证", returnTo)
 		fmt.Fprint(w, "</article>")
 	}
@@ -98,6 +98,7 @@ func (a *adminServer) verifySnapshot(w http.ResponseWriter, r *http.Request, id 
 			}
 			foundInList = true
 			info, e := VerifyBackup(b.Path)
+			a.srv.maybeReleaseMem()
 			if e == nil && info.Library == a.srv.Library {
 				fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card ok-card"><h1>备份校验通过</h1><p class="target">%s · 修订 %d</p><div class="actions"><a href="%s%d">返回备份列表</a><a href="/admin">返回管理页</a></div></section></main></body></html>`, adminHeader, html.EscapeString(id), info.Revision, adminBackupPrefix, i/snapshotsPerPage+1)
 				return

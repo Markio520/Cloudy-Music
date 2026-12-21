@@ -41,6 +41,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "请指定 -dir")
 		os.Exit(2)
 	}
+	if *backupKeep < 0 {
+		fmt.Fprintln(os.Stderr, "-backup-keep 不能为负数")
+		os.Exit(2)
+	}
+	if *revoke != "" && !validHex64(*revoke) {
+		fmt.Fprintln(os.Stderr, "设备指纹格式无效（须为 64 位小写十六进制）")
+		os.Exit(2)
+	}
 
 	addr, token, err := readControl(*dir)
 	if err != nil {
@@ -77,10 +85,6 @@ func main() {
 		}
 		fmt.Println(strings.TrimSpace(resp))
 	case *revoke != "":
-		if strings.ContainsAny(*revoke, "\"\\\r\n") {
-			fmt.Fprintln(os.Stderr, "设备指纹格式无效")
-			os.Exit(2)
-		}
 		if _, err := postControl(addr, token, "/control/revoke", `{"hash":"`+*revoke+`"}`); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -91,7 +95,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		waitControlRemoval(*dir, 5*time.Second)
+		if !waitControlRemoval(*dir, 5*time.Second) {
+			fmt.Fprintln(os.Stderr, "已发送停止请求，但等待本机实例退出超时")
+			os.Exit(1)
+		}
 		fmt.Println("已发送优雅停止请求")
 	default:
 		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -stop")
@@ -99,15 +106,28 @@ func main() {
 	}
 }
 
-func waitControlRemoval(dir string, timeout time.Duration) {
+func validHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func waitControlRemoval(dir string, timeout time.Duration) bool {
 	ctrlPath := filepath.Join(dir, controlFileName)
 	deadline := time.Now().Add(timeout)
 	for {
 		if _, err := os.Stat(ctrlPath); errors.Is(err, os.ErrNotExist) {
-			return
+			return true
 		}
 		if time.Now().After(deadline) {
-			return
+			return false
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -157,11 +177,13 @@ func postControl(addr, token, endpoint, body string) (string, error) {
 	if !ok {
 		return "", errors.New("本机管理通道响应格式无效")
 	}
-	if !strings.Contains(head, " 200 ") {
+	statusLine, _, _ := strings.Cut(head, "\r\n")
+	fields := strings.SplitN(statusLine, " ", 3)
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/1.") || fields[1] != "200" {
 		if msg := unescapeJSON(extractJSONString(respBody, `"error":"`)); msg != "" {
 			return "", errors.New(msg)
 		}
-		return "", fmt.Errorf("本机管理通道返回异常: %s", strings.SplitN(head, "\r\n", 2)[0])
+		return "", fmt.Errorf("本机管理通道返回异常: %s", statusLine)
 	}
 	return respBody, nil
 }

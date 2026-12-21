@@ -115,7 +115,7 @@ func TestAdminSnapshotHistory(t *testing.T) {
 				t.Fatal("older backups unreachable")
 			}
 			middle := request("/backups/2", nil, 200, "")
-			for _, want := range []string{`href="/admin/backups/1"`, `href="/admin/backups/3"`, `aria-label="备份分页"`, `name="viewport"`, `action="/admin/verify"`, `name="csrf"`} {
+			for _, want := range []string{`href="/admin/backups/1"`, `href="/admin/backups/3"`, `aria-label="备份分页"`, `name="viewport"`, `action="/admin/verify"`, `name="csrf"`, `class="snap-name"`, `<h1>备份快照</h1>`} {
 				if !strings.Contains(middle, want) {
 					t.Fatal("missing static markup", want)
 				}

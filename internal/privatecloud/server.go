@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -59,13 +60,15 @@ type Server struct {
 	dir            string
 	backupKeep     int
 
-	syncSem  chan struct{}
-	pkgSem   chan struct{}
-	backupMu sync.Mutex
-	backupWg sync.WaitGroup
-	dbRW     sync.RWMutex
-	pkgMu    sync.Mutex
-	pkgCache map[string]pkgMeta
+	syncSem     chan struct{}
+	pkgSem      chan struct{}
+	backupMu    sync.Mutex
+	backupWg    sync.WaitGroup
+	dbRW        sync.RWMutex
+	pkgMu       sync.Mutex
+	pkgCache    map[string]pkgMeta
+	bridgeMu    sync.Mutex
+	bridgeCache map[string]bridgeManifestMeta
 
 	stopOnce     sync.Once
 	stopCh       chan struct{}
@@ -167,18 +170,19 @@ func StartWithOptions(opts Options) (*Server, error) {
 		opts.MaxPackageWorkers = 1
 	}
 	s := &Server{
-		accounts:   newAccountState(),
-		listenAddr: ln.Addr().String(),
-		dirLock:    lock,
-		Base:       base,
-		dir:        opts.Dir,
-		db:         db,
-		backupKeep: opts.BackupKeep,
-		syncSem:    make(chan struct{}, opts.MaxSyncWorkers),
-		pkgSem:     make(chan struct{}, opts.MaxPackageWorkers),
-		pkgCache:   make(map[string]pkgMeta),
-		stopCh:     make(chan struct{}),
-		shutdownCh: make(chan struct{}),
+		accounts:    newAccountState(),
+		listenAddr:  ln.Addr().String(),
+		dirLock:     lock,
+		Base:        base,
+		dir:         opts.Dir,
+		db:          db,
+		backupKeep:  opts.BackupKeep,
+		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
+		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
+		pkgCache:    make(map[string]pkgMeta),
+		bridgeCache: make(map[string]bridgeManifestMeta),
+		stopCh:      make(chan struct{}),
+		shutdownCh:  make(chan struct{}),
 	}
 	if opts.EnableLogs || opts.LogStdout {
 		if l, err := newRotatingLogger(opts.Dir, opts.LogMaxBytes, opts.LogKeep, opts.EnableLogs, opts.LogStdout); err == nil {
@@ -243,7 +247,7 @@ END;`)
 	if opts.Tunnel {
 		handler = tunnelGateway(gatewayHost, s)
 	}
-	s.http = &http.Server{Handler: handler, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	s.http = &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	go s.http.Serve(ln)
 	if opts.BackupInterval > 0 {
 		s.backupWg.Add(1)
@@ -449,7 +453,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAccountSelf(w, r, hash)
 		return
 	case "/v1/my-devices":
-		s.touchDeviceSeen(hash)
 		s.handleOwnDevices(w, r, hash)
 		return
 	case "/v1/pair":
@@ -490,7 +493,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case "/v1/capabilities":
-		s.touchDeviceSeen(hash)
 		s.handleCapabilities(w, r, hash)
 		return
 	case "/v1/packages":
@@ -533,7 +535,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
-		defer func() { <-s.syncSem }()
+		defer func() {
+			<-s.syncSem
+			s.maybeReleaseMem()
+		}()
 		s.handleProfile(w, r, hash)
 		return
 	case "/v1/order":
@@ -541,7 +546,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
-		defer func() { <-s.syncSem }()
+		defer func() {
+			<-s.syncSem
+			s.maybeReleaseMem()
+		}()
 		s.handleOrder(w, r, hash)
 		return
 	case "/v1/extras":
@@ -549,7 +557,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
-		defer func() { <-s.syncSem }()
+		defer func() {
+			<-s.syncSem
+			s.maybeReleaseMem()
+		}()
 		s.handleExtras(w, r, hash)
 		return
 	case "/v1/sync":
@@ -591,61 +602,67 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) exchange(hash string, b Batch) (Batch, error) {
-	s.dbRW.RLock()
-	defer s.dbRW.RUnlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Batch{}, err
-	}
-	defer tx.Rollback()
-	var owner string
-	if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Batch{}, ErrUnauthorized
-		}
-		return Batch{}, err
-	}
-	var head int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes WHERE owner=?", owner).Scan(&head); err != nil || head < b.After {
-		return Batch{}, errors.New("服务器记录早于本地同步版本")
-	}
-	for _, op := range b.Changes {
-		if err := op.Validate(); err != nil {
-			return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
-		}
-		data, err := json.Marshal(op)
+	out, err := func() (Batch, error) {
+		s.dbRW.RLock()
+		defer s.dbRW.RUnlock()
+		tx, err := s.db.Begin()
 		if err != nil {
 			return Batch{}, err
 		}
-		res, err := tx.Exec("INSERT INTO changes(owner,seq,id,data) VALUES(?,?,?,?) ON CONFLICT(owner,id) DO NOTHING", owner, head+1, op.ID, data)
+		defer tx.Rollback()
+		var owner string
+		if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Batch{}, ErrUnauthorized
+			}
+			return Batch{}, err
+		}
+		var head int64
+		if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes WHERE owner=?", owner).Scan(&head); err != nil || head < b.After {
+			return Batch{}, errors.New("服务器记录早于本地同步版本")
+		}
+		for _, op := range b.Changes {
+			if err := op.Validate(); err != nil {
+				return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
+			}
+			data, err := json.Marshal(op)
+			if err != nil {
+				return Batch{}, err
+			}
+			res, err := tx.Exec("INSERT INTO changes(owner,seq,id,data) VALUES(?,?,?,?) ON CONFLICT(owner,id) DO NOTHING", owner, head+1, op.ID, data)
+			if err != nil {
+				return Batch{}, err
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				head++
+			}
+		}
+		rows, err := tx.Query("SELECT seq,data FROM changes WHERE owner=? AND seq>? ORDER BY seq LIMIT 100", owner, b.After)
 		if err != nil {
 			return Batch{}, err
 		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			head++
+		defer rows.Close()
+		out := Batch{After: b.After}
+		for rows.Next() {
+			var data []byte
+			var op Change
+			if err = rows.Scan(&out.After, &data); err != nil {
+				return Batch{}, err
+			}
+			if err = json.Unmarshal(data, &op); err != nil {
+				return Batch{}, err
+			}
+			out.Changes = append(out.Changes, op)
 		}
-	}
-	rows, err := tx.Query("SELECT seq,data FROM changes WHERE owner=? AND seq>? ORDER BY seq LIMIT 100", owner, b.After)
+		if err = rows.Err(); err != nil {
+			return Batch{}, err
+		}
+		if err = tx.Commit(); err != nil {
+			return Batch{}, err
+		}
+		return out, nil
+	}()
 	if err != nil {
-		return Batch{}, err
-	}
-	defer rows.Close()
-	out := Batch{After: b.After}
-	for rows.Next() {
-		var data []byte
-		var op Change
-		if err = rows.Scan(&out.After, &data); err != nil {
-			return Batch{}, err
-		}
-		if err = json.Unmarshal(data, &op); err != nil {
-			return Batch{}, err
-		}
-		out.Changes = append(out.Changes, op)
-	}
-	if err = rows.Err(); err != nil {
-		return Batch{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return Batch{}, err
 	}
 	s.markSyncNow()

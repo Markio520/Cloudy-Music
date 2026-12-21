@@ -176,22 +176,3 @@ func (a *adminServer) passwordResetPage(w http.ResponseWriter, r *http.Request) 
 	fmt.Fprintf(w, `<label>一次性重置链接<textarea readonly rows="4">%s</textarea></label><div class="actions"><a href="%s">返回用户列表</a></div></section></main></body></html>`,
 		html.EscapeString(rst.Link), html.EscapeString(ret))
 }
-
-// Keep the independent sync cursors separate. Query only metadata, never
-// the user's playlists, song identifiers, extra payloads or preferences.
-func (a *adminServer) userSyncSummary(w io.Writer, id string) {
-	var library, order, extra int64
-	var profile bool
-	a.srv.dbRW.RLock()
-	err := a.srv.db.QueryRow(`SELECT
-  COALESCE((SELECT MAX(seq) FROM changes WHERE owner=?1),0),
-  COALESCE((SELECT MAX(version) FROM playlist_orders WHERE owner=?1),0),
-  COALESCE((SELECT MAX(version) FROM extras WHERE owner=?1),0),
-  EXISTS(SELECT 1 FROM profiles WHERE owner=?1)`, id).Scan(&library, &order, &extra, &profile)
-	a.srv.dbRW.RUnlock()
-	if err != nil {
-		fmt.Fprint(w, `<p role="alert">暂时无法读取同步状态，请刷新重试。</p>`)
-		return
-	}
-	renderUserSyncSummary(w, library, order, extra, profile)
-}

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 )
 
 const legacySchema = `CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY);
@@ -111,6 +110,7 @@ PRAGMA user_version=2;`, ID())
 func (s *Server) Users() ([]User, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
+	_ = s.cleanupExpiredApprovalsLocked("")
 	cutoff := time.Now().Unix() - deviceOnlineWindowSec
 	rows, err := s.db.Query(`SELECT u.id, u.name, u.library, u.disabled,
   COALESCE(d.n, 0),
@@ -151,18 +151,35 @@ ORDER BY u.rowid`, cutoff)
 }
 func (s *Server) CreateUser(name string) (User, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || len([]rune(name)) > 48 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	if !validNickname(name) {
 		return User{}, errors.New("请输入 1 到 48 字的用户名")
 	}
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback()
+	var conflict int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.name=? OR up.username=?`, name, name).Scan(&conflict); err != nil {
+		return User{}, err
+	}
+	if conflict > 0 {
+		return User{}, errors.New("创建用户失败，请检查用户名是否重复")
+	}
 	u := User{ID: ID(), Name: name, Library: ID()}
-	if _, err := s.db.Exec("INSERT INTO users(id,name,library) VALUES(?,?,?)", u.ID, name, u.Library); err != nil {
+	if _, err := tx.Exec("INSERT INTO users(id,name,library) VALUES(?,?,?)", u.ID, name, u.Library); err != nil {
 		return User{}, errors.New("创建用户失败，请检查用户名是否重复")
 	}
 	var allowSelfRem, allowPwd int
-	_ = s.db.QueryRow(`SELECT COALESCE(NULLIF(nickname,''), ?), COALESCE(joined_at,0), COALESCE(device_limit,2), COALESCE(approval_mode,'device'), COALESCE(allow_self_remove,1), COALESCE(allow_password,1) FROM user_policies WHERE owner=?`, name, u.ID).
-		Scan(&u.Nickname, &u.JoinedAt, &u.DeviceLimit, &u.ApprovalMode, &allowSelfRem, &allowPwd)
+	if err := tx.QueryRow(`SELECT COALESCE(NULLIF(nickname,''), ?), COALESCE(joined_at,0), COALESCE(device_limit,2), COALESCE(approval_mode,'device'), COALESCE(allow_self_remove,1), COALESCE(allow_password,1) FROM user_policies WHERE owner=?`, name, u.ID).
+		Scan(&u.Nickname, &u.JoinedAt, &u.DeviceLimit, &u.ApprovalMode, &allowSelfRem, &allowPwd); err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
+	}
 	u.AllowSelfRemove = allowSelfRem != 0
 	u.AllowPassword = allowPwd != 0
 	return u, nil
@@ -187,7 +204,16 @@ func (s *Server) SetUserDisabled(id string, disabled bool) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if disabled {
+		a := &s.accounts
+		a.invitations.Lock()
+		delete(a.resets, id)
+		a.invitations.Unlock()
+	}
+	return nil
 }
 func (s *Server) UserRevision(id string) (int64, error) {
 	s.dbRW.RLock()
@@ -199,6 +225,7 @@ func (s *Server) UserRevision(id string) (int64, error) {
 func (s *Server) UserDevices(id string) ([]string, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
+	_ = s.cleanupExpiredApprovalsLocked(id)
 	rows, err := s.db.Query("SELECT token_hash FROM devices WHERE owner=? ORDER BY rowid", id)
 	if err != nil {
 		return nil, err
@@ -235,12 +262,34 @@ func (s *Server) issueInvite(tx *sql.Tx, id string, short bool, issuer string) (
 	p := Pairing{Link: s.Base + "#" + secret, Expires: now.Add(5 * time.Minute).Unix()}
 	var code any
 	if short {
-		n, err := rand.Int(rand.Reader, big.NewInt(1000000))
-		if err != nil {
-			return Pairing{}, err
+		for range 16 {
+			n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+			if err != nil {
+				return Pairing{}, err
+			}
+			cand := fmt.Sprintf("%06d", n.Int64())
+			candHash := digest(cand)
+			a := &s.accounts
+			a.invitations.Lock()
+			_, memDup := a.pendingCode[candHash]
+			a.invitations.Unlock()
+			if memDup {
+				continue
+			}
+			var dbDup int
+			if err := tx.QueryRow("SELECT COUNT(*) FROM invite WHERE code=?", candHash).Scan(&dbDup); err != nil {
+				return Pairing{}, err
+			}
+			if dbDup > 0 {
+				continue
+			}
+			p.Code = cand
+			code = candHash
+			break
 		}
-		p.Code = fmt.Sprintf("%06d", n.Int64())
-		code = digest(p.Code)
+		if p.Code == "" {
+			return Pairing{}, ErrAccountBusy
+		}
 	}
 	res, err := tx.Exec("INSERT INTO invite(hash,expires,owner,code) SELECT ?,?,id,? FROM users WHERE id=? AND disabled=0", digest(secret), p.Expires, code, id)
 	if err != nil {
@@ -257,15 +306,17 @@ func (s *Server) issueInvite(tx *sql.Tx, id string, short bool, issuer string) (
 	return p, tx.Commit()
 }
 func (s *Server) redeem(token, name, platform string) (PairResult, error) {
-	// Path 1: Admin-issued first-join member invitation (link #register-<token> or 6-digit short code).
-	if tokenHash, meta, ok := s.lookupMemberInvite(token); ok {
-		return s.redeemMemberInvite(tokenHash, meta, name, platform)
-	}
-	if strings.HasPrefix(token, "register-") {
-		return PairResult{}, ErrUnauthorized
+	isShort := shortCode(token)
+	if !isShort {
+		// Path 1 (high-entropy member invite link #register-<token>): unaffected by short-code lockout.
+		if strings.HasPrefix(token, "register-") {
+			if tokenHash, meta, ok := s.lookupMemberInvite(token); ok {
+				return s.redeemMemberInvite(tokenHash, meta, name, platform)
+			}
+			return PairResult{}, ErrUnauthorized
+		}
 	}
 
-	// Path 2: Existing-member device pairing invitation (never creates a new account or allows password overwrite).
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
@@ -275,10 +326,11 @@ func (s *Server) redeem(token, name, platform string) (PairResult, error) {
 	defer tx.Rollback()
 	now := time.Now().Unix()
 	field := "hash"
-	if shortCode(token) {
+	if isShort {
 		field = "code"
-		// The tunnel can hide client addresses. Share the limit globally, persist
-		// it across restarts and keep high-entropy links available during lockout.
+		// Enforce the shared 5-failure lockout BEFORE checking either member-invite
+		// short codes or existing-member device pairing codes. High-entropy links
+		// stay available during lockout.
 		var until int64
 		var failures int
 		if err := tx.QueryRow("SELECT until_at,failures FROM attempts").Scan(&until, &failures); err != nil {
@@ -291,6 +343,10 @@ func (s *Server) redeem(token, name, platform string) (PairResult, error) {
 			if _, err = tx.Exec("UPDATE attempts SET until_at=?,failures=0", now+300); err != nil {
 				return PairResult{}, err
 			}
+		}
+		// Path 1 (6-digit member invite code): checked only when short-code attempts are not locked.
+		if tokenHash, meta, ok := s.lookupMemberInvite(token); ok {
+			return s.redeemMemberInviteTx(tx, tokenHash, meta, name, platform)
 		}
 	}
 	var inviteHash, owner, lib, displayName, approvalMode string
@@ -320,12 +376,17 @@ WHERE i.`+field+`=? AND i.expires>? AND u.disabled=0`, digest(token), now).Scan(
 	if err != nil {
 		return PairResult{}, err
 	}
+	// Reclaim expired unclaimed approved devices before checking member quota.
+	if err := s.cleanupExpiredApprovalsTx(tx, owner, now); err != nil {
+		return PairResult{}, err
+	}
 	// Single-transaction device quota enforcement: pairing link/code can NEVER bypass device limit.
 	var currentCount int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM devices WHERE owner=?", owner).Scan(&currentCount); err != nil {
 		return PairResult{}, err
 	}
 	if deviceLimit > 0 && currentCount >= deviceLimit {
+		_ = tx.Commit()
 		return PairResult{}, &DeviceLimitError{Current: currentCount, Limit: deviceLimit, User: displayName}
 	}
 	// Check whether this invite was issued by a member's own device vs the administrator.

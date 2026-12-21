@@ -236,6 +236,11 @@ func validDeviceName(name string) bool {
 	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 48 && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
+func validPlatform(s string) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= 32 &&
+		strings.IndexFunc(s, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Bidi_Control) }) < 0
+}
+
 // PairNamed optionally supplies a user-chosen, portable label. Do not derive
 // this from the host or account name. An empty label sends legacy JSON null.
 func PairNamed(ctx context.Context, invite, name string) (Device, error) {
@@ -254,7 +259,7 @@ func PairDetailed(ctx context.Context, invite, name, platform string) (PairResul
 	if !validDeviceName(name) {
 		return PairResult{}, errors.New("设备名称最多 48 个字符，不能包含控制字符")
 	}
-	if platform != "" && !validDeviceName(platform) {
+	if platform != "" && !validPlatform(platform) {
 		return PairResult{}, errors.New("设备平台名称无效")
 	}
 	var in *pairRequest
@@ -262,6 +267,8 @@ func PairDetailed(ctx context.Context, invite, name, platform string) (PairResul
 		in = &pairRequest{DeviceName: name, Platform: platform}
 	}
 	base, code, _ := strings.Cut(strings.TrimSpace(invite), "#")
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	code = strings.TrimSpace(code)
 	d := Device{Base: base, Token: code}
 	status, raw, err := d.postRaw(ctx, "pair", in)
 	if err != nil {

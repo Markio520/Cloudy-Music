@@ -351,12 +351,23 @@ func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
   COALESCE(up.approval_mode, CASE WHEN u.id='admin' THEN 'self' ELSE 'device' END),
   COALESCE(up.allow_password, 1)
 FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=?`, owner).Scan(&disabled, &displayName, &deviceLimit, &approvalMode, &allowPwd); err != nil {
-		return accountReply{}, ErrAccountDenied
+		if errors.Is(err, sql.ErrNoRows) {
+			return accountReply{}, ErrAccountDenied
+		}
+		return accountReply{}, err
 	}
 	if disabled != 0 {
 		return accountReply{}, ErrAccountDenied
 	}
+	if owner != "admin" && allowPwd == 0 {
+		_, _ = tx.Exec("DELETE FROM login_limits WHERE bucket=?", bucket)
+		_ = tx.Commit()
+		return accountReply{}, ErrPasswordNotAllowed
+	}
 	if _, err = tx.Exec("DELETE FROM login_limits WHERE bucket=?", bucket); err != nil {
+		return accountReply{}, err
+	}
+	if err = s.cleanupExpiredApprovalsTx(tx, owner, time.Now().Unix()); err != nil {
 		return accountReply{}, err
 	}
 	var currentCount int
@@ -395,71 +406,113 @@ func (s *Server) handleOwnDevices(w http.ResponseWriter, r *http.Request, hash s
 	if !decodeAccount(w, r, 1024, &req) {
 		return
 	}
-	s.dbRW.RLock()
-	defer s.dbRW.RUnlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		w.WriteHeader(500)
-		return
-	}
-	defer tx.Rollback()
-	var owner string
-	if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
-		w.WriteHeader(401)
-		return
-	}
 	var out any = struct{}{}
-	switch req.Action {
-	case "invite":
-		var count, limit int
-		var displayName string
-		if err = tx.QueryRow(`SELECT (SELECT COUNT(*) FROM devices WHERE owner=?1),
+	var status int
+	var limitErr *DeviceLimitError
+	var accountErr error
+	var authed bool
+
+	func() {
+		s.dbRW.RLock()
+		defer s.dbRW.RUnlock()
+		tx, err := s.db.Begin()
+		if err != nil {
+			status = 500
+			return
+		}
+		defer tx.Rollback()
+		var owner string
+		if err = tx.QueryRow(deviceOwnerSQL, hash).Scan(&owner); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				status = 401
+			} else {
+				status = 500
+			}
+			return
+		}
+		authed = true
+		switch req.Action {
+		case "invite":
+			if err = s.cleanupExpiredApprovalsTx(tx, owner, time.Now().Unix()); err != nil {
+				status = 500
+				return
+			}
+			var count, limit int
+			var displayName string
+			if err = tx.QueryRow(`SELECT (SELECT COUNT(*) FROM devices WHERE owner=?1),
   COALESCE((SELECT device_limit FROM user_policies WHERE owner=?1), CASE WHEN ?1='admin' THEN 0 ELSE 2 END),
   COALESCE((SELECT NULLIF(nickname,'') FROM user_policies WHERE owner=?1), (SELECT name FROM users WHERE id=?1))`, owner).Scan(&count, &limit, &displayName); err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		if limit > 0 && count >= limit {
-			writeDeviceLimitError(w, &DeviceLimitError{Current: count, Limit: limit, User: displayName})
-			return
-		}
-		out, err = s.issueInvite(tx, owner, true, hash)
-	case "list":
-		out, err = queryUserDeviceDetails(tx, owner, hash)
-	case "logout", "remove":
-		if req.Action == "logout" {
-			req.Hash = hash
-		} else {
-			if !isDeviceHash(req.Hash) || req.Hash == hash {
-				w.WriteHeader(400)
+				status = 500
 				return
 			}
-			var allowSelfRem int
-			if err = tx.QueryRow(`SELECT COALESCE((SELECT allow_self_remove FROM user_policies WHERE owner=?), 1)`, owner).Scan(&allowSelfRem); err != nil {
-				w.WriteHeader(500)
+			if limit > 0 && count >= limit {
+				_ = tx.Commit()
+				limitErr = &DeviceLimitError{Current: count, Limit: limit, User: displayName}
 				return
 			}
-			if owner != "admin" && allowSelfRem == 0 {
-				writeAccountError(w, 403, ErrSelfRemoveDisabled)
+			out, err = s.issueInvite(tx, owner, true, hash)
+			if err != nil {
+				status = 500
+			}
+		case "list":
+			if err = s.cleanupExpiredApprovalsTx(tx, owner, time.Now().Unix()); err != nil {
+				status = 500
 				return
 			}
-		}
-		var res sql.Result
-		res, err = tx.Exec("DELETE FROM devices WHERE owner=? AND token_hash=?", owner, req.Hash)
-		if err == nil {
+			out, err = queryUserDeviceDetails(tx, owner, hash)
+			if err != nil {
+				status = 500
+				return
+			}
+			if err = tx.Commit(); err != nil {
+				status = 500
+			}
+		case "logout", "remove":
+			if req.Action == "logout" {
+				req.Hash = hash
+			} else {
+				if !isDeviceHash(req.Hash) || req.Hash == hash {
+					status = 400
+					return
+				}
+				var allowSelfRem int
+				if err = tx.QueryRow(`SELECT COALESCE((SELECT allow_self_remove FROM user_policies WHERE owner=?), 1)`, owner).Scan(&allowSelfRem); err != nil {
+					status = 500
+					return
+				}
+				if owner != "admin" && allowSelfRem == 0 {
+					status = 403
+					accountErr = ErrSelfRemoveDisabled
+					return
+				}
+			}
+			res, err := tx.Exec("DELETE FROM devices WHERE owner=? AND token_hash=?", owner, req.Hash)
+			if err != nil {
+				status = 500
+				return
+			}
 			if n, _ := res.RowsAffected(); n != 1 {
-				w.WriteHeader(404)
+				status = 404
 				return
 			}
-			err = tx.Commit()
+			if err = tx.Commit(); err != nil {
+				status = 500
+			}
+		default:
+			status = 400
 		}
+	}()
+	if authed && req.Action != "logout" {
+		s.touchDeviceSeen(hash)
+	}
+	switch {
+	case limitErr != nil:
+		writeDeviceLimitError(w, limitErr)
+	case accountErr != nil:
+		writeAccountError(w, status, accountErr)
+	case status != 0:
+		w.WriteHeader(status)
 	default:
-		w.WriteHeader(400)
-		return
+		_ = json.NewEncoder(w).Encode(out)
 	}
-	if err != nil {
-		w.WriteHeader(500)
-		return
-	}
-	json.NewEncoder(w).Encode(out)
 }

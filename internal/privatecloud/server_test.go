@@ -5,8 +5,13 @@ package privatecloud
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
@@ -163,5 +168,124 @@ func TestPlaylistImportExtraEmptyAndEqual(t *testing.T) {
 	})
 	if err != nil || !ok || out4.After != 2 || len(out4.Items) != 1 {
 		t.Fatalf("explicit clear failed: out=%+v ok=%t err=%v", out4, ok, err)
+	}
+}
+
+func TestOrderExchangeBytePagination(t *testing.T) {
+	srv, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	inv, err := srv.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Pair(t.Context(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build 4 playlists with ~700 KiB JSON each (~2.8 MiB total > 2 MiB response cap).
+	makeSongs := func(prefix string, n int) []OrderSong {
+		songs := make([]OrderSong, n)
+		pad := strings.Repeat("k", 200)
+		for i := range n {
+			songs[i] = OrderSong{Source: "demo", Key: fmt.Sprintf("%s-%04d-%s", prefix, i, pad)}
+		}
+		return songs
+	}
+	for i := range 4 {
+		songs := makeSongs(fmt.Sprintf("p%d", i), 2800)
+		if _, _, err := dev.ExchangeOrder(t.Context(), OrderBatch{
+			After:   int64(i),
+			Updates: []OrderUpdate{{ID: ID(), List: ID(), Songs: songs}},
+		}); err != nil {
+			t.Fatalf("seed order %d failed: %v", i, err)
+		}
+	}
+
+	// Pulling from After=0 must paginate under 2 MiB and advance After incrementally.
+	var total int
+	var after int64
+	pages := 0
+	for {
+		out, ok, err := dev.ExchangeOrder(t.Context(), OrderBatch{After: after})
+		if err != nil || !ok {
+			t.Fatalf("page %d failed: ok=%t err=%v", pages, ok, err)
+		}
+		if len(out.Records) == 0 {
+			break
+		}
+		pages++
+		total += len(out.Records)
+		if out.After <= after {
+			t.Fatalf("After did not advance: prev=%d got=%d", after, out.After)
+		}
+		after = out.After
+		if pages > 10 {
+			t.Fatal("pagination did not terminate")
+		}
+	}
+	if total != 4 || pages < 2 {
+		t.Fatalf("expected 4 records across >=2 pages, got total=%d pages=%d", total, pages)
+	}
+}
+
+func TestValidateExtraDeviceNameAndLyricOffsetHardening(t *testing.T) {
+	goodSong := Song{Source: "demo", Key: "k1", Title: "t"}
+	for _, badDev := range []string{"pc\n1", "pc\u202e1", `pc\name`, "pc\x001"} {
+		raw, _ := json.Marshal(ProgressExtra{Song: goodSong, PositionMS: 100, DeviceName: badDev})
+		if err := ValidateExtra(ExtraItem{Kind: "progress", Payload: raw}); err == nil {
+			t.Fatalf("accepted bad ProgressExtra.DeviceName %q", badDev)
+		}
+	}
+	// Raw invalid UTF-8 bytes in Payload must be rejected instead of silently coerced to U+FFFD.
+	invalidUTF8Progress := []byte("{\"song\":{\"Source\":\"demo\",\"Key\":\"k1\",\"Title\":\"t\"},\"positionMs\":100,\"deviceName\":\"pc\xff\xfe\"}")
+	if err := ValidateExtra(ExtraItem{Kind: "progress", Payload: invalidUTF8Progress}); err == nil {
+		t.Fatal("accepted raw invalid UTF-8 in ProgressExtra payload")
+	}
+	// JSON \u005c bypasses naive raw `\\` substring check; decoded check must catch it.
+	escapedProgress := []byte(`{"song":{"Source":"demo","Key":"k1","Title":"t"},"positionMs":10,"deviceName":"a\u005cb"}`)
+	if err := ValidateExtra(ExtraItem{Kind: "progress", Payload: escapedProgress}); err == nil {
+		t.Fatal("accepted \\u005c backslash in ProgressExtra.DeviceName")
+	}
+	for _, badKey := range []string{"k\n1", "k\u202e1", `a\b`} {
+		raw, _ := json.Marshal(LyricOffsetExtra{Offsets: map[string]int{badKey: 100}})
+		if err := ValidateExtra(ExtraItem{Kind: "lyric_offset", Payload: raw}); err == nil {
+			t.Fatalf("accepted bad LyricOffsetExtra key %q", badKey)
+		}
+	}
+	escapedOffset := []byte(`{"offsets":{"a\u005cb":100}}`)
+	if err := ValidateExtra(ExtraItem{Kind: "lyric_offset", Payload: escapedOffset}); err == nil {
+		t.Fatal("accepted \\u005c backslash in LyricOffsetExtra key")
+	}
+}
+
+func TestPackagesAndBridgeStrictJSON(t *testing.T) {
+	srv, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	inv, err := srv.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Pair(t.Context(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/packages", "/v1/package-info", "/v1/bridge"} {
+		for _, body := range []string{`{"unknown":1}`, `{}{}`} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+dev.Token)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, req)
+			if w.Code != 400 {
+				t.Fatalf("%s with %s got %d, want 400", path, body, w.Code)
+			}
+		}
 	}
 }

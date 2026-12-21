@@ -246,7 +246,7 @@ type backupStateFingerprint struct {
 
 func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, error) {
 	var fp backupStateFingerprint
-	if err := db.QueryRow("SELECT GROUP_CONCAT(id || ':' || library || ':' || disabled, ',') FROM (SELECT id,library,disabled FROM " + schema + ".users ORDER BY id)").Scan(&fp.UsersDigest); err != nil {
+	if err := db.QueryRow("SELECT COALESCE(GROUP_CONCAT(id || ':' || library || ':' || disabled, ','), '') FROM (SELECT id,library,disabled FROM " + schema + ".users ORDER BY id)").Scan(&fp.UsersDigest); err != nil {
 		return fp, err
 	}
 	if err := db.QueryRow("SELECT id FROM " + schema + ".library LIMIT 1").Scan(&fp.Library); err != nil {
@@ -324,13 +324,13 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 	// when WAL is completely flushed. If WAL checkpoint reports busy or uncheckpointed
 	// frames (e.g. an external read transaction pins old WAL frames), fall back to
 	// SQLite VACUUM INTO which snapshots the latest committed WAL state consistently.
-	snapErr := func() error {
+	expected, snapErr := func() (backupStateFingerprint, error) {
 		s.dbRW.Lock()
 		defer s.dbRW.Unlock()
 
 		expected, err := readStateFingerprint(s.db, "main")
 		if err != nil {
-			return fmt.Errorf("读取当前库状态失败: %w", err)
+			return backupStateFingerprint{}, fmt.Errorf("读取当前库状态失败: %w", err)
 		}
 
 		var busy, logFrames, checkpointed int
@@ -340,12 +340,12 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 		if walFullyFlushed {
 			src, err := os.Open(filepath.Join(s.dir, "server.sqlite"))
 			if err != nil {
-				return err
+				return backupStateFingerprint{}, err
 			}
 			defer src.Close()
 			dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 			if err != nil {
-				return err
+				return backupStateFingerprint{}, err
 			}
 			var buf [32 << 10]byte
 			_, cErr := copyData(dst, src, buf[:])
@@ -353,20 +353,25 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 				cErr = closeErr
 			}
 			if cErr != nil {
-				return cErr
+				return backupStateFingerprint{}, cErr
 			}
 		} else {
 			if _, vacErr := s.db.Exec("VACUUM INTO ?", tmp); vacErr != nil {
-				return fmt.Errorf("热备份忙且一致快照失败 (busy=%d log=%d checkpointed=%d): %w", busy, logFrames, checkpointed, vacErr)
+				return backupStateFingerprint{}, fmt.Errorf("热备份忙且一致快照失败 (busy=%d log=%d checkpointed=%d): %w", busy, logFrames, checkpointed, vacErr)
 			}
 		}
 
-		return s.verifyAttachedBackupLocked(tmp, expected)
+		return expected, nil
 	}()
 	if snapErr != nil {
 		return "", snapErr
 	}
+	if err := verifyBackupSnapshot(tmp, expected); err != nil {
+		s.releaseMemNow()
+		return "", err
+	}
 	if err := publishSnapshot(tmp, final); err != nil {
+		s.releaseMemNow()
 		return "", err
 	}
 	if keep > 0 {
@@ -377,9 +382,9 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 	return final, nil
 }
 
-// verifyAttachedBackupLocked validates tmp via ATTACH on the existing SQLite connection
-// (caller must hold s.dbRW.Lock) and ensures the snapshot matches the live DB fingerprint.
-func (s *Server) verifyAttachedBackupLocked(path string, expected backupStateFingerprint) error {
+// verifyBackupSnapshot opens tmp read-only outside s.dbRW with low-memory PRAGMAs
+// and ensures the snapshot is structurally sound and matches the live DB fingerprint.
+func verifyBackupSnapshot(path string, expected backupStateFingerprint) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -387,24 +392,26 @@ func (s *Server) verifyAttachedBackupLocked(path string, expected backupStateFin
 	if info.Size() == 0 {
 		return errors.New("备份文件为空")
 	}
-	if _, err := s.db.Exec("ATTACH DATABASE ? AS bak_verify", path); err != nil {
-		return fmt.Errorf("挂载备份快照校验失败: %w", err)
+	vdb, err := sql.Open("sqlite", sqliteReadOnlyDSN(path))
+	if err != nil {
+		return fmt.Errorf("打开备份快照校验失败: %w", err)
 	}
-	defer func() {
-		_, _ = s.db.Exec("DETACH DATABASE bak_verify")
-		_, _ = s.db.Exec("PRAGMA shrink_memory")
-	}()
+	defer vdb.Close()
+	vdb.SetMaxOpenConns(1)
+	if _, err := vdb.Exec("PRAGMA cache_size=-64; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;"); err != nil {
+		return fmt.Errorf("配置备份校验内存参数失败: %w", err)
+	}
 	var integrity string
-	if err := s.db.QueryRow("PRAGMA bak_verify.quick_check").Scan(&integrity); err != nil {
+	if err := vdb.QueryRow("PRAGMA quick_check").Scan(&integrity); err != nil {
 		return fmt.Errorf("备份完整性校验失败: %w", err)
 	}
 	if !strings.EqualFold(integrity, "ok") {
 		return fmt.Errorf("备份损坏: %s", integrity)
 	}
-	if err := verifySpaceSchema(s.db, "bak_verify"); err != nil {
+	if err := verifySpaceSchema(vdb, "main"); err != nil {
 		return err
 	}
-	actual, err := readStateFingerprint(s.db, "bak_verify")
+	actual, err := readStateFingerprint(vdb, "main")
 	if err != nil {
 		return fmt.Errorf("备份状态校验失败: %w", err)
 	}
@@ -558,6 +565,11 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 	if err != nil {
 		return info, err
 	}
+	srcDB.SetMaxOpenConns(1)
+	if _, err := srcDB.Exec("PRAGMA cache_size=-64; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;"); err != nil {
+		_ = srcDB.Close()
+		return info, err
+	}
 	_, vacErr := srcDB.Exec("VACUUM INTO ?", stage)
 	if e := errors.Join(vacErr, srcDB.Close()); e != nil {
 		return info, e
@@ -681,23 +693,62 @@ func filterRestoredAccess(stage, pre string, version int) error {
 			return err
 		}
 	}
-	var hasApprovals bool
-	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='approval_requests')").Scan(&hasApprovals); err != nil {
+	if _, err = db.Exec(familyAuthSchema); err != nil {
 		return err
 	}
-	if hasApprovals {
-		if _, err = db.Exec("DELETE FROM main.approval_requests"); err != nil {
+	if _, err = db.Exec("DELETE FROM main.approval_requests"); err != nil {
+		return err
+	}
+	if _, err = db.Exec("DELETE FROM main.device_meta WHERE hash NOT IN (SELECT token_hash FROM main.devices)"); err != nil {
+		return err
+	}
+	var hasNewerPolicies, hasNewerDefaults bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM newer.sqlite_master WHERE type='table' AND name='user_policies'), EXISTS(SELECT 1 FROM newer.sqlite_master WHERE type='table' AND name='server_defaults')").Scan(&hasNewerPolicies, &hasNewerDefaults); err != nil {
+		return err
+	}
+	if hasNewerDefaults {
+		if _, err = db.Exec(`INSERT INTO main.server_defaults(id,public_registration,default_device_limit,default_approval_mode,default_allow_self_remove,default_allow_password)
+ SELECT 1,0,default_device_limit,default_approval_mode,default_allow_self_remove,default_allow_password
+ FROM newer.server_defaults WHERE id=1
+ ON CONFLICT(id) DO UPDATE SET
+  public_registration=0,
+  default_device_limit=excluded.default_device_limit,
+  default_approval_mode=excluded.default_approval_mode,
+  default_allow_self_remove=excluded.default_allow_self_remove,
+  default_allow_password=excluded.default_allow_password`); err != nil {
 			return err
 		}
 	}
-	var hasNewerPolicies, hasMainPolicies bool
-	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM newer.sqlite_master WHERE type='table' AND name='user_policies'), EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='user_policies')").Scan(&hasNewerPolicies, &hasMainPolicies); err != nil {
-		return err
-	}
-	if hasNewerPolicies && hasMainPolicies {
-		if _, err = db.Exec(`INSERT OR REPLACE INTO main.user_policies(owner,nickname,username,joined_at,device_limit,approval_mode,allow_self_remove,allow_password)
+	if hasNewerPolicies {
+		// Clear usernames on rows about to be updated or colliding (case-insensitively)
+		// so ON CONFLICT(owner) DO UPDATE never hits UNIQUE(username) or drops rows.
+		if _, err = db.Exec(`UPDATE main.user_policies SET username=NULL
+ WHERE owner IN (
+  SELECT np.owner FROM newer.user_policies np
+  JOIN newer.users nu ON nu.id=np.owner
+  JOIN main.users u ON u.id=np.owner AND u.library=nu.library
+ )
+ OR (username IS NOT NULL AND EXISTS (
+  SELECT 1 FROM newer.user_policies np
+  JOIN newer.users nu ON nu.id=np.owner
+  JOIN main.users u ON u.id=np.owner AND u.library=nu.library
+  WHERE np.username IS NOT NULL AND main.user_policies.username = np.username COLLATE NOCASE
+ ))`); err != nil {
+			return err
+		}
+		if _, err = db.Exec(`INSERT INTO main.user_policies(owner,nickname,username,joined_at,device_limit,approval_mode,allow_self_remove,allow_password)
  SELECT np.owner,np.nickname,np.username,np.joined_at,np.device_limit,np.approval_mode,np.allow_self_remove,np.allow_password
- FROM newer.user_policies np JOIN main.users u ON u.id=np.owner`); err != nil {
+ FROM newer.user_policies np
+ JOIN newer.users nu ON nu.id=np.owner
+ JOIN main.users u ON u.id=np.owner AND u.library=nu.library
+ ON CONFLICT(owner) DO UPDATE SET
+  nickname=excluded.nickname,
+  username=excluded.username,
+  joined_at=excluded.joined_at,
+  device_limit=excluded.device_limit,
+  approval_mode=excluded.approval_mode,
+  allow_self_remove=excluded.allow_self_remove,
+  allow_password=excluded.allow_password`); err != nil {
 			return err
 		}
 	}

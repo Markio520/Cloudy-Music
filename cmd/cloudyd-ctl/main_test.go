@@ -1,10 +1,14 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractAndUnescapeJSON(t *testing.T) {
@@ -51,5 +55,48 @@ func TestPostControlLargeResponseNoChunking(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("response mismatch (len=%d want=%d): prefix=%q", len(got), len(want), got[:min(40, len(got))])
+	}
+}
+
+func TestCtlValidHex64WaitRemovalAndStatusLine(t *testing.T) {
+	if !validHex64(strings.Repeat("0123456789abcdef", 4)) {
+		t.Fatal("valid 64-hex rejected")
+	}
+	for _, bad := range []string{"", "short", strings.Repeat("A", 64), strings.Repeat("z", 64)} {
+		if validHex64(bad) {
+			t.Fatalf("invalid 64-hex accepted: %q", bad)
+		}
+	}
+	dir := t.TempDir()
+	ctrl := filepath.Join(dir, controlFileName)
+	if err := os.WriteFile(ctrl, []byte(`{"addr":"127.0.0.1:1","token":"t","pid":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if waitControlRemoval(dir, 80*time.Millisecond) {
+		t.Fatal("expected timeout false when control.json remains")
+	}
+	_ = os.Remove(ctrl)
+	if !waitControlRemoval(dir, 200*time.Millisecond) {
+		t.Fatal("expected true when control.json is absent")
+	}
+
+	// Non-200 status line must fail even if a response header contains " 200 ".
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var buf [1024]byte
+		_, _ = conn.Read(buf[:])
+		_, _ = conn.Write([]byte("HTTP/1.0 500 Error\r\nX-Fake: 200 ok\r\n\r\n{\"error\":\"boom\"}"))
+	}()
+	if _, err := postControl(ln.Addr().String(), "tok", "/control/status", ""); err == nil || err.Error() != "boom" {
+		t.Fatalf("expected boom error on non-200 status line, got %v", err)
 	}
 }

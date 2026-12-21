@@ -4,9 +4,13 @@ package privatecloud
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,4 +208,56 @@ func TestShutdownOrderingReleasesLockBeforeRemovingControlFile(t *testing.T) {
 	}
 	srv2.Close()
 	<-closed
+}
+
+func TestCallLocalBackupLargeResponseAndStatusLineAndEscapedError(t *testing.T) {
+	const tok = "test-control-token"
+	// Case 1: Path response larger than old 2048 B buffer (fits in 8192 B).
+	longPath := `C:\` + strings.Repeat("a", 2500) + `\backup.sqlite`
+	tsOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Cloudy-Control-Token") != tok {
+			w.WriteHeader(401)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"path": longPath})
+	}))
+	defer tsOK.Close()
+
+	dir1 := t.TempDir()
+	rawDesc, _ := json.Marshal(controlDescriptor{Addr: strings.TrimPrefix(tsOK.URL, "http://"), Token: tok, PID: os.Getpid()})
+	if err := os.WriteFile(filepath.Join(dir1, controlFileName), rawDesc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	gotPath, handled, err := CallLocalBackup(dir1, 5)
+	if err != nil || !handled || gotPath != longPath {
+		t.Fatalf("CallLocalBackup long path: pathLen=%d handled=%t err=%v", len(gotPath), handled, err)
+	}
+
+	// Case 2: Non-200 status with misleading " 200 " inside a header + escaped JSON error string.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var reqBuf [1024]byte
+		_, _ = conn.Read(reqBuf[:])
+		body := `{"error":"disk \"full\" at C:\\data\u0026bak"}`
+		_, _ = conn.Write([]byte("HTTP/1.0 500 Internal Server Error\r\nX-Fake: status 200 ok\r\nContent-Type: application/json\r\n\r\n" + body))
+	}()
+
+	dir2 := t.TempDir()
+	rawDesc2, _ := json.Marshal(controlDescriptor{Addr: ln.Addr().String(), Token: tok, PID: os.Getpid()})
+	if err := os.WriteFile(filepath.Join(dir2, controlFileName), rawDesc2, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, handled, err = CallLocalBackup(dir2, 5)
+	if !handled || err == nil || err.Error() != `disk "full" at C:\data&bak` {
+		t.Fatalf("expected unescaped error on non-200 status line, got handled=%t err=%v", handled, err)
+	}
 }

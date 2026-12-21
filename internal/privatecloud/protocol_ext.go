@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -79,16 +80,15 @@ func (u OrderUpdate) Validate() error {
 	if u.BaseVersion < 0 || len(u.Songs) > 50000 {
 		return errors.New("排序数据超出范围")
 	}
-	seen := make(map[string]struct{}, len(u.Songs))
+	seen := make(map[OrderSong]struct{}, len(u.Songs))
 	for _, s := range u.Songs {
 		if err := validSongKey(s.Source, s.Key); err != nil {
 			return err
 		}
-		k := s.Source + "\x00" + s.Key
-		if _, dup := seen[k]; dup {
+		if _, dup := seen[s]; dup {
 			return errors.New("排序列表中存在重复曲目")
 		}
-		seen[k] = struct{}{}
+		seen[s] = struct{}{}
 	}
 	return nil
 }
@@ -329,12 +329,17 @@ func validateExtraSong(s Song) error {
 
 // ValidateExtra checks an optional extra sync payload so paths, media URLs, and credentials never enter the server.
 func ValidateExtra(item ExtraItem) error {
-	if len(item.Payload) == 0 || len(item.Payload) > 256<<10 {
-		return errors.New("附加同步项大小超出限制")
+	_, err := validateExtraDecoded(item)
+	return err
+}
+
+func validateExtraDecoded(item ExtraItem) (*PlaylistImportExtra, error) {
+	if len(item.Payload) == 0 || len(item.Payload) > 256<<10 || !utf8.Valid(item.Payload) {
+		return nil, errors.New("附加同步项大小超出限制")
 	}
 	raw := string(item.Payload)
 	if strings.Contains(raw, "://") || strings.Contains(raw, "file:/") || strings.Contains(raw, "\\\\") {
-		return errors.New("附加同步项禁止包含 URL 或本地路径")
+		return nil, errors.New("附加同步项禁止包含 URL 或本地路径")
 	}
 	dec := func(out any) error {
 		d := json.NewDecoder(bytes.NewReader(item.Payload))
@@ -348,60 +353,90 @@ func ValidateExtra(item ExtraItem) error {
 	case "progress":
 		var p ProgressExtra
 		if err := dec(&p); err != nil {
-			return err
+			return nil, err
 		}
-		if p.PositionMS < 0 || len(p.DeviceName) > 128 || devicePath(p.DeviceName) {
-			return errors.New("播放进度字段无效")
+		if p.PositionMS < 0 || len(p.DeviceName) > 128 || devicePath(p.DeviceName) ||
+			!utf8.ValidString(p.DeviceName) || strings.Contains(p.DeviceName, "\\") ||
+			strings.IndexFunc(p.DeviceName, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) >= 0 {
+			return nil, errors.New("播放进度字段无效")
 		}
-		return validateExtraSong(p.Song)
+		return nil, validateExtraSong(p.Song)
 	case "history":
 		var h HistoryExtra
 		if err := dec(&h); err != nil {
-			return err
+			return nil, err
 		}
 		if len(h.Songs) > 100 {
-			return errors.New("历史记录超出 100 条上限")
+			return nil, errors.New("历史记录超出 100 条上限")
 		}
 		for _, s := range h.Songs {
 			if err := validateExtraSong(s); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return nil
+		return nil, nil
 	case "queue":
 		var q QueueExtra
 		if err := dec(&q); err != nil {
-			return err
+			return nil, err
 		}
 		if len(q.Songs) > 500 || q.PositionMS < 0 || q.Index < -1 || q.Index >= max(1, len(q.Songs)) {
-			return errors.New("播放队列超出范围")
+			return nil, errors.New("播放队列超出范围")
 		}
 		for _, s := range q.Songs {
 			if err := validateExtraSong(s); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return nil
+		return nil, nil
 	case "lyric_offset":
 		var l LyricOffsetExtra
 		if err := dec(&l); err != nil {
-			return err
+			return nil, err
 		}
 		if len(l.Offsets) > 2000 {
-			return errors.New("歌词偏移条数超出上限")
+			return nil, errors.New("歌词偏移条数超出上限")
 		}
 		for k, v := range l.Offsets {
-			if len(k) == 0 || len(k) > 640 || devicePath(k) || strings.Contains(k, "://") || v < -600000 || v > 600000 {
-				return errors.New("歌词偏移项无效")
+			if len(k) == 0 || len(k) > 640 || devicePath(k) || strings.Contains(k, "://") || strings.Contains(k, "\\") ||
+				!utf8.ValidString(k) || strings.Count(k, "\x00") > 1 ||
+				strings.IndexFunc(k, func(r rune) bool { return (r != '\x00' && unicode.IsControl(r)) || unicode.In(r, unicode.Bidi_Control) }) >= 0 ||
+				v < -600000 || v > 600000 {
+				return nil, errors.New("歌词偏移项无效")
 			}
 		}
-		return nil
+		return nil, nil
 	case "playlist_import":
-		_, err := DecodePlaylistImportExtra(item.Payload)
-		return err
+		decoded, err := DecodePlaylistImportExtra(item.Payload)
+		if err != nil {
+			return nil, err
+		}
+		return &decoded, nil
 	default:
-		return errors.New("未知的附加同步类型")
+		return nil, errors.New("未知的附加同步类型")
 	}
+}
+
+func playlistImportEqual(a, b PlaylistImportExtra) bool {
+	if len(a.Lists) != len(b.Lists) {
+		return false
+	}
+	for id, la := range a.Lists {
+		lb, ok := b.Lists[id]
+		if !ok || la.Kind != lb.Kind || la.Platform != lb.Platform || la.OriginID != lb.OriginID ||
+			la.Rev != lb.Rev || la.Hash != lb.Hash || len(la.Entries) != len(lb.Entries) {
+			return false
+		}
+		for i := range la.Entries {
+			ea, eb := la.Entries[i], lb.Entries[i]
+			if ea.Pos != eb.Pos || ea.Title != eb.Title || ea.Album != eb.Album ||
+				ea.DurationMS != eb.DurationMS || ea.SourceID != eb.SourceID || ea.SourceKey != eb.SourceKey ||
+				!slices.Equal(ea.Artists, eb.Artists) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (d Device) postOptional(ctx context.Context, path string, body, out any) (bool, http.Header, error) {

@@ -3,11 +3,17 @@
 package privatecloud
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestFamilyAccountDefaultsAndPasswordMin8(t *testing.T) {
@@ -432,5 +438,543 @@ func TestFamilyPasswordResetAndRestartBackupConsistency(t *testing.T) {
 	}
 	if _, err := Login(ctx, s3.Base, "meimei", "newpass99", "恢复后设备"); err != nil {
 		t.Fatalf("login after restore failed: %v", err)
+	}
+}
+
+func TestP0NoRecursiveDBLockDeadlockDuringBackupAndSync(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Start(dir, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	inv, err := s.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Pair(t.Context(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		var wg sync.WaitGroup
+		var firstErr atomic.Value
+		setErr := func(e error) {
+			if e != nil {
+				firstErr.CompareAndSwap(nil, e)
+			}
+		}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := range 25 {
+				// Force touchDeviceSeen to hit DB on every exchange.
+				s.accounts.seenMu.Lock()
+				clear(s.accounts.lastSeen)
+				s.accounts.seenMu.Unlock()
+				if _, err := dev.Exchange(t.Context(), Batch{
+					After: int64(i),
+					Changes: []Change{{
+						ID:   ID(),
+						Kind: "create",
+						List: ID(),
+						Name: fmt.Sprintf("sync-%d", i),
+					}},
+				}); err != nil {
+					setErr(fmt.Errorf("exchange %d: %w", i, err))
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := range 8 {
+				if _, err := s.BackupWithRetention(2); err != nil {
+					setErr(fmt.Errorf("backup %d: %w", i, err))
+					return
+				}
+			}
+		}()
+		wg.Wait()
+		if v := firstErr.Load(); v != nil {
+			done <- v.(error)
+			return
+		}
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("deadlock detected between exchange/touchDeviceSeen and BackupWithRetention")
+	}
+}
+
+func TestP0NoTxLeakOnFailedApprovalAndQuota(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	inv, err := s.InviteMember(MemberInviteOptions{Nickname: "小李"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Register(ctx, inv.Link, "xiaoli", "pass1234", "主力机")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger error paths in resolveApprovalTx and createQuotaRequestTx via HTTP endpoints.
+	if err := dev.ResolveDeviceApproval(ctx, ID(), true); err == nil {
+		t.Fatal("expected error resolving nonexistent approval")
+	}
+	if _, err := dev.RequestQuotaIncrease(ctx, -5, "bad limit"); err == nil {
+		t.Fatal("expected error for negative requested limit")
+	}
+	if _, err := RequestQuotaWithLogin(ctx, s.Base, "xiaoli", "pass1234", -1, "bad limit"); err == nil {
+		t.Fatal("expected error for negative requested limit via recovery")
+	}
+
+	// Single SQLite connection must NOT be leaked/hung.
+	done := make(chan error, 1)
+	go func() {
+		if _, err := dev.AccountInfo(ctx); err != nil {
+			done <- err
+			return
+		}
+		if _, err := dev.Exchange(ctx, Batch{}); err != nil {
+			done <- err
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("server failed after error paths: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SQLite transaction leaked and hung server")
+	}
+}
+
+func TestP0UnauthTouchDeviceSeenNoPollutionAndCap(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Send unauthenticated requests with random tokens to protected routes.
+	for _, ep := range []struct {
+		path string
+		body string
+	}{
+		{"/v1/my-devices", `{"Action":"list"}`},
+		{"/v1/capabilities", `{}`},
+		{"/v1/packages", `{}`},
+		{"/v1/package-info", `{}`},
+		{"/v1/bridge", `{}`},
+		{"/v1/sync", `{}`},
+		{"/v1/order", `{}`},
+		{"/v1/extras", `{}`},
+		{"/v1/profile", `{}`},
+		{"/v1/account", `{"action":"info"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+		req.Header.Set("Authorization", "Bearer "+ID())
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != 401 && w.Code != 403 {
+			t.Fatalf("%s unauth got %d, want 401/403", ep.path, w.Code)
+		}
+	}
+
+	var metaRows int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM device_meta").Scan(&metaRows); err != nil || metaRows != 0 {
+		t.Fatalf("unauthenticated requests polluted device_meta: rows=%d err=%v", metaRows, err)
+	}
+	s.accounts.seenMu.Lock()
+	seenCount := len(s.accounts.lastSeen)
+	s.accounts.seenMu.Unlock()
+	if seenCount != 0 {
+		t.Fatalf("unauthenticated requests polluted lastSeen map: %d entries", seenCount)
+	}
+
+	// Direct touchDeviceSeen stress: non-existent device hashes never enter device_meta,
+	// and in-memory lastSeen enforces hard cap <= maxSeenCacheEntries (1024).
+	for range 1500 {
+		s.touchDeviceSeen(digest(ID()))
+	}
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM device_meta").Scan(&metaRows); err != nil || metaRows != 0 {
+		t.Fatalf("touchDeviceSeen inserted unknown devices into device_meta: rows=%d err=%v", metaRows, err)
+	}
+	s.accounts.seenMu.Lock()
+	seenCount = len(s.accounts.lastSeen)
+	s.accounts.seenMu.Unlock()
+	if seenCount > maxSeenCacheEntries {
+		t.Fatalf("lastSeen exceeded hard cap %d: got %d", maxSeenCacheEntries, seenCount)
+	}
+
+	// Authenticated endpoints DO update last_seen_at for real devices.
+	inv, err := s.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Pair(t.Context(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := digest(dev.Token)
+	resetSeen := func() {
+		s.accounts.seenMu.Lock()
+		delete(s.accounts.lastSeen, h)
+		s.accounts.seenMu.Unlock()
+		if _, err := s.db.Exec("UPDATE device_meta SET last_seen_at=0 WHERE hash=?", h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertSeenUpdated := func(label string) {
+		t.Helper()
+		var ts int64
+		if err := s.db.QueryRow("SELECT last_seen_at FROM device_meta WHERE hash=?", h).Scan(&ts); err != nil || ts == 0 {
+			t.Fatalf("%s did not update last_seen_at: ts=%d err=%v", label, ts, err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		fn   func() error
+	}{
+		{"capabilities", func() error { _, _, e := dev.Capabilities(t.Context()); return e }},
+		{"my-devices", func() error { _, e := dev.MyDevices(t.Context()); return e }},
+		{"order", func() error { _, _, e := dev.ExchangeOrder(t.Context(), OrderBatch{}); return e }},
+		{"extras", func() error { _, _, e := dev.ExchangeExtras(t.Context(), ExtrasBatch{}); return e }},
+		{"profile", func() error { _, e := dev.LoadProfile(t.Context()); return e }},
+		{"packages", func() error { _, e := dev.Packages(t.Context()); return e }},
+		{"package-info", func() error { _, e := dev.PackageInfos(t.Context()); return e }},
+		{"bridge", func() error { _, e := dev.BridgeManifests(t.Context()); return e }},
+	} {
+		resetSeen()
+		if err := tc.fn(); err != nil {
+			t.Fatalf("%s call failed: %v", tc.name, err)
+		}
+		assertSeenUpdated(tc.name)
+	}
+}
+
+func TestP0MemberInviteShortCodeLockoutAndHighEntropyBypass(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	memInv, err := s.InviteMember(MemberInviteOptions{Nickname: "成员甲"})
+	if err != nil || !shortCode(memInv.Code) {
+		t.Fatalf("InviteMember: %+v err=%v", memInv, err)
+	}
+	devInv, err := s.InviteUser("admin")
+	if err != nil || !shortCode(devInv.Code) {
+		t.Fatalf("InviteUser: %+v err=%v", devInv, err)
+	}
+	if memInv.Code == devInv.Code {
+		t.Fatal("member invite code collided with active device invite code")
+	}
+
+	// Pick a guaranteed wrong 6-digit code and fail 5 times to trigger lockout.
+	bad := "000000"
+	for bad == memInv.Code || bad == devInv.Code {
+		bad = fmt.Sprintf("%06d", (int(bad[5]-'0')+1)%10)
+	}
+	for range 5 {
+		if _, err := PairDetailed(ctx, s.Base+"#"+bad, "探测机", "Windows"); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized on wrong code, got %v", err)
+		}
+	}
+	// While locked out, BOTH the valid 6-digit member invite code and device invite code must fail.
+	if _, err := PairDetailed(ctx, s.Base+"#"+memInv.Code, "趁机加入", "Windows"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("6-digit member invite bypassed lockout: %v", err)
+	}
+	if _, err := PairDetailed(ctx, s.Base+"#"+devInv.Code, "趁机配对", "Windows"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("6-digit device invite bypassed lockout: %v", err)
+	}
+	// High-entropy links remain usable during short-code lockout!
+	res, err := PairDetailed(ctx, memInv.Link, "高熵链接成员", "Windows")
+	if err != nil || !res.FirstJoin {
+		t.Fatalf("high-entropy member invite link blocked by short-code lockout: %+v err=%v", res, err)
+	}
+	if _, err := PairDetailed(ctx, devInv.Link, "高熵链接设备", "Windows"); err != nil {
+		t.Fatalf("high-entropy device invite link blocked by short-code lockout: %v", err)
+	}
+}
+
+func TestP1AllowPasswordEnforcement(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	inv, err := s.InviteMember(MemberInviteOptions{Nickname: "小张", ApprovalMode: ApprovalSelf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Register(ctx, inv.Link, "xiaozhang", "zhang1234", "电脑")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := dev.AccountInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Issue a password reset BEFORE disabling allow_password.
+	preReset, err := s.IssuePasswordReset(info.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Admin disables password login for this member.
+	if err := s.SetUserPolicy(info.UserID, UserPolicy{
+		DeviceLimit:     2,
+		ApprovalMode:    ApprovalSelf,
+		AllowSelfRemove: true,
+		AllowPassword:   false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoginDetailed(ctx, s.Base, "xiaozhang", "zhang1234", "第二台", "Windows"); !errors.Is(err, ErrPasswordNotAllowed) {
+		t.Fatalf("expected ErrPasswordNotAllowed on login, got %v", err)
+	}
+	if err := dev.ChangePassword(ctx, "zhang1234", "zhang5678"); !errors.Is(err, ErrPasswordNotAllowed) {
+		t.Fatalf("expected ErrPasswordNotAllowed on change-password, got %v", err)
+	}
+	if _, err := s.IssuePasswordReset(info.UserID); !errors.Is(err, ErrPasswordNotAllowed) {
+		t.Fatalf("expected ErrPasswordNotAllowed on IssuePasswordReset, got %v", err)
+	}
+	if err := ResetPasswordWithCode(ctx, s.Base, "xiaozhang", preReset.Code, "zhang9999"); !errors.Is(err, ErrResetInvalid) && !errors.Is(err, ErrPasswordNotAllowed) {
+		t.Fatalf("expected pre-issued reset rejected after allow_password=0, got %v", err)
+	}
+	if _, err := RequestQuotaWithLogin(ctx, s.Base, "xiaozhang", "zhang1234", 4, "need more"); !errors.Is(err, ErrPasswordNotAllowed) {
+		t.Fatalf("expected ErrPasswordNotAllowed on request-quota, got %v", err)
+	}
+}
+
+func TestP1PasswordResetUsernameCheckAndReissueSafety(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	inv, err := s.InviteMember(MemberInviteOptions{Nickname: "重置测试", ApprovalMode: ApprovalSelf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Register(ctx, inv.Link, "alice", "alice1234", "电脑")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := dev.AccountInfo(ctx)
+
+	rst1, err := s.IssuePasswordReset(info.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bad username format fails with 400 immediately before PBKDF2/lookup.
+	badBody, _ := json.Marshal(accountRecoveryRequest{
+		Action:      "reset-password",
+		Username:    "bad\x00name",
+		ResetCode:   rst1.Code,
+		NewPassword: "newpass1234",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/account-recovery", bytes.NewReader(badBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 400 {
+		t.Fatalf("invalid username format got %d, want 400", w.Code)
+	}
+
+	// Mismatched non-empty username returns ErrResetInvalid without consuming rst1.
+	if err := ResetPasswordWithCode(ctx, s.Base, "wronguser", rst1.Code, "newpass1234"); !errors.Is(err, ErrResetInvalid) {
+		t.Fatalf("mismatched username expected ErrResetInvalid, got %v", err)
+	}
+
+	// Admin re-issues a newer reset code (rst2); rst1 must fail without deleting rst2!
+	rst2, err := s.IssuePasswordReset(info.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetPasswordWithCode(ctx, s.Base, "alice", rst1.Code, "oldcode1234"); !errors.Is(err, ErrResetInvalid) {
+		t.Fatalf("superseded reset code accepted: %v", err)
+	}
+	// Case-insensitive username match succeeds with rst2!
+	if err := ResetPasswordWithCode(ctx, s.Base, "ALICE", rst2.Code, "finalpass99"); err != nil {
+		t.Fatalf("case-insensitive reset with newer code failed: %v", err)
+	}
+	if _, err := Login(ctx, s.Base, "alice", "finalpass99", "验证机"); err != nil {
+		t.Fatalf("login after reset failed: %v", err)
+	}
+}
+
+func TestP1ExpiredUnclaimedApprovedDeviceReclaimed(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	limit2 := 2
+	inv, err := s.InviteMember(MemberInviteOptions{Nickname: "回收测试", DeviceLimit: &limit2, ApprovalMode: ApprovalDevice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devA, err := Register(ctx, inv.Link, "reclaim", "reclaim12", "电脑A")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Device B requests login -> approved by devA -> occupies slot 2/2, never claimed.
+	var pend *PendingApprovalError
+	if _, err := LoginDetailed(ctx, s.Base, "reclaim", "reclaim12", "幽灵设备", "Windows"); !errors.As(err, &pend) {
+		t.Fatalf("expected pending approval, got %v", err)
+	}
+	if err := devA.ResolveDeviceApproval(ctx, pend.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	infoFull, err := devA.AccountInfo(ctx)
+	if err != nil || infoFull.DeviceCount != 2 {
+		t.Fatalf("expected 2 devices before expiry, got %+v err=%v", infoFull, err)
+	}
+
+	// Simulate claim timeout without client ever calling poll.
+	expiredAt := time.Now().Unix() - approvedTokenTTLSec - 10
+	if _, err := s.db.Exec(`UPDATE approval_requests SET resolved_at=? WHERE id=?`, expiredAt, pend.ApprovalID); err != nil {
+		t.Fatal(err)
+	}
+	s.accounts.invitations.Lock()
+	g := s.accounts.approvedTokens[pend.ApprovalID]
+	g.Expires = expiredAt
+	s.accounts.approvedTokens[pend.ApprovalID] = g
+	s.accounts.invitations.Unlock()
+
+	// AccountInfo & quota check reclaim the ghost device and clear approvedTokens!
+	infoAfter, err := devA.AccountInfo(ctx)
+	if err != nil || infoAfter.DeviceCount != 1 {
+		t.Fatalf("ghost unclaimed device not reclaimed: %+v err=%v", infoAfter, err)
+	}
+	s.accounts.invitations.Lock()
+	_, tokenStillHeld := s.accounts.approvedTokens[pend.ApprovalID]
+	s.accounts.invitations.Unlock()
+	if tokenStillHeld {
+		t.Fatal("expired plaintext approvedToken was not cleared")
+	}
+
+	// Member can now authorize a new device cleanly (not blocked by ghost quota).
+	var pend2 *PendingApprovalError
+	if _, err := LoginDetailed(ctx, s.Base, "reclaim", "reclaim12", "新设备B", "macOS"); !errors.As(err, &pend2) {
+		t.Fatalf("expected new login to enter approval after quota reclaimed, got %v", err)
+	}
+	if err := devA.ResolveDeviceApproval(ctx, pend2.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate server restart wiping in-memory approvedTokens before poll -> poll reclaims cleanly.
+	s.accounts.invitations.Lock()
+	delete(s.accounts.approvedTokens, pend2.ApprovalID)
+	s.accounts.invitations.Unlock()
+	pollRes, err := PollDeviceApproval(ctx, s.Base, pend2.PollToken)
+	if err != nil || pollRes.Status != ApprovalStatusExpired {
+		t.Fatalf("expected expired after restart loss, got %+v err=%v", pollRes, err)
+	}
+	infoFinal, err := devA.AccountInfo(ctx)
+	if err != nil || infoFinal.DeviceCount != 1 {
+		t.Fatalf("restart-lost approved device not reclaimed on poll: %+v err=%v", infoFinal, err)
+	}
+}
+
+func TestP2PendingApprovalCapInviteDeepCopyCreateUserDupAndPairTrim(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	// InviteMember deep-copies pointer fields so mutating caller's variables doesn't alter invite.
+	limit := 3
+	allowPwd := true
+	inv, err := s.InviteMember(MemberInviteOptions{
+		Nickname:      "深拷贝成员",
+		DeviceLimit:   &limit,
+		AllowPassword: &allowPwd,
+		ApprovalMode:  ApprovalDevice,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit = 99
+	allowPwd = false
+
+	// PairDetailed trims trailing '/' on base and enforces unified validPlatform.
+	if _, err := PairDetailed(ctx, s.Base+"/#"+inv.Code, "设备1", strings.Repeat("p", 33)); err == nil {
+		t.Fatal("33-rune platform should be rejected by validPlatform")
+	}
+	if _, err := PairDetailed(ctx, s.Base+"/#"+inv.Code, "设备1", "Win\u202e11"); err == nil {
+		t.Fatal("Bidi platform should be rejected by validPlatform")
+	}
+	res, err := PairDetailed(ctx, s.Base+"/#"+inv.Code, "设备1", "Windows")
+	if err != nil || !res.CanSetPassword {
+		t.Fatalf("PairDetailed with trailing slash failed or mutated allowPwd: %+v err=%v", res, err)
+	}
+	if err := res.Device.SetInitialPassword(ctx, "deepcopyuser", "pass1234", "深拷贝成员"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := res.Device.AccountInfo(ctx)
+	if err != nil || info.DeviceLimit != 3 {
+		t.Fatalf("expected DeviceLimit=3 (deep copied), got %+v err=%v", info, err)
+	}
+
+	// CreateUser rejects Bidi control chars and rejects names colliding with user_policies.username.
+	if _, err := s.CreateUser("bad\u202euser"); err == nil {
+		t.Fatal("CreateUser accepted Bidi control character")
+	}
+	if _, err := s.CreateUser("DEEPCOPYUSER"); err == nil {
+		t.Fatal("CreateUser accepted name colliding with existing user_policies.username")
+	}
+
+	// Pending device_auth cap: submitting 7 pending requests leaves at most 5 pending (2 oldest expired).
+	var ids []string
+	for i := range 7 {
+		var pend *PendingApprovalError
+		if _, err := LoginDetailed(ctx, s.Base, "deepcopyuser", "pass1234", fmt.Sprintf("新设备-%d", i), "Linux"); !errors.As(err, &pend) {
+			t.Fatalf("login %d expected pending approval, got %v", i, err)
+		}
+		ids = append(ids, pend.ApprovalID)
+	}
+	pending, err := res.Device.PendingDeviceApprovals(ctx)
+	if err != nil || len(pending) != maxPendingDeviceApprovals {
+		t.Fatalf("expected %d pending approvals after cap, got %d err=%v", maxPendingDeviceApprovals, len(pending), err)
+	}
+	// Oldest two should now be expired.
+	for i := range 2 {
+		var st string
+		if err := s.db.QueryRow("SELECT status FROM approval_requests WHERE id=?", ids[i]).Scan(&st); err != nil || st != ApprovalStatusExpired {
+			t.Fatalf("expected oldest request %d expired, got %q err=%v", i, st, err)
+		}
 	}
 }

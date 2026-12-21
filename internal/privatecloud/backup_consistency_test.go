@@ -115,13 +115,13 @@ func TestHotBackupConsistentUnderActiveReaderAndAllTables(t *testing.T) {
 	}
 
 	// Verify stale snapshot detection catches outdated oldBackup (rev 1, 2 devices, 0 extras).
-	s.dbRW.Lock()
+	s.dbRW.RLock()
 	expected, fpErr := readStateFingerprint(s.db, "main")
-	verifyStaleErr := s.verifyAttachedBackupLocked(oldBackup, expected)
-	s.dbRW.Unlock()
+	s.dbRW.RUnlock()
 	if fpErr != nil {
 		t.Fatal(fpErr)
 	}
+	verifyStaleErr := verifyBackupSnapshot(oldBackup, expected)
 	if verifyStaleErr == nil || !strings.Contains(verifyStaleErr.Error(), "过旧") {
 		t.Fatalf("expected stale snapshot error, got %v", verifyStaleErr)
 	}
@@ -201,11 +201,9 @@ func TestHotBackupPreservesPreviousValidBackupOnFailure(t *testing.T) {
 	}
 
 	// Simulate a failed verification against a stale/mismatched fingerprint:
-	// verifyAttachedBackupLocked must fail without removing existing valid backups.
-	s.dbRW.Lock()
+	// verifyBackupSnapshot must fail without removing existing valid backups.
 	badExpected := backupStateFingerprint{Library: s.Library, ChangeMaxSeq: 999, ChangeCount: 999}
-	err = s.verifyAttachedBackupLocked(first, badExpected)
-	s.dbRW.Unlock()
+	err = verifyBackupSnapshot(first, badExpected)
 	if err == nil {
 		t.Fatal("expected verification failure for mismatched fingerprint")
 	}
@@ -213,5 +211,132 @@ func TestHotBackupPreservesPreviousValidBackupOnFailure(t *testing.T) {
 	listAfter, err := ListBackups(dir)
 	if err != nil || len(listAfter) != 1 || listAfter[0].Path != first {
 		t.Fatalf("existing valid backup was altered or pruned after failure: %+v (%v)", listAfter, err)
+	}
+}
+
+func TestRestorePreservesUserPoliciesAndDefaultsWithoutCollision(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Start(dir, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	// Create two members and register passwords.
+	inv1, err := s.InviteMember(MemberInviteOptions{Nickname: "甲", ApprovalMode: ApprovalSelf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := Register(ctx, inv1.Link, "userA", "passA1234", "PC1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info1, _ := d1.AccountInfo(ctx)
+
+	inv2, err := s.InviteMember(MemberInviteOptions{Nickname: "乙", ApprovalMode: ApprovalSelf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := Register(ctx, inv2.Link, "userB", "passB1234", "PC2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info2, _ := d2.AccountInfo(ctx)
+
+	// Take snapshot 1 with initial defaults & policies.
+	snap1, err := s.Backup()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Also build a simulated older v2 snapshot that lacks user_policies and server_defaults tables.
+	preFamilySnap := filepath.Join(t.TempDir(), "pre-family.sqlite")
+	if _, err := s.db.Exec("VACUUM INTO ?", preFamilySnap); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, err := sql.Open("sqlite", preFamilySnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.Exec(`DROP TRIGGER init_user_policy; DROP TRIGGER forget_device_meta; DROP TABLE approval_requests; DROP TABLE device_meta; DROP TABLE user_policies; DROP TABLE server_defaults;`); err != nil {
+		oldDB.Close()
+		t.Fatal(err)
+	}
+	if err := oldDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate live defaults, policies, AND swap usernames between user1 and user2 (triggers UNIQUE collision under naive INSERT OR REPLACE!).
+	if err := s.SetServerDefaults(ServerDefaults{
+		DefaultDeviceLimit:     6,
+		DefaultApprovalMode:    ApprovalAdmin,
+		DefaultAllowSelfRemove: false,
+		DefaultAllowPassword:   false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserPolicy(info1.UserID, UserPolicy{DeviceLimit: 4, ApprovalMode: ApprovalAdmin, AllowSelfRemove: false, AllowPassword: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserPolicy(info2.UserID, UserPolicy{DeviceLimit: 7, ApprovalMode: ApprovalSelf, AllowSelfRemove: true, AllowPassword: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE user_policies SET username=NULL WHERE owner IN (?,?)`, info1.UserID, info2.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE user_policies SET username='userB' WHERE owner=?`, info1.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE user_policies SET username='userA' WHERE owner=?`, info2.UserID); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// Restore snapshot 1 (same schema, colliding usernames) -> must preserve live defaults, policies, and swapped usernames!
+	if _, err := RestoreServerBackup(dir, snap1, true); err != nil {
+		t.Fatalf("RestoreServerBackup with username swap failed: %v", err)
+	}
+	s2, err := Start(dir, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs, err := s2.ServerDefaults()
+	if err != nil || defs.DefaultDeviceLimit != 6 || defs.DefaultApprovalMode != ApprovalAdmin || defs.DefaultAllowSelfRemove || defs.DefaultAllowPassword {
+		s2.Close()
+		t.Fatalf("server_defaults not preserved on restore: %+v err=%v", defs, err)
+	}
+	p1, err := s2.UserPolicyOf(info1.UserID)
+	if err != nil || p1.DeviceLimit != 4 || p1.ApprovalMode != ApprovalAdmin || p1.AllowSelfRemove {
+		s2.Close()
+		t.Fatalf("user1 policy lost: %+v err=%v", p1, err)
+	}
+	p2, err := s2.UserPolicyOf(info2.UserID)
+	if err != nil || p2.DeviceLimit != 7 || p2.ApprovalMode != ApprovalSelf {
+		s2.Close()
+		t.Fatalf("user2 policy lost: %+v err=%v", p2, err)
+	}
+	s2.Close()
+
+	// Restore pre-family-auth v2 snapshot (no user_policies/server_defaults tables) onto live dir ->
+	// must still preserve live defaults and user_policies!
+	if _, err := RestoreServerBackup(dir, preFamilySnap, true); err != nil {
+		t.Fatalf("RestoreServerBackup from pre-family v2 snapshot failed: %v", err)
+	}
+	s3, err := Start(dir, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3.Close()
+	defs3, err := s3.ServerDefaults()
+	if err != nil || defs3.DefaultDeviceLimit != 6 || defs3.DefaultApprovalMode != ApprovalAdmin {
+		t.Fatalf("server_defaults lost after pre-family restore: %+v err=%v", defs3, err)
+	}
+	p1After, err := s3.UserPolicyOf(info1.UserID)
+	if err != nil || p1After.DeviceLimit != 4 || p1After.ApprovalMode != ApprovalAdmin {
+		t.Fatalf("user1 policy lost after pre-family restore: %+v err=%v", p1After, err)
+	}
+	p2After, err := s3.UserPolicyOf(info2.UserID)
+	if err != nil || p2After.DeviceLimit != 7 {
+		t.Fatalf("user2 policy lost after pre-family restore: %+v err=%v", p2After, err)
 	}
 }

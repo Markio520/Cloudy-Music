@@ -5,11 +5,13 @@ package privatecloud
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -85,6 +87,7 @@ func startLocalControl(srv *Server) (*localControl, error) {
 	}
 	lc.httpSrv = &http.Server{
 		Handler:        lc,
+		ErrorLog:       log.New(io.Discard, "", 0),
 		ReadTimeout:    15 * time.Second,
 		WriteTimeout:   60 * time.Second,
 		IdleTimeout:    15 * time.Second,
@@ -99,7 +102,11 @@ func (lc *localControl) Shutdown() {
 		return
 	}
 	if lc.httpSrv != nil {
-		_ = lc.httpSrv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := lc.httpSrv.Shutdown(ctx); err != nil {
+			_ = lc.httpSrv.Close()
+		}
+		cancel()
 	}
 }
 
@@ -408,7 +415,7 @@ func CallLocalBackup(dir string, keep int) (string, bool, error) {
 	if _, err := io.WriteString(conn, req); err != nil {
 		return "", false, nil
 	}
-	var respBuf [2048]byte
+	var respBuf [8192]byte
 	total := 0
 	for total < len(respBuf) {
 		n, rErr := conn.Read(respBuf[total:])
@@ -417,18 +424,32 @@ func CallLocalBackup(dir string, keep int) (string, bool, error) {
 			break
 		}
 	}
+	if total == len(respBuf) {
+		var extra [1]byte
+		if n, _ := conn.Read(extra[:]); n > 0 {
+			return "", true, errors.New("本机管理通道响应过大")
+		}
+	}
 	resp := string(respBuf[:total])
 	head, respBody, ok := strings.Cut(resp, "\r\n\r\n")
 	if !ok {
 		return "", true, errors.New("本机管理通道响应格式无效")
 	}
-	if !strings.Contains(head, " 200 ") {
-		if msg := extractJSONString(respBody, `"error":"`); msg != "" {
+	statusLine, _, _ := strings.Cut(head, "\r\n")
+	fields := strings.SplitN(statusLine, " ", 3)
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/1.") || fields[1] != "200" {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(respBody)), &errBody) == nil && errBody.Error != "" {
+			return "", true, errors.New(errBody.Error)
+		}
+		if msg := unescapeJSONString(extractJSONString(respBody, `"error":"`)); msg != "" {
 			return "", true, errors.New(msg)
 		}
 		return "", true, errors.New("本机管理通道备份失败")
 	}
-	// Unescape JSON string path (handles \\ on Windows).
+	// Unescape JSON string path (handles \\ and \u0026 on Windows).
 	var reply struct {
 		Path string `json:"path"`
 	}
@@ -444,11 +465,37 @@ func extractJSONString(s, prefix string) string {
 		return ""
 	}
 	rest := s[i+len(prefix):]
-	j := strings.IndexByte(rest, '"')
-	if j < 0 {
+	var out strings.Builder
+	escaped := false
+	for idx := 0; idx < len(rest); idx++ {
+		ch := rest[idx]
+		if escaped {
+			out.WriteByte('\\')
+			out.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			return out.String()
+		}
+		out.WriteByte(ch)
+	}
+	return ""
+}
+
+func unescapeJSONString(s string) string {
+	if s == "" {
 		return ""
 	}
-	return rest[:j]
+	v, err := strconv.Unquote(`"` + s + `"`)
+	if err != nil {
+		return ""
+	}
+	return v
 }
 
 // CallLocalStatus queries a running cloudyd instance for dir over the local control channel.

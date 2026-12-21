@@ -81,10 +81,13 @@ END;
 `
 
 const (
-	deviceOnlineWindowSec = 300
-	approvalTTLSeconds    = 600
-	resetTTLSeconds       = 900
-	approvedTokenTTLSec   = 600
+	deviceOnlineWindowSec       = 300
+	approvalTTLSeconds          = 600
+	resetTTLSeconds             = 900
+	approvedTokenTTLSec         = 600
+	approvalHistoryRetentionSec = 30 * 24 * 3600
+	maxPendingDeviceApprovals   = 5
+	maxSeenCacheEntries         = 1024
 )
 
 type pendingMemberInvite struct {
@@ -146,11 +149,6 @@ func validApprovalMode(mode string) bool {
 func validNickname(s string) bool {
 	s = strings.TrimSpace(s)
 	return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= 48 &&
-		strings.IndexFunc(s, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Bidi_Control) }) < 0
-}
-
-func validPlatform(s string) bool {
-	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= 32 &&
 		strings.IndexFunc(s, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Bidi_Control) }) < 0
 }
 
@@ -226,12 +224,19 @@ func (s *Server) SetUserPolicy(id string, p UserPolicy) error {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errors.New("找不到指定成员")
 	}
+	if id != "admin" && !p.AllowPassword {
+		a := &s.accounts
+		a.invitations.Lock()
+		delete(a.resets, id)
+		a.invitations.Unlock()
+	}
 	return nil
 }
 
 func (s *Server) UserDeviceDetails(id string) ([]AccountDevice, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
+	_ = s.cleanupExpiredApprovalsLocked(id)
 	return queryUserDeviceDetails(s.db, id, "")
 }
 
@@ -279,6 +284,20 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 	if opts.ApprovalMode != "" && !validApprovalMode(opts.ApprovalMode) {
 		return Pairing{}, errors.New("无效的审批方式")
 	}
+	var limitCopy *int
+	if opts.DeviceLimit != nil {
+		v := *opts.DeviceLimit
+		limitCopy = &v
+	}
+	var allowPwdCopy *bool
+	if opts.AllowPassword != nil {
+		v := *opts.AllowPassword
+		allowPwdCopy = &v
+	}
+	if withShortCode {
+		s.dbRW.RLock()
+		defer s.dbRW.RUnlock()
+	}
 	a := &s.accounts
 	a.invitations.Lock()
 	defer a.invitations.Unlock()
@@ -311,26 +330,36 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 		TokenHash:     tokenHash,
 		Expires:       expires,
 		PresetName:    opts.Nickname,
-		DeviceLimit:   opts.DeviceLimit,
-		AllowPassword: opts.AllowPassword,
+		DeviceLimit:   limitCopy,
+		AllowPassword: allowPwdCopy,
 		ApprovalMode:  opts.ApprovalMode,
 		AllowPairSkip: withShortCode,
 	}
 	p := Pairing{Link: s.Base + "#register-" + token, Expires: expires}
 	if withShortCode {
-		for range 8 {
+		for range 16 {
 			n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 			if err != nil {
 				return Pairing{}, err
 			}
 			code := fmt.Sprintf("%06d", n.Int64())
 			codeHash := digest(code)
-			if _, dup := a.pendingCode[codeHash]; !dup {
-				p.Code = code
-				meta.CodeHash = codeHash
-				a.pendingCode[codeHash] = tokenHash
-				break
+			if _, dup := a.pendingCode[codeHash]; dup {
+				continue
 			}
+			if s.db != nil {
+				var dbDup int
+				if err := s.db.QueryRow(`SELECT COUNT(*) FROM invite WHERE code=? AND expires>?`, codeHash, now.Unix()).Scan(&dbDup); err != nil {
+					return Pairing{}, err
+				}
+				if dbDup > 0 {
+					continue
+				}
+			}
+			p.Code = code
+			meta.CodeHash = codeHash
+			a.pendingCode[codeHash] = tokenHash
+			break
 		}
 		if p.Code == "" {
 			return Pairing{}, ErrAccountBusy
@@ -406,6 +435,10 @@ func (s *Server) redeemMemberInvite(tokenHash string, meta pendingMemberInvite, 
 	if err != nil {
 		return PairResult{}, err
 	}
+	return s.redeemMemberInviteTx(tx, tokenHash, meta, deviceName, platform)
+}
+
+func (s *Server) redeemMemberInviteTx(tx *sql.Tx, tokenHash string, meta pendingMemberInvite, deviceName, platform string) (PairResult, error) {
 	defer tx.Rollback()
 
 	// Re-verify invite hasn't been consumed concurrently inside serialized tx.
@@ -511,52 +544,81 @@ func (s *Server) touchDeviceSeen(hash string) {
 				delete(a.lastSeen, k)
 			}
 		}
+		if len(a.lastSeen) > maxSeenCacheEntries {
+			clear(a.lastSeen)
+			a.lastSeen[hash] = now
+		}
 	}
 	a.seenMu.Unlock()
 
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	if s.db != nil {
-		_, _ = s.db.Exec(`INSERT INTO device_meta(hash,platform,created_at,last_seen_at) VALUES(?, '', ?, ?)
-ON CONFLICT(hash) DO UPDATE SET last_seen_at=excluded.last_seen_at`, hash, now, now)
+		_, _ = s.db.Exec(`INSERT INTO device_meta(hash,platform,created_at,last_seen_at)
+SELECT token_hash, '', ?, ? FROM devices WHERE token_hash=?
+ON CONFLICT(hash) DO UPDATE SET last_seen_at=excluded.last_seen_at`, now, now, hash)
 	}
 }
 
 func (s *Server) IssuePasswordReset(userID string) (PasswordReset, error) {
 	s.dbRW.RLock()
 	var name string
-	err := s.db.QueryRow(`SELECT COALESCE(NULLIF(up.nickname,''), u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disabled=0`, userID).Scan(&name)
+	var allowPwd int
+	err := s.db.QueryRow(`SELECT COALESCE(NULLIF(up.nickname,''), u.name), COALESCE(up.allow_password, 1) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disabled=0`, userID).Scan(&name, &allowPwd)
 	s.dbRW.RUnlock()
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return PasswordReset{}, errors.New("找不到可用成员")
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
 		return PasswordReset{}, err
 	}
-	digits := fmt.Sprintf("%06d", n.Int64())
-	code := "RST-" + digits
-	token := ID()
-	expires := time.Now().Add(resetTTLSeconds * time.Second).Unix()
-	rec := pendingPasswordReset{
-		Owner:     userID,
-		CodeHash:  digest(normalizeResetCode(code)),
-		TokenHash: digest(token),
-		Expires:   expires,
+	if userID != "admin" && allowPwd == 0 {
+		return PasswordReset{}, ErrPasswordNotAllowed
 	}
+	token := ID()
+	now := time.Now().Unix()
+	expires := now + resetTTLSeconds
 	a := &s.accounts
 	a.invitations.Lock()
+	defer a.invitations.Unlock()
 	if a.resets == nil {
 		a.resets = make(map[string]pendingPasswordReset)
 	}
-	now := time.Now().Unix()
 	for k, v := range a.resets {
 		if v.Expires <= now || v.Owner == userID {
 			delete(a.resets, k)
 		}
 	}
-	a.resets[userID] = rec
-	a.invitations.Unlock()
+	var code, codeHash string
+	for range 16 {
+		n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+		if err != nil {
+			return PasswordReset{}, err
+		}
+		cand := fmt.Sprintf("RST-%06d", n.Int64())
+		candHash := digest(normalizeResetCode(cand))
+		dup := false
+		for _, existing := range a.resets {
+			if existing.CodeHash == candHash {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			code = cand
+			codeHash = candHash
+			break
+		}
+	}
+	if code == "" {
+		return PasswordReset{}, ErrAccountBusy
+	}
+	a.resets[userID] = pendingPasswordReset{
+		Owner:     userID,
+		CodeHash:  codeHash,
+		TokenHash: digest(token),
+		Expires:   expires,
+	}
 	return PasswordReset{
 		UserID:   userID,
 		UserName: name,
@@ -573,10 +635,113 @@ func normalizeResetCode(raw string) string {
 	return s
 }
 
+// cleanupExpiredApprovalsTx expires timed-out pending approval requests and
+// reclaims approved-but-unclaimed ghost devices whose claim window lapsed or
+// whose in-memory grant vanished across a server restart.
+// Caller must hold s.dbRW.RLock() and an active SQLite transaction.
+func (s *Server) cleanupExpiredApprovalsTx(tx *sql.Tx, owner string, now int64) error {
+	if owner != "" {
+		if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE owner=? AND status='pending' AND expires_at<=?`, owner, now); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE status='pending' AND expires_at<=?`, now); err != nil {
+			return err
+		}
+	}
+
+	var rows *sql.Rows
+	var err error
+	if owner != "" {
+		rows, err = tx.Query(`SELECT id, issued_device_hash, resolved_at FROM approval_requests WHERE owner=? AND kind='device_auth' AND status='approved'`, owner)
+	} else {
+		rows, err = tx.Query(`SELECT id, issued_device_hash, resolved_at FROM approval_requests WHERE kind='device_auth' AND status='approved'`)
+	}
+	if err != nil {
+		return err
+	}
+	type approvedRow struct {
+		id         string
+		issuedHash string
+		resolvedAt int64
+	}
+	var approved []approvedRow
+	for rows.Next() {
+		var r approvedRow
+		if err := rows.Scan(&r.id, &r.issuedHash, &r.resolvedAt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		approved = append(approved, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	a := &s.accounts
+	a.invitations.Lock()
+	for k, v := range a.approvedTokens {
+		if v.Expires <= now {
+			delete(a.approvedTokens, k)
+		}
+	}
+	var stale []approvedRow
+	for _, r := range approved {
+		grant, exists := a.approvedTokens[r.id]
+		if !exists || grant.Expires <= now || (r.resolvedAt > 0 && r.resolvedAt+approvedTokenTTLSec <= now) {
+			delete(a.approvedTokens, r.id)
+			stale = append(stale, r)
+		}
+	}
+	a.invitations.Unlock()
+
+	for _, r := range stale {
+		if r.issuedHash != "" {
+			if _, err := tx.Exec(`DELETE FROM devices WHERE token_hash=?`, r.issuedHash); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE id=? AND status='approved'`, r.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cleanupExpiredApprovalsLocked runs cleanupExpiredApprovalsTx in a short transaction.
+// Caller must hold s.dbRW.RLock().
+func (s *Server) cleanupExpiredApprovalsLocked(owner string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.cleanupExpiredApprovalsTx(tx, owner, time.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Server) createPendingDeviceApprovalTx(tx *sql.Tx, owner, scope, deviceName, platform string, current, limit int) (*PendingApprovalError, error) {
+	defer tx.Rollback()
 	now := time.Now().Unix()
-	// Expire old requests first.
-	if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE status='pending' AND expires_at<=?`, now); err != nil {
+	if err := s.cleanupExpiredApprovalsTx(tx, owner, now); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM approval_requests WHERE status IN ('expired','rejected','claimed') AND created_at<=?`, now-approvalHistoryRetentionSec); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE approval_requests SET status='expired', resolved_at=?, resolved_by='system:cap'
+WHERE id IN (
+  SELECT id FROM approval_requests
+  WHERE owner=? AND kind='device_auth' AND status='pending'
+  ORDER BY created_at DESC, rowid DESC
+  LIMIT -1 OFFSET ?
+)`, now, owner, maxPendingDeviceApprovals-1); err != nil {
 		return nil, err
 	}
 	id := ID()
@@ -603,8 +768,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 func (s *Server) ListApprovals(status string) ([]ApprovalRequest, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	now := time.Now().Unix()
-	_, _ = s.db.Exec(`UPDATE approval_requests SET status='expired' WHERE status='pending' AND expires_at<=?`, now)
+	_ = s.cleanupExpiredApprovalsLocked("")
 	return queryApprovals(s.db, "", "", status)
 }
 
@@ -662,6 +826,7 @@ func (s *Server) ResolveApproval(approvalID string, approve bool, resolvedBy str
 }
 
 func (s *Server) resolveApprovalTx(tx *sql.Tx, approvalID, expectedOwner, expectedScope string, approve bool, resolvedBy string) error {
+	defer tx.Rollback()
 	now := time.Now().Unix()
 	var kind, owner, status, scope, deviceName, platform, lib, displayName string
 	var requestedLimit int
@@ -689,8 +854,12 @@ WHERE ar.id=?`, approvalID).Scan(&kind, &owner, &status, &scope, &deviceName, &p
 		return errors.New("该审批请求已处理")
 	}
 	if expiresAt <= now {
-		_, _ = tx.Exec(`UPDATE approval_requests SET status='expired', resolved_at=?, resolved_by=? WHERE id=?`, now, resolvedBy, approvalID)
-		_ = tx.Commit()
+		if _, err := tx.Exec(`UPDATE approval_requests SET status='expired', resolved_at=?, resolved_by=? WHERE id=?`, now, resolvedBy, approvalID); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 		return errors.New("该审批请求已过期")
 	}
 	if !approve {
@@ -704,11 +873,15 @@ WHERE ar.id=?`, approvalID).Scan(&kind, &owner, &status, &scope, &deviceName, &p
 	}
 	switch kind {
 	case ApprovalKindDeviceAuth:
+		if err := s.cleanupExpiredApprovalsTx(tx, owner, now); err != nil {
+			return err
+		}
 		var count, limit int
 		if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM devices WHERE owner=?), COALESCE((SELECT device_limit FROM user_policies WHERE owner=?), 2)`, owner, owner).Scan(&count, &limit); err != nil {
 			return err
 		}
 		if limit > 0 && count >= limit {
+			_ = tx.Commit() // persist any reclaimed expired ghost devices
 			return &DeviceLimitError{Current: count, Limit: limit, User: displayName}
 		}
 		key := ID()
@@ -727,9 +900,6 @@ WHERE ar.id=?`, approvalID).Scan(&kind, &owner, &status, &scope, &deviceName, &p
 		if _, err := tx.Exec(`UPDATE approval_requests SET status='approved', issued_device_hash=?, resolved_at=?, resolved_by=? WHERE id=?`, keyHash, now, resolvedBy, approvalID); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
 		a := &s.accounts
 		a.invitations.Lock()
 		if a.approvedTokens == nil {
@@ -746,6 +916,12 @@ WHERE ar.id=?`, approvalID).Scan(&kind, &owner, &status, &scope, &deviceName, &p
 			Expires: now + approvedTokenTTLSec,
 		}
 		a.invitations.Unlock()
+		if err := tx.Commit(); err != nil {
+			a.invitations.Lock()
+			delete(a.approvedTokens, approvalID)
+			a.invitations.Unlock()
+			return err
+		}
 		return nil
 
 	case ApprovalKindQuotaIncrease:
@@ -765,11 +941,19 @@ WHERE ar.id=?`, approvalID).Scan(&kind, &owner, &status, &scope, &deviceName, &p
 }
 
 func (s *Server) createQuotaRequestTx(tx *sql.Tx, owner string, requestedLimit int, reason string) (ApprovalRequest, error) {
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if err := s.cleanupExpiredApprovalsTx(tx, owner, now); err != nil {
+		return ApprovalRequest{}, err
+	}
 	var count, limit int
 	var uname, nick string
 	if err := tx.QueryRow(`SELECT u.name, COALESCE(NULLIF(up.nickname,''), u.name), COALESCE(up.device_limit, 2), (SELECT COUNT(*) FROM devices WHERE owner=u.id)
 FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disabled=0`, owner).Scan(&uname, &nick, &limit, &count); err != nil {
-		return ApprovalRequest{}, ErrUnauthorized
+		if errors.Is(err, sql.ErrNoRows) {
+			return ApprovalRequest{}, ErrUnauthorized
+		}
+		return ApprovalRequest{}, err
 	}
 	if requestedLimit < 0 || requestedLimit > 1000 {
 		return ApprovalRequest{}, errors.New("目标设备上限无效")
@@ -784,7 +968,6 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 	if limit > 0 && requestedLimit <= limit {
 		requestedLimit = limit + 1
 	}
-	now := time.Now().Unix()
 	// Replace any stale/duplicate pending quota request from the same member.
 	if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE owner=? AND kind='quota_increase' AND status='pending'`, owner); err != nil {
 		return ApprovalRequest{}, err
@@ -826,7 +1009,11 @@ func (s *Server) handleAccountSelf(w http.ResponseWriter, r *http.Request, hash 
 	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
 	s.dbRW.RUnlock()
 	if err != nil {
-		w.WriteHeader(401)
+		if errors.Is(err, sql.ErrNoRows) {
+			w.WriteHeader(401)
+		} else {
+			w.WriteHeader(500)
+		}
 		return
 	}
 	s.touchDeviceSeen(hash)
@@ -896,12 +1083,15 @@ func (s *Server) handleAccountSelf(w http.ResponseWriter, r *http.Request, hash 
 			var curUserName, curNick string
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM accounts WHERE owner=?), COALESCE(up.allow_password,1), u.name, COALESCE(NULLIF(up.nickname,''), u.name)
 FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disabled=0`, owner, owner).Scan(&hasPwd, &allowPwd, &curUserName, &curNick); err != nil {
-				return 401, err
+				if errors.Is(err, sql.ErrNoRows) {
+					return 401, ErrUnauthorized
+				}
+				return 500, err
 			}
 			if hasPwd != 0 {
 				return 409, ErrPasswordAlreadySet
 			}
-			if allowPwd == 0 {
+			if owner != "admin" && allowPwd == 0 {
 				return 403, ErrPasswordNotAllowed
 			}
 			targetUser := username
@@ -949,7 +1139,11 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 		s.dbRW.RLock()
 		var salt string
 		var verifier []byte
-		err := s.db.QueryRow(`SELECT salt,verifier FROM accounts WHERE owner=?`, owner).Scan(&salt, &verifier)
+		var allowPwd int
+		err := s.db.QueryRow(`SELECT a.salt, a.verifier, COALESCE(up.allow_password, 1)
+FROM accounts a
+LEFT JOIN user_policies up ON up.owner=a.owner
+WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 		s.dbRW.RUnlock()
 		if errors.Is(err, sql.ErrNoRows) {
 			writeAccountError(w, 403, ErrAccountDenied)
@@ -957,6 +1151,10 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 		}
 		if err != nil {
 			w.WriteHeader(500)
+			return
+		}
+		if owner != "admin" && allowPwd == 0 {
+			writeAccountError(w, 403, ErrPasswordNotAllowed)
 			return
 		}
 		test, err := passwordVerifier(req.CurrentPassword, salt)
@@ -984,6 +1182,15 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 		var commitErr error
 		func() {
 			defer tx.Rollback()
+			var allowNow int
+			if e := tx.QueryRow(`SELECT COALESCE((SELECT allow_password FROM user_policies WHERE owner=?), 1)`, owner).Scan(&allowNow); e != nil {
+				commitErr = e
+				return
+			}
+			if owner != "admin" && allowNow == 0 {
+				commitErr = ErrPasswordNotAllowed
+				return
+			}
 			res, e := tx.Exec(`UPDATE accounts SET salt=?, verifier=? WHERE owner=? AND verifier=?`, newSalt, newVerifier, owner, verifier)
 			if e != nil {
 				commitErr = e
@@ -997,7 +1204,7 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 		}()
 		s.dbRW.RUnlock()
 		if commitErr != nil {
-			if errors.Is(commitErr, ErrAccountDenied) {
+			if errors.Is(commitErr, ErrAccountDenied) || errors.Is(commitErr, ErrPasswordNotAllowed) {
 				writeAccountError(w, 403, commitErr)
 			} else {
 				w.WriteHeader(500)
@@ -1052,8 +1259,7 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 
 	case "approvals":
 		s.dbRW.RLock()
-		now := time.Now().Unix()
-		_, _ = s.db.Exec(`UPDATE approval_requests SET status='expired' WHERE status='pending' AND expires_at<=?`, now)
+		_ = s.cleanupExpiredApprovalsLocked(owner)
 		list, err := queryApprovals(s.db, owner, ApprovalDevice, ApprovalStatusPending)
 		s.dbRW.RUnlock()
 		if err != nil {
@@ -1075,7 +1281,10 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 			w.WriteHeader(500)
 			return
 		}
-		resErr := s.resolveApprovalTx(tx, req.ApprovalID, owner, ApprovalDevice, approve, "device:"+hash[:12])
+		resErr := func() error {
+			defer tx.Rollback()
+			return s.resolveApprovalTx(tx, req.ApprovalID, owner, ApprovalDevice, approve, "device:"+hash[:12])
+		}()
 		s.dbRW.RUnlock()
 		if resErr != nil {
 			var limitErr *DeviceLimitError
@@ -1103,10 +1312,17 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 			w.WriteHeader(500)
 			return
 		}
-		ar, qErr := s.createQuotaRequestTx(tx, owner, req.RequestedLimit, req.Reason)
+		ar, qErr := func() (ApprovalRequest, error) {
+			defer tx.Rollback()
+			return s.createQuotaRequestTx(tx, owner, req.RequestedLimit, req.Reason)
+		}()
 		s.dbRW.RUnlock()
 		if qErr != nil {
-			writeAccountError(w, 400, qErr)
+			if errors.Is(qErr, ErrUnauthorized) {
+				w.WriteHeader(401)
+			} else {
+				writeAccountError(w, 400, qErr)
+			}
 			return
 		}
 		_ = json.NewEncoder(w).Encode(ar)
@@ -1120,7 +1336,7 @@ func (s *Server) loadAccountInfo(owner, currentHash string) (AccountInfo, error)
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	now := time.Now().Unix()
-	_, _ = s.db.Exec(`UPDATE approval_requests SET status='expired' WHERE owner=? AND status='pending' AND expires_at<=?`, owner, now)
+	_ = s.cleanupExpiredApprovalsLocked(owner)
 	var info AccountInfo
 	var allowSelfRem, allowPwd, hasPwd int
 	var uname sql.NullString
@@ -1168,68 +1384,85 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		}
 		pollHash := digest(req.PollToken)
 		now := time.Now().Unix()
-		s.dbRW.RLock()
-		var id, status, scope, issuedHash string
-		var expiresAt int64
-		err := s.db.QueryRow(`SELECT id, status, approver_scope, issued_device_hash, expires_at FROM approval_requests WHERE poll_token_hash=?`, pollHash).
-			Scan(&id, &status, &scope, &issuedHash, &expiresAt)
-		s.dbRW.RUnlock()
-		if errors.Is(err, sql.ErrNoRows) {
-			_ = json.NewEncoder(w).Encode(ApprovalPollResult{Status: ApprovalStatusExpired})
-			return
-		}
-		if err != nil {
+		res, statusErr := func() (ApprovalPollResult, error) {
+			s.dbRW.RLock()
+			defer s.dbRW.RUnlock()
+			tx, err := s.db.Begin()
+			if err != nil {
+				return ApprovalPollResult{}, err
+			}
+			defer tx.Rollback()
+			var id, status, scope, issuedHash string
+			var expiresAt, resolvedAt int64
+			err = tx.QueryRow(`SELECT id, status, approver_scope, issued_device_hash, expires_at, resolved_at FROM approval_requests WHERE poll_token_hash=?`, pollHash).
+				Scan(&id, &status, &scope, &issuedHash, &expiresAt, &resolvedAt)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ApprovalPollResult{Status: ApprovalStatusExpired}, nil
+			}
+			if err != nil {
+				return ApprovalPollResult{}, err
+			}
+			if status == ApprovalStatusPending {
+				if expiresAt <= now {
+					if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE id=? AND status='pending'`, id); err != nil {
+						return ApprovalPollResult{}, err
+					}
+					if err := tx.Commit(); err != nil {
+						return ApprovalPollResult{}, err
+					}
+					return ApprovalPollResult{Status: ApprovalStatusExpired}, nil
+				}
+				return ApprovalPollResult{Status: ApprovalStatusPending, ApprovalMode: scope, Expires: expiresAt}, nil
+			}
+			if status == ApprovalStatusApproved {
+				a := &s.accounts
+				a.invitations.Lock()
+				grant, found := a.approvedTokens[id]
+				expired := !found || grant.Expires <= now || (resolvedAt > 0 && resolvedAt+approvedTokenTTLSec <= now)
+				if expired && found {
+					delete(a.approvedTokens, id)
+				}
+				a.invitations.Unlock()
+				if expired {
+					if issuedHash != "" {
+						if _, err := tx.Exec(`DELETE FROM devices WHERE token_hash=?`, issuedHash); err != nil {
+							return ApprovalPollResult{}, err
+						}
+					}
+					if _, err := tx.Exec(`UPDATE approval_requests SET status='expired' WHERE id=? AND status='approved'`, id); err != nil {
+						return ApprovalPollResult{}, err
+					}
+					if err := tx.Commit(); err != nil {
+						return ApprovalPollResult{}, err
+					}
+					return ApprovalPollResult{Status: ApprovalStatusExpired}, nil
+				}
+				if _, err := tx.Exec(`UPDATE approval_requests SET status='claimed' WHERE id=? AND status='approved'`, id); err != nil {
+					return ApprovalPollResult{}, err
+				}
+				if err := tx.Commit(); err != nil {
+					return ApprovalPollResult{}, err
+				}
+				a.invitations.Lock()
+				delete(a.approvedTokens, id)
+				a.invitations.Unlock()
+				return ApprovalPollResult{
+					Status:  ApprovalStatusApproved,
+					Token:   grant.Token,
+					Library: grant.Library,
+				}, nil
+			}
+			return ApprovalPollResult{Status: status}, nil
+		}()
+		if statusErr != nil {
 			w.WriteHeader(500)
 			return
 		}
-		if status == ApprovalStatusPending {
-			if expiresAt <= now {
-				s.dbRW.RLock()
-				_, _ = s.db.Exec(`UPDATE approval_requests SET status='expired' WHERE id=? AND status='pending'`, id)
-				s.dbRW.RUnlock()
-				_ = json.NewEncoder(w).Encode(ApprovalPollResult{Status: ApprovalStatusExpired})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(ApprovalPollResult{Status: ApprovalStatusPending, ApprovalMode: scope, Expires: expiresAt})
-			return
-		}
-		if status == ApprovalStatusApproved {
-			a := &s.accounts
-			a.invitations.Lock()
-			grant, found := a.approvedTokens[id]
-			if found {
-				delete(a.approvedTokens, id)
-			}
-			a.invitations.Unlock()
-			if !found || grant.Expires <= now {
-				// Server restarted before token was claimed; clean up unclaimed device to avoid leaking quota.
-				s.dbRW.RLock()
-				tx, txErr := s.db.Begin()
-				if txErr == nil {
-					if issuedHash != "" {
-						_, _ = tx.Exec(`DELETE FROM devices WHERE token_hash=?`, issuedHash)
-					}
-					_, _ = tx.Exec(`UPDATE approval_requests SET status='expired' WHERE id=?`, id)
-					_ = tx.Commit()
-				}
-				s.dbRW.RUnlock()
-				_ = json.NewEncoder(w).Encode(ApprovalPollResult{Status: ApprovalStatusExpired})
-				return
-			}
-			s.dbRW.RLock()
-			_, _ = s.db.Exec(`UPDATE approval_requests SET status='claimed' WHERE id=?`, id)
-			s.dbRW.RUnlock()
-			_ = json.NewEncoder(w).Encode(ApprovalPollResult{
-				Status:  ApprovalStatusApproved,
-				Token:   grant.Token,
-				Library: grant.Library,
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(ApprovalPollResult{Status: status})
+		_ = json.NewEncoder(w).Encode(res)
 
 	case "reset-password":
-		if !validPassword(req.NewPassword) || strings.TrimSpace(req.ResetCode) == "" || len(req.ResetCode) > 128 {
+		username := strings.TrimSpace(req.Username)
+		if !validPassword(req.NewPassword) || strings.TrimSpace(req.ResetCode) == "" || len(req.ResetCode) > 128 || (username != "" && !validNickname(username)) {
 			w.WriteHeader(400)
 			return
 		}
@@ -1261,7 +1494,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 
 		a := &s.accounts
 		a.invitations.Lock()
-		var matchedOwner string
+		var matchedOwner, matchedTokenHash string
 		for ownerID, rec := range a.resets {
 			if rec.Expires <= now {
 				delete(a.resets, ownerID)
@@ -1270,6 +1503,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			if subtle.ConstantTimeCompare([]byte(rec.CodeHash), []byte(codeDigest)) == 1 ||
 				(validID(rawCode) && subtle.ConstantTimeCompare([]byte(rec.TokenHash), []byte(tokenDigest)) == 1) {
 				matchedOwner = ownerID
+				matchedTokenHash = rec.TokenHash
 				break
 			}
 		}
@@ -1288,11 +1522,6 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
-		username := strings.TrimSpace(req.Username)
-		if username != "" && !validNickname(username) {
-			w.WriteHeader(400)
-			return
-		}
 		s.dbRW.RLock()
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -1302,14 +1531,31 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		}
 		status, txErr := func() (int, error) {
 			defer tx.Rollback()
+			a.invitations.Lock()
+			curReset, stillValid := a.resets[matchedOwner]
+			a.invitations.Unlock()
+			if !stillValid || curReset.TokenHash != matchedTokenHash || curReset.Expires <= time.Now().Unix() {
+				return 403, ErrResetInvalid
+			}
 			var dbName string
 			var curUsername sql.NullString
-			if err := tx.QueryRow(`SELECT u.name, up.username FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disabled=0`, matchedOwner).Scan(&dbName, &curUsername); err != nil {
-				return 403, ErrResetInvalid
+			var allowPwd int
+			if err := tx.QueryRow(`SELECT u.name, up.username, COALESCE(up.allow_password, 1) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disabled=0`, matchedOwner).Scan(&dbName, &curUsername, &allowPwd); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return 403, ErrResetInvalid
+				}
+				return 500, err
+			}
+			if matchedOwner != "admin" && allowPwd == 0 {
+				return 403, ErrPasswordNotAllowed
 			}
 			// If caller specified username, ensure it doesn't collide or mismatches an existing username.
 			targetUser := curUsername.String
-			if targetUser == "" {
+			if targetUser != "" {
+				if username != "" && !strings.EqualFold(username, targetUser) {
+					return 403, ErrResetInvalid
+				}
+			} else {
 				if username != "" {
 					var conflict int
 					if err := tx.QueryRow(`SELECT COUNT(*) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id!=? AND (u.name=? OR up.username=?)`, matchedOwner, username, username).Scan(&conflict); err != nil {
@@ -1335,16 +1581,28 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			if err := tx.Commit(); err != nil {
 				return 500, err
 			}
+			a.invitations.Lock()
+			if cur, ok := a.resets[matchedOwner]; ok && cur.TokenHash == matchedTokenHash {
+				delete(a.resets, matchedOwner)
+			}
+			a.invitations.Unlock()
 			return 200, nil
 		}()
 		s.dbRW.RUnlock()
 		if status != 200 {
-			writeAccountError(w, status, txErr)
+			if status == 403 && errors.Is(txErr, ErrResetInvalid) {
+				failNow := time.Now().Unix()
+				s.dbRW.RLock()
+				_, _ = s.db.Exec("INSERT INTO login_limits VALUES(?,?,1),('all',?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1", resetBucket, failNow+300, failNow+60)
+				s.dbRW.RUnlock()
+			}
+			if status == 500 {
+				w.WriteHeader(500)
+			} else {
+				writeAccountError(w, status, txErr)
+			}
 			return
 		}
-		a.invitations.Lock()
-		delete(a.resets, matchedOwner)
-		a.invitations.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 	case "request-quota":
@@ -1376,10 +1634,29 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
-		ar, qErr := s.createQuotaRequestTx(tx, owner, req.RequestedLimit, req.Reason)
+		ar, qErr := func() (ApprovalRequest, error) {
+			defer tx.Rollback()
+			if owner != "admin" {
+				var allowPwd int
+				if err := tx.QueryRow(`SELECT COALESCE((SELECT allow_password FROM user_policies WHERE owner=?), 1)`, owner).Scan(&allowPwd); err != nil {
+					return ApprovalRequest{}, err
+				}
+				if allowPwd == 0 {
+					return ApprovalRequest{}, ErrPasswordNotAllowed
+				}
+			}
+			return s.createQuotaRequestTx(tx, owner, req.RequestedLimit, req.Reason)
+		}()
 		s.dbRW.RUnlock()
 		if qErr != nil {
-			writeAccountError(w, 400, qErr)
+			switch {
+			case errors.Is(qErr, ErrPasswordNotAllowed):
+				writeAccountError(w, 403, qErr)
+			case errors.Is(qErr, ErrUnauthorized):
+				writeAccountError(w, 403, ErrAccountDenied)
+			default:
+				writeAccountError(w, 400, qErr)
+			}
 			return
 		}
 		_ = json.NewEncoder(w).Encode(ar)

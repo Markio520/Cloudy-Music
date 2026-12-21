@@ -181,11 +181,11 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminServer) renderLogin(w http.ResponseWriter, msg string) {
-	fmt.Fprintf(w, `%s<main class="login-wrap"><section class="login glass-dialog"><div class="login-head"><div class="login-icon">%s</div><h1>登录私人云</h1><p class="login-sub">Cloudy Server · 私人云管理后台</p><span class="sec-pill">零脚本 · 仅限本地或 TLS 访问</span></div><form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button class="primary full">登录</button></form>`, adminHeader, adminBrandIcon(56, "lg"))
+	fmt.Fprintf(w, `%s<main class="login-wrap"><section class="login glass-dialog"><div class="login-head"><div class="login-icon">%s</div><h1>登录私人云</h1><p class="login-sub">Cloudy Server · 私人云管理后台</p><span class="sec-pill">零脚本 · 仅限本地或 TLS 访问</span></div>`, adminHeader, adminBrandIcon(56, "lg"))
 	if msg != "" {
 		fmt.Fprintf(w, `<p role="alert">%s</p>`, html.EscapeString(msg))
 	}
-	fmt.Fprint(w, `<p class="login-foot">口令连续错误 5 次将自动锁定 60 秒</p></section></main></body></html>`)
+	fmt.Fprint(w, `<form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button class="primary full">登录</button></form><p class="login-foot">口令连续错误 5 次将自动锁定 60 秒</p></section></main></body></html>`)
 }
 
 func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
@@ -371,16 +371,88 @@ func adminButton(w io.Writer, csrf, action, name, value, label, ret string) {
 	case "disable", "revoke", "packages/delete":
 		csrf += `<input type="hidden" name="action" value="` + action + `">`
 		action, class = "review", "danger"
-	case "backup", "approval/approve":
+	case "backup":
 		class = "primary"
+	case "approval/approve":
+		class = "ok"
 	case "approval/reject":
 		class = "danger"
+	case "invite":
+		class = "btn-accent"
 	}
 	csrf += adminReturnHidden(ret)
 	if name != "" {
 		csrf += `<input type="hidden" name="` + html.EscapeString(name) + `" value="` + html.EscapeString(value) + `">`
 	}
 	fmt.Fprintf(w, `<form method="post" action="/admin/%s">%s<button class="%s">%s</button></form>`, action, csrf, class, label)
+}
+
+func formatUptimeCN(sec int64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	if sec < 60 {
+		return fmt.Sprintf("%d 秒", sec)
+	}
+	if sec < 3600 {
+		m, s := sec/60, sec%60
+		if s == 0 {
+			return fmt.Sprintf("%d 分钟", m)
+		}
+		return fmt.Sprintf("%d 分 %d 秒", m, s)
+	}
+	if sec < 86400 {
+		h, m := sec/3600, (sec%3600)/60
+		if m == 0 {
+			return fmt.Sprintf("%d 小时", h)
+		}
+		return fmt.Sprintf("%d 小时 %d 分", h, m)
+	}
+	d := sec / 86400
+	h := (sec % 86400) / 3600
+	m := (sec % 3600) / 60
+	switch {
+	case h == 0 && m == 0:
+		return fmt.Sprintf("%d 天", d)
+	case m == 0:
+		return fmt.Sprintf("%d 天 %d 小时", d, h)
+	case h == 0:
+		return fmt.Sprintf("%d 天 %d 分", d, m)
+	default:
+		return fmt.Sprintf("%d 天 %d 小时 %d 分", d, h, m)
+	}
+}
+
+func splitAdminResources(raw string) (cpuVal, diskVal string) {
+	cpuPart, diskPart, ok := strings.Cut(raw, " · ")
+	if !ok {
+		cpuPart = strings.TrimSpace(raw)
+		if cpuPart == "" {
+			return "不可用", "不可用"
+		}
+		return cpuPart, "不可用"
+	}
+	cpuPart = strings.TrimSpace(cpuPart)
+	diskPart = strings.TrimSpace(diskPart)
+	if v, found := strings.CutPrefix(cpuPart, "累计 CPU "); found {
+		cpuVal = strings.TrimSpace(v)
+	} else if cpuPart == "" || cpuPart == "CPU 不可用" {
+		cpuVal = "不可用"
+	} else {
+		cpuVal = cpuPart
+	}
+	if v, found := strings.CutPrefix(diskPart, "可用磁盘 "); found {
+		diskVal = strings.TrimSpace(v)
+	} else if diskPart == "" || diskPart == "磁盘空间不可用" {
+		diskVal = "不可用"
+	} else {
+		diskVal = diskPart
+	}
+	return cpuVal, diskVal
+}
+
+func renderAdminFlash(w io.Writer, msg string) {
+	fmt.Fprintf(w, `<div class="flash-wrap"><input class="flash-toggle" type="checkbox" id="flash-dismiss" aria-label="关闭提示"><p class="flash" role="status"><span class="flash-msg">%s</span><label class="flash-close" for="flash-dismiss" title="关闭提示" aria-label="关闭提示">×</label></p></div>`, html.EscapeString(msg))
 }
 
 func parseFormBool(v string) bool {
@@ -556,14 +628,13 @@ ORDER BY d.rowid`, args...)
 
 func renderUserSyncSummary(w io.Writer, library, order, extra int64, profile bool) {
 	if library == 0 && order == 0 && extra == 0 && !profile {
-		fmt.Fprint(w, `<p class="muted-line">尚无同步记录</p>`)
 		return
 	}
 	saved := "尚未保存"
 	if profile {
 		saved = "已保存"
 	}
-	fmt.Fprintf(w, `<details class="sub-detail"><summary>同步概况 · 收藏与歌单修订 %d</summary><ul><li>歌单排序修订 %d</li><li>附加状态修订 %d</li><li>个人配置%s</li></ul><p>各项修订号分别计数，仅代表服务器已收到的记录。请在播放器上确认设备是否已同步。</p></details>`, library, order, extra, saved)
+	fmt.Fprintf(w, `<details class="sub-detail"><summary><span class="sum-title">同步概况</span><span class="sum-meta">收藏与歌单修订 %d</span></summary><ul><li>歌单排序修订 %d</li><li>附加状态修订 %d</li><li>个人配置%s</li></ul><p>各项修订号分别计数，仅代表服务器已收到的记录。请在播放器上确认设备是否已同步。</p></details>`, library, order, extra, saved)
 }
 
 func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page int, returnTo string) {
@@ -584,7 +655,7 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 			fmt.Fprint(w, `<span class="badge badge-disabled">已禁用</span>`)
 		}
 		quotaCls := "badge"
-		if u.DeviceLimit > 0 && u.DeviceCount >= u.DeviceLimit {
+		if u.DeviceLimit > 0 && u.DeviceCount > u.DeviceLimit {
 			quotaCls = "badge badge-warn"
 		}
 		if u.DeviceLimit <= 0 {
@@ -598,8 +669,10 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 				uname = u.Name
 			}
 			fmt.Fprintf(w, `<span class="badge"><bdi>%s</bdi></span>`, html.EscapeString(uname))
+		} else if !u.AllowPassword {
+			fmt.Fprint(w, `<span class="badge">仅设备配对</span>`)
 		} else {
-			fmt.Fprint(w, `<span class="badge badge-warn">未设登录密码</span>`)
+			fmt.Fprint(w, `<span class="badge badge-subtle">未设登录密码</span>`)
 		}
 		fmt.Fprint(w, `</div><div class="user-actions">`)
 		if u.Disabled {
@@ -626,12 +699,12 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 		if u.AllowPassword {
 			allowPwdChecked = " checked"
 		}
-		fmt.Fprintf(w, `<details class="sub-detail"><summary>设备上限与审批策略 · %s · %s</summary><form method="post" action="/admin/user-policy" class="policy-form">%s%s<input type="hidden" name="id" value="%s"><div class="setting-list"><div class="setting-row"><label><span>设备上限（0 为不限）</span><input type="number" name="device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>新设备审批方式</span>`,
+		fmt.Fprintf(w, `<details class="sub-detail"><summary><span class="sum-title">设备上限与审批策略</span><span class="sum-meta">%s · %s</span></summary><form method="post" action="/admin/user-policy" class="policy-form">%s%s<input type="hidden" name="id" value="%s"><div class="setting-list"><div class="setting-row"><label><span>设备上限（0 为不限）</span><input type="number" inputmode="numeric" name="device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>新设备审批方式</span>`,
 			html.EscapeString(deviceLimitLabel(u.DeviceLimit)),
 			html.EscapeString(approvalModeLabel(u.ApprovalMode)),
 			csrf, adminReturnHidden(returnTo), html.EscapeString(u.ID), u.DeviceLimit)
 		renderApprovalSelect(w, "approval_mode", u.ApprovalMode)
-		fmt.Fprintf(w, `</label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="allow_self_remove" value="1"%s><span>允许自行移除旧设备</span></label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="allow_password" value="1"%s><span>允许设置或补设登录密码</span></label></div></div><div class="actions"><button class="primary">保存策略</button></div></form></details>`,
+		fmt.Fprintf(w, `</label></div><div class="setting-row"><label class="check-row"><span>允许自行移除旧设备</span><input type="checkbox" role="switch" name="allow_self_remove" value="1"%s></label></div><div class="setting-row"><label class="check-row"><span>允许设置或补设登录密码</span><input type="checkbox" role="switch" name="allow_password" value="1"%s></label></div></div><div class="actions"><button class="primary">保存策略</button></div></form></details>`,
 			selfRemChecked, allowPwdChecked)
 
 		// Drawer 2: 容量与备份
@@ -649,32 +722,33 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 			} else if pct > 100 {
 				pct = 100
 			}
-			fmt.Fprintf(w, `<div class="quota-track"><div class="quota-fill%s" style="width:%.1f%%"></div></div>`, cls, pct)
+			fmt.Fprintf(w, `<div class="quota-track" role="progressbar" aria-label="存储空间使用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="%.0f"><div class="quota-fill%s" style="width:%.1f%%"></div></div>`, pct, cls, pct)
 		}
 		if u.Quota > 0 && u.Used >= u.Quota {
 			fmt.Fprint(w, `<p role="alert">已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</p>`)
 		}
 		limit := quotaMB(u.Quota)
-		fmt.Fprintf(w, `<details class="sub-detail"><summary>容量与备份 · 已用 %.2f MB</summary><p>当前上限 %s MB，0 表示不限。</p>
- <div class="actions"><form method="post" action="/admin/quota">%s%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="0.000001" required name="mb" value="%s"></label><button class="primary">应用上限</button></form>`, float64(u.Used)/1e6, limit, csrf, adminReturnHidden(returnTo), html.EscapeString(u.ID), limit)
+		fmt.Fprintf(w, `<details class="sub-detail"><summary><span class="sum-title">容量与备份</span><span class="sum-meta">已用 %.2f MB</span></summary><p>当前上限 %s MB，0 表示不限。</p>
+ <div class="actions"><form method="post" action="/admin/quota">%s%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" inputmode="decimal" min="0" step="any" required name="mb" value="%s"></label><button class="primary">应用上限</button></form>`, float64(u.Used)/1e6, limit, csrf, adminReturnHidden(returnTo), html.EscapeString(u.ID), limit)
 		adminButton(w, csrf, "space", "id", u.ID, "备份个人空间", returnTo)
 		fmt.Fprint(w, "</div></details>")
 
 		// Drawer 3: 已授权设备
-		if len(u.Devices) == 0 {
-			fmt.Fprint(w, `<p class="muted-line">尚未添加设备</p>`)
-		} else {
-			summaryTitle := fmt.Sprintf("已授权设备 %d 台", len(u.Devices))
-			if u.Disabled {
-				summaryTitle = fmt.Sprintf("已绑定设备 %d 台 · 访问已暂停", len(u.Devices))
-			} else if u.OnlineCount > 0 {
-				summaryTitle = fmt.Sprintf("已授权设备 %d 台（%d 台在线）", len(u.Devices), u.OnlineCount)
+		if len(u.Devices) > 0 {
+			var sumHTML string
+			switch {
+			case u.Disabled:
+				sumHTML = fmt.Sprintf(`<span class="sum-title">已绑定设备 %d 台</span><span class="sum-meta sum-warn">访问已暂停</span>`, len(u.Devices))
+			case u.OnlineCount > 0:
+				sumHTML = fmt.Sprintf(`<span class="sum-title">已授权设备 %d 台</span><span class="sum-meta sum-ok">%d 台在线</span>`, len(u.Devices), u.OnlineCount)
+			default:
+				sumHTML = fmt.Sprintf(`<span class="sum-title">已授权设备 %d 台</span>`, len(u.Devices))
 			}
-			fmt.Fprintf(w, `<details class="sub-detail"><summary>%s</summary><div class="device-list">`, summaryTitle)
+			fmt.Fprintf(w, `<details class="sub-detail"><summary>%s</summary><div class="device-list">`, sumHTML)
 			for _, dev := range u.Devices {
 				label := dev.Name
 				if label == "" {
-					label = "设备"
+					label = "未命名设备"
 				}
 				fmt.Fprintf(w, `<div class="device-item"><div class="device-meta"><strong><bdi>%s</bdi></strong>`, html.EscapeString(label))
 				if dev.Platform != "" {
@@ -693,7 +767,21 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 		}
 
 		// Drawer 4: 同步概况
-		renderUserSyncSummary(w, u.LibraryRev, u.OrderRev, u.ExtraRev, u.HasProfile)
+		hasSync := u.LibraryRev != 0 || u.OrderRev != 0 || u.ExtraRev != 0 || u.HasProfile
+		if hasSync {
+			renderUserSyncSummary(w, u.LibraryRev, u.OrderRev, u.ExtraRev, u.HasProfile)
+		}
+
+		if len(u.Devices) == 0 || !hasSync {
+			fmt.Fprint(w, `<div class="user-meta-foot">`)
+			if len(u.Devices) == 0 {
+				fmt.Fprint(w, `<span class="meta-pill">尚未添加设备</span>`)
+			}
+			if !hasSync {
+				fmt.Fprint(w, `<span class="meta-pill">尚无同步记录</span>`)
+			}
+			fmt.Fprint(w, `</div>`)
+		}
 		fmt.Fprint(w, "</article>")
 	}
 	if pages > 1 {
@@ -708,6 +796,17 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 	}
 }
 
+func approvalScopeLabel(scope string) string {
+	switch scope {
+	case ApprovalAdmin:
+		return "管理员审批"
+	case ApprovalDevice:
+		return "已授权设备确认"
+	default:
+		return approvalModeLabel(scope)
+	}
+}
+
 func renderApprovalsSection(w io.Writer, csrf string, approvals []ApprovalRequest, loadErr error) {
 	fmt.Fprint(w, `<section id="approvals" class="glass-card panel"><div class="panel-head"><h2>审批请求</h2>`)
 	if loadErr == nil && len(approvals) > 0 {
@@ -719,9 +818,10 @@ func renderApprovalsSection(w io.Writer, csrf string, approvals []ApprovalReques
 		return
 	}
 	if len(approvals) == 0 {
-		fmt.Fprint(w, `<p class="muted-line">暂无待处理审批请求</p></section>`)
+		fmt.Fprint(w, `<div class="empty-state"><p>暂无待处理审批请求</p><small>当成员申请授权新设备或提高设备上限时，请求会显示在这里。</small></div></section>`)
 		return
 	}
+	now := time.Now()
 	for _, ap := range approvals {
 		member := ap.Nickname
 		if member == "" {
@@ -746,10 +846,32 @@ func renderApprovalsSection(w io.Writer, csrf string, approvals []ApprovalReques
 		default:
 			desc = html.EscapeString(ap.Kind)
 		}
-		fmt.Fprintf(w, `<article class="approval-item"><div class="approval-info"><div class="approval-title"><bdi>%s</bdi> · %s</div><p class="muted-line">当前已授权 %d / %s`,
-			html.EscapeString(member), desc, ap.CurrentDevices, html.EscapeString(deviceLimitLabel(ap.DeviceLimit)))
+		scopeCls := "badge"
+		if ap.ApproverScope == ApprovalAdmin {
+			scopeCls = "badge badge-admin"
+		}
+		fmt.Fprintf(w, `<article class="approval-item"><div class="approval-info"><div class="approval-title"><span><bdi>%s</bdi> · %s</span>`,
+			html.EscapeString(member), desc)
+		if ap.ApproverScope != "" {
+			fmt.Fprintf(w, `<span class="%s">%s</span>`, scopeCls, html.EscapeString(approvalScopeLabel(ap.ApproverScope)))
+		}
+		fmt.Fprintf(w, `</div><p class="muted-line">当前已授权 %d / %s`,
+			ap.CurrentDevices, html.EscapeString(deviceLimitLabel(ap.DeviceLimit)))
 		if ap.CreatedAt > 0 {
 			fmt.Fprintf(w, ` · %s`, time.Unix(ap.CreatedAt, 0).Format("01-02 15:04"))
+		}
+		if ap.ExpiresAt > 0 {
+			exp := time.Unix(ap.ExpiresAt, 0)
+			switch rem := exp.Sub(now); {
+			case rem <= 0:
+				fmt.Fprint(w, ` · 已过期`)
+			case rem <= 2*time.Minute:
+				fmt.Fprintf(w, ` · 即将过期（%s）`, exp.Format("15:04"))
+			case rem < time.Hour:
+				fmt.Fprintf(w, ` · 有效至 %s`, exp.Format("15:04"))
+			default:
+				fmt.Fprintf(w, ` · 有效至 %s`, exp.Format("01-02 15:04"))
+			}
 		}
 		fmt.Fprint(w, `</p>`)
 		if ap.Reason != "" {
@@ -777,10 +899,10 @@ func renderDefaultsSection(w io.Writer, csrf string, defaults ServerDefaults, lo
 	if defaults.DefaultAllowPassword {
 		allowPwdChecked = " checked"
 	}
-	fmt.Fprintf(w, `<form method="post" action="/admin/defaults" class="policy-form">%s%s<div class="setting-list"><div class="setting-row"><span class="setting-label">公开注册</span><span class="setting-val">已关闭（仅管理员邀请）</span></div><div class="setting-row"><label><span>新成员默认设备上限（0 为不限）</span><input type="number" name="default_device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>默认新设备审批方式</span>`,
+	fmt.Fprintf(w, `<form method="post" action="/admin/defaults" class="policy-form">%s%s<div class="setting-list"><div class="setting-row"><span class="setting-label">公开注册</span><span class="setting-val">已关闭（仅管理员邀请）</span></div><div class="setting-row"><label><span>新成员默认设备上限（0 为不限）</span><input type="number" inputmode="numeric" name="default_device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>默认新设备审批方式</span>`,
 		csrf, adminReturnHidden("/admin#defaults"), defaults.DefaultDeviceLimit)
 	renderApprovalSelect(w, "default_approval_mode", defaults.DefaultApprovalMode)
-	fmt.Fprintf(w, `</label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="default_allow_self_remove" value="1"%s><span>允许成员自行移除旧设备</span></label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="default_allow_password" value="1"%s><span>允许成员设置或补设登录密码</span></label></div></div><div class="actions"><button class="primary">保存默认策略</button></div></form><p class="muted-line">修改全局默认策略仅影响后续新成员，已有成员保留各自独立配置。</p></section>`,
+	fmt.Fprintf(w, `</label></div><div class="setting-row"><label class="check-row"><span>允许成员自行移除旧设备</span><input type="checkbox" role="switch" name="default_allow_self_remove" value="1"%s></label></div><div class="setting-row"><label class="check-row"><span>允许成员设置或补设登录密码</span><input type="checkbox" role="switch" name="default_allow_password" value="1"%s></label></div></div><div class="actions"><button class="primary">保存默认策略</button></div></form><p class="muted-line">修改全局默认策略仅影响后续新成员，已有成员保留各自独立配置。</p></section>`,
 		selfRemChecked, allowPwdChecked)
 }
 
@@ -802,9 +924,9 @@ func (a *adminServer) userHistory(w http.ResponseWriter, r *http.Request, sess a
 	}
 	csrf := adminCSRF(sess)
 	ret := fmt.Sprintf("%s%d", adminUsersPrefix, page)
-	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><h1>用户与设备</h1><span>Cloudy Server</span></div></div><a class="btn-link" href="/admin#users">返回管理页</a></header>`, adminHeader, adminBrandIcon(32, "pg"))
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><h1>用户与设备</h1><span>Cloudy Server</span></div></div><div class="topbar-actions"><a class="btn-link" href="/admin#users">返回管理页</a></div></header>`, adminHeader, adminBrandIcon(32, "pg"))
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
-		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
+		renderAdminFlash(w, *notice.(*string))
 	}
 	fmt.Fprint(w, `<section class="glass-card panel">`)
 	renderUsersList(w, csrf, users, total, page, ret)
@@ -817,18 +939,30 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 	approvals, approvalsErr := a.srv.ListApprovals(ApprovalStatusPending)
 	defaults, defaultsErr := a.srv.ServerDefaults()
 	approvalNav := "审批"
+	approvalNavCls := ""
 	if approvalsErr == nil && len(approvals) > 0 {
 		approvalNav = fmt.Sprintf("审批 (%d)", len(approvals))
+		approvalNavCls = ` class="nav-pending"`
 	}
-	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#approvals">%s</a><a href="#defaults">默认策略</a><a href="#packages">音源</a><a href="#backups">备份</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`,
-		adminHeader, adminBrandIcon(32, "tb"), approvalNav)
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#approvals"%s>%s</a><a href="#defaults">默认策略</a><a href="#packages">音源</a><a href="#backups">备份</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`,
+		adminHeader, adminBrandIcon(32, "tb"), approvalNavCls, approvalNav)
 	adminButton(w, csrf, "logout", "", "", "退出", "")
 	fmt.Fprint(w, `</div></header>`)
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
-		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
+		renderAdminFlash(w, *notice.(*string))
 	}
-	fmt.Fprintf(w, `<section id="status" class="hero-card glass-card"><div class="hero-main"><div class="hero-status"><span class="status-dot" aria-hidden="true"></span><h1>私人云管理</h1><span class="ver-pill">Server %s · 协议 %s</span></div><p class="hero-uptime">已持续运行 %s</p></div><div class="metric-chips"><span class="chip">Go 堆 <b>%.2f MB</b></span><span class="chip">资源 <b>%s</b></span><span class="chip">待审批 <b>%d 项</b></span></div></section>`,
-		m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources), len(approvals))
+	cpuVal, diskVal := splitAdminResources(m.Resources)
+	var approvalChip string
+	switch {
+	case approvalsErr != nil:
+		approvalChip = `<div class="chip chip-danger"><small>待审批</small><b>读取失败</b></div>`
+	case len(approvals) > 0:
+		approvalChip = fmt.Sprintf(`<a class="chip chip-warn" href="#approvals"><small>待审批</small><b>%d 项</b></a>`, len(approvals))
+	default:
+		approvalChip = `<div class="chip"><small>待审批</small><b>0 项</b></div>`
+	}
+	fmt.Fprintf(w, `<section id="status" class="hero-card glass-card"><div class="hero-main"><div class="hero-status"><span class="status-dot" aria-hidden="true"></span><h1>私人云管理</h1><span class="ver-pill">Server %s · 协议 %s</span></div><p class="hero-uptime">已持续运行 %s</p></div><div class="metric-chips"><div class="chip"><small>Go 堆</small><b>%.2f MB</b></div><div class="chip"><small>累计 CPU</small><b>%s</b></div><div class="chip"><small>可用磁盘</small><b>%s</b></div>%s</div></section>`,
+		m.Version, m.Protocol, html.EscapeString(formatUptimeCN(m.UptimeSeconds)), float64(m.HeapBytes)/1e6, html.EscapeString(cpuVal), html.EscapeString(diskVal), approvalChip)
 
 	defLimit := 2
 	defAllowPwd := true
@@ -836,15 +970,14 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 		defLimit = defaults.DefaultDeviceLimit
 		defAllowPwd = defaults.DefaultAllowPassword
 	}
-	fmt.Fprintf(w, `<section id="users" class="glass-card panel"><div class="panel-head"><h2>用户与设备</h2><p>新成员默认上限：%s · 仅管理员邀请</p></div><div class="toolbar"><form method="post" action="/admin/users">%s%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button class="primary">创建用户</button></form></div>`,
-		html.EscapeString(deviceLimitLabel(defLimit)), csrf, adminReturnHidden("/admin#users"))
-
 	pwdSel, pairSel := " selected", ""
 	if !defAllowPwd {
 		pwdSel, pairSel = "", " selected"
 	}
-	fmt.Fprintf(w, `<details class="sub-detail"><summary>邀请新成员 · 生成邀请码与二维码</summary><form method="post" action="/admin/invite-member" class="policy-form">%s%s<div class="setting-list"><div class="setting-row"><label><span>预设昵称（可选）</span><input type="text" name="nickname" placeholder="如：小明" maxlength="48"></label></div><div class="setting-row"><label><span>设备上限（0 为不限）</span><input type="number" name="device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>加入方式</span><select name="invite_mode"><option value="password"%s>可设密码</option><option value="pairOnly"%s>仅配对</option></select></label></div></div><div class="actions"><button class="primary">生成成员邀请</button></div></form></details>`,
-		csrf, adminReturnHidden("/admin#users"), defLimit, pwdSel, pairSel)
+	fmt.Fprintf(w, `<section id="users" class="glass-card panel"><div class="panel-head"><h2>用户与设备</h2><p>新成员默认上限：%s · 仅管理员邀请</p></div><div class="invite-card"><div class="invite-card-head"><h3>邀请新成员</h3><p>生成一次性邀请码与二维码，受邀者扫码或输入短码即可加入私人云。</p></div><form method="post" action="/admin/invite-member" class="policy-form">%s%s<div class="invite-grid"><label class="field-box"><span>预设昵称（可选）</span><input type="text" name="nickname" placeholder="如：小明" maxlength="48"></label><label class="field-box"><span>设备上限（0 为不限）</span><input type="number" inputmode="numeric" name="device_limit" min="0" max="1000" value="%d" required></label><label class="field-box"><span>加入方式</span><select name="invite_mode"><option value="password"%s>可设密码</option><option value="pairOnly"%s>仅配对</option></select></label></div><div class="actions"><button class="primary">生成成员邀请</button></div></form></div><details class="sub-detail"><summary><span class="sum-title">直接创建本地用户（高级）</span><span class="sum-meta">仅建账号，稍后手动配对</span></summary><form method="post" action="/admin/users" class="inline-create-form">%s%s<input aria-label="用户名称" placeholder="用户名称" name="name" required pattern=".*\S.*" title="请输入非空用户名称" maxlength="48"><button class="secondary">创建用户</button></form></details>`,
+		html.EscapeString(deviceLimitLabel(defLimit)),
+		csrf, adminReturnHidden("/admin#users"), defLimit, pwdSel, pairSel,
+		csrf, adminReturnHidden("/admin#users"))
 
 	users, total, err := a.loadAdminUsersPage(1)
 	if err != nil {
@@ -855,15 +988,15 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 	fmt.Fprint(w, `</section>`)
 	renderApprovalsSection(w, csrf, approvals, approvalsErr)
 	renderDefaultsSection(w, csrf, defaults, defaultsErr)
-	fmt.Fprintf(w, `<section id="packages" class="glass-card panel"><div class="panel-head"><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p></div><div class="toolbar"><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form></div>`, csrf, adminReturnHidden("/admin#packages"))
+	fmt.Fprintf(w, `<section id="packages" class="glass-card panel"><div class="panel-head"><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p></div><form method="post" action="/admin/packages/upload" enctype="multipart/form-data" class="upload-bar">%s%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form>`, csrf, adminReturnHidden("/admin#packages"))
 	pkgs, err := a.srv.listValidPackageInfos()
 	if err != nil {
 		fmt.Fprint(w, `<p role="alert">无法读取音源包</p>`)
 	} else if len(pkgs) == 0 {
-		fmt.Fprint(w, `<p class="muted-line">暂无共享音源</p>`)
+		fmt.Fprint(w, `<div class="empty-state"><p>暂无共享音源</p><small>上传已签名的 .cloudysource 文件后，所有授权设备均可同步获取。</small></div>`)
 	}
 	for _, p := range pkgs {
-		fmt.Fprintf(w, `<details class="sub-detail pkg-item"><summary>%s</summary><p>版本 %s · %.1f KB · %d 个音源</p>`, html.EscapeString(p.ID), html.EscapeString(p.Version), float64(p.Size)/1024, len(p.Sources))
+		fmt.Fprintf(w, `<details class="sub-detail pkg-item"><summary><span class="sum-title">%s</span><span class="sum-meta">v%s</span></summary><p>版本 %s · %.1f KB · %d 个音源</p>`, html.EscapeString(p.ID), html.EscapeString(p.Version), html.EscapeString(p.Version), float64(p.Size)/1024, len(p.Sources))
 		adminButton(w, csrf, "packages/delete", "id", p.ID, "移除", "/admin#packages")
 		fmt.Fprint(w, "</details>")
 	}

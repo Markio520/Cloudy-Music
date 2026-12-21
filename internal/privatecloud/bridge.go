@@ -4,9 +4,11 @@ package privatecloud
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -16,6 +18,14 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
 )
+
+type bridgeManifestMeta struct {
+	size    int64
+	modTime int64
+	valid   bool
+	preview bridgecomponent.Preview
+	rawB64  string
+}
 
 // BridgeDir is where administrators place signed bridge manifests
 // (*.cloudybridge) and their executables (<sha256>.exe). It is a local
@@ -48,7 +58,8 @@ func verifiedBridgeFile(root *os.Root, p bridgecomponent.Preview) *os.File {
 		return nil
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, p.Size+1))
+	var buf [32 << 10]byte
+	n, err := io.CopyBuffer(h, io.LimitReader(f, p.Size+1), buf[:])
 	if err == nil && n == p.Size && hex.EncodeToString(h.Sum(nil)) == p.SHA256 {
 		if _, err := f.Seek(0, io.SeekStart); err == nil {
 			return f
@@ -71,11 +82,18 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
 	s.dbRW.RUnlock()
 	if err != nil {
-		w.WriteHeader(403)
+		if errors.Is(err, sql.ErrNoRows) {
+			w.WriteHeader(403)
+		} else {
+			w.WriteHeader(500)
+		}
 		return
 	}
+	s.touchDeviceSeen(hash)
 	var query struct{ SHA256 string }
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&query) != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&query) != nil || dec.Decode(new(any)) != io.EOF {
 		w.WriteHeader(400)
 		return
 	}
@@ -100,26 +118,63 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 		return
 	}
 	items := []string{}
+	seen := make(map[string]struct{}, len(entries))
 	// Deduplicate the binary verification only within this request.
 	verified := make(map[string]int64)
 	for _, entry := range entries {
 		if r.Context().Err() != nil {
 			return
 		}
-		if !strings.HasSuffix(entry.Name(), ".cloudybridge") {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".cloudybridge") {
 			continue
 		}
-		f := openBridgeFile(root, entry.Name(), bridgecomponent.MaxManifest)
-		if f == nil {
+		info, err := root.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > bridgecomponent.MaxManifest {
 			continue
 		}
-		raw, err := io.ReadAll(io.LimitReader(f, bridgecomponent.MaxManifest+1))
-		f.Close()
-		if err != nil {
+		seen[name] = struct{}{}
+		sz, mt := info.Size(), info.ModTime().UnixNano()
+		s.bridgeMu.Lock()
+		cached, hit := s.bridgeCache[name]
+		s.bridgeMu.Unlock()
+		var meta bridgeManifestMeta
+		if hit && cached.size == sz && cached.modTime == mt {
+			meta = cached
+		} else {
+			f, err := root.Open(name)
+			if err != nil {
+				delete(seen, name)
+				continue
+			}
+			opened, statErr := f.Stat()
+			if statErr != nil || !os.SameFile(info, opened) {
+				f.Close()
+				delete(seen, name)
+				continue
+			}
+			raw, rErr := io.ReadAll(io.LimitReader(f, bridgecomponent.MaxManifest+1))
+			f.Close()
+			meta = bridgeManifestMeta{size: sz, modTime: mt}
+			if rErr == nil && int64(len(raw)) <= bridgecomponent.MaxManifest {
+				if p, pErr := bridgecomponent.Parse(raw); pErr == nil {
+					meta.valid = true
+					meta.preview = p
+					meta.rawB64 = base64.StdEncoding.EncodeToString(p.Raw())
+				}
+			}
+			s.bridgeMu.Lock()
+			if s.bridgeCache == nil {
+				s.bridgeCache = make(map[string]bridgeManifestMeta)
+			}
+			s.bridgeCache[name] = meta
+			s.bridgeMu.Unlock()
+		}
+		if !meta.valid {
 			continue
 		}
-		p, err := bridgecomponent.Parse(raw)
-		if err != nil || query.SHA256 != "" && p.SHA256 != query.SHA256 {
+		p := meta.preview
+		if query.SHA256 != "" && p.SHA256 != query.SHA256 {
 			continue
 		}
 		if verified[p.SHA256] != p.Size {
@@ -135,7 +190,16 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 			file.Close()
 			verified[p.SHA256] = p.Size
 		}
-		items = append(items, base64.StdEncoding.EncodeToString(p.Raw()))
+		items = append(items, meta.rawB64)
+	}
+	if query.SHA256 == "" {
+		s.bridgeMu.Lock()
+		for k := range s.bridgeCache {
+			if _, ok := seen[k]; !ok {
+				delete(s.bridgeCache, k)
+			}
+		}
+		s.bridgeMu.Unlock()
 	}
 	if query.SHA256 != "" {
 		w.WriteHeader(404)
@@ -145,11 +209,13 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 }
 
 func writeBridgeBinary(w http.ResponseWriter, file *os.File, size int64) {
-	// Never complete a JSON string for a short or failed read.
-	_, _ = w.Write([]byte{'"'})
+	// Never complete a JSON string for a short, overgrown, or failed read.
+	if _, err := w.Write([]byte{'"'}); err != nil {
+		return
+	}
 	enc := base64.NewEncoder(base64.StdEncoding, w)
 	var buf [32 << 10]byte
-	n, err := io.CopyBuffer(enc, io.LimitReader(file, size), buf[:])
+	n, err := io.CopyBuffer(enc, io.LimitReader(file, size+1), buf[:])
 	if err != nil || n != size || enc.Close() != nil {
 		return
 	}

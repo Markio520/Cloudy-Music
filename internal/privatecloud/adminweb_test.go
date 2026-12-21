@@ -648,3 +648,217 @@ func asPendingApproval(err error, target **PendingApprovalError) bool {
 	}
 	return false
 }
+
+func TestAdminFormatUptimeAndResourcesHelpers(t *testing.T) {
+	cases := []struct {
+		sec  int64
+		want string
+	}{
+		{-5, "0 秒"},
+		{0, "0 秒"},
+		{42, "42 秒"},
+		{60, "1 分钟"},
+		{125, "2 分 5 秒"},
+		{3600, "1 小时"},
+		{3720, "1 小时 2 分"},
+		{86400, "1 天"},
+		{86400 + 7200, "1 天 2 小时"},
+		{86400 + 180, "1 天 3 分"},
+		{86400*2 + 3600*3 + 60*4, "2 天 3 小时 4 分"},
+	}
+	for _, tc := range cases {
+		if got := formatUptimeCN(tc.sec); got != tc.want {
+			t.Errorf("formatUptimeCN(%d) = %q, want %q", tc.sec, got, tc.want)
+		}
+	}
+
+	resCases := []struct {
+		raw      string
+		wantCPU  string
+		wantDisk string
+	}{
+		{"累计 CPU 1.25 秒 · 可用磁盘 128.40 GB", "1.25 秒", "128.40 GB"},
+		{"累计 CPU 0.08 秒 · 可用磁盘 12.50 / 100.00 GB", "0.08 秒", "12.50 / 100.00 GB"},
+		{"CPU 不可用 · 磁盘空间不可用", "不可用", "不可用"},
+		{"", "不可用", "不可用"},
+	}
+	for _, tc := range resCases {
+		cpu, disk := splitAdminResources(tc.raw)
+		if cpu != tc.wantCPU || disk != tc.wantDisk {
+			t.Errorf("splitAdminResources(%q) = (%q, %q), want (%q, %q)", tc.raw, cpu, disk, tc.wantCPU, tc.wantDisk)
+		}
+	}
+}
+
+func TestAdminWebLiquidGlassRefinements(t *testing.T) {
+	// 1. Static CSS token & performance safeguards.
+	for _, mustContain := range []string{
+		"width: min(420px, calc(100% - 28px))",
+		"--faint: rgba(60, 60, 67, 0.56)",
+		"--muted: rgba(60, 60, 67, 0.72)",
+		"--ok-text: #157a44",
+		"--warn-text: #9a5600",
+		"--danger-text: #c42b31",
+		"--indigo-text: #26307a",
+		"--indigo-text: #9aa4ff",
+		"--accent-fill: oklch(0.55 0.20 22)",
+		"prefers-reduced-transparency: reduce",
+		"body::before",
+		".status-dot::after",
+		"grid-template-columns: repeat(3, minmax(0, 1fr))",
+		"main.dash-wrap:has(#users:target)",
+		".brand-text h1",
+		"touch-action: manipulation",
+		"input[type=checkbox][role=switch]",
+		"textarea[readonly]",
+	} {
+		if !strings.Contains(adminHeader, mustContain) {
+			t.Errorf("adminweb.html missing expected rule/token %q", mustContain)
+		}
+	}
+	for _, mustNotContain := range []string{
+		"<script",
+		"background-attachment: fixed",
+		"main p > strong",
+		"font-weight: 500",
+		"普通成员",
+	} {
+		if strings.Contains(strings.ToLower(adminHeader), strings.ToLower(mustNotContain)) {
+			t.Errorf("adminweb.html must not contain %q", mustNotContain)
+		}
+	}
+
+	// 2. Login error message renders above the form.
+	w := httptest.NewRecorder()
+	(&adminServer{}).renderLogin(w, "管理员口令错误")
+	loginHTML := w.Body.String()
+	alertIdx := strings.Index(loginHTML, `role="alert"`)
+	formIdx := strings.Index(loginHTML, `<form method="post" action="/admin/login">`)
+	if alertIdx < 0 || formIdx < 0 || alertIdx > formIdx {
+		t.Fatalf("login alert must appear before login form (alertIdx=%d, formIdx=%d)", alertIdx, formIdx)
+	}
+
+	// 3. Full dashboard integration checks for KPIs, switches, semantic buttons, pair-only badge, approvals, and dismissible flash.
+	pass := ID()
+	srv, err := StartWithOptions(Options{
+		Dir:               t.TempDir(),
+		Addr:              "127.0.0.1:0",
+		AdminAddr:         "127.0.0.1:0",
+		AdminPasswordHash: HashAdminPassword(pass),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Create a pair-only member (allow_password=false) and pair an unnamed device.
+	allowPwdFalse := false
+	pairOnlyInv, err := srv.InviteMember(MemberInviteOptions{
+		Nickname:      "客厅音箱成员",
+		AllowPassword: &allowPwdFalse,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairOnlyDev, err := Pair(t.Context(), pairOnlyInv.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Request a quota increase so pending approvals KPI + nav dot + emerald approve button render.
+	if _, err := pairOnlyDev.RequestQuotaIncrease(t.Context(), 4, "新增书房播放器"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an idle user with quota set to verify progressbar + user-meta-foot + subtle unset-password badge.
+	idleUser, err := srv.CreateUser("待启用成员")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetUserQuota(idleUser.ID, 10_000_000); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := "http://" + srv.admin.addr + "/admin"
+	loginRes, err := client.PostForm(base+"/login", url.Values{"password": {pass}})
+	if err != nil || loginRes.StatusCode != 303 || len(loginRes.Cookies()) != 1 {
+		t.Fatalf("login failed: res=%v err=%v", loginRes, err)
+	}
+	loginRes.Body.Close()
+	cookie := loginRes.Cookies()[0]
+	srv.admin.mu.Lock()
+	csrf := srv.admin.sessions[cookie.Value].csrf
+	srv.admin.mu.Unlock()
+
+	// Trigger a flash notice by updating defaults, then load dashboard.
+	defReq, _ := http.NewRequest(http.MethodPost, base+"/defaults", strings.NewReader(url.Values{
+		"csrf":                      {csrf},
+		"default_device_limit":      {"2"},
+		"default_approval_mode":     {ApprovalDevice},
+		"default_allow_self_remove": {"1"},
+		"default_allow_password":    {"1"},
+	}.Encode()))
+	defReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	defReq.AddCookie(cookie)
+	defRes, err := client.Do(defReq)
+	if err != nil || defRes.StatusCode != 303 {
+		t.Fatalf("defaults post failed: res=%v err=%v", defRes, err)
+	}
+	defRes.Body.Close()
+
+	dashReq, _ := http.NewRequest(http.MethodGet, base, nil)
+	dashReq.AddCookie(cookie)
+	dashRes, err := client.Do(dashReq)
+	if err != nil || dashRes.StatusCode != 200 {
+		t.Fatalf("GET /admin failed: res=%v err=%v", dashRes, err)
+	}
+	raw, _ := io.ReadAll(dashRes.Body)
+	dashRes.Body.Close()
+	dash := string(raw)
+
+	for _, want := range []string{
+		`id="flash-dismiss"`,
+		`for="flash-dismiss"`,
+		`class="nav-pending">审批 (1)</a>`,
+		`<div class="chip"><small>Go 堆</small>`,
+		`<div class="chip"><small>累计 CPU</small>`,
+		`<div class="chip"><small>可用磁盘</small>`,
+		`<a class="chip chip-warn" href="#approvals"><small>待审批</small><b>1 项</b></a>`,
+		`class="invite-card"`,
+		`<button class="primary">生成成员邀请</button>`,
+		`<button class="secondary">创建用户</button>`,
+		`pattern=".*\S.*"`,
+		`role="switch"`,
+		`inputmode="numeric"`,
+		`inputmode="decimal"`,
+		`step="any"`,
+		`<button class="ok">允许</button>`,
+		`<button class="danger">拒绝</button>`,
+		`<button class="btn-accent">邀请配对</button>`,
+		`<span class="badge">仅设备配对</span>`,
+		`<span class="badge badge-subtle">未设登录密码</span>`,
+		`未命名设备`,
+		`role="progressbar"`,
+		`class="user-meta-foot"`,
+		`管理员审批`,
+		`有效至 `,
+		`class="upload-bar"`,
+		`class="empty-state"`,
+	} {
+		if !strings.Contains(dash, want) {
+			t.Errorf("dashboard missing expected markup %q", want)
+		}
+	}
+	if strings.Contains(dash, "普通成员") || strings.Contains(strings.ToLower(dash), "<script") {
+		t.Fatal("dashboard violated forbidden text or zero-JS red line")
+	}
+	// Invite-member card must precede secondary local user creation form.
+	invIdx := strings.Index(dash, `action="/admin/invite-member"`)
+	createIdx := strings.Index(dash, `action="/admin/users"`)
+	if invIdx < 0 || createIdx < 0 || invIdx > createIdx {
+		t.Fatalf("invite-member form must appear before secondary create-user form (invIdx=%d, createIdx=%d)", invIdx, createIdx)
+	}
+}

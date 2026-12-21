@@ -254,3 +254,52 @@ func TestNewClientFallsBackOnOldServer(t *testing.T) {
 		t.Fatalf("legacy Packages broke: %v %v", ids, err)
 	}
 }
+
+func TestBridgeManifestCacheAndEviction(t *testing.T) {
+	srv, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	inv, err := srv.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Pair(t.Context(), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := fakeBridgeBinary(bridgecomponent.MinBinary)
+	raw := signedBridgeManifest(t, priv, "1.5.0", bin)
+	stageBridgeFile(t, srv, raw, bin)
+
+	items, err := dev.BridgeManifests(t.Context())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("BridgeManifests: len=%d err=%v", len(items), err)
+	}
+	manifestName := bridgecomponent.Component + "-1.5.0-windows-amd64.cloudybridge"
+	srv.bridgeMu.Lock()
+	_, cached := srv.bridgeCache[manifestName]
+	srv.bridgeMu.Unlock()
+	if !cached {
+		t.Fatal("manifest not stored in bridgeCache")
+	}
+	// Remove manifest and confirm cache entry is evicted on next listing.
+	if err := os.Remove(filepath.Join(srv.BridgeDir(), manifestName)); err != nil {
+		t.Fatal(err)
+	}
+	items, err = dev.BridgeManifests(t.Context())
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected 0 manifests after delete, got %d err=%v", len(items), err)
+	}
+	srv.bridgeMu.Lock()
+	_, stillCached := srv.bridgeCache[manifestName]
+	srv.bridgeMu.Unlock()
+	if stillCached {
+		t.Fatal("deleted manifest was not evicted from bridgeCache")
+	}
+}

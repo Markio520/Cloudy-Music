@@ -239,7 +239,7 @@ func (r accountRequest) valid() bool {
 	return strings.TrimSpace(r.Name) != "" && validDeviceName(r.Name) && strings.IndexFunc(r.Name, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) < 0 &&
 		validDeviceName(r.DeviceName) && validPassword(r.Password) &&
 		(r.Nickname == "" || (validDeviceName(r.Nickname) && strings.IndexFunc(r.Nickname, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) < 0)) &&
-		(r.Platform == "" || validDeviceName(r.Platform))
+		(r.Platform == "" || validPlatform(r.Platform))
 }
 
 func RegistrationBase(link string) (string, error) {

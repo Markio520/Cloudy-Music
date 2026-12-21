@@ -316,6 +316,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
+	defer a.srv.maybeReleaseMem()
 	ret := adminReturnFor(r, "/admin#packages")
 	file, _, err := r.FormFile("pack")
 	if err != nil {

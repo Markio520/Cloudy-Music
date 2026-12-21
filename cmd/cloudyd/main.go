@@ -25,13 +25,17 @@ import (
 const (
 	serverVersion    = privatecloud.ServerVersion
 	minClientVersion = "1.0.0"
-	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1 + profile-v1"
+	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/order,/v1/extras,/v1/profile,/v1/capabilities,/v1/packages,/v1/package-info,/v1/bridge,/v1/login,/v1/register,/v1/account,/v1/account-recovery,/v1/my-devices) + order-v1 + extras-v1 + profile-v1"
 )
 
 func init() {
 	for _, arg := range os.Args[1:] {
-		if arg == "-backup" || arg == "-status" || arg == "-devices" || arg == "-revoke" || arg == "-stop" ||
-			strings.HasPrefix(arg, "-revoke=") {
+		if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "---") {
+			continue
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		if trimmed == "backup" || trimmed == "status" || trimmed == "devices" || trimmed == "revoke" || trimmed == "stop" ||
+			strings.HasPrefix(trimmed, "revoke=") {
 			runtime.GOMAXPROCS(1)
 			debug.SetGCPercent(5)
 			debug.SetMemoryLimit(4 << 20)
@@ -61,6 +65,8 @@ func tryFastLocalBackup() {
 			dir = args[i]
 		case strings.HasPrefix(a, "-dir="):
 			dir = strings.TrimPrefix(a, "-dir=")
+		case strings.HasPrefix(a, "--dir="):
+			dir = strings.TrimPrefix(a, "--dir=")
 		case a == "-backup-keep" || a == "--backup-keep":
 			if i+1 >= len(args) {
 				return
@@ -128,18 +134,31 @@ func readAdminHashFile(path string) (string, error) {
 	return privatecloud.HashAdminPassword(secret), nil
 }
 
-func waitControlRemoval(dir string, timeout time.Duration) {
+func waitControlRemoval(dir string, timeout time.Duration) bool {
 	ctrlPath := filepath.Join(dir, "control.json")
 	deadline := time.Now().Add(timeout)
 	for {
 		if _, err := os.Stat(ctrlPath); errors.Is(err, os.ErrNotExist) {
-			return
+			return true
 		}
 		if time.Now().After(deadline) {
-			return
+			return false
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func validHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 type cliConfig struct {
@@ -248,7 +267,7 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	fs.BoolVar(&cfg.tunnel, "tunnel", defTunnel, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
 	fs.BoolVar(&cfg.allowNonLoopback, "allow-non-loopback", defAllowNonLoopback, "允许监听非回环地址（需配合显式 HTTPS -base）")
 	fs.StringVar(&cfg.base, "base", envString(getenv, "CLOUDYD_BASE", ""), "外部 HTTPS 地址")
-	fs.BoolVar(&cfg.invite, "invite", false, "生成五分钟有效的单次配对链接并写入数据目录")
+	fs.BoolVar(&cfg.invite, "invite", false, "生成五分钟有效的管理员单次配对链接并写入数据目录")
 	fs.BoolVar(&cfg.backup, "backup", false, "备份服务器数据后退出")
 	fs.IntVar(&cfg.backupKeep, "backup-keep", defBackupKeep, "保留最近备份数量（0 表示不自动清理）")
 	fs.DurationVar(&cfg.backupInterval, "backup-interval", defBackupInterval, "后台定时备份间隔（如 12h，0 表示关闭）")
@@ -359,6 +378,9 @@ func run() error {
 		return nil
 	}
 
+	if cfg.revoke != "" && !validHex64(cfg.revoke) {
+		return errors.New("设备指纹格式无效（须为 64 位小写十六进制）")
+	}
 	if cfg.stopRunning {
 		ok, err := privatecloud.CallLocalShutdown(cfg.dir)
 		if err != nil {
@@ -368,7 +390,9 @@ func run() error {
 			fmt.Println("未发现正在运行的本机实例")
 			return nil
 		}
-		waitControlRemoval(cfg.dir, 5*time.Second)
+		if !waitControlRemoval(cfg.dir, 5*time.Second) {
+			return errors.New("已发送停止请求，但等待本机实例退出超时")
+		}
 		fmt.Println("已发送优雅停止请求")
 		return nil
 	}
@@ -415,8 +439,14 @@ func run() error {
 
 	oneShot := cfg.backup || cfg.devices || cfg.revoke != "" || cfg.status
 	if oneShot {
+		dbPath := filepath.Join(cfg.dir, "server.sqlite")
+		if info, err := os.Stat(dbPath); err != nil || info.IsDir() {
+			return fmt.Errorf("数据目录中未找到服务器数据库 (%s)，请核对 -dir", dbPath)
+		}
 		cfg.addr = "127.0.0.1:0"
 		cfg.allowNonLoopback = false
+		cfg.tunnel = false
+		cfg.base = ""
 		cfg.adminListen = ""
 		cfg.backupInterval = 0
 		cfg.enableLog = false
@@ -458,6 +488,10 @@ func run() error {
 		return err
 	}
 	defer srv.Close()
+	if !oneShot {
+		_ = os.Remove(filepath.Join(cfg.dir, "admin-secret.txt"))
+		_ = os.Remove(filepath.Join(cfg.dir, "invite.txt"))
+	}
 	if generated != "" {
 		secretFile := filepath.Join(cfg.dir, "admin-secret.txt")
 		if err := os.WriteFile(secretFile, []byte(generated+"\n"), 0600); err != nil {
