@@ -58,7 +58,7 @@ func TestMappedSharesV1Endpoint(t *testing.T) {
 
 func mappedExample(t *testing.T, endpoint string) SourceConfig {
 	t.Helper()
-	data, err := os.ReadFile("../../docs/mapped.example.json")
+	data, err := os.ReadFile("../../docs/sources/mapped.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}

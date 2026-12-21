@@ -19,7 +19,7 @@ func stageServer(stage string) error {
 	if err != nil {
 		return err
 	}
-	readme, err := os.ReadFile(filepath.Join(stage, "docs", "windows-server.txt"))
+	readme, err := os.ReadFile(filepath.Join(stage, "docs", "server", "windows-server.txt"))
 	if err != nil {
 		return err
 	}

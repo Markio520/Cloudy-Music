@@ -13,7 +13,7 @@ import (
 
 // With NM_FRAMES set, saves the playlist-import dialog (input, preview and
 // status steps) in both appearances at a wide and a narrow window, to see
-// that it follows docs/ui.md.
+// that it follows docs/desktop/ui.md.
 func TestPlaylistImportFrames(t *testing.T) {
 	dir := os.Getenv("NM_FRAMES")
 	if dir == "" {

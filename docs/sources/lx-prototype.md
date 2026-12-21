@@ -25,7 +25,7 @@
 
 ### 自建曲库示例
 
-[下载或查看自建曲库示例](../scripts/lxprobe/authorized-library.js)。该脚本没有默认域名，需配合自己的同源曲库服务。GET /search?q=关键词 返回曲目数组，GET /resolve?id=曲目标识 返回同源媒体 URL 和音频信息。示例使用 WAV 或 FLAC，不依赖账号和密钥。下列打包测试用同一份脚本读取临时曲库。
+[下载或查看自建曲库示例](../../scripts/lxprobe/authorized-library.js)。该脚本没有默认域名，需配合自己的同源曲库服务。GET /search?q=关键词 返回曲目数组，GET /resolve?id=曲目标识 返回同源媒体 URL 和音频信息。示例使用 WAV 或 FLAC，不依赖账号和密钥。下列打包测试用同一份脚本读取临时曲库。
 
 ### 复测
 

@@ -35,7 +35,7 @@ go -C ../Cloudy/mcp mod download
 pwsh -NoProfile -File scripts/review/check.ps1 -Mode Desktop -Mcp ../Cloudy/mcp
 ~~~
 
-默认会查找同级 Cloudy/mcp。其他模式和独立复现脚本不需要旧仓库。详细说明见 [桌面验收](../acceptance.md) 和 [验收矩阵](TESTS.md)。
+默认会查找同级 Cloudy/mcp。其他模式和独立复现脚本不需要旧仓库。详细说明见 [桌面验收](../testing/acceptance.md) 和 [验收矩阵](TESTS.md)。
 
 ## 提交和记录索引
 

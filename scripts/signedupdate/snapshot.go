@@ -21,7 +21,7 @@ func stageReleaseSource(repo, stage string) error {
 	archive := filepath.Join(stage, "source.zip")
 	args := []string{"archive", "--format=zip", "--output=" + archive, "HEAD", "--",
 		".go-version", "go.mod", "go.sum", "main.go", "mygo.json", "LICENSE", "internal", "icon", "resources",
-		"cmd/cloudyd", "cmd/cloudyd-ctl", "cmd/cloudy-server", "docs/windows-server.txt", "scripts/signedupdate/resources.txt"}
+		"cmd/cloudyd", "cmd/cloudyd-ctl", "cmd/cloudy-server", "docs/server/windows-server.txt", "scripts/signedupdate/resources.txt"}
 	cmd := exec.Command("git", args...)
 	cmd.Dir = repo
 	cmd.Env = append(buildEnvironment(os.Environ()), "GIT_NO_LAZY_FETCH=1")

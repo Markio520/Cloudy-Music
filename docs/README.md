@@ -1,0 +1,84 @@
+# Cloudy Music 文档导航
+
+欢迎来到 Cloudy Music 文档中心。本页是项目全部文档的统一入口，按「项目定位 → 开发规划 → 架构与规范 → 专项手册 → 测试与交付 → 历史交接」组织。
+
+## 1. 快速了解项目
+
+- **项目是什么**：独立维护的本地无损音乐播放器，基于 Go 与 MyGo 构建桌面端（Windows / Linux / macOS 桌面优先），播放器可完全离线独立运行，私人云（Cloudy Server）始终可选，移动端（Android / iOS / iPadOS）当前暂缓。详见 [最终产品形态](product-scope.md) 与仓库根目录 [README.md](../README.md)。
+- **开发规范与协作约定**：长期工程与协作红线见根目录 [AGENTS.md](../AGENTS.md)。
+- **当前开发到哪里**：真实进度与验收台账见 [进度与验收台账](progress.md)。
+- **下一步做什么**：正式阶段顺序（第零阶段至第六阶段）与 A～L 专项验收见 [开发总计划](ROADMAP.md)。
+
+## 2. 架构与目录规范（`docs/architecture/`）
+
+| 文档 | 内容说明 |
+|---|---|
+| [项目目录与文件命名规范](architecture/directory-standard.md) | 仓库目录职责、允许/禁止放入的文件、测试与构建产物边界、Git 排除规则 |
+| [项目源码结构与模块审计](architecture/project-audit.md) | Go 模块、包依赖图、`internal/app` 职责拆解、孤立包与耦合风险盘点 |
+| [桌面优先与共享核心规划](architecture/desktop-first.md) | 桌面三端共用架构、共享 Go 业务规则边界与渐进式抽离原则 |
+| [第一阶段共享核心抽离清单](architecture/core-extraction-plan.md) | 15 项核心能力归属、候选包评估、依赖风险与第一阶段实施顺序 |
+| [跨平台兼容性与风险矩阵](architecture/platform-matrix.md) | Windows / Linux / macOS / Android / iOS 七端能力现状、构建与实机验证矩阵 |
+
+## 3. 桌面端手册（`docs/desktop/`）
+
+| 文档 | 内容说明 |
+|---|---|
+| [MyGo 界面与视觉规范](desktop/ui.md) | 桌面端布局、主题、圆角、玻璃与动效约束 |
+| [旧库副本迁移指南](desktop/migration.md) | Windows 离线迁移旧版 `library.sqlite` 的方法与保护机制 |
+| [签名软件更新说明](desktop/updates.md) | 签名更新、随包 Server 升级与隔离回退验证流程 |
+
+## 4. 私人云与服务端（`docs/server/` 与 `docs/deployment/`）
+
+| 文档 | 内容说明 |
+|---|---|
+| [私人云使用与验收指南](server/private-cloud.md) | 首次配对、独立 Cloudy Server、多用户与设备管理、同步范围与备份恢复 |
+| [Windows 服务端随包说明](server/windows-server.txt) | 打包进独立 Cloudy Server ZIP 的用户纯文本说明（构建脚本直接引用） |
+| [部署与运维入口](deployment/README.md) | 汇总 Windows HTTPS 预演、反代配置与部署回滚手册 |
+
+## 5. 音源与扩展体系（`docs/sources/`）
+
+| 文档 | 内容说明 |
+|---|---|
+| [声明式音源包规范 v1](sources/sourcepack.md) | 音源包格式、签名工具与安装权限校验 |
+| [声明式音源包规范 v2](sources/sourcepack-v2.md) | 多子源、聚合清单与自动更新规范 |
+| [受限 LX 脚本兼容说明](sources/lx-prototype.md) | Windows x64 独立进程隔离范围、事件矩阵与安全边界 |
+| [可信桥接组件分发规范](sources/bridge-component.md) | Ed25519 签名清单与本地桥接二进制分发校验 |
+| [私人音乐服务器接入指南](sources/private-libraries.md) | 手动连接自建曲库的配置说明 |
+| [自定义映射音源示例](sources/mapped.example.json) | 映射接口 JSON 配置示例（供用户参考与 `internal/customsource` 单元测试使用） |
+| [历史内置适配器审查](sources/adapter-audit.md) | 早期内置适配器的清理与不迁移记录 |
+
+## 6. 移动端原型（`docs/mobile/`）
+
+| 文档 | 内容说明 |
+|---|---|
+| [Android 技术验证记录](mobile/android.md) | `mobile/` 独立模块与 Gio 原型现状（移动端当前暂缓，桌面三端验收后再立项） |
+
+## 7. 测试、验收与构建（`docs/testing/`）
+
+| 文档 | 内容说明 |
+|---|---|
+| [Windows 隔离验收指南](testing/acceptance.md) | 干净检出构建、清单核对、实包体验、沙盒验收与早期 MCP 记录 |
+| [第零阶段验收报告](testing/phase-0-report.md) | 目录规范化、构建隔离、跨平台检查与第零阶段完整验证结果 |
+
+### 常用本地检查与构建命令（仓库根目录）
+
+```powershell
+# 代码格式与静态检查（不扫描 build/）
+gofmt -l main.go cmd internal scripts
+go vet ./internal/... ./cmd/... ./scripts/...
+go tool mygo vet .
+
+# 非 app 核心包与服务端测试
+go test ./cmd/... ./scripts/... ./internal/customsource ./internal/sourcepack ./internal/privatecloud
+
+# 播放器 8 分片回归测试
+go run ./scripts/testshard
+
+# Windows 桌面端本地构建（输出至 build/desktop/windows/）
+go tool mygo build -platform windows/amd64 -o build/desktop/windows/dev
+```
+
+## 8. 开源署名与历史交接
+
+- [来源与第三方许可](credits.md)：保留原作及各贡献者版权说明与第三方依赖许可（与 `resources/licenses/credits.md` 一致）。
+- [历史交接与证据索引](handoff/README.md) · [验收行为矩阵](handoff/TESTS.md)：保留历史审查轮次（`handoff/round1/`、`handoff/round2/`）原始证据，不得改写历史结论与校验摘要。
