@@ -227,7 +227,10 @@ func Pair(ctx context.Context, invite string) (Device, error) {
 	return PairNamed(ctx, invite, "")
 }
 
-type pairRequest struct{ DeviceName string }
+type pairRequest struct {
+	DeviceName string
+	Platform   string `json:",omitempty"`
+}
 
 func validDeviceName(name string) bool {
 	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 48 && strings.IndexFunc(name, unicode.IsControl) < 0
@@ -236,24 +239,67 @@ func validDeviceName(name string) bool {
 // PairNamed optionally supplies a user-chosen, portable label. Do not derive
 // this from the host or account name. An empty label sends legacy JSON null.
 func PairNamed(ctx context.Context, invite, name string) (Device, error) {
+	res, err := PairDetailed(ctx, invite, name, "")
+	if err != nil {
+		return Device{}, err
+	}
+	return res.Device, nil
+}
+
+// PairDetailed pairs using a device invite or a member first-join invite and returns
+// first-join onboarding flags alongside structured limit or approval-pending errors.
+func PairDetailed(ctx context.Context, invite, name, platform string) (PairResult, error) {
 	name = strings.TrimSpace(name)
+	platform = strings.TrimSpace(platform)
 	if !validDeviceName(name) {
-		return Device{}, errors.New("设备名称最多 48 个字符，不能包含控制字符")
+		return PairResult{}, errors.New("设备名称最多 48 个字符，不能包含控制字符")
+	}
+	if platform != "" && !validDeviceName(platform) {
+		return PairResult{}, errors.New("设备平台名称无效")
 	}
 	var in *pairRequest
-	if name != "" {
-		in = &pairRequest{DeviceName: name}
+	if name != "" || platform != "" {
+		in = &pairRequest{DeviceName: name, Platform: platform}
 	}
 	base, code, _ := strings.Cut(strings.TrimSpace(invite), "#")
 	d := Device{Base: base, Token: code}
-	var reply struct{ Token, Library string }
-	if err := d.post(ctx, "pair", in, &reply); err != nil {
-		return Device{}, err
+	status, raw, err := d.postRaw(ctx, "pair", in)
+	if err != nil {
+		return PairResult{}, err
 	}
-	if !validID(reply.Token) || !validID(reply.Library) {
-		return Device{}, errors.New("配对响应有误")
+	if status != http.StatusOK {
+		if structured := parseStructuredCloudError(status, raw); structured != nil {
+			return PairResult{}, structured
+		}
+		switch status {
+		case 400:
+			return PairResult{}, fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
+		case 401, 403:
+			return PairResult{}, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
+		default:
+			return PairResult{}, fmt.Errorf("私人云服务返回状态 %d", status)
+		}
 	}
-	return Device{base, reply.Token, reply.Library}, nil
+	var reply struct {
+		Token          string
+		Library        string
+		FirstJoin      bool   `json:"firstJoin"`
+		CanSetPassword bool   `json:"canSetPassword"`
+		HasPassword    bool   `json:"hasPassword"`
+		Nickname       string `json:"nickname"`
+		Username       string `json:"username"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || !validID(reply.Token) || !validID(reply.Library) {
+		return PairResult{}, errors.New("配对响应有误")
+	}
+	return PairResult{
+		Device:         Device{Base: base, Token: reply.Token, Library: reply.Library},
+		FirstJoin:      reply.FirstJoin,
+		CanSetPassword: reply.CanSetPassword,
+		HasPassword:    reply.HasPassword,
+		Nickname:       reply.Nickname,
+		Username:       reply.Username,
+	}, nil
 }
 func (d Device) Exchange(ctx context.Context, in Batch) (Batch, error) {
 	var out Batch
@@ -291,6 +337,17 @@ func shortCode(v string) bool {
 // Identity is optional on older servers. Never use display fields to authorize requests.
 type Identity struct {
 	ServerID, UserID, UserName, DeviceName, Library string
+	Nickname                                        string `json:"nickname,omitempty"`
+	Username                                        string `json:"username,omitempty"`
+	HasPassword                                     bool   `json:"hasPassword,omitempty"`
+	Admin                                           bool   `json:"admin,omitempty"`
+	JoinedAt                                        int64  `json:"joinedAt,omitempty"`
+	DeviceLimit                                     int    `json:"deviceLimit,omitempty"`
+	DeviceCount                                     int    `json:"deviceCount,omitempty"`
+	OnlineCount                                     int    `json:"onlineCount,omitempty"`
+	ApprovalMode                                    string `json:"approvalMode,omitempty"`
+	AllowSelfRemove                                 bool   `json:"allowSelfRemove,omitempty"`
+	AllowPassword                                   bool   `json:"allowPassword,omitempty"`
 }
 
 func (d Device) Identity(ctx context.Context) (Identity, error) {

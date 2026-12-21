@@ -155,6 +155,10 @@ func verifySpaceSchema(db *sql.DB, schema string) error {
 		{"user_storage", "owner,used,quota", true},
 		{"device_names", "hash,name", true},
 		{"self_invites", "hash,issuer", true},
+		{"server_defaults", "id,public_registration,default_device_limit,default_approval_mode,default_allow_self_remove,default_allow_password", true},
+		{"user_policies", "owner,nickname,username,joined_at,device_limit,approval_mode,allow_self_remove,allow_password", true},
+		{"device_meta", "hash,platform,created_at,last_seen_at", true},
+		{"approval_requests", "id,kind,owner,status,approver_scope,device_name,platform,requested_limit,reason,poll_token_hash,issued_device_hash,created_at,expires_at,resolved_at,resolved_by", true},
 	}); err != nil {
 		return err
 	}
@@ -236,6 +240,8 @@ type backupStateFingerprint struct {
 	ProfilesDigest string
 	AccountsCount  int64
 	AccountsDigest string
+	PoliciesDigest string
+	DefaultsDigest string
 }
 
 func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, error) {
@@ -273,6 +279,20 @@ func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, er
 	if hasAccounts {
 		if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(owner || ':' || LENGTH(salt) || ':' || LENGTH(verifier), ','), '') FROM (SELECT owner, salt, verifier FROM "+schema+".accounts ORDER BY owner)").Scan(&fp.AccountsCount, &fp.AccountsDigest); err != nil {
 			return fp, fmt.Errorf("账号表不可读: %w", err)
+		}
+	}
+	var hasPolicies, hasDefaults bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='user_policies'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='server_defaults')").Scan(&hasPolicies, &hasDefaults); err != nil {
+		return fp, fmt.Errorf("策略表结构不可读: %w", err)
+	}
+	if hasPolicies {
+		if err := db.QueryRow("SELECT COALESCE(GROUP_CONCAT(owner || ':' || device_limit || ':' || approval_mode || ':' || allow_self_remove || ':' || allow_password, ','), '') FROM (SELECT owner, device_limit, approval_mode, allow_self_remove, allow_password FROM " + schema + ".user_policies ORDER BY owner)").Scan(&fp.PoliciesDigest); err != nil {
+			return fp, fmt.Errorf("成员策略表不可读: %w", err)
+		}
+	}
+	if hasDefaults {
+		if err := db.QueryRow("SELECT COALESCE(public_registration || ':' || default_device_limit || ':' || default_approval_mode || ':' || default_allow_self_remove || ':' || default_allow_password, '') FROM " + schema + ".server_defaults WHERE id=1").Scan(&fp.DefaultsDigest); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fp, fmt.Errorf("默认策略表不可读: %w", err)
 		}
 	}
 	return fp, nil
@@ -652,13 +672,34 @@ func filterRestoredAccess(stage, pre string, version int) error {
 	if accounts {
 		if _, err = db.Exec(`INSERT INTO main.accounts(owner,salt,verifier)
  SELECT a.owner,a.salt,a.verifier FROM newer.accounts a JOIN newer.users n ON n.id=a.owner
- JOIN main.users u ON u.id=n.id AND u.library=n.library AND u.name=n.name
- WHERE a.owner!='admin'`); err != nil {
+ JOIN main.users u ON u.id=n.id AND u.library=n.library AND u.name=n.name`); err != nil {
 			return err
 		}
 	}
 	if limits {
-		_, err = db.Exec("INSERT INTO main.login_limits SELECT bucket,expires,failures FROM newer.login_limits")
+		if _, err = db.Exec("INSERT INTO main.login_limits SELECT bucket,expires,failures FROM newer.login_limits"); err != nil {
+			return err
+		}
 	}
-	return err
+	var hasApprovals bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='approval_requests')").Scan(&hasApprovals); err != nil {
+		return err
+	}
+	if hasApprovals {
+		if _, err = db.Exec("DELETE FROM main.approval_requests"); err != nil {
+			return err
+		}
+	}
+	var hasNewerPolicies, hasMainPolicies bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM newer.sqlite_master WHERE type='table' AND name='user_policies'), EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='user_policies')").Scan(&hasNewerPolicies, &hasMainPolicies); err != nil {
+		return err
+	}
+	if hasNewerPolicies && hasMainPolicies {
+		if _, err = db.Exec(`INSERT OR REPLACE INTO main.user_policies(owner,nickname,username,joined_at,device_limit,approval_mode,allow_self_remove,allow_password)
+ SELECT np.owner,np.nickname,np.username,np.joined_at,np.device_limit,np.approval_mode,np.allow_self_remove,np.allow_password
+ FROM newer.user_policies np JOIN main.users u ON u.id=np.owner`); err != nil {
+			return err
+		}
+	}
+	return nil
 }

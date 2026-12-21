@@ -20,6 +20,9 @@ func TestAccountRegistrationAndDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := s.SetServerDefaults(ServerDefaults{DefaultDeviceLimit: 0, DefaultApprovalMode: ApprovalSelf, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}); err != nil {
+		t.Fatal(err)
+	}
 	pw := ID()
 	ctx := t.Context()
 	p, ok, err := LocalInviteRegistration(dir)
@@ -166,7 +169,8 @@ func TestAccountLimitsAndRedeemRace(t *testing.T) {
 	if _, err = s.db.Exec("UPDATE login_limits SET expires=0"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = Login(ctx, s.Base, "USER", pw, ""); err != nil {
+	// Under default "device" approval mode, a verified second login returns ErrApprovalPending rather than ErrAccountBusy.
+	if _, err = Login(ctx, s.Base, "USER", pw, ""); err != nil && !errors.Is(err, ErrApprovalPending) {
 		t.Fatal("limit did not expire", err)
 	}
 }

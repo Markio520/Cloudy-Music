@@ -142,6 +142,9 @@ func checkSnapshotPrivacy(t *testing.T, path string, forbidden ...string) {
 func TestAccountBackupGrantsAndPrivacy(t *testing.T) {
 	dir := t.TempDir()
 	s := backupAccountServer(t, dir)
+	if err := s.SetServerDefaults(ServerDefaults{DefaultDeviceLimit: 0, DefaultApprovalMode: ApprovalSelf, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 	pw, pw2 := ID(), ID()
 	d, owner := backupAccount(t, s, "测试甲", pw)
@@ -289,6 +292,9 @@ func TestAccountBackupLegacyRollback(t *testing.T) {
 func TestAccountBackupNeverRestoresObsoletePasswords(t *testing.T) {
 	dir := t.TempDir()
 	s := backupAccountServer(t, dir)
+	if err := s.SetServerDefaults(ServerDefaults{DefaultDeviceLimit: 0, DefaultApprovalMode: ApprovalSelf, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}); err != nil {
+		t.Fatal(err)
+	}
 	old, removed, current := ID(), ID(), ID()
 	_, a := backupAccount(t, s, "更新密码", old)
 	_, b := backupAccount(t, s, "删除凭据", removed)

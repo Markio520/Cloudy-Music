@@ -29,7 +29,7 @@ func tunnelGateway(host string, next http.Handler) http.Handler {
 		}
 		var limit int64
 		switch r.URL.Path {
-		case "/v1/login", "/v1/register":
+		case "/v1/login", "/v1/register", "/v1/account", "/v1/account-recovery":
 			limit = 4096
 		case "/v1/my-devices", "/v1/pair", "/v1/capabilities", "/v1/packages", "/v1/package-info", "/v1/bridge":
 			limit = 1024

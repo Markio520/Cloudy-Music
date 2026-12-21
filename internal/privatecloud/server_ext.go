@@ -14,16 +14,37 @@ import (
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request, hash string) {
 	var id Identity
+	var uname sql.NullString
+	var hasPwd, allowSelfRem, allowPwd int
+	cutoff := time.Now().Unix() - deviceOnlineWindowSec
 	s.dbRW.RLock()
-	err := s.db.QueryRow(`SELECT server_identity.id,users.id,users.name,users.library,COALESCE(device_names.name,'')
+	err := s.db.QueryRow(`SELECT server_identity.id, users.id, users.name, users.library, COALESCE(device_names.name,''),
+  COALESCE(NULLIF(up.nickname,''), users.name), up.username,
+  EXISTS(SELECT 1 FROM accounts a WHERE a.owner=users.id),
+  COALESCE(up.joined_at,0),
+  COALESCE(up.device_limit, CASE WHEN users.id='admin' THEN 0 ELSE 2 END),
+  (SELECT COUNT(*) FROM devices d WHERE d.owner=users.id),
+  (SELECT COUNT(*) FROM devices d JOIN device_meta m ON m.hash=d.token_hash WHERE d.owner=users.id AND m.last_seen_at>=?),
+  COALESCE(up.approval_mode, CASE WHEN users.id='admin' THEN 'self' ELSE 'device' END),
+  COALESCE(up.allow_self_remove, 1),
+  COALESCE(up.allow_password, 1)
 FROM devices JOIN users ON users.id=devices.owner CROSS JOIN server_identity
 LEFT JOIN device_names ON device_names.hash=devices.token_hash
-WHERE token_hash=? AND disabled=0`, hash).Scan(&id.ServerID, &id.UserID, &id.UserName, &id.Library, &id.DeviceName)
+LEFT JOIN user_policies up ON up.owner=users.id
+WHERE token_hash=? AND disabled=0`, cutoff, hash).Scan(
+		&id.ServerID, &id.UserID, &id.UserName, &id.Library, &id.DeviceName,
+		&id.Nickname, &uname, &hasPwd, &id.JoinedAt, &id.DeviceLimit,
+		&id.DeviceCount, &id.OnlineCount, &id.ApprovalMode, &allowSelfRem, &allowPwd)
 	s.dbRW.RUnlock()
 	if err != nil {
 		w.WriteHeader(403)
 		return
 	}
+	id.Username = uname.String
+	id.HasPassword = hasPwd != 0
+	id.Admin = id.UserID == "admin"
+	id.AllowSelfRemove = allowSelfRem != 0
+	id.AllowPassword = allowPwd != 0
 	json.NewEncoder(w).Encode(map[string]any{"capabilities": []string{CapOrderV1, CapExtrasV1, CapProfileV1}, "identity": id})
 }
 

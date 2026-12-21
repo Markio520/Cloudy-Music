@@ -134,7 +134,8 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/control/register-invite", "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user":
+	case "/control/register-invite", "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user",
+		"/control/defaults", "/control/set-defaults", "/control/user-policy", "/control/user-device-details", "/control/invite-member", "/control/approvals", "/control/resolve-approval", "/control/reset-password":
 		var req userRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
 			w.WriteHeader(400)
@@ -166,10 +167,38 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = lc.srv.SetUserDisabled(req.ID, req.Disabled)
 		case "/control/user-devices":
 			out, err = lc.srv.UserDevices(req.ID)
+		case "/control/user-device-details":
+			out, err = lc.srv.UserDeviceDetails(req.ID)
 		case "/control/register-invite":
 			out, err = lc.srv.InviteRegistration()
+		case "/control/invite-member":
+			if req.Invite == nil {
+				out, err = lc.srv.InviteMember(MemberInviteOptions{})
+			} else {
+				out, err = lc.srv.InviteMember(*req.Invite)
+			}
 		case "/control/invite-user":
 			out, err = lc.srv.InviteUser(req.ID)
+		case "/control/defaults":
+			out, err = lc.srv.ServerDefaults()
+		case "/control/set-defaults":
+			if req.Defaults == nil {
+				w.WriteHeader(400)
+				return
+			}
+			err = lc.srv.SetServerDefaults(*req.Defaults)
+		case "/control/user-policy":
+			if req.Policy == nil {
+				w.WriteHeader(400)
+				return
+			}
+			err = lc.srv.SetUserPolicy(req.ID, *req.Policy)
+		case "/control/approvals":
+			out, err = lc.srv.ListApprovals(req.Status)
+		case "/control/resolve-approval":
+			err = lc.srv.ResolveApproval(req.ID, req.Approve, "admin")
+		case "/control/reset-password":
+			out, err = lc.srv.IssuePasswordReset(req.ID)
 		}
 		if err != nil {
 			w.WriteHeader(400)
@@ -452,6 +481,11 @@ type userRequest struct {
 	ID, Name string
 	Disabled bool
 	Quota    *int64
+	Defaults *ServerDefaults      `json:"defaults,omitempty"`
+	Policy   *UserPolicy          `json:"policy,omitempty"`
+	Invite   *MemberInviteOptions `json:"invite,omitempty"`
+	Status   string               `json:"status,omitempty"`
+	Approve  bool                 `json:"approve,omitempty"`
 }
 
 // SpaceUsage counts payload and operation ID bytes. A zero limit is unlimited.
@@ -491,5 +525,42 @@ func LocalInviteUser(dir, id string) (out Pairing, ok bool, err error) {
 
 func LocalDeviceNames(dir string) (out map[string]string, ok bool, err error) {
 	ok, err = callLocalControl(dir, "/control/device-names", userRequest{}, &out)
+	return
+}
+
+func LocalServerDefaults(dir string) (out ServerDefaults, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/defaults", userRequest{}, &out)
+	return
+}
+
+func LocalSetServerDefaults(dir string, d ServerDefaults) (bool, error) {
+	return callLocalControl(dir, "/control/set-defaults", userRequest{Defaults: &d}, nil)
+}
+
+func LocalSetUserPolicy(dir, id string, p UserPolicy) (bool, error) {
+	return callLocalControl(dir, "/control/user-policy", userRequest{ID: id, Policy: &p}, nil)
+}
+
+func LocalUserDeviceDetails(dir, id string) (out []AccountDevice, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/user-device-details", userRequest{ID: id}, &out)
+	return
+}
+
+func LocalInviteMember(dir string, opts MemberInviteOptions) (out Pairing, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/invite-member", userRequest{Invite: &opts}, &out)
+	return
+}
+
+func LocalApprovals(dir, status string) (out []ApprovalRequest, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/approvals", userRequest{Status: status}, &out)
+	return
+}
+
+func LocalResolveApproval(dir, id string, approve bool) (bool, error) {
+	return callLocalControl(dir, "/control/resolve-approval", userRequest{ID: id, Approve: approve}, nil)
+}
+
+func LocalIssuePasswordReset(dir, userID string) (out PasswordReset, ok bool, err error) {
+	ok, err = callLocalControl(dir, "/control/reset-password", userRequest{ID: userID}, &out)
 	return
 }

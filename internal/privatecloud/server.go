@@ -202,6 +202,9 @@ CREATE TRIGGER IF NOT EXISTS forget_name AFTER DELETE ON devices BEGIN
 END;`)
 	}
 	if err == nil {
+		err = initializeFamilyAuth(db)
+	}
+	if err == nil {
 		err = db.QueryRow("SELECT id FROM library").Scan(&s.Library)
 	}
 	if err != nil {
@@ -424,8 +427,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAccount(w, r, "")
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/v1/account-recovery" {
+		s.handleAccountRecovery(w, r)
+		return
+	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if r.Method != "POST" || !ok || (!validID(token) && !(r.URL.Path == "/v1/pair" && shortCode(token))) {
+	validPairToken := r.URL.Path == "/v1/pair" && (shortCode(token) || strings.HasPrefix(token, "register-") && validID(strings.TrimPrefix(token, "register-")))
+	if r.Method != "POST" || !ok || (!validID(token) && !validPairToken) {
 		w.WriteHeader(401)
 		return
 	}
@@ -437,7 +445,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/register":
 		s.handleAccount(w, r, hash)
 		return
+	case "/v1/account":
+		s.handleAccountSelf(w, r, hash)
+		return
 	case "/v1/my-devices":
+		s.touchDeviceSeen(hash)
 		s.handleOwnDevices(w, r, hash)
 		return
 	case "/v1/pair":
@@ -445,23 +457,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength != 0 {
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 			dec.DisallowUnknownFields()
-			if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !validDeviceName(req.DeviceName) {
+			if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !validDeviceName(req.DeviceName) || !validPlatform(req.Platform) {
 				w.WriteHeader(400)
 				return
 			}
 		}
-		key, lib, err := s.redeem(token, strings.TrimSpace(req.DeviceName))
-		if errors.Is(err, ErrUnauthorized) {
+		res, err := s.redeem(token, strings.TrimSpace(req.DeviceName), strings.TrimSpace(req.Platform))
+		var pendingErr *PendingApprovalError
+		var limitErr *DeviceLimitError
+		switch {
+		case errors.As(err, &pendingErr):
+			writePendingApproval(w, pendingErr)
+			return
+		case errors.As(err, &limitErr):
+			writeDeviceLimitError(w, limitErr)
+			return
+		case errors.Is(err, ErrUnauthorized):
 			w.WriteHeader(403)
 			return
-		}
-		if err != nil {
+		case err != nil:
 			w.WriteHeader(500)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{"Token": key, "Library": lib})
+		json.NewEncoder(w).Encode(map[string]any{
+			"Token":          res.Token,
+			"Library":        res.Library,
+			"firstJoin":      res.FirstJoin,
+			"canSetPassword": res.CanSetPassword,
+			"hasPassword":    res.HasPassword,
+			"nickname":       res.Nickname,
+			"username":       res.Username,
+		})
 		return
 	case "/v1/capabilities":
+		s.touchDeviceSeen(hash)
 		s.handleCapabilities(w, r, hash)
 		return
 	case "/v1/packages":
@@ -620,6 +649,7 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 		return Batch{}, err
 	}
 	s.markSyncNow()
+	s.touchDeviceSeen(hash)
 	return out, nil
 }
 

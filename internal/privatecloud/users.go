@@ -28,7 +28,16 @@ const deviceOwnerSQL = "SELECT owner FROM devices JOIN users ON users.id=devices
 type User struct {
 	ID, Name, Library string
 	Admin, Disabled   bool
-	DeviceCount       int `json:"deviceCount,omitempty"`
+	DeviceCount       int    `json:"deviceCount,omitempty"`
+	OnlineCount       int    `json:"onlineCount,omitempty"`
+	Nickname          string `json:"nickname,omitempty"`
+	Username          string `json:"username,omitempty"`
+	HasPassword       bool   `json:"hasPassword,omitempty"`
+	JoinedAt          int64  `json:"joinedAt,omitempty"`
+	DeviceLimit       int    `json:"deviceLimit"`
+	ApprovalMode      string `json:"approvalMode,omitempty"`
+	AllowSelfRemove   bool   `json:"allowSelfRemove"`
+	AllowPassword     bool   `json:"allowPassword"`
 }
 
 func initializeUsers(db *sql.DB, dir string) error {
@@ -102,7 +111,23 @@ PRAGMA user_version=2;`, ID())
 func (s *Server) Users() ([]User, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	rows, err := s.db.Query("SELECT id,name,library,disabled,coalesce(d.n,0) FROM users LEFT JOIN (SELECT owner,count(*) n FROM devices GROUP BY owner) d ON d.owner=users.id ORDER BY users.rowid")
+	cutoff := time.Now().Unix() - deviceOnlineWindowSec
+	rows, err := s.db.Query(`SELECT u.id, u.name, u.library, u.disabled,
+  COALESCE(d.n, 0),
+  COALESCE(o.n, 0),
+  COALESCE(NULLIF(up.nickname,''), u.name),
+  COALESCE(up.username, ''),
+  EXISTS(SELECT 1 FROM accounts a WHERE a.owner=u.id),
+  COALESCE(up.joined_at, 0),
+  COALESCE(up.device_limit, CASE WHEN u.id='admin' THEN 0 ELSE 2 END),
+  COALESCE(up.approval_mode, CASE WHEN u.id='admin' THEN 'self' ELSE 'device' END),
+  COALESCE(up.allow_self_remove, 1),
+  COALESCE(up.allow_password, 1)
+FROM users u
+LEFT JOIN user_policies up ON up.owner=u.id
+LEFT JOIN (SELECT owner, count(*) n FROM devices GROUP BY owner) d ON d.owner=u.id
+LEFT JOIN (SELECT d.owner, count(*) n FROM devices d JOIN device_meta m ON m.hash=d.token_hash WHERE m.last_seen_at>=? GROUP BY d.owner) o ON o.owner=u.id
+ORDER BY u.rowid`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -110,10 +135,16 @@ func (s *Server) Users() ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Library, &u.Disabled, &u.DeviceCount); err != nil {
+		var hasPwd, allowSelfRem, allowPwd int
+		if err := rows.Scan(&u.ID, &u.Name, &u.Library, &u.Disabled, &u.DeviceCount, &u.OnlineCount,
+			&u.Nickname, &u.Username, &hasPwd, &u.JoinedAt, &u.DeviceLimit, &u.ApprovalMode,
+			&allowSelfRem, &allowPwd); err != nil {
 			return nil, err
 		}
 		u.Admin = u.ID == "admin"
+		u.HasPassword = hasPwd != 0
+		u.AllowSelfRemove = allowSelfRem != 0
+		u.AllowPassword = allowPwd != 0
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -129,6 +160,11 @@ func (s *Server) CreateUser(name string) (User, error) {
 	if _, err := s.db.Exec("INSERT INTO users(id,name,library) VALUES(?,?,?)", u.ID, name, u.Library); err != nil {
 		return User{}, errors.New("创建用户失败，请检查用户名是否重复")
 	}
+	var allowSelfRem, allowPwd int
+	_ = s.db.QueryRow(`SELECT COALESCE(NULLIF(nickname,''), ?), COALESCE(joined_at,0), COALESCE(device_limit,2), COALESCE(approval_mode,'device'), COALESCE(allow_self_remove,1), COALESCE(allow_password,1) FROM user_policies WHERE owner=?`, name, u.ID).
+		Scan(&u.Nickname, &u.JoinedAt, &u.DeviceLimit, &u.ApprovalMode, &allowSelfRem, &allowPwd)
+	u.AllowSelfRemove = allowSelfRem != 0
+	u.AllowPassword = allowPwd != 0
 	return u, nil
 }
 func (s *Server) SetUserDisabled(id string, disabled bool) error {
@@ -220,12 +256,21 @@ func (s *Server) issueInvite(tx *sql.Tx, id string, short bool, issuer string) (
 	}
 	return p, tx.Commit()
 }
-func (s *Server) redeem(token, name string) (string, string, error) {
+func (s *Server) redeem(token, name, platform string) (PairResult, error) {
+	// Path 1: Admin-issued first-join member invitation (link #register-<token> or 6-digit short code).
+	if tokenHash, meta, ok := s.lookupMemberInvite(token); ok {
+		return s.redeemMemberInvite(tokenHash, meta, name, platform)
+	}
+	if strings.HasPrefix(token, "register-") {
+		return PairResult{}, ErrUnauthorized
+	}
+
+	// Path 2: Existing-member device pairing invitation (never creates a new account or allows password overwrite).
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return "", "", err
+		return PairResult{}, err
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
@@ -237,46 +282,89 @@ func (s *Server) redeem(token, name string) (string, string, error) {
 		var until int64
 		var failures int
 		if err := tx.QueryRow("SELECT until_at,failures FROM attempts").Scan(&until, &failures); err != nil {
-			return "", "", err
+			return PairResult{}, err
 		}
 		if until > now && failures >= 5 {
-			return "", "", ErrUnauthorized
+			return PairResult{}, ErrUnauthorized
 		}
 		if until <= now {
 			if _, err = tx.Exec("UPDATE attempts SET until_at=?,failures=0", now+300); err != nil {
-				return "", "", err
+				return PairResult{}, err
 			}
 		}
 	}
-	var owner, lib string
-	err = tx.QueryRow("SELECT owner,library FROM invite JOIN users ON users.id=owner WHERE "+field+"=? AND expires>? AND disabled=0", digest(token), now).Scan(&owner, &lib)
+	var inviteHash, owner, lib, displayName, approvalMode string
+	var username sql.NullString
+	var deviceLimit, hasPwd int
+	err = tx.QueryRow(`SELECT i.hash, i.owner, u.library,
+  COALESCE(NULLIF(up.nickname,''), u.name), up.username,
+  COALESCE(up.device_limit, CASE WHEN u.id='admin' THEN 0 ELSE 2 END),
+  COALESCE(up.approval_mode, CASE WHEN u.id='admin' THEN 'self' ELSE 'device' END),
+  EXISTS(SELECT 1 FROM accounts a WHERE a.owner=u.id)
+FROM invite i
+JOIN users u ON u.id=i.owner
+LEFT JOIN user_policies up ON up.owner=u.id
+WHERE i.`+field+`=? AND i.expires>? AND u.disabled=0`, digest(token), now).Scan(
+		&inviteHash, &owner, &lib, &displayName, &username, &deviceLimit, &approvalMode, &hasPwd)
 	if errors.Is(err, sql.ErrNoRows) {
 		if field == "code" {
 			if _, err = tx.Exec("UPDATE attempts SET failures=failures+1"); err != nil {
-				return "", "", err
+				return PairResult{}, err
 			}
 			if err = tx.Commit(); err != nil {
-				return "", "", err
+				return PairResult{}, err
 			}
 		}
-		return "", "", ErrUnauthorized
+		return PairResult{}, ErrUnauthorized
 	}
 	if err != nil {
-		return "", "", err
+		return PairResult{}, err
 	}
+	// Single-transaction device quota enforcement: pairing link/code can NEVER bypass device limit.
+	var currentCount int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM devices WHERE owner=?", owner).Scan(&currentCount); err != nil {
+		return PairResult{}, err
+	}
+	if deviceLimit > 0 && currentCount >= deviceLimit {
+		return PairResult{}, &DeviceLimitError{Current: currentCount, Limit: deviceLimit, User: displayName}
+	}
+	// Check whether this invite was issued by a member's own device vs the administrator.
+	var issuer string
+	_ = tx.QueryRow("SELECT COALESCE((SELECT issuer FROM self_invites WHERE hash=?),'')", inviteHash).Scan(&issuer)
 	if _, err = tx.Exec("DELETE FROM invite WHERE owner=?", owner); err != nil {
-		return "", "", err
+		return PairResult{}, err
+	}
+	if issuer != "" && owner != "admin" && approvalMode == ApprovalAdmin {
+		pendingErr, err := s.createPendingDeviceApprovalTx(tx, owner, ApprovalAdmin, name, platform, currentCount, deviceLimit)
+		if err != nil {
+			return PairResult{}, err
+		}
+		return PairResult{}, pendingErr
 	}
 	key := ID()
-	if _, err = tx.Exec("INSERT INTO devices(token_hash,owner) VALUES(?,?)", digest(key), owner); err != nil {
-		return "", "", err
+	keyHash := digest(key)
+	if _, err = tx.Exec("INSERT INTO devices(token_hash,owner) VALUES(?,?)", keyHash, owner); err != nil {
+		return PairResult{}, err
 	}
 	if name != "" {
-		if _, err = tx.Exec("INSERT INTO device_names(hash,name) VALUES(?,?)", digest(key), name); err != nil {
-			return "", "", err
+		if _, err = tx.Exec("INSERT INTO device_names(hash,name) VALUES(?,?)", keyHash, name); err != nil {
+			return PairResult{}, err
 		}
 	}
-	return key, lib, tx.Commit()
+	if _, err = tx.Exec("INSERT OR REPLACE INTO device_meta(hash,platform,created_at,last_seen_at) VALUES(?,?,?,?)", keyHash, platform, now, now); err != nil {
+		return PairResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PairResult{}, err
+	}
+	return PairResult{
+		Device:         Device{Base: s.Base, Token: key, Library: lib},
+		FirstJoin:      false,
+		CanSetPassword: false,
+		HasPassword:    hasPwd != 0,
+		Nickname:       displayName,
+		Username:       username.String,
+	}, nil
 }
 
 func (s *Server) DeviceName(hash string) (string, error) {

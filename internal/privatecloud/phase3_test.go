@@ -253,6 +253,9 @@ func TestAccountConcurrentLoginAndRegisterFairness(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := s.SetServerDefaults(ServerDefaults{DefaultDeviceLimit: 0, DefaultApprovalMode: ApprovalSelf, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 
 	pw1 := ID()

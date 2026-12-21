@@ -28,10 +28,16 @@ CREATE TRIGGER IF NOT EXISTS revoke_self_invite AFTER DELETE ON devices BEGIN
 END;`
 
 type accountState struct {
-	invitations sync.Mutex
-	pending     map[string]int64
-	loginSem    chan struct{}
-	registerSem chan struct{}
+	invitations    sync.Mutex
+	pending        map[string]int64
+	pendingMeta    map[string]pendingMemberInvite
+	pendingCode    map[string]string
+	resets         map[string]pendingPasswordReset
+	approvedTokens map[string]approvedDeviceGrant
+	seenMu         sync.Mutex
+	lastSeen       map[string]int64
+	loginSem       chan struct{}
+	registerSem    chan struct{}
 }
 
 func newAccountState() accountState {
@@ -65,25 +71,7 @@ func acquireAccountSlot(r *http.Request, sem chan struct{}, wait time.Duration) 
 // Registration grants are intentionally lost on restart and never copied to
 // a backup. The token has no relation to an existing library or a user id.
 func (s *Server) InviteRegistration() (Pairing, error) {
-	a := &s.accounts
-	a.invitations.Lock()
-	defer a.invitations.Unlock()
-	now := time.Now()
-	if a.pending == nil {
-		a.pending = make(map[string]int64)
-	}
-	for k, expiry := range a.pending {
-		if expiry <= now.Unix() {
-			delete(a.pending, k)
-		}
-	}
-	if len(a.pending) >= 64 {
-		return Pairing{}, ErrAccountBusy
-	}
-	token := ID()
-	expires := now.Add(5 * time.Minute).Unix()
-	a.pending[digest(token)] = expires
-	return Pairing{Link: s.Base + "#register-" + token, Expires: expires}, nil
+	return s.inviteMemberInternal(MemberInviteOptions{}, false)
 }
 func LocalInviteRegistration(dir string) (out Pairing, ok bool, err error) {
 	ok, err = callLocalControl(dir, "/control/register-invite", userRequest{}, &out)
@@ -145,7 +133,15 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 	} else {
 		reply, err = s.loginAccount(req)
 	}
+	var limitErr *DeviceLimitError
+	var pendingErr *PendingApprovalError
 	switch {
+	case errors.As(err, &pendingErr):
+		writePendingApproval(w, pendingErr)
+	case errors.As(err, &limitErr):
+		writeDeviceLimitError(w, limitErr)
+	case errors.Is(err, ErrPasswordNotAllowed):
+		writeAccountError(w, 403, err)
 	case errors.Is(err, ErrAccountDenied):
 		w.WriteHeader(403)
 	case errors.Is(err, ErrAccountBusy):
@@ -167,9 +163,13 @@ func (s *Server) registerAccount(req accountRequest, grant string) (accountReply
 	a := &s.accounts
 	a.invitations.Lock()
 	expiry := a.pending[grant]
+	meta := a.pendingMeta[grant]
 	a.invitations.Unlock()
 	if expiry <= time.Now().Unix() {
 		return accountReply{}, ErrAccountDenied
+	}
+	if meta.AllowPassword != nil && !*meta.AllowPassword {
+		return accountReply{}, ErrPasswordNotAllowed
 	}
 	salt := ID()
 	verifier, err := passwordVerifier(req.Password, salt)
@@ -183,8 +183,41 @@ func (s *Server) registerAccount(req accountRequest, grant string) (accountReply
 		return accountReply{}, err
 	}
 	defer tx.Rollback()
+	a.invitations.Lock()
+	expiry = a.pending[grant]
+	a.invitations.Unlock()
 	if expiry <= time.Now().Unix() {
 		return accountReply{}, ErrAccountDenied
+	}
+	var defAllowPwd int
+	var defLimit int
+	var defMode string
+	var defSelfRem int
+	if err := tx.QueryRow(`SELECT default_device_limit,default_approval_mode,default_allow_self_remove,default_allow_password FROM server_defaults WHERE id=1`).
+		Scan(&defLimit, &defMode, &defSelfRem, &defAllowPwd); err != nil {
+		return accountReply{}, err
+	}
+	allowPwd := defAllowPwd != 0
+	if meta.AllowPassword != nil {
+		allowPwd = *meta.AllowPassword
+	}
+	if !allowPwd {
+		return accountReply{}, ErrPasswordNotAllowed
+	}
+	limit := defLimit
+	if meta.DeviceLimit != nil {
+		limit = *meta.DeviceLimit
+	}
+	mode := defMode
+	if validApprovalMode(meta.ApprovalMode) {
+		mode = meta.ApprovalMode
+	}
+	var conflict int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.name=? OR up.username=?`, req.Name, req.Name).Scan(&conflict); err != nil {
+		return accountReply{}, err
+	}
+	if conflict > 0 {
+		return accountReply{}, ErrNameTaken
 	}
 	owner, lib := ID(), ID()
 	res, err := tx.Exec("INSERT INTO users(id,name,library) VALUES(?,?,?) ON CONFLICT(name) DO NOTHING", owner, req.Name, lib)
@@ -194,45 +227,59 @@ func (s *Server) registerAccount(req accountRequest, grant string) (accountReply
 	if n, _ := res.RowsAffected(); n != 1 {
 		return accountReply{}, ErrNameTaken
 	}
+	nick := strings.TrimSpace(req.Nickname)
+	if nick == "" {
+		nick = strings.TrimSpace(meta.PresetName)
+	}
+	if nick == "" {
+		nick = req.Name
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`UPDATE user_policies SET nickname=?, username=?, joined_at=?, device_limit=?, approval_mode=?, allow_self_remove=?, allow_password=1 WHERE owner=?`,
+		nick, req.Name, now, limit, mode, defSelfRem, owner); err != nil {
+		return accountReply{}, err
+	}
 	if _, err = tx.Exec("INSERT INTO accounts VALUES(?,?,?)", owner, salt, verifier); err != nil {
 		return accountReply{}, err
 	}
-	reply, err := grantLogin(tx, owner, lib, req.DeviceName)
+	reply, err := grantLogin(tx, owner, lib, req.DeviceName, req.Platform)
 	if err == nil {
-		a.invitations.Lock()
-		delete(a.pending, grant)
-		a.invitations.Unlock()
+		s.consumeMemberInvite(grant)
 	}
 	return reply, err
 }
 
-func grantLogin(tx *sql.Tx, owner, lib, deviceName string) (accountReply, error) {
+func grantLogin(tx *sql.Tx, owner, lib, deviceName, platform string) (accountReply, error) {
 	key := ID()
-	if _, err := tx.Exec("INSERT INTO devices(token_hash,owner) VALUES(?,?)", digest(key), owner); err != nil {
+	keyHash := digest(key)
+	now := time.Now().Unix()
+	if _, err := tx.Exec("INSERT INTO devices(token_hash,owner) VALUES(?,?)", keyHash, owner); err != nil {
 		return accountReply{}, err
 	}
 	if deviceName != "" {
-		if _, err := tx.Exec("INSERT INTO device_names(hash,name) VALUES(?,?)", digest(key), deviceName); err != nil {
+		if _, err := tx.Exec("INSERT INTO device_names(hash,name) VALUES(?,?)", keyHash, deviceName); err != nil {
 			return accountReply{}, err
 		}
+	}
+	if _, err := tx.Exec("INSERT OR REPLACE INTO device_meta(hash,platform,created_at,last_seen_at) VALUES(?,?,?,?)", keyHash, platform, now, now); err != nil {
+		return accountReply{}, err
 	}
 	return accountReply{key, lib}, tx.Commit()
 }
 
-// An outer limit covers username rotation and bounds the number of buckets.
-// Both the lookup and limiter use the same SQLite NOCASE name semantics.
-func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
+// verifyAccountPassword checks rate limits and PBKDF2 verifier for a username+password pair.
+func (s *Server) verifyAccountPassword(loginName, password string) (owner, lib, bucket string, err error) {
 	now := time.Now().Unix()
-	var bucket, owner, lib, salt string
+	var salt string
 	var verifier []byte
-	err := func() error {
+	err = func() error {
 		s.dbRW.RLock()
 		defer s.dbRW.RUnlock()
 		if _, err := s.db.Exec("DELETE FROM login_limits WHERE expires<=?", now); err != nil {
 			return err
 		}
 		var folded string
-		if err := s.db.QueryRow("SELECT lower(?)", req.Name).Scan(&folded); err != nil {
+		if err := s.db.QueryRow("SELECT lower(?)", loginName).Scan(&folded); err != nil {
 			return err
 		}
 		bucket = digest(folded)
@@ -243,7 +290,11 @@ func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
 		if blocked != 0 {
 			return ErrAccountBusy
 		}
-		err := s.db.QueryRow("SELECT owner,library,salt,verifier FROM accounts JOIN users ON users.id=owner WHERE users.name=? AND disabled=0", req.Name).Scan(&owner, &lib, &salt, &verifier)
+		err := s.db.QueryRow(`SELECT a.owner, u.library, a.salt, a.verifier
+FROM accounts a
+JOIN users u ON u.id=a.owner
+LEFT JOIN user_policies up ON up.owner=u.id
+WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`, loginName).Scan(&owner, &lib, &salt, &verifier)
 		if errors.Is(err, sql.ErrNoRows) {
 			salt = ID()
 			verifier = make([]byte, 32)
@@ -252,11 +303,11 @@ func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
 		return err
 	}()
 	if err != nil {
-		return accountReply{}, err
+		return "", "", "", err
 	}
-	test, err := passwordVerifier(req.Password, salt)
+	test, err := passwordVerifier(password, salt)
 	if err != nil {
-		return accountReply{}, err
+		return "", "", "", err
 	}
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
@@ -264,27 +315,79 @@ func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
 		failNow := time.Now().Unix()
 		_, err = s.db.Exec("INSERT INTO login_limits VALUES(?,?,1),('all',?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1", bucket, failNow+300, failNow+60)
 		if err != nil {
-			return accountReply{}, err
+			return "", "", "", err
 		}
-		return accountReply{}, ErrAccountDenied
+		return "", "", "", ErrAccountDenied
 	}
+	// Recheck after slow password derivation: disable or password rotation must win.
+	var enabled int
+	if err = s.db.QueryRow("SELECT count(*) FROM users JOIN accounts ON owner=users.id WHERE owner=? AND disabled=0 AND verifier=?", owner, verifier).Scan(&enabled); err != nil {
+		return "", "", "", err
+	}
+	if enabled != 1 {
+		return "", "", "", ErrAccountDenied
+	}
+	return owner, lib, bucket, nil
+}
+
+// An outer limit covers username rotation and bounds the number of buckets.
+// Both the lookup and limiter use the same SQLite NOCASE name semantics.
+func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
+	owner, lib, bucket, err := s.verifyAccountPassword(req.Name, req.Password)
+	if err != nil {
+		return accountReply{}, err
+	}
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return accountReply{}, err
 	}
 	defer tx.Rollback()
-	// Recheck after the slow password computation; disable must win.
-	var enabled int
-	if err = tx.QueryRow("SELECT count(*) FROM users JOIN accounts ON owner=users.id WHERE owner=? AND disabled=0 AND verifier=?", owner, verifier).Scan(&enabled); err != nil {
-		return accountReply{}, err
+	var displayName, approvalMode string
+	var deviceLimit, allowPwd, disabled int
+	if err = tx.QueryRow(`SELECT u.disabled, COALESCE(NULLIF(up.nickname,''), u.name),
+  COALESCE(up.device_limit, CASE WHEN u.id='admin' THEN 0 ELSE 2 END),
+  COALESCE(up.approval_mode, CASE WHEN u.id='admin' THEN 'self' ELSE 'device' END),
+  COALESCE(up.allow_password, 1)
+FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=?`, owner).Scan(&disabled, &displayName, &deviceLimit, &approvalMode, &allowPwd); err != nil {
+		return accountReply{}, ErrAccountDenied
 	}
-	if enabled != 1 {
+	if disabled != 0 {
 		return accountReply{}, ErrAccountDenied
 	}
 	if _, err = tx.Exec("DELETE FROM login_limits WHERE bucket=?", bucket); err != nil {
 		return accountReply{}, err
 	}
-	return grantLogin(tx, owner, lib, req.DeviceName)
+	var currentCount int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM devices WHERE owner=?", owner).Scan(&currentCount); err != nil {
+		return accountReply{}, err
+	}
+	// Single-transaction quota enforcement: password login can NEVER bypass device limit.
+	if deviceLimit > 0 && currentCount >= deviceLimit {
+		_ = tx.Commit() // persist login_limits reset on valid password
+		return accountReply{}, &DeviceLimitError{Current: currentCount, Limit: deviceLimit, User: displayName}
+	}
+	// Single-transaction approval policy enforcement.
+	if owner != "admin" {
+		switch approvalMode {
+		case ApprovalAdmin:
+			pendingErr, err := s.createPendingDeviceApprovalTx(tx, owner, ApprovalAdmin, req.DeviceName, req.Platform, currentCount, deviceLimit)
+			if err != nil {
+				return accountReply{}, err
+			}
+			return accountReply{}, pendingErr
+		case ApprovalDevice:
+			if currentCount >= 1 {
+				pendingErr, err := s.createPendingDeviceApprovalTx(tx, owner, ApprovalDevice, req.DeviceName, req.Platform, currentCount, deviceLimit)
+				if err != nil {
+					return accountReply{}, err
+				}
+				return accountReply{}, pendingErr
+			}
+		}
+	}
+	return grantLogin(tx, owner, lib, req.DeviceName, req.Platform)
 }
 
 func (s *Server) handleOwnDevices(w http.ResponseWriter, r *http.Request, hash string) {
@@ -308,34 +411,38 @@ func (s *Server) handleOwnDevices(w http.ResponseWriter, r *http.Request, hash s
 	var out any = struct{}{}
 	switch req.Action {
 	case "invite":
-		out, err = s.issueInvite(tx, owner, true, hash)
-	case "list":
-		var rows *sql.Rows
-		rows, err = tx.Query("SELECT token_hash,COALESCE(name,'') FROM devices LEFT JOIN device_names ON hash=token_hash WHERE owner=? ORDER BY devices.rowid", owner)
-		if err != nil {
+		var count, limit int
+		var displayName string
+		if err = tx.QueryRow(`SELECT (SELECT COUNT(*) FROM devices WHERE owner=?1),
+  COALESCE((SELECT device_limit FROM user_policies WHERE owner=?1), CASE WHEN ?1='admin' THEN 0 ELSE 2 END),
+  COALESCE((SELECT NULLIF(nickname,'') FROM user_policies WHERE owner=?1), (SELECT name FROM users WHERE id=?1))`, owner).Scan(&count, &limit, &displayName); err != nil {
 			w.WriteHeader(500)
 			return
 		}
-		var devices []AccountDevice
-		for rows.Next() {
-			var item AccountDevice
-			if err = rows.Scan(&item.Hash, &item.Name); err != nil {
-				break
-			}
-			item.Current = item.Hash == hash
-			devices = append(devices, item)
+		if limit > 0 && count >= limit {
+			writeDeviceLimitError(w, &DeviceLimitError{Current: count, Limit: limit, User: displayName})
+			return
 		}
-		rows.Close()
-		if err == nil {
-			err = rows.Err()
-		}
-		out = devices
+		out, err = s.issueInvite(tx, owner, true, hash)
+	case "list":
+		out, err = queryUserDeviceDetails(tx, owner, hash)
 	case "logout", "remove":
 		if req.Action == "logout" {
 			req.Hash = hash
-		} else if !isDeviceHash(req.Hash) || req.Hash == hash {
-			w.WriteHeader(400)
-			return
+		} else {
+			if !isDeviceHash(req.Hash) || req.Hash == hash {
+				w.WriteHeader(400)
+				return
+			}
+			var allowSelfRem int
+			if err = tx.QueryRow(`SELECT COALESCE((SELECT allow_self_remove FROM user_policies WHERE owner=?), 1)`, owner).Scan(&allowSelfRem); err != nil {
+				w.WriteHeader(500)
+				return
+			}
+			if owner != "admin" && allowSelfRem == 0 {
+				writeAccountError(w, 403, ErrSelfRemoveDisabled)
+				return
+			}
 		}
 		var res sql.Result
 		res, err = tx.Exec("DELETE FROM devices WHERE owner=? AND token_hash=?", owner, req.Hash)
