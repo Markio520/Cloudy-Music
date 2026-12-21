@@ -149,6 +149,8 @@ func TestSafeAdminReturn(t *testing.T) {
 	allowed := []string{
 		"/admin",
 		"/admin#users",
+		"/admin#approvals",
+		"/admin#defaults",
 		"/admin#packages",
 		"/admin#backups",
 		"/admin/backups/1",
@@ -377,4 +379,272 @@ func TestAdminLoopbackHostAndHelpers(t *testing.T) {
 	if strings.Contains(w.Body.String(), `role="alert"`) {
 		t.Fatal("renderLogin with empty message rendered empty alert")
 	}
+}
+
+func TestAdminWebFamilyAuthConsole(t *testing.T) {
+	pass := ID()
+	srv, err := StartWithOptions(Options{
+		Dir:               t.TempDir(),
+		Addr:              "127.0.0.1:0",
+		AdminAddr:         "127.0.0.1:0",
+		AdminPasswordHash: HashAdminPassword(pass),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := "http://" + srv.admin.addr + "/admin"
+	loginRes, err := client.PostForm(base+"/login", url.Values{"password": {pass}})
+	if err != nil || loginRes.StatusCode != 303 || len(loginRes.Cookies()) != 1 {
+		t.Fatalf("login failed: res=%v err=%v", loginRes, err)
+	}
+	loginRes.Body.Close()
+	cookie := loginRes.Cookies()[0]
+	srv.admin.mu.Lock()
+	csrf := srv.admin.sessions[cookie.Value].csrf
+	srv.admin.mu.Unlock()
+
+	reqHTML := func(method, endpoint string, values url.Values, want int) (string, *http.Response) {
+		t.Helper()
+		var body io.Reader
+		if values != nil {
+			body = strings.NewReader(values.Encode())
+		}
+		req, err := http.NewRequest(method, base+endpoint, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if values != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		req.AddCookie(cookie)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%s %s got %d want %d err=%v body=%s", method, endpoint, res.StatusCode, want, err, string(raw))
+		}
+		return string(raw), res
+	}
+
+	// 1. /admin/invite-member renders QR, 6-digit code, link, preset name, limit, and mode.
+	invHTML, _ := reqHTML(http.MethodPost, "/invite-member", url.Values{
+		"csrf":         {csrf},
+		"nickname":     {"小明"},
+		"device_limit": {"2"},
+		"invite_mode":  {"password"},
+		"return":       {"/admin#users"},
+	}, 200)
+	for _, want := range []string{"<h1>邀请新成员</h1>", "小明", "设备上限 2 台", "可设登录密码", srv.Base + "#register-", "data:image/png;base64,", `href="/admin#users">返回用户列表</a>`} {
+		if !strings.Contains(invHTML, want) {
+			t.Fatalf("invite-member missing %q in HTML: %s", want, invHTML)
+		}
+	}
+	// Verify 6-digit short code is rendered inside pair-code-box strong tag.
+	codeStart := strings.Index(invHTML, "短期邀请码 <strong>")
+	if codeStart < 0 {
+		t.Fatalf("invite-member missing short code box: %s", invHTML)
+	}
+	codeStr := invHTML[codeStart+len("短期邀请码 <strong>"):]
+	codeEnd := strings.Index(codeStr, "</strong>")
+	if codeEnd != 6 {
+		t.Fatalf("expected 6-digit short code, got %q", codeStr[:max(0, codeEnd)])
+	}
+	shortInviteCode := codeStr[:codeEnd]
+
+	// Redeem invite with first device, then set initial password so member has username + password.
+	pairRes, err := PairDetailed(t.Context(), srv.Base+"#"+shortInviteCode, "书房电脑", "Windows 11")
+	if err != nil {
+		t.Fatalf("PairDetailed member invite failed: %v", err)
+	}
+	if !pairRes.FirstJoin || !pairRes.CanSetPassword {
+		t.Fatalf("unexpected PairResult: %+v", pairRes)
+	}
+	if err := pairRes.Device.SetInitialPassword(t.Context(), "xiaoming", "MySecretPass#1", "小明"); err != nil {
+		t.Fatalf("SetInitialPassword failed: %v", err)
+	}
+
+	// Find 小明 user ID and add a 2nd device via admin invite.
+	users, err := srv.Users()
+	if err != nil || len(users) != 2 {
+		t.Fatalf("Users() = %v, err=%v", users, err)
+	}
+	memberID := users[1].ID
+	p2, err := srv.InviteUser(memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PairDetailed(t.Context(), p2.Link, "随身手机", "Android"); err != nil {
+		t.Fatalf("2nd device pair failed: %v", err)
+	}
+
+	// 2. /admin/user-policy: lower device limit from 2 -> 1 (downgrade protection must keep both devices & render warning).
+	_, polRes := reqHTML(http.MethodPost, "/user-policy", url.Values{
+		"csrf":              {csrf},
+		"id":                {memberID},
+		"device_limit":      {"1"},
+		"approval_mode":     {ApprovalAdmin},
+		"allow_self_remove": {"1"},
+		"allow_password":    {"1"},
+		"return":            {"/admin#users"},
+	}, 303)
+	if loc := polRes.Header.Get("Location"); loc != "/admin#users" {
+		t.Fatalf("user-policy redirect = %q, want /admin#users", loc)
+	}
+	pol, err := srv.UserPolicyOf(memberID)
+	if err != nil || pol.DeviceLimit != 1 || pol.ApprovalMode != ApprovalAdmin || !pol.AllowSelfRemove || !pol.AllowPassword {
+		t.Fatalf("unexpected policy after update: %+v err=%v", pol, err)
+	}
+	devs, err := srv.UserDevices(memberID)
+	if err != nil || len(devs) != 2 {
+		t.Fatalf("downgrade protection must preserve existing 2 devices, got %d err=%v", len(devs), err)
+	}
+	dash, _ := reqHTML(http.MethodGet, "", nil, 200)
+	if strings.Contains(dash, "普通成员") {
+		t.Fatal("dashboard must NEVER render 普通成员 label")
+	}
+	if strings.Contains(strings.ToLower(dash), "<script") {
+		t.Fatal("dashboard must remain strictly zero-JS")
+	}
+	for _, want := range []string{
+		"已授权 2 / 1 台",
+		"当前已授权 2 台，高于上限 1 台。现有设备已保留，系统将阻止新增授权，可在下方手动撤销。",
+		"xiaoming",
+		"书房电脑",
+		"Windows 11",
+		"随身手机",
+		"Android",
+		`href="#approvals"`,
+		`href="#defaults"`,
+	} {
+		if !strings.Contains(dash, want) {
+			t.Fatalf("dashboard missing %q", want)
+		}
+	}
+
+	// 3. /admin/defaults: update defaults, keep public registration off, reject tampered public_registration=1.
+	_, defRes := reqHTML(http.MethodPost, "/defaults", url.Values{
+		"csrf":                      {csrf},
+		"default_device_limit":      {"3"},
+		"default_approval_mode":     {ApprovalAdmin},
+		"default_allow_self_remove": {"1"},
+		"return":                    {"/admin#defaults"},
+	}, 303)
+	if loc := defRes.Header.Get("Location"); loc != "/admin#defaults" {
+		t.Fatalf("defaults redirect = %q, want /admin#defaults", loc)
+	}
+	defs, err := srv.ServerDefaults()
+	if err != nil || defs.PublicRegistration || defs.DefaultDeviceLimit != 3 || defs.DefaultApprovalMode != ApprovalAdmin || !defs.DefaultAllowSelfRemove || defs.DefaultAllowPassword {
+		t.Fatalf("unexpected ServerDefaults: %+v err=%v", defs, err)
+	}
+	dashAfterDef, _ := reqHTML(http.MethodGet, "", nil, 200)
+	if !strings.Contains(dashAfterDef, "已保存新成员默认策略（不影响已有成员）") || !strings.Contains(dashAfterDef, "已关闭（仅管理员邀请）") {
+		t.Fatalf("defaults flash or static closed label missing")
+	}
+	// Tampering public_registration=1 must fail with 400 and leave public_registration false.
+	reqHTML(http.MethodPost, "/defaults", url.Values{
+		"csrf":                  {csrf},
+		"public_registration":   {"1"},
+		"default_device_limit":  {"2"},
+		"default_approval_mode": {ApprovalDevice},
+	}, 400)
+	if dCheck, err := srv.ServerDefaults(); err != nil || dCheck.PublicRegistration {
+		t.Fatalf("public registration must stay off: %+v err=%v", dCheck, err)
+	}
+
+	// 4. Quota increase approval (/admin/approval/approve) & Device auth approval (/admin/approval/approve and /reject).
+	qReq, err := pairRes.Device.RequestQuotaIncrease(t.Context(), 3, "新买了一台平板")
+	if err != nil {
+		t.Fatalf("RequestQuotaIncrease failed: %v", err)
+	}
+	dashPending, _ := reqHTML(http.MethodGet, "", nil, 200)
+	for _, want := range []string{"审批 (1)", "申请提高设备上限 · 1 台 → 3 台", "新买了一台平板"} {
+		if !strings.Contains(dashPending, want) {
+			t.Fatalf("pending quota approval missing %q", want)
+		}
+	}
+	_, appRes := reqHTML(http.MethodPost, "/approval/approve", url.Values{
+		"csrf":   {csrf},
+		"id":     {qReq.ID},
+		"return": {"/admin#approvals"},
+	}, 303)
+	if loc := appRes.Header.Get("Location"); loc != "/admin#approvals" {
+		t.Fatalf("approval approve redirect = %q, want /admin#approvals", loc)
+	}
+	if pol2, err := srv.UserPolicyOf(memberID); err != nil || pol2.DeviceLimit != 3 {
+		t.Fatalf("expected limit raised to 3 after quota approval, got %+v err=%v", pol2, err)
+	}
+
+	// Now login from a 3rd device under ApprovalAdmin -> creates pending device_auth request.
+	_, err = LoginDetailed(t.Context(), srv.Base, "xiaoming", "MySecretPass#1", "客厅平板", "iPadOS")
+	var pendingErr *PendingApprovalError
+	if err == nil || !strings.Contains(err.Error(), "管理员审批") {
+		t.Fatalf("expected admin pending approval error, got %v", err)
+	}
+	if !asPendingApproval(err, &pendingErr) {
+		t.Fatalf("expected *PendingApprovalError, got %T", err)
+	}
+	dashDevPending, _ := reqHTML(http.MethodGet, "", nil, 200)
+	if !strings.Contains(dashDevPending, "申请添加设备 · 客厅平板 (iPadOS)") {
+		t.Fatalf("pending device_auth approval missing in dashboard")
+	}
+	// Reject this device_auth request via /admin/approval/reject.
+	reqHTML(http.MethodPost, "/approval/reject", url.Values{
+		"csrf":   {csrf},
+		"id":     {pendingErr.ApprovalID},
+		"return": {"/admin#approvals"},
+	}, 303)
+	poll1, err := PollDeviceApproval(t.Context(), srv.Base, pendingErr.PollToken)
+	if err != nil || poll1.Status != ApprovalStatusRejected {
+		t.Fatalf("expected rejected poll status, got %+v err=%v", poll1, err)
+	}
+
+	// Submit another device_auth and approve it via /admin/approval/approve.
+	_, err = LoginDetailed(t.Context(), srv.Base, "xiaoming", "MySecretPass#1", "卧室笔记本", "macOS")
+	var pendingErr2 *PendingApprovalError
+	if !asPendingApproval(err, &pendingErr2) {
+		t.Fatalf("expected 2nd *PendingApprovalError, got %v", err)
+	}
+	reqHTML(http.MethodPost, "/approval/approve", url.Values{
+		"csrf":   {csrf},
+		"id":     {pendingErr2.ApprovalID},
+		"return": {"/admin#approvals"},
+	}, 303)
+	poll2, err := PollDeviceApproval(t.Context(), srv.Base, pendingErr2.PollToken)
+	if err != nil || poll2.Status != ApprovalStatusApproved || poll2.Token == "" {
+		t.Fatalf("expected approved device grant, got %+v err=%v", poll2, err)
+	}
+
+	// 5. /admin/reset-password renders RST-XXXXXX, QR, #reset- link, and works end-to-end.
+	rstHTML, _ := reqHTML(http.MethodPost, "/reset-password", url.Values{
+		"csrf":   {csrf},
+		"id":     {memberID},
+		"return": {"/admin#users"},
+	}, 200)
+	for _, want := range []string{"<h1>重置登录密码</h1>", "小明", "RST-", srv.Base + "#reset-", "data:image/png;base64,", `href="/admin#users">返回用户列表</a>`} {
+		if !strings.Contains(rstHTML, want) {
+			t.Fatalf("reset-password missing %q: %s", want, rstHTML)
+		}
+	}
+	rstIdx := strings.Index(rstHTML, "RST-")
+	rstCode := rstHTML[rstIdx : rstIdx+10]
+	if err := ResetPasswordWithCode(t.Context(), srv.Base, "xiaoming", rstCode, "BrandNewPass#99"); err != nil {
+		t.Fatalf("ResetPasswordWithCode(%q) failed: %v", rstCode, err)
+	}
+}
+
+func asPendingApproval(err error, target **PendingApprovalError) bool {
+	if p, ok := err.(*PendingApprovalError); ok {
+		*target = p
+		return true
+	}
+	return false
 }

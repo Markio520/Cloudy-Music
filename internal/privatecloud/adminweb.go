@@ -38,7 +38,7 @@ const (
 func safeAdminReturn(raw string) string {
 	raw = strings.TrimSpace(raw)
 	switch raw {
-	case "/admin", "/admin#users", "/admin#packages", "/admin#backups":
+	case "/admin", "/admin#users", "/admin#approvals", "/admin#defaults", "/admin#packages", "/admin#backups":
 		return raw
 	}
 	for _, prefix := range []string{adminBackupPrefix, adminUsersPrefix} {
@@ -146,7 +146,7 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 	case "disable":
 		title, detail = "禁用用户", "该用户的设备将暂停访问，未使用的配对邀请将失效。已同步的数据会保留。"
 		a.srv.dbRW.RLock()
-		err := a.srv.db.QueryRowContext(r.Context(), "SELECT name FROM users WHERE id=? AND id!='admin' AND disabled=0", target).Scan(&label)
+		err := a.srv.db.QueryRowContext(r.Context(), "SELECT COALESCE(NULLIF(up.nickname,''), u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.id!='admin' AND u.disabled=0", target).Scan(&label)
 		a.srv.dbRW.RUnlock()
 		if err != nil {
 			adminError(w, 400, "该用户不存在、已禁用或无法禁用。", ret)
@@ -192,8 +192,12 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	id := r.PostForm.Get("id")
 	defaultRet := "/admin"
 	switch r.URL.Path {
-	case "/admin/users", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space":
+	case "/admin/users", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite-member", "/admin/reset-password":
 		defaultRet = "/admin#users"
+	case "/admin/approval/approve", "/admin/approval/reject":
+		defaultRet = "/admin#approvals"
+	case "/admin/defaults":
+		defaultRet = "/admin#defaults"
 	case "/admin/packages/delete":
 		defaultRet = "/admin#packages"
 	case "/admin/backup", "/admin/verify":
@@ -218,6 +222,60 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	case "/admin/invite", "/admin/register-invite":
 		a.userInvitation(w, r)
 		return
+	case "/admin/invite-member":
+		a.memberInvitation(w, r)
+		return
+	case "/admin/reset-password":
+		a.passwordResetPage(w, r)
+		return
+	case "/admin/user-policy":
+		limit, convErr := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("device_limit")))
+		if convErr != nil || limit < 0 || limit > 1000 {
+			adminError(w, 400, "设备上限须为 0（不限）到 1000 之间的整数。", ret)
+			return
+		}
+		mode := strings.TrimSpace(r.PostForm.Get("approval_mode"))
+		if !validApprovalMode(mode) {
+			adminError(w, 400, "请选择有效的新设备审批方式。", ret)
+			return
+		}
+		message = "成员设备与审批策略已保存"
+		err = a.srv.SetUserPolicy(id, UserPolicy{
+			DeviceLimit:     limit,
+			ApprovalMode:    mode,
+			AllowSelfRemove: parseFormBool(r.PostForm.Get("allow_self_remove")),
+			AllowPassword:   parseFormBool(r.PostForm.Get("allow_password")),
+		})
+	case "/admin/defaults":
+		limit, convErr := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("default_device_limit")))
+		if convErr != nil || limit < 0 || limit > 1000 {
+			adminError(w, 400, "默认设备上限须为 0（不限）到 1000 之间的整数。", ret)
+			return
+		}
+		mode := strings.TrimSpace(r.PostForm.Get("default_approval_mode"))
+		if !validApprovalMode(mode) {
+			adminError(w, 400, "请选择有效的默认审批方式。", ret)
+			return
+		}
+		message = "已保存新成员默认策略（不影响已有成员）"
+		err = a.srv.SetServerDefaults(ServerDefaults{
+			PublicRegistration:     parseFormBool(r.PostForm.Get("public_registration")),
+			DefaultDeviceLimit:     limit,
+			DefaultApprovalMode:    mode,
+			DefaultAllowSelfRemove: parseFormBool(r.PostForm.Get("default_allow_self_remove")),
+			DefaultAllowPassword:   parseFormBool(r.PostForm.Get("default_allow_password")),
+		})
+	case "/admin/approval/approve", "/admin/approval/reject":
+		approve := r.URL.Path == "/admin/approval/approve"
+		if strings.TrimSpace(id) == "" {
+			adminError(w, 400, "缺少审批请求标识", ret)
+			return
+		}
+		message = "已拒绝该审批请求"
+		if approve {
+			message = "已允许该审批请求"
+		}
+		err = a.srv.ResolveApproval(id, approve, "admin-web")
 	case "/admin/revoke":
 		hash := r.PostForm.Get("hash")
 		if !validLowerHex64(hash) {
@@ -313,8 +371,10 @@ func adminButton(w io.Writer, csrf, action, name, value, label, ret string) {
 	case "disable", "revoke", "packages/delete":
 		csrf += `<input type="hidden" name="action" value="` + action + `">`
 		action, class = "review", "danger"
-	case "backup":
+	case "backup", "approval/approve":
 		class = "primary"
+	case "approval/reject":
+		class = "danger"
 	}
 	csrf += adminReturnHidden(ret)
 	if name != "" {
@@ -323,13 +383,61 @@ func adminButton(w io.Writer, csrf, action, name, value, label, ret string) {
 	fmt.Fprintf(w, `<form method="post" action="/admin/%s">%s<button class="%s">%s</button></form>`, action, csrf, class, label)
 }
 
+func parseFormBool(v string) bool {
+	v = strings.TrimSpace(v)
+	return v == "1" || v == "on" || strings.EqualFold(v, "true")
+}
+
+func deviceLimitLabel(limit int) string {
+	if limit <= 0 {
+		return "不限"
+	}
+	return fmt.Sprintf("%d 台", limit)
+}
+
+func approvalModeLabel(mode string) string {
+	switch mode {
+	case ApprovalAdmin:
+		return "管理员审批"
+	case ApprovalSelf:
+		return "成员自主管理"
+	default:
+		return "已授权设备确认"
+	}
+}
+
+func renderApprovalSelect(w io.Writer, name, selected string) {
+	if !validApprovalMode(selected) {
+		selected = ApprovalDevice
+	}
+	opts := []struct {
+		val, label string
+	}{
+		{ApprovalDevice, "已授权设备确认"},
+		{ApprovalAdmin, "管理员审批"},
+		{ApprovalSelf, "成员自主管理"},
+	}
+	fmt.Fprintf(w, `<select name="%s">`, html.EscapeString(name))
+	for _, o := range opts {
+		sel := ""
+		if o.val == selected {
+			sel = " selected"
+		}
+		fmt.Fprintf(w, `<option value="%s"%s>%s</option>`, o.val, sel, o.label)
+	}
+	fmt.Fprint(w, `</select>`)
+}
+
 func adminCSRF(sess adminSession) string {
 	return `<input type="hidden" name="csrf" value="` + html.EscapeString(sess.csrf) + `">`
 }
 
 type adminUserDevice struct {
-	Hash string
-	Name string
+	Hash       string
+	Name       string
+	Platform   string
+	LastSeenAt int64
+	Online     bool
 }
 
 type adminUserRow struct {
@@ -360,12 +468,21 @@ func (a *adminServer) loadAdminUsersPage(page int) ([]adminUserRow, int, error) 
 		return nil, total, nil
 	}
 	rows, err := a.srv.db.Query(`SELECT u.id, u.name, u.library, u.disabled,
+  COALESCE(NULLIF(up.nickname,''), u.name),
+  COALESCE(up.username, ''),
+  EXISTS(SELECT 1 FROM accounts a WHERE a.owner = u.id),
+  COALESCE(up.joined_at, 0),
+  COALESCE(up.device_limit, CASE WHEN u.id='admin' THEN 0 ELSE 2 END),
+  COALESCE(up.approval_mode, CASE WHEN u.id='admin' THEN 'self' ELSE 'device' END),
+  COALESCE(up.allow_self_remove, 1),
+  COALESCE(up.allow_password, 1),
   COALESCE(s.used, 0), COALESCE(s.quota, 0),
   COALESCE((SELECT MAX(seq) FROM changes c WHERE c.owner = u.id), 0),
   COALESCE((SELECT MAX(version) FROM playlist_orders o WHERE o.owner = u.id), 0),
   COALESCE((SELECT MAX(version) FROM extras e WHERE e.owner = u.id), 0),
   EXISTS(SELECT 1 FROM profiles p WHERE p.owner = u.id)
 FROM users u
+LEFT JOIN user_policies up ON up.owner = u.id
 LEFT JOIN user_storage s ON s.owner = u.id
 ORDER BY u.rowid
 LIMIT ? OFFSET ?`, usersPerPage, offset)
@@ -377,10 +494,16 @@ LIMIT ? OFFSET ?`, usersPerPage, offset)
 	idxByID := make(map[string]int, usersPerPage)
 	for rows.Next() {
 		var r adminUserRow
-		if err := rows.Scan(&r.ID, &r.Name, &r.Library, &r.Disabled, &r.Used, &r.Quota, &r.LibraryRev, &r.OrderRev, &r.ExtraRev, &r.HasProfile); err != nil {
+		var hasPwd, allowSelfRem, allowPwd int
+		if err := rows.Scan(&r.ID, &r.Name, &r.Library, &r.Disabled,
+			&r.Nickname, &r.Username, &hasPwd, &r.JoinedAt, &r.DeviceLimit, &r.ApprovalMode, &allowSelfRem, &allowPwd,
+			&r.Used, &r.Quota, &r.LibraryRev, &r.OrderRev, &r.ExtraRev, &r.HasProfile); err != nil {
 			return nil, 0, err
 		}
 		r.Admin = r.ID == "admin"
+		r.HasPassword = hasPwd != 0
+		r.AllowSelfRemove = allowSelfRem != 0
+		r.AllowPassword = allowPwd != 0
 		idxByID[r.ID] = len(out)
 		out = append(out, r)
 	}
@@ -396,23 +519,36 @@ LIMIT ? OFFSET ?`, usersPerPage, offset)
 	for i, u := range out {
 		args[i] = u.ID
 	}
-	drows, err := a.srv.db.Query(`SELECT d.owner, d.token_hash, COALESCE(n.name, '')
+	drows, err := a.srv.db.Query(`SELECT d.owner, d.token_hash, COALESCE(n.name, ''), COALESCE(m.platform, ''), COALESCE(m.last_seen_at, 0)
 FROM devices d
 LEFT JOIN device_names n ON n.hash = d.token_hash
+LEFT JOIN device_meta m ON m.hash = d.token_hash
 WHERE d.owner IN (`+placeholders+`)
 ORDER BY d.rowid`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer drows.Close()
+	now := time.Now().Unix()
 	for drows.Next() {
-		var owner, hash, name string
-		if err := drows.Scan(&owner, &hash, &name); err != nil {
+		var owner, hash, name, platform string
+		var lastSeen int64
+		if err := drows.Scan(&owner, &hash, &name, &platform, &lastSeen); err != nil {
 			return nil, 0, err
 		}
 		if idx, ok := idxByID[owner]; ok {
-			out[idx].Devices = append(out[idx].Devices, adminUserDevice{Hash: hash, Name: name})
+			online := lastSeen > 0 && now-lastSeen <= deviceOnlineWindowSec
+			out[idx].Devices = append(out[idx].Devices, adminUserDevice{
+				Hash:       hash,
+				Name:       name,
+				Platform:   platform,
+				LastSeenAt: lastSeen,
+				Online:     online,
+			})
 			out[idx].DeviceCount++
+			if online {
+				out[idx].OnlineCount++
+			}
 		}
 	}
 	return out, total, drows.Err()
@@ -436,21 +572,69 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 		fmt.Fprintf(w, `<p class="muted-line">共 %d 位用户 · 第 %d / %d 页</p>`, total, page, pages)
 	}
 	for _, u := range users {
-		fmt.Fprintf(w, `<article class="user-row"><div class="user-top"><div class="actions"><b><bdi>%s</bdi></b>`, html.EscapeString(u.Name))
+		displayName := u.Nickname
+		if displayName == "" {
+			displayName = u.Name
+		}
+		fmt.Fprintf(w, `<article class="user-row"><div class="user-top"><div class="user-ident"><b><bdi>%s</bdi></b>`, html.EscapeString(displayName))
 		if u.Admin {
 			fmt.Fprint(w, `<span class="badge badge-admin">管理员</span>`)
 		}
 		if u.Disabled {
 			fmt.Fprint(w, `<span class="badge badge-disabled">已禁用</span>`)
+		}
+		quotaCls := "badge"
+		if u.DeviceLimit > 0 && u.DeviceCount >= u.DeviceLimit {
+			quotaCls = "badge badge-warn"
+		}
+		if u.DeviceLimit <= 0 {
+			fmt.Fprintf(w, `<span class="%s">已授权 %d / 不限</span>`, quotaCls, u.DeviceCount)
+		} else {
+			fmt.Fprintf(w, `<span class="%s">已授权 %d / %d 台</span>`, quotaCls, u.DeviceCount, u.DeviceLimit)
+		}
+		if u.HasPassword {
+			uname := u.Username
+			if uname == "" {
+				uname = u.Name
+			}
+			fmt.Fprintf(w, `<span class="badge"><bdi>%s</bdi></span>`, html.EscapeString(uname))
+		} else {
+			fmt.Fprint(w, `<span class="badge badge-warn">未设登录密码</span>`)
+		}
+		fmt.Fprint(w, `</div><div class="user-actions">`)
+		if u.Disabled {
 			adminButton(w, csrf, "enable", "id", u.ID, "恢复使用", returnTo)
 		} else {
 			adminButton(w, csrf, "invite", "id", u.ID, "邀请配对", returnTo)
+			adminButton(w, csrf, "reset-password", "id", u.ID, "重置密码", returnTo)
 			if !u.Admin {
 				adminButton(w, csrf, "disable", "id", u.ID, "禁用", returnTo)
 			}
 		}
-		fmt.Fprint(w, "</div></div>")
-		renderUserSyncSummary(w, u.LibraryRev, u.OrderRev, u.ExtraRev, u.HasProfile)
+		fmt.Fprint(w, `</div></div>`)
+
+		if u.DeviceLimit > 0 && u.DeviceCount > u.DeviceLimit {
+			fmt.Fprintf(w, `<p class="local-note">当前已授权 %d 台，高于上限 %d 台。现有设备已保留，系统将阻止新增授权，可在下方手动撤销。</p>`, u.DeviceCount, u.DeviceLimit)
+		}
+
+		// Drawer 1: 设备上限与审批策略
+		selfRemChecked := ""
+		if u.AllowSelfRemove {
+			selfRemChecked = " checked"
+		}
+		allowPwdChecked := ""
+		if u.AllowPassword {
+			allowPwdChecked = " checked"
+		}
+		fmt.Fprintf(w, `<details class="sub-detail"><summary>设备上限与审批策略 · %s · %s</summary><form method="post" action="/admin/user-policy" class="policy-form">%s%s<input type="hidden" name="id" value="%s"><div class="setting-list"><div class="setting-row"><label><span>设备上限（0 为不限）</span><input type="number" name="device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>新设备审批方式</span>`,
+			html.EscapeString(deviceLimitLabel(u.DeviceLimit)),
+			html.EscapeString(approvalModeLabel(u.ApprovalMode)),
+			csrf, adminReturnHidden(returnTo), html.EscapeString(u.ID), u.DeviceLimit)
+		renderApprovalSelect(w, "approval_mode", u.ApprovalMode)
+		fmt.Fprintf(w, `</label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="allow_self_remove" value="1"%s><span>允许自行移除旧设备</span></label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="allow_password" value="1"%s><span>允许设置或补设登录密码</span></label></div></div><div class="actions"><button class="primary">保存策略</button></div></form></details>`,
+			selfRemChecked, allowPwdChecked)
+
+		// Drawer 2: 容量与备份
 		if u.Quota > 0 {
 			pct := float64(u.Used) * 100 / float64(u.Quota)
 			cls := ""
@@ -475,22 +659,41 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
  <div class="actions"><form method="post" action="/admin/quota">%s%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="0.000001" required name="mb" value="%s"></label><button class="primary">应用上限</button></form>`, float64(u.Used)/1e6, limit, csrf, adminReturnHidden(returnTo), html.EscapeString(u.ID), limit)
 		adminButton(w, csrf, "space", "id", u.ID, "备份个人空间", returnTo)
 		fmt.Fprint(w, "</div></details>")
+
+		// Drawer 3: 已授权设备
 		if len(u.Devices) == 0 {
 			fmt.Fprint(w, `<p class="muted-line">尚未添加设备</p>`)
-		} else if u.Disabled {
-			fmt.Fprintf(w, `<p class="muted-line">已绑定设备 %d 台 · 访问已暂停</p>`, len(u.Devices))
 		} else {
-			fmt.Fprintf(w, `<p class="muted-line">已授权设备 %d 台</p>`, len(u.Devices))
-		}
-		for _, dev := range u.Devices {
-			label := dev.Name
-			if label == "" {
-				label = "设备"
+			summaryTitle := fmt.Sprintf("已授权设备 %d 台", len(u.Devices))
+			if u.Disabled {
+				summaryTitle = fmt.Sprintf("已绑定设备 %d 台 · 访问已暂停", len(u.Devices))
+			} else if u.OnlineCount > 0 {
+				summaryTitle = fmt.Sprintf("已授权设备 %d 台（%d 台在线）", len(u.Devices), u.OnlineCount)
 			}
-			fmt.Fprintf(w, `<details class="sub-detail"><summary><bdi>%s</bdi> · %s</summary>`, html.EscapeString(label), html.EscapeString(dev.Hash[:min(12, len(dev.Hash))]))
-			adminButton(w, csrf, "revoke", "hash", dev.Hash, "撤销授权", returnTo)
-			fmt.Fprint(w, "</details>")
+			fmt.Fprintf(w, `<details class="sub-detail"><summary>%s</summary><div class="device-list">`, summaryTitle)
+			for _, dev := range u.Devices {
+				label := dev.Name
+				if label == "" {
+					label = "设备"
+				}
+				fmt.Fprintf(w, `<div class="device-item"><div class="device-meta"><strong><bdi>%s</bdi></strong>`, html.EscapeString(label))
+				if dev.Platform != "" {
+					fmt.Fprintf(w, `<span><bdi>%s</bdi></span>`, html.EscapeString(dev.Platform))
+				}
+				if dev.Online {
+					fmt.Fprint(w, `<span class="badge badge-ok">在线</span>`)
+				} else {
+					fmt.Fprint(w, `<span class="badge">离线</span>`)
+				}
+				fmt.Fprintf(w, `<code>%s</code></div>`, html.EscapeString(dev.Hash[:min(12, len(dev.Hash))]))
+				adminButton(w, csrf, "revoke", "hash", dev.Hash, "撤销授权", returnTo)
+				fmt.Fprint(w, `</div>`)
+			}
+			fmt.Fprint(w, `</div></details>`)
 		}
+
+		// Drawer 4: 同步概况
+		renderUserSyncSummary(w, u.LibraryRev, u.OrderRev, u.ExtraRev, u.HasProfile)
 		fmt.Fprint(w, "</article>")
 	}
 	if pages > 1 {
@@ -503,6 +706,82 @@ func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page
 		}
 		fmt.Fprint(w, "</nav>")
 	}
+}
+
+func renderApprovalsSection(w io.Writer, csrf string, approvals []ApprovalRequest, loadErr error) {
+	fmt.Fprint(w, `<section id="approvals" class="glass-card panel"><div class="panel-head"><h2>审批请求</h2>`)
+	if loadErr == nil && len(approvals) > 0 {
+		fmt.Fprintf(w, `<p>共 %d 项待处理</p>`, len(approvals))
+	}
+	fmt.Fprint(w, `</div>`)
+	if loadErr != nil {
+		fmt.Fprint(w, `<p role="alert">无法读取审批请求</p></section>`)
+		return
+	}
+	if len(approvals) == 0 {
+		fmt.Fprint(w, `<p class="muted-line">暂无待处理审批请求</p></section>`)
+		return
+	}
+	for _, ap := range approvals {
+		member := ap.Nickname
+		if member == "" {
+			member = ap.UserName
+		}
+		var desc string
+		switch ap.Kind {
+		case ApprovalKindDeviceAuth:
+			dev := ap.DeviceName
+			if dev == "" {
+				dev = "未命名设备"
+			}
+			if ap.Platform != "" {
+				desc = fmt.Sprintf("申请添加设备 · %s (%s)", html.EscapeString(dev), html.EscapeString(ap.Platform))
+			} else {
+				desc = fmt.Sprintf("申请添加设备 · %s", html.EscapeString(dev))
+			}
+		case ApprovalKindQuotaIncrease:
+			desc = fmt.Sprintf("申请提高设备上限 · %s → %s",
+				html.EscapeString(deviceLimitLabel(ap.DeviceLimit)),
+				html.EscapeString(deviceLimitLabel(ap.RequestedLimit)))
+		default:
+			desc = html.EscapeString(ap.Kind)
+		}
+		fmt.Fprintf(w, `<article class="approval-item"><div class="approval-info"><div class="approval-title"><bdi>%s</bdi> · %s</div><p class="muted-line">当前已授权 %d / %s`,
+			html.EscapeString(member), desc, ap.CurrentDevices, html.EscapeString(deviceLimitLabel(ap.DeviceLimit)))
+		if ap.CreatedAt > 0 {
+			fmt.Fprintf(w, ` · %s`, time.Unix(ap.CreatedAt, 0).Format("01-02 15:04"))
+		}
+		fmt.Fprint(w, `</p>`)
+		if ap.Reason != "" {
+			fmt.Fprintf(w, `<p class="muted-line">说明：<bdi>%s</bdi></p>`, html.EscapeString(ap.Reason))
+		}
+		fmt.Fprint(w, `</div><div class="approval-actions">`)
+		adminButton(w, csrf, "approval/reject", "id", ap.ID, "拒绝", "/admin#approvals")
+		adminButton(w, csrf, "approval/approve", "id", ap.ID, "允许", "/admin#approvals")
+		fmt.Fprint(w, `</div></article>`)
+	}
+	fmt.Fprint(w, `</section>`)
+}
+
+func renderDefaultsSection(w io.Writer, csrf string, defaults ServerDefaults, loadErr error) {
+	fmt.Fprint(w, `<section id="defaults" class="glass-card panel"><div class="panel-head"><h2>新成员默认策略</h2></div>`)
+	if loadErr != nil {
+		fmt.Fprint(w, `<p role="alert">无法读取默认策略</p></section>`)
+		return
+	}
+	selfRemChecked := ""
+	if defaults.DefaultAllowSelfRemove {
+		selfRemChecked = " checked"
+	}
+	allowPwdChecked := ""
+	if defaults.DefaultAllowPassword {
+		allowPwdChecked = " checked"
+	}
+	fmt.Fprintf(w, `<form method="post" action="/admin/defaults" class="policy-form">%s%s<div class="setting-list"><div class="setting-row"><span class="setting-label">公开注册</span><span class="setting-val">已关闭（仅管理员邀请）</span></div><div class="setting-row"><label><span>新成员默认设备上限（0 为不限）</span><input type="number" name="default_device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>默认新设备审批方式</span>`,
+		csrf, adminReturnHidden("/admin#defaults"), defaults.DefaultDeviceLimit)
+	renderApprovalSelect(w, "default_approval_mode", defaults.DefaultApprovalMode)
+	fmt.Fprintf(w, `</label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="default_allow_self_remove" value="1"%s><span>允许成员自行移除旧设备</span></label></div><div class="setting-row"><label class="check-row"><input type="checkbox" name="default_allow_password" value="1"%s><span>允许成员设置或补设登录密码</span></label></div></div><div class="actions"><button class="primary">保存默认策略</button></div></form><p class="muted-line">修改全局默认策略仅影响后续新成员，已有成员保留各自独立配置。</p></section>`,
+		selfRemChecked, allowPwdChecked)
 }
 
 func (a *adminServer) userHistory(w http.ResponseWriter, r *http.Request, sess adminSession) {
@@ -535,23 +814,48 @@ func (a *adminServer) userHistory(w http.ResponseWriter, r *http.Request, sess a
 func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) {
 	csrf := adminCSRF(sess)
 	m := a.metrics()
-	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#packages">音源</a><a href="#backups">备份</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`, adminHeader, adminBrandIcon(32, "tb"))
+	approvals, approvalsErr := a.srv.ListApprovals(ApprovalStatusPending)
+	defaults, defaultsErr := a.srv.ServerDefaults()
+	approvalNav := "审批"
+	if approvalsErr == nil && len(approvals) > 0 {
+		approvalNav = fmt.Sprintf("审批 (%d)", len(approvals))
+	}
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#approvals">%s</a><a href="#defaults">默认策略</a><a href="#packages">音源</a><a href="#backups">备份</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`,
+		adminHeader, adminBrandIcon(32, "tb"), approvalNav)
 	adminButton(w, csrf, "logout", "", "", "退出", "")
 	fmt.Fprint(w, `</div></header>`)
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
 		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
 	}
-	fmt.Fprintf(w, `<section id="status" class="hero-card glass-card"><div class="hero-main"><div class="hero-status"><span class="status-dot" aria-hidden="true"></span><h1>私人云管理</h1><span class="ver-pill">Server %s · 协议 %s</span></div><p class="hero-uptime">已持续运行 %s</p></div><div class="metric-chips"><span class="chip">Go 堆 <b>%.2f MB</b></span><span class="chip">资源 <b>%s</b></span></div></section>`, m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
-	fmt.Fprintf(w, `<section id="users" class="glass-card panel"><div class="panel-head"><h2>用户与设备</h2></div><div class="toolbar"><form method="post" action="/admin/users">%s%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button class="primary">创建用户</button></form>`, csrf, adminReturnHidden("/admin#users"))
-	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户", "/admin#users")
-	fmt.Fprint(w, `</div>`)
+	fmt.Fprintf(w, `<section id="status" class="hero-card glass-card"><div class="hero-main"><div class="hero-status"><span class="status-dot" aria-hidden="true"></span><h1>私人云管理</h1><span class="ver-pill">Server %s · 协议 %s</span></div><p class="hero-uptime">已持续运行 %s</p></div><div class="metric-chips"><span class="chip">Go 堆 <b>%.2f MB</b></span><span class="chip">资源 <b>%s</b></span><span class="chip">待审批 <b>%d 项</b></span></div></section>`,
+		m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources), len(approvals))
+
+	defLimit := 2
+	defAllowPwd := true
+	if defaultsErr == nil {
+		defLimit = defaults.DefaultDeviceLimit
+		defAllowPwd = defaults.DefaultAllowPassword
+	}
+	fmt.Fprintf(w, `<section id="users" class="glass-card panel"><div class="panel-head"><h2>用户与设备</h2><p>新成员默认上限：%s · 仅管理员邀请</p></div><div class="toolbar"><form method="post" action="/admin/users">%s%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button class="primary">创建用户</button></form></div>`,
+		html.EscapeString(deviceLimitLabel(defLimit)), csrf, adminReturnHidden("/admin#users"))
+
+	pwdSel, pairSel := " selected", ""
+	if !defAllowPwd {
+		pwdSel, pairSel = "", " selected"
+	}
+	fmt.Fprintf(w, `<details class="sub-detail"><summary>邀请新成员 · 生成邀请码与二维码</summary><form method="post" action="/admin/invite-member" class="policy-form">%s%s<div class="setting-list"><div class="setting-row"><label><span>预设昵称（可选）</span><input type="text" name="nickname" placeholder="如：小明" maxlength="48"></label></div><div class="setting-row"><label><span>设备上限（0 为不限）</span><input type="number" name="device_limit" min="0" max="1000" value="%d" required></label></div><div class="setting-row"><label><span>加入方式</span><select name="invite_mode"><option value="password"%s>可设密码</option><option value="pairOnly"%s>仅配对</option></select></label></div></div><div class="actions"><button class="primary">生成成员邀请</button></div></form></details>`,
+		csrf, adminReturnHidden("/admin#users"), defLimit, pwdSel, pairSel)
+
 	users, total, err := a.loadAdminUsersPage(1)
 	if err != nil {
 		fmt.Fprint(w, `<p role="alert">无法读取用户列表</p>`)
 	} else {
 		renderUsersList(w, csrf, users, total, 1, "/admin#users")
 	}
-	fmt.Fprintf(w, `</section><section id="packages" class="glass-card panel"><div class="panel-head"><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p></div><div class="toolbar"><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form></div>`, csrf, adminReturnHidden("/admin#packages"))
+	fmt.Fprint(w, `</section>`)
+	renderApprovalsSection(w, csrf, approvals, approvalsErr)
+	renderDefaultsSection(w, csrf, defaults, defaultsErr)
+	fmt.Fprintf(w, `<section id="packages" class="glass-card panel"><div class="panel-head"><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p></div><div class="toolbar"><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form></div>`, csrf, adminReturnHidden("/admin#packages"))
 	pkgs, err := a.srv.listValidPackageInfos()
 	if err != nil {
 		fmt.Fprint(w, `<p role="alert">无法读取音源包</p>`)
