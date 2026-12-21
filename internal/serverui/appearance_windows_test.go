@@ -81,8 +81,8 @@ func TestServerAppearanceAndHelp(t *testing.T) {
 	}
 	capture("glass-dark")
 	click("外网与部署")
-	if !w.help || !tt.HasText("离线部署 Cloudy Server") {
-		t.Fatal("missing help", tt.Texts())
+	if w.activePage() != pageHelp || w.hasReturn || tt.HasText("返回") || !tt.HasText("离线部署 Cloudy Server") {
+		t.Fatal("top-level pageHelp should not show back button", w.activePage(), w.hasReturn, tt.Texts())
 	}
 	capture("help-dark")
 	if tt.HasText("复制配置") || tt.HasText("跨设备访问") {
@@ -103,10 +103,11 @@ func TestServerAppearanceAndHelp(t *testing.T) {
 		t.Fatal("guide and template should expand independently")
 	}
 	click("使用与升级说明")
+	// Escape on top-level 外网与部署 must NOT jump away to overview.
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(500 * time.Millisecond)
-	if w.help {
-		t.Fatal("escape did not exit help")
+	if w.activePage() != pageHelp {
+		t.Fatal("escape unexpectedly left top-level help page")
 	}
 	click("设置")
 	click("浅色")
@@ -116,8 +117,21 @@ func TestServerAppearanceAndHelp(t *testing.T) {
 	capture("glass-light-2x")
 	click("外网与部署")
 	capture("help-light-2x")
-	click("返回")
+	if tt.HasText("返回") {
+		t.Fatal("top-level compactNav help should not show back button")
+	}
+	// Shortcut entry from another page shows 返回 and returns to the origin page.
 	click("设置")
+	w.openHelpShortcut()
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	if w.activePage() != pageHelp || !w.hasReturn || !tt.HasText("返回") {
+		t.Fatal("shortcut help entry missing back button", tt.Texts())
+	}
+	click("返回")
+	if w.activePage() != pageSettings || w.hasReturn {
+		t.Fatal("back button did not return to source page", w.activePage())
+	}
 	click("关闭")
 	click("玻璃效果")
 	if w.Motion != 0 || w.Glass || w.Theme != 1 || readAppearance(w.appearancePath) != w.appearance {
@@ -196,6 +210,8 @@ func TestDeploymentEscapeAndNoDuplicateCancel(t *testing.T) {
 		state:       state{online: true},
 		page:        pageHelp,
 		help:        true,
+		hasReturn:   true,
+		returnPage:  pagePeople,
 		editingBase: true,
 		baseDraft:   "https://next.example.org",
 	}
@@ -224,19 +240,30 @@ func TestDeploymentEscapeAndNoDuplicateCancel(t *testing.T) {
 	// First Escape cancels confirmation only.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if w.confirm != "" || !w.editingBase || !w.help {
-		t.Fatalf("first escape should cancel confirm only: confirm=%q editing=%v help=%v", w.confirm, w.editingBase, w.help)
+	if w.confirm != "" || !w.editingBase || w.activePage() != pageHelp {
+		t.Fatalf("first escape should cancel confirm only: confirm=%q editing=%v page=%d", w.confirm, w.editingBase, w.activePage())
 	}
 	// Second Escape cancels editingBase without closing the page.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if w.editingBase || !w.help {
-		t.Fatalf("second escape should cancel editingBase only: editing=%v help=%v", w.editingBase, w.help)
+	if w.editingBase || w.activePage() != pageHelp {
+		t.Fatalf("second escape should cancel editingBase only: editing=%v page=%d", w.editingBase, w.activePage())
 	}
-	// Third Escape closes help.
+	// Third Escape exits shortcut-opened help back to returnPage.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if w.help {
-		t.Fatal("third escape did not exit help")
+	if w.activePage() != pagePeople || w.hasReturn || w.help {
+		t.Fatalf("third escape should return to pagePeople: page=%d hasReturn=%v help=%v", w.activePage(), w.hasReturn, w.help)
+	}
+	// Top-level navigation to pageHelp must stay on pageHelp when Escape is pressed.
+	w.selectPage(pageHelp)
+	tt.Frame()
+	if tt.HasText("返回") {
+		t.Fatal("top-level pageHelp must not show 返回")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.activePage() != pageHelp {
+		t.Fatalf("escape left top-level pageHelp: page=%d", w.activePage())
 	}
 }

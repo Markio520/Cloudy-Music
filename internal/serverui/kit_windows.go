@@ -9,62 +9,78 @@ import (
 )
 
 type palette struct {
-	dark     bool
-	bg       ui.Color
-	sidebar  ui.Color
-	pane     ui.Color
-	text     ui.Color
-	muted    ui.Color
-	faint    ui.Color
-	hairline ui.Color
-	hover    ui.Color
-	press    ui.Color
-	accent   ui.Color
-	onAccent ui.Color
-	cardFill ui.Color
-	cardEdge ui.Color
+	dark       bool
+	bg         ui.Color
+	sidebar    ui.Color
+	pane       ui.Color
+	surface    ui.Color
+	toastEdge  ui.Color
+	text       ui.Color
+	muted      ui.Color
+	faint      ui.Color
+	hairline   ui.Color
+	hover      ui.Color
+	press      ui.Color
+	disabledBg ui.Color
+	disabledFg ui.Color
+	accent     ui.Color
+	onAccent   ui.Color
+	warn       ui.Color
+	ok         ui.Color
+	cardFill   ui.Color
+	cardEdge   ui.Color
 }
 
 var (
 	white       = ui.Hex("#ffffff")
-	warnColor   = ui.Hex("#e0a84e")
 	dangerColor = ui.Hex("#e5484d")
-	okColor     = ui.Hex("#30a46c")
 )
 
 func paletteFor(dark bool) palette {
 	if dark {
 		return palette{
-			dark:     true,
-			bg:       ui.Hex("#141416"),
-			sidebar:  ui.Hex("#1c1c1f"),
-			pane:     ui.Hex("#232327"),
-			text:     ui.Hex("#f5f5f7"),
-			muted:    ui.RGBA(235, 235, 245, 0.56),
-			faint:    ui.RGBA(235, 235, 245, 0.59),
-			hairline: ui.RGBA(255, 255, 255, 0.07),
-			hover:    ui.RGBA(255, 255, 255, 0.06),
-			press:    ui.RGBA(255, 255, 255, 0.1),
-			accent:   ui.Oklch(0.66, 0.2, 22),
-			onAccent: white,
-			cardFill: white.Alpha(0.05),
-			cardEdge: white.Alpha(0.09),
+			dark:       true,
+			bg:         ui.Hex("#141416"),
+			sidebar:    ui.Hex("#1c1c1f"),
+			pane:       ui.Hex("#232327"),
+			surface:    ui.Hex("#2c2c32"),
+			toastEdge:  ui.RGBA(255, 255, 255, 0.14),
+			text:       ui.Hex("#f5f5f7"),
+			muted:      ui.RGBA(235, 235, 245, 0.56),
+			faint:      ui.RGBA(235, 235, 245, 0.38),
+			hairline:   ui.RGBA(255, 255, 255, 0.08),
+			hover:      ui.RGBA(255, 255, 255, 0.06),
+			press:      ui.RGBA(255, 255, 255, 0.11),
+			disabledBg: ui.RGBA(255, 255, 255, 0.08),
+			disabledFg: ui.RGBA(235, 235, 245, 0.38),
+			accent:     ui.Oklch(0.66, 0.2, 22),
+			onAccent:   white,
+			warn:       ui.Hex("#f5a623"),
+			ok:         ui.Hex("#34c77b"),
+			cardFill:   white.Alpha(0.05),
+			cardEdge:   white.Alpha(0.09),
 		}
 	}
 	return palette{
-		bg:       ui.Hex("#ffffff"),
-		sidebar:  ui.Hex("#f4f4f6"),
-		pane:     ui.Hex("#f6f6f8"),
-		text:     ui.Hex("#1d1d1f"),
-		muted:    ui.RGBA(60, 60, 67, 0.62),
-		faint:    ui.RGBA(60, 60, 67, 0.68),
-		hairline: ui.RGBA(0, 0, 0, 0.07),
-		hover:    ui.RGBA(0, 0, 0, 0.04),
-		press:    ui.RGBA(0, 0, 0, 0.08),
-		accent:   ui.Oklch(0.6, 0.21, 24),
-		onAccent: white,
-		cardFill: white.Alpha(0.85),
-		cardEdge: ui.RGBA(0, 0, 0, 0.07),
+		bg:         ui.Hex("#ffffff"),
+		sidebar:    ui.Hex("#f4f4f6"),
+		pane:       ui.Hex("#f6f6f8"),
+		surface:    ui.Hex("#ffffff"),
+		toastEdge:  ui.RGBA(0, 0, 0, 0.12),
+		text:       ui.Hex("#1d1d1f"),
+		muted:      ui.RGBA(60, 60, 67, 0.62),
+		faint:      ui.RGBA(60, 60, 67, 0.42),
+		hairline:   ui.RGBA(0, 0, 0, 0.08),
+		hover:      ui.RGBA(0, 0, 0, 0.04),
+		press:      ui.RGBA(0, 0, 0, 0.08),
+		disabledBg: ui.RGBA(0, 0, 0, 0.06),
+		disabledFg: ui.RGBA(60, 60, 67, 0.42),
+		accent:     ui.Oklch(0.6, 0.21, 24),
+		onAccent:   white,
+		warn:       ui.Hex("#b86800"),
+		ok:         ui.Hex("#209e5a"),
+		cardFill:   white.Alpha(0.88),
+		cardEdge:   ui.RGBA(0, 0, 0, 0.08),
 	}
 }
 
@@ -174,7 +190,7 @@ func (k *kit) heading(title string) {
 	if strings.TrimSpace(title) == "" {
 		return
 	}
-	ui.Text(k.ctx(), title).FontSize(15).FontWeight(600).TextColor(k.p.text).Margin(20, 0, 0, 4)
+	ui.Text(k.ctx(), title).FontSize(18).FontWeight(700).TextColor(k.p.text).Margin(20, 0, 4, 4)
 }
 
 func (k *kit) group(title string, rows func()) {
@@ -191,7 +207,7 @@ func (k *kit) group(title string, rows func()) {
 func (k *kit) card(rows func()) {
 	prev := k.rows
 	k.rows = 0
-	ui.Column(k.ctx()).Background(k.p.cardFill).Radius(14).Children(rows)
+	ui.Column(k.ctx()).Background(k.p.cardFill).Border(0.5, k.p.cardEdge).Radius(14).Children(rows)
 	k.rows = prev
 }
 
@@ -200,7 +216,7 @@ func (k *kit) foot(text string) {
 }
 
 func (k *kit) footWarn(text string) {
-	k.footColor(text, warnColor)
+	k.footColor(text, k.p.warn)
 }
 
 func (k *kit) footColor(text string, col ui.Color) {
@@ -214,6 +230,7 @@ type rowSpec struct {
 	label, desc string
 	value       string
 	warn        bool
+	ok          bool
 	detail      bool
 	sub         bool
 }
@@ -232,6 +249,10 @@ func (k *kit) detailRow(label, desc string, control func()) {
 
 func (k *kit) warnRow(label, desc string, control func()) {
 	k.plainRow(rowSpec{label: label, desc: desc, warn: true, detail: true}, control)
+}
+
+func (k *kit) okRow(label, desc string, control func()) {
+	k.plainRow(rowSpec{label: label, desc: desc, ok: true, detail: true}, control)
 }
 
 func (k *kit) subRow(label, desc string, control func()) {
@@ -263,7 +284,9 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 				if said {
 					col := k.p.muted
 					if r.warn {
-						col = warnColor
+						col = k.p.warn
+					} else if r.ok {
+						col = k.p.ok
 					}
 					ui.Text(c, r.desc).FontSize(12).TextColor(col).LineHeight(1.4)
 				}
@@ -299,7 +322,7 @@ func (k *kit) disclosure(key, label string, open *bool, content func()) {
 			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
 		}
 		if bg.A > 0 {
-			pt.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 3, W: r.W - 12, H: r.H - 6}, bg, 10)
+			pt.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 3, W: r.W - 12, H: r.H - 6}, bg, 8)
 		}
 	}).Children(func() {
 		title := ui.Text(c, label).FontSize(14).Grow(1).TextColor(k.p.text)
@@ -326,70 +349,124 @@ func (k *kit) block(fn func()) {
 	fn()
 }
 
-// action renders the native borderless accent text action (or muted-to-red danger action).
+type pillStyle struct {
+	bg, hoverBg ui.Color
+	border      ui.Color
+	fg, hoverFg ui.Color
+	padX        float32
+	weight      int
+	ghost       bool
+}
+
+func (k *kit) pill(key, label string, icon *ui.SVG, disabled bool, st pillStyle) ui.Element {
+	c := k.ctx()
+	b := k.button(c.Key(key)).Height(32).PaddingX(st.padX).Gap(5).Radius(999).AlignItems(ui.Center).Shrink(0).
+		Label(label).Disabled(disabled)
+	if disabled {
+		b.Cursor(ui.CursorDefault)
+	}
+	hot := b.Hovered() && !disabled
+	bg, fg, edge := st.bg, st.fg, st.border
+	if disabled {
+		if st.ghost {
+			bg, fg, edge = ui.Transparent, k.p.disabledFg, ui.Transparent
+		} else {
+			bg, fg, edge = k.p.disabledBg, k.p.disabledFg, k.p.hairline
+		}
+	} else if hot {
+		bg, fg = st.hoverBg, st.hoverFg
+	}
+	fg = k.tint(b, "fg", fg)
+	b.Background(k.tint(b, "bg", bg)).TextColor(fg)
+	if edge.A > 0 {
+		b.Border(0.5, edge)
+	}
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(13, 13)
+		}
+		ui.Text(c, label).FontSize(13.5).FontWeight(st.weight).SingleLine().TextColor(fg)
+	})
+	return b
+}
+
+// action renders a neutral secondary capsule, or a soft danger capsule when danger is true.
 func (k *kit) action(key, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
-	return k.actionColor(key, label, icon, k.p.accent, disabled, danger)
-}
-
-// primaryAction renders an accent-filled compact button matching primary CTA keys.
-func (k *kit) primaryAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
-	c := k.ctx()
-	b := k.button(c.Key(key)).Height(32).PaddingX(14).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
-		Label(label).Disabled(disabled)
-	hot := b.Hovered() && !disabled
-	bg, fg := k.p.accent, k.p.onAccent
-	if hot {
-		bg = bg.Mix(k.p.text, .12)
-	}
-	fg = k.tint(b, "fg", fg)
-	b.Background(k.tint(b, "bg", bg)).TextColor(fg)
-	if disabled {
-		b.Opacity(0.4)
-	}
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(13, 13)
-		}
-		ui.Text(c, label).FontSize(13.5).FontWeight(600).SingleLine().TextColor(fg)
-	})
-	return b
-}
-
-func (k *kit) actionColor(key, label string, icon *ui.SVG, accent ui.Color, disabled, danger bool) ui.Element {
-	c := k.ctx()
-	b := k.button(c.Key(key)).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
-		Label(label).Disabled(disabled)
-	hot := b.Hovered() && !disabled
-	bg, fg := ui.Transparent, accent
 	if danger {
-		fg = dangerColor.Mix(k.p.text, .16)
-		if hot {
-			fg = dangerColor
-		}
+		return k.softDangerAction(key, label, icon, disabled)
 	}
-	if hot {
-		bg = k.p.hover
-	}
-	switch key {
-	case "start", "setup-start", "setup-next", "setup-check", "backup", "save-backup", "pair-local-player", "create-pack":
-		bg, fg = k.p.accent, k.p.onAccent
-		if hot {
-			bg = bg.Mix(k.p.text, .12)
-		}
-		b.PaddingX(14)
-	}
-	fg = k.tint(b, "fg", fg)
-	b.Background(k.tint(b, "bg", bg)).TextColor(fg)
-	if disabled {
-		b.Opacity(0.4)
-	}
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(13, 13)
-		}
-		ui.Text(c, label).FontSize(14).FontWeight(500).SingleLine().TextColor(fg)
+	return k.pill(key, label, icon, disabled, pillStyle{
+		bg:      k.p.hover,
+		hoverBg: k.p.press,
+		border:  k.p.hairline,
+		fg:      k.p.text,
+		hoverFg: k.p.text,
+		padX:    12,
+		weight:  400,
 	})
-	return b
+}
+
+// toolAction renders a borderless neutral header/navigation action (e.g. refresh, back).
+func (k *kit) toolAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	return k.pill(key, label, icon, disabled, pillStyle{
+		bg:      ui.Transparent,
+		hoverBg: k.p.hover,
+		border:  ui.Transparent,
+		fg:      k.p.muted,
+		hoverFg: k.p.text,
+		padX:    10,
+		weight:  400,
+		ghost:   true,
+	})
+}
+
+// primaryAction renders a solid accent primary CTA capsule.
+func (k *kit) primaryAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	return k.pill(key, label, icon, disabled, pillStyle{
+		bg:      k.p.accent,
+		hoverBg: k.p.accent.Mix(k.p.text, 0.12),
+		fg:      k.p.onAccent,
+		hoverFg: k.p.onAccent,
+		padX:    14,
+		weight:  600,
+	})
+}
+
+// positiveAction renders a solid emerald-green CTA capsule for approval grants.
+func (k *kit) positiveAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	return k.pill(key, label, icon, disabled, pillStyle{
+		bg:      k.p.ok,
+		hoverBg: k.p.ok.Mix(k.p.text, 0.12),
+		fg:      white,
+		hoverFg: white,
+		padX:    14,
+		weight:  600,
+	})
+}
+
+// softDangerAction renders a soft-tinted destructive trigger capsule.
+func (k *kit) softDangerAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	return k.pill(key, label, icon, disabled, pillStyle{
+		bg:      dangerColor.Alpha(0.10),
+		hoverBg: dangerColor.Alpha(0.18),
+		border:  dangerColor.Alpha(0.28),
+		fg:      dangerColor,
+		hoverFg: dangerColor,
+		padX:    12,
+		weight:  600,
+	})
+}
+
+// solidDangerAction renders a high-emphasis solid red confirmation capsule.
+func (k *kit) solidDangerAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	return k.pill(key, label, icon, disabled, pillStyle{
+		bg:      dangerColor,
+		hoverBg: dangerColor.Mix(k.p.text, 0.12),
+		fg:      white,
+		hoverFg: white,
+		padX:    14,
+		weight:  600,
+	})
 }
 
 func (k *kit) confirm(key, label string, disabled bool, run func()) {
@@ -397,7 +474,7 @@ func (k *kit) confirm(key, label string, disabled bool, run func()) {
 	words := label
 	if asking {
 		words = "确认" + label
-		b := k.actionColor(key, words, nil, dangerColor, disabled, false)
+		b := k.solidDangerAction(key, words, nil, disabled)
 		if b.Clicked() {
 			k.w.confirm = ""
 			run()
@@ -407,7 +484,7 @@ func (k *kit) confirm(key, label string, disabled bool, run func()) {
 		}
 		return
 	}
-	if k.action(key, words, nil, disabled, true).Clicked() {
+	if k.softDangerAction(key, words, nil, disabled).Clicked() {
 		k.w.confirm = key
 	}
 }
@@ -417,7 +494,10 @@ func (k *kit) noMotion() bool {
 }
 
 func (k *kit) toggle(key, label string, on *bool, disabled bool) bool {
-	sw := ui.SwitchBase(k.ctx().Key(key), on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).Label(label).Disabled(disabled)
+	sw := ui.SwitchBase(k.ctx().Key(key), on).Cursor(ui.CursorPointer).Size(44, 26).Radius(999).Shrink(0).Label(label).Disabled(disabled)
+	if disabled {
+		sw.Cursor(ui.CursorDefault)
+	}
 	var pos, stretch float32
 	if k.noMotion() {
 		pos = sw.Jump("knob", b2f(*on))
@@ -451,7 +531,7 @@ func (k *kit) toggle(key, label string, on *bool, disabled bool) bool {
 	return sw.Changed()
 }
 
-func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
+func (k *kit) pick(key, name string, selected *int, disabled bool, labels ...string) bool {
 	c := k.ctx()
 	const height, inset = float32(30), float32(3)
 	width := float32(0)
@@ -463,9 +543,17 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 	if k.p.dark {
 		track, capsule = white.Alpha(0.07), white.Alpha(0.17)
 	}
+	if disabled {
+		track = k.p.disabledBg
+		if k.p.dark {
+			capsule = white.Alpha(0.10)
+		} else {
+			capsule = white.Alpha(0.75)
+		}
+	}
 	before := *selected
 	parts := ui.SegmentedBase(c.Key(key), selected, len(labels))
-	parts.Track.Label(name).Height(height).Padding(inset).Radius(999).Background(track).AlignItems(ui.Stretch)
+	parts.Track.Label(name).Height(height).Padding(inset).Radius(999).Background(track).AlignItems(ui.Stretch).Disabled(disabled)
 	var at float32
 	if k.noMotion() {
 		at = parts.Track.Jump("at", float32(*selected))
@@ -475,20 +563,26 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 	p := k.p
 	parts.Track.Draw(func(pt *ui.Painter, r ui.Rect) {
 		pill := ui.Rect{X: r.X + inset + at*width, Y: r.Y + inset, W: width, H: r.H - 2*inset}
-		if !p.dark {
+		if !p.dark && !disabled {
 			pt.Shadow(pill, pill.H/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.08))
 		}
 		pt.Fill(pill, capsule, pill.H/2)
 	}).Children(func() {
 		for i, lbl := range labels {
-			b := parts.Segment(i).Cursor(ui.CursorPointer).Width(width).Radius(999).Label(lbl).Center().FocusRing(false)
+			cursor := ui.CursorPointer
+			if disabled {
+				cursor = ui.CursorDefault
+			}
+			b := parts.Segment(i).Cursor(cursor).Width(width).Radius(999).Label(lbl).Center().FocusRing(false).Disabled(disabled)
 			col := k.p.muted
 			weight := 400
 			if *selected == i {
 				col = k.p.text
-				weight = 500
+				weight = 600
 			}
-			if b.Hovered() {
+			if disabled {
+				col = k.p.disabledFg
+			} else if b.Hovered() {
 				col = k.p.text
 			}
 			col = k.tint(b, "label", col)
@@ -497,6 +591,10 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 			})
 		}
 	})
+	if disabled {
+		*selected = before
+		return false
+	}
 	return *selected != before
 }
 
@@ -504,7 +602,7 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 	c := k.ctx()
 	box := ui.Row(c.Key(key)).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(k.p.hover)
 	if width > 0 {
-		box.Width(width).Shrink(0)
+		box.MaxWidth(width).Width(width).Shrink(1).MinWidth(min(width, 120))
 	} else {
 		box.Grow(1).MinWidth(0)
 	}
@@ -529,7 +627,7 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 
 func (k *kit) codeBlock(key, content string) {
 	c := k.ctx()
-	ui.Box(c.Key(key)).Padding(12, 16).Radius(10).Background(k.p.hover).Children(func() {
+	ui.Box(c.Key(key)).Padding(12, 16).Radius(8).Background(k.p.hover).Children(func() {
 		ui.Text(c, content).Selectable().Font("Cascadia Mono, Consolas, monospace").FontSize(12).TextColor(k.p.text).LineHeight(1.5)
 	})
 }
@@ -541,11 +639,18 @@ func (k *kit) addRow(key, label string, run func()) {
 	line := k.p.hairline.Alpha(0.9)
 	b := k.button(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).
 		AlignItems(ui.Center).Justify(ui.Start).Label(label).Disabled(k.w.busy)
+	if k.w.busy {
+		b.Cursor(ui.CursorDefault)
+	}
 	bg := ui.Transparent
 	if b.Hovered() && !k.w.busy {
 		bg = k.p.hover
 	}
 	bg = k.tint(b, "hover", bg)
+	fg := k.p.accent
+	if k.w.busy {
+		fg = k.p.disabledFg
+	}
 	b.Draw(func(pt *ui.Painter, r ui.Rect) {
 		if bg.A > 0 {
 			pt.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 2, W: r.W - 8, H: r.H - 4}, bg, 8)
@@ -553,9 +658,9 @@ func (k *kit) addRow(key, label string, run func()) {
 		if !first {
 			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, line, 0)
 		}
-	}).TextColor(k.p.accent).Children(func() {
+	}).TextColor(fg).Children(func() {
 		ui.Icon(c, iconPlus).Size(14, 14).Shrink(0)
-		ui.Text(c, label).FontSize(14).FontWeight(500)
+		ui.Text(c, label).FontSize(14).FontWeight(600)
 	})
 	if b.Clicked() {
 		run()
@@ -570,66 +675,52 @@ func (k *kit) stepper(key string, val *int, minVal, maxVal int, unlimited *bool,
 	changed := false
 	isUnlim := unlimited != nil && *unlimited
 	ui.Row(c.Key(key)).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		decDisabled := disabled || (!isUnlim && *val <= minVal)
-		dec := k.button(c.Key("dec")).Size(28, 28).Radius(7).Center().Label("减少设备上限").Disabled(decDisabled)
-		decBg := k.p.hover
-		if dec.Hovered() && !decDisabled {
+		decDisabled := disabled || isUnlim || *val <= minVal
+		dec := k.button(c.Key("dec")).Size(28, 28).Radius(8).Center().Label("减少设备上限").Disabled(decDisabled)
+		decBg, decFg := k.p.hover, k.p.text
+		if decDisabled {
+			dec.Cursor(ui.CursorDefault)
+			decBg, decFg = k.p.disabledBg, k.p.disabledFg
+		} else if dec.Hovered() {
 			decBg = k.p.press
 		}
-		dec.Background(k.tint(dec, "bg", decBg)).Border(1, k.p.hairline)
-		if decDisabled {
-			dec.Opacity(0.4)
-		}
+		dec.Background(k.tint(dec, "bg", decBg)).Border(0.5, k.p.hairline)
 		dec.Children(func() {
-			ui.Text(c, "－").FontSize(14).FontWeight(600).TextColor(k.p.text).SingleLine()
+			ui.Text(c, "－").FontSize(14).FontWeight(600).TextColor(decFg).SingleLine()
 		})
 		if dec.Clicked() && !decDisabled {
-			if isUnlim {
-				*unlimited = false
-				if *val < minVal {
-					*val = minVal
-				} else if *val > maxVal {
-					*val = maxVal
-				}
-			} else if *val > minVal {
+			if *val > minVal {
 				*val--
+				changed = true
 			}
-			changed = true
 		}
 
 		display := fmt.Sprintf("%d 台", *val)
-		if unlimited != nil && *unlimited {
+		if isUnlim {
 			display = "不限"
 		}
 		ui.Box(c).MinWidth(46).Center().Children(func() {
 			ui.Text(c, display).FontSize(13.5).FontWeight(600).TextColor(k.p.text).SingleLine()
 		})
 
-		incDisabled := disabled || (!isUnlim && *val >= maxVal)
-		inc := k.button(c.Key("inc")).Size(28, 28).Radius(7).Center().Label("增加设备上限").Disabled(incDisabled)
-		incBg := k.p.hover
-		if inc.Hovered() && !incDisabled {
+		incDisabled := disabled || isUnlim || *val >= maxVal
+		inc := k.button(c.Key("inc")).Size(28, 28).Radius(8).Center().Label("增加设备上限").Disabled(incDisabled)
+		incBg, incFg := k.p.hover, k.p.text
+		if incDisabled {
+			inc.Cursor(ui.CursorDefault)
+			incBg, incFg = k.p.disabledBg, k.p.disabledFg
+		} else if inc.Hovered() {
 			incBg = k.p.press
 		}
-		inc.Background(k.tint(inc, "bg", incBg)).Border(1, k.p.hairline)
-		if incDisabled {
-			inc.Opacity(0.4)
-		}
+		inc.Background(k.tint(inc, "bg", incBg)).Border(0.5, k.p.hairline)
 		inc.Children(func() {
-			ui.Text(c, "＋").FontSize(14).FontWeight(600).TextColor(k.p.text).SingleLine()
+			ui.Text(c, "＋").FontSize(14).FontWeight(600).TextColor(incFg).SingleLine()
 		})
 		if inc.Clicked() && !incDisabled {
-			if isUnlim {
-				*unlimited = false
-				if *val < minVal {
-					*val = minVal
-				} else if *val > maxVal {
-					*val = maxVal
-				}
-			} else if *val < maxVal {
+			if *val < maxVal {
 				*val++
+				changed = true
 			}
-			changed = true
 		}
 
 		if unlimited != nil {
@@ -648,11 +739,14 @@ func (k *kit) memberRow(id, name string, admin bool, summary string, warnSummary
 	k.rows++
 	b := k.button(c.Key("member-"+id)).Label(name).Disabled(k.w.busy).
 		MinHeight(50).Padding(4, 16).Gap(10).AlignItems(ui.Center)
+	if k.w.busy {
+		b.Cursor(ui.CursorDefault)
+	}
 	bg := ui.Transparent
 	if b.Hovered() && !k.w.busy {
 		bg = k.p.hover
 	}
-	b.Background(k.tint(b, "row", bg)).Radius(10)
+	b.Background(k.tint(b, "row", bg)).Radius(14)
 	p := k.p
 	b.Draw(func(pt *ui.Painter, r ui.Rect) {
 		if !first {
@@ -660,7 +754,7 @@ func (k *kit) memberRow(id, name string, admin bool, summary string, warnSummary
 		}
 	}).Children(func() {
 		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, name).Shrink(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).FontWeight(500).TextColor(k.p.text)
+			ui.Text(c, name).Shrink(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).FontWeight(600).TextColor(k.p.text)
 			if admin {
 				ui.Box(c).Padding(2, 8).Radius(999).Shrink(0).Background(k.p.accent.Alpha(0.14)).Children(func() {
 					ui.Text(c, "管理员").FontSize(11.5).FontWeight(600).TextColor(k.p.accent).SingleLine()
@@ -669,7 +763,7 @@ func (k *kit) memberRow(id, name string, admin bool, summary string, warnSummary
 		})
 		sumCol := k.p.muted
 		if warnSummary {
-			sumCol = warnColor
+			sumCol = k.p.warn
 		}
 		ui.Text(c, summary).SingleLine().Shrink(0).FontSize(13).TextColor(sumCol)
 		ui.Icon(c, iconNext).Size(14, 14).TextColor(k.p.muted)

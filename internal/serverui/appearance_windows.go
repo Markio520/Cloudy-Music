@@ -62,7 +62,7 @@ func (w *window) persistAppearance(before appearance) {
 		w.syncTray()
 	}
 	if w.appearancePath != "" && w.appearance.save(w.appearancePath) != nil {
-		w.notice = "无法保存外观设置，本次窗口仍可使用"
+		w.setNotice("无法保存外观设置，本次窗口仍可使用")
 	}
 }
 
@@ -102,26 +102,53 @@ func (w *window) activePage() int {
 }
 
 func (w *window) selectPage(i int) {
-	if i == pageHelp {
-		w.help = true
-		w.page = pageHelp
-	} else {
-		w.help = false
-		w.page = i
-	}
+	w.help = false
+	w.hasReturn = false
+	w.page = i
 	w.resetSelection()
-	if i == pageLogs {
+	if i != pageLogs {
+		w.clearLogs()
+	} else if !w.logLoaded && !w.logLoading {
 		w.loadLogs()
 	}
 }
 
-// sidebar renders the native 224px left navigation rail matching internal/app/ui_settings.go.
+func (w *window) openHelpShortcut() {
+	from := w.activePage()
+	w.selectPage(pageHelp)
+	if from != pageHelp {
+		w.help = true
+		w.hasReturn = true
+		w.returnPage = from
+	}
+}
+
+func (w *window) returnFromHelp() {
+	target := w.returnPage
+	if !w.hasReturn {
+		target = pageOverview
+	}
+	w.selectPage(target)
+}
+
+func sidebarWidth(winWidth float32) float32 {
+	if winWidth < 600 {
+		return 0
+	}
+	if winWidth < 760 {
+		return 196
+	}
+	return 224
+}
+
+// sidebar renders the native left navigation rail matching internal/app/ui_settings.go.
 func (w *window) sidebar(c *ui.Context, p palette) {
 	line := p.hairline
 	active := w.activePage()
+	winW, _ := c.Size()
 	k := w.newKit(c, p)
 	defer k.release()
-	ui.Column(c.Key("server-nav")).Width(224).Shrink(0).MinHeight(0).Padding(20, 12, 16, 14).Gap(2).
+	ui.Column(c.Key("server-nav")).Width(sidebarWidth(winW)).Shrink(0).MinHeight(0).Padding(20, 12, 16, 14).Gap(2).
 		Label("管理导航").
 		Draw(func(pt *ui.Painter, r ui.Rect) {
 			pt.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
@@ -135,7 +162,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					ui.Text(c, "Cloudy Server").Tooltip("v" + cloud.ServerVersion + " · 协议 v1").FontSize(15).FontWeight(700).TextColor(p.text).SingleLine()
 					statusText, statusCol := "已停止", p.muted
 					if w.online {
-						statusText, statusCol = "运行中", okColor
+						statusText, statusCol = "运行中", p.ok
 					}
 					if w.busy {
 						statusText, statusCol = "处理中…", p.muted
@@ -172,7 +199,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 						ui.Text(c, item.label).FontSize(14).FontWeight(weight).SingleLine().Grow(1).MinWidth(0)
 						if i == pageApprovals {
 							if n := w.pendingApprovalCount(); n > 0 {
-								ui.Box(c).MinWidth(18).Height(18).PaddingX(5).Radius(9).Center().Shrink(0).Background(dangerColor).Children(func() {
+								ui.Box(c).MinWidth(18).Height(18).PaddingX(5).Radius(999).Center().Shrink(0).Background(dangerColor).Children(func() {
 									ui.Text(c, fmt.Sprint(n)).FontSize(11).FontWeight(700).TextColor(white).SingleLine()
 								})
 							}
@@ -189,58 +216,67 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 		})
 }
 
-// compactNav keeps the window responsive below 600px wide.
+// compactNav keeps the window responsive below 600px wide with a fixed 2x4 grid.
 func (w *window) compactNav(c *ui.Context, p palette) {
 	active := w.activePage()
 	k := w.newKit(c, p)
 	defer k.release()
-	ui.Row(c.Key("compact-nav")).Gap(4).Padding(10, 12, 6, 12).Wrap().AlignItems(ui.Center).
+	ui.Column(c.Key("compact-nav")).Gap(8).Padding(10, 12, 10, 12).
 		Draw(func(pt *ui.Painter, r ui.Rect) {
 			pt.Fill(ui.Rect{X: r.X + 12, Y: r.Y + r.H - 1, W: r.W - 24, H: 1}, p.hairline, 0)
 		}).
 		Children(func() {
-			statusText, statusCol := "已停止", p.muted
-			if w.online {
-				statusText, statusCol = "运行中", okColor
-			}
-			if w.busy {
-				statusText, statusCol = "处理中…", p.muted
-			}
-			ui.Row(c.Key("compact-status")).Height(26).PaddingX(8).Gap(5).Radius(999).
-				AlignItems(ui.Center).Background(p.hover).Tooltip("关闭窗口后服务继续运行").Children(func() {
-				ui.Box(c).Size(6, 6).Radius(3).Background(statusCol)
-				ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(statusCol).SingleLine()
-			})
-			for _, i := range navigationOrder {
-				item := navItems[i]
-				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
-				selected := active == i
-				b := k.button(c.Key("c-" + item.label)).Height(30).PaddingX(10).Gap(5).Radius(8).
-					AlignItems(ui.Center).Label(item.label).Selected(selected).Disabled(locked)
-				bg, fg, weight := ui.Transparent, p.muted, 400
-				if selected {
-					bg, fg, weight = p.press, p.text, 600
-				} else if b.Hovered() && !locked {
-					bg = p.hover
-				}
-				b.Background(k.tint(b, "nav", bg)).TextColor(fg).Children(func() {
-					ui.Icon(c, item.icon).Size(13, 13)
-					ui.Text(c, item.label).FontSize(12.5).FontWeight(weight).SingleLine()
-					if i == pageApprovals {
-						if n := w.pendingApprovalCount(); n > 0 {
-							ui.Box(c).MinWidth(16).Height(16).PaddingX(4).Radius(8).Center().Shrink(0).Background(dangerColor).Children(func() {
-								ui.Text(c, fmt.Sprint(n)).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
-							})
-						}
-					}
+			ui.Row(c.Key("compact-header")).Height(28).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(p.hover).Children(func() {
+					ui.Icon(c, iconCloud).Size(15, 15).TextColor(p.muted)
 				})
-				if locked {
-					b.Opacity(.48)
+				ui.Text(c, "Cloudy Server").Tooltip("v" + cloud.ServerVersion + " · 协议 v1").FontSize(14).FontWeight(700).TextColor(p.text).SingleLine().Grow(1).MinWidth(0)
+				statusText, statusCol := "已停止", p.muted
+				if w.online {
+					statusText, statusCol = "运行中", p.ok
 				}
-				if b.Clicked() && !locked {
-					w.selectPage(i)
+				if w.busy {
+					statusText, statusCol = "处理中…", p.muted
 				}
-			}
+				ui.Row(c.Key("compact-status")).Height(24).PaddingX(9).Gap(5).Radius(999).Shrink(0).
+					AlignItems(ui.Center).Background(p.hover).Tooltip("关闭窗口后服务继续运行").Children(func() {
+					ui.Box(c).Size(6, 6).Radius(999).Background(statusCol)
+					ui.Text(c, statusText).FontSize(12).FontWeight(600).TextColor(statusCol).SingleLine()
+				})
+			})
+			ui.Grid(c.Key("compact-grid")).Columns(4).Gap(4).Children(func() {
+				for _, i := range navigationOrder {
+					item := navItems[i]
+					locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
+					selected := active == i
+					b := k.button(c.Key("c-" + item.label)).Height(30).PaddingX(6).Gap(4).Radius(8).
+						AlignItems(ui.Center).Justify(ui.Center).MinWidth(0).
+						Label(item.label).Selected(selected).Disabled(locked)
+					bg, fg, weight := ui.Transparent, p.muted, 400
+					if selected {
+						bg, fg, weight = p.accent.Alpha(0.14), p.accent, 600
+					} else if b.Hovered() && !locked {
+						bg, fg = p.hover, p.text
+					}
+					b.Background(k.tint(b, "nav", bg)).TextColor(fg).Children(func() {
+						ui.Icon(c, item.icon).Size(13, 13).Shrink(0)
+						ui.Text(c, item.label).FontSize(12).FontWeight(weight).SingleLine().Shrink(1).MinWidth(0)
+						if i == pageApprovals {
+							if n := w.pendingApprovalCount(); n > 0 {
+								ui.Box(c).MinWidth(16).Height(16).PaddingX(4).Radius(999).Center().Shrink(0).Background(dangerColor).Children(func() {
+									ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
+								})
+							}
+						}
+					})
+					if locked {
+						b.Opacity(.48)
+					}
+					if b.Clicked() && !locked {
+						w.selectPage(i)
+					}
+				}
+			})
 		})
 }
 
@@ -248,10 +284,10 @@ func (w *window) appearanceView(k *kit) {
 	before := w.appearance
 	k.group("外观与窗口", func() {
 		k.row("主题", "浅色、深色，或跟着系统切换", func() {
-			k.pick("appearance-theme", "主题", &w.Theme, "跟随系统", "浅色", "深色")
+			k.pick("appearance-theme", "主题", &w.Theme, false, "跟随系统", "浅色", "深色")
 		})
 		k.row("动效", "页面切换与控件过渡动画", func() {
-			k.pick("appearance-motion", "动效", &w.Motion, "关闭", "精简", "完整")
+			k.pick("appearance-motion", "动效", &w.Motion, false, "关闭", "精简", "完整")
 		})
 		k.row("界面玻璃效果", "在支持透明度的系统上显示轻微背景过渡", func() {
 			k.toggle("glass", "玻璃效果", &w.Glass, false)

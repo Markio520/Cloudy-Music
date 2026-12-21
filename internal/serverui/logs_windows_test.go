@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
 func TestLogSanitizationAndTailCap(t *testing.T) {
@@ -94,30 +97,72 @@ func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 		}
 	}
 
-	// Verify Caddy matcher contains exact 12 routes.
+	// Verify Caddy matchers cover exact 14 routes across 4 body size tiers.
+	wantBytes := map[string]int64{
+		"1k": 1024,
+		"4k": 4096,
+		"1m": 1048576,
+		"2m": 2097152,
+	}
+	matcherRe := regexp.MustCompile(`(?ms)^\s*@([a-zA-Z0-9_]+)\s*\{\r?\n(.*?)\r?\n\s*\}`)
 	caddyPathRe := regexp.MustCompile(`(?m)^\s*path\s+(.+)$`)
-	m := caddyPathRe.FindStringSubmatch(caddy)
-	if m == nil {
-		t.Fatalf("caddy template missing path matcher:\n%s", caddy)
+	matcherRoutes := make(map[string][]string)
+	for _, mm := range matcherRe.FindAllStringSubmatch(caddy, -1) {
+		name, body := mm[1], mm[2]
+		if !strings.Contains(body, "method POST") {
+			t.Fatalf("caddy matcher @%s missing method POST", name)
+		}
+		if !strings.Contains(body, `!{http.request.uri}.contains("?")`) {
+			t.Fatalf("caddy matcher @%s missing query-string guard", name)
+		}
+		pm := caddyPathRe.FindStringSubmatch(body)
+		if pm == nil {
+			t.Fatalf("caddy matcher @%s missing path directive", name)
+		}
+		matcherRoutes[name] = strings.Fields(pm[1])
 	}
-	caddyRoutes := make(map[string]bool)
-	for _, field := range strings.Fields(m[1]) {
-		caddyRoutes[field] = true
+	handleRe := regexp.MustCompile(`(?s)handle\s+@([a-zA-Z0-9_]+)\s*\{\s*request_body\s*\{\s*max_size\s+([0-9]+)\s*\}`)
+	caddyLimits := make(map[string]int64)
+	for _, hm := range handleRe.FindAllStringSubmatch(caddy, -1) {
+		name := hm[1]
+		sz, err := strconv.ParseInt(hm[2], 10, 64)
+		if err != nil {
+			t.Fatalf("parse caddy max_size %q: %v", hm[2], err)
+		}
+		routes, ok := matcherRoutes[name]
+		if !ok {
+			t.Fatalf("caddy handle @%s references unknown matcher", name)
+		}
+		for _, route := range routes {
+			if prev, dup := caddyLimits[route]; dup {
+				t.Fatalf("duplicate caddy route %q (prev=%d, cur=%d)", route, prev, sz)
+			}
+			caddyLimits[route] = sz
+		}
 	}
-	if len(caddyRoutes) != len(wantLimits) {
-		t.Fatalf("caddy route count = %d, want %d: %v", len(caddyRoutes), len(wantLimits), caddyRoutes)
+	if len(caddyLimits) != len(wantLimits) {
+		t.Fatalf("caddy route count = %d, want %d: %v", len(caddyLimits), len(wantLimits), caddyLimits)
 	}
-	for route := range wantLimits {
-		if !caddyRoutes[route] {
+	for route, tier := range wantLimits {
+		got, ok := caddyLimits[route]
+		if !ok {
 			t.Fatalf("caddy template missing route %q", route)
+		}
+		if got != wantBytes[tier] {
+			t.Fatalf("caddy route %q max_size = %d, want %d", route, got, wantBytes[tier])
 		}
 	}
 
 	// Verify Nginx hardening directives.
 	for _, required := range []string{
+		"access_log off;",
+		"gzip off;",
+		"if ($host != music.example.com) { return 404; }",
 		"proxy_pass_request_headers off;",
 		`proxy_set_header X-Cloudy-Control-Token "";`,
 		`proxy_set_header Cookie "";`,
+		"proxy_cache off;",
+		"proxy_next_upstream off;",
 		"location / { return 404; }",
 	} {
 		if !strings.Contains(nginx, required) {
@@ -125,7 +170,7 @@ func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 		}
 	}
 
-	// Verify Nginx request_uri guard regex contains exact 12 routes.
+	// Verify Nginx request_uri guard regex contains exact 14 routes.
 	nginxGuardRe := regexp.MustCompile(`if \(\$request_uri !~ "\^/v1/\(([^)]+)\)\$"\)`)
 	gm := nginxGuardRe.FindStringSubmatch(nginx)
 	if gm == nil {
@@ -144,7 +189,7 @@ func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 		}
 	}
 
-	// Verify Nginx location blocks cover exact 12 routes with exact body size tiers.
+	// Verify Nginx location blocks cover exact 14 routes with exact body size tiers.
 	serverDefaultRe := regexp.MustCompile(`(?m)^    client_max_body_size\s+([0-9]+[km]);`)
 	dm := serverDefaultRe.FindStringSubmatch(nginx)
 	if dm == nil {
@@ -234,5 +279,16 @@ func TestMeasureDiskUsageClassifiesBackups(t *testing.T) {
 	}
 	if u.dataBytes != wantData {
 		t.Fatalf("dataBytes = %d, want %d", u.dataBytes, wantData)
+	}
+}
+
+func TestDiagnosticSummaryIncludesServerVersionAndDefaultPort(t *testing.T) {
+	w := &window{}
+	summary := w.diagnosticSummary()
+	if !strings.Contains(summary, "v"+cloud.ServerVersion) {
+		t.Fatalf("diagnosticSummary missing ServerVersion v%s:\n%s", cloud.ServerVersion, summary)
+	}
+	if !strings.Contains(summary, "127.0.0.1:19763") {
+		t.Fatalf("diagnosticSummary missing fallback default port 19763:\n%s", summary)
 	}
 }

@@ -72,7 +72,7 @@ func (w *window) setupFailure(err error, clearedPassword bool) {
 	if clearedPassword && !w.online {
 		msg += " 网页管理密码已清除，如需启用请重新填写。"
 	}
-	w.notice = msg
+	w.setNotice(msg)
 	if w.firstRun && !w.online && w.migration == nil && w.migrationErr == nil {
 		if isDirectorySetupError(err) {
 			w.confirm = ""
@@ -97,6 +97,7 @@ func (w *window) checkStartOptions() bool {
 		return false
 	}
 	w.notice, w.setupErr, w.diag.local = "", "", ""
+	w.diag.localErr = false
 	return true
 }
 
@@ -130,7 +131,7 @@ func (w *window) setupView(k *kit) {
 				if k.action("setup-more", "更多选项", nil, w.busy, false).Clicked() {
 					w.confirm, w.notice, w.setupErr = setupOptions, "", ""
 				}
-				if k.action("setup-next", "下一步", nil, w.busy, false).Clicked() {
+				if k.primaryAction("setup-next", "下一步", nil, w.busy).Clicked() {
 					freeBytes, dirErr := checkDirectoryWritableAndSpace(w.dir)
 					if dirErr != nil {
 						w.setupFailure(dirErr, false)
@@ -138,7 +139,7 @@ func (w *window) setupView(k *kit) {
 						w.freeBytes, w.freeBytesOK = freeBytes, true
 						if w.checkStartOptions() {
 							if freeBytes < lowDiskSpaceBytes {
-								w.notice = fmt.Sprintf("注意：数据目录所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes)))
+								w.setNotice(fmt.Sprintf("注意：数据目录所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes))))
 							}
 							w.reviewOptions = false
 							w.confirm = setupReview
@@ -165,9 +166,20 @@ func (w *window) setupView(k *kit) {
 				if w.setupErr != "" || w.notice != "" {
 					label = "重新检查"
 				}
-				if k.action("setup-check", label, nil, w.busy, false).Clicked() && w.checkStartOptions() {
-					w.reviewOptions = true
-					w.confirm = setupReview
+				if k.primaryAction("setup-check", label, nil, w.busy).Clicked() {
+					freeBytes, dirErr := checkDirectoryWritableAndSpace(w.dir)
+					if dirErr != nil {
+						w.setupFailure(dirErr, false)
+					} else {
+						w.freeBytes, w.freeBytesOK = freeBytes, true
+						if w.checkStartOptions() {
+							if freeBytes < lowDiskSpaceBytes {
+								w.setNotice(fmt.Sprintf("注意：数据目录所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes))))
+							}
+							w.reviewOptions = true
+							w.confirm = setupReview
+						}
+					}
 				}
 			})
 		})
@@ -183,7 +195,7 @@ func (w *window) setupView(k *kit) {
 		}
 		k.group(title, func() {
 			k.stateRow("数据目录", w.dir, nil)
-			k.stateRow("同步地址", "127.0.0.1:"+strings.TrimSpace(w.Port)+" · "+scope, nil)
+			k.stateRow("同步地址", "127.0.0.1:"+w.effectivePort()+" · "+scope, nil)
 			if w.password != "" {
 				k.plainRow(rowSpec{label: "网页管理", value: "仅本次运行 · " + webAddr, desc: "网页管理密码仅本次运行有效，重启服务后需重新填写"}, nil)
 			} else {
@@ -200,7 +212,7 @@ func (w *window) setupView(k *kit) {
 						w.confirm = setupOptions
 					}
 				}
-				if k.action("setup-start", "确认启动服务", nil, w.busy, false).Clicked() {
+				if k.primaryAction("setup-start", "确认启动服务", nil, w.busy).Clicked() {
 					w.startService(nil)
 				}
 			})

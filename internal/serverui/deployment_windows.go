@@ -50,7 +50,7 @@ func remoteBase(raw string) (string, error) {
 }
 
 func (w *window) deployment(k *kit) {
-	port := strings.TrimSpace(w.Port)
+	port := w.effectivePort()
 	k.group("访问入口", func() {
 		local := "http://127.0.0.1:" + port
 		k.stateRow("本机同步地址", local, func() {
@@ -87,15 +87,19 @@ func (w *window) deployment(k *kit) {
 			k.detailRow("确认修改", help, func() {
 				if w.confirm != "restart-base" && k.action("cancel-base", "取消", nil, w.busy, false).Clicked() {
 					w.editingBase = false
+					w.baseDraft = ""
 					w.confirm = ""
 					return
 				}
 				if w.online {
 					k.confirm("restart-base", "保存并重启", w.busy || err != nil || w.settingsConflict(), func() { cfg := w.settings; cfg.Base = base; w.restartWith(cfg) })
-				} else if k.action("apply-base", "应用", nil, w.busy || err != nil, false).Clicked() {
+				} else if k.primaryAction("apply-base", "应用", nil, w.busy || err != nil).Clicked() {
 					w.Base = base
 					w.editingBase = false
-					w.notice = "已应用到启动设置，请在概览启动服务。"
+					w.baseDraft = ""
+					w.diag.remote = ""
+					w.diag.remoteErr = false
+					w.setNotice("已应用到启动设置，请在概览启动服务。")
 				}
 			})
 		}
@@ -113,7 +117,7 @@ func (w *window) deployment(k *kit) {
 	k.group("反向代理", func() {
 		k.disclosure("proxy", "配置模板", &w.proxyOpen, func() {
 			k.row("代理程序", "仅转发同步端口 127.0.0.1:"+port, func() {
-				k.pick("proxy-kind", "反向代理模板", &w.proxyTab, "Caddy", "Nginx")
+				k.pick("proxy-kind", "反向代理模板", &w.proxyTab, false, "Caddy", "Nginx")
 				if k.action("copy-proxy", "复制配置", iconCopy, false, false).Clicked() {
 					w.copyWithNotice(w.proxyTemplate(), "已复制反向代理配置模板")
 				}
@@ -134,8 +138,9 @@ func (w *window) deployment(k *kit) {
 }
 
 func (w *window) proxyTemplate() string {
+	port := w.effectivePort()
 	if w.proxyTab == 1 {
-		return reverseProxyNginx(w.Port, w.Base)
+		return reverseProxyNginx(port, w.Base)
 	}
-	return reverseProxyCaddy(w.Port, w.Base)
+	return reverseProxyCaddy(port, w.Base)
 }

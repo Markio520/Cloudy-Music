@@ -109,11 +109,11 @@ func (w *window) newPackRows(k *kit) {
 	}
 	d := w.packDraft
 	k.row("音源名称", "将显示在成员的音源列表中", func() { k.input("pack-name", "音源名称", "例如，家庭音乐库", &d.name, 210, false) })
-	k.row("音源类型", "账号凭据不随包分发", func() { k.pick("pack-type", "音源类型", &d.kind, "HTTP 接口", "映射接口") })
+	k.row("音源类型", "账号凭据不随包分发", func() { k.pick("pack-type", "音源类型", &d.kind, w.busy, "HTTP 接口", "映射接口") })
 	k.row("接口地址", "填写实际播放解析接口", func() { k.input("pack-endpoint", "接口地址", "https://…/resolve", &d.endpoint, 230, false) })
 	k.row("搜索地址", "可选，与接口地址同源", func() { k.input("pack-search", "搜索地址", "可选，https://…/search", &d.search, 230, false) })
 	if d.kind == 1 {
-		k.row("字段映射", "填写 Mapping 对象，不含任何凭据", func() {
+		k.row("字段映射", "填写 JSON 字段映射规则，请勿包含任何账号凭据", func() {
 			c := k.ctx()
 			width, _ := c.Size()
 			ui.TextArea(c.Key("pack-map"), &d.mapping).Label("字段映射").Placeholder("映射 JSON").Font("Cascadia Mono, Consolas, monospace").FontSize(13).Width(min(420, max(180, width-460))).Height(142).Disabled(w.busy)
@@ -124,7 +124,7 @@ func (w *window) newPackRows(k *kit) {
 			w.packDraft = nil
 			return
 		}
-		if k.action("create-pack", "保存并共享", nil, w.busy, false).Clicked() {
+		if k.primaryAction("create-pack", "保存并共享", nil, w.busy).Clicked() {
 			copyDraft := *d
 			w.perform(func() (func(), error) {
 				base, err := os.UserConfigDir()
@@ -142,7 +142,8 @@ func (w *window) newPackRows(k *kit) {
 				if !ok || err != nil {
 					return nil, err
 				}
-				return func() { w.packDraft = nil; w.notice = "音源已签名并共享，成员可在私人云中查看。" }, nil
+				invalidateDiskUsageCache(w.dir)
+				return func() { w.packDraft = nil; w.setNotice("音源已签名并共享，成员可在私人云中查看。") }, nil
 			})
 		}
 	})
@@ -182,6 +183,6 @@ func (w *window) exportPack(name string) {
 			os.Remove(path)
 			return nil, err
 		}
-		return func() { w.notice = "已导出音源包" }, nil
+		return func() { w.setNotice("已导出音源包") }, nil
 	})
 }

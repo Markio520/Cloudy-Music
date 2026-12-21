@@ -99,15 +99,32 @@ func (w *window) syncMemberPolicyDraft(u cloud.User) {
 	w.policyAllowPwd = u.AllowPassword
 }
 
-func (w *window) currentMemberPolicy() cloud.UserPolicy {
-	limit := w.policyLimit
-	if w.policyUnlimited {
-		limit = 0
-	} else if limit < 1 {
-		limit = 1
+func userSavedPolicy(u cloud.User) cloud.UserPolicy {
+	mode := u.ApprovalMode
+	if mode == "" {
+		mode = cloud.ApprovalDevice
 	}
 	return cloud.UserPolicy{
-		DeviceLimit:     limit,
+		DeviceLimit:     u.DeviceLimit,
+		ApprovalMode:    mode,
+		AllowSelfRemove: u.AllowSelfRemove,
+		AllowPassword:   u.AllowPassword,
+	}
+}
+
+func (w *window) currentMemberDeviceLimit() int {
+	if w.policyUnlimited {
+		return 0
+	}
+	if w.policyLimit < 1 {
+		return 1
+	}
+	return w.policyLimit
+}
+
+func (w *window) currentMemberPolicy() cloud.UserPolicy {
+	return cloud.UserPolicy{
+		DeviceLimit:     w.currentMemberDeviceLimit(),
 		ApprovalMode:    indexToApprovalMode(w.policyMode),
 		AllowSelfRemove: w.policySelfRem,
 		AllowPassword:   w.policyAllowPwd,
@@ -153,9 +170,40 @@ func (w *window) saveMemberPolicyTask(userID string, policy cloud.UserPolicy) ta
 					break
 				}
 			}
-			w.notice = "已更新成员设备授权策略"
+			w.setNotice("已更新成员设备授权策略")
 		}, nil
 	}
+}
+
+func (w *window) applyMemberPolicy(fallback cloud.User, policy cloud.UserPolicy, preserveLimitDraft bool) {
+	limitDraft, unlimDraft := w.policyLimit, w.policyUnlimited
+	w.performSelection(func() (func(), error) {
+		apply, err := w.saveMemberPolicyTask(fallback.ID, policy)()
+		if err != nil {
+			return func() {
+				synced := false
+				for _, cur := range w.users {
+					if cur.ID == fallback.ID {
+						w.syncMemberPolicyDraft(cur)
+						synced = true
+						break
+					}
+				}
+				if !synced {
+					w.syncMemberPolicyDraft(fallback)
+				}
+				w.setNotice(err.Error())
+			}, nil
+		}
+		return func() {
+			if apply != nil {
+				apply()
+			}
+			if preserveLimitDraft {
+				w.policyLimit, w.policyUnlimited = limitDraft, unlimDraft
+			}
+		}, nil
+	})
 }
 
 func (w *window) issuePasswordResetTask(userID string) task {
@@ -167,7 +215,7 @@ func (w *window) issuePasswordResetTask(userID string) task {
 		return func() {
 			copyRes := res
 			w.passwordReset = &copyRes
-			w.notice = "已生成一次性密码重置码"
+			w.setNotice("已生成一次性密码重置码")
 		}, nil
 	}
 }
@@ -176,6 +224,9 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 	c, p := k.ctx(), k.p
 	if w.policyUserID != u.ID {
 		w.syncMemberPolicyDraft(u)
+	}
+	if w.passwordReset != nil && w.passwordReset.Expires > 0 && time.Now().Unix() >= w.passwordReset.Expires {
+		w.passwordReset = nil
 	}
 	displayName := userDisplayName(u)
 	devCount := len(w.memberDevices)
@@ -191,17 +242,17 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 		}
 	}
 	quotaText := "不限"
-	if !w.policyUnlimited && w.policyLimit > 0 {
-		quotaText = fmt.Sprintf("%d 台", w.policyLimit)
+	if u.DeviceLimit > 0 {
+		quotaText = fmt.Sprintf("%d 台", u.DeviceLimit)
 	}
 
 	ui.Row(c).AlignItems(ui.Center).Children(func() {
-		if k.action("back-members", "全部成员", iconBack, w.busy, false).Clicked() {
+		if k.toolAction("back-members", "全部成员", iconBack, w.busy).Clicked() {
 			w.resetSelection()
 		}
 	})
 	ui.Row(c).AlignItems(ui.Center).Padding(12, 8, 0, 8).Gap(13).Children(func() {
-		ui.Box(c).Size(42, 42).Shrink(0).Radius(21).Center().Background(p.accent.Alpha(.12)).Children(func() {
+		ui.Box(c).Size(42, 42).Shrink(0).Radius(999).Center().Background(p.accent.Alpha(.12)).Children(func() {
 			if glyph := userAvatarRune(displayName); glyph != "" {
 				ui.Text(c, glyph).FontSize(16).FontWeight(700).TextColor(p.accent).SingleLine()
 			} else {
@@ -230,28 +281,42 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 	})
 
 	// Group 1: 设备授权 (single-column rows + inline controls)
-	draft := w.currentMemberPolicy()
-	limitDirty := draft.DeviceLimit != u.DeviceLimit
+	draftLimit := w.currentMemberDeviceLimit()
+	limitDirty := draftLimit != u.DeviceLimit
 	k.group("设备授权", func() {
 		k.row("设备数量上限", "", func() {
-			k.stepper("member-limit", &w.policyLimit, 1, 20, &w.policyUnlimited, w.busy)
-			if k.action("apply-member-limit", "应用", nil, w.busy || !limitDirty, false).Clicked() {
-				w.performSelection(w.saveMemberPolicyTask(u.ID, w.currentMemberPolicy()))
+			k.stepper("member-limit", &w.policyLimit, 1, 1000, &w.policyUnlimited, w.busy)
+			var applyBtn ui.Element
+			if limitDirty {
+				applyBtn = k.primaryAction("apply-member-limit", "应用", nil, w.busy)
+			} else {
+				applyBtn = k.action("apply-member-limit", "应用", nil, true, false)
+			}
+			if applyBtn.Clicked() {
+				pol := userSavedPolicy(u)
+				pol.DeviceLimit = draftLimit
+				w.applyMemberPolicy(u, pol, false)
 			}
 		})
 		k.row("新设备审批", "", func() {
-			if k.pick("member-approval", "新设备审批", &w.policyMode, "管理员审批", "已授权设备", "自主管理") {
-				w.performSelection(w.saveMemberPolicyTask(u.ID, w.currentMemberPolicy()))
+			if k.pick("member-approval", "新设备审批", &w.policyMode, w.busy, "管理员审批", "已授权设备", "自主管理") {
+				pol := userSavedPolicy(u)
+				pol.ApprovalMode = indexToApprovalMode(w.policyMode)
+				w.applyMemberPolicy(u, pol, true)
 			}
 		})
 		k.row("允许自行移除旧设备", "", func() {
 			if k.toggle("member-self-remove", "允许自行移除旧设备", &w.policySelfRem, w.busy) {
-				w.performSelection(w.saveMemberPolicyTask(u.ID, w.currentMemberPolicy()))
+				pol := userSavedPolicy(u)
+				pol.AllowSelfRemove = w.policySelfRem
+				w.applyMemberPolicy(u, pol, true)
 			}
 		})
 		k.row("允许密码登录", "", func() {
 			if k.toggle("member-allow-pwd", "允许密码登录", &w.policyAllowPwd, w.busy) {
-				w.performSelection(w.saveMemberPolicyTask(u.ID, w.currentMemberPolicy()))
+				pol := userSavedPolicy(u)
+				pol.AllowPassword = w.policyAllowPwd
+				w.applyMemberPolicy(u, pol, true)
 			}
 		})
 	})
@@ -291,7 +356,7 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 							}
 							return func() {
 								apply()
-								w.notice = "已撤销设备授权"
+								w.setNotice("已撤销设备授权")
 							}, nil
 						})
 					})
@@ -319,7 +384,7 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 							}
 							return func() {
 								apply()
-								w.notice = "已撤销设备授权"
+								w.setNotice("已撤销设备授权")
 							}, nil
 						})
 					})
@@ -327,10 +392,12 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 			}
 			return
 		}
-		k.stateRow("还没有连接设备", "", nil)
+		k.detailRow("暂未授权任何设备", "生成邀请并在新设备完成配对后，设备会显示在这里。", nil)
 	})
 	if strings.HasPrefix(w.confirm, "revoke") {
 		k.foot("移除后，该设备需重新配对。")
+	} else if !u.Disabled && strings.TrimSpace(w.Base) == "" {
+		k.foot("当前仅启用本机访问；如需为该成员添加其他设备，请先在「外网与部署」配置外部 HTTPS 地址。")
 	}
 
 	// Group 3: 空间与账号
@@ -402,7 +469,7 @@ func (k *kit) deviceRow(id, name, detail string, control func()) {
 	}).Children(func() {
 		ui.Icon(c, iconDevice).Size(20, 20).Shrink(0).TextColor(p.muted)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, name).FontSize(14).FontWeight(500).TextColor(p.text).SingleLine().Tooltip(name)
+			ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(p.text).SingleLine().Tooltip(name)
 			ui.Text(c, detail).FontSize(12).TextColor(p.muted).SingleLine().Tooltip(detail)
 		})
 		control()

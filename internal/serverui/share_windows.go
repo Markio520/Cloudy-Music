@@ -81,7 +81,8 @@ func (w *window) share(k *kit) {
 				if !ok {
 					return nil, e
 				}
-				return func() { w.notice = "音源已共享" }, nil
+				invalidateDiskUsageCache(w.dir)
+				return func() { w.setNotice("音源已共享") }, nil
 			})
 		})
 		k.row("共享目录", "在资源管理器中查看已发布的签名音源包", func() {
@@ -90,7 +91,7 @@ func (w *window) share(k *kit) {
 	})
 	k.group("已共享音源包", func() {
 		if len(w.files) == 0 {
-			k.row("暂无音源包", "选择 .cloudysource 文件发布", nil)
+			k.detailRow("暂未共享音源包", "可新建或导入签名音源包（.cloudysource）共享给家庭成员。", nil)
 			return
 		}
 		for _, name := range w.files {
@@ -102,7 +103,11 @@ func (w *window) share(k *kit) {
 				k.confirm("stop"+pkgName, "停止共享", w.busy, func() {
 					w.do("已停止共享，文件副本保留在原目录", func() error {
 						path := filepath.Join(w.dir, "packages", pkgName)
-						return os.Rename(path, path+"."+cloud.ID()+".disabled")
+						if err := os.Rename(path, path+"."+cloud.ID()+".disabled"); err != nil {
+							return err
+						}
+						invalidateDiskUsageCache(w.dir)
+						return nil
 					})
 				})
 			})

@@ -131,11 +131,17 @@ func (p endpointProbe) check(parent context.Context, raw string) (string, error)
 	return fmt.Sprintf("本机收到 HTTP %d%s，证书有效至 %s。未验证同步接口或公网可用性。", resp.StatusCode, note, resp.TLS.PeerCertificates[0].NotAfter.Local().Format("2006-01-02")), nil
 }
 
+type diagResult struct {
+	text string
+	err  bool
+}
+
 type diagnostics struct {
-	probe         endpointProbe
-	pending       chan string
-	cancel        context.CancelFunc
-	remote, local string
+	probe               endpointProbe
+	pending             chan diagResult
+	cancel              context.CancelFunc
+	remote, local       string
+	remoteErr, localErr bool
 }
 
 func (w *window) beginCheck(base string) {
@@ -143,30 +149,36 @@ func (w *window) beginCheck(base string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan string, 1)
+	ch := make(chan diagResult, 1)
 	w.busy = true
 	w.diag.pending, w.diag.cancel = ch, cancel
 	w.diag.remote = "正在检查入口…"
-	probe, win := w.diag.probe, w.win
+	w.diag.remoteErr = false
+	probe, hasWin := w.diag.probe, w.win != nil
 	go func() {
 		defer cancel()
 		result, e := probe.check(ctx, base)
 		if e != nil {
 			result = e.Error()
 		}
-		ch <- result
-		if win != nil {
-			mygo.RunOnMain(win.Invalidate)
+		ch <- diagResult{text: result, err: e != nil}
+		if hasWin {
+			mygo.RunOnMain(func() {
+				if !w.closed && w.win != nil {
+					w.win.Invalidate()
+				}
+			})
 		}
 	}()
 }
 
 func (w *window) pollCheck() {
 	select {
-	case result := <-w.diag.pending:
+	case res := <-w.diag.pending:
 		w.diag.pending = nil
 		w.diag.cancel = nil
-		w.diag.remote = result
+		w.diag.remote = res.text
+		w.diag.remoteErr = res.err
 		w.busy = false
 	default:
 	}
@@ -189,7 +201,7 @@ func (w *window) remoteCheck(k *kit) {
 		if note == "" {
 			note = "未验证。点击后仅访问根地址，不发送凭据，不跟随跳转。"
 		}
-		k.detailRow(base, note, func() {
+		controls := func() {
 			if w.diag.pending != nil {
 				if k.action("cancelCheck", "取消检查", nil, false, false).Clicked() {
 					w.diag.cancel()
@@ -197,6 +209,14 @@ func (w *window) remoteCheck(k *kit) {
 			} else if k.action("checkEntry", "检查 HTTPS", nil, w.busy, false).Clicked() {
 				w.beginCheck(base)
 			}
-		})
+		}
+		switch {
+		case w.diag.remote != "" && w.diag.pending == nil && w.diag.remoteErr:
+			k.warnRow(base, note, controls)
+		case w.diag.remote != "" && w.diag.pending == nil && !w.diag.remoteErr:
+			k.okRow(base, note, controls)
+		default:
+			k.detailRow(base, note, controls)
+		}
 	})
 }

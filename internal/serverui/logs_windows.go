@@ -3,18 +3,48 @@ package serverui
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
-const maxLogTailBytes = 64 << 10 // 64 KB hard cap, read on-demand only
+const (
+	maxLogTailBytes   = 64 << 10 // 64 KB hard cap, read on-demand only
+	diskUsageCacheTTL = 10 * time.Second
+)
 
 type diskUsage struct {
 	dataBytes   int64
 	backupBytes int64
+}
+
+type diskUsageCacheEntry struct {
+	at    time.Time
+	usage diskUsage
+}
+
+var (
+	diskUsageMu    sync.Mutex
+	diskUsageCache = map[string]diskUsageCacheEntry{}
+)
+
+func diskUsageCacheKey(dir string) string {
+	return strings.ToLower(filepath.Clean(dir))
+}
+
+func invalidateDiskUsageCache(dir string) {
+	if dir == "" {
+		return
+	}
+	diskUsageMu.Lock()
+	delete(diskUsageCache, diskUsageCacheKey(dir))
+	diskUsageMu.Unlock()
 }
 
 func measureDiskUsage(dir string) diskUsage {
@@ -22,6 +52,15 @@ func measureDiskUsage(dir string) diskUsage {
 	if dir == "" {
 		return u
 	}
+	key := diskUsageCacheKey(dir)
+	now := time.Now()
+	diskUsageMu.Lock()
+	if entry, ok := diskUsageCache[key]; ok && now.Sub(entry.at) < diskUsageCacheTTL {
+		diskUsageMu.Unlock()
+		return entry.usage
+	}
+	diskUsageMu.Unlock()
+
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -48,6 +87,12 @@ func measureDiskUsage(dir string) diskUsage {
 		}
 		return nil
 	})
+	diskUsageMu.Lock()
+	if len(diskUsageCache) >= 8 {
+		clear(diskUsageCache)
+	}
+	diskUsageCache[key] = diskUsageCacheEntry{at: now, usage: u}
+	diskUsageMu.Unlock()
 	return u
 }
 
@@ -145,11 +190,16 @@ func (w *window) diagnosticSummary() string {
 	if w.online {
 		stateLabel = "运行中"
 	}
+	ver := strings.TrimSpace(w.status.Version)
+	if ver == "" {
+		ver = cloud.ServerVersion
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Cloudy Server 诊断摘要（已脱敏，不含密码与 Token）\n")
+	fmt.Fprintf(&b, "服务版本: v%s\n", ver)
 	fmt.Fprintf(&b, "生成时间: %s\n", time.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "服务状态: %s\n", stateLabel)
-	fmt.Fprintf(&b, "同步端口: 127.0.0.1:%s\n", strings.TrimSpace(w.Port))
+	fmt.Fprintf(&b, "同步端口: 127.0.0.1:%s\n", w.effectivePort())
 	if rawBase := strings.TrimSpace(w.Base); rawBase != "" {
 		if base, err := remoteBase(rawBase); err == nil && base != "" {
 			fmt.Fprintf(&b, "外部入口: %s\n", base)
@@ -196,12 +246,73 @@ func reverseProxyCaddy(port, base string) string {
 	}
 	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
 %s {
-    @cloudy_v1 {
+    @cloudy_4k {
         method POST
-        path /v1/pair /v1/register /v1/login /v1/my-devices /v1/account /v1/account-recovery /v1/sync /v1/packages /v1/package-info /v1/bridge /v1/capabilities /v1/order /v1/extras /v1/profile
+        path /v1/login /v1/register /v1/account /v1/account-recovery
         expression `+"`!{http.request.uri}.contains(\"?\")`"+`
     }
-    handle @cloudy_v1 {
+    @cloudy_1k {
+        method POST
+        path /v1/my-devices /v1/pair /v1/capabilities /v1/packages /v1/package-info /v1/bridge
+        expression `+"`!{http.request.uri}.contains(\"?\")`"+`
+    }
+    @cloudy_1m {
+        method POST
+        path /v1/profile /v1/extras
+        expression `+"`!{http.request.uri}.contains(\"?\")`"+`
+    }
+    @cloudy_2m {
+        method POST
+        path /v1/order /v1/sync
+        expression `+"`!{http.request.uri}.contains(\"?\")`"+`
+    }
+
+    handle @cloudy_4k {
+        request_body {
+            max_size 4096
+        }
+        reverse_proxy 127.0.0.1:%s {
+            header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+                read_timeout 120s
+            }
+        }
+    }
+    handle @cloudy_1k {
+        request_body {
+            max_size 1024
+        }
+        reverse_proxy 127.0.0.1:%s {
+            header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+                read_timeout 120s
+            }
+        }
+    }
+    handle @cloudy_1m {
+        request_body {
+            max_size 1048576
+        }
+        reverse_proxy 127.0.0.1:%s {
+            header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+                read_timeout 120s
+            }
+        }
+    }
+    handle @cloudy_2m {
         request_body {
             max_size 2097152
         }
@@ -219,14 +330,16 @@ func reverseProxyCaddy(port, base string) string {
     handle {
         respond "Not Found" 404
     }
-}`, port, host, port)
+}`, port, host, port, port, port, port)
 }
 
 func reverseProxyNginx(port, base string) string {
 	host := "music.example.com"
 	base = strings.TrimSpace(base)
 	port = strings.TrimSpace(port)
-	if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
+	if parsed, err := url.Parse(base); err == nil && parsed.Hostname() != "" {
+		host = parsed.Hostname()
+	} else if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
 		host = u
 	}
 	if port == "" {
@@ -242,9 +355,15 @@ server {
     ssl_certificate_key /path/to/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
 
+    access_log off;
+    gzip off;
+    client_header_timeout 10s;
+    client_body_timeout 15s;
+    send_timeout 120s;
     client_max_body_size 1k;
 
-    if ($request_uri !~ "^/v1/(pair|register|login|my-devices|account|account-recovery|sync|packages|package-info|bridge|capabilities|order|extras|profile)$") { return 404; }
+    if ($host != %s) { return 404; }
+    if ($request_uri !~ "^/v1/(login|register|account|account-recovery|my-devices|pair|capabilities|packages|package-info|bridge|profile|extras|order|sync)$") { return 404; }
     if ($request_method != POST) { return 405; }
 
     proxy_http_version 1.1;
@@ -260,22 +379,24 @@ server {
     proxy_read_timeout 120s;
     proxy_request_buffering off;
     proxy_buffering off;
+    proxy_cache off;
+    proxy_next_upstream off;
 
     location ~ ^/v1/(login|register|account|account-recovery)$ {
         client_max_body_size 4k;
         proxy_pass http://127.0.0.1:%s;
     }
-    location ~ ^/v1/(my-devices|pair|packages|package-info|bridge|capabilities)$ {
+    location ~ ^/v1/(my-devices|pair|capabilities|packages|package-info|bridge)$ {
         proxy_pass http://127.0.0.1:%s;
     }
-    location ~ ^/v1/(sync|order)$ {
-        client_max_body_size 2m;
-        proxy_pass http://127.0.0.1:%s;
-    }
-    location ~ ^/v1/(extras|profile)$ {
+    location ~ ^/v1/(profile|extras)$ {
         client_max_body_size 1m;
         proxy_pass http://127.0.0.1:%s;
     }
+    location ~ ^/v1/(order|sync)$ {
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:%s;
+    }
     location / { return 404; }
-}`, port, host, port, port, port, port, port)
+}`, port, host, host, port, port, port, port, port)
 }

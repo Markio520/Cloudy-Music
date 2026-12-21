@@ -6,6 +6,7 @@ import (
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/egoist/mygo/ui"
 )
 
 func (w *window) pendingApprovals() []cloud.ApprovalRequest {
@@ -75,16 +76,45 @@ func formatApprovalTime(unixSec int64) string {
 	return ts.Format("01-02 15:04")
 }
 
+func approvalSubject(req cloud.ApprovalRequest) string {
+	who := strings.TrimSpace(req.Nickname)
+	if who == "" {
+		who = strings.TrimSpace(req.UserName)
+	}
+	if who == "" {
+		who = "家庭成员"
+	}
+	if req.Kind == cloud.ApprovalKindQuotaIncrease {
+		return who + " 的设备上限申请"
+	}
+	dev := strings.TrimSpace(req.DeviceName)
+	if dev == "" {
+		return who + " 的新设备申请"
+	}
+	return fmt.Sprintf("%s 的设备「%s」", who, dev)
+}
+
 func (w *window) resolveApprovalTask(id string, approve bool) task {
+	subject := ""
+	for _, req := range w.approvals {
+		if req.ID == id {
+			subject = approvalSubject(req)
+			break
+		}
+	}
 	return func() (func(), error) {
 		if err := managed(cloud.LocalResolveApproval(w.dir, id, approve)); err != nil {
 			return nil, err
 		}
-		msg := "已拒绝该审批请求"
+		verb := "已拒绝"
 		if approve {
-			msg = "已允许该审批请求"
+			verb = "已允许"
 		}
-		return func() { w.notice = msg }, nil
+		msg := verb + "该审批请求"
+		if subject != "" {
+			msg = verb + " " + subject
+		}
+		return func() { w.setNotice(msg) }, nil
 	}
 }
 
@@ -104,12 +134,14 @@ func (w *window) approvalsView(k *kit) {
 		for _, req := range pending {
 			req := req
 			k.detailRow(approvalTitle(req), approvalSubtitle(req), func() {
-				if k.action("reject-"+req.ID, "拒绝", nil, w.busy, true).Clicked() {
-					w.perform(w.resolveApprovalTask(req.ID, false))
-				}
-				if k.primaryAction("approve-"+req.ID, "允许", nil, w.busy).Clicked() {
-					w.perform(w.resolveApprovalTask(req.ID, true))
-				}
+				ui.Row(k.ctx()).Gap(10).AlignItems(ui.Center).Children(func() {
+					if k.action("reject-"+req.ID, "拒绝", nil, w.busy, true).Clicked() {
+						w.perform(w.resolveApprovalTask(req.ID, false))
+					}
+					if k.positiveAction("approve-"+req.ID, "允许", nil, w.busy).Clicked() {
+						w.perform(w.resolveApprovalTask(req.ID, true))
+					}
+				})
 			})
 		}
 	})

@@ -48,17 +48,21 @@ type window struct {
 	location                                string
 	win                                     *mygo.Window
 	tray                                    *mygo.Tray
+	closed                                  bool
 	quitting, closeAfterTask, reviewOptions bool
 	dir, exe                                string
 	settings
 	state
 	page                 int
+	hasReturn            bool
+	returnPage           int
 	proxyOpen, guideOpen bool
 	appearance
 	appearancePath                  string
 	help, opaque                    bool
 	busy                            bool
 	password, name, notice, confirm string
+	noticeSeq, shownNoticeSeq       uint64
 	setupErr                        string
 	shownNotice                     string
 	selected                        string
@@ -90,6 +94,7 @@ type window struct {
 	defaultsDraftSelfRem            bool
 	defaultsDraftAllowPwd           bool
 	invite                          cloud.Pairing
+	inviteTimer                     *time.Timer
 	code                            *ui.Bitmap
 	preview                         cloud.BackupInfo
 
@@ -97,6 +102,7 @@ type window struct {
 	logTail      string
 	logTruncated bool
 	logLoaded    bool
+	logLoading   bool
 	logErr       string
 	logLevel     int
 
@@ -163,8 +169,13 @@ func Run(dir string, background bool) error {
 		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: 880, Height: 620, MinWidth: 510, MinHeight: 450, Content: ui.View(w.view)})
 		w.syncTray()
 		mygo.Theme.OnUpdated(func() {
-			w.opaque = mygo.Theme.Preferences().ReduceTransparency
-			w.win.Invalidate()
+			mygo.RunOnMain(func() {
+				if w.closed || w.win == nil {
+					return
+				}
+				w.opaque = mygo.Theme.Preferences().ReduceTransparency
+				w.win.Invalidate()
+			})
 		})
 		w.win.OnClose(func(e *mygo.CloseEvent) {
 			if w.busy && w.diag.cancel == nil {
@@ -180,16 +191,72 @@ func Run(dir string, background bool) error {
 			// or quitting the tray NEVER stops background cloudyd.exe.
 			if w.MinimizeToTray && !w.quitting && w.tray != nil {
 				e.PreventDefault()
+				w.releaseTransientMemory()
 				w.win.Hide()
 			}
 		})
+		w.win.OnClosed(w.cleanup)
 		w.perform(nil)
 	})
+	app.OnQuit(w.cleanup)
+	defer w.cleanup()
 	return app.Run()
 }
 
+func (w *window) setNotice(msg string) {
+	w.notice = msg
+	if msg != "" {
+		w.noticeSeq++
+	}
+}
+
+func (w *window) effectivePort() string {
+	if p := strings.TrimSpace(w.Port); p != "" {
+		return p
+	}
+	return "19763"
+}
+
+func (w *window) stopInviteTimer() {
+	if w.inviteTimer != nil {
+		w.inviteTimer.Stop()
+		w.inviteTimer = nil
+	}
+}
+
+func (w *window) clearLogs() {
+	w.logRequest++
+	w.logTail = ""
+	w.logTruncated = false
+	w.logLoaded = false
+	w.logLoading = false
+	w.logErr = ""
+}
+
+func (w *window) releaseTransientMemory() {
+	w.stopInviteTimer()
+	w.clearLogs()
+	w.code = nil
+	w.invite = cloud.Pairing{}
+	w.inviteMeta = ""
+	w.passwordReset = nil
+}
+
+func (w *window) cleanup() {
+	w.closed = true
+	w.stopInviteTimer()
+	if w.diag.cancel != nil {
+		w.diag.cancel()
+		w.diag.cancel = nil
+	}
+	if w.tray != nil {
+		w.tray.Destroy()
+		w.tray = nil
+	}
+}
+
 func (w *window) showMain() {
-	if w.win == nil {
+	if w.closed || w.win == nil {
 		return
 	}
 	if w.win.IsMinimized() {
@@ -198,6 +265,12 @@ func (w *window) showMain() {
 	w.win.Show()
 	w.win.Focus()
 	mygo.App.Focus()
+	if !w.busy {
+		if w.activePage() == pageLogs {
+			w.loadLogs()
+		}
+		w.refreshCurrentView()
+	}
 }
 
 func (w *window) daemon() string { return filepath.Join(filepath.Dir(w.exe), "cloudyd.exe") }
@@ -261,13 +334,13 @@ func (w *window) perform(job task) {
 		w.performSwitch(nil)
 		return
 	}
-	w.performSwitch(func() (string, func(), error) {
+	w.performSwitch(func() (string, *state, func(), error) {
 		apply, err := job()
-		return "", apply, err
+		return "", nil, apply, err
 	})
 }
 
-func (w *window) performSwitch(job func() (string, func(), error)) {
+func (w *window) performSwitch(job func() (string, *state, func(), error)) {
 	if w.busy {
 		return
 	}
@@ -279,24 +352,34 @@ func (w *window) performSwitch(job func() (string, func(), error)) {
 	oldDir := w.dir
 	go func() {
 		var nextDir string
+		var preState *state
 		var apply func()
 		var err error
 		if job != nil {
-			nextDir, apply, err = job()
+			nextDir, preState, apply, err = job()
 		}
 		targetDir := oldDir
 		if err == nil && nextDir != "" {
 			targetDir = nextDir
 		}
-		s, refreshErr := snapshot(targetDir, w.exe)
+		var s state
+		var refreshErr error
+		if err == nil && preState != nil {
+			s = *preState
+		} else {
+			s, refreshErr = snapshot(targetDir, w.exe)
+		}
 		if !s.online && s.migrationErr == nil {
 			s.migrationErr = w.checkLocationFor(targetDir)
 		}
 		mygo.RunOnMain(func() {
+			if w.closed {
+				return
+			}
 			w.busy = false
 			if err != nil {
 				w.updateState(s)
-				w.notice = err.Error()
+				w.setNotice(err.Error())
 			} else if apply != nil {
 				if nextDir != "" {
 					apply()
@@ -314,7 +397,7 @@ func (w *window) performSwitch(job func() (string, func(), error)) {
 				return
 			}
 			if refreshErr != nil {
-				w.notice += " 无法读取完整状态，请检查服务版本及数据目录"
+				w.setNotice(strings.TrimSpace(w.notice + " 无法读取完整状态，请检查服务版本及数据目录"))
 			}
 			if w.win != nil {
 				w.win.Invalidate()
@@ -338,6 +421,8 @@ func (w *window) performSelection(job task) {
 
 func (w *window) loadLogs() {
 	w.logRequest++
+	w.logLoaded = true
+	w.logLoading = true
 	request, dir := w.logRequest, w.dir
 	go func() {
 		text, trunc, err := readLogTail(dir)
@@ -346,13 +431,14 @@ func (w *window) loadLogs() {
 			errMsg = "无法读取日志文件，请检查数据目录权限"
 		}
 		mygo.RunOnMain(func() {
-			if request != w.logRequest || dir != w.dir {
+			if w.closed || request != w.logRequest || dir != w.dir {
 				return
 			}
 			w.logTail = text
 			w.logTruncated = trunc
 			w.logErr = errMsg
 			w.logLoaded = true
+			w.logLoading = false
 			if w.win != nil {
 				w.win.Invalidate()
 			}
@@ -365,6 +451,9 @@ func (w *window) loadLogs() {
 func (w *window) updateState(next state) {
 	if w.online || next.online {
 		w.password = ""
+	}
+	if w.passwordReset != nil && w.passwordReset.Expires > 0 && time.Now().Unix() >= w.passwordReset.Expires {
+		w.passwordReset = nil
 	}
 	if w.online != next.online || w.status.Library != next.status.Library {
 		w.resetSelection()
@@ -402,11 +491,11 @@ func (w *window) adminPageTask(open func(string) error) task {
 		return func() {
 			switch {
 			case !w.online || w.status.AdminAddr != webAddr:
-				w.notice = "本机网页管理当前不可用，请核对服务状态。"
+				w.setNotice("本机网页管理当前不可用，请核对服务状态。")
 			case previous.AdminAddr != webAddr || previous.Library == "" || previous.Library != w.status.Library:
-				w.notice = "服务对应的曲库已变化，请核对后重新打开网页管理。"
+				w.setNotice("服务对应的曲库已变化，请核对后重新打开网页管理。")
 			case open("http://"+webAddr+"/admin") != nil:
-				w.notice = "无法打开浏览器"
+				w.setNotice("无法打开浏览器")
 			}
 		}, nil
 	}
@@ -414,10 +503,12 @@ func (w *window) adminPageTask(open func(string) error) task {
 
 func (w *window) resetSelection() {
 	w.selectionID++
+	w.stopInviteTimer()
 	if w.firstRun {
 		w.password = ""
 	}
 	w.diag.local, w.diag.remote = "", ""
+	w.diag.localErr, w.diag.remoteErr = false, false
 	w.notice = ""
 	w.setupErr = ""
 	w.confirm = ""
@@ -437,12 +528,12 @@ func (w *window) resetSelection() {
 }
 
 func (w *window) do(message string, fn func() error) {
-	w.perform(func() (func(), error) { return func() { w.notice = message }, fn() })
+	w.perform(func() (func(), error) { return func() { w.setNotice(message) }, fn() })
 }
 
 func (w *window) copyWithNotice(text, msg string) {
 	mygo.Clipboard.WriteText(text)
-	w.notice = msg
+	w.setNotice(msg)
 }
 
 func (w *window) adminUserID() string {
@@ -464,9 +555,11 @@ func (w *window) restartService() {
 func (w *window) restartWith(cfg settings) {
 	dir, exe, version := w.dir, w.daemon(), w.saved
 	if _, err := cfg.arguments(dir, ""); err != nil {
-		w.notice = err.Error()
+		w.setNotice(err.Error())
 		return
 	}
+	w.editingBase = false
+	w.baseDraft = ""
 	w.perform(func() (func(), error) {
 		if err := version.check(dir); err != nil {
 			return nil, err
@@ -475,12 +568,12 @@ func (w *window) restartWith(cfg settings) {
 			return nil, err
 		}
 		if err := version.launch(dir, exe, cfg, "", nil, true); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("原服务已停止，重新启动失败：%w", err)
 		}
 		return func() {
 			w.resetSelection()
 			w.settings, w.saved = cfg, cfg.version()
-			w.notice = "服务已重启。网页管理需重新填写密码开启。"
+			w.setNotice("服务已重启。网页管理需重新填写密码开启。")
 		}, nil
 	})
 }
@@ -496,7 +589,7 @@ func (w *window) view(c *ui.Context) {
 	p := paletteFor(t.Dark)
 	t.Font = "Microsoft YaHei UI"
 	t.FontSize = 14
-	t.Radius = 12
+	t.Radius = 8
 	t.Background, t.Text, t.Accent = p.bg, p.text, p.accent
 	t.AccentHover, t.AccentPressed, t.Focus = p.accent.Alpha(.90), p.accent.Alpha(.78), p.accent
 	t.AccentText = white
@@ -507,7 +600,12 @@ func (w *window) view(c *ui.Context) {
 	width, _ := c.Size()
 	narrow := width < 600
 	nonSetupConfirm := w.confirm != "" && w.confirm != setupOptions && w.confirm != setupReview
-	canEscape := !w.busy && (nonSetupConfirm || w.editingBase || (w.page == pagePeople && (w.selected != "" || w.space.ID != "" || w.code != nil)) || w.help)
+	canEscape := !w.busy && (nonSetupConfirm ||
+		w.editingBase ||
+		(w.page == pageOverview && w.code != nil) ||
+		(w.page == pageShare && w.packDraft != nil) ||
+		(w.page == pagePeople && (w.space.ID != "" || w.selected != "" || w.code != nil)) ||
+		(w.activePage() == pageHelp && w.hasReturn))
 	if canEscape && c.Shortcut(0, ui.KeyEscape) {
 		switch {
 		case nonSetupConfirm:
@@ -515,16 +613,28 @@ func (w *window) view(c *ui.Context) {
 		case w.editingBase:
 			w.editingBase = false
 			w.baseDraft = ""
-		case w.page == pagePeople && (w.selected != "" || w.space.ID != "" || w.code != nil):
+		case w.page == pageOverview && w.code != nil:
 			w.resetSelection()
-		case w.help:
-			w.selectPage(pageOverview)
+		case w.page == pageShare && w.packDraft != nil:
+			w.packDraft = nil
+		case w.page == pagePeople && w.space.ID != "":
+			w.space = cloud.User{}
+			w.confirm = ""
+			w.notice = ""
+		case w.page == pagePeople && (w.selected != "" || w.code != nil):
+			w.resetSelection()
+		case w.activePage() == pageHelp && w.hasReturn:
+			w.returnFromHelp()
 		}
 	}
 
 	root := ui.Box(c).Fill().Background(p.pane).TextColor(p.text)
 	if w.useGlass(c) {
-		root.LinearGradient(ui.LinearGradient{From: p.accent.Alpha(.08), To: p.pane, Angle: 155, End: .42})
+		alpha := float32(0.055)
+		if p.dark {
+			alpha = 0.10
+		}
+		root.LinearGradient(ui.LinearGradient{From: p.accent.Alpha(alpha), To: p.pane, Angle: 145, End: .55})
 	}
 	root.Children(func() {
 		if narrow {
@@ -542,17 +652,37 @@ func (w *window) view(c *ui.Context) {
 	w.noticeOverlay(c, p)
 }
 
-// A status message floats above the page without moving the current control.
+func noticeDotColor(msg string, p palette) ui.Color {
+	for _, kw := range []string{"失败", "无法", "错误", "占用", "超时", "无效", "未通过", "异常"} {
+		if strings.Contains(msg, kw) {
+			return dangerColor
+		}
+	}
+	for _, kw := range []string{"注意", "不足", "请先", "请填写", "请输入", "已过期", "已停止", "已拒绝", "已变化", "不可用", "高于"} {
+		if strings.Contains(msg, kw) {
+			return p.warn
+		}
+	}
+	for _, kw := range []string{"已复制", "已完成", "已更新", "已保存", "已应用", "已允许", "已创建", "已恢复", "已重启", "已撤销", "已共享", "已导出", "已校验", "已生成", "已切换", "已载入", "已签名", "验证通过", "一致"} {
+		if strings.Contains(msg, kw) {
+			return p.ok
+		}
+	}
+	return p.accent
+}
+
+// A status message floats at the bottom without occluding navigation or shifting controls.
 func (w *window) noticeOverlay(c *ui.Context, p palette) {
 	const id = "server-status"
-	if w.notice != w.shownNotice {
+	if w.notice != w.shownNotice || w.noticeSeq != w.shownNoticeSeq {
 		w.shownNotice = w.notice
+		w.shownNoticeSeq = w.noticeSeq
 		if w.notice == "" {
 			c.CloseToast(id)
 		} else {
-			msg := w.notice
+			msg, seq := w.notice, w.noticeSeq
 			c.AddToast(ui.Toast{ID: id, Title: msg, Timeout: 4 * time.Second, OnClose: func() {
-				if w.notice == msg {
+				if w.notice == msg && w.noticeSeq == seq {
 					w.notice, w.shownNotice = "", ""
 				}
 			}})
@@ -561,24 +691,36 @@ func (w *window) noticeOverlay(c *ui.Context, p palette) {
 	k := w.newKit(c, p)
 	defer k.release()
 	width, _ := c.Size()
+	narrow := width < 600
+	sideW := sidebarWidth(width)
+	shadowCol := ui.RGBA(0, 0, 0, 0.16)
+	if p.dark {
+		shadowCol = ui.RGBA(0, 0, 0, 0.44)
+	}
 	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Padding(16).AlignItems(ui.Center).Justify(ui.Start)
+		if narrow {
+			viewport.Padding(16, 16, 14, 16).AlignItems(ui.Center).Justify(ui.End)
+		} else {
+			viewport.Padding(16, 16, 18, sideW+16).AlignItems(ui.Center).Justify(ui.End)
+		}
+		maxW := min(width-sideW-32, 480)
 		for _, t := range toasts {
 			toast := ui.ToastBase(c, t)
-			root := toast.Root.Row().PassThrough().Gap(10).AlignItems(ui.Center).MaxWidth(min(width-32, 480)).
-				Padding(10, 12, 10, 18).Radius(20).Background(p.pane).Border(0.5, p.cardEdge).
-				Shadow(0, 6, 22, -4, ui.RGBA(0, 0, 0, 0.24))
+			root := toast.Root.Row().PassThrough().Gap(10).AlignItems(ui.Center).MaxWidth(maxW).
+				Padding(10, 12, 10, 16).Radius(20).Background(p.surface).Border(1, p.toastEdge).
+				Shadow(0, 8, 24, -4, shadowCol)
 			if w.Motion != 0 && !c.Preferences().ReduceMotion {
-				root.Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Enter: &ui.Motion{Y: -6}, Exit: &ui.Motion{Y: -4}})
+				root.Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{Y: 6}})
 			}
 			root.Children(func() {
-				ui.Text(c, t.Title).FontSize(14).TextColor(p.text).Shrink(1).MinWidth(0).LineHeight(1.4)
-				close := toast.CloseButton().Label("关闭提示").Cursor(ui.CursorPointer).Size(24, 24).Center().Radius(12)
+				ui.Box(c).Size(8, 8).Radius(999).Shrink(0).Background(noticeDotColor(t.Title, p))
+				ui.Text(c, t.Title).FontSize(13.5).TextColor(p.text).Shrink(1).MinWidth(0).LineHeight(1.4)
+				closeBtn := toast.CloseButton().Label("关闭提示").Cursor(ui.CursorPointer).Size(24, 24).Center().Radius(999)
 				bg := ui.Transparent
-				if close.Hovered() {
+				if closeBtn.Hovered() {
 					bg = p.press
 				}
-				close.Background(k.tint(close, "hover", bg)).Children(func() {
+				closeBtn.Background(k.tint(closeBtn, "hover", bg)).Children(func() {
 					ui.Icon(c, iconClose).Size(13, 13).TextColor(p.muted)
 				})
 			})
@@ -611,13 +753,17 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 	k := w.newKit(c, p)
 	defer k.release()
 	active := w.activePage()
+	winW, _ := c.Size()
 	padH := float32(28)
 	padV := float32(22)
+	padBottom := float32(60)
 	if narrow {
 		padH, padV = 14, 14
+	} else if winW < 760 {
+		padH, padV = 16, 18
 	}
-	scrollKey := fmt.Sprint("page", active, w.space.ID, w.selected, w.confirm == "upgrade", w.help, w.setupStep())
-	body := ui.Scroll(c.Key(scrollKey)).Grow(1).MinWidth(0).MinHeight(0).Padding(padV, padH, padV, padH)
+	scrollKey := fmt.Sprint("page", active, w.space.ID, w.selected, w.confirm == "upgrade", w.hasReturn, w.setupStep())
+	body := ui.Scroll(c.Key(scrollKey)).Grow(1).MinWidth(0).MinHeight(0).Padding(padV, padH, padBottom, padH)
 	w.transition(c, body)
 	body.Children(func() {
 		titleSize := float32(26)
@@ -626,20 +772,16 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 		}
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Margin(0, 0, 0, 4).Children(func() {
 			ui.Text(c, navItems[active].label).FontSize(titleSize).FontWeight(700).TextColor(p.text).Grow(1).MinWidth(0).SingleLine()
-			if w.help && k.action("help-back", "返回", iconBack, false, false).Clicked() {
-				w.selectPage(pageOverview)
+			if active == pageHelp && w.hasReturn && k.toolAction("help-back", "返回", iconBack, false).Clicked() {
+				w.returnFromHelp()
 			}
-			if k.action("refresh", "刷新", iconRefresh, w.busy, false).Clicked() {
+			if k.toolAction("refresh", "刷新", iconRefresh, w.busy).Clicked() {
 				if active == pageLogs {
 					w.loadLogs()
 				}
 				w.refreshCurrentView()
 			}
 		})
-		if w.help {
-			w.deployment(k)
-			return
-		}
 		switch active {
 		case pageOverview:
 			w.overview(k)
@@ -701,7 +843,7 @@ func (w *window) saveDefaultsTask(d cloud.ServerDefaults) task {
 			w.defaultsOK = true
 			w.syncDefaultsDraft(d)
 			w.inviteInit = false
-			w.notice = "新成员默认规则已保存"
+			w.setNotice("新成员默认规则已保存")
 		}, nil
 	}
 }
@@ -729,10 +871,10 @@ func (w *window) settingsView(k *kit) {
 				k.toggle("defaults-public-reg", "公开注册开关", &off, true)
 			})
 			k.row("默认设备上限", "", func() {
-				k.stepper("defaults-limit", &w.defaultsDraftLimit, 1, 20, &w.defaultsDraftUnlimited, w.busy)
+				k.stepper("defaults-limit", &w.defaultsDraftLimit, 1, 1000, &w.defaultsDraftUnlimited, w.busy)
 			})
 			k.row("默认新设备审批", "", func() {
-				k.pick("defaults-approval", "默认新设备审批", &w.defaultsDraftMode, "管理员审批", "已授权设备", "自主管理")
+				k.pick("defaults-approval", "默认新设备审批", &w.defaultsDraftMode, w.busy, "管理员审批", "已授权设备", "自主管理")
 			})
 			k.row("允许自行移除旧设备", "", func() {
 				k.toggle("defaults-self-remove", "默认允许自行移除旧设备", &w.defaultsDraftSelfRem, w.busy)
@@ -750,7 +892,7 @@ func (w *window) settingsView(k *kit) {
 	}
 	k.group("数据与诊断", func() {
 		w.directory(k)
-		k.row("日志文件夹", "在资源管理器中打开脱敏运行日志目录", func() {
+		k.row("日志文件夹", "在资源管理器中打开运行日志目录", func() {
 			w.folder(k, "logs", "查看日志")
 		})
 	})
@@ -776,7 +918,7 @@ func (w *window) folder(k *kit, sub, label string) {
 	if k.action("folder"+sub, label, nil, w.busy, false).Clicked() {
 		path := filepath.Join(w.dir, sub)
 		if os.MkdirAll(path, 0700) != nil || mygo.Shell.OpenPath(path) != nil {
-			w.notice = "无法打开目录，请检查权限"
+			w.setNotice("无法打开目录，请检查权限")
 		}
 	}
 }
@@ -785,10 +927,7 @@ func (w *window) overview(k *kit) {
 	if w.online {
 
 		adminID := w.adminUserID()
-		port := strings.TrimSpace(w.Port)
-		if port == "" {
-			port = "19763"
-		}
+		port := w.effectivePort()
 		syncScope := "127.0.0.1:" + port + " · 仅本机"
 		if base, err := remoteBase(strings.TrimSpace(w.Base)); err == nil && base != "" {
 			syncScope = "127.0.0.1:" + port + " · 外部 " + base
@@ -848,7 +987,7 @@ func (w *window) overview(k *kit) {
 		})
 		k.group("常用操作", func() {
 			k.row("本机播放器", "生成 5 分钟一次性凭证，客户端预览确认后再合并", func() {
-				if k.action("pair-local-player", "一键连接", nil, w.busy || adminID == "", false).Clicked() {
+				if k.primaryAction("pair-local-player", "一键连接", nil, w.busy || adminID == "").Clicked() {
 					w.connectPlayer(adminID)
 				}
 			})
@@ -902,13 +1041,13 @@ func (w *window) overview(k *kit) {
 	k.group("", func() {
 		if w.migration != nil {
 			k.detailRow("检测到旧版单用户数据库", "升级前请先预览并确认", func() {
-				if k.action("migration", "预览旧库升级", nil, w.busy, false).Clicked() {
+				if k.primaryAction("migration", "预览旧库升级", nil, w.busy).Clicked() {
 					w.confirm = "upgrade"
 				}
 			})
 		} else {
 			k.row("后台服务", "关闭管理窗口后服务将继续在后台运行", func() {
-				if k.action("start", "启动服务", nil, w.busy, false).Clicked() {
+				if k.primaryAction("start", "启动服务", nil, w.busy).Clicked() {
 					w.startService(nil)
 				}
 			})
@@ -921,21 +1060,33 @@ func (w *window) serviceOptions(k *kit) {
 		k.row("本机端口", "同步服务监听端口（1024–65535，不可用 19764）", func() {
 			if k.input("port", "同步端口", "19763", &w.Port, 96, false) {
 				w.diag.local = ""
+				w.diag.localErr = false
+				w.setupErr = ""
 			}
 			if k.action("checkPort", "检查端口", nil, w.busy, false).Clicked() {
 				text, e := checkPorts(w.Port, w.password != "")
 				if e != nil {
-					text = e.Error()
+					w.diag.local = e.Error()
+					w.diag.localErr = true
+				} else {
+					w.diag.local = text
+					w.diag.localErr = false
+					w.setupErr = ""
 				}
-				w.diag.local = text
 			}
 		})
 		if w.diag.local != "" {
-			k.detailRow("端口检查", w.diag.local, nil)
+			if w.diag.localErr {
+				k.warnRow("端口检查", w.diag.local, nil)
+			} else {
+				k.okRow("端口检查", w.diag.local, nil)
+			}
 		}
 		k.row("外部 HTTPS 地址", "跨设备访问需配置 HTTPS 反向代理，留空仅限本机", func() {
 			if k.input("base", "外部 HTTPS 根地址", "留空仅限本机", &w.Base, 240, false) {
 				w.diag.remote = ""
+				w.diag.remoteErr = false
+				w.setupErr = ""
 			}
 		})
 		k.row("每 24 小时自动备份", "在后台定期生成并校验数据库快照", func() {
@@ -945,6 +1096,8 @@ func (w *window) serviceOptions(k *kit) {
 		k.row("网页管理密码", "仅允许本机访问，密码仅本次运行有效", func() {
 			if k.input("pass", "网页管理密码", "留空关闭 · 至少 12 位", &w.password, 220, true) {
 				w.diag.local = ""
+				w.diag.localErr = false
+				w.setupErr = ""
 			}
 		})
 	})
@@ -971,11 +1124,11 @@ func (w *window) retentionRow(k *kit, key string) {
 			if !k.noMotion() {
 				panel.Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Enter: &ui.Motion{Y: -4}})
 			}
-			panel.Width(132).Padding(6).Gap(1).Radius(16).Margin(6, 0, 0, 0).
-				Background(k.p.pane).Border(0.5, k.p.cardEdge).
+			panel.Width(132).Padding(6).Gap(1).Radius(14).Margin(6, 0, 0, 0).
+				Background(k.p.surface).Border(0.5, k.p.cardEdge).
 				Shadow(0, 10, 28, -6, ui.RGBA(0, 0, 0, 0.28)).Children(func() {
 				for _, count := range backupKeepChoices {
-					opt := sel.Item(count).Cursor(ui.CursorPointer).Height(34).PaddingX(10).Radius(10).AlignItems(ui.Center)
+					opt := sel.Item(count).Cursor(ui.CursorPointer).Height(34).PaddingX(10).Radius(8).AlignItems(ui.Center)
 					fill := ui.Transparent
 					if count == chosen {
 						fill = k.p.accent.Alpha(0.10)
@@ -1053,6 +1206,10 @@ func (w *window) people(k *kit) {
 		totalDevices += u.DeviceCount
 	}
 	k.group(fmt.Sprintf("家庭成员 · 共 %d 位，%d 台已授权设备", len(w.users), totalDevices), func() {
+		if len(w.users) == 0 {
+			k.detailRow("暂无成员记录", "可在下方生成一次性邀请，或点击右上角刷新同步最新状态。", nil)
+			return
+		}
 		for _, u := range w.users {
 			u := u
 			summary, warn := memberListSummary(u)
@@ -1074,10 +1231,10 @@ func (w *window) people(k *kit) {
 			k.input("invite-name", "成员名称", "例如：小明（选填）", &w.inviteName, 200, false)
 		})
 		k.row("设备上限", "", func() {
-			k.stepper("invite-limit", &w.inviteLimit, 1, 20, &w.inviteUnlimited, w.busy)
+			k.stepper("invite-limit", &w.inviteLimit, 1, 1000, &w.inviteUnlimited, w.busy)
 		})
 		k.row("邀请方式", "", func() {
-			k.pick("invite-mode", "邀请方式", &w.inviteMode, "可设密码", "仅配对")
+			k.pick("invite-mode", "邀请方式", &w.inviteMode, w.busy, "可设密码", "仅配对")
 		})
 		desc := "生成 5 分钟有效的二维码、6 位配对码与一次性邀请链接"
 		if !hasBase {
@@ -1085,7 +1242,7 @@ func (w *window) people(k *kit) {
 		}
 		k.detailRow("一次性成员邀请", desc, func() {
 			if !hasBase && k.action("setup-remote", "配置外网", iconExternal, w.busy, false).Clicked() {
-				w.selectPage(pageHelp)
+				w.openHelpShortcut()
 			}
 			if k.primaryAction("invite-member", "生成邀请", iconPlus, w.busy).Clicked() {
 				limit := w.inviteLimit
@@ -1123,12 +1280,12 @@ func (w *window) people(k *kit) {
 			if k.action("add", "创建", iconPlus, w.busy, false).Clicked() {
 				name := strings.TrimSpace(w.name)
 				if name == "" {
-					w.notice = "请填写用户名称"
+					w.setNotice("请填写用户名称")
 					return
 				}
 				w.perform(func() (func(), error) {
 					_, ok, e := cloud.LocalCreateUser(w.dir, name)
-					return func() { w.name = ""; w.notice = "已创建，请点开成员后选择「添加设备」" }, managed(ok, e)
+					return func() { w.name = ""; w.setNotice("已创建，请点开成员后选择「添加设备」") }, managed(ok, e)
 				})
 			}
 		})
@@ -1141,7 +1298,7 @@ func (w *window) inviteAction(k *kit, key, id, label string) {
 	}
 	if k.action(key, label, nil, w.busy || id == "", false).Clicked() {
 		if !hasBase {
-			w.selectPage(pageHelp)
+			w.openHelpShortcut()
 			return
 		}
 		w.pair(id)
@@ -1150,7 +1307,7 @@ func (w *window) inviteAction(k *kit, key, id, label string) {
 func (w *window) invitation(k *kit) {
 	c := k.ctx()
 	ui.Row(c).Padding(12, 16).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(156, 156).Radius(10).Background(white).Center().Shrink(0).Padding(6).Children(func() {
+		ui.Box(c).Size(156, 156).Radius(14).Background(white).Center().Shrink(0).Padding(6).Children(func() {
 			ui.Image(c, w.code).Size(144, 144)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
@@ -1218,17 +1375,26 @@ func (w *window) pairMember(opts cloud.MemberInviteOptions) {
 }
 
 func (w *window) scheduleInviteExpiry(p cloud.Pairing) {
-	if w.win == nil {
+	w.stopInviteTimer()
+	if w.win == nil || w.closed {
 		return
 	}
-	time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() {
+	d := time.Until(time.Unix(p.Expires, 0))
+	if d < 0 {
+		d = 0
+	}
+	w.inviteTimer = time.AfterFunc(d, func() {
 		mygo.RunOnMain(func() {
+			if w.closed {
+				return
+			}
 			if w.invite.Link == p.Link {
+				w.inviteTimer = nil
 				w.code = nil
 				w.invite = cloud.Pairing{}
 				w.inviteMeta = ""
 				w.selected = ""
-				w.notice = "邀请已过期，请重新生成"
+				w.setNotice("邀请已过期，请重新生成")
 				if w.win != nil {
 					w.win.Invalidate()
 				}
@@ -1282,7 +1448,13 @@ func (w *window) pair(id string) {
 
 func (w *window) backup(k *kit) {
 	if w.settingsConflict() {
-		w.settingsConflictView(k)
+		if w.online {
+			k.group("启动设置提醒", func() {
+				k.warnRow("设置已变化", "启动设置已在其他窗口更改或无法读取。停止服务后可重新核对并保存备份策略。", nil)
+			})
+		} else {
+			w.settingsConflictView(k)
+		}
 	}
 	k.group("存储与自动备份", func() {
 		w.directory(k)
@@ -1296,7 +1468,7 @@ func (w *window) backup(k *kit) {
 			policyDesc = "尚未生成启动配置文件，请在概览启动一次服务后再单独保存策略。"
 		}
 		k.detailRow("备份策略", policyDesc, func() {
-			if k.action("save-backup", "保存策略", nil, w.busy || !dirty || w.settingsConflict() || w.firstRun, false).Clicked() {
+			if k.primaryAction("save-backup", "保存策略", nil, w.busy || !dirty || w.settingsConflict() || w.firstRun).Clicked() {
 				w.perform(w.saveBackupTask())
 			}
 		})
@@ -1304,16 +1476,23 @@ func (w *window) backup(k *kit) {
 		k.stateRow("备份占用空间", formatBytes(w.usageBytes.backupBytes), nil)
 		if w.online {
 			k.row("手动备份", fmt.Sprintf("立即生成完整快照并保留最近 %d 份", w.backupKeep()), func() {
-				if k.action("backup", "立即备份", nil, w.busy, false).Clicked() {
+				if k.primaryAction("backup", "立即备份", nil, w.busy).Clicked() {
 					keep := w.backupKeep()
-					w.do("备份已完成", func() error { _, ok, e := cloud.CallLocalBackup(w.dir, keep); return managed(ok, e) })
+					w.do("备份已完成", func() error {
+						_, ok, e := cloud.CallLocalBackup(w.dir, keep)
+						if err := managed(ok, e); err != nil {
+							return err
+						}
+						invalidateDiskUsageCache(w.dir)
+						return nil
+					})
 				}
 			})
 		}
 	})
 	k.group("最近快照", func() {
 		if len(w.backups) == 0 {
-			k.row("暂无备份", "服务运行时可立即备份", nil)
+			k.detailRow("暂无备份记录", "服务运行时可点击上方「立即备份」生成完整快照。", nil)
 			return
 		}
 		for _, b := range w.backups {
@@ -1326,7 +1505,7 @@ func (w *window) backup(k *kit) {
 						info, e := cloud.VerifyBackup(b.Path)
 						return func() {
 							w.preview = info
-							w.notice = fmt.Sprintf("验证通过 · 修订 %d · %d 台设备 · %d 条变更", info.Revision, info.Devices, info.Changes)
+							w.setNotice(fmt.Sprintf("验证通过 · 修订 %d · %d 台设备 · %d 条变更", info.Revision, info.Devices, info.Changes))
 						}, e
 					})
 				}
@@ -1340,6 +1519,9 @@ func (w *window) backup(k *kit) {
 								return errors.New("请先停止服务")
 							}
 							_, e := cloud.RestoreServerBackup(w.dir, b.Path, true)
+							if e == nil {
+								invalidateDiskUsageCache(w.dir)
+							}
 							return e
 						})
 					})
@@ -1356,31 +1538,34 @@ func (w *window) backup(k *kit) {
 }
 
 func (w *window) logsView(k *kit) {
-	if !w.logLoaded {
-		w.logLoaded = true
+	if !w.logLoaded && !w.logLoading {
 		w.loadLogs()
 	}
 	k.group("诊断工具", func() {
-		k.row("日志级别筛选", "仅按需读取最新 64 KB 脱敏日志尾部，不常驻大缓存", func() {
-			k.pick("log-level", "日志级别筛选", &w.logLevel, "全部", "警告/错误", "仅错误")
+		k.row("日志级别筛选", "按需查看最新 64 KB 运行日志，敏感信息已自动隐藏", func() {
+			k.pick("log-level", "日志级别筛选", &w.logLevel, false, "全部", "警告/错误", "仅错误")
 		})
-		k.row("操作", "复制摘要不含任何密码、配对码或 Token", func() {
+		k.row("操作", "复制的诊断摘要不包含密码、配对码或登录凭据", func() {
 			ui.Row(k.ctx()).Gap(6).Wrap().AlignItems(ui.Center).Justify(ui.End).Shrink(1).MinWidth(0).Children(func() {
-				if k.action("log-refresh", "刷新日志", iconRefresh, false, false).Clicked() {
+				if k.action("log-refresh", "刷新日志", iconRefresh, w.logLoading, false).Clicked() {
 					w.loadLogs()
 				}
-				if k.action("log-copy-summary", "复制脱敏诊断摘要", iconCopy, false, false).Clicked() {
-					w.copyWithNotice(w.diagnosticSummary(), "已复制脱敏诊断摘要")
+				if k.action("log-copy-summary", "复制诊断摘要", iconCopy, false, false).Clicked() {
+					w.copyWithNotice(w.diagnosticSummary(), "已复制诊断摘要")
 				}
 				w.folder(k, "logs", "打开日志目录")
 			})
 		})
 	})
-	title := "运行日志 · 已脱敏"
+	title := "运行日志 · 已隐藏敏感信息"
 	if w.logTruncated {
-		title = "运行日志 · 最近 64 KB · 已脱敏"
+		title = "运行日志 · 最近 64 KB · 已隐藏敏感信息"
 	}
 	k.group(title, func() {
+		if w.logLoading && w.logTail == "" {
+			k.stateRow("正在读取日志…", filepath.Join("logs", "cloudyd.log"), nil)
+			return
+		}
 		if w.logErr != "" {
 			k.warnRow("读取失败", w.logErr, nil)
 			return
@@ -1403,7 +1588,7 @@ func (w *window) logsView(k *kit) {
 				text := strings.Join(lines, "\n")
 				ui.Column(c).Gap(6).Children(func() {
 					if k.action("copy-logs", "复制当前日志", iconCopy, false, false).Clicked() {
-						w.copyWithNotice(text, "已复制脱敏日志")
+						w.copyWithNotice(text, "已复制运行日志")
 					}
 					k.codeBlock("log-tail", text)
 				})
@@ -1423,7 +1608,7 @@ func (w *window) connectPlayer(adminID string) {
 			cmd.Dir = filepath.Dir(player)
 			if err = cmd.Start(); err == nil {
 				_ = cmd.Process.Release()
-				w.notice = "请在播放器核对曲库，确认后才会同步。"
+				w.setNotice("请在播放器核对曲库，确认后才会同步。")
 				return
 			}
 		}

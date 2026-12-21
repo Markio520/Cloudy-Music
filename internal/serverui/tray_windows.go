@@ -87,7 +87,7 @@ func (w *window) syncTray() {
 		Menu:    menu,
 	})
 	if err != nil {
-		w.notice = "无法创建系统托盘图标"
+		w.setNotice("无法创建系统托盘图标")
 		return
 	}
 	t.OnClick(func() {

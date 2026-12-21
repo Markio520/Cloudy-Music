@@ -124,7 +124,7 @@ func (w *window) settingsConflictView(k *kit) {
 				w.resetSelection()
 				w.settings, w.saved = w.disk.cfg, w.disk.version
 				w.password = ""
-				w.notice = "已载入设置，请核对后再启动。"
+				w.setNotice("已载入设置，请核对后再启动。")
 			}
 		})
 	})
@@ -162,6 +162,9 @@ func (w *window) saveBackupTask() task {
 		if err := version.saveBytes(dir, raw); err != nil {
 			return nil, err
 		}
-		return func() { w.saved = sha256.Sum256(raw); w.notice = "已保存备份策略，下次启动服务时生效" }, nil
+		return func() {
+			w.saved = sha256.Sum256(raw)
+			w.setNotice("已保存备份策略，下次启动服务时生效")
+		}, nil
 	}
 }

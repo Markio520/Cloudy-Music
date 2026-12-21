@@ -56,69 +56,75 @@ func (w *window) checkLocationFor(expected string) error {
 }
 
 func (w *window) selectDirectory(dir string) (func(), error) {
+	_, apply, err := w.selectDirectoryWithState(dir)
+	return apply, err
+}
+
+func (w *window) selectDirectoryWithState(dir string) (state, func(), error) {
 	if w.location == "" || !localPath(dir) {
-		return nil, errors.New("请选择本机专用数据目录")
+		return state{}, nil, errors.New("请选择本机专用数据目录")
 	}
 	// Only block switching if the old directory actually has a live, authenticated
 	// service running (ok && e == nil) or autostart registered. A stale/corrupt
 	// control channel or unreadable old directory must not trap the user.
 	if _, ok, e := cloud.CallLocalStatus(w.dir); (ok && e == nil) || startup(w.exe, w.dir) {
-		return nil, errors.New("请先停止服务并关闭自动启动")
+		return state{}, nil, errors.New("请先停止服务并关闭自动启动")
 	}
 	dir = filepath.Clean(dir)
 	if err := outsideInstall(dir, w.exe); err != nil {
-		return nil, err
+		return state{}, nil, err
 	}
 	info, e := os.Stat(dir)
 	if e != nil || !info.IsDir() {
-		return nil, errors.New("无法读取所选目录")
+		return state{}, nil, errors.New("无法读取所选目录")
 	}
 	freeBytes, e := checkDirectoryWritableAndSpace(dir)
 	if e != nil {
-		return nil, e
+		return state{}, nil, e
 	}
 	s, e := snapshot(dir, w.exe)
 	if e != nil {
-		return nil, e
+		return state{}, nil, e
 	}
 	if s.diskErr != nil {
-		return nil, errors.New("所选目录的启动设置无效")
+		return state{}, nil, errors.New("所选目录的启动设置无效")
 	}
 	if s.migrationErr != nil {
-		return nil, s.migrationErr
+		return state{}, nil, s.migrationErr
 	}
 	if e = os.MkdirAll(filepath.Dir(w.location), 0700); e != nil {
-		return nil, e
+		return state{}, nil, e
 	}
 	data, e := json.Marshal(dir)
 	if e != nil {
-		return nil, e
+		return state{}, nil, e
 	}
 	tmp := w.location + "." + cloud.ID()
 	defer os.Remove(tmp)
 	if e = os.WriteFile(tmp, data, 0600); e != nil {
-		return nil, e
+		return state{}, nil, e
 	}
 	if e = os.Rename(tmp, w.location); e != nil {
-		return nil, e
+		return state{}, nil, e
 	}
-	return func() {
+	return s, func() {
 		w.resetSelection()
 		w.help = false
-		w.logLoaded = false
-		w.logTail = ""
-		w.logErr = ""
-		w.logTruncated = false
+		w.hasReturn = false
+		w.clearLogs()
+		w.defaultsDraftInit = false
+		w.inviteInit = false
 		w.packDraft = nil
 		w.dir = dir
 		w.settings, w.saved = s.disk.cfg, s.disk.version
 		w.state = s
 		w.name, w.password = "", ""
 		w.page = 0
-		w.notice = "已切换数据目录，原目录保持不变"
+		msg := "已切换数据目录，原目录保持不变"
 		if freeBytes < lowDiskSpaceBytes {
-			w.notice = fmt.Sprintf("已切换数据目录，原目录保持不变。注意：所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes)))
+			msg = fmt.Sprintf("已切换数据目录，原目录保持不变。注意：所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes)))
 		}
+		w.setNotice(msg)
 	}, nil
 }
 
@@ -136,16 +142,16 @@ func (w *window) directory(k *kit) {
 			return
 		}
 		if k.action("dir", "选择数据目录", nil, w.busy, false).Clicked() {
-			w.performSwitch(func() (string, func(), error) {
+			w.performSwitch(func() (string, *state, func(), error) {
 				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "选择本机专用目录，原数据不会移动", Directory: true, CreateDirectories: true})
 				if e != nil || len(paths) == 0 {
-					return "", nil, e
+					return "", nil, nil, e
 				}
-				apply, e := w.selectDirectory(paths[0])
+				s, apply, e := w.selectDirectoryWithState(paths[0])
 				if e != nil {
-					return "", nil, e
+					return "", nil, nil, e
 				}
-				return filepath.Clean(paths[0]), apply, nil
+				return filepath.Clean(paths[0]), &s, apply, nil
 			})
 		}
 	})
@@ -163,7 +169,7 @@ func (w *window) migrationView(k *kit) {
 				w.confirm = ""
 				w.password = ""
 			}
-			if k.action("confirmUpgrade", "确认升级并启动", nil, w.busy, false).Clicked() {
+			if k.primaryAction("confirmUpgrade", "确认升级并启动", nil, w.busy).Clicked() {
 				w.startService(p)
 			}
 		})

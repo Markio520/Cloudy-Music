@@ -7,6 +7,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,31 +118,53 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	cmd.Stdin = strings.NewReader(password)
+	var stdin io.WriteCloser
+	if password != "" {
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return errors.New("无法启动，请检查同目录下的 cloudyd.exe 及运行权限")
+		}
+	}
 	if err = cmd.Start(); err != nil {
+		if stdin != nil {
+			_ = stdin.Close()
+		}
 		return errors.New("无法启动，请检查同目录下的 cloudyd.exe 及运行权限")
 	}
-	done := make(chan struct{})
-	go func() { cmd.Wait(); close(done) }()
+	if stdin != nil {
+		pw := []byte(password)
+		_, writeErr := stdin.Write(pw)
+		clear(pw)
+		closeErr := stdin.Close()
+		if writeErr != nil || closeErr != nil {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+			return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
+		}
+	}
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
 	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
-		case <-done:
-			return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
 		case <-deadline.C:
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
-				select {
-				case <-done:
-				case <-time.After(2 * time.Second):
-				}
 			}
+			_ = cmd.Wait()
 			return errors.New("启动等待超时，已终止未响应的后台进程。请检查端口占用、安全软件拦截或服务日志后重试。")
 		case <-tick.C:
 			if _, ok, e := cloud.CallLocalStatus(dir); ok && e == nil {
+				if cmd.Process != nil {
+					_ = cmd.Process.Release()
+				}
 				if save {
 					if err := v.save(dir, cfg); err != nil {
 						if errors.Is(err, errSettingsChanged) {
@@ -151,6 +174,10 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 					}
 				}
 				return nil
+			}
+			if pid > 0 && !isProcessAlive(pid) {
+				_ = cmd.Wait()
+				return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
 			}
 		}
 	}
