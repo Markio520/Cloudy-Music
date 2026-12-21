@@ -247,6 +247,9 @@ func isEmptyExtraPayload(kind string, payload []byte) bool {
 	case "lyric_offset":
 		var l LyricOffsetExtra
 		return json.Unmarshal(payload, &l) == nil && len(l.Offsets) == 0
+	case "playlist_import":
+		x, err := DecodePlaylistImportExtra(payload)
+		return err == nil && len(x.Lists) == 0
 	default:
 		return false
 	}
@@ -289,6 +292,22 @@ func bytesEqualExtra(kind string, a, b []byte) bool {
 			return false
 		}
 		x.UpdatedAt, y.UpdatedAt = 0, 0
+		xb, _ := json.Marshal(x)
+		yb, _ := json.Marshal(y)
+		return string(xb) == string(yb)
+	case "playlist_import":
+		x, errA := DecodePlaylistImportExtra(a)
+		y, errB := DecodePlaylistImportExtra(b)
+		if errA != nil || errB != nil {
+			return false
+		}
+		x.UpdatedAt, y.UpdatedAt = 0, 0
+		if len(x.Lists) == 0 {
+			x.Lists = nil
+		}
+		if len(y.Lists) == 0 {
+			y.Lists = nil
+		}
 		xb, _ := json.Marshal(x)
 		yb, _ := json.Marshal(y)
 		return string(xb) == string(yb)

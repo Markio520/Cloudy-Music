@@ -441,7 +441,14 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 		remoteRaw = *r
 	}
 	remote := playlistImportExtraForReplica(remoteRaw, plan.r)
-	merged, conflicts := playlistImportExtraMerge(local, remote)
+	// Another device may publish a list after our playlist sync. Only a
+	// confirmed deletion, never a missing local mapping, removes its manifest.
+	merged, conflicts := playlistImportExtraMerge(local, remoteRaw)
+	for id := range remoteRaw.Lists {
+		if l := plan.r.Lists[id]; l != nil && l.Deleted {
+			delete(merged.Lists, id)
+		}
+	}
 	if len(conflicts) > 0 {
 		out.notice = playlistImportSyncConflictNotice(conflicts)
 	}
@@ -452,6 +459,7 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 			cloud.ValidateExtra(cloud.ExtraItem{Kind: playlistImportExtraKind, Payload: payload}) == nil {
 			batch2, ok2, err2 := plan.device.ExchangeExtras(ctx, cloud.ExtrasBatch{After: batch.After, Items: []cloud.ExtraItem{{
 				Kind: playlistImportExtraKind, UpdatedAt: merged.UpdatedAt, Payload: payload,
+				Clear: len(remoteRaw.Lists) > 0 && len(merged.Lists) == 0,
 			}}})
 			if errors.Is(err2, cloud.ErrUnauthorized) {
 				out.authErr = err2
@@ -461,7 +469,7 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 				if r := playlistImportExtraFromItems(batch2.Items); r != nil {
 					remote = playlistImportExtraForReplica(*r, plan.r)
 				} else {
-					remote = merged
+					remote = playlistImportExtraForReplica(merged, plan.r)
 				}
 			} else {
 				// 旧服务端会先让空的 /v1/extras 通过（200），只有带上 playlist_import

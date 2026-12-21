@@ -259,6 +259,28 @@ func TestPlaylistImportSyncRepeatNoopKeepsState(t *testing.T) {
 	}
 }
 
+func TestPlaylistImportSyncPreservesUnmappedManifest(t *testing.T) {
+	_, _, _, da, db := playlistImportReimportConverged(t)
+	before, _, err := da.ExchangeExtras(t.Context(), cloud.ExtrasBatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := playlistImportExtraFromItems(before.Items)
+	if extra == nil || len(extra.Lists) != 1 {
+		t.Fatal("missing initial manifest")
+	}
+	plan := &syncPlan{device: db, r: &replica{Lists: map[string]*sharedList{}}}
+	out := playlistImportSyncNetwork(t.Context(), plan, cloud.PlaylistImportExtra{})
+	if !out.attempted || out.authErr != nil || out.notice != "" || len(out.remote.Lists) != 0 {
+		t.Fatalf("unexpected sync result: %+v", out)
+	}
+	after, _, err := da.ExchangeExtras(t.Context(), cloud.ExtrasBatch{})
+	got := playlistImportExtraFromItems(after.Items)
+	if err != nil || after.After != before.After || got == nil || !playlistImportExtraSame(*got, *extra) {
+		t.Fatalf("unmapped manifest changed: %v", err)
+	}
+}
+
 // 删除歌单后清单清理：manifest 里不再包含该歌单。
 func TestPlaylistImportSyncDeleteCleansManifest(t *testing.T) {
 	a, b, _, da, db := playlistImportReimportConverged(t)
