@@ -40,10 +40,20 @@ func TestPackagedAccounts(t *testing.T) {
 	stopCloudyd(cmd)
 	cmd = nil
 	cmd = startCloudydWait(t, exe, dir, addr)
-	second, err := cloud.Login(ctx, "http://"+addr, "隔离成员", pw, "笔记本")
-	if err != nil || second.Library != first.Library {
-		t.Fatal("login after restart", err)
+	// Under default "device" approval mode, a second device login awaits confirmation from the first authorized device.
+	var pend *cloud.PendingApprovalError
+	_, err = cloud.LoginDetailed(ctx, "http://"+addr, "隔离成员", pw, "笔记本", "windows")
+	if !errors.As(err, &pend) || pend.ApprovalMode != cloud.ApprovalDevice {
+		t.Fatal("expected device approval pending after restart", err)
 	}
+	if err = first.ResolveDeviceApproval(ctx, pend.ApprovalID, true); err != nil {
+		t.Fatal("first device approve failed", err)
+	}
+	poll, err := cloud.PollDeviceApproval(ctx, "http://"+addr, pend.PollToken)
+	if err != nil || poll.Status != cloud.ApprovalStatusApproved || poll.Library != first.Library {
+		t.Fatal("poll approved login after restart", poll, err)
+	}
+	second := cloud.Device{Base: "http://" + addr, Token: poll.Token, Library: poll.Library}
 	p, err := second.LoadProfile(ctx)
 	if err != nil || p.Version != profile.Version || p.Preferences == nil || *p.Preferences != *profile.Preferences {
 		t.Fatal("profile", err)
@@ -51,6 +61,17 @@ func TestPackagedAccounts(t *testing.T) {
 	devices, err := second.MyDevices(ctx)
 	if err != nil || len(devices) != 2 || devices[0].Current || devices[0].Name != "台式机" || !devices[1].Current {
 		t.Fatal("devices", err)
+	}
+	// Default device limit is 2: inviting a 3rd device is blocked until quota is raised.
+	if _, err = first.InviteDevice(ctx); !errors.Is(err, cloud.ErrDeviceLimitReached) {
+		t.Fatal("expected device limit reached at 2/2", err)
+	}
+	qReq, err := first.RequestQuotaIncrease(ctx, 3, "打包测试扩容")
+	if err != nil {
+		t.Fatal("quota request", err)
+	}
+	if _, err = cloud.LocalResolveApproval(dir, qReq.ID, true); err != nil {
+		t.Fatal("admin approve quota", err)
 	}
 	short, err := first.InviteDevice(ctx)
 	if err != nil {
@@ -75,5 +96,5 @@ func TestPackagedAccounts(t *testing.T) {
 	if !ok || err != nil || len(users) != 2 || users[1].Admin {
 		t.Fatal("unexpected user privileges", err)
 	}
-	t.Log("invitation-only registration, restart, login, private profile, two named devices, revoked pending invitation, logout verified")
+	t.Log("invitation-only registration, restart, device-approved login, quota limit+increase, private profile, two named devices, revoked pending invitation, logout verified")
 }

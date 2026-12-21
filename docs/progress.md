@@ -2,6 +2,28 @@
 
 快照日期 2026-12-21 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-21 第三阶段补充专项：P3-21～P3-34 家庭账号与设备授权体系（本地验收完成，受限项已标注）
+
+基线提交 `main @ 8d6cd4f`（P3-14～P3-20 已完成），本轮未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未删除任何历史构建包与验收证据（`build/release/phase2-candidate-20261221-01/`、`phase3-candidate-20261221-01/`、`phase3-final-20261221-01/` 与 `build/evidence/phase*` 完好保留）。本批次原始测试日志归档于 `build/tests/phase3-family-auth-20261221/`，候选交付包与性能报告位于 `build/release/phase3-family-auth-20261221-01/`，当前开发态 UI 快照已通过 `scripts/server/sync-ui-shots.ps1` 刷新至 `build/evidence/latest-ui/`。
+
+- **服务端核心账号、配额、审批与防接管体系（`internal/privatecloud`）**：
+  - 新增 `internal/privatecloud/family_auth.go`，在保留 SQLite `user_version=2` 与既有 `v0→v2` 迁移/完整性校验的基础上，新增 `server_defaults`（`public_registration=0` 数据库级约束、默认新成员设备上限 `2` 台、默认新设备审批模式 `device`「已授权设备确认」、默认允许自行移除旧设备与允许密码登录）、`user_policies`（按成员独立存储昵称、登录用户名、加入时间、设备上限、审批策略、自移除/密码开关，修改全局默认值不覆盖已有成员配置）、`device_meta`（平台、授权时间与 60s 节流 `last_seen_at` 在线窗口，独立于已授权名额与存储配额统计）与 `approval_requests`（新设备授权与提额申请持久化，已批准待领取设备令牌仅内存短时暂存并在首次轮询领取后立即销毁，绝不落盘进 SQLite 或备份）。
+  - 个人账号密码最短长度统一调整为 **8 位**（`MinPasswordLength = 8`），与网页管理后台口令保持独立；管理员无法查看用户原始密码，新增一次性密码重置授权（`IssuePasswordReset` / `RST-XXXXXX` + `#reset-<token>`，15 分钟单次有效、内存态不入库、重置成功清除登录限流）。
+  - 严格区分「新成员首次邀请」（`InviteMember`：支持预设昵称、设备上限、可设密码/仅配对，生成二维码 + 6 位短期码 + `#register-<token>`，支持首次加入后弹窗可选设账号密码或「暂时跳过」，日后经受信任设备凭据通过 `SetInitialPassword` 补设）与「已有成员添加设备」（普通配对 `FirstJoin=false, CanSetPassword=false`，绝不提示重新建号，服务端 `set-password` 对已设密码账号返回 `409 ErrPasswordAlreadySet` 防接管）。
+  - 服务端单事务强制校验设备上限与三种审批策略（`device` 已授权设备确认、`admin` 管理员审批、`self` 成员自主管理）：密码登录（`/v1/login`）、自发配对码/链接、管理员设备邀请均不可绕过设备上限与审批策略；并发加设备防超额；管理员调低设备上限时启用**降额保护**（不自动踢出已有设备，提示超额并阻止继续新增授权，由管理员手动撤销）。
+  - 新增两条 4096 B 业务路由 `POST /v1/account` 与 `POST /v1/account-recovery` 及 8 条本地控制通道端点；同步更新 `tunnel.go`、`Caddyfile.example`、`nginx.conf.example`、`WINDOWS-HTTPS.md`、`internal/serverui/logs_windows.go`、`rehearsal/proxy.py` 与 `scripts/server/reverse_proxy_test.go`（14 路由 AST 一致性校验全绿）；同步扩展 `backup.go` 备份结构校验、状态指纹与回滚过滤。
+- **三端极简原生界面对齐（并行实现，零「普通成员」多余标签）**：
+  - **桌面客户端（`internal/app`）**：左侧导航栏底部「音源管理」下方新增三态「我的账号」卡片（本地离线 / 已同步未设密码 / 已同步完整账号）；新增「我的账号」设置页与「我的设备」子页（单列极简分组卡片，仅管理员显示「管理员」徽章，不提供普通用户自定义空间配额入口，支持昵称编辑、补设/修改 8 位密码、设备改名、内联二次确认移除旧设备、自动同步与退出登录释放本机名额）；补齐 6 套弹窗（首次加入可选设账号密码、补设/修改密码、一次性重置码重置密码、达到设备上限拦截与提额申请、等待审批自动轮询、已授权设备确认新设备登录请求）；修复 `ui_independent.go` 圆角守卫（`.Radius(14)`）。
+  - **Windows 服务端原生管理器（`internal/serverui`）**：侧栏新增带待办红点计数的「审批请求」页（`approvals_windows.go`）；成员列表采用单列卡片并支持配置上限/方式的一次性「邀请新成员」；成员详情页（`member_windows.go`）采用步进器/不限开关 + 三档行内分段胶囊（`管理员审批`/`已授权设备`/`自主管理`）+ 降额保护告警脚注 + 设备在线状态与撤销 + 空间管理 + 一次性密码重置码；设置页新增「新成员默认规则」（公开注册锁定关闭）。
+  - **网页管理后台（`internal/privatecloud/adminweb.html` + `adminweb.go` + `admin_users.go`）**：保持零脚本液态玻璃风格与 CSP，与原生管理器 1:1 能力对齐（顶栏分段导航新增「审批」与「默认策略」、成员行配额徽章与降额保护提示、策略/容量/设备/同步抽屉、待审批列表、新成员默认策略表单、独立居中成员邀请与一次性重置码二维码页）。
+- **自动化测试、静态检查、UI 快照与实包联调验证**：
+  - **静态检查与跨平台构建**：`gofmt -l main.go cmd internal scripts` 0 差异、`git diff --check` 0 错、Windows / Linux / macOS 三端 `go vet` 与 `go tool mygo vet .` 全部通过；Linux/macOS `amd64`/`arm64` 四架构 `go build ./...`、`mobile/` 主机测试与 `mobile/client` `android/arm64` 编译全部通过。
+  - **全仓单测与回归**：全仓 **58 个非 `app` 包** `go test -count=1` 全部通过（含新增 `family_auth_test.go`、`adminweb_test.go` 家庭账号用例、`member_approvals_windows_test.go` 5 项用例与 14 路由反代 AST 回归）；`internal/app` 8 分片共 **1,005 项**顶层用例全部通过（0 失败，净增 6 项桌面账号/设备/防接管测试）。
+  - **UI 快照刷新与视觉复核**：执行 `scripts/server/sync-ui-shots.ps1` 刷新 `build/evidence/latest-ui/` 共 **69 张** PNG（网页管理后台 14 张全 6 档视口亮暗双主题 `scrollWidth <= innerWidth` 0 溢出 + Windows 原生管理器/向导/生命周期 55 张），目视抽检确认无溢出、无「普通成员」标签、单列卡片清晰可读。
+  - **重新打包与实包联调**：在隔离目录 `build/release/phase3-family-auth-20261221-01/` 构建 Windows 候选包（26/26 `SHA256SUMS.txt`、`Cloudy-Music-Setup.exe` `40.27 MB`、便携版与独立服务端 7z 逐字节一致，通过 `buildproof -verify-candidate`、`candidate.ps1 -InventoryOnly` 与 `sandbox/TestReadOnlyCandidate`）及 Linux `amd64`/`arm64` `.tar.gz`（均通过 `tarpack -verify`）。实包验收全绿：`candidate.ps1` 13/13 PASS、`internal/serverui` + `cmd/cloudy-server` + `cmd/cloudyd` 58/58 PASS（0 SKIP、0 FAIL）、`scripts/acceptance` 21 PASS / 5 SKIP（外部夹具或 5.5m 实时队列）/ 0 FAIL（含 `TestPackagedAccounts` 真实设备确认登录+2/2 满额拦截+提额审批闭环、`TestTunnelCurrent` TLS 隧道下 `/v1/account` 与 `/v1/account-recovery` 审批闭环、`TestWindowsUserSoak` 15s / 59 轮 / 236 同步 / 1 份校验备份）。
+  - **服务端多进程 100 MB 硬性预算复测**：候选包 `Windows/Server/` 三份二进制通过 `scripts/server/measure` 与离线 `-verify` 核验（892 采样、`SkippedTicks=0`、`Incomplete=0`、`Unobserved=0`、`MaxGapUS=12,599 us`），合计工作集峰值 **`82,022,400` B**、合计私有内存峰值 **`56,815,616` B**（均 ≤ 100,000,000 B；关闭管理窗口后回落至 `31.47 MB / 25.33 MB`）。
+  - **环境受限未测项（如实标注）**：双物理机验收（E2/E9）、真实公网/局域网反代与隧道联调、真实 Linux/Docker/NAS 容器运行、24 小时连续长稳、2 核 2 GiB 参考服务器实测、Windows Sandbox 交互式向导与正式代码签名仍受当前宿主机环境限制，保持待验证状态。
+
 ## 2026-12-21 第三阶段收尾：P3-14～P3-20 交付缺陷修复、部署完善与最终独立验收（本地闭环完成，受限项已标注）
 
 基线提交 `main @ 3bc6397`（含阶段三主开发提交 `261eea8`），本轮收尾未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未删除历史候选包与证据（`build/release/phase3-candidate-20261221-01/`、`build/tests/phase3-review-20261221-191723/` 完好保留），未启动第四阶段或移动端开发。完整复核记录见 [第三阶段收尾最终独立复核报告](testing/phase-3-final-review.md)、[服务端性能与资源预算实测](testing/phase-3-performance.md) 与 [第三阶段最终验收报告](testing/phase-3-report.md)；本批次原始证据归档于 `build/tests/phase3-final-20261221-01/`、`build/performance/phase3-final-20261221-01/` 与 `build/evidence/phase3-final-20261221-01/`。

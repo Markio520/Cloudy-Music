@@ -3,7 +3,7 @@
 music-sync.example.com {
     @cloudy_4k {
         method POST
-        path /v1/login /v1/register
+        path /v1/login /v1/register /v1/account /v1/account-recovery
         expression `!{http.request.uri}.contains("?")`
     }
     @cloudy_1k {

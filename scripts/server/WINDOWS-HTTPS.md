@@ -26,7 +26,7 @@
 
 | 路径 | D 请求体上限 | 备注 |
 |---|---:|---|
-| /v1/login、/v1/register | 4096 B | 账号登录与注册 |
+| /v1/login、/v1/register、/v1/account、/v1/account-recovery | 4096 B | 账号登录、注册、成员自助管理与恢复审批 |
 | /v1/my-devices、/v1/pair、/v1/capabilities | 1024 B | 入口策略，后端使用授权头 |
 | /v1/packages、/v1/package-info、/v1/bridge | 1024 B | 组件下载为大响应，不能按请求上限拦截，音源包本体上限 1 MiB |
 | /v1/profile、/v1/extras | 1048576 B | 个人资料与离线导入明细 |

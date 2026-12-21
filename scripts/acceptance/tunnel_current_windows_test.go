@@ -149,10 +149,15 @@ func TestTunnelCurrent(t *testing.T) {
 	requireD(t, e == nil && other.Library != d.Library, "registration route")
 	empty, e := other.Exchange(ctx, cloud.Batch{})
 	requireD(t, e == nil && empty.After == 0 && len(empty.Changes) == 0, "cross-user isolation")
-	logged, e := cloud.Login(ctx, front.URL, "独立空间", password, "测试设备丁")
-	requireD(t, e == nil && logged.Library == other.Library, "login route")
+	var pend *cloud.PendingApprovalError
+	_, e = cloud.LoginDetailed(ctx, front.URL, "独立空间", password, "测试设备丁", "windows")
+	requireD(t, errors.As(e, &pend) && pend.ApprovalMode == cloud.ApprovalDevice, "login route device approval")
+	requireD(t, other.ResolveDeviceApproval(ctx, pend.ApprovalID, true) == nil, "account route device approval")
+	poll, e := cloud.PollDeviceApproval(ctx, front.URL, pend.PollToken)
+	requireD(t, e == nil && poll.Status == cloud.ApprovalStatusApproved && poll.Library == other.Library, "account-recovery route poll")
+	logged := cloud.Device{Base: front.URL, Token: poll.Token, Library: poll.Library}
 	requireD(t, logged.Logout(ctx) == nil, "logout route")
-	t.Log("PASS pairing and replay refusal, authenticated sync, second-device short code, profile, registration, independent space, login and logout")
+	t.Log("PASS pairing and replay refusal, authenticated sync, second-device short code, profile, registration, independent space, device-approved login (/v1/account + /v1/account-recovery) and logout")
 
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()

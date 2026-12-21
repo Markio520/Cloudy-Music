@@ -85,8 +85,8 @@ func extractTunnelRoutes(t *testing.T) map[string]int64 {
 		}
 		return true
 	})
-	if len(routes) != 12 {
-		t.Fatalf("expected 12 /v1/* routes in tunnel.go, got %d: %v", len(routes), routes)
+	if len(routes) != 14 {
+		t.Fatalf("expected 14 /v1/* routes in tunnel.go, got %d: %v", len(routes), routes)
 	}
 	return routes
 }

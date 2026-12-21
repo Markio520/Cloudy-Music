@@ -11,7 +11,7 @@ if not all(1024 < p <= 65535 for p in (front, backend)) or front == backend:
     sys.exit(2)
 
 limits = {"/v1/" + k: n for k, n in {
-    "login": 4096, "register": 4096,
+    "login": 4096, "register": 4096, "account": 4096, "account-recovery": 4096,
     "my-devices": 1024, "pair": 1024, "capabilities": 1024,
     "packages": 1024, "package-info": 1024, "bridge": 1024,
     "profile": 1 << 20, "extras": 1 << 20,
