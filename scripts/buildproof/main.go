@@ -26,12 +26,19 @@ type artifact struct {
 	Dependencies                   []*debug.Module
 }
 type evidence struct {
+	SourceMode                         string   `json:"source_mode,omitempty"`
+	BaseCommit                         string   `json:"base_commit,omitempty"`
+	ChangedFiles                       []string `json:"changed_files,omitempty"`
 	Revision, GoVersion, ArchiveSHA256 string
 	Files                              []artifact
 	Notices                            map[string]string
 }
 
 func verify(b *debug.BuildInfo, pkg, rev, toolchain, sums, credits string) (map[string]string, error) {
+	return verifyWithOptions(b, pkg, rev, toolchain, sums, credits, false)
+}
+
+func verifyWithOptions(b *debug.BuildInfo, pkg, rev, toolchain, sums, credits string, allowWorkingTree bool) (map[string]string, error) {
 	if b.Path != module+pkg || b.Main.Path != module || b.Main.Replace != nil || b.GoVersion != toolchain || rev == "" {
 		return nil, fmt.Errorf("unexpected build identity for %s", pkg)
 	}
@@ -47,6 +54,12 @@ func verify(b *debug.BuildInfo, pkg, rev, toolchain, sums, credits string) (map[
 		}
 	}
 	for k, v := range want {
+		if k == "vcs.modified" && allowWorkingTree {
+			if got[k] != "true" && got[k] != "false" {
+				return nil, fmt.Errorf("%s: unexpected %s", pkg, k)
+			}
+			continue
+		}
 		if got[k] != v {
 			return nil, fmt.Errorf("%s: unexpected %s", pkg, k)
 		}
@@ -97,7 +110,31 @@ func main() {
 	target := flag.String("server-license", "", "write combined server license")
 	root := flag.String("candidate", "", "directory with packaged Windows binaries")
 	rev := flag.String("revision", "", "expected Git revision")
+	allowWorkingTree := flag.Bool("allow-working-tree", false, "allow working-tree snapshot build metadata (vcs.modified=true)")
+	changedFilesPath := flag.String("changed-files", "", "optional file listing working-tree changed files (one per line)")
+	verifyCandidate := flag.String("verify-candidate", "", "verify staged Windows candidate directory, ZIPs and NSIS installer payload")
+	sevenZip := flag.String("sevenzip", "", "optional path to 7z.exe for installer extraction")
+	packSnapshotDir := flag.String("pack-snapshot", "", "pack a staged working-tree snapshot directory into -archive with -revision comment")
 	flag.Parse()
+
+	if *packSnapshotDir != "" {
+		if *archive == "" || *rev == "" {
+			log.Fatal("archive and revision required for -pack-snapshot")
+		}
+		if err := packSnapshot(*packSnapshotDir, *archive, *rev); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	if *verifyCandidate != "" {
+		if err := verifyCandidatePayload(*verifyCandidate, payloadVerifyOptions{SevenZip: *sevenZip}); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Verified candidate payload and NSIS installer: %s\n", *verifyCandidate)
+		return
+	}
+
 	if *archive == "" || *rev == "" {
 		log.Fatal("archive and revision required")
 	}
@@ -117,7 +154,28 @@ func main() {
 	if *root == "" || *rev == "" {
 		log.Fatal("candidate and revision required")
 	}
-	proof := evidence{ArchiveSHA256: digest(*archive), Revision: *rev, GoVersion: "go" + strings.TrimSpace(string(read(".go-version"))), Notices: map[string]string{}}
+	sourceMode := "git-archive"
+	var changedFiles []string
+	if *allowWorkingTree {
+		sourceMode = "working-tree-snapshot"
+		if *changedFilesPath != "" {
+			raw := strings.ReplaceAll(string(read(*changedFilesPath)), "\r\n", "\n")
+			for _, line := range strings.Split(raw, "\n") {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					changedFiles = append(changedFiles, trimmed)
+				}
+			}
+		}
+	}
+	proof := evidence{
+		SourceMode:    sourceMode,
+		BaseCommit:    *rev,
+		ChangedFiles:  changedFiles,
+		ArchiveSHA256: digest(*archive),
+		Revision:      *rev,
+		GoVersion:     "go" + strings.TrimSpace(string(read(".go-version"))),
+		Notices:       map[string]string{},
+	}
 	sums := "\n" + strings.ReplaceAll(string(read("go.sum")), "\r\n", "\n") + "\n"
 	var credits string
 	for _, name := range []string{"licenses/LICENSE", "licenses/credits.md", "licenses/lx-runtime.txt", "licenses/beat.txt", "licenses/flacframe.txt", "fonts/OFL.txt", "Server/LICENSE"} {
@@ -147,7 +205,7 @@ func main() {
 		if item.pkg != "" {
 			notices = string(license)
 		}
-		settings, err := verify(info, item.pkg, *rev, proof.GoVersion, sums, strings.ReplaceAll(notices, "\r\n", "\n"))
+		settings, err := verifyWithOptions(info, item.pkg, *rev, proof.GoVersion, sums, strings.ReplaceAll(notices, "\r\n", "\n"), *allowWorkingTree)
 		if err != nil {
 			log.Fatal(err)
 		}

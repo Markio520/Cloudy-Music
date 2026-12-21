@@ -2,6 +2,28 @@
 
 快照日期 2026-12-21 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-21 第三阶段收尾：P3-14～P3-20 交付缺陷修复、部署完善与最终独立验收（本地闭环完成，受限项已标注）
+
+基线提交 `main @ 3bc6397`（含阶段三主开发提交 `261eea8`），本轮收尾未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未删除历史候选包与证据（`build/release/phase3-candidate-20261221-01/`、`build/tests/phase3-review-20261221-191723/` 完好保留），未启动第四阶段或移动端开发。完整复核记录见 [第三阶段收尾最终独立复核报告](testing/phase-3-final-review.md)、[服务端性能与资源预算实测](testing/phase-3-performance.md) 与 [第三阶段最终验收报告](testing/phase-3-report.md)；本批次原始证据归档于 `build/tests/phase3-final-20261221-01/`、`build/performance/phase3-final-20261221-01/` 与 `build/evidence/phase3-final-20261221-01/`。
+
+- **P3-14 & P3-15（安装器缺失服务端根治与统一快照构建）**：
+  - 查明原安装器（`31.5 MB`）缺失 `Server/*` 的根因为原候选包因本机仅 PowerShell 5.1 绕过了 `scripts/windows-candidate.ps1`，且构建顺序颠倒（先编 NSIS 安装器、后编服务端）并后续局部覆盖。
+  - 修复 `scripts/windows-candidate.ps1`、`scripts/acceptance/candidate.ps1`、`scripts/acceptance/sandbox/prepare.ps1` 兼容 PowerShell 5.1 与 7+（含 UTF-8 读取与标准正斜杠 ZIP 写入）；新增 `-AllowWorkingTreeSnapshot` 隔离源码快照构建模式与 `scripts/buildproof/payload_verify.go`（`-verify-candidate` 自动调用 `7z.exe` 解包校验 NSIS 16/16 载荷与便携/独立包逐字节一致），并新增 6 项构建回归单测（`payload_verify_test.go` 覆盖缺组件、混旧版、摘要不符、完整通过）。
+  - 最终交付包 `build/release/phase3-final-20261221-01/` 采用分层结构：`Windows/` 严格符合 `candidate.ps1` 26 项契约并通过 `-InventoryOnly` 与 `sandbox/TestReadOnlyCandidate`；`Cloudy-Music-Setup.exe`（`40.1 MB`）7z 独立解包确认 16/16 应用载荷（含全部 6 个 `Server/*` 组件）与便携版、`Player/`、`Server/` 100% 哈希一致；Windows 与 Linux `amd64`/`arm64` `cloudyd` 均逐字节内嵌最新液态玻璃 `adminweb.html`（`26,870 B`）。
+- **P3-16、P3-17、P3-18 与 Linux 打包权限修复**：
+  - **Docker/Compose（P3-16）**：以 `scripts/server/docker/Dockerfile.dockerignore` 替换失效的 `.dockerignore`；`Dockerfile` 对齐 `golang:1.27.3-alpine` 与 `alpine:3.21`、非 root `10001:10001`、`/run/secrets` 与 `TMPDIR=/tmp`；新增面向普通用户/NAS 的无源码预编译构建 `Dockerfile.prebuilt`、`docker-compose.example.yml`（默认 `image: cloudy-server:local`，`read_only: true`、`/tmp:64m` tmpfs）与开发者源码构建 `docker-compose.build.yml`（配合 `--project-directory .`）及 `.env.example`（`.gitignore` 放行 `!.env.example`）。
+  - **反向代理一致性（P3-17）**：修复 `internal/serverui/logs_windows.go` `reverseProxyNginx` `location` 块漏配 4 条路由的高危缺陷；统一 `Caddyfile.example`、`nginx.conf.example`（移除 `C:/certs/` 硬编码、补 `http2 on;`）、`WINDOWS-HTTPS.md`、`rehearsal/proxy.py` 覆盖全部 12 个 `POST /v1/*` 路由及分级上限（4k/1k/1m/2m），绝不转发 `/healthz`/`/admin`/`/control`；新增 AST 路由一致性回归测试 `scripts/server/reverse_proxy_test.go`。
+  - **NAS 与 Docker 网页管理（P3-18）**：全面重构 `docs/deployment/nas.md`、`docker.md` 与 `docs/server/web-admin.md`，消除桥接网络 `127.0.0.1:19764` 回环隔离不可达错误，确立 Bridge + 容器内 TLS + `chown 10001:10001` + `127.0.0.1:19764:19764` + SSH 隧道推荐方案及 `network_mode: host` 备选方案，覆盖普通 Linux Docker、Compose、群晖、威联通与其他兼容 NAS 11 项完整教程。
+  - **Linux `tar.gz` 权限与运维脚本**：新增纯 Go POSIX 打包与校验工具 `scripts/server/linux/tarpack/`（6 项单测通过），固化目录/可执行文件 `0755`、文本 `0644` 与纯 LF 换行；增强 `manage-server.sh` 安全解析 env 文件并修复 `df` 管道 `|| true`；统一 `linux.md` 与 `README-LINUX.txt` 权限为 `chown root:cloudy` + `chmod 0640`。
+- **P3-19 最终批次性能与资源预算重测**：
+  - 使用最终交付包 `Windows/Server/` 三份二进制独占执行 `scripts/server/measure` 与 `-verify`：914 采样、`SkippedTicks = 0`、`Incomplete = 0`、`Unobserved = 0`、`MaxGapUS = 15,317 us`，多进程同时刻合计工作集峰值 **`81,133,568` 字节**、合计私有内存峰值 **`56,934,400` 字节**（均 ≤ 100,000,000 B），三份可执行文件 SHA-256 离线核验 100% 吻合；同步修正 `docs/testing/phase-3-performance.md` 与 `docs/architecture/platform-matrix.md` 过期数据。
+- **P3-20 全量回归、实包验收与双路独立复核**：
+  - `git diff --check`、`gofmt`、Windows/Linux/macOS `go vet`、`go tool mygo vet .`、Linux/macOS 四架构交叉构建、`mobile/` 主机测试与 `android/arm64` 编译、全仓 56 个非 `app` 包 `go test -count=1` 全部 100% 通过。
+  - `internal/app` 8 分片回归：**936 通过、63 跳过、0 失败**（与基线完全一致）。
+  - 最终交付包实包验收 **14/14 真实 PASS、0 SKIP、0 FAIL**（含 `TestHeadlessBinary`、`TestAdminBinary`、`TestBackgroundEntry`、`TestManagerLifecycle`、`TestPackagedAccounts`、`TestCloudydBackupRestoreAndOldProtocol`、`TestPackagedRestoreScope`、`TestPackagedRestoreConcurrent`、`TestPackaged`、`TestPackagedFourProfiles`、`TestPackagedWelcomeImport`、`TestPackagedServerLaunch`、`TestTunnelCurrent`、`TestWindowsUserSoak` 30.14s / 118 轮 / 472 次同步 / 2 份已校验备份）；Web 后台端到端表单验证全绿，并通过 Edge CDP 实拍 **14 张**高清液态玻璃全页截图（登录页/已登录含用户与备份的仪表板/配对码二维码，亮暗双主题，全 6 档视口 `overflow=False`）及 **53 张**最新 Windows 原生管理器/向导/生命周期实拍图（均已归档至 `build/evidence/phase3-final-20261221-01/` 与交付包 `Evidence/`，历史 `build/evidence/phase3-20261221/` 截图原样保留未删）。
+  - **双路独立审计闭环**：独立审计 V1（载荷/哈希/日志/边界）结论 **PASS（0 缺陷）**；独立审计 V2（Linux/Docker/NAS/反代/文档）检出 3 项 P1（`docker-compose.build.yml` 缺 `--project-directory .`、`nas.md` `-invite` 示例缺 `CLOUDYD_BASE` 与驻留说明、交付包根 `README.md`/`KNOWN-ISSUES.md` PowerShell 反引号转义字节）与 3 项 P2，除交付包扁平文档副本外链提示外已全部修复闭环并刷新 `129/129` 外层 `SHA256SUMS.txt`（`Windows/` 严格 `26/26`）复检通过。
+  - **环境受限未测项（如实标注）**：双物理机验收（E2/E9）、真实局域网及公网反代/隧道联调、真实 Linux 主机部署、Docker 容器运行与持久化重建、群晖/威联通等品牌 NAS 实测、24 小时连续长稳、2 核 2 GiB 参考服务器实测、Windows Sandbox 交互式安装与卸载向导实测、代码签名。
+
 ## 2026-12-21 第三阶段：私人云与 Cloudy Server 全面完善（本地验收完成，受限项已标注）
 
 基线提交 `main @ 06888e0`（在完成用户明确授权的前缀规范化与 3 笔前序工作区提交之后），本阶段改动未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未变更 SQLite v0/v2 服务端与 v5 客户端业务结构，未删除任何既有测试或历史证据。完整明细见 [第三阶段问题与体检台账](testing/phase-3-audit.md)、[服务端性能与资源预算实测](testing/phase-3-performance.md)、[第三阶段最终验收报告](testing/phase-3-report.md)；原始测试、性能与实拍截图证据归档于 `build/tests/phase3-20261221/`、`build/performance/phase3-20261221/` 与 `build/evidence/phase3-20261221/`。

@@ -72,7 +72,7 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 - 同步监听端口暴露免鉴权的 `GET /healthz` 探针，实时执行 `db.PingContext(ctx)`：
   - 正常返回 `200 OK`：`{"status":"ok","version":"1.1.0"}`（附带 `Cache-Control: no-store`）。
   - 数据库关闭或不可用时返回 `503 Service Unavailable`：`{"status":"unavailable"}`。
-- 容器 `HEALTHCHECK` 与本地管理脚本则优先使用 `cloudyd-ctl -dir <DataDir> -status` 验证进程与本地控制通道状态。
+- 容器 `HEALTHCHECK` 默认每 30 秒通过 `wget -q -T 3 -O /dev/null http://127.0.0.1:19763/healthz || exit 1` 探活；当启用 `CLOUDYD_TUNNEL=1` 时 `/healthz` 会按设计返回 `404`，此时应切换为 `cloudyd-ctl -dir /data -status`。本地运维脚本（`manage-server.sh`）则优先通过 `cloudyd-ctl` 检查进程与本地控制通道状态。
 
 ### 5.3 优雅退出（`Shutdown(ctx)`）
 
@@ -85,4 +85,11 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 
 - **默认仅回环监听**：`-listen` 默认 `127.0.0.1:19763`；非回环监听必须同时显式开启 `-allow-non-loopback` 并提供 `https://` 根地址 `-base`（不得含路径、查询串或认证信息），否则拒绝启动。
 - **Tunnel 网关模式**：开启 `-tunnel` 时，启用严格主机名、路径与请求体上限校验，防止直连暴露非预期入口。
-- **反向代理前置 TLS**：生产跨设备访问应由 Caddy / Nginx 等反向代理终结 TLS，再转发至同步端口；Web 管理端口（如 `19764`）严禁暴露至公网。
+- **协议版本与 12 个 `/v1/*` 客户端业务接口**：
+  - 协议摘要为 `v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1 + profile-v1`，已认证响应统一携带 `X-Cloudy-Capabilities: order-v1,extras-v1,profile-v1`。
+  - 同步端口仅对外提供 12 个 `POST /v1/*` 业务接口（禁止查询字符串），反代模板分级限制请求体上限：
+    - **4 KiB**：`/v1/login`、`/v1/register`
+    - **1 KiB**：`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`
+    - **1 MiB**：`/v1/profile`、`/v1/extras`
+    - **2 MiB**：`/v1/order`、`/v1/sync`
+- **反向代理前置 TLS**：生产跨设备访问应由 Caddy / Nginx 等反向代理终结 TLS，且**仅转发上述 12 个 `POST /v1/*` 业务接口**（绝不转发 `/healthz`、`/admin`、`/control`）；Web 管理端口（如 `19764`）严禁暴露至公网，Docker/NAS 桥接模式下须启用容器内 TLS 并仅绑定宿主机回环 `127.0.0.1:19764:19764`。

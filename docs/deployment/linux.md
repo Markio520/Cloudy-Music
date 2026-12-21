@@ -8,7 +8,7 @@
 
 ## 1. 部署包构成与获取
 
-在开发机上可通过 `scripts/server/linux/build-linux-packages.ps1` 构建 Linux `amd64` / `arm64` 压缩包（默认输出至 `build/linux-server/cloudy-server-linux-<arch>.tar.gz`）。每个压缩包包含：
+在开发机上可通过 `scripts/server/linux/build-linux-packages.ps1` 构建 Linux `amd64` / `arm64` 压缩包（默认输出至 `build/linux-server/cloudy-server-linux-<arch>.tar.gz`）。压缩包由纯 Go 打包工具（`scripts/server/linux/tarpack`）生成，已固化规范 POSIX 权限（`cloudyd`、`cloudyd-ctl`、`manage-server.sh` 为 `0755`，其余文本与配置为 `0644`）和纯 LF 换行，在 Linux 主机解压后无需额外 `chmod +x` 或 `dos2unix` 即可直接执行。每个压缩包包含：
 
 - `cloudyd`：无头私人云同步守护进程（纯 Go 静态编译，无 CGO 依赖）
 - `cloudyd-ctl`：极轻量本机控制 CLI
@@ -43,7 +43,7 @@ sudo chmod 0700 /var/lib/cloudy-server
 
 ### 2.3 配置环境变量（`/etc/cloudy-server/cloudy-server.env`）
 
-复制模板并设置严格权限（`0600`）：
+复制模板并设置严格权限（`chown root:cloudy`、`chmod 0640`，确保 `cloudy` 服务账号只读、其他本地用户不可读）：
 
 ```bash
 sudo cp cloudy-server.env.example /etc/cloudy-server/cloudy-server.env
@@ -91,13 +91,13 @@ sudo systemctl status cloudy-server
 - **健康检查**：
   - 进程与控制通道：`sudo -u cloudy /usr/local/bin/cloudyd-ctl -dir /var/lib/cloudy-server -status`
   - HTTP 探针：`curl -fsS http://127.0.0.1:19763/healthz`（返回 `{"status":"ok","version":"1.1.0"}`）
-- **HTTPS 反向代理**：参考 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`，将公网 HTTPS 域名转发至 `127.0.0.1:19763`（仅放行 `/v1/*` 同步接口，读取超时 ≥ 120s）。
+- **HTTPS 反向代理**：参考 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`，将公网 HTTPS 域名转发至 `127.0.0.1:19763`（**仅放行 12 个 `POST /v1/*` 业务接口**，绝不转发 `/healthz`、`/admin`、`/control`，读取超时 ≥ 120s）。
 
 ---
 
 ## 3. 使用 `manage-server.sh` 进行日常运维
 
-`cloudy-server-manage`（即 `manage-server.sh`）在线时会自动通过 `cloudyd-ctl` 与运行中实例通信，不会打开第二个 SQLite 连接：
+`cloudy-server-manage`（即 `manage-server.sh`）启动时会自动安全读取 `/etc/cloudy-server/cloudy-server.env` 中的 `CLOUDYD_*` 键值（不执行任意 shell 代码，可通过 `CLOUDYD_ENV_FILE` 指定其他路径，且命令行显式传入的环境变量优先级更高）；服务在线时自动通过 `cloudyd-ctl` 与运行中实例通信，不会打开第二个 SQLite 连接：
 
 ```bash
 # 查看运行状态（在线走 cloudyd-ctl，离线读库）

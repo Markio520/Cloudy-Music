@@ -261,17 +261,21 @@ server {
     proxy_request_buffering off;
     proxy_buffering off;
 
-    location ~ ^/v1/(pair|packages|package-info|bridge|capabilities)$ {
+    location ~ ^/v1/(login|register)$ {
+        client_max_body_size 4k;
+        proxy_pass http://127.0.0.1:%s;
+    }
+    location ~ ^/v1/(my-devices|pair|packages|package-info|bridge|capabilities)$ {
         proxy_pass http://127.0.0.1:%s;
     }
     location ~ ^/v1/(sync|order)$ {
         client_max_body_size 2m;
         proxy_pass http://127.0.0.1:%s;
     }
-    location = /v1/extras {
+    location ~ ^/v1/(extras|profile)$ {
         client_max_body_size 1m;
         proxy_pass http://127.0.0.1:%s;
     }
     location / { return 404; }
-}`, port, host, port, port, port, port)
+}`, port, host, port, port, port, port, port)
 }

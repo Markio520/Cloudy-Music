@@ -1,0 +1,59 @@
+# Cloudy Server Docker Compose File (Developer Source Build)
+#
+# Run from the repository root:
+#   docker compose --project-directory . -f scripts/server/docker/docker-compose.build.yml up -d --build
+#
+# Note:
+#   - build.context is "." (repository root) so BuildKit uses
+#     scripts/server/docker/Dockerfile.dockerignore automatically.
+#   - Prepare ./build/temp/docker-data (or your chosen host data dir) owned by 10001:10001.
+
+services:
+  cloudy-server:
+    build:
+      context: .
+      dockerfile: scripts/server/docker/Dockerfile
+    image: cloudy-server:local
+    container_name: cloudy-server
+    restart: unless-stopped
+    stop_grace_period: 15s
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    ports:
+      - "127.0.0.1:19763:19763"
+      # Optional: Web admin port (loopback ONLY; NEVER expose publicly).
+      # - "127.0.0.1:19764:19764"
+    volumes:
+      - "${CLOUDYD_HOST_DATA_DIR:-./build/temp/docker-data}:/data"
+      # Optional: Mount TLS cert, key, and password file (host owner 10001:10001, chmod 0400/0444).
+      # - ./secrets/admin.pass:/run/secrets/admin.pass:ro
+      # - ./secrets/admin.crt:/run/secrets/admin.crt:ro
+      # - ./secrets/admin.key:/run/secrets/admin.key:ro
+    environment:
+      TMPDIR: /tmp
+      CLOUDYD_DIR: /data
+      CLOUDYD_LISTEN: 0.0.0.0:19763
+      CLOUDYD_ALLOW_NON_LOOPBACK: "1"
+      CLOUDYD_BASE: "${CLOUDYD_BASE:-https://music.example.com}"
+      CLOUDYD_TUNNEL: "${CLOUDYD_TUNNEL:-0}"
+      CLOUDYD_LOG_STDOUT: "${CLOUDYD_LOG_STDOUT:-1}"
+      CLOUDYD_BACKUP_INTERVAL: "${CLOUDYD_BACKUP_INTERVAL:-24h}"
+      CLOUDYD_BACKUP_KEEP: "${CLOUDYD_BACKUP_KEEP:-7}"
+      CLOUDYD_MEM_LIMIT: "${CLOUDYD_MEM_LIMIT:-10}"
+      # Optional: Enable Web Admin securely (uncomment together with ports and /run/secrets mounts).
+      # CLOUDYD_ADMIN_LISTEN: "${CLOUDYD_ADMIN_LISTEN:-0.0.0.0:19764}"
+      # CLOUDYD_ADMIN_PASSWORD_FILE: "${CLOUDYD_ADMIN_PASSWORD_FILE:-/run/secrets/admin.pass}"
+      # CLOUDYD_ADMIN_CERT: "${CLOUDYD_ADMIN_CERT:-/run/secrets/admin.crt}"
+      # CLOUDYD_ADMIN_KEY: "${CLOUDYD_ADMIN_KEY:-/run/secrets/admin.key}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null http://127.0.0.1:19763/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

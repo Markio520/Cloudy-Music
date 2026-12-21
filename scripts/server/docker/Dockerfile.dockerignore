@@ -1,0 +1,45 @@
+# BuildKit automatically reads <dockerfile>.dockerignore when building with:
+#   docker build -f scripts/server/docker/Dockerfile -t cloudy-server:local .
+#
+# Exclude VCS metadata, build artifacts, docs, mobile prototypes, desktop resources,
+# local databases, credentials, and any private source trees.
+.git/
+.gitignore
+.github/
+build/
+docs/
+mobile/
+resources/
+scripts/
+!scripts/server/docker/Dockerfile
+!scripts/server/docker/Dockerfile.dockerignore
+
+# Private sources (never part of Cloudy-Music public builds)
+*Cloudy-Sources*
+
+# Local runtime data, databases, logs, and secrets
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+.env
+.env.*
+*.env
+*.key
+*.pem
+*.crt
+*.pfx
+control.json
+manager.json
+location.json
+appearance.json
+admin-secret.txt
+invite.txt
+
+# OS clutter and local archives/binaries
+.DS_Store
+Thumbs.db
+*.exe
+*.zip
+*.tar.gz

@@ -4,6 +4,45 @@
 
 set -euo pipefail
 
+# Safely load CLOUDYD_* key=value pairs from the systemd environment file (if readable)
+# without executing arbitrary shell code. Explicit caller environment variables take precedence.
+load_cloudy_env_file() {
+  local env_file="${CLOUDYD_ENV_FILE:-/etc/cloudy-server/cloudy-server.env}"
+  if [ ! -f "${env_file}" ] || [ ! -r "${env_file}" ]; then
+    return 0
+  fi
+  local line key val
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line="${line%$'\r'}"
+    # Trim leading/trailing whitespace
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    case "${line}" in
+      ""|\#*) continue ;;
+    esac
+    if [[ "${line}" =~ ^(CLOUDYD_[A-Z0-9_]+)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      # Trim surrounding whitespace around value
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      # Strip matching single or double quotes
+      if [[ "${val}" == \"*\" && "${#val}" -ge 2 ]]; then
+        val="${val:1:${#val}-2}"
+      elif [[ "${val}" == \'*\' && "${#val}" -ge 2 ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+      # Do not override variables already provided by the caller
+      if [ -z "${!key+x}" ]; then
+        printf -v "${key}" '%s' "${val}"
+        export "${key}"
+      fi
+    fi
+  done < "${env_file}"
+}
+
+load_cloudy_env_file
+
 CLOUDYD_BIN="${CLOUDYD_BIN:-/usr/local/bin/cloudyd}"
 CLOUDYD_CTL_BIN="${CLOUDYD_CTL_BIN:-/usr/local/bin/cloudyd-ctl}"
 DATA_DIR="${CLOUDYD_DIR:-/var/lib/cloudy-server}"
@@ -23,10 +62,11 @@ Commands:
   upgrade-check              Verify SHA256SUMS.txt (if present) and check safe upgrade prerequisites
 
 Environment overrides:
-  CLOUDYD_BIN      Path to cloudyd binary (default: /usr/local/bin/cloudyd)
-  CLOUDYD_CTL_BIN  Path to cloudyd-ctl binary (default: /usr/local/bin/cloudyd-ctl)
-  CLOUDYD_DIR      Data directory (default: /var/lib/cloudy-server)
-  CLOUDYD_LISTEN   Sync listen address for preflight check (default: 127.0.0.1:19763)
+  CLOUDYD_ENV_FILE     Optional env file to read CLOUDYD_* defaults from (default: /etc/cloudy-server/cloudy-server.env)
+  CLOUDYD_BIN          Path to cloudyd binary (default: /usr/local/bin/cloudyd)
+  CLOUDYD_CTL_BIN      Path to cloudyd-ctl binary (default: /usr/local/bin/cloudyd-ctl)
+  CLOUDYD_DIR          Data directory (default: /var/lib/cloudy-server)
+  CLOUDYD_LISTEN       Sync listen address for preflight check (default: 127.0.0.1:19763)
   CLOUDYD_BACKUP_KEEP  Retention count for backup command (default: 7)
 EOF
 }
@@ -61,8 +101,10 @@ cmd_preflight() {
   echo "Data directory writable: ${DATA_DIR}"
 
   local avail_kb
-  avail_kb="$(df -Pk "${probe_dir}" | awk 'NR==2 {print $4}')"
-  if [ -n "${avail_kb}" ] && [ "${avail_kb}" -lt 102400 ]; then
+  avail_kb="$(df -Pk "${probe_dir}" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+  if [ -z "${avail_kb}" ] || ! [[ "${avail_kb}" =~ ^[0-9]+$ ]]; then
+    echo "WARN: unable to determine free disk space on ${probe_dir}" >&2
+  elif [ "${avail_kb}" -lt 102400 ]; then
     echo "WARN: free disk space on ${probe_dir} is below 100 MiB (${avail_kb} KiB)" >&2
   else
     echo "Disk free space: $((avail_kb / 1024)) MiB"

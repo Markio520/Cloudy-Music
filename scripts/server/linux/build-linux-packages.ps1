@@ -53,7 +53,8 @@ Quick start (systemd):
        sudo cp cloudy-server.env.example /etc/cloudy-server/cloudy-server.env
        sudo chown cloudy:cloudy /var/lib/cloudy-server
        sudo chmod 0700 /var/lib/cloudy-server
-       sudo chmod 0600 /etc/cloudy-server/cloudy-server.env
+       sudo chown root:cloudy /etc/cloudy-server/cloudy-server.env
+       sudo chmod 0640 /etc/cloudy-server/cloudy-server.env
   4. Install and start unit:
        sudo cp cloudy-server.service /etc/systemd/system/cloudy-server.service
        sudo systemctl daemon-reload
@@ -64,12 +65,11 @@ Quick start (systemd):
 
 Push-Location $repoRoot
 try {
-    $tarExe = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $env:CGO_ENABLED = '0'
-    $env:GOOS = 'linux'
-
     foreach ($arch in $Arches) {
+        $env:CGO_ENABLED = '0'
+        $env:GOOS = 'linux'
         $env:GOARCH = $arch
+
         $pkgName = "cloudy-server-linux-$arch"
         $pkgDir = Join-Path $stageRoot $pkgName
         New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
@@ -94,18 +94,20 @@ try {
         }
         Write-UnixTextFile -Path (Join-Path $pkgDir 'SHA256SUMS.txt') -Text (($sumLines -join "`n") + "`n")
 
-        if ($tarExe) {
-            $archivePath = Join-Path $destDir "$pkgName.tar.gz"
-            if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
-            & $tarExe.Source -czf $archivePath -C $stageRoot $pkgName
-            if ($LASTEXITCODE -ne 0) { throw "tar packaging failed for linux/$arch" }
-            Write-Host "Created $archivePath"
-        } else {
-            $archivePath = Join-Path $destDir "$pkgName.zip"
-            if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
-            Compress-Archive -Path $pkgDir -DestinationPath $archivePath -Force
-            Write-Host "Created $archivePath"
-        }
+        # Restore host Go target env before running the pure-Go POSIX tarpack tool.
+        $env:CGO_ENABLED = $prevCgo
+        $env:GOOS = $prevOs
+        $env:GOARCH = $prevArch
+
+        $archivePath = Join-Path $destDir "$pkgName.tar.gz"
+        if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
+        & go run ./scripts/server/linux/tarpack -src $pkgDir -out $archivePath -root $pkgName
+        if ($LASTEXITCODE -ne 0) { throw "tarpack packaging failed for linux/$arch" }
+
+        & go run ./scripts/server/linux/tarpack -verify $archivePath
+        if ($LASTEXITCODE -ne 0) { throw "tarpack verification failed for linux/$arch" }
+
+        Write-Host "Created and verified $archivePath"
     }
 } finally {
     Pop-Location

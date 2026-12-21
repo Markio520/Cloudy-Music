@@ -1,8 +1,8 @@
 # Docker 与 Compose 部署指南
 
-本文档说明如何基于仓库内置的多阶段 `Dockerfile` 与 `docker-compose.example.yml` 构建和运行 Cloudy Server 容器，并落实非 root、只读根文件系统、数据持久化、健康检查以及安全升级与回退。
+本文档说明如何获取/构建 Cloudy Server 容器镜像，并使用 Docker Compose 或 `docker run` 部署运行，涵盖非 root、只读根文件系统、数据持久化、健康检查、Web 管理页安全访问以及升级与回退流程。
 
-> **验证状态说明**：`scripts/server/docker/Dockerfile`、`.dockerignore` 与 `docker-compose.example.yml` 已按最小权限与可复现构建规范完成编写并与 `cloudyd`/`cloudyd-ctl` 参数逐项对齐；但**当前开发宿主机未安装 Docker，容器实际构建、运行与重建保留数据流程尚未在真实 Docker 环境中实测验证**，请在具备 Docker 环境的机器上按本文步骤完成验证。
+> **验证状态说明**：`scripts/server/docker/` 下的 `Dockerfile`、`Dockerfile.dockerignore`、`Dockerfile.prebuilt`、`docker-compose.example.yml`、`docker-compose.build.yml` 与 `.env.example` 已按最小权限与可复现构建规范完成编写并与 `cloudyd`/`cloudyd-ctl` 参数逐项对齐；但**当前 Windows 开发宿主机未安装 Docker，容器实际构建、运行、持久化重建与健康检查流程尚未在真实 Docker 环境中实测验证**，仅完成了静态配置、模板与离线打包验证。请在具备 Docker 环境的 Linux 主机或 NAS 上按本文步骤实测后再投入长期使用。
 
 ---
 
@@ -10,90 +10,180 @@
 
 仓库提供的容器配置文件位于 `scripts/server/docker/`：
 
-- **`Dockerfile`**：
-  - **多阶段构建**：构建阶段使用 `golang:1.27-alpine`（支持 `TARGETOS=linux`、`TARGETARCH=amd64/arm64`），以 `CGO_ENABLED=0` 与 `-trimpath -ldflags="-s -w"` 编译 `cloudyd` 与 `cloudyd-ctl`；运行阶段基于 `alpine:3.21`，仅包含 `ca-certificates`、`tzdata` 与两个二进制文件。
-  - **固定非 root 身份**：内置专用用户 `cloudy`（`UID 10001`、`GID 10001`，`/sbin/nologin`），容器以 `USER 10001:10001` 运行，`/data` 权限为 `0700`。
-  - **默认环境变量**：
-    - `CLOUDYD_DIR=/data`
-    - `CLOUDYD_LISTEN=0.0.0.0:19763`
-    - `CLOUDYD_ALLOW_NON_LOOPBACK=1`
-    - `CLOUDYD_LOG_STDOUT=1`
-    - `CLOUDYD_BACKUP_KEEP=7`
-    - `CLOUDYD_MEM_LIMIT=10`
-  - **仅暴露同步端口**：`EXPOSE 19763`（严禁公开暴露管理端口 `19764`），停止信号 `STOPSIGNAL SIGTERM`。
-  - **内置健康检查（`HEALTHCHECK`）**：每 30 秒执行 `/usr/local/bin/cloudyd-ctl -dir /data -status`（超时 5 秒，启动宽限期 10 秒，连续失败 3 次标记为 unhealthy）。
-- **`.dockerignore`**：排除 `.git/`、`build/`、`docs/`、`mobile/`、`scripts/`、本地 `.sqlite`/`.log`/`.env`/证书私钥、`control.json`、`admin-secret.txt`、`invite.txt` 等文件，避免敏感数据进入构建上下文。
+- **固定非 root 身份**：运行阶段基于 `alpine:3.21`，仅包含 `ca-certificates`、`tzdata`、`cloudyd`、`cloudyd-ctl` 与 `LICENSE`。内置专用系统用户 `cloudy`（`UID 10001`、`GID 10001`，`/sbin/nologin`），默认以 `USER 10001:10001` 运行；容器内 `/data` 权限 `0700`，`/run/secrets` 权限 `0755`。
+- **只读根文件系统与受限临时目录**：Compose 模板默认启用 `read_only: true`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、`stop_grace_period: 15s`，并挂载 `/tmp:size=64m,noexec,nosuid,nodev`（配合 `TMPDIR=/tmp`）供 SQLite 临时文件与运行期缓冲使用。
+- **默认环境变量**：
+  - `TMPDIR=/tmp`
+  - `CLOUDYD_DIR=/data`
+  - `CLOUDYD_LISTEN=0.0.0.0:19763`
+  - `CLOUDYD_ALLOW_NON_LOOPBACK=1`
+  - `CLOUDYD_LOG_STDOUT=1`
+  - `CLOUDYD_BACKUP_KEEP=7`
+  - `CLOUDYD_MEM_LIMIT=10`
+- **仅暴露同步端口**：`EXPOSE 19763`（默认不启用管理端口 `19764`），停止信号 `STOPSIGNAL SIGTERM`。
+- **内置健康检查（`HEALTHCHECK`）**：每 30 秒执行 `wget -q -T 3 -O /dev/null http://127.0.0.1:19763/healthz || exit 1`（超时 5 秒，启动宽限期 10 秒，连续失败 3 次标记为 unhealthy）。
+  - > **注意（Tunnel 模式）**：如果启用了 `CLOUDYD_TUNNEL=1`，`/healthz` 会按设计返回 `404`；请在 `docker-compose.yml` 中将 `healthcheck.test` 切换为 `["CMD", "/usr/local/bin/cloudyd-ctl", "-dir", "/data", "-status"]`。
+- **安全底线**：默认不开启远程管理、不关闭口令认证、不放宽非回环 HTTPS 校验、不使用 `privileged: true` 特权模式，且不擅自修改宿主机防火墙。
 
 ---
 
-## 2. 使用 Docker Compose 快速部署
+## 2. 获取或构建本地镜像（两种方式）
 
-### 2.1 准备持久化数据目录与配置
+当前项目**尚未发布公开镜像仓库中的预置镜像**，请勿拉取未经验证的第三方镜像。请根据你的场景选择以下两种方式之一本地生成 `cloudy-server:local`：
 
-在宿主机准备 `/data` 对应的持久化目录，并赋予 `10001:10001` 属主与 `700` 权限：
+### 2.1 普通用户 / NAS 独立部署（推荐，无需 Go 或完整源码）
+
+如果你下载的是 Cloudy Server 交付包，只需将对应 CPU 架构的 Linux 压缩包（`Linux/cloudy-server-linux-amd64.tar.gz` 或 `Linux/cloudy-server-linux-arm64.tar.gz`）与 `Docker/Dockerfile.prebuilt` 放在同一目录即可本地构建镜像：
+
+```bash
+# x86_64 (amd64) 主机：
+docker build -f Dockerfile.prebuilt -t cloudy-server:local .
+
+# ARM64 主机：
+docker build -f Dockerfile.prebuilt --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+```
+
+**跨机离线导入（适合不想在 NAS 上执行构建的场景）**：
+在另一台已安装 Docker 的 Linux 主机上按目标架构构建后导出镜像包，再拷贝至目标机器导入：
+
+```bash
+# 在构建机导出：
+docker save -o cloudy-server-local.tar cloudy-server:local
+
+# 拷贝到目标 Linux 主机或 NAS 后导入：
+docker load -i cloudy-server-local.tar
+```
+
+### 2.2 开发者源码构建（多阶段编译）
+
+在仓库根目录直接通过 `scripts/server/docker/Dockerfile` 构建（内置 `golang:1.27.3-alpine` 多阶段交叉编译，BuildKit 会自动读取同目录下的 `Dockerfile.dockerignore`，排除 `.git/`、`build/`、`docs/`、`mobile/`、`*Cloudy-Sources*` 以及本地数据库、密钥与凭据）：
+
+```bash
+# 从仓库根目录构建 amd64 镜像：
+docker build -f scripts/server/docker/Dockerfile -t cloudy-server:local .
+
+# 或显式指定 arm64：
+docker build -f scripts/server/docker/Dockerfile --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+
+# 或直接使用开发者 Compose 模板一键构建并启动：
+docker compose --project-directory . -f scripts/server/docker/docker-compose.build.yml up -d --build
+```
+
+---
+
+## 3. 使用 Docker Compose 部署
+
+### 3.1 准备持久化数据目录与 `.env`
+
+宿主机数据目录 `/data`（以及可选的外部备份目录 `/backups`）必须允许容器内 `UID/GID 10001:10001` 读写：
 
 ```bash
 mkdir -p ./data
 sudo chown 10001:10001 ./data
 sudo chmod 700 ./data
+
+# 可选：若需要挂载独立外部备份目录
+mkdir -p ./backups
+sudo chown 10001:10001 ./backups
+sudo chmod 700 ./backups
 ```
 
-复制模板 `scripts/server/docker/docker-compose.example.yml` 为 `docker-compose.yml`，并将 `CLOUDYD_BASE` 修改为你实际的外部 HTTPS 根地址（**必填**，因为容器内启用了 `CLOUDYD_ALLOW_NON_LOOPBACK=1`，服务端要求必须提供 `https://` 根地址才会启动）：
+复制模板 `scripts/server/docker/.env.example` 为 `.env`，并复制 `scripts/server/docker/docker-compose.example.yml` 为 `docker-compose.yml`。在 `.env` 中将 `CLOUDYD_BASE` 修改为你实际的外部 HTTPS 根地址（**必填**，因为容器内启用了 `CLOUDYD_ALLOW_NON_LOOPBACK=1`，服务端要求必须提供不含路径与查询串的 `https://` 根地址才会启动）：
 
-```yaml
-services:
-  cloudy-server:
-    build:
-      context: ../../..
-      dockerfile: scripts/server/docker/Dockerfile
-    image: cloudy-server:local
-    container_name: cloudy-server
-    restart: unless-stopped
-    user: "10001:10001"
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp:size=16m,noexec,nosuid,nodev
-    ports:
-      - "127.0.0.1:19763:19763"
-    volumes:
-      - ./data:/data
-    environment:
-      CLOUDYD_DIR: /data
-      CLOUDYD_LISTEN: 0.0.0.0:19763
-      CLOUDYD_ALLOW_NON_LOOPBACK: "1"
-      CLOUDYD_BASE: https://music.example.com
-      CLOUDYD_LOG_STDOUT: "1"
-      CLOUDYD_BACKUP_INTERVAL: 24h
-      CLOUDYD_BACKUP_KEEP: "7"
-      CLOUDYD_MEM_LIMIT: "10"
+```dotenv
+CLOUDYD_BASE=https://music.example.com
+CLOUDYD_TRUSTED_PROXIES=127.0.0.1/32,::1/128
+CLOUDYD_BACKUP_INTERVAL=24h
+CLOUDYD_BACKUP_KEEP=7
+CLOUDYD_MEM_LIMIT=10
+CLOUDYD_LOG_STDOUT=1
+CLOUDYD_TUNNEL=0
 ```
 
-### 2.2 构建并启动
+### 3.2 启动与验证
 
 ```bash
-# 从仓库根目录或对应 compose 目录启动
-docker compose up -d --build
-
-# 查看容器健康状态与脱敏日志
+docker compose up -d
 docker compose ps
 docker compose logs -f cloudy-server
 ```
 
-### 2.3 安全加固与网络边界
-
-- **禁止特权模式**：绝不启用 `privileged: true`；保持 `read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true` 与受限 `tmpfs`。
-- **前置 HTTPS 反向代理**：默认仅将同步端口绑定到宿主机回环 `127.0.0.1:19763:19763`，由同机 Caddy / Nginx（模板见 `scripts/server/reverse-proxy/`）终结 TLS 并转发。
-- **Web 管理页隔离**：默认关闭。若确需启用，可通过只读挂载的口令文件设置 `CLOUDYD_ADMIN_PASSWORD_FILE` 与 `CLOUDYD_ADMIN_LISTEN=127.0.0.1:19764`，仅通过本机或 SSH 端口转发访问，**严禁映射 `19764` 到公网**。
+确认日志中出现服务启动提示且 `docker compose ps` 状态变为 `healthy` 后，配置同机 HTTPS 反向代理（参见 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`），**仅转发 12 个 `POST /v1/*` 同步接口**至 `127.0.0.1:19763`，**绝不转发 `/healthz`、`/admin`、`/control`**。
 
 ---
 
-## 3. 容器内常用管理操作
+## 4. 容器内安全启用 Web 管理页（重要：避免桥接回环陷阱）
 
-由于容器内已内置 `cloudyd-ctl`，可直接通过 `docker exec` 安全操作运行中的实例：
+Web 管理页**默认关闭**。如果需要在容器内启用 Web 管理页，必须理解 Docker 网络命名空间隔离：
+
+> **为什么不能在默认 Bridge 网络下设置 `CLOUDYD_ADMIN_LISTEN=127.0.0.1:19764`？**
+> 在 Docker 默认的 Bridge（桥接）网络中，容器拥有独立的网络栈。如果容器内监听 `127.0.0.1:19764`，它只绑定在容器自身的回环网卡上，宿主机 `127.0.0.1:19764:19764` 端口映射**无法转发到容器回环地址**，因此宿主机本地访问或 `ssh -L 19764:127.0.0.1:19764` 都会连接失败。同时，`cloudyd` 在源码层强制规定：**监听非回环地址（如 `0.0.0.0:19764`）时必须启用 TLS 1.2+ 证书与口令认证**，否则拒绝启动。
+
+因此，请按以下两种安全方案二选一：
+
+### 4.1 推荐方案：Bridge 网络 + 容器内 TLS + 仅绑宿主机回环
+
+1. **在宿主机准备口令文件与自签/内网 CA 证书**（证书 SAN 必须包含 `IP:127.0.0.1` 与 `DNS:localhost`）：
+   ```bash
+   mkdir -p ./secrets
+   printf '%s\n' '请替换为至少16位的强口令' > ./secrets/admin.pass
+
+   # 生成自签 TLS 证书（示例有效期 365 天，也可使用你的内网 CA 签发）
+   openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
+     -keyout ./secrets/admin.key -out ./secrets/admin.crt \
+     -subj "/CN=cloudy-admin" \
+     -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+
+   # 严格设置属主为容器运行 UID 10001:10001 与最小只读权限
+   sudo chown 10001:10001 ./secrets/admin.pass ./secrets/admin.crt ./secrets/admin.key
+   sudo chmod 0400 ./secrets/admin.pass ./secrets/admin.key
+   sudo chmod 0444 ./secrets/admin.crt
+   ```
+2. **在 `docker-compose.yml` 中启用端口映射、只读密钥挂载与环境变量**：
+   - `ports` 仅绑定宿主机回环（**严禁**写 `19764:19764` 或 `0.0.0.0:19764:19764`，也严禁挂到公网反向代理）：
+     ```yaml
+     ports:
+       - "127.0.0.1:19763:19763"
+       - "127.0.0.1:19764:19764"
+     ```
+   - `volumes` 以 `:ro` 只读挂载至 `/run/secrets/`：
+     ```yaml
+     volumes:
+       - ./data:/data
+       - ./secrets/admin.pass:/run/secrets/admin.pass:ro
+       - ./secrets/admin.crt:/run/secrets/admin.crt:ro
+       - ./secrets/admin.key:/run/secrets/admin.key:ro
+     ```
+   - `environment`（或在 `.env` 中）设置：
+     ```yaml
+     CLOUDYD_ADMIN_LISTEN: "0.0.0.0:19764"
+     CLOUDYD_ADMIN_PASSWORD_FILE: "/run/secrets/admin.pass"
+     CLOUDYD_ADMIN_CERT: "/run/secrets/admin.crt"
+     CLOUDYD_ADMIN_KEY: "/run/secrets/admin.key"
+     ```
+3. **重新启动并通过 SSH 隧道访问**：
+   ```bash
+   docker compose up -d
+   ```
+   在你的电脑终端建立 SSH 端口转发：
+   ```bash
+   ssh -L 19764:127.0.0.1:19764 你的用户名@宿主机IP
+   ```
+   随后在电脑浏览器打开 **`https://127.0.0.1:19764/admin`**（注意是 `https://`；首次使用自签证书时在浏览器中核对指纹后继续访问）。
+
+### 4.2 备选方案：`network_mode: host`（仅当明确需要宿主机网络栈时）
+
+仅当你明确在 `docker-compose.yml` 中使用 `network_mode: host`（且删除 `ports:` 字段）时，容器共享宿主机网络命名空间，容器内 `127.0.0.1:19764` 才直接对应宿主机回环：
+
+- 必须同时将同步监听改回回环：`CLOUDYD_LISTEN=127.0.0.1:19763`、`CLOUDYD_ALLOW_NON_LOOPBACK=0`，避免同步端口直接暴露到宿主机全部网卡；
+- 此时可只挂载 `/run/secrets/admin.pass:ro` 并设置 `CLOUDYD_ADMIN_LISTEN=127.0.0.1:19764`、`CLOUDYD_ADMIN_PASSWORD_FILE=/run/secrets/admin.pass`（无需自签证书）；
+- 通过 `ssh -L 19764:127.0.0.1:19764 你的用户名@宿主机IP` 在电脑浏览器打开 `http://127.0.0.1:19764/admin`。
+
+---
+
+## 5. 容器内常用管理操作
+
+由于镜像内已内置 `cloudyd-ctl`，可直接通过 `docker exec` 安全操作运行中的实例（不打开第二个 SQLite 连接）：
 
 ```bash
 # 查询运行状态
@@ -112,9 +202,9 @@ docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup /data/backup-XXX
 
 ---
 
-## 4. 容器重建保留数据、升级与回退
+## 6. 容器重建保留数据、升级与回退
 
-### 4.1 升级与容器重建
+### 6.1 升级与容器重建
 
 所有业务数据（`server.sqlite`、备份快照、`packages/`、`bridge/`、`logs/`）均保存在宿主机挂载卷 `./data`（容器内 `/data`）中，删除或重建容器不会丢失数据：
 
@@ -123,20 +213,21 @@ docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup /data/backup-XXX
    SNAP=$(docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -backup -backup-keep 7)
    docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup "$SNAP"
    ```
-2. **构建新镜像并重建容器**（Docker 会发送 `SIGTERM` 触发 `cloudyd` 优雅退出并释放 `.server.lock`）：
+2. **重新构建或导入新版 `cloudy-server:local` 镜像**（参见第 2 节）。
+3. **重建容器**（Docker 会发送 `SIGTERM` 触发 `cloudyd` 在 `stop_grace_period: 15s` 内优雅退出并释放 `.server.lock`）：
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
-3. **验证数据保留与健康状态**：
+4. **验证数据保留与健康状态**：
    ```bash
    docker compose ps
    docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -status
    ```
 
-### 4.2 版本回退与数据恢复
+### 6.2 版本回退与数据恢复
 
 - **仅回退镜像版本**：将 `docker-compose.yml` 中的 `image` 切回已保留的旧版标签，执行 `docker compose up -d` 即可。
-- **恢复数据库快照**：先停止运行中的容器，再用一次性临时容器执行预览与确认恢复：
+- **恢复数据库快照**：先停止运行中的容器，再用一次性临时容器执行只读预览与确认恢复：
   ```bash
   docker compose stop cloudy-server
 
@@ -144,7 +235,7 @@ docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup /data/backup-XXX
   docker compose run --rm --entrypoint /usr/local/bin/cloudyd cloudy-server \
     -dir /data -restore /data/backup-XXXX.sqlite
 
-  # 2. 核对无误后确认恢复
+  # 2. 核对库标识、修订号、设备数无误后再确认恢复
   docker compose run --rm --entrypoint /usr/local/bin/cloudyd cloudy-server \
     -dir /data -restore /data/backup-XXXX.sqlite -confirm
 

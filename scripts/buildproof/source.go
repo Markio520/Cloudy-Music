@@ -4,8 +4,86 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
 )
+
+// packSnapshot archives a staged working-tree snapshot directory into a ZIP
+// with the base Git revision recorded in the ZIP comment, so verifySource can
+// validate the build tree before and after packaging identically to git archive.
+func packSnapshot(srcDir, archivePath, rev string) error {
+	if rev == "" {
+		return fmt.Errorf("revision required for snapshot archive")
+	}
+	var files []string
+	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("non-regular file in snapshot: %s", p)
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Strings(files)
+
+	if err := os.MkdirAll(filepath.Dir(archivePath), 0755); err != nil {
+		return err
+	}
+	out, err := os.Create(archivePath)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	zw := zip.NewWriter(out)
+	if err := zw.SetComment(rev); err != nil {
+		zw.Close()
+		return err
+	}
+	for _, rel := range files {
+		full := filepath.Join(srcDir, filepath.FromSlash(rel))
+		f, err := os.Open(full)
+		if err != nil {
+			zw.Close()
+			return err
+		}
+		w, err := zw.Create(rel)
+		if err != nil {
+			f.Close()
+			zw.Close()
+			return err
+		}
+		_, copyErr := io.Copy(w, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			zw.Close()
+			return copyErr
+		}
+		if closeErr != nil {
+			zw.Close()
+			return closeErr
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	return out.Close()
+}
 
 // Go obtains VCS metadata from the enclosing checkout. Independently compare
 // its archive against the actual build tree before and after packaging.

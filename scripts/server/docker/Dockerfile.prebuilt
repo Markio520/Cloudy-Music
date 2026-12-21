@@ -1,0 +1,60 @@
+# Prebuilt local image builder for Cloudy Server (Linux / NAS standalone deployment)
+# No Go toolchain or full source repository required.
+#
+# Prerequisites:
+#   Place the matching Linux release archive next to this file:
+#     - cloudy-server-linux-amd64.tar.gz (x86_64)
+#     - cloudy-server-linux-arm64.tar.gz (ARM64)
+#
+# Build local image:
+#   docker build -f Dockerfile.prebuilt -t cloudy-server:local .
+# Optional cross-arch build:
+#   docker build -f Dockerfile.prebuilt --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+
+FROM alpine:3.21 AS extract
+
+ARG TARGETARCH=amd64
+
+WORKDIR /pkg
+COPY cloudy-server-linux-${TARGETARCH}.tar.gz /pkg/bundle.tar.gz
+
+RUN tar -xzf /pkg/bundle.tar.gz -C /pkg && \
+    install -m 0755 "/pkg/cloudy-server-linux-${TARGETARCH}/cloudyd" /pkg/cloudyd && \
+    install -m 0755 "/pkg/cloudy-server-linux-${TARGETARCH}/cloudyd-ctl" /pkg/cloudyd-ctl && \
+    install -m 0644 "/pkg/cloudy-server-linux-${TARGETARCH}/LICENSE" /pkg/LICENSE
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -g 10001 -S cloudy && \
+    adduser -u 10001 -S -G cloudy -H -s /sbin/nologin cloudy && \
+    mkdir -p /data /run/secrets /usr/share/licenses/cloudy-server && \
+    chown 10001:10001 /data /run/secrets && \
+    chmod 0700 /data && \
+    chmod 0755 /run/secrets
+
+COPY --from=extract /pkg/cloudyd /usr/local/bin/cloudyd
+COPY --from=extract /pkg/cloudyd-ctl /usr/local/bin/cloudyd-ctl
+COPY --from=extract /pkg/LICENSE /usr/share/licenses/cloudy-server/LICENSE
+
+ENV TMPDIR=/tmp \
+    CLOUDYD_DIR=/data \
+    CLOUDYD_LISTEN=0.0.0.0:19763 \
+    CLOUDYD_ALLOW_NON_LOOPBACK=1 \
+    CLOUDYD_LOG_STDOUT=1 \
+    CLOUDYD_BACKUP_KEEP=7 \
+    CLOUDYD_MEM_LIMIT=10
+
+VOLUME ["/data"]
+
+# Expose ONLY the sync port. Never expose the optional admin port (19764) publicly.
+EXPOSE 19763
+
+USER 10001:10001
+
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q -T 3 -O /dev/null http://127.0.0.1:19763/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/cloudyd"]

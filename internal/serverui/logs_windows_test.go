@@ -3,6 +3,7 @@ package serverui
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,127 @@ func TestReverseProxyTemplatesForbidAdminPort(t *testing.T) {
 	}
 	if !strings.Contains(caddy, "max_size 2097152") {
 		t.Fatalf("caddy template missing 2 MiB max_size:\n%s", caddy)
+	}
+}
+
+func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
+	wantLimits := map[string]string{
+		"/v1/login":        "4k",
+		"/v1/register":     "4k",
+		"/v1/my-devices":   "1k",
+		"/v1/pair":         "1k",
+		"/v1/capabilities": "1k",
+		"/v1/packages":     "1k",
+		"/v1/package-info": "1k",
+		"/v1/bridge":       "1k",
+		"/v1/profile":      "1m",
+		"/v1/extras":       "1m",
+		"/v1/order":        "2m",
+		"/v1/sync":         "2m",
+	}
+
+	caddy := reverseProxyCaddy("19763", "https://music.example.com")
+	nginx := reverseProxyNginx("19763", "https://music.example.com")
+
+	for name, tmpl := range map[string]string{"caddy": caddy, "nginx": nginx} {
+		for _, forbidden := range []string{"C:/certs/", "/healthz", "/admin", "/control"} {
+			if strings.Contains(tmpl, forbidden) {
+				t.Fatalf("%s template must not contain %q:\n%s", name, forbidden, tmpl)
+			}
+		}
+	}
+
+	// Verify Caddy matcher contains exact 12 routes.
+	caddyPathRe := regexp.MustCompile(`(?m)^\s*path\s+(.+)$`)
+	m := caddyPathRe.FindStringSubmatch(caddy)
+	if m == nil {
+		t.Fatalf("caddy template missing path matcher:\n%s", caddy)
+	}
+	caddyRoutes := make(map[string]bool)
+	for _, field := range strings.Fields(m[1]) {
+		caddyRoutes[field] = true
+	}
+	if len(caddyRoutes) != len(wantLimits) {
+		t.Fatalf("caddy route count = %d, want %d: %v", len(caddyRoutes), len(wantLimits), caddyRoutes)
+	}
+	for route := range wantLimits {
+		if !caddyRoutes[route] {
+			t.Fatalf("caddy template missing route %q", route)
+		}
+	}
+
+	// Verify Nginx hardening directives.
+	for _, required := range []string{
+		"proxy_pass_request_headers off;",
+		`proxy_set_header X-Cloudy-Control-Token "";`,
+		`proxy_set_header Cookie "";`,
+		"location / { return 404; }",
+	} {
+		if !strings.Contains(nginx, required) {
+			t.Fatalf("nginx template missing %q:\n%s", required, nginx)
+		}
+	}
+
+	// Verify Nginx request_uri guard regex contains exact 12 routes.
+	nginxGuardRe := regexp.MustCompile(`if \(\$request_uri !~ "\^/v1/\(([^)]+)\)\$"\)`)
+	gm := nginxGuardRe.FindStringSubmatch(nginx)
+	if gm == nil {
+		t.Fatalf("nginx template missing $request_uri guard:\n%s", nginx)
+	}
+	guardRoutes := make(map[string]bool)
+	for _, seg := range strings.Split(gm[1], "|") {
+		guardRoutes["/v1/"+seg] = true
+	}
+	if len(guardRoutes) != len(wantLimits) {
+		t.Fatalf("nginx guard route count = %d, want %d: %v", len(guardRoutes), len(wantLimits), guardRoutes)
+	}
+	for route := range wantLimits {
+		if !guardRoutes[route] {
+			t.Fatalf("nginx guard missing route %q", route)
+		}
+	}
+
+	// Verify Nginx location blocks cover exact 12 routes with exact body size tiers.
+	serverDefaultRe := regexp.MustCompile(`(?m)^    client_max_body_size\s+([0-9]+[km]);`)
+	dm := serverDefaultRe.FindStringSubmatch(nginx)
+	if dm == nil {
+		t.Fatalf("nginx template missing server-level client_max_body_size:\n%s", nginx)
+	}
+	defaultSize := dm[1]
+
+	locBlockRe := regexp.MustCompile(`(?s)location\s+(?:~\s+\^/v1/\(([^)]+)\)\$|=\s+(/v1/[^\s{]+))\s*\{([^}]*)\}`)
+	sizeRe := regexp.MustCompile(`client_max_body_size\s+([0-9]+[km]);`)
+	gotLimits := make(map[string]string)
+	for _, lm := range locBlockRe.FindAllStringSubmatch(nginx, -1) {
+		size := defaultSize
+		if sm := sizeRe.FindStringSubmatch(lm[3]); sm != nil {
+			size = sm[1]
+		}
+		if lm[1] != "" {
+			for _, seg := range strings.Split(lm[1], "|") {
+				route := "/v1/" + seg
+				if prev, dup := gotLimits[route]; dup {
+					t.Fatalf("duplicate nginx location for %q (prev=%s, cur=%s)", route, prev, size)
+				}
+				gotLimits[route] = size
+			}
+		} else if lm[2] != "" {
+			route := lm[2]
+			if prev, dup := gotLimits[route]; dup {
+				t.Fatalf("duplicate nginx location for %q (prev=%s, cur=%s)", route, prev, size)
+			}
+			gotLimits[route] = size
+		}
+	}
+	if len(gotLimits) != len(wantLimits) {
+		t.Fatalf("nginx location route count = %d, want %d: got=%v", len(gotLimits), len(wantLimits), gotLimits)
+	}
+	for route, want := range wantLimits {
+		if got, ok := gotLimits[route]; !ok {
+			t.Fatalf("nginx location missing route %q", route)
+		} else if got != want {
+			t.Fatalf("nginx route %q client_max_body_size = %q, want %q", route, got, want)
+		}
 	}
 }
 

@@ -53,9 +53,9 @@
 默认配置下，`cloudyd.exe` 仅监听 `127.0.0.1:19763`，仅供本机使用。要让其他电脑安全同步，需在前端配置 HTTPS 反向代理：
 
 1. 在 `Cloudy Server.exe` →「部署」页面填写你的外部 HTTPS 根地址（例如 `https://music.example.com`，不含路径、查询串或账号信息），保存并重启服务。
-2. 在同机部署 **Caddy** 或 **Nginx**（图形界面内置一键复制模板，仓库模板见 `scripts/server/reverse-proxy/Caddyfile.example` 与 `nginx.conf.example`），仅将同步路径（`/v1/*`）与健康检查（可选 `/healthz`）转发至 `127.0.0.1:19763`。
+2. 在同机部署 **Caddy** 或 **Nginx**（图形界面内置一键复制模板，仓库模板见 `scripts/server/reverse-proxy/Caddyfile.example` 与 `nginx.conf.example`），**仅将 12 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`）转发至 `127.0.0.1:19763`**。
 3. 若使用可信桥接组件分发（`/v1/bridge`，响应约 12 MB），反向代理读取超时应不低于 **120 秒**。
-4. **安全红线**：严禁将回环同步端口或 Web 管理端口（`19764`）直接映射到公网。详细核对项见 [Windows HTTPS 验收检查表](../../scripts/server/WINDOWS-HTTPS.md)。
+4. **安全红线**：公网反向代理**绝不转发 `/healthz`、`/admin`、`/control`**，严禁将回环同步端口或 Web 管理端口（`19764`）直接映射到公网。详细核对项见 [Windows HTTPS 验收检查表](../../scripts/server/WINDOWS-HTTPS.md)。
 
 ---
 

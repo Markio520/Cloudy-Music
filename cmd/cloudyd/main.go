@@ -25,7 +25,7 @@ import (
 const (
 	serverVersion    = privatecloud.ServerVersion
 	minClientVersion = "1.0.0"
-	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1"
+	protocolSummary  = "v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1 + profile-v1"
 )
 
 func init() {

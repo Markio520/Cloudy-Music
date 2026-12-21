@@ -1,8 +1,10 @@
 # Cloudy Music 第三阶段：私人云与服务端全面体检与问题台账
 
-审计日期：2026-12-21 · 起始基线：`main @ 06888e0`（继第二阶段 `9e0b4ce`、提交前缀规范化及 3 笔第三阶段前工作区功能提交之后）· 工具链：`go1.27.5 windows/amd64` + `MyGo v0.7.0` + `NSIS v3.13`
+审计日期：2026-12-21 · 起始基线：`main @ 06888e0`（继第二阶段 `9e0b4ce`、提交前缀规范化及 3 笔第三阶段前工作区功能提交之后）· 最终复核批次：`phase3-final-20261221-01`（`main @ 3bc639706f11e9e376397932a2f894a4b976d82a` + `-AllowWorkingTreeSnapshot`，`Go 1.27.3` + `MyGo 0.7.0` + `NSIS v3.13`）
 
-本文记录第三阶段（P3-01 ～ P3-13）私人云服务端、Web 管理端、Windows 管理器、桌面同步客户端及跨平台部署全面体检中发现的全部问题、严重等级、根因分析、修复方案与复测结果。
+配套文档：[第三阶段验收报告](phase-3-report.md) · [最终交付复核报告](phase-3-final-review.md) · [服务端性能实测](phase-3-performance.md)
+
+本文记录第三阶段（P3-01 ～ P3-13）私人云服务端、Web 管理端、Windows 管理器、桌面同步客户端及跨平台部署全面体检中发现的全部问题、严重等级、根因分析、修复方案与复测结果，并在第 3 节补充记录最终交付批次（`phase3-final-20261221-01`）独立审计 V1 / V2 的复核与闭环台账。
 
 ---
 
@@ -15,7 +17,7 @@
 | **P2（中）** | **15** | **15** | 0 | 备份失败日志、`profiles`/`accounts` 状态指纹、Linux/macOS 系统指标、登录/注册信号量公平性、Web 管理端批量查询/分页/元数据/根路径重定向/360px 边距/平台无关恢复文案、`-log-stdout`、`-stop` 等待清理、`resetDisconnected`、取消恢复保留预览、`restore_conflict` 自动同步、永久错误哨兵、外观备份移入 `backups/`、三段式错误文案、排序停滞保护 |
 | **P3（低）** | **6** | **6** | 0 | 二维码无障碍标签、反代模板加固、`compactNav` 状态角标、`faint` 对比度与焦点环、`service_windows.go` 启动前校验与超时清理、`windows-candidate.ps1` 临时目录清理 |
 | **回归拦截（既有工作区）** | **2** | **2** | 0 | 8 分片回归首轮捕获 2 处第三阶段前工作区提交引入的回归（`TestImportFromSettingsSearch` 与 `TestSourcePackSubscription`），已同步修复并复测归零 |
-| **合计（代码缺陷）** | **33** | **33** | **0** | 全部已确认代码缺陷均已完成针对性修复与自动化回归验证 |
+| **合计（P3-01 ～ P3-13 代码缺陷）** | **33** | **33** | **0** | 全部已确认代码缺陷均已完成针对性修复与自动化回归验证；最终交付批次独立复核（V1 / V2）新增 6 项交付与部署缺陷见第 3 节 |
 
 ---
 
@@ -88,3 +90,23 @@
 |---|---|---|---|
 | **P3-R01** | `internal/app/source_import_search_test.go` | `TestImportFromSettingsSearch` 断言仍检索旧文案（文案已在 `7266f71` 统一为「脚本」）导致设置搜索测试失败 | 同步测试查询断言至规范化后的「脚本」文案；复测 8 分片全绿（`full-app-8shard-recheck.log`） |
 | **P3-R02** | `internal/app/ui_settings.go` | `06888e0` 将设置项说明改为整行悬浮提示后，标签 tooltip 绑定异常导致 `TestSourcePackSubscription` 失败 | 修复 `ui_settings.go` 中标签悬浮提示绑定；复测 `TestSourcePackSubscription` 及 8 分片 936 通过、0 失败 |
+
+---
+
+## 3. 最终交付批次独立复核补充台账（V1 / V2，2026-12-21）
+
+针对最终交付候选批次 **`build/release/phase3-final-20261221-01/`**（基于 `main @ 3bc639706f11e9e376397932a2f894a4b976d82a` + 干净隔离工作区快照 `-AllowWorkingTreeSnapshot`），开展了两组独立审计：
+
+- **独立审计 V1**（载荷完整性、62 项 SHA-256、`Windows/` 26 项契约、7z 解包 16/16 + 4 插件、日志证据与公私仓边界）：**PASS（0 缺陷）**。
+- **独立审计 V2**（Linux `tar.gz` 归档、Docker / Compose、NAS 文档、反代模板与交付说明文档）：检出 **3 项 P1 + 3 项 P2**，处置闭环如下：
+
+| 编号 | 等级 | 位置 | 问题现象 | 修复与闭环结果 |
+|---|---|---|---|---|
+| **P3-V2-101** | **P1** | `scripts/server/docker/docker-compose.build.yml` | 缺少 `--project-directory .` 参数，易在非仓库根目录调用时产生构建上下文偏差 | **已修复** 并复核验证 |
+| **P3-V2-102** | **P1** | `docs/deployment/nas.md` | 命令行 `-invite` 示例缺少 `CLOUDYD_BASE` 说明与前台驻留说明 | **已修复** 补齐 `CLOUDYD_BASE` 与前台驻留行为提示 |
+| **P3-V2-103** | **P1** | 交付包 `README.md` / `KNOWN-ISSUES.md` | PowerShell 反引号转义导致交付包文档生成损坏字节 | **已修复** 修正脚本转义并重新生成干净文件 |
+| **P3-V2-201** | **P2** | 部署文档 `/run/secrets/*` 示例 | secrets 文件权限示例混用 `600` 与 `0400` | **已修复** 统一权限示例 |
+| **P3-V2-202** | **P2** | `scripts/server/linux/manage-server.sh` | `df` 管道缺少 `\|\| true` 保护，受限环境下可能意外中断脚本 | **已修复** 补齐 `\|\| true` 并重打 Linux `amd64`/`arm64` 归档包 |
+| **P3-V2-203** | **P2** | 交付包扁平 `Documentation/` 副本 | 扁平化复制进交付包的文档副本存在相对外链失效提示 | **已记录说明**（仅影响交付包扁平副本的外链提示，不影响仓库内 `docs/` 链接有效性） |
+
+> V2 全部修复项完成后，已重新打包 Linux 归档并刷新最终交付批次 **62/62 SHA-256** 校验全部通过；详见 [phase-3-final-review.md](phase-3-final-review.md)。
