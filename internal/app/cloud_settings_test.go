@@ -156,8 +156,8 @@ func TestCloudDistinctionAndServerSection(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	settle(tt)
 
-	if !tt.HasText("同步我的收藏、歌单与个人配置") || !tt.HasText("接入已有音乐服务器…") {
-		t.Fatalf("missing private cloud vs music server distinction: %v", tt.Texts())
+	if tt.HasText("接入已有音乐服务器…") {
+		t.Fatalf("private cloud connection group should stay focused without music server jump button: %v", tt.Texts())
 	}
 	if runtime.GOOS == "windows" {
 		if !tt.HasText("自建与部署服务端") || tt.HasText("打开 Cloudy Server") {
@@ -171,12 +171,5 @@ func TestCloudDistinctionAndServerSection(t *testing.T) {
 		}
 		a.settingsView.query = ""
 		settle(tt)
-	}
-	if err := tt.Click("接入已有音乐服务器…"); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if a.settingsView.tab != settingsAccount {
-		t.Fatalf("clicking 接入已有音乐服务器… navigated to tab %d, want %d", a.settingsView.tab, settingsAccount)
 	}
 }
