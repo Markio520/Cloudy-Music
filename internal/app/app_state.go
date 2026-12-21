@@ -38,6 +38,13 @@ type downloadState struct {
 	// queues them, made once for tracksRev, not each frame.
 	rev, tracksRev int
 	tracks         []model.Track
+	// Cached summary stats of items, keyed by rev (and length fallback for
+	// tests that assign items directly), so render frames never run os.Stat.
+	statsRev, statsLen int
+	totalBytes         int64
+	totalDur           time.Duration
+	covers             []string
+	scanNotify         bool
 }
 
 // scanCount is how many of how many songs a scan has read, as it reads.

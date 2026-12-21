@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -681,8 +683,14 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					}
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					rate, bits := pl.SourceFormat()
+					badge, detail := playerBarStreamMeta(pl.Stream(), rate, bits)
+					titleTip := tr.Name
+					if detail != "" {
+						titleTip += " · " + detail
+					}
 					line, title := a.marqueeLine(c.Key(tr.ID), "bar-title", tr.Name, 13.5, 600, 0)
-					line.Label("播放栏歌名").Tooltip(tr.Name).
+					line.Label("播放栏歌名").Tooltip(titleTip).
 						Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: 10}, Exit: &ui.Motion{Y: -10}})
 					a.barSpot.title = title.LayoutBounds()
 					if a.npTitleFlying() {
@@ -697,13 +705,41 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					case pl.Err() != "":
 						sub, color = pl.Err(), p.accent
 					}
-					if info := pl.Stream(); sub == "" && info != nil && info.SourceName != "" {
-						text := info.SourceName + " · " + info.SourceQuality + " · " + tr.ArtistNames()
-						ui.Text(c, text).FontSize(12).TextColor(muted).SingleLine().Tooltip(text)
-					} else if sub == "" {
-						a.artistLinks(c, tr, muted, p.text).FontSize(12).SingleLine().Label("播放栏歌手").Tooltip(tr.ArtistNames())
-					} else {
+					if sub != "" {
 						ui.Text(c, sub).FontSize(12).TextColor(color).SingleLine().Tooltip(sub)
+						return
+					}
+					artistTip := tr.ArtistNames()
+					if detail != "" {
+						if artistTip != "" {
+							artistTip += " · " + detail
+						} else {
+							artistTip = detail
+						}
+					}
+					leftW := songMin
+					if centered {
+						leftW = (available - middle - 2*gap) / 2
+					}
+					creditW := leftW - (48 + 12 + 32 + 4)
+					if badge != "" && creditW >= 164 {
+						badgeBg, badgeBorder, badgeFg := p.accent.Alpha(0.12), p.accent.Alpha(0.32), p.accent
+						if liquid {
+							badgeBg, badgeBorder, badgeFg = p.text.Alpha(0.12), p.text.Alpha(0.24), p.text.Alpha(0.88)
+						}
+						badgeTip := detail
+						if badgeTip == "" {
+							badgeTip = badge
+						}
+						ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+							a.artistLinks(c, tr, muted, p.text).FontSize(12).SingleLine().Label("播放栏歌手").Tooltip(artistTip).Shrink(1).MinWidth(0)
+							ui.Box(c.Key("bar-quality")).Height(15).Padding(0, 5).Radius(4).Shrink(0).Center().
+								Background(badgeBg).Border(0.5, badgeBorder).Label("音质：" + badge).Tooltip(badgeTip).Children(func() {
+								ui.Text(c, badge).FontSize(10.5).FontWeight(600).TextColor(badgeFg).SingleLine()
+							})
+						})
+					} else {
+						a.artistLinks(c, tr, muted, p.text).FontSize(12).SingleLine().Label("播放栏歌手").Tooltip(artistTip)
 					}
 				})
 			})
@@ -771,4 +807,39 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			}
 		})
 	})
+}
+
+// playerBarStreamMeta extracts a compact quality tag (e.g. "无损" / "Hi-Res")
+// and a cleanly joined tooltip detail string (without empty double separators)
+// from the active stream metadata.
+func playerBarStreamMeta(st *model.Stream, rate, bits int) (badge, detail string) {
+	if st == nil {
+		return "", ""
+	}
+	tier, _ := qualityTier(st, rate, bits)
+	badge = tier
+	src := strings.TrimSpace(st.SourceName)
+	qual := strings.TrimSpace(st.SourceQuality)
+	if badge == "" && qual != "" {
+		low := strings.ToLower(qual)
+		switch {
+		case strings.Contains(low, "hi-res") || strings.Contains(low, "hires"):
+			badge = "Hi-Res"
+		case strings.Contains(qual, "无损") || strings.Contains(low, "flac") || strings.Contains(low, "wav"):
+			badge = "无损"
+		case len([]rune(qual)) <= 6:
+			badge = qual
+		}
+	}
+	var parts []string
+	if src != "" {
+		parts = append(parts, src)
+	}
+	if qual != "" {
+		parts = append(parts, qual)
+	} else if tier != "" {
+		parts = append(parts, tier)
+	}
+	detail = strings.Join(parts, " · ")
+	return badge, detail
 }

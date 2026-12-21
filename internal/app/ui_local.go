@@ -9,6 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const localFormatNotice = "支持 FLAC、WAV 无损音频（自动扫描子文件夹）"
+
 // localPage lists the listener's own music, in the folders they chose, as
 // a playlist is listed: searched, sorted, and by album or artist under
 // titles of their own.
@@ -16,7 +18,7 @@ func (a *app) localPage(c *ui.Context) {
 	a.loadLibrary(false)
 	if len(a.settings.LocalFolders) == 0 {
 		a.localEmpty(c, "还没有添加本地音乐文件夹",
-			"添加存放音乐的文件夹后，Cloudy 会读取其中支持的音频（包括子文件夹），按歌手、专辑整理，文件夹有变化时自动更新。")
+			localFormatNotice+"。添加文件夹后，Cloudy 会按歌手、专辑整理，文件夹有变化时自动更新。")
 		return
 	}
 	tracks := a.lib.tracks
@@ -25,14 +27,26 @@ func (a *app) localPage(c *ui.Context) {
 		return
 	}
 	if len(tracks) == 0 {
-		msg := "这些文件夹里没有找到支持的音频文件。"
-		if a.lib.err != "" {
-			msg = a.lib.err
-		}
-		a.localEmpty(c, "没有找到音乐", msg)
+		a.localEmpty(c, "没有找到音乐", a.localEmptyMessage())
 		return
 	}
 	a.toolRows(c, tracks, true, a.localHeader)
+}
+
+// localEmptyMessage explains why no playable tracks were found in configured
+// folders without exposing raw filesystem paths.
+func (a *app) localEmptyMessage() string {
+	diag := a.lib.stats.summary(len(a.lib.offline) > 0)
+	switch {
+	case a.lib.err != "" && diag != "" && a.lib.stats.skippedFormat+a.lib.stats.skippedCorrupt > 0:
+		return a.lib.err + " " + diag + "。"
+	case a.lib.err != "":
+		return a.lib.err
+	case diag != "":
+		return diag + "。" + localFormatNotice + "。"
+	default:
+		return "所选文件夹为空，未找到音频文件。" + localFormatNotice + "。"
+	}
 }
 
 // libraryScanText says how far the reading of the folders has come.
@@ -65,6 +79,7 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 			if len(a.settings.LocalFolders) > 0 {
 				a.localFoldersButton(c, true)
 				if pillButton(c.Key("rescan"), iconReload, "重新扫描", p.hover.Over(p.bg), p.text).Clicked() {
+					a.lib.manualScan = true
 					a.scanLibraryLater()
 				}
 			}
@@ -84,9 +99,13 @@ func (a *app) localHeader(c *ui.Context) {
 	for _, it := range a.lib.items {
 		size += it.Size
 	}
-	meta := fmt.Sprintf("%d 首 · %s · %s · %d 个文件夹", len(tracks), longTime(total), sizeText(size), len(a.settings.LocalFolders))
+	meta := fmt.Sprintf("%d 首 · %s · %s · %d 个文件夹 · FLAC / WAV", len(tracks), longTime(total), sizeText(size), len(a.settings.LocalFolders))
 	if scanning, _, _ := a.scanningLibrary(); scanning {
 		meta += " · " + a.libraryScanText(c)
+	}
+	warn := a.lib.err
+	if warn == "" {
+		warn = a.lib.stats.summary(len(a.lib.offline) > 0)
 	}
 	covers := listCovers(tracks)
 	cover := ""
@@ -94,15 +113,18 @@ func (a *app) localHeader(c *ui.Context) {
 		cover = covers[0]
 	}
 	a.listHeader(c, listHead{
-		kind: "本地", title: "本地音乐", meta: meta, warn: a.lib.err,
+		kind: "本地", title: "本地音乐", meta: meta, warn: warn,
 		cover: cover, covers: covers, tracks: tracks,
 		buttons: func(c *ui.Context, words bool) { a.localFoldersButton(c, words) },
 		more: func() [][]menuAction {
 			return [][]menuAction{{
 				{label: "添加文件夹…", icon: iconPlus, do: a.pickLibraryFolder},
 				{label: "重新扫描", icon: iconReload, do: func() {
+					a.lib.manualScan = true
 					a.scanLibraryLater()
-					a.toast = "正在重新读取本地音乐"
+					if scanning, _, _ := a.scanningLibrary(); scanning {
+						a.say("local-scan", "正在重新读取本地音乐…")
+					}
 				}},
 			}}
 		},
@@ -112,7 +134,8 @@ func (a *app) localHeader(c *ui.Context) {
 // localFoldersButton lists the library's folders, each to open or take out.
 // words leaves it its words, as the buttons beside it.
 func (a *app) localFoldersButton(c *ui.Context, words bool) {
-	b := a.wordPill(c.Key("folders"), iconFolder, fmt.Sprintf("文件夹 %d", len(a.settings.LocalFolders)), words)
+	b := a.wordPill(c.Key("folders"), iconFolder, fmt.Sprintf("文件夹 %d", len(a.settings.LocalFolders)), words).
+		Tooltip("管理本地音乐文件夹 · " + localFormatNotice)
 	if !b.Clicked() {
 		return
 	}

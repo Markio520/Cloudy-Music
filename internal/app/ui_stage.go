@@ -113,7 +113,7 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 					stageSkeleton(c, npShimmer(c), f, w)
 					return
 				}
-				ui.Text(c, "纯音乐，请欣赏").FontSize(28).FontWeight(800).TextColor(white.Alpha(0.4))
+				a.emptyLyricsState(c, tr, 28)
 			})
 		})
 		return
@@ -200,7 +200,7 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 				}
 				// 尺素 keeps what is not sung yet unseen.
 				if cur+1 < len(lines) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
-					ui.Text(c.Key("next"), lines[cur+1].Text).FontSize(14).TextColor(white.Alpha(0.32)).TextAlign(ui.Center).SingleLine()
+					ui.Text(c.Key("next"), lines[cur+1].Text).FontSize(14).TextColor(white.Alpha(0.48)).TextAlign(ui.Center).SingleLine()
 				}
 			})
 		})

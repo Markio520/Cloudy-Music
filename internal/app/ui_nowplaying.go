@@ -714,12 +714,16 @@ func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.C
 		// Calm, what plays and the controls fade, the progress stays.
 		npFade(ui.Row(c.Key("stage-controls")), npCalmFade(calm)).Gap(14).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
-				if bmp := bitmap(art); bmp != nil {
-					cov := ui.Box(c.Key(tr.ID)).Size(44, 44).Label("律动封面")
-					a.coverContext(cov, tr)
-					in := artIn(cov, bmp)
-					cov.Children(func() { artImage(c, bmp, 8, in) })
-				}
+				cov := ui.Box(c.Key(tr.ID)).Size(44, 44).Radius(8).Label("律动封面")
+				a.coverContext(cov, tr)
+				bmp := bitmap(art)
+				in := artIn(cov, bmp)
+				cov.Children(func() {
+					if in < 1 {
+						a.drawDefaultCover(c, tr, 44, 8, 1-in)
+					}
+					artImage(c, bmp, 8, in)
+				})
 				ui.Column(c).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, tr.Name).FontSize(14).FontWeight(700).SingleLine()
 					a.artistLinks(c, tr, white.Alpha(0.55), white).FontSize(12).SingleLine()
@@ -770,7 +774,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet
 				lyricsSkeleton(c, npShimmer(c))
 				return
 			}
-			ui.Text(c, "纯音乐，请欣赏").FontSize(24).FontWeight(700).TextColor(white.Alpha(0.4))
+			a.emptyLyricsState(c, tr, 24)
 		})
 		// Nothing to size or time: the settings are at the top right.
 		return lyricToolsNone
@@ -963,19 +967,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				// for the one to come.
 				on := i == cur && !dotsOn
 				hovered := line.Hovered()
-				alpha := float32(0.28)
-				if on {
-					alpha = 1
-				} else if hovered {
-					alpha = 0.55
-				}
-				blur := float32(0)
-				if st.blur && cur >= 0 && !on && !hovered && !line.FocusVisible() {
-					distance := abs32(float32(i - cur))
-					alpha *= 1 - 0.5*clamp01((distance-1)/4)
-					k := 2 * st.blurLevel
-					blur = min(4*k, 0.9*distance*k)
-				}
+				alpha, blur := lyricLineDepth(i, cur, on, hovered, line.FocusVisible(), st.blur, st.blurLevel)
 				if hovered {
 					line.Background(white.Alpha(0.06))
 				}
@@ -1280,6 +1272,106 @@ func (a *app) queuePane(c *ui.Context) {
 		text: white, head: white.Alpha(0.5), artist: white.Alpha(0.55), time: white.Alpha(0.4),
 		on: white.Alpha(0.12), hover: white.Alpha(0.08), pill: white.Alpha(0.1), dark: a.nowPlaying,
 	}, 58, 42)
+}
+
+// lyricLineDepth returns the text opacity and depth-of-field blur radius for
+// lyric line i relative to the active line cur. The immediately upcoming line
+// stays crisp and clearly legible for reading ahead, while distant upcoming and
+// past lines progressively recede with soft blur.
+func lyricLineDepth(i, cur int, on, hovered, focused, blurEnabled bool, blurLevel float32) (alpha, blur float32) {
+	if on {
+		return 1, 0
+	}
+	if hovered || focused {
+		return 0.62, 0
+	}
+	// Keep the immediately upcoming line (or the opening line before singing
+	// starts) sharp and easy to read ahead.
+	nextUp := (cur >= 0 && i == cur+1) || (cur < 0 && i == 0)
+	if nextUp {
+		return 0.52, 0
+	}
+	if cur < 0 {
+		return 0.34, 0
+	}
+	k := 2 * blurLevel
+	if i < cur {
+		distance := float32(cur - i)
+		alpha = 0.30
+		if blurEnabled {
+			alpha *= 1 - 0.5*clamp01((distance-1)/4)
+			blur = min(4*k, 0.9*distance*k)
+		}
+		return alpha, blur
+	}
+	// Distant upcoming lines (distance >= 2): start soft blur smoothly from
+	// the line after nextUp.
+	distance := float32(i - cur)
+	alpha = 0.34
+	if blurEnabled {
+		alpha *= 1 - 0.5*clamp01((distance-2)/4)
+		blur = min(4*k, 0.85*(distance-1)*k)
+	}
+	return alpha, blur
+}
+
+// emptyLyricsState renders a calm, clear empty state for pure-instrumental
+// tracks vs tracks with missing/unavailable lyrics, offering retry and local
+// lyric import when helpful.
+func (a *app) emptyLyricsState(c *ui.Context, tr *model.Track, titleSize float32) {
+	raw, _ := a.pl.Lyrics()
+	isPure := pureMusic(raw)
+	title := "暂无歌词"
+	hint := "当前曲目暂无可用歌词，可重新获取或导入本地歌词"
+	if isPure {
+		title = "纯音乐，请欣赏"
+		hint = "这首曲目不包含人声歌词"
+	} else if tr != nil && tr.LocalPath != "" {
+		hint = "未在音频标签或同目录找到歌词，可导入本地歌词文件"
+	}
+	ui.Column(c.Key("empty-lyrics")).AlignItems(ui.Center).Gap(10).Padding(0, 24).Children(func() {
+		ui.Text(c, title).FontSize(titleSize).FontWeight(700).TextColor(white.Alpha(0.55)).TextAlign(ui.Center)
+		ui.Text(c, hint).FontSize(13).TextColor(white.Alpha(0.36)).TextAlign(ui.Center).MaxWidth(420)
+		if !isPure && tr != nil {
+			canReload := tr.LocalPath == ""
+			canImport := ownLyricsKey(*tr) != "" && a.ownLyricsDir() != ""
+			if canReload || canImport {
+				ui.Row(c).Gap(8).Margin(6, 0, 0, 0).Wrap().Justify(ui.Center).Children(func() {
+					if canReload {
+						btn := a.npSubtleAction(c.Key("retry-lyrics"), iconReload, "重新获取")
+						if btn.Clicked() {
+							id := tr.ID
+							a.pl.ReloadLyrics(func(o model.Track) bool { return o.ID == id })
+							a.say("lyrics", "正在重新获取歌词…")
+						}
+					}
+					if canImport {
+						btn := a.npSubtleAction(c.Key("import-lyrics"), iconLyrics, "导入歌词…")
+						if btn.Clicked() {
+							a.pickOwnLyrics(*tr)
+						}
+					}
+				})
+			}
+		}
+	})
+}
+
+// npSubtleAction is a quiet translucent capsule on Now Playing's dark backdrop.
+func (a *app) npSubtleAction(c *ui.Context, icon *ui.SVG, label string) ui.Element {
+	b := actionBase(c).Height(32).PaddingX(14).Gap(6).Radius(999).AlignItems(ui.Center).TextColor(white.Alpha(0.78)).Label(label)
+	bg := white.Alpha(0.08)
+	if b.Hovered() {
+		bg = white.Alpha(0.16)
+	}
+	b.Background(b.AnimateColor("bg", bg, motionHover))
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(13, 13)
+		}
+		ui.Text(c, label).FontSize(12.5).FontWeight(600).SingleLine()
+	})
+	return b
 }
 
 // npLineRest is how large Now Playing's lines are drawn beside the line

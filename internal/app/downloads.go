@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -175,11 +176,74 @@ func (a *app) loadDownloads(scan bool) {
 		a.scanDownloadsLater(dir, items)
 		return
 	}
-	items = existingDownloads(items)
+	if a.win == nil {
+		// Deterministic synchronous pruning in headless tests.
+		items = existingDownloads(items)
+		sortDownloads(items)
+		a.dl.items = items
+		a.noteDownloads()
+		a.dl.loaded = true
+		return
+	}
+	// Live UI: publish indexed items immediately without blocking the window
+	// thread on N synchronous os.Stat syscalls, then prune missing files in
+	// the background.
 	sortDownloads(items)
 	a.dl.items = items
 	a.noteDownloads()
 	a.dl.loaded = true
+	a.pruneDownloadsLater(slices.Clone(items))
+}
+
+// pruneDownloadsLater checks indexed download files off the window thread and
+// drops entries whose files were removed externally.
+func (a *app) pruneDownloadsLater(snapshot []download.Item) {
+	if len(snapshot) == 0 {
+		return
+	}
+	gen := a.dl.scanGen
+	go func() {
+		var missing map[string]bool
+		for _, it := range snapshot {
+			if _, err := os.Stat(it.Path); err != nil {
+				if missing == nil {
+					missing = make(map[string]bool)
+				}
+				missing[downloadPathKey(it.Path)] = true
+			}
+		}
+		if len(missing) == 0 {
+			return
+		}
+		a.post(func() {
+			if gen != a.dl.scanGen {
+				return
+			}
+			kept := make([]download.Item, 0, len(a.dl.items))
+			for _, it := range a.dl.items {
+				if !missing[downloadPathKey(it.Path)] {
+					kept = append(kept, it)
+				}
+			}
+			if len(kept) == len(a.dl.items) {
+				return
+			}
+			a.dl.items = kept
+			a.noteDownloads()
+			_ = a.saveDownloads()
+			a.redraw()
+		})
+	}()
+}
+
+// rescanDownloads triggers a download folder scan and reports completion only
+// after the scan actually finishes.
+func (a *app) rescanDownloads() {
+	a.dl.scanNotify = true
+	a.loadDownloads(true)
+	if scanning, _, _ := a.scanningDownloads(); scanning {
+		a.say("downloads", "正在重新扫描下载文件夹…")
+	}
 }
 
 // scanDownloadsLater reads the folder away from the window, which shows
@@ -188,7 +252,10 @@ func (a *app) loadDownloads(scan bool) {
 func (a *app) scanDownloadsLater(dir string, indexed []download.Item) {
 	a.dl.scanGen++
 	gen := a.dl.scanGen
-	known := existingDownloads(slices.Clone(indexed))
+	known := slices.Clone(indexed)
+	if a.win == nil {
+		known = existingDownloads(known)
+	}
 	sortDownloads(known)
 	a.dl.items, a.dl.loaded = known, true
 	a.noteDownloads()
@@ -206,6 +273,8 @@ func (a *app) scanDownloadsLater(dir string, indexed []download.Item) {
 			return // another folder, or another scan, since
 		}
 		a.dl.scanning = 0
+		notify := a.dl.scanNotify
+		a.dl.scanNotify = false
 		if err != nil {
 			a.dl.err = "无法读取下载文件夹"
 		}
@@ -225,6 +294,14 @@ func (a *app) scanDownloadsLater(dir string, indexed []download.Item) {
 		if err := a.saveDownloads(); err != nil {
 			a.dl.err = "无法保存下载记录"
 		}
+		if notify {
+			if a.dl.err != "" {
+				a.say("downloads", a.dl.err)
+			} else {
+				a.say("downloads", fmt.Sprintf("已重新扫描下载文件夹，共 %d 首", len(items)))
+			}
+		}
+		a.redraw()
 	}
 	a.dl.scanning = gen
 	if a.win == nil {
@@ -445,19 +522,53 @@ func (a *app) downloadTracks() []model.Track {
 	return tracks
 }
 
-// downloadBytes is how much the downloaded songs take.
-func (a *app) downloadBytes() int64 {
-	var total int64
-	for _, it := range a.dl.items {
+// ensureDownloadStats recomputes cached summary stats purely from in-memory
+// items whenever rev or item count changed. Never calls os.Stat on render frames.
+func (a *app) ensureDownloadStats() {
+	if a.dl.statsRev == a.dl.rev && a.dl.statsLen == len(a.dl.items) && (a.dl.statsRev > 0 || len(a.dl.items) == 0) {
+		return
+	}
+	a.computeDownloadStats()
+}
+
+// computeDownloadStats caches total bytes, total duration and up to 3 unique
+// cover URLs from a.dl.items without touching disk.
+func (a *app) computeDownloadStats() {
+	var totalBytes int64
+	var totalDur time.Duration
+	covers := make([]string, 0, 3)
+	seen := make(map[string]bool, 3)
+	for i := range a.dl.items {
+		it := &a.dl.items[i]
 		if it.Size > 0 {
-			total += it.Size
-			continue
+			totalBytes += it.Size
 		}
-		if info, err := os.Stat(it.Path); err == nil {
-			total += info.Size()
+		totalDur += it.Track.Length()
+		if len(covers) < 3 {
+			if url := it.Track.Album.PicURL; url != "" && !seen[url] {
+				seen[url] = true
+				covers = append(covers, url)
+			}
 		}
 	}
-	return total
+	a.dl.totalBytes = totalBytes
+	a.dl.totalDur = totalDur
+	a.dl.covers = covers
+	a.dl.statsRev = a.dl.rev
+	a.dl.statsLen = len(a.dl.items)
+}
+
+// downloadBytes is how much the downloaded songs take, served from cache with
+// zero per-frame disk syscalls.
+func (a *app) downloadBytes() int64 {
+	a.ensureDownloadStats()
+	return a.dl.totalBytes
+}
+
+// downloadDuration is the cached total duration of downloaded songs.
+func (a *app) downloadDuration() time.Duration {
+	a.ensureDownloadStats()
+	return a.dl.totalDur
 }
 
 // noteDownloads tells the player where the downloaded songs are, after
@@ -473,6 +584,7 @@ func (a *app) noteDownloads() {
 		}
 	}
 	a.dl.files.Store(files)
+	a.computeDownloadStats()
 	a.noteLocalFiles()
 }
 

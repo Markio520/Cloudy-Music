@@ -118,10 +118,10 @@ func (a *app) flights(c *ui.Context, tr *model.Track, k float32) {
 	if tx, ty := to.tilt.X*k, to.tilt.Y*k; math.Abs(float64(tx))+math.Abs(float64(ty)) > 0.05 {
 		box.RotateX(tx).RotateY(ty).Perspective(900 * max(s, 0.1))
 	}
-	if bmp == nil {
-		box.Background(white.Alpha(0.08))
-	}
 	box.Children(func() {
+		if bmp == nil {
+			a.drawDefaultCover(c, tr, min(cover.W, cover.H), radius, 1)
+		}
 		artImage(c, bmp, radius, 1)
 		if glare := to.shine * k; glare > 0.01 && to.cover.W > 0 && to.cover.H > 0 {
 			drawCoverGlare(c, to.glare.X*cover.W/to.cover.W, to.glare.Y*cover.H/to.cover.H, radius, glare)

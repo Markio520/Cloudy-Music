@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
@@ -16,6 +18,39 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/local"
 )
 
+// localScanStats records what a library scan found and why files or folders
+// were skipped, so the UI can explain empty or partial results clearly.
+type localScanStats struct {
+	totalFound       int
+	skippedFormat    int
+	skippedCorrupt   int
+	offlineFolders   int
+	permissionErrors int
+	lastError        string
+}
+
+// summary returns a concise, path-free diagnostic summary of scan issues.
+func (s localScanStats) summary(hasOfflineItems bool) string {
+	var parts []string
+	if s.offlineFolders > 0 {
+		if hasOfflineItems {
+			parts = append(parts, fmt.Sprintf("%d 个文件夹当前离线（已保留记录）", s.offlineFolders))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d 个文件夹当前离线", s.offlineFolders))
+		}
+	}
+	if s.permissionErrors > 0 {
+		parts = append(parts, "无权访问部分文件夹")
+	}
+	if s.skippedFormat > 0 {
+		parts = append(parts, fmt.Sprintf("已跳过 %d 个非 FLAC/WAV 文件（如 MP3/M4A）", s.skippedFormat))
+	}
+	if s.skippedCorrupt > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个文件无法读取或已损坏", s.skippedCorrupt))
+	}
+	return strings.Join(parts, "；")
+}
+
 // localLibrary is the listener's own music, in the folders they chose
 // (settings.LocalFolders): read once, kept in an index of its own, and read
 // again as the folders change.
@@ -26,6 +61,8 @@ type localLibrary struct {
 	tracks      []model.Track // items as the player queues them
 	loaded      bool
 	err         string
+	stats       localScanStats
+	manualScan  bool
 	// The folders being read: scanning is the scan's number while it runs,
 	// scanGen the last begun; scanned says how far it has read.
 	scanning, scanGen int
@@ -108,6 +145,7 @@ func (a *app) scanLibraryLater() {
 	store := a.libraryStore()
 	loadIndex := !a.lib.indexLoaded
 	var offline []download.Item
+	var stats localScanStats
 	var loadErr error
 	var watchers []func()
 	watch := a.win != nil
@@ -127,7 +165,7 @@ func (a *app) scanLibraryLater() {
 				}
 			}
 		}
-		return scanLibraryWithOffline(dirs, indexed, art, &offline, func(n, all int) {
+		return scanLibraryWithStats(dirs, indexed, art, &offline, &stats, func(n, all int) {
 			count.all.Store(int64(all))
 			count.done.Store(int64(n))
 		})
@@ -140,11 +178,20 @@ func (a *app) scanLibraryLater() {
 		a.lib.scanning = 0
 		stopLibraryWatchers(a.lib.unwatch)
 		a.lib.unwatch = watchers
+		a.lib.stats = stats
 		a.lib.err = ""
 		if err != nil {
-			a.lib.err = "部分文件暂时无法读取，请检查连接或权限后重新扫描。"
-			if len(offline) > 0 {
+			switch {
+			case stats.permissionErrors > 0 && stats.offlineFolders == 0:
+				a.lib.err = "无权访问部分文件夹，请检查权限后重新扫描。"
+			case stats.offlineFolders > 0 && len(offline) > 0:
+				a.lib.err = fmt.Sprintf("%d 个文件夹当前离线，已保留记录。请检查连接后重新扫描。", stats.offlineFolders)
+			case stats.offlineFolders > 0:
+				a.lib.err = fmt.Sprintf("%d 个文件夹当前离线，请检查连接后重新扫描。", stats.offlineFolders)
+			case len(offline) > 0:
 				a.lib.err = "部分文件暂时无法读取，已保留记录。请检查连接或权限后重新扫描。"
+			default:
+				a.lib.err = "部分文件暂时无法读取，请检查连接或权限后重新扫描。"
 			}
 		}
 		a.lib.offline = offline
@@ -156,6 +203,14 @@ func (a *app) scanLibraryLater() {
 			a.lib.err = "音乐索引和部分文件暂时无法读取，请检查连接或权限后重新扫描。"
 		} else {
 			a.saveLibraryIndex()
+		}
+		if a.lib.manualScan {
+			a.lib.manualScan = false
+			if note := stats.summary(len(offline) > 0); note != "" {
+				a.say("local-scan", fmt.Sprintf("扫描完成：共 %d 首（%s）", len(items), note))
+			} else {
+				a.say("local-scan", fmt.Sprintf("本地音乐扫描完成，共 %d 首", len(items)))
+			}
 		}
 		a.redraw()
 	}
@@ -234,6 +289,10 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 }
 
 func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, progress func(int, int)) ([]download.Item, error) {
+	return scanLibraryWithStats(dirs, indexed, artDir, offline, nil, progress)
+}
+
+func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, stats *localScanStats, progress func(int, int)) ([]download.Item, error) {
 	type candidate struct{ path, key string }
 	var paths []candidate
 	var failed error
@@ -243,16 +302,39 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 			failed = err
 		}
 		unavailable[downloadPathKey(path)] = true
+		if stats != nil && stats.lastError == "" && err != nil {
+			stats.lastError = err.Error()
+		}
+	}
+	walkFailure := func(path string, err error) {
+		noteFailure(path, err)
+		if stats != nil && errors.Is(err, os.ErrPermission) {
+			stats.permissionErrors++
+		}
 	}
 	seen := map[string]bool{}
+	seenSkipped := map[string]bool{}
 	for _, dir := range dirs {
-		found, err := local.PathsWithErrors(dir, noteFailure)
+		found, err := local.PathsWithErrors(dir, walkFailure)
 		if err != nil {
 			noteFailure(dir, err)
+			if stats != nil {
+				if errors.Is(err, os.ErrPermission) {
+					stats.permissionErrors++
+				} else {
+					stats.offlineFolders++
+				}
+			}
 			continue
 		}
 		for _, p := range found {
 			if independent && !losslessPath(p) {
+				if key := downloadPathKey(p); !seenSkipped[key] {
+					seenSkipped[key] = true
+					if stats != nil {
+						stats.skippedFormat++
+					}
+				}
 				continue
 			}
 			if key := downloadPathKey(p); !seen[key] {
@@ -278,6 +360,13 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 		info, err := os.Stat(path)
 		if err != nil {
 			noteFailure(path, err)
+			if stats != nil {
+				if errors.Is(err, os.ErrPermission) {
+					stats.permissionErrors++
+				} else {
+					stats.skippedCorrupt++
+				}
+			}
 			delete(seen, item.key)
 			continue
 		}
@@ -285,15 +374,35 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 			cached := *it
 			cached.Path = path
 			out = append(out, cached)
+			if stats != nil {
+				stats.totalFound++
+			}
 			continue
 		}
 		s, err := local.Read(path)
 		if err != nil {
 			noteFailure(path, err)
+			if stats != nil {
+				if errors.Is(err, os.ErrPermission) {
+					stats.permissionErrors++
+				} else {
+					stats.skippedCorrupt++
+				}
+			}
+			delete(seen, item.key)
+			continue
+		}
+		if s.Duration == 0 && losslessPath(path) && (info.Size() == 0 || !validLosslessHeader(path)) {
+			if stats != nil {
+				stats.skippedCorrupt++
+			}
 			delete(seen, item.key)
 			continue
 		}
 		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true, Keyed: true, Grouped: true})
+		if stats != nil {
+			stats.totalFound++
+		}
 	}
 	if progress != nil {
 		progress(len(paths), len(paths))
@@ -329,6 +438,48 @@ func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir strin
 		}
 	}
 	return out, failed
+}
+
+// validLosslessHeader checks whether a FLAC or WAV file begins with a valid
+// container signature. Called only when tag parsing yields zero duration so
+// healthy files incur no extra I/O.
+func validLosslessHeader(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var h [12]byte
+	n, err := f.Read(h[:])
+	if err != nil || n < 4 {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".flac":
+		if string(h[:4]) == "fLaC" {
+			return true
+		}
+		// FLAC files may carry a prepended ID3v2 header before "fLaC".
+		if n >= 10 && string(h[:3]) == "ID3" {
+			tagSize := int64(h[6]&0x7f)<<21 | int64(h[7]&0x7f)<<14 | int64(h[8]&0x7f)<<7 | int64(h[9]&0x7f)
+			off := int64(10) + tagSize
+			if h[3] == 4 && h[5]&0x10 != 0 {
+				off += 10
+			}
+			var magic [4]byte
+			if m, err := f.ReadAt(magic[:], off); err == nil && m == 4 && string(magic[:]) == "fLaC" {
+				return true
+			}
+		}
+		return false
+	case ".wav":
+		if n < 12 || string(h[8:12]) != "WAVE" {
+			return false
+		}
+		id := string(h[:4])
+		return id == "RIFF" || id == "RF64" || id == "BW64"
+	}
+	return true
 }
 
 // scanningLibrary reports whether the folders are being read, and how far.

@@ -2,8 +2,10 @@ package app
 
 import (
 	"math"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
@@ -250,10 +252,10 @@ func (a *app) npCover(c *ui.Context, tr *model.Track, art *artwork, size float32
 		// The bar's holds its place, for the flight to land on, until the
 		// larger one comes in over it.
 		small := bitmap(a.art.peek(coverfile.Sized(tr.Album.PicURL, 120)))
-		if in < 1 && small == nil {
-			box.Background(white.Alpha(0.08))
-		}
 		box.Children(func() {
+			if in < 1 && small == nil {
+				a.drawDefaultCover(c, tr, size, 14, 1-in)
+			}
 			if in < 1 {
 				artImage(c, small, 14, 1)
 			}
@@ -262,6 +264,104 @@ func (a *app) npCover(c *ui.Context, tr *model.Track, art *artwork, size float32
 				drawCoverGlare(c, gx, gy, 14, shine)
 			}
 		})
+	})
+}
+
+// npDefaultCoverGlyph returns the album or track's first visible alphanumeric
+// rune to mark the vinyl label of the fallback cover, or "" when none applies.
+func npDefaultCoverGlyph(tr *model.Track) string {
+	if tr == nil {
+		return ""
+	}
+	for _, s := range []string{tr.Album.Name, tr.Name} {
+		s = strings.TrimSpace(s)
+		if s == "" || s == "未知专辑" {
+			continue
+		}
+		for _, r := range s {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return strings.ToUpper(string(r))
+			}
+		}
+	}
+	return ""
+}
+
+// drawDefaultCover paints an artistic vinyl fallback cover derived from the
+// active accent / glow color so missing or failed artwork never appears as a
+// bare grey rectangle. Fades smoothly out via Opacity(opacity) as artwork lands.
+func (a *app) drawDefaultCover(c *ui.Context, tr *model.Track, size, radius, opacity float32) {
+	if opacity <= 0.01 {
+		return
+	}
+	base := a.pal.accent
+	if a.glowColor.A > 0 {
+		base = base.Mix(a.glowColor, 0.35)
+	}
+	darkBg := ui.RGB(22, 22, 26)
+	topLeft := darkBg.Mix(base, 0.34)
+	mid := darkBg.Mix(base, 0.16)
+	bottomRight := darkBg.Mix(base, 0.08)
+	labelFrom := base.Mix(white, 0.24).Alpha(0.90)
+	labelTo := base.Mix(darkBg, 0.38).Alpha(0.94)
+
+	el := ui.Box(c.Key("default-cover")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(radius).PassThrough().Center()
+	if opacity < 1 {
+		el.Opacity(opacity)
+	}
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.FillGradient(r, ui.LinearGradient{
+			Angle: 140,
+			Oklab: true,
+			Stops: []ui.GradientStop{
+				{Color: topLeft, At: 0},
+				{Color: mid, At: 0.55},
+				{Color: bottomRight, At: 1},
+			},
+		}, radius)
+		minDim := min(r.W, r.H)
+		if minDim <= 0 {
+			return
+		}
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		// Vinyl disc silhouette
+		discR := minDim * 0.39
+		disc := ui.Rect{X: cx - discR, Y: cy - discR, W: 2 * discR, H: 2 * discR}
+		p.Fill(disc, ui.RGBA(10, 10, 14, 0.72), discR)
+		p.Stroke(disc, white.Alpha(0.14), discR, max(1, minDim*0.005))
+		// Subtle concentric groove rings
+		if minDim >= 60 {
+			for _, frac := range []float32{0.84, 0.70, 0.56} {
+				gr := discR * frac
+				groove := ui.Rect{X: cx - gr, Y: cy - gr, W: 2 * gr, H: 2 * gr}
+				p.Stroke(groove, white.Alpha(0.075), gr, max(0.75, minDim*0.003))
+			}
+		} else {
+			gr := discR * 0.72
+			groove := ui.Rect{X: cx - gr, Y: cy - gr, W: 2 * gr, H: 2 * gr}
+			p.Stroke(groove, white.Alpha(0.09), gr, 0.75)
+		}
+		// Tinted center label
+		labelR := discR * 0.42
+		label := ui.Rect{X: cx - labelR, Y: cy - labelR, W: 2 * labelR, H: 2 * labelR}
+		p.FillGradient(label, ui.LinearGradient{
+			Angle: 135,
+			Oklab: true,
+			From:  labelFrom,
+			To:    labelTo,
+		}, labelR)
+		p.Stroke(label, white.Alpha(0.22), labelR, max(0.75, minDim*0.004))
+		// Crisp hairline edge around the sleeve
+		p.Stroke(r, white.Alpha(0.10), radius, 1)
+	})
+	el.Children(func() {
+		if glyph := npDefaultCoverGlyph(tr); size >= 72 && glyph != "" {
+			fs := max(14, min(36, size*0.13))
+			ui.Text(c, glyph).FontSize(fs).FontWeight(700).TextColor(white.Alpha(0.92)).SingleLine()
+			return
+		}
+		iconSize := max(12, min(28, size*0.16))
+		ui.Icon(c, iconNote).Size(iconSize, iconSize).TextColor(white.Alpha(0.88))
 	})
 }
 

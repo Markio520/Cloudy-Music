@@ -69,12 +69,12 @@ func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 }
 
 // downloadedSong reports whether tr is downloaded, its file in the
-// downloads.
+// downloads, using the lock-free O(1) index instead of per-frame os.Stat.
 func (a *app) downloadedSong(tr *model.Track) bool {
 	if tr.LocalPath != "" {
 		return a.inDownloads(tr.LocalPath)
 	}
-	return a.downloaded(tr.ID)
+	return a.downloadedFile(tr.ID) != ""
 }
 
 // rowAddTo opens, under b, the playlists to add tr to, as 添加到歌单 of its

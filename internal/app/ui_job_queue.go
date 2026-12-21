@@ -129,7 +129,7 @@ func (a *app) downloadQueueEntries() []queueEntry {
 		if name := a.pl.CustomSources.Load().Name(source); name != "" {
 			sub += " · " + name
 		}
-		e := queueEntry{key: offlineKey(tr), title: tr.Name, sub: sub, active: j.cancel != nil, done: j.done.Load(), size: j.size.Load(), failed: j.failed}
+		e := queueEntry{key: offlineKey(tr), title: tr.Name, sub: sub, cover: tr.Album.PicURL, active: j.cancel != nil, done: j.done.Load(), size: j.size.Load(), failed: j.failed}
 		if !e.active && e.failed == "" {
 			waiting++
 			e.pos = waiting

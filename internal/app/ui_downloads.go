@@ -51,40 +51,25 @@ func (a *app) downloadArtURL() string {
 	return ""
 }
 
-// downloadCovers are the covers the page can stack beside its title.
+// downloadCovers are the cached covers the page can stack beside its title.
 func (a *app) downloadCovers() []string {
-	urls := make([]string, 0, 3)
-	seen := map[string]bool{}
-	for _, it := range a.dl.items {
-		url := it.Track.Album.PicURL
-		if url != "" && !seen[url] {
-			seen[url] = true
-			urls = append(urls, url)
-			if len(urls) == 3 {
-				break
-			}
-		}
-	}
-	return urls
+	a.ensureDownloadStats()
+	return a.dl.covers
 }
 
 // downloadsHeader is the page as a playlist is (listHeader): its newest
 // cover, what it says, and what plays, shows or reads it.
 func (a *app) downloadsHeader(c *ui.Context) {
 	tracks := a.downloadTracks()
-	var total time.Duration
-	for i := range tracks {
-		total += tracks[i].Length()
-	}
-	meta := "保存在本机"
+	meta := "保存在本机 · 无损原文件"
 	if len(a.dl.items) > 0 {
-		meta = fmt.Sprintf("保存在本机 · %d 首 · %s · %s", len(a.dl.items), longTime(total), sizeText(a.downloadBytes()))
+		meta = fmt.Sprintf("保存在本机 · %d 首 · %s · %s", len(a.dl.items), longTime(a.downloadDuration()), sizeText(a.downloadBytes()))
 	}
 	if scanning, _, _ := a.scanningDownloads(); scanning {
 		meta += " · " + a.scanText(c)
 	}
 	h := listHead{
-		kind: "下载", title: "下载歌曲", meta: meta,
+		kind: "下载", title: "已下载", meta: meta,
 		cover: a.downloadArtURL(), covers: a.downloadCovers(), tracks: tracks,
 		buttons: func(c *ui.Context, words bool) {
 			count := a.downloadQueueCount() + len(a.dl.queue.failed)
@@ -100,10 +85,7 @@ func (a *app) downloadsHeader(c *ui.Context) {
 			return append(groups, []menuAction{
 				{label: "打开文件夹", icon: iconFolder, do: a.openDownloadFolder},
 				{label: "更换文件夹…", icon: iconFolderSwap, do: a.pickDownloadFolder},
-				{label: "重新扫描", icon: iconReload, do: func() {
-					a.loadDownloads(true)
-					a.toast = "已重新读取下载歌曲"
-				}},
+				{label: "重新扫描", icon: iconReload, do: a.rescanDownloads},
 			})
 		},
 		below: a.downloadProgress,
@@ -117,37 +99,71 @@ func (a *app) downloadsHeader(c *ui.Context) {
 	a.listHeader(c, h)
 }
 
-// downloadProgress shows the song arriving, how far it has come, and what
-// waits behind it.
+// downloadProgress shows the song arriving, how far it has come, what waits
+// behind it, and a direct retry bar when downloads failed.
 func (a *app) downloadProgress(c *ui.Context) {
 	p := a.pal
 	q := &a.dl.queue
 	tr, ok := q.current()
 	done, size, waiting, cancel := q.done, q.size, len(q.waiting), a.cancelDownload
-	if !ok {
-		for _, job := range a.offline.ordered() {
-			if job.cancel == nil {
-				if job.failed == "" {
-					waiting++
-				}
-				continue
+	failedCount := len(q.failed)
+	firstFailReason := ""
+	if len(q.failed) > 0 {
+		firstFailReason = q.failed[0].reason
+	}
+	offlineActive := false
+	for _, job := range a.offline.ordered() {
+		if job.failed != "" {
+			failedCount++
+			if firstFailReason == "" {
+				firstFailReason = job.failed
 			}
-			if ok {
-				waiting++
-				continue
-			}
-			tr, done, size, ok = job.track, job.done.Load(), job.size.Load(), true
-			key := offlineKey(tr)
-			cancel = func() {
-				if a.removeOffline(key) {
-					a.saveOffline()
-					a.pumpOffline()
-				}
+			continue
+		}
+		if job.cancel == nil {
+			waiting++
+			continue
+		}
+		if ok {
+			waiting++
+			continue
+		}
+		tr, done, size, ok, offlineActive = job.track, job.done.Load(), job.size.Load(), true, true
+		key := offlineKey(tr)
+		cancel = func() {
+			if a.removeOffline(key) {
+				a.saveOffline()
+				a.pumpOffline()
 			}
 		}
-		if !ok {
+	}
+	if !ok {
+		if failedCount == 0 {
 			return
 		}
+		msg := fmt.Sprintf("有 %d 首歌曲下载失败", failedCount)
+		if failedCount == 1 && firstFailReason != "" {
+			msg = "下载失败 · " + firstFailReason
+		}
+		ui.Row(c).Gap(8).Margin(6, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconDownload).Size(13, 13).TextColor(dangerColor)
+			ui.Text(c, msg).FontSize(12).FontWeight(600).TextColor(dangerColor).SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(msg)
+			if pillButton(c.Key("download-retry-all"), iconReload, "全部重试", p.hover.Over(p.bg), p.text).Clicked() {
+				if len(a.offline) > 0 {
+					a.retryOffline("")
+				}
+				if len(a.dl.queue.failed) > 0 {
+					a.retryDownloads()
+				}
+			}
+			if pillButton(c.Key("download-open-queue"), nil, "查看队列", p.hover.Over(p.bg), p.text).Clicked() {
+				a.openDownloadQueue()
+			}
+		})
+		return
+	}
+	if offlineActive {
+		c.After(150 * time.Millisecond)
 	}
 	share := float32(0)
 	if size > 0 {
@@ -169,12 +185,15 @@ func (a *app) downloadProgress(c *ui.Context) {
 				}
 			})
 			if size > 0 {
-				ui.Text(c, fmt.Sprintf("%s / %s", sizeText(done), sizeText(size))).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
+				ui.Text(c, fmt.Sprintf("%d%% · %s / %s", int(share*100+0.5), sizeText(done), sizeText(size))).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
 			} else {
 				ui.Text(c, sizeText(done)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
 			}
 			if waiting > 0 {
 				ui.Text(c, fmt.Sprintf("还有 %d 首", waiting)).FontSize(10.5).TextColor(p.faint)
+			}
+			if failedCount > 0 {
+				ui.Text(c, fmt.Sprintf("%d 首失败", failedCount)).FontSize(10.5).TextColor(dangerColor)
 			}
 		})
 	})
@@ -188,19 +207,18 @@ func (a *app) downloadsEmpty(c *ui.Context) {
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(14).Children(func() {
 		ui.Icon(c, iconDownload).Size(56, 56).TextColor(p.faint)
 		ui.Text(c, "还没有下载歌曲").FontSize(15).FontWeight(600)
-		ui.Text(c, "在任意歌曲的右键菜单里选择「下载到本机」，也可以点歌曲旁的「更多」。下载会按设置里的音质保存到本机。").FontSize(12.5).TextColor(p.muted).MaxWidth(560).TextAlign(ui.Center)
+		ui.Text(c, "在支持下载的歌曲上打开「更多」或右键选择「下载到本机」。仅保存获准的无损原文件（FLAC / WAV）。").FontSize(12.5).TextColor(p.muted).MaxWidth(560).TextAlign(ui.Center)
 		ui.Row(c).Wrap().GapX(10).GapY(8).Children(func() {
-			if pillButton(c, iconFolder, "打开文件夹", p.hover.Over(p.bg), p.text).Clicked() {
-				a.openDownloadFolder()
-			}
-			if pillButton(c, iconFolder, "更换文件夹", p.hover.Over(p.bg), p.text).Clicked() {
-				a.pickDownloadFolder()
-			}
-			if pillButton(c, iconReload, "重新扫描", p.hover.Over(p.bg), p.text).Clicked() {
-				a.loadDownloads(true)
-			}
-			if pillButton(c, iconHome, "去音乐库", p.hover.Over(p.bg), p.text).Clicked() {
+			if pillButton(c.Key("go-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
 				a.open(route{page: pageHome})
+			}
+			folderBtn := pillButton(c.Key("dl-folder"), iconFolder, "下载文件夹", p.hover.Over(p.bg), p.text)
+			if folderBtn.Clicked() {
+				a.menuBelow(folderBtn, false, [][]menuAction{{
+					{label: "打开文件夹", icon: iconFolder, do: a.openDownloadFolder},
+					{label: "更换文件夹…", icon: iconFolderSwap, do: a.pickDownloadFolder},
+					{label: "重新扫描", icon: iconReload, do: a.rescanDownloads},
+				}}, nil)
 			}
 		})
 	})
