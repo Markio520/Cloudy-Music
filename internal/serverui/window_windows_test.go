@@ -50,7 +50,7 @@ func TestNativeViews(t *testing.T) {
 		w.usage = cloud.SpaceUsage{Used: 12000000, Limit: 200000000}
 		w.limit = "200"
 		tester.Frame()
-		if !tester.HasText("应用上限") {
+		if !tester.HasText("应用上限") || !tester.HasText("返回成员详情") {
 			t.Fatal(tester.Texts())
 		}
 		if dir := os.Getenv("CLOUDY_SERVER_SHOTS"); dir != "" {
@@ -242,5 +242,11 @@ func TestMemberDetailView(t *testing.T) {
 			t.Fatal(tt.Texts())
 		}
 		snap("members")
+		// Disabled non-admin member should render normal 启用成员 button without red confirm step.
+		w.selected = "other"
+		tt.Frame()
+		if !tt.HasText("启用成员") || tt.HasText("确认启用成员") {
+			t.Fatalf("disabled member should show direct 启用成员 action: %v", tt.Texts())
+		}
 	}
 }

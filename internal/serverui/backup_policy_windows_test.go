@@ -106,3 +106,29 @@ func TestFormatBytesUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupPolicyDisabledOnFirstRunAndSmallSnapshotSize(t *testing.T) {
+	w := &window{
+		page:     pageBackup,
+		settings: settings{Port: "19763", Daily: true, BackupKeep: 14},
+		state: state{
+			firstRun: true,
+			backups:  []cloud.BackupInfo{{Path: "small.sqlite", SizeBytes: 4200}},
+		},
+	}
+	tt := ui.NewTester(w.view, 880, 620)
+	tt.Frame()
+	if !tt.HasText("4.2 KB") || tt.HasText("0.0 MB") {
+		t.Fatalf("small backup snapshot should use formatBytes, got %v", tt.Texts())
+	}
+	if !tt.HasText("尚未生成启动配置文件") {
+		t.Fatalf("missing first-run backup policy guidance: %v", tt.Texts())
+	}
+	if err := tt.Click("保存策略"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.busy {
+		t.Fatal("保存策略 should remain disabled during firstRun")
+	}
+}

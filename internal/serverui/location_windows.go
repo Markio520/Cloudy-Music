@@ -35,11 +35,15 @@ func localPath(dir string) bool {
 // Never replace a missing custom volume with an empty library, or start a
 // detached service from a window whose saved location has since changed.
 func (w *window) checkLocation() error {
+	return w.checkLocationFor(w.dir)
+}
+
+func (w *window) checkLocationFor(expected string) error {
 	if w.location == "" {
 		return nil
 	}
 	dir, _, e := resolveLocation("", filepath.Dir(w.location))
-	if e != nil || !strings.EqualFold(dir, w.dir) {
+	if e != nil || !strings.EqualFold(dir, expected) {
 		return errors.New("数据目录设置已变化，请重新打开管理窗口")
 	}
 	if _, e = os.Stat(w.location); errors.Is(e, os.ErrNotExist) {
@@ -55,7 +59,10 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 	if w.location == "" || !localPath(dir) {
 		return nil, errors.New("请选择本机专用数据目录")
 	}
-	if _, ok, e := cloud.CallLocalStatus(w.dir); ok || e != nil || startup(w.exe, w.dir) {
+	// Only block switching if the old directory actually has a live, authenticated
+	// service running (ok && e == nil) or autostart registered. A stale/corrupt
+	// control channel or unreadable old directory must not trap the user.
+	if _, ok, e := cloud.CallLocalStatus(w.dir); (ok && e == nil) || startup(w.exe, w.dir) {
 		return nil, errors.New("请先停止服务并关闭自动启动")
 	}
 	dir = filepath.Clean(dir)
@@ -96,6 +103,8 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 		w.help = false
 		w.logLoaded = false
 		w.logTail = ""
+		w.logErr = ""
+		w.logTruncated = false
 		w.packDraft = nil
 		w.dir = dir
 		w.settings, w.saved = s.disk.cfg, s.disk.version
@@ -120,12 +129,16 @@ func (w *window) directory(k *kit) {
 			return
 		}
 		if k.action("dir", "选择数据目录", nil, w.busy, false).Clicked() {
-			w.perform(func() (func(), error) {
+			w.performSwitch(func() (string, func(), error) {
 				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "选择本机专用目录，原数据不会移动", Directory: true, CreateDirectories: true})
 				if e != nil || len(paths) == 0 {
-					return nil, e
+					return "", nil, e
 				}
-				return w.selectDirectory(paths[0])
+				apply, e := w.selectDirectory(paths[0])
+				if e != nil {
+					return "", nil, e
+				}
+				return filepath.Clean(paths[0]), apply, nil
 			})
 		}
 	})

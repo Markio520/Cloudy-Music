@@ -41,13 +41,13 @@ func readSettings(dir string, background bool) (settings, error) {
 }
 
 func (cfg settings) arguments(dir, password string) ([]string, error) {
-	addr, e := serviceAddress(cfg.Port)
+	addr, e := serviceAddress(strings.TrimSpace(cfg.Port))
 	if e != nil {
 		return nil, e
 	}
 	args := []string{"-dir", dir, "-listen", addr}
-	if cfg.Base != "" {
-		base, e := remoteBase(cfg.Base)
+	if rawBase := strings.TrimSpace(cfg.Base); rawBase != "" {
+		base, e := remoteBase(rawBase)
 		if e != nil {
 			return nil, e
 		}

@@ -2,11 +2,14 @@ package serverui
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo/ui"
 	"image/png"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,5 +210,62 @@ func TestRefuseInstallTreeAsData(t *testing.T) {
 	}
 	if err := outsideInstall(filepath.Join(parent, "安装 Cloudy 数据"), exe); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSelectDirectoryClearsLogsAndEscapesBrokenControl(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, "broken-old")
+	nextDir := filepath.Join(root, "fresh-next")
+	if err := os.MkdirAll(oldDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nextDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stale control.json pointing to an unrelated/broken HTTP listener.
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not cloudy", http.StatusNotFound)
+	}))
+	defer badSrv.Close()
+	raw, _ := json.Marshal(map[string]string{"addr": badSrv.Listener.Addr().String(), "token": "stale"})
+	if err := os.WriteFile(filepath.Join(oldDir, "control.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	loc := filepath.Join(root, "location.json")
+	exe := filepath.Join(t.TempDir(), "Cloudy Server.exe")
+	w := &window{
+		dir:          oldDir,
+		location:     loc,
+		exe:          exe,
+		logLoaded:    true,
+		logTail:      "stale log line",
+		logErr:       "old read error",
+		logTruncated: true,
+	}
+	apply, err := w.selectDirectory(nextDir)
+	if err != nil {
+		t.Fatalf("expected to escape broken control channel, got: %v", err)
+	}
+	if err := w.checkLocationFor(nextDir); err != nil {
+		t.Fatalf("checkLocationFor(nextDir) failed: %v", err)
+	}
+	apply()
+	if w.dir != nextDir || w.logLoaded || w.logTail != "" || w.logErr != "" || w.logTruncated {
+		t.Fatalf("directory switch did not clear log state: dir=%q loaded=%v tail=%q err=%q trunc=%v",
+			w.dir, w.logLoaded, w.logTail, w.logErr, w.logTruncated)
+	}
+
+	// Now verify an authenticated healthy status still blocks switching.
+	liveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(cloud.LocalStatus{Library: "live-lib"})
+	}))
+	defer liveSrv.Close()
+	liveRaw, _ := json.Marshal(map[string]string{"addr": liveSrv.Listener.Addr().String(), "token": "live"})
+	if err := os.WriteFile(filepath.Join(nextDir, "control.json"), liveRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.selectDirectory(t.TempDir()); err == nil {
+		t.Fatal("expected running service to block directory switch")
 	}
 }

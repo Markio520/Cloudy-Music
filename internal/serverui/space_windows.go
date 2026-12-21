@@ -42,7 +42,7 @@ func (w *window) spaceView(k *kit) {
 		limit = formatBytes(w.usage.Limit)
 	}
 	k.group("个人空间 · "+u.Name, func() {
-		k.row("返回用户列表", u.Name, func() {
+		k.row("返回成员详情", u.Name, func() {
 			if k.action("back", "返回用户", iconBack, w.busy, false).Clicked() {
 				w.space = cloud.User{}
 				w.notice = ""
@@ -52,7 +52,7 @@ func (w *window) spaceView(k *kit) {
 		k.stateRow("当前用量", fmt.Sprintf("已用 %s · 上限 %s", formatBytes(w.usage.Used), limit), nil)
 		k.row("新上限", "0 表示不限；降低上限不会删除已有数据", func() {
 			k.input("limit", "新上限（MB）", "非负整数", &w.limit, 120, false)
-			ui.Text(k.c, "MB").FontSize(13).TextColor(k.p.muted)
+			ui.Text(k.ctx(), "MB").FontSize(13).TextColor(k.p.muted)
 			if k.action("apply", "应用上限", nil, w.busy, false).Clicked() {
 				mb, e := strconv.ParseUint(strings.TrimSpace(w.limit), 10, 42)
 				if e != nil {

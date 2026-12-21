@@ -92,7 +92,14 @@ func (d packDraft) signed(root string) ([]byte, error) {
 		return nil, err
 	}
 	defer clear(key)
-	return sourcepack.Sign(b, key)
+	raw, err := sourcepack.Sign(b, key)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := sourcepack.Parse(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func (w *window) newPackRows(k *kit) {
@@ -107,8 +114,9 @@ func (w *window) newPackRows(k *kit) {
 	k.row("搜索地址", "可选，与接口地址同源", func() { k.input("pack-search", "搜索地址", "可选，https://…/search", &d.search, 230, false) })
 	if d.kind == 1 {
 		k.row("字段映射", "填写 Mapping 对象，不含任何凭据", func() {
-			width, _ := k.c.Size()
-			ui.TextArea(k.c.Key("pack-map"), &d.mapping).Label("字段映射").Placeholder("映射 JSON").Font("Cascadia Mono, Consolas, monospace").FontSize(13).Width(min(420, max(180, width-460))).Height(142).Disabled(w.busy)
+			c := k.ctx()
+			width, _ := c.Size()
+			ui.TextArea(c.Key("pack-map"), &d.mapping).Label("字段映射").Placeholder("映射 JSON").Font("Cascadia Mono, Consolas, monospace").FontSize(13).Width(min(420, max(180, width-460))).Height(142).Disabled(w.busy)
 		})
 	}
 	k.detailRow("共享给全部成员", "仅填写无凭据的公开接口。私人曲库请在播放器中单独连接。", func() {
@@ -152,8 +160,11 @@ func (w *window) exportPack(name string) {
 			return nil, err
 		}
 		p, err := sourcepack.Parse(b)
-		if err != nil || p.ID+sourceSuffix != name {
-			return nil, errors.New("音源包签名或名称不匹配，取消导出")
+		if err != nil {
+			return nil, fmt.Errorf("音源包校验未通过，取消导出：%w", err)
+		}
+		if p.ID+sourceSuffix != name {
+			return nil, errors.New("音源包名称与清单不匹配，取消导出")
 		}
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: w.win, Title: "导出音源包", DefaultPath: name, Filters: []mygo.FileFilter{{Name: "签名音源包", Extensions: []string{"cloudysource"}}}})
 		if err != nil || path == "" {

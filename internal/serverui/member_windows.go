@@ -34,7 +34,7 @@ func (w *window) loadMember(u cloud.User) task {
 }
 
 func (w *window) memberDetails(k *kit, u cloud.User) {
-	c, p := k.c, k.p
+	c, p := k.ctx(), k.p
 	role := "成员"
 	if u.Admin {
 		role = "管理员"
@@ -58,7 +58,7 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 			}
 			ui.Text(c, summary).FontSize(12.5).TextColor(p.muted)
 		})
-		if !u.Disabled && w.Base != "" && k.action("pair-member", "添加设备", iconPlus, w.busy, false).Clicked() {
+		if !u.Disabled && strings.TrimSpace(w.Base) != "" && k.action("pair-member", "添加设备", iconPlus, w.busy, false).Clicked() {
 			w.pair(u.ID)
 		}
 	})
@@ -78,7 +78,14 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 						if err := managed(cloud.CallLocalRevoke(w.dir, id)); err != nil {
 							return nil, err
 						}
-						return w.loadMember(u)()
+						apply, err := w.loadMember(u)()
+						if err != nil {
+							return nil, err
+						}
+						return func() {
+							apply()
+							w.notice = "已撤销设备授权"
+						}, nil
 					})
 				})
 			})
@@ -103,21 +110,25 @@ func (w *window) memberDetails(k *kit, u cloud.User) {
 	})
 	if !u.Admin {
 		k.group("账号管理", func() {
-			label, desc := "停用成员", "暂时阻止该成员的所有设备访问，保留已有数据。"
 			if u.Disabled {
-				label, desc = "启用成员", "恢复该成员的访问权限。"
-			}
-			k.plainRow(rowSpec{label: "访问权限", desc: desc, detail: w.confirm == "disable"+u.ID}, func() {
-				k.confirm("disable"+u.ID, label, w.busy, func() {
-					w.do("成员状态已更新", func() error { return managed(cloud.LocalSetUserDisabled(w.dir, u.ID, !u.Disabled)) })
+				k.plainRow(rowSpec{label: "访问权限", desc: "恢复该成员的访问权限。"}, func() {
+					if k.action("enable"+u.ID, "启用成员", nil, w.busy, false).Clicked() {
+						w.do("成员状态已更新", func() error { return managed(cloud.LocalSetUserDisabled(w.dir, u.ID, false)) })
+					}
 				})
-			})
+			} else {
+				k.plainRow(rowSpec{label: "访问权限", desc: "暂时阻止该成员的所有设备访问，保留已有数据。", detail: w.confirm == "disable"+u.ID}, func() {
+					k.confirm("disable"+u.ID, "停用成员", w.busy, func() {
+						w.do("成员状态已更新", func() error { return managed(cloud.LocalSetUserDisabled(w.dir, u.ID, true)) })
+					})
+				})
+			}
 		})
 	}
 }
 
 func (k *kit) deviceRow(id, name, detail string, control func()) {
-	c, p := k.c, k.p
+	c, p := k.ctx(), k.p
 	first := k.rows == 0
 	k.rows++
 	ui.Row(c.Key("device-"+id)).MinHeight(64).Padding(10, 12, 10, 16).Gap(12).AlignItems(ui.Center).Draw(func(pt *ui.Painter, r ui.Rect) {

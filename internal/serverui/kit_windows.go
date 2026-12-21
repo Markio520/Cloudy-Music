@@ -130,14 +130,22 @@ const (
 )
 
 type kit struct {
-	w    *window
-	c    *ui.Context
-	p    palette
-	rows int
+	w       *window
+	context func() *ui.Context
+	p       palette
+	rows    int
 }
 
 func (w *window) newKit(c *ui.Context, p palette) *kit {
-	return &kit{w: w, c: c, p: p}
+	return &kit{w: w, context: func() *ui.Context { return c }, p: p}
+}
+
+func (k *kit) ctx() *ui.Context {
+	return k.context()
+}
+
+func (k *kit) release() {
+	k.context = nil
 }
 
 func (k *kit) button(c *ui.Context) ui.Element {
@@ -158,12 +166,20 @@ func (k *kit) tint(b ui.Element, key string, color ui.Color) ui.Color {
 	return b.AnimateColor(key, color, ui.Animation{Duration: 140 * time.Millisecond})
 }
 
+func (k *kit) heading(title string) {
+	if strings.TrimSpace(title) == "" {
+		return
+	}
+	ui.Text(k.ctx(), title).FontSize(15).FontWeight(600).TextColor(k.p.text).Margin(20, 0, 0, 4)
+}
+
 func (k *kit) group(title string, rows func()) {
+	c := k.ctx()
 	top := float32(24)
 	if title == "" {
-		ui.Box(k.c).Height(10)
+		ui.Box(c).Height(10)
 	} else {
-		ui.Text(k.c, title).FontSize(14).FontWeight(600).TextColor(k.p.text).Margin(top, 0, 9, 4)
+		ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(k.p.text).Margin(top, 0, 9, 4)
 	}
 	k.card(rows)
 }
@@ -171,7 +187,7 @@ func (k *kit) group(title string, rows func()) {
 func (k *kit) card(rows func()) {
 	prev := k.rows
 	k.rows = 0
-	ui.Column(k.c).Background(k.p.cardFill).Radius(14).Children(rows)
+	ui.Column(k.ctx()).Background(k.p.cardFill).Radius(14).Children(rows)
 	k.rows = prev
 }
 
@@ -179,7 +195,7 @@ func (k *kit) foot(text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	ui.Text(k.c, text).FontSize(12).TextColor(k.p.muted).LineHeight(1.45).Margin(8, 16, 0, 16)
+	ui.Text(k.ctx(), text).FontSize(12).TextColor(k.p.muted).LineHeight(1.45).Margin(8, 16, 0, 16)
 }
 
 type rowSpec struct {
@@ -211,6 +227,7 @@ func (k *kit) subRow(label, desc string, control func()) {
 }
 
 func (k *kit) plainRow(r rowSpec, control func()) {
+	c := k.ctx()
 	first := k.rows == 0
 	k.rows++
 	line := k.p.hairline.Alpha(0.9)
@@ -219,15 +236,15 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 	if r.sub {
 		inset, height = 36, 44
 	}
-	ui.Row(k.c).Padding(6, 12, 6, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
+	ui.Row(c).Padding(6, 12, 6, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(pt *ui.Painter, b ui.Rect) {
 			if !first {
 				pt.Fill(ui.Rect{X: b.X + inset, Y: b.Y, W: b.W - inset - 16, H: 1}, line, 0)
 			}
 		}).
 		Children(func() {
-			ui.Column(k.c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(func() {
-				label := ui.Text(k.c, r.label).FontSize(14).TextColor(k.p.text).Shrink(1).MinWidth(0)
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(func() {
+				label := ui.Text(c, r.label).FontSize(14).TextColor(k.p.text).Shrink(1).MinWidth(0)
 				if r.sub {
 					label.TextColor(k.p.muted)
 				}
@@ -236,12 +253,12 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 					if r.warn {
 						col = warnColor
 					}
-					ui.Text(k.c, r.desc).FontSize(12).TextColor(col).LineHeight(1.4)
+					ui.Text(c, r.desc).FontSize(12).TextColor(col).LineHeight(1.4)
 				}
 			})
-			ui.Row(k.c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				if r.value != "" {
-					ui.Text(k.c, r.value).FontSize(14).TextColor(k.p.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.value)
+					ui.Text(c, r.value).FontSize(14).TextColor(k.p.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.value)
 				}
 				if control != nil {
 					control()
@@ -251,9 +268,10 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 }
 
 func (k *kit) disclosure(key, label string, open *bool, content func()) {
+	c := k.ctx()
 	first := k.rows == 0
 	k.rows++
-	b := k.button(k.c.Key(key)).Label(label).Role(ui.RoleDisclosure).Expanded(*open).
+	b := k.button(c.Key(key)).Label(label).Role(ui.RoleDisclosure).Expanded(*open).
 		Height(50).PaddingX(16).Gap(12).AlignItems(ui.Center).FocusRing(false)
 	if b.Clicked() {
 		*open = !*open
@@ -263,15 +281,16 @@ func (k *kit) disclosure(key, label string, open *bool, content func()) {
 		bg = k.p.hover
 	}
 	bg = k.tint(b, "hover", bg)
+	p := k.p
 	b.Draw(func(pt *ui.Painter, r ui.Rect) {
 		if !first {
-			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, k.p.hairline, 0)
+			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
 		}
 		if bg.A > 0 {
 			pt.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 3, W: r.W - 12, H: r.H - 6}, bg, 10)
 		}
 	}).Children(func() {
-		title := ui.Text(k.c, label).FontSize(14).Grow(1).TextColor(k.p.text)
+		title := ui.Text(c, label).FontSize(14).Grow(1).TextColor(k.p.text)
 		if *open {
 			title.FontWeight(600)
 		}
@@ -279,10 +298,10 @@ func (k *kit) disclosure(key, label string, open *bool, content func()) {
 		if !k.noMotion() {
 			angle = b.AnimateTo("turn", angle, ui.Animation{Duration: 140 * time.Millisecond})
 		}
-		ui.Icon(k.c, iconDown).Size(15, 15).TextColor(k.p.muted).Rotate(angle)
+		ui.Icon(c, iconDown).Size(15, 15).TextColor(k.p.muted).Rotate(angle)
 	})
 	if *open {
-		section := ui.Column(k.c.Key(key+"-content")).Margin(0, 0, 12, 20)
+		section := ui.Column(c.Key(key+"-content")).Margin(0, 0, 12, 20)
 		if !k.noMotion() {
 			section.Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Enter: &ui.Motion{Y: -5}})
 		}
@@ -301,7 +320,8 @@ func (k *kit) action(key, label string, icon *ui.SVG, disabled, danger bool) ui.
 }
 
 func (k *kit) actionColor(key, label string, icon *ui.SVG, accent ui.Color, disabled, danger bool) ui.Element {
-	b := k.button(k.c.Key(key)).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
+	c := k.ctx()
+	b := k.button(c.Key(key)).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
 		Label(label).Disabled(disabled)
 	hot := b.Hovered() && !disabled
 	bg, fg := ui.Transparent, accent
@@ -329,9 +349,9 @@ func (k *kit) actionColor(key, label string, icon *ui.SVG, accent ui.Color, disa
 	}
 	b.Children(func() {
 		if icon != nil {
-			ui.Icon(k.c, icon).Size(13, 13)
+			ui.Icon(c, icon).Size(13, 13)
 		}
-		ui.Text(k.c, label).FontSize(14).FontWeight(500).SingleLine().TextColor(fg)
+		ui.Text(c, label).FontSize(14).FontWeight(500).SingleLine().TextColor(fg)
 	})
 	return b
 }
@@ -357,11 +377,11 @@ func (k *kit) confirm(key, label string, disabled bool, run func()) {
 }
 
 func (k *kit) noMotion() bool {
-	return k.w.Motion == 0 || k.c.Preferences().ReduceMotion
+	return k.w.Motion == 0 || k.ctx().Preferences().ReduceMotion
 }
 
 func (k *kit) toggle(key, label string, on *bool, disabled bool) bool {
-	sw := ui.SwitchBase(k.c.Key(key), on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).Label(label).Disabled(disabled)
+	sw := ui.SwitchBase(k.ctx().Key(key), on).Cursor(ui.CursorPointer).Size(44, 26).Radius(13).Shrink(0).Label(label).Disabled(disabled)
 	var pos, stretch float32
 	if k.noMotion() {
 		pos = sw.Jump("knob", b2f(*on))
@@ -396,10 +416,11 @@ func (k *kit) toggle(key, label string, on *bool, disabled bool) bool {
 }
 
 func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
+	c := k.ctx()
 	const height, inset = float32(30), float32(3)
 	width := float32(0)
 	for _, s := range labels {
-		w, _ := k.c.MeasureText(0, ui.Span{Text: s, Size: 13})
+		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: 13})
 		width = max(width, w+26)
 	}
 	track, capsule := ui.RGBA(0, 0, 0, 0.055), white
@@ -407,7 +428,7 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 		track, capsule = white.Alpha(0.07), white.Alpha(0.17)
 	}
 	before := *selected
-	parts := ui.SegmentedBase(k.c.Key(key), selected, len(labels))
+	parts := ui.SegmentedBase(c.Key(key), selected, len(labels))
 	parts.Track.Label(name).Height(height).Padding(inset).Radius(999).Background(track).AlignItems(ui.Stretch)
 	var at float32
 	if k.noMotion() {
@@ -415,9 +436,10 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 	} else {
 		at = parts.Track.AnimateTo("at", float32(*selected), ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.06}})
 	}
+	p := k.p
 	parts.Track.Draw(func(pt *ui.Painter, r ui.Rect) {
 		pill := ui.Rect{X: r.X + inset + at*width, Y: r.Y + inset, W: width, H: r.H - 2*inset}
-		if !k.p.dark {
+		if !p.dark {
 			pt.Shadow(pill, pill.H/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.08))
 		}
 		pt.Fill(pill, capsule, pill.H/2)
@@ -435,7 +457,7 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 			}
 			col = k.tint(b, "label", col)
 			b.Children(func() {
-				ui.Text(k.c, lbl).FontSize(13).FontWeight(weight).TextColor(col).SingleLine()
+				ui.Text(c, lbl).FontSize(13).FontWeight(weight).TextColor(col).SingleLine()
 			})
 		}
 	})
@@ -443,7 +465,8 @@ func (k *kit) pick(key, name string, selected *int, labels ...string) bool {
 }
 
 func (k *kit) input(key, label, placeholder string, val *string, width float32, password bool) bool {
-	box := ui.Row(k.c.Key(key)).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(k.p.hover)
+	c := k.ctx()
+	box := ui.Row(c.Key(key)).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(k.p.hover)
 	if width > 0 {
 		box.Width(width).Shrink(0)
 	} else {
@@ -451,7 +474,7 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 	}
 	changed := false
 	box.Children(func() {
-		in := ui.TextInputBase(k.c.Key("in"), val).Grow(1).MinWidth(0).FontSize(13).
+		in := ui.TextInputBase(c.Key("in"), val).Grow(1).MinWidth(0).FontSize(13).
 			Label(label).Placeholder(placeholder).Disabled(k.w.busy)
 		if password {
 			in.Password()
@@ -469,16 +492,18 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 }
 
 func (k *kit) codeBlock(key, content string) {
-	ui.Box(k.c.Key(key)).Padding(12, 16).Radius(10).Background(k.p.hover).Children(func() {
-		ui.Text(k.c, content).Selectable().Font("Cascadia Mono, Consolas, monospace").FontSize(12).TextColor(k.p.text).LineHeight(1.5)
+	c := k.ctx()
+	ui.Box(c.Key(key)).Padding(12, 16).Radius(10).Background(k.p.hover).Children(func() {
+		ui.Text(c, content).Selectable().Font("Cascadia Mono, Consolas, monospace").FontSize(12).TextColor(k.p.text).LineHeight(1.5)
 	})
 }
 
 func (k *kit) addRow(key, label string, run func()) {
+	c := k.ctx()
 	first := k.rows == 0
 	k.rows++
 	line := k.p.hairline.Alpha(0.9)
-	b := k.button(k.c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).
+	b := k.button(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).
 		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label).Disabled(k.w.busy)
 	bg := ui.Transparent
 	if b.Hovered() && !k.w.busy {
@@ -493,8 +518,8 @@ func (k *kit) addRow(key, label string, run func()) {
 			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, line, 0)
 		}
 	}).TextColor(k.p.accent).Children(func() {
-		ui.Icon(k.c, iconPlus).Size(14, 14).Shrink(0)
-		ui.Text(k.c, label).FontSize(14).FontWeight(500)
+		ui.Icon(c, iconPlus).Size(14, 14).Shrink(0)
+		ui.Text(c, label).FontSize(14).FontWeight(500)
 	})
 	if b.Clicked() {
 		run()
@@ -505,23 +530,25 @@ func (k *kit) addRow(key, label string, run func()) {
 var navigationOrder = [...]int{pageOverview, pagePeople, pageShare, pageBackup, pageHelp, pageLogs, pageSettings}
 
 func (k *kit) memberRow(id, name, summary string, run func()) {
+	c := k.ctx()
 	first := k.rows == 0
 	k.rows++
-	b := k.button(k.c.Key("member-"+id)).Label(name).Disabled(k.w.busy).FocusRing(false).
+	b := k.button(c.Key("member-"+id)).Label(name).Disabled(k.w.busy).FocusRing(false).
 		MinHeight(50).Padding(4, 16).Gap(10).AlignItems(ui.Center)
 	bg := ui.Transparent
 	if b.Hovered() && !k.w.busy {
 		bg = k.p.hover
 	}
 	b.Background(k.tint(b, "row", bg)).Radius(10)
+	p := k.p
 	b.Draw(func(pt *ui.Painter, r ui.Rect) {
 		if !first {
-			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, k.p.hairline, 0)
+			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
 		}
 	}).Children(func() {
-		ui.Text(k.c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).TextColor(k.p.text)
-		ui.Text(k.c, summary).SingleLine().Shrink(0).FontSize(13).TextColor(k.p.muted)
-		ui.Icon(k.c, iconNext).Size(14, 14).TextColor(k.p.muted)
+		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).TextColor(k.p.text)
+		ui.Text(c, summary).SingleLine().Shrink(0).FontSize(13).TextColor(k.p.muted)
+		ui.Icon(c, iconNext).Size(14, 14).TextColor(k.p.muted)
 	})
 	if b.Clicked() {
 		run()

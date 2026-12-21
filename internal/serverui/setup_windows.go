@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
@@ -53,18 +54,22 @@ func (w *window) setupStep() int {
 }
 
 func (w *window) setupFailure(err error, clearedPassword bool) {
-	w.notice = err.Error()
+	msg := err.Error()
+	if clearedPassword && !w.online {
+		msg += " 网页管理密码已清除，如需启用请重新填写。"
+	}
+	w.notice = msg
 	if w.firstRun && !w.online && w.migration == nil && w.migrationErr == nil {
 		w.confirm = setupOptions
+		w.setupErr = msg
 	} else if w.migration != nil && !w.online {
 		w.confirm = ""
-	}
-	if clearedPassword && !w.online {
-		w.notice += " 网页管理密码已清除，如需启用请重新填写。"
 	}
 }
 
 func (w *window) checkStartOptions() bool {
+	w.Port = strings.TrimSpace(w.Port)
+	w.Base = strings.TrimSpace(w.Base)
 	_, err := w.settings.arguments(w.dir, w.password)
 	if err == nil {
 		_, err = checkPorts(w.Port, w.password != "")
@@ -73,21 +78,18 @@ func (w *window) checkStartOptions() bool {
 		w.setupFailure(err, false)
 		return false
 	}
-	w.notice, w.diag.local = "", ""
+	w.notice, w.setupErr, w.diag.local = "", "", ""
 	return true
 }
 
 func (w *window) setupView(k *kit) {
 	step := w.setupStep()
-	title := "首次配置 1 / 2 · 选择保存位置"
+	title := "首次配置 · 选择保存位置"
 	if step == 2 {
-		title = "首次配置 2 / 3 · 连接与备份选项"
+		title = "首次配置 · 连接与备份选项（可选）"
 	}
 	if step == 3 {
-		title = "首次配置 2 / 2 · 确认设置"
-		if w.reviewOptions {
-			title = "首次配置 3 / 3 · 确认设置"
-		}
+		title = "首次配置 · 确认并启动"
 	}
 	switch step {
 	case 1:
@@ -102,7 +104,7 @@ func (w *window) setupView(k *kit) {
 			})
 			k.row("连接与备份", "可调整端口、备份份数和网页管理密码", func() {
 				if k.action("setup-more", "更多选项", nil, w.busy, false).Clicked() {
-					w.confirm, w.notice = setupOptions, ""
+					w.confirm, w.notice, w.setupErr = setupOptions, "", ""
 				}
 				if k.action("setup-next", "下一步", nil, w.busy, false).Clicked() && w.checkStartOptions() {
 					w.reviewOptions = false
@@ -114,15 +116,18 @@ func (w *window) setupView(k *kit) {
 			k.foot("检测到已有数据，将沿用原曲库和成员。")
 		}
 	case 2:
-		k.foot(title)
+		k.heading(title)
 		w.serviceOptions(k)
 		k.group("", func() {
+			if w.setupErr != "" {
+				k.warnRow("检查未通过", w.setupErr, nil)
+			}
 			k.row("下一步", "检查端口与参数是否可用", func() {
 				if k.action("setup-back", "上一步", nil, w.busy, false).Clicked() {
-					w.confirm, w.notice = "", ""
+					w.confirm, w.notice, w.setupErr = "", "", ""
 				}
 				label := "检查并继续"
-				if w.notice != "" {
+				if w.setupErr != "" || w.notice != "" {
 					label = "重新检查"
 				}
 				if k.action("setup-check", label, nil, w.busy, false).Clicked() && w.checkStartOptions() {
@@ -132,25 +137,26 @@ func (w *window) setupView(k *kit) {
 			})
 		})
 	case 3:
-		base, _ := remoteBase(w.Base)
+		base, _ := remoteBase(strings.TrimSpace(w.Base))
 		scope := "仅本机"
 		if base != "" {
 			scope = "外部入口 " + base
 		}
-		web, backup := "关闭", "关闭"
-		if w.password != "" {
-			web = "仅本次运行 · " + webAddr
-		}
+		backup := "关闭"
 		if w.Daily {
 			backup = fmt.Sprintf("每 24 小时 · 保留 %d 份", w.backupKeep())
 		}
 		k.group(title, func() {
 			k.stateRow("数据目录", w.dir, nil)
-			k.stateRow("同步地址", "127.0.0.1:"+w.Port+" · "+scope, nil)
-			k.stateRow("网页管理", web, nil)
+			k.stateRow("同步地址", "127.0.0.1:"+strings.TrimSpace(w.Port)+" · "+scope, nil)
+			if w.password != "" {
+				k.plainRow(rowSpec{label: "网页管理", value: "仅本次运行 · " + webAddr, desc: "网页管理密码仅本次运行有效，重启服务后需重新填写"}, nil)
+			} else {
+				k.stateRow("网页管理", "关闭", nil)
+			}
 			k.stateRow("自动备份", backup, nil)
-			k.row("启动服务", "确认以上设置无误后启动", func() {
-				if k.action("setup-cancel", "取消", nil, w.busy, false).Clicked() {
+			k.row("启动服务", "确认无误后启动；「暂不启动」会保留已选目录并清除临时网页管理密码", func() {
+				if k.action("setup-cancel", "暂不启动", nil, w.busy, false).Clicked() {
 					w.resetSelection()
 				}
 				if k.action("setup-edit", "上一步", nil, w.busy, false).Clicked() {
@@ -164,5 +170,6 @@ func (w *window) setupView(k *kit) {
 				}
 			})
 		})
+		k.foot("已选目录与端口、备份草稿均保存在当前向导中；网页管理密码仅本次运行有效，重启后需重新填写。")
 	}
 }

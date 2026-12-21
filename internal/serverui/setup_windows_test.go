@@ -62,14 +62,14 @@ func TestFirstSetupViews(t *testing.T) {
 				}
 				tt.Advance(time.Second)
 			}
-			if !tt.HasText("首次配置") || tt.HasText("启动服务") || w.busy || w.Base != "" {
+			if !tt.HasText("首次配置 · 选择保存位置") || tt.HasText("1 / 2") || tt.HasText("启动服务") || w.busy || w.Base != "" {
 				t.Fatal(tt.Texts())
 			}
 			capture("directory")
 			click("自动备份开关")
 			click("下一步")
 			capture("options")
-			if !tt.HasText("占用") || w.setupStep() != 2 || tt.HasText("确认启动服务") {
+			if !tt.HasText("首次配置 · 连接与备份选项（可选）") || tt.HasText("2 / 3") || !tt.HasText("占用") || w.setupStep() != 2 || tt.HasText("确认启动服务") {
 				t.Fatal(tt.Texts())
 			}
 			capture("occupied")
@@ -81,7 +81,7 @@ func TestFirstSetupViews(t *testing.T) {
 			}
 			w.password = ""
 			click("重新检查")
-			if !tt.HasText("确认启动服务") || !tt.HasText("127.0.0.1:"+port) || !tt.HasText("自动备份") || !tt.HasText("每 24 小时") || !tt.HasText("网页管理") || !tt.HasText("关闭") || w.busy {
+			if !tt.HasText("首次配置 · 确认并启动") || tt.HasText("3 / 3") || tt.HasText("2 / 2") || !tt.HasText("确认启动服务") || !tt.HasText("127.0.0.1:"+port) || !tt.HasText("自动备份") || !tt.HasText("每 24 小时") || !tt.HasText("网页管理") || !tt.HasText("关闭") || w.busy {
 				t.Fatal(tt.Texts())
 			}
 			capture("review")
@@ -108,7 +108,7 @@ func TestFirstSetupViews(t *testing.T) {
 			}
 			l.Close()
 			click("重新检查")
-			click("取消")
+			click("暂不启动")
 			if w.setupStep() != 1 || w.busy || w.password != "" {
 				t.Fatal("cancel failed")
 			}
@@ -231,5 +231,34 @@ func TestSetupStartTask(t *testing.T) {
 	}
 	if saved, e := readSettings(dir, true); e != nil || saved != w.settings {
 		t.Fatal("incorrect settings", e)
+	}
+}
+
+func TestSetupStep2ErrorPersistsPastToastAndTrimsInputs(t *testing.T) {
+	held, port := setupPort(t)
+	defer held.Close()
+	w := &window{
+		settings: settings{Port: "  " + port + "  ", Base: "  https://music.example.org  "},
+		dir:      `D:\私人云 测试\数据`,
+		location: "synthetic",
+		state:    state{firstRun: true},
+	}
+	tt := ui.NewTester(w.view, 680, 648)
+	tt.Frame()
+	if err := tt.Click("下一步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.Port != port || w.Base != "https://music.example.org" {
+		t.Fatalf("inputs were not trimmed: port=%q base=%q", w.Port, w.Base)
+	}
+	if w.setupStep() != 2 || !tt.HasText("检查未通过") || !tt.HasText("占用") {
+		t.Fatalf("missing inline error on step 2: %v", tt.Texts())
+	}
+	// Advance past the 4s toast timeout; inline warnRow must remain visible.
+	tt.Advance(6 * time.Second)
+	tt.Advance(time.Second)
+	if !tt.HasText("检查未通过") || !tt.HasText("占用") || !tt.HasText("重新检查") {
+		t.Fatalf("inline error vanished after toast timeout: %v", tt.Texts())
 	}
 }

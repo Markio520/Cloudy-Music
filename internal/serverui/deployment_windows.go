@@ -50,24 +50,26 @@ func remoteBase(raw string) (string, error) {
 }
 
 func (w *window) deployment(k *kit) {
+	port := strings.TrimSpace(w.Port)
 	k.group("访问入口", func() {
-		local := "http://127.0.0.1:" + w.Port
+		local := "http://127.0.0.1:" + port
 		k.stateRow("本机同步地址", local, func() {
 			if k.action("copy-local-addr", "复制", iconCopy, false, false).Clicked() {
 				w.copyWithNotice(local, "已复制本机同步地址")
 			}
 		})
-		base, action := w.Base, "修改"
+		trimmedBase := strings.TrimSpace(w.Base)
+		base, action := trimmedBase, "修改"
 		if base == "" {
 			base, action = "仅本机", "配置"
 		}
 		k.stateRow("外部 HTTPS 地址", base, func() {
-			if w.Base != "" && k.action("copy-remote-addr", "复制", iconCopy, w.busy, false).Clicked() {
-				w.copyWithNotice(w.Base, "已复制外部同步地址")
+			if trimmedBase != "" && k.action("copy-remote-addr", "复制", iconCopy, w.busy, false).Clicked() {
+				w.copyWithNotice(trimmedBase, "已复制外部同步地址")
 			}
 			if k.action("edit-remote", action, nil, w.busy || w.editingBase, false).Clicked() {
 				w.editingBase = true
-				w.baseDraft = w.Base
+				w.baseDraft = trimmedBase
 			}
 		})
 		if w.editingBase {
@@ -83,7 +85,7 @@ func (w *window) deployment(k *kit) {
 				help = err.Error()
 			}
 			k.detailRow("确认修改", help, func() {
-				if k.action("cancel-base", "取消", nil, w.busy, false).Clicked() {
+				if w.confirm != "restart-base" && k.action("cancel-base", "取消", nil, w.busy, false).Clicked() {
 					w.editingBase = false
 					w.confirm = ""
 					return
@@ -110,16 +112,16 @@ func (w *window) deployment(k *kit) {
 
 	k.group("反向代理", func() {
 		k.disclosure("proxy", "配置模板", &w.proxyOpen, func() {
-			k.row("代理程序", "仅转发同步端口 127.0.0.1:"+w.Port, func() {
+			k.row("代理程序", "仅转发同步端口 127.0.0.1:"+port, func() {
 				k.pick("proxy-kind", "反向代理模板", &w.proxyTab, "Caddy", "Nginx")
 				if k.action("copy-proxy", "复制配置", iconCopy, false, false).Clicked() {
 					w.copyWithNotice(w.proxyTemplate(), "已复制反向代理配置模板")
 				}
 			})
-			ui.Box(k.c).Padding(0, 12, 12, 12).Children(func() {
+			ui.Box(k.ctx()).Padding(0, 12, 12, 12).Children(func() {
 				k.codeBlock("proxy-template", w.proxyTemplate())
 			})
-			ui.Text(k.c, "仅转发同步端口，切勿公开管理端口 19764 或本机控制通道。").
+			ui.Text(k.ctx(), "仅转发同步端口，切勿公开管理端口 19764 或本机控制通道。").
 				FontSize(13).TextColor(k.p.text).Margin(0, 16, 14, 16)
 		})
 		k.disclosure("guide", "使用与升级说明", &w.guideOpen, func() {

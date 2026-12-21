@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -118,6 +119,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 	line := p.hairline
 	active := w.activePage()
 	k := w.newKit(c, p)
+	defer k.release()
 	ui.Column(c.Key("server-nav")).Width(224).Shrink(0).MinHeight(0).Padding(20, 12, 16, 14).Gap(2).
 		Label("管理导航").
 		Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -129,7 +131,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					ui.Icon(c, iconCloud).Size(15, 15).TextColor(p.muted)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, "Cloudy Server").Tooltip("v1.1.0 · 协议 v1").FontSize(15).FontWeight(700).TextColor(p.text).SingleLine()
+					ui.Text(c, "Cloudy Server").Tooltip("v" + cloud.ServerVersion + " · 协议 v1").FontSize(15).FontWeight(700).TextColor(p.text).SingleLine()
 					statusText, statusCol := "已停止", p.muted
 					if w.online {
 						statusText, statusCol = "运行中", okColor
@@ -183,6 +185,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 func (w *window) compactNav(c *ui.Context, p palette) {
 	active := w.activePage()
 	k := w.newKit(c, p)
+	defer k.release()
 	ui.Row(c.Key("compact-nav")).Gap(4).Padding(10, 12, 6, 12).Wrap().AlignItems(ui.Center).
 		Draw(func(pt *ui.Painter, r ui.Rect) {
 			pt.Fill(ui.Rect{X: r.X + 12, Y: r.Y + r.H - 1, W: r.W - 24, H: 1}, p.hairline, 0)
@@ -230,9 +233,9 @@ func (w *window) appearanceView(k *kit) {
 			k.toggle("minimize-to-tray", "关闭窗口时最小化到系统托盘", &w.MinimizeToTray, false)
 		})
 	})
-	if w.Glass && !w.useGlass(k.c) {
+	if w.Glass && !w.useGlass(k.ctx()) {
 		k.foot("系统要求降低透明度或提高对比度，已使用纯色背景。")
-	} else if w.Motion > 0 && k.c.Preferences().ReduceMotion {
+	} else if w.Motion > 0 && k.ctx().Preferences().ReduceMotion {
 		k.foot("系统已关闭动画，页面将直接切换。")
 	}
 	w.persistAppearance(before)

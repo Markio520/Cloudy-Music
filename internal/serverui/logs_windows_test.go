@@ -69,3 +69,32 @@ func TestBackupKeepAndTrayDefaults(t *testing.T) {
 		t.Fatal("MinimizeToTray must default to false")
 	}
 }
+
+func TestMeasureDiskUsageClassifiesBackups(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string, size int) int64 {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return int64(size)
+	}
+	wantData := write("server.sqlite", 4096) + write("manager.json", 128)
+	wantBackup := write("backup-20261221-120000-abcd1234.sqlite", 2048) +
+		write("pre-restore-20261221-120100-ef5678.sqlite", 1024) +
+		write("space-user1.sqlite", 512) +
+		write("pre-users-legacy.sqlite", 256) +
+		write(filepath.Join("backups", "extra.sqlite"), 64)
+
+	u := measureDiskUsage(dir)
+	if u.backupBytes != wantBackup {
+		t.Fatalf("backupBytes = %d, want %d", u.backupBytes, wantBackup)
+	}
+	if u.dataBytes != wantData {
+		t.Fatalf("dataBytes = %d, want %d", u.dataBytes, wantData)
+	}
+}

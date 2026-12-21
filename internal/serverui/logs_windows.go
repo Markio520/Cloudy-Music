@@ -36,7 +36,12 @@ func measureDiskUsage(dir string) diskUsage {
 		}
 		rel = filepath.ToSlash(strings.ToLower(rel))
 		name := strings.ToLower(d.Name())
-		if strings.HasPrefix(rel, "backups/") || strings.HasPrefix(name, "space-") || strings.HasPrefix(name, "pre-users-") {
+		isBackup := strings.HasPrefix(rel, "backups/") ||
+			strings.HasPrefix(name, "space-") ||
+			strings.HasPrefix(name, "pre-users-") ||
+			(strings.HasPrefix(name, "backup-") && strings.HasSuffix(name, ".sqlite")) ||
+			(strings.HasPrefix(name, "pre-restore-") && strings.HasSuffix(name, ".sqlite"))
+		if isBackup {
 			u.backupBytes += info.Size()
 		} else {
 			u.dataBytes += info.Size()
@@ -144,9 +149,9 @@ func (w *window) diagnosticSummary() string {
 	fmt.Fprintf(&b, "Cloudy Server 诊断摘要（已脱敏，不含密码与 Token）\n")
 	fmt.Fprintf(&b, "生成时间: %s\n", time.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "服务状态: %s\n", stateLabel)
-	fmt.Fprintf(&b, "同步端口: 127.0.0.1:%s\n", w.Port)
-	if w.Base != "" {
-		if base, err := remoteBase(w.Base); err == nil && base != "" {
+	fmt.Fprintf(&b, "同步端口: 127.0.0.1:%s\n", strings.TrimSpace(w.Port))
+	if rawBase := strings.TrimSpace(w.Base); rawBase != "" {
+		if base, err := remoteBase(rawBase); err == nil && base != "" {
 			fmt.Fprintf(&b, "外部入口: %s\n", base)
 		} else {
 			fmt.Fprintf(&b, "外部入口: (格式待修正)\n")
@@ -181,6 +186,8 @@ func (w *window) diagnosticSummary() string {
 
 func reverseProxyCaddy(port, base string) string {
 	host := "music.example.com"
+	base = strings.TrimSpace(base)
+	port = strings.TrimSpace(port)
 	if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
 		host = u
 	}
@@ -198,6 +205,8 @@ func reverseProxyCaddy(port, base string) string {
 
 func reverseProxyNginx(port, base string) string {
 	host := "music.example.com"
+	base = strings.TrimSpace(base)
+	port = strings.TrimSpace(port)
 	if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
 		host = u
 	}

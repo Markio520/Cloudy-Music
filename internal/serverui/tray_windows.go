@@ -66,10 +66,7 @@ func (w *window) syncTray() {
 		{
 			Label: "显示 Cloudy Server",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				mygo.RunOnMain(func() {
-					w.win.Show()
-					w.win.Focus()
-				})
+				mygo.RunOnMain(w.showMain)
 			},
 		},
 		mygo.Separator(),
@@ -94,10 +91,7 @@ func (w *window) syncTray() {
 		return
 	}
 	t.OnClick(func() {
-		mygo.RunOnMain(func() {
-			w.win.Show()
-			w.win.Focus()
-		})
+		mygo.RunOnMain(w.showMain)
 	})
 	w.tray = t
 }

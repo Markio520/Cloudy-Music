@@ -189,3 +189,54 @@ func TestRemoteSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestDeploymentEscapeAndNoDuplicateCancel(t *testing.T) {
+	w := &window{
+		settings:    settings{Port: "19763", Base: "https://music.example.org"},
+		state:       state{online: true},
+		page:        pageHelp,
+		help:        true,
+		editingBase: true,
+		baseDraft:   "https://next.example.org",
+	}
+	tt := ui.NewTester(w.view, 880, 620)
+	tt.Frame()
+	if err := tt.Click("保存并重启"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.confirm != "restart-base" {
+		t.Fatalf("confirm = %q, want restart-base", w.confirm)
+	}
+	// Each action button contributes both its accessibility Label and Text child (2 entries per button).
+	cancels, confirms := 0, 0
+	for _, txt := range tt.Texts() {
+		switch txt {
+		case "取消":
+			cancels++
+		case "确认保存并重启":
+			confirms++
+		}
+	}
+	if confirms == 0 || cancels != confirms {
+		t.Fatalf("expected 1 取消 button matching 确认保存并重启 during restart-base confirmation, got cancels=%d confirms=%d (%v)", cancels, confirms, tt.Texts())
+	}
+	// First Escape cancels confirmation only.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.confirm != "" || !w.editingBase || !w.help {
+		t.Fatalf("first escape should cancel confirm only: confirm=%q editing=%v help=%v", w.confirm, w.editingBase, w.help)
+	}
+	// Second Escape cancels editingBase without closing the page.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.editingBase || !w.help {
+		t.Fatalf("second escape should cancel editingBase only: editing=%v help=%v", w.editingBase, w.help)
+	}
+	// Third Escape closes help.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.help {
+		t.Fatal("third escape did not exit help")
+	}
+}

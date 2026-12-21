@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
@@ -72,5 +73,14 @@ func TestPackDraftRoundTrip(t *testing.T) {
 	d.endpoint = "https://music.example.org/resolve?token=example"
 	if _, err := d.signed(root); err == nil {
 		t.Fatal("accepted a query string in a shared URL")
+	}
+	// Non-HTTPS non-loopback URL should surface the specific validation reason.
+	d.endpoint = "http://music.example.org/resolve"
+	if _, err := d.signed(root); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("expected specific HTTPS validation error, got %v", err)
+	}
+	// publishBytes should preserve specific sourcepack.Parse errors.
+	if _, err := publishBytes(server, []byte("not-json"), func(sourcepack.Preview) bool { return true }); err == nil || !strings.Contains(err.Error(), "JSON") {
+		t.Fatalf("expected specific parse error in publishBytes, got %v", err)
 	}
 }

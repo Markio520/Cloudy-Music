@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 )
 
 func serviceAddress(port string) (string, error) {
+	port = strings.TrimSpace(port)
 	n, e := strconv.Atoi(port)
 	if e != nil || n < 1024 || n > 65535 || n == 19764 || strconv.Itoa(n) != port {
 		return "", errors.New("请输入 1024 至 65535 之间的端口，19764 留给网页管理")
@@ -27,6 +29,7 @@ func serviceAddress(port string) (string, error) {
 // Probe the same loopback bind as cloudyd, without accepting any connections.
 // The OS remains authoritative when the service eventually starts.
 func checkPorts(port string, web bool) (string, error) {
+	port = strings.TrimSpace(port)
 	addr, e := serviceAddress(port)
 	if e != nil {
 		return "", e
@@ -73,7 +76,7 @@ func dialEntry(ctx context.Context, network, address string) (net.Conn, error) {
 }
 
 func (p endpointProbe) check(parent context.Context, raw string) (string, error) {
-	base, e := remoteBase(raw)
+	base, e := remoteBase(strings.TrimSpace(raw))
 	if e != nil {
 		return "", e
 	}
@@ -170,10 +173,11 @@ func (w *window) pollCheck() {
 }
 
 func (w *window) remoteCheck(k *kit) {
-	if w.Base == "" {
+	raw := strings.TrimSpace(w.Base)
+	if raw == "" {
 		return
 	}
-	base, e := remoteBase(w.Base)
+	base, e := remoteBase(raw)
 	if e != nil {
 		k.group("外部入口校验", func() {
 			k.warnRow("外部地址格式错误", e.Error(), nil)

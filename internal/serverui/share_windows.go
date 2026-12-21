@@ -42,7 +42,7 @@ func publish(dir, path string, confirm func(sourcepack.Preview) bool) (bool, err
 func publishBytes(dir string, raw []byte, confirm func(sourcepack.Preview) bool) (bool, error) {
 	p, e := sourcepack.Parse(raw)
 	if e != nil {
-		return false, errors.New("音源包格式或签名验证未通过")
+		return false, fmt.Errorf("音源包验证未通过：%w", e)
 	}
 	if !confirm(p) {
 		return false, nil
