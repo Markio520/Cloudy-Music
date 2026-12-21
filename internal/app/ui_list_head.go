@@ -52,12 +52,13 @@ func (a *app) listHeader(c *ui.Context, h listHead) {
 				buttons, _ := a.headRow(c, a.pageWidth(c), tight)
 				a.loadedIn(buttons, 2)
 				buttons.Children(func() {
-					if len(h.tracks) > 0 {
-						if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
-							a.playList(h.tracks, false)
+					shown := a.listShown(h.tracks)
+					if len(shown) > 0 {
+						if pillButton(c.Key("play"), iconPlay, a.listPlayLabel(shown, "播放"), p.accent, p.onAccent).Clicked() {
+							a.playList(shown, false)
 						}
-						if a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", !tight).Clicked() {
-							a.playList(h.tracks, true)
+						if len(shown) > 1 && a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", !tight).Clicked() {
+							a.playList(shown, true)
 						}
 					}
 					if h.buttons != nil {

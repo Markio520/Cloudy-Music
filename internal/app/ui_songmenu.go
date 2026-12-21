@@ -17,7 +17,23 @@ var copyText = func(text string) error { return mygo.Clipboard.Write(transfer.Te
 // Capture the selected song before a menu outlives the current row.
 func (a *app) songActions(tr *model.Track, pid int64) [][]menuAction {
 	song := *tr
-	return a.songGroups(song, pid)
+	groups := a.songGroups(song, pid)
+	cur := a.pl.Current()
+	sameCur := cur != nil && cur.ID == song.ID && cur.LocalPath == song.LocalPath && cur.ProgramID == song.ProgramID
+	if !sameCur && len(groups) > 0 && len(groups[0]) > 0 {
+		// Keep groups[0][0] as "下一首播放", followed by unambiguous queue actions
+		// so listeners can play immediately or append without replacing the queue.
+		queueExtra := []menuAction{
+			{label: "立即插播", icon: iconPlay, do: func() { a.playNowTrack(song) }},
+			{label: "加入队尾", icon: iconQueue, do: func() { a.addToQueue([]model.Track{song}) }},
+		}
+		first := make([]menuAction, 0, len(groups[0])+len(queueExtra))
+		first = append(first, groups[0][0])
+		first = append(first, queueExtra...)
+		first = append(first, groups[0][1:]...)
+		groups[0] = first
+	}
+	return groups
 }
 
 // nextActions is 下一首播放 for song,
@@ -39,6 +55,33 @@ func (a *app) withCoverAction(groups [][]menuAction, tr *model.Track) [][]menuAc
 		return groups
 	}
 	return append(groups, []menuAction{a.coverAction(tr)})
+}
+
+// playNowTrack plays song immediately after the current track without
+// replacing the rest of the playing queue.
+func (a *app) playNowTrack(song model.Track) {
+	a.markCloudExtraDirty("queue")
+	a.pl.PlayNow(song)
+	a.say("queue", "正在插播："+song.Name)
+	a.redraw()
+}
+
+// addToQueue appends tracks to the end of the playing queue without disturbing
+// what is currently playing.
+func (a *app) addToQueue(tracks []model.Track) {
+	n := a.pl.AddToQueue(tracks)
+	if n > 0 {
+		a.markCloudExtraDirty("queue")
+	}
+	switch {
+	case n == 0:
+		a.say("queue", "已在播放队列中")
+	case n == 1:
+		a.say("queue", "已加入队尾："+tracks[0].Name)
+	default:
+		a.say("queue", fmt.Sprintf("已将 %d 首加入队尾", n))
+	}
+	a.redraw()
 }
 
 // playNext puts tracks right after the song playing, and says so.

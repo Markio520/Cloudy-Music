@@ -42,6 +42,15 @@ type plView struct {
 	backRow int
 	// move is an album to open or close as the list builds next.
 	move *albumMove
+	// Cached total duration for listTools to avoid re-summing large lists every frame.
+	durOf  *model.Track
+	durN   int
+	durVal time.Duration
+	// Cached source-filtered catalog slice on pageSearch.
+	catOf     *model.Track
+	catN      int
+	catFilter string
+	catTracks []model.Track
 }
 
 // albumGroup is an album's songs, together in a list sorted by album: from
@@ -579,6 +588,72 @@ func (a *app) coverStackItems(c *ui.Context, items []stackCover) {
 	})
 }
 
+// listFiltered reports whether the current list view has an active in-list
+// query or album filter narrowing the displayed tracks.
+func (a *app) listFiltered() bool {
+	v := &a.plView
+	return v.route == a.route && (strings.TrimSpace(v.query) != "" || v.album != "")
+}
+
+// listPlayLabel returns the primary play button text for the current list,
+// reflecting an active filter when present.
+func (a *app) listPlayLabel(shown []model.Track, defaultLabel string) string {
+	if a.listFiltered() {
+		return fmt.Sprintf("播放结果 (%d)", len(shown))
+	}
+	return defaultLabel
+}
+
+// listDuration returns the cached total duration of tracks for the current list view.
+func (a *app) listDuration(tracks []model.Track) time.Duration {
+	if len(tracks) == 0 {
+		return 0
+	}
+	v := &a.plView
+	if v.route == a.route && v.durOf == &tracks[0] && v.durN == len(tracks) {
+		return v.durVal
+	}
+	var total time.Duration
+	for i := range tracks {
+		total += tracks[i].Length()
+	}
+	if v.route == a.route {
+		v.durOf, v.durN, v.durVal = &tracks[0], len(tracks), total
+	}
+	return total
+}
+
+// filterCatalogBySource filters search results by source scope and caches the
+// resulting slice per snapshot/filter to avoid per-frame allocations.
+func (a *app) filterCatalogBySource(tracks []model.Track, id string) []model.Track {
+	if id == "" || len(tracks) == 0 {
+		return tracks
+	}
+	v := &a.plView
+	if v.route != a.route {
+		*v = plView{route: a.route}
+	}
+	if v.catOf == &tracks[0] && v.catN == len(tracks) && v.catFilter == id {
+		return v.catTracks
+	}
+	var filtered []model.Track
+	for _, t := range tracks {
+		if id == "local" && t.LocalPath != "" {
+			filtered = append(filtered, t)
+			continue
+		}
+		for _, cand := range t.Candidates {
+			if cand.SourceID == id {
+				t.PinnedSource = id
+				filtered = append(filtered, t)
+				break
+			}
+		}
+	}
+	v.catOf, v.catN, v.catFilter, v.catTracks = &tracks[0], len(tracks), id, filtered
+	return filtered
+}
+
 // listTools are over a list of songs: how many there are and how long they
 // play, a search among them, and how they are sorted.
 func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
@@ -593,13 +668,9 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		if open {
 			counted = shown
 		}
-		var total time.Duration
-		for i := range counted {
-			total += counted[i].Length()
-		}
-		line := fmt.Sprintf("共 %d 首 · %s", len(counted), longTime(total))
+		line := fmt.Sprintf("共 %d 首 · %s", len(counted), longTime(a.listDuration(counted)))
 		if strings.TrimSpace(v.query) != "" {
-			line = fmt.Sprintf("找到 %d 首", len(shown))
+			line = fmt.Sprintf("找到 %d 首 / 共 %d 首", len(shown), len(counted))
 		}
 		count := ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
 		if a.orderable(tracks) != nil {
@@ -621,8 +692,8 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(13, 13).TextColor(p.muted)
 			a.editor(ui.TextInputBase(c.Key("filter"), &v.query)).Bind(&a.filterBox).Grow(1).MinWidth(0).
-				Placeholder("在列表内搜索").FontSize(12.5).Label("在列表内搜索")
-			if v.query != "" && iconButton(c.Key("clear"), iconX, 11, p.muted, "清除搜索").Size(20, 20).Clicked() {
+				Placeholder("筛选当前列表").FontSize(12.5).Label("筛选当前列表")
+			if v.query != "" && iconButton(c.Key("clear"), iconX, 11, p.muted, "清除筛选").Size(20, 20).Clicked() {
 				v.query = ""
 			}
 		})
@@ -631,7 +702,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		if sort.Hovered() {
 			bg = p.press
 		}
-		sort.Background(sort.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
+		sort.Background(sort.AnimateColor("bg", bg, motionHover))
 		sort.Children(func() {
 			ui.Text(c, plSorts[v.sort]).FontSize(12.5).SingleLine()
 			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.muted)
@@ -677,6 +748,7 @@ func (a *app) playlistTop(c *ui.Context) {
 	if a.motion == motionFull {
 		bar.Translate(0, 6*(1-k))
 	}
+	shown := a.listShown(pl.Tracks)
 	bar.Children(func() {
 		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).Label("回到歌单开头")
 		up.Children(func() {
@@ -686,9 +758,11 @@ func (a *app) playlistTop(c *ui.Context) {
 		if up.Clicked() {
 			a.trackList.ScrollTo(0, ui.Start)
 		}
-		play := iconButton(c.Key("list-play"), iconPlay, 13, p.onAccent, "播放").Size(28, 28).Background(p.accent)
-		if play.Clicked() {
-			a.playList(pl.Tracks, false)
+		if len(shown) > 0 {
+			play := iconButton(c.Key("list-play"), iconPlay, 13, p.onAccent, a.listPlayLabel(shown, "播放")).Size(28, 28).Background(p.accent)
+			if play.Clicked() {
+				a.playList(shown, false)
+			}
 		}
 	})
 }

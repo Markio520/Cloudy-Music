@@ -14,20 +14,32 @@ func matchingDuration(ms, want int64) bool {
 // audio frame was decoded. Catalogue-only clients can still call Search.
 // Probe failures must not cool down unrelated songs or trigger more searches.
 func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(context.Context, Result) (int64, error), progress func([]Track)) ([]Track, error) {
+	return m.SearchPlayableFor(ctx, "", query, open, progress)
+}
+
+// SearchPlayableFor scopes search and audio probing strictly to sourceID when
+// non-empty, ensuring no queries or resolve/audio probes ever touch other sources.
+func (m *Manager) SearchPlayableFor(ctx context.Context, sourceID, query string, open func(context.Context, Result) (int64, error), progress func([]Track)) ([]Track, error) {
 	if m == nil || len(m.sources) == 0 {
 		return nil, errors.New("no enabled sources")
+	}
+	sources := map[string]Source{}
+	for _, s := range m.sources {
+		if sourceID != "" && s.ID() != sourceID {
+			continue
+		}
+		sources[s.ID()] = s
+	}
+	if sourceID != "" && len(sources) == 0 {
+		return nil, errors.New("no matching source enabled")
 	}
 	gen := m.beginSearch()
 	all, cancel := context.WithTimeout(ctx, m.total)
 	defer cancel()
-	sources := map[string]Source{}
-	for _, s := range m.sources {
-		sources[s.ID()] = s
-	}
 	updates := make(chan []Track)
 	finished := make(chan error, 1)
 	go func() {
-		_, err := m.SearchProgress(all, query, func(tracks []Track) {
+		_, err := m.SearchProgressFor(all, sourceID, query, func(tracks []Track) {
 			select {
 			case updates <- tracks:
 			case <-all.Done():
@@ -61,6 +73,9 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 			t.Candidates = nil
 			t.Downloadable = false
 			for _, c := range candidates {
+				if sourceID != "" && c.SourceID != sourceID {
+					continue
+				}
 				if m.disableFailover && c.SourceID != t.SourceID {
 					continue
 				}
@@ -103,6 +118,9 @@ func (m *Manager) SearchPlayable(ctx context.Context, query string, open func(co
 				break
 			}
 			for _, c := range t.Candidates {
+				if sourceID != "" && c.SourceID != sourceID {
+					continue
+				}
 				id := ref{c.SourceID, c.Key, t.DurationMS}
 				if _, seen := checked[id]; seen || !supports(sources[c.SourceID], CapResolve) || busy[c.SourceID] || !m.available(c.SourceID) || m.disableFailover && c.SourceID != t.SourceID {
 					continue

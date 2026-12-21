@@ -280,9 +280,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 					originalBadge(c, p.muted)
 				}
 				if batch {
-					ui.Text(c, tr.ArtistNames()).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(54)
+					ui.Text(c, tr.ArtistNames()).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 				} else {
-					a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(54)
+					a.artistLinks(c, tr, p.muted, p.text).FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
 				}
 				if len(tr.Candidates) > 0 {
 					candidate := tr.Candidates[0]
@@ -291,21 +291,30 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 							candidate = v
 						}
 					}
-					label := a.pl.CustomSources.Load().Name(candidate.SourceID)
-					if label == "" && a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
-						label = "来源未启用或已移除"
+					srcLabel := a.pl.CustomSources.Load().Name(candidate.SourceID)
+					if srcLabel == "" && a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
+						srcLabel = "来源未启用或已移除"
 					}
-					if candidate.Codec != "" {
-						label += " · " + strings.ToUpper(candidate.Codec)
+					var tagParts []string
+					if codec := strings.ToUpper(strings.TrimSpace(candidate.Codec)); codec != "" {
+						tagParts = append(tagParts, codec)
 					}
 					if len(tr.Candidates) > 1 {
-						label += fmt.Sprintf(" +%d", len(tr.Candidates)-1)
+						tagParts = append(tagParts, fmt.Sprintf("+%d", len(tr.Candidates)-1))
 					}
-					if label != "" {
-						ui.Text(c, label).MaxWidth(112).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
+					metaTag := strings.Join(tagParts, " ")
+					if srcLabel != "" {
+						text := srcLabel
+						if tr.ArtistNames() != "" {
+							text = "· " + srcLabel
+						}
+						ui.Text(c, text).MaxWidth(120).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
+					}
+					if metaTag != "" {
+						ui.Text(c, metaTag).FontSize(10.5).FontWeight(600).TextColor(p.muted).Background(p.hover).Padding(1, 5).Radius(4).SingleLine().Shrink(0).Tooltip(candidate.Attribution)
 					}
 				} else if a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
-					ui.Text(c, "本机缺少文件或来源").MaxWidth(112).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, "本机缺少文件或来源").MaxWidth(140).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
 				}
 			})
 		})

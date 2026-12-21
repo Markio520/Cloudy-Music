@@ -43,8 +43,9 @@ type independentCatalog struct {
 	wasPlaying                                 bool
 	results                                    []model.Track
 	cachedRemote, cachedFiles, cachedDownloads *model.Track
-	cachedQuery                                string
+	cachedQuery, cachedFilter                  string
 	sizes                                      [3]int
+	post                                       func(func())
 }
 
 type catalogRequest struct {
@@ -52,6 +53,7 @@ type catalogRequest struct {
 	gen       int
 	cancel    context.CancelFunc
 	query     string
+	scope     string
 	failed    bool
 	rejected  map[[2]string]bool
 }
@@ -66,6 +68,7 @@ func (r *catalogRequest) clear() {
 	r.rejected = nil
 	r.originals = nil
 	r.query = ""
+	r.scope = ""
 }
 
 // Invalidate old requests and preloads before starting the first request
@@ -233,17 +236,55 @@ func searchCredits(found []customsource.Track) map[[2]string]bool {
 	return credits
 }
 
+func (a *app) catalogPost(fn func()) {
+	if a.catalog.post != nil {
+		a.catalog.post(fn)
+		return
+	}
+	a.post(fn)
+}
+
+func sameTrackSnapshot(a, b []model.Track) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := &a[i], &b[i]
+		if x.ID != y.ID || x.SourceID != y.SourceID || x.SourceKey != y.SourceKey ||
+			x.PinnedSource != y.PinnedSource || x.LocalPath != y.LocalPath ||
+			x.Downloadable != y.Downloadable || len(x.Candidates) != len(y.Candidates) {
+			return false
+		}
+		for j := range x.Candidates {
+			if x.Candidates[j].SourceID != y.Candidates[j].SourceID ||
+				x.Candidates[j].Key != y.Candidates[j].Key ||
+				x.Candidates[j].Downloadable != y.Candidates[j].Downloadable {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (a *app) queryCatalog(query string) {
 	c := &a.catalog
 	req, results := &c.listing, &c.tracks
 	if query != "" {
 		req, results = &c.searching, &c.matches
-		c.matches = nil
 	}
+	scope := c.filter
+	prevScope := req.scope
 	req.clear()
 	req.query = query
+	req.scope = scope
+	if query != "" || scope == "local" || scope != prevScope {
+		*results = nil
+	}
+	if scope == "local" {
+		return
+	}
 	m := a.pl.CustomSources.Load()
-	if m == nil || a.win == nil {
+	if m == nil || (a.win == nil && c.post == nil) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -254,31 +295,37 @@ func (a *app) queryCatalog(query string) {
 		progress := func(part []customsource.Track) {
 			songs := catalogSongs(part)
 			credits := searchCredits(part)
-			a.post(func() {
+			a.catalogPost(func() {
 				if req.gen == gen && req.cancel != nil {
 					req.originals = credits
-					*results = req.remaining(songs)
+					next := req.remaining(songs)
+					if !sameTrackSnapshot(*results, next) {
+						*results = next
+					}
 				}
 			})
 		}
 		var found []customsource.Track
 		var err error
 		if query == "" {
-			found, err = m.SearchProgress(ctx, query, progress)
+			found, err = m.SearchProgressFor(ctx, scope, query, progress)
 		} else {
-			found, err = m.SearchPlayable(ctx, query, player.ProbeSourceAudio, progress)
+			found, err = m.SearchPlayableFor(ctx, scope, query, player.ProbeSourceAudio, progress)
 		}
 		tracks := catalogSongs(found)
 		credits := searchCredits(found)
-		a.post(func() {
+		a.catalogPost(func() {
 			if req.gen != gen {
 				return
 			}
 			req.cancel = nil
-			req.failed = err != nil
+			req.failed = err != nil && !errors.Is(err, context.Canceled)
 			if err == nil {
 				req.originals = credits
-				*results = req.remaining(tracks)
+				next := req.remaining(tracks)
+				if !sameTrackSnapshot(*results, next) {
+					*results = next
+				}
 			}
 		})
 	}()
@@ -304,35 +351,49 @@ func firstTrack(tracks []model.Track) *model.Track {
 func (a *app) catalogTracks(query string) []model.Track {
 	c := &a.catalog
 	remote := c.tracks
+	filterKey := ""
 	if query != "" {
 		remote = c.matches
+		if c.filter == "local" {
+			remote = nil
+			filterKey = "local"
+		}
 	}
 	files, downloads := a.lib.tracks, a.downloadTracks()
 	sizes := [3]int{len(remote), len(files), len(downloads)}
-	if c.results != nil && c.cachedRemote == firstTrack(remote) && c.cachedFiles == firstTrack(files) && c.cachedDownloads == firstTrack(downloads) && c.cachedQuery == query && c.sizes == sizes {
+	if c.results != nil && c.cachedRemote == firstTrack(remote) && c.cachedFiles == firstTrack(files) && c.cachedDownloads == firstTrack(downloads) && c.cachedQuery == query && c.cachedFilter == filterKey && c.sizes == sizes {
 		return c.results
 	}
 	c.cachedRemote, c.cachedFiles, c.cachedDownloads = firstTrack(remote), firstTrack(files), firstTrack(downloads)
-	c.cachedQuery, c.sizes = query, sizes
-	result := make([]model.Track, 0, len(remote)+len(files)+len(downloads))
-	result = append(result, remote...)
+	c.cachedQuery, c.cachedFilter, c.sizes = query, filterKey, sizes
 	needle := strings.ToLower(strings.TrimSpace(query))
-	seen := make(map[string]bool)
-	for _, items := range [][]model.Track{files, downloads} {
-		for _, t := range items {
-			if !losslessPath(t.LocalPath) || seen[t.LocalPath] {
-				continue
+	result := make([]model.Track, 0, len(remote)+len(files)+len(downloads))
+	appendLocal := func() {
+		seen := make(map[string]bool)
+		for _, items := range [][]model.Track{files, downloads} {
+			for _, t := range items {
+				if !losslessPath(t.LocalPath) || seen[t.LocalPath] {
+					continue
+				}
+				if needle != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.ArtistNames()+" "+t.Album.Name), needle) {
+					continue
+				}
+				seen[t.LocalPath] = true
+				result = append(result, t)
 			}
-			if needle != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.ArtistNames()+" "+t.Album.Name), needle) {
-				continue
-			}
-			seen[t.LocalPath] = true
-			result = append(result, t)
 		}
 	}
 	c.original = nil
 	if needle != "" {
-		c.original = originalFirst(result)
+		// Keep local lossless matches pinned above streaming remote results so
+		// progressive replies never shift local items downward mid-interaction.
+		appendLocal()
+		localCount := len(result)
+		result = append(result, remote...)
+		c.original = originalFirst(result[localCount:])
+	} else {
+		result = append(result, remote...)
+		appendLocal()
 	}
 	c.results = result
 	return result
@@ -391,18 +452,28 @@ func (a *app) songGroups(song model.Track, pid int64) [][]menuAction {
 	groups := [][]menuAction{append(play, lists[0]), extra}
 	if len(song.Candidates) > 1 {
 		var sources []menuAction
+		activeSource := song.PinnedSource
+		if activeSource == "" {
+			activeSource = song.SourceID
+		}
 		for _, candidate := range song.Candidates {
+			candidate := candidate
 			if name := a.pl.CustomSources.Load().Name(candidate.SourceID); name != "" {
-				sources = append(sources, menuAction{icon: iconHeadset, label: "用 " + name + " 播放", do: func() {
-					t := song
-					t.PinnedSource = candidate.SourceID
-					if j := a.offline[offlineKey(t)]; j != nil && j.track.PinnedSource != t.PinnedSource {
-						a.removeOffline(offlineKey(t))
-						a.saveOffline()
-					}
-					a.markCloudExtraDirty("queue")
-					a.pl.PlayNow(t)
-				}})
+				sources = append(sources, menuAction{
+					icon:    iconHeadset,
+					label:   "用 " + name + " 播放",
+					checked: candidate.SourceID == activeSource,
+					do: func() {
+						t := song
+						t.PinnedSource = candidate.SourceID
+						if j := a.offline[offlineKey(t)]; j != nil && j.track.PinnedSource != t.PinnedSource {
+							a.removeOffline(offlineKey(t))
+							a.saveOffline()
+						}
+						a.markCloudExtraDirty("queue")
+						a.pl.PlayNow(t)
+					},
+				})
 			}
 		}
 		if len(sources) > 0 {

@@ -1,16 +1,37 @@
 package app
 
 import (
-	"github.com/Markio520/Cloudy-Music/internal/model"
+	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
 
+type libraryToast struct {
+	title  string
+	action string
+	do     func()
+}
+
 type libraryEditor struct {
-	open    bool
-	command libraryCommand
+	open         bool
+	command      libraryCommand
+	pickerQuery  string
+	pickerSel    map[string]model.Track
+	pickerOrder  []string
+	pickerScroll ui.ListState
+	pendingToast *libraryToast
+}
+
+func (a *app) offerUndo(title string, undo func()) {
+	a.library.edit.pendingToast = &libraryToast{
+		title:  title,
+		action: "撤销",
+		do:     undo,
+	}
+	a.redraw()
 }
 
 func (a *app) createLocalPlaylist() {
@@ -18,7 +39,69 @@ func (a *app) createLocalPlaylist() {
 }
 
 func (a *app) editLibrary(c libraryCommand) {
-	a.library.edit = libraryEditor{open: true, command: c}
+	toast := a.library.edit.pendingToast
+	a.library.edit = libraryEditor{open: true, command: c, pendingToast: toast}
+}
+
+func (a *app) openPlaylistPicker(id int64) {
+	pl := a.localPlaylist(id)
+	if id <= 0 || pl == nil {
+		return
+	}
+	toast := a.library.edit.pendingToast
+	a.library.edit = libraryEditor{
+		open:         true,
+		command:      libraryCommand{kind: "pick", id: id, name: pl.Name},
+		pickerSel:    make(map[string]model.Track),
+		pendingToast: toast,
+	}
+}
+
+func (a *app) hasDuplicatePlaylistName(name string, excludeID int64) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	for _, pl := range a.localPlaylists() {
+		if pl.ID == excludeID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(pl.Name), trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) pickerCandidates(pl *model.Playlist) []model.Track {
+	seen := make(map[string]bool)
+	if pl != nil {
+		for i := range pl.Tracks {
+			markIdentity(seen, &pl.Tracks[i])
+			seen[historyKey(&pl.Tracks[i])] = true
+		}
+	}
+	var out []model.Track
+	groups := [][]model.Track{
+		a.catalogTracks(""),
+		a.lib.tracks,
+		a.downloadTracks(),
+		a.localLikes(),
+		a.localRecent(),
+	}
+	for _, group := range groups {
+		for i := range group {
+			tr := group[i]
+			k := historyKey(&tr)
+			if seen[k] || identitySeen(seen, &tr) {
+				continue
+			}
+			markIdentity(seen, &tr)
+			seen[k] = true
+			out = append(out, tr)
+		}
+	}
+	return out
 }
 
 func (a *app) localListActions(id int64) []menuAction {
@@ -65,7 +148,12 @@ func (a *app) playlistActions(tr *model.Track, id int64) []menuAction {
 		pl := a.localPlaylist(id)
 		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return s.SameRecording(&t) }) {
 			actions = append(actions, menuAction{label: "从歌单中移除", icon: iconTrash, danger: true,
-				do: func() { a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks}) }})
+				do: func() {
+					a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks})
+					a.offerUndo("已从歌单移除："+t.Name, func() {
+						a.changeLibrary(libraryCommand{kind: "add", id: id, tracks: tracks})
+					})
+				}})
 		}
 	}
 	return actions
@@ -73,10 +161,19 @@ func (a *app) playlistActions(tr *model.Track, id int64) []menuAction {
 
 func (a *app) libraryDialog(c *ui.Context) {
 	d := &a.library.edit
+	if t := d.pendingToast; t != nil {
+		d.pendingToast = nil
+		c.ToastAction(t.title, t.action, t.do)
+	}
 	a.dialog(c, "local-playlist", 0.35, &d.open, func(panel ui.Element) {
 		ink := a.inkOn(false)
 		a.dialogPane(panel, 26, false)
-		panel.Width(400).TextColor(ink.text)
+		panel.TextColor(ink.text)
+		if d.command.kind == "pick" {
+			a.playlistPickerBody(c, panel, ink, d)
+			return
+		}
+		panel.Width(400)
 		title, body, action := "新建歌单", "", "创建"
 		deleting := d.command.kind == "delete"
 		if deleting {
@@ -102,10 +199,17 @@ func (a *app) libraryDialog(c *ui.Context) {
 			a.changeLibrary(cmd)
 		}
 		if !deleting {
-			ui.Column(c).Padding(0, 28).Children(func() {
+			ui.Column(c).Padding(0, 28).Gap(8).Children(func() {
 				in := a.editor(ui.TextInput(c.Key("name"), &d.command.name)).Label("歌单名称").Placeholder("歌单名称").FontSize(14).AutoFocus()
 				if in.Submitted() {
 					submit()
+				}
+				excludeID := int64(0)
+				if d.command.kind == "rename" {
+					excludeID = d.command.id
+				}
+				if a.hasDuplicatePlaylistName(d.command.name, excludeID) {
+					ui.Text(c, "已存在同名歌单，建议换个名称以便区分").FontSize(12).TextColor(a.pal.accent)
 				}
 			})
 		}
@@ -121,5 +225,121 @@ func (a *app) libraryDialog(c *ui.Context) {
 				submit()
 			}
 		})
+	})
+}
+
+func (a *app) playlistPickerBody(c *ui.Context, panel ui.Element, ink paneInk, d *libraryEditor) {
+	p := a.pal
+	panel.Width(520)
+	pl := a.localPlaylist(d.command.id)
+	candidates := a.pickerCandidates(pl)
+	sub := fmt.Sprintf("从现有曲库勾选歌曲加入“%s”", d.command.name)
+	dialogHeader(c, ink, "添加歌曲", sub, func() { d.open = false })
+
+	q := strings.ToLower(strings.TrimSpace(d.pickerQuery))
+	var shown []model.Track
+	if q == "" {
+		shown = candidates
+	} else {
+		for _, tr := range candidates {
+			if strings.Contains(trackWords(&tr), q) {
+				shown = append(shown, tr)
+			}
+		}
+	}
+
+	ui.Column(c).Padding(0, 28).Gap(10).Children(func() {
+		if len(candidates) > 0 {
+			field := ui.Row(c.Key("picker-search")).Height(34).PaddingX(12).Gap(8).Radius(17).AlignItems(ui.Center).
+				Background(ink.hover).Border(1, ink.line)
+			field.Children(func() {
+				ui.Icon(c, iconSearch).Size(13, 13).TextColor(ink.muted)
+				a.editor(ui.TextInputBase(c.Key("picker-query"), &d.pickerQuery)).Grow(1).MinWidth(0).
+					Placeholder("搜索歌名、歌手或专辑").FontSize(13).Label("搜索曲库歌曲").AutoFocus()
+				if d.pickerQuery != "" && iconButton(c.Key("picker-clear"), iconX, 11, ink.muted, "清除搜索").Size(20, 20).Clicked() {
+					d.pickerQuery = ""
+				}
+			})
+		}
+		if len(candidates) == 0 {
+			ui.Column(c).Height(180).Center().Gap(12).Children(func() {
+				ui.Text(c, "曲库里暂时没有可添加的新歌曲").FontSize(13.5).TextColor(ink.muted)
+				if settingButton(c.Key("picker-folder"), ink, "添加文件夹", iconFolder, false, false).Clicked() {
+					d.open = false
+					a.pickLibraryFolder()
+				}
+			})
+		} else if len(shown) == 0 {
+			ui.Column(c).Height(180).Center().Children(func() {
+				ui.Text(c, "没有匹配的歌曲").FontSize(13.5).TextColor(ink.muted)
+			})
+		} else {
+			ui.List(c.Key("picker-list"), &d.pickerScroll, len(shown), func(i int) {
+				tr := shown[i]
+				key := historyKey(&tr)
+				_, chosen := d.pickerSel[key]
+				row := actionBase(c.Key(key)).Height(48).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Label(tr.Name)
+				bg := ui.Transparent
+				if chosen {
+					bg = p.accent.Alpha(0.12)
+				} else if row.Hovered() {
+					bg = ink.hover
+				}
+				row.Background(row.AnimateColor("bg", bg, motionHover))
+				row.Children(func() {
+					a.batchCheck(c, chosen)
+					a.trackCover(c, &tr, 96, 34, 8).Shrink(0)
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, tr.Name).FontSize(13.5).FontWeight(600).SingleLine()
+						meta := tr.ArtistNames()
+						if tr.Album.Name != "" {
+							if meta != "" {
+								meta += " · "
+							}
+							meta += tr.Album.Name
+						}
+						ui.Text(c, meta).FontSize(11.5).TextColor(ink.muted).SingleLine()
+					})
+				})
+				if row.Clicked() {
+					if d.pickerSel == nil {
+						d.pickerSel = make(map[string]model.Track)
+					}
+					if chosen {
+						delete(d.pickerSel, key)
+					} else {
+						d.pickerSel[key] = tr
+						if !slices.Contains(d.pickerOrder, key) {
+							d.pickerOrder = append(d.pickerOrder, key)
+						}
+					}
+				}
+			}).Height(296)
+		}
+	})
+
+	count := len(d.pickerSel)
+	okLabel := "添加"
+	if count > 0 {
+		okLabel = fmt.Sprintf("添加 (%d)", count)
+	}
+	dialogFooter(c, func() {
+		if settingButton(c.Key("cancel"), ink, "取消", nil, false, false).Clicked() {
+			d.open = false
+		}
+		if primaryButton(c.Key("ok"), okLabel, iconPlus, p, !d.open || count == 0).Clicked() {
+			selected := make([]model.Track, 0, count)
+			for _, k := range d.pickerOrder {
+				if tr, ok := d.pickerSel[k]; ok {
+					selected = append(selected, tr)
+				}
+			}
+			pid := d.command.id
+			d.open = false
+			if len(selected) > 0 {
+				a.changeLibrary(libraryCommand{kind: "add", id: pid, tracks: selected})
+				a.say("library", fmt.Sprintf("已添加 %d 首歌曲到歌单", len(selected)))
+			}
+		}
 	})
 }

@@ -302,6 +302,13 @@ func (m *Manager) ranked(replies [][]Track, q string) []Track {
 
 // SearchProgress publishes immutable snapshots in priority order as replies arrive.
 func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]Track)) ([]Track, error) {
+	return m.SearchProgressFor(ctx, "", q, progress)
+}
+
+// SearchProgressFor searches all enabled sources when sourceID is empty, or
+// strictly only the specified sourceID when non-empty so single-source searches
+// never send queries to any other service.
+func (m *Manager) SearchProgressFor(ctx context.Context, sourceID, q string, progress func([]Track)) ([]Track, error) {
 	if m == nil || len(m.sources) == 0 {
 		return nil, errors.New("no enabled sources")
 	}
@@ -314,8 +321,13 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 	}
 	ch := make(chan reply, len(m.sources))
 	jobs := make(chan int, len(m.sources))
+	matched := 0
 	searchable := 0
 	for i, s := range m.sources {
+		if sourceID != "" && s.ID() != sourceID {
+			continue
+		}
+		matched++
 		if !supports(s, CapSearch) {
 			continue
 		}
@@ -325,6 +337,9 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 		}
 	}
 	count := len(jobs)
+	if sourceID != "" && matched == 0 {
+		return nil, errors.New("no matching source enabled")
+	}
 	if searchable == 0 {
 		return nil, errors.New("no searchable sources")
 	}
@@ -332,7 +347,7 @@ func (m *Manager) SearchProgress(ctx context.Context, q string, progress func([]
 		return nil, errors.New("sources temporarily unavailable")
 	}
 	close(jobs)
-	for range min(4, len(m.sources)) {
+	for range min(4, count) {
 		go func() {
 			for i := range jobs {
 				if all.Err() != nil {
