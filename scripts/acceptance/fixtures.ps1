@@ -1,12 +1,12 @@
 #requires -Version 7.4
 # Invoke in a child pwsh process. All artifacts are disposable; no release keys.
-param([string]$Sources = 'D:\Cloudy-Sources')
+param([string]$Sources = (Join-Path (Resolve-Path "$PSScriptRoot/../../..").Path 'Cloudy-Sources'))
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $env:GOWORK = 'off'
 $env:CLOUDY_MUSIC_SOURCE_CREDENTIALS = ''
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
-$work = (New-Item -ItemType Directory -Path "$root/build/c3-temp/$([guid]::NewGuid())").FullName
+$work = (New-Item -ItemType Directory -Force -Path "$root/build/temp/c3-temp/$([guid]::NewGuid())").FullName
 $tests = (New-Item -ItemType Directory -Force -Path "$root/build/windows-candidate/Tests").FullName
 $seed = Join-Path $work 'bridge.seed'
 $sampleSeed = Join-Path $work 'sample.seed'

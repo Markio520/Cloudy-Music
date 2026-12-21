@@ -1,4 +1,4 @@
-#requires -Version 7.3
+﻿#requires -Version 7.3
 # Verify NSIS payload without executing the installer against the user's profile.
 param([Parameter(Mandatory)][string]$SevenZip,[string]$Candidate='build/windows-candidate',[switch]$InventoryOnly)
 $ErrorActionPreference='Stop'
@@ -102,7 +102,7 @@ if ($digests['Server/Cloudy-Server.exe'] -ne $digests['Server/Cloudy Server.exe'
 "Verified both Server manifests (five payloads each)"
 Assert-ZipInventory "$root/Portable/Cloudy-Music-Portable.zip" $player 'Player' $digests
 Assert-ZipInventory "$root/Server/Cloudy-Server-Windows.zip" $files 'Server' $digests
-$work=New-Item -ItemType Directory "build/验收 隔离 $([guid]::NewGuid())"
+$work=New-Item -ItemType Directory -Force "build/temp/验收 隔离 $([guid]::NewGuid())"
 Expand-Archive -LiteralPath "$root/Portable/Cloudy-Music-Portable.zip" -DestinationPath "$work/便携"
 Expand-Archive -LiteralPath "$root/Server/Cloudy-Server-Windows.zip" -DestinationPath "$work/独立服务"
 & $SevenZip x "$root/Installer/Cloudy-Music-Setup.exe" "-o$work/安装内容" -y | Out-Null

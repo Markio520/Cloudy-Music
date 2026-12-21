@@ -3,7 +3,7 @@
 # It only reads tracked files and writes its logs under OutputDir.
 param(
     [ValidateRange(1,20)][int]$Count=5,
-    [string]$OutputDir='build\ds-round2-final\probes'
+    [string]$OutputDir='build\tests\review-probes'
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false

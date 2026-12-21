@@ -31,7 +31,7 @@ jobs:
           go-version-file: .go-version
       - name: gofmt
         run: |
-          out=$(gofmt -l .)
+          out=$(gofmt -l main.go cmd internal scripts)
           if [ -n "$out" ]; then
             echo "Run gofmt -w on:"
             echo "$out"

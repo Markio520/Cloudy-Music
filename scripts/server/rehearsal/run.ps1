@@ -1,10 +1,12 @@
 #requires -Version 7.0
 param(
-    [string]$Build = 'D:\Cloudy-Music\build',
+    [string]$Build = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path 'build'),
     [string]$OutputDir = (Join-Path $env:TEMP ("cloudy-d-evidence-" + [guid]::NewGuid()))
 )
 $ErrorActionPreference = 'Stop'
-$env:Path = 'D:\Cloudy\build\go\bin;' + $env:Path
+if (-not (Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath 'D:\Cloudy\build\go\bin')) {
+    $env:Path = 'D:\Cloudy\build\go\bin;' + $env:Path
+}
 $env:GOWORK = 'off'
 $env:GOPROXY = 'off'
 Remove-Item Env:LIVE -ErrorAction SilentlyContinue

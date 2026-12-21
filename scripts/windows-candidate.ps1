@@ -20,7 +20,7 @@ $env:GOOS='windows'
 Set-Location "$PSScriptRoot/.."
 $dest=[IO.Path]::GetFullPath($Output,$PWD.Path)
 $rev=git rev-parse HEAD
-$stage=New-Item -ItemType Directory "build/pack-$([guid]::NewGuid())"
+$stage=New-Item -ItemType Directory -Force "build/temp/pack-$([guid]::NewGuid())"
 git archive --format=zip --output="$stage/source.zip" $rev
 Expand-Archive -LiteralPath "$stage/source.zip" -DestinationPath "$stage/src"
 Push-Location "$stage/src"
@@ -34,7 +34,7 @@ try {
     go build -trimpath -ldflags='-s -w' -o "$server/cloudyd-ctl.exe" ./cmd/cloudyd-ctl
     go build -trimpath -ldflags='-s -w -H=windowsgui' -o "$server/Cloudy Server.exe" ./cmd/cloudy-server
     $env:GOFIPS140=$null
-    Copy-Item docs/windows-server.txt "$server/README.txt"
+    Copy-Item docs/server/windows-server.txt "$server/README.txt"
     Get-ChildItem $server -File | Get-FileHash | ForEach-Object {
         "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))"
     } | Set-Content "$server/SHA256SUMS.txt" -Encoding ascii

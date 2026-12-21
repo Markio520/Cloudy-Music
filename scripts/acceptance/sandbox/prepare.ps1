@@ -24,7 +24,7 @@ try {
     if (-not $Prepare) {return}
     if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') {throw 'Expected a Windows amd64 Go toolchain'}
     $name='sandbox-'+[guid]::NewGuid().ToString('N')
-    $stage=New-Item -ItemType Directory -Path (Join-Path $root "build/$name")
+    $stage=New-Item -ItemType Directory -Force -Path (Join-Path $root "build/temp/$name")
     $sources=@{'.'=$source}
     $items=@('Installer/Cloudy-Music-Setup.exe','Portable/Cloudy-Music-Portable.zip','SHA256SUMS.txt')
     if ($previous) {
@@ -45,7 +45,7 @@ try {
     }
     go build -trimpath -o (Join-Path $stage.FullName 'acceptance.exe') ./scripts/acceptance/sandbox
     $template=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Cloudy.wsb.in') -Raw
-    $file=Join-Path $root "build/$name.wsb"
+    $file=Join-Path $root "build/temp/$name.wsb"
     $template.Replace('@STAGE@',[Security.SecurityElement]::Escape($stage.FullName)) | Set-Content -LiteralPath $file -Encoding utf8
     Write-Output "Prepared for manual review: $file"
 } finally {

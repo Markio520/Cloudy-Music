@@ -9,7 +9,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-$env:Path = 'C:\Program Files\Go\bin;' + $env:Path
+if (-not (Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath 'C:\Program Files\Go\bin')) {
+    $env:Path = 'C:\Program Files\Go\bin;' + $env:Path
+}
 $env:GOWORK = 'off'
 foreach ($n in @('LIVE','CLOUDY_UPGRADE_TEST','CLOUDY_MUSIC_TEST_EXE','CLOUDY_MUSIC_TEST_SERVER','MYGO_UPDATER_PRIVATE_KEY','MYGO_UPDATER_DELTA_FEEDS','CLOUDY_MCP_AUDIBLE','CLOUDY_MCP_PROFILE','CLOUDY_AUTOMATION_SOCKET','CLOUDY_MCP_SESSION','NM_FRAMES','NM_SCENE')) {
     [Environment]::SetEnvironmentVariable($n,$null,'Process')
@@ -75,9 +77,9 @@ if ($Mode -eq 'Inspect') {
     foreach ($n in ($names -split '\|')) {if ($available -notcontains $n) {throw "Expected test not found $n"}}
     Invoke-CloudyCheck go @('test','./internal/app','-run',"^($names)$",'-count=5','-timeout','10m')
 } elseif ($Mode -eq 'Full') {
-    Invoke-CloudyCheck go @('vet','./...')
+    Invoke-CloudyCheck go @('vet','./internal/...','./scripts/...','./cmd/...')
     Invoke-CloudyCheck go @('tool','mygo','vet','.')
-    $packages = @(go list ./...)
+    $packages = @(go list ./internal/... ./scripts/... ./cmd/...)
     if ($LASTEXITCODE -ne 0 -or $packages.Count -eq 0) {throw 'Cannot enumerate packages'}
     $other = @($packages | Where-Object { $_ -ne 'github.com/Markio520/Cloudy-Music/internal/app' })
     Invoke-CloudyCheck go (@('test','-count=1','-timeout','20m') + $other)
@@ -87,7 +89,7 @@ if ($Mode -eq 'Inspect') {
     Invoke-CloudyCheck go @('test','./scripts/signedupdate','-count=1','-v','-timeout=15m')
     if (!(Select-String -LiteralPath $log -Pattern '--- PASS: TestUpgrade ' -Quiet)) {throw 'Upgrade integration test did not pass or was skipped'}
 } elseif ($Mode -eq 'Desktop') {
-    if (!(Test-Path -LiteralPath (Join-Path $Mcp 'workspace.go'))) { throw 'Missing local MCP source. See docs/acceptance.md' }
+    if (!(Test-Path -LiteralPath (Join-Path $Mcp 'workspace.go'))) { throw 'Missing local MCP source. See docs/testing/acceptance.md' }
     Invoke-CloudyCheck pwsh @('-NoProfile','-File','scripts/acceptance/run.ps1','-Mcp',$Mcp)
     if (!(Test-Path -LiteralPath 'build\acceptance\local.wav')) {throw 'Missing acceptance fixture'}
     $shots = New-Item -ItemType Directory -Path (Join-Path $dir 'screenshots')

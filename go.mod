@@ -2,6 +2,8 @@ module github.com/Markio520/Cloudy-Music
 
 go 1.27.3
 
+ignore build
+
 tool github.com/egoist/mygo/cmd/mygo
 
 require (

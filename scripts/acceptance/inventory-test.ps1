@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Negative tests run before any executable or extractor can start.
 $ErrorActionPreference='Stop'
-$root=(New-Item -ItemType Directory -Path "$PSScriptRoot/../../build/inventory-$([guid]::NewGuid())").FullName
+$root=(New-Item -ItemType Directory -Force -Path "$PSScriptRoot/../../build/temp/inventory-$([guid]::NewGuid())").FullName
 $server=@('Cloudy Server.exe','cloudyd.exe','cloudyd-ctl.exe','LICENSE','README.txt','SHA256SUMS.txt')
 $player=@('Cloudy Music.exe') + @(Get-Content "$PSScriptRoot/../signedupdate/resources.txt") + @($server | ForEach-Object {"Server/$_"})
 $paths=@($player | ForEach-Object {"Player/$_"}) + @($server | ForEach-Object {"Server/$_"}) +
