@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -12,6 +11,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
+	"github.com/Markio520/Cloudy-Music/internal/recommend"
 )
 
 type fmState struct {
@@ -31,75 +31,86 @@ type fmState struct {
 	lastDislike int
 }
 
-func (f *fmState) cancelSearch() {
-	f.gen++
-	if f.cancel != nil {
-		f.cancel()
-		f.cancel = nil
+func (f *fmState) core() recommend.FMState {
+	return recommend.FMState{
+		Queue:       f.queue,
+		Index:       f.index,
+		Seen:        f.seen,
+		Active:      f.active,
+		PlayerQueue: f.playerQueue,
+		Exhausted:   f.exhausted,
+		Searching:   f.searching,
+		Err:         f.err,
+		Cancel:      f.cancel,
+		Gen:         f.gen,
+		LastQueryAt: f.lastQueryAt,
+		LastLibRev:  f.lastLibRev,
+		LastSrcRev:  f.lastSrcRev,
+		LastDislike: f.lastDislike,
 	}
-	f.searching = false
+}
+
+func (f *fmState) syncFrom(s recommend.FMState) {
+	f.queue = s.Queue
+	f.index = s.Index
+	f.seen = s.Seen
+	f.active = s.Active
+	f.playerQueue = s.PlayerQueue
+	f.exhausted = s.Exhausted
+	f.searching = s.Searching
+	f.err = s.Err
+	f.cancel = s.Cancel
+	f.gen = s.Gen
+	f.lastQueryAt = s.LastQueryAt
+	f.lastLibRev = s.LastLibRev
+	f.lastSrcRev = s.LastSrcRev
+	f.lastDislike = s.LastDislike
+}
+
+func (f *fmState) withCore(fn func(*recommend.FMState)) {
+	s := f.core()
+	fn(&s)
+	f.syncFrom(s)
+}
+
+func (f *fmState) cancelSearch() {
+	f.withCore(func(s *recommend.FMState) {
+		s.CancelSearch()
+	})
 }
 
 func (f *fmState) sourcesChanged() {
-	f.cancelSearch()
-	f.lastQueryAt = time.Time{}
-	// A local-only queue can keep following the player. Detach a mixed
-	// queue rather than following the player's next remote selection.
-	for _, track := range f.playerQueue {
-		if track.LocalPath == "" {
-			f.active, f.playerQueue = false, nil
-			break
-		}
-	}
-	if f.index >= 0 && f.index < len(f.queue) && f.queue[f.index].LocalPath != "" {
-		f.queue = []model.Track{f.queue[f.index]}
-	} else {
-		f.queue = nil
-	}
-	f.index, f.exhausted = 0, false
+	f.withCore(func(s *recommend.FMState) {
+		s.SourcesChanged()
+	})
 }
 
 func (a *app) fmPlayQueueFromIndex() {
-	if a.fm.index < 0 || a.fm.index >= len(a.fm.queue) {
+	var tracks []model.Track
+	a.fm.withCore(func(s *recommend.FMState) {
+		tracks = s.StartFollowing()
+	})
+	if len(tracks) == 0 {
 		return
 	}
-	tracks := slices.Clone(a.fm.queue[a.fm.index:])
-	a.fm.active = true
-	a.fm.playerQueue = slices.Clone(tracks)
 	a.playList(tracks, false)
 }
 
 func (a *app) fmPlayerFollowing() bool {
-	if !a.fm.active || len(a.fm.playerQueue) == 0 {
-		return false
-	}
-	pq := a.pl.Queue()
-	if len(pq) != len(a.fm.playerQueue) {
-		a.fm.active = false
-		a.fm.playerQueue = nil
-		return false
-	}
-	for i := range pq {
-		if !pq[i].SameRecording(&a.fm.playerQueue[i]) {
-			a.fm.active = false
-			a.fm.playerQueue = nil
-			return false
-		}
-	}
-	return true
+	var following bool
+	a.fm.withCore(func(s *recommend.FMState) {
+		following = s.IsFollowing(a.pl.Queue())
+	})
+	return following
 }
 
 func (a *app) fmMarkSeen(t model.Track) {
-	if a.fm.seen == nil {
-		a.fm.seen = make(map[string]bool)
-	}
-	for _, k := range t.IdentityKeys() {
-		a.fm.seen[k] = true
-	}
-	a.fm.seen[trackRecKey(&t)] = true
+	a.fm.withCore(func(s *recommend.FMState) {
+		s.MarkSeen(t)
+	})
 }
 
-func (a *app) fmCandidates(seedOffset int) []model.Track {
+func (a *app) fmDailyInput() recommend.DailyInput {
 	all := make([][]model.Track, 0, 3+len(a.localPlaylists()))
 	all = append(all, a.lib.tracks, a.downloadTracks(), a.catalog.tracks)
 	for _, pl := range a.localPlaylists() {
@@ -111,8 +122,8 @@ func (a *app) fmCandidates(seedOffset int) []model.Track {
 	} else {
 		enabled = map[string]bool{}
 	}
-	tracks, _ := rankRecommendations(recommendOptions{
-		Day:             dailySeed(recommendNow()) + 17 + seedOffset,
+	return recommend.DailyInput{
+		Day:             dailySeed(recommendNow()),
 		Likes:           a.localLikes(),
 		Recent:          a.localRecent(),
 		Groups:          all,
@@ -120,74 +131,40 @@ func (a *app) fmCandidates(seedOffset int) []model.Track {
 		StrictLossless:  a.sources.config.StrictLossless,
 		DislikedTracks:  a.settings.DislikedTracks,
 		DislikedArtists: a.settings.DislikedArtists,
-		ExcludeKeys:     a.fm.seen,
 		Limit:           40,
-	})
-	return tracks
+	}
+}
+
+func (a *app) fmEnsureInput() recommend.FMEnsureInput {
+	return recommend.FMEnsureInput{
+		BuildDaily:     a.fmDailyInput,
+		DislikeCount:   len(a.settings.DislikedTracks) + len(a.settings.DislikedArtists),
+		HasDislikeInfo: true,
+		DislikedTracks: a.settings.DislikedTracks,
+		LibRev:         a.library.revision,
+		SrcRev:         a.sources.runtimeRev,
+		PlayerQueue:    a.pl.Queue(),
+		PlayerCurrent:  a.pl.Current(),
+	}
+}
+
+func (a *app) fmCandidates(seedOffset int) []model.Track {
+	s := a.fm.core()
+	return s.Candidates(a.fmDailyInput(), seedOffset)
 }
 
 func (a *app) fmSyncWithPlayer() {
-	f := &a.fm
-	if f.exhausted || len(f.queue) == 0 || !a.fmPlayerFollowing() {
-		return
-	}
-	cur := a.pl.Current()
-	if cur == nil {
-		return
-	}
-	if f.index >= 0 && f.index < len(f.queue) && f.queue[f.index].SameRecording(cur) {
-		return
-	}
-	for i := f.index + 1; i < len(f.queue); i++ {
-		if f.queue[i].SameRecording(cur) {
-			for j := f.index; j < i; j++ {
-				a.fmMarkSeen(f.queue[j])
-			}
-			f.index = i
-			return
-		}
-	}
+	a.fm.withCore(func(s *recommend.FMState) {
+		s.SyncWithPlayer(a.pl.Queue(), a.pl.Current())
+	})
 }
 
 func (a *app) fmEnsure() {
-	f := &a.fm
-	a.fmSyncWithPlayer()
-	dislikes := len(a.settings.DislikedTracks) + len(a.settings.DislikedArtists)
-	dislikeChanged := f.lastDislike != dislikes
-	stale := f.lastLibRev != a.library.revision || f.lastSrcRev != a.sources.runtimeRev || dislikeChanged
-	if f.queue == nil && !f.exhausted {
-		stale = true
-	}
-	if !stale && f.index < len(f.queue) {
-		return
-	}
-	// Preserve the currently displayed/playing FM track when only library/source
-	// metadata changed (e.g., user liked the current track) and it isn't disliked.
-	var keepCurrent *model.Track
-	if !dislikeChanged && f.index >= 0 && f.index < len(f.queue) {
-		cand := f.queue[f.index]
-		if !slices.Contains(a.settings.DislikedTracks, trackRecKey(&cand)) {
-			keepCurrent = &cand
-		}
-	}
-	f.lastLibRev = a.library.revision
-	f.lastSrcRev = a.sources.runtimeRev
-	f.lastDislike = dislikes
-	next := a.fmCandidates(f.gen)
-	if keepCurrent != nil {
-		filtered := make([]model.Track, 0, len(next)+1)
-		filtered = append(filtered, *keepCurrent)
-		for _, tr := range next {
-			if !tr.SameRecording(keepCurrent) {
-				filtered = append(filtered, tr)
-			}
-		}
-		next = filtered
-	}
-	f.queue = next
-	f.index = 0
-	f.exhausted = len(next) == 0
-	if f.exhausted {
+	var needSearch bool
+	a.fm.withCore(func(s *recommend.FMState) {
+		needSearch = s.Ensure(a.fmEnsureInput())
+	})
+	if needSearch {
 		a.fmFetchLikedCatalogIfNeeded()
 	}
 }
@@ -196,8 +173,8 @@ func (a *app) fmEnsure() {
 // across user-enabled search-capable sources for the top liked artist when
 // local candidates are exhausted. Never downloads full audio in background.
 func (a *app) fmFetchLikedCatalogIfNeeded() {
-	f := &a.fm
-	if f.searching || time.Since(f.lastQueryAt) < 30*time.Second {
+	s := a.fm.core()
+	if !s.CanStartSearch(time.Now(), 30*time.Second) {
 		return
 	}
 	m := a.pl.CustomSources.Load()
@@ -205,23 +182,15 @@ func (a *app) fmFetchLikedCatalogIfNeeded() {
 	if m == nil || len(likes) == 0 {
 		return
 	}
-	var artistQuery string
-	for _, tr := range likes {
-		if len(tr.Artists) > 0 && strings.TrimSpace(tr.Artists[0].Name) != "" && tr.Artists[0].Name != "未知歌手" {
-			artistQuery = strings.TrimSpace(tr.Artists[0].Name)
-			break
-		}
-	}
+	artistQuery := recommend.PickSearchArtist(likes)
 	if artistQuery == "" {
 		return
 	}
-	f.searching = true
-	f.err = ""
-	f.lastQueryAt = time.Now()
-	f.gen++
-	gen := f.gen
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	f.cancel = cancel
+	var gen int
+	a.fm.withCore(func(st *recommend.FMState) {
+		gen = st.BeginSearch(time.Now(), cancel)
+	})
 	go func() {
 		defer cancel()
 		found, err := m.SearchPlayable(ctx, artistQuery, player.ProbeSourceAudio, nil)
@@ -241,38 +210,27 @@ func (a *app) finishFMSearch(gen int, m *customsource.Manager, tracks []model.Tr
 }
 
 func (a *app) finishFMSearchResult(gen int, m *customsource.Manager, tracks []model.Track, errMsg string) {
-	f := &a.fm
-	if f.gen != gen {
+	if a.fm.gen != gen {
 		return
 	}
-	f.searching, f.cancel = false, nil
-	if m != a.pl.CustomSources.Load() {
-		return
-	}
-	if errMsg != "" {
-		f.err = errMsg
-		return
-	}
-	f.err = ""
-	if len(tracks) == 0 {
+	var accepted bool
+	a.fm.withCore(func(s *recommend.FMState) {
+		if m != a.pl.CustomSources.Load() {
+			s.Searching = false
+			s.Cancel = nil
+			return
+		}
+		accepted = s.FinishSearch(gen, errMsg)
+	})
+	if !accepted || errMsg != "" || len(tracks) == 0 {
 		return
 	}
 	// Merge into catalog cache (deduplicated) and refresh FM without touching disk downloads.
-	seen := make(map[string]bool, len(a.catalog.tracks))
-	for i := range a.catalog.tracks {
-		markIdentity(seen, &a.catalog.tracks[i])
-	}
-	added := false
-	for _, tr := range tracks {
-		if !identitySeen(seen, &tr) {
-			markIdentity(seen, &tr)
-			a.catalog.tracks = append(a.catalog.tracks, tr)
-			added = true
-		}
-	}
+	merged, added := recommend.MergeCatalogTracks(a.catalog.tracks, tracks)
 	if added {
-		f.exhausted = false
-		f.lastLibRev = -1
+		a.catalog.tracks = merged
+		a.fm.exhausted = false
+		a.fm.lastLibRev = -1
 		a.fmEnsure()
 	}
 }
@@ -286,65 +244,59 @@ func (a *app) fmCurrent() *model.Track {
 }
 
 func (a *app) fmPlayCurrent() {
-	cur := a.fmCurrent()
-	if cur == nil {
+	if a.fmCurrent() == nil {
 		return
 	}
-	if a.fmPlayerFollowing() {
-		if playing := a.pl.Current(); playing != nil && playing.SameRecording(cur) {
-			a.pl.TogglePlay()
-			return
-		}
+	var toggle bool
+	var tracks []model.Track
+	a.fm.withCore(func(s *recommend.FMState) {
+		toggle, tracks = s.PlayCurrent(a.pl.Queue(), a.pl.Current())
+	})
+	if toggle {
+		a.pl.TogglePlay()
+		return
 	}
-	a.fmMarkSeen(*cur)
-	a.fmPlayQueueFromIndex()
+	if len(tracks) > 0 {
+		a.playList(tracks, false)
+	}
 }
 
 func (a *app) fmNext() {
-	cur := a.fmCurrent()
-	if cur == nil {
+	if a.fmCurrent() == nil {
 		return
 	}
-	a.fmMarkSeen(*cur)
-	a.fm.index++
-	if a.fm.index >= len(a.fm.queue) {
-		a.fm.lastLibRev = -1
-		a.fmEnsure()
+	var tracks []model.Track
+	var needSearch bool
+	a.fm.withCore(func(s *recommend.FMState) {
+		tracks, needSearch = s.Next(a.fmEnsureInput())
+	})
+	if needSearch {
+		a.fmFetchLikedCatalogIfNeeded()
 	}
-	if next := a.fmCurrent(); next != nil {
-		a.fmPlayQueueFromIndex()
+	if len(tracks) > 0 {
+		a.playList(tracks, false)
 	}
 }
 
 func (a *app) fmJumpTo(idx int) {
-	if a.fm.exhausted || idx < 0 || idx >= len(a.fm.queue) {
-		return
+	var tracks []model.Track
+	a.fm.withCore(func(s *recommend.FMState) {
+		tracks = s.JumpTo(idx)
+	})
+	if len(tracks) > 0 {
+		a.playList(tracks, false)
 	}
-	for j := a.fm.index; j < idx; j++ {
-		if j >= 0 && j < len(a.fm.queue) {
-			a.fmMarkSeen(a.fm.queue[j])
-		}
-	}
-	a.fm.index = idx
-	a.fmMarkSeen(a.fm.queue[idx])
-	a.fmPlayQueueFromIndex()
 }
 
 func (a *app) fmDislikeCurrent() {
-	cur := a.fmCurrent()
-	if cur == nil {
+	if a.fmCurrent() == nil {
 		return
 	}
-	a.fmMarkSeen(*cur)
-	rk := trackRecKey(cur)
-	added := false
-	if !slices.Contains(a.settings.DislikedTracks, rk) {
-		a.settings.DislikedTracks = append(a.settings.DislikedTracks, rk)
-		added = true
-		if len(a.settings.DislikedTracks) > 500 {
-			a.settings.DislikedTracks = a.settings.DislikedTracks[len(a.settings.DislikedTracks)-500:]
-		}
-	}
+	var rk string
+	var added bool
+	a.fm.withCore(func(s *recommend.FMState) {
+		a.settings.DislikedTracks, rk, added = s.DislikeCurrent(a.settings.DislikedTracks, 500)
+	})
 	a.settings.save()
 	a.library.picks = localPicks{}
 	if added {
@@ -359,7 +311,6 @@ func (a *app) fmDislikeCurrent() {
 		a.say("fm", "已跳过并减少此类推荐")
 	}
 	// Force re-rank excluding the disliked track; index 0 is already the next candidate.
-	a.fm.lastDislike = -1
 	a.fmEnsure()
 	if next := a.fmCurrent(); next != nil {
 		a.fmPlayQueueFromIndex()
@@ -367,23 +318,17 @@ func (a *app) fmDislikeCurrent() {
 }
 
 func (a *app) fmLessArtistCurrent() {
-	cur := a.fmCurrent()
-	if cur == nil {
+	if a.fmCurrent() == nil {
 		return
 	}
-	a.fmMarkSeen(*cur)
 	var addedNorm, artistLabel string
-	if len(cur.Artists) > 0 {
-		artistLabel = strings.TrimSpace(cur.Artists[0].Name)
-		name := normText(artistLabel)
-		if name != "" && !slices.Contains(a.settings.DislikedArtists, name) {
-			a.settings.DislikedArtists = append(a.settings.DislikedArtists, name)
-			addedNorm = name
-		}
-	}
+	var added bool
+	a.fm.withCore(func(s *recommend.FMState) {
+		a.settings.DislikedArtists, addedNorm, artistLabel, added = s.LessArtistCurrent(a.settings.DislikedArtists)
+	})
 	a.settings.save()
 	a.library.picks = localPicks{}
-	if addedNorm != "" {
+	if added && addedNorm != "" {
 		msg := "后续将少听这位歌手"
 		if artistLabel != "" {
 			msg = "后续将少听「" + artistLabel + "」"
@@ -401,8 +346,6 @@ func (a *app) fmLessArtistCurrent() {
 	}
 	// Force re-rank excluding the current track and deprioritizing the artist;
 	// index 0 is already the next candidate.
-	a.fm.lastDislike = -1
-	a.fm.lastLibRev = -1
 	a.fmEnsure()
 	if next := a.fmCurrent(); next != nil {
 		a.fmPlayQueueFromIndex()
@@ -410,22 +353,17 @@ func (a *app) fmLessArtistCurrent() {
 }
 
 func (a *app) fmResetSession() {
-	a.fm.seen = make(map[string]bool)
-	a.fm.active = false
-	a.fm.playerQueue = nil
-	a.fm.exhausted = false
-	a.fm.err = ""
-	a.fm.cancelSearch()
-	a.fm.lastLibRev = -1
+	a.fm.withCore(func(s *recommend.FMState) {
+		s.ResetSession()
+	})
 	a.fmEnsure()
 	a.say("fm", "已重置本次私人 FM 推荐")
 }
 
 func (a *app) fmRetry() {
-	a.fm.err = ""
-	a.fm.exhausted = false
-	a.fm.lastQueryAt = time.Time{}
-	a.fm.lastLibRev = -1
+	a.fm.withCore(func(s *recommend.FMState) {
+		s.Retry()
+	})
 	a.fmEnsure()
 }
 
@@ -442,15 +380,14 @@ func (a *app) fmPage(c *ui.Context) {
 			if cur == nil || a.fm.exhausted {
 				card := ui.Column(c.Key("fm-empty")).Padding(28, 24).Radius(20).Gap(10).Background(p.hover).Border(0.5, p.hairline)
 				card.Children(func() {
-					loading := a.fm.searching || a.sources.loading || (a.catalog.listing.cancel != nil && len(a.fm.seen) == 0)
-					failed := !loading && a.fm.err != ""
-					trulyExhausted := !loading && !failed && a.fm.exhausted && len(a.fm.seen) > 0
+					st := a.fm.core()
+					status := st.Status(a.sources.loading, a.catalog.listing.cancel != nil)
 
-					switch {
-					case loading:
+					switch status {
+					case recommend.FMStatusLoading:
 						ui.Text(c, "正在为你挑选歌曲…").FontSize(15).FontWeight(600)
 						ui.Text(c, "请稍候，正在整理可用曲库").FontSize(13).TextColor(p.muted)
-					case failed:
+					case recommend.FMStatusError:
 						ui.Text(c, "暂时无法获取推荐歌曲").FontSize(15).FontWeight(600)
 						ui.Text(c, a.fm.err).FontSize(13).TextColor(p.muted)
 						ui.Row(c).Gap(10).Margin(6, 0, 0, 0).Wrap().Children(func() {
@@ -461,7 +398,7 @@ func (a *app) fmPage(c *ui.Context) {
 								a.manageSources(b)
 							}
 						})
-					case trulyExhausted:
+					case recommend.FMStatusExhausted:
 						ui.Text(c, "本轮已听完").FontSize(15).FontWeight(600)
 						ui.Text(c, "当前可推荐的歌曲已全部听完，可以重置后重新开始，或补充更多曲库").FontSize(13).TextColor(p.muted)
 						ui.Row(c).Gap(10).Margin(6, 0, 0, 0).Wrap().Children(func() {
@@ -553,17 +490,12 @@ func (a *app) fmPage(c *ui.Context) {
 				})
 			})
 
-			var upcoming []model.Track
-			if !a.fm.exhausted && a.fm.index >= 0 && a.fm.index+1 < len(a.fm.queue) {
-				upcoming = a.fm.queue[a.fm.index+1:]
-			}
+			st := a.fm.core()
+			upcoming := st.Upcoming(4)
 			if len(upcoming) > 0 {
 				ui.Text(c, "即将播放").FontSize(15).FontWeight(700).Margin(10, 0, 0, 0)
 				ui.Column(c.Key("fm-upcoming")).Gap(6).Children(func() {
 					for i, tr := range upcoming {
-						if i >= 4 {
-							break
-						}
 						t := tr
 						targetIdx := a.fm.index + 1 + i
 						row := actionBase(c.Key(fmt.Sprintf("fm-up-%d", i))).Height(54).Padding(0, 14).Gap(12).Radius(14).
