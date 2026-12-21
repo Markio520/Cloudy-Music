@@ -77,17 +77,17 @@ func queueEntries[T any, K jobKey[T]](q *jobQueue[T, K], show func(T) queueEntry
 	}
 	if it, ok := q.current(); ok {
 		e := entry(it)
-		e.active, e.done, e.size = true, q.done, q.size
+		e.active, e.done, e.size = true, q.Done, q.Size
 		out = append(out, e)
 	}
-	for i, it := range q.waiting {
+	for i, it := range q.Waiting {
 		e := entry(it)
 		e.pos = i + 1
 		out = append(out, e)
 	}
-	for _, f := range q.failed {
-		e := entry(f.item)
-		e.failed = f.reason
+	for _, f := range q.Failed {
+		e := entry(f.Item)
+		e.failed = f.Reason
 		out = append(out, e)
 	}
 	return out
@@ -296,7 +296,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 					if len(a.offline) > 0 {
 						a.retryOffline("")
 					}
-					if len(a.dl.queue.failed) > 0 {
+					if len(a.dl.queue.Failed) > 0 {
 						a.retryDownloads()
 					}
 				}

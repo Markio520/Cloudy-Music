@@ -85,8 +85,8 @@ func (a *app) downloadQueuePath() string {
 // downloading as the app quit, is downloaded once it opens again.
 func (a *app) saveDownloadQueue() {
 	var failed []failedDownload
-	for _, f := range a.dl.queue.failed {
-		failed = append(failed, failedDownload{persistentTrack(f.item), f.reason})
+	for _, f := range a.dl.queue.Failed {
+		failed = append(failed, failedDownload{persistentTrack(f.Item), f.Reason})
 	}
 	saveQueueFile(a.downloadQueuePath(), persistentTracks(a.dl.queue.kept()), failed)
 }
@@ -95,17 +95,17 @@ func (a *app) saveDownloadQueue() {
 // listener's session is back: the songs they may download depend on it.
 func (a *app) restoreDownloadQueue() {
 	q := &a.dl.queue
-	if q.restored {
+	if q.Restored {
 		return
 	}
-	q.restored = true
+	q.Restored = true
 	kept, ok := readQueueFile[model.Track, failedDownload](a.downloadQueuePath())
 	if !ok {
 		return
 	}
 	var failed []failedJob[model.Track]
 	for _, f := range kept.Failed {
-		failed = append(failed, failedJob[model.Track]{f.Track, f.Reason})
+		failed = append(failed, failedJob[model.Track]{Item: f.Track, Reason: f.Reason})
 	}
 	q.restore(kept.Queue, failed)
 	if len(kept.Queue) > 0 {

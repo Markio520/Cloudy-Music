@@ -273,7 +273,10 @@ func (q *JobQueue[T, K]) Kept() []T {
 
 // Restore loads persisted pending items and failed jobs, skipping duplicates.
 func (q *JobQueue[T, K]) Restore(items []T, failed []FailedJob[T]) {
-	q.Failed = failed
+	q.Failed = nil
+	for _, f := range failed {
+		q.Fail(f.Item, f.Reason)
+	}
 	for _, it := range items {
 		q.Add(it)
 	}

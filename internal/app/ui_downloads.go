@@ -13,7 +13,7 @@ func (a *app) downloadsPage(c *ui.Context) {
 		a.loadDownloads(false)
 	}
 	tracks := a.downloadTracks()
-	if a.dl.err != "" && len(tracks) == 0 && a.downloadQueueCount()+len(a.dl.queue.failed) == 0 {
+	if a.dl.err != "" && len(tracks) == 0 && a.downloadQueueCount()+len(a.dl.queue.Failed) == 0 {
 		a.centered(c, a.dl.err, func() { a.loadDownloads(true) })
 		return
 	}
@@ -21,7 +21,7 @@ func (a *app) downloadsPage(c *ui.Context) {
 		a.centered(c, a.scanText(c), nil)
 		return
 	}
-	if len(tracks) == 0 && a.downloadQueueCount()+len(a.dl.queue.failed) == 0 {
+	if len(tracks) == 0 && a.downloadQueueCount()+len(a.dl.queue.Failed) == 0 {
 		a.downloadsEmpty(c)
 		return
 	}
@@ -72,7 +72,7 @@ func (a *app) downloadsHeader(c *ui.Context) {
 		kind: "下载", title: "已下载", meta: meta,
 		cover: a.downloadArtURL(), covers: a.downloadCovers(), tracks: tracks,
 		buttons: func(c *ui.Context, words bool) {
-			count := a.downloadQueueCount() + len(a.dl.queue.failed)
+			count := a.downloadQueueCount() + len(a.dl.queue.Failed)
 			if a.countPill(c.Key("queue"), iconQueue, "下载队列", count, words).Clicked() {
 				a.openDownloadQueue()
 			}
@@ -105,11 +105,11 @@ func (a *app) downloadProgress(c *ui.Context) {
 	p := a.pal
 	q := &a.dl.queue
 	tr, ok := q.current()
-	done, size, waiting, cancel := q.done, q.size, len(q.waiting), a.cancelDownload
-	failedCount := len(q.failed)
+	done, size, waiting, cancel := q.Done, q.Size, len(q.Waiting), a.cancelDownload
+	failedCount := len(q.Failed)
 	firstFailReason := ""
-	if len(q.failed) > 0 {
-		firstFailReason = q.failed[0].reason
+	if len(q.Failed) > 0 {
+		firstFailReason = q.Failed[0].Reason
 	}
 	offlineActive := false
 	for _, job := range a.offline.ordered() {
@@ -152,7 +152,7 @@ func (a *app) downloadProgress(c *ui.Context) {
 				if len(a.offline) > 0 {
 					a.retryOffline("")
 				}
-				if len(a.dl.queue.failed) > 0 {
+				if len(a.dl.queue.Failed) > 0 {
 					a.retryDownloads()
 				}
 			}

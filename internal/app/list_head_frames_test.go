@@ -80,9 +80,9 @@ func TestListHeadFrames(t *testing.T) {
 				a.dl.items = append(a.dl.items, download.Item{Track: tr, Path: filepath.Join("C:", "Music", tr.Name+".mp3"), Size: 8_400_000, At: time.Now().Add(-time.Duration(i) * time.Hour)})
 			}
 			next := songs[3]
-			a.dl.queue.running = &next
-			a.dl.queue.done, a.dl.queue.size = 3_100_000, 8_900_000
-			a.dl.queue.waiting = []model.Track{songs[0]}
+			a.dl.queue.Running = &next
+			a.dl.queue.Done, a.dl.queue.Size = 3_100_000, 8_900_000
+			a.dl.queue.Waiting = []model.Track{songs[0]}
 			a.open(route{page: pageDownloads})
 		}},
 		{"playlist", func(a *app) {

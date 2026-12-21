@@ -213,8 +213,8 @@ func TestPlaylistBatchInlineDownload(t *testing.T) {
 	if a.batch.on {
 		t.Fatal("batch stayed on after download")
 	}
-	if a.dl.queue.running == nil || a.dl.queue.running.ID != 1 {
-		t.Fatalf("job %+v", a.dl.queue.running)
+	if a.dl.queue.Running == nil || a.dl.queue.Running.ID != 1 {
+		t.Fatalf("job %+v", a.dl.queue.Running)
 	}
 	a.cancelDownload()
 }
@@ -319,11 +319,11 @@ func TestPlaylistBatchDownloads(t *testing.T) {
 		{ID: 2, Name: "二", Privilege: &model.Privilege{St: 0, Pl: 0}},
 		{ID: 3, Name: "三", Downloadable: true},
 	})
-	if a.dl.queue.running == nil || a.dl.queue.running.ID != 1 {
-		t.Fatalf("job %+v", a.dl.queue.running)
+	if a.dl.queue.Running == nil || a.dl.queue.Running.ID != 1 {
+		t.Fatalf("job %+v", a.dl.queue.Running)
 	}
-	if len(a.dl.queue.waiting) != 1 || a.dl.queue.waiting[0].ID != 3 {
-		t.Fatalf("queue %+v", a.dl.queue.waiting)
+	if len(a.dl.queue.Waiting) != 1 || a.dl.queue.Waiting[0].ID != 3 {
+		t.Fatalf("queue %+v", a.dl.queue.Waiting)
 	}
 	a.cancelDownload()
 }

@@ -665,7 +665,7 @@ func (a *app) startDownload(tr model.Track) {
 // pumpDownload starts the next song queued, unless one is downloading.
 func (a *app) pumpDownload() {
 	q := &a.dl.queue
-	if q.running != nil || len(q.waiting) == 0 {
+	if q.Running != nil || len(q.Waiting) == 0 {
 		return
 	}
 	dir, err := a.ensureDownloadFolder()
@@ -673,10 +673,10 @@ func (a *app) pumpDownload() {
 		// A drive not plugged in, as one may be: every song waits among
 		// those that failed, to be tried again.
 		a.toast = "无法创建下载文件夹"
-		for _, tr := range q.waiting {
+		for _, tr := range q.Waiting {
 			q.fail(tr, "无法创建下载文件夹")
 		}
-		q.waiting = nil
+		q.Waiting = nil
 		return
 	}
 	tr, _ := q.next()

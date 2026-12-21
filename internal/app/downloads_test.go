@@ -52,7 +52,7 @@ func TestDownloadWithoutPermission(t *testing.T) {
 		Name:      "会员歌曲",
 		Privilege: &model.Privilege{St: 0, Pl: 0},
 	})
-	if a.dl.queue.running != nil || len(a.dl.queue.waiting) != 0 {
+	if a.dl.queue.Running != nil || len(a.dl.queue.Waiting) != 0 {
 		t.Fatal("queued a song without permission")
 	}
 	if a.toast != "这首歌暂时没有下载权限" {

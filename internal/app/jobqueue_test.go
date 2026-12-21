@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
@@ -16,7 +17,7 @@ func dlRunning(a *app) (model.Track, bool) { return a.dl.queue.current() }
 
 func dlWaiting(a *app) []int64 {
 	var ids []int64
-	for _, tr := range a.dl.queue.waiting {
+	for _, tr := range a.dl.queue.Waiting {
 		ids = append(ids, tr.ID)
 	}
 	return ids
@@ -24,8 +25,8 @@ func dlWaiting(a *app) []int64 {
 
 func dlFailed(a *app) map[int64]string {
 	out := map[int64]string{}
-	for _, f := range a.dl.queue.failed {
-		out[f.item.ID] = f.reason
+	for _, f := range a.dl.queue.Failed {
+		out[f.Item.ID] = f.Reason
 	}
 	return out
 }
@@ -174,4 +175,73 @@ func TestDownloadQueueFile(t *testing.T) {
 		t.Fatalf("restored twice: %v", dlWaiting(c))
 	}
 	c.clearDownloadQueue()
+}
+
+var (
+	benchQueueCount   int
+	benchQueueCurrent model.Track
+	benchQueueOK      bool
+	benchQueuePending bool
+)
+
+func makeBenchQueue(failedN int) jobQueue[model.Track, songKey] {
+	var q jobQueue[model.Track, songKey]
+	q.Failed = make([]failedJob[model.Track], failedN)
+	for i := range q.Failed {
+		q.Failed[i] = failedJob[model.Track]{Item: model.Track{ID: int64(10000 + i)}, Reason: "err"}
+	}
+	run := model.Track{ID: 1}
+	q.Running = &run
+	q.Waiting = []model.Track{{ID: 2}, {ID: 3}}
+	return q
+}
+
+func BenchmarkJobQueueCount(b *testing.B) {
+	for _, n := range []int{0, 100, 1000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			q := makeBenchQueue(n)
+			b.ReportAllocs()
+			for b.Loop() {
+				benchQueueCount = q.count()
+			}
+		})
+	}
+}
+
+func BenchmarkJobQueueCurrent(b *testing.B) {
+	for _, n := range []int{0, 100, 1000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			q := makeBenchQueue(n)
+			b.ReportAllocs()
+			for b.Loop() {
+				benchQueueCurrent, benchQueueOK = q.current()
+			}
+		})
+	}
+}
+
+func BenchmarkJobQueuePending(b *testing.B) {
+	for _, n := range []int{0, 100, 1000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			q := makeBenchQueue(n)
+			b.ReportAllocs()
+			for b.Loop() {
+				benchQueuePending = q.pending("3")
+			}
+		})
+	}
+}
+
+// Read-only queries on jobQueue must not copy or allocate for the failed list.
+func TestJobQueueReadOnlyZeroAllocs(t *testing.T) {
+	q := makeBenchQueue(1000)
+	if got := testing.AllocsPerRun(100, func() { benchQueueCount = q.count() }); got != 0 {
+		t.Fatalf("count() allocated %.1f allocs/op, want 0", got)
+	}
+	if got := testing.AllocsPerRun(100, func() { benchQueueCurrent, benchQueueOK = q.current() }); got != 0 {
+		t.Fatalf("current() allocated %.1f allocs/op, want 0", got)
+	}
+	if got := testing.AllocsPerRun(100, func() { benchQueuePending = q.pending("3") }); got != 0 {
+		t.Fatalf("pending() allocated %.1f allocs/op, want 0", got)
+	}
 }

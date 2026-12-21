@@ -15,9 +15,9 @@ import (
 func queueTestApp() *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.dl.queue.running = &model.Track{ID: 1, Name: "正在下载", Artists: []model.Artist{{Name: "歌手甲"}}, Duration: 200000}
-	a.dl.queue.done, a.dl.queue.size = 50, 100
-	a.dl.queue.waiting = []model.Track{
+	a.dl.queue.Running = &model.Track{ID: 1, Name: "正在下载", Artists: []model.Artist{{Name: "歌手甲"}}, Duration: 200000}
+	a.dl.queue.Done, a.dl.queue.Size = 50, 100
+	a.dl.queue.Waiting = []model.Track{
 		{ID: 2, Name: "等待一", Artists: []model.Artist{{Name: "歌手乙"}}, Duration: 210000},
 		{ID: 3, Name: "等待二", Artists: []model.Artist{{Name: "歌手丙"}}, Duration: 220000},
 	}
@@ -45,8 +45,8 @@ func TestDownloadQueueWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.dl.queue.running != nil || len(a.dl.queue.waiting) != 0 {
-		t.Fatalf("job %+v, queue %+v", a.dl.queue.running, a.dl.queue.waiting)
+	if a.dl.queue.Running != nil || len(a.dl.queue.Waiting) != 0 {
+		t.Fatalf("job %+v, queue %+v", a.dl.queue.Running, a.dl.queue.Waiting)
 	}
 	if !tt.HasText("下载队列是空的") {
 		t.Fatalf("empty queue texts %q", tt.Texts())
