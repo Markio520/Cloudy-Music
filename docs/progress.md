@@ -1,6 +1,16 @@
 # Cloudy 进度与验收台账
 
-快照日期 2026-12-20 · [产品形态](product-scope.md) · [专项、验收与排期](ROADMAP.md)
+快照日期 2026-12-21 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+
+## 2026-12-21 第零阶段：项目目录规范化与架构准备（已完成）
+
+基线提交 `main @ dab209d`（已保留并整合前序未提交的 `ROADMAP.md` 与 `desktop-first.md`），本阶段未提交/未推送 Git，未改动业务功能逻辑与数据库结构。完整验证记录见 [第零阶段验收报告](testing/phase-0-report.md)，本地原始测试日志保存在 `build/tests/phase0-verify/`。
+
+- **文档与目录规范**：完成 `docs/` 全量分类整理（新增 [docs/README.md](README.md)、[docs/deployment/README.md](deployment/README.md) 及 4 份架构规范文档；原 15 份平铺文档归入 `architecture/`、`desktop/`、`mobile/`、`server/`、`sources/`、`testing/`；`docs/handoff/round1/` 与 `round2/` 零改动），全仓 162+ 处 Markdown 相对链接及 6 处代码/脚本引用已同步修复。
+- **构建产物隔离与脚本整理**：在根 `go.mod` 添加 `ignore build`，`go list ./...` 受污染包从 12 个降至 **0**；`.github/workflows/test.yml` 收敛 `gofmt -l main.go cmd internal scripts`；`build/` 顶层 101 项无损归类至标准目录（保留 6 处脚本硬引用/恢复备份目录原位，零删除）；修正 8 份脚本的临时输出目录与硬编码本机路径。
+- **协作规范与开发总计划**：新增根目录 [AGENTS.md](../AGENTS.md)（区分已确认要求与技术建议），统一 [ROADMAP.md](ROADMAP.md) 的第零～第六阶段顺序并保留全部 A～L 专项验收要求，未恢复旧工期。
+- **本机验证结果（Go 1.27.5，Windows amd64）**：`go vet ./internal/... ./cmd/... ./scripts/...` 通过；`go tool mygo vet .` 通过；51 个非 `app` 包（含 `internal/player`、`internal/privatecloud`、`internal/serverui`、`internal/customsource`、`cmd/*`、`scripts/*`）全部 `go test` 通过；`internal/app` 8 分片回归 **924 通过、63 跳过、0 失败**（与基线完全一致）；Windows 客户端（含 NSIS 安装器 `30.0 MB`）与服务端三程序构建通过；Linux/macOS `amd64`/`arm64` 四架构 `go build ./...` 通过；移动端主机 `go vet` 与 `go test` 通过。
+- **记录的历史问题与环境限制**：发现两项整理前已存在的历史缺陷（非本次引入）：① `GOOS=linux/darwin` `go vet` 命中 `internal/app/private_sync_round5_test.go:37` 缺少 `windows` 标签；② `android/arm64` 交叉构建命中 `internal/privatecloud/packages_client.go:33` 的 `PackageInfo` 受 `!android` 标签阻断；另 `internal/app/icons.go` 存在 1 项历史 `gofmt` 差异。本机无 `pwsh`（PowerShell 7.3+）与 `7z.exe`，故 `scripts/windows-candidate.ps1` 整套候选打包脚本未在当前终端执行（已通过 `mygo build` 与服务端分别构建验证）。
 
 ## 2026-12-20 RC16b 本地交付
 
@@ -161,7 +171,7 @@ RC4 二进制 b41042d，私仓 9d92889。实包验收、干净工作树 Full 八
 | E3–E4、J | 管理器和网页发放一次性新用户邀请，创建独立密码账号。普通用户可登录、查看自己的设备、配对、撤权和退出。设备邀请与注册凭据隔离。原目录回滚保留当前密码及撤权状态，个人备份不含登录凭据。真实后台两轮注册、重启、再登录、偏好读回与撤权通过。见 Tests/accounts-rc3.log、Tests/account.log |
 | E5–E8 | 管理器可选择数据目录，旧库只读预览、对比变化后确认。播放器换机恢复可从绑定的共享目录逐个核对缺失包、备份和补齐。发布者不匹配拒绝，已有本地停用状态保留。实际四配置断网编辑与重连通过。见 Tests/restore-profile.log、Tests/candidate-rc3.log |
 | F | 二次诊断 100 项中 84 项有候选，659 条均来自单一目录。629 条标题不符，30 条标题相同但歌手不符，严格匹配 0，后续无可统计播放。修复固定源丢失编码、码率、署名及候选时长问题。见 Evidence/F2/report.md、Tests/resolve-before.log 和 resolve-after.log |
-| G | Windows x64 内置独立进程 LX 运行环境，支持文件、拖入与公网 HTTPS 直链。只授权一个源，配额及事件范围见 [LX 说明](lx-prototype.md)。无 Node 的打包程序使用自制曲库脚本连测三次，正确命中、完整解码和自然结束均 3/3。超限内存后新动作可继续。没有全平台脚本兼容结论 |
+| G | Windows x64 内置独立进程 LX 运行环境，支持文件、拖入与公网 HTTPS 直链。只授权一个源，配额及事件范围见 [LX 说明](sources/lx-prototype.md)。无 Node 的打包程序使用自制曲库脚本连测三次，正确命中、完整解码和自然结束均 3/3。超限内存后新动作可继续。没有全平台脚本兼容结论 |
 | H–I | 15 张隐藏窗口实拍、MyGo Tester 主题及恢复预览。服务端进程组工作集 84,463,616 字节，私有提交 86,818,816 字节。998 轮，10 ms 采样、最大间隔 30.171 ms，估算跳过 7 周期，1 轮无进程。桌面单独测得工作集 95,186,944 字节。无真实隧道或 ECS |
 | K、E9 | 新包 26 项摘要与解包内容比对通过。19123ec 干净工作树 Full 完成，8 个播放器分片枚举 860 项，含条件跳过。独立 140/140、临时签名差分和回退、旧端及 C3、Linux amd64 交叉构建通过。Tests/full-rc3.log、review-rc3.log、upgrade-rc3.log、c3-rc3.log、linux-rc3.log |
 
@@ -219,12 +229,12 @@ RC4 二进制 b41042d，私仓 9d92889。实包验收、干净工作树 Full 八
 | E5～E7 | 待开发 | 已有播放器内创建入口、`cloudyd`、`cloudyd-ctl` 和本机管理页基础。缺独立 MyGo 管理窗口、随包导出和受控远程网页 |
 | E8～E9 | 部分基础 | 云端可分发包，个人配置一键恢复、跨用户与多机综合验收尚未完成 |
 | F | 有单曲证据 | 本轮一个中文结果自然结束。历史两组 100 首清单需分别复测，不能据此报告总体播放率 |
-| G | 部分完成 | HTTP、mapped、签名包 v1/v2、私人曲库与组件管理可复用。[LX 实验](lx-prototype.md)只覆盖自写样本。原生适配器不代表可直接导入任意 LX 脚本 |
-| H | 部分完成 | 已有 [UI 规范](ui.md)、导入对话框和部分主题截图。缺新手全流程及跨产品视觉验收 |
+| G | 部分完成 | HTTP、mapped、签名包 v1/v2、私人曲库与组件管理可复用。[LX 实验](sources/lx-prototype.md)只覆盖自写样本。原生适配器不代表可直接导入任意 LX 脚本 |
+| H | 部分完成 | 已有 [UI 规范](desktop/ui.md)、导入对话框和部分主题截图。缺新手全流程及跨产品视觉验收 |
 | I | 已有基线 | 见资源表。缺大库、并发、长稳、管理窗口和桌面峰值归因 |
 | J | 部分完成 | 受保护设备凭据、签名、撤权和快照已有基础。缺多人越权回归、异机恢复、密钥灾备与公开审计 |
 | K | 部分完成 | 有打包、更新验签及回退实验，Test 工作流为手动触发。缺主包内置 Server、完整渠道和全新机升级验收 |
-| L | 原型 | [Android 技术验证](android.md)已有共享包和主机测试，无可交付 APK 证据。Linux Server、Docker、NAS 与移动真机待验收 |
+| L | 原型 | [Android 技术验证](mobile/android.md)已有共享包和主机测试，无可交付 APK 证据。Linux Server、Docker、NAS 与移动真机待验收 |
 
 ## E2 现场记录
 
