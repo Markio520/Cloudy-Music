@@ -1030,6 +1030,9 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 		return [Bands]float32{}, false
 	}
 	_, spec := p.stream.source()
+	if spec == nil {
+		return [Bands]float32{}, false
+	}
 	frame := int64(p.Position().Seconds() * float64(p.stream.SampleRate()))
 	return spec.at(frame)
 }
@@ -1086,8 +1089,9 @@ func (p *Player) stop() {
 			// Closing the audio player alone cannot wake a decoder waiting
 			// for network bytes, so cancel its download after fading out.
 			if s != nil {
-				dl, _ := s.source()
-				dl.Close()
+				if dl, _ := s.source(); dl != nil {
+					dl.Close()
+				}
 			}
 			out.Close()
 		})
@@ -1507,9 +1511,12 @@ func (p *Player) Restore(s Session) bool {
 	}
 	p.endRadio()
 	p.queue, p.order = s.Queue, s.Order
+	if s.Repeat < 0 {
+		s.Repeat = 0
+	}
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.normalizeMode()
-	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond, 1)
+	p.loadSkipping(s.At, 0, false, time.Duration(max(s.Position, 0))*time.Millisecond, 1)
 	return true
 }
 

@@ -77,14 +77,9 @@ type comObject struct {
 	vtbl *[64]uintptr
 }
 
-func (o *comObject) call(method int, args ...uintptr) uintptr {
-	r, _, _ := syscall.SyscallN(o.vtbl[method], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
-	return r
-}
-
 func (o *comObject) release() {
 	if o != nil {
-		o.call(2)
+		syscall.SyscallN(o.vtbl[2], uintptr(unsafe.Pointer(o)))
 	}
 }
 
@@ -121,6 +116,7 @@ type goStream struct {
 	vtbl *[14]uintptr
 	refs int32
 	dl   *download
+	mu   sync.Mutex
 	pos  int64
 }
 
@@ -170,6 +166,8 @@ var goStreamVtbl = sync.OnceValue(func() *[14]uintptr {
 	// Read: as much as is in, waiting for the download, short only at
 	// its end.
 	v[3] = syscall.NewCallback(func(this *goStream, pv *byte, cb uint32, read *uint32) uintptr {
+		this.mu.Lock()
+		defer this.mu.Unlock()
 		buf := unsafe.Slice(pv, cb)
 		r := downloadReader{d: this.dl, pos: this.pos}
 		n, _ := io.ReadFull(&r, buf)
@@ -184,6 +182,8 @@ var goStreamVtbl = sync.OnceValue(func() *[14]uintptr {
 	})
 	v[4] = notImpl // Write
 	v[5] = syscall.NewCallback(func(this *goStream, move int64, origin uint32, at *uint64) uintptr {
+		this.mu.Lock()
+		defer this.mu.Unlock()
 		switch origin {
 		case streamSeekSet:
 			this.pos = move
@@ -204,6 +204,9 @@ var goStreamVtbl = sync.OnceValue(func() *[14]uintptr {
 		v[i] = notImpl
 	}
 	v[12] = syscall.NewCallback(func(this *goStream, st *statStg, flag uint32) uintptr {
+		if st == nil {
+			return 0x80030009 // STG_E_INVALIDPOINTER
+		}
 		*st = statStg{typ: stgTypeStream, size: uint64(this.size())}
 		return 0
 	})
@@ -213,8 +216,8 @@ var goStreamVtbl = sync.OnceValue(func() *[14]uintptr {
 
 // size is the download's whole length, waited for if it is not known.
 func (s *goStream) size() int64 {
-	if s.dl.size > 0 {
-		return s.dl.size
+	if n := s.dl.totalSize(); n > 0 {
+		return n
 	}
 	return s.dl.waitFor(1 << 62)
 }
@@ -266,9 +269,9 @@ func openMFReader(dl *download, format string) (*mfStream, error) {
 	defer bs.release()
 	// Its attributes say what it holds: there is no file name to go by.
 	var attrs *comObject
-	if !failed(bs.call(0, uintptr(unsafe.Pointer(&iidIMFAttributes)), uintptr(unsafe.Pointer(&attrs)))) && attrs != nil {
+	if hr, _, _ := syscall.SyscallN(bs.vtbl[0], uintptr(unsafe.Pointer(bs)), uintptr(unsafe.Pointer(&iidIMFAttributes)), uintptr(unsafe.Pointer(&attrs))); !failed(hr) && attrs != nil {
 		ctype, _ := syscall.UTF16PtrFromString(mfContentType(format))
-		attrs.call(25, uintptr(unsafe.Pointer(&mfByteStreamCType)), uintptr(unsafe.Pointer(ctype))) // SetString
+		syscall.SyscallN(attrs.vtbl[25], uintptr(unsafe.Pointer(attrs)), uintptr(unsafe.Pointer(&mfByteStreamCType)), uintptr(unsafe.Pointer(ctype))) // SetString
 		attrs.release()
 	}
 	var reader *comObject
@@ -295,7 +298,7 @@ func openMFStream(dl *download, durationMs int64, format string) (*mfStream, err
 	}
 	s.dl, s.drop, s.adts = dl, dl.Close, format == "AAC"
 	var pv [24]byte
-	if !failed(s.reader.call(12, mfMediaSource, uintptr(unsafe.Pointer(&mfPDDuration)), uintptr(unsafe.Pointer(&pv)))) {
+	if hr, _, _ := syscall.SyscallN(s.reader.vtbl[12], uintptr(unsafe.Pointer(s.reader)), mfMediaSource, uintptr(unsafe.Pointer(&mfPDDuration)), uintptr(unsafe.Pointer(&pv))); !failed(hr) {
 		d := *(*uint64)(unsafe.Pointer(&pv[8]))
 		s.frames = int64(d) * int64(s.rate) / hundredNsPerSecond
 		procPropVariantClear.Call(uintptr(unsafe.Pointer(&pv)))
@@ -323,9 +326,9 @@ func (s *mfStream) setFloat() error {
 	if hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt))); failed(hr) || mt == nil {
 		return fmt.Errorf("mf: media type %#x", hr)
 	}
-	mt.call(24, uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeAudio))) // SetGUID
-	mt.call(24, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfAudioFormatFlt)))
-	hr := s.reader.call(7, mfFirstAudioStream, 0, uintptr(unsafe.Pointer(mt))) // SetCurrentMediaType
+	syscall.SyscallN(mt.vtbl[24], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeAudio))) // SetGUID
+	syscall.SyscallN(mt.vtbl[24], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfAudioFormatFlt)))
+	hr, _, _ := syscall.SyscallN(s.reader.vtbl[7], uintptr(unsafe.Pointer(s.reader)), mfFirstAudioStream, 0, uintptr(unsafe.Pointer(mt))) // SetCurrentMediaType
 	mt.release()
 	if failed(hr) {
 		return fmt.Errorf("mf: cannot decode it to float %#x", hr)
@@ -335,13 +338,13 @@ func (s *mfStream) setFloat() error {
 
 func (s *mfStream) readFormat() error {
 	var cur *comObject
-	if hr := s.reader.call(6, mfFirstAudioStream, uintptr(unsafe.Pointer(&cur))); failed(hr) || cur == nil {
+	if hr, _, _ := syscall.SyscallN(s.reader.vtbl[6], uintptr(unsafe.Pointer(s.reader)), mfFirstAudioStream, uintptr(unsafe.Pointer(&cur))); failed(hr) || cur == nil {
 		return fmt.Errorf("mf: current type %#x", hr)
 	}
 	defer cur.release()
 	var rate, channels uint32
-	cur.call(7, uintptr(unsafe.Pointer(&mfMTSampleRate)), uintptr(unsafe.Pointer(&rate))) // GetUINT32
-	cur.call(7, uintptr(unsafe.Pointer(&mfMTChannels)), uintptr(unsafe.Pointer(&channels)))
+	syscall.SyscallN(cur.vtbl[7], uintptr(unsafe.Pointer(cur)), uintptr(unsafe.Pointer(&mfMTSampleRate)), uintptr(unsafe.Pointer(&rate))) // GetUINT32
+	syscall.SyscallN(cur.vtbl[7], uintptr(unsafe.Pointer(cur)), uintptr(unsafe.Pointer(&mfMTChannels)), uintptr(unsafe.Pointer(&channels)))
 	s.rate, s.channels = int(rate), int(channels)
 	return nil
 }
@@ -350,12 +353,12 @@ func (s *mfStream) readFormat() error {
 // size (which includes tags, artwork and potentially other tracks).
 func (s *mfStream) aacBitrate() (int, bool) {
 	var mt *comObject
-	if hr := s.reader.call(5, mfFirstAudioStream, 0, uintptr(unsafe.Pointer(&mt))); failed(hr) || mt == nil {
+	if hr, _, _ := syscall.SyscallN(s.reader.vtbl[5], uintptr(unsafe.Pointer(s.reader)), mfFirstAudioStream, 0, uintptr(unsafe.Pointer(&mt))); failed(hr) || mt == nil {
 		return 0, false
 	}
 	defer mt.release()
 	var subtype guid
-	if failed(mt.call(10, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&subtype)))) {
+	if hr, _, _ := syscall.SyscallN(mt.vtbl[10], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&subtype))); failed(hr) {
 		return 0, false
 	}
 	// MFAudioFormat_AAC and MFAudioFormat_ADTS.
@@ -364,7 +367,7 @@ func (s *mfStream) aacBitrate() (int, bool) {
 	}
 	avg := guid{0x1aab75c8, 0xcfef, 0x451c, [8]byte{0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31}}
 	var bytesPerSecond uint32
-	if failed(mt.call(7, uintptr(unsafe.Pointer(&avg)), uintptr(unsafe.Pointer(&bytesPerSecond)))) {
+	if hr, _, _ := syscall.SyscallN(mt.vtbl[7], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&avg)), uintptr(unsafe.Pointer(&bytesPerSecond))); failed(hr) {
 		return 0, true
 	}
 	return int(bytesPerSecond / 125), true
@@ -386,7 +389,8 @@ func (s *mfStream) next() error {
 	var index, flags uint32
 	var at int64
 	var sample *comObject
-	hr := s.reader.call(9, mfFirstAudioStream, 0, uintptr(unsafe.Pointer(&index)), uintptr(unsafe.Pointer(&flags)),
+	hr, _, _ := syscall.SyscallN(s.reader.vtbl[9], uintptr(unsafe.Pointer(s.reader)), mfFirstAudioStream, 0,
+		uintptr(unsafe.Pointer(&index)), uintptr(unsafe.Pointer(&flags)),
 		uintptr(unsafe.Pointer(&at)), uintptr(unsafe.Pointer(&sample)))
 	if failed(hr) {
 		return fmt.Errorf("mf: read %#x", hr)
@@ -432,6 +436,9 @@ func (s *mfStream) Read(dst []float32) (int, error) {
 // SetPosition goes to frame: Media Foundation goes to the sample before it,
 // whose time says how much to drop.
 func (s *mfStream) SetPosition(frame int64) error {
+	if frame < 0 {
+		frame = 0
+	}
 	// After a seek in bare ADTS, rewinding the same Media Foundation reader
 	// can hang indefinitely in its first ReadSample. Start at byte zero on
 	// a fresh cursor instead. Keep the existing download, ownership and
@@ -457,7 +464,7 @@ func (s *mfStream) SetPosition(frame int64) error {
 	var pv [24]byte
 	*(*uint16)(unsafe.Pointer(&pv[0])) = vtI8
 	*(*int64)(unsafe.Pointer(&pv[8])) = frame * hundredNsPerSecond / int64(max2(s.rate, 1))
-	if hr := s.reader.call(8, uintptr(unsafe.Pointer(&guidNull)), uintptr(unsafe.Pointer(&pv))); failed(hr) {
+	if hr, _, _ := syscall.SyscallN(s.reader.vtbl[8], uintptr(unsafe.Pointer(s.reader)), uintptr(unsafe.Pointer(&guidNull)), uintptr(unsafe.Pointer(&pv))); failed(hr) {
 		return fmt.Errorf("mf: seek %#x", hr)
 	}
 	s.pend, s.ended = s.pend[:0], false
@@ -465,10 +472,14 @@ func (s *mfStream) SetPosition(frame int64) error {
 	var index, flags uint32
 	var at int64
 	var sample *comObject
-	hr := s.reader.call(9, mfFirstAudioStream, 0, uintptr(unsafe.Pointer(&index)), uintptr(unsafe.Pointer(&flags)),
+	hr, _, _ := syscall.SyscallN(s.reader.vtbl[9], uintptr(unsafe.Pointer(s.reader)), mfFirstAudioStream, 0,
+		uintptr(unsafe.Pointer(&index)), uintptr(unsafe.Pointer(&flags)),
 		uintptr(unsafe.Pointer(&at)), uintptr(unsafe.Pointer(&sample)))
 	if failed(hr) {
 		return fmt.Errorf("mf: read %#x", hr)
+	}
+	if flags&mfReaderTypeChanged != 0 {
+		s.readFormat()
 	}
 	if sample == nil {
 		s.ended = flags&mfReaderEndOfStream != 0
@@ -486,13 +497,13 @@ func (s *mfStream) SetPosition(frame int64) error {
 // feedSample puts sample's frames in pend, as next does.
 func (s *mfStream) feedSample(sample *comObject) {
 	var buf *comObject
-	if hr := sample.call(attributeMethodCount+8, uintptr(unsafe.Pointer(&buf))); failed(hr) || buf == nil {
+	if hr, _, _ := syscall.SyscallN(sample.vtbl[attributeMethodCount+8], uintptr(unsafe.Pointer(sample)), uintptr(unsafe.Pointer(&buf))); failed(hr) || buf == nil {
 		return
 	}
 	defer buf.release()
 	var data *float32
 	var max, length uint32
-	if hr := buf.call(3, uintptr(unsafe.Pointer(&data)), uintptr(unsafe.Pointer(&max)), uintptr(unsafe.Pointer(&length))); failed(hr) || data == nil {
+	if hr, _, _ := syscall.SyscallN(buf.vtbl[3], uintptr(unsafe.Pointer(buf)), uintptr(unsafe.Pointer(&data)), uintptr(unsafe.Pointer(&max)), uintptr(unsafe.Pointer(&length))); failed(hr) || data == nil {
 		return
 	}
 	samples := unsafe.Slice(data, length/4)
@@ -509,7 +520,7 @@ func (s *mfStream) feedSample(sample *comObject) {
 		}
 		out = append(out, l, r)
 	}
-	buf.call(4)
+	syscall.SyscallN(buf.vtbl[4], uintptr(unsafe.Pointer(buf)))
 	s.pend = out
 }
 

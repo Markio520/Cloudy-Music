@@ -1221,9 +1221,16 @@ func (s *checkedStream) Err() error {
 		return err
 	}
 	dl, _ := s.source()
-	dl.mu.Lock()
-	defer dl.mu.Unlock()
-	return dl.err
+	if dl == nil {
+		return nil
+	}
+	if err := dl.errContext(); err != nil {
+		return err
+	}
+	d := dl.root()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.err
 }
 
 // openStream opens the song dl fetches, MP3, FLAC, WAV or another, as its

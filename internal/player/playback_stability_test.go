@@ -2,6 +2,7 @@ package player
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -550,5 +551,59 @@ func TestCushionWaitEndsOnJump(t *testing.T) {
 		if dl.dry(0) {
 			t.Fatal("dry while it plays")
 		}
+	}
+}
+
+func TestRestoreSanitizesNegativeRepeatAndPosition(t *testing.T) {
+	p := NewIsolated(func(fn func()) { fn() })
+	ok := p.Restore(Session{
+		Queue:    []model.Track{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}},
+		Order:    []int{0, 1},
+		At:       0,
+		Repeat:   RepeatMode(-1),
+		Position: -5000,
+	})
+	if !ok {
+		t.Fatal("Restore returned false for valid queue")
+	}
+	defer p.Clear()
+	if p.Repeat() != RepeatOff {
+		t.Fatalf("negative Repeat became %v, want RepeatOff", p.Repeat())
+	}
+	if pos := p.Position(); pos != 0 {
+		t.Fatalf("negative Position became %v, want 0", pos)
+	}
+}
+
+type nilDownloadStream struct {
+	unknownLenSilence
+	dl *download
+}
+
+func (s nilDownloadStream) Close() error                   { return nil }
+func (s nilDownloadStream) source() (*download, *spectrum) { return s.dl, nil }
+
+func TestCheckedStreamErrNilAndSharedView(t *testing.T) {
+	// Nil download must not panic.
+	csNil := &checkedStream{stream: nilDownloadStream{}}
+	if err := csNil.Err(); err != nil {
+		t.Fatalf("expected nil error for nil download, got %v", err)
+	}
+
+	// Shared view reports parent download error and view cancellation.
+	root := downloaded([]byte{1, 2, 3})
+	root.err = io.ErrUnexpectedEOF
+	view := &download{parent: root}
+	csParent := &checkedStream{stream: nilDownloadStream{dl: view}}
+	if !errors.Is(csParent.Err(), io.ErrUnexpectedEOF) {
+		t.Fatalf("expected parent error, got %v", csParent.Err())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledView := &download{parent: downloaded([]byte{1, 2, 3}), ctx: ctx}
+	csCanceled := &checkedStream{stream: nilDownloadStream{dl: canceledView}}
+	if !errors.Is(csCanceled.Err(), context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", csCanceled.Err())
 	}
 }

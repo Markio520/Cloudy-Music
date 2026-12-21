@@ -3,9 +3,12 @@ package player
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -200,5 +203,97 @@ func TestSharedMediaFoundationLeavesPlaybackOpen(t *testing.T) {
 			}
 			checkSharedPlayback(t, b, 2000)
 		})
+	}
+}
+
+// TestADTSRepeatedRewindConcurrent stresses Media Foundation ADTS decoding and
+// rewinding across concurrent goroutines under active GC/stack-movement load
+// to guard against uintptr stack-escape bugs and IStream concurrency hazards.
+func TestADTSRepeatedRewindConcurrent(t *testing.T) {
+	b, err := os.ReadFile("testdata/sine.aac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneGC := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(2 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-doneGC:
+				return
+			case <-ticker.C:
+				runtime.GC()
+			}
+		}
+	}()
+	defer close(doneGC)
+
+	const workers = 4
+	const rounds = 10
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			s, err := openMFStream(downloaded(b), 2000, "AAC")
+			if err != nil {
+				errs <- fmt.Errorf("worker %d open: %w", worker, err)
+				return
+			}
+			defer s.Close()
+			var buf [512]float32
+			for i := range rounds {
+				if err := s.SetPosition(s.Len() / 2); err != nil {
+					errs <- fmt.Errorf("worker %d round %d seek mid: %w", worker, i, err)
+					return
+				}
+				if n, err := s.Read(buf[:]); err != nil || n == 0 {
+					errs <- fmt.Errorf("worker %d round %d middle read: n=%d err=%v", worker, i, n, err)
+					return
+				}
+				if err := s.SetPosition(0); err != nil {
+					errs <- fmt.Errorf("worker %d round %d rewind: %w", worker, i, err)
+					return
+				}
+				var frames, crossings int64
+				var power float64
+				var prev float32
+				var out [2048]float32
+				for {
+					n, err := s.Read(out[:])
+					for j := 0; j < n; j += 2 {
+						v := out[j]
+						if (prev <= 0 && v > 0) || (prev >= 0 && v < 0) {
+							crossings++
+						}
+						prev = v
+						power += float64(v * v)
+						frames++
+					}
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						errs <- fmt.Errorf("worker %d round %d read: %w", worker, i, err)
+						return
+					}
+				}
+				if frames > 0 {
+					power /= float64(frames)
+				}
+				hz := float64(crossings) * float64(s.SampleRate()) / (2 * float64(frames))
+				if frames < 80000 || frames > 95000 || math.Abs(hz-440) > 15 || power < 0.001 {
+					errs <- fmt.Errorf("worker %d round %d decoded %d frames at %.2f Hz, power %v", worker, i, frames, hz, power)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }
