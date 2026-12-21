@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"reflect"
-	"strings"
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
 // Choices remain local to the preview until backup and confirmation.
@@ -35,67 +33,35 @@ func firstRestorePreview(ctx context.Context, d cloud.Device) (*firstRestore, er
 	return readRestoreSnapshot(ctx, d, nil)
 }
 
-var errRestoreChanging = errors.New("播放数据仍在更新，请稍后再次确认")
+var errRestoreChanging = syncclient.ErrRestoreChanging
 
 // With both categories requested, bracket the profile read with playback
 // reads. The two endpoints have independent clocks. Only changes to selected
 // playback kinds can invalidate the pair. Never advance the original playback
 // cursor past changes we haven't applied.
 func readRestoreSnapshot(ctx context.Context, d cloud.Device, selected *firstRestore) (*firstRestore, error) {
-	preview := selected == nil
-	playback := preview || selected.history || selected.progress || selected.queue || selected.offset
-	profile := preview || selected.preferences || selected.packs
-	for attempt := 0; ; attempt++ {
-		r := &firstRestore{library: d.Library}
-		if playback {
-			extra, err := exchangeCloudExtras(ctx, d, 0, nil)
-			if err != nil && (!preview || errors.Is(err, cloud.ErrUnauthorized)) {
-				return nil, err
-			}
-			if !preview && !extra.Supported {
-				return nil, cloud.ErrUnsupported
-			}
-			r.extra, r.extraFailed = extra, err != nil
+	var sel *syncclient.RestoreSelection
+	if selected != nil {
+		sel = &syncclient.RestoreSelection{
+			History:     selected.history,
+			Progress:    selected.progress,
+			Queue:       selected.queue,
+			Offset:      selected.offset,
+			Preferences: selected.preferences,
+			Packs:       selected.packs,
 		}
-		if !profile {
-			return r, nil
-		}
-		p, err := d.LoadProfile(ctx)
-		if err != nil {
-			if !preview || errors.Is(err, cloud.ErrUnauthorized) {
-				return nil, err
-			}
-			r.profileFailed = !errors.Is(err, cloud.ErrProfileUnsupported)
-			return r, nil
-		}
-		r.profile = &p
-		if !r.extra.Supported || r.extraFailed {
-			return r, nil
-		}
-		delta, err := exchangeCloudExtras(ctx, d, r.extra.After, nil)
-		if err == nil && !delta.Supported {
-			err = cloud.ErrUnsupported
-		}
-		if err == nil {
-			changed := delta.History != nil && (preview || selected.history) ||
-				delta.Progress != nil && (preview || selected.progress) ||
-				delta.Queue != nil && (preview || selected.queue) ||
-				delta.LyricOffset != nil && (preview || selected.offset)
-			if !changed {
-				return r, nil
-			}
-			if attempt == 0 {
-				continue
-			}
-			err = errRestoreChanging
-		}
-		if !preview || errors.Is(err, cloud.ErrUnauthorized) {
-			return nil, err
-		}
-		// Keep independent preferences available in a partial preview.
-		r.extra, r.extraFailed = extrasSyncResult{}, true
-		return r, nil
 	}
+	snap, err := syncclient.ReadRestoreSnapshot(ctx, d, sel)
+	if err != nil {
+		return nil, err
+	}
+	return &firstRestore{
+		library:       snap.Library,
+		extra:         snap.Extra,
+		profile:       snap.Profile,
+		extraFailed:   snap.ExtraFailed,
+		profileFailed: snap.ProfileFailed,
+	}, nil
 }
 
 func (a *app) firstRestoreRows(k *settingsKit, dir string) {
@@ -251,16 +217,7 @@ func (a *app) restoreNeedsSwitch() bool {
 }
 
 func matchingProfilePacks(p *cloud.Profile, entries []sourcepack.Entry) int {
-	count := 0
-	for _, src := range p.Sources {
-		for _, e := range entries {
-			if e.ID == src.ID && e.Fingerprint == src.Fingerprint {
-				count++
-				break
-			}
-		}
-	}
-	return count
+	return syncclient.MatchingProfilePacks(p, entries)
 }
 
 // History is already in the SQLite snapshot. Queue and lyric preferences
@@ -324,51 +281,37 @@ func (a *app) applyFirstRestore() {
 }
 
 func backupFirstRestore(dir string, data []byte) error {
-	if len(data) == 0 {
-		return nil
-	}
-	return writeFileAtomic(filepath.Join(dir, "backups", "before-device-"+cloud.ID()+".json"), data, 0600)
+	return syncclient.BackupFirstRestore(dir, data)
 }
 
 // Verify only opted-in categories. A change to a different category must
 // neither discard choices nor require another round of confirmation.
 func (r firstRestore) recheck(ctx context.Context, dev cloud.Device) (*firstRestore, error) {
-	if r.library != dev.Library {
-		return nil, cloud.ErrProfileConflict
-	}
-	if (r.preferences || r.packs) && r.profile == nil {
-		return nil, cloud.ErrProfileUnsupported
-	}
-	current, err := readRestoreSnapshot(ctx, dev, &r)
+	snap, sel, notice, err := syncclient.RecheckRestoreSnapshot(ctx, dev, syncclient.RestoreSnapshot{
+		Library:       r.library,
+		Extra:         r.extra,
+		Profile:       r.profile,
+		ExtraFailed:   r.extraFailed,
+		ProfileFailed: r.profileFailed,
+	}, syncclient.RestoreSelection{
+		History:     r.history,
+		Progress:    r.progress,
+		Queue:       r.queue,
+		Offset:      r.offset,
+		Preferences: r.preferences,
+		Packs:       r.packs,
+	})
 	if err != nil {
 		return nil, err
 	}
-	var changed []string
-	compare := func(name string, selected *bool, old, next any) {
-		if *selected && !reflect.DeepEqual(old, next) {
-			changed = append(changed, name)
-			*selected = false
-		}
-	}
-	if r.history || r.progress || r.offset || r.queue {
-		extra := current.extra
-		compare("历史", &r.history, r.extra.History, extra.History)
-		compare("进度", &r.progress, r.extra.Progress, extra.Progress)
-		compare("队列", &r.queue, r.extra.Queue, extra.Queue)
-		compare("歌词偏移", &r.offset, r.extra.LyricOffset, extra.LyricOffset)
-		r.extra = extra
-	}
-	if r.preferences || r.packs {
-		p := current.profile
-		compare("外观和歌词", &r.preferences, r.profile.Preferences, p.Preferences)
-		compare("签名包配置", &r.packs, r.profile.Sources, p.Sources)
-		r.profile = p
-	}
+	r.extra = snap.Extra
+	r.profile = snap.Profile
+	r.history, r.progress, r.queue, r.offset = sel.History, sel.Progress, sel.Queue, sel.Offset
+	r.preferences, r.packs = sel.Preferences, sel.Packs
 	r.checking = false
-	r.notice = ""
-	if len(changed) > 0 {
+	r.notice = notice
+	if notice != "" {
 		r.dir = ""
-		r.notice = strings.Join(changed, "、") + "已在云端更新。如需恢复这些项目，请重新勾选。"
 	}
 	return &r, nil
 }

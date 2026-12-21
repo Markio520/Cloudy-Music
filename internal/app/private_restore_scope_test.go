@@ -16,7 +16,7 @@ func restoreScopeFixture(t *testing.T, db *sql.DB, lib string, choice librarySco
 	r := replica{State: replicaStateVersion, Library: lib, Revision: 7, OrderRevision: 4, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Confirmed: true}}}
 	repairCheck(t, r.selectScope(&choice))
 	if r.Scope != nil {
-		r.Scope.Likes = categoryCursor{2, 1}
+		r.Scope.Likes = categoryCursor{Changes: 2, Orders: 1}
 	}
 	round2StateWrite(t, db, r)
 }

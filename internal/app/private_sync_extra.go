@@ -11,151 +11,37 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
-type conflictCopy struct {
-	ID        string
-	ListID    string
-	Name      string
-	CreatedAt int64
-	Reason    string
-	Tracks    []model.Track
-}
+type conflictCopy = syncclient.ConflictCopy
 
 func saveConflictCopyTx(tx *sql.Tx, listID, name, reason string, tracks []model.Track) error {
-	if len(tracks) == 0 && name == "" {
-		return nil
-	}
-	safe := persistentTracks(tracks)
-	raw, err := json.Marshal(safe)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(
-		"INSERT INTO conflict_copies(id,list_id,name,created_at,reason,tracks) VALUES(?,?,?,?,?,?)",
-		cloud.ID()[:24], listID, name, time.Now().Unix(), reason, raw,
-	)
-	return err
+	return syncclient.SaveConflictCopyTx(tx, listID, name, reason, tracks, persistentTrack)
 }
 
 func listConflictCopies(db *sql.DB) ([]conflictCopy, error) {
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS conflict_copies (
-		id TEXT PRIMARY KEY, list_id TEXT NOT NULL, name TEXT NOT NULL,
-		created_at INTEGER NOT NULL, reason TEXT NOT NULL, tracks BLOB NOT NULL)`); err != nil {
-		return nil, err
-	}
-	rows, err := db.Query("SELECT id,list_id,name,created_at,reason,tracks FROM conflict_copies ORDER BY created_at DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []conflictCopy
-	for rows.Next() {
-		var c conflictCopy
-		var raw []byte
-		if err := rows.Scan(&c.ID, &c.ListID, &c.Name, &c.CreatedAt, &c.Reason, &raw); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw, &c.Tracks); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return syncclient.ListConflictCopies(db)
 }
 
 func restoreConflictCopyTx(db *sql.DB, copyID string) ([]model.Playlist, error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var name string
-	var raw []byte
-	if err := tx.QueryRow("SELECT name,tracks FROM conflict_copies WHERE id=?", copyID).Scan(&name, &raw); err != nil {
-		return nil, err
-	}
-	var tracks []model.Track
-	if err := json.Unmarshal(raw, &tracks); err != nil {
-		return nil, err
-	}
-	restoredName := name + "（冲突恢复）"
-	res, err := tx.Exec("INSERT INTO playlists(name) VALUES(?)", restoredName)
-	if err != nil {
-		return nil, err
-	}
-	pid, err := res.LastInsertId()
-	if err != nil {
-		return nil, err
-	}
-	for _, t := range tracks {
-		b, err := json.Marshal(persistentTrack(t))
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", pid, historyKey(&t), b); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := tx.Exec("DELETE FROM conflict_copies WHERE id=?", copyID); err != nil {
-		return nil, err
-	}
-	lists, err := libraryRows(tx, 0)
-	if err != nil {
-		return nil, err
-	}
-	return lists, tx.Commit()
+	return syncclient.RestoreConflictCopyTx(db, copyID, appSyncStoreHooks())
 }
 
 func resetReplicaState(db *sql.DB) error {
-	_, err := db.Exec("DELETE FROM cloud_state")
-	return err
+	return syncclient.ResetReplicaState(db)
 }
 
 func pendingSyncCount(db *sql.DB) int {
-	var raw []byte
-	if err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw); err != nil {
-		return 0
-	}
-	var r replica
-	if json.Unmarshal(raw, &r) != nil {
-		return 0
-	}
-	if err := validateReplicaListMap(&r); err != nil {
-		return len(r.Pending) + len(r.PendingOrders)
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return len(r.Pending) + len(r.PendingOrders)
-	}
-	lists, err := libraryRows(tx, 0)
-	_ = tx.Rollback()
-	if err != nil {
-		return len(r.Pending) + len(r.PendingOrders)
-	}
-	r.capture(lists)
-	r.holdPaused()
-	return len(r.Pending) + len(r.PendingOrders)
+	return syncclient.PendingSyncCount(db, appSyncStoreHooks())
 }
 
-type localBackupInfo struct {
-	Path      string
-	SHA256    string
-	Library   string
-	Version   int
-	Likes     int
-	Playlists int
-	Tracks    int
-	SizeBytes int64
-	CreatedAt time.Time
-}
+type localBackupInfo = syncclient.LocalBackupInfo
 
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
@@ -644,25 +530,8 @@ func restoredScope(tx *sql.Tx) (*replica, error) {
 			return nil, err
 		}
 	}
-	if current == nil && saved == nil {
-		return nil, nil
-	}
-	choice := scopeNeither
-	if saved == nil {
-		// Never automatically upload an unbound snapshot via the old device.
-		saved = &replica{State: replicaStateVersion, Lists: map[string]*sharedList{"likes": {Local: likedCollection, Confirmed: true}}}
-	} else if current != nil && current.Library != "" && saved.Library != "" {
-		if current.Library != saved.Library {
-			return nil, errors.New("备份属于另一云端库，已拒绝直接覆盖")
-		}
-		a, b := current.scope(), saved.scope()
-		choice = selectedScope(a.allows(true) && b.allows(true), a.allows(false) && b.allows(false))
-	}
-	saved.Reconfirm = saved.Reconfirm || current == nil || current.Reconfirm || saved.Library == "" || current.Library == ""
-	if err := saved.selectScope(&choice); err != nil {
-		return nil, err
-	}
-	return saved, nil
+	res, err := syncclient.ComputeRestoredScope((*syncclient.Replica)(current), (*syncclient.Replica)(saved))
+	return (*replica)(res), err
 }
 
 // Both preview and restore must recognize the same snapshot layout.
@@ -720,192 +589,36 @@ func restorePlaylistTables(tx *sql.Tx, version int) error {
 
 // trackOrderSong converts a model.Track into a protocol-safe OrderSong if valid.
 func trackOrderSong(t model.Track) (cloud.OrderSong, bool) {
-	s := shareSong(t)
-	if s.Source == "" || s.Key == "" {
-		return cloud.OrderSong{}, false
-	}
-	op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{{Source: s.Source, Key: s.Key}}}
-	if op.Validate() != nil {
-		return cloud.OrderSong{}, false
-	}
-	return cloud.OrderSong{Source: s.Source, Key: s.Key}, true
+	return syncclient.TrackOrderSong(t)
 }
 
 func reorderSharedList(l *sharedList, remote []cloud.OrderSong) {
-	if l == nil || len(remote) == 0 || len(l.Songs) < 2 {
-		return
-	}
-	byKey := make(map[string]cloud.Song, len(l.Songs))
-	for _, s := range l.Songs {
-		byKey[s.Source+"\x00"+s.Key] = s
-	}
-	reordered := make([]cloud.Song, 0, len(l.Songs))
-	used := make(map[string]bool, len(l.Songs))
-	for _, rs := range remote {
-		k := rs.Source + "\x00" + rs.Key
-		if s, ok := byKey[k]; ok && !used[k] {
-			reordered = append(reordered, s)
-			used[k] = true
-		}
-	}
-	for _, s := range l.Songs {
-		k := s.Source + "\x00" + s.Key
-		if !used[k] {
-			reordered = append(reordered, s)
-		}
-	}
-	l.Songs = reordered
+	syncclient.ReorderSharedList(l, remote)
 }
 
 func filterOrderSongs(songs []cloud.OrderSong, keep map[string]bool) []cloud.OrderSong {
-	out := make([]cloud.OrderSong, 0, len(songs))
-	for _, s := range songs {
-		if keep[s.Source+"\x00"+s.Key] {
-			out = append(out, s)
-		}
-	}
-	return out
+	return syncclient.FilterOrderSongs(songs, keep)
 }
 
 func hasSameOrderPrefix(a, b []cloud.OrderSong) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return syncclient.HasSameOrderPrefix(a, b)
 }
 
 // buildSafeExtraSong strips local paths, URLs, and credentials before opt-in extras upload.
 func buildSafeExtraSong(t model.Track) (cloud.Song, bool) {
-	s := shareSong(t)
-	if s.Source == "" || s.Key == "" {
-		return cloud.Song{}, false
-	}
-	if err := cloud.ValidateChange(cloud.Change{ID: cloud.ID(), Kind: "add", List: "likes", Song: s}); err != nil {
-		return cloud.Song{}, false
-	}
-	return s, true
+	return syncclient.BuildSafeExtraSong(t)
 }
 
-type extrasSyncResult struct {
-	After       int64
-	History     *cloud.HistoryExtra
-	Progress    *cloud.ProgressExtra
-	Queue       *cloud.QueueExtra
-	LyricOffset *cloud.LyricOffsetExtra
-	Supported   bool
-}
+type extrasSyncResult = syncclient.ExtrasSyncResult
 
 func exchangeCloudExtras(ctx context.Context, d cloud.Device, after int64, items []cloud.ExtraItem) (extrasSyncResult, error) {
-	return exchangeCloudExtrasSince(ctx, d, after, items, nil)
+	return syncclient.ExchangeExtras(ctx, d, after, items)
 }
 
 func exchangeCloudExtrasSince(ctx context.Context, d cloud.Device, after int64, items []cloud.ExtraItem, cursors map[string]int64) (extrasSyncResult, error) {
-	out, ok, err := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: after, Items: items})
-	if err != nil || !ok {
-		return extrasSyncResult{After: after, Supported: ok}, err
-	}
-	res := extrasSyncResult{After: out.After, Supported: true}
-	for _, it := range out.Items {
-		// A newly enabled kind can rewind the shared cursor. Replaying an
-		// already applied item would discard edits deferred during catch-up.
-		if cursor, active := cursors[it.Kind]; active && it.Version <= cursor {
-			continue
-		}
-		switch it.Kind {
-		case "history":
-			var h cloud.HistoryExtra
-			if json.Unmarshal(it.Payload, &h) == nil {
-				res.History = &h
-			}
-		case "progress":
-			var p cloud.ProgressExtra
-			if json.Unmarshal(it.Payload, &p) == nil {
-				res.Progress = &p
-			}
-		case "queue":
-			var q cloud.QueueExtra
-			if json.Unmarshal(it.Payload, &q) == nil {
-				res.Queue = &q
-			}
-		case "lyric_offset":
-			var l cloud.LyricOffsetExtra
-			if json.Unmarshal(it.Payload, &l) == nil {
-				res.LyricOffset = &l
-			}
-		}
-	}
-	return res, nil
-}
-
-// resolvedOrderSong resolves a track to the confirmed server identity in l
-// (reusing LegacyKeys / existing server song identity when present).
-func (l *sharedList) resolvedOrderSong(t model.Track, byKey map[string]cloud.Song) (cloud.OrderSong, bool) {
-	if l != nil && len(byKey) > 0 {
-		for _, k := range l.trackSongKeys(t) {
-			if s, ok := byKey[k]; ok {
-				op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{{Source: s.Source, Key: s.Key}}}
-				if op.Validate() == nil {
-					return cloud.OrderSong{Source: s.Source, Key: s.Key}, true
-				}
-			}
-		}
-	}
-	if l != nil && len(l.LegacyKeys) > 0 {
-		if key := l.LegacyKeys[t.IdentityKey()]; key != "" {
-			osong := cloud.OrderSong{Source: "device-file", Key: key}
-			op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{osong}}
-			if op.Validate() == nil {
-				return osong, true
-			}
-		}
-	}
-	return trackOrderSong(t)
+	return syncclient.ExchangeExtrasSince(ctx, d, after, items, cursors)
 }
 
 func orderListDiffers(l *sharedList, tracks []model.Track) ([]cloud.OrderSong, bool) {
-	if l == nil || len(tracks) < 2 || len(l.Songs) < 2 {
-		return nil, false
-	}
-	oldSet := make(map[string]bool, len(l.Songs))
-	oldByKey := make(map[string]cloud.Song, len(l.Songs))
-	for _, s := range l.Songs {
-		oldSet[s.Source+"\x00"+s.Key] = true
-		oldByKey[songKeyString(s)] = s
-	}
-	newSet := make(map[string]bool, len(tracks))
-	var full []cloud.OrderSong
-	var newOverlap []cloud.OrderSong
-	for _, t := range tracks {
-		osong, ok := l.resolvedOrderSong(t, oldByKey)
-		if !ok {
-			continue
-		}
-		k := osong.Source + "\x00" + osong.Key
-		if !newSet[k] {
-			newSet[k] = true
-			full = append(full, osong)
-			if oldSet[k] {
-				newOverlap = append(newOverlap, osong)
-			}
-		}
-	}
-	if len(newOverlap) < 2 {
-		return nil, false
-	}
-	var oldOverlap []cloud.OrderSong
-	for _, s := range l.Songs {
-		k := s.Source + "\x00" + s.Key
-		if newSet[k] {
-			oldOverlap = append(oldOverlap, cloud.OrderSong{Source: s.Source, Key: s.Key})
-		}
-	}
-	if len(oldOverlap) != len(newOverlap) || slices.Equal(oldOverlap, newOverlap) {
-		return nil, false
-	}
-	return full, true
+	return syncclient.OrderListDiffers(l, tracks)
 }

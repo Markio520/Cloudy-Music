@@ -1,0 +1,1512 @@
+package syncclient
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+)
+
+const (
+	// LikedCollectionID is the reserved SQLite playlist ID for "Liked Songs".
+	LikedCollectionID int64 = -1
+	// RecentCollectionID is the reserved SQLite playlist ID for "Recently Played".
+	RecentCollectionID int64 = -2
+	// ReplicaStateVersion is the v2 replica format (confirmed creates).
+	ReplicaStateVersion = 2
+)
+
+// Replica holds the client-side private-cloud sync state persisted in SQLite
+// table cloud_state.
+type Replica struct {
+	Reconfirm      bool        `json:",omitempty"`
+	NeedsAuditFlag bool        `json:"NeedsAudit,omitempty"`
+	Scope          *ScopeState `json:",omitempty"`
+	Library        string
+	Revision       int64
+	OrderRevision  int64 `json:",omitempty"`
+	Lists          map[string]*SharedList
+	Pending        []cloud.Change
+	PendingOrders  []cloud.OrderUpdate `json:",omitempty"`
+	// Blocked holds local records that cannot enter the sync protocol. They
+	// stay in the local library; they are never sent and never block the
+	// rest of the queue.
+	Blocked []BlockedChange `json:",omitempty"`
+	// State separates snapshots that know about confirmed creates from the
+	// one-time audited state left by older versions.
+	State int `json:"state,omitempty"`
+}
+
+// BlockedChange records a local operation quarantined from sync.
+type BlockedChange struct {
+	Kind   string
+	List   string
+	Local  int64 `json:",omitempty"`
+	Source string
+	Key    string
+	Title  string
+	Reason string
+}
+
+// SharedList maps one cloud playlist ID to its local SQLite playlist ID and
+// last confirmed song projection.
+type SharedList struct {
+	Local   int64
+	Name    string
+	Songs   []cloud.Song
+	Deleted bool
+	// Confirmed is true only after a create for this list was seen from the
+	// server (or the server snapshot itself).
+	Confirmed bool `json:"confirmed,omitempty"`
+	// LegacyKeys records local-only bindings from numeric rows to old
+	// device-file keys. Never uploaded or shared across lists.
+	LegacyKeys map[string]string `json:",omitempty"`
+}
+
+// SyncBlockedError reports that some local records could not be expressed in
+// the sync protocol while the rest of the queue synced.
+type SyncBlockedError struct {
+	Count  int
+	Reason string
+}
+
+func (e *SyncBlockedError) Error() string {
+	s := fmt.Sprintf("有 %d 条本地记录无法同步，已保留在本地", e.Count)
+	if e.Reason != "" {
+		s += "：" + e.Reason
+	}
+	return s
+}
+
+// ConflictCopy is a preserved local playlist snapshot created when a playlist
+// with local edits was deleted on another device.
+type ConflictCopy struct {
+	ID        string
+	ListID    string
+	Name      string
+	CreatedAt int64
+	Reason    string
+	Tracks    []model.Track
+}
+
+// LocalBackupInfo describes a verified local SQLite library backup.
+type LocalBackupInfo struct {
+	Path      string
+	SHA256    string
+	Library   string
+	Version   int
+	Likes     int
+	Playlists int
+	Tracks    int
+	SizeBytes int64
+	CreatedAt time.Time
+}
+
+// StoreHooks decouples syncclient from app-specific SQLite row readers and
+// playlist-import storage details.
+type StoreHooks struct {
+	ReadPlaylists      func(tx *sql.Tx) ([]model.Playlist, error)
+	TrackKey           func(t *model.Track) string
+	CleanTrack         func(t model.Track) model.Track
+	IsImportedPlaylist func(tx *sql.Tx, localID int64) (bool, error)
+	MergeImportedOrder func(local, merged []model.Track) []model.Track
+	RelinkImportedSeq  func(tx *sql.Tx, localID int64)
+}
+
+func (h StoreHooks) trackKey(t *model.Track) string {
+	if h.TrackKey != nil {
+		return h.TrackKey(t)
+	}
+	if t == nil {
+		return ""
+	}
+	return t.IdentityKey()
+}
+
+func (h StoreHooks) cleanTrack(t model.Track) model.Track {
+	if h.CleanTrack != nil {
+		return h.CleanTrack(t)
+	}
+	return t
+}
+
+func (h StoreHooks) cleanTracks(tracks []model.Track) []model.Track {
+	out := make([]model.Track, len(tracks))
+	for i, t := range tracks {
+		out[i] = h.cleanTrack(t)
+	}
+	return out
+}
+
+// ShareSong converts a local track into a wire-safe cloud.Song without leaking
+// local file paths or URLs.
+func ShareSong(t model.Track) cloud.Song {
+	s := cloud.Song{Source: t.SourceID, Key: t.SourceKey, Title: t.Name, Album: t.Album.Name, Artist: t.ArtistNames(), Duration: t.Duration}
+	if t.LocalPath != "" {
+		// Device-local files retain an opaque key, never a path or file URL.
+		s.Source = "device-file"
+		s.Key = fmt.Sprintf("%x", sha256.Sum256([]byte(t.LocalPath+"\x00"+t.Name)))
+	} else if s.Source == "" || s.Key == "" {
+		// Old numeric identities are stable inside the old library: keep
+		// them apart instead of hashing the title into one device-file key.
+		if t.ID != 0 || t.ProgramID != 0 {
+			s.Source = "legacy-id"
+			s.Key = t.IdentityKey()
+		}
+	}
+	return s
+}
+
+// SameSharedSong reports whether a and b refer to the same cloud song key.
+func SameSharedSong(a, b cloud.Song) bool { return a.Source == b.Source && a.Key == b.Key }
+
+// SongIndex returns the index of s in songs, or -1 if absent.
+func SongIndex(songs []cloud.Song, s cloud.Song) int {
+	return slices.IndexFunc(songs, func(x cloud.Song) bool { return SameSharedSong(x, s) })
+}
+
+// SongKeyString formats s as a canonical source key string.
+func SongKeyString(s cloud.Song) string {
+	return model.SourceKey{SourceID: s.Source, Key: s.Key}.String()
+}
+
+// OldNumericKey computes the legacy title-only device-file key.
+func OldNumericKey(title string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("\x00"+title)))
+}
+
+// TrackSongKeys lists every identity a local track is known by for sync
+// comparison.
+func (l *SharedList) TrackSongKeys(t model.Track) []string {
+	s := ShareSong(t)
+	out := []string{SongKeyString(s)}
+	if key := l.LegacyKeys[t.IdentityKey()]; s.Source == "legacy-id" && key != "" {
+		out = append(out, SongKeyString(cloud.Song{Source: "device-file", Key: key}))
+	}
+	out = append(out, t.IdentityKeys()...)
+	return out
+}
+
+// BindNumericRows matches legacy numeric rows against pre-exchange device-file
+// keys without misbinding newly downloaded tracks of the same title.
+func (l *SharedList) BindNumericRows(tracks []model.Track, remote map[string]bool) map[string]string {
+	old := make(map[string]cloud.Song)
+	for _, s := range l.Songs {
+		if s.Source == "device-file" && s.Key == OldNumericKey(s.Title) {
+			old[s.Key] = s
+		}
+	}
+	for id, key := range l.LegacyKeys {
+		if _, ok := old[key]; !ok {
+			delete(l.LegacyKeys, id)
+		} else {
+			delete(old, key)
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	// A receiving device already has the opaque source key on its row.
+	for _, t := range tracks {
+		if t.SourceID == "device-file" {
+			delete(old, t.SourceKey)
+		}
+	}
+	candidates := make(map[string][]cloud.Song)
+	for _, t := range tracks {
+		if _, hasSource := t.Key(); hasSource || t.LocalPath != "" || (t.ID == 0 && t.ProgramID == 0) {
+			continue
+		}
+		key := OldNumericKey(t.Name)
+		if _, ok := old[key]; !ok {
+			continue
+		}
+		s := ShareSong(t)
+		if l.LegacyKeys[s.Key] == "" && !remote[SongKeyString(s)] {
+			candidates[key] = append(candidates[key], s)
+		}
+	}
+	var ambiguous map[string]string
+	for key, group := range candidates {
+		var matches []string
+		for _, s := range group {
+			id := s.Key
+			s.Source, s.Key = "device-file", key
+			if s == old[key] {
+				matches = append(matches, id)
+			}
+		}
+		if len(matches) == 1 {
+			if l.LegacyKeys == nil {
+				l.LegacyKeys = make(map[string]string)
+			}
+			l.LegacyKeys[matches[0]] = key
+			continue
+		}
+		if ambiguous == nil {
+			ambiguous = make(map[string]string)
+		}
+		for _, s := range group {
+			ambiguous[s.Key] = key
+		}
+	}
+	return ambiguous
+}
+
+// Apply folds one confirmed cloud change into the replica projection.
+func (r *Replica) Apply(c cloud.Change) {
+	l := r.Lists[c.List]
+	if l == nil {
+		if c.Kind == "create" {
+			r.Lists[c.List] = &SharedList{Name: c.Name, Confirmed: true}
+		}
+		return
+	}
+	if l.Deleted || (!l.Confirmed && c.List != "likes" && c.Kind != "create") {
+		return
+	}
+	switch c.Kind {
+	case "create":
+		l.Confirmed = true
+		if c.Name != "" {
+			l.Name = c.Name
+		}
+	case "rename":
+		l.Name = c.Name
+	case "delete":
+		l.Deleted = true
+		l.Songs = nil
+	case "add":
+		if SongIndex(l.Songs, c.Song) < 0 {
+			l.Songs = append(l.Songs, c.Song)
+		}
+	case "remove":
+		if i := SongIndex(l.Songs, c.Song); i >= 0 {
+			l.Songs = slices.Delete(l.Songs, i, i+1)
+		}
+	}
+}
+
+// Block records a local change that failed protocol validation.
+func (r *Replica) Block(c cloud.Change, err error) {
+	for i := range r.Blocked {
+		b := &r.Blocked[i]
+		if b.Kind == c.Kind && b.List == c.List && b.Source == c.Song.Source && b.Key == c.Song.Key {
+			b.Reason = err.Error()
+			b.Title = c.Song.Title
+			return
+		}
+	}
+	r.Blocked = append(r.Blocked, BlockedChange{Kind: c.Kind, List: c.List, Source: c.Song.Source, Key: c.Song.Key, Title: c.Song.Title, Reason: err.Error()})
+}
+
+// Queue validates and appends one local change to Pending, or quarantines it
+// into Blocked if invalid.
+func (r *Replica) Queue(kind, id, name string, s cloud.Song) bool {
+	c := cloud.Change{ID: cloud.ID(), Kind: kind, List: id, Name: name, Song: s}
+	if err := cloud.ValidateChange(c); err != nil {
+		r.Block(c, err)
+		return false
+	}
+	r.Pending = append(r.Pending, c)
+	return true
+}
+
+// HasPendingCreate reports whether Pending already contains a create for list.
+func (r *Replica) HasPendingCreate(list string) bool {
+	for _, op := range r.Pending {
+		if op.Kind == "create" && op.List == list {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkBlockLocal annotates blocked changes matching (kind, list) with local ID.
+func (r *Replica) MarkBlockLocal(kind, list string, local int64) {
+	for i := range r.Blocked {
+		if r.Blocked[i].Kind == kind && r.Blocked[i].List == list {
+			r.Blocked[i].Local = local
+		}
+	}
+}
+
+// QuarantinePending moves invalid legacy pending changes into Blocked.
+func (r *Replica) QuarantinePending() int {
+	if len(r.Pending) == 0 {
+		return 0
+	}
+	kept := make([]cloud.Change, 0, len(r.Pending))
+	n := 0
+	for _, op := range r.Pending {
+		if err := cloud.ValidateChange(op); err != nil {
+			r.Block(op, err)
+			n++
+			continue
+		}
+		kept = append(kept, op)
+	}
+	r.Pending = kept
+	return n
+}
+
+// Capture diffs the current local playlists against the projected replica
+// state and queues pending changes and order updates for active scopes.
+func (r *Replica) Capture(lists []model.Playlist) {
+	defer r.HoldPaused()()
+	previousBlocked := r.Blocked
+	r.Blocked = nil
+	before := r.Lists
+	r.Lists = make(map[string]*SharedList)
+	for k, l := range before {
+		cp := *l
+		cp.Songs = slices.Clone(l.Songs)
+		r.Lists[k] = &cp
+	}
+	kept := r.Pending[:0]
+	for _, op := range r.Pending {
+		if l := r.Lists[op.List]; op.List != "likes" && op.Kind != "create" && (l == nil || !l.Confirmed) {
+			continue
+		}
+		kept = append(kept, op)
+		r.Apply(op)
+	}
+	r.Pending = kept
+	keptOrders := r.PendingOrders[:0]
+	for _, u := range r.PendingOrders {
+		if l := r.Lists[u.List]; l != nil && !l.Deleted && (u.List == "likes" || l.Confirmed) {
+			ReorderSharedList(l, u.Songs)
+			keptOrders = append(keptOrders, u)
+		}
+	}
+	r.PendingOrders = keptOrders
+	seen := map[string]bool{}
+	for _, pl := range lists {
+		if pl.ID == RecentCollectionID || !r.ScopeChoice().Allows(pl.ID == LikedCollectionID) {
+			continue
+		}
+		id := ""
+		tombstone := false
+		for k, l := range r.Lists {
+			if l.Local != pl.ID {
+				continue
+			}
+			if l.Deleted {
+				tombstone = true
+				continue
+			}
+			id = k
+			break
+		}
+		if tombstone {
+			continue
+		}
+		created := false
+		if id == "" {
+			for _, b := range previousBlocked {
+				if b.Kind == "create" && b.Local == pl.ID && b.List != "" {
+					id = b.List
+					break
+				}
+			}
+			if id == "" {
+				id = cloud.ID()
+			}
+			if !r.Queue("create", id, pl.Name, cloud.Song{}) {
+				r.MarkBlockLocal("create", id, pl.ID)
+				continue
+			}
+			before[id] = &SharedList{Local: pl.ID, Name: pl.Name}
+			r.Lists[id] = before[id]
+			seen[id] = true
+			created = true
+		} else {
+			seen[id] = true
+			l := r.Lists[id]
+			if id != "likes" && !l.Confirmed && !r.HasPendingCreate(id) {
+				if !r.Queue("create", id, pl.Name, cloud.Song{}) {
+					r.MarkBlockLocal("create", id, pl.ID)
+					continue
+				}
+				created = true
+			}
+		}
+		old := r.Lists[id]
+		if old == nil {
+			continue
+		}
+		if !created && old.Name != pl.Name && pl.ID > 0 {
+			r.Queue("rename", id, pl.Name, cloud.Song{})
+		}
+		tracks := pl.Tracks
+		if pl.ID == LikedCollectionID {
+			tracks = slices.Clone(tracks)
+			slices.Reverse(tracks)
+		}
+		remote := make(map[string]bool, len(old.Songs))
+		for _, s := range old.Songs {
+			remote[SongKeyString(s)] = true
+		}
+		present := make(map[string]bool, len(tracks))
+		ambiguous := old.BindNumericRows(tracks, remote)
+		before[id].LegacyKeys = old.LegacyKeys
+		for _, t := range tracks {
+			matched := false
+			for _, key := range old.TrackSongKeys(t) {
+				present[key] = true
+				matched = matched || remote[key]
+			}
+			if key := ambiguous[t.IdentityKey()]; !matched && key != "" {
+				present[SongKeyString(cloud.Song{Source: "device-file", Key: key})] = true
+				r.Block(cloud.Change{Kind: "legacy", List: id, Song: ShareSong(t)}, errors.New("无法确认旧曲库中的同名曲目，请核对后再同步"))
+				continue
+			}
+			if !matched {
+				r.Queue("add", id, "", ShareSong(t))
+			}
+		}
+		for _, s := range old.Songs {
+			if !present[SongKeyString(s)] {
+				r.Queue("remove", id, "", cloud.Song{Source: s.Source, Key: s.Key})
+			}
+		}
+		if !created && (id == "likes" || old.Confirmed) {
+			if fullOrder, changed := OrderListDiffers(old, tracks); changed {
+				r.PendingOrders = slices.DeleteFunc(r.PendingOrders, func(u cloud.OrderUpdate) bool { return u.List == id })
+				r.PendingOrders = append(r.PendingOrders, cloud.OrderUpdate{
+					ID:          cloud.ID(),
+					List:        id,
+					BaseVersion: r.Cursor(id == "likes").Orders,
+					Songs:       fullOrder,
+				})
+			}
+		}
+	}
+	for k, l := range r.Lists {
+		if r.ScopeChoice().Allows(false) && !l.Deleted && !seen[k] && l.Local > 0 {
+			if !l.Confirmed {
+				delete(before, k)
+				continue
+			}
+			r.PendingOrders = slices.DeleteFunc(r.PendingOrders, func(u cloud.OrderUpdate) bool { return u.List == k })
+			r.Queue("delete", k, "", cloud.Song{})
+		}
+	}
+	r.Lists = before
+}
+
+// ValidateListMap rejects a damaged replica before any code dereferences a
+// playlist mapping.
+func (r *Replica) ValidateListMap() error {
+	if r == nil || r.Lists == nil {
+		return errors.New("本地歌单映射损坏：缺少歌单映射")
+	}
+	if err := r.CheckScope(); err != nil {
+		return err
+	}
+	for id, l := range r.Lists {
+		if l == nil {
+			return fmt.Errorf("本地歌单映射损坏：歌单 %q 的映射为空", id)
+		}
+	}
+	return nil
+}
+
+// Save writes r to cloud_state slot 1.
+func (r *Replica) Save(tx *sql.Tx) error { return r.SaveSlot(tx, 1) }
+
+// SaveSlot writes r to cloud_state at the specified slot (1=active, 2=switch journal).
+func (r *Replica) SaveSlot(tx *sql.Tx, slot int) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT OR REPLACE INTO cloud_state VALUES(?,?)", slot, data)
+	return err
+}
+
+// CollectConflictedLists returns the set of non-likes cloud list IDs that have
+// pending edits, order updates, or blocked changes.
+func (r *Replica) CollectConflictedLists() map[string]bool {
+	conflictedLocal := make(map[string]bool)
+	if r == nil {
+		return conflictedLocal
+	}
+	for _, op := range r.Pending {
+		if op.List != "likes" && (op.Kind == "add" || op.Kind == "remove" || op.Kind == "rename") {
+			conflictedLocal[op.List] = true
+		}
+	}
+	for _, u := range r.PendingOrders {
+		if u.List != "likes" {
+			conflictedLocal[u.List] = true
+		}
+	}
+	for _, b := range r.Blocked {
+		if b.List != "likes" {
+			conflictedLocal[b.List] = true
+		}
+	}
+	return conflictedLocal
+}
+
+// MergePlaylistSongs reconciles a server song projection with local track rows
+// and quarantined blocked records.
+func (l *SharedList) MergePlaylistSongs(local []model.Track, blocked []BlockedChange) []model.Track {
+	byKey := make(map[string]*model.Track, len(local))
+	for i := range local {
+		for _, k := range l.TrackSongKeys(local[i]) {
+			byKey[k] = &local[i]
+		}
+	}
+	held := make(map[string]bool)
+	for _, b := range blocked {
+		if b.Kind == "legacy" {
+			held[OldNumericKey(b.Title)] = true
+		}
+	}
+	server := make([]model.Track, 0, len(l.Songs))
+	positions := make(map[*model.Track]int)
+	for _, s := range l.Songs {
+		if s.Source == "device-file" && held[s.Key] {
+			continue
+		}
+		if t := byKey[SongKeyString(s)]; t != nil {
+			if _, seen := positions[t]; !seen {
+				positions[t] = len(server)
+				server = append(server, *t)
+			}
+			continue
+		}
+		server = append(server, model.Track{
+			ID: customsource.GlobalID(s.Source, s.Key), SourceID: s.Source, SourceKey: s.Key,
+			Name: s.Title, Duration: s.Duration, Album: model.Album{Name: s.Album},
+			Artists:    []model.Artist{{Name: s.Artist}},
+			Candidates: []customsource.Candidate{{SourceID: s.Source, Key: s.Key}}, PinnedSource: s.Source,
+		})
+	}
+	if len(blocked) == 0 {
+		return server
+	}
+	gaps := make([][]model.Track, len(server)+1)
+	gap := 0
+	for i := range local {
+		t := &local[i]
+		if pos, ok := positions[t]; ok {
+			gap = pos + 1
+			continue
+		}
+		if slices.ContainsFunc(blocked, func(b BlockedChange) bool {
+			return (b.Kind == "add" || b.Kind == "legacy") && byKey[SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})] == t
+		}) {
+			gaps[gap] = append(gaps[gap], *t)
+		}
+	}
+	out := make([]model.Track, 0, len(server)+len(blocked))
+	for i, rows := range gaps {
+		out = append(out, rows...)
+		if i < len(server) {
+			out = append(out, server[i])
+		}
+	}
+	return out
+}
+
+// TrackOrderSong converts a model.Track into a protocol-safe OrderSong if valid.
+func TrackOrderSong(t model.Track) (cloud.OrderSong, bool) {
+	s := ShareSong(t)
+	if s.Source == "" || s.Key == "" {
+		return cloud.OrderSong{}, false
+	}
+	op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{{Source: s.Source, Key: s.Key}}}
+	if op.Validate() != nil {
+		return cloud.OrderSong{}, false
+	}
+	return cloud.OrderSong{Source: s.Source, Key: s.Key}, true
+}
+
+// ReorderSharedList applies a remote order snapshot to l.Songs, keeping any
+// songs not mentioned in remote in their relative tail order.
+func ReorderSharedList(l *SharedList, remote []cloud.OrderSong) {
+	if l == nil || len(remote) == 0 || len(l.Songs) < 2 {
+		return
+	}
+	byKey := make(map[string]cloud.Song, len(l.Songs))
+	for _, s := range l.Songs {
+		byKey[s.Source+"\x00"+s.Key] = s
+	}
+	reordered := make([]cloud.Song, 0, len(l.Songs))
+	used := make(map[string]bool, len(l.Songs))
+	for _, rs := range remote {
+		k := rs.Source + "\x00" + rs.Key
+		if s, ok := byKey[k]; ok && !used[k] {
+			reordered = append(reordered, s)
+			used[k] = true
+		}
+	}
+	for _, s := range l.Songs {
+		k := s.Source + "\x00" + s.Key
+		if !used[k] {
+			reordered = append(reordered, s)
+		}
+	}
+	l.Songs = reordered
+}
+
+// FilterOrderSongs filters songs to those present in keep ("source\x00key").
+func FilterOrderSongs(songs []cloud.OrderSong, keep map[string]bool) []cloud.OrderSong {
+	out := make([]cloud.OrderSong, 0, len(songs))
+	for _, s := range songs {
+		if keep[s.Source+"\x00"+s.Key] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// HasSameOrderPrefix reports whether a and b have identical length and elements.
+func HasSameOrderPrefix(a, b []cloud.OrderSong) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// BuildSafeExtraSong strips local paths, URLs, and credentials before opt-in
+// extras upload.
+func BuildSafeExtraSong(t model.Track) (cloud.Song, bool) {
+	s := ShareSong(t)
+	if s.Source == "" || s.Key == "" {
+		return cloud.Song{}, false
+	}
+	if err := cloud.ValidateChange(cloud.Change{ID: cloud.ID(), Kind: "add", List: "likes", Song: s}); err != nil {
+		return cloud.Song{}, false
+	}
+	return s, true
+}
+
+// ResolvedOrderSong resolves a track to its confirmed server identity in l.
+func (l *SharedList) ResolvedOrderSong(t model.Track, byKey map[string]cloud.Song) (cloud.OrderSong, bool) {
+	if l != nil && len(byKey) > 0 {
+		for _, k := range l.TrackSongKeys(t) {
+			if s, ok := byKey[k]; ok {
+				op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{{Source: s.Source, Key: s.Key}}}
+				if op.Validate() == nil {
+					return cloud.OrderSong{Source: s.Source, Key: s.Key}, true
+				}
+			}
+		}
+	}
+	if l != nil && len(l.LegacyKeys) > 0 {
+		if key := l.LegacyKeys[t.IdentityKey()]; key != "" {
+			osong := cloud.OrderSong{Source: "device-file", Key: key}
+			op := cloud.OrderUpdate{ID: cloud.ID(), List: "likes", Songs: []cloud.OrderSong{osong}}
+			if op.Validate() == nil {
+				return osong, true
+			}
+		}
+	}
+	return TrackOrderSong(t)
+}
+
+// OrderListDiffers reports whether tracks' relative order differs from l.Songs
+// on their overlapping songs, returning the full local order if so.
+func OrderListDiffers(l *SharedList, tracks []model.Track) ([]cloud.OrderSong, bool) {
+	if l == nil || len(tracks) < 2 || len(l.Songs) < 2 {
+		return nil, false
+	}
+	oldSet := make(map[string]bool, len(l.Songs))
+	oldByKey := make(map[string]cloud.Song, len(l.Songs))
+	for _, s := range l.Songs {
+		oldSet[s.Source+"\x00"+s.Key] = true
+		oldByKey[SongKeyString(s)] = s
+	}
+	newSet := make(map[string]bool, len(tracks))
+	var full []cloud.OrderSong
+	var newOverlap []cloud.OrderSong
+	for _, t := range tracks {
+		osong, ok := l.ResolvedOrderSong(t, oldByKey)
+		if !ok {
+			continue
+		}
+		k := osong.Source + "\x00" + osong.Key
+		if !newSet[k] {
+			newSet[k] = true
+			full = append(full, osong)
+			if oldSet[k] {
+				newOverlap = append(newOverlap, osong)
+			}
+		}
+	}
+	if len(newOverlap) < 2 {
+		return nil, false
+	}
+	var oldOverlap []cloud.OrderSong
+	for _, s := range l.Songs {
+		k := s.Source + "\x00" + s.Key
+		if newSet[k] {
+			oldOverlap = append(oldOverlap, cloud.OrderSong{Source: s.Source, Key: s.Key})
+		}
+	}
+	if len(oldOverlap) != len(newOverlap) || slices.Equal(oldOverlap, newOverlap) {
+		return nil, false
+	}
+	return full, true
+}
+
+// PreserveConcurrentTrackEdits reapplies local additions, removals, and
+// reorders made while a sync was in flight.
+func PreserveConcurrentTrackEdits(merged []model.Track, prep, cur *model.Playlist, reverseOrder bool, trackKey func(*model.Track) string) []model.Track {
+	if cur == nil {
+		return merged
+	}
+	keyOf := trackKey
+	if keyOf == nil {
+		keyOf = func(t *model.Track) string { return t.IdentityKey() }
+	}
+	prepKeys := make(map[string]bool)
+	if prep != nil {
+		for i := range prep.Tracks {
+			prepKeys[keyOf(&prep.Tracks[i])] = true
+		}
+	}
+	curTracks := cur.Tracks
+	if reverseOrder {
+		curTracks = slices.Clone(cur.Tracks)
+		slices.Reverse(curTracks)
+	}
+	curKeys := make(map[string]bool, len(curTracks))
+	for i := range curTracks {
+		curKeys[keyOf(&curTracks[i])] = true
+	}
+	out := make([]model.Track, 0, len(merged)+4)
+	seen := make(map[string]bool, len(merged)+4)
+	for _, t := range merged {
+		k := keyOf(&t)
+		if prepKeys[k] && !curKeys[k] {
+			continue
+		}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, t)
+		}
+	}
+	for _, t := range curTracks {
+		k := keyOf(&t)
+		if !prepKeys[k] && !seen[k] {
+			seen[k] = true
+			out = append(out, t)
+		}
+	}
+	if prep != nil {
+		pos := make(map[string]int, len(prep.Tracks))
+		for i, tr := range prep.Tracks {
+			pos[keyOf(&tr)] = i
+		}
+		reordered, last := false, -1
+		for _, tr := range cur.Tracks {
+			if i, ok := pos[keyOf(&tr)]; ok {
+				if i < last {
+					reordered = true
+					break
+				}
+				last = i
+			}
+		}
+		if reordered {
+			byKey := make(map[string]model.Track, len(out))
+			for _, tr := range out {
+				byKey[keyOf(&tr)] = tr
+			}
+			next := 0
+			for _, tr := range curTracks {
+				key := keyOf(&tr)
+				if mergedTrack, ok := byKey[key]; ok {
+					for next < len(out) && !curKeys[keyOf(&out[next])] {
+						next++
+					}
+					if next == len(out) {
+						break
+					}
+					out[next] = mergedTrack
+					next++
+					delete(byKey, key)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Plan holds state shared across the 3 phases of a library sync:
+// Phase 1 (PreparePlan in SQLite), Phase 2 (ExecutePlan over network), and
+// Phase 3 (CommitPlan atomic merge in SQLite).
+type Plan struct {
+	Parent           context.Context
+	OrderUnavailable bool
+	SwitchLib        bool
+	Device           cloud.Device
+	Replica          *Replica
+	PrepLists        []model.Playlist
+	ConflictedLocal  map[string]bool
+	NeedAudit        bool
+	PrepGen          int64
+}
+
+// AuditReplica replays the confirmed server prefix to upgrade legacy v1
+// replicas to v2 before normal sync exchange.
+func AuditReplica(parent context.Context, db *sql.DB, d cloud.Device) error {
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return err
+	}
+	var raw []byte
+	err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var r Replica
+	if json.Unmarshal(raw, &r) != nil {
+		return errors.New("本地曲库与云端不匹配")
+	}
+	if err := r.ValidateListMap(); err != nil {
+		return err
+	}
+	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > ScopedReplicaVersion {
+		return errors.New("本地曲库与云端不匹配")
+	}
+	if !r.NeedsAudit() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	history := Replica{Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
+	for history.Revision < r.Revision {
+		out, err := d.Exchange(ctx, cloud.Batch{After: history.Revision})
+		if err != nil {
+			return err
+		}
+		if len(out.Changes) == 0 {
+			return errors.New("云端历史短于本地同步版本")
+		}
+		for _, op := range out.Changes {
+			if history.Revision == r.Revision {
+				break
+			}
+			history.Apply(op)
+			history.Revision++
+		}
+	}
+	for id, l := range r.Lists {
+		if l == nil {
+			return errors.New("本地歌单映射损坏")
+		}
+		if l.Deleted {
+			continue
+		}
+		if h := history.Lists[id]; h != nil {
+			h.Local = l.Local
+			r.Lists[id] = h
+		} else {
+			l.Confirmed = false
+			l.Songs = nil
+		}
+	}
+	r.NeedsAuditFlag = false
+	if r.Scope == nil {
+		r.State = ReplicaStateVersion
+	}
+	data, err := json.Marshal(&r)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, "UPDATE cloud_state SET data=? WHERE id=1", data)
+	return err
+}
+
+// PrepareReplica reads or initializes the replica in SQLite, captures local
+// changes, and journals the pending operations before any network exchange.
+func PrepareReplica(db *sql.DB, library string, choice *LibraryScope, switching bool, hooks StoreHooks) (*Replica, []model.Playlist, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return nil, nil, err
+	}
+	r := &Replica{Library: library, State: ReplicaStateVersion, Lists: map[string]*SharedList{"likes": {Local: LikedCollectionID, Name: "我喜欢的音乐", Confirmed: true}}}
+	slot := 1
+	if switching {
+		slot = 2
+	}
+	var raw []byte
+	err = tx.QueryRow("SELECT data FROM cloud_state WHERE id=?", slot).Scan(&raw)
+	if err == nil {
+		var prior *Replica
+		if json.Unmarshal(raw, &prior) != nil || prior == nil {
+			return nil, nil, errors.New("本地曲库与云端不匹配")
+		}
+		if !switching || prior.Library == library {
+			r = prior
+		}
+		if err := r.ValidateListMap(); err != nil {
+			return nil, nil, err
+		}
+		if r.Library != library || r.Lists["likes"] == nil {
+			return nil, nil, errors.New("本地曲库与云端不匹配")
+		}
+		r.Lists["likes"].Confirmed = true
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, err
+	}
+	if err := r.SelectScope(choice); err != nil {
+		return nil, nil, err
+	}
+	r.QuarantinePending()
+	lists, err := hooks.ReadPlaylists(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	r.Capture(lists)
+	if err = r.SaveSlot(tx, slot); err != nil {
+		return nil, nil, err
+	}
+	return r, lists, tx.Commit()
+}
+
+// PreparePlan runs Phase 1 of library sync in SQLite.
+func PreparePlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64, choice *LibraryScope, hooks StoreHooks) (*Plan, error) {
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
+	if err == nil {
+		var r Replica
+		if json.Unmarshal(raw, &r) != nil {
+			return nil, errors.New("本地曲库与云端不匹配")
+		}
+		if err := r.ValidateListMap(); err != nil {
+			return nil, err
+		}
+		if r.Library == d.Library {
+			switchLib = false
+		}
+		if !switchLib && (r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > ScopedReplicaVersion) {
+			return nil, errors.New("本地曲库与云端不匹配")
+		}
+		if !switchLib && r.Reconfirm && choice == nil {
+			return nil, errors.New("恢复备份后请先确认同步范围")
+		}
+		if !switchLib && r.NeedsAudit() {
+			if choice != nil {
+				if err := r.SelectScope(choice); err != nil {
+					return nil, err
+				}
+				data, err := json.Marshal(&r)
+				if err != nil {
+					return nil, err
+				}
+				if _, err = db.Exec("UPDATE cloud_state SET data=? WHERE id=1", data); err != nil {
+					return nil, err
+				}
+			}
+			return &Plan{
+				Device:    d,
+				NeedAudit: true,
+				PrepGen:   prepGen,
+			}, nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	r, lists, err := PrepareReplica(db, d.Library, choice, switchLib, hooks)
+	if err != nil {
+		return nil, err
+	}
+	return &Plan{
+		SwitchLib:       switchLib,
+		Device:          d,
+		Replica:         r,
+		PrepLists:       lists,
+		ConflictedLocal: r.CollectConflictedLists(),
+		PrepGen:         prepGen,
+	}, nil
+}
+
+// ExecutePlan runs Phase 2 of library sync (network exchange off the DB writer).
+func ExecutePlan(parent context.Context, plan *Plan) error {
+	plan.Parent = parent
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+
+	d := plan.Device
+	if plan.SwitchLib {
+		// Check authorization before transmitting any local changes.
+		if _, err := d.Exchange(ctx, cloud.Batch{}); err != nil {
+			return err
+		}
+	}
+	r := plan.Replica
+	if r.ScopeChoice() == ScopeNeither {
+		if plan.SwitchLib {
+			return nil
+		}
+		_, err := d.Exchange(ctx, cloud.Batch{After: r.Revision})
+		return err
+	}
+	defer r.HoldPaused()()
+	cursor := r.StartCursor()
+	awaiting := make(map[string]bool, len(r.Pending))
+	for _, op := range r.Pending {
+		awaiting[op.ID] = true
+	}
+	for {
+		n := min(100, len(r.Pending))
+		before := cursor.Changes
+		out, err := d.Exchange(ctx, cloud.Batch{After: cursor.Changes, Changes: r.Pending[:n]})
+		if err != nil {
+			return err
+		}
+		for i, op := range out.Changes {
+			likes := op.List == "likes"
+			if !r.ScopeChoice().Allows(likes) || before+int64(i)+1 <= r.Cursor(likes).Changes {
+				continue
+			}
+			r.Apply(op)
+			delete(awaiting, op.ID)
+		}
+		r.Pending = r.Pending[n:]
+		cursor.Changes = out.After
+		if out.After == before && len(out.Changes) == 0 {
+			if len(r.Pending) == 0 {
+				break
+			}
+			return errors.New("同步没有进展，请稍后重试")
+		}
+		if len(r.Pending) == 0 && len(out.Changes) < 100 {
+			break
+		}
+	}
+	if len(awaiting) > 0 {
+		return errors.New("云端尚未确认本地更改")
+	}
+	for {
+		n := min(64, len(r.PendingOrders))
+		var batch []cloud.OrderUpdate
+		if n > 0 {
+			batch = r.PendingOrders[:n]
+		}
+		orderOut, supported, err := d.ExchangeOrder(ctx, cloud.OrderBatch{After: cursor.Orders, Updates: batch})
+		if err != nil {
+			return err
+		}
+		if !supported {
+			plan.OrderUnavailable = true
+			break
+		}
+		for _, rec := range orderOut.Records {
+			likes := rec.List == "likes"
+			if !r.ScopeChoice().Allows(likes) || r.Scope != nil && rec.Version <= r.Cursor(likes).Orders {
+				continue
+			}
+			if l := r.Lists[rec.List]; l != nil && !l.Deleted {
+				ReorderSharedList(l, rec.Songs)
+			}
+		}
+		r.PendingOrders = r.PendingOrders[n:]
+		cursor.Orders = orderOut.After
+		if len(r.PendingOrders) == 0 && len(orderOut.Records) < 100 {
+			break
+		}
+	}
+	if cursor.Changes < r.Revision || !plan.OrderUnavailable && cursor.Orders < r.OrderRevision {
+		return errors.New("云端同步版本早于本机，已保留原数据")
+	}
+	r.AdvanceScope(cursor, !plan.OrderUnavailable)
+	return nil
+}
+
+// SaveConflictCopyTx persists a conflict copy inside an existing transaction.
+func SaveConflictCopyTx(tx *sql.Tx, listID, name, reason string, tracks []model.Track, clean func(model.Track) model.Track) error {
+	if len(tracks) == 0 && name == "" {
+		return nil
+	}
+	safe := tracks
+	if clean != nil {
+		safe = make([]model.Track, len(tracks))
+		for i, t := range tracks {
+			safe[i] = clean(t)
+		}
+	}
+	raw, err := json.Marshal(safe)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(
+		"INSERT INTO conflict_copies(id,list_id,name,created_at,reason,tracks) VALUES(?,?,?,?,?,?)",
+		cloud.ID()[:24], listID, name, time.Now().Unix(), reason, raw,
+	)
+	return err
+}
+
+// ListConflictCopies lists preserved local conflict copies newest-first.
+func ListConflictCopies(db *sql.DB) ([]ConflictCopy, error) {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS conflict_copies (
+		id TEXT PRIMARY KEY, list_id TEXT NOT NULL, name TEXT NOT NULL,
+		created_at INTEGER NOT NULL, reason TEXT NOT NULL, tracks BLOB NOT NULL)`); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query("SELECT id,list_id,name,created_at,reason,tracks FROM conflict_copies ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConflictCopy
+	for rows.Next() {
+		var c ConflictCopy
+		var raw []byte
+		if err := rows.Scan(&c.ID, &c.ListID, &c.Name, &c.CreatedAt, &c.Reason, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &c.Tracks); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// RestoreConflictCopyTx recreates a conflict copy as a new local playlist and
+// removes the conflict copy record atomically.
+func RestoreConflictCopyTx(db *sql.DB, copyID string, hooks StoreHooks) ([]model.Playlist, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var name string
+	var raw []byte
+	if err := tx.QueryRow("SELECT name,tracks FROM conflict_copies WHERE id=?", copyID).Scan(&name, &raw); err != nil {
+		return nil, err
+	}
+	var tracks []model.Track
+	if err := json.Unmarshal(raw, &tracks); err != nil {
+		return nil, err
+	}
+	restoredName := name + "（冲突恢复）"
+	res, err := tx.Exec("INSERT INTO playlists(name) VALUES(?)", restoredName)
+	if err != nil {
+		return nil, err
+	}
+	pid, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range tracks {
+		b, err := json.Marshal(hooks.cleanTrack(t))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", pid, hooks.trackKey(&t), b); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM conflict_copies WHERE id=?", copyID); err != nil {
+		return nil, err
+	}
+	lists, err := hooks.ReadPlaylists(tx)
+	if err != nil {
+		return nil, err
+	}
+	return lists, tx.Commit()
+}
+
+// ResetReplicaState clears all rows from cloud_state.
+func ResetReplicaState(db *sql.DB) error {
+	_, err := db.Exec("DELETE FROM cloud_state")
+	return err
+}
+
+// PendingSyncCount returns the number of active pending changes and order
+// updates that would be uploaded on the next sync.
+func PendingSyncCount(db *sql.DB, hooks StoreHooks) int {
+	var raw []byte
+	if err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw); err != nil {
+		return 0
+	}
+	var r Replica
+	if json.Unmarshal(raw, &r) != nil {
+		return 0
+	}
+	if err := r.ValidateListMap(); err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	lists, err := hooks.ReadPlaylists(tx)
+	_ = tx.Rollback()
+	if err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	r.Capture(lists)
+	r.HoldPaused()
+	return len(r.Pending) + len(r.PendingOrders)
+}
+
+// CommitPlan runs Phase 3 of library sync (atomic SQLite merge and cursor advance).
+func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) ([]model.Playlist, error) {
+	r := plan.Replica
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS conflict_copies (
+		id TEXT PRIMARY KEY, list_id TEXT NOT NULL, name TEXT NOT NULL,
+		created_at INTEGER NOT NULL, reason TEXT NOT NULL, tracks BLOB NOT NULL)`); err != nil {
+		return nil, err
+	}
+
+	prepByLocal := map[int64]*model.Playlist{}
+	for i := range plan.PrepLists {
+		prepByLocal[plan.PrepLists[i].ID] = &plan.PrepLists[i]
+	}
+	curByLocal := prepByLocal
+	if concurrentEdits {
+		curLists, err := hooks.ReadPlaylists(tx)
+		if err != nil {
+			return nil, err
+		}
+		curByLocal = map[int64]*model.Playlist{}
+		for i := range curLists {
+			curByLocal[curLists[i].ID] = &curLists[i]
+		}
+	}
+
+	blockedRename := map[string]bool{}
+	for _, b := range r.Blocked {
+		if b.Kind == "rename" {
+			blockedRename[b.List] = true
+		}
+	}
+	blockedHere := map[string][]BlockedChange{}
+	for _, b := range r.Blocked {
+		blockedHere[b.List] = append(blockedHere[b.List], b)
+	}
+
+	for id, l := range r.Lists {
+		if !r.ScopeChoice().Allows(id == "likes") {
+			continue
+		}
+		if l.Deleted {
+			if pl := curByLocal[l.Local]; pl != nil {
+				changedDuringFlight := false
+				if concurrentEdits {
+					if prep := prepByLocal[l.Local]; prep == nil || prep.Name != pl.Name || !slices.EqualFunc(prep.Tracks, pl.Tracks, func(x, y model.Track) bool { return hooks.trackKey(&x) == hooks.trackKey(&y) }) {
+						changedDuringFlight = true
+					}
+				}
+				if plan.ConflictedLocal[id] || changedDuringFlight {
+					if err := SaveConflictCopyTx(tx, id, pl.Name, "歌单在另一台设备被删除，已保留本地编辑副本", pl.Tracks, hooks.CleanTrack); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if _, err = tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", l.Local); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !l.Confirmed && id != "likes" {
+			continue
+		}
+		if concurrentEdits && l.Local > 0 && curByLocal[l.Local] == nil {
+			continue
+		}
+		if l.Local == 0 {
+			x, err := tx.Exec("INSERT INTO playlists(name) VALUES(?)", l.Name)
+			if err != nil {
+				return nil, err
+			}
+			if l.Local, err = x.LastInsertId(); err != nil {
+				return nil, err
+			}
+		} else if !blockedRename[id] {
+			targetName := l.Name
+			if concurrentEdits {
+				if cur, prep := curByLocal[l.Local], prepByLocal[l.Local]; cur != nil && prep != nil && cur.Name != prep.Name {
+					targetName = cur.Name
+				}
+			}
+			if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=?", targetName, l.Local); err != nil {
+				return nil, err
+			}
+		}
+		importedPlaylist := false
+		if hooks.IsImportedPlaylist != nil {
+			if yes, ierr := hooks.IsImportedPlaylist(tx, l.Local); ierr == nil && yes {
+				importedPlaylist = true
+			}
+		}
+		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
+			return nil, err
+		}
+		var localOrder []model.Track
+		if pl := curByLocal[l.Local]; pl != nil {
+			localOrder = pl.Tracks
+			if l.Local < 0 {
+				localOrder = slices.Clone(pl.Tracks)
+				slices.Reverse(localOrder)
+			}
+		}
+		view := l
+		if plan.OrderUnavailable {
+			for _, u := range r.PendingOrders {
+				if u.List == id {
+					projected := *l
+					ReorderSharedList(&projected, u.Songs)
+					view = &projected
+				}
+			}
+		}
+		final := view.MergePlaylistSongs(localOrder, blockedHere[id])
+		if concurrentEdits {
+			final = PreserveConcurrentTrackEdits(final, prepByLocal[l.Local], curByLocal[l.Local], l.Local < 0, hooks.trackKey)
+		}
+		if importedPlaylist && hooks.MergeImportedOrder != nil {
+			final = hooks.MergeImportedOrder(localOrder, final)
+		}
+		for _, t := range final {
+			raw, err := json.Marshal(hooks.cleanTrack(t))
+			if err != nil {
+				return nil, err
+			}
+			if importedPlaylist {
+				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", l.Local, hooks.trackKey(&t), raw)
+			} else {
+				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", l.Local, hooks.trackKey(&t), raw)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if importedPlaylist && hooks.RelinkImportedSeq != nil {
+			hooks.RelinkImportedSeq(tx, l.Local)
+		}
+	}
+
+	r.Blocked = slices.DeleteFunc(r.Blocked, func(b BlockedChange) bool {
+		if !r.ScopeChoice().Allows(b.List == "likes") {
+			return false
+		}
+		l := r.Lists[b.List]
+		if l == nil {
+			return false
+		}
+		if l.Deleted {
+			return true
+		}
+		if b.Kind != "add" {
+			return false
+		}
+		if SongIndex(l.Songs, cloud.Song{Source: b.Source, Key: b.Key}) >= 0 {
+			return true
+		}
+		if pl := curByLocal[l.Local]; pl != nil {
+			for i := range pl.Tracks {
+				keys := l.TrackSongKeys(pl.Tracks[i])
+				if !slices.Contains(keys, SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})) {
+					continue
+				}
+				for _, s := range l.Songs {
+					if slices.Contains(keys, SongKeyString(s)) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	if plan.SwitchLib {
+		if _, err = tx.Exec("DELETE FROM cloud_state WHERE id=2"); err != nil {
+			return nil, err
+		}
+	}
+	r.Reconfirm = false
+	if err = r.Save(tx); err != nil {
+		return nil, err
+	}
+	updated, err := hooks.ReadPlaylists(tx)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Parent != nil && plan.Parent.Err() != nil {
+		return nil, plan.Parent.Err()
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	defer r.HoldPaused()()
+	if len(r.Blocked) > 0 {
+		return updated, &SyncBlockedError{Count: len(r.Blocked), Reason: r.Blocked[0].Reason}
+	}
+	return updated, nil
+}
+
+// SyncLibrary runs audit, prepare, network exchange, and commit synchronously.
+func SyncLibrary(parent context.Context, db *sql.DB, d cloud.Device, hooks StoreHooks) ([]model.Playlist, *Plan, error) {
+	if err := AuditReplica(parent, db, d); err != nil {
+		return nil, nil, err
+	}
+	plan, err := PreparePlan(db, d, false, 0, nil, hooks)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ExecutePlan(parent, plan); err != nil {
+		return nil, plan, err
+	}
+	lists, err := CommitPlan(db, plan, false, hooks)
+	return lists, plan, err
+}
+
+// SwitchLibrary binds the local SQLite database to a new remote library d.
+func SwitchLibrary(parent context.Context, db *sql.DB, d cloud.Device, hooks StoreHooks) ([]model.Playlist, *Plan, error) {
+	plan, err := PreparePlan(db, d, true, 0, nil, hooks)
+	if err != nil {
+		return nil, nil, err
+	}
+	if plan.NeedAudit {
+		return SyncLibrary(parent, db, d, hooks)
+	}
+	if err := ExecutePlan(parent, plan); err != nil {
+		return nil, plan, err
+	}
+	lists, err := CommitPlan(db, plan, false, hooks)
+	return lists, plan, err
+}

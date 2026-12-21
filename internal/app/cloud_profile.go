@@ -3,34 +3,23 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
 func portablePreferences(s settings) *cloud.Preferences {
 	return &cloud.Preferences{Appearance: s.Appearance, Motion: s.Motion, LiquidGlass: s.LiquidGlass, GlobalGlass: s.GlobalGlass, SidebarGlass: s.SidebarGlass, MainGlass: s.MainGlass, GlassPanels: s.GlassPanels, LyricTrans: s.LyricTrans, LyricBlur: s.LyricBlur}
 }
 func portablePacks(entries []sourcepack.Entry) []cloud.ProfileSource {
-	out := make([]cloud.ProfileSource, 0, len(entries))
-	for _, e := range entries {
-		item := cloud.ProfileSource{ID: e.ID, Fingerprint: e.Fingerprint, Enabled: e.Enabled}
-		for _, c := range e.Sources {
-			item.Children = append(item.Children, cloud.ProfileChild{ID: c.ID, Enabled: c.Source.Enabled})
-		}
-		out = append(out, item)
-	}
-	return out
+	return syncclient.PortablePacks(entries)
 }
 
 func restorePreferences(s *settings, dir string, p *cloud.Preferences) error {
-	if p == nil {
-		return errors.New("未找到个人偏好")
-	}
-	if err := (cloud.Profile{Preferences: p}).Validate(); err != nil {
+	if err := syncclient.ValidatePreferences(p); err != nil {
 		return err
 	}
 	b, err := json.Marshal(portablePreferences(*s))
