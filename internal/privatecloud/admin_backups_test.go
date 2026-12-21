@@ -140,8 +140,25 @@ func TestAdminSnapshotHistory(t *testing.T) {
 			if !strings.Contains(verified, "备份校验通过") || !strings.Contains(verified, `href="/admin/backups/3"`) {
 				t.Fatal("oldest snapshot could not be verified")
 			}
+			// Corrupt an existing server snapshot on page 2 and verify it preserves page 2 return + safe POST retry.
+			corruptName := "backup-样本&10.sqlite"
+			check(os.WriteFile(filepath.Join(s.dir, corruptName), []byte("corrupt-data"), 0600))
+			corruptForm := url.Values{"csrf": {csrf}, "id": {corruptName}, "return": {"/admin/backups/2"}}
+			corruptResp := request("/verify", corruptForm, 400, "")
+			if !strings.Contains(corruptResp, `href="/admin/backups/2">返回备份列表</a>`) || !strings.Contains(corruptResp, `action="/admin/verify"`) || !strings.Contains(corruptResp, "重新验证") {
+				t.Fatalf("corrupt snapshot error missing page 2 return or safe retry form: %s", corruptResp)
+			}
+			// Tampered return on verify error must clamp to /admin.
+			tamperedVerify := request("/verify", url.Values{"csrf": {csrf}, "id": {corruptName}, "return": {"/admin/backups/2?evil=1"}}, 400, "")
+			if strings.Contains(tamperedVerify, "evil=1") || !strings.Contains(tamperedVerify, `href="/admin">返回备份列表</a>`) {
+				t.Fatalf("tampered verify return not sanitized: %s", tamperedVerify)
+			}
 			check(os.Remove(filepath.Join(s.dir, oldest)))
-			request("/verify", form, 400, "")
+			form.Set("return", "/admin/backups/3")
+			missingResp := request("/verify", form, 400, "")
+			if !strings.Contains(missingResp, `href="/admin/backups/3">返回备份列表</a>`) || strings.Contains(missingResp, "重新验证") {
+				t.Fatalf("missing snapshot should preserve return without retry form: %s", missingResp)
+			}
 			form.Set("id", filepath.Base(space))
 			request("/verify", form, 400, "")
 			if e := os.Symlink(path, filepath.Join(s.dir, oldest)); e == nil {

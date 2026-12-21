@@ -3,15 +3,21 @@
 package privatecloud
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
 func TestAdminWebHTTPS(t *testing.T) {
@@ -137,4 +143,238 @@ func TestAdminWebHTTPS(t *testing.T) {
 	a.sessions[cookie.Value] = adminSession{expires: time.Now().Add(-time.Minute)}
 	a.mu.Unlock()
 	request("/status", nil, 401, "")
+}
+
+func TestSafeAdminReturn(t *testing.T) {
+	allowed := []string{
+		"/admin",
+		"/admin#users",
+		"/admin#packages",
+		"/admin#backups",
+		"/admin/backups/1",
+		"/admin/backups/42",
+	}
+	for _, in := range allowed {
+		if got := safeAdminReturn(in); got != in {
+			t.Fatalf("safeAdminReturn(%q) = %q, want %q", in, got, in)
+		}
+	}
+	rejected := []string{
+		"",
+		"https://evil.example/admin",
+		"//evil.example/admin",
+		"/admin?x=1",
+		"/admin#other",
+		"/admin/backups/0",
+		"/admin/backups/-1",
+		"/admin/backups/01",
+		"/admin/backups/2?x=1",
+		"/admin/backups/2#backups",
+		"/admin/backups/2/extra",
+		"/admin/backups/../users",
+		"/admin/users",
+		`/\evil.example`,
+	}
+	for _, in := range rejected {
+		if got := safeAdminReturn(in); got != "/admin" {
+			t.Fatalf("safeAdminReturn(%q) = %q, want /admin", in, got)
+		}
+	}
+}
+
+func TestAdminErrorContextAndUploadHTML(t *testing.T) {
+	pass := ID()
+	srv, err := StartWithOptions(Options{Dir: t.TempDir(), Addr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0", AdminPasswordHash: HashAdminPassword(pass)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := "http://" + srv.admin.addr + "/admin"
+	loginRes, err := client.PostForm(base+"/login", url.Values{"password": {pass}})
+	if err != nil || loginRes.StatusCode != 303 || len(loginRes.Cookies()) != 1 {
+		t.Fatalf("login failed: res=%v err=%v", loginRes, err)
+	}
+	loginRes.Body.Close()
+	cookie := loginRes.Cookies()[0]
+	srv.admin.mu.Lock()
+	csrf := srv.admin.sessions[cookie.Value].csrf
+	srv.admin.mu.Unlock()
+
+	post := func(endpoint string, values url.Values, want int) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+endpoint, strings.NewReader(values.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("POST %s got %d want %d err=%v", endpoint, res.StatusCode, want, err)
+		}
+		return string(b)
+	}
+
+	// Quota error preserves #users return and offers retry link.
+	quotaErr := post("/quota", url.Values{"csrf": {csrf}, "id": {"admin"}, "mb": {"-5"}, "return": {"/admin#users"}}, 400)
+	if !strings.Contains(quotaErr, `href="/admin#users">返回重试</a>`) || !strings.Contains(quotaErr, `href="/admin">返回管理页</a>`) {
+		t.Fatalf("quota error missing safe return/retry link: %s", quotaErr)
+	}
+
+	// Untrusted open-redirect/query return is clamped to /admin.
+	tampered := post("/quota", url.Values{"csrf": {csrf}, "id": {"admin"}, "mb": {"-5"}, "return": {"https://evil.example/?x=1"}}, 400)
+	if strings.Contains(tampered, "evil.example") || !strings.Contains(tampered, `href="/admin">返回重试</a>`) {
+		t.Fatalf("tampered return not sanitized: %s", tampered)
+	}
+
+	// Review for nonexistent package returns 404 HTML.
+	missingReview := post("/review", url.Values{"csrf": {csrf}, "action": {"packages/delete"}, "id": {"demo-pack"}, "return": {"/admin#packages"}}, 404)
+	if !strings.Contains(missingReview, "<h1>操作未完成</h1>") || !strings.Contains(missingReview, `href="/admin#packages">返回重试</a>`) {
+		t.Fatalf("missing package review did not return 404 HTML: %s", missingReview)
+	}
+
+	// Stage a valid signed package so review succeeds and preserves #packages return context.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	demoPack, err := sourcepack.Sign([]byte(`{"format":1,"id":"demo-pack","version":"1.0.0","minClient":"1.0.0","origin":"https://lib.example","permissions":["network"],"source":{"type":"http","name":"Demo","endpoint":"https://lib.example/resolve"}}`), priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packPath := filepath.Join(srv.PackageDir(), "demo-pack.cloudysource")
+	if err := os.WriteFile(packPath, demoPack, 0600); err != nil {
+		t.Fatal(err)
+	}
+	review := post("/review", url.Values{"csrf": {csrf}, "action": {"packages/delete"}, "id": {"demo-pack"}, "return": {"/admin#packages"}}, 200)
+	if !strings.Contains(review, `<a href="/admin#packages">取消</a>`) || !strings.Contains(review, `name="return" value="/admin#packages"`) {
+		t.Fatalf("review did not preserve #packages return: %s", review)
+	}
+
+	// Removing the file directly on disk evicts stale pkgCache entry on next listing.
+	if err := os.Remove(packPath); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := srv.listValidPackageIDs()
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("expected empty package list after removal, got %v err=%v", ids, err)
+	}
+	srv.pkgMu.Lock()
+	_, stillCached := srv.pkgCache["demo-pack.cloudysource"]
+	srv.pkgMu.Unlock()
+	if stillCached {
+		t.Fatal("stale pkgCache entry was not evicted after file deletion")
+	}
+
+	// Upload error renders HTML adminError with #packages return instead of raw text.
+	boundary := "cloudytestboundary"
+	body := "--" + boundary + "\r\n" +
+		`Content-Disposition: form-data; name="csrf"` + "\r\n\r\n" + csrf + "\r\n" +
+		"--" + boundary + "\r\n" +
+		`Content-Disposition: form-data; name="return"` + "\r\n\r\n/admin#packages\r\n" +
+		"--" + boundary + "\r\n" +
+		`Content-Disposition: form-data; name="pack"; filename="bad.cloudysource"` + "\r\n\r\nnot-a-valid-pack\r\n" +
+		"--" + boundary + "--\r\n"
+	req, err := http.NewRequest(http.MethodPost, base+"/packages/upload", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	req.AddCookie(cookie)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	uploadErr := string(raw)
+	if res.StatusCode != 400 || !strings.Contains(uploadErr, "<h1>操作未完成</h1>") || !strings.Contains(uploadErr, `href="/admin#packages">返回重试</a>`) {
+		t.Fatalf("upload error not rendered via adminError: status=%d body=%s", res.StatusCode, uploadErr)
+	}
+
+	// Oversized multipart upload (> 1 MiB + 4 KiB) renders HTML adminError with exact size message.
+	var big bytes.Buffer
+	big.WriteString("--" + boundary + "\r\n")
+	big.WriteString(`Content-Disposition: form-data; name="csrf"` + "\r\n\r\n" + csrf + "\r\n")
+	big.WriteString("--" + boundary + "\r\n")
+	big.WriteString(`Content-Disposition: form-data; name="pack"; filename="huge.cloudysource"` + "\r\n\r\n")
+	big.Write(bytes.Repeat([]byte("x"), sourcepack.MaxSize+8192))
+	big.WriteString("\r\n--" + boundary + "--\r\n")
+	bigReq, err := http.NewRequest(http.MethodPost, base+"/packages/upload", &big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigReq.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	bigReq.AddCookie(cookie)
+	bigRes, err := client.Do(bigReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigRaw, _ := io.ReadAll(bigRes.Body)
+	bigRes.Body.Close()
+	bigErr := string(bigRaw)
+	if bigRes.StatusCode != 400 || !strings.Contains(bigErr, "<h1>操作未完成</h1>") || !strings.Contains(bigErr, "音源包超过 1 MiB") || !strings.Contains(bigErr, `href="/admin#packages">返回重试</a>`) {
+		t.Fatalf("oversized multipart upload not rendered via adminError: status=%d body=%s", bigRes.StatusCode, bigErr)
+	}
+
+	// Uppercase hex device hash is rejected in both /review and /revoke.
+	upperHash := strings.Repeat("AB", 32)
+	post("/review", url.Values{"csrf": {csrf}, "action": {"revoke"}, "hash": {upperHash}}, 400)
+	post("/revoke", url.Values{"csrf": {csrf}, "hash": {upperHash}}, 400)
+
+	// Out-of-range backup page renders HTML 404 with #backups link.
+	oomReq, _ := http.NewRequest(http.MethodGet, base+"/backups/99", nil)
+	oomReq.AddCookie(cookie)
+	oomRes, err := client.Do(oomReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oomRaw, _ := io.ReadAll(oomRes.Body)
+	oomRes.Body.Close()
+	if oomRes.StatusCode != 404 || !strings.Contains(string(oomRaw), "<h1>操作未完成</h1>") || !strings.Contains(string(oomRaw), `href="/admin#backups"`) {
+		t.Fatalf("out-of-range backup page not HTML 404: status=%d body=%s", oomRes.StatusCode, oomRaw)
+	}
+
+	// Trailing '?' (ForceQuery) is rejected with 403.
+	fqReq, _ := http.NewRequest(http.MethodGet, base+"?", nil)
+	fqReq.AddCookie(cookie)
+	fqRes, err := client.Do(fqReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fqRes.Body.Close()
+	if fqRes.StatusCode != 403 {
+		t.Fatalf("ForceQuery expected 403, got %d", fqRes.StatusCode)
+	}
+}
+
+func TestAdminLoopbackHostAndHelpers(t *testing.T) {
+	for _, host := range []string{"localhost", "LOCALHOST", "localhost:19764", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:19764"} {
+		if !isLoopbackHost(host) {
+			t.Fatalf("expected loopback host %q to be allowed", host)
+		}
+	}
+	for _, host := range []string{"", "example.com", "example.com:80", "localhost.evil.com", "127.0.0.2:80"} {
+		if isLoopbackHost(host) {
+			t.Fatalf("expected non-loopback host %q to be rejected", host)
+		}
+	}
+	if n, ok := parseQuotaMB(" 12.5 "); !ok || n != 12_500_000 {
+		t.Fatalf("parseQuotaMB trimmed failed: n=%d ok=%t", n, ok)
+	}
+	// Empty message on login omits empty alert paragraph.
+	w := httptest.NewRecorder()
+	(&adminServer{}).renderLogin(w, "")
+	if strings.Contains(w.Body.String(), `role="alert"`) {
+		t.Fatal("renderLogin with empty message rendered empty alert")
+	}
 }

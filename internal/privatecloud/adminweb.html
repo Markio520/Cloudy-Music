@@ -10,12 +10,13 @@
   --bg: #f6f6f8;
   --card: #ffffff;
   --text: #1d1d1f;
-  --muted: rgba(60, 60, 67, 0.64);
+  --muted: rgba(60, 60, 67, 0.74);
   --faint: rgba(60, 60, 67, 0.36);
   --line: rgba(0, 0, 0, 0.07);
   --hover: rgba(0, 0, 0, 0.04);
   --press: rgba(0, 0, 0, 0.08);
-  --accent: oklch(0.60 0.21 24);
+  --accent: oklch(0.56 0.21 24);
+  --accent-btn: oklch(0.54 0.21 24);
   --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
   --danger: #bc303b;
   --warn: #c78b2a;
@@ -25,12 +26,13 @@
     --bg: #141416;
     --card: #232327;
     --text: #f5f5f7;
-    --muted: rgba(235, 235, 245, 0.56);
+    --muted: rgba(235, 235, 245, 0.64);
     --faint: rgba(235, 235, 245, 0.32);
     --line: rgba(255, 255, 255, 0.07);
     --hover: rgba(255, 255, 255, 0.06);
     --press: rgba(255, 255, 255, 0.10);
-    --accent: oklch(0.66 0.20 22);
+    --accent: oklch(0.68 0.19 22);
+    --accent-btn: oklch(0.56 0.20 22);
     --danger: #ff888a;
     --warn: #e0a84e;
   }
@@ -56,18 +58,17 @@ main {
   padding: 28px 26px 24px;
 }
 .login h1 { font-size: 22px; margin-bottom: 6px; }
-.login p { font-size: 13px; color: var(--muted); }
 .login form { display: block; margin: 16px 0 6px; }
 .login input { width: 100%; margin: 6px 0 14px; }
 .login button {
   width: 100%;
-  background: var(--accent);
+  background: var(--accent-btn);
   color: #fff;
   font-weight: 600;
   border-radius: 999px;
   min-height: 40px;
 }
-.login button:hover { opacity: 0.9; background: var(--accent); color: #fff; }
+.login button:hover { opacity: 0.92; background: var(--accent-btn); color: #fff; }
 header {
   display: flex;
   justify-content: space-between;
@@ -90,8 +91,8 @@ a {
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
-  padding: 2px 6px;
+  min-height: 36px;
+  padding: 2px 8px;
   border-radius: 8px;
 }
 a:hover { background: var(--hover); }
@@ -143,7 +144,15 @@ article:first-of-type { margin-top: 10px; }
   color: var(--text);
   background: var(--hover);
 }
-.flash { border-inline-start: 3px solid #269760; }
+.flash {
+  position: sticky;
+  top: 12px;
+  z-index: 10;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid #269760;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
 .snapshot { padding: 10px 0; }
 .snapshot > div { flex: 1 1 220px; min-width: 0; font-size: 13.5px; }
 .snapshot p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
@@ -179,6 +188,8 @@ input:focus, textarea:focus {
 input[type=file] {
   font-size: 12.5px;
   padding: 6px 10px;
+  min-width: 0;
+  flex: 1 1 200px;
 }
 textarea {
   display: block;
@@ -194,19 +205,25 @@ button {
   font-weight: 500;
   border-radius: 8px;
   border: none;
-  padding: 0 10px;
-  min-height: 32px;
+  padding: 0 12px;
+  min-height: 36px;
   background: transparent;
   color: var(--accent);
   cursor: pointer;
 }
 button:hover { background: var(--hover); }
+button.secondary {
+  background: var(--hover);
+  color: var(--text);
+  padding: 0 12px;
+}
+button.secondary:hover { background: var(--press); }
 button.primary {
   background: var(--accent-soft);
   padding: 0 14px;
 }
 button.primary:hover {
-  background: var(--accent);
+  background: var(--accent-btn);
   color: #fff;
 }
 button.danger { color: var(--danger); }
@@ -244,7 +261,7 @@ summary {
 }
 summary::marker { color: var(--muted); font-size: 0.8em; }
 details[open] > summary { font-weight: 600; }
-.status { align-items: baseline; }
+.status { align-items: flex-start; }
 .status > details { flex: 1 1 160px; min-width: 0; }
 details p { font-size: 13px; margin: 4px 0 8px; }
 details ul { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; color: var(--muted); }
@@ -257,7 +274,7 @@ details ul { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; color: var(
   color: var(--text);
   font-size: 12.5px;
 }
-code, main > p > strong { user-select: all; }
+code, main p > strong { user-select: all; }
 code {
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 12.5px;
@@ -266,8 +283,8 @@ code {
   background: var(--hover);
   color: var(--text);
 }
-main > p > strong { letter-spacing: 0.16em; font-size: 22px; font-weight: 700; color: var(--text); }
-main > img[alt="一次性邀请二维码"] {
+main p > strong { letter-spacing: 0.16em; font-size: 22px; font-weight: 700; color: var(--text); }
+main img[alt="一次性邀请二维码"] {
   width: 216px;
   margin: 12px 0;
   padding: 8px;

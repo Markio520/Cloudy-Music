@@ -76,7 +76,7 @@ func startAdmin(srv *Server, addr, passHashHex string, configs ...*tls.Config) (
 	a.httpSrv = &http.Server{
 		Handler: a, ErrorLog: log.New(io.Discard, "", 0),
 		ReadTimeout:    10 * time.Second,
-		WriteTimeout:   10 * time.Second,
+		WriteTimeout:   60 * time.Second,
 		IdleTimeout:    20 * time.Second,
 		MaxHeaderBytes: 8192,
 	}
@@ -123,6 +123,16 @@ func (a *adminServer) checkCSRF(r *http.Request, s adminSession) bool {
 	return len(tok) > 0 && subtle.ConstantTimeCompare([]byte(tok), []byte(s.csrf)) == 1
 }
 
+func isLoopbackHost(rawHost string) bool {
+	host := rawHost
+	if h, _, err := net.SplitHostPort(rawHost); err == nil {
+		host = h
+	} else if strings.HasPrefix(rawHost, "[") && strings.HasSuffix(rawHost, "]") {
+		host = rawHost[1 : len(rawHost)-1]
+	}
+	return strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1"
+}
+
 func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
@@ -130,16 +140,8 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	host, _, _ := net.SplitHostPort(r.Host)
-	if r.TLS == nil && host != "localhost" && host != "127.0.0.1" && host != "::1" || r.URL.RawQuery != "" || a.origins.Check(r) != nil {
-		http.Error(w, "请求来源无效", 403)
-		return
-	}
-	select {
-	case a.workers <- struct{}{}:
-		defer func() { <-a.workers }()
-	default:
-		http.Error(w, "管理页繁忙，请稍后重试", 503)
+	if r.TLS == nil && !isLoopbackHost(r.Host) || r.URL.RawQuery != "" || r.URL.ForceQuery || a.origins.Check(r) != nil {
+		adminError(w, 403, "请求来源无效", "/admin")
 		return
 	}
 
@@ -155,27 +157,54 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.renderLogin(w, "")
 		return
 	}
+	select {
+	case a.workers <- struct{}{}:
+		defer func() { <-a.workers }()
+	default:
+		adminError(w, 503, "管理页繁忙，请稍后重试", "/admin")
+		return
+	}
 	if r.Method == "POST" {
 		var err error
 		if r.URL.Path == "/admin/packages/upload" {
 			r.Body = http.MaxBytesReader(w, r.Body, sourcepack.MaxSize+4096)
+			defer func() {
+				if r.MultipartForm != nil {
+					_ = r.MultipartForm.RemoveAll()
+				}
+			}()
 			err = r.ParseMultipartForm(sourcepack.MaxSize + 4096)
 		} else {
 			r.Body = http.MaxBytesReader(w, r.Body, 4096)
 			err = r.ParseForm()
 		}
 		if err != nil {
-			http.Error(w, "表单不完整或超出大小限制", 400)
+			ret := "/admin"
+			msg := "表单不完整或超出大小限制"
+			if r.URL.Path == "/admin/packages/upload" {
+				ret = "/admin#packages"
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					msg = "音源包超过 1 MiB"
+				}
+			}
+			adminError(w, 400, msg, ret)
 			return
 		}
 		// A slow upload can outlive its session or overlap a logout.
 		if current, _, ok := a.currentSession(r); !ok || current != sid {
-			http.Error(w, "会话已结束，请重新登录", http.StatusUnauthorized)
+			w.WriteHeader(http.StatusUnauthorized)
+			a.renderLogin(w, "会话已结束，请重新登录")
 			return
 		}
 		if !a.checkCSRF(r, sess) {
-			http.Error(w, "CSRF 校验失败", 403)
+			adminError(w, 403, "CSRF 校验失败", adminReturnFor(r, "/admin"))
 			return
+		}
+		// The write deadline includes time spent copying and checking SQLite.
+		switch r.URL.Path {
+		case "/admin/backup", "/admin/space", "/admin/verify":
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(backupTimeout))
 		}
 		switch r.URL.Path {
 		case "/admin/logout":
@@ -201,7 +230,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != "GET" || r.URL.Path != "/admin" {
-		http.NotFound(w, r)
+		adminError(w, http.StatusNotFound, "找不到该页面。", "/admin")
 		return
 	}
 	a.renderDashboard(w, sess)
@@ -228,18 +257,21 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ok := subtle.ConstantTimeCompare(sum[:], a.passHash) == 1
 
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if time.Now().Before(a.lockedTill) {
-		http.Error(w, "请稍后重试", 429)
+		a.mu.Unlock()
+		w.WriteHeader(429)
+		a.renderLogin(w, "登录尝试过于频繁，请稍后再试")
 		return
 	}
 	if !ok {
 		a.failures++
+		failures := a.failures
 		if a.failures >= 5 {
 			a.lockedTill = time.Now().Add(60 * time.Second)
 			a.failures = 0
 		}
-		a.srv.logf("admin login failed (failures=%d)", a.failures)
+		a.mu.Unlock()
+		a.srv.logf("admin login failed (failures=%d)", failures)
 		w.WriteHeader(401)
 		a.renderLogin(w, "管理员口令错误")
 		return
@@ -258,6 +290,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	sid := ID()
 	csrf := ID()
 	a.sessions[sid] = adminSession{csrf: csrf, expires: time.Now().Add(30 * time.Minute)}
+	a.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{
 		Name:   "cloudy_admin",
 		Value:  sid,
@@ -270,20 +303,21 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
+	ret := adminReturnFor(r, "/admin#packages")
 	file, _, err := r.FormFile("pack")
 	if err != nil {
-		http.Error(w, "缺少上传文件", 400)
+		adminError(w, 400, "缺少上传文件", ret)
 		return
 	}
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
 	if err != nil || len(raw) > sourcepack.MaxSize {
-		http.Error(w, "音源包超过 1 MiB", 400)
+		adminError(w, 400, "音源包超过 1 MiB", ret)
 		return
 	}
 	p, err := sourcepack.Parse(raw)
 	if err != nil {
-		http.Error(w, "签名或格式校验失败", 400)
+		adminError(w, 400, "签名或格式校验失败", ret)
 		return
 	}
 	target := filepath.Join(a.srv.PackageDir(), p.ID+".cloudysource")
@@ -299,10 +333,10 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		http.Error(w, "写入失败", 500)
+		adminError(w, 500, "写入失败", ret)
 		return
 	}
 	a.srv.invalidatePkgCache()
 	a.srv.logf("admin uploaded package id=%s version=%s", p.ID, p.Version)
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	adminSuccess(w, r, "已上传共享音源包", "/admin#packages")
 }

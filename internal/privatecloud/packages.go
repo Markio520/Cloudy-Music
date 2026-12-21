@@ -80,6 +80,7 @@ func (s *Server) listValidPackageInfos() ([]PackageInfo, error) {
 		return nil, err
 	}
 	infos := []PackageInfo{}
+	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".cloudysource") {
@@ -90,6 +91,7 @@ func (s *Server) listValidPackageInfos() ([]PackageInfo, error) {
 		if err != nil || info.Size() > sourcepack.MaxSize {
 			continue
 		}
+		seen[name] = struct{}{}
 		sz, mt := info.Size(), info.ModTime().UnixNano()
 		s.pkgMu.Lock()
 		cached, hit := s.pkgCache[name]
@@ -102,6 +104,7 @@ func (s *Server) listValidPackageInfos() ([]PackageInfo, error) {
 		}
 		file, err := root.Open(name)
 		if err != nil {
+			delete(seen, name)
 			continue
 		}
 		raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
@@ -122,6 +125,13 @@ func (s *Server) listValidPackageInfos() ([]PackageInfo, error) {
 			infos = append(infos, meta.info)
 		}
 	}
+	s.pkgMu.Lock()
+	for k := range s.pkgCache {
+		if _, ok := seen[k]; !ok {
+			delete(s.pkgCache, k)
+		}
+	}
+	s.pkgMu.Unlock()
 	return infos, nil
 }
 
@@ -186,12 +196,18 @@ func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 		name := query.ID + ".cloudysource"
 		file, err := root.Open(name)
 		if err != nil {
+			s.pkgMu.Lock()
+			delete(s.pkgCache, name)
+			s.pkgMu.Unlock()
 			w.WriteHeader(404)
 			return
 		}
 		defer file.Close()
 		info, err := file.Stat()
 		if err != nil || !info.Mode().IsRegular() || info.Size() > sourcepack.MaxSize {
+			s.pkgMu.Lock()
+			delete(s.pkgCache, name)
+			s.pkgMu.Unlock()
 			w.WriteHeader(404)
 			return
 		}

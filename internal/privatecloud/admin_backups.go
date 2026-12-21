@@ -39,29 +39,29 @@ func (a *adminServer) backupHistory(w http.ResponseWriter, r *http.Request, sess
 	raw := strings.TrimPrefix(r.URL.Path, adminBackupPrefix)
 	page, err := strconv.Atoi(raw)
 	if err != nil || page < 1 || strconv.Itoa(page) != raw || r.URL.RawPath != "" || r.URL.ForceQuery {
-		http.NotFound(w, r)
+		adminError(w, http.StatusNotFound, "找不到该备份页。", "/admin#backups")
 		return
 	}
 	snapshots, err := a.adminSnapshots()
 	if err != nil {
-		http.Error(w, "无法读取备份列表", 500)
+		adminError(w, 500, "无法读取备份列表", "/admin#backups")
 		return
 	}
 	// Check before multiplying an input page number by the page size.
 	if page > snapshotPages(len(snapshots)) {
-		http.NotFound(w, r)
+		adminError(w, http.StatusNotFound, "该备份页不存在或已被清理。", "/admin#backups")
 		return
 	}
-	fmt.Fprint(w, adminHeader, `<main><header><h1>备份快照</h1><a href="/admin#backups">返回管理页</a></header>`)
-	renderSnapshots(w, adminCSRF(sess), snapshots, page)
-	fmt.Fprint(w, `</main></body></html>`)
+	fmt.Fprint(w, adminHeader, `<main><header><h1>备份快照</h1><a href="/admin#backups">返回管理页</a></header><section>`)
+	renderSnapshots(w, adminCSRF(sess), snapshots, page, fmt.Sprintf("%s%d", adminBackupPrefix, page))
+	fmt.Fprint(w, `</section></main></body></html>`)
 }
 
 func snapshotPages(n int) int { return max(1, (n+snapshotsPerPage-1)/snapshotsPerPage) }
 
-func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int) {
+func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int, returnTo string) {
 	if len(list) == 0 {
-		fmt.Fprint(w, "暂无备份")
+		fmt.Fprint(w, "<p>暂无备份</p>")
 		return
 	}
 	pages := snapshotPages(len(list))
@@ -70,7 +70,7 @@ func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int) {
 	for _, b := range list[first:min(first+snapshotsPerPage, len(list))] {
 		name := filepath.Base(b.Path)
 		fmt.Fprintf(w, `<article class="snapshot"><div>%s<p>%s · %.1f KB</p></div>`, html.EscapeString(name), b.ModifiedAt.Format("2006-01-02 15:04:05 MST"), float64(b.SizeBytes)/1024)
-		adminButton(w, csrf, "verify", "id", name, "验证")
+		adminButton(w, csrf, "verify", "id", name, "验证", returnTo)
 		fmt.Fprint(w, "</article>")
 	}
 	if pages > 1 {
@@ -85,23 +85,35 @@ func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int) {
 	}
 }
 
-func (a *adminServer) verifySnapshot(w http.ResponseWriter, id string) {
+func (a *adminServer) verifySnapshot(w http.ResponseWriter, r *http.Request, id string) {
+	ret := adminReturnFor(r, "/admin#backups")
 	// Re-resolve the submitted name against the current directory listing. A
 	// concurrent backup/prune may have changed the page since it was displayed.
+	foundInList := false
 	list, e := a.adminSnapshots()
 	if e == nil {
 		for i, b := range list {
 			if filepath.Base(b.Path) != id {
 				continue
 			}
+			foundInList = true
 			info, e := VerifyBackup(b.Path)
 			if e == nil && info.Library == a.srv.Library {
-				fmt.Fprintf(w, `%s<main><h1>备份校验通过</h1><p>%s · 修订 %d</p><nav><a href="%s%d">返回备份列表</a><a href="/admin">返回管理页</a></nav></main></body></html>`, adminHeader, html.EscapeString(id), info.Revision, adminBackupPrefix, i/snapshotsPerPage+1)
+				fmt.Fprintf(w, `%s<main><section><h1>备份校验通过</h1><p>%s · 修订 %d</p><div class="actions"><a href="%s%d">返回备份列表</a><a href="/admin">返回管理页</a></div></section></main></body></html>`, adminHeader, html.EscapeString(id), info.Revision, adminBackupPrefix, i/snapshotsPerPage+1)
 				return
 			}
 			break
 		}
 	}
 	w.WriteHeader(http.StatusBadRequest)
-	fmt.Fprint(w, adminHeader, `<main><h1>无法验证备份</h1><p role="alert">备份不存在、已损坏或不属于当前曲库。</p><a href="/admin#backups">刷新备份列表</a></main></body></html>`)
+	fmt.Fprintf(w, `%s<main><section><h1>无法验证备份</h1><p role="alert">备份不存在、已损坏或不属于当前曲库。</p><div class="actions">`, adminHeader)
+	if foundInList {
+		// Safe idempotent retry only for a regular snapshot listed in adminSnapshots.
+		adminButton(w, adminCSRF(adminSession{csrf: r.PostForm.Get("csrf")}), "verify", "id", id, "重新验证", ret)
+	}
+	fmt.Fprintf(w, `<a href="%s">返回备份列表</a>`, html.EscapeString(ret))
+	if ret != "/admin" {
+		fmt.Fprint(w, `<a href="/admin">返回管理页</a>`)
+	}
+	fmt.Fprint(w, `</div></section></main></body></html>`)
 }
