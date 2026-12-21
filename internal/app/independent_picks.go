@@ -365,6 +365,11 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 			isRecent := identitySeen(recentKeys, &s) || recentKeys[rk]
 
 			score := 0
+			for _, ar := range s.Artists {
+				if dislikedArtistSet[normText(ar.Name)] {
+					score -= 30
+				}
+			}
 			reason := ""
 			if !hasLikes {
 				reason = "暂无收藏 · 本机曲库探索"
@@ -387,9 +392,6 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 							bestArtLabel = likedArtistLabel[norm]
 							bestCo = idx > 0
 						}
-					}
-					if dislikedArtistSet[norm] {
-						score -= 30
 					}
 				}
 				albScore := 0
@@ -445,10 +447,18 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 				score += 5
 			}
 			key := historyKey(&s)
-			hash := uint64(opts.Day)
+			hash := uint64(opts.Day)*0x9e3779b97f4a7c15 ^ 0xcbf29ce484222325
 			for j := 0; j < len(key); j++ {
 				hash = (hash ^ uint64(key[j])) * 1099511628211
 			}
+			hash ^= hash >> 30
+			hash *= 0xbf58476d1ce4e5b9
+			hash ^= hash >> 27
+			hash *= 0x94d049bb133111eb
+			hash ^= hash >> 31
+			// Bounded daily rotation jitter so daily picks refresh across days
+			// without overriding strong likes or negative-feedback penalties.
+			score += int(hash % 7)
 			s.Reason = reason
 			primary := ""
 			if len(s.Artists) > 0 {
@@ -462,8 +472,9 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 		return cmp.Or(cmpBool(a.already, b.already), cmp.Compare(b.score, a.score), cmp.Compare(a.tie, b.tie))
 	})
 
-	// Apply artist diversity cap & interleaving so one artist cannot dominate top results.
-	out := make([]model.Track, 0, min(opts.Limit, len(picks)))
+	// Apply artist diversity cap first, then interleave so consecutive tracks
+	// avoid repeating the same primary artist whenever another artist is available.
+	selected := make([]pick, 0, min(opts.Limit, len(picks)))
 	artistCount := make(map[string]int)
 	var overflow []pick
 	perArtistCap := 3
@@ -471,7 +482,7 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 		perArtistCap = 4
 	}
 	for _, p := range picks {
-		if len(out) >= opts.Limit {
+		if len(selected) >= opts.Limit {
 			break
 		}
 		if p.primary != "" && artistCount[p.primary] >= perArtistCap {
@@ -481,13 +492,40 @@ func rankRecommendations(opts recommendOptions) ([]model.Track, recommendMetrics
 		if p.primary != "" {
 			artistCount[p.primary]++
 		}
-		out = append(out, p.t)
+		selected = append(selected, p)
 	}
 	for _, p := range overflow {
-		if len(out) >= opts.Limit {
+		if len(selected) >= opts.Limit {
 			break
 		}
-		out = append(out, p.t)
+		selected = append(selected, p)
+	}
+
+	out := make([]model.Track, 0, len(selected))
+	used := make([]bool, len(selected))
+	lastArtist := ""
+	for range len(selected) {
+		chosen := -1
+		for i, p := range selected {
+			if used[i] {
+				continue
+			}
+			if lastArtist == "" || p.primary == "" || p.primary != lastArtist {
+				chosen = i
+				break
+			}
+		}
+		if chosen < 0 {
+			for i := range selected {
+				if !used[i] {
+					chosen = i
+					break
+				}
+			}
+		}
+		used[chosen] = true
+		out = append(out, selected[chosen].t)
+		lastArtist = selected[chosen].primary
 	}
 
 	uniqueArt := make(map[string]bool)

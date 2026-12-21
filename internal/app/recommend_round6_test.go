@@ -142,6 +142,43 @@ func TestRound6ColdStartHomonymVersionsAndDiversity(t *testing.T) {
 	if domInFirst5 > 3 || md.UniqueArtists < 3 {
 		t.Fatalf("dominant artist hogged top picks: domInFirst5=%d uniqueArtists=%d", domInFirst5, md.UniqueArtists)
 	}
+	// Artist interleaving: no consecutive tracks share the same primary artist while others are available.
+	for i := 1; i < min(6, len(diversified)); i++ {
+		prev := normText(firstArtist(&diversified[i-1]))
+		cur := normText(firstArtist(&diversified[i]))
+		if prev != "" && prev == cur {
+			t.Fatalf("expected interleaved artists, got back-to-back %q at %d/%d", cur, i-1, i)
+		}
+	}
+}
+
+func TestRound6ColdStartDislikedArtistPenalty(t *testing.T) {
+	pool := []model.Track{
+		testRecTrack(1, "Disliked One", "Unwanted Artist", "Alb 1", "s1", "u1"),
+		testRecTrack(2, "Disliked Two", "Unwanted Artist", "Alb 2", "s1", "u2"),
+		testRecTrack(3, "Neutral One", "Good Artist A", "Alb 3", "s1", "g1"),
+		testRecTrack(4, "Neutral Two", "Good Artist B", "Alb 4", "s1", "g2"),
+		testRecTrack(5, "Neutral Three", "Good Artist C", "Alb 5", "s1", "g3"),
+	}
+	picks, m := rankRecommendations(recommendOptions{
+		Day:             2026351,
+		Likes:           nil,
+		Groups:          [][]model.Track{pool},
+		DislikedArtists: []string{"Unwanted Artist"},
+		Limit:           5,
+	})
+	if !m.ColdStart {
+		t.Fatal("expected cold start")
+	}
+	if len(picks) != 5 {
+		t.Fatalf("expected 5 tracks, got %d", len(picks))
+	}
+	// With 0 likes, disliked artist must still be penalized below all 3 neutral tracks.
+	for i := range 3 {
+		if normText(firstArtist(&picks[i])) == normText("Unwanted Artist") {
+			t.Fatalf("disliked artist appeared at rank %d in cold start: %+v", i, picks)
+		}
+	}
 }
 
 func TestRound6SourceToggleUnlikeCrossDayAndPostSync(t *testing.T) {

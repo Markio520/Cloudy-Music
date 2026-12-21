@@ -2,7 +2,10 @@ package app
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
@@ -108,5 +111,84 @@ func TestFMFollowsActiveFMQueueAndStopsWhenNormalQueuePlays(t *testing.T) {
 	a.fmResetSession()
 	if a.fm.exhausted || a.fmCurrent() == nil {
 		t.Fatal("expected FM reset to restore candidates")
+	}
+}
+
+func TestFMEmptyLibraryVsFailedVsExhaustedAndUpcomingClick(t *testing.T) {
+	// 1. Empty library (never listened) must NOT say "本轮已听完" or show "重置本次已听".
+	a := syncTestApp(t)
+	a.settings = defaultSettings()
+	a.route = route{page: pageFM}
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.pal = paletteFor(c.Theme())
+		a.motion = motionOff
+		a.fmPage(c)
+		a.libraryDialog(c)
+		a.paneToasts(c)
+	}, 1100, 760)
+	tt.Frame()
+	if !tt.HasText("还没有可播放的歌曲") || !tt.HasText("添加文件夹") || !tt.HasText("导入音源") {
+		t.Fatalf("empty FM missing onboarding state: %v", tt.Texts())
+	}
+	if tt.HasText("本轮已听完") || tt.HasText("重置本次已听") {
+		t.Fatalf("empty FM falsely showed exhausted state: %v", tt.Texts())
+	}
+
+	// 2. Failed remote fetch shows error + Retry button.
+	a.fm.err = "网络超时"
+	tt.Frame()
+	if !tt.HasText("暂时无法获取推荐歌曲") || !tt.HasText("重试") {
+		t.Fatalf("failed FM missing retry UI: %v", tt.Texts())
+	}
+
+	// 3. Populated FM: "少听这位歌手" replaces trash-labeled button, offers undo, and clicking upcoming track plays it.
+	a.fm.err = ""
+	dir := t.TempDir()
+	for i, spec := range []struct{ title, artist string }{
+		{"Song One", "Singer Alpha"},
+		{"Song Two", "Singer Beta"},
+		{"Song Three", "Singer Gamma"},
+	} {
+		a.lib.tracks = append(a.lib.tracks, model.Track{
+			ID:        int64(i + 1),
+			Name:      spec.title,
+			LocalPath: filepath.Join(dir, spec.title+".flac"),
+			Artists:   []model.Artist{{Name: spec.artist}},
+		})
+	}
+	a.fm.lastLibRev = -1
+	a.fm.exhausted = false
+	tt.Frame()
+
+	if !tt.HasText("少听这位歌手") || tt.HasText("减少类似推荐") {
+		t.Fatalf("expected updated less-artist label, got %v", tt.Texts())
+	}
+	if len(a.fm.queue) < 3 {
+		t.Fatalf("expected 3 FM tracks, got %d", len(a.fm.queue))
+	}
+	target := a.fm.queue[2]
+	if err := tt.Click(target.Name); err != nil {
+		t.Fatalf("clicking upcoming FM track failed: %v", err)
+	}
+	tt.Frame()
+	if cur := a.fmCurrent(); cur == nil || !cur.SameRecording(&target) {
+		t.Fatalf("expected FM to jump to %q, got %+v", target.Name, cur)
+	}
+
+	// Clicking "少听这位歌手" records disliked artist and displays an undo toast.
+	dislikedNorm := normText(target.Artists[0].Name)
+	if err := tt.Click("少听这位歌手"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Contains(a.settings.DislikedArtists, dislikedNorm) {
+		t.Fatalf("expected %q in DislikedArtists: %v", dislikedNorm, a.settings.DislikedArtists)
+	}
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("expected undo toast button after 少听这位歌手: %v (%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if slices.Contains(a.settings.DislikedArtists, dislikedNorm) {
+		t.Fatalf("undo did not remove %q from DislikedArtists: %v", dislikedNorm, a.settings.DislikedArtists)
 	}
 }
