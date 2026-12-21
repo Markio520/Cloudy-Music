@@ -207,6 +207,41 @@ func (a *app) sourceShortcut(c *ui.Context) {
 	}
 }
 
+func (a *app) accountShortcut(c *ui.Context) {
+	p := a.pal
+	name, sub, subColor, initial, avBg, avFg, border, online := a.sidebarAccountSummary(p)
+	b := actionBase(c.Key("my-account-shortcut")).Label("我的账号").Height(48).Radius(14).PaddingX(9).Gap(9).
+		AlignItems(ui.Center).Border(1, border)
+	bg := p.hover.Alpha(0.55)
+	if b.Hovered() {
+		bg = p.hover
+	}
+	b.Background(b.AnimateColor("bg", bg, motionHover))
+	b.Children(func() {
+		ui.Box(c).Size(30, 30).Radius(999).Center().Shrink(0).Background(avBg).Children(func() {
+			if initial != "" {
+				ui.Text(c, initial).FontSize(12.5).FontWeight(700).TextColor(avFg).SingleLine()
+			} else {
+				ui.Icon(c, iconUser).Size(15, 15).TextColor(avFg)
+			}
+			if online {
+				ui.Box(c).Absolute().Bottom(0).Right(0).Size(8, 8).Radius(999).
+					Background(okColor).Border(1.5, p.bg)
+			}
+		})
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(c, name).FontSize(13).FontWeight(600).SingleLine()
+			ui.Text(c, sub).FontSize(11).TextColor(subColor).SingleLine()
+		})
+		ui.Icon(c, iconForward).Size(13, 13).TextColor(p.faint).Shrink(0)
+	})
+	if b.Clicked() {
+		a.growFrom("settings", b, 14)
+		a.privateCloud.myDevicesSubpage = false
+		a.openSettingsAt(settingsMyAccount)
+	}
+}
+
 func (a *app) homeOverviewTile(c *ui.Context, key string, icon *ui.SVG, coverTrack *model.Track, title, sub string, onClick func()) {
 	p := a.pal
 	tile := actionBase(c.Key(key)).Height(60).MinWidth(168).MaxWidth(236).Grow(1).Padding(8, 12).Gap(10).Radius(14).

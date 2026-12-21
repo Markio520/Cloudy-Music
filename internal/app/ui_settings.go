@@ -24,6 +24,7 @@ const (
 	settingsStorage
 	settingsSystem
 	settingsAbout
+	settingsMyAccount
 	settingsCategoryCount
 )
 
@@ -36,7 +37,7 @@ type settingsTab struct {
 }
 
 var settingsCategories = [...]settingsTab{
-	{"音源管理", false, iconWave},
+	{"音源管理", true, iconWave},
 	{"播放", false, iconHeadset},
 	{"播放页", false, iconSparkles},
 	{"歌词", false, iconLyrics},
@@ -45,6 +46,7 @@ var settingsCategories = [...]settingsTab{
 	{"本地与存储", false, iconLibrary},
 	{"快捷键与窗口", false, iconKeyboard},
 	{"关于", true, iconInfo},
+	{"我的账号", false, iconUser},
 }
 
 var (
@@ -80,6 +82,9 @@ func (a *app) openSettings() {
 // openSettingsAt shows the settings at a category.
 func (a *app) openSettingsAt(category settingsCategory) {
 	a.settingsView.tab = category
+	if category == settingsMyAccount {
+		a.refreshAccountInfo(false)
+	}
 	a.openSettings()
 }
 
@@ -200,11 +205,19 @@ func (a *app) settingsSidebar(c *ui.Context) {
 
 // settingsNavItems highlights the selected category with the accent.
 func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
-	for i, category := range settingsCategories {
+	order := make([]settingsCategory, 0, settingsCategoryCount)
+	order = append(order, settingsMyAccount)
+	for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
+		if cat != settingsMyAccount {
+			order = append(order, cat)
+		}
+	}
+	for _, cat := range order {
+		category := settingsCategories[cat]
 		if category.label == "" {
 			continue
 		}
-		selected := a.settingsView.tab == settingsCategory(i) && !searching
+		selected := a.settingsView.tab == cat && !searching
 		button := actionBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			Label("设置分类：" + category.label).Selected(selected)
 		button.Height(36).PaddingX(8).Radius(8)
@@ -230,7 +243,11 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			ui.Text(c, category.label).FontSize(14).FontWeight(weight)
 		})
 		if button.Clicked() {
-			a.settingsView.tab = settingsCategory(i)
+			a.settingsView.tab = cat
+			if cat == settingsMyAccount {
+				a.privateCloud.myDevicesSubpage = false
+				a.refreshAccountInfo(false)
+			}
 			a.keepNpGear(a.settingsView.tab)
 			a.settingsView.query = ""
 		}
@@ -874,7 +891,9 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.enterAfterPaint(col, ui.Pose{Y: 8}, motionSwap)
 				}
 				col.Children(func() {
-					ui.Text(c, cat.label).FontSize(26).FontWeight(700).Margin(0, 40, 0, 4)
+					if !(a.settingsView.tab == settingsMyAccount && a.privateCloud.myDevicesSubpage) {
+						ui.Text(c, cat.label).FontSize(26).FontWeight(700).Margin(0, 40, 0, 4)
+					}
 					a.settingsPage(k, a.settingsView.tab)
 				})
 				return
@@ -938,6 +957,8 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 		a.settingsSystemPage(k)
 	case settingsAbout:
 		a.settingsAboutPage(k)
+	case settingsMyAccount:
+		a.settingsMyAccountPage(k)
 	}
 }
 

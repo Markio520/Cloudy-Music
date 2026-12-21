@@ -24,6 +24,8 @@ func (a *app) view(c *ui.Context) {
 	if !a.settingsView.open || a.settingsView.tab != settingsHome {
 		a.privateCloud.account = accountForm{}
 		a.privateCloud.pairCode = ""
+	}
+	if !a.settingsView.open || (a.settingsView.tab != settingsHome && a.settingsView.tab != settingsMyAccount) {
 		a.privateCloud.own.pairing.Link = ""
 		a.privateCloud.own.qr = nil
 	}
@@ -154,6 +156,12 @@ func (a *app) view(c *ui.Context) {
 
 	a.settingsPanel(c)
 	a.cloudInvitationDialog(c)
+	a.firstJoinSetupDialog(c)
+	a.accountPasswordDialog(c)
+	a.passwordResetDialog(c)
+	a.deviceLimitDialog(c)
+	a.pendingApprovalDialog(c)
+	a.deviceApproveDialog(c)
 	a.automixDownloadDialog(c)
 	a.lyricDownloadDialog(c)
 	a.downloadQueueDialog(c)
@@ -520,6 +528,7 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 		}
 
 		a.sourceShortcut(c)
+		a.accountShortcut(c)
 
 	})
 }

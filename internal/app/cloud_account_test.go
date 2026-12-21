@@ -122,3 +122,26 @@ func TestCloudInvitationDialog(t *testing.T) {
 		t.Fatal("invitation retained after dismissal")
 	}
 }
+
+func TestCloudLoginForgotPasswordOpensResetDialog(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settingsView.open = true
+	a.settingsView.tab = settingsHome
+	a.privateCloud.mode = 1
+	a.privateCloud.pairBase = "https://music.example.com"
+	a.privateCloud.account = accountForm{mode: accountLogin, user: "xiaoming"}
+	tt := ui.NewTester(a.view, 1000, 760)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	if !tt.HasText("忘记密码？使用重置码") {
+		t.Fatalf("missing forgot password action on login form: %v", tt.Texts())
+	}
+	if err := tt.Click("忘记密码？使用重置码"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.privateCloud.resetModal == nil || a.privateCloud.resetModal.base != "https://music.example.com" || a.privateCloud.resetModal.username != "xiaoming" {
+		t.Fatalf("reset modal not pre-filled from login form: %+v", a.privateCloud.resetModal)
+	}
+}

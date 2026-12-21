@@ -327,7 +327,7 @@ func TestSubmitAccountValidationSetsLastError(t *testing.T) {
 	a.privateCloud.account.password = "short"
 	a.privateCloud.account.repeat = "short"
 	a.submitAccount(t.TempDir())
-	if !strings.Contains(a.privateCloud.lastError, "12") {
+	if !strings.Contains(a.privateCloud.lastError, "8") {
 		t.Fatalf("expected short password inline error, got %q", a.privateCloud.lastError)
 	}
 }

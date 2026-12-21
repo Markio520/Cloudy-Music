@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -40,6 +41,20 @@ type privateCloudState struct {
 	restore                      *firstRestore
 	account                      accountForm
 	own                          ownDeviceState
+	accountInfo                  *cloud.AccountInfo
+	accountInfoRead              uint64
+	myDevicesSubpage             bool
+	editingNickname              bool
+	nicknameDraft                string
+	renamingHash                 string
+	renameDraft                  string
+	confirmRemoveHash            string
+	firstJoinPrompt              *firstJoinPrompt
+	passwordModal                *accountPasswordModal
+	resetModal                   *passwordResetModal
+	limitModal                   *deviceLimitModal
+	pendingApproval              *pendingApprovalModal
+	approveModal                 *deviceApproveModal
 	profile                      *cloud.Profile
 	mode                         int
 	pairBase, pairCode, pairName string
@@ -201,6 +216,12 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 		s.libraryMismatch = next.libraryMismatch
 	}
 	s.own = next.own
+	s.accountInfo = next.accountInfo
+	if next.firstJoinPrompt != nil {
+		s.firstJoinPrompt = next.firstJoinPrompt
+	} else if switched {
+		s.firstJoinPrompt = nil
+	}
 	s.profile = next.profile
 	s.restore = next.restore
 	if !s.pendingBind || s.restore != nil && s.restore.library != s.device.Library {
@@ -210,6 +231,14 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 		s.profile = nil
 		s.account = accountForm{}
 		s.own = ownDeviceState{}
+		s.myDevicesSubpage = false
+		s.editingNickname = false
+		s.nicknameDraft = ""
+		s.renamingHash = ""
+		s.renameDraft = ""
+		s.confirmRemoveHash = ""
+		s.passwordModal = nil
+		s.approveModal = nil
 		s.cancelPending()
 		s.resetExtrasState()
 		s.revoked = next.revoked
@@ -222,6 +251,7 @@ func (s *privateCloudState) cancelPending() {
 	s.extraDraft = nil
 	s.profileCheck = nil
 	s.profileNotice = ""
+	s.stopApprovalPolling()
 	s.gen++
 	if s.cancel != nil {
 		s.cancel()
@@ -404,7 +434,19 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error, onFa
 				switch {
 				case s.device.Token == "" && s.mode == 1:
 					a.say("cloud", s.lastError)
-				case errors.Is(err, cloud.ErrAccountBusy), errors.Is(err, cloud.ErrNameTaken), errors.Is(err, cloud.ErrAccountDenied), errors.Is(err, cloud.ErrAccountUnsupported), errors.Is(err, cloud.ErrProfileConflict), errors.Is(err, cloud.ErrProfileUnsupported):
+				case errors.Is(err, cloud.ErrAccountBusy),
+					errors.Is(err, cloud.ErrNameTaken),
+					errors.Is(err, cloud.ErrAccountDenied),
+					errors.Is(err, cloud.ErrAccountUnsupported),
+					errors.Is(err, cloud.ErrDeviceLimitReached),
+					errors.Is(err, cloud.ErrApprovalPending),
+					errors.Is(err, cloud.ErrApprovalRejected),
+					errors.Is(err, cloud.ErrSelfRemoveDisabled),
+					errors.Is(err, cloud.ErrPasswordAlreadySet),
+					errors.Is(err, cloud.ErrPasswordNotAllowed),
+					errors.Is(err, cloud.ErrResetInvalid),
+					errors.Is(err, cloud.ErrProfileConflict),
+					errors.Is(err, cloud.ErrProfileUnsupported):
 					a.say("cloud", err.Error())
 				default:
 					a.say("cloud", "云端操作未完成，本地数据已保留，请检查服务器地址、授权状态或目录权限后重试")
@@ -452,6 +494,9 @@ func (a *app) loadCloudDevice(dir string) {
 			n.revoked = errors.Is(err, cloud.ErrUnauthorized)
 			if err == nil {
 				n.identity, _ = d.Identity(ctx)
+				if info, iErr := d.AccountInfo(ctx); iErr == nil && info.UserID != "" {
+					n.accountInfo = &info
+				}
 			}
 		}
 		return nil
@@ -1040,13 +1085,26 @@ func (a *app) autoRestoreCloudDevice() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if id, err := d.Identity(ctx); err == nil && id.UserName != "" {
-			a.cloudPost(func() {
-				if a.privateCloud.owns(d, gen) {
-					a.privateCloud.identity = id
-				}
-			})
-		}
+		id, idErr := d.Identity(ctx)
+		info, infoErr := d.AccountInfo(ctx)
+		a.cloudPost(func() {
+			if !a.privateCloud.owns(d, gen) {
+				return
+			}
+			changed := false
+			if idErr == nil && id.UserName != "" {
+				a.privateCloud.identity = id
+				changed = true
+			}
+			if infoErr == nil && info.UserID != "" {
+				cp := info
+				a.privateCloud.accountInfo = &cp
+				changed = true
+			}
+			if changed {
+				a.redraw()
+			}
+		})
 	}()
 	a.scheduleAutoSyncPoll()
 }
@@ -1721,11 +1779,22 @@ func previewCloudCtx(parent context.Context, device cloud.Device) (string, error
 }
 
 func (s *privateCloudState) pair(ctx context.Context, dir, link string) error {
-	d, err := cloud.PairNamed(ctx, link, s.pairName)
+	res, err := cloud.PairDetailed(ctx, link, s.pairName, runtime.GOOS)
 	if err != nil {
 		return err
 	}
-	return s.acceptDevice(ctx, dir, d)
+	if err := s.acceptDevice(ctx, dir, res.Device); err != nil {
+		return err
+	}
+	if res.FirstJoin && res.CanSetPassword && !res.HasPassword {
+		s.firstJoinPrompt = &firstJoinPrompt{
+			open:     true,
+			nickname: res.Nickname,
+		}
+	} else {
+		s.firstJoinPrompt = nil
+	}
+	return nil
 }
 func (s *privateCloudState) acceptDevice(ctx context.Context, dir string, d cloud.Device) error {
 	summary, err := previewCloudCtx(ctx, d)
@@ -1747,6 +1816,11 @@ func (s *privateCloudState) acceptDevice(ctx context.Context, dir string, d clou
 	s.restore = restore
 	s.device = d
 	s.identity, _ = d.Identity(ctx)
+	if info, iErr := d.AccountInfo(ctx); iErr == nil && info.UserID != "" {
+		s.accountInfo = &info
+	} else {
+		s.accountInfo = nil
+	}
 	s.pendingBind = true
 	// A new pairing is a new authorization: the old device's revocation no
 	// longer applies once the bind is confirmed.

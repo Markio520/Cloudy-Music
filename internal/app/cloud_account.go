@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo/ui"
@@ -52,6 +54,12 @@ func (a *app) useCloudInvitation(dir, link string) {
 		return
 	}
 	link = strings.TrimSpace(link)
+	if base, token, ok := cloud.ResetBase(link); ok {
+		s.mode = 1
+		s.pairBase, s.pairCode, s.lastError = base, "", ""
+		a.openPasswordReset(base, token, s.account.user)
+		return
+	}
 	if base, err := cloud.RegistrationBase(link); err == nil {
 		s.mode = 1
 		s.pairBase, s.pairCode, s.lastError = base, "", ""
@@ -66,7 +74,7 @@ func (a *app) useCloudInvitation(dir, link string) {
 	s.lastError = ""
 	s.account = accountForm{}
 	s.pairCode = ""
-	a.cloudJob(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
+	a.pairCloudLink(dir, link)
 }
 
 // detectInvitePaste inspects the server address input when it contains a '#'
@@ -75,6 +83,12 @@ func (a *app) detectInvitePaste(dir string) {
 	s := &a.privateCloud
 	raw := strings.TrimSpace(s.pairBase)
 	if !strings.Contains(raw, "#") {
+		return
+	}
+	if base, token, ok := cloud.ResetBase(raw); ok {
+		s.mode = 1
+		s.pairBase, s.pairCode, s.lastError = base, "", ""
+		a.openPasswordReset(base, token, s.account.user)
 		return
 	}
 	if base, err := cloud.RegistrationBase(raw); err == nil {
@@ -120,7 +134,7 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 		})
 		k.stateRow("服务器地址", s.pairBase, func() {})
 		a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
-		a.accountField(k, "密码", "至少 12 个字符", &f.password, true)
+		a.accountField(k, "密码", "至少 8 个字符", &f.password, true)
 		a.accountField(k, "确认密码", "再次输入密码", &f.repeat, true)
 		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
 		k.row("预览音乐库", "不会保存密码，确认前不上传音乐库", func() {
@@ -168,18 +182,33 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 					return
 				}
 				s.pairCode, s.lastError = "", ""
-				a.cloudJob(func(ctx context.Context, n *privateCloudState) error { return n.pair(ctx, dir, link) })
+				a.pairCloudLink(dir, link)
 			}
 		})
 		return
 	}
 	a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
-	a.accountField(k, "密码", "至少 12 个字符", &f.password, true)
+	a.accountField(k, "密码", "至少 8 个字符", &f.password, true)
 	a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
 	k.row("确认前不会上传本机内容", "不会保存密码", func() {
+		if k.button("account-forgot-password", "忘记密码？使用重置码", nil, s.busy, false).Clicked() {
+			a.openPasswordReset(s.pairBase, "", f.user)
+		}
 		if k.cloudPrimary("account-submit", "登录并预览", s.busy) {
 			a.submitAccount(dir)
 		}
+	})
+}
+
+func (a *app) pairCloudLink(dir, link string) {
+	base, _, _ := strings.Cut(strings.TrimSpace(link), "#")
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	var jobErr error
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+		jobErr = n.pair(ctx, dir, link)
+		return jobErr
+	}, func() {
+		a.handleAuthFlowError(jobErr, dir, base, "", "", false)
 	})
 }
 
@@ -197,30 +226,77 @@ func (a *app) submitAccount(dir string) {
 		a.say("cloud", s.lastError)
 		return
 	}
-	if strings.TrimSpace(f.user) == "" || len([]rune(f.password)) < 12 || len(f.password) > 256 {
-		s.lastError = "请填写用户名和至少 12 个字符的密码"
+	if strings.TrimSpace(f.user) == "" || utf8.RuneCountInString(f.password) < cloud.MinPasswordLength || len(f.password) > 256 {
+		s.lastError = "请填写用户名和至少 8 个字符的密码"
 		a.say("cloud", s.lastError)
 		return
 	}
 	s.mode = 1
 	s.account.password, s.account.repeat = "", ""
 	s.lastError = ""
+	var jobErr error
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
 		var d cloud.Device
 		var err error
 		if f.mode == accountRegistration {
 			d, err = cloud.Register(ctx, f.invitation, f.user, f.password, n.pairName)
 		} else {
-			d, err = cloud.Login(ctx, n.pairBase, f.user, f.password, n.pairName)
+			d, err = cloud.LoginDetailed(ctx, n.pairBase, f.user, f.password, n.pairName, runtime.GOOS)
 		}
 		if err != nil {
+			jobErr = err
 			return err
 		}
-		return n.acceptDevice(ctx, dir, d)
+		jobErr = n.acceptDevice(ctx, dir, d)
+		return jobErr
 	}, func() {
+		base := strings.TrimRight(strings.TrimSpace(s.pairBase), "/")
+		if a.handleAuthFlowError(jobErr, dir, base, f.user, f.password, false) {
+			return
+		}
 		if s.account.mode == f.mode && s.account.user == f.user && s.account.invitation == f.invitation {
 			s.account.password, s.account.repeat = f.password, f.repeat
 		}
+	})
+}
+
+func (a *app) handleAuthFlowError(err error, dir, base, username, password string, loggedIn bool) bool {
+	if err == nil {
+		return false
+	}
+	var limErr *cloud.DeviceLimitError
+	if errors.As(err, &limErr) {
+		a.openDeviceLimitModal(limErr.Current, limErr.Limit, limErr.User, loggedIn, base, username, password)
+		return true
+	}
+	var pendErr *cloud.PendingApprovalError
+	if errors.As(err, &pendErr) {
+		a.openPendingApprovalModal(base, dir, pendErr)
+		return true
+	}
+	return false
+}
+
+func (a *app) startInviteDevice() {
+	s := &a.privateCloud
+	if s.busy || !s.canUpload() {
+		return
+	}
+	s.own.pairing = cloud.Pairing{}
+	s.own.qr = nil
+	var jobErr error
+	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
+		p, err := n.device.InviteDevice(ctx)
+		if err != nil {
+			jobErr = err
+			return err
+		}
+		n.own.pairing = p
+		n.own.qr, _ = qr.Encode(p.Link, qr.M)
+		time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() { a.post(func() {}) })
+		return nil
+	}, func() {
+		a.handleAuthFlowError(jobErr, "", s.device.Base, "", "", true)
 	})
 }
 
@@ -234,18 +310,7 @@ func (a *app) inviteDeviceRow(k *settingsKit) {
 	}
 	k.row("添加手机或其他电脑", "在新设备扫码、粘贴邀请链接或输入地址和配对码。", func() {
 		if k.button("own-invite", "邀请新设备", nil, s.busy, false).Clicked() {
-			s.own.pairing = cloud.Pairing{}
-			s.own.qr = nil
-			a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-				p, err := n.device.InviteDevice(ctx)
-				if err != nil {
-					return err
-				}
-				n.own.pairing = p
-				n.own.qr, _ = qr.Encode(p.Link, qr.M)
-				time.AfterFunc(time.Until(time.Unix(p.Expires, 0)), func() { a.post(func() {}) })
-				return nil
-			})
+			a.startInviteDevice()
 		}
 	})
 }
@@ -255,7 +320,8 @@ func (a *app) inviteDeviceRow(k *settingsKit) {
 func (a *app) cloudInvitationDialog(c *ui.Context) {
 	s := &a.privateCloud
 	p := s.own.pairing
-	open := p.Link != "" && a.settingsView.open && a.settingsView.tab == settingsHome && !a.settingsView.searching() && s.canUpload()
+	onAllowedTab := a.settingsView.tab == settingsHome || a.settingsView.tab == settingsMyAccount
+	open := p.Link != "" && a.settingsView.open && onAllowedTab && !a.settingsView.searching() && s.canUpload()
 	a.dialog(c, "cloud-device-invite", 0.3, &open, func(panel ui.Element) {
 		ink := a.inkOn(false)
 		w, h := c.Size()
