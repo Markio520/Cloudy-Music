@@ -1,16 +1,16 @@
 # Cloudy Music 开发总计划 · 桌面优先
 
-2026-12-21 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
+2026-12-21 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心架构](architecture/shared-core.md)、[桌面优先设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
 
-**第零阶段（项目目录规范化与架构准备）已完成，下一阶段从第一阶段（共享核心抽离）起手，并与第二阶段（Windows 收尾）交叉推进。** 桌面端保留 Go 与 MyGo。每次改功能时分离可复用规则，保持播放器离线可用、私人云可选。先完成 Windows、Linux、macOS 桌面端，再评估移动端。暂不开发 Android、iOS 或 iPadOS 新功能。
+**第零阶段（目录规范化）与第一阶段（共享核心抽离）已完成，下一阶段进入第二阶段（Windows 功能完善与体验优化）。** 桌面端保留 Go 与 MyGo。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。先完成 Windows、Linux、macOS 桌面端，再评估移动端。暂不开发 Android、iOS 或 iPadOS 新功能。
 
 ## 正式阶段交付计划（第零阶段～第六阶段）
 
 | 阶段 | 状态 | 主要工作 | 交付与验收 |
 |---|---|---|---|
 | **第零阶段 · 项目目录规范化与架构准备** | 已完成 | 完成全仓源码/文档/构建盘点；制定并落地 `docs/` 与 `build/` 目录规范；消除 `build/` 对 Go 主模块的污染；修正脚本路径；完成共享核心抽离清单、跨平台矩阵、长期协作规范 `AGENTS.md` 与总计划统一 | 交付 [目录规范](architecture/directory-standard.md)、[项目审计](architecture/project-audit.md)、[抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)、[AGENTS.md](../AGENTS.md) 与 [第零阶段验收报告](testing/phase-0-report.md)；全量编译、vet、测试与交叉构建回归通过 |
-| **第一阶段 · 共享核心抽离与架构整理** | 待开始（下一阶段） | 与第二阶段交叉推进。按[第一阶段抽离清单](architecture/core-extraction-plan.md)依次抽离歌单排序与曲库存储（`internal/library`）、每日推荐与私人 FM（`internal/recommend`）、私人云客户端同步（`internal/syncclient`）、播放历史（`internal/history`）及搜索/会话规则；优先复用现有 Go 包 | 第一步从 `internal/app/playlist_order.go`（`moveIDs`/`reorderTracks`）与 `internal/app/independent_picks.go` 切入。每次抽离后，规则可脱离窗口测试，桌面回归通过，不改数据库业务结构 |
-| **第二阶段 · Windows 功能完善与体验优化** | 待开始（与阶段 1 交叉） | 检查播放与断线恢复、音源匹配、本地扫描、下载、歌词、封面、推荐、设置、快捷键、托盘和动效。补性能、安装、升级、卸载与回退验证 | 交付可独立体验的 Windows 候选包。新装能播完一首歌，升级保留曲库和设置，卸载与回退结果可复核。补齐 [Windows 验收](testing/acceptance.md) 中的缺口 |
+| **第一阶段 · 共享核心抽离与架构整理** | 已完成 | 修复历史跨平台构建与格式问题；新建 `internal/library`、`internal/recommend`、`internal/history`、`internal/syncclient` 四个零 `mygo` 共享核心包；强化 `internal/local`、`playlistimport`、`customsource`、`download`、`player/session.go`；消除 `ui_private_cloud.go` 直接 SQL 依赖；完成播放引擎解耦评估与孤立包审查 | 交付 [共享核心架构](architecture/shared-core.md) 与 [第一阶段验收报告](testing/phase-1-report.md)；`internal/app` 业务代码减少 4,209 行；新增共享包全部脱离窗口独立单测通过，全仓与跨平台回归通过 |
+| **第二阶段 · Windows 功能完善与体验优化** | 待开始（下一阶段） | 检查播放与断线恢复、音源匹配、本地扫描、下载、歌词、封面、推荐、设置、快捷键、托盘和动效。补性能、安装、升级、卸载与回退验证 | 交付可独立体验的 Windows 候选包。新装能播完一首歌，升级保留曲库和设置，卸载与回退结果可复核。补齐 [Windows 验收](testing/acceptance.md) 中的缺口 |
 | **第三阶段 · 私人云与服务端完善** | 待开始 | 复核 Windows 一键创建、独立部署、多用户隔离、邀请配对、网页管理、可选同步和备份恢复。按 L1 验证 Linux Server、Docker 和 NAS | 交付独立服务端包及部署说明。真实双机验证离线修改、冲突、撤权和恢复。服务器停机后仍可本地听歌。沿用 C、D、E、I、J 验收要求 |
 | **第四阶段 · Linux、macOS 桌面适配** | 待开始 | 复用一套桌面界面。补音频输出、补充解码、媒体控制、文件访问、凭据保护（Secret Service / Keychain）、安装分发。按平台单独评估 LX 脚本隔离 | 各平台交付可运行包，记录系统、架构、支持格式与限制。在目标系统实测本地和授权音源播放、拖动、自然结束、重启及同步 |
 | **第五阶段 · 桌面正式版交付** | 待开始 | 三端复测主要听歌流程、大库、长稳、真实网络、迁移、更新与回退。复核安全、签名、分发、使用说明和下载页 | 各平台独立验收，发布阻断项清零，限制写入发行说明。按 K 完成预览和发布确认后进入维护 |
@@ -20,13 +20,13 @@
 
 每批代码改动保留可运行版本和回退办法，记录已验证、失败和跳过的项目。优先处理数据丢失、权限越界、崩溃和无法播放的问题。已有功能先复验，避免重复开发。
 
-## 第一阶段起手与下一轮检查清单
+## 第二阶段起手与下一轮检查清单
 
-以 `dab209d`、第零阶段交付基线和[已核对的 Windows 测试批次](architecture/desktop-first.md)为参考，第一阶段起手动作：
+以第一阶段交付基线和[已核对的 Windows 测试批次](architecture/desktop-first.md)为参考，第二阶段起手动作：
 
-1. **首批共享抽离**：按[抽离清单](architecture/core-extraction-plan.md)第 1 批，先将 `internal/app/playlist_order.go` 中的纯排序逻辑抽入 `internal/library`，将零 `mygo` 依赖的 `internal/app/independent_picks.go` 抽入 `internal/recommend`，并统一注入路径提供者替代直接调用 `mygo.App.Path`。
-2. **并行复测清单**（与第二阶段交叉推进）：
+1. **并行复测与 Windows 收尾**：
    - [x] **目录与架构基线**　第零阶段已完成目录规范、模块依赖审计、15 项能力归属与跨平台矩阵。
+   - [x] **共享核心抽离**　第一阶段已完成 `internal/library`、`recommend`、`history`、`syncclient` 等共享包抽离与跨平台编译修复。
    - [ ] **功能**　按添加音乐、搜索、播放、收藏、歌单、下载和可选同步逐步复测，区分功能缺失、缺陷和缺少验收证据。
    - [ ] **性能**　记录冷启动、空闲、连续切歌、大库扫描时的 CPU、GPU、内存、首帧延迟和重复读写。
    - [ ] **跨平台**　核对 Windows 专属依赖，在实机分别记录 Linux、macOS 的运行结果和未测项。

@@ -13,6 +13,7 @@
 
 | 文档 | 内容说明 |
 |---|---|
+| [共享业务核心架构（Shared Core）](architecture/shared-core.md) | 第一阶段完成后的共享核心分层、模块职责、零 `mygo` 边界与移动端复用就绪度 |
 | [项目目录与文件命名规范](architecture/directory-standard.md) | 仓库目录职责、允许/禁止放入的文件、测试与构建产物边界、Git 排除规则 |
 | [项目源码结构与模块审计](architecture/project-audit.md) | Go 模块、包依赖图、`internal/app` 职责拆解、孤立包与耦合风险盘点 |
 | [桌面优先与共享核心规划](architecture/desktop-first.md) | 桌面三端共用架构、共享 Go 业务规则边界与渐进式抽离原则 |
@@ -59,6 +60,7 @@
 |---|---|
 | [Windows 隔离验收指南](testing/acceptance.md) | 干净检出构建、清单核对、实包体验、沙盒验收与早期 MCP 记录 |
 | [第零阶段验收报告](testing/phase-0-report.md) | 目录规范化、构建隔离、跨平台检查与第零阶段完整验证结果 |
+| [第一阶段验收报告](testing/phase-1-report.md) | 共享核心抽离、跨平台历史修复、全量回归与第一阶段完整验证结果 |
 
 ### 常用本地检查与构建命令（仓库根目录）
 

@@ -2,6 +2,18 @@
 
 快照日期 2026-12-21 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-21 第一阶段：共享核心抽离与架构整理（已完成）
+
+基线提交 `main @ 0323041`，本阶段未执行 `git commit` / `git push`，未改动 `D:\Cloudy-Sources`，未修改数据库业务结构（维持 SQLite v5 与 v0→v5 迁移），未删除任何历史测试或证据。完整验证与架构明细见 [第一阶段验收报告](testing/phase-1-report.md) 与 [共享核心架构](architecture/shared-core.md)，原始测试日志保存于 `build/tests/phase1-verify/`。
+
+- **第 1 批（历史跨平台与格式修复）**：拆分 `internal/app/private_sync_round5_windows_test.go`（保留 3 项跨平台通用测试）；将 `PackageInfo` / `PackageSourceInfo` 移至 `internal/privatecloud/packages_client.go`；修复 `internal/app/icons.go` 格式差异。Linux/macOS `go vet` 与 `android/arm64` `mobile/client` 编译全部恢复通过。
+- **第 2～6 批（共享核心抽离与强化）**：
+  - 新建 4 个零 `mygo` 依赖共享包：`internal/library`（5 文件 1,446 行 / 13 项单测）、`internal/recommend`（2 文件 925 行 / 14 项单测 + 基准）、`internal/history`（4 文件 860 行 / 9 项单测）、`internal/syncclient`（7 文件 2,431 行 / 8 项单测，含 `SecretStore` 与 Windows DPAPI 迁移）。
+  - 强化 5 个既有共享包：`internal/local/match.go`、`internal/playlistimport/match.go`（保持标准库白名单 `purity_test.go`）、`internal/customsource/{store,catalog}.go`、`internal/download/{jobqueue,cache_trim}.go`、`internal/player/session.go`。
+  - 消除 `internal/app/ui_private_cloud.go` 对 `database/sql` 的直接依赖；`internal/app` 业务代码从 **71,282 行降至 67,073 行（净减少 4,209 行）**。
+  - 完成 P1-19（播放引擎与 `model -> customsource` 边界评估：延至阶段 4/6 避免无收益风险）与 P1-20（4 个孤立包 `ai`、`discord`、`ocr`、`songmatch` 审查，保留未删）。
+- **全量验证结果（Go 1.27.5，Windows amd64）**：`git diff --check` 0 错、`gofmt` 0 差异、8 个共享核心包 0 `mygo` 传递依赖；Windows / Linux / macOS `go vet` 与 `go tool mygo vet .` 全部通过；全部 55 个非 `app` 包 `go test` 通过（`internal/player` 在重负载并行跑时出现 1 次 WinMF `TestADTSRepeatedRewind` 波动，单独复测通过）；`internal/app` 8 分片回归 **924 通过、63 跳过、0 失败**（与基线完全一致）；Windows 客户端（`36.4 MB`）+ NSIS 安装器（`30.0 MB`）+ 服务端三程序构建通过；Linux/macOS 4 架构交叉构建通过；`mobile/` 主机 `go vet`/`go test` 与 `android/arm64` 归档编译通过；独立代码审查结论 **PASS**。
+
 ## 2026-12-21 第零阶段：项目目录规范化与架构准备（已完成）
 
 基线提交 `main @ dab209d`（已保留并整合前序未提交的 `ROADMAP.md` 与 `desktop-first.md`），本阶段未提交/未推送 Git，未改动业务功能逻辑与数据库结构。完整验证记录见 [第零阶段验收报告](testing/phase-0-report.md)，本地原始测试日志保存在 `build/tests/phase0-verify/`。

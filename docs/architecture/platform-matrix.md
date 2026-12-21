@@ -1,6 +1,6 @@
 # Cloudy Music 跨平台兼容性与风险矩阵
 
-2026-12-21 · 代码基线 `main @ dab209d`。
+2026-12-21 · 代码基线：第一阶段完成（基于 `0323041` 演进）。
 
 本文严格区分六种状态，**严禁将「编译通过」写成「平台可用」**：
 - **已实机验证**：在目标系统真实运行并留存可复核证据。
@@ -15,11 +15,11 @@
 | 目标平台 | 编译与 CI 状态 | 自动化测试 | 实机验证 | 当前定位 |
 |---|---|---|---|---|
 | **Windows x64** | **已编译通过**（MyGo 桌面 + Server + NSIS/便携/独立包） | **已自动化测试**（8 分片播放器 + 核心包 + 实包验收 + 签名升级） | **部分已实机验证**（隐藏桌面/回环/本地交付已验；真实双物理机、安装卸载向导与 24h 长稳待补） | 主力优先平台（阶段 2） |
-| **Linux x64** | **主包已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过）；`go vet` 存在历史测试标签缺陷（见第 4 节） | **尚未验证**（CI 未在 Linux 执行 `go test`） | **尚未验证** | 阶段 3（Server）/ 阶段 4（桌面） |
-| **Linux ARM64** | **主包已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过） | **尚未验证** | **尚未验证** | 阶段 3（Server）/ 阶段 4（桌面） |
-| **macOS Intel (`darwin/amd64`)** | **主包已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过）；`go vet` 存在历史测试标签缺陷（见第 4 节） | **尚未验证**（仅 2 项测试条件限 macOS，Windows 跳过） | **尚未验证** | 阶段 4（桌面适配） |
-| **macOS Apple Silicon (`darwin/arm64`)** | **主包已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过） | **尚未验证** | **尚未验证** | 阶段 4（桌面适配） |
-| **Android** | **存在历史交叉构建阻断**（`mobile/client` 在 `android/arm64` 报 `PackageInfo` 未定义，见第 4 节；APK 因缺 SDK/NDK/Gradle 未生成） | **仅主机模拟测试**（Windows 上运行 `mobile` 协议 `go vet` 与 `go test` 通过；无真机/模拟器测试） | **尚未验证** | 阶段 6（暂缓） |
+| **Linux x64** | **已编译并通过 `go vet`**（`CGO_ENABLED=0`，`go build ./...` 与 `go vet` 均通过） | **尚未验证**（CI 未在 Linux 执行 `go test`） | **尚未验证** | 阶段 3（Server）/ 阶段 4（桌面） |
+| **Linux ARM64** | **已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过） | **尚未验证** | **尚未验证** | 阶段 3（Server）/ 阶段 4（桌面） |
+| **macOS Intel (`darwin/amd64`)** | **已编译并通过 `go vet`**（`CGO_ENABLED=0`，`go build ./...` 与 `go vet` 均通过） | **尚未验证**（仅 2 项测试条件限 macOS，Windows 跳过） | **尚未验证** | 阶段 4（桌面适配） |
+| **macOS Apple Silicon (`darwin/arm64`)** | **已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过） | **尚未验证** | **尚未验证** | 阶段 4（桌面适配） |
+| **Android** | **共享客户端归档已编译通过**（`mobile/client` 在 `android/arm64` `CGO_ENABLED=0` 通过，无 `sqlite` 依赖；APK 因缺 SDK/NDK/Gradle 未生成） | **仅主机模拟测试**（Windows 上运行 `mobile` 协议 `go vet` 与 `go test` 通过；无真机/模拟器测试） | **尚未验证** | 阶段 6（暂缓） |
 | **iOS / iPadOS** | **尚未实现**（无构建配置与工程） | **尚未实现** | **尚未实现** | 阶段 6（暂缓） |
 
 ## 2. 分维度跨平台兼容性矩阵
@@ -50,10 +50,10 @@
 
 ## 4. 关键风险与阶段分工
 
-1. **第零阶段实测发现的两项历史跨平台代码缺陷（整理前即存在于 `dab209d`，本阶段按规则仅记录不擅改业务逻辑）**：
-   - `GOOS=linux` / `GOOS=darwin` 执行 `go vet ./internal/...` 在 `internal/app/private_sync_round5_test.go:37` 报 `undefined: protectBytesHook`（该测试未添加 `//go:build windows` 标签，而 `protectBytesHook` 仅定义在 `cloud_cred_windows.go`）。主包 `go build ./...` 四架构均通过。
-   - `mobile/` 下执行 `GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./client` 在 `internal/privatecloud/packages_client.go:33` 报 `undefined: PackageInfo`（`PackageInfo` 定义于 `//go:build !android` 的服务端文件中）。主机 `go vet ./...` 与 `go test ./...` 通过。
-2. **Linux / macOS 桌面核心缺口（阶段 4 重点，阶段 1 可提前做 WAV/FLAC 最小验证）**：
+1. **第一阶段已修复的两项历史跨平台代码缺陷**：
+   - 已将 `internal/app/private_sync_round5_test.go` 中的 Windows DPAPI 专属测试拆分至 `private_sync_round5_windows_test.go`，保留其余 3 项跨平台通用测试；`GOOS=linux` 与 `GOOS=darwin` 下 `go vet ./internal/... ./scripts/... ./cmd/...` 均已恢复通过。
+   - 已将 `PackageInfo` / `PackageSourceInfo` 从 `internal/privatecloud/packages.go`（`!android`）迁至跨平台 `packages_client.go`；`mobile/client` 在 `GOOS=android GOARCH=arm64 CGO_ENABLED=0` 下已恢复编译通过，且不引入 `sqlite`。
+2. **Linux / macOS 桌面核心缺口（阶段 4 重点，阶段 1 已抽离 `SecretStore` 边界接口）**：
    - 补齐非 Windows 系统的安全凭据存储（Linux Secret Service / macOS Keychain 或显式会话模式）与凭据迁移。
    - 评估并实现 macOS AudioToolbox / Linux 补充解码方案，修复 `USERPROFILE` 下载目录回退缺陷。
    - 在 CI 中补齐 Linux/macOS 的非 UI 核心包 `go test` 执行，并完成真实系统播放与分发验证。

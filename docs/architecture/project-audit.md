@@ -107,3 +107,12 @@ flowchart LR
 
 - **文档体系**：整理前 `docs/` 共 50 个文件（根级 19 个平铺文件 + `docs/handoff/` 31 个历史交接文件），`scripts/` 下另有 5 份专项 `.md` 运维/验收说明。第零阶段已完成分类整理、入口导航与全部引用修复，历史交接证据保持零修改。
 - **构建产物（`build/`）**：整理前顶层散落 101 项（54 个目录、47 个文件，合计 58,331 文件、约 19.56 GB），其中包含 21,502 个历史克隆 `.go` 文件与 16 个未受嵌套 `go.mod` 保护的裸 `.go` 文件，导致本地 `go list ./...` 被 12 个 `build/` 路径污染、`gofmt -l .` 扫描 35+ 误报。第零阶段已通过 `go.mod` 增加 `ignore build`、收敛 `gofmt` 范围及无损归类彻底消除污染。
+
+## 6. 第一阶段抽离后结构变化（2026-12-21 更新）
+
+第一阶段完成后，共享核心落地情况（详见 [shared-core.md](shared-core.md)）：
+- **`internal/app` 业务代码规模**：从 71,282 行下降至 **67,073 行**（净减少 **4,209 行**，通用算法、SQLite 存储/迁移、同步状态机、历史账本、推荐/FM 状态机与任务队列已下沉至独立共享包）。
+- **新增 4 个零 `mygo` 共享核心包**：`internal/library`（5 业务文件 1,446 行 / 3 测试文件 708 行）、`internal/recommend`（2 业务文件 925 行 / 2 测试文件 604 行）、`internal/history`（4 业务文件 860 行 / 3 测试文件 314 行）、`internal/syncclient`（7 业务文件 2,431 行 / 2 测试文件 511 行）。
+- **强化 5 个既有共享包**：`internal/local/match.go`、`internal/playlistimport/match.go`、`internal/customsource/{store,catalog}.go`、`internal/download/{jobqueue,cache_trim}.go`、`internal/player/session.go`。
+- **界面解耦与孤立包结论**：`internal/app/ui_private_cloud.go` 已完全移除 `database/sql` 直接依赖；4 个孤立包（`ai`、`discord`、`ocr`、`songmatch`）已完成审查并确认零外部调用、单测全绿，保留待后续产品/集成决策。
+
