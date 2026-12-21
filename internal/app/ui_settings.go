@@ -293,6 +293,7 @@ type settingRow struct {
 	label, desc string
 	keywords    string // search aliases that need no visible description
 	tip         string // said in full as the pointer is over the ⓘ
+	info        bool   // explicitly show the ⓘ icon beside the label for important settings
 	detail      bool   // always show instructions below the label
 	warn        bool   // its desc is a word of caution
 	badge       string // a word on a capsule beside its label, as 未开放
@@ -403,6 +404,11 @@ func (k *settingsKit) helpRow(label, desc string, control func()) {
 // row is a setting and its control.
 func (k *settingsKit) row(label, desc string, control func()) {
 	k.rowOf(settingRow{label: label, desc: desc}, control)
+}
+
+// infoRow is an important setting whose explanation deserves an explicit ⓘ badge.
+func (k *settingsKit) infoRow(label, desc string, control func()) {
+	k.rowOf(settingRow{label: label, desc: desc, info: true}, control)
 }
 
 // sub is a setting of the one above it, shown while that one is on.
@@ -547,10 +553,10 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
 					}
 					if tip != "" {
-						if r.menu != nil {
-							row.Tooltip(tip)
+						if r.info && r.menu == nil {
+							ui.Box(c.Key("row-info")).Size(16, 16).Center().Cursor(ui.CursorPointer).Tooltip(tip).Label("说明").Children(func() { ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.muted) })
 						} else {
-							ui.Box(c.Key("row-info")).Size(16, 16).Center().Tooltip(tip).Label("说明").Children(func() { ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.muted) })
+							row.Tooltip(tip)
 						}
 					}
 					if r.meta != "" {
@@ -593,7 +599,7 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 
 // infoTip is an ⓘ that says tip as the pointer is over it.
 func infoTip(c *ui.Context, tip string, ink paneInk) {
-	ui.Box(c.Key("tip")).Size(16, 16).Center().Shrink(0).Tooltip(tip).Label(tip).Children(func() {
+	ui.Box(c.Key("tip")).Size(16, 16).Center().Shrink(0).Cursor(ui.CursorPointer).Tooltip(tip).Label(tip).Children(func() {
 		ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.faint)
 	})
 }
