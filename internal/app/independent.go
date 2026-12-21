@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -224,16 +223,7 @@ func catalogSongs(results []customsource.Track) []model.Track {
 // Keep credits with this search snapshot. Background lookups also update
 // Manager.Recent, so that cache cannot describe the visible search.
 func searchCredits(found []customsource.Track) map[[2]string]bool {
-	var credits map[[2]string]bool
-	for _, t := range found {
-		if t.Original && t.SourceID != "" && t.Key != "" {
-			if credits == nil {
-				credits = make(map[[2]string]bool)
-			}
-			credits[[2]string{t.SourceID, t.Key}] = true
-		}
-	}
-	return credits
+	return customsource.SearchCredits(found)
 }
 
 func (a *app) catalogPost(fn func()) {
@@ -332,11 +322,7 @@ func (a *app) queryCatalog(query string) {
 }
 
 func losslessPath(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".flac", ".wav":
-		return true
-	}
-	return false
+	return customsource.LosslessPath(path)
 }
 
 func firstTrack(tracks []model.Track) *model.Track {
@@ -366,34 +352,16 @@ func (a *app) catalogTracks(query string) []model.Track {
 	}
 	c.cachedRemote, c.cachedFiles, c.cachedDownloads = firstTrack(remote), firstTrack(files), firstTrack(downloads)
 	c.cachedQuery, c.cachedFilter, c.sizes = query, filterKey, sizes
-	needle := strings.ToLower(strings.TrimSpace(query))
-	result := make([]model.Track, 0, len(remote)+len(files)+len(downloads))
-	appendLocal := func() {
-		seen := make(map[string]bool)
-		for _, items := range [][]model.Track{files, downloads} {
-			for _, t := range items {
-				if !losslessPath(t.LocalPath) || seen[t.LocalPath] {
-					continue
-				}
-				if needle != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.ArtistNames()+" "+t.Album.Name), needle) {
-					continue
-				}
-				seen[t.LocalPath] = true
-				result = append(result, t)
-			}
-		}
-	}
 	c.original = nil
-	if needle != "" {
-		// Keep local lossless matches pinned above streaming remote results so
-		// progressive replies never shift local items downward mid-interaction.
-		appendLocal()
-		localCount := len(result)
-		result = append(result, remote...)
+	result, localCount := customsource.MergeLocalAndRemote(
+		query,
+		[][]model.Track{files, downloads},
+		remote,
+		func(t model.Track) string { return t.LocalPath },
+		func(t model.Track) string { return t.Name + " " + t.ArtistNames() + " " + t.Album.Name },
+	)
+	if strings.TrimSpace(query) != "" {
 		c.original = originalFirst(result[localCount:])
-	} else {
-		result = append(result, remote...)
-		appendLocal()
 	}
 	c.results = result
 	return result

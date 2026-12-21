@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,16 +73,7 @@ func (a *app) initSources() {
 }
 
 func readSources(path string) (customsource.Config, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return customsource.Config{}, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil {
-		return customsource.Config{}, err
-	}
-	return customsource.Parse(b)
+	return customsource.ReadConfig(path)
 }
 
 func (a *app) loadInitialSources() {
@@ -148,35 +137,14 @@ func (a *app) loadSources(ready chan struct{}) {
 // Match the enabled source order seen by customsource.New after merging
 // packages. Subscription metadata and rollback copies never reach playback.
 func playbackConfig(cfg customsource.Config) customsource.Config {
-	sources := cfg.Sources
-	cfg.Sources = nil
-	if cfg.Enabled {
-		for _, spec := range sources {
-			if spec.Enabled {
-				spec.ScriptURL, spec.ScriptAuto, spec.PreviousScript = "", false, ""
-				cfg.Sources = append(cfg.Sources, spec)
-			}
-		}
-	}
-	return cfg
+	return customsource.PlaybackConfig(cfg)
 }
 
 // sourceTopologyConfig isolates the enabled source set, order, endpoints,
 // scripts and pack/mapping restrictions from non-interrupting runtime policy
 // and diagnostic preferences.
 func sourceTopologyConfig(cfg customsource.Config) customsource.Config {
-	cfg = playbackConfig(cfg)
-	cfg.LogEnabled = false
-	cfg.DisableFailover = false
-	cfg.TimeoutMS = 0
-	cfg.TotalTimeoutMS = 0
-	cfg.StrictLossless = false
-	cfg.PreferLossy = false
-	cfg.PreferHiRes = false
-	cfg.MinKbps = 0
-	cfg.MinAACKbps = 0
-	cfg.RejectUnknown = false
-	return cfg
+	return customsource.TopologyConfig(cfg)
 }
 
 func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
@@ -218,14 +186,7 @@ func (a *app) saveSources(cfg customsource.Config) {
 }
 
 func writeSources(path string, cfg customsource.Config) error {
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	if len(data)+1 > 1<<20 {
-		return errors.New("source configuration exceeds 1 MiB")
-	}
-	return writeFileAtomic(path, append(data, '\n'), 0o600)
+	return customsource.WriteConfig(path, cfg)
 }
 
 func (a *app) saveSourceConfig(cfg customsource.Config, notice string) {
@@ -332,27 +293,13 @@ func (s *sourceSettings) edit(index int, remove bool) {
 }
 
 func (s *sourceSettings) validated() (customsource.SourceConfig, bool) {
-	d := s.draft
-	d.Name, d.Endpoint = strings.TrimSpace(d.Name), strings.TrimSpace(d.Endpoint)
-	d.HealthEndpoint, d.SearchEndpoint = strings.TrimSpace(d.HealthEndpoint), strings.TrimSpace(d.SearchEndpoint)
-	if d.Type == "" {
-		d.Type = "http"
+	d, msg, ok := customsource.ValidateDraft(s.draft)
+	if !ok {
+		s.message, s.failed = msg, true
+		return d, false
 	}
-	switch {
-	case d.Name == "":
-		s.message = "请填写音源名称"
-	case len([]rune(d.Name)) > 48:
-		s.message = "音源名称最多 48 个字符"
-	case d.Endpoint == "":
-		s.message = "请填写解析地址"
-	case customsource.ValidateSource(d) != nil:
-		s.message = "请使用同一服务的 HTTPS 地址，本机可使用 HTTP"
-	default:
-		s.failed = false
-		return d, true
-	}
-	s.failed = true
-	return d, false
+	s.failed = false
+	return d, true
 }
 
 func (a *app) saveSourceDraft() {
@@ -525,25 +472,7 @@ func (a *app) fullCheckQueries() []string {
 }
 
 func fullCheckCandidates(tracks []customsource.Track) []customsource.Track {
-	const limit = 5
-	var preferred, fallback []customsource.Track
-	for _, tr := range tracks {
-		if tr.DurationMS > 600000 {
-			continue
-		}
-		if tr.DurationMS == 0 || tr.DurationMS >= 30000 {
-			preferred = append(preferred, tr)
-			if len(preferred) >= limit {
-				return preferred
-			}
-		} else if len(fallback) < limit {
-			fallback = append(fallback, tr)
-		}
-	}
-	if len(preferred) > 0 {
-		return preferred
-	}
-	return fallback
+	return customsource.FullCheckCandidates(tracks)
 }
 
 func (a *app) checkFull(i int) {

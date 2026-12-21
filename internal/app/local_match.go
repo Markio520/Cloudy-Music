@@ -1,11 +1,11 @@
 package app
 
 import (
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
-	"strings"
 	"time"
-	"unicode"
+
+	"github.com/Markio520/Cloudy-Music/internal/local"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // localIndex is what the player looks a NetEase song up in, to play it from
@@ -14,49 +14,41 @@ import (
 // with PreferLocal, every file of theirs that does not, by its title and
 // first artist. The downloads' own are a.dl.files.
 type localIndex struct {
-	ids    map[int64]string
-	byName map[string][]localCandidate
+	index *local.MatchIndex
 }
 
 // localCandidate is a file a song might be, and how long it plays.
-type localCandidate struct {
-	path     string
-	duration int64 // milliseconds
-}
+type localCandidate = local.MatchCandidate
 
 // localMatchSlack is how far apart a file and a song may run and still be
 // taken for one another: a live take or a remix of the same name runs
 // longer or shorter than that.
-const localMatchSlack = 2000
+const localMatchSlack = local.MatchSlackMS
+
+func trackFirstArtist(t model.Track) string {
+	if len(t.Artists) > 0 {
+		return t.Artists[0].Name
+	}
+	return ""
+}
 
 // noteLocalFiles builds the index again, after the library, the downloads
 // or the setting changed. On the main thread; the player reads it on its
 // own.
 func (a *app) noteLocalFiles() {
-	idx := &localIndex{ids: map[int64]string{}}
+	mi := local.NewMatchIndex(a.settings.PreferLocal)
 	for _, it := range a.lib.items {
-		if id := it.Track.ID; id > 0 && idx.ids[id] == "" {
-			idx.ids[id] = it.Path
-		}
+		mi.AddByID(it.Track.ID, it.Path)
 	}
 	if a.settings.PreferLocal {
-		idx.byName = map[string][]localCandidate{}
-		add := func(tr model.Track, path string) {
-			if tr.ID > 0 || path == "" {
-				return // a NetEase song's file is found by its ID
-			}
-			if key := localMatchKey(tr); key != "" {
-				idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
-			}
-		}
 		for _, it := range a.lib.items {
-			add(it.Track, it.Path)
+			mi.AddByName(it.Track.ID, it.Track.Name, trackFirstArtist(it.Track), it.Track.Duration, it.Path)
 		}
 		for _, it := range a.dl.items {
-			add(it.Track, it.Path)
+			mi.AddByName(it.Track.ID, it.Track.Name, trackFirstArtist(it.Track), it.Track.Duration, it.Path)
 		}
 	}
-	a.localFiles.Store(idx)
+	a.localFiles.Store(&localIndex{index: mi})
 }
 
 // localFileFor is the file the song t plays from, or "" for the network: a
@@ -68,53 +60,22 @@ func (a *app) localFileFor(t model.Track) string {
 		return path
 	}
 	idx, _ := a.localFiles.Load().(*localIndex)
-	if idx == nil {
+	if idx == nil || idx.index == nil {
 		return ""
 	}
-	if path := idx.ids[t.ID]; path != "" {
-		return path
-	}
-	if idx.byName == nil || t.Duration <= 0 {
-		return ""
-	}
-	for _, c := range idx.byName[localMatchKey(t)] {
-		if c.duration > 0 && max(c.duration-t.Duration, t.Duration-c.duration) <= localMatchSlack {
-			return c.path
-		}
-	}
-	return ""
+	return idx.index.Lookup(t.ID, t.Name, trackFirstArtist(t), t.Duration)
 }
 
 // localMatchKey is a song's title and first artist, as a file's tags and
 // NetEase may each write them: in any case, full-width or not, spaced
 // anyhow. "" without either.
 func localMatchKey(t model.Track) string {
-	artist := ""
-	if len(t.Artists) > 0 {
-		artist = t.Artists[0].Name
-	}
-	title, artist := localFold(t.Name), localFold(artist)
-	if title == "" || artist == "" || artist == localFold("未知歌手") {
-		return ""
-	}
-	return title + "\x00" + artist
+	return local.MatchKey(t.Name, trackFirstArtist(t))
 }
 
 // localFold folds a name for matching.
 func localFold(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r == '　':
-			continue
-		case r >= '！' && r <= '～':
-			r -= 0xfee0 // full-width to half
-		case unicode.IsSpace(r):
-			continue
-		}
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
+	return local.Fold(s)
 }
 
 // scanDownloadsSoon reads the download folder a while after the window

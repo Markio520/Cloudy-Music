@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"os"
+
+	"github.com/Markio520/Cloudy-Music/internal/download"
 )
 
 // jobQueue holds jobs of one kind, the songs downloading or going up to the
@@ -20,10 +20,10 @@ type jobQueue[T any, K jobKey[T]] struct {
 	running  *T
 	done     int64 // how much of the running job is done, of size
 	size     int64
-	cancel   context.CancelFunc
-	gen      int // bumped as a job starts or stops: a stale job's results are dropped
 	failed   []failedJob[T]
 	restored bool // the queue left at the last quit was picked up
+
+	core download.JobQueue[T, appJobKey[T, K]]
 }
 
 // jobKey names a job's song, as a zero-size type so that a jobQueue works
@@ -32,69 +32,90 @@ type jobKey[T any] interface {
 	key(T) string
 }
 
+type appJobKey[T any, K jobKey[T]] struct{}
+
+func (appJobKey[T, K]) Key(it T) string {
+	var k K
+	return k.key(it)
+}
+
 // failedJob is a job that failed, and why.
 type failedJob[T any] struct {
 	item   T
 	reason string
 }
 
+func (q *jobQueue[T, K]) pushCore() {
+	q.core.Waiting = q.waiting
+	q.core.Running = q.running
+	q.core.Done = q.done
+	q.core.Size = q.size
+	q.core.Restored = q.restored
+	if len(q.failed) == 0 {
+		q.core.Failed = nil
+	} else {
+		f := make([]download.FailedJob[T], len(q.failed))
+		for i, it := range q.failed {
+			f[i] = download.FailedJob[T]{Item: it.item, Reason: it.reason}
+		}
+		q.core.Failed = f
+	}
+}
+
+func (q *jobQueue[T, K]) pullCore() {
+	q.waiting = q.core.Waiting
+	q.running = q.core.Running
+	q.done = q.core.Done
+	q.size = q.core.Size
+	q.restored = q.core.Restored
+	if len(q.core.Failed) == 0 {
+		q.failed = nil
+	} else {
+		f := make([]failedJob[T], len(q.core.Failed))
+		for i, it := range q.core.Failed {
+			f[i] = failedJob[T]{item: it.Item, reason: it.Reason}
+		}
+		q.failed = f
+	}
+}
+
 func (q *jobQueue[T, K]) key(it T) string {
-	var k K
-	return k.key(it)
+	return q.core.Key(it)
 }
 
 // current is the job running, if one is.
 func (q *jobQueue[T, K]) current() (T, bool) {
-	if q.running == nil {
-		var zero T
-		return zero, false
-	}
-	return *q.running, true
+	q.pushCore()
+	return q.core.Current()
 }
 
 // count is the jobs running and waiting, not those that failed.
 func (q *jobQueue[T, K]) count() int {
-	n := len(q.waiting)
-	if q.running != nil {
-		n++
-	}
-	return n
+	q.pushCore()
+	return q.core.Count()
 }
 
 // pending tells whether the song of key is running or waiting.
 func (q *jobQueue[T, K]) pending(key string) bool {
-	if q.running != nil && q.key(*q.running) == key {
-		return true
-	}
-	for _, it := range q.waiting {
-		if q.key(it) == key {
-			return true
-		}
-	}
-	return false
+	q.pushCore()
+	return q.core.Pending(key)
 }
 
 // add queues it, unless its song is queued already. Asked again, a song
 // that failed is tried again, not listed twice.
 func (q *jobQueue[T, K]) add(it T) bool {
-	key := q.key(it)
-	if q.pending(key) {
-		return false
-	}
-	q.dropFailed(key)
-	q.waiting = append(q.waiting, it)
-	return true
+	q.pushCore()
+	ok := q.core.Add(it)
+	q.pullCore()
+	return ok
 }
 
 // next takes the first job waiting, while none runs.
 func (q *jobQueue[T, K]) next() (T, bool) {
-	if q.running != nil || len(q.waiting) == 0 {
-		var zero T
-		return zero, false
-	}
-	it := q.waiting[0]
-	q.waiting = q.waiting[1:]
-	return it, true
+	q.pushCore()
+	it, ok := q.core.Next()
+	q.pullCore()
+	return it, ok
 }
 
 // run runs it as the job. work runs in a goroutine, with a context that
@@ -103,236 +124,139 @@ func (q *jobQueue[T, K]) next() (T, bool) {
 // progress comes back through progressPost, which need not redraw what
 // does not show it.
 func (q *jobQueue[T, K]) run(it T, post, progressPost func(func()), work func(ctx context.Context, progress func(done, size int64)) func()) {
-	q.running = &it
-	q.done, q.size = 0, 0
-	q.gen++
-	gen := q.gen
-	ctx, cancel := context.WithCancel(context.Background())
-	q.cancel = cancel
-	go func() {
-		end := work(ctx, func(done, size int64) {
-			progressPost(func() {
-				if gen == q.gen && q.running != nil {
-					q.done, q.size = done, size
-				}
-			})
+	q.pushCore()
+	q.core.Run(it, post, func(fn func()) {
+		progressPost(func() {
+			fn()
+			q.done, q.size = q.core.Done, q.core.Size
 		})
-		post(func() {
-			if gen == q.gen {
-				end()
-			}
-		})
-	}()
+	}, work)
+	q.pullCore()
 }
 
 // finish takes the job that ran off the queue, as it ended.
 func (q *jobQueue[T, K]) finish() T {
-	var it T
-	if q.running != nil {
-		it = *q.running
-	}
-	q.running, q.cancel = nil, nil
+	q.pushCore()
+	it := q.core.Finish()
+	q.pullCore()
 	return it
 }
 
 // stop cancels the job running, if one is, and drops what it would still
 // report.
 func (q *jobQueue[T, K]) stop() bool {
-	if q.running == nil {
-		return false
-	}
-	if q.cancel != nil {
-		q.cancel()
-	}
-	q.gen++
-	q.running, q.cancel = nil, nil
-	return true
+	q.pushCore()
+	ok := q.core.Stop()
+	q.pullCore()
+	return ok
 }
 
 // fail keeps it as failed, for reason, in place of an earlier failure of
 // its song.
 func (q *jobQueue[T, K]) fail(it T, reason string) {
-	key := q.key(it)
-	for i, f := range q.failed {
-		if q.key(f.item) == key {
-			q.failed[i] = failedJob[T]{it, reason}
-			return
-		}
-	}
-	q.failed = append(q.failed, failedJob[T]{it, reason})
+	q.pushCore()
+	q.core.Fail(it, reason)
+	q.pullCore()
 }
 
 // dropFailed forgets that the songs of keys failed, or all for none.
 func (q *jobQueue[T, K]) dropFailed(keys ...string) {
-	want := keySet(keys)
-	kept := q.failed[:0]
-	for _, f := range q.failed {
-		if len(keys) > 0 && !want[q.key(f.item)] {
-			kept = append(kept, f)
-		}
-	}
-	q.failed = kept
+	q.pushCore()
+	q.core.DropFailed(keys...)
+	q.pullCore()
 }
 
 // retry queues again the failed songs of keys, or all of them for none,
 // and says how many were queued.
 func (q *jobQueue[T, K]) retry(keys ...string) int {
-	want := keySet(keys)
-	var kept []failedJob[T]
-	n := 0
-	for _, f := range q.failed {
-		if len(keys) > 0 && !want[q.key(f.item)] {
-			kept = append(kept, f)
-			continue
-		}
-		if !q.pending(q.key(f.item)) {
-			q.waiting = append(q.waiting, f.item)
-			n++
-		}
-	}
-	q.failed = kept
+	q.pushCore()
+	n := q.core.Retry(keys...)
+	q.pullCore()
 	return n
 }
 
 // unqueue takes the song of key out of those waiting.
 func (q *jobQueue[T, K]) unqueue(key string) (T, bool) {
-	for i, it := range q.waiting {
-		if q.key(it) == key {
-			q.waiting = append(q.waiting[:i], q.waiting[i+1:]...)
-			return it, true
-		}
-	}
-	var zero T
-	return zero, false
+	q.pushCore()
+	it, ok := q.core.Unqueue(key)
+	q.pullCore()
+	return it, ok
 }
 
 // How remove found the song it took out.
 const (
-	notQueued = iota
-	wasRunning
-	wasWaiting
-	wasFailed
+	notQueued  = download.NotQueued
+	wasRunning = download.WasRunning
+	wasWaiting = download.WasWaiting
+	wasFailed  = download.WasFailed
 )
 
 // remove takes the song of key out of those waiting or failed. A running
 // one is left for the caller to stop, as it says.
 func (q *jobQueue[T, K]) remove(key string) (T, int) {
-	if q.running != nil && q.key(*q.running) == key {
-		return *q.running, wasRunning
-	}
-	if it, ok := q.unqueue(key); ok {
-		return it, wasWaiting
-	}
-	for _, f := range q.failed {
-		if q.key(f.item) == key {
-			q.dropFailed(key)
-			return f.item, wasFailed
-		}
-	}
-	var zero T
-	return zero, notQueued
+	q.pushCore()
+	it, state := q.core.Remove(key)
+	q.pullCore()
+	return it, state
 }
 
 // clear forgets the songs waiting and failed, and says whether one runs:
 // the caller stops it.
 func (q *jobQueue[T, K]) clear() bool {
-	q.waiting, q.failed = nil, nil
-	return q.running != nil
+	q.pushCore()
+	running := q.core.Clear()
+	q.pullCore()
+	return running
 }
 
 // drop takes the chosen songs out of those waiting and those that failed,
 // and says how many, and whether the running one was chosen too: the
 // caller stops it.
 func (q *jobQueue[T, K]) drop(chosen map[string]bool) (n int, running bool) {
-	waiting := q.waiting[:0]
-	for _, it := range q.waiting {
-		if chosen[q.key(it)] {
-			n++
-		} else {
-			waiting = append(waiting, it)
-		}
-	}
-	q.waiting = waiting
-	failed := q.failed[:0]
-	for _, f := range q.failed {
-		if chosen[q.key(f.item)] {
-			n++
-		} else {
-			failed = append(failed, f)
-		}
-	}
-	q.failed = failed
-	return n, q.running != nil && chosen[q.key(*q.running)]
+	q.pushCore()
+	n, running = q.core.Drop(chosen)
+	q.pullCore()
+	return n, running
 }
 
 // kept is the queue as it is kept across launches: the running job first,
 // as it is done again, then those waiting.
 func (q *jobQueue[T, K]) kept() []T {
-	var out []T
-	if q.running != nil {
-		out = append(out, *q.running)
-	}
-	return append(out, q.waiting...)
+	q.pushCore()
+	return q.core.Kept()
 }
 
 // restore picks up the jobs and failures kept at the last quit, leaving
 // out songs queued since.
 func (q *jobQueue[T, K]) restore(items []T, failed []failedJob[T]) {
-	q.failed = failed
-	for _, it := range items {
-		q.add(it)
+	q.pushCore()
+	df := make([]download.FailedJob[T], len(failed))
+	for i, f := range failed {
+		df[i] = download.FailedJob[T]{Item: f.item, Reason: f.reason}
 	}
+	q.core.Restore(items, df)
+	q.pullCore()
 }
 
 // reset stops the job running and forgets the queue, to pick up another
 // one kept.
 func (q *jobQueue[T, K]) reset() {
-	q.stop()
-	q.waiting, q.failed = nil, nil
-	q.restored = false
-}
-
-func keySet(keys []string) map[string]bool {
-	m := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		m[k] = true
-	}
-	return m
+	q.pushCore()
+	q.core.Reset()
+	q.pullCore()
 }
 
 // queueFile is a queue as it is kept across launches: the jobs to do, in
 // order, then those that failed, in each queue's own form.
-type queueFile[T, F any] struct {
-	Queue  []T `json:"queue"`
-	Failed []F `json:"failed,omitempty"`
-}
+type queueFile[T, F any] = download.QueueFile[T, F]
 
 // saveQueueFile keeps a queue at path, or removes the file once it is
 // empty.
 func saveQueueFile[T, F any](path string, queue []T, failed []F) {
-	if path == "" {
-		return
-	}
-	if len(queue) == 0 && len(failed) == 0 {
-		os.Remove(path)
-		return
-	}
-	b, err := json.Marshal(queueFile[T, F]{queue, failed})
-	if err != nil {
-		return
-	}
-	writeFileAtomic(path, b, 0o600)
+	_ = download.SaveQueueFile(path, queue, failed)
 }
 
 // readQueueFile reads a queue kept at path.
 func readQueueFile[T, F any](path string) (queueFile[T, F], bool) {
-	var q queueFile[T, F]
-	if path == "" {
-		return q, false
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return q, false
-	}
-	return q, json.Unmarshal(b, &q) == nil
+	return download.ReadQueueFile[T, F](path)
 }

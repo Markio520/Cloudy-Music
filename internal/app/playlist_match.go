@@ -2,9 +2,6 @@ package app
 
 import (
 	"context"
-	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -26,96 +23,78 @@ type playlistImportOutcome struct {
 	Playable        bool
 }
 
-func foldSet(ns []string) []string {
-	out := make([]string, 0, len(ns))
-	seen := map[string]bool{}
-	for _, n := range ns {
-		f := playlistimport.Fold(n)
-		if f != "" && !seen[f] {
-			seen[f] = true
-			out = append(out, f)
-		}
+func foldSet(ns []string) []string   { return playlistimport.FoldSet(ns) }
+func sameFoldSet(a, b []string) bool { return playlistimport.SameFoldSet(a, b) }
+func versionKey(s string) string     { return playlistimport.VersionKey(s) }
+
+func toImportCandidate(c playlistImportCandidate) playlistimport.MatchCandidate {
+	return playlistimport.MatchCandidate{
+		Idx:        c.Idx,
+		SourceID:   c.SourceID,
+		SourceKey:  c.SourceKey,
+		Title:      c.Title,
+		Artists:    c.Artists,
+		Album:      c.Album,
+		DurationMS: c.DurationMS,
+		Playable:   c.Playable,
+		Score:      c.Score,
 	}
-	sort.Strings(out)
+}
+
+func fromImportCandidate(c playlistimport.MatchCandidate) playlistImportCandidate {
+	return playlistImportCandidate{
+		Idx:        c.Idx,
+		SourceID:   c.SourceID,
+		SourceKey:  c.SourceKey,
+		Title:      c.Title,
+		Artists:    c.Artists,
+		Album:      c.Album,
+		DurationMS: c.DurationMS,
+		Playable:   c.Playable,
+		Score:      c.Score,
+	}
+}
+
+func toImportCandidates(cs []playlistImportCandidate) []playlistimport.MatchCandidate {
+	out := make([]playlistimport.MatchCandidate, len(cs))
+	for i, c := range cs {
+		out[i] = toImportCandidate(c)
+	}
 	return out
 }
 
-func sameFoldSet(a, b []string) bool {
-	fa, fb := foldSet(a), foldSet(b)
-	if len(fa) != len(fb) {
-		return false
+func fromImportCandidates(cs []playlistimport.MatchCandidate) []playlistImportCandidate {
+	if len(cs) == 0 {
+		return nil
 	}
-	for i := range fa {
-		if fa[i] != fb[i] {
-			return false
-		}
+	out := make([]playlistImportCandidate, len(cs))
+	for i, c := range cs {
+		out[i] = fromImportCandidate(c)
 	}
-	return true
+	return out
 }
-
-func versionKey(s string) string { return strings.Join(playlistimport.VersionTags(s), ",") }
 
 // playlistImportSourceOrder 是听者配置的音源顺序（runtimeConfig 的 Sources
 // 次序，含已启用音源包的子源）。并列时靠前的音源先选：同分候选不能只按
 // SourceID 的字典序决定。
 func (a *app) playlistImportSourceOrder() map[string]int {
-	order := map[string]int{}
-	for i, spec := range a.sources.runtimeConfig().Sources {
-		if id := customsource.Describe(spec).ID; id != "" {
-			if _, seen := order[id]; !seen {
-				order[id] = i
-			}
-		}
-	}
-	return order
+	return customsource.SourceOrder(a.sources.runtimeConfig())
 }
 
 func playlistImportSourceRank(order map[string]int, sourceID string) int {
-	if r, ok := order[sourceID]; ok {
-		return r
-	}
-	return len(order) + 1
+	return playlistimport.SourceRank(order, sourceID)
 }
 
 // playlistImportScore 给一个候选打分；ok=false 表示这条候选必须拒绝
 // （同名异人、不同版本、时长差出 2 秒）。
 func playlistImportScore(e playlistimport.Entry, c playlistImportCandidate) (int, bool) {
-	if playlistimport.Fold(e.Title) == "" || playlistimport.Fold(e.Title) != playlistimport.Fold(c.Title) {
-		return 0, false
-	}
-	if versionKey(e.Title) != versionKey(c.Title) {
-		return 0, false
-	}
-	if len(e.Artists) > 0 && len(c.Artists) > 0 && !sameFoldSet(e.Artists, c.Artists) {
-		return 0, false
-	}
-	if e.DurationMS > 0 && c.DurationMS > 0 {
-		d := e.DurationMS - c.DurationMS
-		if d < -2000 || d > 2000 {
-			return 0, false
-		}
-	}
-	if e.SourceID != "" && e.SourceKey != "" && strings.EqualFold(e.SourceID, c.SourceID) && e.SourceKey == c.SourceKey {
-		return 1000, true
-	}
-	score := 50
-	if len(e.Artists) > 0 && len(c.Artists) > 0 {
-		score += 20
-	}
-	if e.Album != "" && c.Album != "" && playlistimport.Fold(e.Album) == playlistimport.Fold(c.Album) {
-		score += 10
-	}
-	if e.DurationMS > 0 && c.DurationMS > 0 {
-		score += 20
-	}
-	return score, true
+	return playlistimport.ScoreCandidate(e, toImportCandidate(c))
 }
 
 // playlistImportCandidatesFromHits 把 customsource 的搜索结果转成候选列表。
 // 一个合并结果可能带着多个来源的候选；每个来源+键只算一条。
 func playlistImportCandidatesFromHits(hits []customsource.Track) []playlistImportCandidate {
-	var out []playlistImportCandidate
-	seen := map[string]bool{}
+	var raw []playlistimport.MatchCandidate
 	for _, h := range hits {
 		if h.Preview || h.Title == "" {
 			continue
@@ -127,110 +106,32 @@ func playlistImportCandidatesFromHits(hits []customsource.Track) []playlistImpor
 			pairs = []customsource.Candidate{{SourceID: h.SourceID, Key: h.Key}}
 		}
 		for _, c := range pairs {
-			if c.SourceID == "" || c.Key == "" {
-				continue
-			}
-			k := c.SourceID + "\x00" + c.Key
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			out = append(out, playlistImportCandidate{
+			raw = append(raw, playlistimport.MatchCandidate{
 				SourceID: c.SourceID, SourceKey: c.Key,
 				Title: h.Title, Artists: h.Artists, Album: h.Album, DurationMS: h.DurationMS,
 				Playable: catalogPlayable,
 			})
 		}
 	}
-	return out
+	return fromImportCandidates(playlistimport.DedupCandidates(raw))
 }
 
 // playlistImportClassify 决定一条导入条目的状态：唯一可信 → matched；
 // 多个不同录音或证据不足 → pending；找不到 → unmatched。绝不取搜索首项
 // 充数。
 func playlistImportClassify(e playlistimport.Entry, hits []customsource.Track, srcOrder map[string]int) (string, []playlistImportCandidate) {
-	if strings.TrimSpace(e.Title) == "" {
-		return playlistImportUnmatched, nil
-	}
-	var accepted []playlistImportCandidate
-	for _, c := range playlistImportCandidatesFromHits(hits) {
-		score, ok := playlistImportScore(e, c)
-		if !ok {
-			continue
-		}
-		c.Score = score
-		accepted = append(accepted, c)
-	}
-	if len(accepted) == 0 {
-		return playlistImportUnmatched, nil
-	}
-	sort.SliceStable(accepted, func(i, j int) bool {
-		if accepted[i].Score != accepted[j].Score {
-			return accepted[i].Score > accepted[j].Score
-		}
-		if ri, rj := playlistImportSourceRank(srcOrder, accepted[i].SourceID), playlistImportSourceRank(srcOrder, accepted[j].SourceID); ri != rj {
-			return ri < rj
-		}
-		if accepted[i].SourceID != accepted[j].SourceID {
-			return accepted[i].SourceID < accepted[j].SourceID
-		}
-		return accepted[i].SourceKey < accepted[j].SourceKey
-	})
-	// 同源稳定键是最强证据：命中即 matched。
-	if accepted[0].Score >= 1000 {
-		for i := range accepted {
-			accepted[i].Idx = i
-		}
-		return playlistImportMatched, accepted
-	}
-	// 按录音分组（标题 + 全部歌手 + 版本 + 专辑 + 时长 2 秒档）：不同组 =
-	// 多个不同录音。空专辑/无时长的来源合并到同一组：证据不足再交给下面。
-	groups := map[string][]playlistImportCandidate{}
-	var order []string
-	for _, c := range accepted {
-		k := playlistimport.Fold(c.Title) + "\x00" + strings.Join(foldSet(c.Artists), "\x00") + "\x00" +
-			versionKey(c.Title) + "\x00" + playlistimport.Fold(c.Album) + "\x00" + strconv.FormatInt(c.DurationMS/2000, 10)
-		if _, ok := groups[k]; !ok {
-			order = append(order, k)
-		}
-		groups[k] = append(groups[k], c)
-	}
-	if len(order) != 1 {
-		for i := range accepted {
-			accepted[i].Idx = i
-		}
-		return playlistImportPending, accepted
-	}
-	// 唯一一个录音，但歌手的证据要在两边都有（否则只是同名，交用户确认）。
-	strong := len(e.Artists) > 0
-	for _, c := range accepted {
-		if len(c.Artists) == 0 || !sameFoldSet(e.Artists, c.Artists) {
-			strong = false
-		}
-	}
-	for i := range accepted {
-		accepted[i].Idx = i
-	}
-	if !strong {
-		return playlistImportPending, accepted
-	}
-	return playlistImportMatched, accepted
+	status, accepted := playlistimport.Classify(e, toImportCandidates(playlistImportCandidatesFromHits(hits)), srcOrder)
+	return status, fromImportCandidates(accepted)
 }
 
 // playlistImportChosen 从一次分类的候选里给出自动选择：最高分那一条。
 func playlistImportChosen(status string, candidates []playlistImportCandidate) (source, key string, playable bool) {
-	if status != playlistImportMatched || len(candidates) == 0 {
-		return "", "", false
-	}
-	return candidates[0].SourceID, candidates[0].SourceKey, candidates[0].Playable
+	return playlistimport.Chosen(status, toImportCandidates(candidates))
 }
 
 // playlistImportQuery 是向来源发出的查询文本：歌曲名 + 第一歌手。
 func playlistImportQuery(e playlistimport.Entry) string {
-	if len(e.Artists) > 0 && strings.TrimSpace(e.Artists[0]) != "" {
-		return strings.TrimSpace(e.Title) + " " + strings.TrimSpace(e.Artists[0])
-	}
-	return strings.TrimSpace(e.Title)
+	return playlistimport.QueryText(e)
 }
 
 // playlistImportMatchPlan 是主线程采集的匹配快照：后台只读它，不再访问
