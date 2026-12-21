@@ -48,7 +48,7 @@ func (a *app) sourceImportPanel(c *ui.Context, panel ui.Element, ink paneInk, w,
 		scrollH := float32(226)
 		if desktopLX {
 			scrollH = 284
-			formats = "配置文件、LX 脚本或 .cloudysource 音源包"
+			formats = "配置文件、脚本或 .cloudysource 音源包"
 		}
 		choiceRow := func(key, title, detail string, icon *ui.SVG, onClick func()) {
 			b := actionBase(c.Key(key)).Label(title).Height(54).PaddingX(12).Radius(14).Gap(12).AlignItems(ui.Center).Disabled(s.saving)
@@ -97,7 +97,7 @@ func (a *app) sourceImportPanel(c *ui.Context, panel ui.Element, ink paneInk, w,
 			option("file", "选择本地文件", formats, iconFolder)
 			option("json-url", "JSON 配置链接", "从链接核对音源名称和服务地址后再保存", iconLink)
 			if desktopLX {
-				option("lx-link", "LX 脚本链接", "核对可访问的域名，支持订阅更新提醒", iconHeadset)
+				option("lx-link", "脚本链接", "核对可访问的域名，支持订阅更新提醒", iconHeadset)
 			}
 			option("subscribe", "订阅音源包", "核对签名与发布者后安装，可随时回退", iconCloud)
 		})

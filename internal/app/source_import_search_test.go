@@ -17,7 +17,7 @@ func TestImportFromSettingsSearch(t *testing.T) {
 	a, tt, posts := sourceTester(t, "", 920, 680)
 	a.pl.SetVolume(0)
 	v, s := &a.settingsView, &a.sources
-	v.tab, v.query = settingsAppearance, "LX"
+	v.tab, v.query = settingsAppearance, "脚本"
 	settle(tt)
 	click := func(label string) {
 		t.Helper()
@@ -28,7 +28,7 @@ func TestImportFromSettingsSearch(t *testing.T) {
 	}
 	click("添加")
 	click("导入文件或订阅链接…")
-	click("LX 脚本链接")
+	click("脚本链接")
 	click("脚本下载地址")
 	tt.Type("http://example.invalid")
 	click("预览")
@@ -53,7 +53,7 @@ func TestImportFromSettingsSearch(t *testing.T) {
 	late := wait(t, posts, "late script")
 	v.query = "歌词"
 	settle(tt)
-	v.query = "LX"
+	v.query = "脚本"
 	late()
 	settle(tt)
 	if s.open || s.saving || s.importing || len(s.config.Sources) != 0 {

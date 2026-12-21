@@ -244,6 +244,6 @@ func (a *app) confirmLX(review *lxImport) {
 		cfg := s.copyConfig()
 		cfg.Sources = append(cfg.Sources, spec)
 		s.failed, s.message = false, ""
-		a.saveSourceConfig(cfg, "已添加 LX 脚本，确认后可在全部音源中启用")
+		a.saveSourceConfig(cfg, "已添加脚本，确认后可在全部音源中启用")
 	}
 }

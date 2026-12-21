@@ -56,7 +56,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		k.rowOf(settingRow{
 			label:    "添加音源",
 			desc:     "可直接拖入音源文件",
-			keywords: "导入音源、导入音源包、订阅音源包、连接私人曲库、LX 脚本、手动接口或 JSON 链接、订阅链接、连接音乐服务器、手动添加接口",
+			keywords: "导入音源、导入音源包、订阅音源包、连接私人曲库、脚本、手动接口或 JSON 链接、订阅链接、连接音乐服务器、手动添加接口",
 		}, func() {
 			if k.button("sources-add-menu", "添加", iconPlus, s.saving, false).Clicked() {
 				a.openImportChoice()
@@ -101,7 +101,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		} else if cfg.PreferLossy {
 			strategy = 2 // 流畅优先
 		}
-		k.row("音质偏好", "仅无损：仅接受经检查的 FLAC 和 WAV；流畅优先会先尝试有损音频", func() {
+		k.infoRow("音质偏好", "仅无损：仅接受经检查的 FLAC 和 WAV；流畅优先会先尝试有损音频", func() {
 			if k.pick("source-quality", "音质偏好", &strategy, "仅无损", "无损优先", "流畅优先") {
 				switch strategy {
 				case 0:
@@ -127,7 +127,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 		})
 		toggle("source-hires", "优先 Hi-Res", "优先向服务请求高解析度音频", &cfg.PreferHiRes, false)
-		k.row("无法播放时自动换源", "原音源连接失败或音质不达标时，按音质偏好尝试匹配的来源，共最多八次。指定来源时不切换", func() {
+		k.infoRow("无法播放时自动换源", "原音源连接失败或音质不达标时，按音质偏好尝试匹配的来源，共最多八次。指定来源时不切换", func() {
 			on := !cfg.DisableFailover
 			if settingSwitch(k.context().Key("source-failover"), &on).Label("无法播放时自动换源开关").Disabled(s.saving).Changed() {
 				cfg.DisableFailover = !on
@@ -212,7 +212,7 @@ func sourceTip(source customsource.SourceConfig) string {
 		host = u.Host
 	}
 	if source.Type == "lx" {
-		return strings.TrimSpace(source.Name + "\nLX · " + host + "\n可查看脚本权限、测试连接和调整顺序")
+		return strings.TrimSpace(source.Name + "\n脚本 · " + host + "\n可查看脚本权限、测试连接和调整顺序")
 	}
 	caps := customsource.Describe(source).Capabilities
 	var names []string
@@ -283,7 +283,7 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 	name := source.Name
 	kind := "自定义"
 	if source.Type == "lx" {
-		kind = "LX"
+		kind = "脚本"
 	} else if libName := customsource.LibraryName(source.Type); libName != "" {
 		kind = libName
 	}

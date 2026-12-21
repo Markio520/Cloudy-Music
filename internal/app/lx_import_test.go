@@ -127,7 +127,7 @@ func TestLXImportReview(t *testing.T) {
 	saveFixFrame(t, tt, "lx-sources.png")
 	click("添加")
 	click("导入文件或订阅链接…")
-	click("LX 脚本链接")
+	click("脚本链接")
 	click("脚本下载地址")
 	tt.Type("http://example.invalid")
 	click("预览")
@@ -179,7 +179,7 @@ func TestLXImportReview(t *testing.T) {
 		t.Fatal("expected disabled reviewed bytes")
 	}
 
-	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+	if err := tt.RightClick("1. 自制示例 · 脚本"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -189,7 +189,7 @@ func TestLXImportReview(t *testing.T) {
 	}
 	saveFixFrame(t, tt, "lx-script-installed.png")
 	click("关闭详情")
-	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+	if err := tt.RightClick("1. 自制示例 · 脚本"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -216,7 +216,7 @@ func TestLXImportReview(t *testing.T) {
 		}
 	}
 	restart(true)
-	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+	if err := tt.RightClick("1. 自制示例 · 脚本"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -226,7 +226,7 @@ func TestLXImportReview(t *testing.T) {
 		t.Fatal("not disabled")
 	}
 	restart(false)
-	if err := tt.RightClick("1. 自制示例 · LX"); err != nil {
+	if err := tt.RightClick("1. 自制示例 · 脚本"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)

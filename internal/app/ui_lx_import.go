@@ -16,11 +16,11 @@ func (a *app) addSourceRow(k *settingsKit) {
 		k.addRow("source-add", "添加音源…", func() { s.edit(-1, false) })
 		return
 	}
-	k.row("接口与脚本", "添加音源时手动填写接口，或导入 LX 脚本。可拖入单个 .js 文件，默认停用", func() {
+	k.row("接口与脚本", "添加音源时手动填写接口，或导入脚本。可拖入单个 .js 文件，默认停用", func() {
 		if k.button("source-add", "添加音源…", iconPlus, s.saving, false).Clicked() {
 			s.edit(-1, false)
 		}
-		k.menu("lx-add", "LX 脚本", "LX 脚本", []string{"导入脚本…", "脚本链接…"}, func(i int) {
+		k.menu("lx-add", "脚本", "脚本", []string{"导入脚本…", "脚本链接…"}, func(i int) {
 			if s.saving {
 				return
 			}
@@ -41,15 +41,15 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 	s := &a.sources
 	d := &s.packs.dialog
 	link, details := d.mode == "lx-link", d.mode == "lx-details"
-	title, sub, action := "导入 LX 脚本", "仅导入可信脚本。确认后保存在本机，默认停用。", "确认导入"
+	title, sub, action := "导入脚本", "仅导入可信脚本。确认后保存在本机，默认停用。", "确认导入"
 	if link {
 		title, sub, action = "从链接导入脚本", "仅限公网 HTTPS 直链。下载地址不会自动获得脚本访问权限。", "预览"
 	}
 	updating := d.mode == "lx-update"
 	if updating {
-		title, sub, action = "更新 LX 脚本", "确认后在隔离进程检查，失败保留原配置。", "确认更新"
+		title, sub, action = "更新脚本", "确认后在隔离进程检查，失败保留原配置。", "确认更新"
 		if d.lx.update.rollback {
-			title, sub, action = "回退 LX 脚本", "恢复上个版本并暂停订阅，保留启停状态。", "确认回退"
+			title, sub, action = "回退脚本", "恢复上个版本并暂停订阅，保留启停状态。", "确认回退"
 		}
 	}
 	if details {
@@ -118,7 +118,7 @@ func (a *app) lxPanel(c *ui.Context, panel ui.Element, ink paneInk, w, h float32
 					}
 					digest("脚本摘要", r.digest)
 				}
-				ui.Text(c, "仅支持部分 LX 接口，使用第一个可搜索来源。脚本可向许可地址发送搜索词和曲目信息。").FontSize(13).LineHeight(1.4)
+				ui.Text(c, "仅支持受限脚本接口，使用第一个可搜索来源。脚本可向许可地址发送搜索词和曲目信息。").FontSize(13).LineHeight(1.4)
 				ui.Text(c, fmt.Sprintf("每次最多 8 秒、%d 次同源 GET 请求。每次响应上限 %d MiB，运行内存上限 96 MiB。", lxwire.MaxRequests, lxwire.MaxResponse>>20)).FontSize(12.5).LineHeight(1.4).TextColor(ink.muted)
 			})
 		}

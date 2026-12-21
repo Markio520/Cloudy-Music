@@ -37,7 +37,7 @@ var errLXData = errors.New("脚本未返回兼容的音乐数据")
 // a worker. The origin is a separate user decision, not a script command.
 func newLX(c SourceConfig) (Source, error) {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		return nil, errors.New("LX 脚本需要 Windows x64")
+		return nil, errors.New("脚本需要 Windows x64")
 	}
 	if c.Pack != nil || c.Mapping != nil || c.SearchEndpoint != "" || c.HealthEndpoint != "" || len(c.Script) > lxwire.MaxScript || strings.TrimSpace(c.Script) == "" || !utf8.ValidString(c.Script) || strings.ContainsRune(c.Script, 0) || !lxText(c.Name, 192) || lxhost.ValidateOrigin(c.Endpoint) != nil {
 		return nil, lxhost.ErrPolicy

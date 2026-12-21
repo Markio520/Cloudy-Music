@@ -112,7 +112,7 @@ func TestManualPausedGroupStaysPaused(t *testing.T) {
 func TestImportChoiceLinkModes(t *testing.T) {
 	choices := map[string]string{"JSON 配置链接": "json-url", "订阅音源包": "subscribe"}
 	if desktopLX {
-		choices["LX 脚本链接"] = "lx-link"
+		choices["脚本链接"] = "lx-link"
 	}
 	for label, mode := range choices {
 		t.Run(mode, func(t *testing.T) {
