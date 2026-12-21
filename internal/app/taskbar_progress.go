@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -19,11 +20,24 @@ type progressShown struct {
 	step   int
 }
 
+func (a *app) setProgressActive(on bool) {
+	if a.progressActive == nil {
+		a.progressActive = new(atomic.Bool)
+	}
+	a.progressActive.Store(on)
+}
+
 // syncProgress shows on the taskbar button how far the song has played, if
 // the listener wants it to: yellow while it is paused. It tells the taskbar
 // only of a change.
 func (a *app) syncProgress() {
-	if a.win == nil || a.pl == nil {
+	if a.pl == nil {
+		a.setProgressActive(false)
+		return
+	}
+	active := a.settings.TaskbarProgress && a.hasSong() && (a.pl.Playing() || a.pl.Loading())
+	a.setProgressActive(active)
+	if a.win == nil {
 		return
 	}
 	var want progressShown
@@ -45,16 +59,22 @@ func (a *app) syncProgress() {
 	}
 }
 
-// followProgress moves the taskbar's progress on every second, whether the
-// window draws or not: minimized or in the tray, it doesn't.
+// followProgress moves the taskbar's progress on every second while playing,
+// whether the window draws or not: minimized or in the tray, it doesn't.
+// When paused, stopped, or disabled it skips waking the main thread.
 func (a *app) followProgress() {
+	if a.progressActive == nil {
+		a.progressActive = new(atomic.Bool)
+	}
+	flag := a.progressActive
 	go func() {
-		for range time.Tick(time.Second) {
-			mygo.RunOnMain(func() {
-				if a.settings.TaskbarProgress || a.progressAt.on {
-					a.syncProgress()
-				}
-			})
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for range t.C {
+			if !flag.Load() {
+				continue
+			}
+			mygo.RunOnMain(a.syncProgress)
 		}
 	}()
 }

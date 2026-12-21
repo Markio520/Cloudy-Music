@@ -211,7 +211,8 @@ type app struct {
 	deskWin, miniWin      *mygo.Window       // the windows that float, once opened
 	splashed              bool               // the record has come in, as the app started
 	splashAt              time.Time          // when it started to
-	appIconKey            string             // which icon the taskbar or Dock was given (syncAppIcon)
+	appIconKey            appIconKey         // which icon the taskbar or Dock was given (syncAppIcon)
+	appIconSet            bool               // whether syncAppIcon has run at least once
 	customIconAt          time.Time          // when the listener's own icon was last chosen, to read it again
 	miniScrub             scrubState         // the progress of the mini window
 	morph                 floatMorph         // the player on its way to or from it
@@ -277,15 +278,17 @@ type app struct {
 	ownCovers ownCovers
 	opened    *openedFiles // the songs opened with Cloudy, coming in
 
-	restored     bool        // playback picked up where it was left
-	savedSession string      // the session as last kept
-	sessionDue   bool        // a save of the session is due
-	resume       resumeState // where playlists were left (#145)
+	restored     bool           // playback picked up where it was left
+	savedSession string         // the session as last kept
+	sessionDue   bool           // a save of the session is due
+	sessionIO    *sessionWriter // serialized background writer for periodic session/resume saves
+	resume       resumeState    // where playlists were left (#145)
 
-	listen        listenState // 听歌账本: every play, by week (listen_log.go)
-	queueAdding   bool        // the queue's drawer of playlists to add it to is open
-	lyricDownload lyricDownloadState
-	progressAt    progressShown // what the taskbar button last showed of the song
+	listen         listenState // 听歌账本: every play, by week (listen_log.go)
+	queueAdding    bool        // the queue's drawer of playlists to add it to is open
+	lyricDownload  lyricDownloadState
+	progressAt     progressShown // what the taskbar button last showed of the song
+	progressActive *atomic.Bool  // whether followProgress should poll on the main thread
 }
 
 // Update schedules the callback asynchronously and already redraws the
@@ -428,10 +431,11 @@ func Run() error {
 		return err
 	}
 	a := &app{
-		lyricAt:   -1,
-		queueAt:   -1,
-		cacheUsed: -1,
-		otherUsed: -1,
+		lyricAt:        -1,
+		queueAt:        -1,
+		cacheUsed:      -1,
+		otherUsed:      -1,
+		progressActive: new(atomic.Bool),
 	}
 	// One Cloudy at a time: launched again, it shows the window of the one
 	// running, from the tray too, and goes. An update starts the new
@@ -515,6 +519,9 @@ func Run() error {
 			}
 			a.syncThumbs()
 			a.noteIndependentPlay()
+			if a.deskWin != nil && a.desk.stop != nil && a.desk.idle && a.pl.Playing() {
+				a.deskTick()
+			}
 			// 暂停后的桌面歌词已停止定时刷新，恢复播放时需唤醒其他窗口。
 			a.invalidateWindows(redrawPlayback)
 		}
@@ -641,7 +648,7 @@ func Run() error {
 		}
 		a.settings.Volume = a.volume
 		a.settings.save()
-		a.saveSession()
+		a.flushSession()
 		if write := a.transcriptWrite(); write != nil {
 			write()
 		}

@@ -101,9 +101,10 @@ func customIconPath() string {
 
 var customIcon struct {
 	sync.Mutex
-	at  time.Time
-	png []byte
-	bmp *ui.Bitmap
+	loaded bool
+	at     time.Time
+	png    []byte
+	bmp    *ui.Bitmap
 }
 
 // readCustomIcon is the listener's own icon, as a PNG and a bitmap, read
@@ -111,10 +112,15 @@ var customIcon struct {
 func readCustomIcon(at time.Time) ([]byte, *ui.Bitmap) {
 	customIcon.Lock()
 	defer customIcon.Unlock()
-	if customIcon.png != nil && customIcon.at.Equal(at) {
+	if customIcon.loaded && customIcon.at.Equal(at) {
 		return customIcon.png, customIcon.bmp
 	}
-	data, err := os.ReadFile(customIconPath())
+	customIcon.loaded, customIcon.at, customIcon.png, customIcon.bmp = true, at, nil, nil
+	path := customIconPath()
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil
 	}
@@ -122,8 +128,16 @@ func readCustomIcon(at time.Time) ([]byte, *ui.Bitmap) {
 	if err != nil {
 		return nil, nil
 	}
-	customIcon.at, customIcon.png, customIcon.bmp = at, data, ui.NewBitmap(img)
+	customIcon.png, customIcon.bmp = data, ui.NewBitmap(img)
 	return customIcon.png, customIcon.bmp
+}
+
+// appIconKey identifies which icon the taskbar or Dock was given without
+// allocating strings on every frame.
+type appIconKey struct {
+	look string
+	dark bool
+	at   time.Time
 }
 
 // iconBitmap is the icon as the settings choose, for the about card, the
@@ -154,12 +168,12 @@ func (a *app) syncAppIcon(dark bool) {
 			look = ""
 		}
 	}
-	key := look + "/" + map[bool]string{false: "light", true: "dark"}[dark] + "/" + a.customIconAt.String()
-	if key == a.appIconKey {
+	key := appIconKey{look: look, dark: dark, at: a.customIconAt}
+	if a.appIconSet && key == a.appIconKey {
 		return
 	}
-	first := a.appIconKey == ""
-	a.appIconKey = key
+	first := !a.appIconSet
+	a.appIconKey, a.appIconSet = key, true
 	built := look == "" && !dark && !testBuild() // the icon the app was built with
 	data := custom
 	if data == nil {

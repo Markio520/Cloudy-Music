@@ -1,10 +1,16 @@
 package app
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+)
+
+const (
+	deskWatchActive = 120 * time.Millisecond
+	deskWatchSlow   = time.Second
 )
 
 // deskState is what the desktop lyrics follow outside their window: the
@@ -49,18 +55,36 @@ type deskState struct {
 	// gpu is whether the lyrics paint on the GPU, as last painted, once
 	// gpuKnown: a line sliding fades as one there (deskFadeAsOne).
 	gpu, gpuKnown bool
+
+	// watchInterval is the desired watchDesk tick period in nanoseconds.
+	watchInterval *atomic.Int64
+}
+
+func (a *app) deskWatchInterval() time.Duration {
+	if a.deskWin == nil || a.desk.idle || a.desk.covered || !a.deskWin.IsVisible() {
+		return deskWatchSlow
+	}
+	if a.settings.DeskLock && a.settings.DeskNoUnlock && a.settings.DeskDown {
+		return deskWatchSlow
+	}
+	return deskWatchActive
 }
 
 // watchDesk follows, while the desktop lyrics are open, the pointer over
 // them and what is full screen, from a clock off the main thread: the
 // window, locked, hears nothing of the pointer, and drawing it on a clock
-// would take frames from a game.
+// would take frames from a game. When the lyrics are hidden, idle, or
+// covered by a fullscreen window, the ticker backs off to reduce main-thread wakes.
 func (a *app) watchDesk() {
 	a.stopDeskWatch()
 	stop := make(chan struct{})
 	a.desk.stop = stop
+	iv := new(atomic.Int64)
+	iv.Store(int64(deskWatchActive))
+	a.desk.watchInterval = iv
 	go func() {
-		t := time.NewTicker(120 * time.Millisecond)
+		cur := deskWatchActive
+		t := time.NewTicker(cur)
 		defer t.Stop()
 		for {
 			select {
@@ -68,6 +92,10 @@ func (a *app) watchDesk() {
 				return
 			case <-t.C:
 				mygo.RunOnMain(a.deskTick)
+				if want := time.Duration(iv.Load()); want > 0 && want != cur {
+					cur = want
+					t.Reset(cur)
+				}
 			}
 		}
 	}()
@@ -86,6 +114,11 @@ func (a *app) stopDeskWatch() {
 
 // deskTick is a tick of watchDesk, on the main thread.
 func (a *app) deskTick() {
+	defer func() {
+		if a.desk.watchInterval != nil {
+			a.desk.watchInterval.Store(int64(a.deskWatchInterval()))
+		}
+	}()
 	w := a.deskWin
 	if w == nil || a.desk.stop == nil {
 		a.showDeskUnlock(false)

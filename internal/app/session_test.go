@@ -231,3 +231,107 @@ func TestSessionClearGuardsAndFailureRetry(t *testing.T) {
 		t.Fatalf("savedSession not cleared for missing file: %q", booting.savedSession)
 	}
 }
+
+func TestSessionAsyncWriterCoalescingAndFlush(t *testing.T) {
+	path := isolateSessionPath(t)
+	rPath := filepath.Join(filepath.Dir(path), "resume.json")
+	oldResume := resumePath
+	resumePath = func() (string, error) { return rPath, nil }
+	t.Cleanup(func() { resumePath = oldResume })
+
+	dir := t.TempDir()
+	tracks := []model.Track{
+		{ID: -10, Name: "甲", Duration: 180000, LocalPath: filepath.Join(dir, "1.mp3")},
+		{ID: -11, Name: "乙", Duration: 210000, LocalPath: filepath.Join(dir, "2.mp3")},
+	}
+	a := newTestApp()
+	a.loadResume()
+	a.resume.spots[42] = listSpot{Song: tracks[0].ID, At: 15000, When: time.Now().Unix()}
+	a.pl.Cue(tracks[:1])
+	a.enqueueSessionSave()
+	// Immediately supersede with a second snapshot to exercise coalescing.
+	a.pl.Cue(tracks)
+	a.enqueueSessionSave()
+	a.flushSession()
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("async session write did not produce session.json: %v", err)
+	}
+	if _, err := os.Stat(rPath); err != nil {
+		t.Fatalf("async session write did not produce resume.json: %v", err)
+	}
+	b := newTestApp()
+	b.restoreSession()
+	if len(b.pl.Queue()) != 2 || b.pl.Current() == nil || b.pl.Current().ID != tracks[0].ID {
+		t.Fatalf("restored queue mismatch after async write: len=%d cur=%v", len(b.pl.Queue()), b.pl.Current())
+	}
+
+	// Clearing queue and enqueuing async remove + flush removes session.json.
+	a.pl.Clear()
+	a.enqueueSessionSave()
+	a.flushSession()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("session.json still exists after async clear+flush: %v", err)
+	}
+}
+
+func TestAppIconNegativeCacheAndZeroAllocKey(t *testing.T) {
+	// Reset cache state for an isolated check.
+	customIcon.Lock()
+	oldLoaded, oldAt, oldPng, oldBmp := customIcon.loaded, customIcon.at, customIcon.png, customIcon.bmp
+	customIcon.loaded, customIcon.at, customIcon.png, customIcon.bmp = false, time.Time{}, nil, nil
+	customIcon.Unlock()
+	t.Cleanup(func() {
+		customIcon.Lock()
+		customIcon.loaded, customIcon.at, customIcon.png, customIcon.bmp = oldLoaded, oldAt, oldPng, oldBmp
+		customIcon.Unlock()
+	})
+
+	var zero time.Time
+	_, _ = readCustomIcon(zero)
+	customIcon.Lock()
+	loaded := customIcon.loaded
+	cachedAt := customIcon.at
+	customIcon.Unlock()
+	if !loaded || !cachedAt.Equal(zero) {
+		t.Fatalf("expected negative cache to mark loaded=true for missing icon: loaded=%v at=%v", loaded, cachedAt)
+	}
+
+	k1 := appIconKey{look: "solid", dark: true, at: zero}
+	k2 := appIconKey{look: "solid", dark: true, at: zero}
+	k3 := appIconKey{look: "solid", dark: false, at: zero}
+	if k1 != k2 || k1 == k3 {
+		t.Fatal("appIconKey equality failed")
+	}
+}
+
+func TestTaskbarProgressActiveGuard(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.TaskbarProgress = true
+	a.pl.Cue([]model.Track{{ID: 7, Name: "曲目", Duration: 200000}})
+	out := audio.NewPlayer(&silence{})
+	out.SetVolume(0)
+	out.Play()
+	a.pl.Attach(out)
+	defer out.Close()
+
+	// Playing + enabled -> active.
+	a.syncProgress()
+	if !a.progressActive.Load() {
+		t.Fatal("expected progressActive=true while playing with TaskbarProgress enabled")
+	}
+	// Paused -> inactive (no main-thread wake).
+	a.pl.TogglePlay()
+	a.syncProgress()
+	if a.progressActive.Load() {
+		t.Fatal("expected progressActive=false while paused")
+	}
+	// Playing + disabled -> inactive.
+	a.pl.TogglePlay()
+	a.settings.TaskbarProgress = false
+	a.syncProgress()
+	if a.progressActive.Load() {
+		t.Fatal("expected progressActive=false when TaskbarProgress is disabled")
+	}
+}
