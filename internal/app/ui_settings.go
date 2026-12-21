@@ -917,12 +917,6 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.context(), &a.settings
 	k.group("音质与声音", func() {
-		k.row("音效", a.effectsNote(), func() {
-			if k.button("effects", "打开音效", iconWave, false, false).Clicked() {
-				a.openEffects()
-			}
-		})
-
 		k.row("音量均衡", "根据歌曲响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
 		})
@@ -954,22 +948,20 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				k.toggle("build-up", "鼓点加花", &s.BuildUp, false, nil)
 			})
 		}
-		if s.transition() == transitionFade {
-			k.sub("淡入淡出时长", "两首歌最多重叠的时间；歌很短时会缩短，不超过一首的四分之一", true, func() {
-				labels := make([]string, len(crossfadeChoices))
-				chosen := ""
-				for i, n := range crossfadeChoices {
-					labels[i] = fmt.Sprintf("%d 秒", n)
-					if n == a.crossfadeSec() {
-						chosen = labels[i]
-					}
+		k.sub("淡入淡出时长", "两首歌最多重叠的时间；歌很短时会缩短，不超过一首的四分之一", s.transition() == transitionFade, func() {
+			labels := make([]string, len(crossfadeChoices))
+			chosen := ""
+			for i, n := range crossfadeChoices {
+				labels[i] = fmt.Sprintf("%d 秒", n)
+				if n == a.crossfadeSec() {
+					chosen = labels[i]
 				}
-				k.choose("crossfade-sec", "淡入淡出时长", chosen, labels, func(i int) {
-					s.CrossfadeSec = crossfadeChoices[i]
-					a.changed()
-				})
+			}
+			k.choose("crossfade-sec", "淡入淡出时长", chosen, labels, func(i int) {
+				s.CrossfadeSec = crossfadeChoices[i]
+				a.changed()
 			})
-		}
+		})
 		// On, the preset is the row's value; off, what it is, its tooltip.
 		effectsRow, desc := k.row, "均衡器与预设音效，对所有歌曲生效"
 		if s.Effects.On {
@@ -1293,11 +1285,11 @@ func (k *settingsKit) cacheMeter(key, label string, used int64, limitMB int, lit
 	ui.Row(c.Key(key)).Padding(4, 12, 4, 16).Gap(16).MinHeight(52).AlignItems(ui.Center).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			if !first {
-				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
+				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 32, H: 1}, line, 0)
 			}
 		}).
 		Children(func() {
-			ui.Text(c, label).FontSize(14).Width(44).Shrink(0)
+			ui.Text(c, label).FontSize(14).Width(64).SingleLine().Shrink(0)
 			ui.Box(c.Key("meter")).Grow(1).Shrink(1).MinWidth(96).Height(14).Label(label + "缓存 " + words).
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					const n, gap = 48, 2
@@ -1423,8 +1415,9 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 
 func (a *app) settingsAboutPage(k *settingsKit) {
 	s := &a.settings
+	meta := appBuildMeta()
 	k.group("", func() {
-		k.block("软件信息 版本 当前版本 检查更新 源码 原项目 开源 "+mygo.App.Version(), func() { a.aboutCard(k) })
+		k.block("软件信息 版本 当前版本 检查更新 源码 原项目 开源 构建 提交 架构 平台 复制版本信息 "+meta.searchText(), func() { a.aboutCard(k) })
 	})
 	if a.updates {
 		k.group("更新", func() {
@@ -1445,7 +1438,16 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 		})
 	}
 	k.group("版本与兼容范围", func() {
-		k.stateRow("桌面客户端", mygo.App.Version()+" · 候选测试版", func() {})
+		k.stateRow("桌面客户端", meta.desktopLabel(), func() {
+			if k.button("copy-version", "复制版本信息", iconCopy, false, false).Clicked() {
+				if err := copyText(a.aboutCopyText(meta)); err == nil {
+					a.say("about", "已复制版本信息")
+				} else {
+					a.say("about", "无法复制到剪贴板")
+				}
+			}
+		})
+		k.stateRow("构建与平台", meta.buildLabel(), func() {})
 		k.stateRow("私人云服务", "cloudyd 1.1.0 · 兼容客户端 ≥ 1.0.0", func() {})
 		k.stateRow("音源扩展包", "sourcepack v1 / v2 · minClient ≤ 1.0.0", func() {})
 		bridgeVer := "按需本机管理 (http-v1)"

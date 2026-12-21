@@ -577,11 +577,11 @@ func (a *app) materialGroup(k *settingsKit) {
 			for _, scene := range []glassScene{sceneMenu, sceneDialog, sceneAnalysis} {
 				refractive = refractive || s.glassIn(scene) && !s.frosted(scene)
 			}
-			k.block("玻璃预览 玻璃透明度 折射强度", func() {
-				if refractive {
+			if refractive {
+				k.block("玻璃预览 玻璃透明度 折射强度", func() {
 					a.glassPreview(c)
-				}
-			})
+				})
+			}
 			k.sub("玻璃透明度", "浅色和深色模式各自记住", refractive, func() {
 				clear := &s.GlassClear
 				if a.pal.dark {

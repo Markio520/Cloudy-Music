@@ -3,9 +3,13 @@ package app
 import (
 	"bytes"
 	_ "embed"
+	"fmt"
 	"image"
 	"log"
 	"math"
+	"runtime"
+	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +26,121 @@ const (
 	appSource   = "https://github.com/" + releaseRepo
 	appOrigin   = "https://github.com/egoist/mygo-cloudmusic"
 )
+
+// Build metadata overridable via -ldflags "-X github.com/Markio520/Cloudy-Music/internal/app.buildCommit=..."
+var (
+	buildCommit  string
+	buildDate    string
+	buildChannel = "候选测试版"
+)
+
+type buildMeta struct {
+	version  string
+	channel  string
+	commit   string
+	date     string
+	platform string
+	dirty    bool
+}
+
+func appBuildMeta() buildMeta {
+	meta := buildMeta{
+		version:  strings.TrimSpace(mygo.App.Version()),
+		channel:  strings.TrimSpace(buildChannel),
+		commit:   strings.TrimSpace(buildCommit),
+		date:     strings.TrimSpace(buildDate),
+		platform: runtime.GOOS + "/" + runtime.GOARCH,
+	}
+	if meta.version == "" {
+		meta.version = "dev"
+	}
+	if meta.commit == "" || meta.date == "" {
+		if info, ok := debug.ReadBuildInfo(); ok {
+			var vcsRev, vcsTime string
+			var vcsModified bool
+			for _, s := range info.Settings {
+				switch s.Key {
+				case "vcs.revision":
+					vcsRev = strings.TrimSpace(s.Value)
+				case "vcs.time":
+					vcsTime = strings.TrimSpace(s.Value)
+				case "vcs.modified":
+					vcsModified = s.Value == "true"
+				}
+			}
+			if meta.commit == "" && vcsRev != "" {
+				meta.commit = vcsRev
+				meta.dirty = vcsModified
+			}
+			if meta.date == "" && vcsTime != "" {
+				if t, err := time.Parse(time.RFC3339, vcsTime); err == nil {
+					meta.date = t.UTC().Format("2006-01-02")
+				} else {
+					meta.date = vcsTime
+				}
+			}
+		}
+	}
+	if len(meta.commit) > 7 {
+		meta.commit = meta.commit[:7]
+	}
+	return meta
+}
+
+func (m buildMeta) commitTag() string {
+	if m.commit == "" {
+		return ""
+	}
+	if m.dirty {
+		return m.commit + "-dirty"
+	}
+	return m.commit
+}
+
+func (m buildMeta) desktopLabel() string {
+	if m.channel == "" {
+		return m.version
+	}
+	return m.version + " · " + m.channel
+}
+
+func (m buildMeta) buildLabel() string {
+	var parts []string
+	if tag := m.commitTag(); tag != "" {
+		parts = append(parts, tag)
+	}
+	if m.date != "" {
+		parts = append(parts, m.date)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "本地构建")
+	}
+	if m.platform != "" {
+		parts = append(parts, m.platform)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m buildMeta) searchText() string {
+	return strings.Join([]string{m.version, m.channel, m.commitTag(), m.date, m.platform}, " ")
+}
+
+func (a *app) aboutCopyText(meta buildMeta) string {
+	bridgeVer := "按需本机管理 (http-v1)"
+	if a.bridge.version != "" {
+		bridgeVer = "cloudy-sources-bridge " + a.bridge.version + " (http-v1)"
+	}
+	commit := meta.commitTag()
+	if commit == "" {
+		commit = "local"
+	}
+	date := meta.date
+	if date == "" {
+		date = "unknown"
+	}
+	return fmt.Sprintf("Cloudy Music %s\n提交: %s\n构建日期: %s\n平台架构: %s\n私人云服务: cloudyd 1.1.0 (兼容客户端 ≥ 1.0.0)\n音源扩展包: sourcepack v1 / v2 (minClient ≤ 1.0.0)\n本机桥接组件: %s",
+		meta.desktopLabel(), commit, date, meta.platform, bridgeVer)
+}
 
 func embeddedBitmap(b []byte) func() *ui.Bitmap {
 	return sync.OnceValue(func() *ui.Bitmap {

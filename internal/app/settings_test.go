@@ -397,3 +397,69 @@ func TestWelcomeLocalFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsPlaybackNoDuplicateEffectsAndFoldedFadeSearch(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settingsView.open, a.settingsView.tab = true, settingsPlayback
+	tt := ui.NewTester(a.view, 1000, 760)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if tt.HasText("打开音效") {
+		t.Fatal("duplicate 打开音效 row still present")
+	}
+	if !tt.HasText("均衡器与预设") || !tt.HasText("调节…") {
+		t.Fatal("real effects sub-row missing")
+	}
+	// Transition defaults to off; searching 淡入淡出时长 must still find the folded sub-row.
+	a.settingsView.query = "淡入淡出时长"
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("淡入淡出时长") {
+		t.Fatal("search did not reveal folded 淡入淡出时长 setting")
+	}
+}
+
+func TestSettingsGlassPreviewNotEmptyWhenGlassOff(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.setPowerSaver(true)
+	a.settingsView.open, a.settingsView.tab = true, settingsAppearance
+	tt := ui.NewTester(a.view, 1000, 760)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	a.settingsView.query = "玻璃预览"
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("材质") || !tt.HasText("没有找到「玻璃预览」相关的设置") {
+		t.Fatal("searching 玻璃预览 with glass off rendered an empty 材质 card")
+	}
+	// With refractive glass enabled, searching 玻璃预览 finds it.
+	a.setPowerSaver(false)
+	a.settings.LiquidGlass = true
+	a.settings.BarFrost = false
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("材质") {
+		t.Fatal("searching 玻璃预览 with refractive glass on did not find it")
+	}
+}
+
+func TestSettingsCacheMeterSingleLine(t *testing.T) {
+	for _, scale := range []float32{1, 1.25, 1.5} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settingsView.open, a.settingsView.tab = true, settingsStorage
+		a.cacheUsed = 64 << 20
+		tt := ui.NewTester(a.view, 960, 760)
+		tt.SetScale(scale)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt.Frame()
+		b, ok := tt.Find("在线播放")
+		if !ok {
+			t.Fatalf("scale %.2f: 在线播放 label not found", scale)
+		}
+		if b.H > 28 {
+			t.Fatalf("scale %.2f: 在线播放 wrapped onto multiple lines: rect=%+v", scale, b)
+		}
+	}
+}
