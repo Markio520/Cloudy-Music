@@ -44,18 +44,21 @@ func FoldSet(ns []string) []string {
 	return out
 }
 
-// SameFoldSet 判断两组名称在归一化去重后是否完全一致。
-func SameFoldSet(a, b []string) bool {
-	fa, fb := FoldSet(a), FoldSet(b)
-	if len(fa) != len(fb) {
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	for i := range fa {
-		if fa[i] != fb[i] {
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// SameFoldSet 判断两组名称在归一化去重后是否完全一致。
+func SameFoldSet(a, b []string) bool {
+	return equalStrings(FoldSet(a), FoldSet(b))
 }
 
 // VersionKey 返回标题中提取的规范化版本标记键。
@@ -78,7 +81,9 @@ func ScoreCandidate(e Entry, c MatchCandidate) (int, bool) {
 	if VersionKey(e.Title) != VersionKey(c.Title) {
 		return 0, false
 	}
-	if len(e.Artists) > 0 && len(c.Artists) > 0 && !SameFoldSet(e.Artists, c.Artists) {
+	eArtists := FoldSet(e.Artists)
+	cArtists := FoldSet(c.Artists)
+	if len(eArtists) > 0 && len(cArtists) > 0 && !equalStrings(eArtists, cArtists) {
 		return 0, false
 	}
 	if e.DurationMS > 0 && c.DurationMS > 0 {
@@ -91,7 +96,7 @@ func ScoreCandidate(e Entry, c MatchCandidate) (int, bool) {
 		return 1000, true
 	}
 	score := 50
-	if len(e.Artists) > 0 && len(c.Artists) > 0 {
+	if len(eArtists) > 0 && len(cArtists) > 0 {
 		score += 20
 	}
 	if e.Album != "" && c.Album != "" && Fold(e.Album) == Fold(c.Album) {
@@ -216,10 +221,13 @@ func Classify(e Entry, candidates []MatchCandidate, srcOrder map[string]int) (st
 		return StatusPending, accepted
 	}
 	// 唯一一个录音，但歌手的证据要在两边都有（否则只是同名，交用户确认）。
-	strong := len(e.Artists) > 0
+	eArtists := FoldSet(e.Artists)
+	strong := len(eArtists) > 0
 	for _, c := range accepted {
-		if len(c.Artists) == 0 || !SameFoldSet(e.Artists, c.Artists) {
+		cArtists := FoldSet(c.Artists)
+		if len(cArtists) == 0 || !equalStrings(eArtists, cArtists) {
 			strong = false
+			break
 		}
 	}
 	for i := range accepted {

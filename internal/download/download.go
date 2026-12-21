@@ -248,15 +248,25 @@ func fetch(ctx context.Context, tr model.Track, level, dir string, l Layout, pro
 	if l != (Layout{}) {
 		rel = l.RelPath(tr, ext)
 	}
-	dir = filepath.Join(dir, filepath.Dir(rel))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if !isSafeRelPath(rel) {
+		return Item{}, fmt.Errorf("下载目标路径非法")
+	}
+	baseDir := filepath.Clean(dir)
+	targetDir := filepath.Join(baseDir, filepath.Dir(rel))
+	if !withinDir(baseDir, targetDir) {
+		return Item{}, fmt.Errorf("下载目标路径超出下载目录")
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return Item{}, err
 	}
-	path, err := uniquePath(dir, filepath.Base(rel), ext)
+	path, err := uniquePath(targetDir, filepath.Base(rel), ext)
 	if err != nil {
 		return Item{}, err
 	}
-	tmp, err := os.CreateTemp(dir, ".Cloudy-*.part")
+	if !withinDir(baseDir, path) || filepath.Clean(path) == baseDir {
+		return Item{}, fmt.Errorf("下载目标路径超出下载目录")
+	}
+	tmp, err := os.CreateTemp(targetDir, ".Cloudy-*.part")
 	if err != nil {
 		return Item{}, err
 	}
@@ -285,9 +295,9 @@ func fetch(ctx context.Context, tr model.Track, level, dir string, l Layout, pro
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return Item{}, fmt.Errorf("下载请求失败（%d）", resp.StatusCode)
 	}
-	total := resp.ContentLength
-	if total <= 0 {
-		total = st.Size
+	progressTotal := resp.ContentLength
+	if progressTotal <= 0 {
+		progressTotal = st.Size
 	}
 	var done int64
 	last := time.Now()
@@ -300,7 +310,7 @@ func fetch(ctx context.Context, tr model.Track, level, dir string, l Layout, pro
 			}
 			done += int64(n)
 			if progress != nil && time.Since(last) >= 100*time.Millisecond {
-				progress(done, total)
+				progress(done, progressTotal)
 				last = time.Now()
 			}
 		}
@@ -312,9 +322,11 @@ func fetch(ctx context.Context, tr model.Track, level, dir string, l Layout, pro
 		}
 	}
 	if progress != nil {
-		progress(done, total)
+		progress(done, progressTotal)
 	}
-	if total > 0 && done != total {
+	// Only reject truncated bodies against the HTTP Content-Length header;
+	// chunked transfers may legitimately differ from the metadata st.Size hint.
+	if (resp.ContentLength > 0 && done != resp.ContentLength) || done == 0 {
 		return Item{}, fmt.Errorf("下载不完整")
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
@@ -351,7 +363,9 @@ func FileName(tr model.Track, ext string) string {
 	if name == "" || name == " - " {
 		name = "未知歌曲"
 	}
-	return truncate(name, 120) + "." + strings.TrimPrefix(strings.ToLower(ext), ".")
+	name = guardReservedName(truncate(name, 120))
+	ext = strings.TrimPrefix(strings.ToLower(clean(strings.TrimSpace(ext))), ".")
+	return name + "." + ext
 }
 
 // LyricFileName names one half of a split lyric export using the song's title.
@@ -360,7 +374,15 @@ func LyricFileName(tr model.Track, part, ext string) string {
 	if title == "" {
 		title = "未知歌曲"
 	}
-	return truncate(title, 100) + "-" + part + "." + ext
+	title = guardReservedName(truncate(title, 100))
+	part = strings.Trim(clean(strings.TrimSpace(part)), " ._")
+	ext = strings.TrimPrefix(strings.ToLower(clean(strings.TrimSpace(ext))), ".")
+	stem := title
+	if part != "" {
+		stem = title + "-" + part
+	}
+	stem = guardReservedName(stem)
+	return stem + "." + ext
 }
 
 // clean takes out the characters Windows, macOS and Linux refuse in a name,
@@ -434,7 +456,7 @@ func audioHead(head []byte, ext string) bool {
 // the file system or a sandbox refuses it, the bytes are copied instead, so
 // a download still lands.
 func moveFile(from, to string) error {
-	if err := os.Rename(from, to); err == nil {
+	if err := atomicfile.Replace(from, to); err == nil {
 		return nil
 	}
 	in, err := os.Open(from)

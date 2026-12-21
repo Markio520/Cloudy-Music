@@ -46,28 +46,32 @@ func readWAV(r io.ReaderAt, size int64, s *Song) {
 			if n == 0xffffffff && big > 0 {
 				n = big
 			}
-			if n == 0 || body+n > size {
+			if n == 0 || n > size-body {
 				n = size - body
 			}
 			if byteRate > 0 {
 				s.Duration = time.Duration(float64(n) / float64(byteRate) * float64(time.Second))
 			}
 		case "id3 ", "ID3 ":
-			if n > 10 && n < 64<<20 && body+n <= size {
+			if n > 10 && n < 64<<20 && n <= size-body {
 				b := make([]byte, n)
 				if _, err := r.ReadAt(b, body); err == nil {
 					readID3v2(b, s)
 				}
 			}
 		case "LIST":
-			if n > 4 && n < 1<<20 && body+n <= size {
+			if n > 4 && n < 1<<20 && n <= size-body {
 				b := make([]byte, n)
 				if _, err := r.ReadAt(b, body); err == nil && string(b[:4]) == "INFO" {
 					info = b[4:]
 				}
 			}
 		}
-		off = body + n + n&1
+		pad := n & 1
+		if n < 0 || n > size-body-pad {
+			break
+		}
+		off = body + n + pad
 	}
 	readWAVInfo(info, s)
 }
@@ -77,10 +81,12 @@ func readWAV(r io.ReaderAt, size int64, s *Song) {
 // where they are that, else taken for GBK, as Chinese Windows writes them.
 func readWAVInfo(b []byte, s *Song) {
 	for len(b) >= 8 {
-		id, n := string(b[:4]), int(binary.LittleEndian.Uint32(b[4:8]))
-		if n > len(b)-8 {
+		id := string(b[:4])
+		u := binary.LittleEndian.Uint32(b[4:8])
+		if uint64(u) > uint64(len(b)-8) {
 			break
 		}
+		n := int(u)
 		v := riffText(b[8 : 8+n])
 		switch id {
 		case "INAM":
@@ -94,7 +100,11 @@ func readWAVInfo(b []byte, s *Song) {
 				s.Track = number(v)
 			}
 		}
-		b = b[min(len(b), 8+n+n&1):]
+		step := 8 + n
+		if n&1 != 0 && step < len(b) {
+			step++
+		}
+		b = b[step:]
 	}
 }
 

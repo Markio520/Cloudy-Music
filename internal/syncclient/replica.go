@@ -1383,7 +1383,7 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 					targetName = cur.Name
 				}
 			}
-			if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=?", targetName, l.Local); err != nil {
+			if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=? AND id>0", targetName, l.Local); err != nil {
 				return nil, err
 			}
 		}

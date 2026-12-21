@@ -42,7 +42,7 @@ const maxRel = 160
 // says nothing of the song, or leaves a path too long, falls back to the
 // folder itself and DefaultName.
 func (l Layout) RelPath(tr model.Track, ext string) string {
-	ext = strings.TrimPrefix(strings.ToLower(ext), ".")
+	ext = tidy(clean(strings.TrimPrefix(strings.ToLower(ext), ".")))
 	name := strings.TrimSpace(l.Name)
 	if name == "" {
 		name = DefaultName
@@ -57,15 +57,44 @@ func (l Layout) RelPath(tr model.Track, ext string) string {
 			continue
 		}
 		if f := fill(seg, tr, true); f != "" {
-			parts = append(parts, truncate(f, 60))
+			parts = append(parts, guardReservedName(truncate(f, 60)))
 		}
 	}
-	parts = append(parts, truncate(file, 120)+"."+ext)
+	parts = append(parts, guardReservedName(truncate(file, 120))+"."+ext)
 	rel := filepath.Join(parts...)
-	if utf8.RuneCountInString(rel) > maxRel {
+	if !isSafeRelPath(rel) || utf8.RuneCountInString(rel) > maxRel {
 		return FileName(tr, ext)
 	}
 	return rel
+}
+
+// isSafeRelPath reports whether rel is a non-empty relative path that stays
+// strictly inside an arbitrary base directory without path traversal.
+func isSafeRelPath(rel string) bool {
+	if rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		return false
+	}
+	base := filepath.Clean(string(filepath.Separator) + "cloudy-root")
+	joined := filepath.Join(base, rel)
+	r, err := filepath.Rel(base, joined)
+	if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+		return false
+	}
+	return true
+}
+
+// withinDir reports whether target lies inside baseDir (or equals baseDir).
+func withinDir(baseDir, target string) bool {
+	absBase, err1 := filepath.Abs(baseDir)
+	absTarget, err2 := filepath.Abs(target)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // fill is a template filled with tr's details, made a name a file system
@@ -97,11 +126,7 @@ func fill(tmpl string, tr model.Track, folder bool) string {
 		"{track}", num(tr.No), "{disc}", num(tr.Cd),
 	)
 	out := r.Replace(tmpl)
-	if out == tmpl && !strings.Contains(tmpl, "{") {
-		// Words of its own, a folder named so: kept, cleaned.
-		out = clean(out)
-	}
-	return tidy(out)
+	return tidy(clean(out))
 }
 
 // tidy takes off what an empty field leaves at either end, as "- " where
@@ -117,11 +142,25 @@ func tidy(s string) string {
 		}
 		s = t
 	}
-	switch strings.ToUpper(s) {
+	return guardReservedName(s)
+}
+
+// guardReservedName neutralizes Windows reserved device names (CON, PRN, AUX,
+// NUL, COM1-9, LPT1-9), including dotted forms like "CON.1".
+func guardReservedName(s string) string {
+	if s == "" {
+		return s
+	}
+	base, rest, hasDot := strings.Cut(s, ".")
+	trimmed := strings.TrimRight(base, " ")
+	switch strings.ToUpper(trimmed) {
 	case "CON", "PRN", "AUX", "NUL",
 		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
 		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		s += "_"
+		if hasDot {
+			return trimmed + "_." + rest
+		}
+		return trimmed + "_"
 	}
 	return s
 }

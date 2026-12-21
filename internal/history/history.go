@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -86,33 +85,45 @@ func SavePlayed(path string, played []PlayedSong) error {
 	return writeFileAtomic(path, b, 0o600)
 }
 
-// AsyncWriter serializes background history.json writes so an older write
-// never overwrites a newer one.
+// AsyncWriter serializes background history.json writes per path so an older
+// write never overwrites a newer one, even if a newer write fails.
 type AsyncWriter struct {
-	mu   sync.Mutex
-	last int64
-	gen  atomic.Int64
-	wg   sync.WaitGroup
+	mu        sync.Mutex
+	gen       int64
+	latestGen map[string]int64
+	last      map[string]int64
+	wg        sync.WaitGroup
 }
 
 // Save marshals played synchronously and writes it to path on a background
-// goroutine, skipping writes superseded by a later Save call.
+// goroutine, skipping writes superseded by a later Save call for the same path.
 func (w *AsyncWriter) Save(path string, played []PlayedSong) {
 	b, err := json.Marshal(played)
 	if err != nil {
 		return
 	}
-	gen := w.gen.Add(1)
+	w.mu.Lock()
+	w.gen++
+	gen := w.gen
+	if w.latestGen == nil {
+		w.latestGen = map[string]int64{}
+	}
+	w.latestGen[path] = gen
+	w.mu.Unlock()
+
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if gen <= w.last {
+		if gen < w.latestGen[path] || gen <= w.last[path] {
 			return
 		}
 		if writeFileAtomic(path, b, 0o600) == nil {
-			w.last = gen
+			if w.last == nil {
+				w.last = map[string]int64{}
+			}
+			w.last[path] = gen
 		}
 	}()
 }

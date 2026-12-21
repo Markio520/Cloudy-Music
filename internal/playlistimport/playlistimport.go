@@ -128,8 +128,11 @@ func Detect(input string) Format {
 	if s[0] == '{' || s[0] == '[' {
 		return FormatJSON
 	}
-	upper := strings.ToUpper(s)
-	if strings.HasPrefix(upper, "#EXTM3U") || strings.HasPrefix(upper, "#EXTINF") || strings.Contains(upper, "\n#EXTINF") {
+	head := s
+	if len(head) > 4096 {
+		head = head[:4096]
+	}
+	if hasPrefixFold(head, "#EXTM3U") || hasPrefixFold(head, "#EXTINF") || containsLinePrefixFold(head, "#EXTINF") {
 		return FormatM3U8
 	}
 	lines := nonEmptyLines(s)
@@ -152,6 +155,20 @@ func Detect(input string) Format {
 		return FormatTXT
 	}
 	return FormatShare
+}
+
+func containsLinePrefixFold(s, prefix string) bool {
+	for len(s) > 0 {
+		i := strings.IndexByte(s, '\n')
+		if i < 0 {
+			return false
+		}
+		s = s[i+1:]
+		if hasPrefixFold(s, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeNewlines(s string) string {

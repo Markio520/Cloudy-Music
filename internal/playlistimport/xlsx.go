@@ -12,7 +12,53 @@ import (
 )
 
 // xlsxPartLimit 是单个 XML 部件解压后的读取上限，防止压缩炸弹。
-const xlsxPartLimit = 32 << 20
+const (
+	xlsxPartLimit     = 32 << 20
+	xlsxTotalLimit    = 64 << 20
+	xlsxMaxCols       = 1024
+	xlsxMaxZipEntries = 2048
+	xlsxMaxSheets     = 64
+	xlsxMaxRows       = MaxEntries + 1024
+)
+
+var errXLSXTooLarge = errors.New("XLSX 文件解压体积或条目数超过安全上限")
+
+type xlsxBudget struct {
+	remaining int64
+}
+
+func (b *xlsxBudget) readFile(f *zip.File) ([]byte, error) {
+	if b.remaining <= 0 {
+		return nil, errXLSXTooLarge
+	}
+	limit := int64(xlsxPartLimit)
+	if b.remaining < limit {
+		limit = b.remaining
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		b.remaining = 0
+		return nil, errXLSXTooLarge
+	}
+	b.remaining -= int64(len(data))
+	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), nil
+}
+
+func (b *xlsxBudget) readPart(parts map[string]*zip.File, name string) ([]byte, error) {
+	f, ok := parts[strings.ToLower(name)]
+	if !ok {
+		return nil, errors.New("缺少部件 " + name)
+	}
+	return b.readFile(f)
+}
 
 // ParseXLSX 用标准库（archive/zip + encoding/xml）读最小 XLSX：
 // xl/workbook.xml 的 sheet 名与关系、xl/_rels/workbook.xml.rels 的 sheet 路径、
@@ -29,7 +75,10 @@ func ParseXLSX(data []byte) (Preview, error) {
 	if err != nil {
 		return p, errors.New("不是有效的 XLSX 文件（ZIP 读取失败）")
 	}
-	parts := map[string]*zip.File{}
+	if len(zr.File) > xlsxMaxZipEntries {
+		return p, errXLSXTooLarge
+	}
+	parts := make(map[string]*zip.File, len(zr.File))
 	for _, f := range zr.File {
 		parts[strings.ToLower(strings.TrimPrefix(f.Name, "/"))] = f
 	}
@@ -37,29 +86,41 @@ func ParseXLSX(data []byte) (Preview, error) {
 		return p, errors.New("不是有效的 XLSX 文件（缺少 xl/workbook.xml）")
 	}
 
-	sheets, err := xlsxSheets(parts)
+	budget := &xlsxBudget{remaining: xlsxTotalLimit}
+	sheets, err := xlsxSheets(parts, budget)
 	if err != nil {
 		return p, err
 	}
 	if len(sheets) == 0 {
 		return p, errors.New("XLSX 里没有工作表")
 	}
-	shared, err := xlsxSharedStrings(parts)
+	shared, err := xlsxSharedStrings(parts, budget)
 	if err != nil {
 		return p, err
 	}
-	timeXfs := xlsxTimeStyles(parts)
+	timeXfs, err := xlsxTimeStyles(parts, budget)
+	if err != nil {
+		return p, err
+	}
 
 	var used *Preview
 	var skipped []string
+	scannedSheets := 0
 	for _, sh := range sheets {
+		if scannedSheets >= xlsxMaxSheets {
+			break
+		}
+		scannedSheets++
 		f, ok := parts[strings.ToLower(sh.target)]
 		if !ok {
 			skipped = append(skipped, sh.name)
 			continue
 		}
-		rows, err := xlsxSheetRows(f, shared, timeXfs)
+		rows, err := xlsxSheetRows(f, shared, timeXfs, budget)
 		if err != nil {
+			if errors.Is(err, errXLSXTooLarge) {
+				return p, err
+			}
 			skipped = append(skipped, sh.name)
 			continue
 		}
@@ -110,8 +171,8 @@ type xlsxSheetRef struct {
 }
 
 // xlsxSheets 从 workbook.xml + 关系表得到 sheet 顺序、名字与路径。
-func xlsxSheets(parts map[string]*zip.File) ([]xlsxSheetRef, error) {
-	wb, err := xlsxRead(parts, "xl/workbook.xml")
+func xlsxSheets(parts map[string]*zip.File, budget *xlsxBudget) ([]xlsxSheetRef, error) {
+	wb, err := budget.readPart(parts, "xl/workbook.xml")
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +208,10 @@ func xlsxSheets(parts map[string]*zip.File) ([]xlsxSheetRef, error) {
 		out = xlsxFallbackSheets(parts)
 		return out, nil
 	}
-	rels := xlsxRels(parts)
+	rels, err := xlsxRels(parts, budget)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		if t, ok := rels[out[i].rid]; ok {
 			out[i].target = t
@@ -178,17 +242,24 @@ func xlsxFallbackSheets(parts map[string]*zip.File) []xlsxSheetRef {
 }
 
 // xlsxRels 读 workbook 的关系表：rId → 相对 xl/ 的路径。
-func xlsxRels(parts map[string]*zip.File) map[string]string {
+func xlsxRels(parts map[string]*zip.File, budget *xlsxBudget) (map[string]string, error) {
 	out := map[string]string{}
-	raw, err := xlsxRead(parts, "xl/_rels/workbook.xml.rels")
+	f, ok := parts["xl/_rels/workbook.xml.rels"]
+	if !ok {
+		return out, nil
+	}
+	raw, err := budget.readFile(f)
 	if err != nil {
-		return out
+		if errors.Is(err, errXLSXTooLarge) {
+			return nil, err
+		}
+		return out, nil
 	}
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return out
+			return out, nil
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok || se.Name.Local != "Relationship" {
@@ -224,30 +295,16 @@ func xlsxResolveTarget(target string) string {
 	}
 }
 
-// xlsxRead 读一个部件（解压上限 xlsxPartLimit）。
-func xlsxRead(parts map[string]*zip.File, name string) ([]byte, error) {
-	f, ok := parts[strings.ToLower(name)]
-	if !ok {
-		return nil, errors.New("缺少部件 " + name)
-	}
-	rc, err := f.Open()
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-	b, err := io.ReadAll(io.LimitReader(rc, xlsxPartLimit))
-	if err != nil {
-		return nil, err
-	}
-	return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), nil
-}
-
 // xlsxSharedStrings 读共享字符串表（含富文本的多个 <r><t>）。
-func xlsxSharedStrings(parts map[string]*zip.File) ([]string, error) {
-	raw, err := xlsxRead(parts, "xl/sharedStrings.xml")
-	if err != nil {
+func xlsxSharedStrings(parts map[string]*zip.File, budget *xlsxBudget) ([]string, error) {
+	f, ok := parts["xl/sharedstrings.xml"]
+	if !ok {
 		// 没有共享串表是合法的（全 inlineStr 的工作簿）。
 		return nil, nil
+	}
+	raw, err := budget.readFile(f)
+	if err != nil {
+		return nil, err
 	}
 	var sst struct {
 		SI []struct {
@@ -273,11 +330,18 @@ func xlsxSharedStrings(parts map[string]*zip.File) ([]string, error) {
 }
 
 // xlsxTimeStyles 返回“是时间/时长格式”的 cellXfs 下标集合。
-func xlsxTimeStyles(parts map[string]*zip.File) map[int]bool {
+func xlsxTimeStyles(parts map[string]*zip.File, budget *xlsxBudget) (map[int]bool, error) {
 	out := map[int]bool{}
-	raw, err := xlsxRead(parts, "xl/styles.xml")
+	f, ok := parts["xl/styles.xml"]
+	if !ok {
+		return out, nil
+	}
+	raw, err := budget.readFile(f)
 	if err != nil {
-		return out
+		if errors.Is(err, errXLSXTooLarge) {
+			return nil, err
+		}
+		return out, nil
 	}
 	var st struct {
 		NumFmts struct {
@@ -293,7 +357,7 @@ func xlsxTimeStyles(parts map[string]*zip.File) map[int]bool {
 		} `xml:"cellXfs"`
 	}
 	if err := xml.Unmarshal(raw, &st); err != nil {
-		return out
+		return out, nil
 	}
 	custom := map[string]string{}
 	for _, nf := range st.NumFmts.NumFmt {
@@ -308,7 +372,7 @@ func xlsxTimeStyles(parts map[string]*zip.File) map[int]bool {
 			out[i] = true
 		}
 	}
-	return out
+	return out, nil
 }
 
 // xlsxBuiltinFmt 给内置 numFmtId 一个等价格式串（只列与时间有关的）。
@@ -327,18 +391,55 @@ func xlsxBuiltinFmt(id string) string {
 }
 
 // xlsxIsTimeFmt 判断一个数字格式是不是时间/时长（而不是纯日期或纯数字）。
+// 真正剥离双引号字面量、反斜杠/下划线/星号转义字符以及颜色/地区/条件 [...] 段，
+// 仅保留累计时长标记（[h]/[hh]/[m]/[mm]/[s]/[ss]）与有效时间格式字符。
 func xlsxIsTimeFmt(code string) bool {
 	if code == "" {
 		return false
 	}
-	c := strings.ToLower(code)
-	// 去掉引号里的字面量与颜色/条件段，避免把 "h" 字样误判。
-	c = strings.ReplaceAll(c, "\\", "")
-	if strings.Contains(c, "[h]") || strings.Contains(c, "[m]") || strings.Contains(c, "[s]") {
-		return true
+	var b strings.Builder
+	b.Grow(len(code))
+	inQuote := false
+	for i := 0; i < len(code); i++ {
+		ch := code[i]
+		if inQuote {
+			if ch == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inQuote = true
+		case '\\', '_', '*':
+			// 跳过紧随其后的单个字面字符
+			i++
+		case '[':
+			end := strings.IndexByte(code[i+1:], ']')
+			if end < 0 {
+				// 未闭合的括号，丢弃剩余部分
+				i = len(code)
+				break
+			}
+			inner := strings.ToLower(strings.TrimSpace(code[i+1 : i+1+end]))
+			if xlsxIsElapsedUnit(inner) {
+				return true
+			}
+			i += 1 + end
+		default:
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			b.WriteByte(ch)
+		}
 	}
-	if strings.Contains(c, "h") || strings.Contains(c, ":mm") || strings.Contains(c, "mm:ss") {
-		// 日期里也可能有 h（m/d/yy h:mm），那也算时间分量。
+	c := b.String()
+	return strings.Contains(c, "h") || strings.Contains(c, ":m") || strings.Contains(c, "m:s") || strings.Contains(c, ":s")
+}
+
+func xlsxIsElapsedUnit(s string) bool {
+	switch s {
+	case "h", "hh", "m", "mm", "s", "ss":
 		return true
 	}
 	return false
@@ -346,17 +447,11 @@ func xlsxIsTimeFmt(code string) bool {
 
 // xlsxSheetRows 把一张工作表读成二维字符串表。空单元格补空串，
 // 合并单元格造成的缺格按列号留空。
-func xlsxSheetRows(f *zip.File, shared []string, timeXfs map[int]bool) ([][]string, error) {
-	rc, err := f.Open()
+func xlsxSheetRows(f *zip.File, shared []string, timeXfs map[int]bool, budget *xlsxBudget) ([][]string, error) {
+	raw, err := budget.readFile(f)
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
-	raw, err := io.ReadAll(io.LimitReader(rc, xlsxPartLimit))
-	if err != nil {
-		return nil, err
-	}
-	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 	var sheet struct {
 		SheetData struct {
 			Row []struct {
@@ -379,15 +474,24 @@ func xlsxSheetRows(f *zip.File, shared []string, timeXfs map[int]bool) ([][]stri
 	if err := xml.Unmarshal(raw, &sheet); err != nil {
 		return nil, err
 	}
-	rows := make([][]string, 0, len(sheet.SheetData.Row))
-	for _, row := range sheet.SheetData.Row {
+	rowLimit := len(sheet.SheetData.Row)
+	if rowLimit > xlsxMaxRows {
+		rowLimit = xlsxMaxRows
+	}
+	rows := make([][]string, 0, rowLimit)
+	for _, row := range sheet.SheetData.Row[:rowLimit] {
 		var cells []string
 		for i, c := range row.C {
 			col := i
 			if c.R != "" {
-				if n, ok := xlsxColIndex(c.R); ok {
-					col = n
+				n, ok := xlsxColIndex(c.R)
+				if !ok {
+					continue
 				}
+				col = n
+			}
+			if col < 0 || col >= xlsxMaxCols {
+				continue
 			}
 			for len(cells) <= col {
 				cells = append(cells, "")
@@ -438,9 +542,10 @@ func xlsxCellText(typ, style, v, inlineT string, inlineR []struct {
 		return ""
 	}
 	if idx, err := strconv.Atoi(style); err == nil && timeXfs[idx] {
-		if days, err := strconv.ParseFloat(num, 64); err == nil && days >= 0 {
-			return xlsxClock(int64(days * 86400 * 1000))
+		if days, err := strconv.ParseFloat(num, 64); err == nil && isFiniteNonNeg(days) && days <= 1e7 {
+			return xlsxClock(int64(days*86400*1000 + 0.5))
 		}
+		return ""
 	}
 	return xlsxClean(num)
 }
@@ -484,7 +589,7 @@ func xlsxClean(s string) string {
 	return strings.TrimSpace(strings.TrimPrefix(s, "\ufeff"))
 }
 
-// xlsxColIndex 把 "B7" 这样的单元格引用转成 0 起的列号。
+// xlsxColIndex 把 "B7" 这样的单元格引用转成 0 起的列号，限制合理列上限并拦截乘法溢出。
 func xlsxColIndex(ref string) (int, bool) {
 	n, seen := 0, false
 	for _, r := range ref {
@@ -494,10 +599,14 @@ func xlsxColIndex(ref string) (int, bool) {
 		if r < 'A' || r > 'Z' {
 			break
 		}
-		n = n*26 + int(r-'A'+1)
+		d := int(r - 'A' + 1)
+		if n > (xlsxMaxCols-d)/26 {
+			return 0, false
+		}
+		n = n*26 + d
 		seen = true
 	}
-	if !seen {
+	if !seen || n <= 0 || n > xlsxMaxCols {
 		return 0, false
 	}
 	return n - 1, true

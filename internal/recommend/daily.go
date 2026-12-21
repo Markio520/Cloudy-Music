@@ -51,23 +51,29 @@ func DailySeed(t time.Time) int {
 // LosslessPath reports whether path has a lossless local audio extension.
 func LosslessPath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".flac", ".wav":
+	case ".flac", ".wav", ".aif", ".aiff", ".aifc", ".dsf", ".dff":
 		return true
 	}
 	return false
 }
 
-// NormText normalizes titles, artists, and album names for matching and dedup.
+// NormText normalizes titles, artists, and album names for matching and dedup:
+// folds full-width forms to half-width first, then strips whitespace and
+// separators ('·', '-', '_'), and lowercases.
 func NormText(s string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if unicode.IsSpace(r) || r == '·' || r == '-' || r == '_' {
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\u3000' {
 			continue
 		}
 		if r >= '！' && r <= '～' {
 			r -= 0xfee0
 		}
-		b.WriteRune(r)
+		if unicode.IsSpace(r) || r == '·' || r == '-' || r == '_' {
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
 	}
 	return b.String()
 }
@@ -146,17 +152,20 @@ func TrackArtistsNorm(t *model.Track) []string {
 // IsPlayableCandidate reports whether s is eligible for recommendation given
 // the enabled remote sources and lossless preference.
 func IsPlayableCandidate(s *model.Track, enabled map[string]bool, strictLossless bool) bool {
+	if s == nil {
+		return false
+	}
 	if s.LocalPath != "" {
 		if strictLossless {
 			return LosslessPath(s.LocalPath)
 		}
 		return local.Playable(filepath.Ext(s.LocalPath))
 	}
-	if enabled == nil {
-		return true
-	}
 	if s.SourceID == "device-file" || s.SourceID == "legacy-id" {
 		return false
+	}
+	if enabled == nil {
+		return true
 	}
 	if s.PinnedSource != "" && !enabled[s.PinnedSource] {
 		return false
@@ -172,18 +181,22 @@ func IsPlayableCandidate(s *model.Track, enabled map[string]bool, strictLossless
 	return false
 }
 
-// TrackRecKey builds a recording-level deduplication key combining normalized
-// title core, primary artist, and version tag.
-func TrackRecKey(s *model.Track) string {
+func trackRecKeyWithPrimary(s *model.Track, primaryNorm string) string {
 	title := TrackTitleCore(s)
 	if title == "" {
 		return "id:" + s.IdentityKey()
 	}
+	return title + "\x00" + primaryNorm + "\x00" + TrackVersionTag(s)
+}
+
+// TrackRecKey builds a recording-level deduplication key combining normalized
+// title core, primary artist, and version tag.
+func TrackRecKey(s *model.Track) string {
 	primary := ""
 	if len(s.Artists) > 0 {
 		primary = NormText(s.Artists[0].Name)
 	}
-	return title + "\x00" + primary + "\x00" + TrackVersionTag(s)
+	return trackRecKeyWithPrimary(s, primary)
 }
 
 // RankDailyTracks returns only the ranked tracks from RankDaily.
@@ -264,15 +277,16 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 	recentSeenRec := make(map[string]bool)
 	for i := range in.Recent {
 		s := &in.Recent[i]
-		if i < 15 {
-			markIdentity(recentKeys, s)
-			recentKeys[TrackRecKey(s)] = true
-		}
+		idKeys := s.IdentityKeys()
 		rk := TrackRecKey(s)
-		if recentSeenRec[rk] || identitySeen(recentSeenRec, s) {
+		if i < 15 {
+			markKeys(recentKeys, idKeys)
+			recentKeys[rk] = true
+		}
+		if recentSeenRec[rk] || hasAnyKey(recentSeenRec, idKeys) {
 			continue
 		}
-		markIdentity(recentSeenRec, s)
+		markKeys(recentSeenRec, idKeys)
 		recentSeenRec[rk] = true
 		for _, norm := range TrackArtistsNorm(s) {
 			recentArtistWeight[norm] = min(recentArtistWeight[norm]+1, 4)
@@ -299,6 +313,7 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 	seenIDs := make(map[string]bool)
 	seenRec := make(map[string]bool)
 	var picks []pick
+	var normArtists []string
 	totalRaw := 0
 
 	allGroups := make([][]model.Track, 0, len(in.Groups)+2)
@@ -313,33 +328,35 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 			if !IsPlayableCandidate(&s, in.EnabledSources, in.StrictLossless) {
 				continue
 			}
-			if identitySeen(seenIDs, &s) {
+			idKeys := s.IdentityKeys()
+			if hasAnyKey(seenIDs, idKeys) {
 				continue
 			}
-			rk := TrackRecKey(&s)
+			normArtists = normArtists[:0]
+			for _, ar := range s.Artists {
+				normArtists = append(normArtists, NormText(ar.Name))
+			}
+			primary := ""
+			if len(normArtists) > 0 {
+				primary = normArtists[0]
+			}
+			rk := trackRecKeyWithPrimary(&s, primary)
 			if seenRec[rk] {
 				continue
 			}
 			// Check explicit track dislike or session exclusion.
-			excluded := false
-			for _, k := range s.IdentityKeys() {
-				if dislikedTrackSet[k] || in.ExcludeKeys[k] {
-					excluded = true
-					break
-				}
-			}
-			if excluded || dislikedTrackSet[rk] || in.ExcludeKeys[rk] {
+			if hasAnyKey(dislikedTrackSet, idKeys) || hasAnyKey(in.ExcludeKeys, idKeys) || dislikedTrackSet[rk] || in.ExcludeKeys[rk] {
 				continue
 			}
-			markIdentity(seenIDs, &s)
+			markKeys(seenIDs, idKeys)
 			seenRec[rk] = true
 
-			isLiked := hasIdentity(likedKeys, &s) || likedKeys[rk]
-			isRecent := hasIdentity(recentKeys, &s) || recentKeys[rk]
+			isLiked := hasAnyKey(likedKeys, idKeys) || likedKeys[rk]
+			isRecent := hasAnyKey(recentKeys, idKeys) || recentKeys[rk]
 
 			score := 0
-			for _, ar := range s.Artists {
-				if dislikedArtistSet[NormText(ar.Name)] {
+			for _, norm := range normArtists {
+				if dislikedArtistSet[norm] {
 					score -= 30
 				}
 			}
@@ -353,8 +370,8 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 				bestArtScore := 0
 				bestArtLabel := ""
 				bestCo := false
-				for idx, ar := range s.Artists {
-					norm := NormText(ar.Name)
+				recentAux := 0
+				for idx, norm := range normArtists {
 					if w := likedArtistWeight[norm]; w > 0 {
 						sc := w
 						if idx > 0 {
@@ -366,6 +383,9 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 							bestCo = idx > 0
 						}
 					}
+					if norm != "" && norm != unknownArtist {
+						recentAux = max(recentAux, recentArtistWeight[norm])
+					}
 				}
 				albScore := 0
 				albRef := ""
@@ -375,14 +395,9 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 						albRef = likedAlbumTitle[alb]
 					}
 				}
-				recentAux := 0
-				for _, norm := range TrackArtistsNorm(&s) {
-					recentAux = max(recentAux, recentArtistWeight[norm])
-				}
 				durBonus := 0
-				if len(s.Artists) > 0 && s.Duration > 0 {
-					norm0 := NormText(s.Artists[0].Name)
-					for _, ld := range likedDurations[norm0] {
+				if primary != "" && s.Duration > 0 {
+					for _, ld := range likedDurations[primary] {
 						diff := ld - s.Duration
 						if diff < 0 {
 							diff = -diff
@@ -433,10 +448,6 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 			// without overriding strong likes or negative-feedback penalties.
 			score += int(hash % 7)
 			s.Reason = reason
-			primary := ""
-			if len(s.Artists) > 0 {
-				primary = NormText(s.Artists[0].Name)
-			}
 			picks = append(picks, pick{t: s, primary: primary, score: score, tie: hash, already: isLiked})
 		}
 	}
@@ -516,31 +527,35 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 	return out, metrics
 }
 
-func identitySeen(seen map[string]bool, t *model.Track) bool {
-	for _, k := range t.IdentityKeys() {
+func hasAnyKey(seen map[string]bool, keys []string) bool {
+	if len(seen) == 0 {
+		return false
+	}
+	for _, k := range keys {
 		if seen[k] {
 			return true
 		}
-	}
-	for _, k := range t.IdentityKeys() {
-		seen[k] = true
 	}
 	return false
 }
 
-func hasIdentity(seen map[string]bool, t *model.Track) bool {
-	for _, k := range t.IdentityKeys() {
-		if seen[k] {
-			return true
-		}
+func markKeys(seen map[string]bool, keys []string) {
+	for _, k := range keys {
+		seen[k] = true
 	}
+}
+
+func identitySeen(seen map[string]bool, t *model.Track) bool {
+	keys := t.IdentityKeys()
+	if hasAnyKey(seen, keys) {
+		return true
+	}
+	markKeys(seen, keys)
 	return false
 }
 
 func markIdentity(seen map[string]bool, t *model.Track) {
-	for _, k := range t.IdentityKeys() {
-		seen[k] = true
-	}
+	markKeys(seen, t.IdentityKeys())
 }
 
 func cmpBool(a, b bool) int {

@@ -80,19 +80,35 @@ func IsPhone(dev string) bool {
 	return false
 }
 
-// PlayKey identifies a song in a report by its numeric ID or local file path.
+// PlayKey identifies a song in a report: preferring its stable source key,
+// then falling back to legacy numeric ID or local file path.
 func PlayKey(t *model.Track) string {
+	if t == nil {
+		return ""
+	}
+	if k, ok := t.Key(); ok {
+		return k.String()
+	}
 	if t.ID > 0 {
 		return "id:" + strconv.FormatInt(t.ID, 10)
 	}
-	return "file:" + t.LocalPath
+	if t.LocalPath != "" {
+		return "file:" + t.LocalPath
+	}
+	return ""
 }
 
 // WeekPlays returns the subslice of sorted plays all within [start, end).
 func WeekPlays(all []ListenEntry, start, end time.Time) []ListenEntry {
 	from, to := start.UnixMilli(), end.UnixMilli()
+	if to <= from || len(all) == 0 {
+		return nil
+	}
 	i, _ := slices.BinarySearchFunc(all, from, func(e ListenEntry, t int64) int { return cmpInt64(e.At, t) })
 	j, _ := slices.BinarySearchFunc(all, to, func(e ListenEntry, t int64) int { return cmpInt64(e.At, t) })
+	if j <= i {
+		return nil
+	}
 	return all[i:j]
 }
 
@@ -112,7 +128,7 @@ func BuildReport(all []ListenEntry, start time.Time, since int64) *WeekReport {
 	r := &WeekReport{Start: start}
 	r.Plays = WeekPlays(all, start, r.End())
 	r.Partial = since > start.UnixMilli()
-	r.FreshKnown = since <= start.AddDate(0, 0, -28).UnixMilli()
+	r.FreshKnown = since > 0 && since <= start.AddDate(0, 0, -28).UnixMilli()
 	songs := map[string]*SongStat{}
 	var order []string
 	type dayKey struct {
@@ -212,19 +228,42 @@ func BuildReport(all []ListenEntry, start time.Time, since int64) *WeekReport {
 	}
 	slices.SortFunc(r.Artists, byPlays)
 	slices.SortFunc(r.Albums, byPlays)
+	byLabel := make(map[string]int, len(sources))
 	for src, n := range sources {
 		label := ListenSources[src]
 		if label == "" {
 			label = ListenSources["other"]
 		}
+		byLabel[label] += n
+	}
+	for label, n := range byLabel {
 		r.Sources = append(r.Sources, NameStat{Name: label, Plays: n})
 	}
 	slices.SortFunc(r.Sources, byPlays)
+	var loopKey string
 	for k, n := range perDay {
-		if n >= 2 && (n > r.Loop.Plays || n == r.Loop.Plays && start.AddDate(0, 0, k.day).After(r.LoopDay)) {
-			r.Loop = *songs[k.song]
+		if n < 2 {
+			continue
+		}
+		dayTime := start.AddDate(0, 0, k.day)
+		cand := songs[k.song]
+		better := n > r.Loop.Plays
+		if !better && n == r.Loop.Plays {
+			if dayTime.After(r.LoopDay) {
+				better = true
+			} else if dayTime.Equal(r.LoopDay) {
+				if cand.Secs != r.Loop.Secs {
+					better = cand.Secs > r.Loop.Secs
+				} else {
+					better = loopKey == "" || k.song < loopKey
+				}
+			}
+		}
+		if better {
+			r.Loop = *cand
 			r.Loop.Plays = n
-			r.LoopDay = start.AddDate(0, 0, k.day)
+			r.LoopDay = dayTime
+			loopKey = k.song
 		}
 	}
 	if r.FreshKnown {
@@ -251,8 +290,16 @@ func ListenWeeks(all []ListenEntry, now time.Time) []time.Time {
 	if len(all) == 0 {
 		return []time.Time{last}
 	}
+	first := WeekStartOf(all[0].Time())
+	if first.After(last) {
+		return []time.Time{last}
+	}
+	const maxWeeks = 5200 // ~100 years upper guard against corrupt timestamps
+	if earliest := last.AddDate(0, 0, -7*(maxWeeks-1)); first.Before(earliest) {
+		first = earliest
+	}
 	var out []time.Time
-	for w := WeekStartOf(all[0].Time()); !w.After(last); w = w.AddDate(0, 0, 7) {
+	for w := first; !w.After(last); w = w.AddDate(0, 0, 7) {
 		out = append(out, w)
 	}
 	return out
@@ -336,6 +383,9 @@ func WeekdayOf(t time.Time) int {
 
 // TopArtists joins up to n top artist names from r with "、".
 func TopArtists(r *WeekReport, n int) string {
+	if r == nil || n <= 0 {
+		return ""
+	}
 	var names []string
 	for i := range r.Artists[:min(n, len(r.Artists))] {
 		names = append(names, r.Artists[i].Name)
@@ -357,6 +407,9 @@ func PercentChange(secs, before int) string {
 
 // DevicesLine describes how a week's plays split between phones and computers.
 func DevicesLine(r *WeekReport) string {
+	if r == nil {
+		return ""
+	}
 	n := r.Phone + r.Computer
 	switch {
 	case n == 0:
@@ -390,13 +443,16 @@ func GroupDigits(n int) string {
 	return b.String()
 }
 
-// WeekdayShort returns the single-character Chinese weekday name for t.
+// WeekdayShort returns the single-character Chinese weekday name for t in Beijing time.
 func WeekdayShort(t time.Time) string {
-	return weekdays[t.Weekday()]
+	return weekdays[t.In(Beijing).Weekday()]
 }
 
 // SameSpanChange compares the elapsed part of r with the same elapsed span in last.
 func SameSpanChange(r, last *WeekReport, now time.Time) string {
+	if r == nil || last == nil {
+		return ""
+	}
 	if d := PercentChange(r.SecsUntil(now), last.SecsUntil(now.AddDate(0, 0, -7))); d != "" {
 		return "比上周同期 " + d
 	}

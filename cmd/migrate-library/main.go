@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -51,8 +53,14 @@ func localFile(path string) bool {
 }
 
 func validText(s string) bool {
-	s = strings.ToLower(s)
-	return !strings.Contains(s, "://") && !strings.Contains(s, `\\`) && !strings.Contains(s, "token=") && !strings.Contains(s, "bearer ") && !strings.ContainsRune(s, 0)
+	if !utf8.ValidString(s) {
+		return false
+	}
+	if strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) >= 0 {
+		return false
+	}
+	lower := strings.ToLower(s)
+	return !strings.Contains(lower, "://") && !strings.Contains(lower, `\\`) && !strings.Contains(lower, "token=") && !strings.Contains(lower, "bearer ")
 }
 
 const schema = `
@@ -66,7 +74,8 @@ type report struct{ lists, likes, recent, songs, skipped int }
 
 func rebuild(src, dst *sql.DB) (report, error) {
 	var r report
-	if _, err := dst.Exec(schema); err != nil {
+	// Enable foreign_keys outside the transaction (SQLite ignores PRAGMA foreign_keys inside a tx).
+	if _, err := dst.Exec("PRAGMA foreign_keys=ON;"); err != nil {
 		return r, err
 	}
 	for _, table := range []string{"playlists", "entries"} {
@@ -74,6 +83,14 @@ func rebuild(src, dst *sql.DB) (report, error) {
 		if err := src.QueryRow("SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type='table' AND name=?", table).Scan(&n); err != nil || n != 1 {
 			return r, errors.New("不支持的曲库结构")
 		}
+	}
+	tx, err := dst.Begin()
+	if err != nil {
+		return r, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schema); err != nil {
+		return r, err
 	}
 	lists, err := src.Query("SELECT id,name FROM playlists ORDER BY id")
 	if err != nil {
@@ -100,7 +117,7 @@ func rebuild(src, dst *sql.DB) (report, error) {
 			}
 			r.lists++
 		}
-		if _, err := dst.Exec("INSERT INTO playlists VALUES(?,?)", id, name); err != nil {
+		if _, err := tx.Exec("INSERT INTO playlists VALUES(?,?)", id, name); err != nil {
 			return r, err
 		}
 	}
@@ -141,7 +158,7 @@ func rebuild(src, dst *sql.DB) (report, error) {
 		if err != nil {
 			return r, err
 		}
-		if _, err := dst.Exec("INSERT INTO entries VALUES(?,?,?,?)", seq, pl, key, clean); err != nil {
+		if _, err := tx.Exec("INSERT INTO entries VALUES(?,?,?,?)", seq, pl, key, clean); err != nil {
 			return r, err
 		}
 		switch pl {
@@ -153,7 +170,13 @@ func rebuild(src, dst *sql.DB) (report, error) {
 			r.songs++
 		}
 	}
-	return r, rows.Err()
+	if err := rows.Err(); err != nil {
+		return r, err
+	}
+	if err := tx.Commit(); err != nil {
+		return r, err
+	}
+	return r, nil
 }
 
 func absent(path string) error {

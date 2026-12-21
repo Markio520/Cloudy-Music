@@ -176,6 +176,7 @@ func ParseTXT(input string) (Preview, error) {
 	if len(p.Entries) == 0 {
 		return p, errNoEntries
 	}
+	capEntries(&p)
 	annotate(&p)
 	return p, nil
 }

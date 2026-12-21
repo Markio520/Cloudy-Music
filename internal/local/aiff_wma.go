@@ -100,47 +100,61 @@ func readWMA(r io.ReaderAt, size int64, s *Song) {
 	if _, err := r.ReadAt(h[:], 0); err != nil || !bytes.Equal(h[:16], asfHeader) {
 		return
 	}
-	end := min(int64(le.Uint64(h[16:24])), size, asfHeaderLimit)
+	hdrSize := le.Uint64(h[16:24])
+	if hdrSize > uint64(size) {
+		hdrSize = uint64(size)
+	}
+	if hdrSize > uint64(asfHeaderLimit) {
+		hdrSize = uint64(asfHeaderLimit)
+	}
+	end := int64(hdrSize)
 	for off := int64(30); off+24 <= end; {
 		var c [24]byte
 		if _, err := r.ReadAt(c[:], off); err != nil {
 			break
 		}
-		n := int64(le.Uint64(c[16:24]))
-		if n < 24 || off+n > end {
+		un := le.Uint64(c[16:24])
+		if un < 24 || un > uint64(end-off) {
 			break
 		}
-		body := make([]byte, n-24)
-		if _, err := r.ReadAt(body, off+24); err != nil {
-			break
-		}
-		switch {
-		case bytes.Equal(c[:16], asfFile) && len(body) >= 64:
-			// The play duration in 100 ns, and the preroll, in ms, it
-			// counts.
-			play := int64(le.Uint64(body[40:48]))
-			preroll := int64(le.Uint64(body[56:64]))
-			if d := time.Duration(play)*100 - time.Duration(preroll)*time.Millisecond; d > 0 {
-				s.Duration = d
+		n := int64(un)
+		guid := c[:16]
+		isFile := bytes.Equal(guid, asfFile)
+		isContent := !isFile && bytes.Equal(guid, asfContent)
+		isExt := !isFile && !isContent && bytes.Equal(guid, asfExtContent)
+		if isFile || isContent || isExt {
+			body := make([]byte, n-24)
+			if _, err := r.ReadAt(body, off+24); err != nil {
+				break
 			}
-		case bytes.Equal(c[:16], asfContent) && len(body) >= 10:
-			lens := [5]int{}
-			for i := range lens {
-				lens[i] = int(le.Uint16(body[2*i:]))
-			}
-			at := 10
-			text := func(n int) string {
-				if at+n > len(body) {
-					return ""
+			switch {
+			case isFile && len(body) >= 64:
+				// The play duration in 100 ns, and the preroll, in ms, it
+				// counts.
+				play := int64(le.Uint64(body[40:48]))
+				preroll := int64(le.Uint64(body[56:64]))
+				if d := time.Duration(play)*100 - time.Duration(preroll)*time.Millisecond; d > 0 {
+					s.Duration = d
 				}
-				v := utf16le(body[at : at+n])
-				at += n
-				return v
+			case isContent && len(body) >= 10:
+				lens := [5]int{}
+				for i := range lens {
+					lens[i] = int(le.Uint16(body[2*i:]))
+				}
+				at := 10
+				text := func(n int) string {
+					if at+n > len(body) {
+						return ""
+					}
+					v := utf16le(body[at : at+n])
+					at += n
+					return v
+				}
+				s.Title = first(s.Title, text(lens[0]))
+				s.Artist = first(s.Artist, text(lens[1]))
+			case isExt && len(body) >= 2:
+				readASFExtended(body, s)
 			}
-			s.Title = first(s.Title, text(lens[0]))
-			s.Artist = first(s.Artist, text(lens[1]))
-		case bytes.Equal(c[:16], asfExtContent) && len(body) >= 2:
-			readASFExtended(body, s)
 		}
 		off += n
 	}

@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// JSON 里歌单名的候选字段（已按 normHeader 归一：小写、去掉空格/下划线/括号）。
+// JSON 里歌单名的候选字段（已按 normHeader 预归一：小写、去掉空格/下划线/括号）。
 var jsonNameKeys = []string{
-	"name", "title", "playlistname", "playlist_name", "listname", "list_name",
+	"name", "title", "playlistname", "listname",
 	"歌单名", "歌单名称", "名称", "标题",
 }
 
@@ -111,7 +111,7 @@ func jsonFindTracks(v any, depth int) (string, []any) {
 			}
 		}
 		for _, k := range jsonTrackKeys {
-			child, ok := norm[normHeader(k)]
+			child, ok := norm[k]
 			if !ok {
 				continue
 			}
@@ -181,7 +181,7 @@ func entryFromJSONItem(item any) (Entry, bool) {
 		if sub, ok := norm["track"].(map[string]any); ok {
 			hasTitle := false
 			for _, k := range jsonTitleKeys {
-				if jsonScalar(norm[normHeader(k)]) != "" {
+				if jsonScalar(norm[k]) != "" {
 					hasTitle = true
 					break
 				}
@@ -192,13 +192,13 @@ func entryFromJSONItem(item any) (Entry, bool) {
 		}
 		e := Entry{}
 		for _, k := range jsonTitleKeys {
-			if s := jsonScalar(norm[normHeader(k)]); s != "" {
+			if s := jsonScalar(norm[k]); s != "" {
 				e.Title = collapseSpaces(s)
 				break
 			}
 		}
 		for _, k := range jsonArtistKeys {
-			if v, ok := norm[normHeader(k)]; ok {
+			if v, ok := norm[k]; ok {
 				if artists := jsonArtists(v); len(artists) > 0 {
 					e.Artists = artists
 					break
@@ -206,13 +206,13 @@ func entryFromJSONItem(item any) (Entry, bool) {
 			}
 		}
 		for _, k := range jsonAlbumKeys {
-			if s := jsonAlbum(norm[normHeader(k)]); s != "" {
+			if s := jsonAlbum(norm[k]); s != "" {
 				e.Album = collapseSpaces(s)
 				break
 			}
 		}
 		for _, a := range jsonDurationKeys {
-			v, ok := norm[normHeader(a.key)]
+			v, ok := norm[a.key]
 			if !ok {
 				continue
 			}
@@ -222,13 +222,13 @@ func entryFromJSONItem(item any) (Entry, bool) {
 			}
 		}
 		for _, k := range jsonSourceKeys {
-			if s := jsonScalar(norm[normHeader(k)]); s != "" {
+			if s := jsonScalar(norm[k]); s != "" {
 				e.SourceID = strings.TrimSpace(s)
 				break
 			}
 		}
 		for _, k := range jsonKeyKeys {
-			if s := jsonScalar(norm[normHeader(k)]); s != "" {
+			if s := jsonScalar(norm[k]); s != "" {
 				e.SourceKey = strings.TrimSpace(s)
 				break
 			}
@@ -267,7 +267,7 @@ func jsonArtists(v any) []string {
 	case map[string]any:
 		norm := jsonNormMap(t)
 		for _, k := range jsonArtistKeys {
-			if s := jsonScalar(norm[normHeader(k)]); s != "" {
+			if s := jsonScalar(norm[k]); s != "" {
 				return SplitArtists(s)
 			}
 		}
@@ -287,7 +287,7 @@ func jsonArtists(v any) []string {
 					continue
 				}
 				for _, k := range jsonArtistKeys {
-					if s := jsonScalar(norm[normHeader(k)]); s != "" {
+					if s := jsonScalar(norm[k]); s != "" {
 						out = append(out, s)
 						break
 					}
@@ -328,7 +328,7 @@ func jsonAlbum(v any) string {
 	case map[string]any:
 		norm := jsonNormMap(t)
 		for _, k := range jsonAlbumKeys {
-			if s := jsonScalar(norm[normHeader(k)]); s != "" {
+			if s := jsonScalar(norm[k]); s != "" {
 				return s
 			}
 		}

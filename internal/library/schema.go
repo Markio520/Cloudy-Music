@@ -5,10 +5,47 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	_ "modernc.org/sqlite"
 )
+
+var sqliteURIEscaper = strings.NewReplacer(
+	"%", "%25",
+	"?", "%3F",
+	"#", "%23",
+)
+
+// SQLiteDSN builds a URI-safe modernc.org/sqlite DSN for path, properly
+// escaping %, ?, and # so filenames containing those characters open reliably
+// across platforms. Read-write DSNs bind foreign_keys(1) and busy_timeout(1500)
+// on every connection; read-only DSNs bind mode=ro and busy_timeout(1500).
+func SQLiteDSN(path string, readOnly bool) string {
+	if path == ":memory:" {
+		if readOnly {
+			return "file::memory:?mode=ro&_pragma=foreign_keys(1)&_pragma=busy_timeout(1500)"
+		}
+		return "file::memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(1500)"
+	}
+	p := filepath.ToSlash(path)
+	escaped := sqliteURIEscaper.Replace(p)
+	var uri string
+	switch {
+	case strings.HasPrefix(escaped, "//"):
+		uri = "file:" + escaped
+	case strings.HasPrefix(escaped, "/"):
+		uri = "file://" + escaped
+	case len(escaped) >= 2 && escaped[1] == ':' && ((escaped[0] >= 'a' && escaped[0] <= 'z') || (escaped[0] >= 'A' && escaped[0] <= 'Z')):
+		uri = "file:///" + escaped
+	default:
+		uri = "file:" + escaped
+	}
+	if readOnly {
+		return uri + "?mode=ro&_pragma=busy_timeout(1500)"
+	}
+	return uri + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(1500)"
+}
 
 // Two built-in lists live alongside the listener's playlists, whose IDs
 // SQLite assigns from 1. A song can be in each list only once.
@@ -145,10 +182,10 @@ func InitializeSchema(db *sql.DB) error {
 	return tx.Commit()
 }
 
-// Open opens a SQLite library database at path with a single connection and
-// ensures the base schema is initialized.
+// Open opens a SQLite library database at path with a single connection,
+// URI-safe pragma binding, and ensures the base schema is initialized.
 func Open(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", SQLiteDSN(path, false))
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +195,36 @@ func Open(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// tableExists reports whether table exists in sqlite_master within tx.
+func tableExists(tx *sql.Tx, table string) (bool, error) {
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// tableColumns returns the ordered column names of table in tx.
+func tableColumns(tx *sql.Tx, table string) ([]string, error) {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols = append(cols, name)
+	}
+	return cols, rows.Err()
 }
 
 // TableHasColumn reports whether table in the current transaction has column.

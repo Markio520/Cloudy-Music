@@ -190,8 +190,11 @@ var PlaylistCover func(id int64) string
 
 // Cover is the cover the playlist shows.
 func (p *Playlist) Cover() string {
-	if PlaylistCover != nil {
-		if own := PlaylistCover(p.ID); own != "" {
+	if p == nil {
+		return ""
+	}
+	if fn := PlaylistCover; fn != nil {
+		if own := fn(p.ID); own != "" {
 			return own
 		}
 	}

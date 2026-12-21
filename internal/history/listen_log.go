@@ -92,7 +92,10 @@ func SortPlays(plays []ListenEntry) {
 // CountsAsSong reports whether t is a song recorded by the ledger (excluding
 // podcast episodes).
 func CountsAsSong(t *model.Track) bool {
-	return t.ProgramID == 0 && (t.ID > 0 || t.LocalPath != "")
+	if t == nil || t.ProgramID != 0 {
+		return false
+	}
+	return (t.SourceID != "" && t.SourceKey != "") || t.ID > 0 || t.LocalPath != ""
 }
 
 // StripTrackForLedger removes transient or bulky fields from t before storing
@@ -256,12 +259,13 @@ func LedgerNote(baseDir string, uid int64, format string, args ...any) {
 }
 
 // LedgerWriter serializes asynchronous weekly ledger writes per file path so
-// an older write never overwrites a newer one.
+// an older write never overwrites a newer one, even if a newer write fails.
 type LedgerWriter struct {
-	mu      sync.Mutex
-	gen     int64
-	last    map[string]int64
-	pending sync.WaitGroup
+	mu        sync.Mutex
+	gen       int64
+	latestGen map[string]int64
+	last      map[string]int64
+	pending   sync.WaitGroup
 }
 
 // WriteWeeks writes the specified weeks of plays for uid under baseDir off the
@@ -284,21 +288,25 @@ func (lw *LedgerWriter) WriteWeeks(baseDir string, uid int64, plays []ListenEntr
 		lw.mu.Lock()
 		lw.gen++
 		gen := lw.gen
+		if lw.latestGen == nil {
+			lw.latestGen = map[string]int64{}
+		}
+		lw.latestGen[path] = gen
 		lw.mu.Unlock()
 		lw.pending.Add(1)
 		go func() {
 			defer lw.pending.Done()
 			lw.mu.Lock()
 			defer lw.mu.Unlock()
-			if lw.last == nil {
-				lw.last = map[string]int64{}
-			}
-			if gen <= lw.last[path] {
+			if gen < lw.latestGen[path] || gen <= lw.last[path] {
 				return
 			}
 			if err := writeFileAtomic(path, b, 0o600); err != nil {
 				log.Printf("listening: %v", err)
 				return
+			}
+			if lw.last == nil {
+				lw.last = map[string]int64{}
 			}
 			lw.last[path] = gen
 		}()

@@ -42,7 +42,7 @@ func (s *FileSecretStore) LoadDevice(dir string) (cloud.Device, bool, error) {
 		return cloud.Device{}, false, err
 	}
 	var d cloud.Device
-	if err := json.Unmarshal(raw, &d); err != nil || d.Token == "" {
+	if err := json.Unmarshal(raw, &d); err != nil || d.Token == "" || d.Base == "" || d.Library == "" {
 		return cloud.Device{}, false, errors.New("设备凭据无效")
 	}
 	return d, true, nil

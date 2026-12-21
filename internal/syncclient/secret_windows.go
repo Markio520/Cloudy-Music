@@ -67,6 +67,15 @@ func (s *WindowsSecretStore) SaveDevice(dir string, d cloud.Device) error {
 	if err != nil {
 		return err
 	}
+	// Verify decryption round-trip BEFORE overwriting any existing protected file.
+	roundTripPlain, err := s.unprotect(cipher)
+	if err != nil {
+		return errors.New("系统凭据保护回读校验失败，已保留原凭据文件")
+	}
+	var roundTrip cloud.Device
+	if err := json.Unmarshal(roundTripPlain, &roundTrip); err != nil || roundTrip != d || roundTrip.Token == "" || roundTrip.Base == "" {
+		return errors.New("系统凭据保护回读校验失败，已保留原凭据文件")
+	}
 	env := protectedDeviceEnvelope{Format: 1, DPAPI: base64.StdEncoding.EncodeToString(cipher)}
 	raw, err := json.Marshal(env)
 	if err != nil {

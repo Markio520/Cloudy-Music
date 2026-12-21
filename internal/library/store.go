@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -76,6 +77,10 @@ func AllRows(db *sql.DB) ([]model.Playlist, error) {
 
 // IsImportedPlaylist reports whether playlist has a row in playlist_import.
 func IsImportedPlaylist(tx *sql.Tx, playlist int64) (bool, error) {
+	ok, err := tableExists(tx, "playlist_import")
+	if err != nil || !ok {
+		return false, err
+	}
 	var n int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM playlist_import WHERE playlist=?", playlist).Scan(&n); err != nil {
 		return false, err
@@ -98,8 +103,20 @@ func RenamePlaylist(tx *sql.Tx, id int64, name string) error {
 	return err
 }
 
-// DeletePlaylist deletes a user playlist (id > 0); its entries cascade-delete.
+// DeletePlaylist deletes a user playlist (id > 0), cleaning up associated
+// playlist_import_candidates rows (which have no foreign-key cascade) in the
+// same transaction before deleting the playlist.
 func DeletePlaylist(tx *sql.Tx, id int64) error {
+	if id <= 0 {
+		return nil
+	}
+	if ok, err := tableExists(tx, "playlist_import_candidates"); err != nil {
+		return err
+	} else if ok {
+		if _, err := tx.Exec("DELETE FROM playlist_import_candidates WHERE playlist=?", id); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec("DELETE FROM playlists WHERE id=? AND id>0", id)
 	return err
 }
@@ -206,27 +223,135 @@ func RelinkTrack(tx *sql.Tx, oldTrack, target model.Track) error {
 	return nil
 }
 
+// playlistIndex is an in-memory index of a single playlist's entries built from
+// one table scan so batch mutations (ApplyTrackMutation, MergeRecent) run in O(N+M)
+// instead of O(N*M).
+type playlistIndex struct {
+	byKey   map[string][]int64
+	seqKeys map[int64][]string
+}
+
+func loadPlaylistIndex(tx *sql.Tx, playlist int64) (*playlistIndex, error) {
+	rows, err := tx.Query("SELECT seq, track_key, track FROM entries WHERE playlist=?", playlist)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	idx := &playlistIndex{
+		byKey:   make(map[string][]int64),
+		seqKeys: make(map[int64][]string),
+	}
+	for rows.Next() {
+		var seq int64
+		var key string
+		var raw []byte
+		if err := rows.Scan(&seq, &key, &raw); err != nil {
+			return nil, err
+		}
+		var stored model.Track
+		var keys []string
+		if json.Unmarshal(raw, &stored) == nil {
+			keys = stored.IdentityKeys()
+		}
+		if len(keys) == 0 && key != "" {
+			keys = []string{key}
+		}
+		idx.addKeys(seq, keys)
+	}
+	return idx, rows.Err()
+}
+
+func (idx *playlistIndex) addKeys(seq int64, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	idx.seqKeys[seq] = keys
+	for _, k := range keys {
+		idx.byKey[k] = append(idx.byKey[k], seq)
+	}
+}
+
+func (idx *playlistIndex) addTrack(seq int64, t *model.Track, fallbackKey string) {
+	keys := t.IdentityKeys()
+	if len(keys) == 0 && fallbackKey != "" {
+		keys = []string{fallbackKey}
+	}
+	idx.addKeys(seq, keys)
+}
+
+func (idx *playlistIndex) exists(t *model.Track) bool {
+	for _, k := range t.IdentityKeys() {
+		if len(idx.byKey[k]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (idx *playlistIndex) matchingSeqs(t *model.Track) []int64 {
+	var seqs []int64
+	for _, k := range t.IdentityKeys() {
+		for _, seq := range idx.byKey[k] {
+			if !slices.Contains(seqs, seq) {
+				seqs = append(seqs, seq)
+			}
+		}
+	}
+	return seqs
+}
+
+func (idx *playlistIndex) removeSeq(seq int64) {
+	keys, ok := idx.seqKeys[seq]
+	if !ok {
+		return
+	}
+	delete(idx.seqKeys, seq)
+	for _, k := range keys {
+		list := idx.byKey[k]
+		for i, s := range list {
+			if s == seq {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(idx.byKey, k)
+		} else {
+			idx.byKey[k] = list
+		}
+	}
+}
+
 // MergeRecent inserts remote history entries into RecentCollection without
 // duplicating existing recordings and prunes entries past historyLimit.
 func MergeRecent(tx *sql.Tx, tracks []model.Track, historyLimit int) error {
 	if historyLimit <= 0 {
 		historyLimit = DefaultHistoryLimit
 	}
-	for i := len(tracks) - 1; i >= 0; i-- {
-		t := tracks[i]
-		exists, err := IdentityExists(tx, RecentCollection, &t)
+	if len(tracks) > 0 {
+		idx, err := loadPlaylistIndex(tx, RecentCollection)
 		if err != nil {
 			return err
 		}
-		if exists {
-			continue
-		}
-		b, err := json.Marshal(PersistentTrack(t))
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", RecentCollection, t.IdentityKey(), b); err != nil {
-			return err
+		for i := len(tracks) - 1; i >= 0; i-- {
+			t := tracks[i]
+			if idx.exists(&t) {
+				continue
+			}
+			key := t.IdentityKey()
+			b, err := json.Marshal(PersistentTrack(t))
+			if err != nil {
+				return err
+			}
+			res, err := tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", RecentCollection, key, b)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				if seq, err := res.LastInsertId(); err == nil {
+					idx.addTrack(seq, &t, key)
+				}
+			}
 		}
 	}
 	_, err := tx.Exec("DELETE FROM entries WHERE seq IN (SELECT seq FROM entries WHERE playlist=? ORDER BY seq DESC LIMIT -1 OFFSET ?)", RecentCollection, historyLimit)
@@ -245,33 +370,72 @@ func ApplyTrackMutation(tx *sql.Tx, kind string, id int64, tracks []model.Track,
 	if historyLimit <= 0 {
 		historyLimit = DefaultHistoryLimit
 	}
-	for i := range tracks {
-		t := tracks[i]
-		key := t.IdentityKey()
-		if kind == "like" || kind == "remove" || kind == "play" {
-			n, err := DeleteIdentities(tx, id, &t)
-			if err != nil {
-				return err
-			}
-			if kind == "remove" || (kind == "like" && n > 0) {
-				continue
-			}
-		}
-		if kind == "add" || kind == "create" || kind == "like" {
-			exists, err := IdentityExists(tx, id, &t)
-			if err != nil {
-				return err
-			}
-			if exists {
-				continue
-			}
-		}
-		b, err := json.Marshal(PersistentTrack(t))
+	if len(tracks) > 0 {
+		idx, err := loadPlaylistIndex(tx, id)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, key, b); err != nil {
-			return err
+		hasImported := false
+		imported := 0
+		if kind == "add" {
+			hasImported, err = TableHasColumn(tx, "entries", "imported")
+			if err != nil {
+				return err
+			}
+			if hasImported {
+				if yes, err := IsImportedPlaylist(tx, id); err != nil {
+					return err
+				} else if yes {
+					imported = 1
+				}
+			}
+		}
+		for i := range tracks {
+			t := tracks[i]
+			key := t.IdentityKey()
+			if kind == "like" || kind == "remove" || kind == "play" {
+				seqs := idx.matchingSeqs(&t)
+				var deleted int64
+				for _, seq := range seqs {
+					res, err := tx.Exec("DELETE FROM entries WHERE seq=?", seq)
+					if err != nil {
+						return err
+					}
+					n, err := res.RowsAffected()
+					if err != nil {
+						return err
+					}
+					deleted += n
+					idx.removeSeq(seq)
+				}
+				if kind == "remove" || (kind == "like" && deleted > 0) {
+					continue
+				}
+				// For "like" with deleted == 0, matchingSeqs already proved no
+				// matching recording exists in the playlist, so skip any second lookup.
+			} else if kind == "add" || kind == "create" {
+				if idx.exists(&t) {
+					continue
+				}
+			}
+			b, err := json.Marshal(PersistentTrack(t))
+			if err != nil {
+				return err
+			}
+			var res sql.Result
+			if kind == "add" && hasImported {
+				res, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", id, key, b, imported)
+			} else {
+				res, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, key, b)
+			}
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				if seq, err := res.LastInsertId(); err == nil {
+					idx.addTrack(seq, &t, key)
+				}
+			}
 		}
 	}
 	if kind == "play" {
@@ -300,11 +464,15 @@ type BackupOptions struct {
 // dir/backups/library-<timestamp>.sqlite using VACUUM INTO, rejecting
 // snapshots that still contain temporary signed cover URLs or fail validation.
 func Backup(dir string, opts *BackupOptions) (string, error) {
+	srcPath := filepath.Join(dir, "library.sqlite")
+	if _, err := os.Stat(srcPath); err != nil {
+		return "", err
+	}
 	target := filepath.Join(dir, "backups")
 	if err := os.MkdirAll(target, 0700); err != nil {
 		return "", err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "library.sqlite"))
+	db, err := sql.Open("sqlite", SQLiteDSN(srcPath, false))
 	if err != nil {
 		return "", err
 	}
@@ -321,16 +489,16 @@ func Backup(dir string, opts *BackupOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(stage)
+	defer os.RemoveAll(stage)
 	tmp := filepath.Join(stage, "library.sqlite")
-	defer os.Remove(tmp)
 	if _, err = db.Exec("VACUUM INTO ?", tmp); err != nil {
 		return "", err
 	}
-	snapshot, err := sql.Open("sqlite", tmp)
+	snapshot, err := sql.Open("sqlite", SQLiteDSN(tmp, true))
 	if err != nil {
 		return "", err
 	}
+	snapshot.SetMaxOpenConns(1)
 	dirty, err := HasTemporaryCovers(snapshot)
 	if err == nil && (opts == nil || opts.Validate == nil) {
 		err = IntegrityCheck(snapshot)
@@ -359,24 +527,236 @@ func Backup(dir string, opts *BackupOptions) (string, error) {
 	return path, nil
 }
 
-// RestoreSnapshot validates backupPath and atomically replaces the playlists
-// and entries in db with the contents of the backup snapshot.
+type tableSnapshot struct {
+	cols []string
+	rows [][]any
+}
+
+func readTableSnapshot(tx *sql.Tx, table string) (*tableSnapshot, error) {
+	ok, err := tableExists(tx, table)
+	if err != nil || !ok {
+		return nil, err
+	}
+	cols, err := tableColumns(tx, table)
+	if err != nil || len(cols) == 0 {
+		return nil, err
+	}
+	var qb strings.Builder
+	qb.WriteString("SELECT ")
+	for i, c := range cols {
+		if i > 0 {
+			qb.WriteByte(',')
+		}
+		qb.WriteByte('"')
+		qb.WriteString(c)
+		qb.WriteByte('"')
+	}
+	qb.WriteString(` FROM "`)
+	qb.WriteString(table)
+	qb.WriteByte('"')
+	rows, err := tx.Query(qb.String())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	snap := &tableSnapshot{cols: cols}
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		for i, v := range vals {
+			if b, ok := v.([]byte); ok {
+				vals[i] = append([]byte(nil), b...)
+			}
+		}
+		snap.rows = append(snap.rows, vals)
+	}
+	return snap, rows.Err()
+}
+
+func writeTableSnapshot(tx *sql.Tx, table string, snap *tableSnapshot) error {
+	if snap == nil || len(snap.rows) == 0 {
+		return nil
+	}
+	ok, err := tableExists(tx, table)
+	if err != nil || !ok {
+		return err
+	}
+	dstCols, err := tableColumns(tx, table)
+	if err != nil {
+		return err
+	}
+	dstSet := make(map[string]bool, len(dstCols))
+	for _, c := range dstCols {
+		dstSet[c] = true
+	}
+	var commonCols []string
+	var srcIdx []int
+	for i, c := range snap.cols {
+		if dstSet[c] {
+			commonCols = append(commonCols, c)
+			srcIdx = append(srcIdx, i)
+		}
+	}
+	if len(commonCols) == 0 {
+		return nil
+	}
+	var qb strings.Builder
+	qb.WriteString(`INSERT INTO "`)
+	qb.WriteString(table)
+	qb.WriteString(`"(`)
+	for i, c := range commonCols {
+		if i > 0 {
+			qb.WriteByte(',')
+		}
+		qb.WriteByte('"')
+		qb.WriteString(c)
+		qb.WriteByte('"')
+	}
+	qb.WriteString(") VALUES(")
+	for i := range commonCols {
+		if i > 0 {
+			qb.WriteByte(',')
+		}
+		qb.WriteByte('?')
+	}
+	qb.WriteByte(')')
+	stmt, err := tx.Prepare(qb.String())
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	args := make([]any, len(srcIdx))
+	for _, row := range snap.rows {
+		for i, idx := range srcIdx {
+			args[i] = row[idx]
+		}
+		if _, err := stmt.Exec(args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RestoreSnapshot validates backupPath and atomically replaces the library
+// contents in db with the backup snapshot, preserving entries.imported (including
+// duplicate tracks in imported playlists) as well as playlist_import*,
+// playlist_import_sync_state, and conflict_copies when present.
 func RestoreSnapshot(db *sql.DB, backupPath string) error {
-	src, err := sql.Open("sqlite", backupPath+"?mode=ro")
+	if _, err := os.Stat(backupPath); err != nil {
+		return err
+	}
+	src, err := sql.Open("sqlite", SQLiteDSN(backupPath, true))
 	if err != nil {
 		return err
 	}
-	defer src.Close()
 	src.SetMaxOpenConns(1)
-	if err := IntegrityCheck(src); err != nil {
-		return err
+
+	type savedPlaylist struct {
+		id   int64
+		name string
 	}
-	if _, err := Version(src); err != nil {
-		return err
+	type savedEntry struct {
+		seq      int64
+		playlist int64
+		trackKey string
+		track    []byte
+		imported int
 	}
-	lists, err := AllRows(src)
-	if err != nil {
-		return err
+
+	var playlists []savedPlaylist
+	var entries []savedEntry
+	extraNames := []string{
+		"playlist_import",
+		"playlist_import_entries",
+		"playlist_import_candidates",
+		"playlist_import_sync_state",
+		"conflict_copies",
+	}
+	extras := make(map[string]*tableSnapshot, len(extraNames))
+
+	readErr := func() error {
+		defer src.Close()
+		if err := IntegrityCheck(src); err != nil {
+			return err
+		}
+		if _, err := Version(src); err != nil {
+			return err
+		}
+		srcTx, err := src.Begin()
+		if err != nil {
+			return err
+		}
+		defer srcTx.Rollback()
+
+		pRows, err := srcTx.Query("SELECT id, name FROM playlists ORDER BY id ASC")
+		if err != nil {
+			return err
+		}
+		for pRows.Next() {
+			var sp savedPlaylist
+			if err := pRows.Scan(&sp.id, &sp.name); err != nil {
+				pRows.Close()
+				return err
+			}
+			playlists = append(playlists, sp)
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return err
+		}
+		pRows.Close()
+
+		srcHasImported, err := TableHasColumn(srcTx, "entries", "imported")
+		if err != nil {
+			return err
+		}
+		var eRows *sql.Rows
+		if srcHasImported {
+			eRows, err = srcTx.Query("SELECT seq, playlist, track_key, track, imported FROM entries ORDER BY seq ASC")
+		} else {
+			eRows, err = srcTx.Query("SELECT seq, playlist, track_key, track FROM entries ORDER BY seq ASC")
+		}
+		if err != nil {
+			return err
+		}
+		for eRows.Next() {
+			var se savedEntry
+			var raw []byte
+			if srcHasImported {
+				err = eRows.Scan(&se.seq, &se.playlist, &se.trackKey, &raw, &se.imported)
+			} else {
+				err = eRows.Scan(&se.seq, &se.playlist, &se.trackKey, &raw)
+			}
+			if err != nil {
+				eRows.Close()
+				return err
+			}
+			se.track = append([]byte(nil), raw...)
+			entries = append(entries, se)
+		}
+		if err := eRows.Err(); err != nil {
+			eRows.Close()
+			return err
+		}
+		eRows.Close()
+
+		for _, name := range extraNames {
+			snap, err := readTableSnapshot(srcTx, name)
+			if err != nil {
+				return err
+			}
+			extras[name] = snap
+		}
+		return nil
+	}()
+	if readErr != nil {
+		return readErr
 	}
 
 	tx, err := db.Begin()
@@ -384,23 +764,82 @@ func RestoreSnapshot(db *sql.DB, backupPath string) error {
 		return err
 	}
 	defer tx.Rollback()
+
+	// Clear tables in FK-safe order.
+	for _, tbl := range []string{
+		"playlist_import_candidates",
+		"playlist_import_entries",
+		"playlist_import",
+		"playlist_import_sync_state",
+		"conflict_copies",
+	} {
+		if ok, err := tableExists(tx, tbl); err != nil {
+			return err
+		} else if ok {
+			if _, err := tx.Exec(`DELETE FROM "` + tbl + `"`); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := tx.Exec("DELETE FROM entries"); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM playlists WHERE id > 0"); err != nil {
 		return err
 	}
-	for _, pl := range lists {
-		if pl.ID > 0 {
-			if _, err := tx.Exec("INSERT INTO playlists(id, name) VALUES(?, ?)", pl.ID, pl.Name); err != nil {
+
+	for _, pl := range playlists {
+		if pl.id > 0 {
+			if _, err := tx.Exec("INSERT INTO playlists(id, name) VALUES(?, ?)", pl.id, pl.name); err != nil {
 				return err
 			}
 		} else {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO playlists(id, name) VALUES(?, ?)", pl.ID, pl.Name); err != nil {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO playlists(id, name) VALUES(?, ?)", pl.id, pl.name); err != nil {
 				return err
 			}
 		}
-		if err := ReorderPlaylist(tx, pl.ID, pl.Tracks); err != nil {
+	}
+
+	// Restore playlist_import before entries so metadata is in place.
+	if err := writeTableSnapshot(tx, "playlist_import", extras["playlist_import"]); err != nil {
+		return err
+	}
+
+	dstHasImported, err := TableHasColumn(tx, "entries", "imported")
+	if err != nil {
+		return err
+	}
+	var entryStmt *sql.Stmt
+	if dstHasImported {
+		entryStmt, err = tx.Prepare("INSERT INTO entries(seq, playlist, track_key, track, imported) VALUES(?, ?, ?, ?, ?)")
+	} else {
+		entryStmt, err = tx.Prepare("INSERT INTO entries(seq, playlist, track_key, track) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING")
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if dstHasImported {
+			_, err = entryStmt.Exec(e.seq, e.playlist, e.trackKey, e.track, e.imported)
+		} else {
+			_, err = entryStmt.Exec(e.seq, e.playlist, e.trackKey, e.track)
+		}
+		if err != nil {
+			entryStmt.Close()
+			return err
+		}
+	}
+	if err := entryStmt.Close(); err != nil {
+		return err
+	}
+
+	for _, tbl := range []string{
+		"playlist_import_entries",
+		"playlist_import_candidates",
+		"playlist_import_sync_state",
+		"conflict_copies",
+	} {
+		if err := writeTableSnapshot(tx, tbl, extras[tbl]); err != nil {
 			return err
 		}
 	}

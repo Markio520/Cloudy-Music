@@ -103,14 +103,22 @@ func (q *JobQueue[T, K]) Next() (T, bool) {
 		var zero T
 		return zero, false
 	}
+	var zero T
 	it := q.Waiting[0]
+	q.Waiting[0] = zero
 	q.Waiting = q.Waiting[1:]
+	if len(q.Waiting) == 0 {
+		q.Waiting = nil
+	}
 	return it, true
 }
 
 // Run starts it as the active job in a background goroutine with a cancellable
 // context. Stale progress or completion callbacks after Stop are dropped.
 func (q *JobQueue[T, K]) Run(it T, post, progressPost func(func()), work func(ctx context.Context, progress func(done, size int64)) func()) {
+	if q.cancel != nil {
+		q.cancel()
+	}
 	q.Running = &it
 	q.Done, q.Size = 0, 0
 	q.gen++
@@ -133,11 +141,14 @@ func (q *JobQueue[T, K]) Run(it T, post, progressPost func(func()), work func(ct
 	}()
 }
 
-// Finish clears and returns the currently running job.
+// Finish clears and returns the currently running job, canceling its context.
 func (q *JobQueue[T, K]) Finish() T {
 	var it T
 	if q.Running != nil {
 		it = *q.Running
+	}
+	if q.cancel != nil {
+		q.cancel()
 	}
 	q.Running, q.cancel = nil, nil
 	return it
@@ -177,6 +188,7 @@ func (q *JobQueue[T, K]) DropFailed(keys ...string) {
 			kept = append(kept, f)
 		}
 	}
+	clear(q.Failed[len(kept):])
 	q.Failed = kept
 }
 
@@ -184,18 +196,28 @@ func (q *JobQueue[T, K]) DropFailed(keys ...string) {
 // empty) and returns how many were added to Waiting.
 func (q *JobQueue[T, K]) Retry(keys ...string) int {
 	want := keySet(keys)
-	var kept []FailedJob[T]
+	pending := make(map[string]bool, len(q.Waiting)+1)
+	if q.Running != nil {
+		pending[q.Key(*q.Running)] = true
+	}
+	for _, it := range q.Waiting {
+		pending[q.Key(it)] = true
+	}
+	kept := q.Failed[:0]
 	n := 0
 	for _, f := range q.Failed {
-		if len(keys) > 0 && !want[q.Key(f.Item)] {
+		k := q.Key(f.Item)
+		if len(keys) > 0 && !want[k] {
 			kept = append(kept, f)
 			continue
 		}
-		if !q.Pending(q.Key(f.Item)) {
+		if !pending[k] {
+			pending[k] = true
 			q.Waiting = append(q.Waiting, f.Item)
 			n++
 		}
 	}
+	clear(q.Failed[len(kept):])
 	q.Failed = kept
 	return n
 }
@@ -204,7 +226,9 @@ func (q *JobQueue[T, K]) Retry(keys ...string) int {
 func (q *JobQueue[T, K]) Unqueue(key string) (T, bool) {
 	for i, it := range q.Waiting {
 		if q.Key(it) == key {
-			q.Waiting = append(q.Waiting[:i], q.Waiting[i+1:]...)
+			copy(q.Waiting[i:], q.Waiting[i+1:])
+			clear(q.Waiting[len(q.Waiting)-1:])
+			q.Waiting = q.Waiting[:len(q.Waiting)-1]
 			return it, true
 		}
 	}
@@ -248,6 +272,7 @@ func (q *JobQueue[T, K]) Drop(chosen map[string]bool) (n int, running bool) {
 			waiting = append(waiting, it)
 		}
 	}
+	clear(q.Waiting[len(waiting):])
 	q.Waiting = waiting
 	failed := q.Failed[:0]
 	for _, f := range q.Failed {
@@ -257,6 +282,7 @@ func (q *JobQueue[T, K]) Drop(chosen map[string]bool) (n int, running bool) {
 			failed = append(failed, f)
 		}
 	}
+	clear(q.Failed[len(failed):])
 	q.Failed = failed
 	return n, q.Running != nil && chosen[q.Key(*q.Running)]
 }
@@ -271,14 +297,42 @@ func (q *JobQueue[T, K]) Kept() []T {
 	return append(out, q.Waiting...)
 }
 
-// Restore loads persisted pending items and failed jobs, skipping duplicates.
+// Restore loads persisted pending items and failed jobs in O(N), skipping duplicates.
 func (q *JobQueue[T, K]) Restore(items []T, failed []FailedJob[T]) {
-	q.Failed = nil
-	for _, f := range failed {
-		q.Fail(f.Item, f.Reason)
+	pending := make(map[string]bool, len(q.Waiting)+len(items)+1)
+	if q.Running != nil {
+		pending[q.Key(*q.Running)] = true
 	}
+	for _, it := range q.Waiting {
+		pending[q.Key(it)] = true
+	}
+	addedKeys := make(map[string]bool, len(items))
 	for _, it := range items {
-		q.Add(it)
+		k := q.Key(it)
+		if pending[k] {
+			continue
+		}
+		pending[k] = true
+		addedKeys[k] = true
+		q.Waiting = append(q.Waiting, it)
+	}
+	q.Failed = nil
+	if len(failed) > 0 {
+		idx := make(map[string]int, len(failed))
+		out := make([]FailedJob[T], 0, len(failed))
+		for _, f := range failed {
+			k := q.Key(f.Item)
+			if addedKeys[k] {
+				continue
+			}
+			if pos, ok := idx[k]; ok {
+				out[pos] = f
+			} else {
+				idx[k] = len(out)
+				out = append(out, f)
+			}
+		}
+		q.Failed = out
 	}
 }
 
@@ -323,16 +377,7 @@ func SaveQueueFile[T, F any](path string, queue []T, failed []F) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	part := path + ".part"
-	if err := os.WriteFile(part, b, 0o600); err != nil {
-		_ = os.Remove(part)
-		return err
-	}
-	if err := atomicfile.Replace(part, path); err != nil {
-		_ = os.Remove(part)
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(path, b, 0o600)
 }
 
 // ReadQueueFile reads and decodes a persisted queue file at path.

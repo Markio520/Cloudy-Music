@@ -44,7 +44,7 @@ func mp4Atoms(r io.ReaderAt, off, end int64) []mp4Atom {
 			}
 			size, head = int64(binary.BigEndian.Uint64(h[8:16])), 16
 		}
-		if size < head || off+size > end {
+		if size < head || size > end-off {
 			break
 		}
 		out = append(out, mp4Atom{typ: string(h[4:8]), body: off + head, size: size - head})
@@ -106,16 +106,15 @@ func readMP4(r io.ReaderAt, size int64, s *Song) {
 		}
 		kind := binary.BigEndian.Uint32(b[data.body:]) & 0xffffff
 		v := b[data.body+8 : data.body+data.size]
-		text := strings.TrimSpace(string(v))
 		switch item.typ {
 		case "\xa9nam":
-			s.Title = first(s.Title, text)
+			s.Title = first(s.Title, strings.TrimSpace(string(v)))
 		case "\xa9ART":
-			s.Artist = first(s.Artist, text)
+			s.Artist = first(s.Artist, strings.TrimSpace(string(v)))
 		case "aART":
-			s.AlbumArtist = first(s.AlbumArtist, text)
+			s.AlbumArtist = first(s.AlbumArtist, strings.TrimSpace(string(v)))
 		case "\xa9alb":
-			s.Album = first(s.Album, text)
+			s.Album = first(s.Album, strings.TrimSpace(string(v)))
 		case "\xa9lyr":
 			s.Lyrics = first(s.Lyrics, string(v))
 		case "trkn":
@@ -153,14 +152,33 @@ func (b bytesAt) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // readADTS reads a bare AAC's length from its frames' headers: each holds
-// 1024 samples, at the rate the first says.
+// 1024 samples, at the rate the first says. Uses a 64KB sequential read window
+// to avoid one ReadAt syscall per frame.
 func readADTS(r io.ReaderAt, size int64, s *Song) {
 	rates := []int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
 	off := id3TagSize(r)
+	if off < 0 || off >= size {
+		return
+	}
+	const bufSize = 64 << 10
+	buf := make([]byte, bufSize)
+	bufOff := int64(-1)
+	bufLen := 0
 	frames, rate := int64(0), 0
-	var h [7]byte
 	for off+7 <= size && frames < 1<<22 {
-		if _, err := r.ReadAt(h[:], off); err != nil || h[0] != 0xff || h[1]&0xf6 != 0xf0 {
+		if bufOff < 0 || off < bufOff || off+7 > bufOff+int64(bufLen) {
+			want := int64(bufSize)
+			if rem := size - off; rem < want {
+				want = rem
+			}
+			n, err := r.ReadAt(buf[:want], off)
+			if n < 7 || (err != nil && err != io.EOF) {
+				break
+			}
+			bufOff, bufLen = off, n
+		}
+		h := buf[off-bufOff : off-bufOff+7]
+		if h[0] != 0xff || h[1]&0xf6 != 0xf0 {
 			break
 		}
 		if rate == 0 {
@@ -175,8 +193,8 @@ func readADTS(r io.ReaderAt, size int64, s *Song) {
 		off += n
 		frames++
 	}
-	if rate > 0 {
-		s.Duration = time.Duration(frames * 1024 * int64(time.Second) / int64(rate))
+	if rate > 0 && frames > 0 {
+		s.Duration = time.Duration(float64(frames) * 1024 / float64(rate) * float64(time.Second))
 	}
 }
 
@@ -223,28 +241,55 @@ func readDFF(r io.ReaderAt, size int64, s *Song) {
 		}
 		id, n := string(ch[:4]), int64(binary.BigEndian.Uint64(ch[4:12]))
 		body := off + 12
+		if n < 0 || n > size-body {
+			break
+		}
 		switch id {
 		case "PROP":
-			for p := body + 4; p+12 <= body+n; {
-				var sub [16]byte
-				if _, err := r.ReadAt(sub[:], p); err != nil {
-					break
+			if n >= 4 {
+				propEnd := body + n
+				for p := body + 4; p+12 <= propEnd; {
+					var sub [12]byte
+					if _, err := r.ReadAt(sub[:], p); err != nil {
+						break
+					}
+					sid, sn := string(sub[:4]), int64(binary.BigEndian.Uint64(sub[4:12]))
+					if sn < 0 || sn > propEnd-(p+12) {
+						break
+					}
+					switch sid {
+					case "FS  ":
+						if sn >= 4 {
+							var v [4]byte
+							if _, err := r.ReadAt(v[:], p+12); err == nil {
+								rate = binary.BigEndian.Uint32(v[:])
+							}
+						}
+					case "CHNL":
+						if sn >= 2 {
+							var v [2]byte
+							if _, err := r.ReadAt(v[:], p+12); err == nil {
+								channels = int(binary.BigEndian.Uint16(v[:]))
+							}
+						}
+					}
+					pad := sn & 1
+					if sn > propEnd-(p+12)-pad {
+						break
+					}
+					p += 12 + sn + pad
 				}
-				sid, sn := string(sub[:4]), int64(binary.BigEndian.Uint64(sub[4:12]))
-				switch sid {
-				case "FS  ":
-					rate = binary.BigEndian.Uint32(sub[12:16])
-				case "CHNL":
-					channels = int(binary.BigEndian.Uint16(sub[12:14]))
-				}
-				p += 12 + sn + sn&1
 			}
 		case "DSD ":
 			data = n
 		}
-		off = body + n + n&1
+		pad := n & 1
+		if n > size-body-pad {
+			break
+		}
+		off = body + n + pad
 	}
 	if rate > 0 && channels > 0 && data > 0 {
-		s.Duration = time.Duration(float64(data*8/int64(channels)) / float64(rate) * float64(time.Second))
+		s.Duration = time.Duration((float64(data) * 8 / float64(channels)) / float64(rate) * float64(time.Second))
 	}
 }

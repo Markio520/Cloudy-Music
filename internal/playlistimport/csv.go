@@ -44,11 +44,26 @@ var csvColumns = map[string]string{
 	"试听地址": "ignore", "地址": "ignore", "音频": "ignore",
 }
 
+var normHeaderReplacer = strings.NewReplacer(
+	"\ufeff", "",
+	" ", "",
+	"\t", "",
+	"_", "",
+	"-", "",
+	"（", "",
+	"）", "",
+	"(", "",
+	")", "",
+)
+
 func normHeader(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.ReplaceAll(s, "\ufeff", "")
-	repl := strings.NewReplacer(" ", "", "\t", "", "_", "", "-", "", "（", "", "）", "", "(", "", ")", "")
-	return repl.Replace(s)
+	return normHeaderReplacer.Replace(strings.ToLower(strings.TrimSpace(s)))
+}
+
+// isFiniteNonNeg reports whether v is a finite, non-negative IEEE-754 float64
+// without importing math (which is outside the pure-parse whitelist).
+func isFiniteNonNeg(v float64) bool {
+	return v >= 0 && v-v == 0
 }
 
 // ParseCSV 解析 CSV：首行是表头（中英文字段都认），也有 BOM、CRLF、带引号字段。
@@ -84,8 +99,9 @@ func ParseCSV(input string) (Preview, error) {
 }
 
 // parseDuration 解析时长：mm:ss / h:mm:ss，带 ms/毫秒 后缀，带 s/秒 后缀，
-// 或裸数字（>=10000 当毫秒，否则当秒）。
+// 或裸数字（>=10000 当毫秒，否则当秒）。拦截 NaN/Inf/负数与溢出，并四舍五入到毫秒。
 func parseDuration(s string, forceMS, forceS bool) int64 {
+	const maxDurationMS = 1e15
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" {
 		return 0
@@ -98,12 +114,16 @@ func parseDuration(s string, forceMS, forceS bool) int64 {
 		var total float64
 		for _, part := range parts {
 			v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
-			if err != nil {
+			if err != nil || !isFiniteNonNeg(v) {
 				return 0
 			}
 			total = total*60 + v
 		}
-		return int64(total * 1000)
+		ms := total * 1000
+		if !isFiniteNonNeg(ms) || ms > maxDurationMS {
+			return 0
+		}
+		return int64(ms + 0.5)
 	}
 	unit := ""
 	switch {
@@ -117,19 +137,24 @@ func parseDuration(s string, forceMS, forceS bool) int64 {
 		s, unit = strings.TrimSuffix(s, "s"), "s"
 	}
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || v < 0 {
+	if err != nil || !isFiniteNonNeg(v) {
 		return 0
 	}
+	var ms float64
 	switch {
 	case unit == "ms" || forceMS:
-		return int64(v)
+		ms = v
 	case unit == "s" || forceS:
-		return int64(v * 1000)
+		ms = v * 1000
 	case v >= 10000:
-		return int64(v) // 裸数字大：毫秒
+		ms = v // 裸数字大：毫秒
 	default:
-		return int64(v * 1000) // 裸数字小：秒
+		ms = v * 1000 // 裸数字小：秒
 	}
+	if !isFiniteNonNeg(ms) || ms > maxDurationMS {
+		return 0
+	}
+	return int64(ms + 0.5)
 }
 
 // looksLikeCSV 判断首行是不是 CSV 表头（含已知列名，且有分隔符）。
@@ -163,7 +188,7 @@ func annotate(p *Preview) {
 			p.Missing = append(p.Missing, Missing{Pos: e.Pos, Reason: "无标题", Raw: e.Raw})
 			continue
 		}
-		key := Fold(e.Title) + "\x00" + strings.Join(foldAll(e.Artists), "\x00")
+		key := Fold(e.Title) + "\x00" + strings.Join(FoldSet(e.Artists), "\x00")
 		pos, ok := first[key]
 		if !ok {
 			first[key] = e.Pos
@@ -182,12 +207,4 @@ func annotate(p *Preview) {
 		d.Positions = append(d.Positions, e.Pos)
 		d.Count = len(d.Positions) - 1
 	}
-}
-
-func foldAll(ns []string) []string {
-	out := make([]string, len(ns))
-	for i, n := range ns {
-		out[i] = Fold(n)
-	}
-	return out
 }

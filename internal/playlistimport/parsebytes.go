@@ -3,6 +3,7 @@ package playlistimport
 import (
 	"bytes"
 	"strings"
+	"unicode"
 )
 
 // ParseBytes 按文件扩展名与内容/魔数识别歌单文件格式并解析成预览。
@@ -22,13 +23,13 @@ func ParseBytes(data []byte, filename string) (Preview, error) {
 		return ParseXLSX(data)
 	}
 	text := string(data)
-	trimmed := strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
-	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
-		return ParseJSON(text)
-	}
-	upper := strings.ToUpper(trimmed)
-	if strings.HasPrefix(upper, "#EXTM3U") || strings.HasPrefix(upper, "#EXTINF") {
+	trimmed := trimLeadingSpaceAndBOM(text)
+	if hasPrefixFold(trimmed, "#EXTM3U") || hasPrefixFold(trimmed, "#EXTINF") {
 		return ParseM3U8(text)
+	}
+	// 明确为 .txt / .csv 扩展名时，避免首行 "[01] 歌名 - 歌手" 被误判为 JSON。
+	if ext != "txt" && ext != "csv" && len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		return ParseJSON(text)
 	}
 
 	switch ext {
@@ -46,6 +47,15 @@ func ParseBytes(data []byte, filename string) (Preview, error) {
 
 	// 没有可知的扩展名：沿用 Detect 的文本探测（M3U8/链接/CSV/TXT/分享文本）。
 	return Parse(text)
+}
+
+func trimLeadingSpaceAndBOM(s string) string {
+	s = strings.TrimPrefix(s, "\ufeff")
+	return strings.TrimLeftFunc(s, unicode.IsSpace)
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 // fileExt 取出文件名里的扩展名（不含点）。同时认得 Windows 与 Unix 分隔符。

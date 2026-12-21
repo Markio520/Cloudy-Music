@@ -10,10 +10,13 @@ import (
 // TrimHistory keeps at most maxLen most-recent entries in history.
 func TrimHistory[T any](history []T, maxLen int) []T {
 	if maxLen <= 0 {
+		clear(history)
 		return history[:0]
 	}
 	if n := len(history) - maxLen; n > 0 {
-		history = append(history[:0], history[n:]...)
+		copy(history, history[n:])
+		clear(history[maxLen:])
+		history = history[:maxLen]
 	}
 	return history
 }
@@ -100,6 +103,7 @@ func TrimDir(dir string, maxBytes int64, keep func(path string) bool) (removed i
 		}
 		return 0
 	})
+	var firstErr error
 	for _, f := range files {
 		if total <= maxBytes {
 			break
@@ -108,11 +112,14 @@ func TrimDir(dir string, maxBytes int64, keep func(path string) bool) (removed i
 			continue
 		}
 		if rmErr := os.Remove(f.path); rmErr != nil && !os.IsNotExist(rmErr) {
-			return removed, freedBytes, rmErr
+			if firstErr == nil {
+				firstErr = rmErr
+			}
+			continue
 		}
 		total -= f.size
 		freedBytes += f.size
 		removed++
 	}
-	return removed, freedBytes, nil
+	return removed, freedBytes, firstErr
 }

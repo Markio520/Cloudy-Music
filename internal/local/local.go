@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // Song is a file of the listener's folder, as its tags describe it, or as
@@ -119,7 +122,12 @@ func PathsWithErrors(dir string, unavailable func(string, error)) ([]string, err
 	if len(files) == 0 {
 		return nil, nil
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].key < files[j].key })
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].key != files[j].key {
+			return files[i].key < files[j].key
+		}
+		return files[i].path < files[j].path
+	})
 	paths := make([]string, len(files))
 	for i := range files {
 		paths[i] = files[i].path
@@ -253,18 +261,26 @@ func readID3v2(b []byte, s *Song) {
 		end = int64(len(b))
 	}
 	b = b[10:end]
-	if flags&0x80 != 0 {
+	if version < 4 && flags&0x80 != 0 {
 		b = deunsynchronize(b)
 	}
 	off := 0
 	if flags&0x40 != 0 && len(b) >= 4 {
 		if version >= 4 {
-			off = int(syncsafe(b[:4]))
-			if off < 6 {
-				off = 6
+			ext := syncsafe(b[:4])
+			if ext < 6 {
+				ext = 6
 			}
+			if ext > int64(len(b)) {
+				return
+			}
+			off = int(ext)
 		} else {
-			off = 4 + int(binary.BigEndian.Uint32(b[:4]))
+			ext := binary.BigEndian.Uint32(b[:4])
+			if uint64(ext) > uint64(len(b)-4) {
+				return
+			}
+			off = 4 + int(ext)
 		}
 	}
 	for off >= 0 && off < len(b) {
@@ -279,19 +295,63 @@ func readID3v2(b []byte, s *Song) {
 			break
 		}
 		id := string(b[off : off+idLen])
-		var size int
+		var rawSize uint64
 		switch {
 		case version == 2:
-			size = int(b[off+3])<<16 | int(b[off+4])<<8 | int(b[off+5])
+			rawSize = uint64(b[off+3])<<16 | uint64(b[off+4])<<8 | uint64(b[off+5])
 		case version >= 4:
-			size = int(syncsafe(b[off+4 : off+8]))
+			rawSize = uint64(syncsafe(b[off+4 : off+8]))
 		default:
-			size = int(binary.BigEndian.Uint32(b[off+4 : off+8]))
+			rawSize = uint64(binary.BigEndian.Uint32(b[off+4 : off+8]))
 		}
-		if size <= 0 || off+head+size > len(b) {
+		if rawSize == 0 || rawSize > uint64(len(b)-(off+head)) {
 			break
 		}
+		size := int(rawSize)
 		body := b[off+head : off+head+size]
+		var f2 byte
+		if version >= 3 {
+			f2 = b[off+9]
+		}
+		off += head + size
+
+		// Handle frame-level format flags (ID3v2.3 & ID3v2.4).
+		if version == 3 {
+			if f2&(0x80|0x40) != 0 {
+				// Compressed or encrypted frame: skip safely.
+				continue
+			}
+			if f2&0x20 != 0 {
+				// Grouping identity byte precedes body.
+				if len(body) < 1 {
+					continue
+				}
+				body = body[1:]
+			}
+		} else if version >= 4 {
+			if f2&(0x08|0x04) != 0 {
+				// Compressed or encrypted frame: skip safely.
+				continue
+			}
+			if flags&0x80 != 0 || f2&0x02 != 0 {
+				// ID3v2.4 unsynchronization is per-frame.
+				body = deunsynchronize(body)
+			}
+			if f2&0x40 != 0 {
+				// Grouping identity byte.
+				if len(body) < 1 {
+					continue
+				}
+				body = body[1:]
+			}
+			if f2&0x01 != 0 {
+				// 4-byte Data Length Indicator precedes payload.
+				if len(body) < 4 {
+					continue
+				}
+				body = body[4:]
+			}
+		}
 		switch id {
 		case "TIT2", "TT2":
 			s.Title = first(s.Title, id3Text(body))
@@ -325,7 +385,6 @@ func readID3v2(b []byte, s *Song) {
 		case "PIC":
 			readPIC(body, s)
 		}
-		off += head + size
 	}
 }
 
@@ -338,7 +397,7 @@ func readID3v1(r io.ReaderAt, size int64, s *Song) {
 		return
 	}
 	clean := func(b []byte) string {
-		return strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
+		return strings.TrimSpace(decodeLegacyBytes(b))
 	}
 	s.Title = first(s.Title, clean(b[3:33]))
 	s.Artist = first(s.Artist, clean(b[33:63]))
@@ -353,14 +412,65 @@ func id3Text(b []byte) string {
 	enc, b := b[0], b[1:]
 	switch enc {
 	case 1:
-		return decodeUTF16(b, true)
+		return joinID3Values(decodeUTF16(b, true))
 	case 2:
-		return decodeUTF16(b, false)
+		return joinID3Values(decodeUTF16(b, false))
 	case 3:
-		return strings.TrimRight(string(b), "\x00")
+		return joinID3Values(string(b))
 	default:
-		return strings.TrimRight(string(b), "\x00")
+		return decodeLegacyMulti(b)
 	}
+}
+
+// decodeLegacyBytes decodes ID3v1 or ID3v2 enc==0 bytes: valid UTF-8 stays
+// UTF-8, otherwise valid GBK is decoded, falling back to ISO-8859-1 (Latin-1).
+func decodeLegacyBytes(b []byte) string {
+	b = bytes.TrimRight(b, "\x00")
+	if len(b) == 0 {
+		return ""
+	}
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	if decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(b); err == nil && !bytes.ContainsRune(decoded, utf8.RuneError) {
+		return string(decoded)
+	}
+	r := make([]rune, len(b))
+	for i, c := range b {
+		r[i] = rune(c)
+	}
+	return string(r)
+}
+
+func decodeLegacyMulti(b []byte) string {
+	b = bytes.TrimRight(b, "\x00")
+	if !bytes.ContainsRune(b, 0) {
+		return strings.TrimSpace(decodeLegacyBytes(b))
+	}
+	parts := bytes.Split(b, []byte{0})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(decodeLegacyBytes(p)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func joinID3Values(s string) string {
+	s = strings.TrimRight(s, "\x00")
+	if !strings.ContainsRune(s, 0) {
+		return strings.TrimSpace(strings.TrimPrefix(s, "\ufeff"))
+	}
+	parts := strings.Split(s, "\x00")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(strings.TrimPrefix(p, "\ufeff"))
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func decodeUTF16(b []byte, bom bool) string {
@@ -450,7 +560,8 @@ func setPicture(s *Song, typ byte, mime string, data []byte) {
 	if s.Picture != nil && (s.pictureType == 3 || typ != 3) {
 		return
 	}
-	s.Picture, s.PictureMIME, s.pictureType = data, mime, typ
+	// Copy to detach from the parent tag buffer.
+	s.Picture, s.PictureMIME, s.pictureType = append([]byte(nil), data...), mime, typ
 }
 
 func syncsafe(b []byte) int64 {
@@ -601,10 +712,13 @@ func readFLAC(r io.ReaderAt, size int64, s *Song) {
 		last := h[0]&0x80 != 0
 		typ := h[0] & 0x7f
 		n := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
-		if n < 0 || n > 16<<20 || off+4+n > size {
+		if n < 0 || n > size-(off+4) {
 			return
 		}
-		if n > 0 {
+		if n > 0 && (typ == 0 || typ == 4 || typ == 6) {
+			if n > 16<<20 {
+				return
+			}
 			b := make([]byte, n)
 			if got, _ := r.ReadAt(b, off+4); int64(got) != n {
 				return
@@ -642,10 +756,11 @@ func readVorbisComment(b []byte, s *Song) {
 		if len(b) < 4 {
 			return "", false
 		}
-		n := int(binary.LittleEndian.Uint32(b[:4]))
-		if n < 0 || len(b) < 4+n {
+		u := binary.LittleEndian.Uint32(b[:4])
+		if uint64(u) > uint64(len(b)-4) {
 			return "", false
 		}
+		n := int(u)
 		v := string(b[4 : 4+n])
 		b = b[4+n:]
 		return v, true
@@ -656,9 +771,9 @@ func readVorbisComment(b []byte, s *Song) {
 	if len(b) < 4 {
 		return
 	}
-	count := int(binary.LittleEndian.Uint32(b[:4]))
+	count := binary.LittleEndian.Uint32(b[:4])
 	b = b[4:]
-	for range count {
+	for i := uint32(0); i < count; i++ {
 		v, ok := read()
 		if !ok {
 			return
@@ -727,10 +842,11 @@ func flacBytes(b []byte) ([]byte, []byte) {
 	if len(b) < 4 {
 		return nil, nil
 	}
-	n := int(binary.BigEndian.Uint32(b[:4]))
-	if n < 0 || len(b) < 4+n {
+	u := binary.BigEndian.Uint32(b[:4])
+	if uint64(u) > uint64(len(b)-4) {
 		return nil, nil
 	}
+	n := int(u)
 	return b[4 : 4+n], b[4+n:]
 }
 

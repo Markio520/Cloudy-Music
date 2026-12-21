@@ -191,19 +191,74 @@ func (f *FMState) SyncWithPlayer(playerQueue []model.Track, current *model.Track
 	return false
 }
 
+// dislikeDigest computes a non-negative 31-bit content hash of the dislike
+// lists so same-length replacements (e.g. capped at maxDisliked) still trigger
+// an FM queue refresh, while 0 represents empty dislikes and -1 remains the
+// explicit invalidation sentinel.
+func dislikeDigest(in FMEnsureInput) int {
+	tracks := in.Daily.DislikedTracks
+	artists := in.Daily.DislikedArtists
+	count := len(tracks) + len(artists)
+	if in.HasDislikeInfo {
+		tracks = in.DislikedTracks
+		count = in.DislikeCount
+	}
+	if count == 0 && len(tracks) == 0 && len(artists) == 0 {
+		return 0
+	}
+	h := uint64(14695981039346656037)
+	mix := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= 1099511628211
+		}
+		h ^= 0xff
+		h *= 1099511628211
+	}
+	h ^= uint64(count)
+	h *= 1099511628211
+	for _, s := range tracks {
+		mix(s)
+	}
+	h ^= 0xfe
+	h *= 1099511628211
+	for _, s := range artists {
+		mix(s)
+	}
+	d := int(h & 0x7fffffff)
+	if d == 0 {
+		d = 1
+	}
+	return d
+}
+
+// queueSuffixMatches reports whether next matches the trailing suffix of
+// playerQueue (starting from the currently playing track).
+func queueSuffixMatches(playerQueue, next []model.Track) bool {
+	if len(next) == 0 || len(playerQueue) < len(next) {
+		return false
+	}
+	start := len(playerQueue) - len(next)
+	for i := range next {
+		if !playerQueue[start+i].SameRecording(&next[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // Ensure synchronizes with the player and refreshes the FM candidate queue
 // whenever library, source, or dislike state changed or the queue is depleted.
 // It returns true if the candidate pool is exhausted and the caller may try
 // a bounded remote catalog search.
 func (f *FMState) Ensure(in FMEnsureInput) (needSearch bool) {
 	f.SyncWithPlayer(in.PlayerQueue, in.PlayerCurrent)
-	dislikes := len(in.Daily.DislikedTracks) + len(in.Daily.DislikedArtists)
 	dislikedTracks := in.Daily.DislikedTracks
 	if in.HasDislikeInfo {
-		dislikes = in.DislikeCount
 		dislikedTracks = in.DislikedTracks
 	}
-	dislikeChanged := f.LastDislike != dislikes
+	digest := dislikeDigest(in)
+	dislikeChanged := f.LastDislike != digest
 	stale := f.LastLibRev != in.LibRev || f.LastSrcRev != in.SrcRev || dislikeChanged
 	if f.Queue == nil && !f.Exhausted {
 		stale = true
@@ -227,7 +282,7 @@ func (f *FMState) Ensure(in FMEnsureInput) (needSearch bool) {
 	}
 	f.LastLibRev = in.LibRev
 	f.LastSrcRev = in.SrcRev
-	f.LastDislike = dislikes
+	f.LastDislike = digest
 	daily := in.Daily
 	if in.BuildDaily != nil {
 		daily = in.BuildDaily()
@@ -242,6 +297,12 @@ func (f *FMState) Ensure(in FMEnsureInput) (needSearch bool) {
 			}
 		}
 		next = filtered
+	}
+	if f.Active {
+		if keepCurrent == nil || len(next) == 0 || !next[0].SameRecording(keepCurrent) || !queueSuffixMatches(f.PlayerQueue, next) {
+			f.Active = false
+			f.PlayerQueue = nil
+		}
 	}
 	f.Queue = next
 	f.Index = 0
@@ -401,9 +462,12 @@ func (f *FMState) CanStartSearch(now time.Time, cooldown time.Duration) bool {
 	return true
 }
 
-// BeginSearch transitions into the searching state, stores cancel, and returns
-// the new search generation token.
+// BeginSearch transitions into the searching state, cancels any prior in-flight
+// search context, stores cancel, and returns the new search generation token.
 func (f *FMState) BeginSearch(now time.Time, cancel context.CancelFunc) int {
+	if f.Cancel != nil {
+		f.Cancel()
+	}
 	f.Searching = true
 	f.Err = ""
 	f.LastQueryAt = now

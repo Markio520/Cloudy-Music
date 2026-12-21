@@ -22,23 +22,47 @@ func (k SourceKey) String() string {
 // Key returns the track's stable source key. ok is false for a track that
 // has no source identity yet (a local file, for example).
 func (t *Track) Key() (SourceKey, bool) {
-	if t.SourceID == "" || t.SourceKey == "" {
+	if t == nil || t.SourceID == "" || t.SourceKey == "" {
 		return SourceKey{}, false
 	}
 	return SourceKey{SourceID: t.SourceID, Key: t.SourceKey}, true
 }
 
 // IdentityKey is the track's primary stable identity for local persistence:
-// source identity when it has one, the local file path for a file, and the
-// old numeric form for legacy ids that predate sources.
+// source identity when it has one, the local file path for a local file, and
+// the old numeric form for legacy ids that predate sources. An all-empty track
+// (no source, no ID/ProgramID, no LocalPath) returns "".
 func (t *Track) IdentityKey() string {
+	if t == nil {
+		return ""
+	}
 	if k, ok := t.Key(); ok {
 		return k.String()
 	}
-	if t.ID == 0 && t.ProgramID == 0 {
+	if t.LocalPath != "" && t.ID <= 0 && t.ProgramID == 0 {
 		return "file:" + t.LocalPath
 	}
+	if t.ID == 0 && t.ProgramID == 0 {
+		return ""
+	}
 	return strconv.FormatInt(t.ID, 10) + "/" + strconv.FormatInt(t.ProgramID, 10)
+}
+
+func (t *Track) fallbackIdentityKeys() []string {
+	if t == nil {
+		return nil
+	}
+	if t.LocalPath != "" && t.ID <= 0 && t.ProgramID == 0 {
+		fileKey := "file:" + t.LocalPath
+		if t.ID < 0 {
+			return []string{fileKey, strconv.FormatInt(t.ID, 10) + "/0"}
+		}
+		return []string{fileKey}
+	}
+	if t.ID == 0 && t.ProgramID == 0 {
+		return nil
+	}
+	return []string{strconv.FormatInt(t.ID, 10) + "/" + strconv.FormatInt(t.ProgramID, 10)}
 }
 
 // IdentityKeys returns every stable source identity this track is known by:
@@ -47,16 +71,29 @@ func (t *Track) IdentityKey() string {
 // are the same recording, so a shared entry means the same recording without
 // comparing titles. Adding, removing or reordering candidates cannot make a
 // favourite lose its identity as long as any candidate remains in common.
+//
+// An all-empty track returns nil so unrelated empty tracks never collide.
+// A local file with a negative synthetic ID yields both "file:"+LocalPath and
+// its legacy negative numeric key so deduplication succeeds across both forms.
 func (t *Track) IdentityKeys() []string {
-	var out []string
-	seen := map[string]bool{}
+	if t == nil {
+		return nil
+	}
+	if len(t.Candidates) == 0 {
+		if k, ok := t.Key(); ok {
+			return []string{k.String()}
+		}
+		return t.fallbackIdentityKeys()
+	}
+	out := make([]string, 0, 1+len(t.Candidates))
+	seen := make(map[string]struct{}, 1+len(t.Candidates))
 	add := func(source, key string) {
 		if source == "" || key == "" {
 			return
 		}
 		s := (SourceKey{SourceID: source, Key: key}).String()
-		if !seen[s] {
-			seen[s] = true
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
 			out = append(out, s)
 		}
 	}
@@ -65,7 +102,7 @@ func (t *Track) IdentityKeys() []string {
 		add(c.SourceID, c.Key)
 	}
 	if len(out) == 0 {
-		out = append(out, t.IdentityKey())
+		return t.fallbackIdentityKeys()
 	}
 	return out
 }
@@ -75,11 +112,35 @@ func (t *Track) IdentityKeys() []string {
 // It never compares titles, so homonyms by other artists, live versions and
 // remixes stay apart unless the aggregator has matched their candidates.
 func (t *Track) SameRecording(other *Track) bool {
-	if other == nil {
+	if t == nil || other == nil {
 		return false
 	}
-	for _, a := range t.IdentityKeys() {
-		for _, b := range other.IdentityKeys() {
+	if len(t.Candidates) == 0 && len(other.Candidates) == 0 {
+		tk, tok := t.Key()
+		ok, ook := other.Key()
+		if tok && ook {
+			return tk == ok
+		}
+		if tok || ook {
+			return false
+		}
+		tTwo := t.LocalPath != "" && t.ID < 0 && t.ProgramID == 0
+		oTwo := other.LocalPath != "" && other.ID < 0 && other.ProgramID == 0
+		if !tTwo && !oTwo {
+			a := t.IdentityKey()
+			return a != "" && a == other.IdentityKey()
+		}
+	}
+	ak := t.IdentityKeys()
+	if len(ak) == 0 {
+		return false
+	}
+	bk := other.IdentityKeys()
+	if len(bk) == 0 {
+		return false
+	}
+	for _, a := range ak {
+		for _, b := range bk {
 			if a == b {
 				return true
 			}

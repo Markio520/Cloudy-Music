@@ -116,3 +116,37 @@ func TestWindowsSecretStoreMigrationPreservesLegacyOnReadbackFailure(t *testing.
 		t.Fatalf("legacy file must be preserved on migration failure: %v", err)
 	}
 }
+
+func TestWindowsSecretStoreSaveDevicePreservesExistingProtectedOnUnprotectFailure(t *testing.T) {
+	dir := t.TempDir()
+	orig := cloud.Device{
+		Base:    "http://127.0.0.1:9092",
+		Library: "lib-orig",
+		Token:   "intact-original-token",
+	}
+	goodStore := &WindowsSecretStore{}
+	if err := goodStore.SaveDevice(dir, orig); err != nil {
+		t.Fatalf("initial SaveDevice failed: %v", err)
+	}
+
+	brokenStore := &WindowsSecretStore{
+		ProtectFunc: func(b []byte) ([]byte, error) { return append([]byte("broken:"), b...), nil },
+		UnprotectFunc: func([]byte) ([]byte, error) {
+			return nil, errors.New("unprotect failed")
+		},
+	}
+	next := cloud.Device{
+		Base:    "http://127.0.0.1:9093",
+		Library: "lib-new",
+		Token:   "new-token",
+	}
+	if err := brokenStore.SaveDevice(dir, next); err == nil {
+		t.Fatal("expected SaveDevice to fail when unprotect fails")
+	}
+
+	// Original protected file must remain completely untouched and readable.
+	got, ok, err := goodStore.LoadDevice(dir)
+	if err != nil || !ok || got != orig {
+		t.Fatalf("existing protected credential was clobbered: got=%+v ok=%v err=%v", got, ok, err)
+	}
+}

@@ -36,6 +36,11 @@ func ParseM3U8(input string) (Preview, error) {
 			}
 			continue
 		case strings.HasPrefix(upper, "#EXTINF:"):
+			if pending != nil {
+				// 连续出现 #EXTINF: 而中间无地址行时，保留前一条不丢弃。
+				p.Entries = append(p.Entries, *pending)
+				pending = nil
+			}
 			rest := line[len("#EXTINF:"):]
 			head, title, hasComma := strings.Cut(rest, ",")
 			if !hasComma {
@@ -83,6 +88,7 @@ func ParseM3U8(input string) (Preview, error) {
 		// 结尾只有 #EXTINF 没有地址行：仍作为一条条目。
 		p.Entries = append(p.Entries, *pending)
 	}
+	capEntries(&p)
 	annotate(&p)
 	return p, nil
 }
@@ -148,6 +154,7 @@ func ParseShare(input string) (Preview, error) {
 	if p.Name == "" {
 		p.Name = shareName(preambleText(s))
 	}
+	capEntries(&p)
 	annotate(&p)
 	return p, nil
 }
@@ -191,10 +198,35 @@ func trimNumberPrefix(s string) string {
 }
 
 // isSharePreamble 判断一行是不是分享文案的引子（“分享歌单…”“歌单：…”）。
+// 仅匹配结构化的分享引语前缀，避免误杀标题里恰好含“分享/歌单/playlist”的真实曲目行。
 func isSharePreamble(s string) bool {
-	for _, kw := range []string{"分享", "歌单", "播放清单", "playlist"} {
-		if strings.Contains(strings.ToLower(s), kw) {
-			return true
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "share playlist") || strings.HasPrefix(low, "shared playlist") ||
+		strings.HasPrefix(low, "playlist:") || strings.HasPrefix(low, "playlist：") ||
+		strings.HasPrefix(low, "playlist name") {
+		return true
+	}
+	for _, prefix := range []string{"歌单", "播放清单"} {
+		if rest, ok := strings.CutPrefix(low, prefix); ok {
+			if rest == "" {
+				return true
+			}
+			for _, mark := range []string{":", "：", "名", "名称", "《", "「", "“", "\"", " "} {
+				if strings.HasPrefix(rest, mark) {
+					return true
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(low, "分享") || strings.HasPrefix(low, "我分享") || strings.HasPrefix(low, "给你分享") || strings.HasPrefix(low, "来自") {
+		for _, kw := range []string{"歌单", "播放清单", "playlist", "创建的", "给你", ":", "："} {
+			if strings.Contains(low, kw) {
+				return true
+			}
 		}
 	}
 	return false

@@ -305,12 +305,14 @@ func defaultBackfillImportManifest(tx *sql.Tx, playlist int64) (int64, string, e
 }
 
 // MigrateIdentityKeys upgrades v0 numeric track_keys to stable IdentityKey
-// values, keeping the earlier seq row on conflict.
+// values, keeping the earlier seq row on conflict and preventing chain-conflict
+// or deleted-row replay from accidentally deleting valid tracks.
 func MigrateIdentityKeys(tx *sql.Tx) error {
 	type entry struct {
 		seq       int64
 		playlist  int64
 		key       string
+		newKey    string
 		trackData []byte
 	}
 	rows, err := tx.Query("SELECT seq, playlist, track_key, track FROM entries ORDER BY seq")
@@ -318,12 +320,23 @@ func MigrateIdentityKeys(tx *sql.Tx) error {
 		return err
 	}
 	var entries []entry
+	targetKeyBySeq := make(map[int64]string)
 	for rows.Next() {
 		var e entry
 		if err := rows.Scan(&e.seq, &e.playlist, &e.key, &e.trackData); err != nil {
 			rows.Close()
 			return err
 		}
+		var t model.Track
+		if json.Unmarshal(e.trackData, &t) == nil {
+			if k := t.IdentityKey(); k != "" {
+				e.newKey = k
+			}
+		}
+		if e.newKey == "" {
+			e.newKey = e.key
+		}
+		targetKeyBySeq[e.seq] = e.newKey
 		entries = append(entries, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -332,28 +345,42 @@ func MigrateIdentityKeys(tx *sql.Tx) error {
 	}
 	rows.Close()
 
+	deleted := make(map[int64]bool)
 	for i := range entries {
 		e := &entries[i]
-		var t model.Track
-		if json.Unmarshal(e.trackData, &t) != nil {
+		if deleted[e.seq] {
 			continue
 		}
-		newKey := t.IdentityKey()
-		if newKey == e.key {
+		if e.newKey == e.key {
 			continue
 		}
 		var otherSeq int64
-		err := tx.QueryRow("SELECT seq FROM entries WHERE playlist=? AND track_key=? AND seq<>? LIMIT 1", e.playlist, newKey, e.seq).Scan(&otherSeq)
+		err := tx.QueryRow("SELECT seq FROM entries WHERE playlist=? AND track_key=? AND seq<>? LIMIT 1", e.playlist, e.newKey, e.seq).Scan(&otherSeq)
 		if err == nil {
+			if target, known := targetKeyBySeq[otherSeq]; known && target != e.newKey {
+				// Transient chain collision: otherSeq has a different final key
+				// and has not migrated yet. Park it on a temporary key instead of
+				// deleting a legitimate song.
+				tmpKey := fmt.Sprintf("__cloudy_mig_%d", otherSeq)
+				if _, err := tx.Exec("UPDATE entries SET track_key=? WHERE seq=?", tmpKey, otherSeq); err != nil {
+					return err
+				}
+				if _, err := tx.Exec("UPDATE entries SET track_key=? WHERE seq=?", e.newKey, e.seq); err != nil {
+					return err
+				}
+				continue
+			}
 			if otherSeq < e.seq {
 				if _, err := tx.Exec("DELETE FROM entries WHERE seq=?", e.seq); err != nil {
 					return err
 				}
+				deleted[e.seq] = true
 			} else {
 				if _, err := tx.Exec("DELETE FROM entries WHERE seq=?", otherSeq); err != nil {
 					return err
 				}
-				if _, err := tx.Exec("UPDATE entries SET track_key=? WHERE seq=?", newKey, e.seq); err != nil {
+				deleted[otherSeq] = true
+				if _, err := tx.Exec("UPDATE entries SET track_key=? WHERE seq=?", e.newKey, e.seq); err != nil {
 					return err
 				}
 			}
@@ -362,7 +389,7 @@ func MigrateIdentityKeys(tx *sql.Tx) error {
 		if err != sql.ErrNoRows {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE entries SET track_key=? WHERE seq=?", newKey, e.seq); err != nil {
+		if _, err := tx.Exec("UPDATE entries SET track_key=? WHERE seq=?", e.newKey, e.seq); err != nil {
 			return err
 		}
 	}
@@ -504,6 +531,27 @@ type coverUpdate struct {
 	data []byte
 }
 
+// mayHaveTemporaryCover is a fast byte pre-filter for HasTemporaryCovers:
+// only rows containing both "http" (case-insensitive) and "?" or "@" (or their
+// JSON unicode escapes) can possibly hold a signed/authenticated HTTP cover URL.
+func mayHaveTemporaryCover(raw []byte) bool {
+	hasMark := bytes.IndexByte(raw, '?') >= 0 || bytes.IndexByte(raw, '@') >= 0 ||
+		bytes.Contains(raw, []byte(`\u003f`)) || bytes.Contains(raw, []byte(`\u003F`)) ||
+		bytes.Contains(raw, []byte(`\u0040`))
+	if !hasMark {
+		return false
+	}
+	if bytes.Contains(raw, []byte("http")) {
+		return true
+	}
+	for i := 0; i+4 <= len(raw); i++ {
+		if (raw[i]|0x20) == 'h' && (raw[i+1]|0x20) == 't' && (raw[i+2]|0x20) == 't' && (raw[i+3]|0x20) == 'p' {
+			return true
+		}
+	}
+	return false
+}
+
 // HasTemporaryCovers reports whether any entry in db still contains a
 // temporary signed cover URL.
 func HasTemporaryCovers(db *sql.DB) (bool, error) {
@@ -525,6 +573,9 @@ func coverUpdates(q interface {
 		var raw []byte
 		if err := rows.Scan(&seq, &raw); err != nil {
 			return nil, err
+		}
+		if firstOnly && !mayHaveTemporaryCover(raw) {
+			continue
 		}
 		next, err := ClearLegacyCoverSignature(raw)
 		if err != nil {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 )
 
 // Tags are what a downloaded song's file says of it, so that it shows as
@@ -55,33 +57,48 @@ func WriteTags(path string, t Tags) error {
 	} else if out, err = tagFLAC(head, t); err != nil {
 		return err
 	}
-	tmp := path + ".tagging"
-	w, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	w, err := os.CreateTemp(filepath.Dir(path), ".tagging-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := w.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
 	_, err = w.Write(out)
 	if err == nil {
 		_, err = io.Copy(w, io.NewSectionReader(f, int64(len(head)), info.Size()-int64(len(head))))
 	}
+	if err == nil {
+		if perm := info.Mode().Perm(); perm != 0 {
+			err = w.Chmod(perm)
+		}
+	}
+	if err == nil {
+		err = w.Sync()
+	}
 	if cerr := w.Close(); err == nil {
 		err = cerr
 	}
-	f.Close()
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
+	_ = f.Close()
 	if err != nil {
-		os.Remove(tmp)
+		return err
 	}
-	return err
+	if err := atomicfile.Replace(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // headOf reads what of a file comes before its audio: its ID3 tag, and a
 // FLAC's mark and metadata blocks.
 func headOf(r io.ReaderAt, size int64, flac bool) ([]byte, error) {
 	at := func(off, n int64) ([]byte, error) {
-		if off+n > size {
+		if off < 0 || n < 0 || n > size-off {
 			return nil, io.ErrUnexpectedEOF
 		}
 		b := make([]byte, n)
@@ -224,9 +241,9 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 		switch typ {
 		case 4: // the comments: their vendor stays
 			if n >= 4 {
-				vl := int(binary.LittleEndian.Uint32(block[4:8]))
-				if 8+vl <= len(block) {
-					vendor = block[8 : 8+vl]
+				vlu := binary.LittleEndian.Uint32(block[4:8])
+				if uint64(vlu) <= uint64(len(block)-8) {
+					vendor = block[8 : 8+int(vlu)]
 				}
 			}
 		case 6, 1: // pictures and padding go

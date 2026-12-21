@@ -55,7 +55,28 @@ func classifyLink(raw string) Link {
 			break
 		}
 	}
-	lower := strings.ToLower(u.Path + "?" + u.RawQuery)
+	routePath, routeQuery := u.Path, u.RawQuery
+	if frag := strings.TrimSpace(u.Fragment); frag != "" {
+		if fp, fq, ok := strings.Cut(frag, "?"); ok {
+			if routePath == "" || routePath == "/" || strings.HasPrefix(fp, "/") {
+				routePath = fp
+			} else {
+				routePath = routePath + "/" + fp
+			}
+			if routeQuery == "" {
+				routeQuery = fq
+			} else {
+				routeQuery = routeQuery + "&" + fq
+			}
+		} else if strings.Contains(frag, "/") {
+			if routePath == "" || routePath == "/" || strings.HasPrefix(frag, "/") {
+				routePath = frag
+			} else {
+				routePath = routePath + "/" + frag
+			}
+		}
+	}
+	lower := strings.ToLower(routePath + "?" + routeQuery)
 	switch {
 	case strings.Contains(lower, "playlist"):
 		l.Kind = "playlist"
@@ -66,18 +87,43 @@ func classifyLink(raw string) Link {
 	case strings.Contains(lower, "song") || strings.Contains(lower, "track"):
 		l.Kind = "track"
 	}
-	if id := u.Query().Get("id"); id != "" {
-		l.ID = id
-	} else if id := u.Query().Get("playlist_id"); id != "" {
+	if id := queryParamFold(routeQuery, "id", "playlist_id"); id != "" {
 		l.ID = id
 	} else {
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		parts := strings.Split(strings.Trim(routePath, "/"), "/")
 		for i := 0; i+1 < len(parts); i++ {
-			if parts[i] == "playlist" || parts[i] == "album" || parts[i] == "track" {
-				l.ID = parts[i+1]
+			switch strings.ToLower(parts[i]) {
+			case "playlist", "album", "track", "song", "artist":
+				if parts[i+1] != "" {
+					l.ID = parts[i+1]
+				}
+			}
+			if l.ID != "" {
 				break
 			}
 		}
 	}
 	return l
+}
+
+func queryParamFold(rawQuery string, keys ...string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return ""
+	}
+	for _, want := range keys {
+		for k, vals := range q {
+			if strings.EqualFold(k, want) {
+				for _, v := range vals {
+					if v != "" {
+						return v
+					}
+				}
+			}
+		}
+	}
+	return ""
 }

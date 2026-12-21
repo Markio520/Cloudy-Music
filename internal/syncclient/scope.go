@@ -224,7 +224,7 @@ func ComputeRestoredScope(current, saved *Replica) (*Replica, error) {
 		// Never automatically upload an unbound snapshot via the old device.
 		saved = &Replica{
 			State: ReplicaStateVersion,
-			Lists: map[string]*SharedList{"likes": {Local: LikedCollectionID, Confirmed: true}},
+			Lists: map[string]*SharedList{"likes": {Local: LikedCollectionID, Name: "我喜欢的音乐", Confirmed: true}},
 		}
 	} else if current != nil && current.Library != "" && saved.Library != "" {
 		if current.Library != saved.Library {

@@ -122,3 +122,26 @@ func TestMigrationGuards(t *testing.T) {
 		t.Fatal("modified newer data", err)
 	}
 }
+
+func TestValidTextUTF8AndControlChars(t *testing.T) {
+	for _, good := range []string{"我喜欢的音乐", "Album (2026)", "Artist & Friends"} {
+		if !validText(good) {
+			t.Fatalf("validText rejected %q", good)
+		}
+	}
+	for _, bad := range []string{
+		"bad\nline",
+		"bad\rtab",
+		"bad\ttab",
+		"bad\x00nul",
+		"bad\u202ebidi",
+		string([]byte{0xff, 0xfe}),
+		"https://example.invalid",
+		`\\server\share`,
+		"bearer abc",
+	} {
+		if validText(bad) {
+			t.Fatalf("validText accepted %q", bad)
+		}
+	}
+}
