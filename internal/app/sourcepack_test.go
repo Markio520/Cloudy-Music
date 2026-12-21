@@ -67,7 +67,7 @@ func TestSourcePackSubscription(t *testing.T) {
 		payload.Store(raw)
 	}
 	publish("1.0.0")
-	click("+ 添加")
+	click("添加")
 	click("导入文件或订阅链接…")
 	click("订阅音源包")
 	click("订阅地址")
@@ -90,7 +90,7 @@ func TestSourcePackSubscription(t *testing.T) {
 	if a.pl.CustomSources.Load() == nil {
 		t.Fatal("manager missing")
 	}
-	click("+ 添加")
+	click("添加")
 	click("手动添加接口…")
 	a.sources.draft = src
 	a.saveSourceDraft()

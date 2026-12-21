@@ -29,19 +29,27 @@ func TestRuntimeSourceEdit(t *testing.T) {
 		t.Skip("LX requires Windows x64")
 	}
 	for _, tc := range []struct {
-		name      string
-		change    func(*customsource.Config)
-		interrupt bool
+		name           string
+		change         func(*customsource.Config)
+		replaceManager bool
+		interrupt      bool
 	}{
-		{"pause checks", func(c *customsource.Config) { c.Sources[0].ScriptAuto = false }, false},
-		{"rollback history", func(c *customsource.Config) { c.Sources[0].PreviousScript = "// older" }, false},
-		{"subscription URL", func(c *customsource.Config) { c.Sources[0].ScriptURL = "https://example.org/update" }, false},
-		{"inactive edit", func(c *customsource.Config) { c.Sources[1].Name = "draft" }, false},
-		{"disable", func(c *customsource.Config) { c.Sources[0].Enabled = false }, true},
-		{"replace script", func(c *customsource.Config) { c.Sources[0].Script += "\n// v2" }, true},
-		{"quality policy", func(c *customsource.Config) { c.StrictLossless = true }, true},
-		{"timeout", func(c *customsource.Config) { c.TimeoutMS++ }, true},
-		{"enable second", func(c *customsource.Config) { c.Sources[1].Enabled = true }, true},
+		{"pause checks", func(c *customsource.Config) { c.Sources[0].ScriptAuto = false }, false, false},
+		{"rollback history", func(c *customsource.Config) { c.Sources[0].PreviousScript = "// older" }, false, false},
+		{"subscription URL", func(c *customsource.Config) { c.Sources[0].ScriptURL = "https://example.org/update" }, false, false},
+		{"inactive edit", func(c *customsource.Config) { c.Sources[1].Name = "draft" }, false, false},
+		{"log enabled", func(c *customsource.Config) { c.LogEnabled = !c.LogEnabled }, true, false},
+		{"disable failover", func(c *customsource.Config) { c.DisableFailover = true }, true, false},
+		{"quality policy", func(c *customsource.Config) { c.StrictLossless = true }, true, false},
+		{"prefer lossy", func(c *customsource.Config) { c.PreferLossy = true }, true, false},
+		{"prefer hires", func(c *customsource.Config) { c.PreferHiRes = !c.PreferHiRes }, true, false},
+		{"min kbps", func(c *customsource.Config) { c.MinKbps = 320; c.MinAACKbps = 256; c.RejectUnknown = true }, true, false},
+		{"timeout", func(c *customsource.Config) { c.TimeoutMS++; c.TotalTimeoutMS++ }, true, false},
+		{"disable", func(c *customsource.Config) { c.Sources[0].Enabled = false }, true, true},
+		{"master disable", func(c *customsource.Config) { c.Enabled = false }, true, true},
+		{"replace script", func(c *customsource.Config) { c.Sources[0].Script += "\n// v2" }, true, true},
+		{"change endpoint", func(c *customsource.Config) { c.Sources[0].Endpoint = "https://other.example" }, true, true},
+		{"enable second", func(c *customsource.Config) { c.Sources[1].Enabled = true }, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := customSourceApp(t, "")
@@ -66,8 +74,11 @@ func TestRuntimeSourceEdit(t *testing.T) {
 			if a.sources.rev == rev || a.sources.config.Sources[0] != next.Sources[0] {
 				t.Error("editor revision did not advance")
 			}
-			if (ctx.Err() != nil) != tc.interrupt || (before != a.pl.CustomSources.Load()) != tc.interrupt {
-				t.Errorf("interrupted download=%t replaced manager=%t, want both %t", ctx.Err() != nil, before != a.pl.CustomSources.Load(), tc.interrupt)
+			if (before != a.pl.CustomSources.Load()) != tc.replaceManager {
+				t.Errorf("replaced manager=%t, want %t", before != a.pl.CustomSources.Load(), tc.replaceManager)
+			}
+			if (ctx.Err() != nil) != tc.interrupt {
+				t.Errorf("interrupted download=%t, want %t", ctx.Err() != nil, tc.interrupt)
 			}
 			if (a.fmCurrent() == nil) != tc.interrupt || (len(a.catalog.tracks) == 0) != tc.interrupt {
 				t.Error("unexpected FM/catalog retention")

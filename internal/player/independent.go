@@ -46,6 +46,16 @@ func (p *Player) SourcesChanged() {
 	p.sync()
 }
 
+// SourcesPolicyChanged clears only idle next-track preloads after non-revoking
+// runtime policy updates (quality, failover, timeout, logging) so active
+// playback continues uninterrupted while upcoming tracks adopt the new policy.
+func (p *Player) SourcesPolicyChanged() {
+	if n := p.pre; n != nil && p.crossNext == nil {
+		p.pre = nil
+		n.discard()
+	}
+}
+
 func (p *Player) openCustom(ctx context.Context, t model.Track, level string) (*model.Stream, stream, error) {
 	m := p.CustomSources.Load()
 	if m == nil {
@@ -113,11 +123,20 @@ func CheckLosslessFileContext(ctx context.Context, path string, durationMS int64
 // CheckFullSource decodes a recording without an audio device. Only opening
 // uses the resolver deadline. The caller's context bounds the entire check.
 func CheckFullSource(ctx context.Context, m *customsource.Manager, q customsource.Track) (string, error) {
+	return CheckFullSourceProgress(ctx, m, q, nil)
+}
+
+// CheckFullSourceProgress behaves like CheckFullSource and invokes onFirstFrame
+// once resolving and first-frame decoding succeed, before full decoding starts.
+func CheckFullSourceProgress(ctx context.Context, m *customsource.Manager, q customsource.Track, onFirstFrame func()) (string, error) {
 	info, s, err := resolveAudio(ctx, m, q)
 	if err != nil {
 		return "", err
 	}
 	defer s.Close()
+	if onFirstFrame != nil {
+		onFirstFrame()
+	}
 	dl, _ := s.source()
 	stop := context.AfterFunc(ctx, dl.cancel)
 	defer stop()

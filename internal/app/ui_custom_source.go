@@ -35,7 +35,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		return
 	}
 
-	cfg := s.config
+	cfg := s.copyConfig()
 	enabled := 0
 	for _, source := range cfg.Sources {
 		if source.Enabled {
@@ -58,7 +58,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			desc:     "可直接拖入音源文件",
 			keywords: "导入音源、导入音源包、订阅音源包、连接私人曲库、LX 脚本、手动接口或 JSON 链接、订阅链接、连接音乐服务器、手动添加接口",
 		}, func() {
-			if k.button("sources-add-menu", "+ 添加", iconPlus, s.saving, false).Clicked() {
+			if k.button("sources-add-menu", "添加", iconPlus, s.saving, false).Clicked() {
 				a.openImportChoice()
 			}
 		})
@@ -95,15 +95,11 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 
 	// Simplified quality & failover: 3 common rows only.
 	k.group("音质与切换", func() {
-		if cfg.MinKbps == 0 {
-			cfg.MinKbps = 1
-			cfg.StrictLossless = true
-		}
 		strategy := 1 // 无损优先
-		if cfg.StrictLossless {
+		if cfg.StrictLossless || cfg.MinKbps == 0 {
 			strategy = 0 // 仅无损
 		} else if cfg.PreferLossy {
-			strategy = 2 // 有损优先
+			strategy = 2 // 流畅优先
 		}
 		k.row("音质偏好", "仅无损：仅接受经检查的 FLAC 和 WAV；流畅优先会先尝试有损音频", func() {
 			if k.pick("source-quality", "音质偏好", &strategy, "仅无损", "无损优先", "流畅优先") {
@@ -111,12 +107,21 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				case 0:
 					cfg.StrictLossless = true
 					cfg.PreferLossy = false
+					if cfg.MinKbps == 0 {
+						cfg.MinKbps = 1
+					}
 				case 1:
 					cfg.StrictLossless = false
 					cfg.PreferLossy = false
+					if cfg.MinKbps == 0 {
+						cfg.MinKbps = 1
+					}
 				case 2:
 					cfg.StrictLossless = false
 					cfg.PreferLossy = true
+					if cfg.MinKbps == 0 {
+						cfg.MinKbps = 1
+					}
 				}
 				a.saveSources(cfg)
 			}
@@ -207,7 +212,7 @@ func sourceTip(source customsource.SourceConfig) string {
 		host = u.Host
 	}
 	if source.Type == "lx" {
-		return "LX · " + host + "\n可查看脚本权限、测试连接和调整顺序"
+		return strings.TrimSpace(source.Name + "\nLX · " + host + "\n可查看脚本权限、测试连接和调整顺序")
 	}
 	caps := customsource.Describe(source).Capabilities
 	var names []string
@@ -260,8 +265,13 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 			actions = append(actions, "回退脚本…")
 		}
 	}
+	fullRunning := s.fullCancel != nil && s.fullTarget == i
 	if source.Enabled && s.config.Enabled {
-		actions = append(actions, "测试完整解码")
+		if fullRunning {
+			actions = append(actions, "取消完整解码")
+		} else {
+			actions = append(actions, "测试完整解码")
+		}
 	}
 	if i > 0 {
 		actions = append(actions, "上移")
@@ -271,9 +281,6 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 	}
 	actions = append(actions, "删除音源…")
 	name := source.Name
-	if chars := []rune(name); len(chars) > 25 {
-		name = string(chars[:24]) + "…"
-	}
 	kind := "自定义"
 	if source.Type == "lx" {
 		kind = "LX"
@@ -319,6 +326,9 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 					case "测试完整解码":
 						a.checkFull(i)
 						return
+					case "取消完整解码":
+						s.cancelFullTest()
+						return
 					case "测试连接":
 						s.check(i)
 						return
@@ -346,6 +356,11 @@ func (a *app) sourceRow(k *settingsKit, i int, source customsource.SourceConfig)
 		return [][]menuAction{mainActions}
 	}
 	k.rowOf(settingRow{label: label, title: name, meta: kind, desc: desc, keep: desc != "", tip: tip, menu: srcMenu}, func() {
+		if fullRunning {
+			if k.button(fmt.Sprintf("source-full-cancel-%d", i), "取消测试", nil, false, false).Clicked() {
+				s.cancelFullTest()
+			}
+		}
 		on := source.Enabled
 		if settingSwitch(k.context().Key(fmt.Sprintf("source-on-%d", i)), &on).Label(fmt.Sprintf("音源开关 %d. %s", i+1, source.Name)).Disabled(s.saving).Changed() {
 			a.setSourceEnabled(i, on)
@@ -416,7 +431,15 @@ func (a *app) sourceDialog(c *ui.Context) {
 				dialogHeader(c, ink, title, "仅移除本机配置，已下载的歌曲会保留。", closeDialog)
 				ui.Text(c, s.draft.Name).Margin(0, 28).FontSize(14).FontWeight(600).SingleLine()
 			} else {
-				dialogHeader(c, ink, title, "填写曲库服务的接口地址。支持 HTTPS 和本机 HTTP。", closeDialog)
+				sub := "填写曲库服务的接口地址。支持 HTTPS 和本机 HTTP。"
+				if s.index < 0 {
+					if library != "" {
+						sub = "填写音乐服务器地址。支持 HTTPS 和本机 HTTP。仅在测试连接或启用后才会联系该服务。"
+					} else {
+						sub = "填写曲库服务的接口地址。支持 HTTPS 和本机 HTTP。仅在测试连接或启用后才会联系该服务。"
+					}
+				}
+				dialogHeader(c, ink, title, sub, closeDialog)
 				height := float32(198)
 				if library != "" {
 					height = 248
@@ -457,9 +480,12 @@ func (a *app) sourceDialog(c *ui.Context) {
 			if !s.removing || s.message != "" {
 				text, color := s.message, ink.muted
 				if text == "" {
-					text = "播放按音质偏好筛选，下载仅保存无损原文件。"
 					if library != "" {
 						text = "凭据仅保存在本机，按协议和地址匹配。请勿在地址中填写密码。"
+					} else if s.index < 0 {
+						text = "新音源默认停用；点击「仅保存」不会发出网络请求，点击「保存并启用」后才会连接该服务。"
+					} else {
+						text = "播放按音质偏好筛选，下载仅保存无损原文件。"
 					}
 				}
 				if s.failed {
@@ -476,12 +502,6 @@ func (a *app) sourceDialog(c *ui.Context) {
 					if settingButton(c.Key("source-test"), ink, test, nil, s.saving || s.cancel != nil, false).Clicked() {
 						s.check(s.index)
 					}
-					if s.index < 0 && library == "" {
-						if settingButton(c.Key("source-json-import"), ink, "从 JSON 导入…", nil, s.saving, false).Clicked() {
-							a.rememberSourceImport()
-							s.openPack(importChoice, sourcepack.Preview{})
-						}
-					}
 					ui.Box(c).Grow(1)
 				}
 				if settingButton(c.Key("source-cancel"), ink, "取消", nil, s.saving, false).Clicked() {
@@ -490,6 +510,15 @@ func (a *app) sourceDialog(c *ui.Context) {
 				if s.removing {
 					if dangerButton(c.Key("source-remove"), "确认删除", nil, s.saving).Clicked() {
 						a.saveSourceDraft()
+					}
+				} else if s.index < 0 && library == "" {
+					if settingButton(c.Key("source-save-only"), ink, "仅保存", nil, s.saving, false).Clicked() {
+						enabled := false
+						a.saveSourceDraftAs(&enabled)
+					}
+					if primaryButton(c.Key("source-save-enable"), "保存并启用", nil, a.pal, s.saving).Clicked() {
+						enabled := true
+						a.saveSourceDraftAs(&enabled)
 					}
 				} else if primaryButton(c.Key("source-save"), "保存", nil, a.pal, s.saving).Clicked() {
 					a.saveSourceDraft()
@@ -558,7 +587,7 @@ func sourceActionIcon(label string) *ui.SVG {
 		return iconPause
 	case "启用", "启用子源", "恢复脚本订阅":
 		return iconPlay
-	case "取消检查":
+	case "取消检查", "取消完整解码":
 		return iconX
 	case "回滚到上一版", "回退脚本…":
 		return iconBack

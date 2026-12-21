@@ -11,7 +11,7 @@ import (
 
 func TestSettingsActionGroups(t *testing.T) {
 	a, tt, _ := sourceTester(t, "", 920, 760)
-	if err := tt.Click("+ 添加"); err != nil {
+	if err := tt.Click("添加"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)

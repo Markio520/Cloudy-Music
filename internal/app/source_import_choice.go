@@ -43,53 +43,63 @@ func (a *app) sourceImportPanel(c *ui.Context, panel ui.Element, ink paneInk, w,
 	a.dialogPane(panel, 26, false)
 	closeDialog := func() { s.open = false }
 	panel.Children(func() {
-		dialogHeader(c, ink, "导入音源", "仅导入你信任的来源。预览并确认后保存，新音源默认停用。", closeDialog)
-		height := float32(245)
-		formats := "JSON 配置或 .cloudysource 音源包"
+		dialogHeader(c, ink, "添加音源", "仅添加你信任的来源。预览并确认后保存，新音源默认停用。", closeDialog)
+		formats := "配置文件或 .cloudysource 音源包"
+		scrollH := float32(226)
 		if desktopLX {
-			height = 305
-			formats = "JSON 配置、LX 脚本或 .cloudysource 音源包"
+			scrollH = 284
+			formats = "配置文件、LX 脚本或 .cloudysource 音源包"
 		}
-		ui.Row(c).PaddingX(24).Gap(6).Wrap().Children(func() {
-			if settingButton(c.Key("library"), ink, "连接音乐服务器…", iconCloud, s.saving, false).Clicked() {
+		choiceRow := func(key, title, detail string, icon *ui.SVG, onClick func()) {
+			b := actionBase(c.Key(key)).Label(title).Height(54).PaddingX(12).Radius(14).Gap(12).AlignItems(ui.Center).Disabled(s.saving)
+			bg := ui.Transparent
+			if b.Hovered() {
+				bg = ink.hover
+			}
+			b.Background(b.AnimateColor("hover", bg, motionHover))
+			b.Children(func() {
+				ui.Icon(c, icon).Size(20, 20).TextColor(a.pal.accent).Shrink(0)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, title).FontWeight(600).FontSize(13.5).SingleLine()
+					ui.Text(c, detail).FontSize(12).TextColor(ink.muted).SingleLine()
+				})
+			})
+			if b.Clicked() && s.open && !s.saving {
+				onClick()
+			}
+		}
+		ui.Column(c).Padding(0, 18).Gap(2).Children(func() {
+			ui.Text(c, "接入已有音乐曲库").FontSize(12).TextColor(ink.muted).Margin(2, 12)
+			choiceRow("library", "连接音乐服务器…", "接入 WebDAV / Navidrome / Jellyfin / OpenList 曲库", iconCloud, func() {
 				if protocols := customsource.LibraryProtocols(); len(protocols) > 0 {
 					s.edit(-1, false)
 					s.draft.Type = strings.ToLower(protocols[0])
 					s.draft.Enabled = false
 				}
-			}
-			if settingButton(c.Key("manual"), ink, "手动添加接口…", nil, s.saving, false).Clicked() {
+			})
+			ui.Box(c).Height(0.5).Margin(4, 12).Background(ink.line)
+			choiceRow("manual", "手动添加接口…", "手动填写自建或可信服务的接口地址", iconLink, func() {
 				s.edit(-1, false)
-			}
+			})
 		})
-		ui.Scroll(c.Key("import-choices")).Height(min(height, max(95, h-210))).Padding(0, 18).Gap(4).Children(func() {
+		ui.Box(c).Height(0.5).Margin(6, 30, 2, 30).Background(ink.line)
+		ui.Scroll(c.Key("import-choices")).Height(min(scrollH, max(95, h-290))).Padding(0, 18).Gap(2).Children(func() {
 			option := func(key, title, detail string, icon *ui.SVG) {
-				b := actionBase(c.Key(key)).Label(title).Height(66).PaddingX(12).Radius(14).Gap(12).AlignItems(ui.Center).Disabled(s.saving)
-				if b.Hovered() {
-					b.Background(ink.hover)
-				}
-				b.Children(func() {
-					ui.Icon(c, icon).Size(20, 20).TextColor(a.pal.accent)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, title).FontWeight(600).FontSize(14)
-						ui.Text(c, detail).FontSize(12.5).TextColor(ink.muted)
-					})
-				})
-				if b.Clicked() && s.open && !s.saving {
+				choiceRow(key, title, detail, icon, func() {
 					if key == "file" {
 						a.pickSourceFile()
 					} else {
 						s.openPack(key, sourcepack.Preview{})
 					}
-				}
+				})
 			}
 			ui.Text(c, "导入文件或订阅链接…").FontSize(12).TextColor(ink.muted).Margin(4, 12)
 			option("file", "选择本地文件", formats, iconFolder)
-			option("json-url", "JSON 配置链接", "从配置地址预览音源名称和服务地址", iconLink)
+			option("json-url", "JSON 配置链接", "从链接核对音源名称和服务地址后再保存", iconLink)
 			if desktopLX {
-				option("lx-link", "LX 脚本链接", "核对访问权限，可订阅更新提醒", iconHeadset)
+				option("lx-link", "LX 脚本链接", "核对可访问的域名，支持订阅更新提醒", iconHeadset)
 			}
-			option("subscribe", "订阅音源包", "从签名包链接核对发布者和权限", iconCloud)
+			option("subscribe", "订阅音源包", "核对签名与发布者后安装，可随时回退", iconCloud)
 		})
 		if s.message != "" {
 			ui.Text(c, s.message).TextColor(dangerColor).FontSize(12.5).Margin(4, 28)

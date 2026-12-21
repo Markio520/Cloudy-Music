@@ -52,7 +52,7 @@ func TestSourcePackAuto(t *testing.T) {
 		body.Store(raw)
 	}
 	publish("1.0.0", "")
-	click("+ 添加")
+	click("添加")
 	click("导入文件或订阅链接…")
 	click("订阅音源包")
 	click("订阅地址")

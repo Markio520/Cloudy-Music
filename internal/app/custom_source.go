@@ -51,6 +51,9 @@ type sourceSettings struct {
 
 	cancel        context.CancelFunc
 	checkingDraft bool
+	fullCancel    context.CancelFunc
+	fullTarget    int
+	fullGen       int
 	status        map[int]string
 }
 
@@ -123,6 +126,7 @@ func (a *app) loadSources(ready chan struct{}) {
 			if s.invalid {
 				diag.Note("[customsource] cannot load custom-sources.json")
 				s.stopTest()
+				s.stopFullTest()
 				s.config, s.status, s.packs.entries = customsource.Config{}, nil, nil
 				s.rev++
 				a.pl.CustomSources.Store(nil)
@@ -157,6 +161,24 @@ func playbackConfig(cfg customsource.Config) customsource.Config {
 	return cfg
 }
 
+// sourceTopologyConfig isolates the enabled source set, order, endpoints,
+// scripts and pack/mapping restrictions from non-interrupting runtime policy
+// and diagnostic preferences.
+func sourceTopologyConfig(cfg customsource.Config) customsource.Config {
+	cfg = playbackConfig(cfg)
+	cfg.LogEnabled = false
+	cfg.DisableFailover = false
+	cfg.TimeoutMS = 0
+	cfg.TotalTimeoutMS = 0
+	cfg.StrictLossless = false
+	cfg.PreferLossy = false
+	cfg.PreferHiRes = false
+	cfg.MinKbps = 0
+	cfg.MinAACKbps = 0
+	cfg.RejectUnknown = false
+	return cfg
+}
+
 func (a *app) publishSources(cfg customsource.Config, m *customsource.Manager) {
 	a.publishSourceSnapshot(cfg, m, a.sources.runtimeConfig())
 }
@@ -169,9 +191,18 @@ func (a *app) publishSourceSnapshot(cfg customsource.Config, m *customsource.Man
 	s.rev++
 	s.status = nil
 	a.scheduleLX()
-	if previous.Version != 0 && (a.pl.CustomSources.Load() == nil) == (m == nil) && reflect.DeepEqual(playbackConfig(previous), playbackConfig(s.runtimeConfig())) {
-		return
+	if previous.Version != 0 && (a.pl.CustomSources.Load() == nil) == (m == nil) {
+		current := s.runtimeConfig()
+		if reflect.DeepEqual(playbackConfig(previous), playbackConfig(current)) {
+			return
+		}
+		if reflect.DeepEqual(sourceTopologyConfig(previous), sourceTopologyConfig(current)) {
+			a.pl.CustomSources.Store(m)
+			a.pl.SourcesPolicyChanged()
+			return
+		}
 	}
+	s.stopFullTest()
 	a.pl.CustomSources.Store(m)
 	a.sourcesChanged()
 }
@@ -288,7 +319,7 @@ func (s *sourceSettings) edit(index int, remove bool) {
 	s.message, s.failed = "", false
 	s.fields = [4]ui.Handle{}
 	s.username, s.secret = "", ""
-	s.draft = customsource.SourceConfig{Type: "http", Enabled: true}
+	s.draft = customsource.SourceConfig{Type: "http", Enabled: false}
 	if index >= 0 {
 		s.draft = s.config.Sources[index]
 		for _, l := range s.credentials {
@@ -325,6 +356,10 @@ func (s *sourceSettings) validated() (customsource.SourceConfig, bool) {
 }
 
 func (a *app) saveSourceDraft() {
+	a.saveSourceDraftAs(nil)
+}
+
+func (a *app) saveSourceDraftAs(enabled *bool) {
 	s := &a.sources
 	cfg := s.copyConfig()
 	i := s.index
@@ -337,6 +372,9 @@ func (a *app) saveSourceDraft() {
 		d, ok := s.validated()
 		if !ok {
 			return
+		}
+		if enabled != nil {
+			d.Enabled = *enabled
 		}
 		if s.secret != "" && (d.Type == "webdav" || d.Type == "navidrome") && strings.TrimSpace(s.username) == "" {
 			s.message, s.failed = "请填写用户名", true
@@ -353,11 +391,14 @@ func (a *app) saveSourceDraft() {
 			}
 		}
 		if i < 0 {
-			if !slices.ContainsFunc(cfg.Sources, func(v customsource.SourceConfig) bool { return v.Enabled }) {
+			if d.Enabled && !slices.ContainsFunc(cfg.Sources, func(v customsource.SourceConfig) bool { return v.Enabled }) {
 				cfg.Enabled = true
 			}
 			cfg.Sources = append(cfg.Sources, d)
 		} else {
+			if d.Enabled && !cfg.Sources[i].Enabled && !slices.ContainsFunc(cfg.Sources, func(v customsource.SourceConfig) bool { return v.Enabled }) {
+				cfg.Enabled = true
+			}
 			cfg.Sources[i] = d
 		}
 	}
@@ -370,6 +411,26 @@ func (s *sourceSettings) stopTest() {
 		s.cancel = nil
 		s.checkingDraft = false
 	}
+}
+
+func (s *sourceSettings) stopFullTest() {
+	s.fullGen++
+	if s.fullCancel != nil {
+		s.fullCancel()
+		s.fullCancel = nil
+	}
+}
+
+func (s *sourceSettings) cancelFullTest() {
+	if s.fullCancel == nil {
+		return
+	}
+	target := s.fullTarget
+	s.stopFullTest()
+	if s.status == nil {
+		s.status = map[int]string{}
+	}
+	s.status[target] = "已取消解码测试"
 }
 
 // A check of the draft never publishes it or sends track information.
@@ -434,49 +495,191 @@ func (s *sourceSettings) check(index int) {
 	}()
 }
 
+func (a *app) fullCheckQueries() []string {
+	var out []string
+	add := func(q string) {
+		q = strings.TrimSpace(q)
+		if q == "" || len(out) >= 3 || slices.Contains(out, q) {
+			return
+		}
+		out = append(out, q)
+	}
+	if a.route.page == pageSearch {
+		add(a.route.query)
+	}
+	for _, q := range a.settings.SearchHistory {
+		add(q)
+		if len(out) >= 2 {
+			break
+		}
+	}
+	for _, tr := range a.lib.tracks {
+		if tr.Name != "" {
+			add(tr.Name)
+			break
+		}
+	}
+	add("晴天")
+	add("love")
+	return out
+}
+
+func fullCheckCandidates(tracks []customsource.Track) []customsource.Track {
+	const limit = 5
+	var preferred, fallback []customsource.Track
+	for _, tr := range tracks {
+		if tr.DurationMS > 600000 {
+			continue
+		}
+		if tr.DurationMS == 0 || tr.DurationMS >= 30000 {
+			preferred = append(preferred, tr)
+			if len(preferred) >= limit {
+				return preferred
+			}
+		} else if len(fallback) < limit {
+			fallback = append(fallback, tr)
+		}
+	}
+	if len(preferred) > 0 {
+		return preferred
+	}
+	return fallback
+}
+
 func (a *app) checkFull(i int) {
 	a.checkFullSpec(i, a.sources.config.Sources[i])
 }
+
 func (a *app) checkFullSpec(i int, spec customsource.SourceConfig) {
 	s := &a.sources
-	s.stopTest()
+	s.stopFullTest()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-	s.cancel = cancel
+	s.fullCancel = cancel
+	s.fullTarget = i
+	gen := s.fullGen
 	if s.status == nil {
 		s.status = map[int]string{}
 	}
-	s.status[i] = "正在完整解码…"
+	s.status[i] = "正在检测连接…"
 	cfg := s.copyConfig()
 	cfg.Enabled = true
+	spec.Enabled = true
 	cfg.Sources = []customsource.SourceConfig{spec}
+	fallbackQueries := a.fullCheckQueries()
 	post := s.post
+	setStatus := func(text string) {
+		if post == nil {
+			return
+		}
+		post(func() {
+			if s.fullGen != gen {
+				return
+			}
+			if s.status == nil {
+				s.status = map[int]string{}
+			}
+			s.status[i] = text
+		})
+	}
 	go func() {
-		msg := "曲库读取失败"
-		if m, err := customsource.New(cfg, nil); err == nil && m != nil {
-			if tracks, err := m.Search(ctx, ""); err == nil {
-				msg = "无可测曲目"
-				for _, tr := range tracks {
-					if tr.DurationMS > 600000 || tr.DurationMS > 0 && tr.DurationMS < 30000 {
-						continue
+		defer cancel()
+		msg := "音源配置无效"
+		m, err := customsource.New(cfg, nil)
+		if err == nil && m != nil {
+			checkTimeout := time.Duration(max(cfg.TimeoutMS, 5000)) * time.Millisecond
+			checkCtx, checkCancel := context.WithTimeout(ctx, checkTimeout)
+			checkErr := m.Check(checkCtx, nil)
+			checkCancel()
+			connected := checkErr == nil
+			if connected {
+				setStatus("连接正常 · 正在搜索曲目…")
+			}
+
+			tracks, emptyErr := m.Search(ctx, "")
+			if len(tracks) == 0 && ctx.Err() == nil {
+				for _, q := range fallbackQueries {
+					if ctx.Err() != nil {
+						break
 					}
-					_, err := player.CheckFullSource(ctx, m, tr)
-					msg = "未通过完整解码"
-					if err == nil {
-						msg = "已完整解码 1 首"
+					found, qErr := m.Search(ctx, q)
+					if qErr == nil && len(found) > 0 {
+						tracks = found
+						break
 					}
-					break
+				}
+			}
+
+			switch {
+			case ctx.Err() != nil:
+			case len(tracks) == 0:
+				switch {
+				case !connected && checkErr != nil && !strings.Contains(checkErr.Error(), "does not support checks"):
+					if errors.Is(checkErr, context.DeadlineExceeded) {
+						msg = "连接超时"
+					} else {
+						msg = "连接失败"
+					}
+				case emptyErr != nil:
+					if connected {
+						msg = "连接正常 · 该音源不支持空关键词浏览，请先在搜索中测试"
+					} else {
+						msg = "该音源不支持空关键词浏览，请先在搜索中测试"
+					}
+				default:
+					if connected {
+						msg = "连接正常 · 暂无可测曲目"
+					} else {
+						msg = "无可测曲目"
+					}
+				}
+			default:
+				setStatus("搜索成功 · 正在检测首帧解码…")
+				candidates := fullCheckCandidates(tracks)
+				if len(candidates) == 0 {
+					msg = "搜索成功 · 无可测曲目"
+				} else {
+					firstFrameOK := false
+					passed := false
+					for _, tr := range candidates {
+						if ctx.Err() != nil {
+							break
+						}
+						_, err := player.CheckFullSourceProgress(ctx, m, tr, func() {
+							firstFrameOK = true
+							setStatus("首帧可解码 · 正在完整解码…")
+						})
+						if err == nil {
+							passed = true
+							break
+						}
+					}
+					switch {
+					case passed:
+						msg = "完整解码通过"
+					case firstFrameOK:
+						msg = "首帧可解码 · 完整解码未通过"
+					default:
+						msg = "搜索成功 · 首帧解码未通过"
+					}
 				}
 			}
 		}
+		ctxErr := ctx.Err()
+		if post == nil {
+			return
+		}
 		post(func() {
-			if ctx.Err() == context.Canceled {
+			if s.fullGen != gen || errors.Is(ctxErr, context.Canceled) {
 				return
 			}
-			if ctx.Err() != nil {
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
 				msg = "解码超时"
 			}
+			if s.status == nil {
+				s.status = map[int]string{}
+			}
 			s.status[i] = msg
-			s.stopTest()
+			s.fullCancel = nil
 		})
 	}()
 }

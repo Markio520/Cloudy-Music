@@ -26,7 +26,7 @@ func TestImportFromSettingsSearch(t *testing.T) {
 		}
 		settle(tt)
 	}
-	click("+ 添加")
+	click("添加")
 	click("导入文件或订阅链接…")
 	click("LX 脚本链接")
 	click("脚本下载地址")
@@ -66,7 +66,7 @@ func TestImportPickerFromSettingsSearch(t *testing.T) {
 	a.pl.SetVolume(0)
 	a.settingsView.tab, a.settingsView.query = settingsPlayback, "导入音源"
 	settle(tt)
-	if err := tt.Click("+ 添加"); err != nil {
+	if err := tt.Click("添加"); err != nil {
 		t.Fatalf("%v %v", err, tt.Texts())
 	}
 	settle(tt)
@@ -134,7 +134,7 @@ func TestImportLinksFromSettingsSearch(t *testing.T) {
 				}
 				settle(tt)
 			}
-			click("+ 添加")
+			click("添加")
 			if tc.mode == "json-review" {
 				click("导入文件或订阅链接…")
 				click("JSON 配置链接")
