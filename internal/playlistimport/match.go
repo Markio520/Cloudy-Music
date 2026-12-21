@@ -2,7 +2,6 @@ package playlistimport
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -160,19 +159,57 @@ func Classify(e Entry, candidates []MatchCandidate, srcOrder map[string]int) (st
 		}
 		return StatusMatched, accepted
 	}
-	// 按录音分组（标题 + 全部歌手 + 版本 + 专辑 + 时长 2 秒档）：不同组 =
+	// 按录音分组（标题 + 全部歌手 + 版本 + 专辑 + 时长 2 秒容差）：不同组 =
 	// 多个不同录音。空专辑/无时长的来源合并到同一组：证据不足再交给下面。
-	groups := map[string][]MatchCandidate{}
-	var order []string
-	for _, c := range accepted {
-		k := Fold(c.Title) + "\x00" + strings.Join(FoldSet(c.Artists), "\x00") + "\x00" +
-			VersionKey(c.Title) + "\x00" + Fold(c.Album) + "\x00" + strconv.FormatInt(c.DurationMS/MatchDurationSlackMS, 10)
-		if _, ok := groups[k]; !ok {
-			order = append(order, k)
-		}
-		groups[k] = append(groups[k], c)
+	type recGroup struct {
+		baseKey   string
+		album     string
+		durations []int64
 	}
-	if len(order) != 1 {
+	var groups []recGroup
+	for _, c := range accepted {
+		baseKey := Fold(c.Title) + "\x00" + strings.Join(FoldSet(c.Artists), "\x00") + "\x00" + VersionKey(c.Title)
+		alb := Fold(c.Album)
+		placed := false
+		for i := range groups {
+			g := &groups[i]
+			if g.baseKey != baseKey {
+				continue
+			}
+			if g.album != "" && alb != "" && g.album != alb {
+				continue
+			}
+			durOK := true
+			if c.DurationMS > 0 {
+				for _, d0 := range g.durations {
+					delta := c.DurationMS - d0
+					if delta < -MatchDurationSlackMS || delta > MatchDurationSlackMS {
+						durOK = false
+						break
+					}
+				}
+			}
+			if !durOK {
+				continue
+			}
+			if g.album == "" && alb != "" {
+				g.album = alb
+			}
+			if c.DurationMS > 0 {
+				g.durations = append(g.durations, c.DurationMS)
+			}
+			placed = true
+			break
+		}
+		if !placed {
+			var durs []int64
+			if c.DurationMS > 0 {
+				durs = []int64{c.DurationMS}
+			}
+			groups = append(groups, recGroup{baseKey: baseKey, album: alb, durations: durs})
+		}
+	}
+	if len(groups) != 1 {
 		for i := range accepted {
 			accepted[i].Idx = i
 		}

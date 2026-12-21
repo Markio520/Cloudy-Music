@@ -208,8 +208,13 @@ func (f *FMState) Ensure(in FMEnsureInput) (needSearch bool) {
 	if f.Queue == nil && !f.Exhausted {
 		stale = true
 	}
-	if !stale && f.Index < len(f.Queue) {
-		return false
+	if !stale {
+		if f.Index < len(f.Queue) {
+			return false
+		}
+		if f.Exhausted {
+			return true
+		}
 	}
 	// Preserve the currently displayed/playing FM track when only library/source
 	// metadata changed (e.g., user liked the current track) and it isn't disliked.
@@ -228,7 +233,7 @@ func (f *FMState) Ensure(in FMEnsureInput) (needSearch bool) {
 		daily = in.BuildDaily()
 	}
 	next := f.Candidates(daily, f.Gen)
-	if keepCurrent != nil {
+	if keepCurrent != nil && IsPlayableCandidate(keepCurrent, daily.EnabledSources, daily.StrictLossless) {
 		filtered := make([]model.Track, 0, len(next)+1)
 		filtered = append(filtered, *keepCurrent)
 		for _, tr := range next {

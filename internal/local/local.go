@@ -248,7 +248,11 @@ func readID3v2(b []byte, s *Song) {
 		return
 	}
 	version, flags := b[3], b[5]
-	b = b[10 : 10+syncsafe(b[6:10])]
+	end := 10 + syncsafe(b[6:10])
+	if end > int64(len(b)) {
+		end = int64(len(b))
+	}
+	b = b[10:end]
 	if flags&0x80 != 0 {
 		b = deunsynchronize(b)
 	}
@@ -360,13 +364,16 @@ func id3Text(b []byte) string {
 }
 
 func decodeUTF16(b []byte, bom bool) string {
-	var order binary.ByteOrder = binary.LittleEndian
-	if len(b) >= 2 && bom {
-		switch {
-		case b[0] == 0xfe && b[1] == 0xff:
-			order, b = binary.BigEndian, b[2:]
-		case b[0] == 0xff && b[1] == 0xfe:
-			b = b[2:]
+	var order binary.ByteOrder = binary.BigEndian
+	if bom {
+		order = binary.LittleEndian
+		if len(b) >= 2 {
+			switch {
+			case b[0] == 0xfe && b[1] == 0xff:
+				order, b = binary.BigEndian, b[2:]
+			case b[0] == 0xff && b[1] == 0xfe:
+				b = b[2:]
+			}
 		}
 	}
 	if len(b)%2 != 0 {
@@ -594,20 +601,22 @@ func readFLAC(r io.ReaderAt, size int64, s *Song) {
 		last := h[0]&0x80 != 0
 		typ := h[0] & 0x7f
 		n := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
-		if n <= 0 || n > 16<<20 || off+4+n > size {
+		if n < 0 || n > 16<<20 || off+4+n > size {
 			return
 		}
-		b := make([]byte, n)
-		if got, _ := r.ReadAt(b, off+4); int64(got) != n {
-			return
-		}
-		switch typ {
-		case 0:
-			readStreamInfo(b, s)
-		case 4:
-			readVorbisComment(b, s)
-		case 6:
-			readFLACPicture(b, s)
+		if n > 0 {
+			b := make([]byte, n)
+			if got, _ := r.ReadAt(b, off+4); int64(got) != n {
+				return
+			}
+			switch typ {
+			case 0:
+				readStreamInfo(b, s)
+			case 4:
+				readVorbisComment(b, s)
+			case 6:
+				readFLACPicture(b, s)
+			}
 		}
 		off += 4 + n
 		if last {
@@ -624,7 +633,7 @@ func readStreamInfo(b []byte, s *Song) {
 	rate := int(x >> 44)
 	total := int64(x & (1<<36 - 1))
 	if rate > 0 && total > 0 {
-		s.Duration = time.Duration(total) * time.Second / time.Duration(rate)
+		s.Duration = time.Duration(total/int64(rate))*time.Second + time.Duration(total%int64(rate))*time.Second/time.Duration(rate)
 	}
 }
 
@@ -690,7 +699,11 @@ func readFLACPicture(b []byte, s *Song) {
 	if len(b) < 8 {
 		return
 	}
-	typ := b[0]
+	rawTyp := binary.BigEndian.Uint32(b[:4])
+	var typ byte
+	if rawTyp <= 255 {
+		typ = byte(rawTyp)
+	}
 	mb, b := flacBytes(b[4:])
 	mime := string(mb)
 	if mime == "" {

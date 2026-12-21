@@ -134,7 +134,11 @@ func (m *Manager) SearchPlayableFor(ctx context.Context, sourceID, query string,
 					epoch := m.beginHealth(c.SourceID)
 					q := m.candidateQuery(t, c, false)
 					r, err := s.Resolve(attempt, q)
-					m.applyQuality(&r, r.SourceName)
+					name := r.SourceName
+					if name == "" {
+						name = s.Name()
+					}
+					m.applyQuality(&r, name)
 					if r.DurationMS == 0 {
 						r.DurationMS = t.DurationMS
 					}

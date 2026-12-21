@@ -72,20 +72,44 @@ func NormText(s string) string {
 	return b.String()
 }
 
+// containsASCIIWord reports whether lowercased text contains word as a standalone
+// ASCII alphanumeric token (e.g. "live" matches "Song (Live)" but not "Alive" or "Deliver").
+func containsASCIIWord(text, word string) bool {
+	for i := 0; i < len(text); {
+		j := strings.Index(text[i:], word)
+		if j < 0 {
+			return false
+		}
+		start := i + j
+		end := start + len(word)
+		leftOK := start == 0 || !isASCIIAlphaNum(text[start-1])
+		rightOK := end == len(text) || !isASCIIAlphaNum(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		i = start + 1
+	}
+	return false
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
 // TrackVersionTag classifies a track's recording version so distinct versions
 // (e.g. Live, Cover, Remix) are preserved while duplicate copies deduplicate.
 func TrackVersionTag(t *model.Track) string {
 	text := strings.ToLower(t.Name + " " + strings.Join(t.Alias, " "))
 	switch {
-	case strings.Contains(text, "live") || strings.Contains(text, "现场") || strings.Contains(text, "演唱会"):
+	case containsASCIIWord(text, "live") || strings.Contains(text, "现场") || strings.Contains(text, "演唱会"):
 		return "live"
-	case strings.Contains(text, "cover") || strings.Contains(text, "翻唱"):
+	case containsASCIIWord(text, "cover") || strings.Contains(text, "翻唱"):
 		return "cover"
-	case strings.Contains(text, "remix") || strings.Contains(text, "dj") || strings.Contains(text, "重混"):
+	case containsASCIIWord(text, "remix") || containsASCIIWord(text, "dj") || strings.Contains(text, "重混"):
 		return "remix"
-	case strings.Contains(text, "acoustic") || strings.Contains(text, "unplugged") || strings.Contains(text, "不插电"):
+	case containsASCIIWord(text, "acoustic") || containsASCIIWord(text, "unplugged") || strings.Contains(text, "不插电"):
 		return "acoustic"
-	case strings.Contains(text, "instrumental") || strings.Contains(text, "伴奏"):
+	case containsASCIIWord(text, "instrumental") || strings.Contains(text, "伴奏"):
 		return "inst"
 	default:
 		return "original"
@@ -98,7 +122,7 @@ func TrackTitleCore(t *model.Track) string {
 	for _, sep := range []string{"(", "（"} {
 		if i := strings.Index(name, sep); i > 0 {
 			tail := strings.ToLower(name[i:])
-			if strings.Contains(tail, "live") || strings.Contains(tail, "现场") || strings.Contains(tail, "cover") || strings.Contains(tail, "翻唱") || strings.Contains(tail, "remix") || strings.Contains(tail, "伴奏") {
+			if containsASCIIWord(tail, "live") || strings.Contains(tail, "现场") || containsASCIIWord(tail, "cover") || strings.Contains(tail, "翻唱") || containsASCIIWord(tail, "remix") || strings.Contains(tail, "伴奏") {
 				name = strings.TrimSpace(name[:i])
 			}
 		}

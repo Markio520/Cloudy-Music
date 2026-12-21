@@ -372,8 +372,15 @@ func DevicesLine(r *WeekReport) string {
 
 // GroupDigits formats n with thousands separators (e.g. "10,016").
 func GroupDigits(n int) string {
+	neg := n < 0
 	s := fmt.Sprint(n)
+	if neg {
+		s = s[1:]
+	}
 	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
 	for i, r := range s {
 		if i > 0 && (len(s)-i)%3 == 0 {
 			b.WriteByte(',')

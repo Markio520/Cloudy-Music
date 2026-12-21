@@ -62,7 +62,7 @@ func BaseTitle(s string) string {
 	for _, pair := range [][2]string{{"(", ")"}, {"（", "）"}, {"[", "]"}, {"【", "】"}} {
 		if i := strings.Index(t, pair[0]); i > 0 {
 			if j := strings.LastIndex(t, pair[1]); j > i {
-				inner := strings.ToLower(t[i+1 : j])
+				inner := strings.ToLower(t[i+len(pair[0]) : j])
 				if len(VersionTags(inner)) > 0 {
 					t = strings.TrimSpace(t[:i])
 				}
