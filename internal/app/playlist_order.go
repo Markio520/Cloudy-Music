@@ -1,9 +1,9 @@
 package app
 
 import (
-	"slices"
 	"strings"
 
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
@@ -29,59 +29,16 @@ func (a *app) orderable(tracks []model.Track) *model.Playlist {
 // changed their order. Its list is a new one: the player may be playing the
 // old.
 func reorderTracks(pl *model.Playlist, songs []int64, before int64) bool {
-	ids := make([]int64, len(pl.Tracks))
-	at := make(map[int64]int, len(ids))
-	for i := range pl.Tracks {
-		ids[i] = pl.Tracks[i].ID
-		if _, exists := at[ids[i]]; exists {
-			return false
-		}
-		at[ids[i]] = i
-	}
-	order, ok := moveIDs(ids, songs, before)
-	if !ok || slices.Equal(order, ids) {
-		return false
-	}
-	tracks := make([]model.Track, len(order))
-	for i, id := range order {
-		tracks[i] = pl.Tracks[at[id]]
-	}
-	pl.Tracks = tracks
-	return true
+	return library.ReorderTracks(pl, songs, before)
 }
 
 // listedIn reports whether tracks are in order, songs of it that are not
 // listed aside.
 func listedIn(tracks []model.Track, order []int64) bool {
-	i := 0
-	for _, id := range order {
-		if i < len(tracks) && tracks[i].ID == id {
-			i++
-		}
-	}
-	return i == len(tracks)
+	return library.ListedIn(tracks, order)
 }
 
 // moveIDs inserts the selected IDs before a remaining row or at the end.
 func moveIDs(ids, moving []int64, before int64) ([]int64, bool) {
-	move := make(map[int64]bool, len(moving))
-	for _, id := range moving {
-		move[id] = true
-	}
-	var rest, put []int64
-	for _, id := range ids {
-		if move[id] {
-			put = append(put, id)
-		} else {
-			rest = append(rest, id)
-		}
-	}
-	at := len(rest)
-	if before != model.AtEnd {
-		at = slices.Index(rest, before)
-		if at < 0 {
-			return nil, false
-		}
-	}
-	return slices.Insert(rest, at, put...), true
+	return library.MoveIDs(ids, moving, before)
 }

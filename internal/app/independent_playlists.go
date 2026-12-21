@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
@@ -58,50 +59,17 @@ func (a *app) openPlaylistPicker(id int64) {
 }
 
 func (a *app) hasDuplicatePlaylistName(name string, excludeID int64) bool {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
-		return false
-	}
-	for _, pl := range a.localPlaylists() {
-		if pl.ID == excludeID {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(pl.Name), trimmed) {
-			return true
-		}
-	}
-	return false
+	return library.HasDuplicatePlaylistName(a.localPlaylists(), name, excludeID)
 }
 
 func (a *app) pickerCandidates(pl *model.Playlist) []model.Track {
-	seen := make(map[string]bool)
-	if pl != nil {
-		for i := range pl.Tracks {
-			markIdentity(seen, &pl.Tracks[i])
-			seen[historyKey(&pl.Tracks[i])] = true
-		}
-	}
-	var out []model.Track
-	groups := [][]model.Track{
+	return library.PickerCandidates(pl,
 		a.catalogTracks(""),
 		a.lib.tracks,
 		a.downloadTracks(),
 		a.localLikes(),
 		a.localRecent(),
-	}
-	for _, group := range groups {
-		for i := range group {
-			tr := group[i]
-			k := historyKey(&tr)
-			if seen[k] || identitySeen(seen, &tr) {
-				continue
-			}
-			markIdentity(seen, &tr)
-			seen[k] = true
-			out = append(out, tr)
-		}
-	}
-	return out
+	)
 }
 
 func (a *app) localListActions(id int64) []menuAction {

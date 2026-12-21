@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -311,64 +310,6 @@ func extraPayloadHash(v any) string {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
-}
-
-// SQLite takes a consistent snapshot even when playback history is being written.
-func backupLibrary(dir string) (string, error) {
-	target := filepath.Join(dir, "backups")
-	if err := os.MkdirAll(target, 0700); err != nil {
-		return "", err
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "library.sqlite"))
-	if err != nil {
-		return "", err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	// The library worker may be committing a gesture on the same file; wait
-	// briefly for its lock instead of failing the backup (and the sync).
-	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
-		return "", err
-	}
-	path := filepath.Join(target, "library-"+time.Now().Format("20060102-150405.000000000")+".sqlite")
-	// Stage outside the ordinary backup directory. A failed migration
-	// leaves the active database intact, possibly with private cover URLs.
-	if _, err := libraryVersion(db); err != nil {
-		return "", err
-	}
-	stage, err := os.MkdirTemp(dir, ".snapshot-")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(stage)
-	tmp := filepath.Join(stage, "library.sqlite")
-	defer os.Remove(tmp)
-	if _, err = db.Exec("VACUUM INTO ?", tmp); err != nil {
-		return "", err
-	}
-	snapshot, err := sql.Open("sqlite", tmp)
-	if err != nil {
-		return "", err
-	}
-	dirty, err := hasTemporaryCovers(snapshot)
-	closeErr := snapshot.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if dirty {
-		return "", fmt.Errorf("曲库封面尚未完成清理，已取消备份")
-	}
-	if _, err := inspectLocalBackup(tmp); err != nil {
-		return "", err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return "", err
-	}
-	pruneLocalBackups(dir, 10)
-	return path, nil
 }
 
 func isLoopbackBase(raw string) bool {
