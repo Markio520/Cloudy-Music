@@ -2,12 +2,13 @@ package app
 
 import (
 	"errors"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 	"github.com/egoist/mygo"
 )
 
@@ -97,8 +98,28 @@ func (a *app) startLibrary(path string, post func(func())) {
 						s.libraryMismatch = true
 						s.pendingBind = true
 					}
-					a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
-					a.scheduleAutoSyncRetry()
+					switch {
+					case errors.Is(err, syncclient.ErrCursorRollback):
+						msg := "云端同步版本早于本机，已保留本地数据，请检查服务器或重新绑定曲库"
+						a.privateCloud.lastError = msg
+						a.say("cloud", msg)
+					case errors.Is(err, syncclient.ErrScopeDamaged):
+						msg := "本地同步状态记录异常，已保留本地数据，请重新连接或恢复备份"
+						a.privateCloud.lastError = msg
+						a.say("cloud", msg)
+					case errors.Is(err, syncclient.ErrReconfirmRequired):
+						s.pendingBind = true
+						msg := "恢复备份后尚未确认同步范围，已保留本地数据，请先预览并确认同步范围"
+						a.privateCloud.lastError = msg
+						a.say("cloud", msg)
+					case s.libraryMismatch:
+						msg := "本地曲库与云端不匹配，已保留本地数据，请先核对并切换或重新绑定曲库"
+						a.privateCloud.lastError = msg
+						a.say("cloud", msg)
+					default:
+						a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
+						a.scheduleAutoSyncRetry()
+					}
 					return
 				}
 				if c.kind == "switch_library" {
@@ -164,6 +185,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 				return
 			}
+			origKind := c.kind
 			if c.kind == "restore_conflict" {
 				a.library.lists = nil
 				c.kind = "load"
@@ -186,8 +208,8 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.autoRestoreCloudDevice()
 				}
 			}
-			switch c.kind {
-			case "like", "create", "rename", "delete", "add", "remove", "reorder":
+			switch origKind {
+			case "like", "create", "rename", "delete", "add", "remove", "reorder", "restore_conflict":
 				a.triggerAutoSyncDebounced()
 			case "playlist_import":
 				// Offline file import and re-import change playlists and the

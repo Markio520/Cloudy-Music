@@ -1,0 +1,90 @@
+# 独立 Web 管理后台说明
+
+Cloudy Server 内嵌了一个轻量、零前端依赖（纯服务端 HTML + CSS，无 JavaScript）的 Web 管理后台（`adminweb.html`），供管理员在桌面或移动浏览器中查看运行状态、管理多用户与设备、维护共享音源包以及创建/校验备份快照。
+
+> **验证状态说明**：该 Web 管理后台已完成 Go 自动化安全/功能测试，并在**真实 Chromium 浏览器**中覆盖 `360x800`（移动端竖屏）至 `1920x1080`（桌面端）多视口布局与核心操作验证通过。
+
+---
+
+## 1. 启用方式与启动参数
+
+Web 管理页**默认关闭**。仅当显式指定 `-admin-listen`（或环境变量 `CLOUDYD_ADMIN_LISTEN`）时才会启动。
+
+### 1.1 关键参数与环境变量
+
+| 命令行参数 | 对应环境变量 | 说明 |
+| --- | --- | --- |
+| `-admin-listen` | `CLOUDYD_ADMIN_LISTEN` | 管理页监听地址（如 `127.0.0.1:19764`）。默认为空（关闭）。 |
+| `-admin-cert` | `CLOUDYD_ADMIN_CERT` | 管理页 HTTPS 证书链 PEM 文件路径。 |
+| `-admin-key` | `CLOUDYD_ADMIN_KEY` | 管理页 HTTPS 私钥 PEM 文件路径。 |
+| `-admin-password-file` | `CLOUDYD_ADMIN_PASSWORD_FILE` | 从 UTF-8 文件读取管理口令（自动去掉末尾 CR/LF，最长 256 字节）。推荐用于 systemd 或容器挂载 secret。 |
+| `-admin-password-stdin` | — | 从标准输入读取管理口令直到 EOF（最多 256 字节，不去掉换行）。 |
+| `-admin-password-hash` | — | 直接提供管理员口令的 SHA-256 十六进制摘要（64 位）。 |
+
+### 1.2 口令来源与默认生成规则
+
+- `-admin-password-file`、`-admin-password-stdin`、`-admin-password-hash` **三者互斥**，同时指定多个会拒绝启动。
+- 若启用了 `-admin-listen` 但未指定任何口令来源，`cloudyd` 会自动生成一次性高熵随机口令并写入 `<DataDir>/admin-secret.txt`（`0600` 权限，服务退出时自动删除）。
+- 强烈建议在无头服务器中使用 `-admin-password-file` 配合 `chmod 600` 文件，避免口令出现在进程命令行参数中。
+
+---
+
+## 2. 安全防护机制
+
+Web 管理后台内置了多层强制安全约束，无法通过配置绕过：
+
+- **非回环强制 TLS 1.2+**：
+  - 仅当监听地址为 `127.0.0.1` 或 `::1` 时允许明文 HTTP；
+  - 监听任何非回环地址时，**必须**同时提供有效的 `-admin-cert` 与 `-admin-key`，且服务端强制启用 `MinVersion >= TLS 1.2`；
+  - 运行期还会校验请求 `Host` 与 `r.TLS`：非 TLS 连接仅允许访问 `localhost` / `127.0.0.1` / `::1`，否则返回 `403`。
+- **零 JS 与严格安全响应头**：
+  - 全部页面由服务端直接渲染，无任何内联或外链脚本；
+  - 统一返回 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'`；
+  - 统一返回 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`。
+- **CSRF、同源与无查询串路由防护**：
+  - 启用 Go 标准库 `http.CrossOriginProtection` 校验跨源请求；
+  - 全部路由**禁止 URL 查询字符串**（携带 `?` 直接返回 `403`），避免敏感参数泄露至日志或浏览器历史；
+  - 所有登录态下的 `POST` 操作均校验隐藏表单中的一次性会话 `csrf` 令牌（常量时间比较）；
+  - 会话 Cookie `cloudy_admin` 强制设置 `HttpOnly`、`SameSite=Strict`，HTTPS 下自动启用 `Secure`，服务端最多保留 8 个并发会话并按过期时间淘汰。
+- **登录暴力破解保护与并发限流**：
+  - 口令连续错误 **5 次**后锁定 **60 秒**（返回 `429`）；
+  - 管理页请求受 2 个工作槽位（`workers`）限制，繁忙时返回 `503`，不影响同步端口正常服务。
+- **危险操作二次确认页（`/admin/review`）**：
+  - 禁用用户、撤销设备授权、移除共享音源包均先提交至 `/admin/review` 展示目标对象与影响说明，经二次 `POST` 确认后才真正执行。
+- **错误消息脱敏**：
+  - 底层文件系统错误仅展示错误原因，并将数据目录路径替换为“数据目录”，不泄露宿主机目录结构。
+
+> **运维红线**：严禁将 Web 管理端口（如 `19764`）直接映射到公网或挂在公网反向代理下。在 Linux/Docker/NAS 场景下，建议仅监听 `127.0.0.1:19764`，需要管理时通过 SSH 端口转发（如 `ssh -L 19764:127.0.0.1:19764 user@host`）在本机浏览器访问 `http://127.0.0.1:19764/admin`。
+
+---
+
+## 3. 主要功能与路由一览
+
+| 路由 | 方法 | 功能说明 |
+| --- | --- | --- |
+| `/admin` | `GET` | 主仪表盘：显示服务版本、协议版本、运行时长、内存/资源概览，以及用户、共享音源包、备份快照三大分区。 |
+| `/admin/login` / `/admin/logout` | `POST` | 管理员登录与登出（清除会话并作废 Cookie）。 |
+| `/admin/status` | `GET` | 返回服务端运行状态与指标摘要。 |
+| `/admin/users/<页码>` | `GET` | **用户列表分页**（每页 **20** 名用户，纯路径分页，无查询串）。展示用户名、状态、设备数、空间配额与同步修订元数据（不展示用户歌单/曲目内容）。 |
+| `/admin/users` | `POST` | 创建新成员账号（1～48 字）。 |
+| `/admin/register-invite` | `POST` | 生成新用户一次性注册邀请链接（`#register-`）与二维码（5 分钟有效）。 |
+| `/admin/invite` | `POST` | 为指定启用用户生成一次性设备配对链接、6 位配对码与二维码（5 分钟有效）。 |
+| `/admin/disable` / `/admin/enable` | `POST` | 禁用（需经 `/admin/review` 确认）或恢复启用普通成员。 |
+| `/admin/revoke` | `POST` | 撤销指定 64 位指纹设备的授权（需经 `/admin/review` 确认）。 |
+| `/admin/quota` | `POST` | 更新指定用户的存储空间上限（MB，支持非负值及最多 6 位小数，`0` 表示不限制）。 |
+| `/admin/space` | `POST` | 为指定用户生成并校验独立的个人空间备份（`space-*.sqlite`）。 |
+| `/admin/packages/upload` | `POST` | 上传已签名声明式音源包（`.cloudysource`，大小上限 **1 MiB**），仪表盘仅展示包元数据（包 ID、版本、来源与权限声明等）。 |
+| `/admin/packages/delete` | `POST` | 移除指定共享音源包（需经 `/admin/review` 确认）。 |
+| `/admin/backup` | `POST` | 立即触发一次全库热备份并应用当前保留策略。 |
+| `/admin/backups/<页码>` | `GET` | **备份快照分页**（每页 **10** 份，仅列出常规 `backup-*.sqlite`，不列出个人空间导出、恢复前副本或符号链接）。 |
+| `/admin/verify` | `POST` | 对指定全库快照执行 `VerifyBackup` 完整性与曲库归属校验。 |
+
+> **关于恢复操作**：出于安全考虑，Web 管理页**不提供在线一键恢复覆盖数据库**功能。需要恢复快照时，请先停止服务，再通过 Windows 桌面管理端或命令行 `cloudyd -dir <DataDir> -restore <backup.sqlite>` 预览并确认恢复。
+
+---
+
+## 4. 桌面端与移动端浏览器适配
+
+- `adminweb.html` 采用响应式纯 CSS 布局，支持桌面端宽屏与移动端窄屏访问：
+  - 在真实 Chromium 浏览器中已覆盖 **`360x800`（手机竖屏）至 `1920x1080`（桌面端）** 视口验证；
+  - 表单操作、二维码展示、二次确认页、用户与备份分页均无需启用 JavaScript 即可完整操作，且无横向溢出。

@@ -28,18 +28,25 @@ var adminHeader string
 // even if the browser never follows the redirect.
 var adminFlashes sync.Map
 
+const (
+	adminUsersPrefix = "/admin/users/"
+	usersPerPage     = 20
+)
+
 // safeAdminReturn strictly restricts return links and redirects to known
-// admin dashboard anchors or positive backup history pages.
+// admin dashboard anchors or positive paginated history pages.
 func safeAdminReturn(raw string) string {
 	raw = strings.TrimSpace(raw)
 	switch raw {
 	case "/admin", "/admin#users", "/admin#packages", "/admin#backups":
 		return raw
 	}
-	if strings.HasPrefix(raw, adminBackupPrefix) && !strings.ContainsAny(raw, "?#\\") {
-		rest := strings.TrimPrefix(raw, adminBackupPrefix)
-		if page, err := strconv.Atoi(rest); err == nil && page >= 1 && strconv.Itoa(page) == rest {
-			return adminBackupPrefix + rest
+	for _, prefix := range []string{adminBackupPrefix, adminUsersPrefix} {
+		if strings.HasPrefix(raw, prefix) && !strings.ContainsAny(raw, "?#\\") {
+			rest := strings.TrimPrefix(raw, prefix)
+			if page, err := strconv.Atoi(rest); err == nil && page >= 1 && strconv.Itoa(page) == rest {
+				return prefix + rest
+			}
 		}
 	}
 	return "/admin"
@@ -74,10 +81,14 @@ func adminSuccess(w http.ResponseWriter, r *http.Request, message, fallback stri
 	http.Redirect(w, r, adminReturnFor(r, fallback), http.StatusSeeOther)
 }
 
+func adminBrandIcon(size int, idPrefix string) string {
+	return fmt.Sprintf(`<svg class="brand-mark" width="%d" height="%d" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="%s-t" x1="0%%" y1="0%%" x2="55%%" y2="100%%"><stop offset="0%%" stop-color="var(--mark-tile-a)"/><stop offset="100%%" stop-color="var(--mark-tile-b)"/></linearGradient><linearGradient id="%s-m" x1="0%%" y1="0%%" x2="55%%" y2="100%%"><stop offset="0%%" stop-color="var(--mark-fg-a)"/><stop offset="100%%" stop-color="var(--mark-fg-b)"/></linearGradient></defs><rect x="3" y="3" width="94" height="94" rx="21" fill="url(#%s-t)"/><path d="M 81.85 47 A 30 30 0 1 0 78.26 64.5 L 45 64.5 A 9 9 0 0 1 39 48.79 A 12 12 0 0 0 42.54 43.15 A 14 14 0 0 1 70 47 Z" fill="url(#%s-m)"/></svg>`, size, size, idPrefix, idPrefix, idPrefix, idPrefix)
+}
+
 func adminError(w http.ResponseWriter, status int, msg, ret string) {
 	back := safeAdminReturn(ret)
 	w.WriteHeader(status)
-	fmt.Fprintf(w, `%s<main><section><h1>操作未完成</h1><p role="alert">%s</p><div class="actions"><a href="%s">返回重试</a>`, adminHeader, html.EscapeString(msg), html.EscapeString(back))
+	fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card danger-card"><h1>操作未完成</h1><p role="alert">%s</p><div class="actions"><a href="%s">返回重试</a>`, adminHeader, html.EscapeString(msg), html.EscapeString(back))
 	if back != "/admin" {
 		fmt.Fprint(w, `<a href="/admin">返回管理页</a>`)
 	}
@@ -134,7 +145,10 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "disable":
 		title, detail = "禁用用户", "该用户的设备将暂停访问，未使用的配对邀请将失效。已同步的数据会保留。"
-		if err := a.srv.db.QueryRowContext(r.Context(), "SELECT name FROM users WHERE id=? AND id!='admin' AND disabled=0", target).Scan(&label); err != nil {
+		a.srv.dbRW.RLock()
+		err := a.srv.db.QueryRowContext(r.Context(), "SELECT name FROM users WHERE id=? AND id!='admin' AND disabled=0", target).Scan(&label)
+		a.srv.dbRW.RUnlock()
+		if err != nil {
 			adminError(w, 400, "该用户不存在、已禁用或无法禁用。", ret)
 			return
 		}
@@ -162,16 +176,16 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 		adminError(w, 400, "请选择需要确认的操作。", ret)
 		return
 	}
-	fmt.Fprintf(w, `%s<main><section><h1>确认%s？</h1><p class="target"><bdi>%s</bdi></p><p>%s</p><div class="actions"><a href="%s">取消</a><form method="post" action="/admin/%s">%s%s<input type="hidden" name="%s" value="%s"><button class="danger">确认%s</button></form></div></section></main></body></html>`,
+	fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card danger-card"><h1>确认%s？</h1><p class="target"><bdi>%s</bdi></p><p>%s</p><div class="actions"><a href="%s">取消</a><form method="post" action="/admin/%s">%s%s<input type="hidden" name="%s" value="%s"><button class="danger">确认%s</button></form></div></section></main></body></html>`,
 		adminHeader, title, html.EscapeString(label), detail, html.EscapeString(ret), action, adminCSRF(adminSession{csrf: r.PostForm.Get("csrf")}), adminReturnHidden(ret), field, html.EscapeString(target), title)
 }
 
 func (a *adminServer) renderLogin(w http.ResponseWriter, msg string) {
-	fmt.Fprint(w, adminHeader, `<main class="login"><h1>登录私人云</h1><form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button>登录</button></form>`)
+	fmt.Fprintf(w, `%s<main class="login-wrap"><section class="login glass-dialog"><div class="login-head"><div class="login-icon">%s</div><h1>登录私人云</h1><p class="login-sub">Cloudy Server · 私人云管理后台</p><span class="sec-pill">零脚本 · 仅限本地或 TLS 访问</span></div><form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button class="primary full">登录</button></form>`, adminHeader, adminBrandIcon(56, "lg"))
 	if msg != "" {
 		fmt.Fprintf(w, `<p role="alert">%s</p>`, html.EscapeString(msg))
 	}
-	fmt.Fprint(w, `</main></body></html>`)
+	fmt.Fprint(w, `<p class="login-foot">口令连续错误 5 次将自动锁定 60 秒</p></section></main></body></html>`)
 }
 
 func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +238,7 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 		var path string
 		path, err = a.srv.BackupUser(id)
 		if err == nil {
-			fmt.Fprintf(w, `%s<main><section><h1>个人空间备份已校验</h1><p>已保存到服务器数据目录的 %s。请妥善保管，恢复时使用全新目录并重新配对设备。</p><div class="actions">`, adminHeader, html.EscapeString(filepath.Base(path)))
+			fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card ok-card"><h1>个人空间备份已校验</h1><p>已保存到服务器数据目录的 %s。请妥善保管，恢复时使用全新目录并重新配对设备。</p><div class="actions">`, adminHeader, html.EscapeString(filepath.Base(path)))
 			if ret != "/admin" {
 				fmt.Fprintf(w, `<a href="%s">返回用户列表</a>`, html.EscapeString(ret))
 			}
@@ -313,85 +327,245 @@ func adminCSRF(sess adminSession) string {
 	return `<input type="hidden" name="csrf" value="` + html.EscapeString(sess.csrf) + `">`
 }
 
-func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) {
-	csrf := adminCSRF(sess)
-	m := a.metrics()
-	fmt.Fprint(w, adminHeader, `<main><header><h1>私人云管理</h1>`)
-	adminButton(w, csrf, "logout", "", "", "退出", "")
-	fmt.Fprint(w, "</header>")
-	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
-		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
+type adminUserDevice struct {
+	Hash string
+	Name string
+}
+
+type adminUserRow struct {
+	User
+	Used       int64
+	Quota      int64
+	LibraryRev int64
+	OrderRev   int64
+	ExtraRev   int64
+	HasProfile bool
+	Devices    []adminUserDevice
+}
+
+func userPages(n int) int { return max(1, (n+usersPerPage-1)/usersPerPage) }
+
+func (a *adminServer) loadAdminUsersPage(page int) ([]adminUserRow, int, error) {
+	a.srv.dbRW.RLock()
+	defer a.srv.dbRW.RUnlock()
+	var total int
+	if err := a.srv.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&total); err != nil {
+		return nil, 0, err
 	}
-	fmt.Fprintf(w, `<div class="status"><details><summary>已运行 %s</summary><p>Server %s · 协议 %s</p><p>Go 堆 %.2f MB · %s</p></details><a href="/admin">刷新状态</a></div>`, time.Duration(m.UptimeSeconds)*time.Second, m.Version, m.Protocol, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
-	fmt.Fprintf(w, `<section id="users"><h2>用户与设备</h2><form method="post" action="/admin/users">%s%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button class="primary">创建用户</button></form>`, csrf, adminReturnHidden("/admin#users"))
-	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户", "/admin#users")
-	users, err := a.srv.Users()
+	if page < 1 {
+		page = 1
+	}
+	offset := (page - 1) * usersPerPage
+	if total == 0 || offset >= total {
+		return nil, total, nil
+	}
+	rows, err := a.srv.db.Query(`SELECT u.id, u.name, u.library, u.disabled,
+  COALESCE(s.used, 0), COALESCE(s.quota, 0),
+  COALESCE((SELECT MAX(seq) FROM changes c WHERE c.owner = u.id), 0),
+  COALESCE((SELECT MAX(version) FROM playlist_orders o WHERE o.owner = u.id), 0),
+  COALESCE((SELECT MAX(version) FROM extras e WHERE e.owner = u.id), 0),
+  EXISTS(SELECT 1 FROM profiles p WHERE p.owner = u.id)
+FROM users u
+LEFT JOIN user_storage s ON s.owner = u.id
+ORDER BY u.rowid
+LIMIT ? OFFSET ?`, usersPerPage, offset)
 	if err != nil {
-		fmt.Fprint(w, `<p role="alert">无法读取用户列表</p>`)
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]adminUserRow, 0, min(usersPerPage, total-offset))
+	idxByID := make(map[string]int, usersPerPage)
+	for rows.Next() {
+		var r adminUserRow
+		if err := rows.Scan(&r.ID, &r.Name, &r.Library, &r.Disabled, &r.Used, &r.Quota, &r.LibraryRev, &r.OrderRev, &r.ExtraRev, &r.HasProfile); err != nil {
+			return nil, 0, err
+		}
+		r.Admin = r.ID == "admin"
+		idxByID[r.ID] = len(out)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(out) == 0 {
+		return out, total, nil
+	}
+	placeholders := strings.Repeat("?,", len(out))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(out))
+	for i, u := range out {
+		args[i] = u.ID
+	}
+	drows, err := a.srv.db.Query(`SELECT d.owner, d.token_hash, COALESCE(n.name, '')
+FROM devices d
+LEFT JOIN device_names n ON n.hash = d.token_hash
+WHERE d.owner IN (`+placeholders+`)
+ORDER BY d.rowid`, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer drows.Close()
+	for drows.Next() {
+		var owner, hash, name string
+		if err := drows.Scan(&owner, &hash, &name); err != nil {
+			return nil, 0, err
+		}
+		if idx, ok := idxByID[owner]; ok {
+			out[idx].Devices = append(out[idx].Devices, adminUserDevice{Hash: hash, Name: name})
+			out[idx].DeviceCount++
+		}
+	}
+	return out, total, drows.Err()
+}
+
+func renderUserSyncSummary(w io.Writer, library, order, extra int64, profile bool) {
+	if library == 0 && order == 0 && extra == 0 && !profile {
+		fmt.Fprint(w, `<p class="muted-line">尚无同步记录</p>`)
+		return
+	}
+	saved := "尚未保存"
+	if profile {
+		saved = "已保存"
+	}
+	fmt.Fprintf(w, `<details class="sub-detail"><summary>同步概况 · 收藏与歌单修订 %d</summary><ul><li>歌单排序修订 %d</li><li>附加状态修订 %d</li><li>个人配置%s</li></ul><p>各项修订号分别计数，仅代表服务器已收到的记录。请在播放器上确认设备是否已同步。</p></details>`, library, order, extra, saved)
+}
+
+func renderUsersList(w io.Writer, csrf string, users []adminUserRow, total, page int, returnTo string) {
+	pages := userPages(total)
+	if pages > 1 {
+		fmt.Fprintf(w, `<p class="muted-line">共 %d 位用户 · 第 %d / %d 页</p>`, total, page, pages)
 	}
 	for _, u := range users {
-		fmt.Fprintf(w, `<article><div class="actions"><b><bdi>%s</bdi></b> `, html.EscapeString(u.Name))
+		fmt.Fprintf(w, `<article class="user-row"><div class="user-top"><div class="actions"><b><bdi>%s</bdi></b>`, html.EscapeString(u.Name))
 		if u.Admin {
-			fmt.Fprint(w, "管理员")
+			fmt.Fprint(w, `<span class="badge badge-admin">管理员</span>`)
 		}
 		if u.Disabled {
-			fmt.Fprint(w, " · 已禁用")
-			adminButton(w, csrf, "enable", "id", u.ID, "恢复使用", "/admin#users")
+			fmt.Fprint(w, `<span class="badge badge-disabled">已禁用</span>`)
+			adminButton(w, csrf, "enable", "id", u.ID, "恢复使用", returnTo)
 		} else {
-			adminButton(w, csrf, "invite", "id", u.ID, "邀请配对", "/admin#users")
+			adminButton(w, csrf, "invite", "id", u.ID, "邀请配对", returnTo)
 			if !u.Admin {
-				adminButton(w, csrf, "disable", "id", u.ID, "禁用", "/admin#users")
+				adminButton(w, csrf, "disable", "id", u.ID, "禁用", returnTo)
 			}
 		}
-		fmt.Fprint(w, "</div>")
-		a.userSyncSummary(w, u.ID)
-		if used, quota, e := a.srv.UserStorage(u.ID); e == nil {
-			if quota > 0 && used >= quota {
-				fmt.Fprint(w, `<p role="alert">已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</p>`)
+		fmt.Fprint(w, "</div></div>")
+		renderUserSyncSummary(w, u.LibraryRev, u.OrderRev, u.ExtraRev, u.HasProfile)
+		if u.Quota > 0 {
+			pct := float64(u.Used) * 100 / float64(u.Quota)
+			cls := ""
+			switch {
+			case pct >= 100:
+				cls = " over"
+			case pct >= 85:
+				cls = " warn"
 			}
-			limit := quotaMB(quota)
-			fmt.Fprintf(w, `<details><summary>容量与备份 · 已用 %.2f MB</summary><p>当前上限 %s MB，0 表示不限。</p>
- <div class="actions"><form method="post" action="/admin/quota">%s%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="0.000001" required name="mb" value="%s"></label><button class="primary">应用上限</button></form>`, float64(used)/1e6, limit, csrf, adminReturnHidden("/admin#users"), html.EscapeString(u.ID), limit)
-			adminButton(w, csrf, "space", "id", u.ID, "备份个人空间", "/admin#users")
-			fmt.Fprint(w, "</div></details>")
-		} else {
-			fmt.Fprint(w, `<p role="alert">暂时无法读取容量，请刷新重试。</p>`)
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+			fmt.Fprintf(w, `<div class="quota-track"><div class="quota-fill%s" style="width:%.1f%%"></div></div>`, cls, pct)
 		}
-		devices, e := a.srv.UserDevices(u.ID)
-		if e != nil {
-			fmt.Fprint(w, `<p role="alert">暂时无法读取设备，请刷新重试。</p>`)
-		} else if len(devices) == 0 {
-			fmt.Fprint(w, "<p>尚未添加设备</p>")
+		if u.Quota > 0 && u.Used >= u.Quota {
+			fmt.Fprint(w, `<p role="alert">已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</p>`)
+		}
+		limit := quotaMB(u.Quota)
+		fmt.Fprintf(w, `<details class="sub-detail"><summary>容量与备份 · 已用 %.2f MB</summary><p>当前上限 %s MB，0 表示不限。</p>
+ <div class="actions"><form method="post" action="/admin/quota">%s%s<input type="hidden" name="id" value="%s"><label>新上限（MB）<input type="number" min="0" step="0.000001" required name="mb" value="%s"></label><button class="primary">应用上限</button></form>`, float64(u.Used)/1e6, limit, csrf, adminReturnHidden(returnTo), html.EscapeString(u.ID), limit)
+		adminButton(w, csrf, "space", "id", u.ID, "备份个人空间", returnTo)
+		fmt.Fprint(w, "</div></details>")
+		if len(u.Devices) == 0 {
+			fmt.Fprint(w, `<p class="muted-line">尚未添加设备</p>`)
 		} else if u.Disabled {
-			fmt.Fprintf(w, "<p>已绑定设备 %d 台 · 访问已暂停</p>", len(devices))
+			fmt.Fprintf(w, `<p class="muted-line">已绑定设备 %d 台 · 访问已暂停</p>`, len(u.Devices))
 		} else {
-			fmt.Fprintf(w, "<p>已授权设备 %d 台</p>", len(devices))
+			fmt.Fprintf(w, `<p class="muted-line">已授权设备 %d 台</p>`, len(u.Devices))
 		}
-		for _, h := range devices {
-			label, _ := a.srv.DeviceName(h)
+		for _, dev := range u.Devices {
+			label := dev.Name
 			if label == "" {
 				label = "设备"
 			}
-			fmt.Fprintf(w, `<details><summary><bdi>%s</bdi> · %s</summary>`, html.EscapeString(label), html.EscapeString(h[:min(12, len(h))]))
-			adminButton(w, csrf, "revoke", "hash", h, "撤销授权", "/admin#users")
+			fmt.Fprintf(w, `<details class="sub-detail"><summary><bdi>%s</bdi> · %s</summary>`, html.EscapeString(label), html.EscapeString(dev.Hash[:min(12, len(dev.Hash))]))
+			adminButton(w, csrf, "revoke", "hash", dev.Hash, "撤销授权", returnTo)
 			fmt.Fprint(w, "</details>")
 		}
 		fmt.Fprint(w, "</article>")
 	}
-	fmt.Fprintf(w, `</section><section id="packages"><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form>`, csrf, adminReturnHidden("/admin#packages"))
-	pkgs, err := a.srv.listValidPackageIDs()
+	if pages > 1 {
+		fmt.Fprint(w, `<nav class="pager" aria-label="用户分页">`)
+		if page > 1 {
+			fmt.Fprintf(w, `<a href="%s%d">上一页</a>`, adminUsersPrefix, page-1)
+		}
+		if page < pages {
+			fmt.Fprintf(w, `<a href="%s%d">下一页</a>`, adminUsersPrefix, page+1)
+		}
+		fmt.Fprint(w, "</nav>")
+	}
+}
+
+func (a *adminServer) userHistory(w http.ResponseWriter, r *http.Request, sess adminSession) {
+	raw := strings.TrimPrefix(r.URL.Path, adminUsersPrefix)
+	page, err := strconv.Atoi(raw)
+	if err != nil || page < 1 || strconv.Itoa(page) != raw || r.URL.RawPath != "" || r.URL.ForceQuery {
+		adminError(w, http.StatusNotFound, "找不到该用户页。", "/admin#users")
+		return
+	}
+	users, total, err := a.loadAdminUsersPage(page)
+	if err != nil {
+		adminError(w, 500, "无法读取用户列表", "/admin#users")
+		return
+	}
+	if page > userPages(total) {
+		adminError(w, http.StatusNotFound, "该用户页不存在。", "/admin#users")
+		return
+	}
+	csrf := adminCSRF(sess)
+	ret := fmt.Sprintf("%s%d", adminUsersPrefix, page)
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><h1>用户与设备</h1><span>Cloudy Server</span></div></div><a class="btn-link" href="/admin#users">返回管理页</a></header>`, adminHeader, adminBrandIcon(32, "pg"))
+	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
+		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
+	}
+	fmt.Fprint(w, `<section class="glass-card panel">`)
+	renderUsersList(w, csrf, users, total, page, ret)
+	fmt.Fprint(w, `</section></main></body></html>`)
+}
+
+func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) {
+	csrf := adminCSRF(sess)
+	m := a.metrics()
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#packages">音源</a><a href="#backups">备份</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`, adminHeader, adminBrandIcon(32, "tb"))
+	adminButton(w, csrf, "logout", "", "", "退出", "")
+	fmt.Fprint(w, `</div></header>`)
+	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
+		fmt.Fprintf(w, `<p class="flash" role="status">%s</p>`, html.EscapeString(*notice.(*string)))
+	}
+	fmt.Fprintf(w, `<section id="status" class="hero-card glass-card"><div class="hero-main"><div class="hero-status"><span class="status-dot" aria-hidden="true"></span><h1>私人云管理</h1><span class="ver-pill">Server %s · 协议 %s</span></div><p class="hero-uptime">已持续运行 %s</p></div><div class="metric-chips"><span class="chip">Go 堆 <b>%.2f MB</b></span><span class="chip">资源 <b>%s</b></span></div></section>`, m.Version, m.Protocol, time.Duration(m.UptimeSeconds)*time.Second, float64(m.HeapBytes)/1e6, html.EscapeString(m.Resources))
+	fmt.Fprintf(w, `<section id="users" class="glass-card panel"><div class="panel-head"><h2>用户与设备</h2></div><div class="toolbar"><form method="post" action="/admin/users">%s%s<input aria-label="用户名称" placeholder="用户名称" name="name" required maxlength="48"><button class="primary">创建用户</button></form>`, csrf, adminReturnHidden("/admin#users"))
+	adminButton(w, csrf, "register-invite", "id", "", "邀请新用户", "/admin#users")
+	fmt.Fprint(w, `</div>`)
+	users, total, err := a.loadAdminUsersPage(1)
+	if err != nil {
+		fmt.Fprint(w, `<p role="alert">无法读取用户列表</p>`)
+	} else {
+		renderUsersList(w, csrf, users, total, 1, "/admin#users")
+	}
+	fmt.Fprintf(w, `</section><section id="packages" class="glass-card panel"><div class="panel-head"><h2>共享音源</h2><p>所有授权设备可访问，请勿上传个人凭据。</p></div><div class="toolbar"><form method="post" action="/admin/packages/upload" enctype="multipart/form-data">%s%s<input aria-label="签名音源包" type="file" name="pack" accept=".cloudysource" required><button class="primary">上传签名包</button></form></div>`, csrf, adminReturnHidden("/admin#packages"))
+	pkgs, err := a.srv.listValidPackageInfos()
 	if err != nil {
 		fmt.Fprint(w, `<p role="alert">无法读取音源包</p>`)
 	} else if len(pkgs) == 0 {
-		fmt.Fprint(w, "<p>暂无共享音源</p>")
+		fmt.Fprint(w, `<p class="muted-line">暂无共享音源</p>`)
 	}
-	for _, id := range pkgs {
-		fmt.Fprintf(w, `<details><summary>%s</summary>`, html.EscapeString(id))
-		adminButton(w, csrf, "packages/delete", "id", id, "移除", "/admin#packages")
+	for _, p := range pkgs {
+		fmt.Fprintf(w, `<details class="sub-detail pkg-item"><summary>%s</summary><p>版本 %s · %.1f KB · %d 个音源</p>`, html.EscapeString(p.ID), html.EscapeString(p.Version), float64(p.Size)/1024, len(p.Sources))
+		adminButton(w, csrf, "packages/delete", "id", p.ID, "移除", "/admin#packages")
 		fmt.Fprint(w, "</details>")
 	}
-	fmt.Fprint(w, `</section><section id="backups"><h2>备份快照</h2>`)
+	fmt.Fprint(w, `</section><section id="backups" class="glass-card panel"><div class="panel-head"><h2>备份快照</h2>`)
 	adminButton(w, csrf, "backup", "", "", "立即备份", "/admin#backups")
+	fmt.Fprint(w, `</div>`)
 	backups, err := a.adminSnapshots()
 	if err != nil {
 		fmt.Fprint(w, `<p role="alert">无法读取备份列表</p>`)

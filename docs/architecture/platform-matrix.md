@@ -1,6 +1,6 @@
 # Cloudy Music 跨平台兼容性与风险矩阵
 
-2026-12-21 · 代码基线：第二阶段完成（基于 `6033a53` 演进）。
+2026-12-21 · 代码基线：第三阶段本地验收完成（基于 `06888e0` 演进）。
 
 本文严格区分六种状态，**严禁将「编译通过」写成「平台可用」**：
 - **已实机验证**：在目标系统真实运行并留存可复核证据。
@@ -14,9 +14,9 @@
 
 | 目标平台 | 编译与 CI 状态 | 自动化测试 | 实机验证 | 当前定位 |
 |---|---|---|---|---|
-| **Windows x64** | **已编译通过**（MyGo 桌面 + Server + NSIS/便携/独立包，`phase2-candidate-20261221-01`） | **已自动化测试**（8 分片 929/63/0 + 核心包 + 实包验收 + 签名升级 + 100k 大曲库 + AAC 1110 轮压测） | **部分已实机验证**（隐藏桌面/回环/便携中文空格路径/性能对照已验；真实双物理机、Windows Sandbox 交互安装卸载向导与 24h 长稳待补） | 主力优先平台（阶段 2 已完成） |
-| **Linux x64** | **已编译并通过 `go vet`**（`CGO_ENABLED=0`，`go build ./...` 与 `go vet` 均通过） | **尚未验证**（CI 未在 Linux 执行 `go test`） | **尚未验证** | 阶段 3（Server）/ 阶段 4（桌面） |
-| **Linux ARM64** | **已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过） | **尚未验证** | **尚未验证** | 阶段 3（Server）/ 阶段 4（桌面） |
+| **Windows x64** | **已编译通过**（MyGo 桌面 + Server + NSIS/便携/独立包，`phase3-candidate-20261221-01`） | **已自动化测试**（8 分片 936/63/0 + 56 非 `app` 包 + 实包验收含 `TestPackagedWelcomeImport`/双用户四配置/Tunnel/30s 压测 + 真实浏览器 Web 后台 6 档视口 + 多进程 100 MB 预算实测 81.80 MB / 57.25 MB） | **部分已实机验证**（隐藏桌面/回环/Web 后台真实浏览器/多进程预算已验；真实双物理机、外部公网/局域网、Windows Sandbox 交互安装卸载向导与 24h 长稳待补） | 主力优先平台（阶段 2、3 本地交付完成） |
+| **Linux x64** | **已编译并通过 `go vet`，Server 已打包**（`CGO_ENABLED=0`，`cloudy-server-linux-amd64.tar.gz` + `systemd` + `Dockerfile`/`Compose` 已交付） | **尚未验证**（宿主机无 Linux/WSL/Docker，未在 Linux 执行 `go test` 或容器实跑） | **尚未验证** | 阶段 3（Server 已打包待实机）/ 阶段 4（桌面） |
+| **Linux ARM64** | **已编译并通过 `go vet`，Server 已打包**（`CGO_ENABLED=0`，`cloudy-server-linux-arm64.tar.gz` 已交付） | **尚未验证** | **尚未验证** | 阶段 3（Server 已打包待实机）/ 阶段 4（桌面） |
 | **macOS Intel (`darwin/amd64`)** | **已编译并通过 `go vet`**（`CGO_ENABLED=0`，`go build ./...` 与 `go vet` 均通过） | **尚未验证**（仅 2 项测试条件限 macOS，Windows 跳过） | **尚未验证** | 阶段 4（桌面适配） |
 | **macOS Apple Silicon (`darwin/arm64`)** | **已编译通过**（`CGO_ENABLED=0`，`go build ./...` 通过） | **尚未验证** | **尚未验证** | 阶段 4（桌面适配） |
 | **Android** | **共享客户端归档已编译通过**（`mobile/client` 在 `android/arm64` `CGO_ENABLED=0` 通过，无 `sqlite` 依赖；APK 因缺 SDK/NDK/Gradle 未生成） | **仅主机模拟测试**（Windows 上运行 `mobile` 协议 `go vet` 与 `go test` 通过；无真机/模拟器测试） | **尚未验证** | 阶段 6（暂缓） |

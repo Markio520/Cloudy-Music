@@ -112,5 +112,9 @@ func (s *Server) accessProfile(hash string, save *Profile) (Profile, error) {
 	if _, err = tx.Exec("INSERT INTO profiles(owner,data) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET data=excluded.data", owner, data); err != nil {
 		return Profile{}, err
 	}
-	return next, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return Profile{}, err
+	}
+	s.markSyncNow()
+	return next, nil
 }

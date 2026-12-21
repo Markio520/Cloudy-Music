@@ -69,8 +69,7 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 	r := s.restore
 	cancelBind := func() bool {
 		if k.button("cancel-bind", "取消连接", nil, s.busy, true).Clicked() {
-			s.cancelPending()
-			*s = privateCloudState{mode: 1, gen: s.gen, server: s.server, localServer: s.localServer, dataDirOverride: s.dataDirOverride, postOverride: s.postOverride}
+			s.resetDisconnected(1)
 			return true
 		}
 		return false
@@ -98,7 +97,8 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 		a.restoreOptions(k, r)
 		k.helpRow("更新预览", "重新预览会清除未确认的选择。", func() {
 			if k.button("restore-cancel", "取消恢复", nil, s.busy, false).Clicked() {
-				s.restore = nil
+				r.history, r.progress, r.queue, r.offset, r.preferences, r.packs = false, false, false, false, false, false
+				r.moreOpen = false
 				return
 			}
 			a.refreshRestoreButton(k)

@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -431,4 +434,169 @@ func TestRestoreSnapshotRecheckAndProfileHelpers(t *testing.T) {
 	if !nextSel.History {
 		t.Fatalf("unchanged history should remain selected")
 	}
+}
+
+func TestSentinelErrors(t *testing.T) {
+	// ErrScopeDamaged: invalid scope state and nil list map / entry.
+	r := &Replica{State: ScopedReplicaVersion, Scope: nil}
+	if err := r.CheckScope(); !errors.Is(err, ErrScopeDamaged) {
+		t.Fatalf("CheckScope(nil scope at v3) = %v, want ErrScopeDamaged", err)
+	}
+	r2 := &Replica{State: ReplicaStateVersion, Lists: nil}
+	if err := r2.ValidateListMap(); !errors.Is(err, ErrScopeDamaged) {
+		t.Fatalf("ValidateListMap(nil) = %v, want ErrScopeDamaged", err)
+	}
+	r3 := &Replica{State: ReplicaStateVersion, Lists: map[string]*SharedList{"likes": nil}}
+	if err := r3.ValidateListMap(); !errors.Is(err, ErrScopeDamaged) {
+		t.Fatalf("ValidateListMap(nil entry) = %v, want ErrScopeDamaged", err)
+	}
+
+	// ErrReconfirmRequired: PreparePlan with Reconfirm=true and choice=nil.
+	db := openTestLibraryDB(t)
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	reconfirmReplica := &Replica{
+		Library:   "lib-reconfirm",
+		State:     ReplicaStateVersion,
+		Reconfirm: true,
+		Lists:     map[string]*SharedList{"likes": {Local: LikedCollectionID, Confirmed: true}},
+	}
+	raw, _ := json.Marshal(reconfirmReplica)
+	if _, err := db.Exec("INSERT INTO cloud_state(id,data) VALUES(1,?)", raw); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PreparePlan(db, cloud.Device{Library: "lib-reconfirm"}, false, 0, nil, testStoreHooks())
+	if !errors.Is(err, ErrReconfirmRequired) {
+		t.Fatalf("PreparePlan(Reconfirm) = %v, want ErrReconfirmRequired", err)
+	}
+
+	// ErrCursorRollback: server returns cursor behind local replica revision.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/v1/sync":
+			var in cloud.Batch
+			_ = json.NewDecoder(req.Body).Decode(&in)
+			_ = json.NewEncoder(w).Encode(cloud.Batch{After: in.After})
+		case "/v1/order":
+			_ = json.NewEncoder(w).Encode(cloud.OrderBatch{After: 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	dev := cloud.Device{Base: srv.URL, Token: cloud.ID(), Library: cloud.ID()}
+	plan := &Plan{
+		Device: dev,
+		Replica: &Replica{
+			Library:  dev.Library,
+			State:    ScopedReplicaVersion,
+			Revision: 5,
+			Scope: &ScopeState{
+				Choice:    ScopeLikes,
+				Likes:     CategoryCursor{Changes: 1},
+				Playlists: CategoryCursor{Changes: 5},
+			},
+			Lists: map[string]*SharedList{"likes": {Local: LikedCollectionID, Confirmed: true}},
+		},
+	}
+	if err := ExecutePlan(context.Background(), plan); !errors.Is(err, ErrCursorRollback) {
+		t.Fatalf("ExecutePlan(rollback) = %v, want ErrCursorRollback", err)
+	}
+
+	// ErrCursorRollback in AuditReplica when server history is shorter than local revision.
+	dbAudit := openTestLibraryDB(t)
+	if _, err := dbAudit.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	auditReplica := &Replica{
+		Library:  dev.Library,
+		State:    1, // triggers NeedsAudit()
+		Revision: 5,
+		Lists:    map[string]*SharedList{"likes": {Local: LikedCollectionID, Confirmed: true}},
+	}
+	rawAudit, _ := json.Marshal(auditReplica)
+	if _, err := dbAudit.Exec("INSERT INTO cloud_state(id,data) VALUES(1,?)", rawAudit); err != nil {
+		t.Fatal(err)
+	}
+	if err := AuditReplica(context.Background(), dbAudit, dev); !errors.Is(err, ErrCursorRollback) {
+		t.Fatalf("AuditReplica(short history) = %v, want ErrCursorRollback", err)
+	}
+}
+
+func TestOrderSyncStagnationGuard(t *testing.T) {
+	t.Run("pending orders stagnant", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/v1/sync":
+				_ = json.NewEncoder(w).Encode(cloud.Batch{After: 1})
+			case "/v1/order":
+				calls++
+				_ = json.NewEncoder(w).Encode(cloud.OrderBatch{After: 0, Records: nil})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+		pending := make([]cloud.OrderUpdate, 70) // > 64 so a second iteration would happen
+		for i := range pending {
+			pending[i] = cloud.OrderUpdate{ID: cloud.ID(), List: "likes"}
+		}
+		libID := cloud.ID()
+		plan := &Plan{
+			Device: cloud.Device{Base: srv.URL, Token: cloud.ID(), Library: libID},
+			Replica: &Replica{
+				Library:       libID,
+				State:         ReplicaStateVersion,
+				Revision:      1,
+				PendingOrders: pending,
+				Lists:         map[string]*SharedList{"likes": {Local: LikedCollectionID, Confirmed: true}},
+			},
+		}
+		err := ExecutePlan(context.Background(), plan)
+		if err == nil || !strings.Contains(err.Error(), "顺序同步没有进展") {
+			t.Fatalf("expected stagnation error, got %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("expected 1 order call before stagnation abort, got %d", calls)
+		}
+	})
+
+	t.Run("paging stagnant without cursor advance", func(t *testing.T) {
+		calls := 0
+		recs := make([]cloud.OrderRecord, 100)
+		for i := range recs {
+			recs[i] = cloud.OrderRecord{List: "likes", Version: 1}
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/v1/sync":
+				_ = json.NewEncoder(w).Encode(cloud.Batch{After: 1})
+			case "/v1/order":
+				calls++
+				_ = json.NewEncoder(w).Encode(cloud.OrderBatch{After: 0, Records: recs})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+		libID := cloud.ID()
+		plan := &Plan{
+			Device: cloud.Device{Base: srv.URL, Token: cloud.ID(), Library: libID},
+			Replica: &Replica{
+				Library:  libID,
+				State:    ReplicaStateVersion,
+				Revision: 1,
+				Lists:    map[string]*SharedList{"likes": {Local: LikedCollectionID, Confirmed: true}},
+			},
+		}
+		err := ExecutePlan(context.Background(), plan)
+		if err == nil || !strings.Contains(err.Error(), "顺序同步没有进展") {
+			t.Fatalf("expected paging stagnation error, got %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("expected 1 order call before paging stagnation abort, got %d", calls)
+		}
+	})
 }

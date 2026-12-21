@@ -66,6 +66,8 @@ END;`)
 }
 
 func (s *Server) UserStorage(id string) (used, quota int64, err error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	err = s.db.QueryRow("SELECT used,quota FROM user_storage WHERE owner=?", id).Scan(&used, &quota)
 	return
 }

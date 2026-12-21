@@ -14,10 +14,12 @@ import (
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request, hash string) {
 	var id Identity
+	s.dbRW.RLock()
 	err := s.db.QueryRow(`SELECT server_identity.id,users.id,users.name,users.library,COALESCE(device_names.name,'')
 FROM devices JOIN users ON users.id=devices.owner CROSS JOIN server_identity
 LEFT JOIN device_names ON device_names.hash=devices.token_hash
 WHERE token_hash=? AND disabled=0`, hash).Scan(&id.ServerID, &id.UserID, &id.UserName, &id.Library, &id.DeviceName)
+	s.dbRW.RUnlock()
 	if err != nil {
 		w.WriteHeader(403)
 		return
@@ -120,7 +122,11 @@ func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
 	if err := rows.Err(); err != nil {
 		return OrderBatch{}, err
 	}
-	return out, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return OrderBatch{}, err
+	}
+	s.markSyncNow()
+	return out, nil
 }
 
 func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request, hash string) {
@@ -230,7 +236,11 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 	if err := rows.Err(); err != nil {
 		return ExtrasBatch{}, err
 	}
-	return out, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return ExtrasBatch{}, err
+	}
+	s.markSyncNow()
+	return out, nil
 }
 
 func isEmptyExtraPayload(kind string, payload []byte) bool {

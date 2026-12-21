@@ -91,10 +91,25 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		waitControlRemoval(*dir, 5*time.Second)
 		fmt.Println("已发送优雅停止请求")
 	default:
 		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -stop")
 		os.Exit(2)
+	}
+}
+
+func waitControlRemoval(dir string, timeout time.Duration) {
+	ctrlPath := filepath.Join(dir, controlFileName)
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(ctrlPath); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

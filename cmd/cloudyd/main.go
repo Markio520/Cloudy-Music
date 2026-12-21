@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
@@ -102,10 +104,208 @@ func tryFastLocalBackup() {
 
 func readAdminHash(r io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, 257))
-	if err != nil || len(raw) > 256 || strings.TrimSpace(string(raw)) == "" {
+	if err != nil || len(raw) > 256 || !utf8.Valid(raw) || strings.TrimSpace(string(raw)) == "" {
 		return "", errors.New("管理口令为空、过长或读取失败")
 	}
 	return privatecloud.HashAdminPassword(string(raw)), nil
+}
+
+func readAdminHashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("无法读取管理口令文件: %w", err)
+	}
+	defer f.Close()
+	// Allow trailing CR/LF beyond the 256-byte secret limit.
+	raw, err := io.ReadAll(io.LimitReader(f, 260))
+	if err != nil {
+		return "", errors.New("管理口令为空、过长或读取失败")
+	}
+	secret := strings.TrimRight(string(raw), "\r\n")
+	if len(secret) > 256 || !utf8.ValidString(secret) || strings.TrimSpace(secret) == "" {
+		return "", errors.New("管理口令为空、过长或读取失败")
+	}
+	return privatecloud.HashAdminPassword(secret), nil
+}
+
+func waitControlRemoval(dir string, timeout time.Duration) {
+	ctrlPath := filepath.Join(dir, "control.json")
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(ctrlPath); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+type cliConfig struct {
+	dir              string
+	addr             string
+	tunnel           bool
+	allowNonLoopback bool
+	base             string
+	invite           bool
+	backup           bool
+	backupKeep       int
+	backupInterval   time.Duration
+	verifyBackup     string
+	restore          string
+	confirm          bool
+	status           bool
+	devices          bool
+	revoke           string
+	stopRunning      bool
+	enableLog        bool
+	logStdout        bool
+	adminListen      string
+	adminCert        string
+	adminKey         string
+	adminStdin       bool
+	adminPassFile    string
+	adminPassHash    string
+	memLimitMB       int
+	showVersion      bool
+}
+
+func envString(getenv func(string) string, key, fallback string) string {
+	if v := strings.TrimSpace(getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envBool(getenv func(string) string, key string, fallback bool) (bool, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("环境变量 %s 值无效: %q", key, v)
+	}
+	return b, nil
+}
+
+func envInt(getenv func(string) string, key string, fallback int) (int, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("环境变量 %s 值无效: %q", key, v)
+	}
+	return n, nil
+}
+
+func envDuration(getenv func(string) string, key string, fallback time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("环境变量 %s 值无效: %q", key, v)
+	}
+	return d, nil
+}
+
+func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
+	var cfg cliConfig
+	var err error
+	defTunnel, err := envBool(getenv, "CLOUDYD_TUNNEL", false)
+	if err != nil {
+		return cfg, err
+	}
+	defAllowNonLoopback, err := envBool(getenv, "CLOUDYD_ALLOW_NON_LOOPBACK", false)
+	if err != nil {
+		return cfg, err
+	}
+	defBackupKeep, err := envInt(getenv, "CLOUDYD_BACKUP_KEEP", 7)
+	if err != nil {
+		return cfg, err
+	}
+	defBackupInterval, err := envDuration(getenv, "CLOUDYD_BACKUP_INTERVAL", 0)
+	if err != nil {
+		return cfg, err
+	}
+	defMemLimit, err := envInt(getenv, "CLOUDYD_MEM_LIMIT", 10)
+	if err != nil {
+		return cfg, err
+	}
+	defLogStdout, err := envBool(getenv, "CLOUDYD_LOG_STDOUT", false)
+	if err != nil {
+		return cfg, err
+	}
+
+	fs := flag.NewFlagSet("cloudyd", flag.ContinueOnError)
+	fs.StringVar(&cfg.dir, "dir", envString(getenv, "CLOUDYD_DIR", ""), "专用数据目录")
+	fs.StringVar(&cfg.addr, "listen", envString(getenv, "CLOUDYD_LISTEN", "127.0.0.1:19763"), "监听地址（默认仅回环）")
+	fs.BoolVar(&cfg.tunnel, "tunnel", defTunnel, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
+	fs.BoolVar(&cfg.allowNonLoopback, "allow-non-loopback", defAllowNonLoopback, "允许监听非回环地址（需配合显式 HTTPS -base）")
+	fs.StringVar(&cfg.base, "base", envString(getenv, "CLOUDYD_BASE", ""), "外部 HTTPS 地址")
+	fs.BoolVar(&cfg.invite, "invite", false, "生成五分钟有效的单次配对链接并写入数据目录")
+	fs.BoolVar(&cfg.backup, "backup", false, "备份服务器数据后退出")
+	fs.IntVar(&cfg.backupKeep, "backup-keep", defBackupKeep, "保留最近备份数量（0 表示不自动清理）")
+	fs.DurationVar(&cfg.backupInterval, "backup-interval", defBackupInterval, "后台定时备份间隔（如 12h，0 表示关闭）")
+	fs.StringVar(&cfg.verifyBackup, "verify-backup", "", "校验指定备份快照完整性并退出")
+	fs.StringVar(&cfg.restore, "restore", "", "预览恢复指定备份快照（加 -confirm 执行替换）")
+	fs.BoolVar(&cfg.confirm, "confirm", false, "确认执行恢复等危险操作")
+	fs.BoolVar(&cfg.status, "status", false, "查看服务器库标识、设备数与备份状态后退出")
+	fs.BoolVar(&cfg.devices, "devices", false, "列出设备授权指纹后退出")
+	fs.StringVar(&cfg.revoke, "revoke", "", "撤销设备指纹后退出")
+	fs.BoolVar(&cfg.stopRunning, "stop", false, "优雅停止正在运行的本机实例后退出")
+	fs.BoolVar(&cfg.enableLog, "log", true, "记录脱敏轮转日志到数据目录 logs/")
+	fs.BoolVar(&cfg.logStdout, "log-stdout", defLogStdout, "将脱敏运行日志同时输出到标准错误（适合容器/systemd）")
+	fs.StringVar(&cfg.adminListen, "admin-listen", envString(getenv, "CLOUDYD_ADMIN_LISTEN", ""), "管理页监听地址（默认关闭，非回环需证书和私钥）")
+	fs.StringVar(&cfg.adminCert, "admin-cert", envString(getenv, "CLOUDYD_ADMIN_CERT", ""), "管理页 HTTPS 证书链 PEM 文件")
+	fs.StringVar(&cfg.adminKey, "admin-key", envString(getenv, "CLOUDYD_ADMIN_KEY", ""), "管理页 HTTPS 私钥 PEM 文件")
+	fs.BoolVar(&cfg.adminStdin, "admin-password-stdin", false, "从标准输入读取管理口令直到 EOF，最多 256 字节，不去掉换行")
+	fs.StringVar(&cfg.adminPassFile, "admin-password-file", envString(getenv, "CLOUDYD_ADMIN_PASSWORD_FILE", ""), "从 UTF-8 文件读取管理口令（自动去掉末尾换行）")
+	fs.StringVar(&cfg.adminPassHash, "admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
+	fs.IntVar(&cfg.memLimitMB, "mem-limit", defMemLimit, "Go 运行时软内存上限 (MiB)")
+	fs.BoolVar(&cfg.showVersion, "version", false, "显示版本与协议兼容范围后退出")
+	if err := fs.Parse(args); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func resolveAdminPassHash(cfg cliConfig, stdin io.Reader) (passHash string, generated string, err error) {
+	passHash = strings.TrimSpace(cfg.adminPassHash)
+	sources := 0
+	if passHash != "" {
+		sources++
+	}
+	if cfg.adminStdin {
+		sources++
+	}
+	if cfg.adminPassFile != "" {
+		sources++
+	}
+	if sources > 1 {
+		return "", "", errors.New("请只指定一种管理口令来源")
+	}
+	switch {
+	case cfg.adminStdin:
+		passHash, err = readAdminHash(stdin)
+		if err != nil {
+			return "", "", err
+		}
+	case cfg.adminPassFile != "":
+		passHash, err = readAdminHashFile(cfg.adminPassFile)
+		if err != nil {
+			return "", "", err
+		}
+	case passHash == "":
+		generated = privatecloud.ID()
+		passHash = privatecloud.HashAdminPassword(generated)
+	}
+	return passHash, generated, nil
 }
 
 func main() {
@@ -116,44 +316,24 @@ func main() {
 }
 
 func run() error {
-	dir := flag.String("dir", "", "专用数据目录")
-	addr := flag.String("listen", "127.0.0.1:19763", "回环监听地址")
-	tunnel := flag.Bool("tunnel", false, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
-	base := flag.String("base", "", "外部 HTTPS 地址")
-	invite := flag.Bool("invite", false, "生成五分钟有效的单次配对链接并写入数据目录")
-	backup := flag.Bool("backup", false, "备份服务器数据后退出")
-	backupKeep := flag.Int("backup-keep", 7, "保留最近备份数量（0 表示不自动清理）")
-	backupInterval := flag.Duration("backup-interval", 0, "后台定时备份间隔（如 12h，0 表示关闭）")
-	verifyBackup := flag.String("verify-backup", "", "校验指定备份快照完整性并退出")
-	restore := flag.String("restore", "", "预览恢复指定备份快照（加 -confirm 执行替换）")
-	confirm := flag.Bool("confirm", false, "确认执行恢复等危险操作")
-	status := flag.Bool("status", false, "查看服务器库标识、设备数与备份状态后退出")
-	devices := flag.Bool("devices", false, "列出设备授权指纹后退出")
-	revoke := flag.String("revoke", "", "撤销设备指纹后退出")
-	stopRunning := flag.Bool("stop", false, "优雅停止正在运行的本机实例后退出")
-	enableLog := flag.Bool("log", true, "记录脱敏轮转日志到数据目录 logs/")
-	adminListen := flag.String("admin-listen", "", "管理页监听地址（默认关闭，非回环需证书和私钥）")
-	adminCert := flag.String("admin-cert", "", "管理页 HTTPS 证书链 PEM 文件")
-	adminKey := flag.String("admin-key", "", "管理页 HTTPS 私钥 PEM 文件")
-	adminStdin := flag.Bool("admin-password-stdin", false, "从标准输入读取管理口令直到 EOF，最多 256 字节，不去掉换行")
-	adminPassHash := flag.String("admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
-	memLimitMB := flag.Int("mem-limit", 10, "Go 运行时软内存上限 (MiB)")
-	showVersion := flag.Bool("version", false, "显示版本与协议兼容范围后退出")
-	flag.Parse()
+	cfg, err := parseConfig(os.Args[1:], os.Getenv)
+	if err != nil {
+		return err
+	}
 
-	if *showVersion {
+	if cfg.showVersion {
 		fmt.Printf("cloudyd %s | 兼容客户端 >= %s | 协议 %s\n", serverVersion, minClientVersion, protocolSummary)
 		return nil
 	}
-	if *backupKeep < 0 {
+	if cfg.backupKeep < 0 {
 		return errors.New("-backup-keep 不能为负数")
 	}
-	if *memLimitMB > 0 {
+	if cfg.memLimitMB > 0 {
 		debug.SetGCPercent(10)
-		debug.SetMemoryLimit(int64(*memLimitMB) << 20)
+		debug.SetMemoryLimit(int64(cfg.memLimitMB) << 20)
 	}
-	if *verifyBackup != "" {
-		info, err := privatecloud.VerifyBackup(*verifyBackup)
+	if cfg.verifyBackup != "" {
+		info, err := privatecloud.VerifyBackup(cfg.verifyBackup)
 		if err != nil {
 			return err
 		}
@@ -161,15 +341,15 @@ func run() error {
 			info.Integrity, info.Library, info.Revision, info.Devices, info.Changes, info.SizeBytes)
 		return nil
 	}
-	if *dir == "" {
+	if cfg.dir == "" {
 		return errors.New("请指定 -dir")
 	}
-	if *restore != "" {
-		info, err := privatecloud.RestoreServerBackup(*dir, *restore, *confirm)
+	if cfg.restore != "" {
+		info, err := privatecloud.RestoreServerBackup(cfg.dir, cfg.restore, cfg.confirm)
 		if err != nil {
 			return err
 		}
-		if !*confirm {
+		if !cfg.confirm {
 			fmt.Printf("PREVIEW integrity=%s library=%s revision=%d devices=%d changes=%d (加 -confirm 执行恢复)\n",
 				info.Integrity, info.Library, info.Revision, info.Devices, info.Changes)
 			return nil
@@ -179,8 +359,8 @@ func run() error {
 		return nil
 	}
 
-	if *stopRunning {
-		ok, err := privatecloud.CallLocalShutdown(*dir)
+	if cfg.stopRunning {
+		ok, err := privatecloud.CallLocalShutdown(cfg.dir)
 		if err != nil {
 			return err
 		}
@@ -188,36 +368,37 @@ func run() error {
 			fmt.Println("未发现正在运行的本机实例")
 			return nil
 		}
+		waitControlRemoval(cfg.dir, 5*time.Second)
 		fmt.Println("已发送优雅停止请求")
 		return nil
 	}
 
 	// For one-shot management commands against a running server, route through the
 	// authenticated local control channel so we never open a second SQLite instance.
-	if *backup || *status || *devices || *revoke != "" || *stopRunning {
+	if cfg.backup || cfg.status || cfg.devices || cfg.revoke != "" || cfg.stopRunning {
 		runtime.GOMAXPROCS(1)
 		debug.SetGCPercent(5)
 		debug.FreeOSMemory()
 	}
 	switch {
-	case *backup:
-		if path, ok, err := privatecloud.CallLocalBackup(*dir, *backupKeep); ok {
+	case cfg.backup:
+		if path, ok, err := privatecloud.CallLocalBackup(cfg.dir, cfg.backupKeep); ok {
 			if err != nil {
 				return err
 			}
 			fmt.Println(path)
 			return nil
 		}
-	case *status:
-		if st, ok, err := privatecloud.CallLocalStatus(*dir); ok {
+	case cfg.status:
+		if st, ok, err := privatecloud.CallLocalStatus(cfg.dir); ok {
 			if err != nil {
 				return err
 			}
 			fmt.Printf("version=%s library=%s devices=%d backups=%d\n", serverVersion, st.Library, st.Devices, st.Backups)
 			return nil
 		}
-	case *devices:
-		if ids, ok, err := privatecloud.CallLocalDevices(*dir); ok {
+	case cfg.devices:
+		if ids, ok, err := privatecloud.CallLocalDevices(cfg.dir); ok {
 			if err != nil {
 				return err
 			}
@@ -226,58 +407,51 @@ func run() error {
 			}
 			return nil
 		}
-	case *revoke != "":
-		if ok, err := privatecloud.CallLocalRevoke(*dir, *revoke); ok {
+	case cfg.revoke != "":
+		if ok, err := privatecloud.CallLocalRevoke(cfg.dir, cfg.revoke); ok {
 			return err
 		}
 	}
 
-	oneShot := *backup || *devices || *revoke != "" || *status
+	oneShot := cfg.backup || cfg.devices || cfg.revoke != "" || cfg.status
 	if oneShot {
-		*addr = "127.0.0.1:0"
-		*adminListen = ""
-		*backupInterval = 0
-		*enableLog = false
+		cfg.addr = "127.0.0.1:0"
+		cfg.allowNonLoopback = false
+		cfg.adminListen = ""
+		cfg.backupInterval = 0
+		cfg.enableLog = false
+		cfg.logStdout = false
 	}
 
-	passHash := strings.TrimSpace(*adminPassHash)
+	var passHash, generated string
 	var adminTLS *tls.Config
-	var generated string
-	if *adminListen != "" {
-		if *adminCert != "" || *adminKey != "" {
-			pair, err := tls.LoadX509KeyPair(*adminCert, *adminKey)
+	if cfg.adminListen != "" {
+		if cfg.adminCert != "" || cfg.adminKey != "" {
+			pair, err := tls.LoadX509KeyPair(cfg.adminCert, cfg.adminKey)
 			if err != nil {
 				return errors.New("管理页 HTTPS 证书或私钥加载失败")
 			}
 			adminTLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 		}
-		if *adminStdin {
-			if passHash != "" {
-				return errors.New("请只指定一种管理口令来源")
-			}
-			var err error
-			passHash, err = readAdminHash(os.Stdin)
-			if err != nil {
-				return err
-			}
-		}
-		if passHash == "" {
-			generated = privatecloud.ID()
-			passHash = privatecloud.HashAdminPassword(generated)
+		passHash, generated, err = resolveAdminPassHash(cfg, os.Stdin)
+		if err != nil {
+			return err
 		}
 	}
 
 	srv, err := privatecloud.StartWithOptions(privatecloud.Options{
-		Dir:                *dir,
-		Addr:               *addr,
-		Base:               *base,
-		Tunnel:             *tunnel,
-		BackupKeep:         *backupKeep,
-		BackupInterval:     *backupInterval,
-		AdminAddr:          *adminListen,
+		Dir:                cfg.dir,
+		Addr:               cfg.addr,
+		Base:               cfg.base,
+		Tunnel:             cfg.tunnel,
+		AllowNonLoopback:   cfg.allowNonLoopback,
+		BackupKeep:         cfg.backupKeep,
+		BackupInterval:     cfg.backupInterval,
+		AdminAddr:          cfg.adminListen,
 		AdminTLS:           adminTLS,
 		AdminPasswordHash:  passHash,
-		EnableLogs:         *enableLog,
+		EnableLogs:         cfg.enableLog,
+		LogStdout:          cfg.logStdout,
 		EnableLocalControl: !oneShot,
 	})
 	if err != nil {
@@ -285,7 +459,7 @@ func run() error {
 	}
 	defer srv.Close()
 	if generated != "" {
-		secretFile := filepath.Join(*dir, "admin-secret.txt")
+		secretFile := filepath.Join(cfg.dir, "admin-secret.txt")
 		if err := os.WriteFile(secretFile, []byte(generated+"\n"), 0600); err != nil {
 			return errors.New("无法保存本次启动的管理口令")
 		}
@@ -294,22 +468,22 @@ func run() error {
 	}
 
 	switch {
-	case *backup:
-		path, err := srv.BackupWithRetention(*backupKeep)
+	case cfg.backup:
+		path, err := srv.BackupWithRetention(cfg.backupKeep)
 		if err != nil {
 			return err
 		}
 		fmt.Println(path)
 		return nil
-	case *status:
+	case cfg.status:
 		devs, err := srv.Devices()
 		if err != nil {
 			return err
 		}
-		backups, _ := privatecloud.ListBackups(*dir)
+		backups, _ := privatecloud.ListBackups(cfg.dir)
 		fmt.Printf("version=%s library=%s devices=%d backups=%d\n", serverVersion, srv.Library, len(devs), len(backups))
 		return nil
-	case *devices:
+	case cfg.devices:
 		ids, err := srv.Devices()
 		if err != nil {
 			return err
@@ -318,23 +492,23 @@ func run() error {
 			fmt.Println(id)
 		}
 		return nil
-	case *revoke != "":
-		return srv.Revoke(*revoke)
+	case cfg.revoke != "":
+		return srv.Revoke(cfg.revoke)
 	}
 
-	if *invite {
+	if cfg.invite {
 		text, err := srv.Invite()
 		if err != nil {
 			return err
 		}
-		file := filepath.Join(*dir, "invite.txt")
+		file := filepath.Join(cfg.dir, "invite.txt")
 		if err = os.WriteFile(file, []byte(text), 0600); err != nil {
 			return err
 		}
 		defer os.Remove(file)
 		fmt.Println("单次配对链接已写入", file)
 	}
-	fmt.Println("私人云已启动", *addr)
+	fmt.Println("私人云已启动", srv.ListenAddr())
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stop)

@@ -34,8 +34,13 @@
 | 文档 | 内容说明 |
 |---|---|
 | [私人云使用与验收指南](server/private-cloud.md) | 首次配对、独立 Cloudy Server、多用户与设备管理、同步范围与备份恢复 |
+| [服务端架构与组件职责](server/server-architecture.md) | `cloudyd` / `cloudyd-ctl` / `Cloudy Server` 职责边界、数据存储、健康检查与离线独立约束 |
+| [用户、个人空间、设备与权限管理](server/user-and-device.md) | 管理员与成员权限隔离、注册邀请与设备配对、配额与撤权机制 |
+| [同步范围、冲突处理与离线恢复](server/sync-and-conflicts.md) | 默认与可选同步项、跨来源曲目标识、冲突副本、永久错误停重试与换机恢复 |
+| [备份、恢复与灾难恢复流程](server/backup-and-restore.md) | 在线热备份、完整性与回放校验、整库与个人空间恢复及回退边界 |
+| [网页管理后台使用说明](server/web-admin.md) | 内嵌零 JS 网页管理后台、安全访问控制、分页与桌面/手机视口适配 |
 | [Windows 服务端随包说明](server/windows-server.txt) | 打包进独立 Cloudy Server ZIP 的用户纯文本说明（构建脚本直接引用） |
-| [部署与运维入口](deployment/README.md) | 汇总 Windows HTTPS 预演、反代配置与部署回滚手册 |
+| [部署与运维入口](deployment/README.md) | 汇总 Windows、Linux、Docker/Compose、NAS 部署指南与回滚手册 |
 
 ## 5. 音源与扩展体系（`docs/sources/`）
 
@@ -65,6 +70,9 @@
 | [第二阶段问题与体检台账](testing/phase-2-audit.md) | 第二阶段 Windows 客户端全面体检发现的 21 项缺陷分级、根因、修复与复测记录 |
 | [第二阶段性能基线与优化对比](testing/phase-2-performance.md) | 下载队列零分配、逐字歌词热路径、客户端内存与 5k/100k 大曲库前后对照实测 |
 | [第二阶段最终验收报告](testing/phase-2-report.md) | 第二阶段 12 个专项验收结论、全量回归统计、候选包摘要与跨平台复测汇总 |
+| [第三阶段问题与体检台账](testing/phase-3-audit.md) | 第三阶段私人云与服务端全面体检发现的 31 项问题分级、根因、修复与复测记录 |
+| [第三阶段服务端性能与资源预算实测](testing/phase-3-performance.md) | 多进程合计 100 MB 硬性预算实测（工作集 81.80 MB / 私有 57.25 MB）与压测记录 |
+| [第三阶段最终验收报告](testing/phase-3-report.md) | 第三阶段 13 个专项验收结论、实包与浏览器验收证据、受限未测项与第四阶段就绪评估 |
 
 ### 常用本地检查与构建命令（仓库根目录）
 

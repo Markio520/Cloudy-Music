@@ -148,7 +148,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
 					selected := active == i
 					b := k.button(c.Key(item.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
-						FocusRing(false).Label(item.label).Selected(selected).Disabled(locked)
+						Label(item.label).Selected(selected).Disabled(locked)
 					b.Height(36).PaddingX(8).Radius(8)
 					if item.gap {
 						b.Margin(12, 0, 0, 0)
@@ -191,12 +191,24 @@ func (w *window) compactNav(c *ui.Context, p palette) {
 			pt.Fill(ui.Rect{X: r.X + 12, Y: r.Y + r.H - 1, W: r.W - 24, H: 1}, p.hairline, 0)
 		}).
 		Children(func() {
+			statusText, statusCol := "已停止", p.muted
+			if w.online {
+				statusText, statusCol = "运行中", okColor
+			}
+			if w.busy {
+				statusText, statusCol = "处理中…", p.muted
+			}
+			ui.Row(c.Key("compact-status")).Height(26).PaddingX(8).Gap(5).Radius(999).
+				AlignItems(ui.Center).Background(p.hover).Tooltip("关闭窗口后服务继续运行").Children(func() {
+				ui.Box(c).Size(6, 6).Radius(3).Background(statusCol)
+				ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(statusCol).SingleLine()
+			})
 			for _, i := range navigationOrder {
 				item := navItems[i]
 				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
 				selected := active == i
 				b := k.button(c.Key("c-" + item.label)).Height(30).PaddingX(10).Gap(5).Radius(8).
-					AlignItems(ui.Center).FocusRing(false).Label(item.label).Selected(selected).Disabled(locked)
+					AlignItems(ui.Center).Label(item.label).Selected(selected).Disabled(locked)
 				bg, fg, weight := ui.Transparent, p.muted, 400
 				if selected {
 					bg, fg, weight = p.press, p.text, 600

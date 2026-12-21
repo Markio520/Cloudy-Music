@@ -4,6 +4,7 @@ package privatecloud
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,29 +20,45 @@ type rotatingLogger struct {
 	keep     int
 	file     *os.File
 	size     int64
+	stderr   io.Writer
 }
 
-func newRotatingLogger(dir string, maxBytes int64, keep int) (*rotatingLogger, error) {
+func newRotatingLogger(dir string, maxBytes int64, keep int, toFile, toStderr bool) (*rotatingLogger, error) {
 	if maxBytes <= 0 {
 		maxBytes = 2 << 20
 	}
 	if keep <= 0 {
 		keep = 3
 	}
-	logDir := filepath.Join(dir, "logs")
-	if err := os.MkdirAll(logDir, 0700); err != nil {
-		return nil, err
+	l := &rotatingLogger{maxBytes: maxBytes, keep: keep}
+	if toStderr {
+		l.stderr = os.Stderr
 	}
-	path := filepath.Join(logDir, "cloudyd.log")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		return nil, err
+	if toFile {
+		logDir := filepath.Join(dir, "logs")
+		if err := os.MkdirAll(logDir, 0700); err != nil {
+			if !toStderr {
+				return nil, err
+			}
+		} else {
+			path := filepath.Join(logDir, "cloudyd.log")
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+			if err != nil {
+				if !toStderr {
+					return nil, err
+				}
+			} else {
+				var sz int64
+				if info, err := f.Stat(); err == nil {
+					sz = info.Size()
+				}
+				l.path = path
+				l.file = f
+				l.size = sz
+			}
+		}
 	}
-	var sz int64
-	if info, err := f.Stat(); err == nil {
-		sz = info.Size()
-	}
-	return &rotatingLogger{path: path, maxBytes: maxBytes, keep: keep, file: f, size: sz}, nil
+	return l, nil
 }
 
 func (l *rotatingLogger) Printf(format string, args ...any) {
@@ -51,14 +68,18 @@ func (l *rotatingLogger) Printf(format string, args ...any) {
 	line := fmt.Sprintf("%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.file == nil {
-		return
+	if l.file != nil {
+		if l.size+int64(len(line)) > l.maxBytes {
+			l.rotateLocked()
+		}
+		if l.file != nil {
+			if n, err := l.file.WriteString(line); err == nil {
+				l.size += int64(n)
+			}
+		}
 	}
-	if l.size+int64(len(line)) > l.maxBytes {
-		l.rotateLocked()
-	}
-	if n, err := l.file.WriteString(line); err == nil {
-		l.size += int64(n)
+	if l.stderr != nil {
+		_, _ = io.WriteString(l.stderr, line)
 	}
 }
 

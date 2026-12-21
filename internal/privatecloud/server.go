@@ -40,12 +40,15 @@ type Options struct {
 	MaxSyncWorkers     int
 	MaxPackageWorkers  int
 	EnableLogs         bool
+	LogStdout          bool
+	AllowNonLoopback   bool
 	EnableLocalControl bool
 }
 
 type Server struct {
 	accounts       accountState
 	localAdminAddr string
+	listenAddr     string
 	dirLock        *sql.DB
 	db             *sql.DB
 	http           *http.Server
@@ -69,6 +72,7 @@ type Server struct {
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
 	lastFree     atomic.Int64
+	lastSyncUnix atomic.Int64
 }
 
 func openServerDB(path string) (*sql.DB, error) {
@@ -103,8 +107,18 @@ func StartWithOptions(opts Options) (*Server, error) {
 		opts.Addr = "127.0.0.1:19763"
 	}
 	host, _, err := net.SplitHostPort(opts.Addr)
-	if err != nil || host != "127.0.0.1" {
-		return nil, errors.New("仅允许监听 127.0.0.1")
+	if err != nil {
+		return nil, errors.New("监听地址格式无效")
+	}
+	isLoopback := host == "127.0.0.1" || host == "::1"
+	if !isLoopback {
+		if !opts.AllowNonLoopback {
+			return nil, errors.New("仅允许监听回环地址 (127.0.0.1 或 ::1)，非回环监听需显式启用 AllowNonLoopback")
+		}
+		trimmedBase := strings.TrimSpace(opts.Base)
+		if trimmedBase == "" || !strings.HasPrefix(strings.ToLower(trimmedBase), "https://") {
+			return nil, errors.New("非回环监听必须显式指定 HTTPS 外部地址")
+		}
 	}
 	var gatewayHost string
 	if opts.Tunnel {
@@ -153,6 +167,8 @@ func StartWithOptions(opts Options) (*Server, error) {
 		opts.MaxPackageWorkers = 1
 	}
 	s := &Server{
+		accounts:   newAccountState(),
+		listenAddr: ln.Addr().String(),
 		dirLock:    lock,
 		Base:       base,
 		dir:        opts.Dir,
@@ -164,8 +180,8 @@ func StartWithOptions(opts Options) (*Server, error) {
 		stopCh:     make(chan struct{}),
 		shutdownCh: make(chan struct{}),
 	}
-	if opts.EnableLogs {
-		if l, err := newRotatingLogger(opts.Dir, opts.LogMaxBytes, opts.LogKeep); err == nil {
+	if opts.EnableLogs || opts.LogStdout {
+		if l, err := newRotatingLogger(opts.Dir, opts.LogMaxBytes, opts.LogKeep, opts.EnableLogs, opts.LogStdout); err == nil {
 			s.logger = l
 		}
 	}
@@ -238,6 +254,15 @@ END;`)
 	return s, nil
 }
 
+// ListenAddr returns the actual bound TCP listen address (useful when started with :0).
+func (s *Server) ListenAddr() string {
+	return s.listenAddr
+}
+
+func (s *Server) markSyncNow() {
+	s.lastSyncUnix.Store(time.Now().Unix())
+}
+
 func (s *Server) logf(format string, args ...any) {
 	if s.logger != nil {
 		s.logger.Printf(format, args...)
@@ -245,7 +270,11 @@ func (s *Server) logf(format string, args ...any) {
 }
 
 func (s *Server) releaseMemNow() {
-	_, _ = s.db.Exec("PRAGMA shrink_memory")
+	s.dbRW.RLock()
+	if s.db != nil {
+		_, _ = s.db.Exec("PRAGMA shrink_memory")
+	}
+	s.dbRW.RUnlock()
 	runtime.GC()
 	debug.FreeOSMemory()
 	s.lastFree.Store(time.Now().UnixMilli())
@@ -268,7 +297,9 @@ func (s *Server) backupLoop(interval time.Duration) {
 		case <-s.stopCh:
 			return
 		case <-t.C:
-			_, _ = s.BackupWithRetention(s.backupKeep)
+			if _, err := s.BackupWithRetention(s.backupKeep); err != nil {
+				s.logf("scheduled backup failed: %v", err)
+			}
 		}
 	}
 }
@@ -294,7 +325,11 @@ func (s *Server) Close() {
 			s.admin.Close()
 		}
 		if s.http != nil {
-			_ = s.http.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if err := s.http.Shutdown(ctx); err != nil {
+				_ = s.http.Close()
+			}
+			cancel()
 		}
 		s.backupWg.Wait()
 		s.backupMu.Lock()
@@ -320,6 +355,8 @@ func (s *Server) Invite() (string, error) {
 }
 
 func (s *Server) Devices() ([]string, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	rows, err := s.db.Query("SELECT token_hash FROM devices ORDER BY rowid")
 	if err != nil {
 		return nil, err
@@ -359,7 +396,30 @@ func acquireSem(ctx context.Context, sem chan struct{}) bool {
 	}
 }
 
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	s.dbRW.RLock()
+	var err error
+	if s.db == nil {
+		err = errors.New("db closed")
+	} else {
+		err = s.db.PingContext(r.Context())
+	}
+	s.dbRW.RUnlock()
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": ServerVersion})
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+		s.handleHealthz(w, r)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/v1/login" {
 		s.handleAccount(w, r, "")
 		return
@@ -556,7 +616,11 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 	if err = rows.Err(); err != nil {
 		return Batch{}, err
 	}
-	return out, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return Batch{}, err
+	}
+	s.markSyncNow()
+	return out, nil
 }
 
 // Keep one exclusive lock on a separate, empty SQLite file. The OS releases

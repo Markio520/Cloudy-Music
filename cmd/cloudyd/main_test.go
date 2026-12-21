@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
@@ -57,5 +58,125 @@ func TestHeadlessBinary(t *testing.T) {
 	check(err)
 	if info.Size() == 0 {
 		t.Fatal("empty backup")
+	}
+}
+
+func TestParseConfigEnvVarsAndOverrides(t *testing.T) {
+	env := map[string]string{
+		"CLOUDYD_DIR":                 "/data/cloudy",
+		"CLOUDYD_LISTEN":              "0.0.0.0:19763",
+		"CLOUDYD_BASE":                "https://music.example.org",
+		"CLOUDYD_TUNNEL":              "true",
+		"CLOUDYD_ALLOW_NON_LOOPBACK":  "1",
+		"CLOUDYD_ADMIN_LISTEN":        "0.0.0.0:19764",
+		"CLOUDYD_ADMIN_CERT":          "/certs/fullchain.pem",
+		"CLOUDYD_ADMIN_KEY":           "/certs/privkey.pem",
+		"CLOUDYD_ADMIN_PASSWORD_FILE": "/run/secrets/admin-pass",
+		"CLOUDYD_BACKUP_INTERVAL":     "12h",
+		"CLOUDYD_BACKUP_KEEP":         "14",
+		"CLOUDYD_MEM_LIMIT":           "24",
+		"CLOUDYD_LOG_STDOUT":          "true",
+	}
+	getenv := func(k string) string { return env[k] }
+
+	cfg, err := parseConfig(nil, getenv)
+	if err != nil {
+		t.Fatalf("parseConfig from env failed: %v", err)
+	}
+	if cfg.dir != "/data/cloudy" ||
+		cfg.addr != "0.0.0.0:19763" ||
+		cfg.base != "https://music.example.org" ||
+		!cfg.tunnel ||
+		!cfg.allowNonLoopback ||
+		cfg.adminListen != "0.0.0.0:19764" ||
+		cfg.adminCert != "/certs/fullchain.pem" ||
+		cfg.adminKey != "/certs/privkey.pem" ||
+		cfg.adminPassFile != "/run/secrets/admin-pass" ||
+		cfg.backupInterval != 12*time.Hour ||
+		cfg.backupKeep != 14 ||
+		cfg.memLimitMB != 24 ||
+		!cfg.logStdout {
+		t.Fatalf("unexpected cfg from env: %+v", cfg)
+	}
+
+	// CLI flags override env defaults.
+	cfg2, err := parseConfig([]string{
+		"-dir", "/override",
+		"-listen", "127.0.0.1:0",
+		"-allow-non-loopback=false",
+		"-backup-keep", "3",
+		"-log-stdout=false",
+	}, getenv)
+	if err != nil {
+		t.Fatalf("parseConfig override failed: %v", err)
+	}
+	if cfg2.dir != "/override" || cfg2.addr != "127.0.0.1:0" || cfg2.allowNonLoopback || cfg2.backupKeep != 3 || cfg2.logStdout {
+		t.Fatalf("CLI flags did not override env: %+v", cfg2)
+	}
+
+	// Invalid env values fail cleanly.
+	if _, err := parseConfig(nil, func(k string) string {
+		if k == "CLOUDYD_BACKUP_KEEP" {
+			return "not-a-number"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("expected error for invalid CLOUDYD_BACKUP_KEEP")
+	}
+}
+
+func TestAdminPasswordFile(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "admin.pass")
+	if err := os.WriteFile(secretPath, []byte("my-strong-secret-pass\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash, gen, err := resolveAdminPassHash(cliConfig{adminPassFile: secretPath}, strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("resolveAdminPassHash failed: %v", err)
+	}
+	if gen != "" {
+		t.Fatalf("unexpected generated password when file provided")
+	}
+	want := privatecloud.HashAdminPassword("my-strong-secret-pass")
+	if hash != want {
+		t.Fatalf("hash mismatch: got %q want %q", hash, want)
+	}
+
+	// Empty/whitespace file is rejected.
+	emptyPath := filepath.Join(dir, "empty.pass")
+	if err := os.WriteFile(emptyPath, []byte("   \r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveAdminPassHash(cliConfig{adminPassFile: emptyPath}, strings.NewReader("")); err == nil {
+		t.Fatal("expected empty password file to be rejected")
+	}
+
+	// Mutually exclusive with -admin-password-stdin or -admin-password-hash.
+	if _, _, err := resolveAdminPassHash(cliConfig{adminPassFile: secretPath, adminStdin: true}, strings.NewReader("x")); err == nil {
+		t.Fatal("expected conflict between -admin-password-file and -admin-password-stdin")
+	}
+	if _, _, err := resolveAdminPassHash(cliConfig{adminPassFile: secretPath, adminPassHash: want}, strings.NewReader("")); err == nil {
+		t.Fatal("expected conflict between -admin-password-file and -admin-password-hash")
+	}
+}
+
+func TestWaitControlRemoval(t *testing.T) {
+	dir := t.TempDir()
+	ctrlPath := filepath.Join(dir, "control.json")
+	if err := os.WriteFile(ctrlPath, []byte(`{"addr":"127.0.0.1:1","token":"t","pid":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = os.Remove(ctrlPath)
+	}()
+	start := time.Now()
+	waitControlRemoval(dir, 2*time.Second)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("waitControlRemoval waited too long: %v", elapsed)
+	}
+	if _, err := os.Stat(ctrlPath); !os.IsNotExist(err) {
+		t.Fatalf("expected control.json to be removed")
 	}
 }

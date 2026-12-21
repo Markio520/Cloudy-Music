@@ -52,7 +52,7 @@ func (a *adminServer) backupHistory(w http.ResponseWriter, r *http.Request, sess
 		adminError(w, http.StatusNotFound, "该备份页不存在或已被清理。", "/admin#backups")
 		return
 	}
-	fmt.Fprint(w, adminHeader, `<main><header><h1>备份快照</h1><a href="/admin#backups">返回管理页</a></header><section>`)
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><h1>备份快照</h1><span>Cloudy Server</span></div></div><a class="btn-link" href="/admin#backups">返回管理页</a></header><section class="glass-card panel">`, adminHeader, adminBrandIcon(32, "pg"))
 	renderSnapshots(w, adminCSRF(sess), snapshots, page, fmt.Sprintf("%s%d", adminBackupPrefix, page))
 	fmt.Fprint(w, `</section></main></body></html>`)
 }
@@ -61,11 +61,11 @@ func snapshotPages(n int) int { return max(1, (n+snapshotsPerPage-1)/snapshotsPe
 
 func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int, returnTo string) {
 	if len(list) == 0 {
-		fmt.Fprint(w, "<p>暂无备份</p>")
+		fmt.Fprint(w, `<p class="muted-line">暂无备份</p>`)
 		return
 	}
 	pages := snapshotPages(len(list))
-	fmt.Fprintf(w, `<p>共 %d 份 · 第 %d / %d 页。仅显示服务器快照。恢复时请先停止服务，再使用本机管理窗口。</p>`, len(list), page, pages)
+	fmt.Fprintf(w, `<p class="muted-line">共 %d 份 · 第 %d / %d 页。仅显示服务器快照。恢复时请先停止服务，再使用本机管理窗口或命令行 -restore 参数。</p>`, len(list), page, pages)
 	first := (page - 1) * snapshotsPerPage
 	for _, b := range list[first:min(first+snapshotsPerPage, len(list))] {
 		name := filepath.Base(b.Path)
@@ -74,7 +74,7 @@ func renderSnapshots(w io.Writer, csrf string, list []BackupInfo, page int, retu
 		fmt.Fprint(w, "</article>")
 	}
 	if pages > 1 {
-		fmt.Fprint(w, `<nav aria-label="备份分页">`)
+		fmt.Fprint(w, `<nav class="pager" aria-label="备份分页">`)
 		if page > 1 {
 			fmt.Fprintf(w, `<a href="%s%d">上一页</a>`, adminBackupPrefix, page-1)
 		}
@@ -99,14 +99,14 @@ func (a *adminServer) verifySnapshot(w http.ResponseWriter, r *http.Request, id 
 			foundInList = true
 			info, e := VerifyBackup(b.Path)
 			if e == nil && info.Library == a.srv.Library {
-				fmt.Fprintf(w, `%s<main><section><h1>备份校验通过</h1><p>%s · 修订 %d</p><div class="actions"><a href="%s%d">返回备份列表</a><a href="/admin">返回管理页</a></div></section></main></body></html>`, adminHeader, html.EscapeString(id), info.Revision, adminBackupPrefix, i/snapshotsPerPage+1)
+				fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card ok-card"><h1>备份校验通过</h1><p class="target">%s · 修订 %d</p><div class="actions"><a href="%s%d">返回备份列表</a><a href="/admin">返回管理页</a></div></section></main></body></html>`, adminHeader, html.EscapeString(id), info.Revision, adminBackupPrefix, i/snapshotsPerPage+1)
 				return
 			}
 			break
 		}
 	}
 	w.WriteHeader(http.StatusBadRequest)
-	fmt.Fprintf(w, `%s<main><section><h1>无法验证备份</h1><p role="alert">备份不存在、已损坏或不属于当前曲库。</p><div class="actions">`, adminHeader)
+	fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card danger-card"><h1>无法验证备份</h1><p role="alert">备份不存在、已损坏或不属于当前曲库。</p><div class="actions">`, adminHeader)
 	if foundInList {
 		// Safe idempotent retry only for a regular snapshot listed in adminSnapshots.
 		adminButton(w, adminCSRF(adminSession{csrf: r.PostForm.Get("csrf")}), "verify", "id", id, "重新验证", ret)

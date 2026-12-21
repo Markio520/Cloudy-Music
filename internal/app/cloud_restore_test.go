@@ -154,9 +154,10 @@ func TestFirstRestoreCancelAndRetry(t *testing.T) {
 		t.Fatal("premature settings change")
 	}
 	click("取消恢复")
-	if a.privateCloud.restore != nil || !a.privateCloud.pendingBind || a.settings.CloudSyncHistory {
-		t.Fatal("cancel did not discard choices")
+	if a.privateCloud.restore != r || r.history || r.progress || r.queue || r.offset || r.preferences || r.packs || r.moreOpen || !a.privateCloud.pendingBind || a.settings.CloudSyncHistory {
+		t.Fatal("cancel did not clear optional choices while preserving preview")
 	}
+	click("恢复播放记录和个人设置（可选）")
 	click("重新预览")
 	wait(t, posts, "preview retry")()
 	settle(tt)
@@ -204,7 +205,7 @@ func TestFirstRestoreQueueAndPreferences(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "session.json")); err != nil {
 		t.Fatal(err)
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "before-appearance-*"))
+	files, err := filepath.Glob(filepath.Join(dir, "backups", "before-appearance-*"))
 	if err != nil || len(files) != 1 {
 		t.Fatal("preferences backup missing")
 	}

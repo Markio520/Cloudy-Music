@@ -196,9 +196,28 @@ func reverseProxyCaddy(port, base string) string {
 	}
 	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
 %s {
-    reverse_proxy 127.0.0.1:%s {
-        header_up X-Forwarded-Proto {scheme}
-        header_up Host {host}
+    @cloudy_v1 {
+        method POST
+        path /v1/pair /v1/register /v1/login /v1/my-devices /v1/sync /v1/packages /v1/package-info /v1/bridge /v1/capabilities /v1/order /v1/extras /v1/profile
+        expression `+"`!{http.request.uri}.contains(\"?\")`"+`
+    }
+    handle @cloudy_v1 {
+        request_body {
+            max_size 2097152
+        }
+        reverse_proxy 127.0.0.1:%s {
+            header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+                read_timeout 120s
+            }
+        }
+    }
+    handle {
+        respond "Not Found" 404
     }
 }`, port, host, port)
 }
@@ -215,18 +234,44 @@ func reverseProxyNginx(port, base string) string {
 	}
 	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    http2 on;
     server_name %s;
 
     ssl_certificate     /path/to/fullchain.pem;
     ssl_certificate_key /path/to/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
 
-    location / {
+    client_max_body_size 1k;
+
+    if ($request_uri !~ "^/v1/(pair|register|login|my-devices|sync|packages|package-info|bridge|capabilities|order|extras|profile)$") { return 404; }
+    if ($request_method != POST) { return 405; }
+
+    proxy_http_version 1.1;
+    proxy_pass_request_headers off;
+    proxy_set_header Host 127.0.0.1:%s;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Content-Type application/json;
+    proxy_set_header Connection "";
+    proxy_set_header X-Cloudy-Control-Token "";
+    proxy_set_header Cookie "";
+    proxy_connect_timeout 3s;
+    proxy_send_timeout 15s;
+    proxy_read_timeout 120s;
+    proxy_request_buffering off;
+    proxy_buffering off;
+
+    location ~ ^/v1/(pair|packages|package-info|bridge|capabilities)$ {
         proxy_pass http://127.0.0.1:%s;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        client_max_body_size 32m;
     }
-}`, port, host, port)
+    location ~ ^/v1/(sync|order)$ {
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:%s;
+    }
+    location = /v1/extras {
+        client_max_body_size 1m;
+        proxy_pass http://127.0.0.1:%s;
+    }
+    location / { return 404; }
+}`, port, host, port, port, port, port)
 }

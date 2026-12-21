@@ -45,7 +45,7 @@ func TestImportFromSettingsSearch(t *testing.T) {
 	a.previewLX(path)
 	wait(t, posts, "read script")()
 	settle(tt)
-	if !tt.HasText("确认导入") || s.packs.dialog.mode != "lx-review" || v.query != "LX" || v.tab != settingsAppearance {
+	if !tt.HasText("确认导入") || s.packs.dialog.mode != "lx-review" || v.query != "脚本" || v.tab != settingsAppearance {
 		t.Fatal("search did not preserve preview and navigation")
 	}
 	click("取消")

@@ -18,6 +18,7 @@ func tunnelHost(base string) (string, error) {
 }
 
 // tunnelGateway accepts only the fixed-length POSTs sent by the desktop client.
+// Local-only routes such as GET /healthz are intentionally excluded and return 404.
 // Check RequestURI before routing so escaped aliases and empty queries fail too.
 func tunnelGateway(host string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

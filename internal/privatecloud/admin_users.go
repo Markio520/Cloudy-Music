@@ -18,7 +18,7 @@ import (
 func userPageError(w http.ResponseWriter, msg, ret string) {
 	back := safeAdminReturn(ret)
 	w.WriteHeader(http.StatusBadRequest)
-	fmt.Fprintf(w, `%s<main><section><h1>无法生成邀请</h1><p role="alert">%s</p><div class="actions"><a href="%s">返回用户列表重试</a>`, adminHeader, html.EscapeString(msg), html.EscapeString(back))
+	fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card danger-card"><h1>无法生成邀请</h1><p role="alert">%s</p><div class="actions"><a href="%s">返回用户列表重试</a>`, adminHeader, html.EscapeString(msg), html.EscapeString(back))
 	if back != "/admin" {
 		fmt.Fprint(w, `<a href="/admin">返回管理页</a>`)
 	}
@@ -43,7 +43,10 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 		}
 		// Read the display name only. InviteUser independently checks that the
 		// same owner is still enabled inside the issuing transaction.
-		if e := a.srv.db.QueryRowContext(r.Context(), "SELECT name FROM users WHERE id=? AND disabled=0", ids[0]).Scan(&name); e != nil {
+		a.srv.dbRW.RLock()
+		e := a.srv.db.QueryRowContext(r.Context(), "SELECT name FROM users WHERE id=? AND disabled=0", ids[0]).Scan(&name)
+		a.srv.dbRW.RUnlock()
+		if e != nil {
 			userPageError(w, "所选用户不存在、已禁用或暂时无法读取。请刷新用户列表后重试。", ret)
 			return
 		}
@@ -56,9 +59,9 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 	// Never store the invitation in dashboard state, redirects or logs.
 	expires := time.Unix(pair.Expires, 0).Format("15:04:05 MST")
 	if register {
-		fmt.Fprintf(w, `%s<main><section><h1>邀请新用户</h1><p>请受邀者在播放器选择「私人云与同步 → 粘贴邀请链接」，核对地址并设置自己的用户名和密码。链接只能使用一次，有效至 %s（服务器时间）。</p>`, adminHeader, expires)
+		fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card"><h1>邀请新用户</h1><p>请受邀者在播放器选择「私人云与同步 → 粘贴邀请链接」，核对地址并设置自己的用户名和密码。链接只能使用一次，有效至 %s（服务器时间）。</p>`, adminHeader, expires)
 	} else {
-		fmt.Fprintf(w, `%s<main><section><h1>添加设备</h1><p>目标用户 <bdi>%s</bdi></p><p>新设备将访问此用户的私人空间。请核对后再分享，切勿发给其他用户。此次生成会替换该用户此前的配对邀请。</p><p>仅可使用一次，有效至 %s（服务器时间）。</p><p>服务器地址 <code>%s</code></p><p>配对码 <strong>%s</strong></p>`, adminHeader, html.EscapeString(name), expires, html.EscapeString(a.srv.Base), html.EscapeString(pair.Code))
+		fmt.Fprintf(w, `%s<main class="dialog-wrap"><section class="glass-dialog dialog-card"><h1>添加设备</h1><p class="target">目标用户 <bdi>%s</bdi></p><p>新设备将访问此用户的私人空间。请核对后再分享，切勿发给其他用户。此次生成会替换该用户此前的配对邀请。</p><p>仅可使用一次，有效至 %s（服务器时间）。</p><div class="pair-code-box"><p>服务器地址 <code>%s</code></p><p>配对码 <strong>%s</strong></p></div>`, adminHeader, html.EscapeString(name), expires, html.EscapeString(a.srv.Base), html.EscapeString(pair.Code))
 	}
 	if base, e := url.Parse(a.srv.Base); e == nil {
 		ip, _ := netip.ParseAddr(base.Hostname())
@@ -67,7 +70,7 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if code, e := qr.Encode(pair.Link, qr.M); e == nil {
-		fmt.Fprintf(w, `<img alt="一次性邀请二维码" src="data:image/png;base64,%s">`, base64.StdEncoding.EncodeToString(code.PNG()))
+		fmt.Fprintf(w, `<div class="qr-box"><img alt="一次性邀请二维码" src="data:image/png;base64,%s"></div>`, base64.StdEncoding.EncodeToString(code.PNG()))
 	}
 	fmt.Fprintf(w, `<label>一次性邀请链接<textarea readonly rows="4">%s</textarea></label><div class="actions"><a href="%s">返回用户列表</a></div></section></main></body></html>`, html.EscapeString(pair.Link), html.EscapeString(ret))
 }
@@ -77,22 +80,16 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 func (a *adminServer) userSyncSummary(w io.Writer, id string) {
 	var library, order, extra int64
 	var profile bool
+	a.srv.dbRW.RLock()
 	err := a.srv.db.QueryRow(`SELECT
   COALESCE((SELECT MAX(seq) FROM changes WHERE owner=?1),0),
   COALESCE((SELECT MAX(version) FROM playlist_orders WHERE owner=?1),0),
   COALESCE((SELECT MAX(version) FROM extras WHERE owner=?1),0),
   EXISTS(SELECT 1 FROM profiles WHERE owner=?1)`, id).Scan(&library, &order, &extra, &profile)
+	a.srv.dbRW.RUnlock()
 	if err != nil {
 		fmt.Fprint(w, `<p role="alert">暂时无法读取同步状态，请刷新重试。</p>`)
 		return
 	}
-	if library == 0 && order == 0 && extra == 0 && !profile {
-		fmt.Fprint(w, `<p>尚无同步记录</p>`)
-		return
-	}
-	saved := "尚未保存"
-	if profile {
-		saved = "已保存"
-	}
-	fmt.Fprintf(w, `<details><summary>同步概况 · 收藏与歌单修订 %d</summary><ul><li>歌单排序修订 %d</li><li>附加状态修订 %d</li><li>个人配置%s</li></ul><p>各项修订号分别计数，仅代表服务器已收到的记录。请在播放器上确认设备是否已同步。</p></details>`, library, order, extra, saved)
+	renderUserSyncSummary(w, library, order, extra, profile)
 }

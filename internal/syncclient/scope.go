@@ -77,10 +77,9 @@ func (r *Replica) ScopeChoice() LibraryScope {
 
 // CheckScope validates the consistency of r.Scope against r.Revision and r.OrderRevision.
 func (r *Replica) CheckScope() error {
-	invalid := errors.New("本地同步范围记录损坏，已停止同步")
 	if r.Scope == nil {
 		if r.State >= ScopedReplicaVersion {
-			return invalid
+			return ErrScopeDamaged
 		}
 		return nil
 	}
@@ -88,7 +87,7 @@ func (r *Replica) CheckScope() error {
 	if r.State != ScopedReplicaVersion || s.Choice < ScopeBoth || s.Choice > ScopeNeither ||
 		min(s.Likes.Changes, s.Playlists.Changes, s.Likes.Orders, s.Playlists.Orders) < 0 ||
 		max(s.Likes.Changes, s.Playlists.Changes) != r.Revision || max(s.Likes.Orders, s.Playlists.Orders) != r.OrderRevision {
-		return invalid
+		return ErrScopeDamaged
 	}
 	return nil
 }

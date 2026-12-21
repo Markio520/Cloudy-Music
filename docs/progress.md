@@ -2,6 +2,26 @@
 
 快照日期 2026-12-21 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-21 第三阶段：私人云与 Cloudy Server 全面完善（本地验收完成，受限项已标注）
+
+基线提交 `main @ 06888e0`（在完成用户明确授权的前缀规范化与 3 笔前序工作区提交之后），本阶段改动未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未变更 SQLite v0/v2 服务端与 v5 客户端业务结构，未删除任何既有测试或历史证据。完整明细见 [第三阶段问题与体检台账](testing/phase-3-audit.md)、[服务端性能与资源预算实测](testing/phase-3-performance.md)、[第三阶段最终验收报告](testing/phase-3-report.md)；原始测试、性能与实拍截图证据归档于 `build/tests/phase3-20261221/`、`build/performance/phase3-20261221/` 与 `build/evidence/phase3-20261221/`。
+
+- **三路并行实施与全量缺陷修复（共定位并修复 31 项问题，P0: 1 / P1: 9 / P2: 15 / P3: 6，另修复 2 项前序工作区提交引入的回归）**：
+  - **服务端核心、Web 后台与 CLI（子代理 A）**：解决 Docker 非回环监听硬限制（P0，新增显式 `-allow-non-loopback` + 强制 `https://` `-base` 与 `::1` 支持）；新增无认证 `GET /healthz`（`-tunnel` 严格拒绝 404）；新增 `CLOUDYD_*` 环境变量、`-admin-password-file` 与 `-log-stdout`；升级 `Server.Close()`/`adminServer.Close()` 为 3s 优雅 `Shutdown(ctx)` 并为只读 SQLite 路径补齐 `dbRW.RLock()`；修复 `backupLoop` 静默吞错、扩展 `readStateFingerprint` 覆盖 `profiles`/`accounts`、`LocalStatus` 增加 `Version`/`LastSyncAt`、`-stop` 等待 `control.json` 释放；分离登录/注册信号量消除并发误报 429；实现 `adminweb_other.go` Linux/macOS `unix.Getrusage`/`Statfs` 资源监控；优化 Web 后台消除 N+1 查询并支持 20 用户分页、共享包元数据展示、认证 `/` 跳转 `/admin`、360px 登录卡片外边距与跨平台恢复提示。
+  - **客户端同步引擎、私人云 UX 与无障碍（子代理 B）**：修复 `internal/app/ui_settings.go` `plainRow` 按钮嵌套导致子控件在无障碍/自动化树中不可见的根因（彻底解决第二阶段遗留的 `TestPackagedWelcomeImport` 定位超时，未改原测试一次通过）；修复 `confirmRemoteResume` 合成 ID 冲突并委托 `trackFromCloudSong`；修复 `location.json` 跨平台盘符检查；抽取 `resetDisconnected` 保留宿主与冲突副本状态；修复「取消恢复」销毁首配预览；修复 `restore_conflict` 触发防抖自动同步；新增 `syncclient` 永久错误哨兵（`ErrCursorRollback`/`ErrScopeDamaged`/`ErrReconfirmRequired`）停止无效重试并统一三段式错误提示；补充排序同步停滞保护并将 `before-appearance-*.json` 归入 `backups/`。
+  - **Windows 原生管理器与 Linux/Docker/NAS 部署（子代理 C）**：新增首次向导目录可写与剩余空间（`GetDiskFreeSpaceExW`）预检并将目录错误回退至步骤 1；升级管理器概览（版本、最近同步、监听地址与范围、数据目录、最近备份、剩余空间、后台内存、近期日志告警）；`<600px` 保留状态胶囊、对齐 `faint` 对比度、恢复键盘焦点框；加固 `service_windows.go` 启动前摘要校验/超时终止/陈旧 `control.json` 清理与反代模板；交付 `scripts/server/docker/`（`Dockerfile`、`.dockerignore`、`docker-compose.example.yml`）与 `scripts/server/linux/`（`cloudy-server.service`、`cloudy-server.env.example`、`manage-server.sh`、`build-linux-packages.ps1`）。
+- **P3-12 多进程 100,000,000 字节硬性资源预算与压测实测**：
+  - 基于第三阶段实包运行 `scripts/server/measure` + `-verify`（复测 891 个采样点、10 ms 间隔、`SkippedTicks = 0`、`Incomplete = 0`、`empty = 0`、最大间隙 `16.193 ms`）：多进程同时刻合计工作集峰值 **`80,785,408` 字节**（`≤ 100,000,000`，`WSWithinBudget: true`），合计私有内存峰值 **`55,468,032` 字节**（`≤ 100,000,000`，`PrivateWithinBudget: true`）；关闭管理窗口后回落至 `30.36 MB / 24.18 MB`。
+  - 短时多设备压测 `TestWindowsUserSoak`：持续 `30.17s`，双用户四设备完成 `117` 轮、`468` 次同步请求、`2` 份已校验在线备份（0 错误）。
+- **全量回归、实包联调与真实浏览器验证**：
+  - `git diff --check`、`gofmt`、Windows/Linux/macOS `go vet`、`go tool mygo vet .`、Linux/macOS 四架构交叉构建与 `mobile/` 主机测试 + `android/arm64` 编译全部通过。
+  - 全仓 56 个非 `app` 包 `go test -count=1` **100% 首轮通过**；`internal/app` 8 分片回归首轮检出 2 项前序工作区提交引入的回归并修复，复测 **936 通过、63 跳过、0 失败**（较第二阶段基线 929 通过净增 7 项）。
+  - 实包验收全绿：`internal/serverui` 实包管理器测试通过（留存 46 张实拍 PNG）；`TestPackagedAccounts`、`TestPackaged`、`TestPackagedRestoreScope`、`TestPackagedRestoreConcurrent`、`TestPackagedServerLaunch`、`TestPackagedWelcomeImport`（未修改原测试）、`TestCloudydBackupRestoreAndOldProtocol`、`TestWindowsUserSoak`、`TestPackagedFourProfiles`、`TestTunnelCurrent` 全部通过。
+  - 真实 Chromium 浏览器完成 Web 管理后台登录、创建隔离用户 `family-demo`、创建手动备份、认证 `/` 跳转 `/admin`、注销及 `360×800` / `390×844` / `430×932` / `768×1024` / `1366×768` / `1920×1080` 全 6 档视口无溢出实拍截图（留存 7 张 PNG）。
+- **候选交付包与如实记录的受限未测项**：
+  - 候选交付目录：`build/release/phase3-candidate-20261221-01/`（含 Windows 播放器、NSIS 安装器、便携版 ZIP、独立 Windows Server ZIP、Linux `amd64`/`arm64` `.tar.gz` 包、Docker/Compose 配置与全量 32 文件 `SHA256SUMS.txt`）。
+  - **环境受限未测项（严禁标为已完成）**：无第二台物理机（E2/E9 双物理机实测待补）、无真实外部局域网/远程反向代理与隧道入口、宿主机无 Linux/WSL/Docker/品牌 NAS 实机环境（Linux/Docker/NAS 仅完成交叉编译/打包/配置交付，尚未实机运行容器与持久化重建）、未执行 24 小时连续长稳测试、无非开发者独立走查、无 `gcc`（`-race`）与 Windows Sandbox 交互安装向导。
+
 ## 2026-12-21 第二阶段：Windows 客户端全面完善与体验优化（已完成）
 
 基线提交 `main @ 6033a53`，本阶段未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未变更 SQLite v5 业务结构与 v0→v5 迁移，未删除任何历史测试或证据。完整明细见 [第二阶段问题与体检台账](testing/phase-2-audit.md)、[性能基线与优化对比](testing/phase-2-performance.md)、[第二阶段最终验收报告](testing/phase-2-report.md) 与 [Windows 客户端使用指南](desktop/windows-guide.md)；原始测试、性能与截图证据归档于 `build/tests/phase2-20261221/`、`build/performance/phase2-20261221/` 与 `build/evidence/phase2-20261221/`。

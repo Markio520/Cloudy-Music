@@ -1,0 +1,57 @@
+# Cloudy Server Docker Compose Template (Linux / NAS)
+#
+# Usage:
+#   1. Copy this file to docker-compose.yml and replace CLOUDYD_BASE with your HTTPS domain.
+#   2. Prepare persistent data directory owned by UID/GID 10001:
+#        mkdir -p ./data && chown 10001:10001 ./data && chmod 700 ./data
+#   3. Put an HTTPS reverse proxy (Caddy or Nginx, see scripts/server/reverse-proxy/)
+#      in front of 127.0.0.1:19763.
+#   4. Start:
+#        docker compose up -d
+#
+# Security notes:
+#   - Never run with privileged: true.
+#   - Never publish the web admin port (19764) to 0.0.0.0 or the public internet.
+#   - Sync traffic MUST terminate TLS at your reverse proxy before reaching 19763.
+
+services:
+  cloudy-server:
+    build:
+      context: ../../..
+      dockerfile: scripts/server/docker/Dockerfile
+    image: cloudy-server:local
+    container_name: cloudy-server
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    ports:
+      # Bind to host loopback by default when the reverse proxy runs on the same host.
+      # For a separate LAN/NAS reverse proxy, restrict to your private VLAN/bridge IP.
+      - "127.0.0.1:19763:19763"
+    volumes:
+      - ./data:/data
+    environment:
+      CLOUDYD_DIR: /data
+      CLOUDYD_LISTEN: 0.0.0.0:19763
+      CLOUDYD_ALLOW_NON_LOOPBACK: "1"
+      CLOUDYD_BASE: https://music.example.com
+      CLOUDYD_LOG_STDOUT: "1"
+      CLOUDYD_BACKUP_INTERVAL: 24h
+      CLOUDYD_BACKUP_KEEP: "7"
+      CLOUDYD_MEM_LIMIT: "10"
+      # Optional: Web admin is disabled by default.
+      # To enable loopback-only web admin inside the container, use a Docker secret
+      # or mounted password hash file and forward only over an SSH tunnel.
+      # NEVER expose 19764 on a public port or reverse proxy.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/cloudyd-ctl", "-dir", "/data", "-status"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

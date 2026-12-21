@@ -100,6 +100,8 @@ PRAGMA user_version=2;`, ID())
 }
 
 func (s *Server) Users() ([]User, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	rows, err := s.db.Query("SELECT id,name,library,disabled,coalesce(d.n,0) FROM users LEFT JOIN (SELECT owner,count(*) n FROM devices GROUP BY owner) d ON d.owner=users.id ORDER BY users.rowid")
 	if err != nil {
 		return nil, err
@@ -152,11 +154,15 @@ func (s *Server) SetUserDisabled(id string, disabled bool) error {
 	return tx.Commit()
 }
 func (s *Server) UserRevision(id string) (int64, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	var v int64
 	err := s.db.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes WHERE owner=?", id).Scan(&v)
 	return v, err
 }
 func (s *Server) UserDevices(id string) ([]string, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	rows, err := s.db.Query("SELECT token_hash FROM devices WHERE owner=? ORDER BY rowid", id)
 	if err != nil {
 		return nil, err
@@ -274,12 +280,16 @@ func (s *Server) redeem(token, name string) (string, string, error) {
 }
 
 func (s *Server) DeviceName(hash string) (string, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	var name string
 	err := s.db.QueryRow("SELECT COALESCE((SELECT name FROM device_names WHERE hash=?),'')", hash).Scan(&name)
 	return name, err
 }
 
 func (s *Server) deviceNames() (map[string]string, error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
 	rows, err := s.db.Query("SELECT hash,name FROM device_names")
 	if err != nil {
 		return nil, err

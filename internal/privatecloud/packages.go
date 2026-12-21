@@ -127,7 +127,10 @@ func (s *Server) listValidPackageIDs() ([]string, error) {
 // the package bytes. Devices still download and verify the signed file itself.
 func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash string) {
 	var owner string
-	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
+	s.dbRW.RLock()
+	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
+	s.dbRW.RUnlock()
+	if err != nil {
 		w.WriteHeader(403)
 		return
 	}
@@ -149,7 +152,10 @@ func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash strin
 func (s *Server) PackageDir() string { return filepath.Join(s.dir, "packages") }
 func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 	var owner string
-	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
+	s.dbRW.RLock()
+	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
+	s.dbRW.RUnlock()
+	if err != nil {
 		w.WriteHeader(403)
 		return
 	}

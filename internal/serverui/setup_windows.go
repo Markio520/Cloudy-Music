@@ -53,6 +53,20 @@ func (w *window) setupStep() int {
 	return 1
 }
 
+func isDirectorySetupError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errDirPreflight) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "数据目录") ||
+		strings.Contains(msg, "写入权限") ||
+		strings.Contains(msg, "锁定启动设置") ||
+		strings.Contains(msg, "安装目录以外")
+}
+
 func (w *window) setupFailure(err error, clearedPassword bool) {
 	msg := err.Error()
 	if clearedPassword && !w.online {
@@ -60,7 +74,11 @@ func (w *window) setupFailure(err error, clearedPassword bool) {
 	}
 	w.notice = msg
 	if w.firstRun && !w.online && w.migration == nil && w.migrationErr == nil {
-		w.confirm = setupOptions
+		if isDirectorySetupError(err) {
+			w.confirm = ""
+		} else {
+			w.confirm = setupOptions
+		}
 		w.setupErr = msg
 	} else if w.migration != nil && !w.online {
 		w.confirm = ""
@@ -99,6 +117,12 @@ func (w *window) setupView(k *kit) {
 				k.warnRow("检查未通过", w.migrationErr.Error(), nil)
 				return
 			}
+			if w.setupErr != "" {
+				k.warnRow("检查未通过", w.setupErr, nil)
+			}
+			if w.freeBytesOK && w.freeBytes < lowDiskSpaceBytes {
+				k.warnRow("磁盘空间不足", fmt.Sprintf("数据目录所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(w.freeBytes))), nil)
+			}
 			k.row("每天自动备份", "定期保存所有成员的歌单与收藏", func() {
 				k.toggle("daily-setup", "自动备份开关", &w.Daily, w.busy)
 			})
@@ -106,9 +130,20 @@ func (w *window) setupView(k *kit) {
 				if k.action("setup-more", "更多选项", nil, w.busy, false).Clicked() {
 					w.confirm, w.notice, w.setupErr = setupOptions, "", ""
 				}
-				if k.action("setup-next", "下一步", nil, w.busy, false).Clicked() && w.checkStartOptions() {
-					w.reviewOptions = false
-					w.confirm = setupReview
+				if k.action("setup-next", "下一步", nil, w.busy, false).Clicked() {
+					freeBytes, dirErr := checkDirectoryWritableAndSpace(w.dir)
+					if dirErr != nil {
+						w.setupFailure(dirErr, false)
+					} else {
+						w.freeBytes, w.freeBytesOK = freeBytes, true
+						if w.checkStartOptions() {
+							if freeBytes < lowDiskSpaceBytes {
+								w.notice = fmt.Sprintf("注意：数据目录所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes)))
+							}
+							w.reviewOptions = false
+							w.confirm = setupReview
+						}
+					}
 				}
 			})
 		})

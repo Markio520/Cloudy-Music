@@ -220,18 +220,22 @@ func publishSnapshot(tmp, dest string) error {
 // backupStateFingerprint captures committed live DB state across all core tables
 // so snapshot verification can detect stale or partial backups, not just changes.seq.
 type backupStateFingerprint struct {
-	UsersDigest   string
-	Library       string
-	ChangeMaxSeq  int64
-	ChangeCount   int64
-	DevicesCount  int64
-	DevicesDigest string
-	OrdersCount   int64
-	OrdersDigest  string
-	OrderOpsCount int64
-	OrderOpsMax   int64
-	ExtrasCount   int64
-	ExtrasDigest  string
+	UsersDigest    string
+	Library        string
+	ChangeMaxSeq   int64
+	ChangeCount    int64
+	DevicesCount   int64
+	DevicesDigest  string
+	OrdersCount    int64
+	OrdersDigest   string
+	OrderOpsCount  int64
+	OrderOpsMax    int64
+	ExtrasCount    int64
+	ExtrasDigest   string
+	ProfilesCount  int64
+	ProfilesDigest string
+	AccountsCount  int64
+	AccountsDigest string
 }
 
 func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, error) {
@@ -256,6 +260,20 @@ func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, er
 	}
 	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(kind || ':' || version || ':' || updated_at || ':' || device_hash || ':' || LENGTH(data), ','), '') FROM (SELECT kind, version, updated_at, device_hash, data FROM "+schema+".extras ORDER BY owner,kind)").Scan(&fp.ExtrasCount, &fp.ExtrasDigest); err != nil {
 		return fp, fmt.Errorf("附加状态表不可读: %w", err)
+	}
+	var hasProfiles, hasAccounts bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='profiles'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='accounts')").Scan(&hasProfiles, &hasAccounts); err != nil {
+		return fp, fmt.Errorf("表结构不可读: %w", err)
+	}
+	if hasProfiles {
+		if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(owner || ':' || LENGTH(data), ','), '') FROM (SELECT owner, data FROM "+schema+".profiles ORDER BY owner)").Scan(&fp.ProfilesCount, &fp.ProfilesDigest); err != nil {
+			return fp, fmt.Errorf("个人配置表不可读: %w", err)
+		}
+	}
+	if hasAccounts {
+		if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(owner || ':' || LENGTH(salt) || ':' || LENGTH(verifier), ','), '') FROM (SELECT owner, salt, verifier FROM "+schema+".accounts ORDER BY owner)").Scan(&fp.AccountsCount, &fp.AccountsDigest); err != nil {
+			return fp, fmt.Errorf("账号表不可读: %w", err)
+		}
 	}
 	return fp, nil
 }
@@ -371,12 +389,14 @@ func (s *Server) verifyAttachedBackupLocked(path string, expected backupStateFin
 		return fmt.Errorf("备份状态校验失败: %w", err)
 	}
 	if actual != expected {
-		return fmt.Errorf("备份快照内容过旧或不一致: rev %d/%d changes %d/%d devices %d/%d orders %d/%d extras %d/%d",
+		return fmt.Errorf("备份快照内容过旧或不一致: rev %d/%d changes %d/%d devices %d/%d orders %d/%d extras %d/%d profiles %d/%d accounts %d/%d",
 			actual.ChangeMaxSeq, expected.ChangeMaxSeq,
 			actual.ChangeCount, expected.ChangeCount,
 			actual.DevicesCount, expected.DevicesCount,
 			actual.OrdersCount, expected.OrdersCount,
-			actual.ExtrasCount, expected.ExtrasCount)
+			actual.ExtrasCount, expected.ExtrasCount,
+			actual.ProfilesCount, expected.ProfilesCount,
+			actual.AccountsCount, expected.AccountsCount)
 	}
 	return nil
 }

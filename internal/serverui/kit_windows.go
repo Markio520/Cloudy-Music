@@ -40,7 +40,7 @@ func paletteFor(dark bool) palette {
 			pane:     ui.Hex("#232327"),
 			text:     ui.Hex("#f5f5f7"),
 			muted:    ui.RGBA(235, 235, 245, 0.56),
-			faint:    ui.RGBA(235, 235, 245, 0.3),
+			faint:    ui.RGBA(235, 235, 245, 0.59),
 			hairline: ui.RGBA(255, 255, 255, 0.07),
 			hover:    ui.RGBA(255, 255, 255, 0.06),
 			press:    ui.RGBA(255, 255, 255, 0.1),
@@ -56,7 +56,7 @@ func paletteFor(dark bool) palette {
 		pane:     ui.Hex("#f6f6f8"),
 		text:     ui.Hex("#1d1d1f"),
 		muted:    ui.RGBA(60, 60, 67, 0.62),
-		faint:    ui.RGBA(60, 60, 67, 0.32),
+		faint:    ui.RGBA(60, 60, 67, 0.68),
 		hairline: ui.RGBA(0, 0, 0, 0.07),
 		hover:    ui.RGBA(0, 0, 0, 0.04),
 		press:    ui.RGBA(0, 0, 0, 0.08),
@@ -272,7 +272,7 @@ func (k *kit) disclosure(key, label string, open *bool, content func()) {
 	first := k.rows == 0
 	k.rows++
 	b := k.button(c.Key(key)).Label(label).Role(ui.RoleDisclosure).Expanded(*open).
-		Height(50).PaddingX(16).Gap(12).AlignItems(ui.Center).FocusRing(false)
+		Height(50).PaddingX(16).Gap(12).AlignItems(ui.Center)
 	if b.Clicked() {
 		*open = !*open
 	}
@@ -504,7 +504,7 @@ func (k *kit) addRow(key, label string, run func()) {
 	k.rows++
 	line := k.p.hairline.Alpha(0.9)
 	b := k.button(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(50).
-		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label).Disabled(k.w.busy)
+		AlignItems(ui.Center).Justify(ui.Start).Label(label).Disabled(k.w.busy)
 	bg := ui.Transparent
 	if b.Hovered() && !k.w.busy {
 		bg = k.p.hover
@@ -533,7 +533,7 @@ func (k *kit) memberRow(id, name, summary string, run func()) {
 	c := k.ctx()
 	first := k.rows == 0
 	k.rows++
-	b := k.button(c.Key("member-"+id)).Label(name).Disabled(k.w.busy).FocusRing(false).
+	b := k.button(c.Key("member-"+id)).Label(name).Disabled(k.w.busy).
 		MinHeight(50).Padding(4, 16).Gap(10).AlignItems(ui.Center)
 	bg := ui.Transparent
 	if b.Hovered() && !k.w.busy {

@@ -193,11 +193,13 @@ func (a *app) submitAccount(dir string) {
 		return
 	}
 	if f.mode == accountRegistration && f.password != f.repeat {
-		a.say("cloud", "两次输入的密码不一致")
+		s.lastError = "两次输入的密码不一致，请核对后重新输入"
+		a.say("cloud", s.lastError)
 		return
 	}
 	if strings.TrimSpace(f.user) == "" || len([]rune(f.password)) < 12 || len(f.password) > 256 {
-		a.say("cloud", "请填写用户名和至少 12 个字符的密码")
+		s.lastError = "请填写用户名和至少 12 个字符的密码"
+		a.say("cloud", s.lastError)
 		return
 	}
 	s.mode = 1
@@ -268,7 +270,7 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 				ui.Row(c).Padding(4, 24).Gap(18).AlignItems(ui.Center).Children(func() {
 					if code := s.own.qr; code != nil {
 						side := max(float32(124), min(float32(176), h-228, (w-110)*0.45))
-						ui.Box(c).Size(side, side).Radius(14).Background(white).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
+						ui.Box(c).Size(side, side).Radius(14).Background(white).Shrink(0).Label("设备配对二维码").Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
 					}
 					ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
 						ui.Text(c, "六位配对码").FontSize(13).TextColor(ink.muted)
@@ -362,9 +364,8 @@ func (a *app) logoutAccount(dir string) {
 				a.afterCloudBusy()
 				return
 			}
-			s.cancelPending()
 			clearProtectedDevice(dir)
-			*s = privateCloudState{mode: 1, gen: s.gen}
+			s.resetDisconnected(1)
 			a.say("cloud", "已退出并撤销本机授权")
 		})
 	}()

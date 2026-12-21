@@ -67,7 +67,10 @@ func verifiedBridgeFile(root *os.Root, p bridgecomponent.Preview) *os.File {
 // the component; it only relays what an administrator staged.
 func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 	var owner string
-	if s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner) != nil {
+	s.dbRW.RLock()
+	err := s.db.QueryRow(deviceOwnerSQL, hash).Scan(&owner)
+	s.dbRW.RUnlock()
+	if err != nil {
 		w.WriteHeader(403)
 		return
 	}

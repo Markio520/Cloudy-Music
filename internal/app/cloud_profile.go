@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"path/filepath"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
@@ -26,18 +26,8 @@ func restorePreferences(s *settings, dir string, p *cloud.Preferences) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, "before-appearance-*.json")
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(b)
-	if err == nil {
-		err = file.Sync()
-	}
-	if e := file.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
+	backupPath := filepath.Join(dir, "backups", "before-appearance-"+cloud.ID()+".json")
+	if err := syncclient.WriteFileAtomic(backupPath, b, 0600); err != nil {
 		return err
 	}
 	next := *s

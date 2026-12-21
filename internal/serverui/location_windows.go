@@ -73,6 +73,10 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 	if e != nil || !info.IsDir() {
 		return nil, errors.New("无法读取所选目录")
 	}
+	freeBytes, e := checkDirectoryWritableAndSpace(dir)
+	if e != nil {
+		return nil, e
+	}
 	s, e := snapshot(dir, w.exe)
 	if e != nil {
 		return nil, e
@@ -112,6 +116,9 @@ func (w *window) selectDirectory(dir string) (func(), error) {
 		w.name, w.password = "", ""
 		w.page = 0
 		w.notice = "已切换数据目录，原目录保持不变"
+		if freeBytes < lowDiskSpaceBytes {
+			w.notice = fmt.Sprintf("已切换数据目录，原目录保持不变。注意：所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(freeBytes)))
+		}
 	}, nil
 }
 

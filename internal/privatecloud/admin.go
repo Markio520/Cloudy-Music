@@ -3,6 +3,7 @@
 package privatecloud
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -94,7 +95,11 @@ func startAdmin(srv *Server, addr, passHashHex string, configs ...*tls.Config) (
 
 func (a *adminServer) Close() {
 	if a != nil && a.httpSrv != nil {
-		_ = a.httpSrv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := a.httpSrv.Shutdown(ctx); err != nil {
+			_ = a.httpSrv.Close()
+		}
+		cancel()
 	}
 }
 
@@ -157,6 +162,10 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.renderLogin(w, "")
 		return
 	}
+	if r.Method == http.MethodGet && r.URL.Path == "/" {
+		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+		return
+	}
 	select {
 	case a.workers <- struct{}{}:
 		defer func() { <-a.workers }()
@@ -211,7 +220,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.mu.Lock()
 			delete(a.sessions, sid)
 			a.mu.Unlock()
-			http.SetCookie(w, &http.Cookie{Name: "cloudy_admin", Value: "", Path: "/admin", Secure: r.TLS != nil, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			http.SetCookie(w, &http.Cookie{Name: "cloudy_admin", Value: "", Path: "/", Secure: r.TLS != nil, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 			http.Redirect(w, r, "/admin", http.StatusSeeOther)
 			return
 		case "/admin/packages/upload":
@@ -227,6 +236,10 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, adminBackupPrefix) && r.Method == http.MethodGet {
 		a.backupHistory(w, r, sess)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, adminUsersPrefix) && r.Method == http.MethodGet {
+		a.userHistory(w, r, sess)
 		return
 	}
 	if r.Method != "GET" || r.URL.Path != "/admin" {
@@ -294,7 +307,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:   "cloudy_admin",
 		Value:  sid,
-		Path:   "/admin",
+		Path:   "/",
 		Secure: r.TLS != nil, MaxAge: 1800,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,

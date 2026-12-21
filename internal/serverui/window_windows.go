@@ -29,6 +29,13 @@ type state struct {
 	files        []string
 	autorun      bool
 	usageBytes   diskUsage
+	freeBytes    uint64
+	freeBytesOK  bool
+	daemonWS     uint64
+	daemonPriv   uint64
+	daemonMemOK  bool
+	recentErrors int
+	recentWarns  int
 }
 
 type window struct {
@@ -181,6 +188,8 @@ func snapshot(dir, exe string) (s state, e error) {
 	s.autorun = startup(exe, dir)
 	s.files = sharedFiles(dir)
 	s.usageBytes = measureDiskUsage(dir)
+	s.freeBytes, s.freeBytesOK = queryFreeDiskSpace(dir)
+	s.recentErrors, s.recentWarns = countRecentLogAlerts(dir)
 	s.backups, e = cloud.ListBackups(dir)
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return s, e
@@ -206,7 +215,9 @@ func snapshot(dir, exe string) (s state, e error) {
 	if !s.online {
 		s.status = cloud.LocalStatus{}
 		s.migration, s.migrationErr = cloud.PreviewMigration(dir)
+		return s, e
 	}
+	s.daemonWS, s.daemonPriv, s.daemonMemOK = queryDaemonMemory(dir)
 	return s, e
 }
 
@@ -645,14 +656,66 @@ func (w *window) overview(k *kit) {
 	if w.online {
 
 		adminID := w.adminUserID()
+		port := strings.TrimSpace(w.Port)
+		if port == "" {
+			port = "19763"
+		}
+		syncScope := "127.0.0.1:" + port + " · 仅本机"
+		if base, err := remoteBase(strings.TrimSpace(w.Base)); err == nil && base != "" {
+			syncScope = "127.0.0.1:" + port + " · 外部 " + base
+		}
+		latestBackup := "暂无备份"
+		var latestTime time.Time
+		for _, b := range w.backups {
+			if b.ModifiedAt.After(latestTime) {
+				latestTime = b.ModifiedAt
+			}
+		}
+		if !latestTime.IsZero() {
+			latestBackup = latestTime.Format("2006-01-02 15:04:05")
+		}
+		ver := strings.TrimSpace(w.status.Version)
+		if ver == "" {
+			ver = cloud.ServerVersion
+		}
+		lastSync := "暂无同步"
+		if raw := strings.TrimSpace(w.status.LastSyncAt); raw != "" {
+			if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+				lastSync = ts.Local().Format("2006-01-02 15:04:05")
+			} else {
+				lastSync = raw
+			}
+		}
 		k.group("运行状态", func() {
-			k.stateRow("私人云正在运行", fmt.Sprintf("%d 位用户 · %d 台设备", len(w.users), w.status.Devices), func() {
+			k.stateRow("私人云正在运行", fmt.Sprintf("v%s · %d 位用户 · %d 台设备", ver, len(w.users), w.status.Devices), func() {
 				k.confirm("restart", "重启", w.busy, w.restartService)
 				k.confirm("stop", "停止服务", w.busy, func() {
 					w.do("服务已停止", func() error { return stop(w.dir) })
 				})
 			})
+			k.stateRow("同步地址", syncScope, nil)
+			k.stateRow("数据目录", w.dir, nil)
 			k.stateRow("数据与备份", fmt.Sprintf("%d 份备份 · %s · 修订 %d", w.status.Backups, formatBytes(w.usageBytes.dataBytes+w.usageBytes.backupBytes), w.status.Revision), nil)
+			k.stateRow("最近同步", lastSync, nil)
+			k.stateRow("最近备份", latestBackup, nil)
+			if w.freeBytesOK {
+				freeText := formatBytes(int64(w.freeBytes))
+				if w.freeBytes < lowDiskSpaceBytes {
+					k.warnRow("磁盘可用空间", fmt.Sprintf("剩余 %s（低于 100 MB，请及时清理）", freeText), nil)
+				} else {
+					k.stateRow("磁盘可用空间", freeText, nil)
+				}
+			}
+			if w.daemonMemOK {
+				k.stateRow("后台内存", fmt.Sprintf("工作集 %s · 私有 %s", formatBytes(int64(w.daemonWS)), formatBytes(int64(w.daemonPriv))), nil)
+			}
+			if w.recentErrors > 0 || w.recentWarns > 0 {
+				k.warnRow("近期日志提醒", fmt.Sprintf("最近日志中有 %d 条错误、%d 条警告", w.recentErrors, w.recentWarns), func() {
+					if k.action("jump-logs", "查看日志", iconTerminal, false, false).Clicked() {
+						w.selectPage(pageLogs)
+					}
+				})
+			}
 		})
 		k.group("常用操作", func() {
 			k.row("本机播放器", "生成 5 分钟一次性凭证，客户端预览确认后再合并", func() {

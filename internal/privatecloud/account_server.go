@@ -30,7 +30,36 @@ END;`
 type accountState struct {
 	invitations sync.Mutex
 	pending     map[string]int64
-	worker      sync.Mutex
+	loginSem    chan struct{}
+	registerSem chan struct{}
+}
+
+func newAccountState() accountState {
+	return accountState{
+		loginSem:    make(chan struct{}, 1),
+		registerSem: make(chan struct{}, 1),
+	}
+}
+
+func acquireAccountSlot(r *http.Request, sem chan struct{}, wait time.Duration) bool {
+	if sem == nil {
+		return true
+	}
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-r.Context().Done():
+		return false
+	}
 }
 
 // Registration grants are intentionally lost on restart and never copied to
@@ -94,12 +123,21 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 		return
 	}
 	// Bound password work independently of sync and release the DB connection
-	// before deriving a key. This also serializes competing invitation exchanges.
-	if !s.accounts.worker.TryLock() {
+	// before deriving a key. Separate login and register slots with a brief
+	// bounded wait prevent spurious 429s when two users arrive simultaneously.
+	sem := s.accounts.loginSem
+	if registration != "" {
+		sem = s.accounts.registerSem
+	}
+	if !acquireAccountSlot(r, sem, 500*time.Millisecond) {
 		w.WriteHeader(429)
 		return
 	}
-	defer s.accounts.worker.Unlock()
+	defer func() {
+		if sem != nil {
+			<-sem
+		}
+	}()
 	var reply accountReply
 	var err error
 	if registration != "" {

@@ -1,0 +1,36 @@
+[Unit]
+Description=Cloudy Music Private Cloud Server (cloudyd)
+Documentation=https://github.com/Markio520/Cloudy-Music
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cloudy
+Group=cloudy
+StateDirectory=cloudy-server
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/cloudy-server
+EnvironmentFile=-/etc/cloudy-server/cloudy-server.env
+ExecStart=/usr/local/bin/cloudyd
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+ReadWritePaths=/var/lib/cloudy-server
+
+[Install]
+WantedBy=multi-user.target

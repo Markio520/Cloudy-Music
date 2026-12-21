@@ -1,0 +1,84 @@
+# Windows 独立部署指南
+
+本文档面向普通用户与自托管管理员，说明如何在 Windows 上通过 Cloudy Music 一键启用或独立运行 `Cloudy Server.exe`、完成首次配置向导预检、导出独立 ZIP 部署包、配置开机自启与 HTTPS 反向代理，以及安全升级与回退。
+
+> **验证状态说明**：Windows 桌面独立部署（`Cloudy Server.exe` + `cloudyd.exe` + `cloudyd-ctl.exe`）、首次向导预检、单机隔离联调、回环 HTTPS 预演与 Web 管理后台均**已实现并通过自动化测试及 Windows 本机联调验证**；双物理机跨公网实机联调待后续实机环境完成。
+
+---
+
+## 1. 面向普通用户的一键创建与首次配置
+
+### 1.1 启动入口
+
+你有两种方式在 Windows 上启动私人云服务端：
+
+1. **在 Cloudy Music 播放器内一键进入**：打开播放器 → 进入「私人云与同步」相关入口，即可直接引导创建本机私人云或启动随附的 `Cloudy Server.exe`。
+2. **直接运行独立包**：解压完整的 Windows Cloudy Server 部署包（内含 `Cloudy Server.exe`、`cloudyd.exe`、`cloudyd-ctl.exe`、`README.txt`、`LICENSE`、`SHA256SUMS.txt`），双击 `Cloudy Server.exe`。
+
+> **完整性保护**：`Cloudy Server.exe` 在启动服务端和导出独立包前，会通过 `internal/serverbundle` 锁定程序目录并逐一核对 5 个核心文件与 `SHA256SUMS.txt` 的 SHA-256 摘要，防止缺失或篡改。
+
+### 1.2 首次配置向导（3 步预检）
+
+首次在空数据目录启动 `Cloudy Server.exe` 时，会进入三步首次配置向导（`setup_windows.go`）：
+
+1. **第一步：选择保存位置与自动预检**
+   - 选择独立的数据目录（建议放在程序安装目录以外、有读写权限的非系统目录，如 `D:\CloudyServerData`）。
+   - 点击「下一步」时，程序自动执行**目录可写性与磁盘空间预检**：
+     - 校验目标目录是否可创建/写入文件，且不在安装目录内；
+     - 校验所在分区剩余空间，若可用空间**低于 100 MB**会弹出明确告警，提醒清理空间或更换目录；
+     - 若检测到目录中存在旧版单用户 `server.sqlite`（v0），会先以只读方式生成迁移预览，避免误覆盖已有数据。
+   - 默认勾选「每天自动备份」（24 小时热备份）。
+2. **第二步：连接与备份选项（可选）**
+   - 可选修改本机同步端口（默认 `19763`，仅监听 `127.0.0.1`）、备份保留份数（默认 `7`）、以及是否设置网页管理密码（留空则不开启 Web 管理页）。
+   - 向导会自动预检目标端口是否被占用。
+3. **第三步：确认并启动**
+   - 核对数据目录与启动参数，确认启动后即可在概览页查看服务状态、生成一次性配对码/二维码供本机或局域网/跨网设备接入。
+
+---
+
+## 2. 导出独立部署 ZIP 与开机自启
+
+- **导出独立 ZIP**：在 `Cloudy Server.exe` 的部署界面可将当前经 `SHA256SUMS.txt` 校验通过的 6 个白名单文件（`Cloudy Server.exe`、`cloudyd.exe`、`cloudyd-ctl.exe`、`README.txt`、`LICENSE`、`SHA256SUMS.txt`）一键打包导出为独立 ZIP，方便拷贝到另一台长期开机的 Windows 主机上离线运行。
+- **开机自启与托盘驻留**：`Cloudy Server.exe` 支持最小化至 Windows 系统托盘后台运行；若需开机自动启动，可在图形界面开启对应选项或使用 Windows 任务计划程序在登录时以低权限账号启动，避免使用管理员权限常驻。
+- **纯命令行无头运行**：若在 Windows 服务器上以无头方式运行，可参考 [Windows HTTPS 部署与回滚手册](../../scripts/server/DEPLOY-AND-ROLLBACK.md) 与 `scripts/server/manage-server.ps1`：
+  ```powershell
+  .\manage-server.ps1 -Action preflight -Listen 127.0.0.1:19763 -DataDir C:\CloudyData
+  .\cloudyd.exe -dir C:\CloudyData -listen 127.0.0.1:19763 -base https://music.example.com -backup-interval 24h -backup-keep 7
+  ```
+
+---
+
+## 3. 跨设备访问：配置 HTTPS 反向代理
+
+默认配置下，`cloudyd.exe` 仅监听 `127.0.0.1:19763`，仅供本机使用。要让其他电脑安全同步，需在前端配置 HTTPS 反向代理：
+
+1. 在 `Cloudy Server.exe` →「部署」页面填写你的外部 HTTPS 根地址（例如 `https://music.example.com`，不含路径、查询串或账号信息），保存并重启服务。
+2. 在同机部署 **Caddy** 或 **Nginx**（图形界面内置一键复制模板，仓库模板见 `scripts/server/reverse-proxy/Caddyfile.example` 与 `nginx.conf.example`），仅将同步路径（`/v1/*`）与健康检查（可选 `/healthz`）转发至 `127.0.0.1:19763`。
+3. 若使用可信桥接组件分发（`/v1/bridge`，响应约 12 MB），反向代理读取超时应不低于 **120 秒**。
+4. **安全红线**：严禁将回环同步端口或 Web 管理端口（`19764`）直接映射到公网。详细核对项见 [Windows HTTPS 验收检查表](../../scripts/server/WINDOWS-HTTPS.md)。
+
+---
+
+## 4. 升级与安全回退
+
+### 4.1 标准升级步骤
+
+1. **在线热备份**：在 `Cloudy Server.exe` 点击立即备份，或执行：
+   ```powershell
+   $snap = .\cloudyd-ctl.exe -dir C:\CloudyData -backup -backup-keep 7
+   ```
+2. **停止服务**：在界面点击「停止服务」，或执行 `.\cloudyd-ctl.exe -dir C:\CloudyData -stop` 并等待进程完全退出。
+3. **校验备份**：`.\cloudyd.exe -verify-backup $snap` 确认返回 `integrity=ok`。
+4. **保留旧版并替换程序**：将旧版程序目录备份一份，再解压新版部署包并核对 `SHA256SUMS.txt`；数据目录（`server.sqlite`、`packages/`、`bridge/`）保持原位不动。
+5. **重启并验证**：启动新版服务，核对 `cloudyd-ctl.exe -dir C:\CloudyData -status` 与客户端同步状态。
+
+### 4.2 版本回退与数据恢复
+
+- **仅回退程序（无数据损坏）**：停服后切回保留的旧版二进制文件，以原数据目录启动即可。
+- **回退数据库快照**：保持停服状态，先预览再确认：
+  ```powershell
+  .\cloudyd.exe -dir C:\CloudyData -restore $snap
+  # 核对库标识、修订号、设备数无误后再执行确认：
+  .\cloudyd.exe -dir C:\CloudyData -restore $snap -confirm
+  ```
+  恢复确认时会自动生成 `pre-restore-*.sqlite` 保护副本，并通过 `filterRestoredAccess` 过滤掉当前已撤销的设备与旧邀请，详见 [备份、校验与恢复指南](../server/backup-and-restore.md)。

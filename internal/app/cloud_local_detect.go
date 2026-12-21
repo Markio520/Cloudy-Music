@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
@@ -29,7 +30,7 @@ func defaultCloudServerDir() (string, bool) {
 	file := filepath.Join(root, "location.json")
 	if raw, err := os.ReadFile(file); err == nil {
 		var custom string
-		if json.Unmarshal(raw, &custom) == nil && filepath.IsAbs(custom) && len(filepath.VolumeName(custom)) == 2 {
+		if json.Unmarshal(raw, &custom) == nil && filepath.IsAbs(custom) && (runtime.GOOS != "windows" || len(filepath.VolumeName(custom)) == 2) {
 			return filepath.Clean(custom), true
 		}
 		return "", false

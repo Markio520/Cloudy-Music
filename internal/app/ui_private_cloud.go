@@ -243,6 +243,22 @@ func (s *privateCloudState) cancelPending() {
 	s.busy, s.syncing = false, false
 }
 
+// resetDisconnected clears connection, sync, and credential state while
+// preserving host-level fields (generation, server handles, local conflict
+// copies, and test overrides).
+func (s *privateCloudState) resetDisconnected(mode int) {
+	s.cancelPending()
+	*s = privateCloudState{
+		mode:            mode,
+		gen:             s.gen,
+		server:          s.server,
+		localServer:     s.localServer,
+		conflictCopies:  s.conflictCopies,
+		dataDirOverride: s.dataDirOverride,
+		postOverride:    s.postOverride,
+	}
+}
+
 func (s *privateCloudState) resetExtrasState() {
 	s.extrasAfter = 0
 	s.extraAfter = nil
@@ -391,7 +407,7 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error, onFa
 				case errors.Is(err, cloud.ErrAccountBusy), errors.Is(err, cloud.ErrNameTaken), errors.Is(err, cloud.ErrAccountDenied), errors.Is(err, cloud.ErrAccountUnsupported), errors.Is(err, cloud.ErrProfileConflict), errors.Is(err, cloud.ErrProfileUnsupported):
 					a.say("cloud", err.Error())
 				default:
-					a.say("cloud", "操作失败，请检查地址、授权或目录权限")
+					a.say("cloud", "云端操作未完成，本地数据已保留，请检查服务器地址、授权状态或目录权限后重试")
 				}
 				a.afterCloudBusy()
 				return
@@ -490,8 +506,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 	case s.revoked:
 		k.group("", func() {
 			a.cloudAction(k, "授权已失效", "本机音乐库已保留。请用新的邀请或账号重新连接。", "重新连接", func() {
-				s.cancelPending()
-				*s = privateCloudState{mode: 1, gen: s.gen, server: s.server}
+				s.resetDisconnected(1)
 			})
 		})
 	case s.pendingBind:
@@ -541,10 +556,8 @@ func (a *app) cloudSettings(k *settingsKit) {
 				})
 				k.row("断开本机连接", "移除本机保存的登录信息，保留音乐库。", func() {
 					k.confirm("cloud-disconnect", "断开", s.busy, func() {
-						s.cancelPending()
 						clearProtectedDevice(dir)
-						mode, srv := s.mode, s.server
-						*s = privateCloudState{mode: mode, gen: s.gen, server: srv}
+						s.resetDisconnected(s.mode)
 						a.say("cloud", "已断开当前设备授权")
 					})
 				})
@@ -632,7 +645,7 @@ func (a *app) cloudBackupRows(k *settingsKit, dir string) {
 					s.backups = list
 					a.afterCloudBusy()
 					if err != nil {
-						a.say("cloud", "备份失败")
+						a.say("cloud", "本地备份未完成，现有曲库未受影响，请检查磁盘空间和目录写入权限后重试")
 						return
 					}
 					mygo.Shell.ShowItemInFolder(file)
@@ -1015,7 +1028,7 @@ func (a *app) autoRestoreCloudDevice() {
 	if slices.Contains(a.settings.CloudRevokedLibraries, d.Library) {
 		// Known-refused authorization: a restart never restores it. Pairing
 		// again clears the mark and resumes per the listener's choice.
-		a.privateCloud.lastError = "授权已失效或配对已过期: 请重新配对或检查设备授权"
+		a.privateCloud.lastError = "设备授权已失效，本机音乐库已保留，请使用新的邀请或账号重新连接"
 		return
 	}
 	a.privateCloud.device = d
@@ -1088,7 +1101,7 @@ func (a *app) downloadCloudPackage(id string) {
 			s.busy = false
 			a.noteCloudError(err)
 			if err != nil || manualConflict(a.sources.config, p.Source) || a.sources.packs.conflict(p.Source, p.ID) {
-				a.say("cloud", "包校验失败或音源冲突")
+				a.say("cloud", "音源包校验失败或与现有音源冲突，现有音源未更改，请检查音源管理后再试")
 				a.afterCloudBusy()
 				return
 			}
@@ -1668,23 +1681,7 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 }
 
 func (a *app) confirmRemoteResume(p cloud.ProgressExtra) {
-	tr := model.Track{
-		ID:        int64(len(p.Song.Key)) + 1,
-		Name:      p.Song.Title,
-		Duration:  p.Song.Duration,
-		SourceID:  p.Song.Source,
-		SourceKey: p.Song.Key,
-		Album:     model.Album{Name: p.Song.Album},
-		Artists:   []model.Artist{{Name: p.Song.Artist}},
-	}
-	for _, list := range append([][]model.Track{a.localLikes(), a.localRecent(), a.lib.tracks, a.downloadTracks()}, a.catalog.tracks) {
-		for _, cand := range list {
-			if cand.SourceID == p.Song.Source && cand.SourceKey == p.Song.Key {
-				tr = cand
-				break
-			}
-		}
-	}
+	tr := a.trackFromCloudSong(p.Song)
 	a.markCloudExtraDirty("queue")
 	a.pl.PlayNow(tr)
 	if p.PositionMS > 0 {

@@ -26,13 +26,19 @@ func (w *window) loadSpace(u cloud.User, notice string) task {
 }
 
 func formatBytes(n int64) string {
-	if n >= 1000 && n < 1_000_000 {
-		return fmt.Sprintf("%.1f KB", float64(n)/1e3)
+	if n < 0 {
+		n = 0
 	}
 	if n < 1000 {
 		return fmt.Sprintf("%d 字节", n)
 	}
-	return fmt.Sprintf("%.2f MB", float64(n)/1e6)
+	if n < 1_000_000 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1e3)
+	}
+	if n < 1_000_000_000 {
+		return fmt.Sprintf("%.2f MB", float64(n)/1e6)
+	}
+	return fmt.Sprintf("%.2f GB", float64(n)/1e9)
 }
 
 func (w *window) spaceView(k *kit) {

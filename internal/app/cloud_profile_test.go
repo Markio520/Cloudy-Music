@@ -32,7 +32,7 @@ func TestPortablePreferences(t *testing.T) {
 	if got.Motion != "off" || got.Appearance != "dark" || got.CloudAutoSyncChoice != "off" || got.LocalFolders[0] != "private-folder" {
 		t.Fatal("unexpected restore")
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, "before-appearance-*"))
+	matches, _ := filepath.Glob(filepath.Join(dir, "backups", "before-appearance-*"))
 	if len(matches) != 1 {
 		t.Fatal("missing backup")
 	}

@@ -89,4 +89,7 @@ try {
     [IO.File]::Move($manifest, (Join-Path $dest 'SHA256SUMS.txt'))
 } finally {
     Pop-Location
+    if ($stage -and (Test-Path -LiteralPath $stage.FullName)) {
+        Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

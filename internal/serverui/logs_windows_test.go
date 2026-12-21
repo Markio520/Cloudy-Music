@@ -47,6 +47,20 @@ func TestReverseProxyTemplatesForbidAdminPort(t *testing.T) {
 		if !strings.Contains(tmpl, "19764") {
 			t.Fatalf("%s template should explicitly warn against 19764", name)
 		}
+		for _, directive := range []string{"/v1/", "120s", "X-Cloudy-Control-Token"} {
+			if !strings.Contains(tmpl, directive) {
+				t.Fatalf("%s template missing hardened directive %q:\n%s", name, directive, tmpl)
+			}
+		}
+	}
+	if strings.Contains(nginx, "listen 443 ssl http2;") {
+		t.Fatalf("nginx template must use modern `http2 on;` instead of deprecated `listen 443 ssl http2;`:\n%s", nginx)
+	}
+	if !strings.Contains(nginx, "http2 on;") || !strings.Contains(nginx, "client_max_body_size 2m;") {
+		t.Fatalf("nginx template missing `http2 on;` or `client_max_body_size 2m;`:\n%s", nginx)
+	}
+	if !strings.Contains(caddy, "max_size 2097152") {
+		t.Fatalf("caddy template missing 2 MiB max_size:\n%s", caddy)
 	}
 }
 

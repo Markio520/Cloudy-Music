@@ -492,9 +492,7 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	said := r.desc != "" && (r.warn || r.detail || k.searching)
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
-	if r.opens == nil && r.menu != nil {
-		row = actionBase(c.Key("ctx-" + r.label)).Background(ui.Transparent).Label(r.label)
-	}
+	menuSplit := r.opens == nil && r.menu != nil
 	if r.menu != nil {
 		bg := ui.Transparent
 		if row.Hovered() {
@@ -502,12 +500,14 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 		}
 		row.Radius(8).Background(row.AnimateColor("hover", bg, motionHover))
 
-		k.a.contextMenu(row, false, r.menu, nil)
-		if row.Clicked() {
-			if r.activate != nil {
-				r.activate()
-			} else {
-				k.a.menuBelow(row, false, r.menu(), nil)
+		if !menuSplit {
+			k.a.contextMenu(row, false, r.menu, nil)
+			if row.Clicked() {
+				if r.activate != nil {
+					r.activate()
+				} else {
+					k.a.menuBelow(row, false, r.menu(), nil)
+				}
 			}
 		}
 	}
@@ -523,7 +523,8 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 			}
 		}).
 		Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(func() {
+			var lead ui.Element
+			leadContent := func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					title := r.label
 					if r.title != "" {
@@ -555,8 +556,12 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 					if tip != "" {
 						if r.info && r.menu == nil {
 							ui.Box(c.Key("row-info")).Size(16, 16).Center().Cursor(ui.CursorPointer).Tooltip(tip).Label("说明").Children(func() { ui.Icon(c, iconInfo).Size(14, 14).TextColor(ink.muted) })
-						} else {
+						} else if menuSplit {
+							lead.Tooltip(tip)
+						} else if r.menu != nil {
 							row.Tooltip(tip)
+						} else {
+							label.Tooltip(tip)
 						}
 					}
 					if r.meta != "" {
@@ -575,7 +580,23 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 					}
 					ui.Text(c, r.desc).FontSize(12).TextColor(color).LineHeight(1.4)
 				}
-			})
+			}
+			if menuSplit {
+				lead = actionBase(c.Key("ctx-" + r.label)).Background(ui.Transparent).Label(r.label).Grow(1).Shrink(1).MinWidth(88).MinHeight(height - 8).AlignItems(ui.Center)
+				k.a.contextMenu(lead, false, r.menu, nil)
+				if lead.Clicked() {
+					if r.activate != nil {
+						r.activate()
+					} else {
+						k.a.menuBelow(row, false, r.menu(), nil)
+					}
+				}
+				lead.Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(leadContent)
+				})
+			} else {
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(leadContent)
+			}
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				if state {
 					value := ui.Text(c, r.desc).FontSize(14).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.desc)

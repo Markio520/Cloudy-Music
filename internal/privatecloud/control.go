@@ -30,12 +30,14 @@ type controlDescriptor struct {
 
 // LocalStatus summarizes a running server's status returned over the local control channel.
 type LocalStatus struct {
-	Revision  int64  `json:"revision"`
-	Changes   int    `json:"changes"`
-	AdminAddr string `json:"admin_addr,omitempty"`
-	Library   string `json:"library"`
-	Devices   int    `json:"devices"`
-	Backups   int    `json:"backups"`
+	Revision   int64  `json:"revision"`
+	Changes    int    `json:"changes"`
+	AdminAddr  string `json:"admin_addr,omitempty"`
+	Library    string `json:"library"`
+	Devices    int    `json:"devices"`
+	Backups    int    `json:"backups"`
+	Version    string `json:"version,omitempty"`
+	LastSyncAt string `json:"last_sync_at,omitempty"`
 }
 
 type localControl struct {
@@ -202,15 +204,33 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		backups, _ := ListBackups(lc.srv.dir)
 		var revision int64
 		var changes int
-		if err := lc.srv.db.QueryRow("SELECT COALESCE(MAX(seq),0),COUNT(*) FROM changes").Scan(&revision, &changes); err != nil {
+		var lastSyncTS int64
+		lc.srv.dbRW.RLock()
+		err = lc.srv.db.QueryRow("SELECT COALESCE(MAX(seq),0),COUNT(*) FROM changes").Scan(&revision, &changes)
+		if err == nil {
+			lastSyncTS = lc.srv.lastSyncUnix.Load()
+			if lastSyncTS == 0 {
+				_ = lc.srv.db.QueryRow("SELECT COALESCE(MAX(ts),0) FROM (SELECT MAX(updated_at) AS ts FROM playlist_orders UNION ALL SELECT MAX(updated_at) AS ts FROM extras)").Scan(&lastSyncTS)
+			}
+		}
+		lc.srv.dbRW.RUnlock()
+		if err != nil {
 			w.WriteHeader(500)
 			return
 		}
+		var lastSyncAt string
+		if lastSyncTS > 0 {
+			lastSyncAt = time.Unix(lastSyncTS, 0).UTC().Format(time.RFC3339)
+		}
 		_ = json.NewEncoder(w).Encode(LocalStatus{
-			Revision: revision, Changes: changes, AdminAddr: lc.srv.localAdminAddr,
-			Library: lc.srv.Library,
-			Devices: len(devs),
-			Backups: len(backups),
+			Revision:   revision,
+			Changes:    changes,
+			AdminAddr:  lc.srv.localAdminAddr,
+			Library:    lc.srv.Library,
+			Devices:    len(devs),
+			Backups:    len(backups),
+			Version:    ServerVersion,
+			LastSyncAt: lastSyncAt,
 		})
 	case "/control/devices":
 		ids, err := lc.srv.Devices()

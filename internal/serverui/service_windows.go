@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"os"
@@ -108,6 +109,12 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 	if approved != nil && (current == nil || current.Fingerprint != approved.Fingerprint || current.Path != approved.Path) {
 		return errors.New("数据库已变化，请重新预览后确认")
 	}
+	installDir := filepath.Dir(exe)
+	if _, statErr := os.Stat(filepath.Join(installDir, serverbundle.Manifest)); statErr == nil {
+		if err := serverbundle.Verify(installDir); err != nil {
+			return err
+		}
+	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	cmd.Stdin = strings.NewReader(password)
@@ -125,7 +132,14 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 		case <-done:
 			return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
 		case <-deadline.C:
-			return errors.New("启动等待超时，请稍后刷新状态")
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+				}
+			}
+			return errors.New("启动等待超时，已终止未响应的后台进程。请检查端口占用、安全软件拦截或服务日志后重试。")
 		case <-tick.C:
 			if _, ok, e := cloud.CallLocalStatus(dir); ok && e == nil {
 				if save {
@@ -141,14 +155,29 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 		}
 	}
 }
+func cleanupStaleControl(dir string) bool {
+	pid, ok := readControlPID(dir)
+	if !ok || isProcessAlive(pid) {
+		return false
+	}
+	_ = os.Remove(filepath.Join(dir, "control.json"))
+	return true
+}
+
 func stop(dir string) error {
 	ok, e := cloud.CallLocalShutdown(dir)
 	if e != nil || !ok {
+		if cleanupStaleControl(dir) {
+			return nil
+		}
 		return errors.New("未能通知服务停止，请刷新状态")
 	}
 	for range 100 {
 		time.Sleep(100 * time.Millisecond)
 		if _, e := os.Stat(filepath.Join(dir, "control.json")); errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		if cleanupStaleControl(dir) {
 			return nil
 		}
 	}

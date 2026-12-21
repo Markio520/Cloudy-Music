@@ -63,7 +63,7 @@ func TestBoundProfileRecheck(t *testing.T) {
 	confirm := func(action string) { t.Helper(); click(action); click("确认" + action) }
 	noWrites := func() {
 		t.Helper()
-		for _, pattern := range []string{"before-appearance-*", ".before-restore-*", "settings.json"} {
+		for _, pattern := range []string{"before-appearance-*", filepath.Join("backups", "before-appearance-*"), ".before-restore-*", "settings.json"} {
 			files, e := filepath.Glob(filepath.Join(dir, pattern))
 			check(e)
 			if len(files) != 0 {

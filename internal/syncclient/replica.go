@@ -24,6 +24,15 @@ const (
 	ReplicaStateVersion = 2
 )
 
+var (
+	// ErrCursorRollback indicates the server's sync cursor is behind the local replica's confirmed revision.
+	ErrCursorRollback = errors.New("云端同步版本早于本机，已保留原数据")
+	// ErrScopeDamaged indicates the persisted local sync scope or playlist mapping is corrupted.
+	ErrScopeDamaged = errors.New("本地同步范围记录损坏，已停止同步")
+	// ErrReconfirmRequired indicates the user must reconfirm sync scope before syncing after a backup restore.
+	ErrReconfirmRequired = errors.New("恢复备份后请先确认同步范围")
+)
+
 // Replica holds the client-side private-cloud sync state persisted in SQLite
 // table cloud_state.
 type Replica struct {
@@ -507,14 +516,14 @@ func (r *Replica) Capture(lists []model.Playlist) {
 // playlist mapping.
 func (r *Replica) ValidateListMap() error {
 	if r == nil || r.Lists == nil {
-		return errors.New("本地歌单映射损坏：缺少歌单映射")
+		return fmt.Errorf("%w：缺少歌单映射", ErrScopeDamaged)
 	}
 	if err := r.CheckScope(); err != nil {
 		return err
 	}
 	for id, l := range r.Lists {
 		if l == nil {
-			return fmt.Errorf("本地歌单映射损坏：歌单 %q 的映射为空", id)
+			return fmt.Errorf("%w：歌单 %q 的映射为空", ErrScopeDamaged, id)
 		}
 	}
 	return nil
@@ -902,7 +911,7 @@ func AuditReplica(parent context.Context, db *sql.DB, d cloud.Device) error {
 			return err
 		}
 		if len(out.Changes) == 0 {
-			return errors.New("云端历史短于本地同步版本")
+			return fmt.Errorf("%w：云端历史短于本地同步版本", ErrCursorRollback)
 		}
 		for _, op := range out.Changes {
 			if history.Revision == r.Revision {
@@ -914,7 +923,7 @@ func AuditReplica(parent context.Context, db *sql.DB, d cloud.Device) error {
 	}
 	for id, l := range r.Lists {
 		if l == nil {
-			return errors.New("本地歌单映射损坏")
+			return fmt.Errorf("%w：本地歌单映射损坏", ErrScopeDamaged)
 		}
 		if l.Deleted {
 			continue
@@ -1012,7 +1021,7 @@ func PreparePlan(db *sql.DB, d cloud.Device, switchLib bool, prepGen int64, choi
 			return nil, errors.New("本地曲库与云端不匹配")
 		}
 		if !switchLib && r.Reconfirm && choice == nil {
-			return nil, errors.New("恢复备份后请先确认同步范围")
+			return nil, ErrReconfirmRequired
 		}
 		if !switchLib && r.NeedsAudit() {
 			if choice != nil {
@@ -1113,6 +1122,7 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 	}
 	for {
 		n := min(64, len(r.PendingOrders))
+		before := cursor.Orders
 		var batch []cloud.OrderUpdate
 		if n > 0 {
 			batch = r.PendingOrders[:n]
@@ -1136,12 +1146,21 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 		}
 		r.PendingOrders = r.PendingOrders[n:]
 		cursor.Orders = orderOut.After
+		if orderOut.After == before && len(orderOut.Records) == 0 {
+			if len(r.PendingOrders) == 0 {
+				break
+			}
+			return errors.New("顺序同步没有进展，请稍后重试")
+		}
 		if len(r.PendingOrders) == 0 && len(orderOut.Records) < 100 {
 			break
 		}
+		if n == 0 && orderOut.After <= before {
+			return errors.New("顺序同步没有进展，请稍后重试")
+		}
 	}
 	if cursor.Changes < r.Revision || !plan.OrderUnavailable && cursor.Orders < r.OrderRevision {
-		return errors.New("云端同步版本早于本机，已保留原数据")
+		return ErrCursorRollback
 	}
 	r.AdvanceScope(cursor, !plan.OrderUnavailable)
 	return nil
