@@ -16,11 +16,50 @@ type fileEntry struct {
 	folder bool
 }
 
+const maxFileCache = 4096
+
+type cachedFile struct {
+	id, path string
+}
+
 type fileLibrary struct {
 	*privateSource
 	list  func(context.Context, libraryCredential, string, int) ([]fileEntry, bool, error)
 	mu    sync.Mutex
 	files map[string]string
+	order []string
+}
+
+func (s *fileLibrary) cacheFiles(items []cachedFile) {
+	if len(items) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.files == nil {
+		s.files = make(map[string]string, min(len(items), maxFileCache))
+	}
+	for _, item := range items {
+		if item.id == "" || item.path == "" {
+			continue
+		}
+		if _, ok := s.files[item.id]; ok {
+			s.files[item.id] = item.path
+			continue
+		}
+		for len(s.files) >= maxFileCache && len(s.order) > 0 {
+			oldest := s.order[0]
+			s.order = s.order[1:]
+			delete(s.files, oldest)
+		}
+		s.files[item.id] = item.path
+		s.order = append(s.order, item.id)
+	}
+	if len(s.order) == 0 {
+		s.order = nil
+	} else if cap(s.order) > maxFileCache*2 && len(s.order) <= maxFileCache {
+		s.order = append([]string(nil), s.order...)
+	}
 }
 
 func (s *fileLibrary) Check(ctx context.Context) error {
@@ -54,7 +93,13 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 	const maxRequests = 64
 	dirs := []string{s.root(c)}
 	var out []Track
-	files := map[string]string{}
+	var discovered []cachedFile
+	var matched []cachedFile
+	seenOut := map[string]bool{}
+	defer func() {
+		s.cacheFiles(discovered)
+		s.cacheFiles(matched)
+	}()
 	requests := 0
 	for i := 0; i < len(dirs) && requests < maxRequests; i++ {
 		for page := 1; requests < maxRequests; page++ {
@@ -66,6 +111,7 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 				return nil, "", err
 			}
 			requests++
+			var foundFile string
 			for _, item := range entries {
 				name := item.name
 				if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || !safeLibraryPath("/"+name) {
@@ -73,7 +119,7 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 				}
 				file := path.Join(dirs[i], name)
 				if item.folder {
-					if len(dirs) < maxRequests {
+					if foundFile == "" && len(out) < searchLimit && len(dirs) < maxRequests {
 						dirs = append(dirs, file)
 					}
 					continue
@@ -81,25 +127,28 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 				ext := path.Ext(name)
 				title := strings.TrimSuffix(name, ext)
 				codec := libraryCodec(strings.TrimPrefix(ext, "."))
-				if codec == "" || strings.TrimSpace(title) == "" || !strings.Contains(normalized(title), term) {
+				if codec == "" || strings.TrimSpace(title) == "" {
 					continue
 				}
 				sum := sha256.Sum256([]byte(file))
 				id := hex.EncodeToString(sum[:])
+				discovered = append(discovered, cachedFile{id: id, path: file})
 				if key != "" {
 					if key == id {
-						return nil, file, nil
+						foundFile = file
+						matched = append(matched, cachedFile{id: id, path: file})
 					}
 					continue
 				}
-				if _, ok := files[id]; ok {
+				if len(out) == searchLimit || !strings.Contains(normalized(title), term) || seenOut[id] {
 					continue
 				}
-				files[id] = file
+				seenOut[id] = true
+				matched = append(matched, cachedFile{id: id, path: file})
 				out = append(out, Track{SourceID: s.id, Key: id, Title: title, Codec: codec})
-				if len(out) == searchLimit {
-					break
-				}
+			}
+			if foundFile != "" {
+				return nil, foundFile, nil
 			}
 			if !more || len(out) == searchLimit {
 				break
@@ -112,9 +161,6 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 	if key != "" {
 		return nil, "", errors.New("library file not found")
 	}
-	s.mu.Lock()
-	s.files = files
-	s.mu.Unlock()
 	return out, "", nil
 }
 

@@ -211,3 +211,75 @@ func TestKeyFromBase64AndVersionOrder(t *testing.T) {
 		t.Fatal("version comparison wrong")
 	}
 }
+
+func TestCompareVersionArbitraryAndMalformed(t *testing.T) {
+	for _, good := range []string{"0.0.0", "1.0.0", "1.10.25", "999999999.0.1"} {
+		if !ValidVersion(good) {
+			t.Fatalf("ValidVersion rejected %q", good)
+		}
+	}
+	for _, bad := range []string{"", "1", "1.2", "1.2.3.4", "01.2.3", "1.a.0", "v1.0.0", "1..0", "1.0.0-alpha"} {
+		if ValidVersion(bad) {
+			t.Fatalf("ValidVersion accepted %q", bad)
+		}
+	}
+
+	samples := []string{
+		"", "0", "1", "1.0", "1.0.0", "1.0.0.0", "1.2", "1.2.0", "1.2.0.1",
+		"1.9", "1.10.0", "01.2.0", "99999999999999999999.0.0",
+		"bad", "1.a.0", "1..2", "v1.0.0", "1.0.0-alpha", "中文",
+	}
+	sign := func(v int) int {
+		switch {
+		case v < 0:
+			return -1
+		case v > 0:
+			return 1
+		default:
+			return 0
+		}
+	}
+	for _, a := range samples {
+		if got := CompareVersion(a, a); got != 0 {
+			t.Fatalf("CompareVersion(%q, %q) = %d, want 0", a, a, got)
+		}
+		for _, b := range samples {
+			ab := sign(CompareVersion(a, b))
+			ba := sign(CompareVersion(b, a))
+			if ab != -ba {
+				t.Fatalf("antisymmetry failed: CompareVersion(%q,%q)=%d vs CompareVersion(%q,%q)=%d", a, b, ab, b, a, ba)
+			}
+		}
+	}
+
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"1.2.0", "1.2", 0},
+		{"1.2.0.1", "1.2.0", 1},
+		{"1.2.0", "1.2.0.1", -1},
+		{"1.10", "1.9.0", 1},
+		{"01.2.0", "1.2.0", 0},
+		{"99999999999999999999.0.0", "1.0.0", 1},
+		{"1.0.0", "", 1},
+		{"", "1.0.0", -1},
+		{"1.0.0", "bad", 1},
+		{"bad", "1.0.0", -1},
+		{"1.0.0", "1.0.0-alpha", 1},
+		{"1.0.0", "v1.0.0", 1},
+	}
+	for _, tc := range cases {
+		if got := sign(CompareVersion(tc.a, tc.b)); got != tc.want {
+			t.Errorf("CompareVersion(%q, %q) sign = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+
+	// Compatible must safely reject malformed MinClient strings without panicking.
+	for _, minClient := range []string{"1.0", "bad", "1.2.3.4", "1.0.0-rc1"} {
+		m := Manifest{OS: "windows", Arch: "amd64", Protocol: Protocol, MinClient: minClient}
+		if err := Compatible(m, "windows", "amd64"); err == nil {
+			t.Errorf("Compatible accepted malformed MinClient %q", minClient)
+		}
+	}
+}

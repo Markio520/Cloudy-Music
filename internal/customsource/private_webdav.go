@@ -12,6 +12,7 @@ import (
 func (s *privateSource) davRequest(ctx context.Context, c libraryCredential, file, method string) (*http.Request, error) {
 	u := *s.base
 	u.Path = strings.TrimSuffix(u.Path, "/") + file
+	u.RawPath = ""
 	var body io.Reader
 	if method == "PROPFIND" {
 		body = strings.NewReader(`<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`)
@@ -72,7 +73,7 @@ func (s *privateSource) davList(ctx context.Context, c libraryCredential, dir st
 	var entries []fileEntry
 	for _, v := range ms.Responses {
 		u, err := url.Parse(v.Href)
-		if err != nil || u.User != nil || u.RawPath != "" || strings.ContainsAny(v.Href, "?#") || !safeLibraryPath(u.Path) ||
+		if err != nil || u.User != nil || strings.ContainsAny(v.Href, "?#") || !safeLibraryURLPath(u) ||
 			(u.IsAbs() || u.Host != "") && (u.Scheme != s.base.Scheme || u.Host != s.base.Host) {
 			continue
 		}

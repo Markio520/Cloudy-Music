@@ -3,6 +3,7 @@ package lxhost
 import (
 	"bufio"
 	"context"
+	"errors"
 	"github.com/Markio520/Cloudy-Music/internal/lxwire"
 	"github.com/Markio520/Cloudy-Music/internal/lxworker"
 	"net/http"
@@ -116,5 +117,69 @@ func TestLXWorkerLimitAndRecovery(t *testing.T) {
 	raw, err := Run(ctx, job)
 	if err != nil || string(raw) != "[1]" {
 		t.Fatal("failed worker poisoned the next action", err)
+	}
+}
+
+func TestRequestPolicyErrorAndCancelAbortImmediately(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status500":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/hang":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		default:
+			w.Write([]byte("ok"))
+		}
+	}))
+	defer srv.Close()
+
+	// Policy rejection from transport/dialer must return ErrPolicy, not Reply{Failed:true}.
+	if _, err := request(t.Context(), Client(srv.URL), "https://other.invalid/data"); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("policy violation err = %v, want ErrPolicy", err)
+	}
+
+	// Pre-canceled context must return context.Canceled immediately.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := request(canceled, Client(srv.URL), srv.URL+"/ok"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request err = %v, want context.Canceled", err)
+	}
+
+	// In-flight timeout must return context.DeadlineExceeded, not Reply{Failed:true}.
+	timedCtx, stop := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer stop()
+	if _, err := request(timedCtx, Client(srv.URL), srv.URL+"/hang"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed out request err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Non-2xx from an allowed origin still returns Reply{Failed:true, Status:500}, nil.
+	rep, err := request(t.Context(), Client(srv.URL), srv.URL+"/status500")
+	if err != nil || !rep.Failed || rep.Status != http.StatusInternalServerError {
+		t.Fatalf("status 500 reply = %+v err = %v", rep, err)
+	}
+}
+
+func TestRunPreservesErrUnsupported(t *testing.T) {
+	orig := workerLauncher
+	t.Cleanup(func() { workerLauncher = orig })
+	workerLauncher = func(context.Context) (*workerProcess, error) {
+		return nil, ErrUnsupported
+	}
+	job := lxwire.Job{Origin: "https://fixture.invalid", Action: "init", Script: `lx.send("inited",{status:true,sources:{}})`}
+	_, err := Run(t.Context(), job)
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Run err = %v, want ErrUnsupported", err)
+	}
+	if err.Error() != "当前系统不支持隔离运行 LX 脚本" {
+		t.Fatalf("unexpected unsupported message: %q", err.Error())
+	}
+}
+
+func TestClientDialIPTimeoutConfigured(t *testing.T) {
+	if dialIPTimeout <= 0 || dialIPTimeout > 3*time.Second {
+		t.Fatalf("dialIPTimeout = %v, want bounded per-IP timeout (<=3s)", dialIPTimeout)
 	}
 }

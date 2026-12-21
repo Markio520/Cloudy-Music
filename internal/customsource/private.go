@@ -43,6 +43,28 @@ func safeLibraryPath(p string) bool {
 	return p == "" || p == "/" || strings.HasPrefix(p, "/") && path.Clean(p) == strings.TrimSuffix(p, "/") && !strings.ContainsAny(p, "\\%") && !strings.ContainsFunc(p, unicode.IsControl)
 }
 
+func safeLibraryURLPath(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	raw := u.RawPath
+	if raw == "" {
+		raw = u.EscapedPath()
+	}
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%25") || strings.Contains(lower, "%00") {
+		return false
+	}
+	for seg := range strings.SplitSeq(lower, "/") {
+		if strings.Contains(seg, "%2e") {
+			if un := strings.ReplaceAll(seg, "%2e", "."); un == "." || un == ".." {
+				return false
+			}
+		}
+	}
+	return safeLibraryPath(u.Path)
+}
+
 func newPrivateSource(c SourceConfig) (Source, error) {
 	kind := c.Type
 	c.Type = "http"
@@ -51,7 +73,7 @@ func newPrivateSource(c SourceConfig) (Source, error) {
 		return nil, err
 	}
 	if c.Mapping != nil || c.SearchEndpoint != "" || c.HealthEndpoint != "" || c.Icon != "" ||
-		strings.ContainsAny(c.Endpoint, "?#\\") || h.endpoint.RawPath != "" || !safeLibraryPath(h.endpoint.Path) {
+		strings.ContainsAny(c.Endpoint, "?#\\") || !safeLibraryURLPath(h.endpoint) {
 		return nil, errors.New("expected a private library base URL only")
 	}
 	p := &privateSource{kind, c.Name, kind + "-" + h.id, c.Endpoint, h.endpoint}

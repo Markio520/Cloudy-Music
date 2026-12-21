@@ -6,10 +6,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -206,5 +209,64 @@ func TestSubscriptionRestrictions(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatal("followed redirect")
+	}
+}
+
+func TestFetchImportSSRFProtection(t *testing.T) {
+	for _, nonPublic := range []string{
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+		"169.254.169.254", "100.64.0.1", "100.100.100.200", "0.0.0.0",
+		"::1", "fe80::1", "fc00::1", "fd00:ec2::254",
+		"::ffff:169.254.169.254", "::ffff:10.0.0.1", "2001:db8::1",
+	} {
+		addr := netip.MustParseAddr(nonPublic)
+		if isPublicImportAddr(addr) {
+			t.Errorf("isPublicImportAddr accepted non-public IP %s", nonPublic)
+		}
+	}
+	for _, pub := range []string{"1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"} {
+		addr := netip.MustParseAddr(pub)
+		if !isPublicImportAddr(addr) {
+			t.Errorf("isPublicImportAddr rejected public IP %s", pub)
+		}
+	}
+
+	// Literal private / link-local / metadata HTTPS URLs must be rejected at dial time.
+	for _, target := range []string{
+		"https://169.254.169.254/latest/meta-data",
+		"https://10.0.0.1/pack.json",
+		"https://192.168.1.1/pack.json",
+		"https://100.100.100.200/latest/meta-data",
+		"https://[fe80::1]/pack.json",
+		"https://[fc00::1]/pack.json",
+		"https://[::ffff:169.254.169.254]/pack.json",
+	} {
+		if _, err := FetchImport(t.Context(), target); !errors.Is(err, errBlockedImportAddr) {
+			t.Errorf("FetchImport(%q) err = %v, want errBlockedImportAddr", target, err)
+		}
+	}
+
+	// DNS resolving to private / metadata / loopback IPs for a non-loopback HTTPS
+	// subscription must be blocked before dialing.
+	for _, resolved := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.100.100.200", "fe80::1", "fd00:ec2::254"} {
+		ip := netip.MustParseAddr(resolved)
+		client := newImportClient(func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{ip}, nil
+		})
+		if _, err := fetchImportWithClient(t.Context(), "https://rebind.example/pack.json", client); !errors.Is(err, errBlockedImportAddr) {
+			t.Errorf("DNS rebind to %s: err = %v, want errBlockedImportAddr", resolved, err)
+		}
+	}
+
+	// Loopback HTTP via 127.0.0.1 and localhost remains allowed for local tests/bridges.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	for _, raw := range []string{srv.URL + "/pack.json", strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) + "/pack.json"} {
+		data, err := FetchImport(t.Context(), raw)
+		if err != nil || string(data) != `{"ok":true}` {
+			t.Fatalf("loopback FetchImport(%q) = %q, %v", raw, string(data), err)
+		}
 	}
 }

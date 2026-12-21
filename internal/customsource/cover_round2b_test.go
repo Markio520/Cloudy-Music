@@ -122,3 +122,75 @@ func TestSearchPlayableWithoutCoverRound2B(t *testing.T) {
 		t.Fatalf("unexpected cover fields: %+v", got[0])
 	}
 }
+
+type coverSlowSource struct {
+	id         string
+	intervalMS int
+	block      bool
+	queries    []string
+}
+
+func (s *coverSlowSource) Name() string                { return s.id }
+func (s *coverSlowSource) ID() string                  { return s.id }
+func (s *coverSlowSource) Check(context.Context) error { return nil }
+func (s *coverSlowSource) Descriptor() Descriptor {
+	return Descriptor{ID: s.id, Name: s.id, IntervalMS: s.intervalMS, Capabilities: CapSearch | CapResolve | CapCover}
+}
+func (s *coverSlowSource) Search(ctx context.Context, q string) ([]Track, error) {
+	s.queries = append(s.queries, q)
+	if s.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, nil
+}
+func (s *coverSlowSource) Resolve(context.Context, Track) (Result, error) { return Result{}, nil }
+func (s *coverSlowSource) sameOrigin(raw string) *url.URL                 { u, _ := url.Parse(raw); return u }
+
+func TestCoverForDedupThrottleAndTimeout(t *testing.T) {
+	// Empty or whitespace artist must not issue duplicate identical searches.
+	dedupSrc := &coverSlowSource{id: "dedup", intervalMS: 10}
+	m := &Manager{sources: []Source{dedupSrc}, timeout: time.Second, total: time.Second}
+	if _, err := m.CoverFor(t.Context(), "dedup", "1", "Moon", ""); err == nil {
+		t.Fatal("expected cover unavailable")
+	}
+	if len(dedupSrc.queries) != 1 || dedupSrc.queries[0] != "Moon" {
+		t.Fatalf("empty artist queries = %v, want [Moon]", dedupSrc.queries)
+	}
+	dedupSrc.queries = nil
+	if _, err := m.CoverFor(t.Context(), "dedup", "1", "  Moon  ", "   "); err == nil {
+		t.Fatal("expected cover unavailable")
+	}
+	if len(dedupSrc.queries) != 1 || dedupSrc.queries[0] != "Moon" {
+		t.Fatalf("whitespace artist queries = %v, want [Moon]", dedupSrc.queries)
+	}
+
+	// Distinct queries must respect waitSearch pacing.
+	paced := &coverSlowSource{id: "paced", intervalMS: 120}
+	pm := &Manager{sources: []Source{paced}, timeout: time.Second, total: time.Second}
+	start := time.Now()
+	_, _ = pm.CoverFor(t.Context(), "paced", "1", "Moon", "Lee")
+	elapsed := time.Since(start)
+	if len(paced.queries) != 2 || paced.queries[0] != "Moon Lee" || paced.queries[1] != "Moon" {
+		t.Fatalf("paced queries = %v, want [Moon Lee, Moon]", paced.queries)
+	}
+	if elapsed < 90*time.Millisecond {
+		t.Fatalf("CoverFor bypassed waitSearch throttle: elapsed=%v", elapsed)
+	}
+
+	// Slow search must be bounded by m.deadline(s).
+	slow := &coverSlowSource{id: "slow", intervalMS: 10, block: true}
+	sm := &Manager{sources: []Source{slow}, timeout: 80 * time.Millisecond, total: time.Second}
+	start = time.Now()
+	_, _ = sm.CoverFor(t.Context(), "slow", "1", "Moon", "")
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("CoverFor did not enforce m.deadline(s): elapsed=%v", d)
+	}
+}
+
+func TestNilManagerCoverClient(t *testing.T) {
+	var m *Manager
+	if c := m.CoverClient("https://example.invalid/cover.jpg"); c == nil {
+		t.Fatal("nil Manager.CoverClient returned nil")
+	}
+}

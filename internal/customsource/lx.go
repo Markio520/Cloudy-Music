@@ -244,9 +244,11 @@ func (s *lxSource) Cover(ctx context.Context, key string) (string, error) {
 
 // CoverClient keeps DNS checks on refresh and on media fetches after search.
 func (m *Manager) CoverClient(raw string) *http.Client {
-	for _, source := range m.sources {
-		if s, ok := source.(*lxSource); ok && s.sameOrigin(raw) != nil {
-			return lxhost.Client(s.base.Origin)
+	if m != nil {
+		for _, source := range m.sources {
+			if s, ok := source.(*lxSource); ok && s.sameOrigin(raw) != nil {
+				return lxhost.Client(s.base.Origin)
+			}
 		}
 	}
 	return AudioClient()

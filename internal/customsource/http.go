@@ -24,7 +24,14 @@ type httpSource struct {
 
 // The main process restricts the default HTTP transport after startup.
 // Source requests use their own connection pool and URL policies.
-var sourceTransport = http.DefaultTransport.(*http.Transport).Clone()
+var sourceTransport = newSourceTransport()
+
+func newSourceTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 10 * time.Second
+	tr.MaxResponseHeaderBytes = 64 << 10
+	return tr
+}
 
 // AllowsURL limits catalogue artwork to configured origins.
 func (m *Manager) AllowsURL(raw string) bool {

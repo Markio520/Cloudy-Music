@@ -153,3 +153,80 @@ func TestMappedValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestMappedIntEdgeCases(t *testing.T) {
+	cases := []struct {
+		in   any
+		want int64
+	}{
+		{nil, 0},
+		{"", 0},
+		{"   ", 0},
+		{"0", 0},
+		{"42", 42},
+		{"-5", -5},
+		{"abc", -1},
+		{json.Number(""), 0},
+		{json.Number("0"), 0},
+		{json.Number("320"), 320},
+		{json.Number("9007199254740993"), 9007199254740993},
+		{json.Number("180000.0"), 180000},
+		{json.Number("180123.6"), 180124},
+		{json.Number("180123.4"), 180123},
+		{json.Number("1.8e5"), 180000},
+		{json.Number("-1"), -1},
+		{json.Number("-0.5"), -1},
+		{json.Number("-123.4"), -1},
+		{json.Number("1e30"), -1},
+		{json.Number("NaN"), -1},
+		{json.Number("Inf"), -1},
+		{true, -1},
+		{[]any{}, -1},
+	}
+	for _, tc := range cases {
+		if got := mappedInt(tc.in); got != tc.want {
+			t.Errorf("mappedInt(%#v) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+
+	// End-to-end mapped search/resolve accepts empty string & non-negative float
+	// numbers while still rejecting negative values.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			fmt.Fprint(w, `{"tracks":[
+				{"id":1,"title":"Good","durationMs":"","bitrate":320.0},
+				{"id":2,"title":"FloatDur","durationMs":180000.6,"bitrate":192.4},
+				{"id":3,"title":"NegFloat","durationMs":-1.5,"bitrate":320}
+			]}`)
+		case "/resolve":
+			fmt.Fprintf(w, `{"url":"http://%s/audio","size":102400.6,"durationMs":""}`, r.Host)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	spec := mappedExample(t, server.URL)
+	src, err := newMapped(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracks, err := src.Search(t.Context(), "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tracks) != 2 {
+		t.Fatalf("got %d tracks (%+v), want 2 (negative float rejected)", len(tracks), tracks)
+	}
+	if tracks[0].DurationMS != 0 || tracks[0].Bitrate != 320 {
+		t.Fatalf("empty/float track 0 = %+v", tracks[0])
+	}
+	if tracks[1].DurationMS != 180001 || tracks[1].Bitrate != 192 {
+		t.Fatalf("float track 1 = %+v", tracks[1])
+	}
+	res, err := src.Resolve(t.Context(), tracks[0])
+	if err != nil || res.Size != 102401 || res.DurationMS != 0 {
+		t.Fatalf("resolve float/empty: %+v %v", res, err)
+	}
+}

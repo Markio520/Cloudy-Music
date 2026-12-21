@@ -77,21 +77,71 @@ var (
 	archPattern    = regexp.MustCompile(`^[a-z0-9]{2,16}$`)
 )
 
-// CompareVersion compares two validated three-part numeric versions.
-func CompareVersion(a, b string) int {
-	x, y := strings.Split(a, "."), strings.Split(b, ".")
-	for i := range x {
-		if len(x[i]) != len(y[i]) {
-			return len(x[i]) - len(y[i])
+// ValidVersion reports whether v is a canonical three-part numeric version.
+func ValidVersion(v string) bool { return versionPattern.MatchString(v) }
+
+func parseNumericSegments(v string) ([]string, bool) {
+	if v == "" {
+		return nil, false
+	}
+	parts := strings.Split(v, ".")
+	out := make([]string, len(parts))
+	for i, part := range parts {
+		if part == "" {
+			return nil, false
 		}
-		if d := strings.Compare(x[i], y[i]); d != 0 {
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return nil, false
+			}
+		}
+		trimmed := strings.TrimLeft(part, "0")
+		if trimmed == "" {
+			trimmed = "0"
+		}
+		out[i] = trimmed
+	}
+	return out, true
+}
+
+// CompareVersion compares two version strings without panicking on arbitrary
+// segment counts or malformed inputs. Numeric dot-separated versions are
+// compared segment-by-segment (missing trailing segments count as 0) and sort
+// above malformed strings; two malformed strings fall back to lexical order.
+func CompareVersion(a, b string) int {
+	x, xOK := parseNumericSegments(a)
+	y, yOK := parseNumericSegments(b)
+	switch {
+	case xOK && !yOK:
+		return 1
+	case !xOK && yOK:
+		return -1
+	case !xOK && !yOK:
+		return strings.Compare(a, b)
+	}
+	n := max(len(x), len(y))
+	for i := 0; i < n; i++ {
+		sx, sy := "0", "0"
+		if i < len(x) {
+			sx = x[i]
+		}
+		if i < len(y) {
+			sy = y[i]
+		}
+		if len(sx) != len(sy) {
+			if len(sx) < len(sy) {
+				return -1
+			}
+			return 1
+		}
+		if d := strings.Compare(sx, sy); d != 0 {
 			return d
 		}
 	}
 	return 0
 }
 
-func validVersion(v string) bool { return versionPattern.MatchString(v) }
+func validVersion(v string) bool { return ValidVersion(v) }
 
 func (m Manifest) validate() error {
 	switch {
@@ -226,8 +276,13 @@ func Compatible(m Manifest, goos, goarch string) error {
 	if m.Protocol != Protocol {
 		return errors.New("桥接协议版本不兼容")
 	}
-	if m.MinClient != "" && CompareVersion(m.MinClient, ClientVersion) > 0 {
-		return errors.New("需要先升级播放器")
+	if m.MinClient != "" {
+		if !ValidVersion(m.MinClient) {
+			return errors.New("最低客户端版本应为三段数字")
+		}
+		if CompareVersion(m.MinClient, ClientVersion) > 0 {
+			return errors.New("需要先升级播放器")
+		}
 	}
 	return nil
 }

@@ -67,7 +67,7 @@ func (s *privateSource) openFile(ctx context.Context, c libraryCredential, file 
 	}
 	u, err := url.Parse(data.RawURL)
 	if err != nil || data.Dir || !strings.HasSuffix(file, "/"+data.Name) || data.Name == "" || strings.Contains(data.Name, "/") ||
-		u.Scheme != s.base.Scheme || u.Host != s.base.Host || u.User != nil || strings.Contains(data.RawURL, "#") || u.RawPath != "" || !safeLibraryPath(u.Path) {
+		u.Scheme != s.base.Scheme || u.Host != s.base.Host || u.User != nil || strings.Contains(data.RawURL, "#") || !safeLibraryURLPath(u) {
 		return nil, errLibrary
 	}
 	// A signed raw URL never receives the OpenList API token.

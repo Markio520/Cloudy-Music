@@ -21,10 +21,14 @@ import (
 )
 
 var (
-	ErrPolicy = errors.New("脚本请求超出许可地址或用量")
-	ErrWorker = errors.New("脚本不兼容或超出运行限制")
-	slots     = make(chan struct{}, 3)
+	ErrPolicy      = errors.New("脚本请求超出许可地址或用量")
+	ErrWorker      = errors.New("脚本不兼容或超出运行限制")
+	ErrUnsupported = errors.New("当前系统不支持隔离运行 LX 脚本")
+	slots          = make(chan struct{}, 3)
+	workerLauncher = startWorker
 )
+
+const dialIPTimeout = 2500 * time.Millisecond
 
 func public(addr netip.Addr) bool {
 	addr = addr.Unmap()
@@ -104,15 +108,25 @@ func Client(origin string) *http.Client {
 				return nil, ErrPolicy
 			}
 		}
-		var dialer net.Dialer
+		dialer := net.Dialer{Timeout: dialIPTimeout}
+		var dialErr error
+		allowed := false
 		for _, ip := range ips {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if !public(ip) && !(literal.IsLoopback() && ip == literal) {
 				continue
 			}
+			allowed = true
 			conn, e := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
 			if e == nil {
 				return conn, nil
 			}
+			dialErr = e
+		}
+		if allowed && dialErr != nil {
+			return nil, dialErr
 		}
 		return nil, ErrPolicy
 	}
@@ -141,12 +155,21 @@ func (r restrictedTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func request(ctx context.Context, client *http.Client, raw string) (lxwire.Reply, error) {
+	if err := ctx.Err(); err != nil {
+		return lxwire.Reply{}, err
+	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if e != nil {
 		return lxwire.Reply{}, ErrPolicy
 	}
 	resp, e := client.Do(req)
 	if e != nil {
+		if err := ctx.Err(); err != nil {
+			return lxwire.Reply{}, err
+		}
+		if errors.Is(e, ErrPolicy) {
+			return lxwire.Reply{}, ErrPolicy
+		}
 		return lxwire.Reply{Failed: true}, nil
 	}
 	defer resp.Body.Close()
@@ -154,6 +177,9 @@ func request(ctx context.Context, client *http.Client, raw string) (lxwire.Reply
 		return lxwire.Reply{Failed: true, Status: resp.StatusCode}, nil
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, lxwire.MaxResponse+1))
+	if err := ctx.Err(); err != nil {
+		return lxwire.Reply{}, err
+	}
 	if e != nil || len(b) > lxwire.MaxResponse || !utf8.Valid(b) {
 		return lxwire.Reply{}, ErrPolicy
 	}
@@ -172,8 +198,11 @@ func Run(parent context.Context, job lxwire.Job) (json.RawMessage, error) {
 		return nil, ctx.Err()
 	}
 	defer func() { <-slots }()
-	process, err := startWorker(ctx)
+	process, err := workerLauncher(ctx)
 	if err != nil {
+		if errors.Is(err, ErrUnsupported) {
+			return nil, err
+		}
 		return nil, ErrWorker
 	}
 	defer process.Close()

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Check probes each configured endpoint without track metadata and Try
@@ -106,5 +107,17 @@ func TestHTTPRejectsUntrustedResponses(t *testing.T) {
 	res.Body.Close()
 	if redirected.Load() || res.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatal("followed redirect")
+	}
+}
+
+func TestSourceTransportHardening(t *testing.T) {
+	if sourceTransport.ResponseHeaderTimeout != 10*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 10s", sourceTransport.ResponseHeaderTimeout)
+	}
+	if sourceTransport.MaxResponseHeaderBytes != 64<<10 {
+		t.Fatalf("MaxResponseHeaderBytes = %d, want %d", sourceTransport.MaxResponseHeaderBytes, 64<<10)
+	}
+	if AudioClient().Transport != sourceTransport {
+		t.Fatal("AudioClient does not use hardened sourceTransport")
 	}
 }

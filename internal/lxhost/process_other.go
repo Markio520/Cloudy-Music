@@ -4,7 +4,6 @@ package lxhost
 
 import (
 	"context"
-	"errors"
 	"io"
 )
 
@@ -14,7 +13,7 @@ type workerProcess struct {
 }
 
 func startWorker(context.Context) (*workerProcess, error) {
-	return nil, errors.New("当前系统不支持隔离运行 LX 脚本")
+	return nil, ErrUnsupported
 }
 func (*workerProcess) Close() error { return nil }
 

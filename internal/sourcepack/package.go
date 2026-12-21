@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -224,9 +225,112 @@ func Fetch(ctx context.Context, rawURL string) (Preview, error) {
 	return verify(data, rawURL)
 }
 
+var (
+	errBlockedImportAddr = errors.New("订阅地址指向不允许的内网或保留地址")
+	importGlobalIPv6     = netip.MustParsePrefix("2000::/3")
+	importExcluded       = []netip.Prefix{
+		netip.MustParsePrefix("2001::/32"), netip.MustParsePrefix("2001:2::/48"), netip.MustParsePrefix("3fff::/20"),
+		netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+	}
+	importClient = newImportClient(nil)
+)
+
+func isPublicImportAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() ||
+		addr.IsUnspecified() || addr.Zone() != "" {
+		return false
+	}
+	if addr.Is6() && !importGlobalIPv6.Contains(addr) {
+		return false
+	}
+	for _, prefix := range importExcluded {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func importDialContext(lookup func(context.Context, string, string) ([]netip.Addr, error)) func(context.Context, string, string) (net.Conn, error) {
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, errBlockedImportAddr
+		}
+		literal, parseErr := netip.ParseAddr(host)
+		isLiteral := parseErr == nil
+		allowLoopback := (isLiteral && literal.IsLoopback()) || strings.EqualFold(host, "localhost")
+		var ips []netip.Addr
+		if isLiteral {
+			ips = []netip.Addr{literal}
+		} else {
+			ips, err = lookup(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+		}
+		dialer := net.Dialer{Timeout: 5 * time.Second}
+		var dialErr error
+		allowed := false
+		for _, ip := range ips {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if allowLoopback {
+				if !ip.IsLoopback() {
+					continue
+				}
+			} else if !isPublicImportAddr(ip) {
+				continue
+			}
+			allowed = true
+			conn, e := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+			if e == nil {
+				return conn, nil
+			}
+			dialErr = e
+		}
+		if allowed && dialErr != nil {
+			return nil, dialErr
+		}
+		return nil, errBlockedImportAddr
+	}
+}
+
+func newImportClient(lookup func(context.Context, string, string) ([]netip.Addr, error)) *http.Client {
+	tr := &http.Transport{
+		DisableKeepAlives:      true,
+		MaxResponseHeaderBytes: 64 << 10,
+		ResponseHeaderTimeout:  10 * time.Second,
+		TLSHandshakeTimeout:    5 * time.Second,
+		DialContext:            importDialContext(lookup),
+	}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // FetchImport applies the same bounded, no-redirect transport to signed packs
 // and manual JSON imports. The caller must validate the downloaded bytes.
 func FetchImport(ctx context.Context, rawURL string) ([]byte, error) {
+	return fetchImportWithClient(ctx, rawURL, importClient)
+}
+
+func fetchImportWithClient(ctx context.Context, rawURL string, client *http.Client) ([]byte, error) {
 	if origin(rawURL) == "" {
 		return nil, errors.New("订阅须使用 HTTPS 或本机回环 HTTP，不含凭据、参数或片段")
 	}
@@ -236,8 +340,11 @@ func FetchImport(ctx context.Context, rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("订阅地址无效")
 	}
-	resp, err := customsource.AudioClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, errBlockedImportAddr) {
+			return nil, errBlockedImportAddr
+		}
 		return nil, errors.New("下载音源包失败")
 	}
 	defer resp.Body.Close()

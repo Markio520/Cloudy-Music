@@ -2,8 +2,19 @@ package sourcepack
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"time"
+)
+
+const maxRestoreBackups = 5
+
+var (
+	lastRestoreSeq int64
+	saveStore      = func(s Store, rows []record) error { return s.save(rows) }
 )
 
 // Layout deliberately carries no URLs, subscription state or executable trust.
@@ -103,10 +114,16 @@ func (s Store) restoreLayout(layout []Layout, add *Preview) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(s.Dir, ".before-restore-*.json")
+	seq := time.Now().UnixNano()
+	if seq <= lastRestoreSeq {
+		seq = lastRestoreSeq + 1
+	}
+	lastRestoreSeq = seq
+	file, err := os.CreateTemp(s.Dir, fmt.Sprintf(".before-restore-%020d-*.json", seq))
 	if err != nil {
 		return err
 	}
+	backupPath := file.Name()
 	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
@@ -115,8 +132,56 @@ func (s Store) restoreLayout(layout []Layout, add *Preview) error {
 		err = e
 	}
 	if err != nil {
-		os.Remove(file.Name())
+		_ = os.Remove(backupPath)
 		return err
 	}
-	return s.save(ordered)
+	if err = saveStore(s, ordered); err != nil {
+		_ = os.Remove(backupPath)
+		return err
+	}
+	pruneRestoreBackups(s.Dir, backupPath, maxRestoreBackups)
+	return nil
+}
+
+func pruneRestoreBackups(dir, keepPath string, limit int) {
+	if limit <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	keepName := filepath.Base(keepPath)
+	type backup struct {
+		name    string
+		modTime time.Time
+	}
+	var list []backup
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, ".before-restore-") || !strings.HasSuffix(name, ".json") || name == keepName {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		list = append(list, backup{name: name, modTime: info.ModTime()})
+	}
+	keepOthers := limit - 1
+	if len(list) <= keepOthers {
+		return
+	}
+	slices.SortFunc(list, func(a, b backup) int {
+		if c := b.modTime.Compare(a.modTime); c != 0 {
+			return c
+		}
+		return strings.Compare(b.name, a.name)
+	})
+	for _, old := range list[keepOthers:] {
+		_ = os.Remove(filepath.Join(dir, old.name))
+	}
 }

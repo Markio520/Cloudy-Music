@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -150,11 +151,33 @@ func mappedInt(v any) int64 {
 	if v == nil {
 		return 0
 	}
-	n, err := strconv.ParseInt(mappedString(v), 10, 64)
-	if err != nil {
+	switch x := v.(type) {
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return -1
+		}
+		return n
+	case json.Number:
+		s := strings.TrimSpace(string(x))
+		if s == "" {
+			return 0
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= float64(math.MaxInt64) {
+			return -1
+		}
+		return int64(math.Round(f))
+	default:
 		return -1
 	}
-	return n
 }
 
 func (s *mappedSource) request(ctx context.Context, endpoint *url.URL, r MappedRequest, values map[string]any, limit int64) (any, error) {
