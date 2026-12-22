@@ -1,0 +1,301 @@
+package com.markio520.cloudymusic.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.markio520.cloudymusic.model.AccentPreset
+import com.markio520.cloudymusic.model.SurfaceMaterial
+import com.markio520.cloudymusic.model.ThemePreference
+import kotlin.math.pow
+
+/**
+ * Desktop-aligned four-tier corner tokens (`docs/desktop/ui.md`: 8 / 14 / 20 / 26 dp + 999 capsule).
+ */
+object CloudyCorners {
+    val Small = 8.dp
+    val Card = 14.dp
+    val Pane = 20.dp
+    val Dialog = 26.dp
+    val Pill = 999.dp
+}
+
+/**
+ * Desktop-aligned Cloudy Music design tokens:
+ * - Light base #FFFFFF / Dark base #141416 with 2.8%~3.6% accent breathing tint
+ * - 8 desktop presets + Cover dynamic accent
+ * - 3-tier surface materials: SOLID / FROSTED / LIQUID
+ * - WCAG AA verified ink & accent-on-solid contrast
+ */
+@Immutable
+data class CloudyColors(
+    val isDark: Boolean,
+    val material: SurfaceMaterial,
+    val background: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val fmCardSurface: Color,
+    val pillSurface: Color,
+    val navBarSurface: Color,
+    val iconBtnSurface: Color,
+    val glassSurface: Color,
+    val glassBorder: Color,
+    val hairline: Color,
+    val hoverVeil: Color,
+    val segTrack: Color,
+    val segActive: Color,
+    val inkPrimary: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
+    val accent: Color,
+    val accentBright: Color,
+    val accentSoft: Color,
+    val accentGlow: Color,
+    val sqBorder: Color,
+    val accentOnSolid: Color,
+    val mistStrong: Color,
+    val mistSoft: Color,
+    val mistTop: Color,
+    val vinylGold: Color,
+    val emerald: Color,
+    val warn: Color,
+    val danger: Color,
+    val dangerSoft: Color,
+    val heart: Color,
+    val tileBlue: Color,
+    val tileGreen: Color,
+    val tileViolet: Color,
+)
+
+fun inkOnAccent(accent: Color): Color {
+    fun linear(channel: Float): Double {
+        val x = channel.toDouble()
+        return if (x <= 0.04045) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
+    }
+    fun lum(c: Color): Double = 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue)
+    val darkInk = Color(0xFF1F1E1D)
+    val l = lum(accent) + 0.05
+    return if (l / (lum(darkInk) + 0.05) > 1.05 / l) darkInk else Color.White
+}
+
+fun buildCloudyColors(
+    isDark: Boolean,
+    accentPreset: AccentPreset = AccentPreset.CLASSIC_RED,
+    material: SurfaceMaterial = SurfaceMaterial.LIQUID,
+    coverAccentLight: Color? = null,
+    coverAccentDark: Color? = null,
+): CloudyColors {
+    val accent = when {
+        accentPreset == AccentPreset.COVER && isDark && coverAccentDark != null -> coverAccentDark
+        accentPreset == AccentPreset.COVER && !isDark && coverAccentLight != null -> coverAccentLight
+        isDark -> Color(accentPreset.darkHex)
+        else -> Color(accentPreset.lightHex)
+    }
+    val accentBright = when {
+        accentPreset == AccentPreset.COVER && coverAccentDark != null -> coverAccentDark
+        else -> Color(accentPreset.darkHex)
+    }
+
+    val baseBg = if (isDark) Color(0xFF141416) else Color(0xFFFFFFFF)
+    val basePane = if (isDark) Color(0xFF222226) else Color(0xFFF5F5F7)
+    val bgBreath = lerp(baseBg, accent, if (isDark) 0.036f else 0.028f)
+    val paneBreath = lerp(basePane, accent, if (isDark) 0.055f else 0.040f)
+
+    val cardBg: Color
+    val pillBg: Color
+    val iconBtnBg: Color
+    val fmCardBg: Color
+    when (material) {
+        SurfaceMaterial.LIQUID -> {
+            cardBg = if (isDark) Color(0x94222228) else Color(0xB3FFFFFF)
+            pillBg = if (isDark) Color(0xC71C1C22) else Color(0xCCFFFFFF)
+            iconBtnBg = if (isDark) Color(0x14FFFFFF) else Color(0xC2FFFFFF)
+            fmCardBg = if (isDark) Color(0xA824242C) else Color(0xB8FFFFFF)
+        }
+        SurfaceMaterial.FROSTED -> {
+            cardBg = if (isDark) Color(0xD6222228) else Color(0xE0FFFFFF)
+            pillBg = if (isDark) Color(0xE61E1E24) else Color(0xEBFAFAFC)
+            iconBtnBg = if (isDark) Color(0x1AFFFFFF) else Color(0xE6F4F4F6)
+            fmCardBg = if (isDark) Color(0xDB24242A) else Color(0xDBFFFFFF)
+        }
+        SurfaceMaterial.SOLID -> {
+            cardBg = paneBreath
+            pillBg = if (isDark) Color(0xFF232328) else Color(0xFFFFFFFF)
+            iconBtnBg = if (isDark) Color(0xFF242429) else Color(0xFFF1F1F4)
+            fmCardBg = paneBreath
+        }
+    }
+
+    val navBg = when (material) {
+        SurfaceMaterial.SOLID -> if (isDark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF)
+        SurfaceMaterial.FROSTED -> if (isDark) Color(0xF018181C) else Color(0xF2FFFFFF)
+        SurfaceMaterial.LIQUID -> if (isDark) Color(0xE016161A) else Color(0xE0FFFFFF)
+    }
+
+    return CloudyColors(
+        isDark = isDark,
+        material = material,
+        background = bgBreath,
+        surface = cardBg,
+        surfaceElevated = paneBreath,
+        fmCardSurface = fmCardBg,
+        pillSurface = pillBg,
+        navBarSurface = navBg,
+        iconBtnSurface = iconBtnBg,
+        glassSurface = pillBg,
+        glassBorder = if (isDark) Color(0x21FFFFFF) else Color(0xE0FFFFFF),
+        hairline = if (isDark) Color(0x13FFFFFF) else Color(0x0E000000),
+        hoverVeil = if (isDark) Color(0x0EFFFFFF) else Color(0x09000000),
+        segTrack = if (isDark) Color(0x14FFFFFF) else Color(0x0D000000),
+        segActive = if (isDark) Color(0xFF2E2E35) else Color(0xFFFFFFFF),
+        inkPrimary = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F),
+        inkSecondary = if (isDark) Color(0x94EBEBF5) else Color(0x993C3C43),
+        inkMuted = if (isDark) Color(0x5CEBEBF5) else Color(0x613C3C43),
+        accent = accent,
+        accentBright = accentBright,
+        accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.10f),
+        accentGlow = accent.copy(alpha = if (isDark) 0.34f else 0.24f),
+        sqBorder = accent.copy(alpha = if (isDark) 0.45f else 0.36f),
+        accentOnSolid = inkOnAccent(accent),
+        mistStrong = accent.copy(alpha = if (isDark) 0.20f else 0.14f),
+        mistSoft = accent.copy(alpha = if (isDark) 0.11f else 0.08f),
+        mistTop = accent.copy(alpha = if (isDark) 0.10f else 0.065f),
+        vinylGold = if (isDark) Color(0xFFE8C684) else Color(0xFF8C5F11),
+        emerald = if (isDark) Color(0xFF30A46C) else Color(0xFF18794E),
+        warn = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309),
+        danger = Color(0xFFE5484D),
+        dangerSoft = Color(0xFFE5484D).copy(alpha = if (isDark) 0.18f else 0.12f),
+        heart = accent,
+        tileBlue = if (isDark) Color(0x333D7BD9) else Color(0x213D7BD9),
+        tileGreen = if (isDark) Color(0x3330A46C) else Color(0x1F18794E),
+        tileViolet = if (isDark) Color(0x337C5CD6) else Color(0x1F6A4BC2),
+    )
+}
+
+val DarkCloudyColors = buildCloudyColors(isDark = true)
+val LightCloudyColors = buildCloudyColors(isDark = false)
+
+val LocalCloudyColors = staticCompositionLocalOf { LightCloudyColors }
+
+val CloudyTypography = Typography(
+    displaySmall = TextStyle(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.3).sp,
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    titleMedium = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+    ),
+    labelMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 10.sp,
+        lineHeight = 13.sp,
+        letterSpacing = 0.25.sp,
+        fontFeatureSettings = "tnum",
+    ),
+)
+
+@Composable
+fun CloudyMusicTheme(
+    preference: ThemePreference,
+    accentPreset: AccentPreset = AccentPreset.CLASSIC_RED,
+    material: SurfaceMaterial = SurfaceMaterial.LIQUID,
+    coverAccentLight: Color? = null,
+    coverAccentDark: Color? = null,
+    content: @Composable () -> Unit,
+) {
+    val useDark = when (preference) {
+        ThemePreference.DARK -> true
+        ThemePreference.LIGHT -> false
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+    }
+    val colors = buildCloudyColors(
+        isDark = useDark,
+        accentPreset = accentPreset,
+        material = material,
+        coverAccentLight = coverAccentLight,
+        coverAccentDark = coverAccentDark,
+    )
+    val m3Scheme = if (useDark) {
+        darkColorScheme(
+            primary = colors.accent,
+            onPrimary = colors.accentOnSolid,
+            background = colors.background,
+            onBackground = colors.inkPrimary,
+            surface = colors.surfaceElevated,
+            onSurface = colors.inkPrimary,
+            surfaceVariant = colors.surfaceElevated,
+            onSurfaceVariant = colors.inkSecondary,
+            outline = colors.hairline,
+            error = colors.danger,
+        )
+    } else {
+        lightColorScheme(
+            primary = colors.accent,
+            onPrimary = colors.accentOnSolid,
+            background = colors.background,
+            onBackground = colors.inkPrimary,
+            surface = colors.surfaceElevated,
+            onSurface = colors.inkPrimary,
+            surfaceVariant = colors.surfaceElevated,
+            onSurfaceVariant = colors.inkSecondary,
+            outline = colors.hairline,
+            error = colors.danger,
+        )
+    }
+
+    CompositionLocalProvider(LocalCloudyColors provides colors) {
+        MaterialTheme(
+            colorScheme = m3Scheme,
+            typography = CloudyTypography,
+            content = content,
+        )
+    }
+}
+
+object CloudyTheme {
+    val colors: CloudyColors
+        @Composable get() = LocalCloudyColors.current
+}

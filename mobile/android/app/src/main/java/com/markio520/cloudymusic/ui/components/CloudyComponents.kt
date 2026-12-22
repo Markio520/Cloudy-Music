@@ -1,0 +1,1103 @@
+package com.markio520.cloudymusic.ui.components
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.markio520.cloudymusic.R
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.ui.MainTab
+import com.markio520.cloudymusic.ui.theme.CloudyCorners
+import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.math.abs
+
+/**
+ * Delicate airy top mist wash tinted by the active desktop accent (seamless edge-free radial blend).
+ */
+@Composable
+fun TopMistWash(modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(260.dp),
+    ) {
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.0f to c.mistTop,
+                0.65f to c.mistTop.copy(alpha = c.mistTop.alpha * 0.25f),
+                1.0f to Color.Transparent,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(c.mistStrong, Color.Transparent),
+                center = Offset(size.width * 0.86f, -size.height * 0.14f),
+                radius = size.width * 0.92f,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(c.mistSoft, Color.Transparent),
+                center = Offset(size.width * 0.12f, -size.height * 0.10f),
+                radius = size.width * 0.78f,
+            ),
+        )
+    }
+}
+
+/**
+ * Dual-state official desktop Cloudy gradient icon.
+ */
+@Composable
+fun CloudyBrandIcon(
+    size: Dp = 44.dp,
+    cornerRadius: Dp = 14.dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = CloudyTheme.colors
+    val resId = if (c.isDark) R.drawable.ic_cloudy_brand_dark else R.drawable.ic_cloudy_brand_light
+    Image(
+        painter = painterResource(id = resId),
+        contentDescription = "Nuvra",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius)),
+    )
+}
+
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = CloudyCorners.Pane,
+    padding: Dp = 16.dp,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseMod = modifier
+        .clip(shape)
+        .background(c.surface)
+        .border(1.dp, c.hairline, shape)
+        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+    Column(modifier = baseMod.padding(padding), content = content)
+}
+
+@Composable
+fun CircularIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 34.dp,
+    iconSize: Dp = 17.dp,
+    tint: Color = CloudyTheme.colors.inkPrimary,
+) {
+    val c = CloudyTheme.colors
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(c.iconBtnSurface)
+            .border(1.dp, c.hairline, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/**
+ * Desktop-exact 30dp tall pill segmented control with 3dp inset.
+ */
+@Composable
+fun <T> DesktopSegmentedControl(
+    items: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = modifier
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(c.segTrack)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEach { (value, label) ->
+            val active = value == selected
+            Box(
+                modifier = Modifier
+                    .height(24.dp)
+                    .clip(CircleShape)
+                    .background(if (active) c.segActive else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onSelect(value) },
+                    )
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) c.inkPrimary else c.inkSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Ultra-clean editorial micro quality outline tag (`SQ`, `Hi-Res`, `WAV`, `HQ`).
+ */
+@Composable
+fun QualityBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+    onDark: Boolean = false,
+) {
+    val c = CloudyTheme.colors
+    val borderCol = if (onDark) Color.White.copy(alpha = 0.28f) else c.sqBorder
+    val textCol = if (onDark) Color.White.copy(alpha = 0.88f) else c.accent
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .border(0.85.dp, borderCol, RoundedCornerShape(4.dp))
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 9.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.3.sp,
+            color = textCol,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun AnimatedEqBars(
+    isPlaying: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    barCount: Int = 3,
+    maxHeight: Dp = 13.dp,
+) {
+    val infinite = rememberInfiniteTransition(label = "eqBars")
+    val h1 by infinite.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+        label = "eq1",
+    )
+    val h2 by infinite.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(640), RepeatMode.Reverse),
+        label = "eq2",
+    )
+    val h3 by infinite.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(480), RepeatMode.Reverse),
+        label = "eq3",
+    )
+    val heights = listOf(h1, h2, h3, h1 * 0.85f, h2 * 0.8f)
+    Row(
+        modifier = modifier.height(maxHeight),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        for (i in 0 until barCount) {
+            val frac = if (isPlaying) heights[i % heights.size] else 0.34f
+            Box(
+                modifier = Modifier
+                    .width(2.2.dp)
+                    .height(maxHeight * frac)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+    }
+}
+
+private val artGradientSeedsLight = listOf(
+    listOf(Color(0xFFF7E2E5), Color(0xFFEBC3CA)),
+    listOf(Color(0xFFE3ECFA), Color(0xFFC9DCF5)),
+    listOf(Color(0xFFE1F3EC), Color(0xFFC2E5D7)),
+    listOf(Color(0xFFF6EAD9), Color(0xFFEAD4B5)),
+    listOf(Color(0xFFECE5FA), Color(0xFFD8CAF2)),
+    listOf(Color(0xFFE1F2F4), Color(0xFFC2E2E7)),
+)
+
+private val artGradientSeedsDark = listOf(
+    listOf(Color(0xFF3A2329), Color(0xFF26181D)),
+    listOf(Color(0xFF212E45), Color(0xFF161F30)),
+    listOf(Color(0xFF1D352E), Color(0xFF142420)),
+    listOf(Color(0xFF3A2E21), Color(0xFF261E16)),
+    listOf(Color(0xFF2E2644), Color(0xFF1E192E)),
+    listOf(Color(0xFF1D3338), Color(0xFF142226)),
+)
+
+@Composable
+fun CoverArt(
+    coverUri: String,
+    size: Dp,
+    cornerRadius: Dp = CloudyCorners.Card,
+    modifier: Modifier = Modifier,
+    seed: String = "",
+) {
+    val c = CloudyTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val paletteList = if (c.isDark) artGradientSeedsDark else artGradientSeedsLight
+    val gradColors = if (seed.isNotBlank()) {
+        paletteList[abs(seed.hashCode()) % paletteList.size]
+    } else {
+        listOf(c.surfaceElevated, c.accent.copy(alpha = if (c.isDark) 0.22f else 0.16f))
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(Brush.linearGradient(gradColors))
+            .border(0.5.dp, c.hairline, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (coverUri.isNotBlank()) {
+            AsyncImage(
+                model = coverUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = if (c.isDark) Color.White.copy(alpha = 0.42f) else c.inkPrimary.copy(alpha = 0.28f),
+                modifier = Modifier.size(size * 0.40f),
+            )
+        }
+    }
+}
+
+/**
+ * Clean editorial song row (no bulky selection box, crisp micro SQ/Hi-Res tag + `歌手 · 专辑`).
+ * Uses flagship `CloudyTrackActionSheet` for `...` actions instead of ugly raw DropdownMenu.
+ */
+@Composable
+fun TrackRow(
+    track: TrackItem,
+    isPlaying: Boolean,
+    isActuallyPlaying: Boolean = isPlaying,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+) {
+    val c = CloudyTheme.colors
+    var showActionSheet by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CloudyCorners.Card))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.size(48.dp)) {
+            CoverArt(coverUri = track.coverUri, size = 48.dp, cornerRadius = 13.dp, seed = track.title + track.artist)
+            if (isPlaying) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Color.Black.copy(alpha = 0.36f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedEqBars(isPlaying = isActuallyPlaying, color = Color.White, barCount = 3, maxHeight = 14.dp)
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (isPlaying) c.accent else c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                QualityBadge(label = track.qualityBadge)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = buildString {
+                        append(track.artist)
+                        if (track.album.isNotBlank()) {
+                            append(" · ")
+                            append(track.album)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
+                tint = if (isFavorite) c.heart else c.inkMuted,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        if (onPlayNext != null || onAddToPlaylist != null || onRemove != null) {
+            IconButton(onClick = { showActionSheet = true }, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "更多操作",
+                    tint = c.inkMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+
+    if (showActionSheet) {
+        CloudyTrackActionSheet(
+            track = track,
+            isFavorite = isFavorite,
+            onDismiss = { showActionSheet = false },
+            onPlayNow = onClick,
+            onPlayNext = onPlayNext,
+            onToggleFavorite = onToggleFavorite,
+            onAddToPlaylist = onAddToPlaylist,
+            onRemove = onRemove,
+        )
+    }
+}
+
+/**
+ * Indexed tabular `tnum` song row for Playlist Detail Screen, supporting reorder mode.
+ */
+@Composable
+fun IndexedTrackRow(
+    index: Int,
+    track: TrackItem,
+    isPlaying: Boolean,
+    isActuallyPlaying: Boolean,
+    isFavorite: Boolean = false,
+    reorderMode: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onClick: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onPlayNext: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+) {
+    val c = CloudyTheme.colors
+    var showActionSheet by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CloudyCorners.Card))
+            .clickable(enabled = !reorderMode, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.width(28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isPlaying) {
+                AnimatedEqBars(isPlaying = isActuallyPlaying, color = c.accent, barCount = 3, maxHeight = 12.dp)
+            } else {
+                Text(
+                    text = "%02d".format(index + 1),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.inkMuted,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        CoverArt(coverUri = track.coverUri, size = 44.dp, cornerRadius = 11.dp, seed = track.title + track.artist)
+        Spacer(Modifier.width(11.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (isPlaying) c.accent else c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                QualityBadge(label = track.qualityBadge)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (reorderMode) {
+            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "上移",
+                    tint = if (canMoveUp) c.inkPrimary else c.inkMuted.copy(alpha = 0.3f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "下移",
+                    tint = if (canMoveDown) c.inkPrimary else c.inkMuted.copy(alpha = 0.3f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            Text(
+                text = formatDuration(track.durationMs),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isPlaying) c.accent else c.inkMuted,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+            if (onPlayNext != null || onToggleFavorite != null || onAddToPlaylist != null || onRemove != null) {
+                IconButton(onClick = { showActionSheet = true }, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "更多",
+                        tint = c.inkMuted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showActionSheet) {
+        CloudyTrackActionSheet(
+            track = track,
+            isFavorite = isFavorite,
+            onDismiss = { showActionSheet = false },
+            onPlayNow = onClick,
+            onPlayNext = onPlayNext,
+            onToggleFavorite = onToggleFavorite,
+            onAddToPlaylist = onAddToPlaylist,
+            onRemove = onRemove,
+        )
+    }
+}
+
+/**
+ * Kugou Concept inspired full-width edge-to-edge glass bottom navigation bar.
+ * Strictly 3 equal columns aligned horizontally:
+ * Left: 发现 | Center: Rotating circular album disc with ultra-thin accent progress ring | Right: 我的
+ * Zero extra red/green status dots.
+ */
+@Composable
+fun ConceptEdgeToEdgeBottomBar(
+    selectedTab: MainTab,
+    currentTrack: TrackItem?,
+    isPlaying: Boolean,
+    progress: Float,
+    onSelectTab: (MainTab) -> Unit,
+    onOpenPlayer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = CloudyTheme.colors
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        var last = System.nanoTime()
+        while (isActive && isPlaying) {
+            delay(16L)
+            val now = System.nanoTime()
+            angle = (angle + (now - last) / 1_000_000_000f * 18f) % 360f
+            last = now
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(c.navBarSurface)
+            .navigationBarsPadding(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(c.hairline),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left: 发现
+            val discoverActive = selectedTab == MainTab.DISCOVER
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onSelectTab(MainTab.DISCOVER) },
+                    )
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = "发现",
+                    tint = if (discoverActive) c.accent else c.inkMuted,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "发现",
+                    fontSize = 10.5.sp,
+                    fontWeight = if (discoverActive) FontWeight.Bold else FontWeight.Medium,
+                    color = if (discoverActive) c.accent else c.inkMuted,
+                )
+            }
+
+            // Center: Rotating Circular Disc with ultra-thin accent progress ring
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenPlayer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokeW = 2.dp.toPx()
+                        val inset = strokeW / 2f
+                        drawArc(
+                            color = c.hairline,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - strokeW, size.height - strokeW),
+                            style = Stroke(width = strokeW),
+                        )
+                        val sweep = (progress.coerceIn(0f, 1f) * 360f).coerceAtLeast(if (currentTrack != null) 14f else 0f)
+                        if (sweep > 0f) {
+                            drawArc(
+                                color = c.accent,
+                                startAngle = -90f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - strokeW, size.height - strokeW),
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(39.dp)
+                            .rotate(angle)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A1B22)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (currentTrack != null && currentTrack.coverUri.isNotBlank()) {
+                            AsyncImage(
+                                model = currentTrack.coverUri,
+                                contentDescription = currentTrack.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = "展开播放页",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right: 我的
+            val mineActive = selectedTab == MainTab.MINE
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onSelectTab(MainTab.MINE) },
+                    )
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SentimentSatisfiedAlt,
+                    contentDescription = "我的",
+                    tint = if (mineActive) c.accent else c.inkMuted,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "我的",
+                    fontSize = 10.5.sp,
+                    fontWeight = if (mineActive) FontWeight.Bold else FontWeight.Medium,
+                    color = if (mineActive) c.accent else c.inkMuted,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Desktop-origin floating mini player capsule used on sub-pages (e.g. Playlist Detail).
+ */
+@Composable
+fun FloatingMiniPlayer(
+    track: TrackItem,
+    isPlaying: Boolean,
+    progress: Float,
+    onOpenPlayer: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onOpenQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = CloudyTheme.colors
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        var last = System.nanoTime()
+        while (isActive && isPlaying) {
+            delay(16L)
+            val now = System.nanoTime()
+            angle = (angle + (now - last) / 1_000_000_000f * 18f) % 360f
+            last = now
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .clip(CircleShape)
+            .border(1.dp, c.glassBorder, CircleShape)
+            .clickable(onClick = onOpenPlayer),
+        color = c.pillSurface,
+        shadowElevation = 10.dp,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .rotate(angle)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1A1B22)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CoverArt(coverUri = track.coverUri, size = 38.dp, cornerRadius = 19.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
+                        color = c.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                        color = c.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "暂停" else "播放",
+                        tint = c.inkPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                IconButton(onClick = onOpenQueue, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = "队列",
+                        tint = c.inkSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(c.hairline),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(c.accent),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AlbumGalleryCard(
+    title: String,
+    subtitle: String,
+    coverUri: String,
+    qualityBadge: String? = null,
+    showPlayOverlay: Boolean = true,
+    onClick: () -> Unit,
+    onPlayClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val c = CloudyTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(CloudyCorners.Card))
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(CloudyCorners.Card))
+                .background(
+                    Brush.linearGradient(
+                        (if (c.isDark) artGradientSeedsDark else artGradientSeedsLight)[abs(title.hashCode()) % artGradientSeedsLight.size],
+                    ),
+                )
+                .border(0.5.dp, c.hairline, RoundedCornerShape(CloudyCorners.Card)),
+        ) {
+            if (coverUri.isNotBlank()) {
+                AsyncImage(
+                    model = coverUri,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Album,
+                        contentDescription = null,
+                        tint = if (c.isDark) Color.White.copy(alpha = 0.36f) else c.inkPrimary.copy(alpha = 0.24f),
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+            }
+            if (showPlayOverlay) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                        .clickable { (onPlayClick ?: onClick)() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "播放专辑",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
+                color = c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!qualityBadge.isNullOrBlank()) {
+                QualityBadge(label = qualityBadge)
+            }
+        }
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                color = c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyStateView(
+    icon: ImageVector = Icons.Rounded.Album,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val c = CloudyTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(c.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.size(30.dp),
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = c.inkPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.inkSecondary,
+            textAlign = TextAlign.Center,
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onAction),
+                    color = c.accent,
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.accentOnSolid,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                }
+                if (secondaryActionLabel != null && onSecondaryAction != null) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .border(1.dp, c.hairline, CircleShape)
+                            .clickable(onClick = onSecondaryAction),
+                        color = c.surface,
+                    ) {
+                        Text(
+                            text = secondaryActionLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.inkPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackRowSkeleton(modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    val infinite = rememberInfiniteTransition(label = "shimmer")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.24f,
+        targetValue = 0.56f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "shimmerAlpha",
+    )
+    val fill = c.surfaceElevated.copy(alpha = alpha)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(fill),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.58f)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(fill),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.38f)
+                    .height(11.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(fill),
+            )
+        }
+    }
+}
+
+fun formatDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%02d:%02d".format(min, sec)
+}
