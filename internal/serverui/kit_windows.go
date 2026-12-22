@@ -269,15 +269,15 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 	if r.sub {
 		inset, height = 36, 44
 	}
-	ui.Row(c).Padding(6, 12, 6, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
+	ui.Row(c).Padding(10, 16, 10, inset).Gap(18).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(pt *ui.Painter, b ui.Rect) {
 			if !first {
 				pt.Fill(ui.Rect{X: b.X + inset, Y: b.Y, W: b.W - inset - 16, H: 1}, line, 0)
 			}
 		}).
 		Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(88).Gap(3).Children(func() {
-				label := ui.Text(c, r.label).FontSize(14).TextColor(k.p.text).Shrink(1).MinWidth(0)
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(100).Gap(3).Children(func() {
+				label := ui.Text(c, r.label).FontSize(14).FontWeight(500).TextColor(k.p.text).Shrink(1).MinWidth(0)
 				if r.sub {
 					label.TextColor(k.p.muted)
 				}
@@ -288,10 +288,10 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 					} else if r.ok {
 						col = k.p.ok
 					}
-					ui.Text(c, r.desc).FontSize(12).TextColor(col).LineHeight(1.4)
+					ui.Text(c, r.desc).FontSize(12).TextColor(col).LineHeight(1.45)
 				}
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).MinWidth(0).Children(func() {
 				if r.value != "" {
 					ui.Text(c, r.value).FontSize(14).TextColor(k.p.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.value)
 				}
@@ -600,7 +600,7 @@ func (k *kit) pick(key, name string, selected *int, disabled bool, labels ...str
 
 func (k *kit) input(key, label, placeholder string, val *string, width float32, password bool) bool {
 	c := k.ctx()
-	box := ui.Row(c.Key(key)).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(k.p.hover)
+	box := ui.Row(c.Key(key)).Height(34).PaddingX(12).Radius(9).AlignItems(ui.Center).Background(k.p.hover)
 	if width > 0 {
 		box.MaxWidth(width).Width(width).Shrink(1).MinWidth(min(width, 120))
 	} else {
@@ -613,11 +613,11 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 		if password {
 			in.Password()
 		}
-		edge := ui.Transparent
+		edge := k.p.hairline
 		if in.Focused() {
-			edge = k.p.accent.Alpha(0.65)
+			edge = k.p.accent.Alpha(0.72)
 		} else if box.Hovered() {
-			edge = k.p.hairline
+			edge = k.p.text.Alpha(0.20)
 		}
 		box.Border(1, k.tint(box, "edge", edge))
 		changed = in.Changed()

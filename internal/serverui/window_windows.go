@@ -756,7 +756,7 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 	winW, _ := c.Size()
 	padH := float32(28)
 	padV := float32(22)
-	padBottom := float32(60)
+	padBottom := float32(88)
 	if narrow {
 		padH, padV = 14, 14
 	} else if winW < 760 {
@@ -1228,7 +1228,7 @@ func (w *window) people(k *kit) {
 
 	k.group("邀请新成员", func() {
 		k.row("成员名称", "", func() {
-			k.input("invite-name", "成员名称", "例如：小明（选填）", &w.inviteName, 200, false)
+			k.input("invite-name", "成员名称", "例如：小明（选填）", &w.inviteName, 212, false)
 		})
 		k.row("设备上限", "", func() {
 			k.stepper("invite-limit", &w.inviteLimit, 1, 1000, &w.inviteUnlimited, w.busy)
@@ -1276,7 +1276,7 @@ func (w *window) people(k *kit) {
 			w.inviteAction(k, "invite-own", adminID, "邀请新设备")
 		})
 		k.row("手动添加", "创建成员空间后，可点开成员为其添加设备", func() {
-			k.input("name", "新用户名称", "输入用户名", &w.name, 180, false)
+			k.input("name", "新用户名称", "输入用户名", &w.name, 196, false)
 			if k.action("add", "创建", iconPlus, w.busy, false).Clicked() {
 				name := strings.TrimSpace(w.name)
 				if name == "" {
