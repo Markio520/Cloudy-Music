@@ -2,6 +2,50 @@
 
 快照日期 2026-12-22 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-22 第四阶段：Android 客户端 v2.1 六屏高保真 UI/UX 重构与功能精修（本地构建与单测通过，待真机实测）
+
+基于 `D:\AndroidEnv\` 全套 D 盘开发环境（JDK 17、Android SDK 35、Build-Tools 35.0.0、Platform-Tools、NDK `27.2.12479018`、Gradle 8.11.1），严格按已定稿 v2.1 六屏高保真概念设计稿完成 Android 客户端全面 UI/UX 重构与功能精修，未执行 `git commit` / `git push`，未改动 `D:\Cloudy-Sources`，未修改任何 Windows 桌面端、Cloudy Server 代码与历史证据。
+
+- **桌面端 1:1 主题与材质引擎（`CloudyTheme.kt`、`CoverPalette.kt`、`MusicModels.kt`）**：
+  - 默认主题色校准为桌面端**经典红**（浅色 `#E14249` / 深色 `#F0585B`），完整支持 **8 种桌面预设主题色**（经典红/陶土/琥珀/青草/湖水/海蓝/紫罗兰/玫瑰）+ **跟随封面动态取色** + `2.8%~3.6%` 画布呼吸轻染 + WCAG AA `inkOnAccent` 自动对比度。
+  - 支持 **浅色（`#FFFFFF`）/ 深色（`#141416`）/ 跟随系统** 与 **纯色 / 柔和磨砂 / 通透玻璃** 三档材质实时切换并持久化至 SQLite `kv_state`，严守四档圆角（`8/14/20/26/999dp`）与 `tnum` 等宽数字，提取并复用桌面端双态 Cloudy 渐变图标（`ic_cloudy_brand_light.png` / `ic_cloudy_brand_dark.png`）。
+- **六屏高保真重构与全功能零缩水连通**：
+  - **底栏与导航**：主页面重构为酷狗概念版同款**全宽边到边玻璃底栏**（左 `发现` — 中旋转圆形封面唱片带极细主题色进度环 — 右 `我的`，零多余角标）；歌单详情子页底部采用桌面同源悬浮迷你播放胶囊条。
+  - **① 发现页**：顶部 `发现 / 音乐库 / 私人FM` + 搜索与一键浅/深色切换；磨砂层叠「私人 FM」双唱片卡片（一键漫游播放）；去噪版「每日推荐」（直出标题与播放键、纤细 `SQ / Hi-Res` 描边标 + `歌手 · 专辑`）；底部无框三列「常听专辑」画廊；空库提供扫描本机/SAF 选歌/导入歌单/连接私人云一站式引导。
+  - **② 沉浸播放页（恒定 `onDark`）**：移除遮挡左下角无损胶囊；实现默认开启的**下滑切下一首 / 上滑切上一首**跟手手势（左上角 `⌄` 独立收起零冲突，设置页可开关）；右下角「换景」方键一键切换 **换景（大气无遮挡氛围 + 呼吸大字歌词）/ 经典黑胶（微沟槽唱片 + 右上机械枢轴唱针 + 单行歌词）/ 流光逐字歌词（Go 共享核心逐字时间轴高亮 + 边缘渐隐）**；底部集成单行进度条、播停/下一首、队列抽屉、红心、跨端接续与更多菜单。
+  - **③ 我的页**：顶部 `我的 / 听歌统计` + 扫码与设置键；单一精简三态身份卡（不显示多余「普通成员」标签）；2×2 柔彩大数字矩阵前置（我喜欢 / 最近播放[带探出封面] / 本地音乐 / 无损本地）；酷狗概念版同款 **`^ 我创建的歌单 N  +  ☰`** 折叠标题与内联管理；底部单行「音源管理」入口。
+  - **④ 音乐库与全站搜索**：胶囊搜索框（支持本地 + 声明式音源联合搜索并可切换 `全部源 / 仅本地 / 声明式源`）+ 30dp 桌面分段（专辑 / 歌曲 / 歌手 / 目录）+ 2×2 专辑画廊与快捷 `+` 扫描/导入入口。
+  - **⑤ 歌单详情页**：弥散头图 + 实心主题色「播放全部」/ SQLite 持久化「调序」/「导入」胶囊 + `tnum` 序号曲目行 + 歌单内筛选与 M3U8 剪贴板导出。
+  - **⑥ 外观、私人云与音源设置页**：1:1 复刻桌面端单列分组卡片（外观三段、8 色+封面取色圆点行、三档材质缩略预览卡、私人云管理与扫码入口、声明式音源管理、音质偏好、默认舞台与「播放页下滑切下一首」开关），完整保留私人云全生命周期（Keystore AES-256-GCM、扫码/6位码/8位密码/一次性重置码/上限提额/审批轮询/设备管理/双向同步冲突提示）与声明式音源（Ed25519 验签/启停/卸载/严禁 LX 脚本）。
+- **本轮构建与自动化测试结果（严格区分已验证与待真机实测）**：
+  - **已通过**：执行 `.\scripts\mobile\build-android.ps1` 全流程零错误零 Kotlin 警告通过：`mobile/core` 与 `mobile/client` Go 单测与 `go vet` 全绿；`libcloudycore.so`（`arm64-v8a` + `x86_64`）交叉编译通过；Gradle `:cloudycore:testDebugUnitTest`（3 项）与 `:app:testDebugUnitTest`（5 项）全部通过；`:cloudycore:assembleRelease` 与 `:app:assembleDebug` 构建成功。
+  - **最新归档产物（`build/mobile/android/deliverables/`）**：
+    - `CloudyMusic-android-arm64-debug.apk`（`88,461,433 B`，SHA-256 `5c27b6be8aee6f0d6c411054dfe978134851bda65519865bf7ea779d6e969e42`，已含全局控件精修、独立搜索页与 SAF 本地文件夹递归导入）
+    - 同步经用户授权精修 `internal/serverui/` 管理器排版并输出最新电脑端交付包 `build/release/desktop-latest-20261222-02/`（已通过载荷与 NSIS 安装包校验）。
+    - `cloudycore-arm64-v8a.aar`（`6,565,091 B`，SHA-256 `f1881df35b669b7ed0c5df3aa2bc63a982b77934df427761c22d44f22c8cc94e`）
+    - `SHA256SUMS.txt` 已同步刷新。
+  - **待真机实测（如实标注）**：宿主机无已连接 Android 真机，真机安装冷启动、本地音频扫描与播放、通知栏/锁屏控制、耳机拔插暂停、下滑切歌与三舞台动画手感、扫码配对及与 Windows 端双向同步与撤权等 L2/L3 场景待真机实测。
+
+## 2026-12-22 第四阶段：Android 客户端完整开发与 3 轮专项 UI 精修（本地构建与单测通过，待真机实测）
+
+基于 `D:\AndroidEnv\` 全套 D 盘开发环境（JDK 17、Android SDK 35、Build-Tools 35.0.0、Platform-Tools、NDK `27.2.12479018`、Gradle 8.11.1），未执行 `git commit` / `git push`，未改动 `D:\Cloudy-Sources`，未修改任何 Windows 桌面端、Cloudy Server 代码与历史证据。构建与使用说明已同步更新至 [Android 客户端文档](mobile/android.md)，可复现构建脚本位于 `scripts/mobile/build-android.ps1`，归档产物位于 `build/mobile/android/deliverables/`。
+
+- **Go 共享核心与 Android AAR 桥接（`mobile/core/`、`mobile/android/cloudycore/`）**：
+  - 新建 `mobile/core/core.go` 与 `mobile/core/jni/main.go`（`c-shared` + JNI），直接复用 `internal/privatecloud`、`internal/lyrics`、`internal/sourcepack`、`internal/customsource`、`internal/playlistimport`、`internal/model`；显式拦截并排除 Windows 专属子进程 LX 脚本引擎。
+  - 通过 NDK 27.2 交叉编译 `arm64-v8a` `libcloudycore.so`（`8,022,280 B`），封装为 `:cloudycore` Android Library 模块产出 `cloudycore-arm64-v8a.aar`（`3,169,412 B`，SHA-256 `149d065f0a7cfc19aa4c4b54922bd8fd235300b31560796dc46c5e8ab24c57c3`）。
+- **Android 原生客户端完整功能（`mobile/android/app/`，Kotlin + Jetpack Compose + Material 3 + Media3）**：
+  - **离线独立曲库与播放**：`LocalAudioScanner`（Scoped Storage `MediaStore` + SAF 多选导入）、离线 SQLite `CloudyDatabase`（曲库/收藏/歌单/最近播放/待传操作队列/冲突记录/队列进度持久化）、`CloudyPlaybackService`（Media3 `ExoPlayer` + `MediaSessionService` + 音频焦点 + 耳机拔插自动暂停 + 通知栏/锁屏控制）、`PlaybackController`（60ms 平滑时钟、队列管理、无缝切歌、进度恢复、声明式流解析与 Go 逐字歌词解析）。
+  - **私人云可选接入与家庭账号体系**：`SecureCredentialStore`（Android Keystore `AES/GCM/NoPadding` 硬件加密凭据）、离线 CameraX + ZXing `QrScannerScreen` 扫码配对、6 位短期码、账号密码登录与一次性重置码、设备上限拦截与提额申请、新设备审批实时轮询与已授权设备确认、「我的账号 / 我的设备」管理、与 Windows 端双向歌单/收藏同步及冲突提示。
+  - **兼容声明式音源与歌单导入**：Ed25519 验签预览、启停/卸载、声明式搜索与播放解析；M3U8/CSV/JSON/TXT 离线歌单解析预览与导入。
+- **酷狗概念版参考视觉与 3 轮强制专项 UI/UX 精修**：
+  - **第一轮精修**：校准深邃暗黑/纯净浅色双主题 WCAG AA 对比度（`inkMuted`/`accent`/`vinylGold`）、引入等宽数字 `tnum` 消除进度时间抖动、补齐全面屏 Edge-to-Edge 动态状态栏/导航栏图标反色（随主题与播放页/扫码页自动切换）、歌库分段胶囊升级横向滚动适配 360dp 小屏。
+  - **第二轮精修**：播放页专辑氛围背景升级 `animateColorAsState` 液态切歌过渡、黑胶唱针修正为真实右上机械枢轴旋转、极简大封面呼吸缩放与柔和彩色投影、逐字歌词页增加上下边缘渐隐遮罩与平滑逐字插值高亮及手动滚动暂停自动跟随、封面/黑胶舞台增加单行歌词轻触入口、悬浮迷你播放条与毛玻璃底部导航增加高光描边与防遮挡留白。
+  - **第三轮精修**：新增脉冲加载骨架屏 `TrackRowSkeleton` 替代生硬菊花、全列表补齐稳定 `key` 保障滑动流畅度、为删除歌单/卸载音源/退出私人云补齐无害二次确认弹窗清零反人类误触、为空状态居中排版并在播放/收藏核心按钮增加触觉反馈。
+- **自动化验证与交付产物（严格区分已验证与待真机实测）**：
+  - **已通过**：`mobile/core`（4 项）与 `mobile/client`（3 项）Go 主机单测 + `go vet` 全绿；Android `:cloudycore:testDebugUnitTest`（3 项）与 `:app:testDebugUnitTest`（3 项）全绿；Gradle `:cloudycore:assembleRelease` 与 `:app:assembleDebug` 零错误零 Kotlin 警告通过；主仓 `gofmt -l main.go cmd internal scripts` 0 差异、`git diff --check` 0 错。
+  - **交付 APK**：`build/mobile/android/deliverables/CloudyMusic-android-arm64-debug.apk`（`78,409,945 B`，SHA-256 `e757594163f1c43bdb0a760a5fd1fd351a6bde87bff5085c73b6d318e37eee97`），含 `SHA256SUMS.txt`。
+  - **待真机实测（如实标注）**：当前宿主机无已连接 Android 真机（`adb devices` 为空），真机安装、断网冷启动、本地播放、锁屏/通知栏控制、耳机拔出暂停、扫码配对及与 Windows 双端双向同步与撤权等 L2/L3 实机场景待真机连接后执行验证。
+
 ## 2026-12-22 第零～三阶段全局深度审查、样式交互统一与性能优化收口（本地最终验收完成，受限项已标注）
 
 基线提交 `main @ b336f20`（P3-21～P3-34 家庭账号体系已合入主线），本轮通过 10 路并行全景审查与 10 路无冲突并发精修完成客户端、音频引擎、共享核心、私人云服务端、Windows 原生管理器、零脚本网页后台与脚本/文档的全面缺陷清零与大厂级打磨。本轮未执行 `git commit` / `git push` 或正式发布操作，未改动 `D:\Cloudy-Sources`，未修改任何 SQLite 业务表结构（客户端 v5 / 服务端 `user_version=2`），未删除任何历史候选包与验收证据。原始测试日志归档于 `build/tests/global-polish-20261221/`，独占 100 MB 内存实测归档于 `build/performance/global-polish-20261222/server.json`，最新 UI 快照已通过 `scripts/server/sync-ui-shots.ps1` 刷新至 `build/evidence/latest-ui/`，第 0～3 阶段最终隔离交付候选包位于 `build/release/phase0-3-final-20261222-01/`。

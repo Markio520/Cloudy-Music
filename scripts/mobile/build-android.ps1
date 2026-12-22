@@ -1,0 +1,106 @@
+﻿param(
+    [string]$AndroidEnvRoot = "D:\AndroidEnv",
+    [string]$GoExe = "D:\Cloudy\build\go\bin\go.exe",
+    [string]$GradleBin = "D:\AndroidEnv\gradle-dist\gradle-8.11.1\bin\gradle.bat",
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$mobileDir = Join-Path $repoRoot "mobile"
+$androidDir = Join-Path $mobileDir "android"
+$outRoot = Join-Path $repoRoot "build\mobile\android"
+$jniDirArm64 = Join-Path $outRoot "jniLibs\arm64-v8a"
+$jniDirX86 = Join-Path $outRoot "jniLibs\x86_64"
+$deliverDir = Join-Path $outRoot "deliverables"
+
+# Enforce D: drive caches and temp dirs (zero C: drive growth)
+$env:JAVA_HOME = Join-Path $AndroidEnvRoot "jdk"
+$env:ANDROID_HOME = Join-Path $AndroidEnvRoot "sdk"
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:ANDROID_NDK_ROOT = Join-Path $env:ANDROID_HOME "ndk\27.2.12479018"
+$env:GRADLE_USER_HOME = Join-Path $AndroidEnvRoot "gradle-home"
+$env:ANDROID_USER_HOME = Join-Path $AndroidEnvRoot "android-user"
+$env:TEMP = Join-Path $AndroidEnvRoot "tmp"
+$env:TMP = Join-Path $AndroidEnvRoot "tmp"
+$env:GOCACHE = Join-Path $repoRoot "build\temp\go-cache"
+
+New-Item -ItemType Directory -Force $jniDirArm64, $jniDirX86, $deliverDir, $env:TEMP, $env:GOCACHE | Out-Null
+
+if (-not (Test-Path $GoExe)) {
+    $cmd = Get-Command go -ErrorAction SilentlyContinue
+    if ($cmd) { $GoExe = $cmd.Source } else { throw "未找到 Go 编译器: $GoExe" }
+}
+if (-not (Test-Path $GradleBin)) {
+    throw "未找到 Gradle: $GradleBin"
+}
+$ndkClangArm64 = Join-Path $env:ANDROID_NDK_ROOT "toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android28-clang.cmd"
+$ndkClangX86 = Join-Path $env:ANDROID_NDK_ROOT "toolchains\llvm\prebuilt\windows-x86_64\bin\x86_64-linux-android28-clang.cmd"
+if (-not (Test-Path $ndkClangArm64)) {
+    throw "未找到 Android NDK arm64 clang: $ndkClangArm64"
+}
+if (-not (Test-Path $ndkClangX86)) {
+    throw "未找到 Android NDK x86_64 clang: $ndkClangX86"
+}
+
+Write-Host "=== [1/4] Go Shared Core Tests & Vet ===" -ForegroundColor Cyan
+Push-Location $mobileDir
+try {
+    if (-not $SkipTests) {
+        & $GoExe test -count=1 ./core ./client
+        if ($LASTEXITCODE -ne 0) { throw "Go 移动端核心测试失败" }
+    }
+    & $GoExe vet ./core ./client
+    if ($LASTEXITCODE -ne 0) { throw "Go vet 检查失败" }
+
+    Write-Host "=== [2/4] Cross-Compile libcloudycore.so (arm64-v8a + x86_64) ===" -ForegroundColor Cyan
+    $prevCgo, $prevOs, $prevArch, $prevCc = $env:CGO_ENABLED, $env:GOOS, $env:GOARCH, $env:CC
+    try {
+        $env:CGO_ENABLED = "1"
+        $env:GOOS = "android"
+
+        $env:GOARCH = "arm64"
+        $env:CC = $ndkClangArm64
+        & $GoExe build -trimpath -ldflags="-s -w" -buildmode=c-shared -o (Join-Path $jniDirArm64 "libcloudycore.so") ./core/jni
+        if ($LASTEXITCODE -ne 0) { throw "编译 arm64 libcloudycore.so 失败" }
+
+        $env:GOARCH = "amd64"
+        $env:CC = $ndkClangX86
+        & $GoExe build -trimpath -ldflags="-s -w" -buildmode=c-shared -o (Join-Path $jniDirX86 "libcloudycore.so") ./core/jni
+        if ($LASTEXITCODE -ne 0) { throw "编译 x86_64 libcloudycore.so 失败" }
+    } finally {
+        $env:CGO_ENABLED, $env:GOOS, $env:GOARCH, $env:CC = $prevCgo, $prevOs, $prevArch, $prevCc
+    }
+} finally {
+    Pop-Location
+}
+
+Write-Host "=== [3/4] Gradle AAR + Debug APK + Unit Tests ===" -ForegroundColor Cyan
+$gradleTasks = @(":cloudycore:assembleRelease", ":app:assembleDebug")
+if (-not $SkipTests) {
+    $gradleTasks = @(":cloudycore:testDebugUnitTest", ":app:testDebugUnitTest") + $gradleTasks
+}
+& $GradleBin -p $androidDir --no-daemon @gradleTasks
+if ($LASTEXITCODE -ne 0) { throw "Gradle 构建失败" }
+
+Write-Host "=== [4/4] Archive Deliverables & SHA256SUMS ===" -ForegroundColor Cyan
+$gradleOut = Join-Path $outRoot "gradle-out"
+$aarSrc = Join-Path $gradleOut "cloudycore\outputs\aar\cloudycore-release.aar"
+$apkSrc = Join-Path $gradleOut "app\outputs\apk\debug\app-debug.apk"
+if (-not (Test-Path $aarSrc)) { throw "未生成 AAR: $aarSrc" }
+if (-not (Test-Path $apkSrc)) { throw "未生成 APK: $apkSrc" }
+
+$aarDst = Join-Path $deliverDir "cloudycore-arm64-v8a.aar"
+$apkDst = Join-Path $deliverDir "Nuvra-android-debug.apk"
+Copy-Item -Force $aarSrc $aarDst
+Copy-Item -Force $apkSrc $apkDst
+
+$sumLines = @(
+    (Get-FileHash -Algorithm SHA256 $apkDst),
+    (Get-FileHash -Algorithm SHA256 $aarDst)
+) | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+Set-Content -Encoding UTF8 -Path (Join-Path $deliverDir "SHA256SUMS.txt") -Value $sumLines
+
+Write-Host "构建完成！交付目录: $deliverDir" -ForegroundColor Green
+Get-ChildItem $deliverDir | Format-Table Name, Length, LastWriteTime
