@@ -1,0 +1,1 @@
+-keep class com.markio520.cloudymusic.core.NativeBridge { *; }
