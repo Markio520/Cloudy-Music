@@ -155,7 +155,7 @@ fun AboutScreen(
             }
         }
         Text(
-            "Copyright © 2026 Cloudy Music\nAll Rights Reserved",
+            "© 2026 Cloudy Music",
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
