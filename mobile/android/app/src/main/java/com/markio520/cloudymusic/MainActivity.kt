@@ -1206,6 +1206,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onPickImage = { sceneImagePicker.launch(imageOnly) },
                     onDeleteUserImage = viewModel::deleteSceneImage,
                     onDismiss = viewModel::closeScenePicker,
+                    coverPalette = ambient,
                 )
             }
 

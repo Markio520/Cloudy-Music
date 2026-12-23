@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,10 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,12 +57,14 @@ import coil.compose.AsyncImage
 import com.markio520.cloudymusic.data.scene.BuiltinScenes
 import com.markio520.cloudymusic.data.scene.SceneKind
 import com.markio520.cloudymusic.data.scene.SceneSelection
-import com.markio520.cloudymusic.ui.components.BuiltinSceneArt
+import com.markio520.cloudymusic.ui.components.BuiltinSceneAssets
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CoverArt
+import com.markio520.cloudymusic.ui.theme.AmbientPalette
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
+import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import java.io.File
@@ -78,6 +85,7 @@ fun sceneLabel(selection: SceneSelection): String = when (selection.kind) {
  * 08d 换场景: one sheet shared by the player ⋯ menu, Settings → 外观 and the home long-press.
  * Category chips filter the grid; 跟随封面 / built-ins / 自己的图 (history + upload) are tiles;
  * 动态效果 toggles the Ken Burns motion. Long-press one of your own images to remove it.
+ * [coverPalette] tints the 跟随封面 tile when there is no cover image to blur.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -90,11 +98,13 @@ fun ScenePickerSheet(
     onPickImage: () -> Unit,
     onDeleteUserImage: (String) -> Unit,
     onDismiss: () -> Unit,
+    coverPalette: AmbientPalette? = null,
 ) {
     val c = CloudyTheme.colors
     var chip by rememberSaveable { mutableStateOf(CHIP_ALL) }
     var deleteTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    val sheetColor = if (c.isDark) Color(0xF22C2629) else Color(0xF2FAF7F8)
+    // Opaque: the scene behind must not show through the grid.
+    val sheetColor = if (c.isDark) Color(0xFF2C2629) else Color(0xFFFAF7F8)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -155,7 +165,7 @@ fun ScenePickerSheet(
                         selected = selection.kind == SceneKind.COVER,
                         onClick = { onSelect(SceneSelection(SceneKind.COVER, "", selection.dynamic)) },
                         modifier = m,
-                    ) { CoverFollowThumb(coverUri) }
+                    ) { CoverFollowThumb(coverUri, coverPalette) }
                 }
                 BuiltinScenes.all.filter { chip == CHIP_ALL || chip == it.id }.forEach { scene ->
                     add { m ->
@@ -203,7 +213,7 @@ fun ScenePickerSheet(
                 }
             }
             Text(
-                text = "内置场景为程序绘制的插画；自己的图只保存在本机，最多保留 6 张，长按可移除。",
+                text = "内置场景均为公共领域（CC0）照片。\n自己的图只保存在本机，最多保留 6 张，长按可移除。",
                 style = MaterialTheme.typography.labelMedium,
                 color = c.inkMuted,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
@@ -282,25 +292,45 @@ private fun SceneTile(
 
 @Composable
 private fun BuiltinThumb(id: String) {
+    val context = LocalContext.current
     val bitmap by produceState<ImageBitmap?>(null, id) {
-        value = withContext(Dispatchers.Default) { BuiltinSceneArt.render(id, 216, 288) }
+        value = withContext(Dispatchers.IO) { BuiltinSceneAssets.thumb(context, id) }
     }
-    bitmap?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    Box(Modifier.fillMaxSize().background(CloudyTheme.colors.segTrack)) {
+        bitmap?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    }
 }
 
+/**
+ * 跟随封面: the current cover, blurred, with the sharp cover small in the middle. Without a cover
+ * (or below API 31, where Modifier.blur is a no-op) the cover palette is drawn as soft glows instead.
+ */
 @Composable
-private fun CoverFollowThumb(coverUri: String?) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF2A2C38)), contentAlignment = Alignment.Center) {
-        if (!coverUri.isNullOrBlank()) {
-            // Modifier.blur is a no-op below API 31; the dim scrim keeps the tile readable there too.
+private fun CoverFollowThumb(coverUri: String?, palette: AmbientPalette?) {
+    val p = palette ?: CoverPaletteExtractor.fallbackFor(coverUri.orEmpty())
+    val hasCover = !coverUri.isNullOrBlank()
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(p.deepBase)
+            .drawBehind {
+                drawRect(Brush.radialGradient(listOf(p.primaryGlow, Color.Transparent), Offset(size.width * 0.25f, size.height * 0.2f), size.maxDimension * 0.8f))
+                drawRect(Brush.radialGradient(listOf(p.secondaryGlow, Color.Transparent), Offset(size.width * 0.85f, size.height * 0.85f), size.maxDimension * 0.75f))
+                drawRect(Brush.radialGradient(listOf(p.accentDark.copy(alpha = 0.35f), Color.Transparent), Offset(size.width * 0.7f, size.height * 0.35f), size.maxDimension * 0.5f))
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (hasCover) {
             AsyncImage(
                 model = coverUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(14.dp),
+                modifier = Modifier.fillMaxSize().blur(16.dp),
             )
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
+            CoverArt(coverUri = coverUri.orEmpty(), size = 44.dp, cornerRadius = CloudyCorners.Small, seed = "cover")
+        } else {
+            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
         }
-        CoverArt(coverUri = coverUri.orEmpty(), size = 44.dp, cornerRadius = CloudyCorners.Small, seed = "cover")
     }
 }

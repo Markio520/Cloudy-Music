@@ -11,6 +11,13 @@ Markio520 于 2026 年 12 月 16 日基于 [Cloudy 独立版](https://github.com
 - [gunim](https://github.com/marrasen/gunim) 的节拍检测和 FFT 代码遵循 [Apache 2.0](../internal/beat/LICENSE)，改动见 [beat 包说明](../internal/beat/doc.go)。
 - [mewkiz/flac](https://github.com/mewkiz/flac) 的帧解码器沿用 [Unlicense](../internal/flacframe/LICENSE)，修改见 [flacframe 说明](../internal/flacframe/README.md)。其中的 CRC 代码保留 Go Authors 的声明。
 - 原项目的可选语音识别功能使用 sherpa-onnx、Qwen3-ASR 与 Silero VAD。单独获取的运行库和模型适用各自的许可。
+- Android 客户端内置的六张场景照片（`mobile/android/app/src/main/assets/scenes/`）均取自 Wikimedia Commons，作者在文件页以 CC0 1.0（公有领域贡献）发布，2026-12-23 核对许可并下载；随包文件经过居中裁切、缩放与 WebP 压缩：
+  - 晴空 `sunny`：[Cumulus mediocris 74 Sunbury Street Geebung L1030338](https://commons.wikimedia.org/wiki/File:Cumulus_mediocris_74_Sunbury_Street_Geebung_L1030338.jpg)，John Robert McPherson，CC0 1.0。
+  - 海边 `seaside`：[Port Albert NZ jetty](https://commons.wikimedia.org/wiki/File:Port_Albert_NZ_jetty.jpg)，Gadfium，CC0 1.0。
+  - 落日 `sunset`：[Lake Harriet](https://commons.wikimedia.org/wiki/File:Lake_Harriet.jpg)，Wleumn，CC0 1.0。
+  - 夜空 `night`：[Stars and Milky Way over Åbyfjorden 4](https://commons.wikimedia.org/wiki/File:Stars_and_Milky_Way_over_%C3%85byfjorden_4.jpg)，W.carter，CC0 1.0。
+  - 雨天 `rain`：[Raindrops on a window in Brastad 1](https://commons.wikimedia.org/wiki/File:Raindrops_on_a_window_in_Brastad_1.jpg)，W.carter，CC0 1.0。
+  - 山野 `meadow`：[Eibsee lake, Alps, Germany 01](https://commons.wikimedia.org/wiki/File:Eibsee_lake,_Alps,_Germany_01.jpg)，Thisik，CC0 1.0。
 
 ## Windows 客户端依赖许可
 

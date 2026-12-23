@@ -162,4 +162,23 @@ class SceneStoreTest {
         assertEquals(800 to 600, scaledToLongEdge(800, 600, 2400))
         assertEquals(2400 to 1, scaledToLongEdge(10000, 2, 2400))
     }
+
+    @Test fun everyBuiltinSceneShipsAPhotoAndThumbnail() {
+        // Unit tests run from the app module directory.
+        val assets = File("src/main/assets")
+        assertEquals(6, BuiltinScenes.all.size)
+        for (scene in BuiltinScenes.all) {
+            for (path in listOf(BuiltinScenes.assetPath(scene.id), BuiltinScenes.thumbAssetPath(scene.id))) {
+                val f = File(assets, path)
+                assertTrue("missing $path", f.isFile)
+                // RIFF....WEBP header, and within the size budget (≤ 300 KB).
+                val head = f.inputStream().use { it.readNBytes(12) }
+                assertEquals("RIFF", String(head, 0, 4, Charsets.US_ASCII))
+                assertEquals("WEBP", String(head, 8, 4, Charsets.US_ASCII))
+                assertTrue("$path too large", f.length() <= 300 * 1024)
+            }
+        }
+        assertEquals("scenes/sunny.webp", BuiltinScenes.assetPath("sunny"))
+        assertEquals("scenes/sunny_thumb.webp", BuiltinScenes.thumbAssetPath("sunny"))
+    }
 }

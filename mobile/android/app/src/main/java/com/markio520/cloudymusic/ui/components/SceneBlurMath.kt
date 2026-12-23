@@ -73,44 +73,60 @@ data class SceneStop(val position: Float, val argb: Long) {
 }
 
 /**
- * Gradient recipes of the final design (gap-report §5.2, design 01/02/08), as plain data so the
- * stops can be unit-tested and shared by the Compose renderer.
+ * Gradient recipes of the final design (gap-report §5.2, design HB1/HB2, 01/02/08), as plain data so
+ * the stops can be unit-tested and shared by the Compose renderer.
+ *
+ * HOME keeps the top ~40% sharp, then frosts the rest with two blur strengths whose masks are
+ * smoothstep-eased over long spans (no visible seam where the blur starts). The wash stays light
+ * enough that the photo is still recognisable through the frosted part; dark mode dims the whole
+ * photo evenly (see [BlurMath.DARK_DIM]) and uses a lighter dark wash instead of a grey one.
  */
 object SceneGradients {
     private const val BLACK = 0x000000L
     private const val TINT_LIGHT = 0xF8F5F6L
     private const val TINT_DARK = 0x161416L
+    private const val EASE_STEPS = 8
 
-    private fun c(alpha: Float, rgb: Long) = ((alpha * 255f).roundToInt().toLong() shl 24) or rgb
+    private fun c(alpha: Float, rgb: Long) = ((alpha.coerceIn(0f, 1f) * 255f).roundToInt().toLong() shl 24) or rgb
 
-    /** Progressive blur mask (DstIn): blurred copy invisible above 30%, fully shown from 44%. */
-    val homeBlurMask = listOf(
-        SceneStop(0f, c(0f, BLACK)),
-        SceneStop(0.30f, c(0f, BLACK)),
-        SceneStop(0.44f, c(1f, BLACK)),
-        SceneStop(1f, c(1f, BLACK)),
-    )
+    /** Smoothstep 0..1 over [t]. */
+    fun smoothstep(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return x * x * (3f - 2f * x)
+    }
 
-    /** Soft shade band behind the 每日推荐 line so white text stays legible on bright scenes. */
-    val homeShadeBand = listOf(
-        SceneStop(0.20f, c(0f, BLACK)),
-        SceneStop(0.33f, c(0.26f, BLACK)),
-        SceneStop(0.40f, c(0.20f, BLACK)),
-        SceneStop(0.47f, c(0f, BLACK)),
-    )
+    /** Stops easing [rgb] from alpha [a0] at [from] to [a1] at [to] (smoothstep, [EASE_STEPS] segments). */
+    fun eased(from: Float, to: Float, a0: Float, a1: Float, rgb: Long = BLACK, steps: Int = EASE_STEPS): List<SceneStop> =
+        (0..steps).map { i ->
+            val t = i.toFloat() / steps
+            SceneStop(from + (to - from) * t, c(a0 + (a1 - a0) * smoothstep(t), rgb))
+        }
 
-    /** Top darkening for the status bar, then the light (#F8F5F6) / dark (#161416) content wash. */
+    /** Light blur layer ([BlurMath.HOME_BLUR_NEAR_DP]) mask (DstIn): starts at 30%, full from 50%. */
+    val homeBlurMaskNear: List<SceneStop> =
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.30f, 0.50f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+
+    /** Strong blur layer ([BlurMath.HOME_BLUR_DP]) mask, drawn above the light one: 40% → 66%. */
+    val homeBlurMaskFar: List<SceneStop> =
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.40f, 0.66f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+
+    /** Single-layer mask for the API 28–30 fallback (one pre-blurred copy): 32% → 62%. */
+    val homeBlurMask: List<SceneStop> =
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.32f, 0.62f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+
+    /** Soft shade behind the 每日推荐 line (≈32% of the height) so white text stays legible. */
+    val homeShadeBand: List<SceneStop> =
+        eased(0.18f, 0.31f, 0f, 0.16f) + eased(0.31f, 0.50f, 0.16f, 0f).drop(1)
+
+    /** Status-bar darkening at the top, clear middle, then the light (#F8F5F6) / dark (#161416) frosted wash. */
     fun homeTint(dark: Boolean): List<SceneStop> {
         val tint = if (dark) TINT_DARK else TINT_LIGHT
-        return listOf(
-            SceneStop(0f, c(0.28f, BLACK)),
-            SceneStop(0.18f, c(0f, BLACK)),
-            SceneStop(0.28f, c(0f, tint)),
-            SceneStop(0.34f, c(0f, tint)),
-            SceneStop(0.47f, c(0.62f, tint)),
-            SceneStop(0.70f, c(0.78f, tint)),
-            SceneStop(1f, c(0.86f, tint)),
-        )
+        val top = if (dark) 0.26f else 0.22f
+        val wash = if (dark) floatArrayOf(0.30f, 0.44f, 0.54f) else floatArrayOf(0.40f, 0.56f, 0.66f)
+        return eased(0f, 0.16f, top, 0f) +
+            eased(0.36f, 0.56f, 0f, wash[0], tint) +
+            eased(0.56f, 0.76f, wash[0], wash[1], tint).drop(1) +
+            SceneStop(1f, c(wash[2], tint))
     }
 
     /** 沉浸场景 player: darken the header, keep the middle clear, darken the controls area. */
@@ -138,8 +154,13 @@ object SceneGradients {
 
 /** Sizing helpers for the API 28–30 downscale + stack-blur fallback. */
 object BlurMath {
+    /** Strong frosted blur (design: 26px blur, saturate 1.3). */
     const val HOME_BLUR_DP = 26f
+    /** Lighter first blur step that feathers the sharp → frosted transition. */
+    const val HOME_BLUR_NEAR_DP = 9f
     const val SATURATION = 1.3f
+    /** Dark mode: every layer's RGB is scaled by this, so the photo dims evenly and keeps its hue. */
+    const val DARK_DIM = 0.62f
     const val FALLBACK_DOWNSCALE = 8
 
     /** Size of the small working bitmap (at least 1×1). */

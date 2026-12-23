@@ -46,11 +46,18 @@ data class SceneSelection(
 data class BuiltinScene(val id: String, val name: String)
 
 /**
- * Procedurally drawn illustrated scenes (no photos: the repository is public AGPL and the
- * design-draft photos have unknown licensing). Drawing lives in `ui/components/BuiltinSceneArt.kt`.
+ * Built-in photo scenes. Each id ships as `assets/scenes/<id>.webp` (1080×2400 portrait crop) plus a
+ * 360×480 `<id>_thumb.webp` for the picker. All photos are CC0 from Wikimedia Commons; sources and
+ * authors are listed in `docs/credits.md`.
  */
 object BuiltinScenes {
     const val DEFAULT_ID = "sunny"
+    const val ASSET_DIR = "scenes"
+
+    fun assetPath(id: String): String = "$ASSET_DIR/$id.webp"
+
+    fun thumbAssetPath(id: String): String = "$ASSET_DIR/${id}_thumb.webp"
+
     val all = listOf(
         BuiltinScene("sunny", "晴空"),
         BuiltinScene("seaside", "海边"),
