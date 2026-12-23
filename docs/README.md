@@ -59,6 +59,7 @@
 | 文档 | 内容说明 |
 |---|---|
 | [Android 构建与使用指南](mobile/android.md) | Kotlin、Compose、Media3 与 Go AAR，离线使用、私人云、打包和实测范围 |
+| [Android 更新日志](mobile/android-changelog.md) | 随 APK 附带，关于 → 更新日志 显示的版本说明 |
 | [第二轮功能清单](testing/android-round2-checklist.md) | 播放、队列、下载、曲库、歌单、音效与系统集成 |
 | [第三轮审计与验收矩阵](testing/android-round3-checklist.md) | 上轮 31 项、38 个问题、本轮 46 项结论及尚未验证项 |
 
@@ -99,4 +100,5 @@ go tool mygo build -platform windows/amd64 -o build/desktop/windows/dev
 ## 8. 开源署名与历史交接
 
 - [来源与第三方许可](credits.md)：保留原作及各贡献者版权说明与第三方依赖许可（与 `resources/licenses/credits.md` 一致）。
+- [隐私政策](legal/隐私政策.md) · [用户协议](legal/用户协议.md)：Android 首次启动同意与 关于 页显示的文本；与根目录 `LICENSE`、`credits.md`、Android 更新日志一起由构建任务 `bundleDocs` 复制进 APK，仓库内不另存副本。
 - [历史交接与证据索引](handoff/README.md) · [验收行为矩阵](handoff/TESTS.md)：保留历史审查轮次（`handoff/round1/`、`handoff/round2/`）原始证据，不得改写历史结论与校验摘要。

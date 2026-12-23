@@ -281,6 +281,8 @@ class DownloadManager(
     private val context: Context,
     private val repository: CloudyRepository,
     onLocalLibraryChanged: (() -> Unit)? = null,
+    /** Defers restoring / resuming downloads and the network callback until first-run consent is given. */
+    startGate: (start: () -> Unit) -> Unit = { it() },
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -354,6 +356,10 @@ class DownloadManager(
     val mobileDataPrompt: StateFlow<MobileDataPromptState> = _mobileDataPrompt.asStateFlow()
 
     init {
+        startGate { start() }
+    }
+
+    private fun start() {
         registerNetworkCallback()
         scope.launch {
             val loadedSettings = loadSettings()

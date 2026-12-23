@@ -126,6 +126,7 @@ import com.markio520.cloudymusic.ui.screens.QrScannerScreen
 import com.markio520.cloudymusic.ui.screens.SearchScreen
 import com.markio520.cloudymusic.ui.screens.SettingsScreen
 import com.markio520.cloudymusic.ui.screens.SourcesScreen
+import com.markio520.cloudymusic.data.docs.BundledDoc
 import com.markio520.cloudymusic.ui.theme.CloudyMusicTheme
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
@@ -161,6 +162,15 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(incoming: Intent?) {
         if (incoming == null) return
+        // Files / shortcuts opened before first-run consent are handled once the user agrees.
+        val consent = (application as CloudyApp).consent
+        if (!consent.isAccepted) {
+            lifecycleScope.launch {
+                consent.accepted.first { it }
+                handleIncomingIntent(incoming)
+            }
+            return
+        }
         if (incoming.getBooleanExtra(com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING, false)) {
             viewModel.openPlayer()
             return
@@ -290,6 +300,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
     }
 
+    fun openWebPage(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        }.onFailure { viewModel.showMessage("没有可打开链接的浏览器") }
+    }
+
     fun denied(permission: String, message: String) {
         val canAsk = (context as? ComponentActivity)?.shouldShowRequestPermissionRationale(permission) == true
         scope.launch {
@@ -309,7 +325,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     }
     var notificationRequested by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(playback.isPlaying) {
-        if (Build.VERSION.SDK_INT >= 33 && playback.isPlaying && !notificationRequested) {
+        if (Build.VERSION.SDK_INT >= 33 && playback.isPlaying && !notificationRequested && ui.consentAccepted) {
             val asked = withContext(Dispatchers.IO) {
                 context.getSharedPreferences("permissions", android.content.Context.MODE_PRIVATE)
                     .getBoolean("notifications", false)
@@ -880,6 +896,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             }
                         },
                         onOpenProAudio = { audioPanel = true },
+                        onOpenAbout = { viewModel.openOverlay(AppOverlay.ABOUT) },
                         ui = ui,
                         onBack = viewModel::closeOverlay,
                         onSelectTheme = viewModel::setThemePreference,
@@ -1033,6 +1050,28 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 AppOverlay.DUPLICATES -> SmartDuplicates(ui.localTracks, viewModel::closeOverlay) { tracks ->
                     viewModel.removeTracksFromLibrary(tracks.map { it.identityKey })
                 }
+                AppOverlay.ABOUT -> {
+                    val updateState by viewModel.updates.state.collectAsState()
+                    AboutScreen(
+                        versionName = BuildConfig.VERSION_NAME,
+                        updateState = updateState,
+                        onBack = viewModel::closeOverlay,
+                        onCheckUpdate = viewModel.updates::onCheckTapped,
+                        onOpenChangelog = { viewModel.openOverlay(AppOverlay.CHANGELOG) },
+                        onOpenPrivacy = { viewModel.openOverlay(AppOverlay.LEGAL_PRIVACY) },
+                        onOpenTerms = { viewModel.openOverlay(AppOverlay.LEGAL_TERMS) },
+                        onOpenLicenses = { viewModel.openOverlay(AppOverlay.LICENSES) },
+                        onOpenFeedback = { openWebPage(FEEDBACK_URL) },
+                        onOpenWebsite = { openWebPage(WEBSITE_URL) },
+                    )
+                }
+                AppOverlay.CHANGELOG -> {
+                    val updateState by viewModel.updates.state.collectAsState()
+                    ChangelogRoute(updateState, viewModel::closeOverlay)
+                }
+                AppOverlay.LICENSES -> LicensesRoute(viewModel::closeOverlay)
+                AppOverlay.LEGAL_PRIVACY -> LegalDocRoute(BundledDoc.PRIVACY, "隐私政策", viewModel::closeOverlay)
+                AppOverlay.LEGAL_TERMS -> LegalDocRoute(BundledDoc.TERMS, "用户协议", viewModel::closeOverlay)
                 AppOverlay.NONE -> Unit
             }
             }
@@ -1463,6 +1502,33 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     }
                 }
             }
+        }
+
+        // 关于 → 检查更新 → 发现新版本 (preview b2)
+        val updateDialog by viewModel.updates.dialogOpen.collectAsState()
+        val updateState by viewModel.updates.state.collectAsState()
+        val available = (updateState as? com.markio520.cloudymusic.ui.UpdateUiState.Available)?.result
+        if (updateDialog && available != null) {
+            UpdateAvailableDialog(
+                result = available,
+                onLater = viewModel.updates::dismissDialog,
+                onUpdate = { viewModel.updates.startUpdate()?.let(::openWebPage) },
+            )
+        }
+
+        // First-run 用户协议 / 隐私政策 consent (preview c1 / c2); hidden while one of the documents is open.
+        var consentStep by rememberSaveable { mutableStateOf(ConsentStep.WELCOME) }
+        val readingLegal = ui.activeOverlay == AppOverlay.LEGAL_TERMS || ui.activeOverlay == AppOverlay.LEGAL_PRIVACY
+        if (!ui.consentAccepted && !readingLegal) {
+            ConsentDialog(
+                step = consentStep,
+                onAgree = viewModel::acceptConsent,
+                onDisagree = { consentStep = ConsentStep.REQUIRED },
+                onExit = { (context as? ComponentActivity)?.finish() },
+                onReview = { consentStep = ConsentStep.WELCOME },
+                onOpenTerms = { viewModel.openOverlay(AppOverlay.LEGAL_TERMS) },
+                onOpenPrivacy = { viewModel.openOverlay(AppOverlay.LEGAL_PRIVACY) },
+            )
         }
 
         // Global Add-to-Playlist Picker Dialog

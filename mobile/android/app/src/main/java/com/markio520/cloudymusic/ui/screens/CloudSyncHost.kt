@@ -205,7 +205,8 @@ fun CloudSyncHost(viewModel: MainViewModel, ui: MainUiState): CloudActions = key
     val scope = rememberCoroutineScope()
     val actions = remember(viewModel) { CloudActions(viewModel, app.repository, scope, ui.cloudDevice) }
     val device = ui.cloudDevice
-    if (device != null) {
+    // No refresh / auto-sync before first-run consent.
+    if (device != null && ui.consentAccepted) {
         val session = app.repository.cloud
         LaunchedEffect(device) {
             actions.refresh()

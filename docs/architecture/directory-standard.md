@@ -68,6 +68,7 @@ docs/
 ├── architecture/         # 架构设计、目录规范、源码审计、抽离清单、跨平台矩阵
 ├── desktop/              # 桌面端 UI 规范、旧库迁移、签名软件更新
 ├── mobile/               # 移动端技术验证与评估文档
+├── legal/                # 隐私政策与用户协议（Android 构建时复制进 APK）
 ├── server/               # 私人云与独立 Cloudy Server 使用手册及随包说明
 ├── sources/              # 音源包 v1/v2、LX 隔离、桥接组件、私人曲库、示例与审计
 ├── testing/              # Windows 隔离验收指南、各阶段验收报告

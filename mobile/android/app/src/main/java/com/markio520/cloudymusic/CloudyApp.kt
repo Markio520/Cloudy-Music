@@ -7,6 +7,8 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.data.audio.ProAudioManager
+import com.markio520.cloudymusic.data.consent.ConsentGate
+import com.markio520.cloudymusic.data.consent.SharedPrefsConsentStorage
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.download.CacheDirectoryPolicy
 import com.markio520.cloudymusic.data.download.DownloadManager
@@ -61,10 +63,16 @@ class CloudyApp : Application(), ImageLoaderFactory {
     val cloudSyncCoordinator: CloudSyncCoordinator
         get() = CloudSyncCoordinator
 
+    /** First-run 用户协议 / 隐私政策 consent: gates scanning, network, permissions and the playback service. */
+    lateinit var consent: ConsentGate
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        consent = ConsentGate(SharedPrefsConsentStorage(this))
         repository = CloudyRepository(this)
         playback = PlaybackController(this, repository)
-        downloadManager = DownloadManager(this, repository)
+        playback.connectAllowed = { consent.isAccepted }
+        downloadManager = DownloadManager(this, repository, startGate = consent::whenAccepted)
     }
 }

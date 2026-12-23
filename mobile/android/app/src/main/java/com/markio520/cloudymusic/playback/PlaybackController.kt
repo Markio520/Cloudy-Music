@@ -273,8 +273,11 @@ class PlaybackController(
         }
     }
 
+    /** False until first-run consent: no MediaController, so the playback service is never started. */
+    var connectAllowed: () -> Boolean = { true }
+
     fun connect() {
-        if (connection != null) return
+        if (connection != null || !connectAllowed()) return
         val ready = CompletableDeferred<MediaController>()
         connection = ready
         connectJob = scope.launch {

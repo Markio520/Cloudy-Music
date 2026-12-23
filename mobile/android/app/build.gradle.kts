@@ -4,6 +4,46 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+/**
+ * Copies the documents the app shows in 关于 (licence, credits, 隐私政策, 用户协议, 更新日志) from the repo's
+ * single sources into generated assets, so they are never duplicated in git.
+ */
+abstract class BundleDocsTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Input
+    abstract val targets: ListProperty<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        sources.files.toList().zip(targets.get()).forEach { (src, target) ->
+            val dest = File(out, target)
+            dest.parentFile.mkdirs()
+            src.copyTo(dest, overwrite = true)
+        }
+    }
+}
+
+val repoRoot = rootDir.resolve("../..")
+val bundledDocs = linkedMapOf(
+    "LICENSE" to "licenses/LICENSE.txt",
+    "docs/credits.md" to "licenses/credits.md",
+    "docs/legal/隐私政策.md" to "legal/privacy.md",
+    "docs/legal/用户协议.md" to "legal/terms.md",
+    "docs/mobile/android-changelog.md" to "changelog.md",
+)
+val bundleDocs = tasks.register<BundleDocsTask>("bundleDocs") {
+    sources.from(bundledDocs.keys.map { repoRoot.resolve(it) })
+    targets.set(bundledDocs.values.toList())
+}
+
 android {
     namespace = "com.markio520.cloudymusic"
     compileSdk = 35
@@ -14,6 +54,14 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+
+        // Ed25519 public key (base64, 32 raw bytes) for update-android.json.sig. Empty until the release key
+        // exists: manifests are then treated as unverified and never installed in-app (decisions 22–23).
+        buildConfigField(
+            "String",
+            "UPDATE_PUBLIC_KEY",
+            "\"${providers.gradleProperty("cloudy.updatePublicKey").getOrElse("")}\"",
+        )
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -48,6 +96,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(bundleDocs, BundleDocsTask::outputDir)
     }
 }
 

@@ -32,7 +32,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import com.markio520.cloudymusic.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +71,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 /**
  * 设置 (mock 25/26): large title under a plain back chevron, search field, then grouped cards
  * 账号 / 外观 / 播放 / 存储 as drawn — nothing else. Former extra groups were moved to their design homes
- * (悬浮歌词 → 08c 歌词, 同步范围 → 私人云, 推荐偏好 → 每日推荐 ⋯, 关于 → 设置末尾「关于」一行) or deleted.
+ * (悬浮歌词 → 08c 歌词, 同步范围 → 私人云, 推荐偏好 → 每日推荐 ⋯, 关于 → 设置末尾「关于」一行 → 关于页) or deleted.
  */
 @Composable
 fun SettingsScreen(
@@ -86,6 +85,7 @@ fun SettingsScreen(
     onSetTapSongInserts: (Boolean) -> Unit,
     onOpenPrivateCloud: () -> Unit,
     onOpenProAudio: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
     cacheBytes: Long? = null,
     onClearCache: () -> Unit = {},
 ) {
@@ -93,7 +93,6 @@ fun SettingsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showStageMenu by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
-    var showAboutDialog by remember { mutableStateOf(false) }
 
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
@@ -273,27 +272,16 @@ fun SettingsScreen(
                 }
             }
 
-            // 关于：设置末尾单独一行
+            // 关于：设置末尾单独一张卡（无分组标题，mock a1 margin-top 24）
             if (showAbout) {
                 item(key = "about") {
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(24.dp))
                     GroupCard {
-                        GroupRow(title = "关于", onClick = { showAboutDialog = true })
+                        GroupRow(title = "关于", onClick = onOpenAbout)
                     }
                 }
             }
         }
-    }
-
-    if (showAboutDialog) {
-        CloudyDialog(
-            title = "Cloudy",
-            subtitle = "v${BuildConfig.VERSION_NAME} · GNU AGPL v3",
-            onDismissRequest = { showAboutDialog = false },
-            confirmLabel = "好",
-            onConfirm = { showAboutDialog = false },
-            dismissLabel = null,
-        ) {}
     }
 
     if (confirmClearCache) {

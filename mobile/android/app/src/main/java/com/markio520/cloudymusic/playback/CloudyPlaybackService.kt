@@ -364,6 +364,8 @@ class CloudyPlaybackService : MediaLibraryService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        // Media resumption / Android Auto may bind before first-run consent: refuse until it is given.
+        if ((application as? CloudyApp)?.consent?.isAccepted == false) return null
         return mediaLibrarySession
     }
 

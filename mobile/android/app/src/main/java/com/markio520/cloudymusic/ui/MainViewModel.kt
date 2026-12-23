@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
@@ -76,6 +77,11 @@ enum class AppOverlay {
     DUPLICATES,
     LIBRARY_FOLDERS,
     LIBRARY_SOURCES,
+    ABOUT,
+    CHANGELOG,
+    LICENSES,
+    LEGAL_PRIVACY,
+    LEGAL_TERMS,
 }
 
 data class VirtualCollection(
@@ -129,6 +135,8 @@ data class MainUiState(
     val searchError: String? = null,
     // Private Cloud
     val cloudDevice: CloudDevice? = null,
+    /** First-run 用户协议 / 隐私政策 consent given (see [com.markio520.cloudymusic.data.consent.ConsentGate]). */
+    val consentAccepted: Boolean = true,
     val accountProfile: AccountProfile? = null,
     val myDevices: List<AuthorizedDevice> = emptyList(),
     val isSyncing: Boolean = false,
@@ -228,13 +236,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val downloadTasks = downloadManager.tasks
     val downloadedKeys = downloadManager.downloadedTrackKeys
 
-    private val _ui = MutableStateFlow(MainUiState())
+    private val _ui = MutableStateFlow(MainUiState(consentAccepted = app.consent.isAccepted))
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
 
     val sceneStore = com.markio520.cloudymusic.data.scene.SceneStore(repo.db.asKeyValueStore(), app.filesDir)
 
     val music = MusicInsights(app, this, viewModelScope)
     val discovery = DiscoveryLibrary(app, this, viewModelScope)
+    val updates = AppUpdates(app, viewModelScope)
 
     private var approvalPollJob: Job? = null
     private var syncJob: Job? = null
@@ -270,7 +279,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateAllWidgets(app, st, fav)
                 }
         }
-        playback.connect()
         viewModelScope.launch {
             combine(sceneStore.selection, sceneStore.userImages) { sel, imgs -> sel to imgs }.collect { (sel, imgs) ->
                 _ui.update { it.copy(scene = sel, sceneUserImages = imgs) }
@@ -283,7 +291,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(avatarStamp = stamp) }
             }
         }
-        viewModelScope.launch {
+        val settingsLoaded = viewModelScope.launch {
             withContext(preferences) {
                 val savedDevice = repo.loadSavedCloudDevice()
                 if (savedDevice == null) repo.takeCredentialError()?.let(::showMessage)
@@ -315,12 +323,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+        // Library (incl. the MediaStore query), source packs, private cloud and the playback service only
+        // start once the user has accepted 用户协议 / 隐私政策.
+        viewModelScope.launch {
+            app.consent.accepted.first { it }
+            playback.connect()
+            settingsLoaded.join()
             refreshLibrary()
             refreshSourcePacks()
             if (_ui.value.cloudDevice != null) {
                 refreshCloudProfile()
             }
         }
+    }
+
+    /** 「同意并继续」. */
+    fun acceptConsent() {
+        app.consent.accept()
+        _ui.update { it.copy(consentAccepted = true) }
     }
 
     // --- Navigation ---
