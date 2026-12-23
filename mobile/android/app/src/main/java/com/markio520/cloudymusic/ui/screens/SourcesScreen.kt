@@ -50,7 +50,28 @@ import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.model.AudioQualityPreference
+import com.markio520.cloudymusic.model.SearchScope
+import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupHeader
+import com.markio520.cloudymusic.ui.components.GroupNote
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.IconTile
+import com.markio520.cloudymusic.ui.components.PageTitle
+import com.markio520.cloudymusic.ui.components.PageTopBar
+import androidx.compose.ui.graphics.Color
 
+/** Tile colours cycled over installed packs (mock 23). */
+private val SourceTileColors = listOf(Color(0xFF3D7BD9), Color(0xFF2E9191), Color(0xFF7C5CD6), Color(0xFFD6608E), Color(0xFFE0A526))
+
+/**
+ * 音源管理 (mock 23): installed packs with switches (tap a row for 卸载…), import / subscribe rows,
+ * 按来源浏览 (moved here from the library), and 搜索与播放 options.
+ */
 @Composable
 fun SourcesScreen(
     ui: MainUiState,
@@ -62,11 +83,14 @@ fun SourcesScreen(
     onToggleSourcePack: (String, Boolean) -> Unit,
     onDeleteSourcePack: (String) -> Unit,
     onBrowseSources: (() -> Unit)? = null,
+    onSelectSearchScope: ((SearchScope) -> Unit)? = null,
+    onSelectAudioQuality: ((AudioQualityPreference) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var showUrlDialog by remember { mutableStateOf(false) }
     var urlInput by remember { mutableStateOf("https://") }
     var deletePackTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var scopeMenu by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -80,99 +104,126 @@ fun SourcesScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 36.dp),
         ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "音源管理",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = c.inkPrimary,
-                    )
+            item(key = "head") {
+                Column {
+                    PageTopBar(onBack = onBack)
+                    PageTitle("音源管理", subtitle = "只用于搜索与播放在线歌曲，本地播放不受影响")
                 }
             }
 
-            if (onBrowseSources != null) {
-                item {
-                    LibraryBrowseEntry("按来源浏览", "按本机扫描、手动导入等来源查看歌曲", onBrowseSources)
-                }
-            }
-
-            item {
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Extension, contentDescription = null, tint = c.emerald, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("已安装音源包 (${ui.sourcePacks.size})", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "请选择来自可信发布者的音源包。安装前会验证签名，手机端不支持脚本音源。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CloudyPrimaryButton(
-                            label = "导入本地包",
-                            icon = Icons.Rounded.FileOpen,
-                            enabled = !ui.isSourceBusy,
-                            onClick = onImportSourceFile,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CloudySecondaryButton(
-                            label = "订阅链接",
-                            icon = Icons.Rounded.Link,
-                            enabled = !ui.isSourceBusy,
-                            onClick = { showUrlDialog = true },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    if (ui.sourcePacks.isNotEmpty()) {
-                        Spacer(Modifier.height(14.dp))
-                        ui.sourcePacks.forEach { pack ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 5.dp)
-                                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                                    .background(c.surfaceElevated)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(pack.name, style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "v${pack.version} · ${pack.origin}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.inkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+            item(key = "installed") {
+                GroupHeader("已安装 · ${ui.sourcePacks.size}")
+                GroupCard {
+                    ui.sourcePacks.forEachIndexed { idx, pack ->
+                        var menu by remember(pack.id) { mutableStateOf(false) }
+                        Box {
+                            GroupRow(
+                                title = pack.name,
+                                subtitle = "v${pack.version} · ${pack.origin}",
+                                leading = {
+                                    IconTile(
+                                        icon = CloudyIcons.Globe,
+                                        background = if (pack.enabled) SourceTileColors[idx % SourceTileColors.size] else Color(0xFF8E8E93),
                                     )
-                                }
-                                CloudySwitch(
-                                    checked = pack.enabled,
-                                    onCheckedChange = { onToggleSourcePack(pack.id, it) },
+                                },
+                                chevron = false,
+                                divider = idx > 0,
+                                onClick = { menu = true },
+                                trailing = {
+                                    CloudySwitch(checked = pack.enabled, onCheckedChange = { onToggleSourcePack(pack.id, it) })
+                                },
+                            )
+                            CloudyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                CloudyMenuItem(
+                                    label = if (pack.enabled) "停用" else "启用",
+                                    icon = CloudyIcons.Globe,
+                                    onClick = { menu = false; onToggleSourcePack(pack.id, !pack.enabled) },
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                IconButton(onClick = { deletePackTarget = pack.id to pack.name }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "卸载", tint = c.danger, modifier = Modifier.size(20.dp))
-                                }
+                                CloudyMenuItem(
+                                    label = "卸载…",
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    isDanger = true,
+                                    onClick = { menu = false; deletePackTarget = pack.id to pack.name },
+                                )
                             }
                         }
                     }
+                    GroupRow(
+                        title = "导入音源包…",
+                        titleColor = if (ui.isSourceBusy) c.inkMuted else c.accent,
+                        titleWeight = FontWeight.SemiBold,
+                        leading = { Icon(CloudyIcons.Add, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                        chevron = false,
+                        enabled = !ui.isSourceBusy,
+                        onClick = onImportSourceFile,
+                        divider = ui.sourcePacks.isNotEmpty(),
+                    )
+                    GroupRow(
+                        title = "添加订阅链接…",
+                        titleColor = if (ui.isSourceBusy) c.inkMuted else c.accent,
+                        titleWeight = FontWeight.SemiBold,
+                        leading = { Icon(CloudyIcons.Link, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                        chevron = false,
+                        enabled = !ui.isSourceBusy,
+                        onClick = { showUrlDialog = true },
+                        divider = true,
+                    )
+                }
+            }
+
+            if (onBrowseSources != null || onSelectSearchScope != null || onSelectAudioQuality != null) {
+                item(key = "search") {
+                    GroupHeader("搜索与播放")
+                    GroupCard {
+                        var first = true
+                        if (onSelectSearchScope != null) {
+                            Box {
+                                GroupRow(
+                                    title = "搜索范围",
+                                    value = ui.searchScope.label,
+                                    chevron = false,
+                                    onClick = { scopeMenu = true },
+                                    trailing = {
+                                        Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+                                    },
+                                )
+                                CloudyDropdownMenu(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }) {
+                                    SearchScope.entries.forEach { scope ->
+                                        CloudyMenuItem(
+                                            label = scope.label,
+                                            icon = CloudyIcons.Search,
+                                            selected = ui.searchScope == scope,
+                                            onClick = { scopeMenu = false; onSelectSearchScope(scope) },
+                                        )
+                                    }
+                                }
+                            }
+                            first = false
+                        }
+                        if (onSelectAudioQuality != null) {
+                            GroupRow(
+                                title = "在线音质",
+                                divider = !first,
+                                trailing = {
+                                    DesktopSegmentedControl(
+                                        items = listOf(
+                                            AudioQualityPreference.LOSSLESS_FIRST to "无损优先",
+                                            AudioQualityPreference.HIGH_QUALITY to "高品质",
+                                        ),
+                                        selected = ui.audioQuality,
+                                        onSelect = onSelectAudioQuality,
+                                    )
+                                },
+                            )
+                            first = false
+                        }
+                        if (onBrowseSources != null) {
+                            GroupRow(title = "按来源浏览歌曲", value = "本机 · 导入", onClick = onBrowseSources, divider = !first)
+                        }
+                    }
+                    GroupNote("只支持通过签名校验的声明式音源，手机端不运行脚本音源。实际音质取决于音源。")
                 }
             }
         }
@@ -199,7 +250,8 @@ fun SourcesScreen(
 
     deletePackTarget?.let { (packId, packName) ->
         CloudyDialog(
-            title = "确认卸载音源包",
+            title = "卸载「$packName」？",
+            subtitle = "卸载后无法再用它搜索和播放在线歌曲；本地音乐、已下载歌曲与已同步歌单不受影响，之后可以重新导入。",
             onDismissRequest = { deletePackTarget = null },
             confirmLabel = "卸载",
             isDanger = true,
@@ -207,13 +259,7 @@ fun SourcesScreen(
                 onDeleteSourcePack(packId)
                 deletePackTarget = null
             },
-        ) {
-            Text(
-                text = "确定卸载音源「$packName」吗？本地音乐与已同步歌单记录不受影响。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-        }
+        ) {}
     }
 
     ui.sourcePreview?.let { preview ->

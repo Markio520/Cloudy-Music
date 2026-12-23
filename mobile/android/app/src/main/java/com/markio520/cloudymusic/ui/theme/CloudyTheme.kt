@@ -201,6 +201,8 @@ object CloudyType {
     val Body = 15.sp
     /** 「播放全部」, album card titles, detail sub-lines (mock t14). */
     val Action = 14.sp
+    /** Row values, captions and capsule-button labels (mock `.t14`, `.srow .val`). */
+    val Value = 14.sp
     val Control = 13.sp
     val Secondary = 12.5.sp
     val Small = 11.5.sp

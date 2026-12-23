@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
@@ -68,6 +70,7 @@ import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.system.SystemShareAndShortcuts
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /**
  * Unified song action bottom sheet (U03 + Q01 + D01 + L04 + L05).
@@ -106,164 +109,82 @@ fun TrackActionBottomSheet(
     val canOpenArtist = onOpenArtist != null && track.artist.isNotBlank()
     val canOpenAlbum = onOpenAlbum != null && track.album.isNotBlank()
     val canShareAudio = onShareAudioFile != null && SystemShareAndShortcuts.canShareAudioFile(track)
-    val hasShareOrPrefGroup = onShareInfo != null || canShareAudio || onDislikeTrack != null
     val hasRemoveGroup = (inQueue && onRemoveFromQueue != null) ||
         (showRemoveFromPlaylist && onRemoveFromPlaylist != null) ||
         (showRemoveFromLibrary && onRemoveFromLibrary != null) ||
         (track.isLocal && onDeleteLocalFile != null)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surfaceElevated.copy(alpha = 1f),
-        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
-    ) {
+    // Mock 27: header with the red heart, then groups play / collect & share / look up / remove (red, last).
+    // Items that open a further step end with「…」.
+    CloudyGlassSheet(onDismiss = onDismiss) {
+        SheetTrackHeader(
+            track = track,
+            isFavorite = isFavorite,
+            onToggleFavorite = { onToggleFavorite(); onDismiss() },
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
         ) {
-            Text(
-                text = track.title,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = listOfNotNull(
-                    track.artist.takeIf { it.isNotBlank() },
-                    track.album.takeIf { it.isNotBlank() },
-                ).joinToString(" · "),
-                fontSize = 12.5.sp,
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(6.dp))
-            HorizontalDivider(color = c.hairline)
+            SheetGroupDivider(first = true)
+            SheetActionRow(CloudyIcons.Play, "立即播放", onClick = { onPlayNow(); onDismiss() })
+            SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onPlayNext(); onDismiss() })
+            SheetActionRow(CloudyIcons.QueueEnd, "加入播放队列末尾", onClick = { onAppendToQueue(); onDismiss() })
 
-            // Group 1: Playback & Collection
-            SheetActionItem(Icons.Rounded.PlayArrow, "立即播放") { onPlayNow(); onDismiss() }
-            SheetActionItem(Icons.AutoMirrored.Rounded.PlaylistPlay, "下一首播放") { onPlayNext(); onDismiss() }
-            SheetActionItem(Icons.AutoMirrored.Rounded.QueueMusic, "加入播放队尾") { onAppendToQueue(); onDismiss() }
-            SheetActionItem(
-                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                if (isFavorite) "取消喜欢" else "喜欢此歌曲",
-                tint = if (isFavorite) c.accent else c.inkPrimary,
-            ) { onToggleFavorite(); onDismiss() }
-            SheetActionItem(Icons.AutoMirrored.Rounded.PlaylistAdd, "添加到歌单") { onDismiss(); onAddToPlaylist() }
+            SheetGroupDivider()
+            SheetActionRow(CloudyIcons.PlaylistAdd, "添加到歌单…", onClick = { onDismiss(); onAddToPlaylist() })
             if (!track.isLocal) {
-                SheetActionItem(
-                    if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                    if (isDownloaded) "已下载" else "下载歌曲",
-                ) { onDownload(); onDismiss() }
+                SheetActionRow(
+                    if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
+                    if (isDownloaded) "已下载" else "下载",
+                    onClick = { onDownload(); onDismiss() },
+                )
+            }
+            if (onShareInfo != null) {
+                SheetActionRow(CloudyIcons.Share, "分享…", onClick = { onDismiss(); onShareInfo(track) })
+            }
+            if (canShareAudio) {
+                SheetActionRow(Icons.Rounded.AudioFile, "分享音频文件…", onClick = { onDismiss(); onShareAudioFile?.invoke(track) })
             }
 
-            // Group 2: Discovery, Info & Metadata
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = c.hairline)
-            if (canOpenArtist) {
-                SheetActionItem(Icons.Rounded.Person, "查看歌手 · ${track.artist}") {
-                    onDismiss()
-                    onOpenArtist?.invoke(track.artist)
-                }
-            }
+            SheetGroupDivider()
             if (canOpenAlbum) {
-                SheetActionItem(Icons.Rounded.Album, "查看专辑 · ${track.album}") {
-                    onDismiss()
-                    onOpenAlbum?.invoke(track.album, track.artist)
-                }
+                SheetActionRow(CloudyIcons.Disc, "查看专辑", onClick = { onDismiss(); onOpenAlbum?.invoke(track.album, track.artist) })
+            }
+            if (canOpenArtist) {
+                SheetActionRow(CloudyIcons.Mine, "查看歌手", onClick = { onDismiss(); onOpenArtist?.invoke(track.artist) })
             }
             if (onOpenSimilar != null) {
-                SheetActionItem(Icons.Rounded.AutoAwesome, "相似歌曲") {
-                    onDismiss()
-                    onOpenSimilar(track)
-                }
+                SheetActionRow(Icons.Rounded.AutoAwesome, "相似歌曲", onClick = { onDismiss(); onOpenSimilar(track) })
             }
-            SheetActionItem(Icons.Rounded.Info, "歌曲详细信息") { onDismiss(); onShowDetails() }
-            SheetActionItem(Icons.Rounded.AudioFile, "绑定本地歌词") { onDismiss(); onBindLyrics() }
+            SheetActionRow(CloudyIcons.Info, "歌曲信息", onClick = { onDismiss(); onShowDetails() })
+            SheetActionRow(Icons.Rounded.Lyrics, "绑定本地歌词…", onClick = { onDismiss(); onBindLyrics() })
             if (onEditTags != null) {
-                SheetActionItem(Icons.Rounded.Edit, "编辑歌曲信息") {
-                    onDismiss()
-                    onEditTags(track)
-                }
+                SheetActionRow(Icons.Rounded.Edit, "编辑歌曲信息…", onClick = { onDismiss(); onEditTags(track) })
+            }
+            if (onDislikeTrack != null) {
+                SheetActionRow(Icons.Rounded.ThumbDownOffAlt, "不喜欢这首歌", onClick = { onDismiss(); onDislikeTrack(track) })
             }
 
-            // Group 3: Sharing & Recommendation Feedback
-            if (hasShareOrPrefGroup) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = c.hairline)
-                if (onShareInfo != null) {
-                    SheetActionItem(Icons.Rounded.Share, "分享歌曲信息") {
-                        onDismiss()
-                        onShareInfo(track)
-                    }
-                }
-                if (canShareAudio) {
-                    SheetActionItem(Icons.Rounded.AudioFile, "分享音频文件") {
-                        onDismiss()
-                        onShareAudioFile?.invoke(track)
-                    }
-                }
-                if (onDislikeTrack != null) {
-                    SheetActionItem(Icons.Rounded.ThumbDownOffAlt, "不喜欢这首歌", tint = c.inkSecondary) {
-                        onDismiss()
-                        onDislikeTrack(track)
-                    }
-                }
-            }
-
-            // Group 4: Remove & Delete
             if (hasRemoveGroup) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = c.hairline)
+                SheetGroupDivider()
                 if (inQueue && onRemoveFromQueue != null) {
-                    SheetActionItem(Icons.Rounded.RemoveCircleOutline, "从播放队列移除") { onRemoveFromQueue(); onDismiss() }
+                    SheetActionRow(Icons.Rounded.RemoveCircleOutline, "从播放队列移除", onClick = { onRemoveFromQueue(); onDismiss() })
                 }
                 if (showRemoveFromPlaylist && onRemoveFromPlaylist != null) {
-                    SheetActionItem(Icons.Rounded.DeleteOutline, "从歌单移除", tint = c.danger) { onRemoveFromPlaylist(); onDismiss() }
+                    SheetActionRow(CloudyIcons.Trash, "从歌单移除", danger = true, onClick = { onRemoveFromPlaylist(); onDismiss() })
                 }
                 if (showRemoveFromLibrary && onRemoveFromLibrary != null) {
-                    SheetActionItem(Icons.Rounded.DeleteOutline, "从音乐库移除（保留文件）") { onRemoveFromLibrary(); onDismiss() }
+                    SheetActionRow(CloudyIcons.Trash, "从曲库移除（保留文件）", danger = true, onClick = { onRemoveFromLibrary(); onDismiss() })
                 }
                 if (track.isLocal && onDeleteLocalFile != null) {
-                    SheetActionItem(Icons.Rounded.DeleteForever, "删除本地文件", tint = c.danger) { onDismiss(); onDeleteLocalFile() }
+                    SheetActionRow(Icons.Rounded.DeleteForever, "删除本地文件…", danger = true, onClick = { onDismiss(); onDeleteLocalFile() })
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
         }
-    }
-}
-
-@Composable
-private fun SheetActionItem(
-    icon: ImageVector,
-    label: String,
-    tint: Color? = null,
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    val color = tint ?: c.inkPrimary
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CloudyCorners.Small))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            fontSize = 14.5.sp,
-            color = color,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -305,12 +226,12 @@ fun BatchActionBar(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "已选 $selectedCount / $totalVisibleCount 首",
-                    fontSize = 13.5.sp,
+                    fontSize = CloudyType.Value,
                     fontWeight = FontWeight.Bold,
                     color = c.inkPrimary,
                 )
                 TextButton(onClick = onToggleSelectAll, enabled = totalVisibleCount > 0) {
-                    Text(if (allSelected) "取消全选" else "全选当前结果", color = c.accent, fontSize = 12.5.sp)
+                    Text(if (allSelected) "取消全选" else "全选当前结果", color = c.accent, fontSize = CloudyType.Secondary)
                 }
             }
             IconButton(onClick = onExit, modifier = Modifier.size(32.dp)) {
@@ -355,7 +276,7 @@ private fun BatchPill(label: String, enabled: Boolean, onClick: () -> Unit, dang
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
-        Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = fg)
+        Text(label, fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = fg)
     }
 }
 
@@ -398,9 +319,9 @@ fun PlaylistExportBottomSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("导出歌单「$playlistName」", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
+            Text("导出歌单「$playlistName」", fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary)
 
-            Text("导出范围", fontSize = 13.sp, color = c.inkSecondary)
+            Text("导出范围", fontSize = CloudyType.Control, color = c.inkSecondary)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -417,7 +338,7 @@ fun PlaylistExportBottomSheet(
             }
 
             HorizontalDivider(color = c.hairline)
-            Text("导出为文件（使用系统文件选择器保存）", fontSize = 13.sp, color = c.inkSecondary)
+            Text("导出为文件（使用系统文件选择器保存）", fontSize = CloudyType.Control, color = c.inkSecondary)
 
             ExportFormat.entries.forEach { fmt ->
                 SheetActionItem(Icons.Rounded.Download, "导出为 ${fmt.label} 文件 (.${fmt.extension})") {
@@ -447,6 +368,36 @@ private fun ScopeOptionChip(label: String, selected: Boolean, onClick: () -> Uni
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
-        Text(label, fontSize = 12.5.sp, color = if (selected) c.accentOnSolid else c.inkPrimary)
+        Text(label, fontSize = CloudyType.Secondary, color = if (selected) c.accentOnSolid else c.inkPrimary)
+    }
+}
+
+@Composable
+private fun SheetActionItem(
+    icon: ImageVector,
+    label: String,
+    tint: Color? = null,
+    onClick: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val color = tint ?: c.inkPrimary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(CloudyCorners.Small))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint ?: c.inkSecondary, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = label,
+            fontSize = CloudyType.Body,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

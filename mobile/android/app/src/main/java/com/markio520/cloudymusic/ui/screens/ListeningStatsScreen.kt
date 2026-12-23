@@ -86,6 +86,9 @@ import com.markio520.cloudymusic.data.stats.StatsPeriod
 import com.markio520.cloudymusic.data.stats.TrackRankEntry
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CircularIconButton
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.PlainIconButton
+import androidx.compose.foundation.layout.offset
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.EmptyStateView
@@ -172,6 +175,14 @@ internal fun ListeningStatsScreen(
             ListeningLedgerStore.buildPeriodReport(events, period, rankBy)
         }
     }
+    // Same-length window right before the selected one, for「比上周多 …」.
+    val previousReport by produceState<PeriodReport?>(null, events, report.rangeStartMs, report.rangeEndMs) {
+        val start = report.rangeStartMs
+        val end = report.rangeEndMs
+        value = if (end <= start) null else withContext(Dispatchers.Default) {
+            ListeningLedgerStore.buildPeriodReport(events, StatsPeriod.Custom(start - (end - start + 1), start - 1))
+        }
+    }
     val favorites = remember(favoriteTimes, trackIndex, report.rangeStartMs, report.rangeEndMs) {
         favoriteTimes.filterValues { it in report.rangeStartMs..report.rangeEndMs }
             .entries.sortedByDescending { it.value }.mapNotNull { trackIndex[it.key] }
@@ -190,68 +201,70 @@ internal fun ListeningStatsScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Top bar
+            // Top bar (plain back + ⋯ privacy) and large title (mock 20).
             item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "听歌统计",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = c.inkPrimary,
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(52.dp).offset(x = (-12).dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PlainIconButton(icon = CloudyIcons.Back, contentDescription = "返回", onClick = onBack)
+                        Spacer(Modifier.weight(1f))
+                        PlainIconButton(
+                            icon = CloudyIcons.More,
+                            contentDescription = "隐私与记录管理",
+                            onClick = { showPrivacyDialog = true },
+                            tint = if (isRecordingEnabled) c.inkPrimary else c.warn,
+                            modifier = Modifier.offset(x = 24.dp),
                         )
-                        if (!isRecordingEnabled) {
-                            Text(
-                                text = if (readFailed) "账本读取失败，已保留原文件并暂停写入" else "已暂停记录新播放",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.warn,
-                            )
-                        }
                     }
-                    CircularIconButton(
-                        icon = Icons.Rounded.Shield,
-                        contentDescription = "隐私与记录管理",
-                        onClick = { showPrivacyDialog = true },
-                        tint = if (isRecordingEnabled) c.inkPrimary else c.warn,
-                    )
+                    Text("听歌统计", style = MaterialTheme.typography.displaySmall, color = c.inkPrimary)
+                    if (!isRecordingEnabled) {
+                        Text(
+                            text = if (readFailed) "账本读取失败，已保留原文件并暂停写入" else "已暂停记录新播放",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.warn,
+                        )
+                    }
                 }
             }
 
-            // T02: Overview Summary Grid
-            item(key = "overview") {
-                OverviewMetricsSection(overview = overview)
-            }
-
-            // T03: Period Selector Pills
+            // 本周 / 本月 / 今年 segment; the other ranges stay one tap away below it.
             item(key = "period_selector") {
-                PeriodSelectorSection(
+                PeriodSegment(
                     selectedPeriod = selectedPeriod,
-                    scopeDescription = report.scopeDescription,
-                    onSelectPeriod = { period ->
-                        if (period is StatsPeriod.Custom) {
-                            showCustomPeriodDialog = true
-                        } else {
-                            selectedPeriod = period
-                        }
-                    },
+                    onSelectPeriod = { selectedPeriod = it },
                     onOpenCustomRange = { showCustomPeriodDialog = true },
                 )
             }
 
-            // T03: Charts (Daily Trend, 24h Distribution, Calendar Heatmap)
-            item(key = "daily_trend") {
-                DailyTrendChartCard(report = report)
+            item(key = "summary") {
+                PeriodSummaryCard(report = report, previous = previousReport, events = events)
+            }
+
+            // T04: Rankings (Tracks / Artists / Albums + Count / Duration + Generate Playlist)
+            item(key = "rankings") {
+                RankingSectionCard(
+                    report = report,
+                    selectedTab = selectedRankTab,
+                    selectedRankBy = selectedRankBy,
+                    trackIndex = trackIndex,
+                    albumCoverIndex = albumCoverIndex,
+                    onSelectTab = { selectedRankTab = it },
+                    onSelectRankBy = { selectedRankBy = it },
+                    onPlayTrack = onPlayTrack,
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    onCreatePlaylistFromRanking = {
+                        val resolved = report.topTracks.mapNotNull { entry ->
+                            trackIndex[entry.identityKey]?.takeIf { it.playable }
+                        }
+                        if (resolved.isNotEmpty()) saveRanking = resolved
+                    },
+                )
             }
 
             item(key = "hourly_distribution") {
@@ -277,26 +290,9 @@ internal fun ListeningStatsScreen(
                 }
             }
 
-            // T04: Rankings (Tracks / Artists / Albums + Count / Duration + Generate Playlist)
-            item(key = "rankings") {
-                RankingSectionCard(
-                    report = report,
-                    selectedTab = selectedRankTab,
-                    selectedRankBy = selectedRankBy,
-                    trackIndex = trackIndex,
-                    albumCoverIndex = albumCoverIndex,
-                    onSelectTab = { selectedRankTab = it },
-                    onSelectRankBy = { selectedRankBy = it },
-                    onPlayTrack = onPlayTrack,
-                    onOpenArtist = onOpenArtist,
-                    onOpenAlbum = onOpenAlbum,
-                    onCreatePlaylistFromRanking = {
-                        val resolved = report.topTracks.mapNotNull { entry ->
-                            trackIndex[entry.identityKey]?.takeIf { it.playable }
-                        }
-                        if (resolved.isNotEmpty()) saveRanking = resolved
-                    },
-                )
+            // Lifetime overview (累计时长 / 无损占比 …), kept below the period view.
+            item(key = "overview") {
+                OverviewMetricsSection(overview = overview)
             }
 
             // T05: Privacy & Record Management inline card
@@ -329,7 +325,7 @@ internal fun ListeningStatsScreen(
             item(key = "footnote") {
                 Text(
                     text = report.methodologyNote,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+                    style = MaterialTheme.typography.labelMedium,
                     color = c.inkMuted,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -729,7 +725,7 @@ private fun MetricMiniColumn(
         Spacer(Modifier.height(3.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
+            style = MaterialTheme.typography.titleLarge,
             color = c.inkPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -737,169 +733,169 @@ private fun MetricMiniColumn(
     }
 }
 
+/** 本周 / 本月 / 今年 segment (mock 20) with the remaining ranges as a quiet text line. */
 @Composable
-private fun PeriodSelectorSection(
+private fun PeriodSegment(
     selectedPeriod: StatsPeriod,
-    scopeDescription: String,
     onSelectPeriod: (StatsPeriod) -> Unit,
     onOpenCustomRange: () -> Unit,
 ) {
     val c = CloudyTheme.colors
-    val presets = remember {
-        listOf(
-            StatsPeriod.Today,
-            StatsPeriod.Last7Days,
-            StatsPeriod.Last30Days,
-            StatsPeriod.ThisMonth,
-            StatsPeriod.ThisYear,
-        )
-    }
+    val main = listOf<Pair<StatsPeriod, String>>(
+        StatsPeriod.Last7Days to "本周",
+        StatsPeriod.ThisMonth to "本月",
+        StatsPeriod.ThisYear to "今年",
+    )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(presets, key = { it.label }) { period ->
-                val active = selectedPeriod == period
-                PeriodPill(
-                    label = period.label,
-                    active = active,
-                    onClick = { onSelectPeriod(period) },
-                )
-            }
-            item(key = "custom") {
-                val active = selectedPeriod is StatsPeriod.Custom
-                PeriodPill(
-                    label = if (active) "自定义 ✓" else "自定义",
-                    active = active,
-                    onClick = onOpenCustomRange,
-                )
-            }
-        }
-        Text(
-            text = scopeDescription,
-            style = MaterialTheme.typography.labelMedium,
-            color = c.inkSecondary,
-            modifier = Modifier.padding(horizontal = 2.dp),
+        DesktopSegmentedControl(
+            items = main,
+            selected = selectedPeriod,
+            onSelect = onSelectPeriod,
+            fill = true,
         )
-    }
-}
-
-@Composable
-private fun PeriodPill(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (active) c.accent else c.surface)
-            .border(1.dp, if (active) c.accent else c.hairline, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            ),
-            color = if (active) c.accentOnSolid else c.inkSecondary,
-        )
-    }
-}
-
-@Composable
-private fun DailyTrendChartCard(report: PeriodReport) {
-    val c = CloudyTheme.colors
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.BarChart, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                Text("听歌时长趋势", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("其他范围", style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
+            listOf(StatsPeriod.Today to "今日", StatsPeriod.Last30Days to "近30天").forEach { (period, label) ->
+                Text(
+                    text = label,
+                    modifier = Modifier.clickable { onSelectPeriod(period) },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selectedPeriod == period) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selectedPeriod == period) c.accent else c.inkSecondary,
+                )
             }
             Text(
-                text = "${formatHumanDuration(report.totalDurationMs)} · ${report.totalEffectivePlays} 次",
-                style = MaterialTheme.typography.labelMedium,
+                text = "自定义…",
+                modifier = Modifier.clickable(onClick = onOpenCustomRange),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selectedPeriod is StatsPeriod.Custom) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selectedPeriod is StatsPeriod.Custom) c.accent else c.inkSecondary,
+            )
+        }
+    }
+}
+
+private val RANGE_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
+private val WEEKDAY_SHORT = listOf("一", "二", "三", "四", "五", "六", "日")
+
+/**
+ * Period card (mock 20): date range, 24sp total, comparison with the window before, a bar per day
+ * (today in full accent, 22dp bars with weekday labels for a week; thin bars for longer ranges), then
+ * 有效播放 / 听过的歌 / 连续收听.
+ */
+@Composable
+private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, events: List<ListeningEvent>) {
+    val c = CloudyTheme.colors
+    val zone = remember { ZoneId.systemDefault() }
+    val startDate = remember(report.rangeStartMs) { java.time.Instant.ofEpochMilli(report.rangeStartMs).atZone(zone).toLocalDate() }
+    val endDate = remember(report.rangeEndMs) { java.time.Instant.ofEpochMilli(report.rangeEndMs).atZone(zone).toLocalDate() }
+    val distinct = remember(events, report.rangeStartMs, report.rangeEndMs) {
+        events.asSequence()
+            .filter { it.isEffectivePlay() && it.startedAtMs in report.rangeStartMs..report.rangeEndMs }
+            .map { it.identityKey }
+            .toSet().size
+    }
+    val streak = remember(report.dailyTrend) {
+        report.dailyTrend.asReversed().dropWhile { it.durationMs <= 0L && it.date == LocalDate.now() }
+            .takeWhile { it.durationMs > 0L }.size
+    }
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+        Text(
+            text = if (startDate == endDate) startDate.format(RANGE_DAY_FMT) else "${startDate.format(RANGE_DAY_FMT)} – ${endDate.format(RANGE_DAY_FMT)}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.inkSecondary,
+        )
+        Text(
+            text = formatListenTotal(report.totalDurationMs),
+            modifier = Modifier.padding(top = 2.dp),
+            style = MaterialTheme.typography.displaySmall,
+            color = c.inkPrimary,
+        )
+        val prevMs = previous?.totalDurationMs
+        if (prevMs != null) {
+            val diff = (report.totalDurationMs - prevMs) / 60_000L
+            val unit = if (report.period == StatsPeriod.Last7Days) "上周" else "上一周期"
+            Text(
+                text = when {
+                    diff > 0 -> "比${unit}多 ${formatListenTotal(diff * 60_000L)}"
+                    diff < 0 -> "比${unit}少 ${formatListenTotal(-diff * 60_000L)}"
+                    else -> "与${unit}持平"
+                },
+                style = MaterialTheme.typography.bodyMedium,
                 color = c.inkSecondary,
             )
         }
         Spacer(Modifier.height(12.dp))
-
-        if (report.totalEffectivePlays == 0 || report.dailyTrend.isEmpty()) {
+        val points = remember(report.dailyTrend) { downsampleDailyPoints(report.dailyTrend, maxBars = 31) }
+        if (points.isEmpty() || report.totalEffectivePlays == 0) {
             ChartEmptyPlaceholder(
-                title = "该周期暂无真实听歌记录",
-                subtitle = "播放曲目满 30 秒或播完后，这里会自动绘制你的真实时长趋势。",
+                title = "该周期暂无听歌记录",
+                subtitle = "播放满 30 秒或播完的歌曲会计入这里。",
             )
-        } else {
-            val points: List<DailyListeningPoint> = remember(report.dailyTrend) {
-                downsampleDailyPoints(report.dailyTrend, maxBars = 31)
-            }
-            val maxDur = remember(points) { points.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
-            val accent = c.accent
-            val accentSoft = c.accent.copy(alpha = 0.22f)
-            val hairline = c.hairline
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(132.dp),
-            ) {
-                val barCount = points.size.coerceAtLeast(1)
-                val gap = if (barCount > 18) 3.dp.toPx() else 6.dp.toPx()
-                val barWidth = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(3.dp.toPx())
-                val chartHeight = size.height - 4.dp.toPx()
-
-                // Subtle reference lines
-                for (step in 1..2) {
-                    val y = chartHeight * (step / 3f)
-                    drawLine(
-                        color = hairline,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1.dp.toPx(),
-                    )
+        } else if (points.size <= 7) {
+            val max = points.maxOf { it.durationMs }.coerceAtLeast(1L)
+            val today = LocalDate.now()
+            Row(Modifier.fillMaxWidth().height(150.dp), verticalAlignment = Alignment.Bottom) {
+                points.forEach { pt ->
+                    val isToday = pt.date == today
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier
+                                .width(22.dp)
+                                .height((8f + 112f * pt.durationMs / max).dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isToday) c.accent else c.accent.copy(alpha = 0.22f)),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (isToday) "今天" else WEEKDAY_SHORT[pt.date.dayOfWeek.value - 1],
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isToday) c.accent else c.inkMuted,
+                        )
+                    }
                 }
-
-                points.forEachIndexed { idx, pt ->
-                    val frac = (pt.durationMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f)
-                    val h = if (pt.durationMs > 0L) maxOf(6.dp.toPx(), chartHeight * frac) else 2.dp.toPx()
-                    val left = idx * (barWidth + gap)
-                    val top = chartHeight - h
-                    val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+            }
+        } else {
+            val maxDur = points.maxOf { it.durationMs }.coerceAtLeast(1L)
+            val accent = c.accent
+            val soft = c.accent.copy(alpha = 0.22f)
+            val hairline = c.hairline
+            Canvas(Modifier.fillMaxWidth().height(132.dp)) {
+                val n = points.size
+                val gap = if (n > 18) 3.dp.toPx() else 6.dp.toPx()
+                val w = ((size.width - gap * (n - 1)) / n).coerceAtLeast(3.dp.toPx())
+                points.forEachIndexed { i, pt ->
+                    val h = if (pt.durationMs > 0L) maxOf(6.dp.toPx(), size.height * pt.durationMs / maxDur) else 2.dp.toPx()
                     drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = if (pt.durationMs > 0L) listOf(accent, accentSoft) else listOf(hairline, hairline),
-                            startY = top,
-                            endY = chartHeight,
-                        ),
-                        topLeft = Offset(left, top),
-                        size = Size(barWidth, h),
-                        cornerRadius = radius,
+                        color = if (pt.durationMs <= 0L) hairline else if (i == n - 1) accent else soft,
+                        topLeft = Offset(i * (w + gap), size.height - h),
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(w / 2f, w / 2f),
                     )
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(points.first().label, style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
-                if (points.size > 2) {
-                    Text(points[points.size / 2].label, style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
-                }
                 Text(points.last().label, style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(report.dailyTrend.asReversed(), key = { it.date.toEpochDay() }) { point ->
-                    Text("${point.label} · ${point.playCount} 次", style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary, modifier = Modifier.padding(top = 10.dp))
-                }
-            }
         }
+        HorizontalDivider(Modifier.padding(vertical = 14.dp), thickness = 0.5.dp, color = c.hairline)
+        Row(Modifier.fillMaxWidth()) {
+            SummaryMetric("${report.totalEffectivePlays}", "有效播放", Modifier.weight(1f))
+            SummaryMetric("$distinct", "听过的歌", Modifier.weight(1f))
+            SummaryMetric("$streak 天", "连续收听", Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SummaryMetric(value: String, label: String, modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    Column(modifier) {
+        Text(value, style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
     }
 }
 

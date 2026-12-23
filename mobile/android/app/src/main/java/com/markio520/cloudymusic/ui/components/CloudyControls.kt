@@ -73,6 +73,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.ui.theme.CloudyType
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 
@@ -140,7 +143,7 @@ fun CloudyMenuItem(
         Spacer(Modifier.width(10.dp))
         Text(
             text = label,
-            fontSize = 13.5.sp,
+            fontSize = CloudyType.Value,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = tint,
             maxLines = 1,
@@ -159,11 +162,152 @@ fun CloudyMenuDivider() {
     )
 }
 
+/** Glass colour of bottom sheets and dialogs (mock `.glass` / `.glass.dlg`, opaque enough without blur). */
+internal val sheetGlass: Color
+    @Composable get() = if (CloudyTheme.colors.isDark) Color(0xF52C2629) else Color(0xF5FAF7F8)
+
 /**
- * Flagship bottom action sheet for track `...` actions:
- * Shows cover art, song title, artist, quality badge + crisp icon action rows.
+ * Final-design bottom sheet frame (mock 27/29): floats 8dp from the screen edges, 26dp corners on all
+ * sides, glass surface and a 36×4 handle.
  */
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CloudyGlassSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = CloudyTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(CloudyCorners.Dialog),
+        containerColor = Color.Transparent,
+        contentColor = c.inkPrimary,
+        tonalElevation = 0.dp,
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                .clip(RoundedCornerShape(CloudyCorners.Dialog))
+                .background(sheetGlass)
+                .border(0.5.dp, c.glassBorder.copy(alpha = if (c.isDark) 0.5f else 0.9f), RoundedCornerShape(CloudyCorners.Dialog)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 8.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(c.inkMuted.copy(alpha = 0.6f)),
+            )
+            content()
+        }
+    }
+}
+
+/** Track header of the action sheet: 48dp cover, 16sp title + badge, meta line, optional red heart. */
+@Composable
+fun SheetTrackHeader(
+    track: TrackItem,
+    isFavorite: Boolean,
+    onToggleFavorite: (() -> Unit)?,
+) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        CoverArt(coverUri = track.coverUri, size = 48.dp, cornerRadius = CloudyCorners.Small, seed = track.title + track.artist)
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = track.title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    fontSize = CloudyType.Section,
+                    fontWeight = FontWeight.Bold,
+                    color = c.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                QualityBadge(label = track.qualityBadge)
+            }
+            Text(
+                text = listOfNotNull(
+                    track.artist.takeIf { it.isNotBlank() },
+                    track.album.takeIf { it.isNotBlank() },
+                    track.durationMs.takeIf { it > 0 }?.let { formatDuration(it) },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onToggleFavorite != null) {
+            PlainIconButton(
+                icon = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
+                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
+                onClick = onToggleFavorite,
+                tint = if (isFavorite) c.accent else c.inkSecondary,
+            )
+        }
+    }
+}
+
+/** Hairline between action groups, with 8dp of air on both sides (mock 27). */
+@Composable
+fun SheetGroupDivider(first: Boolean = false) {
+    val c = CloudyTheme.colors
+    if (!first) Spacer(Modifier.height(8.dp))
+    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 0.5.dp, color = c.hairline)
+    Spacer(Modifier.height(8.dp))
+}
+
+/** 48dp action row: 22dp muted line icon, 16dp gap, 15sp label. Danger rows are red. */
+@Composable
+fun SheetActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    danger: Boolean = false,
+    tint: Color? = null,
+) {
+    val c = CloudyTheme.colors
+    val fg = when {
+        danger -> c.danger
+        tint != null -> tint
+        else -> c.inkPrimary
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = if (danger) c.danger else tint ?: c.inkSecondary, modifier = Modifier.size(22.dp))
+        Text(
+            text = label,
+            fontSize = CloudyType.Body,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Compact track `...` sheet used by the shared track rows (same frame and rows as mock 27).
+ */
 @Composable
 fun CloudyTrackActionSheet(
     track: TrackItem,
@@ -175,161 +319,33 @@ fun CloudyTrackActionSheet(
     onAddToPlaylist: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
 ) {
-    val c = CloudyTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
-        containerColor = if (c.isDark) Color(0xFF1C1C22) else Color(0xFFFFFFFF),
-        contentColor = c.inkPrimary,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(c.inkMuted.copy(alpha = 0.35f)),
-            )
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
-        ) {
-            // Header with cover + track info
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CoverArt(
-                    coverUri = track.coverUri,
-                    size = 48.dp,
-                    cornerRadius = 12.dp,
-                    seed = track.title + track.artist,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        QualityBadge(label = track.qualityBadge)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = buildString {
-                                append(track.artist)
-                                if (track.album.isNotBlank()) append(" · ${track.album}")
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = c.hairline)
-
-            if (onPlayNow != null) {
-                SheetActionRow(
-                    icon = Icons.Rounded.PlayArrow,
-                    label = "立即播放",
-                    onClick = {
-                        onDismiss()
-                        onPlayNow()
-                    },
-                )
-            }
-            if (onPlayNext != null) {
-                SheetActionRow(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    label = "下一首播放",
-                    onClick = {
-                        onDismiss()
-                        onPlayNext()
-                    },
-                )
-            }
-            if (onToggleFavorite != null) {
-                SheetActionRow(
-                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    label = if (isFavorite) "取消红心收藏" else "加入我喜欢的音乐",
-                    tint = if (isFavorite) c.accent else c.inkPrimary,
-                    iconTint = if (isFavorite) c.accent else c.inkSecondary,
-                    onClick = {
-                        onDismiss()
-                        onToggleFavorite()
-                    },
-                )
-            }
-            if (onAddToPlaylist != null) {
-                SheetActionRow(
-                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    label = "添加到歌单",
-                    onClick = {
-                        onDismiss()
-                        onAddToPlaylist()
-                    },
-                )
-            }
-            if (onRemove != null) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = c.hairline)
-                SheetActionRow(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "从当前列表移除",
-                    tint = c.danger,
-                    iconTint = c.danger,
-                    onClick = {
-                        onDismiss()
-                        onRemove()
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SheetActionRow(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    tint: Color = CloudyTheme.colors.inkPrimary,
-    iconTint: Color = CloudyTheme.colors.inkSecondary,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CloudyCorners.Card))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(14.dp))
-        Text(
-            text = label,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = tint,
+    CloudyGlassSheet(onDismiss = onDismiss) {
+        SheetTrackHeader(
+            track = track,
+            isFavorite = isFavorite,
+            onToggleFavorite = onToggleFavorite?.let { toggle -> { onDismiss(); toggle() } },
         )
+        SheetGroupDivider(first = true)
+        if (onPlayNow != null) {
+            SheetActionRow(CloudyIcons.Play, "立即播放", onClick = { onDismiss(); onPlayNow() })
+        }
+        if (onPlayNext != null) {
+            SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onDismiss(); onPlayNext() })
+        }
+        if (onAddToPlaylist != null) {
+            SheetActionRow(CloudyIcons.PlaylistAdd, "添加到歌单…", onClick = { onDismiss(); onAddToPlaylist() })
+        }
+        if (onRemove != null) {
+            SheetGroupDivider()
+            SheetActionRow(CloudyIcons.Trash, "从当前列表移除", danger = true, onClick = { onDismiss(); onRemove() })
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
 /**
- * Refined desktop-aligned dialog (`26dp` corner, clean typography, capsule footer buttons).
+ * Confirmation dialog (mock 28): glass card 36dp from the screen edges, 26dp corners, 18sp title,
+ * 12.5sp explanation of the impact, 36dp capsule buttons (plain cancel + accent or red confirm).
  */
 @Composable
 fun CloudyDialog(
@@ -344,6 +360,7 @@ fun CloudyDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
+    val shape = RoundedCornerShape(CloudyCorners.Dialog)
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -351,30 +368,39 @@ fun CloudyDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .clip(RoundedCornerShape(CloudyCorners.Dialog))
-                .border(1.dp, c.hairline, RoundedCornerShape(CloudyCorners.Dialog)),
-            color = if (c.isDark) Color(0xFF1E1E24) else Color(0xFFFFFFFF),
+                .padding(horizontal = 36.dp)
+                .clip(shape)
+                .border(0.5.dp, c.glassBorder.copy(alpha = if (c.isDark) 0.5f else 0.9f), shape),
+            color = if (c.isDark) Color(0xFA2C2629) else Color(0xFAFAF7F8),
             shadowElevation = 20.dp,
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
+            Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 20.dp)) {
                 Text(
                     text = title,
-                    fontSize = 18.sp,
+                    fontSize = CloudyType.DialogTitle,
+                    lineHeight = 25.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.inkPrimary,
                 )
                 if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = CloudyType.Secondary,
+                        lineHeight = 19.sp,
                         color = c.inkSecondary,
                     )
                 }
-                Spacer(Modifier.height(14.dp))
-                content()
-                Spacer(Modifier.height(20.dp))
+                // Extra content gets 12dp of air only when it actually draws something.
+                Column(
+                    Modifier.layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val top = if (placeable.height > 0) 12.dp.roundToPx() else 0
+                        layout(placeable.width, placeable.height + top) { placeable.place(0, top) }
+                    },
+                    content = content,
+                )
+                Spacer(Modifier.height(22.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -424,11 +450,11 @@ fun CloudyTextField(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(CloudyCorners.Card))
-            .background(if (c.isDark) Color(0xFF282830) else Color(0xFFF4F4F7))
-            .border(1.dp, borderColor, RoundedCornerShape(CloudyCorners.Card))
-            .padding(horizontal = 14.dp),
+            .background(if (c.isDark) Color(0x0DFFFFFF) else Color(0xB8FFFFFF))
+            .border(if (focused) 1.dp else 0.5.dp, borderColor, RoundedCornerShape(CloudyCorners.Card))
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
@@ -444,7 +470,7 @@ fun CloudyTextField(
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
-                    fontSize = 13.5.sp,
+                    fontSize = CloudyType.Value,
                     color = c.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -489,21 +515,21 @@ fun CloudyPrimaryButton(
     }
     Row(
         modifier = modifier
-            .height(38.dp)
+            .height(36.dp)
             .clip(CircleShape)
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(6.dp))
         }
         Text(
             text = label,
-            fontSize = 13.5.sp,
+            fontSize = CloudyType.Value,
             fontWeight = FontWeight.SemiBold,
             color = fg,
             maxLines = 1,
@@ -528,22 +554,21 @@ fun CloudySecondaryButton(
     }
     Row(
         modifier = modifier
-            .height(38.dp)
+            .height(36.dp)
             .clip(CircleShape)
-            .background(if (isDanger) c.dangerSoft else c.hoverVeil)
-            .border(1.dp, if (isDanger) c.danger.copy(alpha = 0.25f) else c.hairline, CircleShape)
+            .background(if (isDanger) c.dangerSoft else if (c.isDark) Color(0x14FFFFFF) else Color(0x0E000000))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(6.dp))
         }
         Text(
             text = label,
-            fontSize = 13.5.sp,
+            fontSize = CloudyType.Value,
             fontWeight = FontWeight.SemiBold,
             color = fg,
             maxLines = 1,
@@ -552,7 +577,7 @@ fun CloudySecondaryButton(
 }
 
 /**
- * Apple / Desktop-aligned sleek capsule toggle switch (`44×25dp`).
+ * Capsule toggle switch (mock `.switch`: 44×26dp, 22dp knob, accent mixed with 18% grey when on).
  */
 @Composable
 fun CloudySwitch(
@@ -562,12 +587,12 @@ fun CloudySwitch(
 ) {
     val c = CloudyTheme.colors
     val trackColor by animateColorAsState(
-        targetValue = if (checked) c.accent else c.segTrack,
+        targetValue = if (checked) lerp(c.accent, Color(0xFF8A8A8A), 0.18f) else if (c.isDark) Color(0x29FFFFFF) else Color(0x14000000),
         animationSpec = tween(200),
         label = "switchTrack",
     )
     val knobOffset by animateDpAsState(
-        targetValue = if (checked) 19.dp else 0.dp,
+        targetValue = if (checked) 18.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
         label = "switchKnob",
     )
@@ -575,7 +600,7 @@ fun CloudySwitch(
     Box(
         modifier = modifier
             .width(44.dp)
-            .height(25.dp)
+            .height(26.dp)
             .clip(CircleShape)
             .background(trackColor)
             .clickable(
@@ -583,13 +608,13 @@ fun CloudySwitch(
                 indication = null,
                 onClick = { onCheckedChange(!checked) },
             )
-            .padding(3.dp),
+            .padding(2.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
                 .offset(x = knobOffset)
-                .size(19.dp)
+                .size(22.dp)
                 .shadow(2.dp, CircleShape)
                 .clip(CircleShape)
                 .background(Color.White),

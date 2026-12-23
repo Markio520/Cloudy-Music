@@ -57,6 +57,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.HorizontalDivider
+import com.markio520.cloudymusic.ui.theme.CloudyType
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.IconTile
+import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -104,11 +116,7 @@ fun PrivateCloudScreen(
     val conflictCopies = cloud.conflicts
     val syncAction = if (cloud.confirmed) onSyncNow else cloud::sync
     val c = CloudyTheme.colors
-    var loginTab by remember { mutableIntStateOf(0) } // 0: 扫码/6位码 1: 账号密码
-    var inviteInput by remember { mutableStateOf("") }
-    var baseUrlInput by remember { mutableStateOf("https://") }
-    var usernameInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
+    var resetPrefill by remember { mutableStateOf("" to "") } // server + user typed in the login form
 
     var showResetDialog by remember { mutableStateOf(false) }
     var showNicknameDialog by remember { mutableStateOf(false) }
@@ -119,7 +127,6 @@ fun PrivateCloudScreen(
     var renameDeviceTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(ui.cloudDevice) {
-        passwordInput = ""
         showResetDialog = false
         showNicknameDialog = false
         showPasswordDialog = false
@@ -141,21 +148,18 @@ fun PrivateCloudScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomContentPadding),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("私人云", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = c.inkPrimary)
+            item(key = "head") {
+                Column {
+                    Row(Modifier.fillMaxWidth().height(52.dp).offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
+                        PlainIconButton(icon = CloudyIcons.Back, contentDescription = "返回", onClick = onBack)
+                    }
+                    if (ui.cloudDevice != null) {
+                        Text("私人云", style = MaterialTheme.typography.displaySmall, color = c.inkPrimary)
                         Text(
-                            text = if (ui.cloudDevice != null) "已接入个人私人云 · 与 Windows 端双向同步" else "完全可选 · 离线本地播放不受影响",
+                            text = "已接入个人私人云 · 与 Windows 端双向同步",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.inkSecondary,
                         )
@@ -164,145 +168,28 @@ fun PrivateCloudScreen(
             }
 
             if (ui.cloudDevice == null) {
-                item {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(c.accentSoft),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = c.accent, modifier = Modifier.size(22.dp))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("本地离线模式", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                                Text("登录信息仅保存在本机并加密保护", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        CloudyPrimaryButton(
-                            label = "扫描私人云配对二维码",
-                            icon = Icons.Rounded.QrCodeScanner,
-                            onClick = onOpenQrScanner,
-                            modifier = Modifier.fillMaxWidth().height(44.dp),
-                        )
-                    }
-                }
-
-                item {
-                    DesktopSegmentedControl(
-                        items = listOf(0 to "配对链接 / 6 位码", 1 to "账号密码登录"),
-                        selected = loginTab,
-                        onSelect = { loginTab = it },
+                item(key = "pairing") {
+                    CloudPairingSection(
+                        isBusy = ui.isCloudBusy,
+                        onOpenQrScanner = onOpenQrScanner,
+                        onPair = onPair,
+                        onLogin = onLogin,
+                        onOpenReset = { base, user ->
+                            resetPrefill = base to user
+                            showResetDialog = true
+                        },
                     )
                 }
 
-                item {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                        if (loginTab == 0) {
-                            Text("使用配对链接或 6 位短期码", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "粘贴完整配对链接，或输入 6 位短期码和私人云地址。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            CloudyTextField(
-                                value = inviteInput,
-                                onValueChange = { inviteInput = it },
-                                placeholder = "粘贴邀请链接或 6 位码",
-                            )
-                            val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
-                            if (shortCode) {
-                                Spacer(Modifier.height(8.dp))
-                                CloudyTextField(value = baseUrlInput, onValueChange = { baseUrlInput = it }, placeholder = "私人云地址")
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            CloudyPrimaryButton(
-                                label = if (ui.isCloudBusy) "连接中..." else "确认配对",
-                                enabled = !ui.isCloudBusy && inviteInput.isNotBlank(),
-                                onClick = { onPair(if (shortCode) baseUrlInput.trim() + "#" + inviteInput.trim() else inviteInput.trim()) },
-                                modifier = Modifier.fillMaxWidth().height(42.dp),
-                            )
-                        } else {
-                            Text("家庭账号密码登录", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                            Spacer(Modifier.height(10.dp))
-                            CloudyTextField(
-                                value = baseUrlInput,
-                                onValueChange = { baseUrlInput = it },
-                                placeholder = "私人云地址（https://...）",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            CloudyTextField(
-                                value = usernameInput,
-                                onValueChange = { usernameInput = it },
-                                placeholder = "用户名",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            CloudyTextField(
-                                value = passwordInput,
-                                onValueChange = { passwordInput = it },
-                                placeholder = "个人密码（至少 8 位）",
-                                visualTransformation = PasswordVisualTransformation(),
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            CloudyPrimaryButton(
-                                label = if (ui.isCloudBusy) "登录中..." else "登录并授权此设备",
-                                enabled = !ui.isCloudBusy,
-                                onClick = { onLogin(baseUrlInput, usernameInput, passwordInput) },
-                                modifier = Modifier.fillMaxWidth().height(42.dp),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "使用管理员一次性重置码重置密码 →",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showResetDialog = true }
-                                    .padding(vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Offline Local Backup & Restore Entry (C06 works offline too)
-                item {
-                    GlassCard(
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                        onClick = cloud::openBackup,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(c.accentSoft),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.Backup, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-                                }
-                                Column {
-                                    Text("个人本地备份与恢复", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                                    Text("无需联网即可管理本地恢复点与偏好备份", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                                }
-                            }
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted)
-                        }
+                // Offline local backup & restore stays reachable without a server (C06).
+                item(key = "offline_backup") {
+                    GroupCard(horizontalMargin = 0.dp, modifier = Modifier.padding(top = 12.dp)) {
+                        GroupRow(
+                            title = "本地备份与恢复",
+                            subtitle = "不联网也能管理恢复点与偏好备份",
+                            leading = { IconTile(CloudyIcons.Archive, Color(0xFF8E8E93)) },
+                            onClick = cloud::openBackup,
+                        )
                     }
                 }
             } else {
@@ -746,8 +633,8 @@ fun PrivateCloudScreen(
     }
 
     if (showResetDialog) {
-        var rBase by remember { mutableStateOf(baseUrlInput) }
-        var rUser by remember { mutableStateOf(usernameInput) }
+        var rBase by remember { mutableStateOf(resetPrefill.first) }
+        var rUser by remember { mutableStateOf(resetPrefill.second) }
         var rCode by remember { mutableStateOf("") }
         var rNewPw by remember { mutableStateOf("") }
         CloudForm(
@@ -911,6 +798,179 @@ private fun CloudForm(
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             content()
             error?.let { Text(it, color = CloudyTheme.colors.danger, modifier = Modifier.padding(top = 8.dp)) }
+        }
+    }
+}
+
+/**
+ * 6-digit pairing code drawn as six 52dp boxes (mock 24). A pasted invite link (contains "://")
+ * switches the field to a plain one-line input so links keep working.
+ */
+@Composable
+private fun PairCodeField(value: String, onValueChange: (String) -> Unit) {
+    val c = CloudyTheme.colors
+    val digitsOnly = value.all { it.isDigit() } && value.length <= 6
+    if (!digitsOnly) {
+        CloudyTextField(value = value, onValueChange = onValueChange, placeholder = "粘贴邀请链接或 6 位码", leadingIcon = CloudyIcons.Link)
+        return
+    }
+    var focused by remember { mutableStateOf(false) }
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = { input -> onValueChange(if (input.contains("://")) input.trim() else input.filter { it.isDigit() }.take(6)) },
+        singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        decorationBox = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(6) { i ->
+                    val active = focused && i == value.length.coerceAtMost(5)
+                    val shape = RoundedCornerShape(CloudyCorners.Card)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .clip(shape)
+                            .background(c.surface)
+                            .border(if (active) 1.5.dp else 0.5.dp, if (active) c.accent else c.hairline, shape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = value.getOrNull(i)?.toString().orEmpty(),
+                            fontSize = CloudyType.PageTitle,
+                            fontWeight = FontWeight.Bold,
+                            color = c.inkPrimary,
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+/** Not-connected state of 私人云 (mock 24): hero, 扫码配对 and manual pairing by code or account. */
+@Composable
+internal fun CloudPairingSection(
+    isBusy: Boolean,
+    onOpenQrScanner: () -> Unit,
+    onPair: (String) -> Unit,
+    onLogin: (String, String, String) -> Unit,
+    onOpenReset: (server: String, user: String) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    var loginTab by remember { mutableIntStateOf(0) }
+    var inviteInput by remember { mutableStateOf("") }
+    var baseUrlInput by remember { mutableStateOf("") }
+    var usernameInput by remember { mutableStateOf("") }
+    var passwordInput by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier.size(72.dp).clip(CircleShape).background(c.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(CloudyIcons.Cloud, contentDescription = null, tint = c.accent, modifier = Modifier.size(32.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("连接私人云", style = MaterialTheme.typography.headlineMedium, color = c.inkPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "在手机和电脑间同步收藏、歌单和排序。\n不连接也能完整离线使用。",
+                fontSize = CloudyType.Value,
+                lineHeight = 21.sp,
+                color = c.inkSecondary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(22.dp))
+            CloudyPrimaryButton(label = "扫码配对", icon = CloudyIcons.Scan, onClick = onOpenQrScanner)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HorizontalDivider(Modifier.weight(1f), thickness = 1.dp, color = c.hairline)
+                Text("或手动配对", style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
+                HorizontalDivider(Modifier.weight(1f), thickness = 1.dp, color = c.hairline)
+            }
+        }
+        DesktopSegmentedControl(
+            items = listOf(0 to "配对码", 1 to "账号登录"),
+            selected = loginTab,
+            onSelect = { loginTab = it },
+            fill = true,
+        )
+
+        val serverUrl = baseUrlInput.trim().let { url ->
+            if (url.isEmpty() || url.contains("://")) url else "https://$url"
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (loginTab == 0) {
+                PairCodeField(value = inviteInput, onValueChange = { inviteInput = it })
+                val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
+                val isLink = inviteInput.contains("://")
+                if (!isLink) {
+                    CloudyTextField(
+                        value = baseUrlInput,
+                        onValueChange = { baseUrlInput = it },
+                        placeholder = "服务器地址，如 home.cloudy.local",
+                        leadingIcon = CloudyIcons.Globe,
+                    )
+                }
+                CloudyPrimaryButton(
+                    label = if (isBusy) "连接中…" else "确认配对",
+                    enabled = !isBusy && (isLink || (shortCode && serverUrl.isNotBlank())),
+                    onClick = { onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim()) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                CloudyTextField(
+                    value = baseUrlInput,
+                    onValueChange = { baseUrlInput = it },
+                    placeholder = "服务器地址，如 home.cloudy.local",
+                    leadingIcon = CloudyIcons.Globe,
+                )
+                CloudyTextField(
+                    value = usernameInput,
+                    onValueChange = { usernameInput = it },
+                    placeholder = "用户名",
+                    leadingIcon = CloudyIcons.Mine,
+                )
+                CloudyTextField(
+                    value = passwordInput,
+                    onValueChange = { passwordInput = it },
+                    placeholder = "个人密码（至少 8 位）",
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                CloudyPrimaryButton(
+                    label = if (isBusy) "登录中…" else "登录并授权此设备",
+                    enabled = !isBusy && serverUrl.isNotBlank() && usernameInput.isNotBlank(),
+                    onClick = { onLogin(serverUrl, usernameInput, passwordInput) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "用管理员给的重置码重置密码…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.accent,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenReset(serverUrl, usernameInput) }
+                        .padding(vertical = 4.dp, horizontal = 6.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(CloudyIcons.Shield, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("凭据加密保存在本机", style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
+            }
         }
     }
 }

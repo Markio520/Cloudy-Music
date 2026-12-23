@@ -24,6 +24,66 @@ object CloudyIcons {
         fillIcon("Play", "M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z")
     }
 
+    // Tool pages (我的 / 设置 / 下载 …), paths copied from the final mocks.
+    val Back: ImageVector by lazy { strokeIcon("Back", "m15 18-6-6 6-6") }
+    val ChevronRight: ImageVector by lazy { strokeIcon("ChevronRight", "m9 18 6-6-6-6") }
+    val ChevronDown: ImageVector by lazy { strokeIcon("ChevronDown", "m6 9 6 6 6-6") }
+    val More: ImageVector by lazy {
+        fillIcon("More", "M5.5 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM18.5 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z")
+    }
+    val Scan: ImageVector by lazy {
+        strokeIcon("Scan", "M3.5 8V5.5a2 2 0 0 1 2-2H8M16 3.5h2.5a2 2 0 0 1 2 2V8M20.5 16v2.5a2 2 0 0 1-2 2H16M8 20.5H5.5a2 2 0 0 1-2-2V16M7 12h10")
+    }
+    val Sliders: ImageVector by lazy {
+        strokeIcon("Sliders", "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z")
+    }
+    val Download: ImageVector by lazy { strokeIcon("Download", "M12 4v11M7 10.5l5 5 5-5M5 20h14") }
+    val Folder: ImageVector by lazy {
+        strokeIcon("Folder", "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z")
+    }
+    val Globe: ImageVector by lazy {
+        strokeIcon("Globe", "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5z")
+    }
+    val Cloud: ImageVector by lazy { strokeIcon("Cloud", "M17.5 19H7.5a4.5 4.5 0 1 1 .9-8.9A6 6 0 0 1 19.6 11.3 3.9 3.9 0 0 1 17.5 19z") }
+    val Archive: ImageVector by lazy { strokeIcon("Archive", "M4 4.5h16v4H4zM5.5 8.5V19a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V8.5M10 12.5h4") }
+    val Heart: ImageVector by lazy {
+        strokeIcon("Heart", "M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z")
+    }
+    val HeartFilled: ImageVector by lazy {
+        fillIcon("HeartFilled", "M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z")
+    }
+    val Clock: ImageVector by lazy { strokeIcon("Clock", "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3 2") }
+    val Phone: ImageVector by lazy {
+        strokeIcon("Phone", "M7.5 3h9a1.5 1.5 0 0 1 1.5 1.5v15a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19.5v-15A1.5 1.5 0 0 1 7.5 3zM11 17.5h2")
+    }
+    val Refresh: ImageVector by lazy { strokeIcon("Refresh", "M20 12a8 8 0 1 1-2.4-5.7L20 8.5M20 4v4.5h-4.5") }
+    val Link: ImageVector by lazy {
+        strokeIcon("Link", "M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1")
+    }
+    val Shield: ImageVector by lazy {
+        strokeIcon("Shield", "M12 3.5l7.5 3v5.5c0 4.6-3.2 7.6-7.5 8.5-4.3-.9-7.5-3.9-7.5-8.5V6.5zM8.8 12l2.2 2.2 4.2-4.4")
+    }
+    val Trash: ImageVector by lazy {
+        strokeIcon("Trash", "M4 6.5h16M9 6.5V4.5h6v2M6.5 6.5l1 13.5h9l1-13.5M10.5 10.5v6M13.5 10.5v6")
+    }
+    val Info: ImageVector by lazy { strokeIcon("Info", "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5.5M12 7.8v.2") }
+    val Disc: ImageVector by lazy { strokeIcon("Disc", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z") }
+    val Share: ImageVector by lazy {
+        strokeIcon("Share", "M12 4v11M7.5 8.5 12 4l4.5 4.5M5 13.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4.5")
+    }
+    val PlayNext: ImageVector by lazy { strokeIcon("PlayNext", "M3.5 6h11M3.5 11.5h7M3.5 17h7M14 12.5v7.5l6.5-3.75z") }
+    val QueueEnd: ImageVector by lazy { strokeIcon("QueueEnd", "M3.5 6h17M3.5 11.5h17M3.5 17h9M15.5 17h5M18 14.5l2.5 2.5-2.5 2.5") }
+    val PlaylistAdd: ImageVector by lazy { strokeIcon("PlaylistAdd", "M3.5 6h13M3.5 11.5h13M3.5 17h8M18 14v7M14.5 17.5h7") }
+    val Playlist: ImageVector by lazy {
+        strokeIcon("Playlist", "M3.5 6h12M3.5 11.5h12M3.5 17h7M20.5 15.5V7M18 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z")
+    }
+    val Note: ImageVector by lazy {
+        strokeIcon("Note", "M9 18V5.5l11-2V16M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z")
+    }
+    val Pause: ImageVector by lazy {
+        fillIcon("Pause", "M7 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1zM14 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1z")
+    }
+
     private fun strokeIcon(name: String, path: String): ImageVector =
         ImageVector.Builder(name = "Cloudy.$name", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
             .addPath(

@@ -82,6 +82,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.data.download.DownloadStatus
 import com.markio520.cloudymusic.data.PLAYLIST_LIMIT
 import com.markio520.cloudymusic.data.SOURCE_LIMIT
 import com.markio520.cloudymusic.data.readDocumentText
@@ -227,6 +228,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val downloadedKeys by viewModel.downloadedKeys.collectAsState()
     val context = LocalContext.current
     val daily by viewModel.music.daily.collectAsState()
+    val ledger by viewModel.music.ledger.collectAsState()
     val app = context.applicationContext as CloudyApp
     var audioPanel by rememberSaveable { mutableStateOf(false) }
     var canOverlay by remember { mutableStateOf(FloatingLyricsPermission.canDrawOverlays(context)) }
@@ -769,6 +771,25 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onOpenCloudBackup = cloud::openBackup,
                             onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
                             activeDownloadCount = downloadTasks.count { it.isActive },
+                            onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
+                            downloadedCount = downloadTasks.count { it.status == DownloadStatus.COMPLETED },
+                            onOpenDownloaded = {
+                                val done = downloadTasks.filter { it.status == DownloadStatus.COMPLETED }
+                                val uris = done.mapNotNullTo(HashSet()) { it.targetUri.ifBlank { null } }
+                                val keys = done.mapTo(HashSet()) { it.trackIdentityKey }
+                                val tracks = ui.localTracks.filter { it.uri in uris || it.identityKey in keys }
+                                if (tracks.isEmpty()) {
+                                    viewModel.openOverlay(AppOverlay.DOWNLOADS)
+                                } else {
+                                    viewModel.openVirtualCollection(
+                                        id = "virtual_downloaded",
+                                        title = "已下载",
+                                        subtitle = "${tracks.size} 首已下载到本机",
+                                        tracks = tracks,
+                                    )
+                                }
+                            },
+                            listeningEvents = ledger.events,
                             avatarFile = if (ui.avatarStamp > 0L) viewModel.sceneStore.avatarFile else null,
                             onPickAvatar = { avatarPicker.launch(imageOnly) },
                             onClearAvatar = viewModel::clearAvatar,
@@ -840,7 +861,17 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 }
 
                 AppOverlay.SETTINGS -> {
+                    val cacheStats by viewModel.downloadManager.cacheStats.collectAsState()
+                    val settingsScope = rememberCoroutineScope()
+                    LaunchedEffect(Unit) { viewModel.downloadManager.scanCacheStats() }
                     SettingsScreen(
+                        cacheBytes = cacheStats.totalCacheBytes,
+                        onClearCache = {
+                            settingsScope.launch {
+                                viewModel.downloadManager.clearAllCache()
+                                viewModel.showMessage("缓存已清除")
+                            }
+                        },
                         onOpenProAudio = { audioPanel = true },
                         onOpenSmartDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
                         onOpenCloudBackup = cloud::openBackup,
@@ -919,6 +950,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onToggleSourcePack = viewModel::toggleSourcePack,
                         onDeleteSourcePack = viewModel::deleteSourcePack,
                         onBrowseSources = { viewModel.openOverlay(AppOverlay.LIBRARY_SOURCES) },
+                        onSelectSearchScope = viewModel::setSearchScope,
+                        onSelectAudioQuality = viewModel::setAudioQualityPreference,
                     )
                 }
 
@@ -950,6 +983,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onRescanAll = { viewModel.rescanManagedFolders(incremental = false) },
                         onIncrementalScan = { viewModel.rescanManagedFolders(incremental = true) },
                         onBrowseFolders = { viewModel.openOverlay(AppOverlay.LIBRARY_FOLDERS) },
+                        trackCount = ui.localTracks.size,
+                        losslessCount = ui.localTracks.count { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" },
+                        onOpenDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
                     )
                 }
 
