@@ -1,5 +1,13 @@
 package com.markio520.cloudymusic
 
+import com.markio520.cloudymusic.ui.MainUiState
+import com.markio520.cloudymusic.ui.components.rememberSystemReduceMotion
+import com.markio520.cloudymusic.ui.components.navTransform
+import com.markio520.cloudymusic.ui.components.MotionPolicy
+import com.markio520.cloudymusic.ui.components.Motion
+import com.markio520.cloudymusic.ui.components.LocalReduceMotion
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.animation.AnimatedContent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.Manifest
@@ -503,6 +511,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
     }
 
+    val reduceMotion = rememberSystemReduceMotion()
+    // Where the player expands from: the bottom-bar disc or the mini player cover, whichever was tapped.
+    var playerOrigin by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var discBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var miniCoverBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val playerDrag = remember { com.markio520.cloudymusic.ui.player.PlayerDragState() }
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
     CloudyMusicTheme(
         preference = ui.themePreference,
         accentPreset = ui.accentPreset,
@@ -554,7 +569,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             viewModel.selectTab(MainTab.LIBRARY)
         }
         // Search is both the 搜索 tab (onBack = null) and a pushable sub-page.
-        val searchPage: @Composable (onBack: (() -> Unit)?) -> Unit = { onBack ->
+        val searchPage: @Composable (ui: MainUiState, onBack: (() -> Unit)?) -> Unit = { ui, onBack ->
                     val discovery by viewModel.discovery.context.collectAsState()
                     SearchScreen(
                         discoveryContext = discovery,
@@ -598,7 +613,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     )
         }
         // Folder / source browsers moved out of 音乐库 into 本地与扫描 / 音源管理.
-        val libraryBrowser: @Composable (LibraryBrowse) -> Unit = { browse ->
+        val libraryBrowser: @Composable (MainUiState, LibraryBrowse) -> Unit = { ui, browse ->
             LibraryScreen(
                 ui = ui,
                 currentPlayingKey = currentTrack?.identityKey,
@@ -639,6 +654,26 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 .fillMaxSize()
                 .background(c.background),
         ) {
+            // Pages: each slot keeps the ui snapshot it was last shown with, so a page leaving the screen
+            // still renders its own content while it slides out. Sub-pages slide in from the right and
+            // out to the right on back; tab switches cross-fade.
+            AnimatedContent(
+                targetState = ui,
+                contentKey = { "${it.selectedTab}/${it.overlayStack.size}/${it.activeOverlay}" },
+                transitionSpec = {
+                    navTransform(
+                        MotionPolicy.navDirection(
+                            initialState.selectedTab, initialState.overlayStack.size,
+                            targetState.selectedTab, targetState.overlayStack.size,
+                        ),
+                        reduceMotion,
+                    )
+                },
+                label = "pages",
+                modifier = Modifier.fillMaxSize(),
+            ) { ui ->
+            val isPrimaryPage = ui.activeOverlay == AppOverlay.NONE
+            Box(Modifier.fillMaxSize().background(c.background)) {
             // Primary Tabs (首页 / 音乐库 / 搜索 / 我的)
             if (isPrimaryPage) pages.SaveableStateProvider(ui.selectedTab.name) {
                 when (ui.selectedTab) {
@@ -733,7 +768,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         )
                     }
 
-                    MainTab.SEARCH -> searchPage(null)
+                    MainTab.SEARCH -> searchPage(ui, null)
 
                     MainTab.MINE -> {
                         MineScreen(
@@ -790,9 +825,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             }
             // Sub-Page Overlays (Search / Playlist Detail / Settings / Private Cloud / Sources)
             when (ui.activeOverlay) {
-                AppOverlay.SEARCH -> searchPage(viewModel::closeOverlay)
+                AppOverlay.SEARCH -> searchPage(ui, viewModel::closeOverlay)
 
                 AppOverlay.LIBRARY_FOLDERS, AppOverlay.LIBRARY_SOURCES -> libraryBrowser(
+                    ui,
                     if (ui.activeOverlay == AppOverlay.LIBRARY_FOLDERS) LibraryBrowse.FOLDERS else LibraryBrowse.SOURCES,
                 )
 
@@ -1035,6 +1071,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 }
                 AppOverlay.NONE -> Unit
             }
+            }
+            }
 
             LaunchedEffect(currentTrack != null, isPrimaryPage) {
                 val hints = context.getSharedPreferences("hints", android.content.Context.MODE_PRIVATE)
@@ -1043,7 +1081,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     hints.edit().putBoolean("capsule", true).apply()
                 }
             }
-            if (isPrimaryPage) {
+            AnimatedVisibility(
+                visible = isPrimaryPage,
+                enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it / 2 } + fadeIn(Motion.tween(Motion.MEDIUM)),
+                exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it / 2 } + fadeOut(Motion.tween(Motion.QUICK)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
                 CapsuleBottomBar(
                     selectedTab = ui.selectedTab,
                     currentTrack = currentTrack,
@@ -1051,17 +1094,30 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     progress = currentProgress,
                     onSelectTab = viewModel::selectTab,
                     onTogglePlay = viewModel.playback::togglePlayPause,
-                    onOpenPlayer = { if (currentTrack == null) showAddMusic = true else viewModel.openPlayer() },
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onOpenPlayer = {
+                        if (currentTrack == null) showAddMusic = true else {
+                            playerOrigin = discBounds
+                            viewModel.openPlayer()
+                        }
+                    },
+                    onDiscBounds = { discBounds = it },
                 )
-            } else if (currentTrack != null && !keyboard && when (ui.activeOverlay) {
+            }
+            AnimatedVisibility(
+                visible = !isPrimaryPage && currentTrack != null && !keyboard && when (ui.activeOverlay) {
                 // Sub-pages that show the mini player in the design (11, 14–16, 20, 21) plus list pages like them.
                 AppOverlay.SEARCH, AppOverlay.PLAYLIST_DETAIL, AppOverlay.STATS, AppOverlay.DAILY,
                 AppOverlay.DOWNLOADS, AppOverlay.RECENT_PLAYS, AppOverlay.PLAYLIST_IMPORT_MANAGE,
                 AppOverlay.LIBRARY_FOLDERS, AppOverlay.LIBRARY_SOURCES -> true
                 AppOverlay.MUSIC_DETAIL -> ui.musicPages.lastOrNull() !is MusicPage.Tags
                 else -> false
-            }) {
+            },
+                enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it } + fadeIn(Motion.tween(Motion.MEDIUM)),
+                exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it } + fadeOut(Motion.tween(Motion.QUICK)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                // Keeps showing the last track while it slides away (currentTrack may already be null).
+                val miniTrack = currentTrack ?: return@AnimatedVisibility
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1070,10 +1126,14 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         .imePadding(),
                 ) {
                     FloatingMiniPlayer(
-                        track = currentTrack,
+                        track = miniTrack,
                         isPlaying = playback.isPlaying,
                         progress = currentProgress,
-                        onOpenPlayer = viewModel::openPlayer,
+                        onOpenPlayer = {
+                            playerOrigin = miniCoverBounds
+                            viewModel.openPlayer()
+                        },
+                        onCoverBounds = { miniCoverBounds = it },
                         onTogglePlay = viewModel.playback::togglePlayPause,
                         onOpenQueue = {
                             queueOpen = true
@@ -1137,12 +1197,15 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             )
 
             // Full-Screen Immersive `onDark` Now Playing Overlay
-            AnimatedVisibility(
+            // Expands out of the disc / mini player; drag down (or back) shrinks it back into it.
+            com.markio520.cloudymusic.ui.player.PlayerExpandHost(
                 visible = ui.isPlayerExpanded && currentTrack != null,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                source = playerOrigin,
+                drag = playerDrag,
+                onClose = viewModel::closePlayer,
             ) {
                 NowPlayingScreen(
+                    dragState = playerDrag,
                     playback = playback,
                     isFavorite = currentTrack != null && currentTrack.identityKey in ui.favoriteKeys,
                     defaultStage = ui.stageStyle,
@@ -1562,5 +1625,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 }
             }
         }
+    }
     }
 }

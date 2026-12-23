@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.pressScale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -364,6 +365,7 @@ private fun MineQuickTile(
     val shape = RoundedCornerShape(CloudyCorners.Pane)
     Column(
         modifier = modifier
+            .pressScale()
             .heightIn(min = 84.dp)
             .clip(shape)
             .background(c.surface)

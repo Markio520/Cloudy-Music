@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -145,10 +148,17 @@ fun DetailTopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val c = CloudyTheme.colors
+    // The bar fades in its page colour while the title rises 8dp into place (and back out on scroll up).
+    val t by animateFloatAsState(
+        targetValue = if (collapsed) 1f else 0f,
+        animationSpec = Motion.tween(Motion.MEDIUM),
+        label = "detailTitle",
+    )
+    val rise = with(LocalDensity.current) { 8.dp.toPx() }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (collapsed) Modifier.background(c.background) else Modifier)
+            .drawBehind { if (t > 0f) drawRect(c.background.copy(alpha = c.background.alpha * t)) }
             .statusBarsPadding()
             .height(DetailTopBarHeight)
             .padding(horizontal = 8.dp),
@@ -158,12 +168,12 @@ fun DetailTopBar(
                 Icon(
                     Icons.AutoMirrored.Rounded.ArrowBackIos,
                     contentDescription = "返回",
-                    tint = if (collapsed) c.inkPrimary else tint,
+                    tint = lerp(tint, c.inkPrimary, t),
                     modifier = Modifier.size(20.dp).padding(start = 4.dp),
                 )
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (collapsed) {
+                if (t > 0f) {
                     Text(
                         text = title,
                         fontSize = CloudyType.Section,
@@ -171,7 +181,12 @@ fun DetailTopBar(
                         color = c.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 4.dp),
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .graphicsLayer {
+                                alpha = t
+                                translationY = (1f - t) * rise
+                            },
                     )
                 }
             }
@@ -320,6 +335,7 @@ fun PlayAllBar(
         Row(
             modifier = Modifier
                 .weight(1f, fill = false)
+                .pressScale(enabled)
                 .clip(CircleShape)
                 .clickable(enabled = enabled, onClick = onPlayAll),
             verticalAlignment = Alignment.CenterVertically,

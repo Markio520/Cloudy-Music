@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1457,6 +1458,7 @@ fun AlbumDetailScreen(
                         contentDescription = if (isAlbumFavorited) "取消收藏专辑" else "收藏专辑",
                         tint = if (isAlbumFavorited) c.heart else c.inkSecondary,
                         enabled = allTracks.isNotEmpty(),
+                        modifier = Modifier.heartBounce(isAlbumFavorited),
                         onClick = { onToggleFavoriteAlbum(album) },
                     )
                 }

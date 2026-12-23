@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.staggerIn
+import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -116,6 +118,7 @@ fun DailyRecommendScreen(
     dateDay: Int = java.time.LocalDate.now().dayOfMonth,
     onShufflePlay: (() -> Unit)? = null,
 ) {
+    val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
     val listState = rememberLazyListState()
     val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 80)
@@ -209,6 +212,7 @@ fun DailyRecommendScreen(
                     key = { _, item -> item.track.identityKey },
                 ) { index, item ->
                     RecommendedTrackRow(
+                        modifier = Modifier.staggerIn(staggerGate, index),
                         item = item,
                         isCurrent = item.track.identityKey == currentTrackKey,
                         isActuallyPlaying = item.track.identityKey == currentTrackKey && isPlaying,
@@ -787,11 +791,12 @@ private fun RecommendedTrackRow(
     onMoreClick: () -> Unit,
     onDislikeTrack: (() -> Unit)?,
     onReduceArtist: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     // Design 11: each row keeps only ♥ and ⋯; the reason sits in the second line. Feedback and
     // 加入歌单 moved into the ⋯ menu, which also leads to the full song action sheet.
     var showMenu by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth()) {
         TrackRow(
             track = item.track,
             isPlaying = isCurrent,

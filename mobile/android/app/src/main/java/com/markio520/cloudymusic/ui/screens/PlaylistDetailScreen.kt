@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.staggerIn
+import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -132,6 +134,7 @@ fun PlaylistDetailScreen(
     onMergePlaylist: ((String, String) -> Unit)? = null,
     onMoveToPlaylist: ((String, String, List<TrackItem>) -> Unit)? = null,
 ) {
+    val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
     val clipboard = LocalClipboardManager.current
     val isEditable = playlist != null
@@ -410,7 +413,7 @@ fun PlaylistDetailScreen(
                 itemsIndexed(visibleTracks, key = { idx, t -> "pl_${idx}_${t.identityKey}" }) { idx, track ->
                     val checked = track.identityKey in batchState.selectedKeys
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (batchState.active) {

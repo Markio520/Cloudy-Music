@@ -256,6 +256,7 @@ fun SheetTrackHeader(
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 onClick = onToggleFavorite,
                 tint = if (isFavorite) c.accent else c.inkSecondary,
+                modifier = Modifier.heartBounce(isFavorite),
             )
         }
     }
@@ -369,6 +370,7 @@ fun CloudyDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 36.dp)
+                .dialogEnter()
                 .clip(shape)
                 .border(0.5.dp, c.glassBorder.copy(alpha = if (c.isDark) 0.5f else 0.9f), shape),
             color = if (c.isDark) Color(0xFA2C2629) else Color(0xFAFAF7F8),
@@ -515,6 +517,7 @@ fun CloudyPrimaryButton(
     }
     Row(
         modifier = modifier
+            .pressScale(enabled)
             .height(36.dp)
             .clip(CircleShape)
             .background(bg)
@@ -554,6 +557,7 @@ fun CloudySecondaryButton(
     }
     Row(
         modifier = modifier
+            .pressScale(enabled)
             .height(36.dp)
             .clip(CircleShape)
             .background(if (isDanger) c.dangerSoft else if (c.isDark) Color(0x14FFFFFF) else Color(0x0E000000))

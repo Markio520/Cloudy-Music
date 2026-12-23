@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -89,8 +91,11 @@ fun SceneBackground(
         val fullBlur = mode == SceneMode.PLAYER && source is SceneSource.Cover
         val needsBlur = mode == SceneMode.HOME || fullBlur
 
-        val layers by produceState<SceneLayers?>(null, source.key, widthPx, heightPx, needsBlur, useRenderEffect) {
-            value = withContext(Dispatchers.Default) {
+        // Keeps the previous scene until the next one is decoded, so changing scene / track is a true
+        // cross-fade instead of fading through the empty background.
+        var layers by remember { mutableStateOf<SceneLayers?>(null) }
+        LaunchedEffect(source.key, widthPx, heightPx, needsBlur, useRenderEffect) {
+            layers = withContext(Dispatchers.Default) {
                 val sharp = loadSceneBitmap(context, source, widthPx, heightPx) ?: return@withContext null
                 val blurred = if (needsBlur && !useRenderEffect) {
                     SceneBlurCache.blurredCopy(source.key, sharp, widthPx, heightPx, density.density)
@@ -98,7 +103,7 @@ fun SceneBackground(
                 SceneLayers(source.key, sharp, blurred)
             }
         }
-        val motion = rememberKenBurns(dynamic && systemAnimationsEnabled(context))
+        val motion = rememberKenBurns(dynamic && !LocalReduceMotion.current)
         val dim = dark && mode == SceneMode.HOME
         val sharpFilter = remember(dim) { if (dim) ColorFilter.colorMatrix(dimMatrix()) else null }
         val blurFilter = remember(dim) {
@@ -110,7 +115,7 @@ fun SceneBackground(
             )
         }
 
-        Crossfade(targetState = layers, label = "scene") { current ->
+        Crossfade(targetState = layers, animationSpec = Motion.tween(Motion.PLAYER), label = "scene") { current ->
             if (current == null) return@Crossfade
             Box(Modifier.fillMaxSize()) {
                 if (!fullBlur) {

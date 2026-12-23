@@ -2,6 +2,8 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.staggerIn
+import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.WindowInsets
@@ -162,6 +164,7 @@ fun LibraryScreen(
     requestedSegment: String? = null,
     onSegmentRequestHandled: () -> Unit = {},
 ) {
+    val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
     var tabSegment by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("songs") }
     androidx.compose.runtime.LaunchedEffect(requestedSegment) {
@@ -480,10 +483,11 @@ fun LibraryScreen(
                         }
                         if (albumGrid) {
                             // Two-column photo grid without play buttons (design 05).
-                            items(albums.chunked(2), key = { pair -> "alb_" + pair.joinToString("|") { it.name + "\u001f" + it.artist } }) { pair ->
+                            itemsIndexed(albums.chunked(2), key = { _, pair -> "alb_" + pair.joinToString("|") { it.name + "\u001f" + it.artist } }) { row, pair ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .staggerIn(staggerGate, row)
                                         .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
@@ -500,8 +504,9 @@ fun LibraryScreen(
                                 }
                             }
                         } else {
-                            items(albums, key = { "albl_${it.name}\u001f${it.artist}" }) { album ->
+                            itemsIndexed(albums, key = { _, it -> "albl_${it.name}\u001f${it.artist}" }) { row, album ->
                                 LibraryListRow(
+                                    modifier = Modifier.staggerIn(staggerGate, row),
                                     title = album.name,
                                     subtitle = "${album.artist} · ${album.tracks.size} 首",
                                     onClick = { onOpenAlbum(album) },
@@ -515,7 +520,7 @@ fun LibraryScreen(
                         itemsIndexed(sortedTracks, key = { _, t -> "lib_${t.identityKey}" }) { idx, track ->
                             val selected = track.identityKey in batchState.selectedKeys
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (batchState.active) {
@@ -547,8 +552,9 @@ fun LibraryScreen(
                     }
                     "artists" -> {
                         // Plain list with round avatars (design 06): the artist's album cover, else the initial.
-                        items(artists, key = { "art_${it.name}" }) { artist ->
+                        itemsIndexed(artists, key = { _, it -> "art_${it.name}" }) { row, artist ->
                             LibraryListRow(
+                                modifier = Modifier.staggerIn(staggerGate, row),
                                 title = artist.name,
                                 subtitle = buildString {
                                     append("${artist.tracks.size} 首")
@@ -802,11 +808,12 @@ internal fun LibraryListRow(
     subtitle: String?,
     onClick: () -> Unit,
     trailing: @Composable () -> Unit = {},
+    modifier: Modifier = Modifier,
     leading: @Composable () -> Unit,
 ) {
     val c = CloudyTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(64.dp)
             .clickable(onClick = onClick)

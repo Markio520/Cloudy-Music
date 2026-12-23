@@ -2,6 +2,10 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.staggerIn
+import com.markio520.cloudymusic.ui.components.rememberStaggerGate
+import com.markio520.cloudymusic.ui.components.pressScale
+import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -113,6 +117,7 @@ fun DiscoverScreen(
     /** Long-press on the scene / header opens 换场景. */
     onOpenScenePicker: () -> Unit = {},
 ) {
+    val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
     val ink = if (c.isDark) Color.White else Color(0xFF1D1D1F)
     val sub = if (c.isDark) Color.White.copy(alpha = 0.7f) else Color(0xFF1D1D1F).copy(alpha = 0.6f)
@@ -301,6 +306,7 @@ fun DiscoverScreen(
                 }
                 itemsIndexed(recentPlays, key = { _, t -> "home_recent_${t.identityKey}" }) { index, track ->
                     RecentRow(
+                        modifier = Modifier.staggerIn(staggerGate, index),
                         track = track,
                         isCurrent = track.identityKey == currentPlayingKey,
                         isFavorite = track.identityKey in ui.favoriteKeys,
@@ -402,6 +408,7 @@ private fun EntryTile(
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier
+            .pressScale()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClickLabel = title, onClick = onClick),
     ) {
@@ -435,10 +442,11 @@ private fun RecentRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
             .height(56.dp)
@@ -473,7 +481,7 @@ private fun RecentRow(
                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isFavorite) "已红心" else "红心",
                 tint = if (isFavorite) HeartRed else sub,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )
         }
     }

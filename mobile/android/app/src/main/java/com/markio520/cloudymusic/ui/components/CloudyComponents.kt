@@ -51,14 +51,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -89,8 +97,6 @@ import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import kotlin.math.abs
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 /**
  * Delicate airy top mist wash tinted by the desktop accent (seamless edge-free radial blend).
@@ -234,43 +240,77 @@ fun <T> DesktopSegmentedControl(
     icons: Map<T, ImageVector> = emptyMap(),
 ) {
     val c = CloudyTheme.colors
-    Row(
+    val reduce = LocalReduceMotion.current
+    // Each segment reports its x / width; one indicator pill slides between them.
+    val slots = remember { androidx.compose.runtime.mutableStateMapOf<T, Pair<Float, Float>>() }
+    val indicatorX = remember { Animatable(0f) }
+    val indicatorW = remember { Animatable(0f) }
+    val target = slots[selected]
+    LaunchedEffect(target) {
+        val (x, w) = target ?: return@LaunchedEffect
+        if (indicatorW.value == 0f || reduce) {
+            indicatorX.snapTo(x)
+            indicatorW.snapTo(w)
+        } else {
+            launch { indicatorX.animateTo(x, Motion.tween(Motion.MEDIUM)) }
+            indicatorW.animateTo(w, Motion.tween(Motion.MEDIUM))
+        }
+    }
+    val density = LocalDensity.current
+    Box(
         modifier = modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
             .height(30.dp)
             .clip(CircleShape)
             .background(c.segTrack)
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        items.forEach { (value, label) ->
-            val active = value == selected
+        if (indicatorW.value > 0f) {
             Box(
-                modifier = Modifier
-                    .then(if (fill) Modifier.weight(1f) else Modifier)
+                Modifier
+                    .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
+                    .width(with(density) { indicatorW.value.toDp() })
                     .height(24.dp)
-                    .then(if (active && !c.isDark) Modifier.shadow(1.5.dp, CircleShape) else Modifier)
+                    .then(if (!c.isDark) Modifier.shadow(1.5.dp, CircleShape) else Modifier)
                     .clip(CircleShape)
-                    .background(if (active) c.segActive else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onSelect(value) },
+                    .background(c.segActive),
+            )
+        }
+        Row(
+            modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { (value, label) ->
+                val active = value == selected
+                Box(
+                    modifier = Modifier
+                        .then(if (fill) Modifier.weight(1f) else Modifier)
+                        .height(24.dp)
+                        .onPlaced { slots[value] = it.positionInParent().x to it.size.width.toFloat() }
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(value) },
+                        )
+                        .padding(horizontal = if (icons[value] != null) 9.dp else 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val icon = icons[value]
+                    val ink by androidx.compose.animation.animateColorAsState(
+                        if (active) c.inkPrimary else c.inkSecondary, Motion.tween(Motion.MEDIUM), label = "segInk",
                     )
-                    .padding(horizontal = if (icons[value] != null) 9.dp else 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val icon = icons[value]
-                if (icon != null) {
-                    Icon(icon, contentDescription = label.ifBlank { null }, tint = if (active) c.inkPrimary else c.inkSecondary, modifier = Modifier.size(17.dp))
-                } else Text(
-                    text = label,
-                    fontSize = CloudyType.Control,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) c.inkPrimary else c.inkSecondary,
-                    maxLines = 1,
-                )
+                    if (icon != null) {
+                        Icon(icon, contentDescription = label.ifBlank { null }, tint = ink, modifier = Modifier.size(17.dp))
+                    } else Text(
+                        text = label,
+                        fontSize = CloudyType.Control,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = ink,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -546,7 +586,7 @@ fun TrackRow(
                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) c.heart else c.inkMuted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )
         }
         if (onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null) {
@@ -720,22 +760,16 @@ fun CapsuleBottomBar(
     onTogglePlay: () -> Unit,
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Bounds of the disc in root coordinates; the player expands out of it. */
+    onDiscBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val coverUri = currentTrack?.coverUri.orEmpty()
     var coverFailed by remember(coverUri) { mutableStateOf(false) }
     val hasCover = coverUri.isNotBlank() && !coverFailed
-    var angle by remember(coverUri) { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, hasCover, coverUri) {
-        if (!isPlaying || !hasCover) return@LaunchedEffect
-        var last = System.nanoTime()
-        while (isActive) {
-            delay(16L)
-            val now = System.nanoTime()
-            angle = (angle + (now - last) / 1_000_000_000f * 18f) % 360f
-            last = now
-        }
-    }
+    // 20 s per turn while playing, holds while paused, still when system animations are off.
+    val angle = rememberDiscRotation(isPlaying && hasCover, key = coverUri)
+    val ring = animatedProgress(progress)
 
     Row(
         modifier = modifier
@@ -763,14 +797,16 @@ fun CapsuleBottomBar(
             Box(
                 modifier = Modifier
                     .size(54.dp)
+                    .onGloballyPositioned { onDiscBounds(it.boundsInRoot()) }
+                    .pressScale(currentTrack != null)
                     .drawBehind {
                         val stroke = 2.5.dp.toPx()
                         val inset = stroke / 2f
                         val arcSize = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
                         drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke))
-                        if (currentTrack != null && progress > 0f) {
+                        if (currentTrack != null && ring > 0f) {
                             drawArc(
-                                c.accent, -90f, 360f * progress.coerceIn(0f, 1f), false, Offset(inset, inset), arcSize,
+                                c.accent, -90f, 360f * ring, false, Offset(inset, inset), arcSize,
                                 style = Stroke(stroke, cap = StrokeCap.Round),
                             )
                         }
@@ -798,7 +834,7 @@ fun CapsuleBottomBar(
                         contentDescription = "当前歌曲封面",
                         contentScale = ContentScale.Crop,
                         onError = { coverFailed = true },
-                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = angle },
+                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = angle.value },
                     )
                     else -> Icon(
                         Icons.Rounded.MusicNote,
@@ -869,18 +905,12 @@ fun FloatingMiniPlayer(
     onTogglePlay: () -> Unit,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Bounds of the cover in root coordinates; the player expands out of it. */
+    onCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    var angle by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        var last = System.nanoTime()
-        while (isActive && isPlaying) {
-            delay(16L)
-            val now = System.nanoTime()
-            angle = (angle + (now - last) / 1_000_000_000f * 18f) % 360f
-            last = now
-        }
-    }
+    val angle = rememberDiscRotation(isPlaying)
+    val bar = animatedProgress(progress)
 
     Surface(
         modifier = modifier
@@ -902,7 +932,8 @@ fun FloatingMiniPlayer(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .rotate(angle)
+                        .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) }
+                        .graphicsLayer { rotationZ = angle.value }
                         .clip(CircleShape)
                         .background(Color(0xFF1A1B22)),
                     contentAlignment = Alignment.Center,
@@ -951,7 +982,7 @@ fun FloatingMiniPlayer(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxWidth(bar)
                         .height(2.dp)
                         .background(c.accent),
                 )
@@ -975,7 +1006,7 @@ fun AlbumGalleryCard(
     // No clip on the whole card: its rounded bottom-left corner used to shave the first glyph of the
     // subtitle (e.g. "Echo Lane"). Only the cover is rounded.
     Column(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.pressScale().clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier

@@ -2,6 +2,8 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.pressScale
+import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -735,6 +737,7 @@ private fun searchBrowseStats(tracks: List<TrackItem>, context: DiscoveryContext
 private fun BrowseCard(title: String, count: String, coverUri: String?, tint: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
+            .pressScale()
             .height(104.dp)
             .shadow(10.dp, RoundedCornerShape(CloudyCorners.Pane), ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
             .clip(RoundedCornerShape(CloudyCorners.Pane))
@@ -880,7 +883,7 @@ private fun HighlightedSearchTrackRow(
                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) c.heart else c.inkMuted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )
         }
         IconButton(onClick = onMoreClick, modifier = Modifier.size(40.dp)) {

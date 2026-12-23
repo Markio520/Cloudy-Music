@@ -89,6 +89,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import com.markio520.cloudymusic.ui.components.Motion
+import com.markio520.cloudymusic.ui.components.heartBounce
+import androidx.compose.animation.slideInVertically
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.animation.core.Spring
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
@@ -168,6 +173,8 @@ fun NowPlayingScreen(
     onFmDislike: (TrackItem) -> Unit = {},
     /** FM: long-press 不喜欢 → 少推这位歌手 (moved here from the old home FM capsule). */
     onFmReduceArtist: (TrackItem) -> Unit = {},
+    /** Drag-down offset, shared with [PlayerExpandHost] which draws it and animates the close. */
+    dragState: PlayerDragState = remember { PlayerDragState() },
 ) {
     val track = playback.currentTrack ?: return
     // Lyrics open: 沉浸场景 shows the full list over the scene (09); 黑胶 temporarily switches to 流光.
@@ -186,7 +193,7 @@ fun NowPlayingScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableFloatStateOf(0f) }
 
-    val dragOffsetY = remember { Animatable(0f) }
+    val dragOffsetY = dragState.offset
     val dragOffsetX = remember { Animatable(0f) }
 
     val animatedPrimary by animateColorAsState(ambient.primaryGlow, tween(650), label = "glow1")
@@ -213,26 +220,34 @@ fun NowPlayingScreen(
     } else {
         (playback.positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
     }
-    val chromeAlpha by animateFloatAsState(if (controlsHidden) 0f else 1f, tween(260), label = "chrome")
-    val veilAlpha by animateFloatAsState(if (sceneStage && lyricsOpen) 1f else 0f, tween(320), label = "veil")
+    val chromeAlpha by animateFloatAsState(if (controlsHidden) 0f else 1f, Motion.tween(Motion.MEDIUM), label = "chrome")
+    val veilAlpha by animateFloatAsState(if (sceneStage && lyricsOpen) 1f else 0f, Motion.tween(Motion.LONG), label = "veil")
     val toggleControls = { controlsHidden = !controlsHidden }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(smoothAmbient.deepBase)
-            .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
             .pointerInput(stageStyle) {
                 // The lyric list handles vertical drags first. The header is always draggable.
-                val threshold = 80.dp.toPx()
+                // The player follows the finger; release past the threshold (or a quick fling) closes it,
+                // and the host then shrinks it back into the disc from where it was left.
+                val tracker = VelocityTracker()
                 detectVerticalDragGestures(
+                    onDragStart = { tracker.resetTracking() },
                     onDragEnd = {
-                        if (dragOffsetY.value > threshold) onDismiss()
-                        scope.launch { dragOffsetY.animateTo(0f, spring()) }
+                        val velocity = tracker.calculateVelocity().y
+                        if (PlayerMotionMath.shouldDismiss(dragOffsetY.value, velocity, size.height.toFloat(), density)) {
+                            onDismiss()
+                        } else {
+                            scope.launch { dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                        }
                     },
                     onDragCancel = { scope.launch { dragOffsetY.animateTo(0f, spring()) } },
-                    onVerticalDrag = { _, amount ->
-                        val offset = (dragOffsetY.value + amount).coerceAtLeast(0f)
+                    onVerticalDrag = { change, amount ->
+                        val offset = PlayerMotionMath.dragTo(dragOffsetY.value, amount)
+                        // Track the drag distance (the layer moves under the finger, so local positions don't).
+                        tracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, offset))
                         scope.launch { dragOffsetY.snapTo(offset) }
                     },
                 )
@@ -247,12 +262,19 @@ fun NowPlayingScreen(
                 dynamic = sceneDynamic,
             )
         } else if (sceneStage && track.coverUri.isNotBlank()) {
-            AsyncImage(
-                model = track.coverUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(18.dp),
-            )
+            // Track change: the blurred cover cross-fades to the next one.
+            androidx.compose.animation.Crossfade(
+                targetState = track.coverUri,
+                animationSpec = Motion.tween(Motion.PLAYER),
+                label = "playerCover",
+            ) { uri ->
+                AsyncImage(
+                    model = uri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().blur(18.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -347,7 +369,7 @@ fun NowPlayingScreen(
             ) {
                 AnimatedContent(
                     targetState = Triple(stageStyle, lyricsOpen && sceneStage, track.identityKey),
-                    transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
+                    transitionSpec = { fadeIn(Motion.tween(Motion.LONG, Motion.Decelerate)) togetherWith fadeOut(Motion.tween(Motion.SHORT, Motion.Accelerate)) },
                     label = "playerStage",
                     modifier = Modifier.fillMaxSize(),
                 ) { (style, sceneLyrics, _) ->
@@ -650,6 +672,7 @@ private fun PlayerBottomControls(
                 tint = if (isFavorite) Color(0xFFFF6B72) else soft,
                 enabled = enabled,
                 onClick = onToggleFavorite,
+                iconModifier = Modifier.heartBounce(isFavorite),
             )
             if (isPrivateFm) {
                 BarIcon(
@@ -707,9 +730,10 @@ private fun BarIcon(
     tint: Color,
     enabled: Boolean,
     onClick: () -> Unit,
+    iconModifier: Modifier = Modifier,
 ) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
-        Icon(icon, description, tint = tint, modifier = Modifier.size(20.dp))
+        Icon(icon, description, tint = tint, modifier = iconModifier.size(20.dp))
     }
 }
 
@@ -779,7 +803,11 @@ private fun SceneLyricHeadline(
             else -> {
                 AnimatedContent(
                     targetState = current,
-                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                    transitionSpec = {
+                        (fadeIn(Motion.tween(Motion.MEDIUM, Motion.Decelerate)) +
+                            slideInVertically(Motion.tween(Motion.MEDIUM, Motion.Decelerate)) { it / 6 }) togetherWith
+                            fadeOut(Motion.tween(Motion.QUICK, Motion.Accelerate))
+                    },
                     label = "sceneLyric",
                 ) { line ->
                     if (karaokeApplies(karaoke, displayMode, line)) {
@@ -801,7 +829,9 @@ private fun SceneLyricHeadline(
                 }
                 if (sub.isNotBlank()) {
                     Spacer(Modifier.height(14.dp))
-                    Text(sub, style = subStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    androidx.compose.animation.Crossfade(sub, animationSpec = Motion.tween(Motion.MEDIUM), label = "sceneLyricNext") { text ->
+                        Text(text, style = subStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
