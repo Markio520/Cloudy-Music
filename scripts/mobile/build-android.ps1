@@ -14,6 +14,10 @@ $outRoot = Join-Path $repoRoot "build\mobile\android"
 $jniDirArm64 = Join-Path $outRoot "jniLibs\arm64-v8a"
 $jniDirX86 = Join-Path $outRoot "jniLibs\x86_64"
 $deliverDir = Join-Path $outRoot "deliverables"
+# Keep each checksummed delivery intact when another build is archived.
+if (Test-Path -LiteralPath (Join-Path $deliverDir "SHA256SUMS.txt")) {
+    $deliverDir = Join-Path $deliverDir (Get-Date -Format "yyyyMMdd-HHmmss-fff")
+}
 
 # Enforce D: drive caches and temp dirs (zero C: drive growth)
 $env:JAVA_HOME = Join-Path $AndroidEnvRoot "jdk"
@@ -24,7 +28,9 @@ $env:GRADLE_USER_HOME = Join-Path $AndroidEnvRoot "gradle-home"
 $env:ANDROID_USER_HOME = Join-Path $AndroidEnvRoot "android-user"
 $env:TEMP = Join-Path $AndroidEnvRoot "tmp"
 $env:TMP = Join-Path $AndroidEnvRoot "tmp"
-$env:GOCACHE = Join-Path $repoRoot "build\temp\go-cache"
+$env:GOCACHE = Join-Path $AndroidEnvRoot "go-cache"
+$env:GOMODCACHE = Join-Path $AndroidEnvRoot "go-mod"
+$env:GRADLE_OPTS = "-Duser.home=$AndroidEnvRoot\android-user -Djava.io.tmpdir=$env:TEMP"
 
 New-Item -ItemType Directory -Force $jniDirArm64, $jniDirX86, $deliverDir, $env:TEMP, $env:GOCACHE | Out-Null
 
@@ -92,7 +98,7 @@ if (-not (Test-Path $aarSrc)) { throw "未生成 AAR: $aarSrc" }
 if (-not (Test-Path $apkSrc)) { throw "未生成 APK: $apkSrc" }
 
 $aarDst = Join-Path $deliverDir "cloudycore-arm64-v8a.aar"
-$apkDst = Join-Path $deliverDir "Nuvra-android-debug.apk"
+$apkDst = Join-Path $deliverDir "CloudyMusic-android-debug.apk"
 Copy-Item -Force $aarSrc $aarDst
 Copy-Item -Force $apkSrc $apkDst
 
