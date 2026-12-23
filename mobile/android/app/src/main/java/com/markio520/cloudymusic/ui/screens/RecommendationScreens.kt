@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
@@ -164,7 +165,7 @@ fun DailyRecommendScreen(
                         modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                     ) {
                         BarIconButton(
-                            icon = Icons.Rounded.Shuffle,
+                            icon = CloudyIcons.Shuffle,
                             contentDescription = "随机播放",
                             tint = c.inkSecondary,
                             onClick = {
@@ -175,7 +176,7 @@ fun DailyRecommendScreen(
                             },
                         )
                         BarIconButton(
-                            icon = Icons.Rounded.Refresh,
+                            icon = CloudyIcons.Refresh,
                             contentDescription = "换一批",
                             tint = c.inkSecondary,
                             onClick = onRefreshBatch,
@@ -223,9 +224,9 @@ fun DailyRecommendScreen(
 
         DetailTopBar(title = "每日推荐", collapsed = collapsed, onBack = onBack) {
             Box {
-                BarIconButton(icon = Icons.Rounded.MoreHoriz, contentDescription = "更多", onClick = { showMenu = true })
+                BarIconButton(icon = CloudyIcons.More, contentDescription = "更多", onClick = { showMenu = true })
                 CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    CloudyMenuItem(label = "换一批", icon = Icons.Rounded.Refresh, onClick = {
+                    CloudyMenuItem(label = "换一批", icon = CloudyIcons.Refresh, onClick = {
                         showMenu = false
                         onRefreshBatch()
                     })
@@ -312,7 +313,7 @@ fun RecommendationPrefsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = CloudyIcons.Back,
                     contentDescription = "返回",
                     onClick = onBack,
                 )
@@ -608,7 +609,7 @@ private fun RecommendedTrackRow(
         )
         Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 44.dp)) {
             CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                CloudyMenuItem(label = "加入歌单…", icon = Icons.AutoMirrored.Rounded.PlaylistAdd, onClick = {
+                CloudyMenuItem(label = "加入歌单…", icon = CloudyIcons.PlaylistAdd, onClick = {
                     showMenu = false
                     onAddToPlaylist()
                 })
@@ -624,7 +625,7 @@ private fun RecommendedTrackRow(
                         onReduceArtist()
                     })
                 }
-                CloudyMenuItem(label = "更多操作…", icon = Icons.Rounded.MoreVert, onClick = {
+                CloudyMenuItem(label = "更多操作…", icon = CloudyIcons.MoreV, onClick = {
                     showMenu = false
                     onMoreClick()
                 })

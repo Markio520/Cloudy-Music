@@ -2,6 +2,7 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.pressScale
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
@@ -218,14 +219,14 @@ fun SearchScreen(
                         .padding(
                             start = if (onBack == null) 20.dp else 8.dp,
                             end = 20.dp,
-                            top = if (onBack == null) 12.dp else 6.dp,
+                            top = if (onBack == null) 8.dp else 6.dp,
                             bottom = 6.dp,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (onBack != null) BarIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBackIos,
+                        icon = CloudyIcons.Back,
                         contentDescription = "返回",
                         onClick = onBack,
                         iconSize = 20.dp,
@@ -240,10 +241,10 @@ fun SearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            imageVector = CloudyIcons.Search,
                             contentDescription = null,
-                            tint = if (q.isEmpty()) c.inkSecondary else c.inkPrimary,
-                            modifier = Modifier.size(20.dp),
+                            tint = if (q.isEmpty()) c.inkMuted else c.inkPrimary,
+                            modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -275,7 +276,7 @@ fun SearchScreen(
                         }
                         if (ui.searchQuery.isNotEmpty()) {
                             IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(17.dp))
+                                Icon(CloudyIcons.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(17.dp))
                             }
                         }
                         SearchFilterMenu(
@@ -314,7 +315,7 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 12.dp, top = 22.dp, bottom = 4.dp),
+                                .padding(start = 20.dp, end = 12.dp, top = 18.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -342,7 +343,7 @@ fun SearchScreen(
                                 .padding(start = 20.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Outlined.Schedule, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
+                            Icon(CloudyIcons.Clock, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 text = term,
@@ -353,7 +354,7 @@ fun SearchScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             IconButton(onClick = { onRemoveHistory(term) }, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                                Icon(CloudyIcons.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -362,8 +363,9 @@ fun SearchScreen(
                 // 浏览曲库: four photo cards into the library (design 13).
                 if (ui.localTracks.isNotEmpty()) {
                     item(key = "browse_library") {
-                        Column(Modifier.padding(top = 16.dp)) {
+                        Column(Modifier.padding(top = 4.dp)) {
                             SearchSectionTitle("浏览曲库")
+                            Spacer(Modifier.height(4.dp))
                             Column(
                                 modifier = Modifier.padding(horizontal = 20.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -493,7 +495,7 @@ fun SearchScreen(
                                         .clickable(enabled = tracksOf.isNotEmpty()) { onPlayTracks(tracksOf, 0) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = c.accentOnSolid, modifier = Modifier.size(22.dp))
+                                    Icon(CloudyIcons.Play, contentDescription = "播放", tint = c.accentOnSolid, modifier = Modifier.size(22.dp))
                                 }
                             }
                         }
@@ -792,7 +794,7 @@ private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -
             ) {
                 Text(more, fontSize = CloudyType.Control, color = c.inkSecondary)
                 if (onMore != null) {
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(16.dp))
+                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -880,7 +882,7 @@ private fun HighlightedSearchTrackRow(
         }
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
-                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) c.heart else c.inkMuted,
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),
@@ -888,7 +890,7 @@ private fun HighlightedSearchTrackRow(
         }
         IconButton(onClick = onMoreClick, modifier = Modifier.size(40.dp)) {
             Icon(
-                imageVector = Icons.Rounded.MoreVert,
+                imageVector = CloudyIcons.MoreV,
                 contentDescription = "更多操作",
                 tint = c.inkMuted,
                 modifier = Modifier.size(20.dp),
@@ -936,10 +938,10 @@ private fun SearchFilterMenu(
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(32.dp)) {
             Icon(
-                Icons.Outlined.FilterAlt,
+                CloudyIcons.Funnel,
                 contentDescription = "搜索范围与筛选：${scope.label}",
                 tint = if (active) c.accent else c.inkSecondary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
         CloudyDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -948,10 +950,10 @@ private fun SearchFilterMenu(
                 CloudyMenuItem(
                     label = option.label,
                     icon = when {
-                        option == scope -> Icons.Rounded.Check
+                        option == scope -> CloudyIcons.Check
                         option == SearchScope.LOCAL -> Icons.Rounded.PhoneAndroid
                         option == SearchScope.REMOTE -> Icons.Rounded.Cloud
-                        else -> Icons.Rounded.Search
+                        else -> CloudyIcons.Search
                     },
                     selected = option == scope,
                     onClick = {
@@ -965,7 +967,7 @@ private fun SearchFilterMenu(
                 SearchSortBy.entries.forEach { item ->
                     CloudyMenuItem(
                         label = item.label,
-                        icon = if (item == sortBy) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                        icon = if (item == sortBy) CloudyIcons.Check else Icons.Rounded.SwapVert,
                         selected = item == sortBy,
                         onClick = { expanded = false; onSortBy(item) },
                     )
@@ -974,7 +976,7 @@ private fun SearchFilterMenu(
                 SearchQualityFilter.entries.forEach { item ->
                     CloudyMenuItem(
                         label = item.label,
-                        icon = if (item == qualityFilter) Icons.Rounded.Check else Icons.Rounded.GraphicEq,
+                        icon = if (item == qualityFilter) CloudyIcons.Check else Icons.Rounded.GraphicEq,
                         selected = item == qualityFilter,
                         onClick = { expanded = false; onQualityFilter(item) },
                     )
@@ -983,7 +985,7 @@ private fun SearchFilterMenu(
                 SearchSourceFilter.entries.forEach { item ->
                     CloudyMenuItem(
                         label = item.label,
-                        icon = if (item == sourceFilter) Icons.Rounded.Check else Icons.Rounded.Folder,
+                        icon = if (item == sourceFilter) CloudyIcons.Check else Icons.Rounded.Folder,
                         selected = item == sourceFilter,
                         onClick = { expanded = false; onSourceFilter(item) },
                     )

@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -316,54 +318,68 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
         }
         if (value.isNotEmpty()) {
             IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "清空搜索", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+                Icon(CloudyIcons.Close, contentDescription = "清空搜索", tint = c.inkMuted, modifier = Modifier.size(15.dp))
             }
         }
     }
 }
 
-/** 主题色 row: label + current name, then 9 swatches (28dp) in one row; selected gets a double ring. */
+/**
+ * 主题色 row (mock 25): one `.srow` (padding 12/14, row gap 12) with label + current name, then 9 swatches
+ * (28dp) spread across; the selected one gets a 2dp page-colour gap and a 2dp ring outside its bounds.
+ */
 @Composable
 private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> Unit) {
     val c = CloudyTheme.colors
-    Column(Modifier.fillMaxWidth()) {
-        GroupRow(title = "主题色", value = selected.label, divider = true)
+    val line = c.hairline
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val y = 0.25.dp.toPx()
+                drawLine(line, Offset(16.dp.toPx(), y), Offset(size.width, y), strokeWidth = 0.5.dp.toPx())
+            }
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("主题色", fontSize = CloudyType.Body, color = c.inkPrimary, modifier = Modifier.weight(1f))
+            Text(selected.label, fontSize = CloudyType.Value, color = c.inkSecondary, maxLines = 1)
+        }
+        Spacer(Modifier.height(12.dp))
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             AccentPreset.entries.forEach { preset ->
                 val active = preset == selected
                 val swatch = Color(preset.swatchHex)
+                val ring = if (preset == AccentPreset.COVER) c.accent else swatch
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(28.dp)
+                        .drawBehind {
+                            if (active) {
+                                // box-shadow: 0 0 0 2px var(--bg2), 0 0 0 4px <colour>
+                                drawCircle(ring, radius = size.minDimension / 2f + 4.dp.toPx())
+                                drawCircle(c.surfaceElevated.copy(alpha = 1f), radius = size.minDimension / 2f + 2.dp.toPx())
+                            }
+                        }
                         .clip(CircleShape)
                         .semantics {
                             contentDescription = preset.label
                             this.selected = active
                         }
                         .clickable(role = Role.RadioButton) { onSelect(preset) }
-                        .then(if (active) Modifier.border(2.dp, if (preset == AccentPreset.COVER) c.accent else swatch, CircleShape) else Modifier),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (preset == AccentPreset.COVER) {
-                                    Brush.sweepGradient(
-                                        listOf(Color(0xFFF2B48A), Color(0xFF2E6F86), Color(0xFF24365C), Color(0xFFE2559B), Color(0xFFF2B48A)),
-                                    )
-                                } else {
-                                    SolidColor(swatch)
-                                },
-                            ),
-                    )
-                }
+                        .background(
+                            if (preset == AccentPreset.COVER) {
+                                Brush.sweepGradient(
+                                    listOf(Color(0xFFF2B48A), Color(0xFF2E6F86), Color(0xFF24365C), Color(0xFFE2559B), Color(0xFFF2B48A)),
+                                )
+                            } else {
+                                SolidColor(swatch)
+                            },
+                        ),
+                )
             }
         }
     }

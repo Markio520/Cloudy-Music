@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,7 +85,7 @@ fun LazyListScope.libraryPlaylistItems(
         PlaylistEntryRow(
             title = "我喜欢的音乐",
             subtitle = "$favoriteCount 首",
-            icon = Icons.Rounded.Favorite,
+            icon = CloudyIcons.HeartFilled,
             iconTint = Color.White,
             tile = Brush.linearGradient(listOf(Color(0xFFF2545B), Color(0xFFB3122E))),
             onClick = onOpenFavorites,
@@ -124,7 +125,7 @@ private fun PlaylistGroupHeader(text: String, onAdd: (() -> Unit)? = null) {
                     .clickable(onClickLabel = "新建歌单", onClick = onAdd),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "新建歌单", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+                Icon(CloudyIcons.Add, contentDescription = "新建歌单", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -192,7 +193,7 @@ private fun PlaylistRow(
         }
         Box {
             IconButton(onClick = { menu = true }) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(20.dp))
+                Icon(CloudyIcons.MoreV, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(20.dp))
             }
             CloudyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 CloudyMenuItem(label = "打开歌单", icon = Icons.AutoMirrored.Rounded.PlaylistPlay, onClick = {
@@ -205,12 +206,12 @@ private fun PlaylistRow(
                         onPinPlaylist(pl)
                     })
                 }
-                CloudyMenuItem(label = "重命名…", icon = Icons.Rounded.Edit, onClick = {
+                CloudyMenuItem(label = "重命名…", icon = CloudyIcons.Edit, onClick = {
                     menu = false
                     edit.renameTarget = pl
                     edit.renameText = pl.name
                 })
-                CloudyMenuItem(label = "删除歌单…", icon = Icons.Rounded.DeleteOutline, onClick = {
+                CloudyMenuItem(label = "删除歌单…", icon = CloudyIcons.Trash, onClick = {
                     menu = false
                     edit.deleteTarget = pl
                 })

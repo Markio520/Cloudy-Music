@@ -195,7 +195,7 @@ fun BatchActionBar(
                 }
             }
             IconButton(onClick = onExit, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "退出批量选择", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+                Icon(CloudyIcons.Close, contentDescription = "退出批量选择", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
             }
         }
         Row(
@@ -301,7 +301,7 @@ fun PlaylistExportBottomSheet(
             Text("导出为文件（使用系统文件选择器保存）", fontSize = CloudyType.Control, color = c.inkSecondary)
 
             ExportFormat.entries.forEach { fmt ->
-                SheetActionItem(Icons.Rounded.Download, "导出为 ${fmt.label} 文件 (.${fmt.extension})") {
+                SheetActionItem(CloudyIcons.Download, "导出为 ${fmt.label} 文件 (.${fmt.extension})") {
                     onDismiss()
                     onExportFile(fmt, scope)
                 }

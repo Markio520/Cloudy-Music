@@ -323,7 +323,7 @@ fun DownloadsScreen(
             Spacer(Modifier.height(12.dp))
             CloudySecondaryButton(
                 label = "删除记录并删除本地文件",
-                icon = Icons.Rounded.DeleteOutline,
+                icon = CloudyIcons.Trash,
                 isDanger = true,
                 onClick = {
                     pendingDeleteTask = null
@@ -643,7 +643,7 @@ private fun ActiveTaskCard(
             DownloadStatus.FAILED -> PlainIconButton(CloudyIcons.Refresh, "重试", onRetry, tint = c.accent, iconSize = 18.dp)
             else -> Unit
         }
-        PlainIconButton(Icons.Rounded.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(36.dp))
+        PlainIconButton(CloudyIcons.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(36.dp))
     }
 }
 
@@ -713,7 +713,7 @@ private fun CompletedDownloadsContent(
                     }
                     IconButton(onClick = { onRequestDelete(task) }, modifier = Modifier.size(34.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
+                            imageVector = CloudyIcons.Trash,
                             contentDescription = "删除",
                             tint = c.inkMuted,
                             modifier = Modifier.size(19.dp),
@@ -830,7 +830,7 @@ private fun CacheManagementContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Shield,
+                        imageVector = CloudyIcons.Shield,
                         contentDescription = null,
                         tint = c.emerald,
                         modifier = Modifier.size(18.dp),

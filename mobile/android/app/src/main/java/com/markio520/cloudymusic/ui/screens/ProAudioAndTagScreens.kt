@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -154,7 +155,7 @@ fun ProAudioControlSheet(
                     )
                 }
                 CircularIconButton(
-                    icon = Icons.Rounded.Close,
+                    icon = CloudyIcons.Close,
                     contentDescription = "关闭",
                     onClick = onDismiss,
                     size = 32.dp,
@@ -302,13 +303,13 @@ fun ProAudioControlSheet(
                 ) {
                     CloudySecondaryButton(
                         label = "一键关闭音效",
-                        icon = Icons.Rounded.Close,
+                        icon = CloudyIcons.Close,
                         onClick = { onDisableDeviceEffects(selectedDeviceProfile.deviceType) },
                         modifier = Modifier.weight(1f),
                     )
                     CloudySecondaryButton(
                         label = "恢复默认",
-                        icon = Icons.Rounded.Refresh,
+                        icon = CloudyIcons.Refresh,
                         onClick = { onResetDeviceProfile(selectedDeviceProfile.deviceType) },
                         modifier = Modifier.weight(1f),
                     )
@@ -431,7 +432,7 @@ fun SmartDuplicateManagerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = CloudyIcons.Back,
                     contentDescription = "返回",
                     onClick = onBack,
                 )
@@ -462,7 +463,7 @@ fun SmartDuplicateManagerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Shield,
+                    imageVector = CloudyIcons.Shield,
                     contentDescription = null,
                     tint = c.accent,
                     modifier = Modifier.size(17.dp),

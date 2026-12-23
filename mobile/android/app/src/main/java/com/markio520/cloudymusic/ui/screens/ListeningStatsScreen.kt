@@ -87,6 +87,7 @@ import com.markio520.cloudymusic.data.stats.TrackRankEntry
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import androidx.compose.foundation.layout.offset
 import com.markio520.cloudymusic.ui.components.CoverArt
@@ -473,7 +474,8 @@ private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, eve
         report.dailyTrend.asReversed().dropWhile { it.durationMs <= 0L && it.date == LocalDate.now() }
             .takeWhile { it.durationMs > 0L }.size
     }
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+    // Mock 20 `.card` padding 18 / 16 / 14.
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 0.dp) { Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 14.dp)) {
         Text(
             text = if (startDate == endDate) startDate.format(RANGE_DAY_FMT) else "${startDate.format(RANGE_DAY_FMT)} – ${endDate.format(RANGE_DAY_FMT)}",
             style = MaterialTheme.typography.bodyMedium,
@@ -520,7 +522,7 @@ private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, eve
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = if (isToday) "今天" else WEEKDAY_SHORT[pt.date.dayOfWeek.value - 1],
-                            style = MaterialTheme.typography.labelMedium,
+                            fontSize = 11.5.sp,
                             fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isToday) c.accent else c.inkMuted,
                         )
@@ -553,12 +555,13 @@ private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, eve
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 14.dp), thickness = 0.5.dp, color = c.hairline)
+        // Baseline-aligned: a CJK glyph (「天」) would otherwise push its own line box down.
         Row(Modifier.fillMaxWidth()) {
-            SummaryMetric("${report.totalEffectivePlays}", "有效播放", Modifier.weight(1f))
-            SummaryMetric("$distinct", "听过的歌", Modifier.weight(1f))
-            SummaryMetric("$streak 天", "连续收听", Modifier.weight(1f))
+            SummaryMetric("${report.totalEffectivePlays}", "有效播放", Modifier.weight(1f).alignByBaseline())
+            SummaryMetric("$distinct", "听过的歌", Modifier.weight(1f).alignByBaseline())
+            SummaryMetric("$streak 天", "连续收听", Modifier.weight(1f).alignByBaseline())
         }
-    }
+    } }
 }
 
 @Composable
@@ -586,20 +589,32 @@ private fun RankingSectionCard(
 ) {
     val c = CloudyTheme.colors
 
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+    // Mock 20: a plain `.sect` header (no card) — 「最常听」 + a muted 「歌手 ›」 link that steps through
+    // 歌曲 → 歌手 → 专辑 — then `.song`-style rank rows straight on the page.
+    Column(Modifier.padding(top = 14.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("最常听", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
-            DesktopSegmentedControl(
-                items = RankingTab.entries.map { it to it.label },
-                selected = selectedTab,
-                onSelect = onSelectTab,
+            Text(
+                text = if (selectedTab == RankingTab.TRACKS) "最常听" else "最常听 · ${selectedTab.label}",
+                style = MaterialTheme.typography.titleLarge,
+                color = c.inkPrimary,
             )
+            val next = RankingTab.entries[(selectedTab.ordinal + 1) % RankingTab.entries.size]
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClickLabel = "看${next.label}排行") { onSelectTab(next) }
+                    .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(next.label, fontSize = CloudyType.Control, color = c.inkSecondary)
+                Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(14.dp))
+            }
         }
-
         Spacer(Modifier.height(12.dp))
 
         when (selectedTab) {
@@ -615,7 +630,7 @@ private fun RankingSectionCard(
                             trackIndex[entry.identityKey] ?: entry.toFallbackTrackItem()
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.padding(horizontal = 0.dp)) {
                         report.topTracks.forEachIndexed { idx, entry ->
                             val resolved = trackIndex[entry.identityKey] ?: entry.toFallbackTrackItem()
                             TrackRankRow(
@@ -684,48 +699,42 @@ private fun TrackRankRow(
     onClick: () -> Unit,
 ) {
     val c = CloudyTheme.colors
+    // `.song` (54 high, gap 12): rank 24 · 42dp cover · title 15 / artist 12.5 · count 12.5 muted.
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(54.dp)
             .clip(RoundedCornerShape(CloudyCorners.Card))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RankIndexLabel(rank = rank)
-        Spacer(Modifier.width(8.dp))
-        CoverArt(coverUri = coverUri, size = 42.dp, cornerRadius = 10.dp, seed = entry.title + entry.artist)
-        Spacer(Modifier.width(10.dp))
+        CoverArt(coverUri = coverUri, size = 42.dp, cornerRadius = 8.dp, seed = entry.title + entry.artist)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                fontSize = CloudyType.Body,
+                lineHeight = 21.sp,
                 color = c.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (entry.isLossless) {
-                    QualityBadge(label = entry.format.ifBlank { "SQ" }.uppercase(Locale.ROOT).take(4))
-                }
-                Text(
-                    text = entry.artist.ifBlank { "未知歌手" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = if (rankBy == RankBy.PLAY_COUNT) "${entry.playCount} 次" else formatHumanDuration(entry.totalDurationMs),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = c.inkPrimary,
+                text = entry.artist.ifBlank { "未知歌手" },
+                fontSize = CloudyType.Secondary,
+                lineHeight = 18.sp,
+                color = c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        Text(
+            text = if (rankBy == RankBy.PLAY_COUNT) "${entry.playCount} 次" else formatHumanDuration(entry.totalDurationMs),
+            fontSize = CloudyType.Secondary,
+            color = c.inkSecondary,
+            modifier = Modifier.padding(end = 0.dp),
+        )
     }
 }
 
@@ -839,19 +848,16 @@ private fun AlbumRankRow(
 @Composable
 private fun RankIndexLabel(rank: Int) {
     val c = CloudyTheme.colors
-    val color = when (rank) {
-        1 -> c.accent
-        2, 3 -> c.vinylGold
-        else -> c.inkMuted
-    }
+    // `.num`: 24 wide, 14sp; the top three in accent and bold.
     Box(
         modifier = Modifier.width(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "%02d".format(rank),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = color,
+            text = rank.toString(),
+            fontSize = CloudyType.Value,
+            fontWeight = if (rank <= 3) FontWeight.Bold else FontWeight.Normal,
+            color = if (rank <= 3) c.accent else c.inkMuted,
         )
     }
 }

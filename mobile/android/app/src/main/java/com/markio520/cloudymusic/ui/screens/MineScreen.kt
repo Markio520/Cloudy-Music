@@ -183,7 +183,7 @@ fun MineScreen(
                 ) {
                     Text(
                         text = "我的",
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).align(Alignment.Bottom),
                         style = MaterialTheme.typography.displaySmall,
                         color = c.inkPrimary,
                     )
@@ -404,7 +404,7 @@ private fun MineQuickTile(
     Column(
         modifier = modifier
             .pressScale()
-            .heightIn(min = 84.dp)
+            .height(84.dp)
             .clip(shape)
             .background(c.surface)
             .border(0.5.dp, c.hairline, shape)
@@ -413,7 +413,6 @@ private fun MineQuickTile(
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         IconTile(icon, color, size = 30.dp)
-        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = title,

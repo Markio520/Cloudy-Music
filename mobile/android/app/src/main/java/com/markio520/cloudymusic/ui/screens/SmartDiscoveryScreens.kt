@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -177,7 +178,7 @@ fun SmartPlaylistsHubScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        icon = CloudyIcons.Back,
                         contentDescription = "返回",
                         onClick = onBack,
                     )
@@ -208,7 +209,7 @@ fun SmartPlaylistsHubScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
+                                imageVector = CloudyIcons.Add,
                                 contentDescription = null,
                                 tint = c.accentOnSolid,
                                 modifier = Modifier.size(16.dp),
@@ -505,7 +506,7 @@ private fun CustomSmartPlaylistRowCard(
             }
             IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
                 Icon(
-                    imageVector = Icons.Rounded.Edit,
+                    imageVector = CloudyIcons.Edit,
                     contentDescription = "编辑规则",
                     tint = c.inkSecondary,
                     modifier = Modifier.size(18.dp),
@@ -513,7 +514,7 @@ private fun CustomSmartPlaylistRowCard(
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                 Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
+                    imageVector = CloudyIcons.Trash,
                     contentDescription = "删除智能歌单",
                     tint = c.danger,
                     modifier = Modifier.size(18.dp),
@@ -594,7 +595,7 @@ private fun CustomSmartPlaylistEditorDialog(
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = CloudyIcons.Close,
                             contentDescription = "关闭",
                             tint = c.inkSecondary,
                         )
@@ -654,7 +655,7 @@ private fun CustomSmartPlaylistEditorDialog(
                             onClick = { rules.add(SmartRule(SmartRuleField.ARTIST, "")) },
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
+                                imageVector = CloudyIcons.Add,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -868,7 +869,7 @@ private fun SmartRuleEditorRow(
             if (canRemove) {
                 IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = CloudyIcons.Close,
                         contentDescription = "删除条件",
                         tint = c.inkMuted,
                         modifier = Modifier.size(16.dp),
@@ -936,7 +937,7 @@ fun SmartPlaylistDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        icon = CloudyIcons.Back,
                         contentDescription = "返回",
                         onClick = onBack,
                     )
@@ -1025,14 +1026,14 @@ fun SmartPlaylistDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PrimaryActionPill(
-                            icon = Icons.Rounded.PlayArrow,
+                            icon = CloudyIcons.Play,
                             label = "播放全部",
                             enabled = tracks.isNotEmpty(),
                             onClick = { onPlayAll(tracks) },
                             modifier = Modifier.weight(1f),
                         )
                         SecondaryActionPill(
-                            icon = Icons.Rounded.Shuffle,
+                            icon = CloudyIcons.Shuffle,
                             label = "随机",
                             enabled = tracks.isNotEmpty(),
                             onClick = { onShufflePlay(tracks) },
@@ -1207,7 +1208,7 @@ fun ArtistDetailScreen(
                                     .clickable(enabled = artist.tracks.isNotEmpty()) { onPlayAll(artist.tracks) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "播放全部", tint = c.accentOnSolid, modifier = Modifier.size(28.dp))
+                                Icon(CloudyIcons.Play, contentDescription = "播放全部", tint = c.accentOnSolid, modifier = Modifier.size(28.dp))
                             }
                         }
                         Text(
@@ -1302,7 +1303,7 @@ fun ArtistDetailScreen(
                     if (artist.favoriteTracks.isEmpty()) {
                         item(key = "empty_favs") {
                             EmptyStateView(
-                                icon = Icons.Rounded.FavoriteBorder,
+                                icon = CloudyIcons.Heart,
                                 title = "暂无收藏歌曲",
                             )
                         }
@@ -1322,17 +1323,17 @@ fun ArtistDetailScreen(
         ) {
             Box {
                 BarIconButton(
-                    icon = Icons.Rounded.MoreHoriz,
+                    icon = CloudyIcons.More,
                     contentDescription = "更多",
                     tint = if (hasPhoto && !collapsed) Color.White else c.inkPrimary,
                     onClick = { showMenu = true },
                 )
                 CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    CloudyMenuItem(label = "随机播放", icon = Icons.Rounded.Shuffle, enabled = artist.tracks.isNotEmpty(), onClick = {
+                    CloudyMenuItem(label = "随机播放", icon = CloudyIcons.Shuffle, enabled = artist.tracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onShufflePlay(artist.tracks)
                     })
-                    CloudyMenuItem(label = "全部加入歌单…", icon = Icons.AutoMirrored.Rounded.PlaylistAdd, enabled = artist.tracks.isNotEmpty(), onClick = {
+                    CloudyMenuItem(label = "全部加入歌单…", icon = CloudyIcons.PlaylistAdd, enabled = artist.tracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onAddAllToPlaylist(artist.tracks)
                     })
@@ -1428,7 +1429,6 @@ fun AlbumDetailScreen(
                         if (album.totalDurationMs > 0L) add(formatTotalLength(album.totalDurationMs))
                         if (bestBadge != null) add(bestBadge)
                     }.joinToString(" · "),
-                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
 
@@ -1440,21 +1440,21 @@ fun AlbumDetailScreen(
                     modifier = Modifier.padding(top = 16.dp, bottom = 10.dp),
                 ) {
                     BarIconButton(
-                        icon = Icons.Rounded.Shuffle,
+                        icon = CloudyIcons.Shuffle,
                         contentDescription = "随机播放",
                         tint = c.inkSecondary,
                         enabled = allTracks.isNotEmpty(),
                         onClick = { onPlayAlbum(allTracks.shuffled()) },
                     )
                     BarIconButton(
-                        icon = Icons.Rounded.Download,
+                        icon = CloudyIcons.Download,
                         contentDescription = "下载整张专辑",
                         tint = c.inkSecondary,
                         enabled = allTracks.isNotEmpty(),
                         onClick = { onDownloadAlbum(album) },
                     )
                     BarIconButton(
-                        icon = if (isAlbumFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        icon = if (isAlbumFavorited) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                         contentDescription = if (isAlbumFavorited) "取消收藏专辑" else "收藏专辑",
                         tint = if (isAlbumFavorited) c.heart else c.inkSecondary,
                         enabled = allTracks.isNotEmpty(),
@@ -1554,9 +1554,9 @@ fun AlbumDetailScreen(
 
         DetailTopBar(title = album.title, collapsed = collapsed, onBack = onBack) {
             Box {
-                BarIconButton(icon = Icons.Rounded.MoreHoriz, contentDescription = "更多", onClick = { showMenu = true })
+                BarIconButton(icon = CloudyIcons.More, contentDescription = "更多", onClick = { showMenu = true })
                 CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    CloudyMenuItem(label = "随机播放", icon = Icons.Rounded.Shuffle, enabled = allTracks.isNotEmpty(), onClick = {
+                    CloudyMenuItem(label = "随机播放", icon = CloudyIcons.Shuffle, enabled = allTracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onPlayAlbum(allTracks.shuffled())
                     })
@@ -1566,11 +1566,11 @@ fun AlbumDetailScreen(
                             onOpenArtist(album.albumArtist)
                         })
                     }
-                    CloudyMenuItem(label = if (isAlbumFavorited) "取消收藏专辑" else "收藏整张专辑", icon = Icons.Rounded.FavoriteBorder, enabled = allTracks.isNotEmpty(), onClick = {
+                    CloudyMenuItem(label = if (isAlbumFavorited) "取消收藏专辑" else "收藏整张专辑", icon = CloudyIcons.Heart, enabled = allTracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onToggleFavoriteAlbum(album)
                     })
-                    CloudyMenuItem(label = "下载整张专辑", icon = Icons.Rounded.Download, enabled = allTracks.isNotEmpty(), onClick = {
+                    CloudyMenuItem(label = "下载整张专辑", icon = CloudyIcons.Download, enabled = allTracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onDownloadAlbum(album)
                     })
@@ -1664,12 +1664,12 @@ private fun autoSmartPlaylistIcon(type: AutoSmartPlaylistType): ImageVector = wh
     AutoSmartPlaylistType.RECENT_ADDED -> Icons.Rounded.LibraryAdd
     AutoSmartPlaylistType.RECENT_PLAYED -> Icons.Rounded.History
     AutoSmartPlaylistType.MOST_PLAYED -> Icons.AutoMirrored.Rounded.TrendingUp
-    AutoSmartPlaylistType.RECENT_FAVORITED -> Icons.Rounded.Favorite
+    AutoSmartPlaylistType.RECENT_FAVORITED -> CloudyIcons.HeartFilled
     AutoSmartPlaylistType.LONG_UNPLAYED -> Icons.Rounded.HourglassEmpty
     AutoSmartPlaylistType.NEVER_PLAYED -> Icons.Rounded.StarOutline
     AutoSmartPlaylistType.LOSSLESS -> Icons.Rounded.GraphicEq
     AutoSmartPlaylistType.HI_RES -> Icons.Rounded.Verified
-    AutoSmartPlaylistType.DOWNLOADED -> Icons.Rounded.Download
+    AutoSmartPlaylistType.DOWNLOADED -> CloudyIcons.Download
     AutoSmartPlaylistType.LOCAL -> Icons.Rounded.Folder
     AutoSmartPlaylistType.RECENT_REPEATED -> Icons.Rounded.Repeat
     AutoSmartPlaylistType.TODAY_RECOMMEND -> Icons.Rounded.AutoAwesome

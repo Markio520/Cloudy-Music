@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -135,7 +136,7 @@ fun QrScannerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭扫码", tint = Color.White, modifier = Modifier.size(28.dp))
+                    Icon(CloudyIcons.Close, contentDescription = "关闭扫码", tint = Color.White, modifier = Modifier.size(28.dp))
                 }
                 Text("扫描私人云二维码", style = MaterialTheme.typography.titleLarge, color = Color.White)
             }

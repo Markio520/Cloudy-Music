@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -120,7 +121,7 @@ fun PlaylistImportManageScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = CloudyIcons.Back,
                     contentDescription = "返回",
                     onClick = onBack,
                 )
@@ -224,7 +225,7 @@ fun PlaylistImportManageScreen(
                     if (filteredItems.isEmpty()) {
                         item(key = "import_empty_filter") {
                             EmptyStateView(
-                                icon = Icons.Rounded.Search,
+                                icon = CloudyIcons.Search,
                                 title = "当前状态下无条目",
                                 actionLabel = "查看全部",
                                 onAction = { selectedFilter = null },
@@ -364,7 +365,7 @@ private fun ImportSummaryCard(
             Spacer(Modifier.width(8.dp))
             CloudyPrimaryButton(
                 label = "一键重配",
-                icon = Icons.Rounded.Refresh,
+                icon = CloudyIcons.Refresh,
                 enabled = record.pendingCount > 0,
                 onClick = onRematchPending,
             )
@@ -585,7 +586,7 @@ private fun ManualMatchCandidateDialog(
             value = query,
             onValueChange = { query = it },
             placeholder = "搜索曲库歌曲、歌手或专辑",
-            leadingIcon = Icons.Rounded.Search,
+            leadingIcon = CloudyIcons.Search,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(10.dp))

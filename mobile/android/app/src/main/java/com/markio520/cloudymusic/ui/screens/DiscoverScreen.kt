@@ -2,9 +2,13 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import com.markio520.cloudymusic.ui.components.pressScale
+import com.markio520.cloudymusic.ui.components.cssShadow
+import com.markio520.cloudymusic.ui.components.CloudyShadows
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -226,7 +230,7 @@ fun DiscoverScreen(
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                Icon(CloudyIcons.HeartFilled, null, tint = Color.White, modifier = Modifier.size(28.dp))
                             }
                         }
                         EntryTile(Modifier.weight(1f), tileSize, "私人 FM", "漫游", ink, sub, onPlayPrivateFm) {
@@ -282,7 +286,7 @@ fun DiscoverScreen(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable(onClick = onOpenRecentPlays)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -363,13 +367,13 @@ private fun DailyHero(
                 Box(
                     modifier = Modifier
                         .size(46.dp)
-                        .shadow(8.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
+                        .cssShadow(CircleShape, CloudyShadows.PlayButton)
                         .clip(CircleShape)
                         .background(Color.White)
                         .clickable(onClickLabel = "播放每日推荐", onClick = onPlay),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, "播放每日推荐", tint = Color(0xFF1D1D1F), modifier = Modifier.size(24.dp))
+                    Icon(CloudyIcons.Play, "播放每日推荐", tint = Color(0xFF1D1D1F), modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -391,13 +395,17 @@ private fun EntryTile(
     Column(
         modifier
             .pressScale()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClickLabel = title, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClickLabel = title,
+                onClick = onClick,
+            ),
     ) {
         Box(
             Modifier
                 .size(size)
-                .shadow(8.dp, shape, ambientColor = Color.Black.copy(alpha = 0.45f), spotColor = Color.Black.copy(alpha = 0.45f))
+                .cssShadow(shape, CloudyShadows.Tile)
                 .clip(shape),
             content = art,
         )
@@ -460,7 +468,7 @@ private fun RecentRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "已红心" else "红心",
                 tint = if (isFavorite) HeartRed else sub,
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),

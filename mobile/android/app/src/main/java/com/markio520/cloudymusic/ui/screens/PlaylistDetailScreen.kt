@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
@@ -240,7 +241,7 @@ fun PlaylistDetailScreen(
                             .padding(start = 14.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                        Icon(CloudyIcons.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (filterQuery.isEmpty()) {
@@ -257,7 +258,7 @@ fun PlaylistDetailScreen(
                         }
                         if (filterQuery.isNotEmpty()) {
                             IconButton(onClick = { filterQuery = "" }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(16.dp))
+                                Icon(CloudyIcons.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -278,7 +279,6 @@ fun PlaylistDetailScreen(
                     },
                     meta = metaLine,
                     description = playlistMeta?.description,
-                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
 
@@ -346,14 +346,14 @@ fun PlaylistDetailScreen(
                         )
                     } else {
                         BarIconButton(
-                            icon = Icons.Rounded.Shuffle,
+                            icon = CloudyIcons.Shuffle,
                             contentDescription = "随机播放",
                             tint = c.inkSecondary,
                             onClick = { onPlayTracks(visibleTracks.shuffled(), 0) },
                         )
                         if (onBatchDownload != null) {
                             BarIconButton(
-                                icon = Icons.Rounded.Download,
+                                icon = CloudyIcons.Download,
                                 contentDescription = "下载全部",
                                 tint = c.inkSecondary,
                                 onClick = { onBatchDownload(visibleTracks) },
@@ -475,7 +475,7 @@ fun PlaylistDetailScreen(
             onBack = { if (reorderMode) reorderMode = false else onBack() },
         ) {
             BarIconButton(
-                icon = Icons.Rounded.Search,
+                icon = CloudyIcons.Search,
                 contentDescription = "搜索歌单内歌曲",
                 onClick = {
                     reorderMode = false
@@ -485,7 +485,7 @@ fun PlaylistDetailScreen(
             )
             Box {
                 BarIconButton(
-                    icon = Icons.Rounded.MoreHoriz,
+                    icon = CloudyIcons.More,
                     contentDescription = "更多",
                     onClick = { showMoreMenu = true },
                 )
@@ -516,7 +516,7 @@ fun PlaylistDetailScreen(
                     if (isEditable && onRenamePlaylist != null) {
                         CloudyMenuItem(
                             label = "重命名歌单",
-                            icon = Icons.Rounded.Edit,
+                            icon = CloudyIcons.Edit,
                             onClick = {
                                 showMoreMenu = false
                                 renameText = title
@@ -527,7 +527,7 @@ fun PlaylistDetailScreen(
                     if (playlist != null && onTogglePinPlaylist != null) {
                         CloudyMenuItem(
                             label = if (playlistMeta?.pinned == true) "取消置顶" else "置顶歌单",
-                            icon = Icons.Rounded.Edit,
+                            icon = CloudyIcons.Edit,
                             onClick = {
                                 showMoreMenu = false
                                 onTogglePinPlaylist(playlist.id, playlistMeta?.pinned != true)
@@ -537,7 +537,7 @@ fun PlaylistDetailScreen(
                     if (playlist != null && onEditDescription != null) {
                         CloudyMenuItem(
                             label = "编辑歌单简介",
-                            icon = Icons.Rounded.Edit,
+                            icon = CloudyIcons.Edit,
                             onClick = {
                                 showMoreMenu = false
                                 descText = playlistMeta?.description.orEmpty()
@@ -548,7 +548,7 @@ fun PlaylistDetailScreen(
                     if (playlist != null && onPickCustomCover != null) {
                         CloudyMenuItem(
                             label = "自定义歌单封面",
-                            icon = Icons.Rounded.Edit,
+                            icon = CloudyIcons.Edit,
                             onClick = {
                                 showMoreMenu = false
                                 onPickCustomCover(playlist.id)
@@ -568,7 +568,7 @@ fun PlaylistDetailScreen(
                     if (playlist != null && onMergePlaylist != null && tracks.isNotEmpty()) {
                         CloudyMenuItem(
                             label = "合并到其他歌单",
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            icon = CloudyIcons.PlaylistAdd,
                             onClick = {
                                 showMoreMenu = false
                                 transfer = PlaylistTransfer(moving = false, songs = tracks)
@@ -578,7 +578,7 @@ fun PlaylistDetailScreen(
                     if (playlist != null && onDeduplicatePlaylist != null && tracks.size >= 2) {
                         CloudyMenuItem(
                             label = "清理重复歌曲",
-                            icon = Icons.Rounded.DeleteOutline,
+                            icon = CloudyIcons.Trash,
                             onClick = {
                                 showMoreMenu = false
                                 onDeduplicatePlaylist(playlist.id)
@@ -588,7 +588,7 @@ fun PlaylistDetailScreen(
                     if (isEditable && hasImportRecord && onOpenImportManage != null) {
                         CloudyMenuItem(
                             label = "管理导入记录",
-                            icon = Icons.Rounded.Edit,
+                            icon = CloudyIcons.Edit,
                             onClick = {
                                 showMoreMenu = false
                                 onOpenImportManage()
@@ -598,7 +598,7 @@ fun PlaylistDetailScreen(
                     if (onAppendAllToQueue != null && visibleTracks.isNotEmpty()) {
                         CloudyMenuItem(
                             label = "将歌单加入播放队尾",
-                            icon = Icons.Rounded.PlayArrow,
+                            icon = CloudyIcons.Play,
                             onClick = {
                                 showMoreMenu = false
                                 onAppendAllToQueue(visibleTracks)
@@ -642,7 +642,7 @@ fun PlaylistDetailScreen(
                         CloudyMenuDivider()
                         CloudyMenuItem(
                             label = "删除歌单",
-                            icon = Icons.Rounded.DeleteOutline,
+                            icon = CloudyIcons.Trash,
                             isDanger = true,
                             onClick = {
                                 showMoreMenu = false

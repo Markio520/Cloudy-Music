@@ -2,6 +2,7 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
@@ -266,18 +267,19 @@ fun LibraryScreen(
                     ) {
                         if (browse != null) {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = c.inkPrimary)
+                                Icon(CloudyIcons.Back, contentDescription = "返回", tint = c.inkPrimary)
                             }
                         }
                         Text(
                             text = browse?.title ?: "音乐库",
                             style = if (browse != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall,
                             color = c.inkPrimary,
-                            modifier = Modifier.weight(1f),
+                            // `.head` aligns the title to the bottom of the 44dp icon buttons (design 03).
+                            modifier = Modifier.weight(1f).then(if (browse == null) Modifier.align(Alignment.Bottom) else Modifier),
                         )
                         if (segTab != "playlists" && ui.localTracks.isNotEmpty()) {
                             BarIconButton(
-                                icon = Icons.Outlined.FilterAlt,
+                                icon = CloudyIcons.Funnel,
                                 contentDescription = "排序与筛选",
                                 tint = if (filtersActive) c.accent else c.inkPrimary,
                                 onClick = { showSortFilterSheet = true },
@@ -285,16 +287,15 @@ fun LibraryScreen(
                         }
                         if (browse == null) Box {
                             BarIconButton(
-                                icon = Icons.Rounded.Add,
+                                icon = CloudyIcons.Add,
                                 contentDescription = if (segTab == "playlists") "新建或导入歌单" else "添加音乐",
                                 onClick = { if (segTab == "playlists") showPlaylistAddMenu = true else onAddMusic() },
-                                iconSize = 24.dp,
                             )
                             com.markio520.cloudymusic.ui.components.CloudyDropdownMenu(
                                 expanded = showPlaylistAddMenu,
                                 onDismissRequest = { showPlaylistAddMenu = false },
                             ) {
-                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "新建歌单…", icon = Icons.Rounded.Add, onClick = {
+                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "新建歌单…", icon = CloudyIcons.Add, onClick = {
                                     showPlaylistAddMenu = false
                                     playlistEdit.creating = true
                                 })
@@ -314,7 +315,7 @@ fun LibraryScreen(
                                 batchState = batchState.exit()
                             },
                             fill = true,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
                         )
                     } else {
                         Spacer(Modifier.height(4.dp))
@@ -348,10 +349,10 @@ fun LibraryScreen(
                                 SortLabel(text = librarySortLabel(segTab, prefs, false), onClick = { showSortFilterSheet = true })
                                 if (activeBatchTracks.isNotEmpty()) {
                                     BarIconButton(
-                                        icon = Icons.Outlined.CheckBox,
+                                        icon = CloudyIcons.Select,
                                         contentDescription = if (batchState.active) "退出多选" else "多选",
                                         tint = if (batchState.active) c.accent else c.inkSecondary,
-                                        iconSize = 21.dp,
+                                        iconSize = 20.dp,
                                         onClick = {
                                             batchState = if (batchState.active) batchState.exit() else batchState.enter()
                                         },
@@ -383,7 +384,7 @@ fun LibraryScreen(
                                     items = listOf(true to "", false to ""),
                                     selected = albumGrid,
                                     onSelect = { albumGrid = it },
-                                    icons = mapOf(true to Icons.Rounded.GridView, false to Icons.AutoMirrored.Rounded.ViewList),
+                                    icons = mapOf(true to CloudyIcons.Grid, false to CloudyIcons.Playlist),
                                     modifier = Modifier.padding(end = 10.dp),
                                 )
                             }
@@ -420,7 +421,7 @@ fun LibraryScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                Icon(Icons.Rounded.Close, contentDescription = "清除筛选", tint = c.accent, modifier = Modifier.padding(start = 4.dp).size(14.dp))
+                                Icon(CloudyIcons.Close, contentDescription = "清除筛选", tint = c.accent, modifier = Modifier.padding(start = 4.dp).size(14.dp))
                             }
                         }
                     }
@@ -643,7 +644,7 @@ fun LibraryScreen(
                                         Text(folder.name, style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("${folder.trackCount} 首歌曲", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
                                     }
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -703,7 +704,7 @@ fun LibraryScreen(
                                         Text(sourceName, style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
                                         Text("${tracks.size} 首本地音频", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
                                     }
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -877,7 +878,7 @@ fun LibraryBrowseEntry(title: String, subtitle: String, onClick: () -> Unit) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, color = c.inkPrimary)
                 Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
             }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+            Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
         }
     }
 }

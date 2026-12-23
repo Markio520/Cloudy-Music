@@ -159,6 +159,7 @@ fun ScanManageScreen(
                                 icon = CloudyIcons.Refresh,
                                 enabled = !isScanning,
                                 onClick = onIncrementalScan,
+                                compact = true,
                             )
                             Text(
                                 text = "完整重新扫描",
@@ -373,7 +374,7 @@ private fun ScanFolderRow(
         trailing = {
             Box {
                 PlainIconButton(
-                    icon = CloudyIcons.More,
+                    icon = CloudyIcons.MoreV,
                     contentDescription = "文件夹操作",
                     onClick = { menu = true },
                     tint = c.inkMuted,
@@ -391,7 +392,7 @@ private fun ScanFolderRow(
                     }
                     CloudyMenuItem(
                         label = "移除…",
-                        icon = Icons.Rounded.DeleteOutline,
+                        icon = CloudyIcons.Trash,
                         isDanger = true,
                         onClick = { menu = false; onRequestRemove() },
                     )
@@ -430,7 +431,7 @@ private fun ExcludedFolderChip(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = CloudyIcons.Close,
                 contentDescription = "移除排除目录 $rule",
                 tint = c.inkMuted,
                 modifier = Modifier.size(13.dp),

@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -150,7 +151,7 @@ fun RecentPlaysScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularIconButton(
-                    icon = if (batchState.active) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = if (batchState.active) CloudyIcons.Close else CloudyIcons.Back,
                     contentDescription = if (batchState.active) "退出批量选择" else "返回",
                     onClick = {
                         if (batchState.active) {
@@ -187,7 +188,7 @@ fun RecentPlaysScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     CircularIconButton(
-                        icon = Icons.Rounded.DeleteOutline,
+                        icon = CloudyIcons.Trash,
                         contentDescription = "清空全部",
                         tint = c.danger,
                         onClick = { showClearConfirm = true },
@@ -218,13 +219,13 @@ fun RecentPlaysScreen(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = "搜索最近播放的歌曲、歌手或专辑",
-                    leadingIcon = Icons.Rounded.Search,
+                    leadingIcon = CloudyIcons.Search,
                     modifier = Modifier.weight(1f),
                 )
                 if (searchQuery.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
                     CircularIconButton(
-                        icon = Icons.Rounded.Close,
+                        icon = CloudyIcons.Close,
                         contentDescription = "清除搜索",
                         size = 32.dp,
                         iconSize = 16.dp,
@@ -252,7 +253,7 @@ fun RecentPlaysScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = CloudyIcons.Close,
                         contentDescription = "关闭提示",
                         tint = c.accent,
                         modifier = Modifier
@@ -304,7 +305,7 @@ fun RecentPlaysScreen(
                     if (onDismissUndo != null) {
                         IconButton(onClick = onDismissUndo, modifier = Modifier.size(28.dp)) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                imageVector = CloudyIcons.Close,
                                 contentDescription = "关闭",
                                 tint = c.inkMuted,
                                 modifier = Modifier.size(16.dp),
@@ -427,7 +428,7 @@ fun RecentPlaysScreen(
                     }
                     if (onBatchAddToPlaylist != null) {
                         BatchActionItem(
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            icon = CloudyIcons.PlaylistAdd,
                             label = "加入歌单",
                             enabled = hasSelected,
                             onClick = {
@@ -438,7 +439,7 @@ fun RecentPlaysScreen(
                     }
                     if (onBatchRemove != null) {
                         BatchActionItem(
-                            icon = Icons.Rounded.DeleteOutline,
+                            icon = CloudyIcons.Trash,
                             label = "删除记录",
                             enabled = hasSelected,
                             isDanger = true,

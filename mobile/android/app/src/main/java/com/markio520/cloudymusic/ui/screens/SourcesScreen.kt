@@ -143,7 +143,7 @@ fun SourcesScreen(
                                 )
                                 CloudyMenuItem(
                                     label = "卸载…",
-                                    icon = Icons.Rounded.DeleteOutline,
+                                    icon = CloudyIcons.Trash,
                                     isDanger = true,
                                     onClick = { menu = false; deletePackTarget = pack.id to pack.name },
                                 )

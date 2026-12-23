@@ -166,10 +166,10 @@ fun DetailTopBar(
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBackIos,
+                    CloudyIcons.Back,
                     contentDescription = "返回",
                     tint = lerp(tint, c.inkPrimary, t),
-                    modifier = Modifier.size(20.dp).padding(start = 4.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -236,7 +236,7 @@ fun DetailHeader(
         Box(
             Modifier
                 .size(132.dp)
-                .shadow(18.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
+                .cssShadow(RoundedCornerShape(14.dp), CssShadow(Color.Black.copy(alpha = 0.55f), 18.dp, 36.dp, (-16).dp))
                 .clip(RoundedCornerShape(14.dp)),
         ) { cover() }
         Spacer(Modifier.width(16.dp))
@@ -334,7 +334,6 @@ fun PlayAllBar(
     ) {
         Row(
             modifier = Modifier
-                .weight(1f, fill = false)
                 .pressScale(enabled)
                 .clip(CircleShape)
                 .clickable(enabled = enabled, onClick = onPlayAll),
@@ -347,7 +346,7 @@ fun PlayAllBar(
                     .background(if (enabled) c.accent else c.hoverVeil),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = if (enabled) c.accentOnSolid else c.inkMuted, modifier = Modifier.size(20.dp))
+                Icon(CloudyIcons.Play, contentDescription = null, tint = if (enabled) c.accentOnSolid else c.inkMuted, modifier = Modifier.size(16.dp))
             }
             Text(
                 text = label,
@@ -363,7 +362,7 @@ fun PlayAllBar(
                     fontSize = CloudyType.Secondary,
                     color = c.inkMuted,
                     maxLines = 1,
-                    modifier = Modifier.padding(start = 6.dp, end = 6.dp),
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp),
                 )
             }
         }
@@ -388,10 +387,10 @@ fun SortLabel(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) 
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            Icons.Rounded.SwapVert,
+            CloudyIcons.Sort,
             contentDescription = null,
             tint = c.inkSecondary,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(16.dp),
         )
         Text(text, fontSize = CloudyType.Control, color = c.inkSecondary, maxLines = 1)
     }

@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -377,7 +378,7 @@ fun CloudSyncScopeAndAutoSection(
                         }
                     }
                     Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
+                        imageVector = CloudyIcons.ChevronRight,
                         contentDescription = null,
                         tint = c.inkMuted,
                     )
@@ -462,7 +463,7 @@ fun FirstConnectMergePreviewDialog(
                 verticalAlignment = Alignment.Top,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Shield,
+                    imageVector = CloudyIcons.Shield,
                     contentDescription = null,
                     tint = c.emerald,
                     modifier = Modifier
@@ -595,7 +596,7 @@ fun CloudBackupRestoreScreen(
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        icon = CloudyIcons.Back,
                         contentDescription = "返回",
                         onClick = onBack,
                     )

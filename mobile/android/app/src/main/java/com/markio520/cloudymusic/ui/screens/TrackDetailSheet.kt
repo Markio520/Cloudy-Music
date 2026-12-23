@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -392,7 +393,7 @@ fun TrackDetailContent(
             if (onPlayTrack != null) {
                 CloudyPrimaryButton(
                     label = "立即播放",
-                    icon = Icons.Rounded.PlayArrow,
+                    icon = CloudyIcons.Play,
                     onClick = {
                         onDismiss()
                         onPlayTrack()
