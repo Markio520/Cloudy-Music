@@ -158,7 +158,6 @@ fun PlaylistImportManageScreen(
                     EmptyStateView(
                         icon = Icons.Rounded.UploadFile,
                         title = "暂无导入记录",
-                        subtitle = "此歌单尚未关联导入记录，可从本地 M3U / CSV / JSON / TXT 文件重新导入并管理匹配结果。",
                         actionLabel = "导入歌单文件",
                         onAction = onReimport,
                     )
@@ -227,7 +226,6 @@ fun PlaylistImportManageScreen(
                             EmptyStateView(
                                 icon = Icons.Rounded.Search,
                                 title = "当前状态下无条目",
-                                subtitle = "切换其他筛选状态以查看全部导入曲目。",
                                 actionLabel = "查看全部",
                                 onAction = { selectedFilter = null },
                             )

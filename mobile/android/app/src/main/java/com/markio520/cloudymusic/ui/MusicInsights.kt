@@ -12,7 +12,6 @@ import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
 import com.markio520.cloudymusic.data.stats.ListeningPlaySources
 import com.markio520.cloudymusic.data.stats.StatsExportFormat
 import com.markio520.cloudymusic.data.stats.TrackPlayStats
-import com.markio520.cloudymusic.model.ImportPlan
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.screens.ListeningReportState
 import java.time.Instant
@@ -112,7 +111,6 @@ class MusicInsights(
     private var dailyDate = ""
     private var dailyZone = ZoneId.systemDefault()
     private var fmJob: Job? = null
-    private var rankingJob: Job? = null
     internal val reportState = ListeningReportState()
 
     init {
@@ -317,15 +315,6 @@ class MusicInsights(
                 }.isSuccess
             }
             vm.showMessage(if (ok) "听歌记录已导出" else "导出失败，请重新选择保存位置")
-        }
-    }
-
-    fun saveRanking(title: String, tracks: List<TrackItem>) {
-        if (rankingJob?.isActive == true) return
-        rankingJob = scope.launch {
-            val saved = runCatching { app.repository.commitPlaylistImport(title, ImportPlan(tracks, 0, 0)) }
-            vm.refreshLibrary()
-            vm.showMessage(if (saved.isSuccess) "已生成歌单「$title」" else "生成歌单失败，请重试")
         }
     }
 }

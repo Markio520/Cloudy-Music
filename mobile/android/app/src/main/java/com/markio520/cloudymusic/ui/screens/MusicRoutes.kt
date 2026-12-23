@@ -35,7 +35,7 @@ fun MusicDetail(
     onMore: (TrackItem) -> Unit, onAdd: (TrackItem) -> Unit, onAddAll: (List<TrackItem>) -> Unit,
 ) {
     val context by vm.discovery.context.collectAsState()
-    val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.playRow(list, list.indexOf(track)) }
+    val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.tapSong(list, list.indexOf(track)) }
     val shuffle: (List<TrackItem>) -> Unit = { vm.playTracks(it.shuffled(), 0) }
     val playAll: (List<TrackItem>) -> Unit = { vm.playTracks(it, 0) }
     val album: (AlbumDetailModel) -> Unit = { vm.openAlbum(it.title, it.albumArtist) }

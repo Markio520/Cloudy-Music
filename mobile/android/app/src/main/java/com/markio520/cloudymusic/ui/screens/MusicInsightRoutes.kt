@@ -61,11 +61,10 @@ fun DailyRoute(
         currentTrackKey = playingKey,
         isPlaying = isPlaying,
         favoriteKeys = ui.favoriteKeys,
-        personalizedEnabled = settings.personalizedEnabled,
         onBack = vm::closeOverlay,
         onPlayAll = { vm.playTracksFrom(tracks, 0, ListeningPlaySources.DAILY) },
         onRefreshBatch = vm.music::refreshDaily,
-        onPlayTrack = { _, index -> vm.playTracksFrom(tracks, index, ListeningPlaySources.DAILY) },
+        onPlayTrack = { _, index -> vm.tapSong(tracks, index) { vm.playTracksFrom(tracks, index, ListeningPlaySources.DAILY) } },
         onToggleFavorite = vm::toggleFavorite,
         onAddToPlaylist = onAdd,
         onMoreClick = onMore,
@@ -154,7 +153,9 @@ fun StatsRoute(vm: MainViewModel, onArtist: (String) -> Unit, onAlbum: (String, 
         onBack = vm::closeOverlay,
         onPlayTrack = { track, queue ->
             if (!track.playable) vm.showMessage("该歌曲已不在曲库，请重新添加")
-            else vm.playTracksFrom(queue, queue.indexOfFirst { it.identityKey == track.identityKey }, ListeningPlaySources.RECENT)
+            else queue.indexOfFirst { it.identityKey == track.identityKey }.let { i ->
+                vm.tapSong(queue, i) { vm.playTracksFrom(queue, i, ListeningPlaySources.RECENT) }
+            }
         },
         onOpenArtist = { artist ->
             if (ui.localTracks.isEmpty()) vm.showMessage("本机曲库暂无该歌手的作品") else onArtist(artist)
@@ -162,7 +163,6 @@ fun StatsRoute(vm: MainViewModel, onArtist: (String) -> Unit, onAlbum: (String, 
         onOpenAlbum = { album, artist ->
             if (ui.localTracks.isEmpty()) vm.showMessage("本机曲库暂无该专辑") else onAlbum(album, artist)
         },
-        onCreatePlaylistFromRanking = vm.music::saveRanking,
         onToggleRecording = vm.music::setRecording,
         onDeleteByTrack = { vm.music.clearRecords { deleteByTrack(it) } },
         onDeleteByDateRange = { start, end -> vm.music.clearRecords { deleteByDateRange(start, end) } },

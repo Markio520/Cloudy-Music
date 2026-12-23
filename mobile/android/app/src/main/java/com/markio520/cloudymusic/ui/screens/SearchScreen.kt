@@ -125,9 +125,10 @@ fun SearchScreen(
     onSearchSubmit: () -> Unit,
     onClearHistory: () -> Unit,
     onRemoveHistory: (String) -> Unit,
-    onManageSources: () -> Unit,
     onPlayNow: (TrackItem) -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
+    /** Tap on a single song row (honours 设置「单击歌曲时」). */
+    onTapTrack: (List<TrackItem>, Int) -> Unit = onPlayTracks,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
     onPlayNext: (TrackItem) -> Unit,
@@ -378,18 +379,6 @@ fun SearchScreen(
                     }
                 }
 
-                if (ui.searchScope != SearchScope.LOCAL && enabledSourcesCount == 0) {
-                    item(key = "manage_sources") {
-                        Text(
-                            "管理音源",
-                            fontSize = CloudyType.Control,
-                            color = c.accent,
-                            modifier = Modifier
-                                .clickable(onClick = onManageSources)
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                        )
-                    }
-                }
             } else {
                 val localResults = enhanced
                 // Scope banner (design 14): what was searched and whether anything left the device.
@@ -535,7 +524,7 @@ fun SearchScreen(
                                 isActuallyPlaying = hit.track.identityKey == currentPlayingKey && isPlaying,
                                 isFavorite = hit.track.identityKey in ui.favoriteKeys,
                                 onClick = {
-                                    if (hitTracks.size > 1) onPlayTracks(hitTracks, idx) else onPlayNow(hit.track)
+                                    if (hitTracks.size > 1) onTapTrack(hitTracks, idx) else onPlayNow(hit.track)
                                 },
                                 onToggleFavorite = { onToggleFavorite(hit.track) },
                                 onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
@@ -677,12 +666,12 @@ fun SearchScreen(
                     }
                 }
 
-                // Online Sources Section (ONLY when scope != LOCAL — never sends requests in LOCAL mode)
-                if (ui.searchScope != SearchScope.LOCAL) {
+                // Online Sources Section (ONLY when scope != LOCAL — never sends requests in LOCAL mode).
+                // Without enabled sources nothing is shown (mock 14 has no online block).
+                if (ui.searchScope != SearchScope.LOCAL && enabledSourcesCount > 0) {
                     item(key = "remote_header") {
                         SearchSectionTitle(
                             when {
-                                enabledSourcesCount == 0 -> "在线音源未启用"
                                 ui.isSearching -> "正在搜索在线音源"
                                 ui.searchError != null -> "在线搜索失败"
                                 !ui.submitted -> "在线音源"
@@ -721,26 +710,6 @@ fun SearchScreen(
                                 onPlayNext = { onPlayNext(track) },
                                 onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                 onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
-                            )
-                        }
-                    } else if (!ui.isSearching && !ui.submitted && enabledSourcesCount > 0) {
-                        item(key = "remote_hint") {
-                            Text(
-                                "按「搜索」查询在线音源",
-                                fontSize = CloudyType.Secondary,
-                                color = c.inkMuted,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                            )
-                        }
-                    } else if (!ui.isSearching && enabledSourcesCount == 0) {
-                        item(key = "remote_manage") {
-                            Text(
-                                "管理音源",
-                                fontSize = CloudyType.Control,
-                                color = c.accent,
-                                modifier = Modifier
-                                    .clickable(onClick = onManageSources)
-                                    .padding(horizontal = 20.dp, vertical = 8.dp),
                             )
                         }
                     }

@@ -101,7 +101,6 @@ fun DailyRecommendScreen(
     currentTrackKey: String?,
     isPlaying: Boolean,
     favoriteKeys: Set<String>,
-    personalizedEnabled: Boolean = true,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onRefreshBatch: () -> Unit,
@@ -163,14 +162,6 @@ fun DailyRecommendScreen(
                         )
                     }
                 }
-                Text(
-                    text = if (personalizedEnabled) "根据你的收藏与收听习惯在本机生成" else "个性化推荐已关闭，仅按曲库精选",
-                    fontSize = CloudyType.Small,
-                    color = c.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                )
             }
 
             if (recommendations.isNotEmpty()) {
@@ -206,7 +197,6 @@ fun DailyRecommendScreen(
                     EmptyStateView(
                         icon = Icons.Rounded.AutoAwesome,
                         title = "暂无可推荐的歌曲",
-                        subtitle = "本地曲库中还没有可用的音频，或相关曲目已被你在推荐偏好中屏蔽。",
                         actionLabel = if (onScanLibrary != null) "扫描本地音乐" else null,
                         onAction = onScanLibrary,
                         secondaryActionLabel = if (onOpenPrefs != null) "管理推荐偏好" else null,
@@ -444,7 +434,6 @@ fun SimilarTracksScreen(
                         EmptyStateView(
                             icon = Icons.Rounded.Album,
                             title = "暂无可靠关联的相似曲目",
-                            subtitle = "本地曲库中暂未找到与《${seedTrack.title}》同歌手、同专辑、同风格或常连续收听的歌曲，系统不会强行凑数。",
                         )
                     }
                 } else {

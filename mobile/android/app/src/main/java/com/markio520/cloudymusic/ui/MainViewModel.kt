@@ -109,6 +109,7 @@ data class MainUiState(
     val stageStyle: PlayerStageStyle = PlayerStageStyle.SCENE,
     val audioQuality: AudioQualityPreference = AudioQualityPreference.LOSSLESS_FIRST,
     val swipeToSkip: Boolean = true,
+    val tapSongInserts: Boolean = false,
     val isPlayerExpanded: Boolean = false,
     val isScanningLocal: Boolean = false,
     val localTracks: List<TrackItem> = emptyList(),
@@ -304,6 +305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         stageStyle = repo.getPlayerStageStyle(),
                         audioQuality = repo.getAudioQualityPreference(),
                         swipeToSkip = repo.getSwipeToSkip(),
+                        tapSongInserts = repo.getTapSongInserts(),
                         searchHistory = repo.getSearchHistory(),
                         cloudDevice = savedDevice,
                         lastSyncAt = repo.getLastSyncTimestamp(),
@@ -472,6 +474,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(swipeToSkip = enabled) }
     }
 
+    fun setTapSongInserts(enabled: Boolean) {
+        viewModelScope.launch(preferences) { repo.setTapSongInserts(enabled) }
+        _ui.update { it.copy(tapSongInserts = enabled) }
+    }
+
     fun clearSnackbar() {
         _ui.update { it.copy(snackbarMessage = null) }
     }
@@ -597,6 +604,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun playlistMembership(track: TrackItem) = withContext(Dispatchers.IO) {
         repo.db.playlistsContaining(track.identityKey)
+    }
+
+    /**
+     * A tap on one song row. 「单击歌曲时 · 插播」 plays just that song now and keeps the queue;
+     * 「替换列表」 (default) runs [replace], which normally makes the list the new queue.
+     */
+    fun tapSong(tracks: List<TrackItem>, index: Int, replace: () -> Unit = { playRow(tracks, index) }) {
+        val track = tracks.getOrNull(index) ?: return
+        if (!_ui.value.tapSongInserts) return replace()
+        if (!track.playable) return showMessage("待匹配，请添加对应音频后重新导入歌单")
+        playNow(track)
     }
 
     fun playRow(tracks: List<TrackItem>, index: Int) {

@@ -133,6 +133,8 @@ fun LibraryScreen(
     onAddMusic: () -> Unit,
     onOpenPrivateCloud: () -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
+    /** Tap on a single song row (honours 设置「单击歌曲时」); 播放全部 keeps [onPlayTracks]. */
+    onTapTrack: (List<TrackItem>, Int) -> Unit = onPlayTracks,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onOpenArtistCollection: (String, List<TrackItem>) -> Unit,
     onOpenSourceCollection: (String, List<TrackItem>) -> Unit,
@@ -150,7 +152,6 @@ fun LibraryScreen(
     browse: LibraryBrowse? = null,
     onBack: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
-    onOpenSmartPlaylists: () -> Unit = {},
     onOpenPlaylist: (com.markio520.cloudymusic.model.PlaylistItem) -> Unit = {},
     onCreatePlaylist: (String) -> Unit = {},
     onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
@@ -326,7 +327,6 @@ fun LibraryScreen(
                     favoriteCount = ui.favoriteTracks.size,
                     edit = playlistEdit,
                     onOpenFavorites = onOpenFavorites,
-                    onOpenSmartPlaylists = onOpenSmartPlaylists,
                     onOpenPlaylist = onOpenPlaylist,
                     onPinPlaylist = onPinPlaylist,
                 )
@@ -470,13 +470,13 @@ fun LibraryScreen(
                 }
             } else if (sortedTracks.isEmpty()) {
                 item {
-                    EmptyStateView(title = "未找到匹配曲目", subtitle = "试试其他关键词，或清空筛选。")
+                    EmptyStateView(title = "未找到匹配曲目")
                 }
             } else {
                 when (segTab) {
                     "albums" -> {
                         if (albums.isEmpty()) item {
-                            EmptyStateView(title = "没有可识别的专辑", subtitle = "切换到歌曲查看当前曲目。")
+                            EmptyStateView(title = "没有可识别的专辑")
                         }
                         if (albumGrid) {
                             // Two-column photo grid without play buttons (design 05).
@@ -533,7 +533,7 @@ fun LibraryScreen(
                                         isFavorite = track.identityKey in ui.favoriteKeys,
                                         onClick = {
                                             if (batchState.active) batchState = batchState.toggle(track.identityKey)
-                                            else onPlayTracks(sortedTracks, idx)
+                                            else onTapTrack(sortedTracks, idx)
                                         },
                                         onToggleFavorite = { onToggleFavorite(track) },
                                         onPlayNext = { onPlayNext(track) },
@@ -661,7 +661,7 @@ fun LibraryScreen(
                                         isFavorite = track.identityKey in ui.favoriteKeys,
                                         onClick = {
                                             if (batchState.active) batchState = batchState.toggle(track.identityKey)
-                                            else onPlayTracks(currentFolderTracks, idx)
+                                            else onTapTrack(currentFolderTracks, idx)
                                         },
                                         onToggleFavorite = { onToggleFavorite(track) },
                                         onPlayNext = { onPlayNext(track) },

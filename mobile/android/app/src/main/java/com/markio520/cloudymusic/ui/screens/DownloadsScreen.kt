@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.download.CacheStats
@@ -98,7 +99,6 @@ import kotlinx.coroutines.launch
 private enum class DownloadsTab(val label: String) {
     ACTIVE("正在下载"),
     COMPLETED("已完成"),
-    FAILED("下载失败"),
     CACHE("缓存管理"),
 }
 
@@ -117,6 +117,7 @@ fun DownloadsScreen(
     onBack: () -> Unit,
     onPickDownloadFolder: () -> Unit,
     onPlayDownloadedTrack: (DownloadTask) -> Unit,
+    bottomContentPadding: Dp = 0.dp,
 ) {
     val tasks by downloadManager.tasks.collectAsState()
     val settings by downloadManager.settings.collectAsState()
@@ -138,18 +139,10 @@ fun DownloadsScreen(
         onResumeTask = downloadManager::resumeTask,
         onCancelTask = downloadManager::cancelTask,
         onRetryTask = downloadManager::retryTask,
-        onPauseTasks = downloadManager::pauseTasks,
-        onResumeTasks = downloadManager::resumeTasks,
-        onRetryTasks = downloadManager::retryTasks,
-        onCancelTasks = downloadManager::cancelTasks,
         onPauseAllActive = downloadManager::pauseAllActive,
         onResumeAllPaused = downloadManager::resumeAllPaused,
-        onRetryAllFailed = downloadManager::retryAllFailed,
-        onCancelAllActive = downloadManager::cancelAllActive,
         onDeleteRecordOnly = downloadManager::deleteRecordOnly,
         onDeleteRecordAndFile = downloadManager::deleteRecordAndFile,
-        onDeleteRecordsOnly = downloadManager::deleteRecordsOnly,
-        onDeleteRecordsAndFiles = downloadManager::deleteRecordsAndFiles,
         onPlayDownloadedTrack = onPlayDownloadedTrack,
         onToggleWifiOnly = downloadManager::setWifiOnly,
         onSelectQuality = downloadManager::setDownloadQuality,
@@ -162,6 +155,7 @@ fun DownloadsScreen(
         onClearCoverCache = { scope.launch { downloadManager.clearCoverCache() } },
         onClearPlaybackTempCache = { scope.launch { downloadManager.clearPlaybackTempCache() } },
         onClearAllCache = { scope.launch { downloadManager.clearAllCache() } },
+        bottomContentPadding = bottomContentPadding,
     )
 }
 
@@ -176,18 +170,10 @@ fun DownloadsScreen(
     onResumeTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
     onRetryTask: (String) -> Unit,
-    onPauseTasks: (Set<String>) -> Unit,
-    onResumeTasks: (Set<String>) -> Unit,
-    onRetryTasks: (Set<String>) -> Unit,
-    onCancelTasks: (Set<String>) -> Unit,
     onPauseAllActive: () -> Unit,
     onResumeAllPaused: () -> Unit,
-    onRetryAllFailed: () -> Unit,
-    onCancelAllActive: () -> Unit,
     onDeleteRecordOnly: (String) -> Unit,
     onDeleteRecordAndFile: (String) -> Unit,
-    onDeleteRecordsOnly: (Set<String>) -> Unit,
-    onDeleteRecordsAndFiles: (Set<String>) -> Unit,
     onPlayDownloadedTrack: (DownloadTask) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onSelectQuality: (DownloadQuality) -> Unit,
@@ -200,35 +186,22 @@ fun DownloadsScreen(
     onClearCoverCache: () -> Unit,
     onClearPlaybackTempCache: () -> Unit,
     onClearAllCache: () -> Unit,
+    /** Space reserved for the floating mini player (mock 21); 0 = just the navigation bar. */
+    bottomContentPadding: Dp = 0.dp,
 ) {
     val c = CloudyTheme.colors
     var currentTab by remember { mutableStateOf(DownloadsTab.ACTIVE) }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf(setOf<String>()) }
 
     var showSettingsDialog by remember { mutableStateOf(false) }
-    var showCancelAllConfirm by remember { mutableStateOf(false) }
-    var showBatchCancelConfirm by remember { mutableStateOf(false) }
     var pendingDeleteTask by remember { mutableStateOf<DownloadTask?>(null) }
     var pendingDeleteFileConfirmTask by remember { mutableStateOf<DownloadTask?>(null) }
-    var showBatchDeleteChoice by remember { mutableStateOf(false) }
-    var showBatchDeleteFileConfirm by remember { mutableStateOf(false) }
     var pendingCacheClear by remember { mutableStateOf<CacheClearTarget?>(null) }
 
-    val activeTasks = remember(tasks) { tasks.filter { it.isActive } }
+    // Mock 21: failed tasks stay in the 下载中 list (red line, tap to retry); no separate tab.
+    val activeTasks = remember(tasks) { tasks.filter { it.isActive || it.status == DownloadStatus.FAILED } }
     val completedTasks = remember(tasks) { tasks.filter { it.status == DownloadStatus.COMPLETED } }
-    val failedTasks = remember(tasks) { tasks.filter { it.status == DownloadStatus.FAILED } }
-
-    val visibleList = when (currentTab) {
-        DownloadsTab.ACTIVE -> activeTasks
-        DownloadsTab.COMPLETED -> completedTasks
-        DownloadsTab.FAILED -> failedTasks
-        DownloadsTab.CACHE -> emptyList()
-    }
 
     LaunchedEffect(currentTab) {
-        selectionMode = false
-        selectedIds = emptySet()
         onRefreshCacheStats()
     }
 
@@ -243,21 +216,10 @@ fun DownloadsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .then(if (bottomContentPadding > 0.dp) Modifier.padding(bottom = bottomContentPadding) else Modifier.navigationBarsPadding()),
         ) {
-            // Plain back + batch / ⋯ settings, large title, segment (mock 21).
+            // Plain back + ⋯ settings, large title, segment (mock 21).
             PageTopBar(onBack = onBack) {
-                if (currentTab != DownloadsTab.CACHE && visibleList.isNotEmpty()) {
-                    PlainIconButton(
-                        icon = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.DoneAll,
-                        contentDescription = if (selectionMode) "退出多选" else "批量管理",
-                        tint = if (selectionMode) c.accent else c.inkPrimary,
-                        onClick = {
-                            selectionMode = !selectionMode
-                            selectedIds = emptySet()
-                        },
-                    )
-                }
                 PlainIconButton(icon = CloudyIcons.More, contentDescription = "下载设置", onClick = { showSettingsDialog = true })
             }
             PageTitle(if (currentTab == DownloadsTab.CACHE) "缓存" else "下载")
@@ -266,7 +228,6 @@ fun DownloadsScreen(
                 selected = currentTab,
                 activeCount = activeTasks.size,
                 completedCount = completedTasks.size,
-                failedCount = failedTasks.size,
                 onSelect = { currentTab = it },
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
             )
@@ -286,17 +247,13 @@ fun DownloadsScreen(
                 DownloadsTab.ACTIVE -> {
                     ActiveDownloadsContent(
                         tasks = activeTasks,
-                        selectionMode = selectionMode,
-                        selectedIds = selectedIds,
-                        onToggleSelect = { id ->
-                            selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-                        },
                         onPauseTask = onPauseTask,
                         onResumeTask = onResumeTask,
                         onCancelTask = onCancelTask,
+                        onRetryTask = onRetryTask,
+                        onDeleteRecord = onDeleteRecordOnly,
                         onPauseAll = onPauseAllActive,
                         onResumeAll = onResumeAllPaused,
-                        onRequestCancelAll = { showCancelAllConfirm = true },
                         wifiOnly = settings.wifiOnly,
                         modifier = Modifier.weight(1f),
                     )
@@ -304,27 +261,8 @@ fun DownloadsScreen(
                 DownloadsTab.COMPLETED -> {
                     CompletedDownloadsContent(
                         tasks = completedTasks,
-                        selectionMode = selectionMode,
-                        selectedIds = selectedIds,
-                        onToggleSelect = { id ->
-                            selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-                        },
                         onPlayTrack = onPlayDownloadedTrack,
                         onRequestDelete = { task -> pendingDeleteTask = task },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                DownloadsTab.FAILED -> {
-                    FailedDownloadsContent(
-                        tasks = failedTasks,
-                        selectionMode = selectionMode,
-                        selectedIds = selectedIds,
-                        onToggleSelect = { id ->
-                            selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-                        },
-                        onRetryTask = onRetryTask,
-                        onDeleteRecord = onDeleteRecordOnly,
-                        onRetryAll = onRetryAllFailed,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -342,7 +280,7 @@ fun DownloadsScreen(
             }
 
             // 手机存储 strip pinned above the mini player (mock 21); 管理 opens the cache tools.
-            if (!selectionMode && currentTab != DownloadsTab.CACHE) {
+            if (currentTab != DownloadsTab.CACHE) {
                 StorageStrip(
                     downloadedBytes = completedTasks.sumOf { it.totalBytes.coerceAtLeast(0L) },
                     cacheBytes = cacheStats.totalCacheBytes,
@@ -350,40 +288,6 @@ fun DownloadsScreen(
                 )
             }
 
-            // Bottom batch action bar
-            if (selectionMode && currentTab != DownloadsTab.CACHE) {
-                val allSelected = visibleList.isNotEmpty() && selectedIds.size == visibleList.size
-                BatchActionBar(
-                    tab = currentTab,
-                    selectedCount = selectedIds.size,
-                    allSelected = allSelected,
-                    onToggleSelectAll = {
-                        selectedIds = if (allSelected) emptySet() else visibleList.mapTo(HashSet()) { it.id }
-                    },
-                    onBatchPause = {
-                        onPauseTasks(selectedIds)
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    },
-                    onBatchResume = {
-                        onResumeTasks(selectedIds)
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    },
-                    onBatchCancel = { showBatchCancelConfirm = true },
-                    onBatchRetry = {
-                        onRetryTasks(selectedIds)
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    },
-                    onBatchDeleteCompleted = { showBatchDeleteChoice = true },
-                    onBatchDeleteFailed = {
-                        onDeleteRecordsOnly(selectedIds)
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    },
-                )
-            }
         }
     }
 
@@ -398,37 +302,6 @@ fun DownloadsScreen(
             onPickDownloadFolder = onPickDownloadFolder,
             onResetDownloadFolder = onResetDownloadFolder,
         )
-    }
-
-    if (showCancelAllConfirm) {
-        CloudyDialog(
-            title = "取消全部下载任务？",
-            subtitle = "将取消当前队列中全部 ${activeTasks.size} 个未完成任务并清理临时断点文件，已完成歌曲不受影响。",
-            onDismissRequest = { showCancelAllConfirm = false },
-            confirmLabel = "全部取消",
-            isDanger = true,
-            onConfirm = {
-                showCancelAllConfirm = false
-                onCancelAllActive()
-            },
-        ) {}
-    }
-
-    if (showBatchCancelConfirm) {
-        CloudyDialog(
-            title = "取消所选任务？",
-            subtitle = "将取消已选中的 ${selectedIds.size} 个下载任务并清理对应的临时文件。",
-            onDismissRequest = { showBatchCancelConfirm = false },
-            confirmLabel = "确认取消",
-            isDanger = true,
-            onConfirm = {
-                val ids = selectedIds
-                showBatchCancelConfirm = false
-                selectionMode = false
-                selectedIds = emptySet()
-                onCancelTasks(ids)
-            },
-        ) {}
     }
 
     pendingDeleteTask?.let { task ->
@@ -475,52 +348,6 @@ fun DownloadsScreen(
         ) {}
     }
 
-    if (showBatchDeleteChoice) {
-        val count = selectedIds.size
-        CloudyDialog(
-            title = "删除所选 $count 首记录",
-            subtitle = "请选择仅清理下载列表记录，或同时删除对应的本地音频文件。",
-            onDismissRequest = { showBatchDeleteChoice = false },
-            confirmLabel = "仅删记录",
-            onConfirm = {
-                val ids = selectedIds
-                showBatchDeleteChoice = false
-                selectionMode = false
-                selectedIds = emptySet()
-                onDeleteRecordsOnly(ids)
-            },
-        ) {
-            CloudySecondaryButton(
-                label = "删除记录并删除本地文件",
-                icon = Icons.Rounded.DeleteOutline,
-                isDanger = true,
-                onClick = {
-                    showBatchDeleteChoice = false
-                    showBatchDeleteFileConfirm = true
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-
-    if (showBatchDeleteFileConfirm) {
-        val count = selectedIds.size
-        CloudyDialog(
-            title = "永久删除 $count 个本地音频文件？",
-            subtitle = "删除后无法恢复，仅影响本次选中的已下载曲目。",
-            onDismissRequest = { showBatchDeleteFileConfirm = false },
-            confirmLabel = "永久删除",
-            isDanger = true,
-            onConfirm = {
-                val ids = selectedIds
-                showBatchDeleteFileConfirm = false
-                selectionMode = false
-                selectedIds = emptySet()
-                onDeleteRecordsAndFiles(ids)
-            },
-        ) {}
-    }
-
     pendingCacheClear?.let { target ->
         CloudyDialog(
             title = target.title,
@@ -545,14 +372,12 @@ private fun DownloadsSegmentBar(
     selected: DownloadsTab,
     activeCount: Int,
     completedCount: Int,
-    failedCount: Int,
     onSelect: (DownloadsTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val items = buildList {
         add(DownloadsTab.ACTIVE to "下载中 · $activeCount")
         add(DownloadsTab.COMPLETED to "已完成 · $completedCount")
-        if (failedCount > 0 || selected == DownloadsTab.FAILED) add(DownloadsTab.FAILED to "失败 · $failedCount")
     }
     DesktopSegmentedControl(
         items = items,
@@ -665,15 +490,13 @@ private fun MobileDataPromptCard(
 @Composable
 private fun ActiveDownloadsContent(
     tasks: List<DownloadTask>,
-    selectionMode: Boolean,
-    selectedIds: Set<String>,
-    onToggleSelect: (String) -> Unit,
     onPauseTask: (String) -> Unit,
     onResumeTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
+    onRetryTask: (String) -> Unit,
+    onDeleteRecord: (String) -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
-    onRequestCancelAll: () -> Unit,
     wifiOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -682,7 +505,6 @@ private fun ActiveDownloadsContent(
         EmptyStateBlock(
             icon = Icons.Rounded.CloudDownload,
             title = "暂无进行中的下载",
-            subtitle = "在曲库或在线搜索中点击下载，可在此查看实时进度与断点续传状态。",
             modifier = modifier,
         )
         return
@@ -696,8 +518,7 @@ private fun ActiveDownloadsContent(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
     ) {
-        if (!selectionMode) {
-            item {
+        item {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -719,26 +540,16 @@ private fun ActiveDownloadsContent(
                     } else if (hasPaused) {
                         CloudySecondaryButton(label = "全部继续", onClick = onResumeAll)
                     }
-                    PlainIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "全部取消",
-                        onClick = onRequestCancelAll,
-                        tint = c.inkMuted,
-                        iconSize = 18.dp,
-                    )
                 }
-            }
         }
 
         items(tasks, key = { it.id }) { task ->
             ActiveTaskCard(
                 task = task,
-                selectionMode = selectionMode,
-                selected = task.id in selectedIds,
-                onToggleSelect = { onToggleSelect(task.id) },
                 onPause = { onPauseTask(task.id) },
                 onResume = { onResumeTask(task.id) },
-                onCancel = { onCancelTask(task.id) },
+                onCancel = { if (task.status == DownloadStatus.FAILED) onDeleteRecord(task.id) else onCancelTask(task.id) },
+                onRetry = { onRetryTask(task.id) },
             )
         }
     }
@@ -748,32 +559,23 @@ private fun ActiveDownloadsContent(
 @Composable
 private fun ActiveTaskCard(
     task: DownloadTask,
-    selectionMode: Boolean,
-    selected: Boolean,
-    onToggleSelect: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
+    onRetry: () -> Unit,
 ) {
+    val failed = task.status == DownloadStatus.FAILED
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(72.dp)
             .clip(RoundedCornerShape(CloudyCorners.Card))
-            .then(if (selectionMode) Modifier.clickable(onClick = onToggleSelect) else Modifier)
+            .then(if (failed) Modifier.clickable(onClick = onRetry) else Modifier)
             .padding(start = 20.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (selectionMode) {
-            Icon(
-                imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                contentDescription = null,
-                tint = if (selected) c.accent else c.inkMuted,
-                modifier = Modifier.size(22.dp),
-            )
-        }
         CoverArt(coverUri = task.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = task.title + task.artist)
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -819,39 +621,35 @@ private fun ActiveTaskCard(
                         if (task.speedBytesPerSec > 0L) add(formatTransferSpeed(task.speedBytesPerSec))
                         if (sizeText.isEmpty()) add("准备中")
                     }
+                    DownloadStatus.FAILED -> add("下载失败 · " + task.errorMessage.ifBlank { "网络中断" } + "，点按重试")
                     else -> {
                         add(if (task.status == DownloadStatus.QUEUED) "等待中" else task.status.label)
                         if (sizeText.isNotEmpty()) add(sizeText)
                     }
                 }
-                if (!task.resumable) add("仅支持从头下载")
             }.joinToString(" · ")
             Text(
                 text = meta,
                 style = MaterialTheme.typography.labelMedium,
-                color = c.inkSecondary,
+                color = if (failed) c.danger else c.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!selectionMode) {
-            when (task.status) {
-                DownloadStatus.DOWNLOADING -> PlainIconButton(CloudyIcons.Pause, "暂停", onPause, tint = c.inkSecondary, iconSize = 18.dp)
-                DownloadStatus.QUEUED -> PlainIconButton(CloudyIcons.Clock, "暂停", onPause, tint = c.inkSecondary, iconSize = 20.dp)
-                DownloadStatus.PAUSED -> PlainIconButton(CloudyIcons.Play, "继续", onResume, tint = c.accent, iconSize = 18.dp)
-                else -> Unit
-            }
-            PlainIconButton(Icons.Rounded.Close, "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(36.dp))
+        when (task.status) {
+            DownloadStatus.DOWNLOADING -> PlainIconButton(CloudyIcons.Pause, "暂停", onPause, tint = c.inkSecondary, iconSize = 18.dp)
+            DownloadStatus.QUEUED -> PlainIconButton(CloudyIcons.Clock, "暂停", onPause, tint = c.inkSecondary, iconSize = 20.dp)
+            DownloadStatus.PAUSED -> PlainIconButton(CloudyIcons.Play, "继续", onResume, tint = c.accent, iconSize = 18.dp)
+            DownloadStatus.FAILED -> PlainIconButton(CloudyIcons.Refresh, "重试", onRetry, tint = c.accent, iconSize = 18.dp)
+            else -> Unit
         }
+        PlainIconButton(Icons.Rounded.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(36.dp))
     }
 }
 
 @Composable
 private fun CompletedDownloadsContent(
     tasks: List<DownloadTask>,
-    selectionMode: Boolean,
-    selectedIds: Set<String>,
-    onToggleSelect: (String) -> Unit,
     onPlayTrack: (DownloadTask) -> Unit,
     onRequestDelete: (DownloadTask) -> Unit,
     modifier: Modifier = Modifier,
@@ -861,7 +659,6 @@ private fun CompletedDownloadsContent(
         EmptyStateBlock(
             icon = Icons.Rounded.CheckCircle,
             title = "还没有已完成的下载",
-            subtitle = "下载完成的无损或高品质音乐会自动加入本地曲库，支持离线播放。",
             modifier = modifier,
         )
         return
@@ -872,24 +669,14 @@ private fun CompletedDownloadsContent(
         contentPadding = PaddingValues(vertical = 8.dp),
     ) {
         items(tasks, key = { it.id }) { task ->
-            val selected = task.id in selectedIds
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .clickable { if (selectionMode) onToggleSelect(task.id) else onPlayTrack(task) }
+                    .clickable { onPlayTrack(task) }
                     .padding(start = 20.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (selectionMode) {
-                        Icon(
-                            imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                            contentDescription = null,
-                            tint = if (selected) c.accent else c.inkMuted,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
                     CoverArt(
                         coverUri = task.coverUri,
                         size = 42.dp,
@@ -923,148 +710,21 @@ private fun CompletedDownloadsContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (task.targetDisplayPath.isNotBlank() || task.lyricsSaved) {
-                            Spacer(Modifier.height(3.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (task.lyricsSaved) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lyrics,
-                                        contentDescription = "已保存歌词",
-                                        tint = c.emerald,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = task.targetDisplayPath.ifBlank { task.localFileName },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
                     }
-                    if (!selectionMode) {
-                        IconButton(onClick = { onRequestDelete(task) }, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "删除",
-                                tint = c.inkMuted,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FailedDownloadsContent(
-    tasks: List<DownloadTask>,
-    selectionMode: Boolean,
-    selectedIds: Set<String>,
-    onToggleSelect: (String) -> Unit,
-    onRetryTask: (String) -> Unit,
-    onDeleteRecord: (String) -> Unit,
-    onRetryAll: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = CloudyTheme.colors
-    if (tasks.isEmpty()) {
-        EmptyStateBlock(
-            icon = Icons.Rounded.ErrorOutline,
-            title = "没有失败任务",
-            subtitle = "所有下载校验或网络中断的曲目都会归档于此，便于一键重试。",
-            modifier = modifier,
-        )
-        return
-    }
-
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 8.dp),
-    ) {
-        if (!selectionMode) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("${tasks.size} 项下载失败", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                    CloudySecondaryButton(label = "全部重试", icon = CloudyIcons.Refresh, onClick = onRetryAll)
-                }
-            }
-        }
-
-        items(tasks, key = { it.id }) { task ->
-            val selected = task.id in selectedIds
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .then(if (selectionMode) Modifier.clickable { onToggleSelect(task.id) } else Modifier)
-                    .padding(start = 20.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (selectionMode) {
+                    IconButton(onClick = { onRequestDelete(task) }, modifier = Modifier.size(34.dp)) {
                         Icon(
-                            imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                            contentDescription = null,
-                            tint = if (selected) c.accent else c.inkMuted,
-                            modifier = Modifier.size(22.dp),
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "删除",
+                            tint = c.inkMuted,
+                            modifier = Modifier.size(19.dp),
                         )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    CoverArt(
-                        coverUri = task.coverUri,
-                        size = 42.dp,
-                        cornerRadius = CloudyCorners.Small,
-                        seed = task.title + task.artist,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = task.title,
-                            fontSize = CloudyType.Body,
-                            color = c.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "下载失败 · " + task.errorMessage.ifBlank { "点按重试" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.danger,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (!selectionMode) {
-                        IconButton(onClick = { onRetryTask(task.id) }, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "重试",
-                                tint = c.accent,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                        IconButton(onClick = { onDeleteRecord(task.id) }, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "删除记录",
-                                tint = c.inkMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
                     }
                 }
             }
         }
     }
 }
+
 
 @Composable
 private fun CacheManagementContent(
@@ -1433,100 +1093,12 @@ private fun DownloadSettingsDialog(
     }
 }
 
-@Composable
-private fun BatchActionBar(
-    tab: DownloadsTab,
-    selectedCount: Int,
-    allSelected: Boolean,
-    onToggleSelectAll: () -> Unit,
-    onBatchPause: () -> Unit,
-    onBatchResume: () -> Unit,
-    onBatchCancel: () -> Unit,
-    onBatchRetry: () -> Unit,
-    onBatchDeleteCompleted: () -> Unit,
-    onBatchDeleteFailed: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .clip(CircleShape)
-            .background(c.pillSurface)
-            .border(1.dp, c.glassBorder, CircleShape)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = if (allSelected) "取消全选" else "全选 ($selectedCount)",
-            fontSize = CloudyType.Control,
-            fontWeight = FontWeight.SemiBold,
-            color = c.accent,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onToggleSelectAll)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            when (tab) {
-                DownloadsTab.ACTIVE -> {
-                    CloudySecondaryButton(label = "暂停", enabled = selectedCount > 0, onClick = onBatchPause)
-                    CloudySecondaryButton(label = "继续", enabled = selectedCount > 0, onClick = onBatchResume)
-                    CloudyPrimaryButton(label = "取消", isDanger = true, enabled = selectedCount > 0, onClick = onBatchCancel)
-                }
-                DownloadsTab.COMPLETED -> {
-                    CloudyPrimaryButton(label = "删除 ($selectedCount)", isDanger = true, enabled = selectedCount > 0, onClick = onBatchDeleteCompleted)
-                }
-                DownloadsTab.FAILED -> {
-                    CloudySecondaryButton(label = "重试", enabled = selectedCount > 0, onClick = onBatchRetry)
-                    CloudyPrimaryButton(label = "删记录", isDanger = true, enabled = selectedCount > 0, onClick = onBatchDeleteFailed)
-                }
-                DownloadsTab.CACHE -> Unit
-            }
-        }
-    }
-}
 
-@Composable
-private fun CompactPillAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    isDanger: Boolean = false,
-) {
-    val c = CloudyTheme.colors
-    val tint = if (isDanger) c.danger else c.inkPrimary
-    Row(
-        modifier = modifier
-            .height(34.dp)
-            .clip(CircleShape)
-            .background(if (isDanger) c.dangerSoft else c.surface)
-            .border(1.dp, if (isDanger) c.danger.copy(alpha = 0.24f) else c.hairline, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            fontSize = CloudyType.Secondary,
-            fontWeight = FontWeight.SemiBold,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @Composable
 private fun EmptyStateBlock(
     icon: ImageVector,
     title: String,
-    subtitle: String,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -1553,13 +1125,6 @@ private fun EmptyStateBlock(
             fontSize = CloudyType.Section,
             fontWeight = FontWeight.Bold,
             color = c.inkPrimary,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkSecondary,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }

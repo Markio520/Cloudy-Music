@@ -94,7 +94,6 @@ fun ScanManageScreen(
     onChangeMinDurationSec: (Int) -> Unit,
     onRescanAll: () -> Unit,
     onIncrementalScan: () -> Unit,
-    onBrowseFolders: (() -> Unit)? = null,
     trackCount: Int = 0,
     losslessCount: Int = 0,
     onOpenDuplicates: (() -> Unit)? = null,
@@ -172,30 +171,6 @@ fun ScanManageScreen(
                                 color = if (isScanning) c.inkMuted else c.accent,
                             )
                         }
-                        config.lastStats?.let { stats ->
-                            val details = scanDetails(stats)
-                            if (details.isNotEmpty()) {
-                                Text(
-                                    text = details,
-                                    modifier = Modifier.padding(top = 10.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (stats.invalidPermissionCount > 0) c.warn else c.inkMuted,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (onBrowseFolders != null) {
-                item(key = "browse") {
-                    GroupCard(modifier = Modifier.padding(top = 12.dp)) {
-                        GroupRow(
-                            title = "按文件夹浏览",
-                            leading = { Icon(CloudyIcons.Folder, null, tint = c.inkSecondary, modifier = Modifier.size(22.dp)) },
-                            value = "查看与播放",
-                            onClick = onBrowseFolders,
-                        )
                     }
                 }
             }
@@ -266,12 +241,6 @@ fun ScanManageScreen(
                     )
                     if (showExcluded) {
                         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                            Text(
-                                text = "路径前缀或目录名匹配的文件夹（如 Recordings）会在扫描时跳过。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                            )
-                            Spacer(Modifier.height(10.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -376,14 +345,6 @@ private fun lastScanLine(stats: ScanResultStats?): String {
     }
     return "上次扫描 $time · 新增 ${stats.added} 首"
 }
-
-private fun scanDetails(stats: ScanResultStats): String = buildList {
-    add("共发现 ${stats.totalFound}")
-    if (stats.updated > 0) add("更新 ${stats.updated}")
-    if (stats.skippedShort > 0) add("跳过过短 ${stats.skippedShort}")
-    if (stats.skippedExcluded > 0) add("跳过排除 ${stats.skippedExcluded}")
-    if (stats.invalidPermissionCount > 0) add("权限失效 ${stats.invalidPermissionCount}")
-}.joinToString(" · ")
 
 @Composable
 private fun ScanFolderRow(

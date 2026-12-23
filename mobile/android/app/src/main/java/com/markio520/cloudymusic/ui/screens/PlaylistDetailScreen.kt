@@ -404,13 +404,6 @@ fun PlaylistDetailScreen(
                 item(key = "pd_empty") {
                     EmptyStateView(
                         title = if (filterQuery.isNotBlank()) "未找到匹配曲目" else "列表暂无歌曲",
-                        subtitle = when {
-                            filterQuery.isNotBlank() -> "换个关键词试试吧。"
-                            isEditable -> "点添加歌曲，从本机曲库选择。"
-                            collection?.id == "virtual_likes" -> "点歌曲旁的爱心即可收藏。"
-                            collection?.id == "virtual_recent" -> "播放过的歌曲会出现在这里。"
-                            else -> "去发现页或音乐库听听喜欢的歌。"
-                        },
                     )
                 }
             } else {

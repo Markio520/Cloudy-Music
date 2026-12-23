@@ -134,7 +134,6 @@ internal fun ListeningStatsScreen(
     onPlayTrack: (TrackItem, List<TrackItem>) -> Unit,
     onOpenArtist: (artist: String) -> Unit,
     onOpenAlbum: (album: String, artist: String) -> Unit,
-    onCreatePlaylistFromRanking: (title: String, tracks: List<TrackItem>) -> Unit,
     onToggleRecording: (Boolean) -> Unit,
     onDeleteByTrack: (identityKey: String) -> Unit,
     onDeleteByDateRange: (startMs: Long, endMs: Long) -> Unit,
@@ -146,9 +145,7 @@ internal fun ListeningStatsScreen(
     var selectedPeriod by state.period
     var selectedRankTab by state.tab
     var selectedRankBy by state.sort
-    var saveRanking by remember { mutableStateOf<List<TrackItem>?>(null) }
 
-    var showCustomPeriodDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showDeleteRangeDialog by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
@@ -162,9 +159,6 @@ internal fun ListeningStatsScreen(
             .associate { (it.album.trim() to it.artist.trim()) to it.coverUri }
     }
 
-    val overview by produceState(ListeningLedgerStore.buildOverview(emptyList()), events) {
-        value = withContext(Dispatchers.Default) { ListeningLedgerStore.buildOverview(events) }
-    }
     val report by produceState(
         ListeningLedgerStore.buildPeriodReport(emptyList(), StatsPeriod.Last7Days),
         events, selectedPeriod, selectedRankBy,
@@ -183,11 +177,6 @@ internal fun ListeningStatsScreen(
             ListeningLedgerStore.buildPeriodReport(events, StatsPeriod.Custom(start - (end - start + 1), start - 1))
         }
     }
-    val favorites = remember(favoriteTimes, trackIndex, report.rangeStartMs, report.rangeEndMs) {
-        favoriteTimes.filterValues { it in report.rangeStartMs..report.rangeEndMs }
-            .entries.sortedByDescending { it.value }.mapNotNull { trackIndex[it.key] }
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -232,134 +221,30 @@ internal fun ListeningStatsScreen(
                 }
             }
 
-            // 本周 / 本月 / 今年 segment; the other ranges stay one tap away below it.
+            // 本周 / 本月 / 今年 segment (mock 20).
             item(key = "period_selector") {
-                PeriodSegment(
-                    selectedPeriod = selectedPeriod,
-                    onSelectPeriod = { selectedPeriod = it },
-                    onOpenCustomRange = { showCustomPeriodDialog = true },
-                )
+                PeriodSegment(selectedPeriod = selectedPeriod, onSelectPeriod = { selectedPeriod = it })
             }
 
             item(key = "summary") {
                 PeriodSummaryCard(report = report, previous = previousReport, events = events)
             }
 
-            // T04: Rankings (Tracks / Artists / Albums + Count / Duration + Generate Playlist)
+            // 最常听 (mock 20): category switch on the right of the title.
             item(key = "rankings") {
                 RankingSectionCard(
                     report = report,
                     selectedTab = selectedRankTab,
-                    selectedRankBy = selectedRankBy,
                     trackIndex = trackIndex,
                     albumCoverIndex = albumCoverIndex,
                     onSelectTab = { selectedRankTab = it },
-                    onSelectRankBy = { selectedRankBy = it },
                     onPlayTrack = onPlayTrack,
                     onOpenArtist = onOpenArtist,
                     onOpenAlbum = onOpenAlbum,
-                    onCreatePlaylistFromRanking = {
-                        val resolved = report.topTracks.mapNotNull { entry ->
-                            trackIndex[entry.identityKey]?.takeIf { it.playable }
-                        }
-                        if (resolved.isNotEmpty()) saveRanking = resolved
-                    },
                 )
             }
 
-            item(key = "hourly_distribution") {
-                HourlyDistributionCard(report = report)
-            }
-
-            item(key = "calendar_heatmap") {
-                CalendarHeatmapCard(report = report)
-            }
-
-            if (favorites.isNotEmpty()) {
-                item(key = "new_favorites") {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                        Text("本期新增收藏 · ${favorites.size} 首", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                        favorites.take(5).forEach { track ->
-                            Text(
-                                "${track.title} · ${track.artist}",
-                                modifier = Modifier.fillMaxWidth().clickable { onPlayTrack(track, favorites) }.padding(vertical = 12.dp),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, color = c.inkSecondary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Lifetime overview (累计时长 / 无损占比 …), kept below the period view.
-            item(key = "overview") {
-                OverviewMetricsSection(overview = overview)
-            }
-
-            // T05: Privacy & Record Management inline card
-            item(key = "privacy_card") {
-                PrivacyManagementCard(
-                    eventCount = events.size,
-                    isRecordingEnabled = isRecordingEnabled,
-                    onToggleRecording = onToggleRecording,
-                    onExportJson = {
-                        val dateTag = LocalDate.now().format(ISO_DATE_FMT)
-                        onExportData(
-                            StatsExportFormat.JSON,
-                            "cloudy-listening-stats-$dateTag.json",
-                        )
-                    },
-                    onExportCsv = {
-                        val dateTag = LocalDate.now().format(ISO_DATE_FMT)
-                        onExportData(
-                            StatsExportFormat.CSV,
-                            "cloudy-listening-stats-$dateTag.csv",
-                        )
-                    },
-                    onOpenDeleteDateRange = { showDeleteRangeDialog = true },
-                    onOpenDeleteByTrack = { chooseTrack = true },
-                    onOpenClearAll = { showClearConfirmDialog = true },
-                )
-            }
-
-            // Methodology footnote
-            item(key = "footnote") {
-                Text(
-                    text = report.methodologyNote,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.inkMuted,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
         }
-    }
-
-    saveRanking?.let { songs ->
-        var title by remember { mutableStateOf("听歌排行 · ${selectedPeriod.label}") }
-        AlertDialog(
-            onDismissRequest = { saveRanking = null },
-            title = { Text("保存 ${songs.size} 首歌曲") },
-            text = { OutlinedTextField(title, { title = it }, label = { Text("歌单名称") }, singleLine = true) },
-            dismissButton = { TextButton(onClick = { saveRanking = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(enabled = title.isNotBlank(), onClick = {
-                    if (saveRanking != null) {
-                        saveRanking = null
-                        onCreatePlaylistFromRanking(title.trim(), songs)
-                    }
-                }) { Text("生成歌单") }
-            },
-        )
-    }
-    if (showCustomPeriodDialog) {
-        DateRangeInputDialog(
-            title = "自定义统计周期",
-            confirmLabel = "应用范围",
-            onDismiss = { showCustomPeriodDialog = false },
-            onConfirm = { startMs, endMs ->
-                selectedPeriod = StatsPeriod.Custom(startMs, endMs)
-                showCustomPeriodDialog = false
-            },
-        )
     }
 
     if (showPrivacyDialog) {
@@ -547,232 +432,21 @@ internal fun ListeningStatsScreen(
     }
 }
 
+
+
+/** 本周 / 本月 / 今年 segment (mock 20). */
 @Composable
-private fun OverviewMetricsSection(overview: ListeningOverview) {
-    val c = CloudyTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Hero card: Today & Cumulative duration + Streak
-        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "累计听歌时长",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = formatHumanDuration(overview.totalDurationMs),
-                        style = MaterialTheme.typography.displaySmall,
-                        color = c.inkPrimary,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "今日已听 ${formatHumanDuration(overview.todayDurationMs)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.accentSoft)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "连续 ${overview.streakDays} 天",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = c.accent,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-            HorizontalDivider(color = c.hairline)
-            Spacer(Modifier.height(12.dp))
-
-            // 3-column row: Effective plays / Distinct tracks / Frequent artists
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                MetricMiniColumn(
-                    label = "有效播放",
-                    value = "${overview.totalEffectivePlays} 次",
-                    modifier = Modifier.weight(1f),
-                )
-                MetricMiniColumn(
-                    label = "听过歌曲",
-                    value = "${overview.distinctTrackCount} 首",
-                    modifier = Modifier.weight(1f),
-                )
-                MetricMiniColumn(
-                    label = "常听歌手",
-                    value = "${overview.frequentArtistCount} 位",
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        // Lossless ratio & Local/Online split row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            GlassCard(
-                modifier = Modifier.weight(1f),
-                cornerRadius = CloudyCorners.Card,
-                padding = 14.dp,
-            ) {
-                Text("无损音质占比", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "${overview.losslessRatioPercent}%",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = c.inkPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(c.segTrack),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth((overview.losslessRatioPercent / 100f).coerceIn(0f, 1f))
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(c.accent),
-                    )
-                }
-            }
-
-            GlassCard(
-                modifier = Modifier.weight(1f),
-                cornerRadius = CloudyCorners.Card,
-                padding = 14.dp,
-            ) {
-                Text("本地 / 在线比例", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = if (overview.totalEffectivePlays == 0) {
-                        "—"
-                    } else {
-                        "${overview.localRatioPercent}% / ${overview.onlineRatioPercent}%"
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = c.inkPrimary,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(c.segTrack),
-                ) {
-                    if (overview.totalEffectivePlays > 0) {
-                        val localFrac = (overview.localRatioPercent / 100f).coerceIn(0f, 1f)
-                        val onlineFrac = (1f - localFrac).coerceIn(0f, 1f)
-                        if (localFrac > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(localFrac)
-                                    .height(5.dp)
-                                    .background(c.emerald),
-                            )
-                        }
-                        if (onlineFrac > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(onlineFrac)
-                                    .height(5.dp)
-                                    .background(c.accent),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetricMiniColumn(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    val c = CloudyTheme.colors
-    Column(modifier = modifier) {
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge,
-            color = c.inkPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/** 本周 / 本月 / 今年 segment (mock 20) with the remaining ranges as a quiet text line. */
-@Composable
-private fun PeriodSegment(
-    selectedPeriod: StatsPeriod,
-    onSelectPeriod: (StatsPeriod) -> Unit,
-    onOpenCustomRange: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    val main = listOf<Pair<StatsPeriod, String>>(
-        StatsPeriod.Last7Days to "本周",
-        StatsPeriod.ThisMonth to "本月",
-        StatsPeriod.ThisYear to "今年",
+private fun PeriodSegment(selectedPeriod: StatsPeriod, onSelectPeriod: (StatsPeriod) -> Unit) {
+    DesktopSegmentedControl(
+        items = listOf<Pair<StatsPeriod, String>>(
+            StatsPeriod.Last7Days to "本周",
+            StatsPeriod.ThisMonth to "本月",
+            StatsPeriod.ThisYear to "今年",
+        ),
+        selected = selectedPeriod,
+        onSelect = onSelectPeriod,
+        fill = true,
     )
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DesktopSegmentedControl(
-            items = main,
-            selected = selectedPeriod,
-            onSelect = onSelectPeriod,
-            fill = true,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("其他范围", style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
-            listOf(StatsPeriod.Today to "今日", StatsPeriod.Last30Days to "近30天").forEach { (period, label) ->
-                Text(
-                    text = label,
-                    modifier = Modifier.clickable { onSelectPeriod(period) },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selectedPeriod == period) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selectedPeriod == period) c.accent else c.inkSecondary,
-                )
-            }
-            Text(
-                text = "自定义…",
-                modifier = Modifier.clickable(onClick = onOpenCustomRange),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selectedPeriod is StatsPeriod.Custom) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selectedPeriod is StatsPeriod.Custom) c.accent else c.inkSecondary,
-            )
-        }
-    }
 }
 
 private val RANGE_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
@@ -828,10 +502,7 @@ private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, eve
         Spacer(Modifier.height(12.dp))
         val points = remember(report.dailyTrend) { downsampleDailyPoints(report.dailyTrend, maxBars = 31) }
         if (points.isEmpty() || report.totalEffectivePlays == 0) {
-            ChartEmptyPlaceholder(
-                title = "该周期暂无听歌记录",
-                subtitle = "播放满 30 秒或播完的歌曲会计入这里。",
-            )
+            ChartEmptyPlaceholder(title = "该周期暂无听歌记录")
         } else if (points.size <= 7) {
             val max = points.maxOf { it.durationMs }.coerceAtLeast(1L)
             val today = LocalDate.now()
@@ -899,198 +570,21 @@ private fun SummaryMetric(value: String, label: String, modifier: Modifier = Mod
     }
 }
 
-@Composable
-private fun HourlyDistributionCard(report: PeriodReport) {
-    val c = CloudyTheme.colors
-    val peakHour = remember(report.hourlyDistribution) {
-        var bestIdx = -1
-        var bestVal = 0
-        report.hourlyDistribution.forEachIndexed { idx, count ->
-            if (count > bestVal) {
-                bestVal = count
-                bestIdx = idx
-            }
-        }
-        bestIdx
-    }
 
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                Text("24 小时常听时段", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-            }
-            if (peakHour >= 0) {
-                Text(
-                    text = "高峰 %02d:00".format(peakHour),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        if (report.totalEffectivePlays == 0) {
-            ChartEmptyPlaceholder(
-                title = "暂无时段分布数据",
-                subtitle = "随着你在不同时间点听歌，这里将呈现你的 24 小时听歌节律。",
-            )
-        } else {
-            val maxVal = report.hourlyDistribution.maxOrNull()?.coerceAtLeast(1) ?: 1
-            val accent = c.accent
-            val barMuted = c.accent.copy(alpha = 0.34f)
-            val emptyBar = c.hairline
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp),
-            ) {
-                val count = 24
-                val gap = 3.dp.toPx()
-                val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2.dp.toPx())
-                val chartHeight = size.height - 2.dp.toPx()
-
-                for (hour in 0 until 24) {
-                    val v = report.hourlyDistribution[hour]
-                    val frac = (v.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
-                    val h = if (v > 0) maxOf(5.dp.toPx(), chartHeight * frac) else 2.dp.toPx()
-                    val left = hour * (barWidth + gap)
-                    val top = chartHeight - h
-                    val color = when {
-                        v == 0 -> emptyBar
-                        hour == peakHour -> accent
-                        else -> barMuted
-                    }
-                    drawRoundRect(
-                        color = color,
-                        topLeft = Offset(left, top),
-                        size = Size(barWidth, h),
-                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                listOf("00", "06", "12", "18", "23").forEach { label ->
-                    Text(label, style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CalendarHeatmapCard(report: PeriodReport) {
-    val c = CloudyTheme.colors
-    val activeDayCount = remember(report.calendarHeatmap) {
-        report.calendarHeatmap.count { it.playCount > 0 }
-    }
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                Text("听歌日历热力图", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-            }
-            Text(
-                text = "活跃 $activeDayCount 天",
-                style = MaterialTheme.typography.labelMedium,
-                color = c.inkSecondary,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-
-        if (activeDayCount == 0) {
-            ChartEmptyPlaceholder(
-                title = "日历尚未点亮",
-                subtitle = "每天的有效听歌时长会按深浅点亮对应的日历方格。",
-            )
-        } else {
-            val cells: List<CalendarDayCell> = report.calendarHeatmap
-            val columns = remember(cells) { cells.chunked(7) }
-            val cellColors = listOf(
-                c.segTrack,
-                c.accent.copy(alpha = 0.24f),
-                c.accent.copy(alpha = 0.48f),
-                c.accent.copy(alpha = 0.74f),
-                c.accent,
-            )
-            val scrollState = rememberScrollState()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(scrollState),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                columns.forEach { week ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        week.forEach { cell ->
-                            val fill = cellColors[cell.intensityLevel.coerceIn(0, 4)]
-                            Box(
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(fill),
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("少", style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
-                Spacer(Modifier.width(5.dp))
-                cellColors.forEach { col ->
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 1.5.dp)
-                            .size(10.dp)
-                            .clip(RoundedCornerShape(2.5.dp))
-                            .background(col),
-                    )
-                }
-                Spacer(Modifier.width(5.dp))
-                Text("多", style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RankingSectionCard(
     report: PeriodReport,
     selectedTab: RankingTab,
-    selectedRankBy: RankBy,
     trackIndex: Map<String, TrackItem>,
     albumCoverIndex: Map<Pair<String, String>, String>,
     onSelectTab: (RankingTab) -> Unit,
-    onSelectRankBy: (RankBy) -> Unit,
     onPlayTrack: (TrackItem, List<TrackItem>) -> Unit,
     onOpenArtist: (artist: String) -> Unit,
     onOpenAlbum: (album: String, artist: String) -> Unit,
-    onCreatePlaylistFromRanking: () -> Unit,
 ) {
     val c = CloudyTheme.colors
-    val hasPlayableRankingTracks = remember(report.topTracks, trackIndex) {
-        report.topTracks.any { trackIndex[it.identityKey]?.playable == true }
-    }
 
     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
         Row(
@@ -1098,48 +592,11 @@ private fun RankingSectionCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("最常听排行", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
-            if (hasPlayableRankingTracks && selectedTab == RankingTab.TRACKS) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.accentSoft)
-                        .clickable(onClick = onCreatePlaylistFromRanking)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = "生成歌单",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.accent,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+            Text("最常听", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
             DesktopSegmentedControl(
                 items = RankingTab.entries.map { it to it.label },
                 selected = selectedTab,
                 onSelect = onSelectTab,
-            )
-            DesktopSegmentedControl(
-                items = RankBy.entries.map { it to it.label },
-                selected = selectedRankBy,
-                onSelect = onSelectRankBy,
             )
         }
 
@@ -1151,7 +608,6 @@ private fun RankingSectionCard(
                     EmptyStateView(
                         icon = Icons.Rounded.MusicNote,
                         title = "暂无歌曲排行",
-                        subtitle = "该周期内尚无有效播放记录",
                     )
                 } else {
                     val queueTracks = remember(report.topTracks, trackIndex) {
@@ -1166,7 +622,7 @@ private fun RankingSectionCard(
                                 rank = idx + 1,
                                 entry = entry,
                                 coverUri = resolved.coverUri,
-                                rankBy = selectedRankBy,
+                                rankBy = RankBy.PLAY_COUNT,
                                 onClick = { onPlayTrack(resolved, queueTracks) },
                             )
                         }
@@ -1179,7 +635,6 @@ private fun RankingSectionCard(
                     EmptyStateView(
                         icon = Icons.Rounded.Person,
                         title = "暂无歌手排行",
-                        subtitle = "该周期内尚无有效播放记录",
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1187,7 +642,7 @@ private fun RankingSectionCard(
                             ArtistRankRow(
                                 rank = idx + 1,
                                 entry = entry,
-                                rankBy = selectedRankBy,
+                                rankBy = RankBy.PLAY_COUNT,
                                 onClick = { onOpenArtist(entry.artist) },
                             )
                         }
@@ -1200,7 +655,6 @@ private fun RankingSectionCard(
                     EmptyStateView(
                         icon = Icons.Rounded.Album,
                         title = "暂无专辑排行",
-                        subtitle = "该周期内尚无带专辑信息的有效播放记录",
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1210,7 +664,7 @@ private fun RankingSectionCard(
                                 rank = idx + 1,
                                 entry = entry,
                                 coverUri = cover,
-                                rankBy = selectedRankBy,
+                                rankBy = RankBy.PLAY_COUNT,
                                 onClick = { onOpenAlbum(entry.album, entry.artist) },
                             )
                         }
@@ -1271,11 +725,6 @@ private fun TrackRankRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = c.inkPrimary,
             )
-            Text(
-                text = if (rankBy == RankBy.PLAY_COUNT) formatHumanDuration(entry.totalDurationMs) else "${entry.playCount} 次",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.inkMuted,
-            )
         }
     }
 }
@@ -1332,11 +781,6 @@ private fun ArtistRankRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = c.inkPrimary,
             )
-            Text(
-                text = if (rankBy == RankBy.PLAY_COUNT) formatHumanDuration(entry.totalDurationMs) else "${entry.playCount} 次",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.inkMuted,
-            )
         }
     }
 }
@@ -1388,11 +832,6 @@ private fun AlbumRankRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = c.inkPrimary,
             )
-            Text(
-                text = if (rankBy == RankBy.PLAY_COUNT) formatHumanDuration(entry.totalDurationMs) else "${entry.playCount} 次",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.inkMuted,
-            )
         }
     }
 }
@@ -1417,101 +856,6 @@ private fun RankIndexLabel(rank: Int) {
     }
 }
 
-@Composable
-private fun PrivacyManagementCard(
-    eventCount: Int,
-    isRecordingEnabled: Boolean,
-    onToggleRecording: (Boolean) -> Unit,
-    onExportJson: () -> Unit,
-    onExportCsv: () -> Unit,
-    onOpenDeleteDateRange: () -> Unit,
-    onOpenDeleteByTrack: () -> Unit,
-    onOpenClearAll: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(Icons.Rounded.Shield, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-            Text("隐私与记录管理", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-        }
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PauseCircleOutline,
-                contentDescription = null,
-                tint = c.inkSecondary,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("记录听歌统计", style = MaterialTheme.typography.bodyLarge, color = c.inkPrimary)
-                Text(
-                    text = if (isRecordingEnabled) "开启中 · 已记录 $eventCount 条事件" else "已暂停 · 不会写入新的听歌记录",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                )
-            }
-            Switch(
-                checked = isRecordingEnabled,
-                onCheckedChange = onToggleRecording,
-                colors = SwitchDefaults.colors(checkedTrackColor = c.accent),
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = c.hairline)
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CompactActionChip(
-                label = "导出 JSON",
-                icon = Icons.Rounded.Download,
-                onClick = onExportJson,
-                modifier = Modifier.weight(1f),
-            )
-            CompactActionChip(
-                label = "导出 CSV",
-                icon = Icons.Rounded.Download,
-                onClick = onExportCsv,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (eventCount > 0) {
-            Spacer(Modifier.height(8.dp))
-            CompactActionChip("按歌曲删除", onClick = onOpenDeleteByTrack, modifier = Modifier.fillMaxWidth())
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CompactActionChip(
-                label = "按日期删除",
-                icon = Icons.Rounded.DeleteOutline,
-                onClick = onOpenDeleteDateRange,
-                modifier = Modifier.weight(1f),
-            )
-            CompactActionChip(
-                label = "清空全部记录",
-                icon = Icons.Rounded.DeleteSweep,
-                danger = true,
-                onClick = onOpenClearAll,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
 
 @Composable
 private fun CompactActionChip(
@@ -1552,10 +896,7 @@ private fun CompactActionChip(
 }
 
 @Composable
-private fun ChartEmptyPlaceholder(
-    title: String,
-    subtitle: String,
-) {
+private fun ChartEmptyPlaceholder(title: String) {
     val c = CloudyTheme.colors
     Column(
         modifier = Modifier
@@ -1569,12 +910,6 @@ private fun ChartEmptyPlaceholder(
             text = title,
             style = MaterialTheme.typography.titleMedium,
             color = c.inkPrimary,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkSecondary,
         )
     }
 }

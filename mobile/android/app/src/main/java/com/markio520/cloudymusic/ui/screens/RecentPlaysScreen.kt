@@ -326,11 +326,6 @@ fun RecentPlaysScreen(
                     EmptyStateView(
                         icon = Icons.Rounded.History,
                         title = if (searchQuery.isNotBlank()) "未找到匹配的播放记录" else "还没有最近播放记录",
-                        subtitle = if (searchQuery.isNotBlank()) {
-                            "尝试更换关键词或清除搜索条件。"
-                        } else {
-                            "播放任意歌曲后，将按本地日期自动记录在这里。"
-                        },
                         actionLabel = if (searchQuery.isNotBlank()) "清除搜索" else null,
                         onAction = if (searchQuery.isNotBlank()) ({ searchQuery = "" }) else null,
                     )

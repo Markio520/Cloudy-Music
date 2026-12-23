@@ -311,7 +311,6 @@ fun SmartPlaylistsHubScreen(
                         EmptyStateView(
                             icon = Icons.Rounded.Tune,
                             title = "还没有自定义智能歌单",
-                            subtitle = "按歌手、音质、入库时间、播放次数或关键词自由组合条件，实时筛选专属合集。",
                             actionLabel = "立即创建",
                             onAction = {
                                 editingPlaylist = null
@@ -1052,7 +1051,6 @@ fun SmartPlaylistDetailScreen(
                     EmptyStateView(
                         icon = Icons.Rounded.AutoAwesome,
                         title = "暂无匹配曲目",
-                        subtitle = "当前曲库中没有符合此智能集合条件的歌曲。",
                     )
                 }
             } else {
@@ -1091,7 +1089,6 @@ private enum class ArtistDetailTab(val label: String) {
     ALL_TRACKS("歌曲"),
     ALBUMS("专辑"),
     FAVORITES("收藏"),
-    PLAY_STATS("常听"),
 }
 
 @Composable
@@ -1242,7 +1239,6 @@ fun ArtistDetailScreen(
                             EmptyStateView(
                                 icon = Icons.Rounded.MusicNote,
                                 title = "暂无歌曲",
-                                subtitle = "当前曲库中未找到该歌手的歌曲。",
                             )
                         }
                     } else {
@@ -1269,7 +1265,6 @@ fun ArtistDetailScreen(
                             EmptyStateView(
                                 icon = Icons.Rounded.Album,
                                 title = "暂无专辑",
-                                subtitle = "该歌手的歌曲暂未包含专辑信息。",
                             )
                         }
                     } else {
@@ -1308,7 +1303,6 @@ fun ArtistDetailScreen(
                             EmptyStateView(
                                 icon = Icons.Rounded.FavoriteBorder,
                                 title = "暂无收藏歌曲",
-                                subtitle = "点击歌曲右侧红心即可加入我的收藏。",
                             )
                         }
                     } else {
@@ -1316,34 +1310,6 @@ fun ArtistDetailScreen(
                     }
                 }
 
-                ArtistDetailTab.PLAY_STATS -> {
-                    if (artist.recentTracks.isEmpty() && artist.mostPlayedTracks.isEmpty()) {
-                        item(key = "empty_stats") {
-                            EmptyStateView(
-                                icon = Icons.Rounded.History,
-                                title = "暂无播放记录",
-                                subtitle = "聆听该歌手的歌曲后，这里会展示最近与最常播放。",
-                            )
-                        }
-                    } else {
-                        if (artist.recentTracks.isNotEmpty()) {
-                            item(key = "recent_rows") {
-                                Column {
-                                    DetailSectionTitle("最近播放")
-                                    Rows(artist.recentTracks.take(10), "rec")
-                                }
-                            }
-                        }
-                        if (artist.mostPlayedTracks.isNotEmpty()) {
-                            item(key = "most_rows") {
-                                Column {
-                                    DetailSectionTitle("最常播放")
-                                    Rows(artist.mostPlayedTracks.take(10), "most")
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -1502,7 +1468,6 @@ fun AlbumDetailScreen(
                     EmptyStateView(
                         icon = Icons.Rounded.Album,
                         title = "专辑暂无曲目",
-                        subtitle = "未找到属于该专辑的可展示歌曲。",
                     )
                 }
             } else {

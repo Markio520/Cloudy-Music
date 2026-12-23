@@ -182,6 +182,7 @@ fun DiscoverScreen(
                         name = profile?.nickname?.ifBlank { profile.username }.orEmpty(),
                         size = 32.dp,
                         onClick = onOpenMine,
+                        onScene = true,
                     )
                 }
             }

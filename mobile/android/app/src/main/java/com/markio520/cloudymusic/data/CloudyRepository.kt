@@ -137,6 +137,11 @@ class CloudyRepository(private val context: Context) {
 
     fun setSwipeToSkip(enabled: Boolean) = db.putState("swipe_to_skip", enabled.toString())
 
+    /** 设置「单击歌曲时」: true = 插播 (play now, keep queue); false = 替换列表 (default). */
+    fun getTapSongInserts(): Boolean = db.getState("tap_song_inserts", "false") == "true"
+
+    fun setTapSongInserts(enabled: Boolean) = db.putState("tap_song_inserts", enabled.toString())
+
     fun getSearchHistory(): List<String> =
         db.getState("search_history", "")
             .lines()

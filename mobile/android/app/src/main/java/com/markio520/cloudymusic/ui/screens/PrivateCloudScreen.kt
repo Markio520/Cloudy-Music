@@ -180,18 +180,6 @@ fun PrivateCloudScreen(
                         },
                     )
                 }
-
-                // Offline local backup & restore stays reachable without a server (C06).
-                item(key = "offline_backup") {
-                    GroupCard(horizontalMargin = 0.dp, modifier = Modifier.padding(top = 12.dp)) {
-                        GroupRow(
-                            title = "本地备份与恢复",
-                            subtitle = "不联网也能管理恢复点与偏好备份",
-                            leading = { IconTile(CloudyIcons.Archive, Color(0xFF8E8E93)) },
-                            onClick = cloud::openBackup,
-                        )
-                    }
-                }
             } else {
                 val profile = ui.accountProfile
                 item {

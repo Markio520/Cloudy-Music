@@ -1063,7 +1063,6 @@ fun AlbumGalleryCard(
 fun EmptyStateView(
     icon: ImageVector = Icons.Rounded.Album,
     title: String,
-    subtitle: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,
@@ -1096,13 +1095,6 @@ fun EmptyStateView(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             color = c.inkPrimary,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkSecondary,
             textAlign = TextAlign.Center,
         )
         if (actionLabel != null && onAction != null) {

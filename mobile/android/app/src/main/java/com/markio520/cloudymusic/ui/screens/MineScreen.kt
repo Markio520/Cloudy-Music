@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -135,13 +134,10 @@ fun MineScreen(
     onOpenFavorites: () -> Unit,
     onOpenRecent: () -> Unit,
     onOpenLocal: () -> Unit,
-    onOpenLossless: () -> Unit,
     onOpenDownloads: () -> Unit = {},
     onOpenScanManage: () -> Unit = {},
     activeDownloadCount: Int = 0,
     onOpenListeningStats: () -> Unit = {},
-    onOpenSmartPlaylists: () -> Unit = {},
-    onOpenSmartDuplicates: () -> Unit = {},
     onOpenCloudBackup: () -> Unit = {},
     onOpenRecommendPrefs: () -> Unit = {},
     avatarFile: java.io.File? = null,
@@ -155,9 +151,6 @@ fun MineScreen(
     val c = CloudyTheme.colors
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
-    val losslessCount = remember(ui.localTracks) {
-        ui.localTracks.count { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" }
-    }
     val enabledSources = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
     val week by produceState(buildMineWeekStats(emptyList()), listeningEvents) {
         value = withContext(Dispatchers.Default) { buildMineWeekStats(listeningEvents) }
@@ -344,32 +337,13 @@ fun MineScreen(
                 }
             }
 
-            // Entries kept from the previous 我的 page (not drawn in the mock, relocated here).
+            // 推荐偏好 is not in the mock; kept until the owner decides (extras-inventory.md category 2).
             item(key = "more") {
                 GroupCard {
-                    GroupRow(
-                        title = "无损音乐",
-                        leading = { IconTile(CloudyIcons.Note, MineTileColors.Amber) },
-                        value = "$losslessCount 首",
-                        onClick = onOpenLossless,
-                    )
-                    GroupRow(
-                        title = "智能歌单",
-                        leading = { IconTile(Icons.Rounded.AutoAwesome, MineTileColors.Green) },
-                        onClick = onOpenSmartPlaylists,
-                        divider = true,
-                    )
-                    GroupRow(
-                        title = "查重整理",
-                        leading = { IconTile(CloudyIcons.Refresh, MineTileColors.Teal) },
-                        onClick = onOpenSmartDuplicates,
-                        divider = true,
-                    )
                     GroupRow(
                         title = "推荐偏好",
                         leading = { IconTile(Icons.Rounded.Tune, MineTileColors.Red) },
                         onClick = onOpenRecommendPrefs,
-                        divider = true,
                     )
                 }
             }
@@ -457,13 +431,15 @@ fun UserAvatar(
     size: Dp,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    /** Over a scene photo (home header) the translucent tint vanishes on bright skies: use a solid disc. */
+    onScene: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(c.accentSoft)
+            .background(if (onScene) c.accent else c.accentSoft)
             .combinedClickable(
                 onClickLabel = "更换头像",
                 onClick = onClick,
@@ -488,7 +464,7 @@ fun UserAvatar(
                 text = name.trim().take(1).ifBlank { "我" },
                 fontSize = (size.value * 0.42f).sp,
                 fontWeight = FontWeight.Bold,
-                color = c.accent,
+                color = if (onScene) c.accentOnSolid else c.accent,
             )
         }
     }

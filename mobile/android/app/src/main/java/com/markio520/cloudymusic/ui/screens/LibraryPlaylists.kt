@@ -2,7 +2,9 @@ package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
@@ -66,7 +67,7 @@ class PlaylistEditState {
 fun rememberPlaylistEditState() = remember { PlaylistEditState() }
 
 /**
- * 音乐库 → 歌单 segment (design 07): 我喜欢的音乐, 智能歌单, then 我创建的 (with 新建歌单…) and 导入的.
+ * 音乐库 → 歌单 segment (design 07): 我喜欢的音乐, then 我创建的 (small + on the header creates a playlist) and 导入的.
  */
 fun LazyListScope.libraryPlaylistItems(
     playlists: List<PlaylistItem>,
@@ -74,7 +75,6 @@ fun LazyListScope.libraryPlaylistItems(
     favoriteCount: Int,
     edit: PlaylistEditState,
     onOpenFavorites: () -> Unit,
-    onOpenSmartPlaylists: () -> Unit,
     onOpenPlaylist: (PlaylistItem) -> Unit,
     onPinPlaylist: ((PlaylistItem) -> Unit)?,
 ) {
@@ -90,17 +90,8 @@ fun LazyListScope.libraryPlaylistItems(
             onClick = onOpenFavorites,
         )
     }
-    item(key = "pl_smart") {
-        PlaylistEntryRow(
-            title = "智能歌单",
-            subtitle = "最近添加、无损、常听等自动整理",
-            icon = Icons.Rounded.AutoAwesome,
-            onClick = onOpenSmartPlaylists,
-        )
-    }
-    item(key = "pl_created_header") { PlaylistGroupHeader("我创建的 · ${created.size}") }
-    item(key = "pl_new") {
-        PlaylistEntryRow(title = "新建歌单…", icon = Icons.Rounded.Add, onClick = { edit.creating = true })
+    item(key = "pl_created_header") {
+        PlaylistGroupHeader("我创建的 · ${created.size}", onAdd = { edit.creating = true })
     }
     items(created, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
     // 导入的: only when there is something to show; importing itself lives in the header + menu.
@@ -111,14 +102,32 @@ fun LazyListScope.libraryPlaylistItems(
 }
 
 @Composable
-private fun PlaylistGroupHeader(text: String) {
-    Text(
-        text = text,
-        fontSize = CloudyType.Secondary,
-        fontWeight = FontWeight.SemiBold,
-        color = CloudyTheme.colors.inkSecondary,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
-    )
+private fun PlaylistGroupHeader(text: String, onAdd: (() -> Unit)? = null) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 20.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            fontSize = CloudyType.Secondary,
+            fontWeight = FontWeight.SemiBold,
+            color = c.inkSecondary,
+        )
+        if (onAdd != null) {
+            // Small + (owner request): replaces the former 「新建歌单…」 row.
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClickLabel = "新建歌单", onClick = onAdd),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "新建歌单", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
 }
 
 @Composable

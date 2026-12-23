@@ -223,7 +223,7 @@ fun SourcesScreen(
                             GroupRow(title = "按来源浏览歌曲", value = "本机 · 导入", onClick = onBrowseSources, divider = !first)
                         }
                     }
-                    GroupNote("只支持通过签名校验的声明式音源，手机端不运行脚本音源。实际音质取决于音源。")
+                    GroupNote("只支持通过签名校验的声明式音源。实际音质取决于音源。")
                 }
             }
         }

@@ -162,7 +162,6 @@ fun PlayerMoreBottomSheet(
     onResetEq: () -> Unit,
     onDownloadTrack: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onShowTrackDetail: () -> Unit,
     sceneName: String = "",
     onOpenScenePicker: (() -> Unit)? = null,
     stageStyle: PlayerStageStyle = PlayerStageStyle.SCENE,
@@ -276,12 +275,8 @@ fun PlayerMoreBottomSheet(
                             if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
                             else "逐字动效 · ${lyricsPrefs.karaokeStyle.label}",
                         ) { panel = PlayerMoreSubPanel.LYRICS }
-                        MenuValueRow("播放模式", playback.playMode.label) { panel = PlayerMoreSubPanel.PLAY_MODE }
+                        // Not in mock 08c; kept until the owner decides (extras-inventory.md category 2).
                         MenuValueRow("专业播放与书签", "响度 · 渐变 · A-B") { advanced = true }
-                        MenuValueRow("歌曲详细信息", "") {
-                            onDismiss()
-                            onShowTrackDetail()
-                        }
                     }
                 }
 

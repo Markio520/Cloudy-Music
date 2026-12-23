@@ -50,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.data.download.formatByteSize
 import com.markio520.cloudymusic.model.AccentPreset
-import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
@@ -74,7 +73,8 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /**
  * 设置 (mock 25/26): large title under a plain back chevron, search field, then grouped cards
- * 账号 / 外观 / 播放 / 存储 as drawn, followed by the remaining groups of the previous settings page.
+ * 账号 / 外观 / 播放 / 存储 as drawn. Rows not in the mock were removed (their entries live in 我的 / 22 / 23 / 08c);
+ * the groups after 存储 hold capabilities that still await the owner's decision (extras-inventory.md category 2).
  */
 @Composable
 fun SettingsScreen(
@@ -84,39 +84,28 @@ fun SettingsScreen(
     onSelectAccent: (AccentPreset) -> Unit,
     onSelectMaterial: (SurfaceMaterial) -> Unit,
     onSelectStageStyle: (PlayerStageStyle) -> Unit,
-    onSelectAudioQuality: (AudioQualityPreference) -> Unit,
     onToggleSwipeToSkip: (Boolean) -> Unit,
+    onSetTapSongInserts: (Boolean) -> Unit,
     onOpenPrivateCloud: () -> Unit,
-    onOpenSources: () -> Unit,
-    fadeOnPlayPause: Boolean = true,
-    onToggleFadeOnPlayPause: (Boolean) -> Unit = {},
     resumeOnBluetoothReconnect: Boolean = false,
     onToggleResumeOnBluetoothReconnect: (Boolean) -> Unit = {},
-    onOpenDownloads: () -> Unit = {},
-    onOpenScanManage: () -> Unit = {},
     onScanBrokenAndDuplicates: () -> Unit = {},
     onOpenProAudio: () -> Unit = {},
     floatingLyricsConfig: FloatingLyricsConfig = FloatingLyricsConfig(),
     hasOverlayPermission: Boolean = false,
     onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
-    onOpenSmartDuplicates: () -> Unit = {},
-    onOpenCloudBackup: () -> Unit = {},
     onOpenRecommendPrefs: () -> Unit = {},
-    onOpenListeningStats: () -> Unit = {},
-    onOpenScenePicker: () -> Unit = {},
     cacheBytes: Long? = null,
     onClearCache: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var searchQuery by remember { mutableStateOf("") }
-    var showQualityMenu by remember { mutableStateOf(false) }
     var showStageMenu by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
 
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
-    val enabledSources = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
 
     val query = searchQuery.trim().lowercase()
     fun matches(vararg keywords: String): Boolean {
@@ -127,20 +116,18 @@ fun SettingsScreen(
     val showAccount = matches("账号", "私人云", "配对", "设备", "授权", "登录")
     val showAppearance = matches("外观", "浅色", "深色", "系统", "主题色", "材质", "纯色", "磨砂", "玻璃", "场景", "换场景", "背景")
     val showPlayback = matches(
-        "播放", "舞台", "滑动切歌", "淡入淡出", "音效", "高级音频", "ReplayGain", "交叉渐变", "无缝", "均衡器",
-        "音质", "在线音质", "无损", "Hi-Res", "SQ", "高品质",
+        "播放", "单击歌曲", "插播", "替换列表", "舞台", "滑动切歌", "音效", "高级音频", "ReplayGain", "交叉渐变", "无缝", "均衡器",
     )
-    val showStorage = matches("存储", "缓存", "清除", "下载", "Wi-Fi", "目录")
+    val showStorage = matches("存储", "缓存", "清除")
     val showLyrics = matches("歌词", "桌面悬浮歌词", "悬浮窗", "翻译", "双行", "字号", "透明度", "锁定")
-    val showLocal = matches("本地音乐", "扫描", "目录", "失效", "重复", "查重", "整理", "曲库")
-    val showCloudSync = matches("私人云与同步", "同步", "备份", "恢复", "换机")
-    val showSources = matches("音源管理", "音源", "扩展", "导入")
-    val showRecommend = matches("推荐与听歌记录", "推荐偏好", "听歌统计", "不喜欢", "记录")
-    val showSystem = matches("系统与快捷操作", "蓝牙", "重连", "小组件", "快捷方式", "Android Auto", "车载")
+    val showLocal = matches("本地音乐", "失效", "重复", "体检", "曲库")
+    val showCloudSync = matches("私人云与同步", "同步", "策略")
+    val showRecommend = matches("推荐与听歌记录", "推荐偏好", "不喜欢")
+    val showSystem = matches("系统", "蓝牙", "重连", "续播")
     val showAbout = matches("隐私、安全与关于", "隐私", "安全", "离线", "关于", "版本", "AGPL", "Cloudy")
 
     val anyMatched = showAccount || showAppearance || showPlayback || showStorage ||
-        showLyrics || showLocal || showCloudSync || showSources || showRecommend || showSystem || showAbout
+        showLyrics || showLocal || showCloudSync || showRecommend || showSystem || showAbout
 
     Box(
         modifier = Modifier
@@ -232,13 +219,6 @@ fun SettingsScreen(
                                 )
                             },
                         )
-                        GroupRow(
-                            title = "首页与播放页场景",
-                            value = com.markio520.cloudymusic.ui.player.sceneLabel(ui.scene) +
-                                if (ui.scene.dynamic) " · 动态" else "",
-                            onClick = onOpenScenePicker,
-                            divider = true,
-                        )
                     }
                 }
             }
@@ -248,10 +228,21 @@ fun SettingsScreen(
                 item(key = "playback") {
                     GroupHeader("播放")
                     GroupCard {
+                        GroupRow(
+                            title = "单击歌曲时",
+                            trailing = {
+                                DesktopSegmentedControl(
+                                    items = listOf(true to "插播", false to "替换列表"),
+                                    selected = ui.tapSongInserts,
+                                    onSelect = onSetTapSongInserts,
+                                )
+                            },
+                        )
                         Box {
                             GroupRow(
                                 title = "播放页默认舞台",
                                 value = ui.stageStyle.label,
+                                divider = true,
                                 chevron = false,
                                 onClick = { showStageMenu = true },
                                 trailing = {
@@ -277,22 +268,6 @@ fun SettingsScreen(
                             }
                         }
                         SwitchRow("左右滑动切歌", null, ui.swipeToSkip, onCheckedChange = onToggleSwipeToSkip)
-                        SwitchRow("播放暂停淡入淡出", "减少开始与暂停时的音量突变", fadeOnPlayPause, onCheckedChange = onToggleFadeOnPlayPause)
-                        GroupRow(
-                            title = "在线音质",
-                            subtitle = "实际音质取决于音源",
-                            divider = true,
-                            trailing = {
-                                DesktopSegmentedControl(
-                                    items = listOf(
-                                        AudioQualityPreference.LOSSLESS_FIRST to "无损优先",
-                                        AudioQualityPreference.HIGH_QUALITY to "高品质",
-                                    ),
-                                    selected = ui.audioQuality,
-                                    onSelect = onSelectAudioQuality,
-                                )
-                            },
-                        )
                         GroupRow(title = "音效", value = "调节…", onClick = onOpenProAudio, divider = true)
                     }
                 }
@@ -308,12 +283,6 @@ fun SettingsScreen(
                             value = if (cacheBytes != null) "已用 ${formatByteSize(cacheBytes)} · 清除" else "清除",
                             chevron = false,
                             onClick = { confirmClearCache = true },
-                        )
-                        GroupRow(
-                            title = "下载与缓存管理",
-                            value = "目录 · Wi-Fi",
-                            onClick = onOpenDownloads,
-                            divider = true,
                         )
                     }
                 }
@@ -401,9 +370,7 @@ fun SettingsScreen(
                 item(key = "local") {
                     GroupHeader("本地音乐")
                     GroupCard {
-                        GroupRow(title = "本地与扫描", value = "${ui.scanConfig.folders.size} 个文件夹", onClick = onOpenScanManage)
-                        GroupRow(title = "查重整理", onClick = onOpenSmartDuplicates, divider = true)
-                        GroupRow(title = "失效与重复歌曲体检", value = "检查", onClick = onScanBrokenAndDuplicates, divider = true)
+                        GroupRow(title = "失效与重复歌曲体检", value = "检查", onClick = onScanBrokenAndDuplicates)
                     }
                 }
             }
@@ -418,21 +385,6 @@ fun SettingsScreen(
                             value = if (cloudConnected) null else "需先连接",
                             onClick = onOpenPrivateCloud,
                         )
-                        GroupRow(title = "备份与恢复", onClick = onOpenCloudBackup, divider = true)
-                    }
-                }
-            }
-
-            // 音源
-            if (showSources) {
-                item(key = "sources") {
-                    GroupHeader("音源")
-                    GroupCard {
-                        GroupRow(
-                            title = "音源管理",
-                            value = if (enabledSources > 0) "$enabledSources 个已启用" else "未启用",
-                            onClick = onOpenSources,
-                        )
                     }
                 }
             }
@@ -443,7 +395,6 @@ fun SettingsScreen(
                     GroupHeader("推荐与听歌记录")
                     GroupCard {
                         GroupRow(title = "推荐偏好", onClick = onOpenRecommendPrefs)
-                        GroupRow(title = "听歌统计", onClick = onOpenListeningStats, divider = true)
                     }
                 }
             }
@@ -455,22 +406,10 @@ fun SettingsScreen(
                     GroupCard {
                         SwitchRow(
                             title = "蓝牙重连后自动续播",
-                            subtitle = "默认关闭，避免意外外放",
+                            subtitle = null,
                             checked = resumeOnBluetoothReconnect,
                             first = true,
                             onCheckedChange = onToggleResumeOnBluetoothReconnect,
-                        )
-                        GroupRow(
-                            title = "桌面小组件与快捷方式",
-                            subtitle = "在系统桌面添加播放小组件，长按应用图标固定歌单",
-                            divider = true,
-                        )
-                        GroupRow(
-                            title = "Android Auto 车载",
-                            subtitle = "连接车机后自动可用",
-                            value = "已就绪",
-                            valueColor = c.emerald,
-                            divider = true,
                         )
                     }
                 }

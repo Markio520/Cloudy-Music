@@ -24,7 +24,6 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -36,12 +35,9 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,7 +63,6 @@ import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.ExportFormat
 import com.markio520.cloudymusic.data.ExportScope
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.system.SystemShareAndShortcuts
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
@@ -81,18 +76,15 @@ fun TrackActionBottomSheet(
     track: TrackItem,
     isFavorite: Boolean,
     isDownloaded: Boolean,
-    inQueue: Boolean = false,
     showRemoveFromPlaylist: Boolean = false,
     showRemoveFromLibrary: Boolean = false,
     onDismiss: () -> Unit,
-    onPlayNow: () -> Unit,
     onPlayNext: () -> Unit,
     onAppendToQueue: () -> Unit,
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onDownload: () -> Unit,
     onShowDetails: () -> Unit,
-    onRemoveFromQueue: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onRemoveFromLibrary: (() -> Unit)? = null,
     onDeleteLocalFile: (() -> Unit)? = null,
@@ -101,16 +93,11 @@ fun TrackActionBottomSheet(
     onOpenSimilar: ((TrackItem) -> Unit)? = null,
     onEditTags: ((TrackItem) -> Unit)? = null,
     onShareInfo: ((TrackItem) -> Unit)? = null,
-    onShareAudioFile: ((TrackItem) -> Unit)? = null,
-    onBindLyrics: () -> Unit,
-    onDislikeTrack: ((TrackItem) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     val canOpenArtist = onOpenArtist != null && track.artist.isNotBlank()
     val canOpenAlbum = onOpenAlbum != null && track.album.isNotBlank()
-    val canShareAudio = onShareAudioFile != null && SystemShareAndShortcuts.canShareAudioFile(track)
-    val hasRemoveGroup = (inQueue && onRemoveFromQueue != null) ||
-        (showRemoveFromPlaylist && onRemoveFromPlaylist != null) ||
+    val hasRemoveGroup = (showRemoveFromPlaylist && onRemoveFromPlaylist != null) ||
         (showRemoveFromLibrary && onRemoveFromLibrary != null) ||
         (track.isLocal && onDeleteLocalFile != null)
 
@@ -129,7 +116,6 @@ fun TrackActionBottomSheet(
                 .verticalScroll(rememberScrollState()),
         ) {
             SheetGroupDivider(first = true)
-            SheetActionRow(CloudyIcons.Play, "立即播放", onClick = { onPlayNow(); onDismiss() })
             SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onPlayNext(); onDismiss() })
             SheetActionRow(CloudyIcons.QueueEnd, "加入播放队列末尾", onClick = { onAppendToQueue(); onDismiss() })
 
@@ -145,9 +131,6 @@ fun TrackActionBottomSheet(
             if (onShareInfo != null) {
                 SheetActionRow(CloudyIcons.Share, "分享…", onClick = { onDismiss(); onShareInfo(track) })
             }
-            if (canShareAudio) {
-                SheetActionRow(Icons.Rounded.AudioFile, "分享音频文件…", onClick = { onDismiss(); onShareAudioFile?.invoke(track) })
-            }
 
             SheetGroupDivider()
             if (canOpenAlbum) {
@@ -160,19 +143,12 @@ fun TrackActionBottomSheet(
                 SheetActionRow(Icons.Rounded.AutoAwesome, "相似歌曲", onClick = { onDismiss(); onOpenSimilar(track) })
             }
             SheetActionRow(CloudyIcons.Info, "歌曲信息", onClick = { onDismiss(); onShowDetails() })
-            SheetActionRow(Icons.Rounded.Lyrics, "绑定本地歌词…", onClick = { onDismiss(); onBindLyrics() })
             if (onEditTags != null) {
                 SheetActionRow(Icons.Rounded.Edit, "编辑歌曲信息…", onClick = { onDismiss(); onEditTags(track) })
-            }
-            if (onDislikeTrack != null) {
-                SheetActionRow(Icons.Rounded.ThumbDownOffAlt, "不喜欢这首歌", onClick = { onDismiss(); onDislikeTrack(track) })
             }
 
             if (hasRemoveGroup) {
                 SheetGroupDivider()
-                if (inQueue && onRemoveFromQueue != null) {
-                    SheetActionRow(Icons.Rounded.RemoveCircleOutline, "从播放队列移除", onClick = { onRemoveFromQueue(); onDismiss() })
-                }
                 if (showRemoveFromPlaylist && onRemoveFromPlaylist != null) {
                     SheetActionRow(CloudyIcons.Trash, "从歌单移除", danger = true, onClick = { onRemoveFromPlaylist(); onDismiss() })
                 }
