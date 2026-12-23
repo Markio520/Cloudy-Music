@@ -1,0 +1,98 @@
+package com.markio520.cloudymusic.playback
+
+import com.markio520.cloudymusic.core.ResolvedStream
+import com.markio520.cloudymusic.model.TrackItem
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+
+internal const val STREAM_SCHEME = "cloudy-stream"
+
+// The Media3 loader can ask for the next item before its transition callback.
+// Share the request and its short-lived URL with that callback and subsequent range reads.
+internal class QueueStreams(
+    private val scope: CoroutineScope,
+    private val resolve: suspend (TrackItem) -> ResolvedStream?,
+) {
+    private val requests = LinkedHashMap<String, Deferred<ResolvedStream?>>(8, 0.75f, true)
+
+    suspend fun get(track: TrackItem): ResolvedStream? {
+        if (track.rawSourceJson.isBlank()) return null
+        val request = synchronized(requests) {
+            requests.getOrPut(track.identityKey) {
+                if (requests.size >= 8) requests.remove(requests.keys.first())
+                scope.async {
+                    try {
+                        resolve(track)?.takeIf { it.url.isNotBlank() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        }
+        val stream = request.await()
+        if (stream == null) {
+            synchronized(requests) { requests.remove(track.identityKey, request) }
+        }
+        return stream
+    }
+
+    fun invalidate(key: String) {
+        synchronized(requests) { requests.remove(key) }
+    }
+
+    fun clear(cancel: Boolean = false) {
+        synchronized(requests) {
+            if (cancel) requests.values.forEach { it.cancel() }
+            requests.clear()
+        }
+    }
+}
+
+internal fun List<TrackItem>.sameQueue(other: List<TrackItem>): Boolean =
+    this === other || size == other.size && indices.all { this[it].identityKey == other[it].identityKey }
+
+// Keep the relative shuffled order, placing a single "play next" insertion behind
+// the previous item in the unshuffled queue.
+internal fun insertNext(shuffled: IntArray, index: Int): IntArray {
+    val result = IntArray(shuffled.size + 1)
+    var at = 0
+    for (old in shuffled) {
+        result[at++] = if (old < index) old else old + 1
+        if (old == index - 1) result[at++] = index
+    }
+    return result
+}
+
+// Store the permutation separately from last_queue. Checking the exact sequence
+// of IDs prevents a stale or partially written snapshot reordering a new queue.
+internal object SavedShuffle {
+    const val KEY = "last_shuffle_order_v1"
+
+    private fun queueId(keys: List<String>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(keys.joinToString("\n").toByteArray()).joinToString("") {
+            (it.toInt() and 255).toString(16).padStart(2, '0')
+        }
+    }
+
+    fun encode(keys: List<String>, order: IntArray): String =
+        if (keys.isEmpty()) "" else queueId(keys) + ":" + order.joinToString(",")
+
+    fun decode(keys: List<String>, raw: String): IntArray? {
+        if (keys.isEmpty() || raw.isBlank() || raw.substringBefore(':') != queueId(keys)) return null
+        val parts = raw.substringAfter(':', "").split(',')
+        if (parts.size != keys.size) return null
+        val seen = BooleanArray(parts.size)
+        return IntArray(parts.size) { i ->
+            val index = parts[i].toIntOrNull() ?: return null
+            if (index !in seen.indices || seen[index]) return null
+            seen[index] = true
+            index
+        }
+    }
+}
