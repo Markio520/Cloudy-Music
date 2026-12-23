@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Nuvra</string>
+    <string name="app_name">Cloudy</string>
+    <string name="shortcut_search_short">搜索</string>
+    <string name="shortcut_search_long">快速搜索音乐</string>
+    <string name="shortcut_favorites_short">我喜欢</string>
+    <string name="shortcut_favorites_long">打开我喜欢的音乐</string>
+    <string name="shortcut_recent_short">最近播放</string>
+    <string name="shortcut_recent_long">打开最近播放记录</string>
+    <string name="shortcut_fm_short">私人 FM</string>
+    <string name="shortcut_fm_long">启动私人 FM 漫游</string>
 </resources>
