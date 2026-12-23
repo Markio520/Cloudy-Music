@@ -188,51 +188,75 @@ val LightCloudyColors = buildCloudyColors(isDark = false)
 
 val LocalCloudyColors = staticCompositionLocalOf { LightCloudyColors }
 
+/**
+ * Final-design type scale (mock 00-设计规范, 1 CSS px = 1 sp):
+ * page title 24 · detail title 20 · dialog 18 · section 16 · list body 15 ·
+ * secondary 12.5 · small 11.5 · badge 10.5. Use these instead of ad-hoc `fontSize` literals.
+ */
+object CloudyType {
+    val PageTitle = 24.sp
+    val DetailTitle = 20.sp
+    val DialogTitle = 18.sp
+    val Section = 16.sp
+    val Body = 15.sp
+    val Control = 13.sp
+    val Secondary = 12.5.sp
+    val Small = 11.5.sp
+    val Badge = 10.5.sp
+}
+
 val CloudyTypography = Typography(
+    // Page title (音乐库 / 搜索 / 我的)
     displaySmall = TextStyle(
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = CloudyType.PageTitle,
+        lineHeight = 32.sp,
         letterSpacing = (-0.4).sp,
     ),
+    // Detail title (playlist / album / artist headers)
     headlineMedium = TextStyle(
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = CloudyType.DetailTitle,
+        lineHeight = 27.sp,
         letterSpacing = (-0.3).sp,
     ),
+    // Section title
     titleLarge = TextStyle(
         fontWeight = FontWeight.Bold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
+        fontSize = CloudyType.Section,
+        lineHeight = 22.sp,
         letterSpacing = (-0.2).sp,
     ),
+    // List row title
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.5.sp,
-        lineHeight = 20.sp,
+        fontSize = CloudyType.Body,
+        lineHeight = 21.sp,
     ),
     bodyLarge = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = CloudyType.Body,
+        lineHeight = 21.sp,
     ),
+    // Secondary line (artist · album, descriptions)
     bodyMedium = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
+        fontSize = CloudyType.Secondary,
         lineHeight = 18.sp,
     ),
+    // Small text (durations, counters, meta)
     labelMedium = TextStyle(
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
+        fontSize = CloudyType.Small,
         lineHeight = 16.sp,
         fontFeatureSettings = "tnum",
     ),
+    // Badges (Hi-Res / SQ, tags, nav labels)
     labelSmall = TextStyle(
-        fontWeight = FontWeight.Bold,
-        fontSize = 10.sp,
-        lineHeight = 13.sp,
-        letterSpacing = 0.25.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = CloudyType.Badge,
+        lineHeight = 14.sp,
+        letterSpacing = 0.1.sp,
         fontFeatureSettings = "tnum",
     ),
 )

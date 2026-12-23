@@ -98,7 +98,6 @@ import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CapsuleBottomBar
 import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
-import com.markio520.cloudymusic.ui.DiscoverSubPage
 import com.markio520.cloudymusic.ui.MainTab
 import com.markio520.cloudymusic.ui.MainViewModel
 import com.markio520.cloudymusic.ui.player.NowPlayingScreen
@@ -153,7 +152,7 @@ class MainActivity : ComponentActivity() {
         val action = incoming.action ?: return
         val mime = incoming.type.orEmpty().lowercase()
         when (action) {
-            Sharing.ACTION_SHORTCUT_SEARCH -> viewModel.openOverlay(AppOverlay.SEARCH)
+            Sharing.ACTION_SHORTCUT_SEARCH -> viewModel.openSearch()
             Sharing.ACTION_SHORTCUT_FAVORITES, Sharing.ACTION_SHORTCUT_RECENT,
             Sharing.ACTION_SHORTCUT_FM, Sharing.ACTION_SHORTCUT_PLAYLIST -> lifecycleScope.launch {
                 val ui = viewModel.ui.first { it.libraryReady }
@@ -476,13 +475,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
     }
 
-    val libraryOpen = ui.selectedTab == MainTab.DISCOVER && ui.discoverSubPage == DiscoverSubPage.LIBRARY
-    BackHandler(enabled = libraryOpen || ui.isPlayerExpanded || showQrScanner || ui.activeOverlay != AppOverlay.NONE) {
+    // Back order: QR scanner → player → top sub-page → other tab back to 首页 → leave the app.
+    BackHandler(enabled = ui.isPlayerExpanded || showQrScanner || ui.canNavigateBack) {
         when {
             showQrScanner -> showQrScanner = false
             ui.isPlayerExpanded -> viewModel.closePlayer()
-            ui.activeOverlay != AppOverlay.NONE -> viewModel.closeOverlay()
-            libraryOpen -> viewModel.selectDiscoverSubPage(DiscoverSubPage.DISCOVER)
+            else -> viewModel.navigateBack()
         }
     }
 
@@ -516,163 +514,20 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         val subPageBottomPadding = (if (currentTrack != null && !keyboard) 96.dp else 12.dp) +
             WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.background),
-        ) {
-            // Primary Tabs (Discover / Library / Mine)
-            if (isPrimaryPage) pages.SaveableStateProvider("${ui.selectedTab}-${ui.discoverSubPage}") {
-                when (ui.selectedTab) {
-                    MainTab.DISCOVER -> {
-                        if (ui.discoverSubPage == DiscoverSubPage.DISCOVER) {
-                            DiscoverScreen(
-                                ui = ui,
-                                currentPlayingKey = currentTrack?.identityKey,
-                                isPlaying = playback.isPlaying,
-                                bottomContentPadding = primaryBottomPadding,
-                                onOpenLibrary = { viewModel.selectDiscoverSubPage(DiscoverSubPage.LIBRARY) },
-                                onOpenSearch = { viewModel.openOverlay(AppOverlay.SEARCH) },
-                                onPlayPrivateFm = viewModel::playPrivateFm,
-                                onPlayTracks = { tracks, index -> viewModel.playTracksFrom(tracks, index, "daily") },
-                                recommendedTracks = daily,
-                                playStats = playStats,
-                                onRefreshDaily = viewModel.music::refreshDaily,
-                                onOpenDailyList = { viewModel.openOverlay(AppOverlay.DAILY) },
-                                onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
-                                onOpenArtist = viewModel::openArtist,
-                                onOpenAlbumDetail = viewModel::openAlbum,
-                                remoteContinuation = cloud.continuation,
-                                onContinueRemotePlayback = cloud::resume,
-                                onRematchRemotePlayback = cloud::rematch,
-                                onFmDislike = { currentTrack?.let(viewModel.music::dislike) },
-                                onFmReduceArtist = { currentTrack?.let { viewModel.music.reduceArtist(it.artist) } },
-                                onOpenRecentAlbums = { tracks -> viewModel.openVirtualCollection(id = "recent_albums", title = "最近听过的专辑", subtitle = "共 ${tracks.size} 首", tracks = tracks) },
-                                onOpenDailyMore = { tracks ->
-                                    viewModel.openVirtualCollection(
-                                        id = "virtual_daily",
-                                        title = "每日推荐",
-                                        subtitle = "${tracks.size} 首精选曲目",
-                                        tracks = tracks,
-                                    )
-                                },
-                                onOpenAlbum = { album ->
-                                    viewModel.openVirtualCollection(
-                                        id = "album_${album.name}",
-                                        title = album.name,
-                                        subtitle = "${album.artist} · ${album.tracks.size} 首",
-                                        tracks = album.tracks,
-                                        coverUri = album.coverUri,
-                                    )
-                                },
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onPlayNext = viewModel::playNext,
-                                onRequestAddToPlaylist = { trackToAddToPlaylist = it },
-                                onOpenTrackActions = { actionSheetTrack = it },
-                                onAddMusic = { showAddMusic = true },
-                                onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                            )
-                        } else {
-                            LibraryScreen(
-                                ui = ui,
-                                currentPlayingKey = currentTrack?.identityKey,
-                                isPlaying = playback.isPlaying,
-                                bottomContentPadding = primaryBottomPadding,
-                                onOpenDiscover = { viewModel.selectDiscoverSubPage(DiscoverSubPage.DISCOVER) },
-                                onOpenSearch = { viewModel.openOverlay(AppOverlay.SEARCH) },
-                                onQueryChange = viewModel::updateLibraryQuery,
-                                onAddMusic = { showAddMusic = true },
-                                onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                                onPlayTracks = viewModel::playTracks,
-                                onOpenAlbum = { viewModel.openAlbum(it.name, it.artist) },
-                                onOpenArtistCollection = { artist, _ -> viewModel.openArtist(artist) },
-                                onOpenSourceCollection = { sourceName, tracks ->
-                                    viewModel.openVirtualCollection(
-                                        id = "source_$sourceName",
-                                        title = sourceName,
-                                        subtitle = "${tracks.size} 首本地音频",
-                                        tracks = tracks,
-                                    )
-                                },
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onPlayNext = viewModel::playNext,
-                                onRequestAddToPlaylist = { trackToAddToPlaylist = it },
-                                onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
-                                onUpdateCategoryPrefs = viewModel::updateCategorySortFilter,
-                                onAppendToQueue = viewModel::appendToQueue,
-                                onBatchFavorite = viewModel::batchSmartToggleFavorite,
-                                onBatchAddToPlaylist = { batchTracksToAdd = it },
-                                onBatchDownload = viewModel::downloadTracks,
-                                onBatchRemoveFromLibrary = { list -> viewModel.removeTracksFromLibrary(list.map { it.identityKey }) },
-                                onOpenTrackActions = { actionSheetTrack = it },
-                            )
-                        }
-                    }
-
-                    MainTab.MINE -> {
-                        MineScreen(
-                            ui = ui,
-                            bottomContentPadding = primaryBottomPadding,
-                            onOpenQrScanner = openQrScanner,
-                            onOpenSettings = { viewModel.openOverlay(AppOverlay.SETTINGS) },
-                            onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                            onOpenFavorites = {
-                                viewModel.openVirtualCollection(
-                                    id = "virtual_likes",
-                                    title = "我喜欢的音乐",
-                                    subtitle = "${ui.favoriteTracks.size} 首红心私藏",
-                                    tracks = ui.favoriteTracks,
-                                )
-                            },
-                            onOpenRecent = {
-                                viewModel.refreshExtendedMetadata()
-                                viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
-                            },
-                            onOpenLocal = {
-                                viewModel.openVirtualCollection(
-                                    id = "virtual_local",
-                                    title = "本地音乐",
-                                    subtitle = "${ui.localTracks.size} 首本地音频",
-                                    tracks = ui.localTracks,
-                                )
-                            },
-                            onOpenLossless = {
-                                val lossless = ui.localTracks.filter { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" }
-                                viewModel.openVirtualCollection(
-                                    id = "virtual_lossless",
-                                    title = "无损本地曲目",
-                                    subtitle = "${lossless.size} 首 SQ / Hi-Res 音频",
-                                    tracks = lossless,
-                                )
-                            },
-                            onOpenPlaylist = viewModel::openPlaylist,
-                            onCreatePlaylist = viewModel::createPlaylist,
-                            onRenamePlaylist = viewModel::renamePlaylist,
-                            onDeletePlaylist = viewModel::deletePlaylist,
-                            onImportPlaylistFile = {
-                                viewModel.setPendingReimportPlaylist(null)
-                                playlistImportPicker.launch(arrayOf("*/*"))
-                            },
-                            onOpenDownloads = { viewModel.openOverlay(AppOverlay.DOWNLOADS) },
-                            onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
-                            onOpenListeningStats = { viewModel.openOverlay(AppOverlay.STATS) },
-                            onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
-                            onOpenSmartDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
-                            onOpenCloudBackup = cloud::openBackup,
-                            onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
-                            onPinPlaylist = { playlist ->
-                                val requested = Sharing.pinPlaylistShortcut(context, playlist).getOrDefault(false)
-                                if (!requested) viewModel.showMessage("当前桌面不支持固定歌单快捷方式")
-                            },
-                            activeDownloadCount = downloadTasks.count { it.isActive },
-                        )
-                    }
-                }
-
-            }
-            // Sub-Page Overlays (Search / Playlist Detail / Settings / Private Cloud / Sources)
-            when (ui.activeOverlay) {
-                AppOverlay.SEARCH -> {
+        val openFavorites = {
+            viewModel.openVirtualCollection(
+                id = "virtual_likes",
+                title = "我喜欢的音乐",
+                subtitle = "${ui.favoriteTracks.size} 首红心私藏",
+                tracks = ui.favoriteTracks,
+            )
+        }
+        val pinPlaylist: (com.markio520.cloudymusic.model.PlaylistItem) -> Unit = { playlist ->
+            val requested = Sharing.pinPlaylistShortcut(context, playlist).getOrDefault(false)
+            if (!requested) viewModel.showMessage("当前桌面不支持固定歌单快捷方式")
+        }
+        // Search is both the 搜索 tab (onBack = null) and a pushable sub-page.
+        val searchPage: @Composable (onBack: (() -> Unit)?) -> Unit = { onBack ->
                     val discovery by viewModel.discovery.context.collectAsState()
                     SearchScreen(
                         discoveryContext = discovery,
@@ -686,8 +541,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         ui = ui,
                         currentPlayingKey = currentTrack?.identityKey,
                         isPlaying = playback.isPlaying,
-                        bottomContentPadding = subPageBottomPadding,
-                        onBack = viewModel::closeOverlay,
+                        bottomContentPadding = if (onBack == null) primaryBottomPadding else subPageBottomPadding,
+                        onBack = onBack,
                         onQueryChange = viewModel::updateSearchQuery,
                         onSelectScope = viewModel::setSearchScope,
                         onSearchSubmit = viewModel::executeRemoteSearch,
@@ -710,7 +565,194 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onRequestAddToPlaylist = { trackToAddToPlaylist = it },
                         onOpenTrackActions = { actionSheetTrack = it },
                     )
+        }
+        // Folder / source browsers moved out of 音乐库 into 本地与扫描 / 音源管理.
+        val libraryBrowser: @Composable (LibraryBrowse) -> Unit = { browse ->
+            LibraryScreen(
+                ui = ui,
+                currentPlayingKey = currentTrack?.identityKey,
+                isPlaying = playback.isPlaying,
+                bottomContentPadding = subPageBottomPadding,
+                onQueryChange = viewModel::updateLibraryQuery,
+                onAddMusic = { showAddMusic = true },
+                onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                onPlayTracks = viewModel::playTracks,
+                onOpenAlbum = { viewModel.openAlbum(it.name, it.artist) },
+                onOpenArtistCollection = { artist, _ -> viewModel.openArtist(artist) },
+                onOpenSourceCollection = { sourceName, tracks ->
+                    viewModel.openVirtualCollection(
+                        id = "source_$sourceName",
+                        title = sourceName,
+                        subtitle = "${tracks.size} 首本地音频",
+                        tracks = tracks,
+                    )
+                },
+                onToggleFavorite = viewModel::toggleFavorite,
+                onPlayNext = viewModel::playNext,
+                onRequestAddToPlaylist = { trackToAddToPlaylist = it },
+                onUpdateCategoryPrefs = viewModel::updateCategorySortFilter,
+                onAppendToQueue = viewModel::appendToQueue,
+                onBatchFavorite = viewModel::batchSmartToggleFavorite,
+                onBatchAddToPlaylist = { batchTracksToAdd = it },
+                onBatchDownload = viewModel::downloadTracks,
+                onBatchRemoveFromLibrary = { list -> viewModel.removeTracksFromLibrary(list.map { it.identityKey }) },
+                onOpenTrackActions = { actionSheetTrack = it },
+                browse = browse,
+                onBack = viewModel::closeOverlay,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.background),
+        ) {
+            // Primary Tabs (首页 / 音乐库 / 搜索 / 我的)
+            if (isPrimaryPage) pages.SaveableStateProvider(ui.selectedTab.name) {
+                when (ui.selectedTab) {
+                    MainTab.HOME -> {
+                        DiscoverScreen(
+                            ui = ui,
+                            currentPlayingKey = currentTrack?.identityKey,
+                            isPlaying = playback.isPlaying,
+                            bottomContentPadding = primaryBottomPadding,
+                            onPlayPrivateFm = viewModel::playPrivateFm,
+                            onPlayTracks = { tracks, index -> viewModel.playTracksFrom(tracks, index, "daily") },
+                            recommendedTracks = daily,
+                            playStats = playStats,
+                            onRefreshDaily = viewModel.music::refreshDaily,
+                            onOpenDailyList = { viewModel.openOverlay(AppOverlay.DAILY) },
+                            onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
+                            onOpenArtist = viewModel::openArtist,
+                            onOpenAlbumDetail = viewModel::openAlbum,
+                            remoteContinuation = cloud.continuation,
+                            onContinueRemotePlayback = cloud::resume,
+                            onRematchRemotePlayback = cloud::rematch,
+                            onFmDislike = { currentTrack?.let(viewModel.music::dislike) },
+                            onFmReduceArtist = { currentTrack?.let { viewModel.music.reduceArtist(it.artist) } },
+                            onOpenRecentAlbums = { tracks -> viewModel.openVirtualCollection(id = "recent_albums", title = "最近听过的专辑", subtitle = "共 ${tracks.size} 首", tracks = tracks) },
+                            onOpenDailyMore = { tracks ->
+                                viewModel.openVirtualCollection(
+                                    id = "virtual_daily",
+                                    title = "每日推荐",
+                                    subtitle = "${tracks.size} 首精选曲目",
+                                    tracks = tracks,
+                                )
+                            },
+                            onOpenAlbum = { album ->
+                                viewModel.openVirtualCollection(
+                                    id = "album_${album.name}",
+                                    title = album.name,
+                                    subtitle = "${album.artist} · ${album.tracks.size} 首",
+                                    tracks = album.tracks,
+                                    coverUri = album.coverUri,
+                                )
+                            },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onPlayNext = viewModel::playNext,
+                            onRequestAddToPlaylist = { trackToAddToPlaylist = it },
+                            onOpenTrackActions = { actionSheetTrack = it },
+                            onAddMusic = { showAddMusic = true },
+                            onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                        )
+                    }
+
+                    MainTab.LIBRARY -> {
+                        LibraryScreen(
+                            ui = ui,
+                            currentPlayingKey = currentTrack?.identityKey,
+                            isPlaying = playback.isPlaying,
+                            bottomContentPadding = primaryBottomPadding,
+                            onQueryChange = viewModel::updateLibraryQuery,
+                            onAddMusic = { showAddMusic = true },
+                            onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                            onPlayTracks = viewModel::playTracks,
+                            onOpenAlbum = { viewModel.openAlbum(it.name, it.artist) },
+                            onOpenArtistCollection = { artist, _ -> viewModel.openArtist(artist) },
+                            onOpenSourceCollection = { sourceName, tracks ->
+                                viewModel.openVirtualCollection(
+                                    id = "source_$sourceName",
+                                    title = sourceName,
+                                    subtitle = "${tracks.size} 首本地音频",
+                                    tracks = tracks,
+                                )
+                            },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onPlayNext = viewModel::playNext,
+                            onRequestAddToPlaylist = { trackToAddToPlaylist = it },
+                            onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
+                            onUpdateCategoryPrefs = viewModel::updateCategorySortFilter,
+                            onAppendToQueue = viewModel::appendToQueue,
+                            onBatchFavorite = viewModel::batchSmartToggleFavorite,
+                            onBatchAddToPlaylist = { batchTracksToAdd = it },
+                            onBatchDownload = viewModel::downloadTracks,
+                            onBatchRemoveFromLibrary = { list -> viewModel.removeTracksFromLibrary(list.map { it.identityKey }) },
+                            onOpenTrackActions = { actionSheetTrack = it },
+                            onOpenFavorites = openFavorites,
+                            onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
+                            onOpenPlaylist = viewModel::openPlaylist,
+                            onCreatePlaylist = viewModel::createPlaylist,
+                            onRenamePlaylist = viewModel::renamePlaylist,
+                            onDeletePlaylist = viewModel::deletePlaylist,
+                            onImportPlaylistFile = {
+                                viewModel.setPendingReimportPlaylist(null)
+                                playlistImportPicker.launch(arrayOf("*/*"))
+                            },
+                            onPinPlaylist = pinPlaylist,
+                        )
+                    }
+
+                    MainTab.SEARCH -> searchPage(null)
+
+                    MainTab.MINE -> {
+                        MineScreen(
+                            ui = ui,
+                            bottomContentPadding = primaryBottomPadding,
+                            onOpenQrScanner = openQrScanner,
+                            onOpenSettings = { viewModel.openOverlay(AppOverlay.SETTINGS) },
+                            onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                            onOpenFavorites = openFavorites,
+                            onOpenRecent = {
+                                viewModel.refreshExtendedMetadata()
+                                viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
+                            },
+                            onOpenLocal = {
+                                viewModel.openVirtualCollection(
+                                    id = "virtual_local",
+                                    title = "本地音乐",
+                                    subtitle = "${ui.localTracks.size} 首本地音频",
+                                    tracks = ui.localTracks,
+                                )
+                            },
+                            onOpenLossless = {
+                                val lossless = ui.localTracks.filter { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" }
+                                viewModel.openVirtualCollection(
+                                    id = "virtual_lossless",
+                                    title = "无损本地曲目",
+                                    subtitle = "${lossless.size} 首 SQ / Hi-Res 音频",
+                                    tracks = lossless,
+                                )
+                            },
+                            onOpenDownloads = { viewModel.openOverlay(AppOverlay.DOWNLOADS) },
+                            onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
+                            onOpenListeningStats = { viewModel.openOverlay(AppOverlay.STATS) },
+                            onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
+                            onOpenSmartDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
+                            onOpenCloudBackup = cloud::openBackup,
+                            onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
+                            activeDownloadCount = downloadTasks.count { it.isActive },
+                        )
+                    }
                 }
+
+            }
+            // Sub-Page Overlays (Search / Playlist Detail / Settings / Private Cloud / Sources)
+            when (ui.activeOverlay) {
+                AppOverlay.SEARCH -> searchPage(viewModel::closeOverlay)
+
+                AppOverlay.LIBRARY_FOLDERS, AppOverlay.LIBRARY_SOURCES -> libraryBrowser(
+                    if (ui.activeOverlay == AppOverlay.LIBRARY_FOLDERS) LibraryBrowse.FOLDERS else LibraryBrowse.SOURCES,
+                )
 
                 AppOverlay.PLAYLIST_DETAIL -> {
                     val tracks = if (ui.activePlaylist != null) ui.activePlaylistTracks else ui.activeCollection?.tracks.orEmpty()
@@ -844,6 +886,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onDismissSourcePreview = viewModel::dismissSourcePreview,
                         onToggleSourcePack = viewModel::toggleSourcePack,
                         onDeleteSourcePack = viewModel::deleteSourcePack,
+                        onBrowseSources = { viewModel.openOverlay(AppOverlay.LIBRARY_SOURCES) },
                     )
                 }
 
@@ -874,6 +917,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onChangeMinDurationSec = viewModel::setMinScanDurationSec,
                         onRescanAll = { viewModel.rescanManagedFolders(incremental = false) },
                         onIncrementalScan = { viewModel.rescanManagedFolders(incremental = true) },
+                        onBrowseFolders = { viewModel.openOverlay(AppOverlay.LIBRARY_FOLDERS) },
                     )
                 }
 
@@ -962,7 +1006,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             } else if (currentTrack != null && !keyboard && when (ui.activeOverlay) {
-                AppOverlay.SEARCH, AppOverlay.PLAYLIST_DETAIL, AppOverlay.STATS, AppOverlay.DAILY -> true
+                AppOverlay.SEARCH, AppOverlay.PLAYLIST_DETAIL, AppOverlay.STATS, AppOverlay.DAILY,
+                AppOverlay.LIBRARY_FOLDERS, AppOverlay.LIBRARY_SOURCES -> true
                 AppOverlay.MUSIC_DETAIL -> ui.musicPages.lastOrNull() !is MusicPage.Tags
                 else -> false
             }) {

@@ -105,7 +105,8 @@ fun SearchScreen(
     currentPlayingKey: String?,
     isPlaying: Boolean,
     bottomContentPadding: Dp,
-    onBack: () -> Unit,
+    /** Null when shown as the 搜索 tab (no back arrow, page title instead, no auto keyboard). */
+    onBack: (() -> Unit)?,
     onQueryChange: (String) -> Unit,
     onSelectScope: (SearchScope) -> Unit,
     onSearchSubmit: () -> Unit,
@@ -128,7 +129,7 @@ fun SearchScreen(
     val c = CloudyTheme.colors
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+        if (onBack != null) runCatching { focusRequester.requestFocus() }
     }
 
     var sortBy by remember { mutableStateOf(SearchSortBy.RELEVANCE) }
@@ -182,17 +183,27 @@ fun SearchScreen(
                 .imePadding(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
+            if (onBack == null) {
+                item {
+                    Text(
+                        text = "搜索",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = c.inkPrimary,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 4.dp),
+                    )
+                }
+            }
             // Sticky Search Bar (retains right-side funnel scope menu, NO permanent segmented bar)
             stickyHeader {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(c.background)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(start = if (onBack == null) 20.dp else 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CircularIconButton(
+                    if (onBack != null) CircularIconButton(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "返回",
                         onClick = onBack,

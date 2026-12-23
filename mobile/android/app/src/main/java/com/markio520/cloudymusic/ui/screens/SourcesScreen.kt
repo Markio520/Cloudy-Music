@@ -61,6 +61,7 @@ fun SourcesScreen(
     onDismissSourcePreview: () -> Unit,
     onToggleSourcePack: (String, Boolean) -> Unit,
     onDeleteSourcePack: (String) -> Unit,
+    onBrowseSources: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var showUrlDialog by remember { mutableStateOf(false) }
@@ -99,6 +100,12 @@ fun SourcesScreen(
                         fontWeight = FontWeight.ExtraBold,
                         color = c.inkPrimary,
                     )
+                }
+            }
+
+            if (onBrowseSources != null) {
+                item {
+                    LibraryBrowseEntry("按来源浏览", "按本机扫描、手动导入等来源查看歌曲", onBrowseSources)
                 }
             }
 

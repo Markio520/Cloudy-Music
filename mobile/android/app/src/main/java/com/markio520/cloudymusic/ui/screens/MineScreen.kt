@@ -87,11 +87,6 @@ fun MineScreen(
     onOpenRecent: () -> Unit,
     onOpenLocal: () -> Unit,
     onOpenLossless: () -> Unit,
-    onOpenPlaylist: (PlaylistItem) -> Unit,
-    onCreatePlaylist: (String) -> Unit,
-    onRenamePlaylist: (String, String) -> Unit,
-    onDeletePlaylist: (String) -> Unit,
-    onImportPlaylistFile: () -> Unit,
     onOpenDownloads: () -> Unit = {},
     onOpenScanManage: () -> Unit = {},
     activeDownloadCount: Int = 0,
@@ -100,18 +95,9 @@ fun MineScreen(
     onOpenSmartDuplicates: () -> Unit = {},
     onOpenCloudBackup: () -> Unit = {},
     onOpenRecommendPrefs: () -> Unit = {},
-    onPinPlaylist: ((PlaylistItem) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var subTab by remember { mutableIntStateOf(0) } // 0: 我的 1: 听歌统计 (fallback when onOpenListeningStats == null)
-    var playlistsExpanded by remember { mutableStateOf(true) }
-    var managePlaylistsMode by remember { mutableStateOf(false) }
-    var showAddMenu by remember { mutableStateOf(false) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var newPlaylistName by remember { mutableStateOf("") }
-    var renameTarget by remember { mutableStateOf<PlaylistItem?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var deleteTarget by remember { mutableStateOf<PlaylistItem?>(null) }
 
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
@@ -121,12 +107,6 @@ fun MineScreen(
     val recentCover = remember(ui.recentTracks) {
         ui.recentTracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty()
     }
-    val chevronRot by animateFloatAsState(
-        targetValue = if (playlistsExpanded) 0f else 180f,
-        animationSpec = tween(220),
-        label = "plChevron",
-    )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -405,246 +385,10 @@ fun MineScreen(
                     }
                 }
 
-                // 3. Collapsible Playlist Header
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { playlistsExpanded = !playlistsExpanded },
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowUp,
-                                contentDescription = if (playlistsExpanded) "折叠" else "展开",
-                                tint = c.inkSecondary,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .rotate(chevronRot),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "我创建的歌单",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = c.inkPrimary,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "${ui.playlists.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkMuted,
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box {
-                                IconButton(onClick = { showAddMenu = true }, modifier = Modifier.size(32.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "新建或导入歌单",
-                                        tint = c.inkSecondary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                CloudyDropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                                    CloudyMenuItem(
-                                        label = "新建歌单",
-                                        icon = Icons.Rounded.Add,
-                                        onClick = {
-                                            showAddMenu = false
-                                            showCreateDialog = true
-                                        },
-                                    )
-                                    CloudyMenuItem(
-                                        label = "导入歌单文件",
-                                        icon = Icons.Rounded.UploadFile,
-                                        onClick = {
-                                            showAddMenu = false
-                                            onImportPlaylistFile()
-                                        },
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    playlistsExpanded = true
-                                    managePlaylistsMode = !managePlaylistsMode
-                                },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (managePlaylistsMode) Icons.Rounded.Check else Icons.Rounded.Edit,
-                                    contentDescription = if (managePlaylistsMode) "完成管理" else "管理歌单",
-                                    tint = if (managePlaylistsMode) c.accent else c.inkSecondary,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Collapsible Playlist Rows
-                if (playlistsExpanded) {
-                    if (ui.playlists.isEmpty()) {
-                        item {
-                            GlassCard(
-                                cornerRadius = CloudyCorners.Card,
-                                padding = 14.dp,
-                                onClick = { showCreateDialog = true },
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column {
-                                        Text("创建第一个离线歌单", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                                        Text("支持新建或导入 M3U8 / CSV / JSON / TXT", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                                    }
-                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                        }
-                    } else {
-                        items(ui.playlists, key = { "mine_pl_${it.id}" }) { pl ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                                    .clickable { onOpenPlaylist(pl) }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CoverArt(coverUri = pl.coverUri, size = 48.dp, cornerRadius = 12.dp)
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.name,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = c.inkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = "${pl.trackCount} 首",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.inkSecondary,
-                                    )
-                                }
-                                AnimatedVisibility(visible = managePlaylistsMode) {
-                                    Row {
-                                        if (onPinPlaylist != null) {
-                                            IconButton(
-                                                onClick = { onPinPlaylist(pl) },
-                                                modifier = Modifier.size(34.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.PushPin,
-                                                    contentDescription = "固定到桌面",
-                                                    tint = c.accent,
-                                                    modifier = Modifier.size(17.dp),
-                                                )
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                renameTarget = pl
-                                                renameText = pl.name
-                                            },
-                                            modifier = Modifier.size(34.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = "重命名", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(
-                                            onClick = { deleteTarget = pl },
-                                            modifier = Modifier.size(34.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = c.danger, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
 
-    if (showCreateDialog) {
-        CloudyDialog(
-            title = "新建歌单",
-            subtitle = "创建本地离线歌单，连接私人云后可自动双向同步。",
-            onDismissRequest = { showCreateDialog = false },
-            confirmLabel = "创建",
-            confirmEnabled = newPlaylistName.isNotBlank(),
-            onConfirm = {
-                if (newPlaylistName.isNotBlank()) {
-                    onCreatePlaylist(newPlaylistName)
-                    newPlaylistName = ""
-                    showCreateDialog = false
-                }
-            },
-        ) {
-            CloudyTextField(
-                value = newPlaylistName,
-                onValueChange = { newPlaylistName = it },
-                placeholder = "输入歌单名称",
-            )
-        }
-    }
-
-    renameTarget?.let { pl ->
-        CloudyDialog(
-            title = "重命名歌单",
-            onDismissRequest = { renameTarget = null },
-            confirmLabel = "保存",
-            confirmEnabled = renameText.isNotBlank(),
-            onConfirm = {
-                if (renameText.isNotBlank()) {
-                    onRenamePlaylist(pl.id, renameText)
-                    renameTarget = null
-                }
-            },
-        ) {
-            CloudyTextField(
-                value = renameText,
-                onValueChange = { renameText = it },
-                placeholder = "输入新名称",
-            )
-        }
-    }
-
-    deleteTarget?.let { pl ->
-        CloudyDialog(
-            title = "确认删除歌单",
-            onDismissRequest = { deleteTarget = null },
-            confirmLabel = "删除",
-            isDanger = true,
-            onConfirm = {
-                onDeletePlaylist(pl.id)
-                deleteTarget = null
-            },
-        ) {
-            Text(
-                text = "确定删除歌单「${pl.name}」吗？手机上的本地音频文件不会被删除。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-        }
-    }
 }
 
 @Composable

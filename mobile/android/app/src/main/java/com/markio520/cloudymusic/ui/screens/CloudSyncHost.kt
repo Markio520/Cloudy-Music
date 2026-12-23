@@ -135,7 +135,7 @@ class CloudActions internal constructor(
     fun findSong(song: CloudSong) {
         vm.setSearchScope(SearchScope.LOCAL)
         vm.updateSearchQuery(song.title)
-        vm.openOverlay(AppOverlay.SEARCH)
+        vm.openSearch()
     }
 
     fun resume(info: RemoteContinuationInfo) {

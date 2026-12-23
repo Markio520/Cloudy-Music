@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,8 +83,6 @@ fun DiscoverScreen(
     currentPlayingKey: String?,
     isPlaying: Boolean,
     bottomContentPadding: Dp,
-    onOpenLibrary: () -> Unit,
-    onOpenSearch: () -> Unit,
     onPlayPrivateFm: () -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
     onOpenRecentAlbums: (List<TrackItem>) -> Unit,
@@ -152,47 +151,14 @@ fun DiscoverScreen(
                 .statusBarsPadding(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
-            // Top Nav: 发现 / 音乐库
-            stickyHeader {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.background)
-                        .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        Text(
-                            text = "发现",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = (-0.4).sp,
-                            color = c.inkPrimary,
-                        )
-                        Text(
-                            text = "音乐库",
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.inkSecondary,
-                            modifier = Modifier
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = onOpenLibrary,
-                                )
-                                .padding(bottom = 1.dp),
-                        )
-                    }
-                    CircularIconButton(
-                        icon = Icons.Rounded.Search,
-                        contentDescription = "搜索",
-                        onClick = onOpenSearch,
-                    )
-                }
+            // Page header (the full home redesign lands in a later phase)
+            item(key = "home_header") {
+                Text(
+                    text = "首页",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = c.inkPrimary,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
+                )
             }
 
             // Cross-Device Continuation Card (C04) — only shown when remote continuation exists

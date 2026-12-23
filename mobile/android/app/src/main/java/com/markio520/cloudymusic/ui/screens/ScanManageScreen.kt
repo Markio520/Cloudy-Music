@@ -94,6 +94,7 @@ fun ScanManageScreen(
     onChangeMinDurationSec: (Int) -> Unit,
     onRescanAll: () -> Unit,
     onIncrementalScan: () -> Unit,
+    onBrowseFolders: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var pendingRemoveFolder by remember { mutableStateOf<ScanFolderEntry?>(null) }
@@ -136,6 +137,12 @@ fun ScanManageScreen(
                         style = MaterialTheme.typography.headlineMedium,
                         color = c.inkPrimary,
                     )
+                }
+            }
+
+            if (onBrowseFolders != null) {
+                item {
+                    LibraryBrowseEntry("按文件夹浏览", "按存储目录查看与播放本地歌曲", onBrowseFolders)
                 }
             }
 

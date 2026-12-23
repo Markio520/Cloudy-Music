@@ -54,9 +54,8 @@ internal fun validCloudAddress(value: String): Boolean = runCatching {
         uri.userInfo == null && uri.fragment == null && uri.query == null
 }.getOrDefault(false)
 
-enum class MainTab { DISCOVER, MINE }
-
-enum class DiscoverSubPage { DISCOVER, LIBRARY }
+/** Bottom-bar destinations (final design 10): 首页 / 音乐库 / [正在播放] / 搜索 / 我的. */
+enum class MainTab { HOME, LIBRARY, SEARCH, MINE }
 
 enum class AppOverlay {
     NONE,
@@ -75,6 +74,8 @@ enum class AppOverlay {
     PREFERENCES,
     STATS,
     DUPLICATES,
+    LIBRARY_FOLDERS,
+    LIBRARY_SOURCES,
 }
 
 data class VirtualCollection(
@@ -95,8 +96,7 @@ data class PendingLoginContext(
 )
 
 data class MainUiState(
-    val selectedTab: MainTab = MainTab.DISCOVER,
-    val discoverSubPage: DiscoverSubPage = DiscoverSubPage.DISCOVER,
+    val selectedTab: MainTab = MainTab.HOME,
     val overlayStack: List<AppOverlay> = emptyList(),
     val musicPages: List<MusicPage> = emptyList(),
     val libraryReady: Boolean = false,
@@ -179,6 +179,23 @@ data class MainUiState(
             else -> previous
         }
     }
+
+    /** Switching tabs drops any sub-pages opened on top of the previous tab. */
+    fun selectTab(tab: MainTab): MainUiState = clearOverlays().copy(selectedTab = tab)
+
+    /** True when the system back gesture should be consumed instead of leaving the app. */
+    val canNavigateBack: Boolean get() = activeOverlay != AppOverlay.NONE || selectedTab != MainTab.HOME
+
+    /** Back: pop the top sub-page first, then fall back from any other tab to 首页. */
+    fun navigateBack(): MainUiState = when {
+        activeOverlay != AppOverlay.NONE -> pop()
+        selectedTab != MainTab.HOME -> selectTab(MainTab.HOME)
+        else -> this
+    }
+
+    /** Whether the visible page is search, either as the tab or as a pushed sub-page. */
+    val isSearchVisible: Boolean
+        get() = activeOverlay == AppOverlay.SEARCH || (activeOverlay == AppOverlay.NONE && selectedTab == MainTab.SEARCH)
 
     fun clearOverlays() = clearDetail().copy(overlayStack = emptyList(), musicPages = emptyList())
 
@@ -289,17 +306,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Navigation ---
 
     fun selectTab(tab: MainTab) {
-        _ui.update { it.clearOverlays().copy(selectedTab = tab, discoverSubPage = if (tab == MainTab.DISCOVER) DiscoverSubPage.DISCOVER else it.discoverSubPage) }
+        _ui.update { it.selectTab(tab) }
     }
 
-    fun selectDiscoverSubPage(page: DiscoverSubPage) {
-        _ui.update {
-            it.clearOverlays().copy(
-                selectedTab = MainTab.DISCOVER,
-                discoverSubPage = page,
-            )
-        }
+    fun navigateBack() {
+        _ui.update { it.navigateBack() }
     }
+
+    fun openSearch() = selectTab(MainTab.SEARCH)
 
     fun openOverlay(overlay: AppOverlay) {
         _ui.update { it.push(overlay) }
@@ -323,7 +337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (playbackState.value.currentTrack != null) {
             _ui.update { it.copy(isPlayerExpanded = true) }
         } else {
-            selectDiscoverSubPage(DiscoverSubPage.LIBRARY)
+            selectTab(MainTab.LIBRARY)
         }
     }
 
@@ -500,7 +514,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playNow(track: TrackItem) {
-        if (_ui.value.activeOverlay == AppOverlay.SEARCH && !_ui.value.isPrivateFm) playback.setPlaySource("search")
+        if (_ui.value.isSearchVisible && !_ui.value.isPrivateFm) playback.setPlaySource("search")
         playback.insert(track, true, ::showMessage)
     }
 
@@ -522,6 +536,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ui = _ui.value
         val source = when (ui.activeOverlay) {
             AppOverlay.SEARCH -> "search"
+            AppOverlay.NONE -> if (ui.selectedTab == MainTab.SEARCH) "search" else "local"
             AppOverlay.RECENT_PLAYS -> "recent"
             AppOverlay.PLAYLIST_DETAIL -> if (ui.activeCollection?.id == "virtual_likes") "liked" else "playlist"
             AppOverlay.MUSIC_DETAIL -> when (ui.musicPages.lastOrNull()) {

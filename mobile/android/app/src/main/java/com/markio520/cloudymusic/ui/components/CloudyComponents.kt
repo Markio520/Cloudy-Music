@@ -35,14 +35,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +80,7 @@ import com.markio520.cloudymusic.R
 import com.markio520.cloudymusic.ui.MainTab
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -198,10 +197,12 @@ fun <T> DesktopSegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    fill: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     Row(
         modifier = modifier
+            .then(if (fill) Modifier.fillMaxWidth() else Modifier)
             .height(30.dp)
             .clip(CircleShape)
             .background(c.segTrack)
@@ -213,6 +214,7 @@ fun <T> DesktopSegmentedControl(
             val active = value == selected
             Box(
                 modifier = Modifier
+                    .then(if (fill) Modifier.weight(1f) else Modifier)
                     .height(24.dp)
                     .clip(CircleShape)
                     .background(if (active) c.segActive else Color.Transparent)
@@ -226,8 +228,8 @@ fun <T> DesktopSegmentedControl(
             ) {
                 Text(
                     text = label,
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = CloudyType.Control,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (active) c.inkPrimary else c.inkSecondary,
                     maxLines = 1,
                 )
@@ -257,10 +259,10 @@ fun QualityBadge(
     ) {
         Text(
             text = label,
-            fontSize = 9.sp,
-            lineHeight = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.3.sp,
+            fontSize = CloudyType.Badge,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.1.sp,
             color = textCol,
             maxLines = 1,
         )
@@ -644,6 +646,12 @@ fun IndexedTrackRow(
     }
 }
 
+/**
+ * Final-design bottom navigation (10-迷你播放与导航): a floating glass capsule with five slots —
+ * 首页 / 音乐库 / [now-playing disc + progress ring] / 搜索 / 我的.
+ * The disc expands the player on tap and toggles playback on long press; when paused it dims and
+ * shows ▶; with no track it becomes an "添加音乐" button.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CapsuleBottomBar(
@@ -675,110 +683,113 @@ fun CapsuleBottomBar(
     Row(
         modifier = modifier
             .navigationBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
+            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             .fillMaxWidth()
-            .height(74.dp)
-            .shadow(8.dp, CircleShape, spotColor = c.inkSecondary)
-            .background(c.navBarSurface.copy(alpha = maxOf(0.96f, c.navBarSurface.alpha)))
-            .border(1.dp, c.glassBorder, CircleShape)
-            .padding(horizontal = 10.dp),
+            .height(64.dp)
+            .shadow(18.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.35f))
+            .background(c.navBarSurface.copy(alpha = maxOf(0.94f, c.navBarSurface.alpha)), CircleShape)
+            .border(0.5.dp, c.glassBorder, CircleShape)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left: 发现
-        val discoverActive = selectedTab == MainTab.DISCOVER
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { onSelectTab(MainTab.DISCOVER) },
-                )
-                .padding(vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = "发现",
-                tint = if (discoverActive) c.accent else c.inkSecondary,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "发现",
-                fontSize = 12.sp,
-                fontWeight = if (discoverActive) FontWeight.Bold else FontWeight.Medium,
-                color = if (discoverActive) c.accent else c.inkSecondary,
-            )
-        }
+        BottomBarItem(CloudyIcons.Home, "首页", selectedTab == MainTab.HOME) { onSelectTab(MainTab.HOME) }
+        BottomBarItem(CloudyIcons.Library, "音乐库", selectedTab == MainTab.LIBRARY) { onSelectTab(MainTab.LIBRARY) }
 
-        Box(
-            modifier = Modifier
-                .size(62.dp)
-                .padding(1.dp)
-                .drawBehind {
-                    if (currentTrack != null && progress > 0f) {
-                        drawArc(c.accent, -90f, 360f * progress, false, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .drawBehind {
+                        val stroke = 2.5.dp.toPx()
+                        val inset = stroke / 2f
+                        val arcSize = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
+                        drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke))
+                        if (currentTrack != null && progress > 0f) {
+                            drawArc(
+                                c.accent, -90f, 360f * progress.coerceIn(0f, 1f), false, Offset(inset, inset), arcSize,
+                                style = Stroke(stroke, cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+                    .padding(5.dp)
+                    .clip(CircleShape)
+                    .background(if (currentTrack == null) c.accentSoft else Color(0xFF1A1B22))
+                    .combinedClickable(
+                        onClickLabel = if (currentTrack == null) "添加音乐" else "展开播放页",
+                        onClick = onOpenPlayer,
+                        onLongClickLabel = if (isPlaying) "暂停" else "继续播放",
+                        onLongClick = if (currentTrack != null) onTogglePlay else null,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    currentTrack == null -> Icon(
+                        CloudyIcons.Add,
+                        contentDescription = "添加音乐",
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    hasCover -> AsyncImage(
+                        model = coverUri,
+                        contentDescription = "当前歌曲封面",
+                        contentScale = ContentScale.Crop,
+                        onError = { coverFailed = true },
+                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = angle },
+                    )
+                    else -> Icon(
+                        Icons.Rounded.MusicNote,
+                        contentDescription = "${currentTrack.title} · ${if (isPlaying) "播放中" else "已暂停"} · 展开播放页",
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                if (currentTrack != null && !isPlaying) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(CloudyIcons.Play, contentDescription = "已暂停", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
-                .padding(3.dp)
-                .clip(CircleShape)
-                .background(c.accentSoft)
-                .combinedClickable(
-                    onClickLabel = if (currentTrack == null) "添加音乐" else "展开播放页",
-                    onClick = onOpenPlayer,
-                    onLongClickLabel = if (isPlaying) "暂停" else "继续播放",
-                    onLongClick = if (currentTrack != null) onTogglePlay else null,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (hasCover) {
-                AsyncImage(
-                    model = coverUri,
-                    contentDescription = "当前歌曲封面",
-                    contentScale = ContentScale.Crop,
-                    onError = { coverFailed = true },
-                    modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = angle },
-                )
-            } else {
-                Icon(
-                    Icons.Rounded.MusicNote,
-                    contentDescription = if (currentTrack == null) "添加音乐" else "${currentTrack.title} · ${if (isPlaying) "播放中" else "已暂停"} · 展开播放页",
-                    tint = c.inkSecondary,
-                    modifier = Modifier.size(24.dp),
-                )
             }
         }
 
-        // Right: 我的
-        val mineActive = selectedTab == MainTab.MINE
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { onSelectTab(MainTab.MINE) },
-                )
-                .padding(vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.SentimentSatisfiedAlt,
-                contentDescription = "我的",
-                tint = if (mineActive) c.accent else c.inkSecondary,
-                modifier = Modifier.size(24.dp),
+        BottomBarItem(CloudyIcons.Search, "搜索", selectedTab == MainTab.SEARCH) { onSelectTab(MainTab.SEARCH) }
+        BottomBarItem(CloudyIcons.Mine, "我的", selectedTab == MainTab.MINE) { onSelectTab(MainTab.MINE) }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val tint = if (active) c.accent else c.inkSecondary
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClickLabel = label,
+                onClick = onClick,
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "我的",
-                fontSize = 12.sp,
-                fontWeight = if (mineActive) FontWeight.Bold else FontWeight.Medium,
-                color = if (mineActive) c.accent else c.inkSecondary,
-            )
-        }
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            fontSize = CloudyType.Badge,
+            lineHeight = 14.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = tint,
+        )
     }
 }
 
@@ -838,14 +849,14 @@ fun FloatingMiniPlayer(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                         color = c.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = track.artist,
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.bodyMedium,
                         color = c.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
