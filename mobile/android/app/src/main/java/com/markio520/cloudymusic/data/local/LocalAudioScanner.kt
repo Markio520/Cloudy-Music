@@ -1,17 +1,33 @@
 package com.markio520.cloudymusic.data.local
 
+import com.markio520.cloudymusic.data.LYRICS_LIMIT
+import com.markio520.cloudymusic.data.readDocumentText
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.drawable.BitmapDrawable
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Size
+import coil.decode.DataSource
+import coil.decode.ImageSource
+import coil.fetch.DrawableResult
+import coil.fetch.Fetcher
+import coil.fetch.SourceResult
+import coil.ImageLoader
+import coil.request.Options
 import com.markio520.cloudymusic.model.TrackItem
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
+import okio.Buffer
 
 /**
  * Offline-first local audio scanner supporting:
@@ -23,7 +39,73 @@ object LocalAudioScanner {
 
     private val albumArtUri: Uri by lazy { Uri.parse("content://media/external/audio/albumart") }
 
-    suspend fun scanMediaStore(context: Context): List<TrackItem> = withContext(Dispatchers.IO) {
+    private const val ARTWORK_FRAGMENT = "cloudy-audio-cover"
+
+    private fun artworkUri(uri: Uri): String = uri.buildUpon().fragment(ARTWORK_FRAGMENT).build().toString()
+
+    // Fetch on demand through Coil so scans do not decode thousands of images.
+    class ArtworkFetcherFactory : Fetcher.Factory<Uri> {
+        override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
+            if (data.scheme != "content" || data.fragment?.substringBefore(':') != ARTWORK_FRAGMENT) return null
+            val uri = data.buildUpon().fragment(null).build()
+            return Fetcher {
+                val context = options.context
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val thumbnail = runCatching {
+                        context.contentResolver.loadThumbnail(uri, Size(768, 768), null)
+                    }.getOrNull()
+                    if (thumbnail != null) {
+                        return@Fetcher DrawableResult(BitmapDrawable(context.resources, thumbnail), true, DataSource.DISK)
+                    }
+                }
+                val retriever = MediaMetadataRetriever()
+                val art = try {
+                    retriever.setDataSource(context, uri)
+                    retriever.embeddedPicture
+                } finally {
+                    runCatching { retriever.release() }
+                } ?: throw java.io.IOException("音频没有嵌入封面")
+                SourceResult(ImageSource(Buffer().write(art), context), null, DataSource.DISK)
+            }
+        }
+    }
+
+    internal fun safKeyHash(uri: String): String =
+        MessageDigest.getInstance("SHA-256").digest(uri.toByteArray(Charsets.UTF_8))
+            .take(16).joinToString("") { "%02x".format(it) }
+
+    private fun probeAudioFormat(context: Context, uri: Uri): Pair<String, Int> {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    val codec = com.markio520.cloudymusic.data.audio.RealAudioProbe.codecFromMime(mime)
+                    val rate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+                    return codec to rate.coerceAtLeast(0)
+                }
+            }
+            "UNKNOWN" to 0
+        } catch (_: Exception) {
+            "UNKNOWN" to 0
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    internal suspend fun scanMediaStore(
+        context: Context,
+        minDurationMs: Long = 0L,
+        excludedFolders: Set<String> = emptySet(),
+        index: ScanIndex = ScanIndex(),
+    ): ScanFilterResult = withContext(Dispatchers.IO) {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.Manifest.permission.READ_MEDIA_AUDIO
+        } else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        check(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
         val tracks = mutableListOf<TrackItem>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -31,7 +113,7 @@ object LocalAudioScanner {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
 
-        val projection = arrayOf(
+        val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
@@ -41,62 +123,109 @@ object LocalAudioScanner {
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
         )
 
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 5000"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        } else {
+            projection.add(MediaStore.Audio.Media.DATA)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projection.add(MediaStore.Audio.Media.BITRATE)
+        }
+        val effectiveMinMs = minDurationMs.coerceAtLeast(0L)
+        var short = 0
+        var excluded = 0
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val selectionArgs: Array<String>? = null
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
-        try {
-            context.contentResolver.query(collection, projection, selection, null, sortOrder)?.use { c ->
-                val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                val artistCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val albumCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                val albumIdCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                val durCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val nameCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                val mimeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-                val addedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+        val cursor = context.contentResolver.query(collection, projection.toTypedArray(), selection, selectionArgs, sortOrder)
+            ?: error("未能读取本机音乐，请稍后重试")
+        cursor.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val durCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val nameCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val mimeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val addedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val modifiedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+            val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else -1
+            val dataCol = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            } else -1
 
-                while (c.moveToNext()) {
-                    val id = c.getLong(idCol)
-                    val contentUri = ContentUris.withAppendedId(collection, id)
-                    val displayName = c.getString(nameCol).orEmpty()
-                    val title = c.getString(titleCol).orEmpty().ifBlank {
-                        displayName.substringBeforeLast('.').ifBlank { "未知曲目" }
+            val bitrateCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                c.getColumnIndex(MediaStore.Audio.Media.BITRATE)
+            } else -1
+            while (c.moveToNext()) {
+                val durationMs = c.getLong(durCol).coerceAtLeast(0L)
+
+
+                if (excludedFolders.isNotEmpty()) {
+                    val folderPath = when {
+                        relPathCol >= 0 -> c.getString(relPathCol).orEmpty()
+                        dataCol >= 0 -> File(c.getString(dataCol).orEmpty()).parent.orEmpty()
+                        else -> ""
                     }
-                    val rawArtist = c.getString(artistCol).orEmpty()
-                    val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "未知艺术家" else rawArtist
-                    val rawAlbum = c.getString(albumCol).orEmpty()
-                    val album = if (rawAlbum == "<unknown>") "" else rawAlbum
-                    val albumId = c.getLong(albumIdCol)
-                    val coverUri = if (albumId > 0L) ContentUris.withAppendedId(albumArtUri, albumId).toString() else ""
-                    val durationMs = c.getLong(durCol).coerceAtLeast(0L)
-                    val mime = c.getString(mimeCol).orEmpty()
-                    val format = inferFormat(displayName, mime)
-                    val addedSec = c.getLong(addedCol)
-
-                    tracks.add(
-                        TrackItem(
-                            identityKey = "local:ms:$id",
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            durationMs = durationMs,
-                            uri = contentUri.toString(),
-                            coverUri = coverUri,
-                            sourceId = "local",
-                            sourceKey = "ms:$id",
-                            format = format,
-                            addedAt = if (addedSec > 0) addedSec * 1000L else System.currentTimeMillis(),
-                        ),
-                    )
+                    if (LibraryManager.isFolderExcluded(folderPath, excludedFolders)) {
+                        excluded++
+                        continue
+                    }
                 }
+                if (durationMs < effectiveMinMs) {
+                    short++
+                    continue
+                }
+
+                val id = c.getLong(idCol)
+                val contentUri = ContentUris.withAppendedId(collection, id)
+                val displayName = c.getString(nameCol).orEmpty()
+                val title = c.getString(titleCol).orEmpty().ifBlank {
+                    displayName.substringBeforeLast('.').ifBlank { "未知曲目" }
+                }
+                val rawArtist = c.getString(artistCol).orEmpty()
+                val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "未知艺术家" else rawArtist
+                val rawAlbum = c.getString(albumCol).orEmpty()
+                val album = if (rawAlbum == "<unknown>") "" else rawAlbum
+                val albumId = c.getLong(albumIdCol)
+                val coverUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || albumId <= 0) {
+                    if (albumId > 0) "${artworkUri(contentUri)}:$albumId" else artworkUri(contentUri)
+                } else ContentUris.withAppendedId(albumArtUri, albumId).toString()
+                val mime = c.getString(mimeCol).orEmpty()
+                val cached = index.cached(contentUri.toString(), c.getLong(modifiedCol) * 1000L)
+                val (codec, sampleRateHz) = if (cached == null) probeAudioFormat(context, contentUri)
+                    else cached.format to cached.sampleRateHz
+                val addedSec = c.getLong(addedCol)
+                val format = if (codec == "UNKNOWN" && sampleRateHz == 0) inferFormat(displayName, mime) else codec
+
+                tracks.add(
+                    TrackItem(
+                        identityKey = "local:ms:$id",
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        durationMs = durationMs,
+                        uri = contentUri.toString(),
+                        coverUri = coverUri,
+                        sourceId = "local",
+                        sourceKey = "ms:$id",
+                        format = format,
+                        bitrateKbps = if (bitrateCol >= 0) (c.getLong(bitrateCol) / 1000).toInt() else 0,
+                        sampleRateHz = sampleRateHz,
+                        addedAt = if (addedSec > 0) addedSec * 1000L else System.currentTimeMillis(),
+                    ),
+                )
             }
-        } catch (_: SecurityException) {
-            // Permission not granted yet; user can grant or use SAF picker.
         }
-        tracks
+        check(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
+        ScanFilterResult(tracks, short, excluded)
     }
 
     suspend fun importSafUri(context: Context, uri: Uri): TrackItem? = withContext(Dispatchers.IO) {
@@ -112,7 +241,7 @@ object LocalAudioScanner {
         var album = ""
         var durationMs = 0L
         var bitrateKbps = 0
-        var sampleRateHz = 0
+        val (codec, sampleRateHz) = probeAudioFormat(context, uri)
         try {
             retriever.setDataSource(context, uri)
             title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty()
@@ -120,9 +249,6 @@ object LocalAudioScanner {
             album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             bitrateKbps = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0) / 1000
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                sampleRateHz = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
-            }
         } catch (_: Throwable) {
             // Fall back to filename metadata.
         } finally {
@@ -133,7 +259,7 @@ object LocalAudioScanner {
             displayName.substringBeforeLast('.').ifBlank { uri.lastPathSegment ?: "本地音频" }
         }
         val cleanArtist = artist.ifBlank { "未知艺术家" }
-        val keyHash = uri.toString().hashCode().toUInt().toString(16)
+        val keyHash = safKeyHash(uri.toString())
         TrackItem(
             identityKey = "local:saf:$keyHash",
             title = cleanTitle,
@@ -141,10 +267,10 @@ object LocalAudioScanner {
             album = album,
             durationMs = durationMs,
             uri = uri.toString(),
-            coverUri = "",
+            coverUri = artworkUri(uri),
             sourceId = "local",
             sourceKey = "saf:$keyHash",
-            format = inferFormat(displayName, mime),
+            format = if (codec == "UNKNOWN" && sampleRateHz == 0) inferFormat(displayName, mime) else codec,
             bitrateKbps = bitrateKbps,
             sampleRateHz = sampleRateHz,
             addedAt = System.currentTimeMillis(),
@@ -179,61 +305,84 @@ object LocalAudioScanner {
      * Recursively scans a user-selected SAF folder tree (`OpenDocumentTree`) for audio files
      * and attaches matching sidecar `.lrc` lyrics in the same folder when present.
      */
-    suspend fun importSafFolder(context: Context, treeUri: Uri, maxDepth: Int = 8): List<TrackItem> = withContext(Dispatchers.IO) {
+    internal suspend fun importSafFolder(
+        context: Context,
+        treeUri: Uri,
+        config: ScanConfig,
+        index: ScanIndex = ScanIndex(),
+        maxDepth: Int = 8,
+    ): ScanFilterResult = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return@withContext emptyList()
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val imported = mutableListOf<TrackItem>()
+        val filteredUris = mutableSetOf<String>()
+        var short = 0
+        var excluded = 0
+        data class Document(val uri: Uri, val name: String, val modifiedMs: Long)
 
-        suspend fun walk(parentDocId: String, depth: Int) {
+        suspend fun walk(parentDocId: String, path: String, depth: Int) {
             if (depth > maxDepth) return
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
             val projection = arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
             )
-            val audioFiles = mutableListOf<Pair<Uri, String>>()
-            val lrcFiles = mutableMapOf<String, Uri>()
-            val subDirs = mutableListOf<String>()
-
-            runCatching {
-                resolver.query(childrenUri, projection, null, null, null)?.use { c ->
-                    while (c.moveToNext()) {
-                        val docId = c.getString(0) ?: continue
-                        val name = c.getString(1).orEmpty()
-                        val mime = c.getString(2).orEmpty()
-                        when {
-                            mime == DocumentsContract.Document.MIME_TYPE_DIR -> subDirs.add(docId)
-                            name.endsWith(".lrc", ignoreCase = true) -> {
-                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                                lrcFiles[name.substringBeforeLast('.').lowercase()] = docUri
-                            }
-                            isSupportedAudioFile(name, mime) -> {
-                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                                audioFiles.add(docUri to name)
-                            }
-                        }
+            val audio = mutableListOf<Document>()
+            val lyrics = mutableMapOf<String, Document>()
+            val folders = mutableListOf<Pair<String, String>>()
+            val skipFolder = LibraryManager.isFolderExcluded(path, config.excludedFolders)
+            val cursor = resolver.query(childrenUri, projection, null, null, null)
+                ?: error("无法读取授权目录")
+            cursor.use { c ->
+                val modified = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (c.moveToNext()) {
+                    val docId = c.getString(0) ?: continue
+                    val name = c.getString(1).orEmpty()
+                    val mime = c.getString(2).orEmpty()
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        folders.add(docId to name)
+                        continue
+                    }
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val doc = Document(uri, name, if (modified >= 0) c.getLong(modified) else 0)
+                    when {
+                        name.endsWith(".lrc", ignoreCase = true) -> lyrics[name.substringBeforeLast('.').lowercase()] = doc
+                        isSupportedAudioFile(name, mime) -> audio.add(doc)
                     }
                 }
             }
-
-            for ((docUri, name) in audioFiles) {
-                val track = importSafUri(context, docUri) ?: continue
-                val stem = name.substringBeforeLast('.').lowercase()
-                val lrcUri = lrcFiles[stem]
-                val lyrics = if (lrcUri != null) {
-                    runCatching {
-                        resolver.openInputStream(lrcUri)?.bufferedReader()?.use { it.readText() }
-                    }.getOrNull().orEmpty()
+            for (doc in audio) {
+                val key = doc.uri.toString()
+                if (skipFolder) {
+                    excluded++
+                    filteredUris.add(key)
+                    continue
+                }
+                val lrc = lyrics[doc.name.substringBeforeLast('.').lowercase()]
+                val changed = when {
+                    lrc == null -> doc.modifiedMs
+                    doc.modifiedMs == 0L || lrc.modifiedMs == 0L -> 0L
+                    else -> maxOf(doc.modifiedMs, lrc.modifiedMs)
+                }
+                val cached = index.cached(key, changed)
+                val track = cached ?: importSafUri(context, doc.uri) ?: continue
+                if (!LibraryManager.isDurationEligible(track.durationMs, config.minDurationSec)) {
+                    short++
+                    filteredUris.add(key)
+                    continue
+                }
+                val text = if (cached == null && lrc != null) {
+                    runCatching { resolver.openInputStream(lrc.uri)?.use { it.readDocumentText(LYRICS_LIMIT) } }
+                        .getOrNull().orEmpty()
                 } else ""
-                imported.add(if (lyrics.isNotBlank()) track.copy(lyricsText = lyrics) else track)
+                imported.add(if (text.isNotBlank()) track.copy(lyricsText = text) else track)
             }
-            for (subId in subDirs) {
-                walk(subId, depth + 1)
-            }
+            for ((subId, name) in folders) walk(subId, "$path/$name", depth + 1)
         }
 
-        walk(rootDocId, 0)
-        imported
+        walk(rootDocId, LibraryManager.normalizeFolderPath(rootDocId), 0)
+        ScanFilterResult(imported, short, excluded, filteredUris)
     }
 }

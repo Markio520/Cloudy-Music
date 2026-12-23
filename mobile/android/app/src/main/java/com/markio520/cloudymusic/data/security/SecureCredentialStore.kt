@@ -2,27 +2,63 @@ package com.markio520.cloudymusic.data.security
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.markio520.cloudymusic.core.CloudDevice
 import java.security.KeyStore
+import java.security.KeyStoreException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal class CorruptedCredential : Exception()
+
+internal enum class CredentialFailure {
+    TEMPORARY, PERMANENT_KEY, CORRUPTED;
+
+    companion object {
+        fun classify(error: Throwable): CredentialFailure = when {
+            generateSequence(error) { it.cause }.take(8).any { it is KeyPermanentlyInvalidatedException } -> PERMANENT_KEY
+            // Only an explicit decoding error or a direct authentication failure identifies bad data.
+            error is CorruptedCredential || error is AEADBadTagException ||
+                (error is BadPaddingException && error.cause == null) -> CORRUPTED
+            else -> TEMPORARY
+        }
+    }
+}
+
 /**
- * Protects Private Cloud device credentials using an AES-256-GCM key
- * hardware-backed by AndroidKeyStore. Plaintext tokens never touch disk.
+ * Protects Private Cloud device credentials with an AndroidKeyStore AES-256-GCM key.
+ * Hardware backing depends on the device.
  */
 class SecureCredentialStore(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
-    private fun getOrCreateKey(): SecretKey {
+    // Regenerate only during an explicit save, and only after confirmed permanent invalidation.
+    private fun <T> withWriteKey(action: (SecretKey) -> T): T {
+        try {
+            return action(deviceKey(create = true))
+        } catch (e: Exception) {
+            if (CredentialFailure.classify(e) != CredentialFailure.PERMANENT_KEY) throw e
+            KeyStore.getInstance(ANDROID_KEYSTORE).apply {
+                load(null)
+                deleteEntry(KEY_ALIAS)
+            }
+            return action(deviceKey(create = true))
+        }
+    }
+
+    private fun deviceKey(create: Boolean): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
+        // Creating a replacement on a failed read would make the saved ciphertext unreadable.
+        if (!create || ks.containsAlias(KEY_ALIAS)) throw KeyStoreException("Device key unavailable")
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -36,9 +72,9 @@ class SecureCredentialStore(context: Context) {
         return gen.generateKey()
     }
 
-    private fun encrypt(plaintext: String): String {
+    private fun encrypt(plaintext: String, key: SecretKey): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(1 + iv.size + ciphertext.size)
@@ -48,47 +84,64 @@ class SecureCredentialStore(context: Context) {
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    private fun decrypt(encoded: String): String? {
-        return try {
-            val combined = Base64.decode(encoded, Base64.NO_WRAP)
-            if (combined.size < 14) return null
-            val ivLen = combined[0].toInt() and 0xFF
-            if (combined.size <= 1 + ivLen) return null
-            val iv = combined.copyOfRange(1, 1 + ivLen)
-            val ciphertext = combined.copyOfRange(1 + ivLen, combined.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        } catch (_: Throwable) {
-            null
+    private fun decrypt(encoded: String, key: SecretKey): String {
+        val combined = try {
+            Base64.decode(encoded, Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            throw CorruptedCredential()
+        }
+        if (combined.isEmpty()) throw CorruptedCredential()
+        val ivLen = combined[0].toInt() and 0xFF
+        if (ivLen == 0 || combined.size <= 1 + ivLen + 16) throw CorruptedCredential()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, combined, 1, ivLen))
+        val plaintext = cipher.doFinal(combined, 1 + ivLen, combined.size - 1 - ivLen)
+        return String(plaintext, Charsets.UTF_8).ifBlank { throw CorruptedCredential() }
+    }
+
+    @Synchronized
+    fun saveDevice(device: CloudDevice): Result<Unit> = runCatching {
+        withWriteKey { key ->
+            check(
+                prefs.edit()
+                    .putString(KEY_BASE, encrypt(device.base, key))
+                    .putString(KEY_TOKEN, encrypt(device.token, key))
+                    .putString(KEY_LIBRARY, encrypt(device.library, key))
+                    .commit(),
+            )
         }
     }
 
-    fun saveDevice(device: CloudDevice) {
-        prefs.edit()
-            .putString(KEY_BASE, encrypt(device.base))
-            .putString(KEY_TOKEN, encrypt(device.token))
-            .putString(KEY_LIBRARY, encrypt(device.library))
-            .apply()
+    @Synchronized
+    fun loadDevice(): Result<CloudDevice?> = runCatching {
+        val encBase = prefs.getString(KEY_BASE, null)
+        val encToken = prefs.getString(KEY_TOKEN, null)
+        val encLib = prefs.getString(KEY_LIBRARY, null)
+        if (encBase == null && encToken == null && encLib == null) return@runCatching null
+        if (encBase == null || encToken == null || encLib == null) {
+            clearCorruptedPrefs()
+            throw CorruptedCredential()
+        }
+        try {
+            val key = deviceKey(create = false)
+            CloudDevice(decrypt(encBase, key), decrypt(encToken, key), decrypt(encLib, key))
+        } catch (e: Exception) {
+            if (CredentialFailure.classify(e) == CredentialFailure.CORRUPTED) {
+                clearCorruptedPrefs()
+            }
+            throw e
+        }
     }
 
-    fun loadDevice(): CloudDevice? {
-        val encBase = prefs.getString(KEY_BASE, null) ?: return null
-        val encToken = prefs.getString(KEY_TOKEN, null) ?: return null
-        val encLib = prefs.getString(KEY_LIBRARY, null) ?: return null
-        val base = decrypt(encBase) ?: return null
-        val token = decrypt(encToken) ?: return null
-        val lib = decrypt(encLib) ?: return null
-        if (base.isBlank() || token.isBlank() || lib.isBlank()) return null
-        return CloudDevice(base = base, token = token, library = lib)
+    private fun clearCorruptedPrefs() {
+        runCatching {
+            prefs.edit().remove(KEY_BASE).remove(KEY_TOKEN).remove(KEY_LIBRARY).commit()
+        }
     }
 
-    fun clearDevice() {
-        prefs.edit()
-            .remove(KEY_BASE)
-            .remove(KEY_TOKEN)
-            .remove(KEY_LIBRARY)
-            .apply()
+    @Synchronized
+    fun clearDevice(): Result<Unit> = runCatching {
+        check(prefs.edit().remove(KEY_BASE).remove(KEY_TOKEN).remove(KEY_LIBRARY).commit())
     }
 
     companion object {

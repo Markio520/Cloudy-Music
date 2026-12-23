@@ -1,6 +1,8 @@
 package com.markio520.cloudymusic.model
 
 import com.markio520.cloudymusic.core.CloudSong
+import java.time.LocalDate
+import kotlin.random.Random
 
 /**
  * Unified track entity supporting local files (MediaStore / SAF),
@@ -23,14 +25,24 @@ data class TrackItem(
     val rawSourceJson: String = "",
     val addedAt: Long = System.currentTimeMillis(),
 ) {
+    val playable: Boolean get() = uri.isNotBlank() || rawSourceJson.isNotBlank()
     val isLocal: Boolean get() = sourceId == "local"
+
+    // Unknown sample rate means that format may be a filename hint only.
+    val isLossless: Boolean get() = sampleRateHz > 0 && when (format.uppercase()) {
+        "FLAC", "WAV", "ALAC", "APE", "AIFF", "AIF", "DSD", "DSF", "DFF", "PCM" -> true
+        else -> false
+    }
+
+    val isHiRes: Boolean get() = isLossless && sampleRateHz > 48_000
 
     val qualityBadge: String
         get() {
+            if (!playable && (identityKey.startsWith("import:") || format.isBlank())) return "待匹配"
             val fmt = format.uppercase()
             return when {
-                sampleRateHz > 48000 || fmt == "DSD" || fmt == "DFF" || fmt == "DSF" -> "Hi-Res"
-                fmt == "FLAC" || fmt == "WAV" || fmt == "ALAC" || fmt == "APE" -> "SQ"
+                isHiRes -> "Hi-Res"
+                isLossless -> "SQ"
                 bitrateKbps >= 320 -> "HQ"
                 fmt.isNotBlank() -> fmt.take(4)
                 isLocal -> "LOCAL"
@@ -46,6 +58,16 @@ data class TrackItem(
         album = album,
         duration = durationMs,
     )
+}
+
+// Sorting by identity first keeps today's selection stable as play history changes order.
+internal fun dailyRecommendations(tracks: List<TrackItem>, day: LocalDate): List<TrackItem> =
+    tracks.sortedBy { it.identityKey }.shuffled(Random(day.toEpochDay())).take(6)
+
+internal fun TrackItem.librarySource(): String = when {
+    identityKey.startsWith("local:ms:") -> "本机扫描"
+    identityKey.startsWith("local:saf:") -> "手动导入"
+    else -> "其他来源"
 }
 
 data class PlaylistItem(
@@ -84,10 +106,24 @@ data class SyncConflictNotice(
     val createdAt: Long,
 )
 
-enum class PlayMode {
-    SEQUENTIAL,
-    REPEAT_ONE,
-    SHUFFLE,
+enum class PlayMode(val label: String, val description: String) {
+    SEQUENTIAL("顺序播放", "播放至最后一首后停止"),
+    REPEAT_ALL("列表循环", "播完后自动从第一首继续"),
+    REPEAT_ONE("单曲循环", "循环播放当前歌曲"),
+    SHUFFLE("随机播放", "随机顺序播放队列歌曲"),
+    ;
+
+    fun next(): PlayMode = when (this) {
+        SEQUENTIAL -> REPEAT_ALL
+        REPEAT_ALL -> REPEAT_ONE
+        REPEAT_ONE -> SHUFFLE
+        SHUFFLE -> SEQUENTIAL
+    }
+
+    companion object {
+        fun fromStorage(raw: String): PlayMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SEQUENTIAL
+    }
 }
 
 enum class PlayerStageStyle(val label: String) {
@@ -161,18 +197,20 @@ enum class SurfaceMaterial(val label: String) {
 
 enum class AudioQualityPreference(val label: String) {
     LOSSLESS_FIRST("无损优先"),
-    HIGH_QUALITY("高清 320k"),
+    HIGH_QUALITY("高品质"),
     STANDARD("标准省流"),
     ;
 
     companion object {
-        fun fromStorage(raw: String): AudioQualityPreference =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: LOSSLESS_FIRST
+        fun fromStorage(raw: String): AudioQualityPreference = when (raw.uppercase()) {
+            HIGH_QUALITY.name, STANDARD.name -> HIGH_QUALITY
+            else -> LOSSLESS_FIRST
+        }
     }
 }
 
 enum class SearchScope(val label: String) {
-    ALL("全部源"),
+    ALL("全部"),
     LOCAL("仅本地"),
-    REMOTE("声明式源"),
+    REMOTE("在线音源"),
 }
