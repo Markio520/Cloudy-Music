@@ -356,13 +356,7 @@ private fun ImportSummaryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "重新导入时自动保护已锁定项与手动加歌",
-                style = MaterialTheme.typography.labelMedium,
-                color = c.inkMuted,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.weight(1f))
             CloudyPrimaryButton(
                 label = "一键重配",
                 icon = CloudyIcons.Refresh,
@@ -585,14 +579,14 @@ private fun ManualMatchCandidateDialog(
         CloudyTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索曲库歌曲、歌手或专辑",
+            placeholder = "搜索曲库",
             leadingIcon = CloudyIcons.Search,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(10.dp))
         if (candidates.isEmpty()) {
             Text(
-                text = "未找到可播放候选曲目，请尝试更换关键词。",
+                text = "未找到",
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.inkSecondary,
                 modifier = Modifier.padding(vertical = 12.dp),

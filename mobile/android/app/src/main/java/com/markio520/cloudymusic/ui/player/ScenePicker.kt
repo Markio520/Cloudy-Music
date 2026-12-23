@@ -217,12 +217,6 @@ fun ScenePickerSheet(
                     }
                 }
             }
-            Text(
-                text = "内置场景均为公共领域（CC0）照片。\n自己的图只保存在本机，最多保留 6 张，长按可移除。",
-                style = MaterialTheme.typography.labelMedium,
-                color = c.inkMuted,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
-            )
         }
       }
     }
@@ -230,6 +224,7 @@ fun ScenePickerSheet(
     deleteTarget?.let { id ->
         CloudyDialog(
             title = "移除这张场景图？",
+            subtitle = "相册里的原图不受影响。",
             onDismissRequest = { deleteTarget = null },
             confirmLabel = "移除",
             isDanger = true,
@@ -237,13 +232,7 @@ fun ScenePickerSheet(
                 onDeleteUserImage(id)
                 deleteTarget = null
             },
-        ) {
-            Text(
-                "只删除应用内保存的副本，相册里的原图不受影响。正在使用时会改为跟随封面。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-        }
+        ) {}
     }
 }
 

@@ -304,7 +304,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
 
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted && Build.VERSION.SDK_INT >= 33) {
-            denied(Manifest.permission.POST_NOTIFICATIONS, "未授予通知权限，可在系统设置中开启通知以使用通知栏与锁屏播控")
+            denied(Manifest.permission.POST_NOTIFICATIONS, "未授予通知权限")
         }
     }
     var notificationRequested by rememberSaveable { mutableStateOf(false) }

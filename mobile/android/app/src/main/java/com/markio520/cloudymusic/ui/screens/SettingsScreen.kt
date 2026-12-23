@@ -32,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.markio520.cloudymusic.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,7 +72,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 /**
  * 设置 (mock 25/26): large title under a plain back chevron, search field, then grouped cards
  * 账号 / 外观 / 播放 / 存储 as drawn — nothing else. Former extra groups were moved to their design homes
- * (悬浮歌词 → 08c 歌词, 同步范围 → 私人云, 推荐偏好 → 每日推荐 ⋯, 关于 → 我的 page footer) or deleted.
+ * (悬浮歌词 → 08c 歌词, 同步范围 → 私人云, 推荐偏好 → 每日推荐 ⋯, 关于 → 设置末尾「关于」一行) or deleted.
  */
 @Composable
 fun SettingsScreen(
@@ -92,6 +93,7 @@ fun SettingsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showStageMenu by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
@@ -108,8 +110,9 @@ fun SettingsScreen(
         "播放", "单击歌曲", "插播", "替换列表", "舞台", "滑动切歌", "音效", "高级音频", "ReplayGain", "交叉渐变", "无缝", "均衡器",
     )
     val showStorage = matches("存储", "缓存", "清除")
+    val showAbout = matches("关于", "许可", "版本", "AGPL", "开源")
 
-    val anyMatched = showAccount || showAppearance || showPlayback || showStorage
+    val anyMatched = showAccount || showAppearance || showPlayback || showStorage || showAbout
 
     Box(
         modifier = Modifier
@@ -269,14 +272,34 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            // 关于：设置末尾单独一行
+            if (showAbout) {
+                item(key = "about") {
+                    Spacer(Modifier.height(20.dp))
+                    GroupCard {
+                        GroupRow(title = "关于", onClick = { showAboutDialog = true })
+                    }
+                }
+            }
         }
+    }
+
+    if (showAboutDialog) {
+        CloudyDialog(
+            title = "Cloudy",
+            subtitle = "v${BuildConfig.VERSION_NAME} · GNU AGPL v3",
+            onDismissRequest = { showAboutDialog = false },
+            confirmLabel = "好",
+            onConfirm = { showAboutDialog = false },
+            dismissLabel = null,
+        ) {}
     }
 
     if (confirmClearCache) {
         CloudyDialog(
             title = "清除缓存？",
-            subtitle = "将清理封面与播放临时缓存${cacheBytes?.let { "（约 ${formatByteSize(it)}）" } ?: ""}。" +
-                "已下载的音乐、本地曲库和进行中的下载不受影响，封面会在浏览时重新加载。",
+            subtitle = "已下载的音乐不受影响。",
             onDismissRequest = { confirmClearCache = false },
             confirmLabel = "清除",
             isDanger = true,

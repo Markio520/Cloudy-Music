@@ -340,52 +340,6 @@ fun MineScreen(
                 }
             }
 
-            // 关于: one line of small text at the very bottom (AGPL v3 and the original authors must stay visible).
-            item(key = "about") {
-                AboutFooter()
-            }
-        }
-    }
-}
-
-@Composable
-private fun AboutFooter() {
-    val c = CloudyTheme.colors
-    val context = LocalContext.current
-    val version = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0.0"
-    }
-    var open by remember { mutableStateOf(false) }
-    Text(
-        text = "Cloudy v$version · GNU AGPL v3 · 原作 Cloudy / Cloudy Independent",
-        fontSize = 11.5.sp,
-        color = c.inkMuted,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { open = true }
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-    )
-    if (open) {
-        CloudyDialog(
-            title = "关于 Cloudy",
-            subtitle = "v$version · Android · GNU AGPL v3",
-            onDismissRequest = { open = false },
-            confirmLabel = "好",
-            onConfirm = { open = false },
-            dismissLabel = null,
-        ) {
-            Text(
-                text = "听歌记录、推荐与本地曲库完全在本机离线运行；私人云凭据加密保存在本机，备份与同步不上传凭据或本地路径。",
-                fontSize = 12.5.sp,
-                color = c.inkSecondary,
-            )
-            Text(
-                text = "保留原作 Cloudy / Cloudy Independent 与各贡献者署名。完全离线独立可用，私人云始终可选。",
-                fontSize = 12.5.sp,
-                color = c.inkMuted,
-                modifier = Modifier.padding(top = 6.dp),
-            )
         }
     }
 }

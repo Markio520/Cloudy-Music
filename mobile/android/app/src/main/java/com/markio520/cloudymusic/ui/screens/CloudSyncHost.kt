@@ -194,7 +194,7 @@ class CloudActions internal constructor(
         })
         refreshFiles()
         refresh()
-        message = "已恢复所选配置，原配置已保存为恢复点"
+        message = "已恢复所选配置"
     }
 }
 

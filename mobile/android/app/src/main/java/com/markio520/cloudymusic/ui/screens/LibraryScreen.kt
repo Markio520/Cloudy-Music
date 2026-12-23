@@ -733,7 +733,7 @@ fun LibraryScreen(
                             placeholder = "筛选歌曲、歌手或专辑",
                             leadingIcon = Icons.Outlined.FilterAlt,
                         )
-                        Text("排序方式（仅当前分类）", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                        Text("排序方式", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
                         LibrarySortField.entries.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { field ->

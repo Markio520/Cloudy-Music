@@ -214,7 +214,7 @@ internal fun ListeningStatsScreen(
                     Text("听歌统计", style = MaterialTheme.typography.displaySmall, color = c.inkPrimary)
                     if (!isRecordingEnabled) {
                         Text(
-                            text = if (readFailed) "账本读取失败，已保留原文件并暂停写入" else "已暂停记录新播放",
+                            text = if (readFailed) "记录读取失败" else "已暂停记录新播放",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.warn,
                         )
@@ -261,14 +261,7 @@ internal fun ListeningStatsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("记录听歌账本", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                            Text(
-                                "关闭后将暂停写入新的播放统计",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                            )
-                        }
+                        Text("记录听歌", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, modifier = Modifier.weight(1f))
                         Switch(
                             checked = isRecordingEnabled,
                             onCheckedChange = onToggleRecording,
@@ -277,7 +270,7 @@ internal fun ListeningStatsScreen(
                     }
                     HorizontalDivider(color = c.hairline)
                     Text(
-                        text = "当前共保存 ${events.size} 条账本记录，仅存储在本机应用私有目录中。",
+                        text = "共 ${events.size} 条记录",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkSecondary,
                     )
@@ -381,7 +374,6 @@ internal fun ListeningStatsScreen(
     val interval = deleteRange
     if (target != null || interval != null) {
         val dismiss = { deleteTrack = null; deleteRange = null }
-        val label = if (target != null) "《${target.title}》" else "所选日期内"
         val count = events.count {
             if (target != null) it.identityKey == target.identityKey
             else interval != null && it.startedAtMs in interval.first..interval.second
@@ -389,7 +381,7 @@ internal fun ListeningStatsScreen(
         AlertDialog(
             onDismissRequest = dismiss,
             title = { Text("确认删除听歌记录？") },
-            text = { Text("将永久删除${label}的 $count 条记录。音乐文件、歌单与收藏会保留。") },
+            text = { Text("将删除 $count 条记录，无法撤销。") },
             dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
@@ -409,7 +401,7 @@ internal fun ListeningStatsScreen(
             },
             text = {
                 Text(
-                    "此操作将永久删除本机听歌账本中的全部 ${events.size} 条记录，统计图表与排行榜将归零且无法撤销。",
+                    "将删除 ${events.size} 条记录，无法撤销。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.inkSecondary,
                 )
@@ -942,11 +934,6 @@ private fun DateRangeInputDialog(
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "请输入起止日期（格式 YYYY-MM-DD）：",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                )
                 OutlinedTextField(
                     value = startText,
                     onValueChange = {

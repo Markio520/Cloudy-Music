@@ -148,7 +148,7 @@ fun QrScannerScreen(
             )
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "将 Windows 端或网页后台展示的配对二维码对准框内",
+                text = "扫描配对二维码",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.85f),
             )

@@ -252,7 +252,7 @@ fun SearchScreen(
                                 Text(
                                     text = when (ui.searchScope) {
                                         SearchScope.ALL -> "歌曲、歌手、专辑或歌词"
-                                        SearchScope.LOCAL -> "搜索本地曲库（支持拼音与歌词）"
+                                        SearchScope.LOCAL -> "搜索本地曲库"
                                         SearchScope.REMOTE -> "搜索在线音源"
                                     },
                                     fontSize = CloudyType.Body,
@@ -411,8 +411,8 @@ fun SearchScreen(
                         Text(
                             text = when (ui.searchScope) {
                                 SearchScope.LOCAL -> "$localCount 个结果 · 不会向在线音源发送"
-                                SearchScope.ALL -> if (ui.submitted) "本地 $localCount 个结果 · 已查询在线音源" else "本地 $localCount 个结果 · 按搜索查询在线音源"
-                                SearchScope.REMOTE -> if (ui.submitted) "只查询在线音源" else "按搜索查询在线音源"
+                                SearchScope.ALL -> "$localCount 个结果"
+                                SearchScope.REMOTE -> "在线音源"
                             },
                             fontSize = CloudyType.Secondary,
                             color = c.inkSecondary,

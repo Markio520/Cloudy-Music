@@ -399,7 +399,7 @@ fun NowPlayingScreen(
                                     if (!short) {
                                         Spacer(Modifier.height(18.dp))
                                         Text(
-                                            text = currentLyric.ifBlank { "轻触查看歌词" },
+                                            text = currentLyric,
                                             fontSize = 14.sp,
                                             color = Color.White.copy(alpha = 0.74f),
                                             maxLines = 1,
@@ -1015,12 +1015,6 @@ private fun ImmersiveLyricsView(
                 text = "纯音乐或暂无歌词",
                 style = MaterialTheme.typography.titleLarge,
                 color = Color.White.copy(alpha = 0.80f),
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "轻触返回",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.50f),
             )
         }
         return

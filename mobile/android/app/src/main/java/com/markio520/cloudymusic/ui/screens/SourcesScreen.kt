@@ -232,7 +232,6 @@ fun SourcesScreen(
     if (showUrlDialog) {
         CloudyDialog(
             title = "音源订阅链接",
-            subtitle = "请输入以 https:// 开头的链接，安装前请核对发布者信息。",
             onDismissRequest = { showUrlDialog = false },
             confirmLabel = "验证并预览",
             onConfirm = {
@@ -251,7 +250,7 @@ fun SourcesScreen(
     deletePackTarget?.let { (packId, packName) ->
         CloudyDialog(
             title = "卸载「$packName」？",
-            subtitle = "卸载后无法再用它搜索和播放在线歌曲；本地音乐、已下载歌曲与已同步歌单不受影响，之后可以重新导入。",
+            subtitle = "本地音乐不受影响。",
             onDismissRequest = { deletePackTarget = null },
             confirmLabel = "卸载",
             isDanger = true,

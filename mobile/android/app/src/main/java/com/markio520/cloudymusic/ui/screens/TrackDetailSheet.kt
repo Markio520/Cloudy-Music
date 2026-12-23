@@ -229,7 +229,7 @@ fun TrackDetailContent(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "正在读取音频文件真实元数据…",
+                        text = "读取中…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkSecondary,
                     )

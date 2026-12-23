@@ -188,11 +188,6 @@ fun SmartPlaylistsHubScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             color = c.inkPrimary,
                         )
-                        Text(
-                            text = "纯本地离线实时计算，随曲库变化自动更新",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.inkSecondary,
-                        )
                     }
                     Surface(
                         modifier = Modifier

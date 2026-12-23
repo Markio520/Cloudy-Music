@@ -158,11 +158,6 @@ fun PrivateCloudScreen(
                     }
                     if (ui.cloudDevice != null) {
                         Text("私人云", style = MaterialTheme.typography.displaySmall, color = c.inkPrimary)
-                        Text(
-                            text = "已接入个人私人云 · 与 Windows 端双向同步",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                        )
                     }
                 }
             }
@@ -219,7 +214,7 @@ fun PrivateCloudScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         val lastSync = maxOf(cloud.status.lastSyncAtMs, ui.lastSyncAt)
-                        val syncLabel = if (!cloud.confirmed) "首次同步前请预览并确认合并范围" else if (lastSync > 0L) {
+                        val syncLabel = if (!cloud.confirmed) "尚未同步" else if (lastSync > 0L) {
                             "上次同步：${SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(lastSync))}"
                         } else "尚未同步"
                         Text(syncLabel, style = MaterialTheme.typography.labelMedium, color = c.inkMuted)
@@ -256,7 +251,6 @@ fun PrivateCloudScreen(
                     item(key = "cloud_history") {
                         GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
                             Text("云端最近播放", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                            Text("点按曲目在本机查找，不计入本机听歌时长", color = c.inkSecondary)
                             cloud.history.take(10).forEach { song ->
                                 Text(
                                     text = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "),
@@ -281,12 +275,6 @@ fun PrivateCloudScreen(
                                     color = c.inkPrimary,
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "多端并发编辑时已自动保留冲突副本，可随时恢复而不丢失内容。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                            )
                             Spacer(Modifier.height(10.dp))
                             conflictCopies.forEach { record ->
                                 Column(
@@ -404,7 +392,7 @@ fun PrivateCloudScreen(
                             if (profile.deviceLimit > 0 && profile.deviceCount > profile.deviceLimit) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "已超出当前上限（降额保护中），不影响现有设备使用，新增设备需先移除旧设备或申请提额。",
+                                    "已超出设备上限",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = c.warn,
                                 )
@@ -442,7 +430,7 @@ fun PrivateCloudScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         if (ui.myDevices.isEmpty()) {
-                            Text("暂无已授权设备信息，轻触上方「刷新状态」获取。", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                            Text("暂无设备", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                         } else {
                             ui.myDevices.forEach { dev ->
                                 Column(
@@ -536,9 +524,9 @@ fun PrivateCloudScreen(
                     Spacer(Modifier.height(14.dp))
                     Text(
                         if (pending.approvalMeta.approvalMode == "admin") {
-                            "已提交设备授权申请，请等待家庭管理员审批。批准后将自动完成登录。"
+                            "等待管理员审批"
                         } else {
-                            "已发送登录请求，请在已授权的电脑或手机上点击「允许」。"
+                            "请在已授权的设备上点「允许」"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkSecondary,
@@ -557,7 +545,6 @@ fun PrivateCloudScreen(
                 submit = { onSubmitQuotaRequest(reqLimit.toInt(), reqReason) },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("你可以在旧设备上移除闲置设备，或直接向管理员申请增加额度。", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                     CloudyTextField(value = reqLimit, onValueChange = { reqLimit = it.filter(Char::isDigit) }, placeholder = "申请上限（台）")
                     CloudyTextField(value = reqReason, onValueChange = { reqReason = it }, placeholder = "申请说明")
                 }
@@ -571,7 +558,6 @@ fun PrivateCloudScreen(
         var nick by remember { mutableStateOf(first.nickname) }
         CloudForm(
             title = "欢迎加入私人云",
-            subtitle = "可为家庭账号设置用户名与至少 8 位密码，也可暂时跳过。",
             onDismissRequest = onDismissFirstJoin,
             confirmLabel = "设置密码",
             dismissLabel = "暂时跳过",
@@ -592,7 +578,7 @@ fun PrivateCloudScreen(
         var copied by remember(inv) { mutableStateOf("") }
         CloudyDialog(
             title = "新设备配对码",
-            subtitle = "有效期 5 分钟，单次使用后即失效。",
+            subtitle = "5 分钟内有效",
             onDismissRequest = onDismissDeviceInvite,
             confirmLabel = "完成",
             dismissLabel = null,
@@ -712,7 +698,7 @@ fun PrivateCloudScreen(
             submit = { onLogout() },
         ) {
             Text(
-                "联网退出会释放本机设备名额。若无法连接服务器，将只断开本机连接。本地音乐、收藏与歌单会保留。",
+                "本地音乐、收藏与歌单会保留。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.inkSecondary,
             )
@@ -939,7 +925,7 @@ internal fun CloudPairingSection(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "用管理员给的重置码重置密码…",
+                    text = "忘记密码…",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = c.accent,

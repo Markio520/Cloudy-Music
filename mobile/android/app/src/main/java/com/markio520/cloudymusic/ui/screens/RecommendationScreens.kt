@@ -339,7 +339,6 @@ fun RecommendationPrefsScreen(
                     ) {
                         PrefSwitchRow(
                             title = "个性化推荐",
-                            subtitle = "完全在本机离线计算每日推荐与私人 FM，不上传任何听歌数据",
                             checked = prefs.personalizedEnabled,
                             onCheckedChange = onTogglePersonalized,
                         )
@@ -349,7 +348,6 @@ fun RecommendationPrefsScreen(
                         )
                         PrefSwitchRow(
                             title = "记录听歌行为",
-                            subtitle = "用于本机统计和推荐。关闭后仍保留最近播放，历史同步由私人云设置单独控制。",
                             checked = prefs.recordBehaviorEnabled,
                             onCheckedChange = onToggleRecordBehavior,
                         )
@@ -495,12 +493,6 @@ fun RecommendationPrefsScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = c.inkPrimary,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "清空不喜欢的歌曲、减少推荐的歌手及近期推荐历史，仅重置推荐偏好，不会影响你的收藏、歌单或本地音频文件。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                        )
                         Spacer(Modifier.height(12.dp))
                         Surface(
                             modifier = Modifier
@@ -548,7 +540,7 @@ fun RecommendationPrefsScreen(
             },
             text = {
                 Text(
-                    text = "将恢复默认推荐开关，并清空「不喜欢的歌曲」「减少推荐的歌手」及近期每日推荐记录。\n\n此操作不会清空你的收藏歌曲、自建歌单或本地音频文件。",
+                    text = "收藏与歌单不受影响。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -637,7 +629,6 @@ private fun RecommendedTrackRow(
 @Composable
 private fun PrefSwitchRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -646,19 +637,12 @@ private fun PrefSwitchRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = c.inkPrimary,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = c.inkPrimary,
+            modifier = Modifier.weight(1f),
+        )
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,

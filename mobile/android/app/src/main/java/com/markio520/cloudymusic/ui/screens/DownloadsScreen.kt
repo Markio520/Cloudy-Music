@@ -103,9 +103,9 @@ private enum class DownloadsTab(val label: String) {
 }
 
 private enum class CacheClearTarget(val title: String, val detail: String) {
-    COVER("清理封面缓存", "仅清理本地封面图缓存，下次浏览时会自动重新加载。不会触碰已下载音乐与本地曲库。"),
-    PLAYBACK_TEMP("清理播放与临时缓存", "清理播放缓存及非活跃下载临时文件。正在进行中的断点续传与已完成下载不会受影响。"),
-    ALL("一键清理全部缓存", "清理全部封面与播放临时缓存，绝不触碰已下载音乐文件及您的本地原始曲库。"),
+    COVER("清理封面缓存", "已下载的音乐不受影响。"),
+    PLAYBACK_TEMP("清理播放与临时缓存", "已下载的音乐不受影响。"),
+    ALL("一键清理全部缓存", "已下载的音乐不受影响。"),
 }
 
 /**
@@ -315,12 +315,6 @@ fun DownloadsScreen(
                 onDeleteRecordOnly(task.id)
             },
         ) {
-            Text(
-                text = "“仅删记录”会保留设备上的音频文件；如需彻底释放存储空间，可选择同时删除本地文件。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-            Spacer(Modifier.height(12.dp))
             CloudySecondaryButton(
                 label = "删除记录并删除本地文件",
                 icon = CloudyIcons.Trash,
@@ -337,7 +331,7 @@ fun DownloadsScreen(
     pendingDeleteFileConfirmTask?.let { task ->
         CloudyDialog(
             title = "确认永久删除本地文件？",
-            subtitle = "将同时移除下载记录与本地音频文件《${task.localFileName.ifBlank { task.title }}》，此操作无法撤销。",
+            subtitle = "删除后无法撤销。",
             onDismissRequest = { pendingDeleteFileConfirmTask = null },
             confirmLabel = "确认删除文件",
             isDanger = true,
@@ -467,11 +461,6 @@ private fun MobileDataPromptCard(
                     fontSize = CloudyType.Value,
                     fontWeight = FontWeight.Bold,
                     color = c.inkPrimary,
-                )
-                Text(
-                    text = "已开启“仅 Wi-Fi 下载”。你可以单次允许本次使用流量继续下载。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
                 )
             }
         }
@@ -818,30 +807,6 @@ private fun CacheManagementContent(
                     CacheLegendDot(color = c.emerald, label = "播放与临时缓存", value = formatByteSize(stats.playbackTempCacheBytes))
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp), color = c.hairline)
-
-                // Isolation notice
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                        .background(c.hoverVeil)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = CloudyIcons.Shield,
-                        contentDescription = null,
-                        tint = c.emerald,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "安全隔离：清理缓存仅清除应用内部临时文件，绝不触碰已完成下载及您的本地原始音乐。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-                }
             }
         }
 
@@ -1023,7 +988,6 @@ private fun DownloadSettingsDialog(
     val c = CloudyTheme.colors
     CloudyDialog(
         title = "下载设置",
-        subtitle = "配置下载网络、音质偏好与保存目录",
         onDismissRequest = onDismiss,
         confirmLabel = "完成",
         dismissLabel = null,
@@ -1034,10 +998,7 @@ private fun DownloadSettingsDialog(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("仅 Wi-Fi 下载", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                Text("移动网络下将挂起并征询确认", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-            }
+            Text("仅 Wi-Fi 下载", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, modifier = Modifier.weight(1f))
             CloudySwitch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
         }
 

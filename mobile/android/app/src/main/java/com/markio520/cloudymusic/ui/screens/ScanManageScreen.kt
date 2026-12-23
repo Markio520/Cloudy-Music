@@ -277,7 +277,7 @@ fun ScanManageScreen(
     pendingRemoveFolder?.let { folder ->
         CloudyDialog(
             title = "移除「${folder.displayName}」？",
-            subtitle = "只会停止扫描这个文件夹，并把其中的 ${folder.trackCount} 首歌从曲库索引移除；手机里的音频文件不会被删除，之后可以重新添加。",
+            subtitle = "手机里的文件不会被删除。",
             onDismissRequest = { pendingRemoveFolder = null },
             confirmLabel = "移除",
             isDanger = true,
@@ -292,7 +292,6 @@ fun ScanManageScreen(
     if (showAddExcludedDialog) {
         CloudyDialog(
             title = "添加排除目录",
-            subtitle = "输入要跳过的目录名或相对路径（如 Alarms 或 Music/Temp）",
             onDismissRequest = { showAddExcludedDialog = false },
             confirmLabel = "添加",
             confirmEnabled = excludedInput.trim().isNotEmpty(),
@@ -314,7 +313,6 @@ fun ScanManageScreen(
         val parsedSec = customDurationInput.trim().toIntOrNull()
         CloudyDialog(
             title = "自定义最短时长",
-            subtitle = "短于该时长的音频（如提示音、语音消息）不会进入曲库。单位为秒，0 表示不过滤。",
             onDismissRequest = { showCustomDurationDialog = false },
             confirmLabel = "保存",
             confirmEnabled = parsedSec != null && parsedSec >= 0,
@@ -326,7 +324,7 @@ fun ScanManageScreen(
             CloudyTextField(
                 value = customDurationInput,
                 onValueChange = { input -> customDurationInput = input.filter { it.isDigit() } },
-                placeholder = "例如：20",
+                placeholder = "秒",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
         }

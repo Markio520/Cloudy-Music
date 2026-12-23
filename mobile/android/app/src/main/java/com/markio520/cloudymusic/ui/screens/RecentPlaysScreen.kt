@@ -171,9 +171,9 @@ fun RecentPlaysScreen(
                     )
                     Text(
                         text = if (searchQuery.isNotBlank()) {
-                            "筛选结果 ${filteredItems.size} / 共 ${recentItems.size} 条"
+                            "${filteredItems.size} / ${recentItems.size}"
                         } else {
-                            "共 ${recentItems.size} 条播放记录"
+                            "${recentItems.size} 首"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkSecondary,
@@ -218,7 +218,7 @@ fun RecentPlaysScreen(
                 CloudyTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = "搜索最近播放的歌曲、歌手或专辑",
+                    placeholder = "搜索",
                     leadingIcon = CloudyIcons.Search,
                     modifier = Modifier.weight(1f),
                 )
@@ -287,7 +287,7 @@ fun RecentPlaysScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "已清空 $undoClearedCount 条记录（保留期间新播放）",
+                        text = "已清空 $undoClearedCount 条记录",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkPrimary,
                         modifier = Modifier.weight(1f),
@@ -455,13 +455,9 @@ fun RecentPlaysScreen(
     }
 
     if (showClearConfirm) {
-        val confirmMessage = if (searchQuery.isNotBlank()) {
-            "当前处于搜索筛选状态（显示 ${filteredItems.size} 条），此操作将清空全部 ${recentItems.size} 条最近播放记录，而不仅限筛选结果。清空后可通过顶部横幅撤销。"
-        } else {
-            "确认清空全部 ${recentItems.size} 条最近播放记录？清空后可通过顶部横幅撤销。"
-        }
         CloudyDialog(
             title = "清空最近播放",
+            subtitle = "全部 ${recentItems.size} 条，可以撤销。",
             onDismissRequest = { showClearConfirm = false },
             confirmLabel = "确认清空全部",
             isDanger = true,
@@ -470,13 +466,7 @@ fun RecentPlaysScreen(
                 batchState = batchState.exit()
                 onClearAll()
             },
-        ) {
-            Text(
-                text = confirmMessage,
-                style = MaterialTheme.typography.bodyLarge,
-                color = c.inkSecondary,
-            )
-        }
+        ) {}
     }
 }
 

@@ -143,14 +143,7 @@ fun PlaylistDetailScreen(
     val coverUri = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
         ?: playlist?.coverUri?.ifBlank { tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty() }
         ?: collection?.coverUri.orEmpty()
-    val subtitle = if (playlist != null) {
-        buildString {
-            append("${tracks.size} 首 · ${if (cloudConnected) "私人云双向同步" else "仅本机保存"}")
-            if (playlistMeta?.pinned == true) append(" · 已置顶")
-        }
-    } else {
-        collection?.subtitle ?: "${tracks.size} 首曲目"
-    }
+    val subtitle = collection?.subtitle ?: "${tracks.size} 首"
 
     var showSearch by remember { mutableStateOf(false) }
     var filterQuery by remember { mutableStateOf("") }
@@ -165,7 +158,7 @@ fun PlaylistDetailScreen(
     if (adding) {
         CloudyDialog(title = "添加到「$title」", onDismissRequest = { adding = false },
             confirmLabel = "关闭", onConfirm = { adding = false }) {
-            if (choices.isEmpty()) Text("请先在音乐库添加歌曲", color = c.inkSecondary)
+            if (choices.isEmpty()) Text("曲库为空", color = c.inkSecondary)
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 itemsIndexed(choices) { _, song ->
                     Text("${song.title} · ${song.artist}", color = c.inkPrimary,
@@ -207,7 +200,6 @@ fun PlaylistDetailScreen(
         buildString {
             append("${tracks.size} 首")
             if (totalLength > 0L) append(" · ${formatTotalLength(totalLength)}")
-            append(if (cloudConnected) " · 私人云同步" else " · 仅本机")
             if (playlistMeta?.pinned == true) append(" · 已置顶")
         }
     } else subtitle
@@ -680,7 +672,7 @@ fun PlaylistDetailScreen(
         ) {
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 if (targets.isEmpty()) {
-                    item { Text("没有可选的目标歌单，请先在「我的」创建另一张歌单。", color = c.inkSecondary) }
+                    item { Text("没有其他歌单", color = c.inkSecondary) }
                 } else if (target == null) {
                     item { Text("选择目标歌单", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary) }
                     itemsIndexed(targets, key = { _, item -> item.id }) { _, item ->
@@ -698,9 +690,9 @@ fun PlaylistDetailScreen(
                     item {
                         Text(
                             text = if (pending.moving) {
-                                "将选中的 $count 首歌曲移到「${target.name}」，并从「$title」移出。目标歌单已有的歌曲只保留一份，原音频文件不受影响。"
+                                "移到「${target.name}」"
                             } else {
-                                "将「$title」全部 $count 首歌曲加入「${target.name}」。跳过已有歌曲，保留原歌单及其中的歌曲。"
+                                "加入「${target.name}」"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.inkPrimary,
@@ -753,7 +745,8 @@ fun PlaylistDetailScreen(
 
     if (showDeleteConfirm && playlist != null && onDeletePlaylist != null) {
         CloudyDialog(
-            title = "确认删除歌单",
+            title = "删除歌单「${playlist.name}」？",
+            subtitle = "歌单里的 ${tracks.size} 首歌仍保留在曲库中。",
             onDismissRequest = { showDeleteConfirm = false },
             confirmLabel = "删除",
             isDanger = true,
@@ -761,12 +754,6 @@ fun PlaylistDetailScreen(
                 showDeleteConfirm = false
                 onDeletePlaylist(playlist.id)
             },
-        ) {
-            Text(
-                text = "确定删除歌单「${playlist.name}」吗？手机上的本地音频文件不会被删除。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-        }
+        ) {}
     }
 }

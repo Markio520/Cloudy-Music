@@ -298,7 +298,7 @@ fun PlaylistExportBottomSheet(
             }
 
             HorizontalDivider(color = c.hairline)
-            Text("导出为文件（使用系统文件选择器保存）", fontSize = CloudyType.Control, color = c.inkSecondary)
+            Text("导出为文件", fontSize = CloudyType.Control, color = c.inkSecondary)
 
             ExportFormat.entries.forEach { fmt ->
                 SheetActionItem(CloudyIcons.Download, "导出为 ${fmt.label} 文件 (.${fmt.extension})") {

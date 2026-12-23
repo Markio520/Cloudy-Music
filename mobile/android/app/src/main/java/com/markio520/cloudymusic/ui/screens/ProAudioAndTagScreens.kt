@@ -149,7 +149,7 @@ fun ProAudioControlSheet(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "专业音频与播放控制",
+                        text = "音效",
                         style = MaterialTheme.typography.titleLarge,
                         color = c.inkPrimary,
                     )
@@ -201,18 +201,11 @@ fun ProAudioControlSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "按设备独立音效配置",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.inkPrimary,
-                            )
-                            Text(
-                                text = "当前输出设备: ${activeDeviceType.label}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkSecondary,
-                            )
-                        }
+                        Text(
+                            text = "输出设备 · ${activeDeviceType.label}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = c.inkPrimary,
+                        )
                     }
                 }
 
@@ -242,19 +235,12 @@ fun ProAudioControlSheet(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = selectedDeviceProfile.replayGainMode.description,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.inkMuted,
-                )
 
                 Spacer(Modifier.height(10.dp))
 
                 // Anti-clipping switch
                 SettingToggleRow(
                     title = "防削波限幅保护",
-                    subtitle = "防止增益叠加导致失真或音量骤增",
                     checked = selectedDeviceProfile.preventClipping,
                     onCheckedChange = { checked ->
                         onUpdateDeviceProfile(selectedDeviceProfile.copy(preventClipping = checked))
@@ -319,7 +305,7 @@ fun ProAudioControlSheet(
             // H03: Crossfade, Gapless & Long Audio Resume
             GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
                 Text(
-                    text = "过渡与播放体验",
+                    text = "播放",
                     style = MaterialTheme.typography.titleMedium,
                     color = c.inkPrimary,
                 )
@@ -361,7 +347,6 @@ fun ProAudioControlSheet(
 
                 SettingToggleRow(
                     title = "连续专辑无缝衔接",
-                    subtitle = "整张专辑连续播放时自动禁用交叉渐变，保持原声衔接",
                     checked = playbackConfig.albumGaplessEnabled,
                     onCheckedChange = { enabled ->
                         onUpdatePlaybackConfig(playbackConfig.copy(albumGaplessEnabled = enabled))
@@ -372,7 +357,6 @@ fun ProAudioControlSheet(
 
                 SettingToggleRow(
                     title = "长音频进度记忆",
-                    subtitle = "超过 ${playbackConfig.longAudioThresholdSec / 60} 分钟的播客/有声书自动记住断点",
                     checked = playbackConfig.longAudioResumeEnabled,
                     onCheckedChange = { enabled ->
                         onUpdatePlaybackConfig(playbackConfig.copy(longAudioResumeEnabled = enabled))
@@ -439,41 +423,16 @@ fun SmartDuplicateManagerScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "重复歌曲智能整理",
+                        text = "查重整理",
                         style = MaterialTheme.typography.titleLarge,
                         color = c.inkPrimary,
                     )
                     Text(
-                        text = "共发现 ${groups.size} 组重复或易混淆曲目",
+                        text = "发现 ${groups.size} 组",
                         style = MaterialTheme.typography.labelMedium,
                         color = c.inkSecondary,
                     )
                 }
-            }
-
-            // Safety guarantee banner
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .background(c.accentSoft)
-                    .border(1.dp, c.accent.copy(alpha = 0.22f), RoundedCornerShape(CloudyCorners.Card))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = CloudyIcons.Shield,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "所有整理操作均需人工确认，绝不自动删除你的任何本地或云端音频文件。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkPrimary,
-                )
             }
 
             // 6-category horizontal filter chips
@@ -516,7 +475,7 @@ fun SmartDuplicateManagerScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = if (groups.isEmpty()) "曲库非常整洁，未发现重复曲目" else "该分类下暂无重复曲目",
+                            text = if (groups.isEmpty()) "未发现重复曲目" else "该分类下暂无重复曲目",
                             style = MaterialTheme.typography.titleMedium,
                             color = c.inkSecondary,
                         )
@@ -557,7 +516,7 @@ fun SmartDuplicateManagerScreen(
     pendingConfirm?.let { (group, keepTrack, removeTracks) ->
         CloudyDialog(
             title = "确认保留所选曲目？",
-            subtitle = "将保留「${keepTrack.title}」(${keepTrack.qualityBadge})，并从曲库列表中移出其余 ${removeTracks.size} 项。此操作不会自动删除磁盘原文件。",
+            subtitle = "手机里的文件不会被删除。",
             onDismissRequest = { pendingConfirm = null },
             confirmLabel = "确认保留并移出其余",
             isDanger = true,
@@ -737,7 +696,7 @@ private fun DuplicateGroupCard(
 @Composable
 private fun SettingToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {

@@ -231,7 +231,6 @@ fun PlaylistEditDialogs(
     if (edit.creating) {
         CloudyDialog(
             title = "新建歌单",
-            subtitle = "创建本地离线歌单，连接私人云后可自动双向同步。",
             onDismissRequest = { edit.creating = false },
             confirmLabel = "创建",
             confirmEnabled = edit.newName.isNotBlank(),
@@ -264,7 +263,8 @@ fun PlaylistEditDialogs(
     }
     edit.deleteTarget?.let { pl ->
         CloudyDialog(
-            title = "确认删除歌单",
+            title = "删除歌单「${pl.name}」？",
+            subtitle = "歌单里的 ${pl.trackCount} 首歌仍保留在曲库中。",
             onDismissRequest = { edit.deleteTarget = null },
             confirmLabel = "删除",
             isDanger = true,
@@ -272,12 +272,6 @@ fun PlaylistEditDialogs(
                 onDeletePlaylist(pl.id)
                 edit.deleteTarget = null
             },
-        ) {
-            Text(
-                text = "确定删除歌单「${pl.name}」吗？手机上的本地音频文件不会被删除。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
-        }
+        ) {}
     }
 }

@@ -225,14 +225,12 @@ fun CloudSyncScopeAndAutoSection(
 
             SyncToggleRow(
                 title = "开启自动同步",
-                subtitle = "变更将延迟合并提交，网络恢复或回到前台时自动补同步",
                 checked = scopePrefs.autoSyncEnabled,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(autoSyncEnabled = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "仅在 Wi-Fi 下自动同步",
-                subtitle = "移动网络下暂缓自动同步，节省流量",
                 checked = scopePrefs.wifiOnlySync,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(wifiOnlySync = it)) },
             )
@@ -241,35 +239,27 @@ fun CloudSyncScopeAndAutoSection(
         // Core Sync Scope Card (C01 - Default On)
         GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
             Text(
-                text = "核心曲库同步（默认开启）",
+                text = "曲库同步",
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.inkPrimary,
             )
-            Text(
-                text = "仅同步歌单与收藏元数据，不上传任何本地音频文件或绝对路径",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
-            )
+            Spacer(Modifier.height(12.dp))
 
             SyncToggleRow(
                 title = "我喜欢的音乐",
-                subtitle = "跨设备双向同步收藏列表",
                 checked = scopePrefs.syncFavorites,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncFavorites = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "自建歌单",
-                subtitle = "同步歌单名称与曲目增删",
                 checked = scopePrefs.syncPlaylists,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylists = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "歌单内曲目排序",
-                subtitle = "保留你在各设备调整的歌曲顺序",
                 checked = scopePrefs.syncPlaylistOrder,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylistOrder = it)) },
             )
@@ -278,56 +268,45 @@ fun CloudSyncScopeAndAutoSection(
         // Extended & Cross-Device Scope Card (C01 - Privacy-First Default Off)
         GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
             Text(
-                text = "扩展与跨设备同步（按需开启）",
+                text = "更多同步",
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.inkPrimary,
             )
-            Text(
-                text = "为保护隐私，以下非必要项目默认关闭，可按需单独启用",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
-            )
+            Spacer(Modifier.height(12.dp))
 
             SyncToggleRow(
                 title = "最近播放历史",
-                subtitle = "在多设备间同步最近收听记录",
                 checked = scopePrefs.syncHistory,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncHistory = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "跨设备播放进度",
-                subtitle = "提供接续播放卡片，绝不自动唤醒或抢占当前播放",
                 checked = scopePrefs.syncProgress,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncProgress = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "播放队列",
-                subtitle = "同步当前待播列表用于跨设备接续",
                 checked = scopePrefs.syncQueue,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncQueue = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "歌词时间轴偏移",
-                subtitle = "同步单曲手动校准后的歌词提前/延后偏移",
                 checked = scopePrefs.syncLyricOffsets,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncLyricOffsets = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "可移植音源列表",
-                subtitle = "仅同步已签名音源 ID 与指纹，不包含任何凭据或脚本",
                 checked = scopePrefs.syncSources,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncSources = it)) },
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
                 title = "外观与播放偏好",
-                subtitle = "同步深浅色与歌词翻译偏好",
                 checked = scopePrefs.syncPreferences,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPreferences = it)) },
             )
@@ -365,15 +344,10 @@ fun CloudSyncScopeAndAutoSection(
                         }
                         Column {
                             Text(
-                                text = "个人备份与换机恢复",
+                                text = "备份与恢复",
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = c.inkPrimary,
-                            )
-                            Text(
-                                text = "管理本地恢复点与云端配置备份",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
                             )
                         }
                     }
@@ -409,7 +383,6 @@ fun FirstConnectMergePreviewDialog(
 
     CloudyDialog(
         title = "首次连接合并预览",
-        subtitle = "核对本机与云端数量并确认同步范围",
         onDismissRequest = onDismiss,
         confirmLabel = "创建恢复点并合并",
         onConfirm = { onConfirm(scope) },
@@ -447,39 +420,9 @@ fun FirstConnectMergePreviewDialog(
                 )
             }
 
-            // Safety restore point banner
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .background(c.emerald.copy(alpha = if (c.isDark) 0.16f else 0.10f))
-                    .border(
-                        1.dp,
-                        c.emerald.copy(alpha = 0.30f),
-                        RoundedCornerShape(CloudyCorners.Card),
-                    )
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Icon(
-                    imageVector = CloudyIcons.Shield,
-                    contentDescription = null,
-                    tint = c.emerald,
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .size(18.dp),
-                )
-                Text(
-                    text = preview.mergeHint,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkPrimary,
-                )
-            }
-
             // Scope checkboxes
             Text(
-                text = "选择本次要同步的范围",
+                text = "同步范围",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.inkPrimary,
@@ -487,55 +430,46 @@ fun FirstConnectMergePreviewDialog(
 
             SyncToggleRow(
                 title = "收藏歌曲",
-                subtitle = "推荐开启",
                 checked = scope.syncFavorites,
                 onCheckedChange = { update(scope.copy(syncFavorites = it)) },
             )
             SyncToggleRow(
                 title = "自建歌单",
-                subtitle = "推荐开启",
                 checked = scope.syncPlaylists,
                 onCheckedChange = { update(scope.copy(syncPlaylists = it)) },
             )
             SyncToggleRow(
                 title = "歌单内排序",
-                subtitle = "开启自建歌单后生效",
                 checked = scope.syncPlaylistOrder,
                 onCheckedChange = { update(scope.copy(syncPlaylistOrder = it)) },
             )
             SyncToggleRow(
                 title = "播放历史",
-                subtitle = "默认关闭",
                 checked = scope.syncHistory,
                 onCheckedChange = { update(scope.copy(syncHistory = it)) },
             )
             SyncToggleRow(
                 title = "跨设备播放进度",
-                subtitle = "默认关闭",
                 checked = scope.syncProgress,
                 onCheckedChange = { update(scope.copy(syncProgress = it)) },
             )
             SyncToggleRow(
                 title = "播放队列",
-                subtitle = "仅传输曲目信息",
                 checked = scope.syncQueue,
                 onCheckedChange = { update(scope.copy(syncQueue = it)) },
             )
             SyncToggleRow(
                 title = "歌词偏移",
-                subtitle = "不传输歌词文件",
                 checked = scope.syncLyricOffsets,
                 onCheckedChange = { update(scope.copy(syncLyricOffsets = it)) },
             )
             SyncToggleRow(
                 title = "音源启停状态",
-                subtitle = "仅限已安装且签名指纹一致的音源",
                 checked = scope.syncSources,
                 onCheckedChange = { update(scope.copy(syncSources = it)) },
             )
             SyncToggleRow(
                 title = "外观与偏好设置",
-                subtitle = "默认关闭",
                 checked = scope.syncPreferences,
                 onCheckedChange = { update(scope.copy(syncPreferences = it)) },
             )
@@ -603,15 +537,10 @@ fun CloudBackupRestoreScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "个人备份与恢复",
+                            text = "备份与恢复",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = c.inkPrimary,
-                        )
-                        Text(
-                            text = "不含凭据、Cookie 与本机绝对路径 · 恢复前自动保存回滚点",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
                         )
                     }
                 }
@@ -657,30 +586,12 @@ fun CloudBackupRestoreScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "云端配置同步与换机恢复",
+                            text = "云端配置",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = c.inkPrimary,
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (cloudConnected) {
-                            "按勾选范围同步深浅色、歌词翻译和签名音源启停状态。已有配置可先预览再手动恢复。"
-                        } else {
-                            "未连接私人云时仍可完全离线使用本地备份；连接私人云后可进行跨设备配置恢复。"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    MigrationGuideStep(step = "1", text = "在新设备登录私人云，完成设备授权")
-                    Spacer(Modifier.height(6.dp))
-                    MigrationGuideStep(step = "2", text = "点击「预览云端恢复」核对可恢复项目与范围")
-                    Spacer(Modifier.height(6.dp))
-                    MigrationGuideStep(step = "3", text = "恢复前自动保存当前状态，异常时自动回滚")
-
                     Spacer(Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -726,20 +637,18 @@ fun CloudBackupRestoreScreen(
 
                         SyncToggleRow(
                             title = "恢复外观与播放偏好",
-                            subtitle = "覆盖当前主题与歌词显示设置",
                             checked = cloudScope.restorePreferences,
                             onCheckedChange = { cloudScope = cloudScope.copy(restorePreferences = it) },
                         )
                         Spacer(Modifier.height(8.dp))
                         SyncToggleRow(
                             title = "恢复可移植音源清单",
-                            subtitle = "按音源 ID 与签名指纹恢复启停状态",
                             checked = cloudScope.restoreSources,
                             onCheckedChange = { cloudScope = cloudScope.copy(restoreSources = it) },
                         )
                         Spacer(Modifier.height(12.dp))
                         CloudyPrimaryButton(
-                            label = "确认从云端恢复（自动保存当前状态）",
+                            label = "从云端恢复",
                             enabled = !busy && cloudScope.hasAnySelected(),
                             onClick = { onConfirmRestoreCloud(cloudScope) },
                             modifier = Modifier.fillMaxWidth(),
@@ -751,7 +660,6 @@ fun CloudBackupRestoreScreen(
             if (preMergeCopies.isNotEmpty()) {
                 item {
                     Text("本次连接合并前的曲目清单", color = c.inkPrimary, fontWeight = FontWeight.Bold)
-                    Text("按本机仍存在的歌曲另建歌单，保留现有曲库", color = c.inkSecondary)
                 }
                 items(preMergeCopies, key = { it.id }) { copy ->
                     CloudySecondaryButton(
@@ -810,11 +718,6 @@ fun CloudBackupRestoreScreen(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = c.inkPrimary,
-                            )
-                            Text(
-                                text = "点击上方「立即备份」保存当前偏好与同步范围",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
                             )
                         }
                     }
@@ -878,11 +781,6 @@ fun CloudBackupRestoreScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.inkSecondary,
                 )
-                Text(
-                    text = "恢复前将自动保存一份当前状态到本地恢复点；若恢复中途异常将自动回滚。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.emerald,
-                )
                 HorizontalDivider(color = c.hairline)
                 SyncToggleRow(
                     title = "外观与播放偏好",
@@ -892,13 +790,12 @@ fun CloudBackupRestoreScreen(
                 )
                 SyncToggleRow(
                     title = "同步范围配置",
-                    subtitle = "恢复云端同步勾选与 Wi-Fi 限制策略",
                     checked = localScope.restoreSyncScope,
                     onCheckedChange = { localScope = localScope.copy(restoreSyncScope = it) },
                 )
                 SyncToggleRow(
                     title = "可移植音源列表",
-                    subtitle = "共 ${selectedBackupPreview.portableSources.size} 个已签名音源引用",
+                    subtitle = "${selectedBackupPreview.portableSources.size} 个",
                     checked = localScope.restoreSources,
                     onCheckedChange = { localScope = localScope.copy(restoreSources = it) },
                 )
@@ -914,7 +811,7 @@ fun CloudBackupRestoreScreen(
 @Composable
 private fun SyncToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -1009,38 +906,6 @@ private fun CompareCountBox(
                 color = c.inkSecondary,
             )
         }
-    }
-}
-
-@Composable
-private fun MigrationGuideStep(
-    step: String,
-    text: String,
-) {
-    val c = CloudyTheme.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(c.accentSoft),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = step,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.accent,
-            )
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkPrimary,
-        )
     }
 }
 

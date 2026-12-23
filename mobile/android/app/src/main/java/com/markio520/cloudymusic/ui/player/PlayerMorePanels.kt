@@ -298,11 +298,7 @@ fun PlayerMoreBottomSheet(
                     PlayerStageStyle.entries.forEach { style ->
                         ChoiceRow(
                             title = style.label,
-                            subtitle = when (style) {
-                                PlayerStageStyle.SCENE -> "场景图铺满，左上大字歌词"
-                                PlayerStageStyle.VINYL -> "旋转黑胶唱片"
-                                PlayerStageStyle.LYRICS -> "流光背景上的滚动歌词"
-                            },
+                            subtitle = "",
                             selected = stageStyle == style,
                         ) {
                             onSelectStageStyle(style)
@@ -312,8 +308,7 @@ fun PlayerMoreBottomSheet(
                 }
 
                 PlayerMoreSubPanel.QUALITY -> {
-                    SubPanelHeader("在线音质偏好", onBack = { panel = PlayerMoreSubPanel.MENU })
-                    Text("实际音质取决于所选音源支持；本地歌曲按文件原样播放", fontSize = 12.5.sp, color = c.inkSecondary)
+                    SubPanelHeader("音质", onBack = { panel = PlayerMoreSubPanel.MENU })
                     listOf(AudioQualityPreference.LOSSLESS_FIRST, AudioQualityPreference.HIGH_QUALITY).forEach { pref ->
                         ChoiceRow(title = pref.label, subtitle = "", selected = audioQuality == pref) {
                             onSelectAudioQuality(pref)
@@ -323,7 +318,7 @@ fun PlayerMoreBottomSheet(
                 }
 
                 PlayerMoreSubPanel.PLAY_MODE -> {
-                    SubPanelHeader("选择播放模式", onBack = { panel = PlayerMoreSubPanel.MENU })
+                    SubPanelHeader("播放模式", onBack = { panel = PlayerMoreSubPanel.MENU })
                     PlayMode.entries.forEach { mode ->
                         val selected = playback.playMode == mode
                         Row(
@@ -345,10 +340,7 @@ fun PlayerMoreBottomSheet(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(mode.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                                Text(mode.description, fontSize = 12.sp, color = c.inkMuted)
-                            }
+                            Text(mode.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, modifier = Modifier.weight(1f))
                             if (selected) {
                                 Icon(CloudyIcons.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp))
                             }
@@ -684,10 +676,7 @@ private fun SleepTimerPanelContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("到时渐弱音量", fontSize = 14.sp, color = c.inkPrimary)
-            Text("停止前最后 10 秒平滑淡出，结束后自动恢复音量", fontSize = 12.sp, color = c.inkMuted)
-        }
+        Text("到时渐弱音量", fontSize = 14.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
         Switch(checked = state.fadeOutEnabled, onCheckedChange = onToggleFade)
     }
 }
@@ -757,10 +746,7 @@ private fun SpeedPanelContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("保持音调不变", fontSize = 14.sp, color = c.inkPrimary)
-            Text("变速时不改变人声与乐器音高", fontSize = 12.sp, color = c.inkMuted)
-        }
+        Text("保持音调不变", fontSize = 14.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
         Switch(checked = preservePitch, onCheckedChange = { onSetSpeed(speed, it) })
     }
 }
@@ -891,12 +877,7 @@ private fun FloatingLyricsSection(
             .padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("桌面悬浮歌词", fontSize = 14.sp, color = c.inkPrimary)
-            if (!hasOverlayPermission) {
-                Text("开启时才会申请悬浮窗权限", fontSize = 12.sp, color = c.inkMuted)
-            }
-        }
+        Text("桌面悬浮歌词", fontSize = 14.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
         CloudySwitch(
             checked = config.enabled,
             onCheckedChange = { want ->
@@ -1227,7 +1208,7 @@ fun EnhancedQueueSheet(
                     Icon(CloudyIcons.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) Text("在队列中搜索曲目或歌手", fontSize = 12.5.sp, color = c.inkMuted)
+                        if (query.isEmpty()) Text("搜索队列", fontSize = 12.5.sp, color = c.inkMuted)
                         BasicTextField(
                             value = query,
                             onValueChange = { query = it },
@@ -1361,9 +1342,9 @@ fun EnhancedQueueSheet(
 
     confirmClearAction?.let { action ->
         val (title, msg) = when (action) {
-            "all" -> "停止并清空队列" to "将停止当前播放并清空队列中的 ${playback.queue.size} 首歌曲（操作后支持撤销）。"
-            "others" -> "清除当前以外的歌曲" to "仅保留当前歌曲，移除队列中的其余 ${playback.queue.size - 1} 首歌曲。"
-            else -> "清除已播放歌曲" to "将移除当前歌曲之前的 ${playback.currentIndex} 首已播放曲目。"
+            "all" -> "停止并清空队列" to "可以撤销。"
+            "others" -> "清除当前以外的歌曲" to "将移除 ${playback.queue.size - 1} 首。"
+            else -> "清除已播放歌曲" to "将移除 ${playback.currentIndex} 首。"
         }
         AlertDialog(
             onDismissRequest = { confirmClearAction = null },
