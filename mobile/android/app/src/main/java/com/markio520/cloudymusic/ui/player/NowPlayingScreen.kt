@@ -135,6 +135,8 @@ fun NowPlayingScreen(
     sleepTimerSummary: String = "",
     onOpenMore: (PlayerMoreSubPanel) -> Unit = {},
     onRetryPlayback: () -> Unit = {},
+    sceneSource: com.markio520.cloudymusic.data.scene.SceneSource? = null,
+    sceneDynamic: Boolean = false,
 ) {
     val track = playback.currentTrack ?: return
     var temporaryLyrics by remember(defaultStage) { mutableStateOf(false) }
@@ -198,8 +200,15 @@ fun NowPlayingScreen(
                 )
             },
     ) {
-        // Background layer: Scene full-bleed blurred/graded cover OR Deep silk ambient glow
-        if (stageStyle == PlayerStageStyle.SCENE && track.coverUri.isNotBlank()) {
+        // Background layer: chosen scene image (沉浸场景), blurred cover, or deep silk ambient glow
+        if (stageStyle == PlayerStageStyle.SCENE && sceneSource != null) {
+            com.markio520.cloudymusic.ui.components.SceneBackground(
+                source = sceneSource,
+                mode = com.markio520.cloudymusic.ui.components.SceneMode.PLAYER,
+                dark = true,
+                dynamic = sceneDynamic,
+            )
+        } else if (stageStyle == PlayerStageStyle.SCENE && track.coverUri.isNotBlank()) {
             AsyncImage(
                 model = track.coverUri,
                 contentDescription = null,

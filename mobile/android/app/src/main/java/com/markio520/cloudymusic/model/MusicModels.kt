@@ -127,7 +127,7 @@ enum class PlayMode(val label: String, val description: String) {
 }
 
 enum class PlayerStageStyle(val label: String) {
-    SCENE("换景"),
+    SCENE("沉浸场景"),
     VINYL("黑胶"),
     LYRICS("流光"),
     ;

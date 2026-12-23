@@ -104,6 +104,7 @@ fun SettingsScreen(
     onOpenCloudBackup: () -> Unit = {},
     onOpenRecommendPrefs: () -> Unit = {},
     onOpenListeningStats: () -> Unit = {},
+    onOpenScenePicker: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var searchQuery by remember { mutableStateOf("") }
@@ -121,7 +122,7 @@ fun SettingsScreen(
     }
 
     val showAccount = matches("账号与设备", "私人云", "配对", "设备", "授权", "登录")
-    val showAppearance = matches("外观与主题", "浅色", "深色", "系统", "主题色", "材质", "纯色", "磨砂", "玻璃")
+    val showAppearance = matches("外观与主题", "浅色", "深色", "系统", "主题色", "材质", "纯色", "磨砂", "玻璃", "场景", "换场景", "背景")
     val showPlayback = matches("播放与音效", "舞台", "滑动切歌", "淡入淡出", "高级音频", "ReplayGain", "交叉渐变", "无缝", "均衡器", "音效")
     val showQuality = matches("音质选择", "在线音质", "无损", "Hi-Res", "SQ", "高品质")
     val showLyrics = matches("歌词与显示", "桌面悬浮歌词", "悬浮窗", "翻译", "双行", "字号", "透明度", "锁定")
@@ -345,6 +346,15 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp), color = c.hairline)
+
+                        SettingsLinkRow(
+                            title = "首页与播放页场景",
+                            subtitle = com.markio520.cloudymusic.ui.player.sceneLabel(ui.scene) +
+                                if (ui.scene.dynamic) " · 动态效果" else "",
+                            onClick = onOpenScenePicker,
+                        )
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp), color = c.hairline)
 

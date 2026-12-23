@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +108,8 @@ fun DiscoverScreen(
     onRematchRemotePlayback: (RemoteContinuationInfo) -> Unit = {},
     onFmDislike: () -> Unit = {},
     onFmReduceArtist: () -> Unit = {},
+    /** Long-press on the home background opens 换场景 (the full-scene home arrives with the home redesign). */
+    onOpenScenePicker: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val allTracks = remember(ui.recentTracks, ui.localTracks, ui.favoriteTracks) {
@@ -157,7 +161,10 @@ fun DiscoverScreen(
                     text = "首页",
                     style = MaterialTheme.typography.displaySmall,
                     color = c.inkPrimary,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(onOpenScenePicker) { detectTapGestures(onLongPress = { onOpenScenePicker() }) }
+                        .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
                 )
             }
 

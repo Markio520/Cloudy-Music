@@ -64,7 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CircularIconButton
-import com.markio520.cloudymusic.ui.components.CloudyBrandIcon
+import androidx.compose.foundation.combinedClickable
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
@@ -95,6 +95,9 @@ fun MineScreen(
     onOpenSmartDuplicates: () -> Unit = {},
     onOpenCloudBackup: () -> Unit = {},
     onOpenRecommendPrefs: () -> Unit = {},
+    avatarFile: java.io.File? = null,
+    onPickAvatar: () -> Unit = {},
+    onClearAvatar: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var subTab by remember { mutableIntStateOf(0) } // 0: 我的 1: 听歌统计 (fallback when onOpenListeningStats == null)
@@ -196,8 +199,15 @@ fun MineScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val avatarName = profile?.nickname?.ifBlank { profile.username }.orEmpty()
                             Box(modifier = Modifier.size(46.dp)) {
-                                CloudyBrandIcon(size = 44.dp, cornerRadius = 14.dp)
+                                UserAvatar(
+                                    file = avatarFile,
+                                    name = avatarName,
+                                    size = 44.dp,
+                                    onClick = onPickAvatar,
+                                    onLongClick = if (avatarFile != null) onClearAvatar else null,
+                                )
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
@@ -562,5 +572,54 @@ private fun StatMetricItem(label: String, value: String) {
             style = MaterialTheme.typography.labelMedium,
             color = c.inkSecondary,
         )
+    }
+}
+
+/**
+ * Account avatar (decisions.md item 4): the user's picked photo, otherwise the first character of
+ * the nickname ("我" without one). Tap to choose a photo; long-press removes it.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun UserAvatar(
+    file: java.io.File?,
+    name: String,
+    size: Dp,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val c = CloudyTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(c.accentSoft)
+            .combinedClickable(
+                onClickLabel = "更换头像",
+                onClick = onClick,
+                onLongClickLabel = if (onLongClick != null) "移除头像" else null,
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (file != null) {
+            coil.compose.AsyncImage(
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(file)
+                    .memoryCacheKey("avatar:${file.lastModified()}")
+                    .diskCacheKey("avatar:${file.lastModified()}")
+                    .build(),
+                contentDescription = "头像",
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = name.trim().take(1).ifBlank { "我" },
+                fontSize = (size.value * 0.42f).sp,
+                fontWeight = FontWeight.Bold,
+                color = c.accent,
+            )
+        }
     }
 }

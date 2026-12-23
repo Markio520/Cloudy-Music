@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -156,6 +157,8 @@ fun PlayerMoreBottomSheet(
     onDownloadTrack: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShowTrackDetail: () -> Unit,
+    sceneName: String = "",
+    onOpenScenePicker: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
@@ -205,6 +208,17 @@ fun PlayerMoreBottomSheet(
                         trailing = playback.playMode.label,
                         onClick = { panel = PlayerMoreSubPanel.PLAY_MODE },
                     )
+                    if (onOpenScenePicker != null) {
+                        MoreActionRow(
+                            icon = Icons.Rounded.Wallpaper,
+                            title = "换场景…",
+                            trailing = sceneName,
+                            onClick = {
+                                onDismiss()
+                                onOpenScenePicker()
+                            },
+                        )
+                    }
                     MoreActionRow(
                         icon = Icons.Rounded.Bedtime,
                         title = "定时关闭",

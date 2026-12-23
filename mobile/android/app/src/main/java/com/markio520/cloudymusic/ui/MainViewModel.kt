@@ -160,6 +160,12 @@ data class MainUiState(
     val categorySortFilter: Map<String, com.markio520.cloudymusic.data.local.CategorySortFilterPrefs> = emptyMap(),
     val brokenTracks: List<TrackItem> = emptyList(),
     val duplicateGroups: List<com.markio520.cloudymusic.data.local.DuplicateGroup> = emptyList(),
+    // Scene (首页 + 沉浸场景 player, design 08d) and avatar, persisted in kv_state / filesDir
+    val scene: com.markio520.cloudymusic.data.scene.SceneSelection = com.markio520.cloudymusic.data.scene.SceneSelection.DEFAULT,
+    val sceneUserImages: List<String> = emptyList(),
+    val scenePickerOpen: Boolean = false,
+    /** Last-modified stamp of `filesDir/avatar.webp`; 0 when no avatar is set (shows the nickname initial). */
+    val avatarStamp: Long = 0L,
     // Toast / Banner feedback
     val snackbarMessage: String? = null,
 ) {
@@ -226,6 +232,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ui = MutableStateFlow(MainUiState())
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
 
+    val sceneStore = com.markio520.cloudymusic.data.scene.SceneStore(repo.db.asKeyValueStore(), app.filesDir)
+
     val music = MusicInsights(app, this, viewModelScope)
     val discovery = DiscoveryLibrary(app, this, viewModelScope)
 
@@ -264,6 +272,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
         playback.connect()
+        viewModelScope.launch {
+            combine(sceneStore.selection, sceneStore.userImages) { sel, imgs -> sel to imgs }.collect { (sel, imgs) ->
+                _ui.update { it.copy(scene = sel, sceneUserImages = imgs) }
+            }
+        }
+        viewModelScope.launch {
+            withContext(preferences) {
+                sceneStore.load()
+                val stamp = if (sceneStore.hasAvatar()) sceneStore.avatarFile.lastModified().coerceAtLeast(1L) else 0L
+                _ui.update { it.copy(avatarStamp = stamp) }
+            }
+        }
         viewModelScope.launch {
             withContext(preferences) {
                 val savedDevice = repo.loadSavedCloudDevice()
@@ -371,6 +391,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setStageStyle(style: PlayerStageStyle) {
         viewModelScope.launch(preferences) { repo.setPlayerStageStyle(style) }
         _ui.update { it.copy(stageStyle = style) }
+    }
+
+    // --- Scene (换场景) & avatar ---
+
+    fun openScenePicker() {
+        _ui.update { it.copy(scenePickerOpen = true) }
+    }
+
+    fun closeScenePicker() {
+        _ui.update { it.copy(scenePickerOpen = false) }
+    }
+
+    fun selectScene(selection: com.markio520.cloudymusic.data.scene.SceneSelection) {
+        viewModelScope.launch(preferences) { sceneStore.select(selection) }
+    }
+
+    fun setSceneDynamic(enabled: Boolean) {
+        viewModelScope.launch(preferences) { sceneStore.setDynamic(enabled) }
+    }
+
+    fun sceneUserFile(id: String): java.io.File = sceneStore.userFile(id)
+
+    /** Copies a picked image into private storage as WebP (≤2400px long edge) and selects it. */
+    fun importSceneImage(uri: Uri) {
+        viewModelScope.launch(preferences) {
+            runCatching {
+                sceneStore.addUserImage { tmp -> com.markio520.cloudymusic.data.scene.SceneImageImport.writeWebp(app, uri, tmp) }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                showMessage("无法读取这张图片，请换一张试试")
+            }
+        }
+    }
+
+    fun deleteSceneImage(id: String) {
+        viewModelScope.launch(preferences) { sceneStore.deleteUserImage(id) }
+    }
+
+    fun importAvatar(uri: Uri) {
+        viewModelScope.launch(preferences) {
+            runCatching {
+                sceneStore.saveAvatar { tmp -> com.markio520.cloudymusic.data.scene.SceneImageImport.writeWebp(app, uri, tmp, maxEdge = 512) }
+                _ui.update { it.copy(avatarStamp = sceneStore.avatarFile.lastModified().coerceAtLeast(1L)) }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                showMessage("无法读取这张图片，请换一张试试")
+            }
+        }
+    }
+
+    fun clearAvatar() {
+        viewModelScope.launch(preferences) {
+            sceneStore.clearAvatar()
+            _ui.update { it.copy(avatarStamp = 0L) }
+        }
     }
 
     fun setAudioQualityPreference(pref: AudioQualityPreference) {

@@ -393,6 +393,22 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         if (treeUri != null) viewModel.addScanFolder(treeUri)
     }
 
+    // Photo picker (falls back to ACTION_OPEN_DOCUMENT on API 28–32; no storage permission needed).
+    val sceneImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.importSceneImage(uri)
+    }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.importAvatar(uri)
+    }
+    val imageOnly = androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+    val sceneSource = remember(ui.scene, ui.sceneUserImages, currentTrack?.coverUri) {
+        com.markio520.cloudymusic.data.scene.resolveSceneSource(
+            selection = ui.scene,
+            userImageFile = { id -> if (id in ui.sceneUserImages) viewModel.sceneUserFile(id) else null },
+            coverUri = currentTrack?.coverUri,
+        )
+    }
+
     val customCoverPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -630,6 +646,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onRematchRemotePlayback = cloud::rematch,
                             onFmDislike = { currentTrack?.let(viewModel.music::dislike) },
                             onFmReduceArtist = { currentTrack?.let { viewModel.music.reduceArtist(it.artist) } },
+                            onOpenScenePicker = viewModel::openScenePicker,
                             onOpenRecentAlbums = { tracks -> viewModel.openVirtualCollection(id = "recent_albums", title = "最近听过的专辑", subtitle = "共 ${tracks.size} 首", tracks = tracks) },
                             onOpenDailyMore = { tracks ->
                                 viewModel.openVirtualCollection(
@@ -741,6 +758,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onOpenCloudBackup = cloud::openBackup,
                             onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
                             activeDownloadCount = downloadTasks.count { it.isActive },
+                            avatarFile = if (ui.avatarStamp > 0L) viewModel.sceneStore.avatarFile else null,
+                            onPickAvatar = { avatarPicker.launch(imageOnly) },
+                            onClearAvatar = viewModel::clearAvatar,
                         )
                     }
                 }
@@ -815,6 +835,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onOpenCloudBackup = cloud::openBackup,
                         onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
                         onOpenListeningStats = { viewModel.openOverlay(AppOverlay.STATS) },
+                        onOpenScenePicker = viewModel::openScenePicker,
                         floatingLyricsConfig = lyrics,
                         hasOverlayPermission = canOverlay,
                         onRequestOverlayPermission = {
@@ -1111,6 +1132,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     sleepTimerSummary = if (sleepTimer.active) sleepTimer.summaryText else "",
                     onOpenMore = { panel -> playerMorePanel = panel },
                     onRetryPlayback = viewModel.playback::retryCurrent,
+                    sceneSource = sceneSource,
+                    sceneDynamic = ui.scene.dynamic,
                 )
             }
 
@@ -1153,6 +1176,22 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onDownloadTrack = { viewModel.downloadTrack(currentTrack) },
                     onAddToPlaylist = { trackToAddToPlaylist = currentTrack },
                     onShowTrackDetail = { detailSheetTrack = currentTrack },
+                    sceneName = com.markio520.cloudymusic.ui.player.sceneLabel(ui.scene),
+                    onOpenScenePicker = viewModel::openScenePicker,
+                )
+            }
+
+            // 08d 换场景 (shared by player ⋯, Settings → 外观 and the home long-press)
+            if (ui.scenePickerOpen) {
+                com.markio520.cloudymusic.ui.player.ScenePickerSheet(
+                    selection = ui.scene,
+                    userImages = ui.sceneUserImages.map { it to viewModel.sceneUserFile(it) },
+                    coverUri = currentTrack?.coverUri,
+                    onSelect = viewModel::selectScene,
+                    onToggleDynamic = viewModel::setSceneDynamic,
+                    onPickImage = { sceneImagePicker.launch(imageOnly) },
+                    onDeleteUserImage = viewModel::deleteSceneImage,
+                    onDismiss = viewModel::closeScenePicker,
                 )
             }
 
