@@ -1,6 +1,6 @@
 # Cloudy Music 共享业务核心架构（Shared Core）
 
-2026-12-21 · 第一阶段交付 · 适用于桌面三端（Windows / Linux / macOS）与未来移动端（Android / iOS / iPadOS）。
+2026-12-23 更新 · 第一阶段共享模块与第四阶段 Android 接入。Windows 桌面端沿用 MyGo，Android 采用 Kotlin、Compose、Media3 与 Go 核心 AAR。
 
 ## 1. 架构分层与依赖方向
 
@@ -9,7 +9,9 @@ Cloudy Music 坚持 **Go 共享业务核心 + 平台原生/MyGo 界面壳** 架�
 ```mermaid
 flowchart TD
   App["internal/app (MyGo 桌面三端 UI 壳)"]
-  Mobile["mobile/client (移动端薄层，当前暂缓)"]
+  Android["Android (Kotlin / Compose / Media3)"]
+  Mobile["cloudycore AAR → mobile/core/jni → mobile/core.Invoke"]
+  SourcePack["internal/sourcepack (声明式音源包校验)"]
   Server["cmd/cloudyd + internal/serverui (独立服务端)"]
 
   Library["internal/library (曲库 SQLite v5 / 歌单排序 / 迁移 / 备份)"]
@@ -37,12 +39,15 @@ flowchart TD
   App --> Player
   App --> PrivateCloud
 
+  Android --> Mobile
   Mobile --> Lyrics
   Mobile --> PrivateCloud
-  Mobile --> Library
-  Mobile --> Recommend
-  Mobile --> History
   Mobile --> SyncClient
+  Mobile --> Download
+  Mobile --> PlaylistImport
+  Mobile --> Model
+  Mobile --> CustomSource
+  Mobile --> SourcePack
 
   Server --> PrivateCloud
   Library --> Model
@@ -63,6 +68,21 @@ flowchart TD
 2. **零循环依赖**：所有共享包仅向更底层模型或协议包单向依赖；`internal/app` 作为最上层桌面装配壳调用共享核心。
 3. **显式路径注入**：共享业务包不得调用 `mygo.App.Path` 或硬编码 `USERPROFILE` 等单一平台环境变量，必须通过显式目录/文件路径参数接收存储位置。
 4. **UI 不直连 SQL**：桌面界面文件（如 `ui_private_cloud.go`）不得直接导入 `database/sql`，所有数据库读写通过 `internal/library` 与 `internal/syncclient` 统一承载。
+
+### 第四阶段 Android 接入边界
+
+`scripts/mobile/build-android.ps1` 将 `mobile/core/jni` 交叉编译为 arm64-v8a 和 x86_64 的 `libcloudycore.so`，交由 `:cloudycore` AAR 和客户端打包。Kotlin 的 `CloudyCore` 通过 `NativeBridge` 调用 Go 的 `core.Invoke`。新增 Go 指令后须重新编译两份原生库，单独运行 Gradle 可能继续打包旧 JNI。
+
+| Android 调用 | 复用的 Go 实现 | Android 侧职责 |
+|---|---|---|
+| `cloud.exchange`、`cloud.exchange_order` | `internal/privatecloud.Device` 的变更与排序交换 | `CloudyRepository` 和 `CloudSyncSession` 保留本机待发操作，按成员隔离未上传操作，分别推进收藏、歌单与排序的游标。首次合并需用户确认。 |
+| `cloud.exchange_extras`、`cloud.preview_restore` | `internal/syncclient.ExchangeExtrasSince`、`ReadRestoreSnapshot` | `CloudPlaybackSync` 按选择交换历史、进度、队列和歌词偏移。播放位置使用毫秒，兼容桌面端的 Unix 秒时间戳。接续时只匹配本机可播放的曲目。 |
+| `cloud.load_profile`、`cloud.save_profile` | `internal/privatecloud.Profile` 版本校验 | 按音源 ID 和签名指纹恢复已安装音源的启停状态。合并个人偏好时保留未选类别和桌面专属的动效等字段。设备令牌由 Kotlin 的 `SecureCredentialStore` 配合 Android Keystore 独立保护。 |
+| 导入与导出、歌词解析、声明式音源、下载文件名及文件头校验 | `internal/playlistimport`、`lyrics`、`sourcepack`、`customsource`、`download` 与 `mobile/core` 的桥接逻辑 | 系统文件授权、媒体扫描、下载写入和播放由 Android 实现。 |
+
+Android 的实际曲库存储为 `CloudyDatabase`，推荐和听歌账本由 Kotlin 侧的 `RecommendationEngine`、`ListeningLedgerStore` 实现。下表是第一阶段共享模块清单，其中的复用就绪度仅说明可复用性。桌面 SQLite、MyGo 音频引擎、Windows LX 脚本和设备凭据不随 AAR 迁入 Android。
+
+第三轮回环验证使用 Windows 共享客户端和 Android 15 隔离仪器进程，覆盖真实 SQLite、Keystore 与 JNI。详见 [第三轮验收清单](../testing/android-round3-checklist.md) 和本地 `build/tests/android-round3-20261223/cloud/report.md`。桌面图形窗口与 ARM64 实机之间的操作仍待验证。
 
 ## 2. 第一阶段新增与强化共享模块职责
 

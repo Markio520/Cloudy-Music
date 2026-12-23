@@ -4,7 +4,7 @@
 
 ## 1. 快速了解项目
 
-- **项目是什么**：独立维护的本地无损音乐播放器，基于 Go 与 MyGo 构建桌面端（Windows / Linux / macOS 桌面优先），播放器可完全离线独立运行，私人云（Cloudy Server）始终可选，移动端（Android / iOS / iPadOS）当前暂缓。详见 [最终产品形态](product-scope.md) 与仓库根目录 [README.md](../README.md)。
+- **项目是什么**：独立维护的本地无损音乐播放器，Windows 端基于 Go 与 MyGo，当前优先完善 Android 客户端。播放器可完全离线独立运行，私人云（Cloudy Server）始终可选。详见 [最终产品形态](product-scope.md) 与仓库根目录 [README.md](../README.md)。
 - **开发规范与协作约定**：长期工程与协作红线见根目录 [AGENTS.md](../AGENTS.md)。
 - **当前开发到哪里**：真实进度与验收台账见 [进度与验收台账](progress.md)。
 - **下一步做什么**：正式阶段顺序（第零阶段至第六阶段）与 A～L 专项验收见 [开发总计划](ROADMAP.md)。
@@ -54,17 +54,20 @@
 | [自定义映射音源示例](sources/mapped.example.json) | 映射接口 JSON 配置示例（供用户参考与 `internal/customsource` 单元测试使用） |
 | [历史内置适配器审查](sources/adapter-audit.md) | 早期内置适配器的清理与不迁移记录 |
 
-## 6. 移动端原型（`docs/mobile/`）
+## 6. 移动端（`docs/mobile/`）
 
 | 文档 | 内容说明 |
 |---|---|
-| [Android 技术验证记录](mobile/android.md) | `mobile/` 独立模块与 Gio 原型现状（移动端当前暂缓，桌面三端验收后再立项） |
+| [Android 构建与使用指南](mobile/android.md) | Kotlin、Compose、Media3 与 Go AAR，离线使用、私人云、打包和实测范围 |
+| [第二轮功能清单](testing/android-round2-checklist.md) | 播放、队列、下载、曲库、歌单、音效与系统集成 |
+| [第三轮审计与验收矩阵](testing/android-round3-checklist.md) | 上轮 31 项、38 个问题、本轮 46 项结论及尚未验证项 |
 
 ## 7. 测试、验收与构建（`docs/testing/`）
 
 | 文档 | 内容说明 |
 |---|---|
 | [Windows 隔离验收指南](testing/acceptance.md) | 干净检出构建、清单核对、实包体验、沙盒验收与早期 MCP 记录 |
+| [Cloudy 双端体验整改执行指令](testing/desktop-android-ux-remediation.md) | 两轮审查发现、修复范围、对照用例及交付要求，实际完成情况以进度台账为准 |
 | [第零阶段验收报告](testing/phase-0-report.md) | 目录规范化、构建隔离、跨平台检查与第零阶段完整验证结果 |
 | [第一阶段验收报告](testing/phase-1-report.md) | 共享核心抽离、跨平台历史修复、全量回归与第一阶段完整验证结果 |
 | [第二阶段问题与体检台账](testing/phase-2-audit.md) | 第二阶段 Windows 客户端全面体检发现的 21 项缺陷分级、根因、修复与复测记录 |

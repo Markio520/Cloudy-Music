@@ -1,29 +1,53 @@
-# Cloudy Music Android 客户端构建与使用指南（第四阶段）
+# Cloudy Android 客户端构建与使用指南（第四阶段）
 
-2026-12-22 更新 · Android 客户端采用 **Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer / MediaSessionService）+ Go 共享核心（`libcloudycore.so` / `:cloudycore` AAR）** 原生架构，开发工具链与依赖缓存统一位于 `D:\AndroidEnv\`，构建输出归档于 `build/mobile/android/`。
+2026-12-23 更新 · Android 客户端采用 **Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer / MediaLibraryService）+ Go 共享核心（`libcloudycore.so` / `:cloudycore` AAR）** 原生架构，开发工具链与依赖缓存统一位于 `D:\AndroidEnv\`，构建输出归档于 `build/mobile/android/`。
 
 ## 1. 架构与共享核心边界
 
 - **Go 共享核心（`mobile/core/` & `:cloudycore` AAR）**：
-  - 直接复用主仓 `internal/privatecloud`、`internal/lyrics`、`internal/sourcepack`、`internal/customsource`、`internal/playlistimport`、`internal/model`，通过 `c-shared` + JNI 桥接（`mobile/core/jni/main.go`）编译为 `arm64-v8a` `libcloudycore.so`，打包为 `:cloudycore` AAR（`cloudycore-arm64-v8a.aar`）。
+  - 直接复用主仓 `internal/privatecloud`、`internal/lyrics`、`internal/sourcepack`、`internal/customsource`、`internal/playlistimport`、`internal/model`，通过 `c-shared` + JNI 桥接（`mobile/core/jni/main.go`）编译 `arm64-v8a` 和 `x86_64` 两份 `libcloudycore.so`。AAR 沿用文件名 `cloudycore-arm64-v8a.aar`，实际包含两种架构。
   - **明确排除 Windows 专属子进程 LX 脚本引擎**：`mobile/core` 与界面层均显式拦截 `type == "lx"` 或含脚本字段的音源，仅支持经 Ed25519 签名校验的声明式音源（HTTP / Mapped）。
 - **离线独立与私人云可选**：
   - 本地音频扫描（Scoped Storage `MediaStore.Audio.Media` + SAF 文件选择器）、本地 SQLite 曲库/收藏/歌单/最近播放、歌单导入（M3U8/CSV/JSON/TXT）与 Media3 后台/锁屏/通知栏播放均**完全离线可用**。
-  - 私人云连接完全可选，设备令牌由 **Android Keystore（AES-256-GCM）** 硬件加密保护，支持扫码配对（离线 CameraX + ZXing）、6 位短期码、家庭账号密码登录、设备上限拦截与提额申请、新设备审批轮询与确认、「我的账号 / 我的设备」管理及与 Windows 端双向同步与冲突提示。
+  - 私人云连接完全可选，设备令牌由 **Android Keystore（AES-256-GCM）** 保护，是否有硬件支持取决于设备，支持扫码配对（离线 CameraX + ZXing）、6 位短期码、家庭账号密码登录、设备上限拦截与提额申请、新设备审批轮询与确认、「我的账号 / 我的设备」管理及与 Windows 端双向同步与冲突提示。
 - **v2.1 六屏高保真视觉与桌面端 1:1 材质体系**：
   - 主题与材质引擎 1:1 对齐桌面端：默认**经典红**（浅色 `#E14249` / 深色 `#F0585B`），支持桌面端 **8 种预设主题色** + **跟随封面动态取色** + `2.8%~3.6%` 画布呼吸轻染、**浅色（`#FFFFFF`）/ 深色（`#141416`）/ 跟随系统**、**纯色 / 柔和磨砂 / 通透玻璃** 三档材质缩略预览卡、四档圆角（`8/14/20/26/999dp`）、等宽数字 `tnum` 与官方双态 Cloudy 渐变图标。
-  - **酷狗概念版全宽边到边玻璃底栏**：主页面三等分水平居中（左 `发现` — 中旋转圆形唱片带极细主题色进度环 — 右 `我的`，无多余角标），歌单详情等子页采用桌面同源悬浮迷你播放胶囊条。
-  - **六大核心界面全连通**：① 发现与私人 FM（磨砂层叠双唱片、极简 `SQ/Hi-Res` 每日推荐、无框三列常听专辑）；② 恒定 `onDark` 沉浸播放页（移除遮挡无损胶囊、默认开启「下滑切下一首 / 上滑上一首」跟手手势与左上角 `⌄` 独立收起、右下角「换景」一键切换 **换景 / 经典黑胶 / 流光逐字**）；③ 我的与听歌统计（单一三态身份卡、2×2 柔彩矩阵前置、`^ 我创建的歌单 N  +  ☰` 折叠头、底部单行「音源管理」）；④ 音乐库与全站联合搜索（胶囊搜索框切源范围、30dp 桌面分段、2×2 专辑画廊）；⑤ 歌单详情页（弥散头图、播放全部 / 调序 / 导入 / M3U8 导出、`tnum` 序号曲目行）；⑥ 外观、私人云与音源设置页（单列分组卡片、含「播放页下滑切下一首」开关）。
+  - **添加音乐**可从空曲库的「添加音乐」或有歌曲时从音乐库右上角的加号打开。底部面板提供扫描本机音乐、选文件夹、选歌曲、导入歌单和连接私人云。空曲库还可直接进入私人云配对页。
+  - **悬浮胶囊底栏**在「发现」与「我的」之间显示当前歌曲的圆形封面和播放进度，不显示曲名。有当前歌曲时点按展开播放页，长按暂停或继续。没有当前歌曲时点按打开添加面板。没有可用封面时显示音符。搜索和歌单详情页的悬浮迷你条可直接打开队列。
+  - **最近搜索**中的每个关键词都可点右侧的叉单独删除。右上角的垃圾桶可清空全部记录。
+  - **发现与音乐库**按本机日期与本地偏好生成每日推荐，可换一批。播放和「查看列表」使用同一组歌曲。音乐库内筛选与全局搜索分别保存关键词。点击全局搜索框右侧的漏斗可选「全部」「仅本地」「在线音源」，当前选项带勾，非默认范围的漏斗显示主题色。
+  - **播放页**保留上一首、播放或暂停、下一首三键。下滑收起，左右滑切歌。在歌词页可上下滚动歌词，通过顶部下滑收起。点击中央区域切换歌词，使用「换景」切换舞台。左右滑动切歌可在设置关闭。
+  - **我的与歌单**仅根据真实播放记录显示统计。可从歌曲操作菜单新建歌单并加入。调序前自动退出筛选，在下一次私人云同步时交换排序。
+  - **设置**集中管理外观、私人云、音源和音质。在线音质可选无损优先或高品质，实际供给取决于音源。断网退出私人云会移除本机凭据，服务器上的名额需另行撤销。
+
+### 搜索、歌单与播放
+
+- 音乐库再点底部「发现」或用系统返回可回到发现首页。切回音乐库保留分类、排序和筛选。最近听过的专辑按最近记录展示，「全部」沿用同一集合。
+- 搜索结果点单曲或选「立即播放」会插播，原队列继续保留。「下一首播放」会移动队列中已有的歌曲。点击专辑会打开曲库中同专辑的完整集合。只想搜索本机时，在漏斗里选「仅本地」。
+- 搜索或歌单中的迷你条可直接打开队列，关闭后回原页面。小屏输入时迷你条暂时收起。点封面临时查看歌词，按返回回到先前舞台。默认舞台在「外观与设置」里选择。
+- 导入文件时可以修改名称。「生成歌单」会新建歌单，预览显示原始行数、去重及待匹配数。待匹配歌曲计入歌单，整单播放时跳过。可先添加对应音频再重新导入。空歌单点「添加歌曲」从本地选择，已添加的目标会标明。
+- 歌单筛选只影响「播放结果」。调序前退出筛选，移动后自动保存，返回键先结束调序。「复制完整歌单为 M3U8 文本」复制完整列表中有地址的曲目到剪贴板，跳过无可用地址项，不创建文件。
+- 未配对时可从「我的」扫码，或进私人云页面手动配对。设置中只显示连接状态与管理入口。
+
+### 第三轮新增入口与使用边界
+
+- **发现 → 每日推荐**。推荐理由以歌名右侧短标签呈现。以「新入库」为主要理由时，加入时间起的 7×24 小时内可显示，满 7 天移除。扫描歌曲沿用系统记录的加入时间，手动导入按首次入库时间。再次扫描不会重置计时。收藏、常听等理由可能取代它。发现、每日推荐和相似音乐均保留两行歌曲信息，标签随主题变色。
+- **发现 → 智能歌单**。从最近添加、最近播放等 12 类集合进入，或新建自定义规则。搜索支持拼音、首字母、多关键词及已保存歌词，可点歌手、专辑、歌单和文件夹。「仅本地」不向在线音源提交查询。
+- **我的 → 听歌统计**。有效收听时长排除暂停、缓冲和拖动。切歌、播放结束或播放器释放时结算，强制终止可能丢失当前片段。可选周期、查看排行、导出或清理。关闭行为记录后，最近播放和主动启用的私人云历史同步仍受各自设置控制。
+- **私人云 → 首次合并预览**。默认同步收藏、歌单和排序。确认范围后才执行首次同步。历史、进度、队列和其他可选范围需主动开启。跨设备接续需要本机具备可播放来源，点击后才播放。备份恢复前保留本机恢复点，退出账号不会移除本地曲库或已有备份。
+- **播放页 → 更多 → 专业播放与书签**。查看已核验的编码与音质、调整响度和过渡、设置 A-B 循环和书签。歌曲菜单可绑定歌词、编辑标签或分享。标签优先保存在应用内，写回限经授权的兼容可写 MP3，内容 URI 不直接写回。
+- **外观与设置**可搜索悬浮歌词、下载、同步、音效等设置。悬浮歌词默认关闭。导入歌单、音源包和歌词的单次读取上限分别为 16、1、2 MiB。分享 CSV 时去除媒体地址和来源键。
 
 ## 2. 当前验证状态（实事求是）
 
 | 项目 | 状态 | 说明 |
 |---|---|---|
-| Go 共享核心（`mobile/core`、`mobile/client`） | **已实现 + 已自动化测试** | 7 项主机单测（逐字歌词、歌单导入、曲目标识、私人云配对/同步/账号设备、声明式音源验签/搜索与 LX 拦截）与 `go vet` 全部通过 |
+| Go 共享核心（`mobile/core`、`mobile/client`） | **已实现 + 已自动化测试** | 10 项主机单测（逐字歌词、歌单导入与 M3U8/CSV/JSON 导出、安全文件名与音频头魔数校验、曲目标识、私人云配对/同步/账号设备、声明式音源验签/搜索与 LX 拦截）与 `go vet` 全部通过 |
 | Android 原生共享库（`libcloudycore.so`） | **已编译通过** | NDK 27.2 交叉编译 `arm64-v8a` 与 `x86_64` 双架构通过（stripped） |
-| `:cloudycore` AAR & `:app` Debug APK | **已编译通过 + 已自动化测试** | Gradle 8.11.1 + JDK 17 + SDK 35 构建通过，`:cloudycore:testDebugUnitTest`（3 项）与 `:app:testDebugUnitTest`（5 项，含桌面同源主题/材质与舞台迁移测试）全部通过，零 Kotlin 编译警告 |
-| v2.1 六屏 UI/UX 重构与功能精修 | **已代码落地 + 已编译通过** | 完成 8 色+封面取色与三档材质引擎、全宽边到边玻璃底栏、发现/沉浸播放/我的/音乐库/歌单详情/设置六屏重构、歌单调序与 M3U8 导出及开箱空状态引导 |
-| 真机安装与 L2/L3 实机场景 | **待真机实测** | 当前宿主机 `adb devices` 无已连接 Android 真机；需在 `arm64-v8a` 真机实测断网冷启动、本地播放、锁屏与通知栏控制、耳机拔出暂停、扫码配对及与 Windows 双向同步/撤权 |
+| `:cloudycore` AAR 与 `:app` Debug APK | **已编译通过 + 已自动化测试** | 第三轮 `20261223-133314-938`。应用 141 项与共享库 7 项 JVM 测试通过，后者由 Gradle 复用。v2 调试签名，包内两种架构的原生库逐一比对一致 |
+| 第二轮完整功能开发与三轮 UI 精修 | **已代码落地 + 已编译通过 + 已自动化测试** | 完成四种独立播放模式、定时关闭、0.5×~2.0× 倍速与保音调、播放失败恢复、增强队列管理（调序/搜队列/清空撤销/存为歌单）、独立下载与缓存管理（许可校验/断点续传/魔数校验/缓存隔离）、本地文件夹层级浏览/扫描管理/8 维排序筛选/真实音频详情/曲库维护、批量操作、歌单高级管理与导入管理及真正文件导出、最近播放日期分组与撤销、歌词管理与原生音效均衡器、系统文件打开与 3 尺寸桌面小组件 |
+| Android 15 模拟器 | **部分实测** | CloudyReview35 使用合成曲库复验本地七种格式、断网、推荐与统计、旋转与大字体。临时 Cloudy Server 对接 Windows 共享客户端与 Android 测试包。CloudyPreview 已保留数据升级并从原图标启动。逐项见[第三轮清单](../testing/android-round3-checklist.md)，本机记录在 `build/tests/android-round3-20261223/report.md` |
+| 真机安装与 L2/L3 实机场景 | **待真机实测** | 当前宿主机无已连接 ARM64 Android 真机；物理耳机/蓝牙、真机息屏定时、蜂窝网络切换、真机均衡器与无缝切歌听感、厂商桌面小组件适配待真机实测 |
 
 ## 3. 一键复现构建（零 C 盘占用）
 
@@ -33,13 +57,13 @@
 .\scripts\mobile\build-android.ps1
 ```
 
-脚本会自动强制将 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK_ROOT`、`GRADLE_USER_HOME`、`ANDROID_USER_HOME`、`TEMP`/`TMP` 与 `GOCACHE` 指向 `D:\AndroidEnv\` 和 `build\temp\go-cache`，并依次完成：
+脚本会自动强制将 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK_ROOT`、`GRADLE_USER_HOME`、`ANDROID_USER_HOME`、`TEMP`/`TMP` 与 `GOCACHE`、`GOMODCACHE` 指向 `D:\AndroidEnv\`，并依次完成：
 
 1. `mobile/core` 与 `mobile/client` 的 `go test` 与 `go vet`
-2. 交叉编译 `build/mobile/android/jniLibs/arm64-v8a/libcloudycore.so`
+2. 交叉编译 `arm64-v8a` 和 `x86_64` 两份 `libcloudycore.so` 至 `build/mobile/android/jniLibs/`
 3. Gradle 执行 `:cloudycore:testDebugUnitTest`、`:app:testDebugUnitTest`、`:cloudycore:assembleRelease`、`:app:assembleDebug`
-4. 归档交付物并生成 `SHA256SUMS.txt` 至 `build/mobile/android/deliverables/`：
-   - `CloudyMusic-android-arm64-debug.apk`
+4. 归档交付物并生成 `SHA256SUMS.txt` 至 `build/mobile/android/deliverables/`。已有校验清单时自动使用时间戳子目录，具体路径见构建输出。
+   - `CloudyMusic-android-debug.apk`
    - `cloudycore-arm64-v8a.aar`
    - `SHA256SUMS.txt`
 
@@ -47,9 +71,11 @@
 
 ```powershell
 D:\AndroidEnv\sdk\platform-tools\adb.exe devices
-D:\AndroidEnv\sdk\platform-tools\adb.exe install -r .\build\mobile\android\deliverables\CloudyMusic-android-arm64-debug.apk
+$apk = Get-ChildItem .\build\mobile\android\deliverables -Recurse -Filter CloudyMusic-android-debug.apk |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+D:\AndroidEnv\sdk\platform-tools\adb.exe install -r $apk.FullName
 ```
 
-1. **离线冷启动与本地播放**：断网打开应用，在「曲库」授权扫描本地音频或通过 SAF 选择 FLAC/WAV/MP3，验证播放/暂停、拖动进度、通知栏与锁屏控制、拔出耳机自动暂停、切换黑胶/极简封面与逐字歌词、杀进程重进后队列与进度恢复。
+1. **离线冷启动与本地播放**：断网打开应用，在「音乐库」授权扫描本地音频或通过 SAF 选择 FLAC/WAV/MP3，验证播放/暂停、拖动进度、通知栏与锁屏控制、拔出耳机自动暂停、切换黑胶/极简封面与逐字歌词、杀进程重进后队列与进度恢复。
 2. **私人云配对与双向同步**：在「私人云」使用扫码、6 位短期码或账号密码登录测试服务端（局域网或 `adb reverse`），验证设备上限拦截/提额申请、新设备确认审批、「我的账号 / 我的设备」改名与移除、与 Windows 端双向增删收藏/歌单及撤权保护。
-3. **声明式音源与边界**：在「我的」导入合法签名 `.cloudysource` 包或订阅链接，核对 Ed25519 指纹后启用并搜索播放；确认不含任何 Windows 专属 LX 脚本执行能力。
+3. **声明式音源与边界**：在「设置 → 音源管理」导入合法签名 `.cloudysource` 包或订阅链接，核对 Ed25519 指纹后启用并搜索播放；确认不含任何 Windows 专属 LX 脚本执行能力。

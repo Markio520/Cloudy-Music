@@ -1,6 +1,82 @@
 # Cloudy 进度与验收台账
 
-快照日期 2026-12-22 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+快照日期 2026-12-23 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+
+## 2026-12-23 Android 第三轮本地交付与同包复验
+
+本轮 [专项矩阵](testing/android-round3-checklist.md) 覆盖上一轮 31 个检查项、38 个审计问题和本轮 46 项任务。已接通本地推荐、私人 FM、听歌账本、智能歌单、歌手和专辑、进阶搜索、可选同步、专业音频、分享与系统集成。用户确认把推荐理由改为歌名右侧短标签。「新入库」按加入时间起算，满 7×24 小时失效。原 14 天旧歌回听规则保持不变。
+
+- 本地交付位于 `build/mobile/android/deliverables/20261223-133314-938/`。调试 APK 采用 v2 签名，SHA-256 为 `fdcfb51bbe75920b3544a23a209f1f5f0b112d89c6be2f883839852dcd5cd755`。AAR 为 `109f69c8066296ee0751819297b3b3f6579c599d388d0d1cdd36ce7a73f159cb`。两者的 arm64-v8a 与 x86_64 原生库逐一比对相同。CloudyPreview 原地升级后摘要相同，保留两个桌面入口，点击原图标正常启动。
+- Go 1.27.3、Windows x64 与 D 盘 Android 工具链。移动模块测试 10 项、vet、共享核心相关 5 个 Go 包通过。Gradle 应用 141 项、共享库 7 项均无失败或跳过，共享库复用缓存。未改 Windows 应用代码。已复验独立 Windows Go 客户端与 Android 15 隔离进程双向同步、成员隔离、撤权和 17 秒至 42 秒的进度交换。开发阶段发现的跨成员待上传操作问题已修复并复验。
+- 同一 APK 在 Android 15 x86_64 CloudyReview35 验证七种合成音频、后台连播、飞行模式、15 次进度手势、8 次进出播放页、撤销通知权限、恢复前台、横竖屏及 140% 字体。首页、推荐详情、相似列表、大字体和恢复后共核对 24 处标签位置。7 天边界用合成时间验证。
+- 同一模拟器的 5 万条合成元数据检索，首次含建索引约 1.04 秒，三次中位数由 6919 ms 降至 225 ms。未测全部规模的 UI 端到端延迟。SwiftShader 软件渲染滚动样本 475 帧中 84 帧被标为卡顿。840×1550、140% 字体下「查看列表」发生换行，歌名与短标签仍同排。
+- 记录见 `build/tests/android-round3-20261223/report.md`，同包图与设备日志在 `final/`。ARM64 真机、物理耳机与车机、厂商权限及省电、真实移动网络切换、长期稳定性、双物理机 MyGo 界面续播未完成验收。没有操作生产私人云、私有音源仓库、Git 提交或发布。
+
+## 2026-12-23 Android 客户端第二轮完整功能开发与验收（本地构建、62 项 JVM 单测、9 项 Go 单测与模拟器实测通过，真机待验）
+
+依据本轮完整功能开发任务，建立专项清单 [android-round2-checklist.md](testing/android-round2-checklist.md) 并完整交付 7 个专项（P01～P05、Q01～Q04、D01～D05、L01～L05、B01～B05、E01～E03、S01～S04）。严守不修改 SQLite 业务表结构、不改同步协议与版本号、不修改 Windows 已有行为、不动 `D:\Cloudy-Sources`、不执行 Git 提交/推送/发布；全部新配置与元数据持久化在 `kv_state` 与应用私有目录。完整报告与实拍截图归档于 `build/tests/android-round2-20261223/report.md`。
+
+- **Go 共享核心扩展（`mobile/core` & `:cloudycore`）**：新增 `download.safe_filename`（复用 `internal/download.FileName`）、`download.validate_header`（校验音频魔数并拦截 HTML/JSON 错误响应）与 `playlist.export`（M3U8/CSV/JSON 导出）。Go 移动 9 项单测与 `go vet`、`gofmt` 全部通过；主仓 `internal/download` 回归全绿。
+- **Android 客户端 7 大专项落地**：
+  - **播放与队列（P01～P05、Q01～Q04）**：修复顺序播放误循环，落地 4 种独立播放模式；新增后台睡眠定时（预设/自定义/播完当前/播完 N 首/最后 10 秒渐弱）、0.5×~2.0× 倍速与保音调、分类错误提示与防全不可用死循环、重启保暂停恢复；新增统一歌曲底部面板与增强队列弹窗（总时长/搜队列/调序/批量移除/存为歌单/三类清空二次确认与撤销）。
+  - **下载与缓存（D01～D05）**：新增 `DownloadManager` 与独立 `DownloadsScreen`，严格校验音源与曲目 `downloadable` 许可、真断点续传与 200 降级、MediaStore/SAF 自选目录、Wi-Fi 限制与移动网络确认、存储空间预检、`.part` 隔离与音频魔数校验、区分删记录与删文件、缓存统计/上限/安全清理。
+  - **本地曲库与批量歌单（L01～L05、B01～B05）**：音乐库新增文件夹层级浏览、独立扫描管理页（授权目录/排除规则/最短时长/不删原文件）、8 维排序与格式/无损/Hi-Res 独立分类筛选、真实音频详情面板（绝不伪造参数）、失效与重复检测维护；全站接入可见范围批量操作、歌单置顶/简介/封面/复制/去重/邻近位置移除撤销、歌单导入记录管理与重导保护、SAF 真正文件导出（M3U8/CSV/JSON）与按日期分组的最近播放管理页。
+  - **歌词、音效与系统集成（E01～E03、S01～S04）**：新增本地歌词绑定/解绑、±0.5s 偏移与复位、字号与原文/翻译/音译/双语切换、复制歌词；新增原生 `Equalizer`/`BassBoost` + Media3 `ChannelBalanceAudioProcessor` 声道平衡（不支持时明确提示）、启停淡入淡出；支持系统文件打开与音频分享（`ACTION_VIEW`/`ACTION_SEND`）、3 种尺寸桌面小组件（小/中/大）、通知栏收藏快捷按钮与蓝牙/耳机断开自动暂停及默认关闭重连续播。
+- **构建、自动化测试与模拟器核验**：
+  - 执行 `scripts/mobile/build-android.ps1` 零错误零 Kotlin 编译警告通过；Gradle `:cloudycore` 6 项 + `:app` 56 项 = **62 项 JVM 单测 100% 通过**；APK/AAR 双架构 `arm64-v8a` + `x86_64` 与 `apksigner` v2 签名验证通过。
+  - 交付目录：`build/mobile/android/deliverables/20261223-091040-814/`（APK SHA-256 `dbd0f9a39777a7654a6a8d339e5ae71f2b46a15755d9475a54bf92005890e54b`，AAR SHA-256 `82df83735db121ee905e9321ceaa0f37416f9ae8a647efb76090c773d48633b2`）。
+  - 在 `emulator-5580`（`CloudyReview35`，Android 15 x86_64）保留数据覆盖安装，核对远端 APK 摘要一致、零崩溃、3 种桌面小组件已注册，完成三轮界面精修并实拍 8 张高清 PNG 截图。ARM64 真机、实体耳机/蓝牙、真机息屏定时、蜂窝网络切换与厂商桌面小组件待真机复核。
+
+## 2026-12-23 Cloudy 双端体验整改与隔离复验
+
+依据[双端整改任务书](testing/desktop-android-ux-remediation.md)处理 B01、W01～W18、A01～A22。全部编号已进入实现和双端构建，逐项证据深度有差别。完整改动文件、操作、失败重试及未覆盖场景见本机 `build/tests/ux-20261223-01/report.md`，自动核验为 `accept.log`，安装包与配套文件摘要为 `SHA256SUMS.txt`。本地证据不随 Git 分发。两轮原审查、历史包与工作区原有修改保留。
+
+- **Windows 实现与自动化**。选择、路径及点击定位复用完整曲目标识。批量提交按当前可见范围和排序，确认后不扩大删除。修正收藏差额、下载确认与可用性、最近播放和单曲撤销位置、首页与歌单入口、播放器与提示布局、搜索范围及断开授权提示。用合成同号曲目、101 首长列表、临时文件、SQLite 和回环服务复验。新增测试发现撤销最近播放会把期间的新歌排在旧记录后，已单独处理本机撤销，云端历史合并保持原逻辑。
+- **Windows 验收**。Go 1.27.3。限定范围 gofmt 无输出，受影响包 vet、MyGo vet、核心测试通过。`go run ./scripts/testshard` 八分片 995 通过、64 条件跳过、0 失败。详见 `win-final/shards-last.log`。跳过项包含截图、需指定环境的验收和安装组件测试，另设 NM_FRAMES 的定向测试 71 项通过，见 `win-final/app.log`。独立补测 401、403 和离线退出，见 `win-final/logout.log`。首份 22.05 kHz 文件因原有播放门槛被拒，实包换为 44.1 kHz 合成 WAV。
+- **Windows 实包**。从上次播放器在隔离目录生成曲库、UXcheck 歌单、深色与自选猫图标。新包读取同一配置，验证状态、播放、暂停、搜索和队列。深浅色分别核对 880、1040、1180 × 760，另由 MyGo 测试器验证缩放和键鼠。实包证据为 `upgrade/proof-*`、`light/light-*`。正式渐变和暖色测试图标分支、快捷方式自选图标用测试验证。保留 MyGo 安装名、EXE、数据路径、更新身份和文件关联，常规播放器界面使用 Cloudy。隔离进程显示 Cloudy Test。未在当前用户系统执行安装覆盖、改写真实快捷方式或验证物理显示器切换。
+- **Android 实现与自动化**。单曲插播和已有队列项移动、导入事务和真实计数、待匹配保护、调序、快捷入口、搜索与专辑分组、临时歌词、软键盘、统计卡与低高度舞台。使用 D 盘 AndroidEnv，完整执行 `scripts/mobile/build-android.ps1`。Go core、client 的 vet 与 8 项单测通过，Gradle 两模块 24 + 5 项 JVM 用例通过。详见 `android5.log`、`jvm5.log`。核对两个包的 arm64-v8a 和 x86_64 ELF、对应库摘要、APK v2 调试签名和模拟器实际安装摘要。
+- **Android 15 x86_64 模拟器**。独立只读 AVD，420 dpi，1080×2400、840×1550、1550×840 改窗和系统旋转分开记录。覆盖 100% 与 140% 字体、浅深色、输入法、手势和系统返回。用旧 APK 覆盖升级对照五组数据，随后在临时实例重建隔离曲库。4 行 CSV 加入 3 首，其中 1 首待匹配，取消和无有效标题不建单。回环在线首地址 403 后重解析恢复。实测修复同一索引移动后媒体会话与界面标题不一致、关横滑时误入歌词。用本地临时 Cloudy Server 配对时，早期中间包空来源键导致待匹配记录重复；修复回读身份后用同一份同步前合成快照复验，仍为 3 首，调序后服务端第二版顺序一致。测试账号已退出，临时服务授权数 1→0，模拟器与临时服务已结束。
+- **边界**。五次 Android 构建分批复验，最终 APK 再验证同步、调序、待匹配、队列和退出，未对最终包重放全部矩阵。未接 ARM64 真机、跨物理设备同步、实体相机扫码或真实在线来源。未穷举系统主题图标、无障碍读屏和安装器升级组合。未将旧缓冲观察归因于待匹配条目。未改业务表、协议或版本，未动私有音源及生产私人云，未提交、推送或发布。
+
+| 本次本地包 | SHA-256 |
+|---|---|
+| `build/desktop/windows/ux-20261223-03/windows-amd64/Cloudy Music.exe` | `2d15ac467cd0f9c6b01536318103c8a09e08997a058ec4078221be78680990b0` |
+| `build/desktop/windows/ux-20261223-03/windows-amd64/cloudy-music-setup-1.0.0-amd64.exe` | `f36024b49c97d21cd4bb709e9fec764d94cc6e70a093efb8dc678b0c6fc07f8d` |
+| `build/mobile/android/deliverables/20261223-024058-019/CloudyMusic-android-debug.apk` | `ce9682f3575e5a31d7a90a546fae3de72fd2c0fe4b11d825531696a92cec5391` |
+| `build/mobile/android/deliverables/20261223-024058-019/cloudycore-arm64-v8a.aar` | `eb556795cddd12e14be56e1da3865b019748813f3467e3c2afa28c81b6444c2f` |
+
+NSIS 为 x86 引导程序，解包所得播放器与独立 amd64 EXE 逐字节摘要一致。本轮是播放器本地包，未捆绑独立 Cloudy Server。
+
+## 2026-12-22 Android 空曲库排版、添加音乐面板与胶囊底栏
+
+- 按确认的布局重排发现和音乐库空状态。主按钮和音乐库加号共用底部面板，保留私人云直达入口。文案对应现有能力，未增加外链导入、WebDAV 或网盘。短屏且无歌可播时收起私人 FM 卡片。一级页底栏显示歌曲封面和进度环，点按展开，长按播停。
+- 本轮证据位于 `build/tests/android-layout-20261222/`。首次编译的图标引用错误已修复。移动 Go 核心与客户端测试、vet、双架构构建和 25 项 JVM 单测通过。APK 和 AAR 均含 arm64-v8a、x86_64，清单摘要及 APK v2 签名验证通过。归档见 `build/mobile/android/deliverables/20261222-174038-684/`，两台模拟器安装后读取的 APK SHA-256 均为 `530fff4e3c97da119c1a8fc4399cbf81ccde362f30051b9bb5aac69211936389`。
+- 在 Android 15 x86_64 独立模拟器上检查了浅色和深色、1080×2400 及 840×1550 窗口。初测短屏入口被遮挡、字体放大后卡片不等高，修正后复验 320dp 宽的空状态与 140% 字体的面板。文件夹、歌曲、歌单分别打开对应系统选择器，两个私人云入口进入配对页。未实测选取后的完整导入或云端登录。见 `empty.png`、`sheet.png`、`dark-sheet.png`、`small.png`、`small-font.png`、`cloud*.xml` 与选择器日志。
+- 授权扫描两首带内嵌封面的合成 FLAC，实测切歌换封面、长按暂停和继续、点按展开、列表滚动至末尾。删除搜索词 Amber 后冷启动，Blue 保留，Amber 未恢复。见 `cover-blue.png`、`cover-amber.png`、`capsule.png`、`paused.log`、`playing.log`、`player.xml`、`end.png` 与 `history-*.xml`。ARM64 真机仍待验证。
+- Windows 沿用上轮 `build/release/desktop-latest-20261222-04/`。上轮单条搜索删除测试及分片结果见 `build/tests/history-cover-20261222/windows-tests.log`。本轮复核交付清单 26 个文件均匹配，未重构建桌面端。
+
+## 2026-12-22 Windows 与 Android 两轮审查修复及分端回归
+
+先完成 Windows 修复和分片回归，再推进 Android。保留 Go/MyGo 与 Kotlin/Compose/Media3 技术栈、既有业务表结构、产品名、版本和历史交付物。未访问生产私人云，未修改私有音源实现，未提交或推送。测试证据根目录为 `build/tests/review-20261222/`。
+
+### Windows 桌面端
+
+- 非当前曲目可从已启用的自定义音源导出歌词。批量下载按实际入队数提示，整批持久化后调度，写入失败撤回新增任务。队列渲染及移除共用五字段曲目标识，清空需确认且可撤销。修复随机播放、退出电台、预载与交叉淡化的状态同步，以及空下载对象和自选歌词删除失败的处理。
+- 「我的账号」提供密码、授权设备、即时保存的自动同步和登出。「私人云与同步」管理连接、同步范围、共享音源、备份和服务端部署。清理贴底栏、搜索、歌曲菜单、下载页、本地批量栏、迷你窗口与材质设置中的重复入口。统一页头、播歌按钮、静音操作和浅色警告色，恢复快捷键上下文，提升歌词工具可见性并支持原文、意译、音译轮换。
+- Windows amd64 环境下，`gofmt -l main.go cmd internal scripts` 无输出，`go vet`、`go tool mygo vet .`、`internal/player` 和 `internal/privatecloud` 单测通过。MyGo 应用 8 分片初次出现两项迷你窗口失败，调整布局与测试取点后，最终常规回归 **984 通过、63 条件跳过、0 失败**。证据见 `windows.log`、`windows-shards.log`。
+- 追加验证使用隔离 SQLite、回环服务、合成曲目及既有交付包只读副本。修复右键静音关闭音量面板、模拟窗口未消费共享音源加载回调、导出测试未先初始化空库的问题。启用截图、缩放与实包导出后 22 项均通过，见 `windows-extra-final.log`、`windows-frames/`。未修改服务端程序或历史校验清单。
+- 按当前 `go test -list` 清单与 8 分片记录核对，常规跳过的 63 项中有 **61 项补测通过**（含上述 22 项）。截图批次在 `TestPageGalleryDeleteFrames` 达到默认 10 分钟超时，保留已完成用例的结果，开启所需动效与截图选项后将剩余批次时限调至 60 分钟，17 项全部通过。另用本地桥接程序和回环模拟端点通过歌单授权导入测试。合计 **1,047 项中 1,045 项通过、2 项跳过、0 项失败**。仅 `TestNotchGreetsOnce` 和 `TestNotchGreetingKeptUnderPointer` 限 macOS，Windows 无法验证。详见 `windows-coverage-final.log`、`other-frames.log`、`other-frames-retry.log`、`bridge-fixture.log`。格式、两项 vet、播放器与私人云包复测记录见 `windows-recheck.log`。
+
+### Android 客户端
+
+- 移除旧品牌文案。Media3 按曲目身份延迟解析在线音频，预取与切歌共用请求，地址失效后重新解析一次。改用原队列定位与原位插队，串联首次连接、存活会话恢复、可取消的歌词加载与缓存。仅在实际播放后记录最近播放。
+- 本地扫描按 MediaStore 差集清理，补充封面、码率及文件选择器标识处理，保留已有歌词、音频地址与封面。歌单顺序通过 `cloud.exchange_order` 交换，保护分页游标。失效授权回退离线，区分本机断开与服务器名额释放，修正共享客户端误把 HTTP 403 当作 401 的问题。调整凭据、文件与数据库的 I/O 调度，相机退出先解绑再关闭执行器，网络明文默认禁用，仅允许回环例外。
+- 使用多层返回栈。播放页支持三键、横滑切歌和下滑收起，迷你条直达队列。每日推荐按日期确定，音乐库按来源分类，与全局搜索独立筛选。按最新反馈将搜索范围收进搜索框右侧漏斗菜单，移除下方常驻分段栏。统一设置、我的、歌单和私人云的入口与提示。音质接入无损优先和高品质，未获底层独立支持的标准省流选项隐藏，旧值按高品质读取。
+- `D:\AndroidEnv\` 下使用 JDK 17、SDK 35、NDK 27.2、Gradle 8.11.1。移动核心及客户端 **8 项 Go 测试与 vet 通过**，含回环配对、排序、退出后 401 与拒绝登出 403、音质请求。Gradle **25 项 JVM 单测通过**（应用 20、桥接 5），双架构原生库、Release AAR 和 Debug APK 构建成功。首次整合的未解析引用已修复，最终编译、签名及摘要验证见 `android-final.log`、`junit.log`、`apk.log`。
+- **模拟器验证**使用独立 Android 15 x86_64 AVD、3 份合成 WAV 和回环 HTTP 测试音源。验证断网冷启动、音频和相机权限拒绝提示、应用设置入口、播放通知权限请求、扫描 3 首后删除 1 首再扫描余 2 首、播放暂停、媒体键、左右切歌与下滑收起、队列抽屉、新建歌单并加入、搜索范围与多层返回。回环首条地址返回 403 后，观察到第二次解析和正常播放，以及后续自动切换和在线插队。最终归档 APK 复验安装、冷启动、筛选菜单、本地播放与队列。证据见 `final-menu.png`、`final-local.png`、`final-queue.xml`、`final-media.log`、`stream-events.log`、`media-insert.log` 及各操作 XML。
+- **待实机验证**包括 ARM64 真机、耳机与音频焦点、锁屏和通知栏手势、实际相机扫码及持续开关、密钥失效恢复、真实授权音源及 Windows 与 Android 跨设备同步和撤权。模拟器与回环验证不代表这些场景已通过。
+- 本轮交付在 `build/mobile/android/deliverables/20261222-134345-391/`。双架构 `CloudyMusic-android-debug.apk` 为 95,195,900 字节，SHA-256 为 `c2e0048045e9740f58b9ace6aa0a6309dfa502ff69a42866f7f5d89caaf23423`。同目录含 AAR 与 `SHA256SUMS.txt`，保留历史交付及其原始清单。
+- 收尾复核重新执行了 8 项 Go 测试、移动端 vet 和 25 项 JVM 单测，均通过，无跳过。离线 Gradle 检查确认 Debug 构建为最新。逐包核对 APK 和 AAR 均含 `arm64-v8a`、`x86_64` 两份原生库，两个文件的 SHA-256 均与原清单一致，APK v2 签名验证通过。见 `android-recheck.log`、`android-jvm-rerun.log`、`junit-recheck.log` 和 `delivery-recheck.log`。
 
 ## 2026-12-22 第四阶段：Android 客户端 v2.1 六屏高保真 UI/UX 重构与功能精修（本地构建与单测通过，待真机实测）
 
