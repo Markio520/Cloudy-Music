@@ -100,6 +100,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
+import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -504,7 +506,7 @@ private fun PlayerTopBar(
             enabled = chromeAlpha > 0.5f,
             modifier = Modifier.size(44.dp).alpha(chromeAlpha),
         ) {
-            Icon(Icons.Rounded.KeyboardArrowDown, "收起播放页", tint = Color.White, modifier = Modifier.size(26.dp))
+            Icon(CloudyIcons.ChevronDown, "收起播放页", tint = Color.White, modifier = Modifier.size(22.dp))
         }
         Column(
             modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
@@ -530,7 +532,7 @@ private fun PlayerTopBar(
             enabled = chromeAlpha > 0.5f,
             modifier = Modifier.size(44.dp).alpha(chromeAlpha),
         ) {
-            Icon(Icons.Rounded.MoreHoriz, "更多播放选项", tint = Color.White, modifier = Modifier.size(24.dp))
+            Icon(CloudyIcons.More, "更多播放选项", tint = Color.White, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -598,7 +600,8 @@ private fun PlayerBottomControls(
     onNext: () -> Unit,
 ) {
     val soft = Color.White.copy(alpha = 0.88f)
-    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
+    // Design 08: the block sits 44dp above the screen bottom (gesture area included).
+    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 36.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (isPrivateFm) {
                 Box(
@@ -614,7 +617,7 @@ private fun PlayerBottomControls(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.ThumbDownOffAlt, "不喜欢（长按少推这位歌手）", tint = soft, modifier = Modifier.size(20.dp))
+                    Icon(CloudyIcons.Dislike, "不喜欢（长按少推这位歌手）", tint = soft, modifier = Modifier.size(20.dp))
                 }
             } else {
                 Box(
@@ -633,10 +636,10 @@ private fun PlayerBottomControls(
                     Icon(playModeIcon, "播放模式：$playModeLabel", tint = soft, modifier = Modifier.size(20.dp))
                 }
             }
-            BarIcon(Icons.AutoMirrored.Rounded.PlaylistAdd, "加到歌单", soft, enabled, onAddToPlaylist)
+            BarIcon(CloudyIcons.PlaylistAdd, "加到歌单", soft, enabled, onAddToPlaylist)
             Spacer(Modifier.weight(1f))
             BarIcon(
-                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                icon = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 description = if (isFavorite) "取消红心" else "红心收藏",
                 tint = if (isFavorite) Color(0xFFFF6B72) else soft,
                 enabled = enabled,
@@ -645,48 +648,50 @@ private fun PlayerBottomControls(
             )
             if (isPrivateFm) {
                 BarIcon(
-                    icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                    icon = if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
                     description = if (isDownloaded) "已下载" else "下载",
                     tint = soft,
                     enabled = enabled,
                     onClick = onDownload,
                 )
             } else {
-                BarIcon(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", soft, enabled, onOpenQueue)
+                BarIcon(CloudyIcons.Playlist, "播放队列", soft, enabled, onOpenQueue)
             }
         }
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val timeStyle = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.8f))
-            Text(positionText, style = timeStyle, modifier = Modifier.width(34.dp), maxLines = 1)
+            val timeStyle = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.5.sp, fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified, color = Color.White.copy(alpha = 0.8f),
+            )
+            Text(positionText, style = timeStyle, modifier = Modifier.width(30.dp), maxLines = 1, softWrap = false)
             CloudyScrubBar(
                 value = fraction,
                 onValueChange = { if (enabled) onScrub(it) },
                 onValueChangeFinished = { if (enabled) onScrubFinished() },
                 inactiveColor = Color.White.copy(alpha = 0.3f),
                 activeColor = Color.White,
-                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
-            Text(durationText, style = timeStyle.copy(textAlign = TextAlign.End), modifier = Modifier.width(34.dp), maxLines = 1)
-            Spacer(Modifier.width(8.dp))
+            Text(durationText, style = timeStyle.copy(textAlign = TextAlign.End), modifier = Modifier.width(30.dp), maxLines = 1, softWrap = false)
+            Spacer(Modifier.width(10.dp))
             Box(
                 modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onTogglePlay),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    imageVector = if (isPlaying) CloudyIcons.Pause else CloudyIcons.Play,
                     contentDescription = if (isPlaying) "暂停" else "播放",
                     tint = Color.White,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(28.dp),
                 )
             }
             Box(
-                modifier = Modifier.size(width = 34.dp, height = 40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onNext),
+                modifier = Modifier.padding(start = 4.dp).size(width = 32.dp, height = 40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onNext),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(26.dp))
+                Icon(CloudyIcons.Next, "下一首", tint = Color.White, modifier = Modifier.size(20.dp))
             }
         }
     }

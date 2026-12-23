@@ -271,14 +271,13 @@ fun <T> DesktopSegmentedControl(
                     .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
                     .width(with(density) { indicatorW.value.toDp() })
                     .height(24.dp)
-                    .then(if (!c.isDark) Modifier.shadow(1.5.dp, CircleShape) else Modifier)
+                    .then(if (!c.isDark) Modifier.cssShadow(CircleShape, CloudyShadows.SegCap) else Modifier)
                     .clip(CircleShape)
                     .background(c.segActive),
             )
         }
         Row(
             modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEach { (value, label) ->
@@ -302,7 +301,7 @@ fun <T> DesktopSegmentedControl(
                         if (active) c.inkPrimary else c.inkSecondary, Motion.tween(Motion.MEDIUM), label = "segInk",
                     )
                     if (icon != null) {
-                        Icon(icon, contentDescription = label.ifBlank { null }, tint = ink, modifier = Modifier.size(17.dp))
+                        Icon(icon, contentDescription = label.ifBlank { null }, tint = ink, modifier = Modifier.size(14.dp))
                     } else Text(
                         text = label,
                         fontSize = CloudyType.Control,
@@ -583,7 +582,7 @@ fun TrackRow(
         }
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
-                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) c.heart else c.inkMuted,
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),
@@ -595,7 +594,7 @@ fun TrackRow(
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MoreVert,
+                    imageVector = CloudyIcons.MoreV,
                     contentDescription = "更多操作",
                     tint = c.inkMuted,
                     modifier = Modifier.size(20.dp),
@@ -719,7 +718,7 @@ fun IndexedTrackRow(
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreVert,
+                        imageVector = CloudyIcons.MoreV,
                         contentDescription = "更多",
                         tint = c.inkMuted,
                         modifier = Modifier.size(20.dp),
@@ -777,16 +776,8 @@ fun CapsuleBottomBar(
             .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             .fillMaxWidth()
             .height(64.dp)
-            .shadow(18.dp, CircleShape, ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.6f else 0.25f), spotColor = Color.Black.copy(alpha = if (c.isDark) 0.7f else 0.35f))
-            .background(c.navBarSurface.copy(alpha = maxOf(0.94f, c.navBarSurface.alpha)), CircleShape)
-            // Dark (design 02 / 10): a slightly lighter capsule with a soft top sheen so it lifts off the page.
-            .then(
-                if (c.isDark) Modifier.background(
-                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.05f))),
-                    CircleShape,
-                ) else Modifier,
-            )
-            .border(if (c.isDark) 0.75.dp else 0.5.dp, if (c.isDark) Color.White.copy(alpha = 0.12f) else c.glassBorder, CircleShape)
+            // `.nav.glass`: blurred backdrop + tint, 0.5dp inner edge, 0 18 44 -12 shadow.
+            .glass(CircleShape, glassPane())
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -910,83 +901,79 @@ fun FloatingMiniPlayer(
 ) {
     val c = CloudyTheme.colors
     val angle = rememberDiscRotation(isPlaying)
-    val bar = animatedProgress(progress)
+    val ring = animatedProgress(progress)
 
-    Surface(
+    // `.mini.glass` (design 10): 60dp capsule, 12dp from the sides; cover inside a 50dp progress ring.
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+            .height(60.dp)
+            .glass(CircleShape, glassPane())
             .clip(CircleShape)
-            .border(1.dp, c.glassBorder, CircleShape)
-            .clickable(onClick = onOpenPlayer),
-        color = c.pillSurface,
-        shadowElevation = 10.dp,
+            .clickable(onClick = onOpenPlayer)
+            .padding(start = 4.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) }
-                        .graphicsLayer { rotationZ = angle.value }
-                        .clip(CircleShape)
-                        .background(Color(0xFF1A1B22)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CoverArt(coverUri = track.coverUri, size = 38.dp, cornerRadius = 19.dp)
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = CloudyType.Action),
-                        color = c.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "暂停" else "播放",
-                        tint = c.inkPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                IconButton(onClick = onOpenQueue, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "队列",
-                        tint = c.inkSecondary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .drawBehind {
+                    val stroke = 2.2.dp.toPx()
+                    val inset = stroke / 2f
+                    val arc = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
+                    drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
+                    if (ring > 0f) {
+                        drawArc(c.accent, -90f, 360f * ring, false, Offset(inset, inset), arc, style = Stroke(stroke, cap = StrokeCap.Round))
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(c.hairline),
+                    .size(44.dp)
+                    .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) }
+                    .graphicsLayer { rotationZ = angle.value }
+                    .clip(CircleShape)
+                    .background(Color(0xFF1A1B22)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(bar)
-                        .height(2.dp)
-                        .background(c.accent),
-                )
+                CoverArt(coverUri = track.coverUri, size = 44.dp, cornerRadius = 22.dp)
             }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                fontSize = CloudyType.Action,
+                fontWeight = FontWeight.SemiBold,
+                color = c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = track.artist,
+                fontSize = CloudyType.Secondary,
+                color = c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(onClick = onTogglePlay, modifier = Modifier.size(44.dp)) {
+            Icon(
+                imageVector = if (isPlaying) CloudyIcons.Pause else CloudyIcons.Play,
+                contentDescription = if (isPlaying) "暂停" else "播放",
+                tint = c.inkPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        IconButton(onClick = onOpenQueue, modifier = Modifier.size(44.dp)) {
+            Icon(
+                imageVector = CloudyIcons.Playlist,
+                contentDescription = "队列",
+                tint = c.inkPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -1053,7 +1040,7 @@ fun AlbumGalleryCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
+                        imageVector = CloudyIcons.Play,
                         contentDescription = "播放专辑",
                         tint = Color.White,
                         modifier = Modifier.size(16.dp),

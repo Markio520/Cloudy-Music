@@ -1,5 +1,13 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.draw.drawBehind
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.CloudyGlassSheet
+import com.markio520.cloudymusic.ui.components.GlassStyles
+import com.markio520.cloudymusic.ui.components.lightPanelColors
+import com.markio520.cloudymusic.ui.theme.LocalCloudyColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -125,9 +133,9 @@ enum class PlayerMoreSubPanel {
 
 fun playModeIcon(mode: PlayMode): ImageVector = when (mode) {
     PlayMode.SEQUENTIAL -> Icons.AutoMirrored.Rounded.TrendingFlat
-    PlayMode.REPEAT_ALL -> Icons.Rounded.Repeat
+    PlayMode.REPEAT_ALL -> com.markio520.cloudymusic.ui.components.CloudyIcons.Repeat
     PlayMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
-    PlayMode.SHUFFLE -> Icons.Rounded.Shuffle
+    PlayMode.SHUFFLE -> com.markio520.cloudymusic.ui.components.CloudyIcons.Shuffle
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -178,28 +186,29 @@ fun PlayerMoreBottomSheet(
     onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
 ) {
-    val c = CloudyTheme.colors
+    // 08c: a light, near-opaque floating glass panel over the dark player, whatever the app theme.
+    val c = lightPanelColors()
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surface,
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+    CloudyGlassSheet(
+        onDismiss = onDismiss,
+        scrim = Color.Black.copy(alpha = 0.45f),
+        panel = GlassStyles.playerPanel(0.94f),
     ) {
+      CompositionLocalProvider(LocalCloudyColors provides c, LocalContentColor provides c.inkPrimary) {
+        val menu = panel == PlayerMoreSubPanel.MENU
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(if (panel == PlayerMoreSubPanel.MENU) 14.dp else 12.dp),
+                .padding(horizontal = if (menu) 0.dp else 20.dp, vertical = if (menu) 0.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (menu) 0.dp else 12.dp),
         ) {
             when (panel) {
                 PlayerMoreSubPanel.MENU -> {
                     // 08c: track card · 5 quick actions · volume · 播放器样式 / 换场景 / 音质 / 倍速 / 歌词.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
@@ -237,44 +246,48 @@ fun PlayerMoreBottomSheet(
                             )
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         QuickTile(
-                            icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            icon = if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
                             label = if (isDownloaded) "已下载" else "下载",
                             onClick = {
                                 onDownloadTrack()
                                 onDismiss()
                             },
                         )
-                        QuickTile(Icons.AutoMirrored.Rounded.PlaylistAdd, "加到歌单") {
+                        QuickTile(CloudyIcons.PlaylistAdd, "加到歌单") {
                             onDismiss()
                             onAddToPlaylist()
                         }
-                        QuickTile(Icons.Rounded.GraphicEq, "音效") { panel = PlayerMoreSubPanel.EQUALIZER }
-                        QuickTile(Icons.Rounded.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭") {
+                        QuickTile(CloudyIcons.Wave, "音效") { panel = PlayerMoreSubPanel.EQUALIZER }
+                        QuickTile(CloudyIcons.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭") {
                             panel = PlayerMoreSubPanel.SLEEP_TIMER
                         }
-                        QuickTile(Icons.Rounded.IosShare, "分享…") {
+                        QuickTile(CloudyIcons.Share, "分享…") {
                             onDismiss()
                             onShareTrack()
                         }
                     }
                     SystemVolumeRow()
-                    Column {
+                    Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp)) {
                         MenuValueRow("播放器样式", stageStyle.label) { panel = PlayerMoreSubPanel.STAGE_STYLE }
                         if (onOpenScenePicker != null) {
-                            MenuValueRow("换场景…", sceneName) {
+                            MenuValueRow("换场景…", sceneName, divider = true) {
                                 onDismiss()
                                 onOpenScenePicker()
                             }
                         }
-                        MenuValueRow("音质", audioQuality.label) { panel = PlayerMoreSubPanel.QUALITY }
-                        MenuValueRow("倍速", "${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×") {
+                        MenuValueRow("音质", audioQuality.label, divider = true) { panel = PlayerMoreSubPanel.QUALITY }
+                        MenuValueRow("倍速", "${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×", divider = true) {
                             panel = PlayerMoreSubPanel.SPEED
                         }
                         MenuValueRow(
-                            "歌词",
-                            if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
+                            divider = true,
+                            title = "歌词",
+                            value = if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
                             else "逐字动效 · ${lyricsPrefs.karaokeStyle.label}",
                         ) { panel = PlayerMoreSubPanel.LYRICS }
                     }
@@ -337,7 +350,7 @@ fun PlayerMoreBottomSheet(
                                 Text(mode.description, fontSize = 12.sp, color = c.inkMuted)
                             }
                             if (selected) {
-                                Icon(Icons.Rounded.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp))
+                                Icon(CloudyIcons.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -413,8 +426,9 @@ fun PlayerMoreBottomSheet(
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (menu) 18.dp else 10.dp))
         }
+      }
     }
 }
 
@@ -432,34 +446,39 @@ private fun QuickTile(icon: ImageVector, label: String, onClick: () -> Unit) {
             modifier = Modifier
                 .size(52.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(c.hoverVeil.copy(alpha = (c.hoverVeil.alpha * 1.6f).coerceAtMost(1f))),
+                .background(if (c.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.height(6.dp))
         Text(label, fontSize = 11.5.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** 48-high menu row: title 15 · value 14 muted · chevron. */
+/** `.srow` (48 high, 16 side padding): title 15 · value 14 muted · 16dp chevron; 0.5dp hairline above when [divider]. */
 @Composable
-private fun MenuValueRow(title: String, value: String, onClick: () -> Unit) {
+private fun MenuValueRow(title: String, value: String, divider: Boolean = false, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(CloudyCorners.Small))
+            .then(
+                if (divider) Modifier.drawBehind {
+                    drawRect(c.hairline, topLeft = androidx.compose.ui.geometry.Offset(16.dp.toPx(), 0f), size = androidx.compose.ui.geometry.Size(size.width - 16.dp.toPx(), 0.5.dp.toPx()))
+                } else Modifier,
+            )
             .clickable(onClick = onClick)
-            .padding(start = 4.dp, end = 0.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, fontSize = 15.sp, color = c.inkPrimary, modifier = Modifier.weight(1f), maxLines = 1)
         if (value.isNotBlank()) {
             Text(value, fontSize = 14.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(2.dp))
+        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -480,7 +499,7 @@ private fun ChoiceRow(title: String, subtitle: String, selected: Boolean, onClic
             if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.5.sp, color = c.inkMuted)
         }
         if (selected) {
-            Icon(Icons.Rounded.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp))
+            Icon(CloudyIcons.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -519,12 +538,12 @@ private fun SystemVolumeRow() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 2.dp)
+            .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 6.dp)
             .semantics { contentDescription = "媒体音量 $level / $max" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(10.dp))
+        Icon(CloudyIcons.Wave, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
         com.markio520.cloudymusic.ui.components.CloudyScrubBar(
             value = if (dragging) dragFraction else level.toFloat() / max,
             onValueChange = { frac ->
@@ -534,7 +553,7 @@ private fun SystemVolumeRow() {
             },
             onValueChangeFinished = { dragging = false },
             activeColor = c.inkPrimary,
-            inactiveColor = c.inkPrimary.copy(alpha = 0.12f),
+            inactiveColor = c.inkPrimary.copy(alpha = 0.08f),
             modifier = Modifier.weight(1f),
         )
     }
@@ -1205,7 +1224,7 @@ fun EnhancedQueueSheet(
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+                    Icon(CloudyIcons.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) Text("在队列中搜索曲目或歌手", fontSize = 12.5.sp, color = c.inkMuted)
@@ -1220,7 +1239,7 @@ fun EnhancedQueueSheet(
                     }
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "清除", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+                            Icon(CloudyIcons.Close, contentDescription = "清除", tint = c.inkMuted, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
@@ -1330,7 +1349,7 @@ fun EnhancedQueueSheet(
                                 }
                             } else if (!batchMode) {
                                 IconButton(onClick = { onRemoveIndex(realIdx) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "从队列移除", tint = c.inkMuted, modifier = Modifier.size(17.dp))
+                                    Icon(CloudyIcons.Close, contentDescription = "从队列移除", tint = c.inkMuted, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }

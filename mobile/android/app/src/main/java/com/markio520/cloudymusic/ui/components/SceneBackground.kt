@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -102,6 +103,13 @@ fun SceneBackground(
                 } else null
                 SceneLayers(source.key, sharp, blurred)
             }
+        }
+        // API 28–30: hand the pre-blurred home scene to the glass above (no live backdrop blur there).
+        val sink = LocalSceneFallbackSink.current
+        val fallback = if (mode == SceneMode.HOME) layers?.blurred else null
+        DisposableEffect(sink, fallback) {
+            sink?.fallbackScene = fallback
+            onDispose { if (sink != null && sink.fallbackScene === fallback) sink.fallbackScene = null }
         }
         val motion = rememberKenBurns(dynamic && !LocalReduceMotion.current)
         val dim = dark && mode == SceneMode.HOME

@@ -107,6 +107,11 @@ import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CapsuleBottomBar
 import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
+import com.markio520.cloudymusic.ui.components.LocalBackdrop
+import com.markio520.cloudymusic.ui.components.LocalSheetBackdrop
+import com.markio520.cloudymusic.ui.components.LocalSceneFallbackSink
+import com.markio520.cloudymusic.ui.components.backdropSource
+import com.markio520.cloudymusic.ui.components.rememberBackdrop
 import com.markio520.cloudymusic.ui.MainTab
 import com.markio520.cloudymusic.ui.MainViewModel
 import com.markio520.cloudymusic.ui.player.NowPlayingScreen
@@ -624,11 +629,16 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             )
         }
 
+        // Glass chrome (capsule nav, mini player, sheets) blurs whatever page is behind it.
+        val backdrop = rememberBackdrop()
+        val screenBackdrop = rememberBackdrop()
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.background),
+                .background(c.background)
+                .backdropSource(screenBackdrop),
         ) {
+          CompositionLocalProvider(LocalBackdrop provides null, LocalSheetBackdrop provides screenBackdrop, LocalSceneFallbackSink provides backdrop) {
             // Pages: each slot keeps the ui snapshot it was last shown with, so a page leaving the screen
             // still renders its own content while it slides out. Sub-pages slide in from the right and
             // out to the right on back; tab switches cross-fade.
@@ -645,7 +655,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     )
                 },
                 label = "pages",
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().backdropSource(backdrop),
             ) { ui ->
             val isPrimaryPage = ui.activeOverlay == AppOverlay.NONE
             Box(Modifier.fillMaxSize().background(c.background)) {
@@ -1027,6 +1037,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             }
             }
             }
+          }
+          CompositionLocalProvider(LocalBackdrop provides backdrop, LocalSheetBackdrop provides screenBackdrop) {
 
             LaunchedEffect(currentTrack != null, isPrimaryPage) {
                 val hints = context.getSharedPreferences("hints", android.content.Context.MODE_PRIVATE)
@@ -1262,6 +1274,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onDeleteUserImage = viewModel::deleteSceneImage,
                     onDismiss = viewModel::closeScenePicker,
                     coverPalette = ambient,
+                    overPlayer = ui.isPlayerExpanded,
                 )
             }
 
@@ -1495,6 +1508,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 }
             }
         }
-    }
+      }
+        }
     }
 }

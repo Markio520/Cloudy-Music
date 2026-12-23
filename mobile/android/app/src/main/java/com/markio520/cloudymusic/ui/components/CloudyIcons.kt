@@ -84,6 +84,28 @@ object CloudyIcons {
         fillIcon("Pause", "M7 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1zM14 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1z")
     }
 
+    val Shuffle: ImageVector by lazy { strokeIcon("Shuffle", "M16 4h4v4M4 19 20 4M20 16v4h-4M15 15l5 5M4 5l5 5") }
+    val Repeat: ImageVector by lazy { strokeIcon("Repeat", "M17 3l3 3-3 3M4 11v-1a4 4 0 0 1 4-4h12M7 21l-3-3 3-3M20 13v1a4 4 0 0 1-4 4H4") }
+    val Next: ImageVector by lazy {
+        fillIcon("Next", "M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83zM17.5 5h1.8a.7.7 0 0 1 .7.7v12.6a.7.7 0 0 1-.7.7h-1.8a.7.7 0 0 1-.7-.7V5.7a.7.7 0 0 1 .7-.7z")
+    }
+    val Wave: ImageVector by lazy { strokeIcon("Wave", "M3 12h1.5M7 8.5v7M11 5v14M15 8v8M19 10.5v3M21 12h0") }
+    val Timer: ImageVector by lazy { strokeIcon("Timer", "M12 7.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM12 11v3l2 1.5M9.5 3h5") }
+    val Dislike: ImageVector by lazy {
+        strokeIcon("Dislike", "M10 15.5v3.5a2.5 2.5 0 0 0 2.5 2.5l3.5-8V3.5H7.2a2 2 0 0 0-2 1.7l-1.3 8.2A2 2 0 0 0 5.9 15.5zM16 3.5h3.5v10H16")
+    }
+
+    val Funnel: ImageVector by lazy { strokeIcon("Funnel", "M3.5 5h17l-6.5 8v5.5l-4 2V13z") }
+    val Sort: ImageVector by lazy { strokeIcon("Sort", "M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5") }
+    val Select: ImageVector by lazy { strokeIcon("Select", "M4.5 4.5h15v15h-15zM8.5 12l2.5 2.5 4.5-5") }
+    val Close: ImageVector by lazy { strokeIcon("Close", "M6.5 6.5l11 11M17.5 6.5l-11 11") }
+    val Check: ImageVector by lazy { strokeIcon("Check", "m5 12.5 4.5 4.5L19 7.5") }
+    val MoreV: ImageVector by lazy {
+        fillIcon("MoreV", "M12 4a1.6 1.6 0 1 0 0 3.2A1.6 1.6 0 0 0 12 4zM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM12 16.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z")
+    }
+    val Edit: ImageVector by lazy { strokeIcon("Edit", "M4 20h4L19.5 8.5l-4-4L4 16zM13.5 6.5l4 4") }
+    val Grid: ImageVector by lazy { strokeIcon("Grid", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z") }
+
     private fun strokeIcon(name: String, path: String): ImageVector =
         ImageVector.Builder(name = "Cloudy.$name", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
             .addPath(

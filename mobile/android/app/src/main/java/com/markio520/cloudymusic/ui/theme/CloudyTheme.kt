@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -13,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.AccentPreset
@@ -118,7 +120,8 @@ fun buildCloudyColors(
     val fmCardBg: Color
     when (material) {
         SurfaceMaterial.LIQUID -> {
-            cardBg = if (isDark) Color(0x94222228) else Color(0xB3FFFFFF)
+            // Mock `--card`: rgba(255,255,255,.72) light / rgba(255,255,255,.05) dark.
+            cardBg = if (isDark) Color(0x0DFFFFFF) else Color(0xB8FFFFFF)
             pillBg = if (isDark) Color(0xC71C1C22) else Color(0xCCFFFFFF)
             iconBtnBg = if (isDark) Color(0x14FFFFFF) else Color(0xC2FFFFFF)
             fmCardBg = if (isDark) Color(0xA824242C) else Color(0xB8FFFFFF)
@@ -155,13 +158,15 @@ fun buildCloudyColors(
         iconBtnSurface = iconBtnBg,
         glassSurface = pillBg,
         glassBorder = if (isDark) Color(0x21FFFFFF) else Color(0xE0FFFFFF),
-        hairline = if (isDark) Color(0x13FFFFFF) else Color(0x0E000000),
+        // Mock `--line` / `--card-edge`: 7% (dark cards 9%).
+        hairline = if (isDark) Color(0x12FFFFFF) else Color(0x12000000),
         hoverVeil = if (isDark) Color(0x0EFFFFFF) else Color(0x09000000),
-        segTrack = if (isDark) Color(0x14FFFFFF) else Color(0x0D000000),
+        segTrack = if (isDark) Color(0x12FFFFFF) else Color(0x0E000000),
         segActive = if (isDark) Color(0x2BFFFFFF) else Color(0xFFFFFFFF),
         inkPrimary = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F),
-        inkSecondary = if (isDark) Color(0x94EBEBF5) else Color(0x993C3C43),
-        inkMuted = if (isDark) Color(0x5CEBEBF5) else Color(0x613C3C43),
+        // Mock `--muted` / `--faint`.
+        inkSecondary = if (isDark) Color(0x99EBEBF5) else Color(0xA33C3C43),
+        inkMuted = if (isDark) Color(0x61EBEBF5) else Color(0x663C3C43),
         accent = accent,
         accentBright = accentBright,
         accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.10f),
@@ -318,11 +323,13 @@ fun CloudyMusicTheme(
     }
 
     CompositionLocalProvider(LocalCloudyColors provides colors) {
-        MaterialTheme(
-            colorScheme = m3Scheme,
-            typography = CloudyTypography,
-            content = content,
-        )
+        MaterialTheme(colorScheme = m3Scheme, typography = CloudyTypography) {
+            // Mocks use CSS `line-height: normal` unless a size says otherwise; M3's default body style
+            // would give every bare `Text(fontSize = …)` a 21sp line and push small captions apart.
+            CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified)) {
+                content()
+            }
+        }
     }
 }
 

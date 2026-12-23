@@ -78,6 +78,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.runtime.SideEffect
+import com.markio520.cloudymusic.ui.theme.CloudyColors
+import com.markio520.cloudymusic.ui.theme.buildCloudyColors
 
 /**
  * Refined desktop-aligned popover menu (`20dp` corner, subtle border, icon-aligned compact rows).
@@ -162,28 +167,32 @@ fun CloudyMenuDivider() {
     )
 }
 
-/** Glass colour of bottom sheets and dialogs (mock `.glass` / `.glass.dlg`, opaque enough without blur). */
-internal val sheetGlass: Color
-    @Composable get() = if (CloudyTheme.colors.isDark) Color(0xF52C2629) else Color(0xF5FAF7F8)
-
 /**
- * Final-design bottom sheet frame (mock 27/29): floats 8dp from the screen edges, 26dp corners on all
- * sides, glass surface and a 36×4 handle.
+ * Final-design bottom sheet frame (mock 27/29, 08c/08d): floats 8dp from the screen edges, 26dp
+ * corners on all sides, `.glass` surface (blurred screen behind, tint, 0.5dp edge, soft shadow)
+ * over a [scrim], and a 36×4 handle. [panel] overrides the glass recipe (player panels are light and
+ * near-opaque whatever the theme, see [lightPanelColors]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CloudyGlassSheet(
     onDismiss: () -> Unit,
+    scrim: Color = Color.Black.copy(alpha = 0.32f),
+    panel: GlassStyle? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
+    val shape = RoundedCornerShape(CloudyCorners.Dialog)
+    val style = (panel ?: GlassStyles.pane(c)).copy(scrim = scrim)
+    val source = LocalSheetBackdrop.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(CloudyCorners.Dialog),
+        shape = shape,
         containerColor = Color.Transparent,
         contentColor = c.inkPrimary,
         tonalElevation = 0.dp,
+        scrimColor = scrim,
         dragHandle = null,
     ) {
         Column(
@@ -191,9 +200,8 @@ fun CloudyGlassSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-                .clip(RoundedCornerShape(CloudyCorners.Dialog))
-                .background(sheetGlass)
-                .border(0.5.dp, c.glassBorder.copy(alpha = if (c.isDark) 0.5f else 0.9f), RoundedCornerShape(CloudyCorners.Dialog)),
+                .glass(shape, style, source)
+                .clip(shape),
         ) {
             Box(
                 modifier = Modifier
@@ -206,6 +214,22 @@ fun CloudyGlassSheet(
             )
             content()
         }
+    }
+}
+
+/** Light ink/surfaces for panels the design always draws light (08c / 08d over the dark player). */
+@Composable
+fun lightPanelColors(c: CloudyColors = CloudyTheme.colors): CloudyColors = if (!c.isDark) c else {
+    remember(c) {
+        buildCloudyColors(isDark = false, material = c.material).copy(
+            accent = c.accent,
+            accentBright = c.accentBright,
+            accentSoft = c.accent.copy(alpha = 0.10f),
+            accentGlow = c.accent.copy(alpha = 0.24f),
+            sqBorder = c.accent.copy(alpha = 0.36f),
+            accentOnSolid = c.accentOnSolid,
+            heart = c.accent,
+        )
     }
 }
 
@@ -366,15 +390,18 @@ fun CloudyDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        // `.glass.dlg` over a 32% scrim: blurred screen, 90% tint, 0.5dp edge, 0 18 44 -12 shadow.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setDimAmount(0.32f) }
+        val source = LocalSheetBackdrop.current
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 36.dp)
                 .dialogEnter()
-                .clip(shape)
-                .border(0.5.dp, c.glassBorder.copy(alpha = if (c.isDark) 0.5f else 0.9f), shape),
-            color = if (c.isDark) Color(0xFA2C2629) else Color(0xFAFAF7F8),
-            shadowElevation = 20.dp,
+                .glass(shape, GlassStyles.dialog(c).copy(scrim = Color.Black.copy(alpha = 0.32f)), source)
+                .clip(shape),
+            color = Color.Transparent,
         ) {
             Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 20.dp)) {
                 Text(
@@ -503,6 +530,8 @@ fun CloudyPrimaryButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     isDanger: Boolean = false,
+    /** Mock `.cap`: 36dp / 14sp; compact variant in cards is 32dp / 13sp. */
+    compact: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     val bg = when {
@@ -518,7 +547,7 @@ fun CloudyPrimaryButton(
     Row(
         modifier = modifier
             .pressScale(enabled)
-            .height(36.dp)
+            .height(if (compact) 32.dp else 36.dp)
             .clip(CircleShape)
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
@@ -532,7 +561,7 @@ fun CloudyPrimaryButton(
         }
         Text(
             text = label,
-            fontSize = CloudyType.Value,
+            fontSize = if (compact) CloudyType.Control else CloudyType.Value,
             fontWeight = FontWeight.SemiBold,
             color = fg,
             maxLines = 1,
@@ -619,7 +648,7 @@ fun CloudySwitch(
             modifier = Modifier
                 .offset(x = knobOffset)
                 .size(22.dp)
-                .shadow(2.dp, CircleShape)
+                .cssShadow(CircleShape, CloudyShadows.Knob)
                 .clip(CircleShape)
                 .background(Color.White),
         )

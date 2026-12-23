@@ -62,6 +62,11 @@ import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CoverArt
+import com.markio520.cloudymusic.ui.components.CloudyGlassSheet
+import com.markio520.cloudymusic.ui.components.GlassStyles
+import com.markio520.cloudymusic.ui.components.lightPanelColors
+import com.markio520.cloudymusic.ui.theme.LocalCloudyColors
+import androidx.compose.runtime.CompositionLocalProvider
 import com.markio520.cloudymusic.ui.theme.AmbientPalette
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
@@ -99,28 +104,28 @@ fun ScenePickerSheet(
     onDeleteUserImage: (String) -> Unit,
     onDismiss: () -> Unit,
     coverPalette: AmbientPalette? = null,
+    overPlayer: Boolean = true,
 ) {
-    val c = CloudyTheme.colors
+    // 08d: over the player it is a light, near-opaque floating glass panel whatever the theme;
+    // from 首页 / 设置 it follows the theme like the other sheets (27 / 29).
+    val c = if (overPlayer) lightPanelColors() else CloudyTheme.colors
     var chip by rememberSaveable { mutableStateOf(CHIP_ALL) }
     var deleteTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    // Opaque: the scene behind must not show through the grid.
-    val sheetColor = if (c.isDark) Color(0xFF2C2629) else Color(0xFFFAF7F8)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = sheetColor,
-        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
+    CloudyGlassSheet(
+        onDismiss = onDismiss,
+        scrim = Color.Black.copy(alpha = if (overPlayer) 0.35f else 0.32f),
+        panel = if (overPlayer) GlassStyles.playerPanel(0.95f) else GlassStyles.dialog(c),
     ) {
+      CompositionLocalProvider(LocalCloudyColors provides c) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 18.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp),
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("换场景", fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
@@ -219,6 +224,7 @@ fun ScenePickerSheet(
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
             )
         }
+      }
     }
 
     deleteTarget?.let { id ->
@@ -274,7 +280,7 @@ private fun SceneTile(
                         .background(c.accent),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Check, contentDescription = "已选", tint = c.accentOnSolid, modifier = Modifier.size(13.dp))
+                    Icon(CloudyIcons.Check, contentDescription = "已选", tint = c.accentOnSolid, modifier = Modifier.size(13.dp))
                 }
             }
         }
