@@ -54,4 +54,40 @@ try {
 
 未来与 Windows 共用 GitHub Release，另发 Android 清单、已签名完整 APK 和差分附件。差分条目需包含旧版 versionCode、旧 APK 摘要、ABI、补丁算法、下载地址、大小和补丁摘要。先针对单 APK 安装验证。仅对匹配的原始安装文件应用差分，在临时目录重建完整的已签名 APK。校验结果后再交给系统安装器。分包安装、原文件不可读、基线不匹配或重建校验失败时改用完整 APK。设备存储不足时先提示清理空间。
 
-另设独立的 HTTPS 清单与密钥。拟使用 schemaVersion、applicationId、versionCode、versionName、minSdk、abi、url、size、sha256、signingCertSha256 字段，对原始清单字节附加独立 Ed25519 签名。先验清单与版本递增，再检查设备兼容性、APK 大小、摘要、包名和签名证书，交由系统安装器确认，取消时保留现有版本。仅为设计，尚无 APK 更新实现。
+另设独立的 HTTPS 清单与密钥。拟使用 schemaVersion、applicationId、versionCode、versionName、minSdk、abi、url、size、sha256、signingCertSha256 字段，对原始清单字节附加独立 Ed25519 签名。先验清单与版本递增，再检查设备兼容性、APK 大小、摘要、包名和签名证书，交由系统安装器确认，取消时保留现有版本。目前客户端只实现了清单检查（格式见下节），尚无 APK 下载与安装实现。
+
+### Android 清单格式（客户端已按此解析）
+
+清单文件名 `update-android.json`，签名文件 `update-android.json.sig`，作为同一个 GitHub Release 的附件发布；客户端读取 `https://github.com/Markio520/Cloudy-Music/releases/latest/download/` 下的这两个文件。`.sig` 内容是对清单原始字节做 Ed25519 签名得到的 64 字节，按标准 Base64 写成一行。
+
+```json
+{
+  "schemaVersion": 1,
+  "applicationId": "com.markio520.cloudymusic",
+  "versionCode": 2,
+  "versionName": "1.0.1",
+  "minSdk": 28,
+  "abi": "universal",
+  "url": "https://github.com/Markio520/Cloudy-Music/releases/download/v1.0.1/cloudy-music-1.0.1.apk",
+  "size": 40474214,
+  "sha256": "<64 位十六进制>",
+  "signingCertSha256": "<64 位十六进制>",
+  "notes": ["播放页新增换场景动效", "设置页精简"],
+  "deltas": [
+    {
+      "fromVersionCode": 1,
+      "fromApkSha256": "<旧 APK 的 64 位十六进制>",
+      "algorithm": "bsdiff",
+      "url": "https://github.com/Markio520/Cloudy-Music/releases/download/v1.0.1/cloudy-music-1-to-2.bsdiff",
+      "size": 2516582,
+      "sha256": "<补丁的 64 位十六进制>"
+    }
+  ]
+}
+```
+
+- 地址必须是 HTTPS；摘要为 SHA-256 十六进制（大小写均可，证书摘要可带冒号）；`abi` 为 `universal` 或具体 ABI；`notes` 可为字符串数组或多行字符串。
+- 只按 `versionCode` 判断新旧；`applicationId` 不符时视为检查失败；`minSdk`、`abi` 不满足时视为已是最新。
+- 差分只在 `fromVersionCode` 与 `fromApkSha256` 都和本机基础 APK 一致、算法受支持且小于完整包时使用；分包安装或读不到 APK 时只用完整包。
+- 公钥通过构建属性 `-Pcloudy.updatePublicKey=<32 字节公钥的 Base64>` 写入 `BuildConfig.UPDATE_PUBLIC_KEY`。未配置公钥时清单视为未验证：仍显示「发现新版本」和说明，但「立即更新」只打开 GitHub Release 页面，不会在应用内安装。配置公钥后签名缺失或无效即判为检查失败。
+- 目前只实现「检查更新」：用户点按时请求一次，同意协议前不联网，没有后台轮询。下载、差分合成、校验和系统安装器交接只留了接口（`UpdateInstaller`），等正式签名密钥确定后再接。
