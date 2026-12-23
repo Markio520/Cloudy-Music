@@ -122,10 +122,15 @@ object SceneGradients {
     fun homeTint(dark: Boolean): List<SceneStop> {
         val tint = if (dark) TINT_DARK else TINT_LIGHT
         val top = if (dark) 0.26f else 0.22f
-        val wash = if (dark) floatArrayOf(0.30f, 0.44f, 0.54f) else floatArrayOf(0.40f, 0.56f, 0.66f)
+        val wash = if (dark) floatArrayOf(0.30f, 0.44f, 0.54f) else floatArrayOf(0.62f, 0.78f, 0.86f)
+        // Light mode follows mock 01: the wash is already in from 47% and near-opaque below, so a blue photo
+        // doesn't leave the frosted area tinted.
+        val start = if (dark) 0.36f else 0.34f
+        val mid = if (dark) 0.56f else 0.47f
+        val low = if (dark) 0.76f else 0.70f
         return eased(0f, 0.16f, top, 0f) +
-            eased(0.36f, 0.56f, 0f, wash[0], tint) +
-            eased(0.56f, 0.76f, wash[0], wash[1], tint).drop(1) +
+            eased(start, mid, 0f, wash[0], tint) +
+            eased(mid, low, wash[0], wash[1], tint).drop(1) +
             SceneStop(1f, c(wash[2], tint))
     }
 
@@ -159,6 +164,8 @@ object BlurMath {
     /** Lighter first blur step that feathers the sharp → frosted transition. */
     const val HOME_BLUR_NEAR_DP = 9f
     const val SATURATION = 1.3f
+    /** Light mode mutes the frosted copy instead: boosted blue skies turned the white wash bluish. */
+    const val SATURATION_LIGHT = 0.6f
     /** Dark mode: every layer's RGB is scaled by this, so the photo dims evenly and keeps its hue. */
     const val DARK_DIM = 0.62f
     const val FALLBACK_DOWNSCALE = 8

@@ -63,7 +63,7 @@ enum class SceneMode { HOME, PLAYER }
  * Full-screen scene image shared by 首页 and the 沉浸场景 player.
  *
  * - HOME (design HB1/HB2): the top ~40% stays sharp; below it two blurred copies (9dp, then 26dp
- *   with saturation 1.3) fade in through long smoothstep masks, so there is no seam where the blur
+ *   with saturation 1.3, muted in light mode) fade in through long smoothstep masks, so there is no seam where the blur
  *   starts. A faint shade sits behind the 每日推荐 line and a frosted light/dark wash covers the
  *   lower part. Dark mode dims every layer evenly ([BlurMath.DARK_DIM]) so the photo keeps its hue.
  * - PLAYER: image + black gradient; a followed cover is fully blurred (covers are small and would
@@ -114,10 +114,11 @@ fun SceneBackground(
         val motion = rememberKenBurns(dynamic && !LocalReduceMotion.current)
         val dim = dark && mode == SceneMode.HOME
         val sharpFilter = remember(dim) { if (dim) ColorFilter.colorMatrix(dimMatrix()) else null }
-        val blurFilter = remember(dim) {
+        val lightHome = !dark && mode == SceneMode.HOME
+        val blurFilter = remember(dim, lightHome) {
             ColorFilter.colorMatrix(
                 ColorMatrix().apply {
-                    setToSaturation(BlurMath.SATURATION)
+                    setToSaturation(if (lightHome) BlurMath.SATURATION_LIGHT else BlurMath.SATURATION)
                     if (dim) timesAssign(dimMatrix())
                 },
             )

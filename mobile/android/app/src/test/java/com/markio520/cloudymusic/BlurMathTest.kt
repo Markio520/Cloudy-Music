@@ -99,16 +99,18 @@ class BlurMathTest {
         val light = SceneGradients.homeTint(dark = false)
         val dark = SceneGradients.homeTint(dark = true)
         assertEquals(0.22f, SceneGradients.alphaAt(light, 0f), 0.005f)
-        // The sharp part (16%–36%) is left untouched.
-        for (t in listOf(0.2f, 0.3f, 0.36f)) {
+        // The sharp part (16%–34%) is left untouched.
+        for (t in listOf(0.2f, 0.3f, 0.34f)) {
             assertEquals(0f, SceneGradients.alphaAt(light, t), 1e-4f)
             assertEquals(0f, SceneGradients.alphaAt(dark, t), 1e-4f)
         }
-        assertEquals(0.40f, SceneGradients.alphaAt(light, 0.56f), 0.005f)
-        assertEquals(0.66f, SceneGradients.alphaAt(light, 1f), 0.005f)
+        assertEquals(0.62f, SceneGradients.alphaAt(light, 0.47f), 0.005f)
+        assertEquals(0.78f, SceneGradients.alphaAt(light, 0.70f), 0.005f)
+        assertEquals(0.86f, SceneGradients.alphaAt(light, 1f), 0.005f)
         assertEquals(0.54f, SceneGradients.alphaAt(dark, 1f), 0.005f)
         // The wash stays translucent so the photo remains recognisable through the frosted part.
-        assertTrue(light.all { it.alpha <= 0.7f } && dark.all { it.alpha <= 0.6f })
+        assertTrue(light.all { it.alpha <= 0.87f } && dark.all { it.alpha <= 0.6f })
+        assertTrue(BlurMath.SATURATION_LIGHT < 1f)
         assertEquals(0xF8F5F6L, light.last().argb and 0xFFFFFF)
         assertEquals(0x161416L, dark.last().argb and 0xFFFFFF)
         assertTrue(BlurMath.DARK_DIM in 0.5f..0.75f)
