@@ -54,6 +54,9 @@ fun DailyRoute(
     val day = LocalDate.now()
     DailyRecommendScreen(
         dateLabel = "${day.monthValue} 月 ${day.dayOfMonth} 日",
+        dateMonth = day.monthValue,
+        dateDay = day.dayOfMonth,
+        onShufflePlay = { vm.playTracksFrom(tracks.shuffled(), 0, ListeningPlaySources.DAILY) },
         recommendations = recommendations,
         currentTrackKey = playingKey,
         isPlaying = isPlaying,

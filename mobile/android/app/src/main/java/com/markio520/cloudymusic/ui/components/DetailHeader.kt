@@ -1,0 +1,394 @@
+package com.markio520.cloudymusic.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.CloudyType
+
+/*
+ * Shared header pieces for the detail pages (designs 11 每日推荐, 15 歌单, 16 专辑, 17 歌手) and the
+ * 「▶ 播放全部 · N 首」 bar also used by 音乐库 → 歌曲 (design 03).
+ */
+
+/** Height of the fixed detail top bar (mock `.topbar`). */
+val DetailTopBarHeight = 52.dp
+
+/**
+ * Blurred, saturated copy of [coverUri] behind the top of a detail page, fading into the page colour
+ * (mock: `filter: blur(40px) saturate(1.5)`, opacity .55–.75, gradient to `--bg` from 30%).
+ * [height] is measured below the status bar. The cover is decoded at 32 px and scaled up with bilinear
+ * filtering, so it is soft even where `Modifier.blur` is a no-op (API 28–30).
+ */
+@Composable
+fun BlurredCoverBackdrop(
+    coverUri: String,
+    height: Dp,
+    modifier: Modifier = Modifier,
+    alpha: Float = 0.6f,
+) {
+    val c = CloudyTheme.colors
+    val context = LocalContext.current
+    val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height + statusTop)
+            .clipToBounds(),
+    ) {
+        if (coverUri.isNotBlank()) {
+            val request = remember(coverUri) {
+                ImageRequest.Builder(context).data(coverUri).size(32).allowHardware(false).build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
+                colorFilter = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.5f) }) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        this.alpha = alpha
+                        scaleX = 1.25f
+                        scaleY = 1.25f
+                    }
+                    .blur(40.dp, BlurredEdgeTreatment.Unbounded),
+            )
+        } else {
+            TopMistWash()
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(0.3f to Color.Transparent, 1f to c.background)),
+        )
+    }
+}
+
+/** True once the list has scrolled past its first [headerItems] items (title moves into the top bar). */
+@Composable
+fun rememberCollapsedTitle(state: LazyListState, headerItems: Int = 1, thresholdPx: Int = 0): Boolean {
+    val collapsed by remember(state, headerItems) {
+        derivedStateOf {
+            state.firstVisibleItemIndex >= headerItems ||
+                (state.firstVisibleItemIndex == headerItems - 1 && state.firstVisibleItemScrollOffset > thresholdPx)
+        }
+    }
+    return collapsed
+}
+
+/**
+ * Fixed detail top bar: back on the left, [actions] on the right. When [collapsed] the bar gets the page
+ * colour and shows [title] (design 15: 「滚过头部后标题收进顶栏」). Draws under the status bar.
+ */
+@Composable
+fun DetailTopBar(
+    title: String,
+    collapsed: Boolean,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = CloudyTheme.colors.inkPrimary,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val c = CloudyTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (collapsed) Modifier.background(c.background) else Modifier)
+            .statusBarsPadding()
+            .height(DetailTopBarHeight)
+            .padding(horizontal = 8.dp),
+    ) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBackIos,
+                    contentDescription = "返回",
+                    tint = if (collapsed) c.inkPrimary else tint,
+                    modifier = Modifier.size(20.dp).padding(start = 4.dp),
+                )
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (collapsed) {
+                    Text(
+                        text = title,
+                        fontSize = CloudyType.Section,
+                        fontWeight = FontWeight.Bold,
+                        color = c.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp), content = actions)
+        }
+    }
+}
+
+/** 44dp borderless icon button used in top bars and the play-all bar (mock `.ibtn`). */
+@Composable
+fun BarIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = CloudyTheme.colors.inkPrimary,
+    enabled: Boolean = true,
+    iconSize: Dp = 22.dp,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(44.dp)) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(iconSize))
+    }
+}
+
+/**
+ * Detail header (designs 15/16): 132dp cover with soft shadow, then title 20 (2 lines), an accent line
+ * (creator / album artist), a muted meta line and an optional folded description.
+ */
+@Composable
+fun DetailHeader(
+    title: String,
+    cover: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    accentLine: String? = null,
+    onAccentLineClick: (() -> Unit)? = null,
+    meta: String? = null,
+    description: String? = null,
+    extra: @Composable ColumnScope.() -> Unit = {},
+) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Box(
+            Modifier
+                .size(132.dp)
+                .shadow(18.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
+                .clip(RoundedCornerShape(14.dp)),
+        ) { cover() }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f).padding(bottom = 2.dp)) {
+            Text(
+                text = title,
+                fontSize = CloudyType.DetailTitle,
+                lineHeight = 27.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                color = c.inkPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!accentLine.isNullOrBlank()) {
+                Text(
+                    text = accentLine,
+                    fontSize = CloudyType.Action,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .then(if (onAccentLineClick != null) Modifier.clickable(onClick = onAccentLineClick) else Modifier),
+                )
+            }
+            if (!meta.isNullOrBlank()) {
+                Text(
+                    text = meta,
+                    fontSize = CloudyType.Secondary,
+                    lineHeight = 18.sp,
+                    color = c.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (!description.isNullOrBlank()) {
+                Text(
+                    text = description,
+                    fontSize = CloudyType.Secondary,
+                    lineHeight = 18.sp,
+                    color = c.inkMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            extra()
+        }
+    }
+}
+
+/** 2×2 cover mosaic for playlists (design 07/15); falls back to one cover when fewer than 4 exist. */
+@Composable
+fun CoverMosaic(covers: List<String>, size: Dp, cornerRadius: Dp, seed: String, modifier: Modifier = Modifier) {
+    val distinct = covers.filter { it.isNotBlank() }.distinct()
+    if (distinct.size < 4) {
+        CoverArt(coverUri = distinct.firstOrNull().orEmpty(), size = size, cornerRadius = cornerRadius, seed = seed, modifier = modifier)
+        return
+    }
+    Column(modifier.size(size).clip(RoundedCornerShape(cornerRadius))) {
+        for (r in 0 until 2) {
+            Row {
+                for (col in 0 until 2) {
+                    CoverArt(coverUri = distinct[r * 2 + col], size = size / 2, cornerRadius = 0.dp)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One action bar for lists (mock: 32dp accent circle + 「播放全部」 14/600 + count 12.5 faint, small
+ * icons on the right). [height] 56 on 音乐库, 44 on detail pages.
+ */
+@Composable
+fun PlayAllBar(
+    count: Int?,
+    onPlayAll: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "播放全部",
+    height: Dp = 44.dp,
+    enabled: Boolean = true,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .padding(start = 20.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(CircleShape)
+                .clickable(enabled = enabled, onClick = onPlayAll),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (enabled) c.accent else c.hoverVeil),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = if (enabled) c.accentOnSolid else c.inkMuted, modifier = Modifier.size(20.dp))
+            }
+            Text(
+                text = label,
+                fontSize = CloudyType.Action,
+                fontWeight = FontWeight.SemiBold,
+                color = c.inkPrimary,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 10.dp),
+            )
+            if (count != null) {
+                Text(
+                    text = "${formatCount(count)} 首",
+                    fontSize = CloudyType.Secondary,
+                    color = c.inkMuted,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 6.dp, end = 6.dp),
+                )
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+}
+
+/** 1284 → "1,284" (design 03). */
+fun formatCount(n: Int): String = "%,d".format(n)
+
+/** Muted 「↕ 添加时间」 sort label used next to play-all / count rows (mock `.row.t13.mut`). */
+@Composable
+fun SortLabel(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            Icons.Rounded.SwapVert,
+            contentDescription = null,
+            tint = c.inkSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(text, fontSize = CloudyType.Control, color = c.inkSecondary, maxLines = 1)
+    }
+}
+
+/** Total list length for header meta lines: 「2 小时 18 分」 / 「42 分钟」 (designs 15 / 16). */
+fun formatTotalLength(totalMs: Long): String {
+    val totalMin = (totalMs.coerceAtLeast(0L) + 30_000L) / 60_000L
+    val hours = totalMin / 60L
+    val minutes = totalMin % 60L
+    return when {
+        hours > 0L && minutes > 0L -> "$hours 小时 $minutes 分"
+        hours > 0L -> "$hours 小时"
+        else -> "${minutes.coerceAtLeast(1L)} 分钟"
+    }
+}

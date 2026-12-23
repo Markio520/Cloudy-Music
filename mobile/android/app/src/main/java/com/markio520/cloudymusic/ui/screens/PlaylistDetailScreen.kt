@@ -1,10 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.imePadding
@@ -23,7 +20,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.Icons
@@ -53,10 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
 import com.markio520.cloudymusic.ui.components.CloudyMenuDivider
@@ -69,6 +63,22 @@ import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.VirtualCollection
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Shuffle
+import com.markio520.cloudymusic.ui.components.BarIconButton
+import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
+import com.markio520.cloudymusic.ui.components.CoverMosaic
+import com.markio520.cloudymusic.ui.components.DetailHeader
+import com.markio520.cloudymusic.ui.components.DetailTopBar
+import com.markio520.cloudymusic.ui.components.DetailTopBarHeight
+import com.markio520.cloudymusic.ui.components.PlayAllBar
+import com.markio520.cloudymusic.ui.components.TrackRow
+import com.markio520.cloudymusic.ui.components.TrackRowPadding
+import com.markio520.cloudymusic.ui.components.formatTotalLength
+import com.markio520.cloudymusic.ui.components.rememberCollapsedTitle
+import com.markio520.cloudymusic.ui.theme.CloudyType
 
 internal fun playlistTransferTargets(sourceId: String, playlists: List<PlaylistItem>): List<PlaylistItem> {
     if (sourceId.isBlank() || playlists.none { it.id == sourceId }) return emptyList()
@@ -185,212 +195,53 @@ fun PlaylistDetailScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val collapsed = rememberCollapsedTitle(listState, headerItems = if (showSearch) 2 else 1, thresholdPx = 120)
+    val headerCovers = remember(tracks) { tracks.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4) }
+    val totalLength = remember(tracks) { tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
+    val metaLine = if (playlist != null) {
+        buildString {
+            append("${tracks.size} 首")
+            if (totalLength > 0L) append(" · ${formatTotalLength(totalLength)}")
+            append(if (cloudConnected) " · 私人云同步" else " · 仅本机")
+            if (playlistMeta?.pinned == true) append(" · 已置顶")
+        }
+    } else subtitle
+    val canReorder = tracks.size >= 2 && isEditable && onMoveTrack != null
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
     ) {
-        TopMistWash()
+        BlurredCoverBackdrop(coverUri = coverUri.ifBlank { headerCovers.firstOrNull().orEmpty() }, height = 344.dp, alpha = 0.55f)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding().imePadding(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding),
+                .statusBarsPadding()
+                .imePadding(),
+            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = bottomContentPadding),
         ) {
-            // Top Bar: Back + Search + More
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = { if (reorderMode) reorderMode = false else onBack() },
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularIconButton(
-                            icon = Icons.Rounded.Search,
-                            contentDescription = "搜索歌单内歌曲",
-                            onClick = {
-                                reorderMode = false
-                                showSearch = !showSearch
-                                if (!showSearch) filterQuery = ""
-                            },
-                        )
-                        Box {
-                            CircularIconButton(
-                                icon = Icons.Rounded.MoreHoriz,
-                                contentDescription = "更多",
-                                onClick = { showMoreMenu = true },
-                            )
-                            CloudyDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                if (isEditable && onRenamePlaylist != null) {
-                                    CloudyMenuItem(
-                                        label = "重命名歌单",
-                                        icon = Icons.Rounded.Edit,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            renameText = title
-                                            showRenameDialog = true
-                                        },
-                                    )
-                                }
-                                if (playlist != null && onTogglePinPlaylist != null) {
-                                    CloudyMenuItem(
-                                        label = if (playlistMeta?.pinned == true) "取消置顶" else "置顶歌单",
-                                        icon = Icons.Rounded.Edit,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onTogglePinPlaylist(playlist.id, playlistMeta?.pinned != true)
-                                        },
-                                    )
-                                }
-                                if (playlist != null && onEditDescription != null) {
-                                    CloudyMenuItem(
-                                        label = "编辑歌单简介",
-                                        icon = Icons.Rounded.Edit,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            descText = playlistMeta?.description.orEmpty()
-                                            showDescDialog = true
-                                        },
-                                    )
-                                }
-                                if (playlist != null && onPickCustomCover != null) {
-                                    CloudyMenuItem(
-                                        label = "自定义歌单封面",
-                                        icon = Icons.Rounded.Edit,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onPickCustomCover(playlist.id)
-                                        },
-                                    )
-                                }
-                                if (playlist != null && onDuplicatePlaylist != null) {
-                                    CloudyMenuItem(
-                                        label = "复制歌单",
-                                        icon = Icons.Rounded.ContentCopy,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onDuplicatePlaylist(playlist.id, "${playlist.name} 副本")
-                                        },
-                                    )
-                                }
-                                if (playlist != null && onMergePlaylist != null && tracks.isNotEmpty()) {
-                                    CloudyMenuItem(
-                                        label = "合并到其他歌单",
-                                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            transfer = PlaylistTransfer(moving = false, songs = tracks)
-                                        },
-                                    )
-                                }
-                                if (playlist != null && onDeduplicatePlaylist != null && tracks.size >= 2) {
-                                    CloudyMenuItem(
-                                        label = "清理重复歌曲",
-                                        icon = Icons.Rounded.DeleteOutline,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onDeduplicatePlaylist(playlist.id)
-                                        },
-                                    )
-                                }
-                                if (isEditable && hasImportRecord && onOpenImportManage != null) {
-                                    CloudyMenuItem(
-                                        label = "管理导入记录",
-                                        icon = Icons.Rounded.Edit,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onOpenImportManage()
-                                        },
-                                    )
-                                }
-                                if (onAppendAllToQueue != null && visibleTracks.isNotEmpty()) {
-                                    CloudyMenuItem(
-                                        label = "将歌单加入播放队尾",
-                                        icon = Icons.Rounded.PlayArrow,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onAppendAllToQueue(visibleTracks)
-                                        },
-                                    )
-                                }
-                                if (onRequestExportSheet != null && tracks.isNotEmpty()) {
-                                    CloudyMenuItem(
-                                        label = "导出歌单 (M3U8/CSV/JSON)",
-                                        icon = Icons.Rounded.ContentCopy,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onRequestExportSheet(
-                                                title,
-                                                tracks,
-                                                visibleTracks,
-                                                batchState.orderedSelected(visibleTracks),
-                                            )
-                                        },
-                                    )
-                                }
-                                CloudyMenuItem(
-                                    label = "复制完整歌单为 M3U8 文本",
-                                    enabled = copyable.isNotEmpty(),
-                                    icon = Icons.Rounded.ContentCopy,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        val m3u = buildString {
-                                            appendLine("#EXTM3U")
-                                            appendLine("#PLAYLIST:$title")
-                                            copyable.forEach { t ->
-                                                appendLine("#EXTINF:${t.durationMs / 1000L},${t.artist} - ${t.title}")
-                                                appendLine(t.uri)
-                                            }
-                                        }
-                                        clipboard.setText(AnnotatedString(m3u))
-                                        onExportedNotice("已复制完整歌单中的 ${copyable.size} 首，跳过 ${tracks.size - copyable.size} 首无可用地址的歌曲")
-                                    },
-                                )
-                                if (isEditable && onDeletePlaylist != null) {
-                                    CloudyMenuDivider()
-                                    CloudyMenuItem(
-                                        label = "删除歌单",
-                                        icon = Icons.Rounded.DeleteOutline,
-                                        isDanger = true,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            showDeleteConfirm = true
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Inline Search Field (when active)
             if (showSearch) {
-                item {
+                item(key = "pd_search") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 6.dp)
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
                             .height(40.dp)
                             .clip(CircleShape)
-                            .background(c.surface)
-                            .border(1.dp, c.hairline, CircleShape)
-                            .padding(horizontal = 14.dp),
+                            .background(c.segTrack)
+                            .padding(start = 14.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (filterQuery.isEmpty()) {
-                                Text("在当前列表内筛选...", fontSize = 13.sp, color = c.inkMuted)
+                                Text("在当前列表内筛选…", fontSize = CloudyType.Body, color = c.inkMuted)
                             }
                             BasicTextField(
                                 value = filterQuery,
@@ -402,61 +253,38 @@ fun PlaylistDetailScreen(
                             )
                         }
                         if (filterQuery.isNotEmpty()) {
-                            IconButton(onClick = { filterQuery = "" }, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+                            IconButton(onClick = { filterQuery = "" }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
             }
 
-            // Hero Header: Cover Art + Title + Sync/Count Meta
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CoverArt(coverUri = coverUri, size = 102.dp, cornerRadius = CloudyCorners.Pane)
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            lineHeight = 26.sp,
-                            letterSpacing = (-0.3).sp,
-                            color = c.inkPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.inkSecondary,
-                        )
-                        if (!playlistMeta?.description.isNullOrBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = playlistMeta?.description.orEmpty(),
-                                fontSize = 12.sp,
-                                color = c.inkMuted,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            // Header (design 15): cover mosaic 132 + title 20 + meta + folded description.
+            item(key = "pd_header") {
+                DetailHeader(
+                    title = title,
+                    cover = {
+                        val custom = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
+                        if (custom != null || headerCovers.size < 4) {
+                            CoverArt(coverUri = custom ?: coverUri, size = 132.dp, cornerRadius = 0.dp, seed = title)
+                        } else {
+                            CoverMosaic(covers = headerCovers, size = 132.dp, cornerRadius = 0.dp, seed = title)
                         }
-                    }
-                }
+                    },
+                    meta = metaLine,
+                    description = playlistMeta?.description,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
 
             if (removeUndo != null && removeUndo.playlistId == playlist?.id) {
-                item {
+                item(key = "pd_undo") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 4.dp)
+                            .padding(start = 20.dp, end = 20.dp, top = 12.dp)
                             .clip(CircleShape)
                             .background(c.accent.copy(alpha = 0.14f))
                             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -465,7 +293,7 @@ fun PlaylistDetailScreen(
                     ) {
                         Text(
                             text = "已移除「${removeUndo.removedTrack.title}」",
-                            fontSize = 12.5.sp,
+                            fontSize = CloudyType.Secondary,
                             color = c.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -474,14 +302,14 @@ fun PlaylistDetailScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "撤销",
-                                fontSize = 12.5.sp,
+                                fontSize = CloudyType.Secondary,
                                 fontWeight = FontWeight.Bold,
                                 color = c.accent,
                                 modifier = Modifier.clickable(onClick = onUndoRemove).padding(horizontal = 6.dp),
                             )
                             Text(
                                 text = "关闭",
-                                fontSize = 12.sp,
+                                fontSize = CloudyType.Secondary,
                                 color = c.inkMuted,
                                 modifier = Modifier.clickable(onClick = onDismissUndoRemove).padding(horizontal = 4.dp),
                             )
@@ -490,95 +318,49 @@ fun PlaylistDetailScreen(
                 }
             }
 
-            // Action Capsules: Solid Accent 「播放全部」 + 「调序」
-            if (tracks.isEmpty() && isEditable) item {
-                Text("添加歌曲", color = c.accent, modifier = Modifier.fillMaxWidth()
-                    .clickable { adding = true }.padding(18.dp))
+            if (tracks.isEmpty() && isEditable) item(key = "pd_add") {
+                Text("添加歌曲", color = c.accent, fontSize = CloudyType.Body, modifier = Modifier.fillMaxWidth()
+                    .clickable { adding = true }.padding(horizontal = 20.dp, vertical = 18.dp))
             }
-            if (visibleTracks.isNotEmpty()) item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            // One action bar: ▶ 播放全部 left, small icons right; 调序 / 多选 live in ⋯ (design 15).
+            if (visibleTracks.isNotEmpty()) item(key = "pd_play_all") {
+                PlayAllBar(
+                    count = if (filterQuery.isBlank()) null else visibleTracks.size,
+                    label = if (filterQuery.isBlank()) "播放全部" else "播放结果",
+                    onPlayAll = { onPlayTracks(visibleTracks, 0) },
+                    modifier = Modifier.padding(top = 16.dp, bottom = 6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .height(38.dp)
-                            .clip(CircleShape)
-                            .background(c.accent)
-                            .clickable(enabled = visibleTracks.isNotEmpty()) { onPlayTracks(visibleTracks, 0) }
-                            .padding(horizontal = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = c.accentOnSolid, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(5.dp))
+                    if (reorderMode) {
                         Text(
-                            text = if (filterQuery.isBlank()) "播放全部" else "播放结果（${visibleTracks.size}）",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.accentOnSolid,
+                            text = "完成调序",
+                            fontSize = CloudyType.Action,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.accent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { reorderMode = false }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
-                    }
-
-                    if (tracks.size >= 2 && isEditable && onMoveTrack != null) {
-                        Row(
-                            modifier = Modifier
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(if (reorderMode) c.accentSoft else c.surface)
-                                .border(1.dp, if (reorderMode) c.accent else c.hairline, CircleShape)
-                                .clickable {
-                                    filterQuery = ""
-                                    showSearch = false
-                                    batchState = batchState.exit()
-                                    reorderMode = !reorderMode
-                                }
-                                .padding(horizontal = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Sort,
-                                contentDescription = null,
-                                tint = if (reorderMode) c.accent else c.inkPrimary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = if (reorderMode) "完成调序" else "调序",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (reorderMode) c.accent else c.inkPrimary,
-                            )
-                        }
-                    }
-                    if (!reorderMode) {
-                        Row(
-                            modifier = Modifier
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(if (batchState.active) c.accentSoft else c.surface)
-                                .border(1.dp, if (batchState.active) c.accent else c.hairline, CircleShape)
-                                .clickable {
-                                    batchState = if (batchState.active) batchState.exit() else batchState.enter()
-                                }
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (batchState.active) "退出批量" else "批量",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (batchState.active) c.accent else c.inkPrimary,
+                    } else {
+                        BarIconButton(
+                            icon = Icons.Rounded.Shuffle,
+                            contentDescription = "随机播放",
+                            tint = c.inkSecondary,
+                            onClick = { onPlayTracks(visibleTracks.shuffled(), 0) },
+                        )
+                        if (onBatchDownload != null) {
+                            BarIconButton(
+                                icon = Icons.Rounded.Download,
+                                contentDescription = "下载全部",
+                                tint = c.inkSecondary,
+                                onClick = { onBatchDownload(visibleTracks) },
                             )
                         }
                     }
                 }
             }
             if (batchState.active && visibleTracks.isNotEmpty()) {
-                item {
+                item(key = "pd_batch") {
                     val selectedOrdered = batchState.orderedSelected(visibleTracks)
                     Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
                         com.markio520.cloudymusic.ui.components.BatchActionBar(
@@ -619,7 +401,7 @@ fun PlaylistDetailScreen(
             }
 
             if (visibleTracks.isEmpty()) {
-                item {
+                item(key = "pd_empty") {
                     EmptyStateView(
                         title = if (filterQuery.isNotBlank()) "未找到匹配曲目" else "列表暂无歌曲",
                         subtitle = when {
@@ -635,42 +417,242 @@ fun PlaylistDetailScreen(
                 itemsIndexed(visibleTracks, key = { idx, t -> "pl_${idx}_${t.identityKey}" }) { idx, track ->
                     val checked = track.identityKey in batchState.selectedKeys
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (batchState.active) {
                             androidx.compose.material3.Checkbox(
                                 checked = checked,
                                 onCheckedChange = { batchState = batchState.toggle(track.identityKey) },
+                                modifier = Modifier.padding(start = 8.dp),
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            IndexedTrackRow(
-                                index = idx,
-                                track = track,
-                                isPlaying = track.identityKey == currentPlayingKey,
-                                isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
-                                isFavorite = track.identityKey in favoriteKeys,
-                                reorderMode = reorderMode && filterQuery.isBlank(),
-                                canMoveUp = idx > 0,
-                                canMoveDown = idx < visibleTracks.lastIndex,
-                                onClick = {
-                                    if (batchState.active) batchState = batchState.toggle(track.identityKey)
-                                    else onPlayRow(visibleTracks, idx)
-                                },
-                                onMoveUp = { onMoveTrack?.invoke(idx, idx - 1) },
-                                onMoveDown = { onMoveTrack?.invoke(idx, idx + 1) },
-                                onPlayNext = { onPlayNext(track) },
-                                onToggleFavorite = { onToggleFavorite(track) },
-                                onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                onRemove = if (playlist != null && onRemoveFromPlaylist != null) {
-                                    { onRemoveFromPlaylist(playlist.id, track) }
-                                } else null,
-                                onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
-                            )
+                            val rowPadding = if (batchState.active) PaddingValues(start = 4.dp, end = 6.dp) else TrackRowPadding
+                            val onRowClick = {
+                                if (batchState.active) batchState = batchState.toggle(track.identityKey)
+                                else onPlayRow(visibleTracks, idx)
+                            }
+                            if (reorderMode && filterQuery.isBlank()) {
+                                IndexedTrackRow(
+                                    index = idx,
+                                    track = track,
+                                    isPlaying = track.identityKey == currentPlayingKey,
+                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                    isFavorite = track.identityKey in favoriteKeys,
+                                    reorderMode = true,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < visibleTracks.lastIndex,
+                                    onClick = onRowClick,
+                                    onMoveUp = { onMoveTrack?.invoke(idx, idx - 1) },
+                                    onMoveDown = { onMoveTrack?.invoke(idx, idx + 1) },
+                                    showCover = true,
+                                    showArtist = true,
+                                    contentPadding = rowPadding,
+                                )
+                            } else {
+                                TrackRow(
+                                    track = track,
+                                    isPlaying = track.identityKey == currentPlayingKey,
+                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                    isFavorite = track.identityKey in favoriteKeys,
+                                    onClick = onRowClick,
+                                    onToggleFavorite = { onToggleFavorite(track) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                    onRemove = if (playlist != null && onRemoveFromPlaylist != null) {
+                                        { onRemoveFromPlaylist(playlist.id, track) }
+                                    } else null,
+                                    onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
+                                    contentPadding = rowPadding,
+                                )
+                            }
                         }
+                    }
+                }
+            }
+        }
+
+        DetailTopBar(
+            title = title,
+            collapsed = collapsed,
+            onBack = { if (reorderMode) reorderMode = false else onBack() },
+        ) {
+            BarIconButton(
+                icon = Icons.Rounded.Search,
+                contentDescription = "搜索歌单内歌曲",
+                onClick = {
+                    reorderMode = false
+                    showSearch = !showSearch
+                    if (!showSearch) filterQuery = ""
+                },
+            )
+            Box {
+                BarIconButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    contentDescription = "更多",
+                    onClick = { showMoreMenu = true },
+                )
+                CloudyDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    if (canReorder) {
+                        CloudyMenuItem(
+                            label = if (reorderMode) "完成调序" else "调整顺序",
+                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            onClick = {
+                                showMoreMenu = false
+                                filterQuery = ""
+                                showSearch = false
+                                batchState = batchState.exit()
+                                reorderMode = !reorderMode
+                            },
+                        )
+                    }
+                    if (visibleTracks.isNotEmpty() && !reorderMode) {
+                        CloudyMenuItem(
+                            label = if (batchState.active) "退出多选" else "多选",
+                            icon = Icons.Outlined.CheckBox,
+                            onClick = {
+                                showMoreMenu = false
+                                batchState = if (batchState.active) batchState.exit() else batchState.enter()
+                            },
+                        )
+                    }
+                    if (isEditable && onRenamePlaylist != null) {
+                        CloudyMenuItem(
+                            label = "重命名歌单",
+                            icon = Icons.Rounded.Edit,
+                            onClick = {
+                                showMoreMenu = false
+                                renameText = title
+                                showRenameDialog = true
+                            },
+                        )
+                    }
+                    if (playlist != null && onTogglePinPlaylist != null) {
+                        CloudyMenuItem(
+                            label = if (playlistMeta?.pinned == true) "取消置顶" else "置顶歌单",
+                            icon = Icons.Rounded.Edit,
+                            onClick = {
+                                showMoreMenu = false
+                                onTogglePinPlaylist(playlist.id, playlistMeta?.pinned != true)
+                            },
+                        )
+                    }
+                    if (playlist != null && onEditDescription != null) {
+                        CloudyMenuItem(
+                            label = "编辑歌单简介",
+                            icon = Icons.Rounded.Edit,
+                            onClick = {
+                                showMoreMenu = false
+                                descText = playlistMeta?.description.orEmpty()
+                                showDescDialog = true
+                            },
+                        )
+                    }
+                    if (playlist != null && onPickCustomCover != null) {
+                        CloudyMenuItem(
+                            label = "自定义歌单封面",
+                            icon = Icons.Rounded.Edit,
+                            onClick = {
+                                showMoreMenu = false
+                                onPickCustomCover(playlist.id)
+                            },
+                        )
+                    }
+                    if (playlist != null && onDuplicatePlaylist != null) {
+                        CloudyMenuItem(
+                            label = "复制歌单",
+                            icon = Icons.Rounded.ContentCopy,
+                            onClick = {
+                                showMoreMenu = false
+                                onDuplicatePlaylist(playlist.id, "${playlist.name} 副本")
+                            },
+                        )
+                    }
+                    if (playlist != null && onMergePlaylist != null && tracks.isNotEmpty()) {
+                        CloudyMenuItem(
+                            label = "合并到其他歌单",
+                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            onClick = {
+                                showMoreMenu = false
+                                transfer = PlaylistTransfer(moving = false, songs = tracks)
+                            },
+                        )
+                    }
+                    if (playlist != null && onDeduplicatePlaylist != null && tracks.size >= 2) {
+                        CloudyMenuItem(
+                            label = "清理重复歌曲",
+                            icon = Icons.Rounded.DeleteOutline,
+                            onClick = {
+                                showMoreMenu = false
+                                onDeduplicatePlaylist(playlist.id)
+                            },
+                        )
+                    }
+                    if (isEditable && hasImportRecord && onOpenImportManage != null) {
+                        CloudyMenuItem(
+                            label = "管理导入记录",
+                            icon = Icons.Rounded.Edit,
+                            onClick = {
+                                showMoreMenu = false
+                                onOpenImportManage()
+                            },
+                        )
+                    }
+                    if (onAppendAllToQueue != null && visibleTracks.isNotEmpty()) {
+                        CloudyMenuItem(
+                            label = "将歌单加入播放队尾",
+                            icon = Icons.Rounded.PlayArrow,
+                            onClick = {
+                                showMoreMenu = false
+                                onAppendAllToQueue(visibleTracks)
+                            },
+                        )
+                    }
+                    if (onRequestExportSheet != null && tracks.isNotEmpty()) {
+                        CloudyMenuItem(
+                            label = "导出歌单 (M3U8/CSV/JSON)",
+                            icon = Icons.Rounded.ContentCopy,
+                            onClick = {
+                                showMoreMenu = false
+                                onRequestExportSheet(
+                                    title,
+                                    tracks,
+                                    visibleTracks,
+                                    batchState.orderedSelected(visibleTracks),
+                                )
+                            },
+                        )
+                    }
+                    CloudyMenuItem(
+                        label = "复制完整歌单为 M3U8 文本",
+                        enabled = copyable.isNotEmpty(),
+                        icon = Icons.Rounded.ContentCopy,
+                        onClick = {
+                            showMoreMenu = false
+                            val m3u = buildString {
+                                appendLine("#EXTM3U")
+                                appendLine("#PLAYLIST:$title")
+                                copyable.forEach { t ->
+                                    appendLine("#EXTINF:${t.durationMs / 1000L},${t.artist} - ${t.title}")
+                                    appendLine(t.uri)
+                                }
+                            }
+                            clipboard.setText(AnnotatedString(m3u))
+                            onExportedNotice("已复制完整歌单中的 ${copyable.size} 首，跳过 ${tracks.size - copyable.size} 首无可用地址的歌曲")
+                        },
+                    )
+                    if (isEditable && onDeletePlaylist != null) {
+                        CloudyMenuDivider()
+                        CloudyMenuItem(
+                            label = "删除歌单",
+                            icon = Icons.Rounded.DeleteOutline,
+                            isDanger = true,
+                            onClick = {
+                                showMoreMenu = false
+                                showDeleteConfirm = true
+                            },
+                        )
                     }
                 }
             }

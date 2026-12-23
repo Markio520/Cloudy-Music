@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,7 +76,6 @@ fun LazyListScope.libraryPlaylistItems(
     onOpenFavorites: () -> Unit,
     onOpenSmartPlaylists: () -> Unit,
     onOpenPlaylist: (PlaylistItem) -> Unit,
-    onImportPlaylistFile: () -> Unit,
     onPinPlaylist: ((PlaylistItem) -> Unit)?,
 ) {
     val created = playlists.filterNot { it.id in importedIds }
@@ -104,16 +103,11 @@ fun LazyListScope.libraryPlaylistItems(
         PlaylistEntryRow(title = "新建歌单…", icon = Icons.Rounded.Add, onClick = { edit.creating = true })
     }
     items(created, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
-    item(key = "pl_imported_header") { PlaylistGroupHeader("导入的 · ${imported.size}") }
-    item(key = "pl_import") {
-        PlaylistEntryRow(
-            title = "导入歌单文件…",
-            subtitle = "M3U8 / CSV / JSON / TXT",
-            icon = Icons.Rounded.UploadFile,
-            onClick = onImportPlaylistFile,
-        )
+    // 导入的: only when there is something to show; importing itself lives in the header + menu.
+    if (imported.isNotEmpty()) {
+        item(key = "pl_imported_header") { PlaylistGroupHeader("导入的 · ${imported.size}") }
+        items(imported, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
     }
-    items(imported, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
 }
 
 @Composable
@@ -123,7 +117,7 @@ private fun PlaylistGroupHeader(text: String) {
         fontSize = CloudyType.Secondary,
         fontWeight = FontWeight.SemiBold,
         color = CloudyTheme.colors.inkSecondary,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
     )
 }
 
@@ -140,8 +134,9 @@ private fun PlaylistEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(64.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -155,9 +150,9 @@ private fun PlaylistEntryRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = CloudyType.Body, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -175,19 +170,20 @@ private fun PlaylistRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(64.dp)
             .clickable { onOpenPlaylist(pl) }
-            .padding(start = 20.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverArt(coverUri = pl.coverUri, size = 48.dp, cornerRadius = CloudyCorners.Small, seed = pl.id)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(pl.name, style = MaterialTheme.typography.bodyLarge, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${pl.trackCount} 首", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+            Text(pl.name, fontSize = CloudyType.Body, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${pl.trackCount} 首", fontSize = CloudyType.Secondary, color = c.inkSecondary)
         }
         Box {
             IconButton(onClick = { menu = true }) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.MoreVert, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(20.dp))
             }
             CloudyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 CloudyMenuItem(label = "打开歌单", icon = Icons.AutoMirrored.Rounded.PlaylistPlay, onClick = {

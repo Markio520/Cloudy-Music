@@ -545,6 +545,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             val requested = Sharing.pinPlaylistShortcut(context, playlist).getOrDefault(false)
             if (!requested) viewModel.showMessage("当前桌面不支持固定歌单快捷方式")
         }
+        // 搜索 → 浏览曲库 → 歌手 / 专辑 opens that 音乐库 segment once.
+        var librarySegmentRequest by remember { mutableStateOf<String?>(null) }
+        val browseLibrary: (String) -> Unit = { segment ->
+            librarySegmentRequest = segment
+            viewModel.selectTab(MainTab.LIBRARY)
+        }
         // Search is both the 搜索 tab (onBack = null) and a pushable sub-page.
         val searchPage: @Composable (onBack: (() -> Unit)?) -> Unit = { onBack ->
                     val discovery by viewModel.discovery.context.collectAsState()
@@ -583,6 +589,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onPlayNext = viewModel::playNext,
                         onRequestAddToPlaylist = { trackToAddToPlaylist = it },
                         onOpenTrackActions = { actionSheetTrack = it },
+                        onBrowseArtists = { browseLibrary("artists") },
+                        onBrowseAlbums = { browseLibrary("albums") },
+                        onBrowseFolders = { viewModel.openOverlay(AppOverlay.LIBRARY_FOLDERS) },
+                        onBrowseSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
                     )
         }
         // Folder / source browsers moved out of 音乐库 into 本地与扫描 / 音源管理.
@@ -715,6 +725,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                                 playlistImportPicker.launch(arrayOf("*/*"))
                             },
                             onPinPlaylist = pinPlaylist,
+                            requestedSegment = librarySegmentRequest,
+                            onSegmentRequestHandled = { librarySegmentRequest = null },
                         )
                     }
 

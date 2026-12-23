@@ -74,6 +74,21 @@ import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import com.markio520.cloudymusic.ui.components.BarIconButton
+import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
+import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.DetailTopBar
+import com.markio520.cloudymusic.ui.components.DetailTopBarHeight
+import com.markio520.cloudymusic.ui.components.PlayAllBar
+import com.markio520.cloudymusic.ui.components.TrackRow
+import com.markio520.cloudymusic.ui.components.rememberCollapsedTitle
+import com.markio520.cloudymusic.ui.theme.CloudyType
 
 // =============================================================================
 // 1. DailyRecommendScreen (R02)
@@ -98,198 +113,178 @@ fun DailyRecommendScreen(
     onReduceArtist: (String) -> Unit,
     onOpenPrefs: (() -> Unit)? = null,
     onScanLibrary: (() -> Unit)? = null,
+    dateMonth: Int = java.time.LocalDate.now().monthValue,
+    dateDay: Int = java.time.LocalDate.now().dayOfMonth,
+    onShufflePlay: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
+    val listState = rememberLazyListState()
+    val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 80)
+    var showMenu by remember { mutableStateOf(false) }
+    val backdropCover = remember(recommendations) { recommendations.firstOrNull { it.track.coverUri.isNotBlank() }?.track?.coverUri.orEmpty() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
     ) {
-        TopMistWash()
+        BlurredCoverBackdrop(coverUri = backdropCover, height = 384.dp, alpha = 0.75f)
 
-        Column(
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
+            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = 104.dp),
         ) {
-            // Top navigation bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "每日推荐",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = dateLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary,
-                        maxLines = 1,
-                    )
+            // Header (design 11): 64dp calendar card + 每日推荐 24 + meta; the note is folded under the title.
+            item(key = "daily_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    DailyDateCard(month = dateMonth, day = dateDay)
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "每日推荐",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = c.inkPrimary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "${recommendations.size} 首 · $dateLabel 更新",
+                            fontSize = CloudyType.Secondary,
+                            color = c.inkSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                 }
-                if (onOpenPrefs != null) {
-                    CircularIconButton(
-                        icon = Icons.Rounded.Tune,
-                        contentDescription = "推荐偏好",
-                        onClick = onOpenPrefs,
-                    )
+                Text(
+                    text = if (personalizedEnabled) "根据你的收藏与收听习惯在本机生成" else "个性化推荐已关闭，仅按曲库精选",
+                    fontSize = CloudyType.Small,
+                    color = c.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                )
+            }
+
+            if (recommendations.isNotEmpty()) {
+                item(key = "daily_actions") {
+                    PlayAllBar(
+                        count = recommendations.size,
+                        onPlayAll = onPlayAll,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
+                    ) {
+                        BarIconButton(
+                            icon = Icons.Rounded.Shuffle,
+                            contentDescription = "随机播放",
+                            tint = c.inkSecondary,
+                            onClick = {
+                                if (onShufflePlay != null) onShufflePlay() else {
+                                    val idx = recommendations.indices.random()
+                                    onPlayTrack(recommendations[idx].track, idx)
+                                }
+                            },
+                        )
+                        BarIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "换一批",
+                            tint = c.inkSecondary,
+                            onClick = onRefreshBatch,
+                        )
+                    }
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // Editorial header card
-                item(key = "daily_header") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.accentSoft)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = if (personalizedEnabled) "离线偏好模型" else "精选发现模式",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.accent,
-                                )
-                            }
-                            Text(
-                                text = "${recommendations.size} 首可播",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkSecondary,
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = if (personalizedEnabled) {
-                                "根据你的收藏、收听时长与最近偏好在本地离线生成，兼顾常听好歌与曲库新鲜发现。"
-                            } else {
-                                "个性化推荐已关闭，当前仅按曲库精选为你挑选音乐。"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (recommendations.isNotEmpty()) {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(onClick = onPlayAll),
-                                    color = c.accent,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            tint = c.accentOnSolid,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            text = "播放全部",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = c.accentOnSolid,
-                                        )
-                                    }
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .border(1.dp, c.hairline, CircleShape)
-                                    .clickable(onClick = onRefreshBatch),
-                                color = c.surfaceElevated,
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        tint = c.inkPrimary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = "换一批",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = c.inkPrimary,
-                                    )
-                                }
-                            }
-                        }
-                    }
+            if (recommendations.isEmpty()) {
+                item(key = "daily_empty") {
+                    EmptyStateView(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "暂无可推荐的歌曲",
+                        subtitle = "本地曲库中还没有可用的音频，或相关曲目已被你在推荐偏好中屏蔽。",
+                        actionLabel = if (onScanLibrary != null) "扫描本地音乐" else null,
+                        onAction = onScanLibrary,
+                        secondaryActionLabel = if (onOpenPrefs != null) "管理推荐偏好" else null,
+                        onSecondaryAction = onOpenPrefs,
+                    )
                 }
+            } else {
+                itemsIndexed(
+                    items = recommendations,
+                    key = { _, item -> item.track.identityKey },
+                ) { index, item ->
+                    RecommendedTrackRow(
+                        item = item,
+                        isCurrent = item.track.identityKey == currentTrackKey,
+                        isActuallyPlaying = item.track.identityKey == currentTrackKey && isPlaying,
+                        isFavorite = item.track.identityKey in favoriteKeys,
+                        onClick = { onPlayTrack(item.track, index) },
+                        onToggleFavorite = { onToggleFavorite(item.track) },
+                        onAddToPlaylist = { onAddToPlaylist(item.track) },
+                        onMoreClick = { onMoreClick(item.track) },
+                        onDislikeTrack = { onDislikeTrack(item.track) },
+                        onReduceArtist = if (item.track.artist.isNotBlank()) {
+                            { onReduceArtist(item.track.artist) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+        }
 
-                if (recommendations.isEmpty()) {
-                    item(key = "daily_empty") {
-                        EmptyStateView(
-                            icon = Icons.Rounded.AutoAwesome,
-                            title = "暂无可推荐的歌曲",
-                            subtitle = "本地曲库中还没有可用的音频，或相关曲目已被你在推荐偏好中屏蔽。",
-                            actionLabel = if (onScanLibrary != null) "扫描本地音乐" else null,
-                            onAction = onScanLibrary,
-                            secondaryActionLabel = if (onOpenPrefs != null) "管理推荐偏好" else null,
-                            onSecondaryAction = onOpenPrefs,
-                        )
-                    }
-                } else {
-                    itemsIndexed(
-                        items = recommendations,
-                        key = { _, item -> item.track.identityKey },
-                    ) { index, item ->
-                        RecommendedTrackRow(
-                            item = item,
-                            isCurrent = item.track.identityKey == currentTrackKey,
-                            isActuallyPlaying = item.track.identityKey == currentTrackKey && isPlaying,
-                            isFavorite = item.track.identityKey in favoriteKeys,
-                            onClick = { onPlayTrack(item.track, index) },
-                            onToggleFavorite = { onToggleFavorite(item.track) },
-                            onAddToPlaylist = { onAddToPlaylist(item.track) },
-                            onMoreClick = { onMoreClick(item.track) },
-                            onDislikeTrack = { onDislikeTrack(item.track) },
-                            onReduceArtist = if (item.track.artist.isNotBlank()) {
-                                { onReduceArtist(item.track.artist) }
-                            } else {
-                                null
-                            },
-                        )
+        DetailTopBar(title = "每日推荐", collapsed = collapsed, onBack = onBack) {
+            Box {
+                BarIconButton(icon = Icons.Rounded.MoreHoriz, contentDescription = "更多", onClick = { showMenu = true })
+                CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    CloudyMenuItem(label = "换一批", icon = Icons.Rounded.Refresh, onClick = {
+                        showMenu = false
+                        onRefreshBatch()
+                    })
+                    if (onOpenPrefs != null) {
+                        CloudyMenuItem(label = "推荐偏好…", icon = Icons.Rounded.Tune, onClick = {
+                            showMenu = false
+                            onOpenPrefs()
+                        })
                     }
                 }
             }
         }
+    }
+}
+
+/** 64dp calendar tile (design 11): month 10.5 over the day number, accent gradient. */
+@Composable
+private fun DailyDateCard(month: Int, day: Int) {
+    Column(
+        modifier = Modifier
+            .size(64.dp)
+            .shadow(12.dp, RoundedCornerShape(14.dp), spotColor = Color(0xFFE14249), ambientColor = Color(0xFFE14249))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFFFF9A7A), Color(0xFFE14249), Color(0xFF7A2E54)))),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "${month}月",
+            fontSize = CloudyType.Badge,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp,
+            color = Color.White.copy(alpha = 0.85f),
+        )
+        Text(
+            text = "$day",
+            fontSize = CloudyType.Numeral,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
     }
 }
 
@@ -378,7 +373,7 @@ fun SimilarTracksScreen(
                                 Text(
                                     text = seedTrack.title,
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 16.sp,
+                                        fontSize = CloudyType.Section,
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = c.inkPrimary,
@@ -434,7 +429,7 @@ fun SimilarTracksScreen(
                                 Text(
                                     text = "从此曲创建漫游播放",
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 13.sp,
+                                        fontSize = CloudyType.Control,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = c.accentOnSolid,
@@ -804,133 +799,43 @@ private fun RecommendedTrackRow(
     onDislikeTrack: (() -> Unit)?,
     onReduceArtist: (() -> Unit)?,
 ) {
-    val c = CloudyTheme.colors
-    val track = item.track
-    var showFeedbackMenu by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CloudyCorners.Card))
-            .background(if (isCurrent) c.accentSoft.copy(alpha = 0.55f) else c.surface)
-            .border(1.dp, if (isCurrent) c.accent.copy(alpha = 0.25f) else c.hairline, RoundedCornerShape(CloudyCorners.Card))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(modifier = Modifier.size(50.dp)) {
-            CoverArt(
-                coverUri = track.coverUri,
-                size = 50.dp,
-                cornerRadius = 13.dp,
-                seed = track.title + track.artist,
-            )
-            if (isCurrent) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Color.Black.copy(alpha = 0.36f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedEqBars(
-                        isPlaying = isActuallyPlaying,
-                        color = Color.White,
-                        barCount = 3,
-                        maxHeight = 14.dp,
-                    )
+    // Design 11: each row keeps only ♥ and ⋯; the reason sits in the second line. Feedback and
+    // 加入歌单 moved into the ⋯ menu, which also leads to the full song action sheet.
+    var showMenu by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        TrackRow(
+            track = item.track,
+            isPlaying = isCurrent,
+            isActuallyPlaying = isActuallyPlaying,
+            isFavorite = isFavorite,
+            onClick = onClick,
+            onToggleFavorite = onToggleFavorite,
+            onMoreClick = { showMenu = true },
+            recommendationReason = item.reason,
+        )
+        Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 44.dp)) {
+            CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                CloudyMenuItem(label = "加入歌单…", icon = Icons.AutoMirrored.Rounded.PlaylistAdd, onClick = {
+                    showMenu = false
+                    onAddToPlaylist()
+                })
+                if (onDislikeTrack != null) {
+                    CloudyMenuItem(label = "不喜欢这首歌", icon = Icons.Rounded.ThumbDownOffAlt, onClick = {
+                        showMenu = false
+                        onDislikeTrack()
+                    })
                 }
-            }
-        }
-
-        Spacer(Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            com.markio520.cloudymusic.ui.components.TrackTitle(track.title, isCurrent, item.reason)
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QualityBadge(label = track.qualityBadge)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = buildString {
-                        append(track.artist)
-                        if (track.album.isNotBlank()) {
-                            append(" · ")
-                            append(track.album)
-                        }
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
-            Icon(
-                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
-                tint = if (isFavorite) c.heart else c.inkMuted,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-
-        IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(32.dp)) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                contentDescription = "加入歌单",
-                tint = c.inkMuted,
-                modifier = Modifier.size(19.dp),
-            )
-        }
-
-        if (onDislikeTrack != null || onReduceArtist != null) {
-            Box {
-                IconButton(
-                    onClick = { showFeedbackMenu = true },
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ThumbDownOffAlt,
-                        contentDescription = "减少类似推荐",
-                        tint = c.inkMuted,
-                        modifier = Modifier.size(17.dp),
-                    )
+                if (onReduceArtist != null) {
+                    CloudyMenuItem(label = "减少推荐该歌手", icon = Icons.Rounded.PersonOff, onClick = {
+                        showMenu = false
+                        onReduceArtist()
+                    })
                 }
-                DropdownMenu(
-                    expanded = showFeedbackMenu,
-                    onDismissRequest = { showFeedbackMenu = false },
-                ) {
-                    if (onDislikeTrack != null) {
-                        DropdownMenuItem(
-                            text = { Text("不喜欢这首歌") },
-                            onClick = {
-                                showFeedbackMenu = false
-                                onDislikeTrack()
-                            },
-                        )
-                    }
-                    if (onReduceArtist != null) {
-                        DropdownMenuItem(
-                            text = { Text("减少推荐该歌手") },
-                            onClick = {
-                                showFeedbackMenu = false
-                                onReduceArtist()
-                            },
-                        )
-                    }
-                }
+                CloudyMenuItem(label = "更多操作…", icon = Icons.Rounded.MoreVert, onClick = {
+                    showMenu = false
+                    onMoreClick()
+                })
             }
-        }
-
-        IconButton(onClick = onMoreClick, modifier = Modifier.size(30.dp)) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "更多操作",
-                tint = c.inkMuted,
-                modifier = Modifier.size(17.dp),
-            )
         }
     }
 }

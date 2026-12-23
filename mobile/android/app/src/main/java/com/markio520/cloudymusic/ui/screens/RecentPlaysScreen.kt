@@ -397,6 +397,7 @@ fun RecentPlaysScreen(
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onRemove = { onRemoveItem(track) },
                                     onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
+                                    contentPadding = PaddingValues(start = 8.dp),
                                 )
                             }
                         }

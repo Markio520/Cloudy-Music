@@ -158,7 +158,7 @@ fun buildCloudyColors(
         hairline = if (isDark) Color(0x13FFFFFF) else Color(0x0E000000),
         hoverVeil = if (isDark) Color(0x0EFFFFFF) else Color(0x09000000),
         segTrack = if (isDark) Color(0x14FFFFFF) else Color(0x0D000000),
-        segActive = if (isDark) Color(0xFF2E2E35) else Color(0xFFFFFFFF),
+        segActive = if (isDark) Color(0x2BFFFFFF) else Color(0xFFFFFFFF),
         inkPrimary = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F),
         inkSecondary = if (isDark) Color(0x94EBEBF5) else Color(0x993C3C43),
         inkMuted = if (isDark) Color(0x5CEBEBF5) else Color(0x613C3C43),
@@ -199,10 +199,14 @@ object CloudyType {
     val DialogTitle = 18.sp
     val Section = 16.sp
     val Body = 15.sp
+    /** 「播放全部」, album card titles, detail sub-lines (mock t14). */
+    val Action = 14.sp
     val Control = 13.sp
     val Secondary = 12.5.sp
     val Small = 11.5.sp
     val Badge = 10.5.sp
+    /** Big numerals inside small tiles (每日推荐 date card, design 11). */
+    val Numeral = 22.sp
 }
 
 val CloudyTypography = Typography(

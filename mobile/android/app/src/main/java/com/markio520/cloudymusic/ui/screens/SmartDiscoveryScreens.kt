@@ -105,6 +105,28 @@ import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.formatDuration
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import coil.compose.AsyncImage
+import com.markio520.cloudymusic.ui.components.BarIconButton
+import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
+import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.DetailHeader
+import com.markio520.cloudymusic.ui.components.DetailTopBar
+import com.markio520.cloudymusic.ui.components.DetailTopBarHeight
+import com.markio520.cloudymusic.ui.components.PlayAllBar
+import com.markio520.cloudymusic.ui.components.formatTotalLength
+import com.markio520.cloudymusic.ui.components.listBadge
+import com.markio520.cloudymusic.ui.components.rememberCollapsedTitle
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import java.util.UUID
 
 // ============================================================================
@@ -401,7 +423,7 @@ private fun AutoSmartPlaylistCard(
         Spacer(Modifier.height(2.dp))
         Text(
             text = type.subtitle,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = CloudyType.Small),
             color = c.inkSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -857,7 +879,7 @@ private fun SmartRuleEditorRow(
         OutlinedTextField(
             value = rule.value,
             onValueChange = { onUpdate(rule.copy(value = it)) },
-            placeholder = { Text(rule.field.hint, fontSize = 12.sp) },
+            placeholder = { Text(rule.field.hint, fontSize = CloudyType.Secondary) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1052,6 +1074,8 @@ fun SmartPlaylistDetailScreen(
                         onToggleFavorite = { onToggleFavorite(track) },
                         onMoreClick = { onMore(track) },
                         onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+                        showCover = true,
+                        showArtist = true,
                     )
                 }
             }
@@ -1064,10 +1088,10 @@ fun SmartPlaylistDetailScreen(
 // ============================================================================
 
 private enum class ArtistDetailTab(val label: String) {
-    ALL_TRACKS("全部歌曲"),
+    ALL_TRACKS("歌曲"),
     ALBUMS("专辑"),
-    FAVORITES("我的收藏"),
-    PLAY_STATS("最近与最常"),
+    FAVORITES("收藏"),
+    PLAY_STATS("常听"),
 }
 
 @Composable
@@ -1090,107 +1114,125 @@ fun ArtistDetailScreen(
 ) {
     val c = CloudyTheme.colors
     var selectedTab by remember(artist.name) { mutableStateOf(ArtistDetailTab.ALL_TRACKS) }
+    var showMenu by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 420)
+    val hasPhoto = artist.coverUri.isNotBlank()
+    val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+
+    @Composable
+    fun Rows(list: List<TrackItem>, prefix: String) {
+        list.forEach { track ->
+            androidx.compose.runtime.key("${prefix}_${track.identityKey}") {
+                val playing = track.identityKey == currentTrackId
+                TrackRow(
+                    track = track,
+                    isPlaying = playing,
+                    isActuallyPlaying = playing && isActuallyPlaying,
+                    isFavorite = track.identityKey in favoriteIds,
+                    onClick = { onPlayTrack(track, list) },
+                    onToggleFavorite = { onToggleFavorite(track) },
+                    onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
+                    onMoreClick = { onMore(track) },
+                    onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+                )
+            }
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(c.background),
     ) {
-        TopMistWash()
-
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 110.dp),
         ) {
-            item(key = "top_bar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                }
-            }
-
-            // Artist Header (No fabricated bio when offline metadata has none)
-            item(key = "artist_header") {
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+            // Full-width photo header (design 17): representative cover, name 24, meta, 52dp play button.
+            item(key = "artist_hero") {
+                Box(Modifier.fillMaxWidth()) {
+                    if (hasPhoto) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(340.dp + statusTop),
+                        ) {
+                            AsyncImage(
+                                model = artist.coverUri,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0f to Color.Black.copy(alpha = 0.35f),
+                                            0.3f to Color.Transparent,
+                                            0.55f to Color.Transparent,
+                                            1f to c.background,
+                                        ),
+                                    ),
+                            )
+                        }
+                    } else {
+                        TopMistWash()
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = statusTop + DetailTopBarHeight + if (hasPhoto) 200.dp else 40.dp)
+                            .padding(horizontal = 20.dp),
                     ) {
-                        CoverArt(
-                            coverUri = artist.coverUri,
-                            size = 76.dp,
-                            cornerRadius = 38.dp,
-                            seed = artist.name,
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Text("歌手", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, color = c.inkSecondary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = artist.name,
-                                style = MaterialTheme.typography.displaySmall,
+                                fontSize = CloudyType.PageTitle,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
                                 color = c.inkPrimary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "${artist.tracks.size} 首歌曲 · ${artist.albums.size} 张专辑 · ${artist.favoriteTracks.size} 首收藏",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkSecondary,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .shadow(10.dp, CircleShape, spotColor = c.accent, ambientColor = c.accent)
+                                    .clip(CircleShape)
+                                    .background(c.accent)
+                                    .clickable(enabled = artist.tracks.isNotEmpty()) { onPlayAll(artist.tracks) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "播放全部", tint = c.accentOnSolid, modifier = Modifier.size(28.dp))
+                            }
                         }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PrimaryActionPill(
-                            icon = Icons.Rounded.PlayArrow,
-                            label = "播放全部",
-                            enabled = artist.tracks.isNotEmpty(),
-                            onClick = { onPlayAll(artist.tracks) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SecondaryActionPill(
-                            icon = Icons.Rounded.Shuffle,
-                            label = "随机",
-                            enabled = artist.tracks.isNotEmpty(),
-                            onClick = { onShufflePlay(artist.tracks) },
-                        )
-                        SecondaryActionPill(
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                            label = "加歌单",
-                            enabled = artist.tracks.isNotEmpty(),
-                            onClick = { onAddAllToPlaylist(artist.tracks) },
+                        Text(
+                            text = buildString {
+                                append("本地 ${artist.tracks.size} 首")
+                                if (artist.albums.isNotEmpty()) append(" · ${artist.albums.size} 张专辑")
+                                if (artist.favoriteTracks.isNotEmpty()) append(" · 收藏 ${artist.favoriteTracks.size} 首")
+                            },
+                            fontSize = CloudyType.Secondary,
+                            color = c.inkSecondary,
                         )
                     }
                 }
             }
 
-            // Segmented Tabs
             item(key = "artist_tabs") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                ) {
-                    DesktopSegmentedControl(
-                        items = ArtistDetailTab.entries.map { it to it.label },
-                        selected = selectedTab,
-                        onSelect = { selectedTab = it },
-                    )
-                }
+                DesktopSegmentedControl(
+                    items = ArtistDetailTab.entries.map { it to it.label },
+                    selected = selectedTab,
+                    onSelect = { selectedTab = it },
+                    fill = true,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+                )
             }
 
             when (selectedTab) {
@@ -1234,7 +1276,9 @@ fun ArtistDetailScreen(
                         val rows = artist.albums.chunked(2)
                         items(rows, key = { row -> row.joinToString("_") { it.key } }) { row ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 row.forEach { album ->
@@ -1247,7 +1291,6 @@ fun ArtistDetailScreen(
                                         subtitle = sub,
                                         coverUri = album.coverUri,
                                         onClick = { onOpenAlbum(album) },
-                                        onPlayClick = { onPlayAll(album.allTracks) },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -1269,20 +1312,7 @@ fun ArtistDetailScreen(
                             )
                         }
                     } else {
-                        items(artist.favoriteTracks, key = { "fav_${it.identityKey}" }) { track ->
-                            val playing = track.identityKey == currentTrackId
-                            TrackRow(
-                                track = track,
-                                isPlaying = playing,
-                                isActuallyPlaying = playing && isActuallyPlaying,
-                                isFavorite = track.identityKey in favoriteIds,
-                                onClick = { onPlayTrack(track, artist.favoriteTracks) },
-                                onToggleFavorite = { onToggleFavorite(track) },
-                                onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
-                                onMoreClick = { onMore(track) },
-                                onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                            )
-                        }
+                        item(key = "fav_rows") { Column { Rows(artist.favoriteTracks, "fav") } }
                     }
                 }
 
@@ -1297,58 +1327,63 @@ fun ArtistDetailScreen(
                         }
                     } else {
                         if (artist.recentTracks.isNotEmpty()) {
-                            item(key = "recent_header") {
-                                Text(
-                                    text = "最近播放",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = c.inkPrimary,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                            }
-                            items(artist.recentTracks.take(10), key = { "rec_${it.identityKey}" }) { track ->
-                                val playing = track.identityKey == currentTrackId
-                                TrackRow(
-                                    track = track,
-                                    isPlaying = playing,
-                                    isActuallyPlaying = playing && isActuallyPlaying,
-                                    isFavorite = track.identityKey in favoriteIds,
-                                    onClick = { onPlayTrack(track, artist.recentTracks) },
-                                    onToggleFavorite = { onToggleFavorite(track) },
-                                    onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
-                                    onMoreClick = { onMore(track) },
-                                    onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                                )
+                            item(key = "recent_rows") {
+                                Column {
+                                    DetailSectionTitle("最近播放")
+                                    Rows(artist.recentTracks.take(10), "rec")
+                                }
                             }
                         }
                         if (artist.mostPlayedTracks.isNotEmpty()) {
-                            item(key = "most_header") {
-                                Text(
-                                    text = "最常播放",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = c.inkPrimary,
-                                    modifier = Modifier.padding(top = 8.dp),
-                                )
-                            }
-                            items(artist.mostPlayedTracks.take(10), key = { "most_${it.identityKey}" }) { track ->
-                                val playing = track.identityKey == currentTrackId
-                                TrackRow(
-                                    track = track,
-                                    isPlaying = playing,
-                                    isActuallyPlaying = playing && isActuallyPlaying,
-                                    isFavorite = track.identityKey in favoriteIds,
-                                    onClick = { onPlayTrack(track, artist.mostPlayedTracks) },
-                                    onToggleFavorite = { onToggleFavorite(track) },
-                                    onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
-                                    onMoreClick = { onMore(track) },
-                                    onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                                )
+                            item(key = "most_rows") {
+                                Column {
+                                    DetailSectionTitle("最常播放")
+                                    Rows(artist.mostPlayedTracks.take(10), "most")
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        DetailTopBar(
+            title = artist.name,
+            collapsed = collapsed,
+            onBack = onBack,
+            tint = if (hasPhoto) Color.White else c.inkPrimary,
+        ) {
+            Box {
+                BarIconButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    contentDescription = "更多",
+                    tint = if (hasPhoto && !collapsed) Color.White else c.inkPrimary,
+                    onClick = { showMenu = true },
+                )
+                CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    CloudyMenuItem(label = "随机播放", icon = Icons.Rounded.Shuffle, enabled = artist.tracks.isNotEmpty(), onClick = {
+                        showMenu = false
+                        onShufflePlay(artist.tracks)
+                    })
+                    CloudyMenuItem(label = "全部加入歌单…", icon = Icons.AutoMirrored.Rounded.PlaylistAdd, enabled = artist.tracks.isNotEmpty(), onClick = {
+                        showMenu = false
+                        onAddAllToPlaylist(artist.tracks)
+                    })
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun DetailSectionTitle(text: String) {
+    Text(
+        text = text,
+        fontSize = CloudyType.Section,
+        fontWeight = FontWeight.Bold,
+        color = CloudyTheme.colors.inkPrimary,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
+    )
 }
 
 // ============================================================================
@@ -1378,113 +1413,86 @@ fun AlbumDetailScreen(
     val c = CloudyTheme.colors
     val allTracks = remember(album) { album.allTracks }
     val multiDisc = album.discGroups.size > 1
+    val listState = rememberLazyListState()
+    val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 120)
+    var showMenu by remember { mutableStateOf(false) }
+    val artistLinked = !album.isUnknown && !album.isCompilation
+    val bestBadge = remember(allTracks) {
+        val badges = allTracks.mapNotNull { it.listBadge() }
+        when {
+            "Hi-Res" in badges -> "Hi-Res"
+            "SQ" in badges -> "SQ"
+            else -> null
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(c.background),
     ) {
-        TopMistWash()
+        BlurredCoverBackdrop(coverUri = album.coverUri, height = 364.dp, alpha = 0.7f)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = 110.dp),
         ) {
-            item(key = "top_bar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                }
-            }
-
-            // Album Hero Card
+            // Header (design 16): cover 132, title 20, album artist in accent, year · count · length · quality.
             item(key = "album_hero") {
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                DetailHeader(
+                    title = album.title,
+                    cover = {
                         CoverArt(
                             coverUri = album.coverUri,
-                            size = 104.dp,
-                            cornerRadius = CloudyCorners.Card,
+                            size = 132.dp,
+                            cornerRadius = 0.dp,
                             seed = album.title + album.albumArtist,
                         )
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            if (album.isCompilation || album.isUnknown) {
-                                QualityBadge(label = if (album.isCompilation) "合辑" else "未知专辑")
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            Text(
-                                text = album.title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = c.inkPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = album.albumArtist,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable(enabled = !album.isUnknown && !album.isCompilation) {
-                                    onOpenArtist(album.albumArtist)
-                                },
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            val metaLine = buildString {
-                                if (album.year > 0) append("${album.year} 年 · ")
-                                append("${album.trackCount} 首")
-                                if (album.totalDurationMs > 0L) {
-                                    append(" · ${formatTotalDuration(album.totalDurationMs)}")
-                                }
-                            }
-                            Text(
-                                text = metaLine,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkSecondary,
-                            )
-                        }
-                    }
+                    },
+                    accentLine = album.albumArtist,
+                    onAccentLineClick = if (artistLinked) ({ onOpenArtist(album.albumArtist) }) else null,
+                    meta = buildList {
+                        if (album.isCompilation) add("合辑")
+                        if (album.year > 0) add("${album.year}")
+                        add("${album.trackCount} 首")
+                        if (album.totalDurationMs > 0L) add(formatTotalLength(album.totalDurationMs))
+                        if (bestBadge != null) add(bestBadge)
+                    }.joinToString(" · "),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
 
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PrimaryActionPill(
-                            icon = Icons.Rounded.PlayArrow,
-                            label = "播放整张",
-                            enabled = allTracks.isNotEmpty(),
-                            onClick = { onPlayAlbum(allTracks) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SecondaryActionPill(
-                            icon = if (isAlbumFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            label = if (isAlbumFavorited) "已收藏" else "收藏",
-                            enabled = allTracks.isNotEmpty(),
-                            onClick = { onToggleFavoriteAlbum(album) },
-                        )
-                        SecondaryActionPill(
-                            icon = Icons.Rounded.Download,
-                            label = "下载",
-                            enabled = allTracks.isNotEmpty(),
-                            onClick = { onDownloadAlbum(album) },
-                        )
-                    }
+            item(key = "album_actions") {
+                PlayAllBar(
+                    count = null,
+                    onPlayAll = { onPlayAlbum(allTracks) },
+                    enabled = allTracks.isNotEmpty(),
+                    modifier = Modifier.padding(top = 16.dp, bottom = 10.dp),
+                ) {
+                    BarIconButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = "随机播放",
+                        tint = c.inkSecondary,
+                        enabled = allTracks.isNotEmpty(),
+                        onClick = { onPlayAlbum(allTracks.shuffled()) },
+                    )
+                    BarIconButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "下载整张专辑",
+                        tint = c.inkSecondary,
+                        enabled = allTracks.isNotEmpty(),
+                        onClick = { onDownloadAlbum(album) },
+                    )
+                    BarIconButton(
+                        icon = if (isAlbumFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isAlbumFavorited) "取消收藏专辑" else "收藏专辑",
+                        tint = if (isAlbumFavorited) c.heart else c.inkSecondary,
+                        enabled = allTracks.isNotEmpty(),
+                        onClick = { onToggleFavoriteAlbum(album) },
+                    )
                 }
             }
 
@@ -1504,7 +1512,7 @@ fun AlbumDetailScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
+                                    .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -1516,12 +1524,13 @@ fun AlbumDetailScreen(
                                 )
                                 Text(
                                     text = "Disc $discNum",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    fontSize = CloudyType.Action,
+                                    fontWeight = FontWeight.Bold,
                                     color = c.inkPrimary,
                                 )
                                 Text(
                                     text = "${discTracks.size} 首",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    fontSize = CloudyType.Secondary,
                                     color = c.inkMuted,
                                 )
                             }
@@ -1546,6 +1555,7 @@ fun AlbumDetailScreen(
                             onToggleFavorite = { onToggleFavoriteTrack(track) },
                             onMoreClick = { onMore(track) },
                             onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+                            showArtist = album.isCompilation,
                         )
                     }
                 }
@@ -1554,17 +1564,12 @@ fun AlbumDetailScreen(
             // Related Albums Horizontal Shelf
             if (album.relatedAlbums.isNotEmpty()) {
                 item(key = "related_header") {
-                    Text(
-                        text = "相关专辑",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                    )
+                    DetailSectionTitle("相关专辑")
                 }
                 item(key = "related_row") {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(end = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
                     ) {
                         items(album.relatedAlbums, key = { it.key }) { related ->
                             AlbumGalleryCard(
@@ -1572,11 +1577,36 @@ fun AlbumDetailScreen(
                                 subtitle = related.albumArtist,
                                 coverUri = related.coverUri,
                                 onClick = { onOpenRelatedAlbum(related) },
-                                onPlayClick = { onPlayAlbum(related.allTracks) },
                                 modifier = Modifier.width(136.dp),
                             )
                         }
                     }
+                }
+            }
+        }
+
+        DetailTopBar(title = album.title, collapsed = collapsed, onBack = onBack) {
+            Box {
+                BarIconButton(icon = Icons.Rounded.MoreHoriz, contentDescription = "更多", onClick = { showMenu = true })
+                CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    CloudyMenuItem(label = "随机播放", icon = Icons.Rounded.Shuffle, enabled = allTracks.isNotEmpty(), onClick = {
+                        showMenu = false
+                        onPlayAlbum(allTracks.shuffled())
+                    })
+                    if (artistLinked) {
+                        CloudyMenuItem(label = "查看歌手「${album.albumArtist}」", icon = Icons.Rounded.Person, onClick = {
+                            showMenu = false
+                            onOpenArtist(album.albumArtist)
+                        })
+                    }
+                    CloudyMenuItem(label = if (isAlbumFavorited) "取消收藏专辑" else "收藏整张专辑", icon = Icons.Rounded.FavoriteBorder, enabled = allTracks.isNotEmpty(), onClick = {
+                        showMenu = false
+                        onToggleFavoriteAlbum(album)
+                    })
+                    CloudyMenuItem(label = "下载整张专辑", icon = Icons.Rounded.Download, enabled = allTracks.isNotEmpty(), onClick = {
+                        showMenu = false
+                        onDownloadAlbum(album)
+                    })
                 }
             }
         }

@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -228,6 +230,8 @@ fun <T> DesktopSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     fill: Boolean = false,
+    /** Optional icon per item (e.g. 网格 / 列表 toggle on 音乐库 → 专辑); shown instead of the label. */
+    icons: Map<T, ImageVector> = emptyMap(),
 ) {
     val c = CloudyTheme.colors
     Row(
@@ -246,6 +250,7 @@ fun <T> DesktopSegmentedControl(
                 modifier = Modifier
                     .then(if (fill) Modifier.weight(1f) else Modifier)
                     .height(24.dp)
+                    .then(if (active && !c.isDark) Modifier.shadow(1.5.dp, CircleShape) else Modifier)
                     .clip(CircleShape)
                     .background(if (active) c.segActive else Color.Transparent)
                     .clickable(
@@ -253,10 +258,13 @@ fun <T> DesktopSegmentedControl(
                         indication = null,
                         onClick = { onSelect(value) },
                     )
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = if (icons[value] != null) 9.dp else 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
+                val icon = icons[value]
+                if (icon != null) {
+                    Icon(icon, contentDescription = label.ifBlank { null }, tint = if (active) c.inkPrimary else c.inkSecondary, modifier = Modifier.size(17.dp))
+                } else Text(
                     text = label,
                     fontSize = CloudyType.Control,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -407,8 +415,9 @@ fun CoverArt(
 }
 
 /**
- * Clean editorial song row (no bulky selection box, crisp micro SQ/Hi-Res tag + `歌手 · 专辑`).
- * Uses flagship `CloudyTrackActionSheet` for `...` actions instead of ugly raw DropdownMenu.
+ * Song row (mock `.song`: 54 high, 42dp cover r8, title 15 with the quality badge right after it,
+ * `歌手 · 专辑` 12.5 muted, heart + ⋯ 40dp buttons). Recommendation reasons replace the album in the
+ * second line, in the accent colour (design 11).
  */
 internal fun recommendationLabel(reason: String): String? = when {
     reason == "近期新加入曲库" -> "新入库"
@@ -424,33 +433,56 @@ internal fun recommendationLabel(reason: String): String? = when {
     else -> null
 }
 
+/**
+ * Badge shown in song lists: only Hi-Res / SQ (and 待匹配 for unmatched imports). Plain MP3 320 (HQ),
+ * format names and LOCAL are not tagged (design 03).
+ */
+fun TrackItem.listBadge(): String? = qualityBadge.takeIf { it == "Hi-Res" || it == "SQ" || it == "待匹配" }
+
+/** Default row padding: content starts at 20dp like the page, icons end 6dp from the edge. */
+val TrackRowPadding = PaddingValues(start = 20.dp, end = 6.dp)
+
 @Composable
-internal fun TrackTitle(title: String, current: Boolean, reason: String = "") {
+internal fun TrackTitle(title: String, current: Boolean, badge: String? = null) {
     val c = CloudyTheme.colors
-    val tag = recommendationLabel(reason)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = title,
             modifier = Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            fontSize = CloudyType.Body,
+            lineHeight = 21.sp,
+            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
             color = if (current) c.accent else c.inkPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (tag != null) {
+        if (badge != null) {
             Spacer(Modifier.width(6.dp))
-            Text(
-                text = tag,
-                color = c.accent,
-                fontSize = 10.5.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                modifier = Modifier.clip(CircleShape).background(c.accent.copy(alpha = 0.11f))
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-            )
+            QualityBadge(label = badge)
         }
     }
+}
+
+@Composable
+private fun TrackSubtitle(text: String, accentTail: String? = null) {
+    val c = CloudyTheme.colors
+    val annotated = androidx.compose.ui.text.buildAnnotatedString {
+        append(text)
+        if (!accentTail.isNullOrBlank()) {
+            if (text.isNotEmpty()) append(" · ")
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = c.accent))
+            append(accentTail)
+            pop()
+        }
+    }
+    Text(
+        text = annotated,
+        fontSize = CloudyType.Secondary,
+        lineHeight = 18.sp,
+        color = c.inkSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -466,26 +498,29 @@ fun TrackRow(
     onRemove: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
     recommendationReason: String = "",
+    contentPadding: PaddingValues = TrackRowPadding,
 ) {
     val c = CloudyTheme.colors
     var showActionSheet by remember { mutableStateOf(false) }
+    val reasonLabel = recommendationReason.takeIf { it.isNotBlank() }?.let { recommendationLabel(it) ?: it }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(CloudyCorners.Card))
+            .heightIn(min = 54.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(contentPadding)
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(48.dp)) {
-            CoverArt(coverUri = track.coverUri, size = 48.dp, cornerRadius = 13.dp, seed = track.title + track.artist)
+        Box(modifier = Modifier.size(42.dp)) {
+            CoverArt(coverUri = track.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = track.title + track.artist)
             if (isPlaying) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Color.Black.copy(alpha = 0.36f)),
+                        .clip(RoundedCornerShape(CloudyCorners.Small))
+                        .background(Color.Black.copy(alpha = 0.35f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedEqBars(isPlaying = isActuallyPlaying, color = Color.White, barCount = 3, maxHeight = 14.dp)
@@ -494,44 +529,36 @@ fun TrackRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            TrackTitle(track.title, isPlaying, recommendationReason)
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QualityBadge(label = track.qualityBadge)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = buildString {
-                        append(track.artist)
-                        if (track.album.isNotBlank()) {
-                            append(" · ")
-                            append(track.album)
-                        }
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            TrackTitle(track.title, isPlaying, track.listBadge())
+            TrackSubtitle(
+                text = if (reasonLabel != null) track.artist else buildString {
+                    append(track.artist)
+                    if (track.album.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(track.album)
+                    }
+                },
+                accentTail = reasonLabel,
+            )
         }
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) c.heart else c.inkMuted,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
         if (onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null) {
             IconButton(
                 onClick = { if (onMoreClick != null) onMoreClick() else showActionSheet = true },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "更多操作",
                     tint = c.inkMuted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -551,8 +578,18 @@ fun TrackRow(
     }
 }
 
+/** 4:12 style (design 16), hours only when needed. */
+internal fun formatShortDuration(ms: Long): String {
+    val total = (ms.coerceAtLeast(0L) / 1000L)
+    val h = total / 3600L
+    val m = (total % 3600L) / 60L
+    val sec = total % 60L
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
 /**
- * Indexed tabular `tnum` song row for Playlist Detail Screen, supporting reorder mode.
+ * Numbered song row (design 16 专辑详情: number column instead of a cover, duration on the right) with
+ * an optional cover + artist line for other lists, and a reorder mode with move up / down buttons.
  */
 @Composable
 fun IndexedTrackRow(
@@ -572,6 +609,9 @@ fun IndexedTrackRow(
     onAddToPlaylist: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
+    showCover: Boolean = false,
+    showArtist: Boolean = false,
+    contentPadding: PaddingValues = TrackRowPadding,
 ) {
     val c = CloudyTheme.colors
     var showActionSheet by remember { mutableStateOf(false) }
@@ -579,51 +619,38 @@ fun IndexedTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(CloudyCorners.Card))
+            .heightIn(min = 54.dp)
             .clickable(enabled = !reorderMode, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(contentPadding)
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.width(28.dp),
+            modifier = Modifier.width(24.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (isPlaying) {
-                AnimatedEqBars(isPlaying = isActuallyPlaying, color = c.accent, barCount = 3, maxHeight = 12.dp)
+                AnimatedEqBars(isPlaying = isActuallyPlaying, color = c.accent, barCount = 3, maxHeight = 13.dp)
             } else {
                 Text(
-                    text = "%02d".format(index + 1),
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "${index + 1}",
+                    fontSize = CloudyType.Action,
                     color = c.inkMuted,
+                    maxLines = 1,
                 )
             }
         }
-        Spacer(Modifier.width(8.dp))
-        CoverArt(coverUri = track.coverUri, size = 44.dp, cornerRadius = 11.dp, seed = track.title + track.artist)
-        Spacer(Modifier.width(11.dp))
+        Spacer(Modifier.width(12.dp))
+        if (showCover) {
+            CoverArt(coverUri = track.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = track.title + track.artist)
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = if (isPlaying) c.accent else c.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QualityBadge(label = track.qualityBadge)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            TrackTitle(track.title, isPlaying, track.listBadge())
+            if (showArtist) TrackSubtitle(track.artist)
         }
         if (reorderMode) {
-            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
                     contentDescription = "上移",
@@ -631,7 +658,7 @@ fun IndexedTrackRow(
                     modifier = Modifier.size(20.dp),
                 )
             }
-            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "下移",
@@ -641,21 +668,21 @@ fun IndexedTrackRow(
             }
         } else {
             Text(
-                text = if (track.playable) formatDuration(track.durationMs) else "—",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isPlaying) c.accent else c.inkMuted,
-                modifier = Modifier.padding(end = 4.dp),
+                text = if (track.playable) formatShortDuration(track.durationMs) else "—",
+                fontSize = CloudyType.Secondary,
+                color = c.inkMuted,
+                modifier = Modifier.padding(start = 8.dp),
             )
             if (onMoreClick != null || onPlayNext != null || onToggleFavorite != null || onAddToPlaylist != null || onRemove != null) {
                 IconButton(
                     onClick = { if (onMoreClick != null) onMoreClick() else showActionSheet = true },
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = "更多",
                         tint = c.inkMuted,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -886,7 +913,7 @@ fun FloatingMiniPlayer(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = CloudyType.Action),
                         color = c.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -939,7 +966,7 @@ fun AlbumGalleryCard(
     subtitle: String,
     coverUri: String,
     qualityBadge: String? = null,
-    showPlayOverlay: Boolean = true,
+    showPlayOverlay: Boolean = false,
     onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -1003,11 +1030,13 @@ fun AlbumGalleryCard(
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
+                fontSize = CloudyType.Action,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = c.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1018,10 +1047,10 @@ fun AlbumGalleryCard(
             }
         }
         if (subtitle.isNotBlank()) {
-            Spacer(Modifier.height(1.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                fontSize = CloudyType.Secondary,
+                lineHeight = 18.sp,
                 color = c.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
