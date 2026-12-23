@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/audio"
 
 	"github.com/Markio520/Cloudy-Music/internal/cover"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -174,21 +175,27 @@ func (p *Player) startLyrics(t model.Track) *lyricsLoad {
 		defer cancel()
 		defer close(l.done)
 		if p.Independent {
-			l.lines = ownLyrics(t)
-			if len(l.lines) == 0 {
-				l.lines = fileLyrics(t)
-			}
-			if len(l.lines) == 0 {
-				l.lines = lyrics.FromText(t.CustomLyrics)
-			}
-			if len(l.lines) == 0 && t.LocalPath == "" && m != nil {
-				l.lines = lyrics.FromText(m.Lyrics(ctx, sourceTrack(t, "")))
-			}
+			l.lines = IndependentLyrics(ctx, t, m)
 			return
 		}
 		l.lines = fetchLyrics(t)
 	}()
 	return l
+}
+
+// IndependentLyrics shares playback's local-first lookup with lyric exports.
+func IndependentLyrics(ctx context.Context, t model.Track, m *customsource.Manager) []lyrics.Line {
+	if lines := ownLyrics(t); len(lines) > 0 {
+		return lines
+	}
+	if lines := fileLyrics(t); len(lines) > 0 {
+		return lines
+	}
+	lines := lyrics.FromText(t.CustomLyrics)
+	if len(lines) == 0 && t.LocalPath == "" && m != nil {
+		return lyrics.FromText(m.Lyrics(ctx, sourceTrack(t, "")))
+	}
+	return lines
 }
 
 // showLyrics shows the lyrics of t, what plays, as from has them, then ones
@@ -437,7 +444,8 @@ func (p *Player) cancelUnusedNext() {
 		if at < 0 || at >= len(p.order) || n.at != at || !n.matches(&p.queue[p.order[at]]) || n.level != p.level() {
 			p.pre = nil
 			n.discard()
-			if p.isArmed() && p.armed.pre == n {
+			// A regular crossfade has no smart plan or preload pointer.
+			if p.isArmed() && (p.armed.pre == nil || p.armed.pre == n) {
 				p.disarm()
 			}
 		}
@@ -730,7 +738,7 @@ func (p *Player) skipFades(at int) bool {
 		return false
 	}
 	next := p.queue[p.order[at]]
-	return next.ProgramID == 0 && queueIdentity(&next) != queueIdentity(p.track)
+	return next.ProgramID == 0 && QueueIdentity(&next) != QueueIdentity(p.track)
 }
 
 // leave takes the track playing from the player as a tail, playing on as

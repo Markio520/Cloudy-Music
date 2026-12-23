@@ -21,7 +21,7 @@ func (p *Player) Share(tracks []model.Track, order []int, mode PlayMode, start i
 			order[i] = i
 		}
 	}
-	keep := p.track != nil && queueIdentity(p.track) == queueIdentity(&tracks[start]) && p.radio == ""
+	keep := p.track != nil && QueueIdentity(p.track) == QueueIdentity(&tracks[start]) && p.radio == ""
 	if !keep {
 		p.endRadio()
 	}

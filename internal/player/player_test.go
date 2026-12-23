@@ -540,7 +540,16 @@ func TestEndRadio(t *testing.T) {
 	p.at, p.track = 1, &p.queue[1]
 	asked := 0
 	p.AttachRadio("heart", func(got func([]model.Track)) { asked++ })
+	changes := 0
+	p.Changed = func() { changes++ }
 	p.EndRadio()
+	if changes != 1 {
+		t.Fatalf("radio exit sent %d changes, want 1", changes)
+	}
+	p.EndRadio()
+	if changes != 2 {
+		t.Fatal("ending an already detached radio did not synchronize the player")
+	}
 	if p.Radio() != "" || p.Current().ID != 2 {
 		t.Fatalf("radio %q, current %v", p.Radio(), p.Current())
 	}

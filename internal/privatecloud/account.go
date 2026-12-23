@@ -414,14 +414,19 @@ func (d Device) accountDevices(ctx context.Context, action, hash string, reply a
 		return err
 	}
 	if status != http.StatusOK {
+		// A denied operation (403) does not imply that this authorization
+		// has been revoked. Only 401 proves that the login is no longer valid.
+		if status == http.StatusUnauthorized {
+			return fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
+		}
 		if structured := parseStructuredCloudError(status, raw); structured != nil {
 			return structured
 		}
 		switch status {
 		case http.StatusNotFound:
 			return ErrAccountUnsupported
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
+		case http.StatusForbidden:
+			return ErrAccountDenied
 		case http.StatusBadRequest:
 			return fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
 		}

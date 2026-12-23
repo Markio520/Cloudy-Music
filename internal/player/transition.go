@@ -22,7 +22,7 @@ var stemKeySeq atomic.Uint64
 // stemCacheKey generates a collision-free stem cache file key for any track
 // (including local files and custom sources whose numeric ID is 0).
 func stemCacheKey(t *model.Track, side string) string {
-	id := queueIdentity(t)
+	id := QueueIdentity(t)
 	h := fnv.New64a()
 	var buf [16]byte
 	binary.LittleEndian.PutUint64(buf[0:8], uint64(id.id))

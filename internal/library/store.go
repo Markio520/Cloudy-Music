@@ -17,7 +17,7 @@ import (
 // Rows returns all playlists (when id == 0) or a single playlist in tx.
 // Built-in collections (id < 0) are returned newest-first.
 func Rows(tx *sql.Tx, id int64) ([]model.Playlist, error) {
-	query := "SELECT p.id,p.name,e.track FROM playlists p LEFT JOIN entries e ON p.id=e.playlist"
+	query := "SELECT p.id,p.name,e.track,i.playlist IS NOT NULL FROM playlists p LEFT JOIN playlist_import i ON i.playlist=p.id LEFT JOIN entries e ON p.id=e.playlist"
 	var args []any
 	if id != 0 {
 		query += " WHERE p.id=?"
@@ -31,13 +31,14 @@ func Rows(tx *sql.Tx, id int64) ([]model.Playlist, error) {
 	var lists []model.Playlist
 	for rows.Next() {
 		var listID int64
+		var imported bool
 		var name string
 		var data []byte
-		if err := rows.Scan(&listID, &name, &data); err != nil {
+		if err := rows.Scan(&listID, &name, &data, &imported); err != nil {
 			return nil, err
 		}
 		if len(lists) == 0 || lists[len(lists)-1].ID != listID {
-			lists = append(lists, model.Playlist{ID: listID, Name: name})
+			lists = append(lists, model.Playlist{ID: listID, Name: name, Imported: imported})
 		}
 		if data != nil {
 			var t model.Track
@@ -320,6 +321,33 @@ func (idx *playlistIndex) removeSeq(seq int64) {
 			idx.byKey[k] = list
 		}
 	}
+}
+
+// RestoreRecent keeps plays since the clear ahead of restored history.
+// Cloud merges have a different precedence and use MergeRecent below.
+func RestoreRecent(tx *sql.Tx, previous []model.Track, limit int) error {
+	lists, err := Rows(tx, RecentCollection)
+	if err != nil {
+		return err
+	}
+	if len(lists) == 0 {
+		return sql.ErrNoRows
+	}
+	current := lists[0].Tracks
+	seen := make(map[string]bool, len(current))
+	for i := range current {
+		MarkIdentity(seen, &current[i])
+	}
+	for i := range previous {
+		if len(current) >= limit {
+			break
+		}
+		if !IdentitySeen(seen, &previous[i]) {
+			current = append(current, previous[i])
+			MarkIdentity(seen, &previous[i])
+		}
+	}
+	return ReorderPlaylist(tx, RecentCollection, current)
 }
 
 // MergeRecent inserts remote history entries into RecentCollection without
@@ -844,4 +872,43 @@ func RestoreSnapshot(db *sql.DB, backupPath string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// RestoreRemoved inserts a missing track beside its closest surviving neighbour.
+// Read the current order inside the write transaction so later edits survive.
+func RestoreRemoved(tx *sql.Tx, id int64, track model.Track, original []model.Track) error {
+	lists, err := Rows(tx, id)
+	if err != nil {
+		return err
+	}
+	if len(lists) == 0 {
+		return sql.ErrNoRows
+	}
+	current := lists[0].Tracks
+	index := func(list []model.Track, t model.Track) int {
+		return slices.IndexFunc(list, func(x model.Track) bool { return x.SameRecording(&t) })
+	}
+	if index(current, track) >= 0 {
+		return nil
+	}
+	at := index(original, track)
+	if at < 0 {
+		return sql.ErrNoRows
+	}
+	put := min(at, len(current))
+	for d := 1; d < len(original); d++ {
+		if at-d >= 0 {
+			if i := index(current, original[at-d]); i >= 0 {
+				put = i + 1
+				break
+			}
+		}
+		if at+d < len(original) {
+			if i := index(current, original[at+d]); i >= 0 {
+				put = i
+				break
+			}
+		}
+	}
+	return ReorderPlaylist(tx, id, slices.Insert(current, put, track))
 }

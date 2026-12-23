@@ -26,13 +26,14 @@ func (p *Player) PlayNext(tracks []model.Track) int {
 
 // A mirror choice changes how the same queue entry plays. A different
 // source/key or local file can share a numeric ID and needs its own entry.
-type queueKey struct {
+type QueueKey struct {
 	id, program       int64
 	source, key, path string
 }
 
-func queueIdentity(t *model.Track) queueKey {
-	return queueKey{t.ID, t.ProgramID, t.SourceID, t.SourceKey, t.LocalPath}
+// QueueIdentity keys both the playback queue and its visible rows.
+func QueueIdentity(t *model.Track) QueueKey {
+	return QueueKey{t.ID, t.ProgramID, t.SourceID, t.SourceKey, t.LocalPath}
 }
 
 // placeNext puts tracks in the queue without starting playback.
@@ -40,20 +41,20 @@ func (p *Player) placeNext(tracks []model.Track) int {
 	if len(tracks) == 0 {
 		return 0
 	}
-	var cur queueKey
+	var cur QueueKey
 	if p.track != nil {
-		cur = queueIdentity(p.track)
+		cur = QueueIdentity(p.track)
 	}
 	placed := 0
 	var picked []int // queue indices, in the order asked
-	seen := map[queueKey]bool{}
+	seen := map[QueueKey]bool{}
 	for _, t := range tracks {
-		key := queueIdentity(&t)
+		key := QueueIdentity(&t)
 		if key == cur || seen[key] {
 			continue
 		}
 		seen[key] = true
-		k := slices.IndexFunc(p.queue, func(q model.Track) bool { return queueIdentity(&q) == key })
+		k := slices.IndexFunc(p.queue, func(q model.Track) bool { return QueueIdentity(&q) == key })
 		if k < 0 {
 			p.queue = append(p.queue, t)
 			k = len(p.queue) - 1
@@ -97,7 +98,7 @@ func (p *Player) playNow(t model.Track, from time.Duration) {
 		p.playQueue([]model.Track{t}, 0, max(from, 0))
 		return
 	}
-	if p.track != nil && queueIdentity(p.track) == queueIdentity(&t) {
+	if p.track != nil && QueueIdentity(p.track) == QueueIdentity(&t) {
 		// Switching mirrors keeps the queue position and any explicit seek.
 		if t.PinnedSource != "" && t.PinnedSource != p.track.PinnedSource {
 			if from < 0 {

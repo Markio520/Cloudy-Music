@@ -151,6 +151,7 @@ type Num int
 
 // Playlist is a list of tracks, as the shared model sees it.
 type Playlist struct {
+	Imported    bool    `json:"-"`
 	ID          int64   `json:"id"`
 	Name        string  `json:"name"`
 	CoverURL    string  `json:"coverImgUrl"`

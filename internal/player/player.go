@@ -459,6 +459,7 @@ func (p *Player) AttachRadio(name string, feed func(got func([]model.Track))) {
 // EndRadio stops the radio playing: the song playing plays on, but the
 // songs the radio queued after it go, and it adds no more.
 func (p *Player) EndRadio() {
+	defer p.sync()
 	if p.radio == "" && p.feed == nil {
 		return
 	}
@@ -477,7 +478,6 @@ func (p *Player) EndRadio() {
 	if awaiting {
 		// At its end, waiting for more: nothing plays on.
 		p.playing = false
-		p.sync()
 	}
 }
 
@@ -532,12 +532,12 @@ func (p *Player) awaitFeed() {
 
 // appendTracks adds tracks to the end of the queue, but those in it.
 func (p *Player) appendTracks(tracks []model.Track) {
-	in := make(map[queueKey]bool, len(p.queue))
+	in := make(map[QueueKey]bool, len(p.queue))
 	for _, t := range p.queue {
-		in[queueIdentity(&t)] = true
+		in[QueueIdentity(&t)] = true
 	}
 	for _, t := range tracks {
-		key := queueIdentity(&t)
+		key := QueueIdentity(&t)
 		if !in[key] {
 			in[key] = true
 			p.order = append(p.order, len(p.queue))
@@ -557,6 +557,7 @@ func (p *Player) shuffleOrder(first int) {
 }
 
 func (p *Player) ToggleShuffle() {
+	defer p.cancelUnusedNext()
 	p.shuffle = !p.shuffle
 	if len(p.order) == 0 {
 		return
@@ -639,6 +640,9 @@ func (p *Player) Downloaded() (float64, bool) {
 		return 0, false
 	}
 	dl, _ := p.stream.source()
+	if dl == nil {
+		return 0, false
+	}
 	return dl.Progress(), true
 }
 
@@ -1136,7 +1140,7 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration, di
 func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, direction, retries int) {
 	// Moving on to another track: how long this one was listened to. A
 	// retry of the same one is no move.
-	if at >= 0 && at < len(p.order) && p.track != nil && queueIdentity(&p.queue[p.order[at]]) != queueIdentity(p.track) {
+	if at >= 0 && at < len(p.order) && p.track != nil && QueueIdentity(&p.queue[p.order[at]]) != QueueIdentity(p.track) {
 		p.tellListened(false)
 	}
 	level := p.level()

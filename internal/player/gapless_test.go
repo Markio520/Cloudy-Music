@@ -61,6 +61,40 @@ func waitPreload(t *testing.T, p *Player, ch chan func()) {
 	}
 }
 
+func TestShuffleAndRadioChangeDisarmPreload(t *testing.T) {
+	for _, radio := range []bool{false, true} {
+		p := &Player{}
+		p.Cue([]model.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+		p.order = []int{0, 2, 1}
+		p.shuffle = true
+		canceled := false
+		p.pre = &preload{at: 1, id: 3, level: p.level(), track: p.queue[2], audio: make(chan struct{}), cancel: func() { canceled = true }}
+		close(p.pre.audio)
+		p.armed = &armed{gen: p.gen}
+		if radio {
+			p.radio = "radio"
+			changed := false
+			p.Changed = func() { changed = true }
+			p.EndRadio()
+			if !changed || len(p.order) != 1 {
+				t.Fatal("ending active radio did not publish the shortened queue")
+			}
+		} else {
+			p.ToggleShuffle()
+		}
+		if !canceled || p.pre != nil || p.isArmed() {
+			t.Fatalf("radio=%v left stale preload or normal crossfade", radio)
+		}
+	}
+}
+
+func TestDownloadedWithoutDownload(t *testing.T) {
+	p := &Player{stream: nilDownloadStream{}}
+	if share, ok := p.Downloaded(); ok || share != 0 {
+		t.Fatalf("download without source: %v, %v", share, ok)
+	}
+}
+
 // Near its end, a track loads the next, which then starts the moment it
 // is asked for, without waiting for anything to load.
 func TestGaplessNextStartsAtOnce(t *testing.T) {
