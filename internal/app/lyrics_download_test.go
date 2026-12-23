@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -100,6 +102,48 @@ func TestLyricDownloadSnapshotsSong(t *testing.T) {
 	b, err := os.ReadFile(path)
 	if err != nil || string(b) != "[00:01.250]original lyrics\r\n" {
 		t.Fatalf("saved lyrics = %q, %v", b, err)
+	}
+}
+
+func TestLyricDownloadOtherSourceRecording(t *testing.T) {
+	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		t.Skip("isolated LX helper requires Windows x64")
+	}
+	script := strings.Replace(lxFixture, "'search','musicUrl'", "'search','musicUrl','lyric'", 1)
+	script = strings.Replace(script, "async () => []", "async ({info}) => '[00:01]' + info.musicInfo.id", 1)
+	spec := customsource.SourceConfig{Type: "lx", Name: "demo", Script: script, Endpoint: "https://music.example", Enabled: true}
+	cfg := customsource.DefaultConfig()
+	cfg.Enabled, cfg.Sources = true, []customsource.SourceConfig{spec}
+	m, err := customsource.New(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := testDownloadApp(t)
+	a.pl.CustomSources.Store(m)
+	tr := model.Track{ID: 7, SourceID: customsource.Describe(spec).ID, SourceKey: "current"}
+	a.pl.Cue([]model.Track{tr})
+	a.pl.SetLyrics(lyrics.FromText("[00:01]current"))
+	tr.SourceKey = "other"
+	lines, err := a.lyricDownloadRequest(tr, "lrc", false).load()
+	if err != nil || len(lines) != 1 || lines[0].Text != "other" {
+		t.Fatalf("source lyric export: %+v, %v", lines, err)
+	}
+}
+
+func TestDropOwnLyricsFailed(t *testing.T) {
+	a := newTestApp()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	tr := model.Track{ID: 5}
+	path := ownLyricsPath(a.ownLyricsDir(), tr)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "block"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.dropOwnLyrics(tr)
+	if !strings.Contains(a.toast, "失败") || !a.hasOwnLyrics(tr) {
+		t.Fatalf("failed removal reported as %q", a.toast)
 	}
 }
 

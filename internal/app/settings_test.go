@@ -30,7 +30,10 @@ func TestGlobalGlassRequiresConfirmation(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("切换全局液态玻璃")
+	if _, ok := tt.Find("切换全局液态玻璃"); ok {
+		t.Fatal("global material preset must not be duplicated in advanced options")
+	}
+	click("材质：通透玻璃")
 	if !a.settingsView.confirmGlass || a.settings.GlobalGlass {
 		t.Fatal("enabling glass should wait for confirmation")
 	}
@@ -38,12 +41,12 @@ func TestGlobalGlassRequiresConfirmation(t *testing.T) {
 	if a.settingsView.confirmGlass || a.settings.GlobalGlass || !a.settingsView.open {
 		t.Fatal("cancelling should leave settings open with global glass off")
 	}
-	click("切换全局液态玻璃")
+	click("材质：通透玻璃")
 	click("确认开启")
 	if a.settingsView.confirmGlass || !a.settings.GlobalGlass || !loadSettingsFrom(a.settings.path).GlobalGlass {
 		t.Fatal("confirmation should apply and save global glass")
 	}
-	click("切换全局液态玻璃")
+	click("材质：纯色")
 	if a.settingsView.confirmGlass || a.settings.GlobalGlass || loadSettingsFrom(a.settings.path).GlobalGlass {
 		t.Fatal("disabling should apply and save directly")
 	}

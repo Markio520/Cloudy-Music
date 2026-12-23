@@ -41,7 +41,32 @@ func TestDownloadQueueWindow(t *testing.T) {
 	if chosen := a.dl.view.chosen(a.downloadQueueEntries()); chosen != 3 {
 		t.Fatalf("chosen %d", chosen)
 	}
-	if err := tt.Click("取消所选下载"); err != nil {
+	if err := tt.Click("取消全部下载"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.dl.view.confirmClear {
+		t.Fatal("missing confirmation")
+	}
+	if err := tt.Click("返回"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if len(a.downloadQueueEntries()) != 3 || !a.dl.view.all(a.downloadQueueEntries()) {
+		t.Fatal("cancel changed tasks or selection")
+	}
+	if err := tt.Click("清除选择"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if len(a.downloadQueueEntries()) != 3 || a.dl.view.chosen(a.downloadQueueEntries()) != 0 {
+		t.Fatal("clear selection lost tasks")
+	}
+	if err := tt.Click("取消全部下载"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("确认取消下载"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

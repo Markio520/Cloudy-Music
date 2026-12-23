@@ -419,7 +419,9 @@ func (a *app) tickTimes(c *ui.Context) {
 	}
 }
 
-// Click pins the slider. Right-click toggles mute without opening it.
+// A slider opens the volume controls. Speaker icons always toggle mute.
+var iconVolumePanel = strokeIcon(`<path d="M4 3v10m0 4v4M12 3v4m0 4v10M20 3v10m0 4v4"/><circle cx="4" cy="15" r="2"/><circle cx="12" cy="9" r="2"/><circle cx="20" cy="15" r="2"/>`)
+
 func (a *app) volumeButton(c *ui.Context, color ui.Color, size float32) {
 	a.volumeButtonOn(c, color, size, false)
 }
@@ -435,7 +437,7 @@ func (a *app) volumeButtonOn(c *ui.Context, color ui.Color, size float32, onDark
 	if a.volumeOpen {
 		tint = accent
 	}
-	b := iconButton(c.Key("volume-button"), crisp(volumeIcon(a.volume)), size, tint, "音量").Size(size+18, size+18)
+	b := iconButton(c.Key("volume-button"), crisp(iconVolumePanel), size, tint, "音量").Size(size+18, size+18)
 	if b.Clicked() {
 		switch {
 		case a.volumeOpen:
@@ -447,7 +449,7 @@ func (a *app) volumeButtonOn(c *ui.Context, color ui.Color, size float32, onDark
 	if b.RightClicked() {
 		a.toggleMute()
 	}
-	b.Tooltip("音量 · 右键静音")
+	b.Tooltip(fmt.Sprintf("音量 %d%% · 点击调节，右键%s", int(a.volume*100+0.5), a.muteLabel()))
 	b.HandleInput(func(ev ui.InputEvent) bool { return a.scrollVolume(ev) })
 	ink := a.inkOn(onDark)
 	pop := popoverColors(onDark || a.pal.dark)
@@ -472,7 +474,8 @@ func (a *app) volumeButtonOn(c *ui.Context, color ui.Color, size float32, onDark
 					a.muteButton(c, ink.muted)
 				})
 			})
-			if a.volumeOpen && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
+			// The trigger handles both clicks itself. Muting must leave a pinned slider open.
+			if a.volumeOpen && ((shape.PressedOutside() && !b.Hovered()) || shape.OverlayShortcut(0, ui.KeyEscape)) {
 				a.volumeOpen = false
 				a.growShut("volume")
 			}
@@ -553,13 +556,25 @@ func volumeIcon(v float64) *ui.SVG {
 	}
 }
 
+func (a *app) muteLabel() string {
+	if a.volume == 0 {
+		return "取消静音"
+	}
+	return "静音"
+}
+
 // muteButton is the speaker, which mutes and unmutes.
 func (a *app) muteButton(c *ui.Context, color ui.Color) {
-	label := "静音"
-	if a.volume == 0 {
-		label = "取消静音"
-	}
-	if iconButton(c.Key("mute"), volumeIcon(a.volume), 16, color, label).Clicked() {
+	label := a.muteLabel()
+	b := iconButton(c.Key("mute"), volumeIcon(a.volume), 16, color, label).Tooltip(label)
+	b.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 1 {
+			a.toggleMute()
+			return true
+		}
+		return false
+	})
+	if b.Clicked() {
 		a.toggleMute()
 	}
 }
@@ -633,10 +648,6 @@ func modeIcon(m player.PlayMode) *ui.SVG {
 	return iconOrder
 }
 
-// barNoModeWidth is the room in the player bar under which its play mode
-// button moves into the details menu.
-const barNoModeWidth = 620
-
 // barCenteredMiddle is the least middle, controls over the progress, kept
 // centered between sides of one width.
 const barCenteredMiddle = 400
@@ -692,8 +703,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 		available = ww - a.sideWidth(ww) - 2*glassBarSide - glassBarInset - 20
 	}
 	compact := available < 840
-	// The play mode goes into the menu only well under that.
-	noMode := available < barNoModeWidth
+	// Keep the mode adjacent to transport controls at every window width.
 	// Keep the controls centered while leaving room for the title and heart.
 	const toolIcon, toolGap = 18, 4
 	const toolButton = toolIcon + 16 // icon and the padding of roundButton
@@ -705,7 +715,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	songMin := float32(48 + 12 + 96 + 32 + 4)
 	if compact {
 		gap = 12
-		tools = 4*toolButton + 3*toolGap // translation, the queue, the speaker, the details
+		tools = 3*toolButton + 2*toolGap // the queue, the speaker, the details
 	}
 	// Sides of one width keep the controls centered when that leaves the
 	// middle a long progress; short of it, the sides keep only what they
@@ -852,7 +862,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 		// Controls over the progress.
 		ui.Column(c.Key("transport")).Width(middle).Grow(1 - sideGrow).Shrink(0).Gap(0).AlignItems(ui.Stretch).Opacity(foreground).Children(func() {
 			a.playFlies = a.lifted
-			a.transportRow(c, p.text, muted, p.accent, 21, noMode)
+			a.transportRow(c, p.text, muted, p.accent, 21, false)
 			a.playFlies = nil
 			a.barSpot.play = a.playSpot
 			if tr == nil {
@@ -870,24 +880,33 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 
 		// The floating windows, the volume, and the song's details.
 		ui.Row(c.Key("bar-tools")).Grow(sideGrow).Basis(0).MinWidth(tools).Justify(ui.End).AlignItems(ui.Center).Gap(toolGap).Opacity(foreground).Children(func() {
+			lines, _ := a.pl.Lyrics()
+			hasLyrics := tr != nil && len(lines) > 0
 			desk := muted
 			if a.settings.DeskLyrics {
 				desk = p.accent
 			}
 			if !compact {
 				deskBtn := iconButton(c.Key("desk-lyrics"), crisp(iconSubtitles), toolGlyph, desk, "桌面歌词").Size(toolButton, toolButton)
+				if !hasLyrics && !a.settings.DeskLyrics {
+					deskBtn.Disabled(true).Tooltip("当前歌曲没有可用歌词")
+				}
 				a.deskBtn = deskBtn.LayoutBounds()
 				if deskBtn.Clicked() {
 					a.toggleDeskLyrics()
 				}
 			}
-			// The song's translation under each line of its lyrics, lit
-			// while it shows: Now Playing's and the desktop lyrics'.
+			// The second line may be either a translation or a reading.
 			trans := muted
-			if a.settings.LyricTrans {
+			under := a.lyricUnder()
+			if hasLyrics && under != 0 {
 				trans = p.accent
 			}
-			if iconButton(c.Key("lyric-trans"), crisp(iconTranslate), toolGlyph, trans, "歌词翻译").Size(toolButton, toolButton).Clicked() {
+			tip := "歌词：" + lyricUnderLabels[under] + " · 点击切换原文、意译或音译"
+			if !hasLyrics {
+				tip = "当前歌曲没有可用歌词"
+			}
+			if !compact && iconButton(c.Key("lyric-trans"), crisp(iconTranslate), toolGlyph, trans, "歌词翻译").Tooltip(tip).Size(toolButton, toolButton).Disabled(!hasLyrics).Clicked() {
 				a.toggleLyricTrans()
 			}
 			if !compact && tr != nil && tr.ProgramID == 0 {
@@ -900,7 +919,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			a.volumeButton(c, p.text.Alpha(0.75), toolGlyph)
 			if tr != nil {
 				if compact {
-					a.songMenuLabeled(c.Key("details"), tr, false, toolGlyph, muted, "歌曲详情", a.compactPlayerActions(tr)).Size(toolButton, toolButton)
+					a.songMenuLabeled(c.Key("details"), tr, false, toolGlyph, muted, "歌曲详情", a.compactPlayerActions(false)).Size(toolButton, toolButton)
 				} else {
 					a.songMenuLabeled(c.Key("details"), tr, false, toolGlyph, muted, "歌曲详情").Size(toolButton, toolButton)
 				}

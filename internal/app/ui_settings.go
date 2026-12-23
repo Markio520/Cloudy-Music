@@ -166,10 +166,10 @@ func (a *app) globalGlassDialog(c *ui.Context) {
 	}
 	a.dialog(c, "confirm-global-glass", 0.25, &sv.confirmGlass, func(panel ui.Element) {
 		ink := a.inkOn(false)
-		panel.Width(410).TextColor(ink.text).Label("全局液态玻璃确认")
+		panel.Width(410).TextColor(ink.text).Label("通透玻璃确认")
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
-			dialogHeader(c, ink, "开启全局液态玻璃？", "", func() { sv.confirmGlass = false })
+			dialogHeader(c, ink, "开启通透玻璃？", "", func() { sv.confirmGlass = false })
 			ui.Row(c).PaddingX(28).Gap(8).AlignItems(ui.Start).Children(func() {
 				ui.Icon(c, iconWarn).Size(16, 16).Shrink(0).TextColor(a.warnInk())
 				ui.Text(c, "实时折射会增加性能开销，部分背景下文字可能略难读。").
@@ -225,11 +225,14 @@ func (a *app) settingsSidebar(c *ui.Context) {
 	})
 }
 
-func settingsCategoryOrder() []settingsCategory {
+func (a *app) settingsCategoryOrder() []settingsCategory {
 	order := make([]settingsCategory, 0, settingsCategoryCount)
-	order = append(order, settingsMyAccount)
+	connected := a.privateCloud.device.Token != "" && !a.privateCloud.revoked
+	if connected {
+		order = append(order, settingsMyAccount)
+	}
 	for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
-		if cat != settingsMyAccount {
+		if cat != settingsMyAccount || !connected {
 			order = append(order, cat)
 		}
 	}
@@ -238,7 +241,7 @@ func settingsCategoryOrder() []settingsCategory {
 
 // settingsNavItems highlights the selected category with the accent.
 func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
-	for _, cat := range settingsCategoryOrder() {
+	for i, cat := range a.settingsCategoryOrder() {
 		category := settingsCategories[cat]
 		if category.label == "" {
 			continue
@@ -247,7 +250,7 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		button := actionBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			Label("设置分类：" + category.label).Selected(selected)
 		button.Height(36).PaddingX(8).Radius(8)
-		if category.gap {
+		if i > 0 && category.gap {
 			button.Margin(12, 0, 0, 0)
 		}
 		bg, weight := ui.Transparent, 400
@@ -276,34 +279,6 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			}
 			a.keepNpGear(a.settingsView.tab)
 			a.settingsView.query = ""
-		}
-	}
-	if runtime.GOOS == "windows" {
-		b := actionBase(c.Key("server-manager")).Height(36).PaddingX(8).Radius(8).Gap(10).AlignItems(ui.Center).Justify(ui.Start).Label("服务端管理").Disabled(a.exportingServer || a.update.downloading || a.privateCloud.busy || a.privateCloud.server != nil)
-		if b.IsDisabled() {
-			reason := "私人云操作进行中，请稍后再试"
-			switch {
-			case a.exportingServer:
-				reason = "正在导出服务端"
-			case a.update.downloading:
-				reason = "更新下载完成后可打开"
-			case a.privateCloud.server != nil:
-				reason = "请先停止内置服务端"
-			}
-			b.Tooltip(reason).Opacity(.55)
-		}
-		bg := ui.Transparent
-		if b.Hovered() && !b.IsDisabled() {
-			bg = ink.hover
-		}
-		b.Background(a.animColor(b, "nav", bg))
-		b.Children(func() {
-			ui.Box(c).Size(24, 24).Radius(8).Center().Background(ink.hover).Children(func() { ui.Icon(c, iconLink).Size(15, 15).TextColor(ink.muted) })
-			ui.Text(c, "服务端管理").FontSize(14).Grow(1).TextColor(ink.text)
-			ui.Icon(c, iconExternal).Size(14, 14).TextColor(ink.muted)
-		})
-		if b.Clicked() {
-			a.openServerManager()
 		}
 	}
 }
@@ -988,7 +963,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			}
 			ui.Text(c, "搜索结果").FontSize(26).FontWeight(700).Margin(0, 40, 0, 4)
 			found := false
-			for _, cat := range settingsCategoryOrder() {
+			for _, cat := range a.settingsCategoryOrder() {
 				if tabs[cat].label == "" || k.count(func() { a.settingsPage(k, cat) }) == 0 {
 					continue
 				}
@@ -1517,12 +1492,6 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 			if k.pick("close-action", "点击关闭按钮时", &i, "隐藏到托盘", "退出") {
 				s.CloseQuits = i == 1
 				a.changed()
-			}
-		})
-		k.row("迷你窗口", "用一个置顶的小窗口代替主窗口；托盘菜单里也能打开", func() {
-			if k.button("mini", "打开", nil, false, false).Clicked() {
-				a.settingsView.open = false
-				a.showMini()
 			}
 		})
 		k.row("重置窗口位置", "桌面歌词和迷你窗口回到主屏幕的默认位置，找不到它们时用", func() {

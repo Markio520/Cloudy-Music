@@ -72,7 +72,7 @@ func (a *app) floatWindow(title string, x, y, w, h int, view func(*ui.Context), 
 		win = mygo.NewFlyout(mygo.FlyoutOptions{Tray: a.tray, Hidden: true, Width: w, Height: h, Content: ui.View(view)})
 	} else {
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title: mygo.App.Name() + title, Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			Title: playerName() + title, Panel: true, Hidden: true, Frameless: true, Transparent: true,
 			DisableShadow: true, DisableResize: true, X: x, Y: y, Width: w, Height: h, Content: ui.View(view),
 		})
 	}

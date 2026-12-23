@@ -118,7 +118,7 @@ func TestTrayPopupCommands(t *testing.T) {
 	tt.Frame()
 	a.toggleTrayPopup()
 	tt.Frame()
-	if !tt.Focused("打开 Cloudy Music") {
+	if !tt.Focused("打开 Cloudy") {
 		t.Fatal("menu has no initial keyboard focus")
 	}
 	for _, next := range []string{"喜欢", "上一首", "暂停"} {

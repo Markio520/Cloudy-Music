@@ -109,18 +109,9 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	tt := ui.NewTester(a.view, 1000, 760)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	settle(tt)
-	if !tt.HasText("本地用户") || !tt.HasText("连接或加入私人云") || !tt.HasText("使用重置码重置密码") {
+	if !tt.HasText("本地用户") || !tt.HasText("连接或加入私人云") || tt.HasText("使用重置码重置密码") || tt.HasText("忘记登录密码") || a.settingsCategoryOrder()[0] == settingsMyAccount {
 		t.Fatalf("missing disconnected controls: %v", tt.Texts())
 	}
-	if err := tt.Click("使用重置码重置密码"); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if a.privateCloud.resetModal == nil || !tt.HasText("重置登录密码") {
-		t.Fatal("reset password dialog did not open from disconnected My Account page")
-	}
-	a.privateCloud.resetModal = nil
-	settle(tt)
 	if err := tt.Click("连接或加入私人云"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +119,20 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	if a.settingsView.tab != settingsHome {
 		t.Fatalf("expected switch to settingsHome, got %d", a.settingsView.tab)
 	}
+
+	if err := tt.Click("账号登录"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("忘记密码？使用重置码"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.privateCloud.resetModal == nil || !tt.HasText("重置登录密码") {
+		t.Fatal("reset password dialog did not open from account login")
+	}
+	a.privateCloud.resetModal = nil
+	settle(tt)
 
 	// 2. Connected non-admin member without password
 	a.privateCloud.device = pairRes.Device
@@ -137,7 +142,7 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	settle(tt)
 
 	// Must NEVER display "普通成员", an exact "管理员" badge (for non-admin), or any storage quota edit controls.
-	for _, forbidden := range []string{"普通成员", "管理空间", "空间配额"} {
+	for _, forbidden := range []string{"普通成员", "管理空间", "空间配额", "设置账号密码"} {
 		if tt.HasText(forbidden) {
 			t.Fatalf("forbidden text %q appeared on non-admin My Account page", forbidden)
 		}

@@ -20,6 +20,7 @@ type plView struct {
 	route       route
 	query       string
 	filterFocus bool
+	hasFilter   bool
 	sort        int
 	// What these gave last, sorting and searching a thousand songs being more
 	// than a frame should do each time.
@@ -91,6 +92,9 @@ func artistGroups(tracks []model.Track) []albumGroup {
 	for i := range tracks {
 		t := &tracks[i]
 		name := firstArtist(t)
+		if name == "" {
+			name = "未知歌手"
+		}
 		if n := len(groups); n > 0 && groups[n-1].name == name {
 			g := &groups[n-1]
 			g.n++
@@ -107,9 +111,6 @@ func artistGroups(tracks []model.Track) []albumGroup {
 		var id int64
 		if len(t.Artists) > 0 {
 			id = t.Artists[0].ID
-		}
-		if name == "" {
-			name = "未知歌手"
 		}
 		groups = append(groups, albumGroup{key: "artist\x1f" + name, name: name, artist: "1 张专辑", cover: t.Album.PicURL,
 			artistID: id, start: i, n: 1, length: t.Length()})
@@ -355,6 +356,7 @@ func (a *app) toolRows(c *ui.Context, tracks []model.Track, covers bool, header 
 		a.albumMoved(c.Now())
 	}
 	shown := a.listShown(tracks)
+	a.plView.hasFilter = len(tracks) > 0 && !(a.route.page == pagePlaylist && a.ordering(a.route.id))
 	var foot []func(c *ui.Context)
 	if len(shown) == 0 && len(tracks) > 0 {
 		foot = append(foot, func(c *ui.Context) { a.empty(c, "没有匹配的歌曲") })
@@ -482,7 +484,7 @@ func (a *app) queueShown(tracks []model.Track, i int) ([]model.Track, int) {
 
 // sameSong reports whether x and y are one song: a catalog entry or a file.
 func sameSong(x, y *model.Track) bool {
-	return x.ID == y.ID && x.ProgramID == y.ProgramID && x.LocalPath == y.LocalPath
+	return keyOfTrack(x) == keyOfTrack(y)
 }
 
 // playList plays tracks from the first that can, shuffled or not.
@@ -618,11 +620,11 @@ func (a *app) listFiltered() bool {
 
 // listPlayLabel returns the primary play button text for the current list,
 // reflecting an active filter when present.
-func (a *app) listPlayLabel(shown []model.Track, defaultLabel string) string {
+func (a *app) listPlayLabel(shown []model.Track) string {
 	if a.listFiltered() {
-		return fmt.Sprintf("播放结果 (%d)", len(shown))
+		return fmt.Sprintf("只播放筛选结果（%d）", len(shown))
 	}
-	return defaultLabel
+	return "播放全部"
 }
 
 // listDuration returns the cached total duration of tracks for the current list view.
@@ -744,7 +746,9 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		// Back to the song playing is a button floating over the list
 		// (listFloats), as it scrolls out of view.
-		a.listBatchButton(c, narrow)
+		if len(shown) > 0 {
+			a.listBatchButton(c, narrow)
+		}
 		filterW := float32(210)
 		if narrow {
 			filterW = 160
@@ -837,7 +841,7 @@ func (a *app) playlistTop(c *ui.Context) {
 			a.trackList.ScrollTo(0, ui.Start)
 		}
 		if len(shown) > 0 {
-			play := iconButton(c.Key("list-play"), iconPlay, 13, p.onAccent, a.listPlayLabel(shown, "播放")).Size(28, 28).Background(p.accent)
+			play := iconButton(c.Key("list-play"), iconPlay, 13, p.onAccent, a.listPlayLabel(shown)).Size(28, 28).Background(p.accent)
 			if play.Clicked() {
 				a.playList(shown, false)
 			}

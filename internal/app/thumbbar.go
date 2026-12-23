@@ -52,7 +52,7 @@ func (a *app) syncThumbs() {
 		if at != nil && at.track == tr.ID && at.trackName == tr.Name && at.artistCount == len(tr.Artists) && at.firstArtist == firstArtist {
 			title = at.title
 		} else {
-			title = songTitle(tr.Name, tr.ArtistNames(), mygo.App.Name())
+			title = songTitle(tr.Name, tr.ArtistNames(), playerName())
 		}
 		st = thumbState{
 			track:       tr.ID,
@@ -76,7 +76,7 @@ func (a *app) syncThumbs() {
 	if at == nil || at.title != st.title {
 		title := st.title
 		if title == "" {
-			title = mygo.App.Name()
+			title = playerName()
 		}
 		a.win.SetTitle(title)
 	}

@@ -78,7 +78,7 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 	h.read(func(a *app) bool {
 		settle(tt)
 		saveFixFrame(t, tt, "cloud-ready.png")
-		for _, text := range []string{"本机服务", "添加手机或其他电脑", "暂停或切歌后", "合并本机和云端的收藏", "播放设置即时生效"} {
+		for _, text := range []string{"本机服务", "添加手机或其他电脑", "我的设备", "邀请新设备", "退出登录", "暂停或切歌后", "合并本机和云端的收藏", "播放设置即时生效"} {
 			if tt.HasText(text) {
 				t.Fatalf("unexpected local-only setting or help text %q", text)
 			}
@@ -88,16 +88,33 @@ func TestCloudSettingsQuickStart(t *testing.T) {
 		}
 		tt.Wheel(600, 500, 0, 1350)
 		settle(tt)
-		click("我的设备")
+		if _, ok := tt.Find("自动同步开关"); ok {
+			t.Fatal("duplicate auto-sync switch on cloud page")
+		}
+		click("设置分类：我的账号")
+		a.settingsView.query = "自动同步"
+		settle(tt)
+		for _, want := range []string{"off", "on"} {
+			click("自动同步开关")
+			saved := loadSettingsFrom(a.settings.path)
+			if a.settings.autoSyncChoice() != want || saved.autoSyncChoice() != want || tt.HasText("应用更改") {
+				t.Fatalf("auto-sync %s should apply and persist immediately", want)
+			}
+		}
+		a.settingsView.tab, a.settingsView.query = settingsHome, "已授权设备"
+		settle(tt)
+		info := a.effectiveAccountInfo()
+		click(formatDeviceQuota(info.DeviceCount, info.DeviceLimit) + " ›")
 		tt.Move(30, 40)
 		settle(tt)
 		saveFixFrame(t, tt, "devices-open.png")
-		if !tt.HasText("刷新设备") || tt.HasText("撤销这台设备的授权，保留本机音乐库。") {
-			t.Fatal("unexpected device disclosure")
+		if a.settingsView.searching() || a.settingsView.tab != settingsMyAccount || !a.privateCloud.myDevicesSubpage || !tt.HasText("已授权设备") || !tt.HasText("刷新") || tt.HasText("撤销这台设备的授权，保留本机音乐库。") {
+			t.Fatal("unexpected device management page")
 		}
-		click("我的设备")
+		click("‹ 我的账号")
+		click("设置分类：私人云与同步")
 		click("连接详情")
-		if !tt.HasText("断开本机连接") {
+		if !tt.HasText("仅断开本机，保留名额") || !tt.HasText("退出并释放本机名额") {
 			t.Fatal("missing connection details")
 		}
 		click("连接详情")
@@ -160,7 +177,7 @@ func TestCloudDistinctionAndServerSection(t *testing.T) {
 		t.Fatalf("private cloud connection group should stay focused without music server jump button: %v", tt.Texts())
 	}
 	if runtime.GOOS == "windows" {
-		if !tt.HasText("自建与部署服务端") || tt.HasText("打开 Cloudy Server") {
+		if !tt.HasText("自建与部署服务端") || tt.HasText("打开 Cloudy Server") || tt.HasText("服务端管理") {
 			t.Fatalf("server deployment section should be collapsed by default: %v", tt.Texts())
 		}
 		// Searching reveals collapsed server deployment items.

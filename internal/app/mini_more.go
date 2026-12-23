@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/player"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -70,7 +71,7 @@ func (a *app) openMiniMore() {
 		win = mygo.NewFlyout(mygo.FlyoutOptions{Tray: a.tray, Hidden: true, Focusable: true, Width: w, Height: h, Content: ui.View(a.miniMoreView)})
 	} else {
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title: mygo.App.Name() + " 迷你窗口设置", Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			Title: playerName() + " 迷你窗口设置", Panel: true, Hidden: true, Frameless: true, Transparent: true,
 			DisableShadow: true, DisableResize: true, AlwaysOnTop: true, SkipTaskbar: true,
 			Width: w, Height: h, Content: ui.View(a.miniMoreView),
 		})
@@ -175,6 +176,7 @@ func (a *app) miniMoreSet() {
 // queue under it, which takes the room left.
 func (a *app) miniMoreView(c *ui.Context) {
 	a.floatTheme(c)
+	c.OnShortcut(0, ui.KeyEscape, func() { a.post(a.closeMiniMore) })
 	s, m := &a.settings, &a.more.miniMore
 	lamp := a.pal.accent
 	// It comes in from a little lower and smaller, once.
@@ -251,16 +253,16 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 	order, cur := pl.PlayOrder()
 	queue := pl.Queue()
 	ui.Column(c.Key("queue")).Grow(1).MinHeight(0).Gap(7).Margin(14, 0, 0, 0).Children(func() {
-		head := "待播清单"
+		head := "播放队列"
 		if len(order) > 0 {
-			head = fmt.Sprintf("待播清单 · %d 首", len(order))
+			head = fmt.Sprintf("播放队列 · %d 首", len(order))
 		}
 		ui.Text(c, head).FontSize(11.5).FontWeight(700).TextColor(white.Alpha(0.5)).Margin(0, 4, 0, 4)
 		card := ui.Column(c.Key("card")).Grow(1).MinHeight(0).Radius(14).Background(white.Alpha(0.045)).Border(1, white.Alpha(0.07)).Clip()
 		card.Children(func() {
 			if len(order) == 0 {
 				ui.Column(c).Grow(1).Center().Children(func() {
-					ui.Text(c, "待播清单是空的").FontSize(12.5).TextColor(white.Alpha(0.45))
+					ui.Text(c, "播放队列是空的").FontSize(12.5).TextColor(white.Alpha(0.45))
 				})
 				return
 			}
@@ -272,7 +274,7 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 				}
 				m.at = cur
 			}
-			m.list.Key = func(row int) any { return queue[order[row]].ID }
+			m.list.Key = func(row int) any { return player.QueueIdentity(&queue[order[row]]) }
 			ui.List(c.Key("list"), &m.list, len(order), func(r int) {
 				i := order[r]
 				a.miniQueueRow(c, &queue[i], i, r == cur, lamp)
@@ -283,7 +285,7 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 
 // miniQueueRow is a song of the panel's queue, the i-th of the queue.
 func (a *app) miniQueueRow(c *ui.Context, tr *model.Track, i int, playing bool, lamp ui.Color) {
-	row := actionBase(c.Key(tr.ID)).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+	row := actionBase(c.Key(player.QueueIdentity(tr))).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 	bg := white.Alpha(0)
 	switch {
 	case playing:

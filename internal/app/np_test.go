@@ -22,7 +22,7 @@ func TestNowPlayingClosesAsOneLayer(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	if !tt.HasText("待播清单") {
+	if !tt.HasText("律动") {
 		t.Fatal("now playing did not open")
 	}
 	// Mid-way out, it still covers the page and the sidebar alike.
@@ -41,7 +41,7 @@ func TestNowPlayingClosesAsOneLayer(t *testing.T) {
 	}
 	tt.Advance(2 * time.Second)
 	tt.Frame()
-	if tt.HasText("待播清单") {
+	if tt.HasText("律动") {
 		t.Error("now playing still shows after closing")
 	}
 }
@@ -273,7 +273,7 @@ func TestNowPlayingTabsStayPut(t *testing.T) {
 	if !ok {
 		t.Fatal("no 歌词 tab")
 	}
-	for _, tab := range []string{"律动", "待播清单", "选歌", "歌词"} {
+	for _, tab := range []string{"律动", "播放队列", "选歌", "歌词"} {
 		tt.Click(tab)
 		settle()
 		if a.npPane == paneLyrics && tab != "歌词" {

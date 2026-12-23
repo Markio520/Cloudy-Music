@@ -166,7 +166,7 @@ func TestPlaylistEditFrames(t *testing.T) {
 // The queue's ＋ opens the listener's playlists in a drawer within the
 // queue's pane, the liked songs first, and choosing one puts its songs on
 // the end of the queue, the song playing playing on and the pane staying
-// open; 清空待播 empties the whole queue, the song playing too.
+// open; 停止并清空队列 empties the whole queue, the song playing too.
 func TestQueueAddPlaylistAndClear(t *testing.T) {
 	a := editTestApp()
 	*a.localPlaylist(11) = model.Playlist{ID: 11, Name: "睡前", Tracks: []model.Track{
@@ -175,20 +175,20 @@ func TestQueueAddPlaylistAndClear(t *testing.T) {
 	a.pl.PlayQueue(a.localPlaylist(10).Tracks, 0)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Advance(time.Second)
-	if err := tt.Click("播放列表"); err != nil {
+	if err := tt.Click("播放队列"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if err := tt.Click("添加歌单到播放列表"); err != nil {
+	if err := tt.Click("添加歌单到播放队列"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	liked, ok1 := tt.Find("加入播放列表 我喜欢的音乐")
-	sleep, ok2 := tt.Find("加入播放列表 睡前")
+	liked, ok1 := tt.Find("加入播放队列 我喜欢的音乐")
+	sleep, ok2 := tt.Find("加入播放队列 睡前")
 	if !ok1 || !ok2 || liked.Y > sleep.Y {
 		t.Fatalf("want the playlists, the liked songs first: %v %v", ok1, ok2)
 	}
-	if err := tt.Click("加入播放列表 睡前"); err != nil {
+	if err := tt.Click("加入播放队列 睡前"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
@@ -199,7 +199,14 @@ func TestQueueAddPlaylistAndClear(t *testing.T) {
 	if !a.more.queue.open || a.queueAdding {
 		t.Errorf("queue open %v, drawer open %v", a.more.queue.open, a.queueAdding)
 	}
-	if err := tt.Click("清空待播"); err != nil {
+	if err := tt.Click("停止并清空队列"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if len(a.pl.Queue()) != 4 || a.pl.Current() == nil {
+		t.Fatal("first click cleared the queue without confirmation")
+	}
+	if err := tt.Click("确认清空"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
@@ -214,7 +221,7 @@ func TestQueueEmptyPlaysAPlaylist(t *testing.T) {
 	a := editTestApp()
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Advance(time.Second)
-	if err := tt.Click("播放列表"); err != nil {
+	if err := tt.Click("播放队列"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)

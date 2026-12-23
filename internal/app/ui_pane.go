@@ -479,7 +479,7 @@ func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink
 			if alt := act.alternate; alt != nil {
 				ui.Row(c.Key(act.label)).Gap(2).AlignItems(ui.Center).Children(func() {
 					row = a.menuRowIn(c, act, false, slot, ink).Grow(1).MinWidth(0)
-					b := actionBase(c.Key(alt.label)).Label(alt.label).Tooltip(alt.label).Padding(6, 8).Radius(8)
+					b := actionBase(c.Key(alt.label)).Label(alt.label).Padding(6, 8).Radius(8)
 					altBg := ui.Transparent
 					if b.Pressed() {
 						altBg = ink.press
@@ -487,11 +487,16 @@ func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink
 						altBg = ink.hover
 					}
 					b.Background(a.animColor(b, "bg", altBg))
-					altText := alt.title
-					if altText == "" {
-						altText = "含歌手"
+					if alt.icon != nil {
+						// A tooltip would cover the preceding row's remove button.
+						b.Children(func() { ui.Icon(c, alt.icon).Size(14, 14).TextColor(ink.muted) })
+					} else {
+						altText := alt.title
+						if altText == "" {
+							altText = "含歌手"
+						}
+						b.Tooltip(alt.label).Children(func() { ui.Text(c, altText).FontSize(12).TextColor(ink.muted) })
 					}
-					b.Children(func() { ui.Text(c, altText).FontSize(12).TextColor(ink.muted) })
 					if b.Clicked() {
 						a.menu.open = false
 						alt.do()
@@ -813,7 +818,11 @@ func (a *app) paneToasts(c *ui.Context) {
 	w, _ := c.Size()
 	maxW := min(float32(480), max(220, w-48))
 	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Padding(0, 0, playerBarHeight+10, 0).AlignItems(ui.Center).Justify(ui.End).Gap(8)
+		bottom := float32(playerBarHeight + 10)
+		if a.batch.on {
+			bottom += 62
+		}
+		viewport.Padding(0, 0, bottom, 0).AlignItems(ui.Center).Justify(ui.End).Gap(8)
 		for _, t := range toasts {
 			toast := ui.ToastBase(c, t)
 			a.pane(toast.Root, 20, a.nowPlaying)

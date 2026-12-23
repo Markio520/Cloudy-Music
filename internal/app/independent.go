@@ -263,6 +263,9 @@ func (a *app) queryCatalog(query string) {
 		req, results = &c.searching, &c.matches
 	}
 	scope := c.filter
+	if query == "" {
+		scope = ""
+	}
 	prevScope := req.scope
 	req.clear()
 	req.query = query
@@ -378,7 +381,7 @@ func (a *app) listMenu(id int64) [][]menuAction {
 	}
 	top = append(top, actions[0])
 	groups := [][]menuAction{top}
-	if id > 0 {
+	if pl := a.localPlaylist(id); pl != nil && pl.Imported {
 		// 已导入歌单的管理入口（重启后也能进入状态页补匹配/锁定/改选）。
 		groups = append(groups, []menuAction{{label: "管理导入…", icon: iconDownload, do: func() { a.openPlaylistImportManage(id) }}})
 	}
@@ -396,7 +399,6 @@ func (a *app) songGroups(song model.Track, pid int64) [][]menuAction {
 		label, heart = "取消喜欢", iconHeartFill
 	}
 	play = append(play, menuAction{label: label, icon: heart, do: func() { a.toggleLike(&song) }})
-	play = append(play, a.independentQualityAction())
 	lists := a.playlistActions(&song, pid)
 	extra := []menuAction{{label: "复制歌名", icon: iconCopy, do: func() { copyText(song.Name) }}}
 	if artists := song.ArtistNames(); artists != "" {

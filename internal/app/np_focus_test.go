@@ -25,8 +25,8 @@ func TestNowPlayingSpaceWithRetainedSearchFocus(t *testing.T) {
 			tt.Advance(time.Second)
 			tt.Key(ui.Cmd, ui.KeyF)
 			tt.Frame()
-			if !tt.Focused("搜索") {
-				t.Fatal("search not focused")
+			if !tt.Focused("筛选当前列表") {
+				t.Fatal("playlist search not focused")
 			}
 			// Equivalent to menu.go's Ctrl+L action; it does not move internal focus.
 			a.nowPlaying = !a.nowPlaying && a.pl.Current() != nil
@@ -81,6 +81,33 @@ func TestNowPlayingSpaceWithRetainedSearchFocus(t *testing.T) {
 				t.Fatal("Escape failed to close")
 			}
 		})
+	}
+}
+
+func TestSettingsOwnNavigationShortcuts(t *testing.T) {
+	a := transitionPlaylist()
+	a.history = []route{{page: pageLocal}}
+	a.forward = []route{{page: pageRecent}}
+	before := a.route
+	a.settingsView.open = true
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	for _, key := range []ui.Key{ui.KeyBack, ui.KeyForward, ui.KeyBracketLeft, ui.KeyBracketRight} {
+		mods := ui.Modifiers(0)
+		if key == ui.KeyBracketLeft || key == ui.KeyBracketRight {
+			mods = ui.Cmd
+		}
+		tt.Key(mods, key)
+		tt.Frame()
+		if a.route != before || !a.settingsView.open {
+			t.Fatalf("key %v navigated through settings", key)
+		}
+	}
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !tt.Focused("搜索设置") {
+		t.Fatal("Ctrl+F did not focus settings search")
 	}
 }
 

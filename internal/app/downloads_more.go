@@ -83,12 +83,12 @@ func (a *app) downloadQueuePath() string {
 
 // saveDownloadQueue keeps the queue, so that a song waiting, or the one
 // downloading as the app quit, is downloaded once it opens again.
-func (a *app) saveDownloadQueue() {
+func (a *app) saveDownloadQueue() error {
 	var failed []failedDownload
 	for _, f := range a.dl.queue.Failed {
 		failed = append(failed, failedDownload{persistentTrack(f.Item), f.Reason})
 	}
-	saveQueueFile(a.downloadQueuePath(), persistentTracks(a.dl.queue.kept()), failed)
+	return saveQueueFile(a.downloadQueuePath(), persistentTracks(a.dl.queue.kept()), failed)
 }
 
 // restoreDownloadQueue picks the queue up where the app left it, once the

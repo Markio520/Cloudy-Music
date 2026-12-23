@@ -13,6 +13,39 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
+func TestMiniScrubberClearsResizeGrip(t *testing.T) {
+	for _, h := range []int{64, 76, 100, miniH} {
+		a := playerBarLayoutApp()
+		tt := ui.NewTester(a.miniView, 420, h)
+		tt.Frame()
+		scrub := barElement(t, tt, "播放进度")
+		if gap := float32(h-miniGrip) - (scrub.Y + scrub.H); gap < 5 {
+			t.Fatalf("height %d leaves %.1f between scrubber and grip", h, gap)
+		}
+		play := barElement(t, tt, "播放/暂停")
+		if play.Y+play.H > scrub.Y {
+			t.Fatalf("height %d: player controls %+v overlap progress %+v", h, play, scrub)
+		}
+	}
+}
+
+func TestMiniSpeakerMutesWithoutOpeningSettings(t *testing.T) {
+	orig := miniRightClick
+	t.Cleanup(func() { miniRightClick = orig })
+	miniRightClick = func(*app) { t.Fatal("the mini settings intercepted a speaker click") }
+	a := playerBarLayoutApp()
+	a.volume = 0.37
+	tt := ui.NewTester(a.miniView, miniW, miniH)
+	tt.Frame()
+	if err := tt.Click("静音"); err != nil || a.volume != 0 {
+		t.Fatalf("mute: %v, volume %v", err, a.volume)
+	}
+	tt.Frame()
+	if err := tt.RightClick("取消静音"); err != nil || a.volume != 0.37 {
+		t.Fatalf("unmute: %v, volume %v", err, a.volume)
+	}
+}
+
 // Locked, the mini window has no edges to resize it by, and its lock says
 // so; a click on the lock lets it go (#196).
 func TestMiniLock(t *testing.T) {
@@ -162,7 +195,7 @@ func TestMiniMorePanel(t *testing.T) {
 	if !a.settings.MiniStill {
 		t.Error("唱片转动 off did not keep it still")
 	}
-	if !tt.HasText("待播清单 · 2 首") {
+	if !tt.HasText("播放队列 · 2 首") {
 		t.Errorf("no queue: %q", tt.Texts())
 	}
 	if err := tt.Click("别回头"); err != nil {

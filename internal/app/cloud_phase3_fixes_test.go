@@ -336,7 +336,7 @@ func TestCloudInvitationDialogQRLabel(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settingsView.open = true
-	a.settingsView.tab = settingsHome
+	a.settingsView.tab = settingsMyAccount
 	a.privateCloud.device = cloud.Device{Base: "https://cloud.example", Token: "tok", Library: "lib-1"}
 	code, err := qr.Encode("https://cloud.example#123456", qr.M)
 	if err != nil {

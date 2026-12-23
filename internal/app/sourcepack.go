@@ -165,7 +165,7 @@ func (a *app) previewPack(local bool, address, expectedID string) {
 		if local && address != "" {
 			p, err = sourcepack.ReadFile(address)
 		} else if local {
-			paths, openErr := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源包", Filters: []mygo.FileFilter{{Name: "Cloudy Music 音源包", Extensions: []string{"cloudysource"}}}})
+			paths, openErr := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "导入音源包", Filters: []mygo.FileFilter{{Name: "Cloudy 音源包", Extensions: []string{"cloudysource"}}}})
 			if openErr != nil || len(paths) == 0 {
 				cancelled = true
 			} else {

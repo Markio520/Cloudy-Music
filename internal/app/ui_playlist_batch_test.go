@@ -56,7 +56,7 @@ func TestPlaylistBatchInPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.batch.selected[1] || a.batchCount(pl) != 1 {
+	if !a.batch.selected[keyOfTrack(&model.Track{ID: 1})] || a.batchCount(pl) != 1 {
 		t.Fatalf("row selection: %+v", a.batch.selected)
 	}
 	if err := tt.Click("全选"); err != nil {
@@ -145,7 +145,7 @@ func TestPlaylistBatchShiftRange(t *testing.T) {
 	chosen := func() string {
 		var s string
 		for _, tr := range pl.Tracks {
-			if a.batch.selected[tr.ID] {
+			if a.batch.selected[keyOfTrack(&tr)] {
 				s += tr.Name
 			}
 		}
@@ -231,7 +231,7 @@ func TestBatchDownloadConfirmSkipsDownloaded(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "四.mp3") // deleted by hand: not downloaded any more
 	a.dl.items = append(a.dl.items, download.Item{Track: model.Track{ID: 4, Name: "四", Downloadable: true}, Path: gone})
 	a.dl.queue.add(model.Track{ID: 3, Name: "三", Downloadable: true})
-	a.batch = batchSelection{on: true, selected: map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true}}
+	a.batch = batchSelection{on: true, selected: map[trackKey]bool{keyOfTrack(&model.Track{ID: 1}): true, keyOfTrack(&model.Track{ID: 2}): true, keyOfTrack(&model.Track{ID: 3}): true, keyOfTrack(&model.Track{ID: 4}): true, keyOfTrack(&model.Track{ID: 5}): true}}
 	tracks := []model.Track{
 		{ID: 1, Name: "一", Downloadable: true}, {ID: 2, Name: "二"}, {ID: 3, Name: "三", Downloadable: true}, {ID: 4, Name: "四", Downloadable: true},
 		{ID: 5, Name: "五", Privilege: &model.Privilege{St: -200}},
@@ -345,7 +345,7 @@ func TestPlaylistBatchFrames(t *testing.T) {
 	a.restored = true
 	a.open(route{page: pagePlaylist, id: 42})
 	a.startBatch(pl)
-	a.batch.selected[2] = true
+	a.batch.selected[keyOfTrack(&model.Track{ID: 2})] = true
 	for _, dark := range []bool{false, true} {
 		for _, width := range []int{1180, 880} {
 			tt := ui.NewTester(a.view, width, 780)

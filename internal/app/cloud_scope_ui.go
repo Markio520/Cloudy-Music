@@ -31,7 +31,7 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 		choice = a.currentScope()
 	}
 	a.scopeSwitches(k, &choice)
-	base := syncOptions{a.settings.CloudAutoSync, a.settings.CloudSyncHistory, a.settings.CloudSyncProgress, a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset}
+	base := syncOptions{a.settings.CloudSyncHistory, a.settings.CloudSyncProgress, a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset}
 	draft := base
 	if s.extraDraft != nil {
 		draft = *s.extraDraft
@@ -43,7 +43,6 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 			}
 		})
 	}
-	option("auto-sync", "自动同步", "自动更新所选内容，不上传音频文件", &draft.auto)
 	option("sync-history", "同步播放历史", "合并各设备的最近播放记录", &draft.history)
 	option("sync-progress", "同步播放进度", "暂停或切歌后，可在另一台设备上确认续播", &draft.progress)
 	option("sync-queue", "同步播放队列", "在其他设备上接着听当前队列", &draft.queue)
@@ -69,14 +68,6 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 			s.scopeDraft = 0
 			s.extraDraft = nil
 			if draft != base {
-				if draft.auto != base.auto {
-					a.settings.setAutoSyncChoice(draft.auto)
-					if !draft.auto {
-						s.stopAutoTimers()
-					} else {
-						a.scheduleAutoSyncPoll()
-					}
-				}
 				anyEnabled := false
 				for _, o := range []struct {
 					key     string
@@ -108,4 +99,4 @@ func (a *app) boundScopeRows(k *settingsKit, dir string) {
 	})
 }
 
-type syncOptions struct{ auto, history, progress, queue, offset bool }
+type syncOptions struct{ history, progress, queue, offset bool }

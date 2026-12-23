@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -45,9 +46,9 @@ func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 	}
 	acts.Children(func() {
 		canDownload := canDownloadTrack(*tr)
-		if a.downloadedSong(tr) {
-			if menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent, "已下载")).Tooltip("已下载 · 打开文件夹").Clicked() {
-				a.openDownloadFolder()
+		if path := a.downloadedSongPath(tr); path != "" {
+			if menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent, "已下载")).Tooltip("已下载 · 在文件夹中显示").Clicked() {
+				mygo.Shell.ShowItemInFolder(path)
 			}
 		} else if canDownload {
 			b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载")
@@ -71,10 +72,17 @@ func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 // downloadedSong reports whether tr is downloaded, its file in the
 // downloads, using the lock-free O(1) index instead of per-frame os.Stat.
 func (a *app) downloadedSong(tr *model.Track) bool {
+	return a.downloadedSongPath(tr) != ""
+}
+
+func (a *app) downloadedSongPath(tr *model.Track) string {
 	if tr.LocalPath != "" {
-		return a.inDownloads(tr.LocalPath)
+		if a.inDownloads(tr.LocalPath) {
+			return tr.LocalPath
+		}
+		return ""
 	}
-	return a.downloadedFile(tr.ID) != ""
+	return a.downloadedFile(*tr)
 }
 
 // rowAddTo opens, under b, the playlists to add tr to, as 添加到歌单 of its

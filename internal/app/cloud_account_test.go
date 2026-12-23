@@ -97,8 +97,9 @@ func TestCloudInvitationDialog(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settingsView.open = true
-	a.settingsView.tab = settingsHome
+	a.settingsView.tab = settingsMyAccount
 	s := &a.privateCloud
+	s.accountInfo = &cloud.AccountInfo{UserID: "fixture"}
 	s.device = cloud.Device{Token: "fixture", Library: "fixture", Base: "https://music.example.com"}
 	s.own.pairing = cloud.Pairing{Link: s.device.Base + "#demo", Code: "482916", Expires: time.Now().Unix() + 300}
 	s.own.qr, _ = qr.Encode(s.own.pairing.Link, qr.M)

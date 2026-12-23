@@ -16,7 +16,7 @@ func (a *app) setMenu() {
 			a.redraw()
 		}
 	}
-	name := mygo.App.Name()
+	name := playerName()
 	appMenu := []*mygo.MenuItem{
 		{Role: mygo.RoleAbout, Label: "关于" + name},
 		{Label: "音源管理…", Click: run(func() { a.openSettingsAt(settingsAccount) })},

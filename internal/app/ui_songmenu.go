@@ -19,7 +19,7 @@ func (a *app) songActions(tr *model.Track, pid int64) [][]menuAction {
 	song := *tr
 	groups := a.songGroups(song, pid)
 	cur := a.pl.Current()
-	sameCur := cur != nil && cur.ID == song.ID && cur.LocalPath == song.LocalPath && cur.ProgramID == song.ProgramID
+	sameCur := cur != nil && player.QueueIdentity(cur) == player.QueueIdentity(&song)
 	if !sameCur && len(groups) > 0 && len(groups[0]) > 0 {
 		// Keep groups[0][0] as "下一首播放", followed by unambiguous queue actions
 		// so listeners can play immediately or append without replacing the queue.
@@ -41,7 +41,7 @@ func (a *app) songActions(tr *model.Track, pid int64) [][]menuAction {
 // second press takes that back.
 func (a *app) nextActions(song model.Track) []menuAction {
 	cur := a.pl.Current()
-	if cur == nil || cur.ID != song.ID || cur.LocalPath != song.LocalPath || cur.ProgramID != song.ProgramID {
+	if cur == nil || player.QueueIdentity(cur) != player.QueueIdentity(&song) {
 		return []menuAction{{label: "下一首播放", icon: iconNext, do: func() { a.playNext([]model.Track{song}) }}}
 	}
 	on := a.pl.Again()
@@ -69,6 +69,11 @@ func (a *app) playNowTrack(song model.Track) {
 // addToQueue appends tracks to the end of the playing queue without disturbing
 // what is currently playing.
 func (a *app) addToQueue(tracks []model.Track) {
+	tracks, _ = queueEligible(tracks)
+	if len(tracks) == 0 {
+		a.say("queue", "所选歌曲暂时不可播")
+		return
+	}
 	n := a.pl.AddToQueue(tracks)
 	if n > 0 {
 		a.markCloudExtraDirty("queue")
@@ -86,6 +91,11 @@ func (a *app) addToQueue(tracks []model.Track) {
 
 // playNext puts tracks right after the song playing, and says so.
 func (a *app) playNext(tracks []model.Track) {
+	tracks, skipped := queueEligible(tracks)
+	if len(tracks) == 0 {
+		a.say("queue", "所选歌曲暂时不可播")
+		return
+	}
 	n := a.pl.PlayNext(tracks)
 	if n > 0 {
 		a.markCloudExtraDirty("queue")
@@ -97,6 +107,9 @@ func (a *app) playNext(tracks []model.Track) {
 		a.toast = "下一首播放：" + tracks[0].Name
 	default:
 		a.toast = fmt.Sprintf("已安排 %d 首在下一首播放", n)
+	}
+	if skipped > 0 {
+		a.toast += fmt.Sprintf("，跳过 %d 首不可播", skipped)
 	}
 	a.redraw()
 }
@@ -128,9 +141,11 @@ func (a *app) songMenuLabeled(c *ui.Context, tr *model.Track, onDark bool, size 
 	b := iconButton(c, iconMore, size, color, label)
 	if b.Clicked() {
 		// The details of what plays, which the sound effects shape too.
-		fx := menuAction{label: "音效", icon: iconWave, note: a.effectsNote(), do: a.openEffects}
-
-		groups := append([][]menuAction{{fx}}, extra...)
+		playback := []menuAction{{label: "音效", icon: iconWave, note: a.effectsNote(), do: a.openEffects}}
+		if cfg := a.sources.runtimeConfig(); cfg.Enabled && hasEnabledSource(cfg) {
+			playback = append(playback, a.independentQualityAction())
+		}
+		groups := append([][]menuAction{playback}, extra...)
 		a.menuBelow(b, onDark, append(groups, a.songActions(tr, 0)...), a.songHead(tr))
 		return b
 
@@ -138,9 +153,12 @@ func (a *app) songMenuLabeled(c *ui.Context, tr *model.Track, onDark bool, size 
 	return b
 }
 
-// compactPlayerActions keeps the tools omitted from a narrow bar in its
-// existing menu, including the playback mode and floating windows.
-func (a *app) compactPlayerActions(tr *model.Track) []menuAction {
+// Only move controls into the menu when the bar has no room for them.
+func (a *app) compactPlayerActions(noMode bool) []menuAction {
+	desk := menuAction{label: "桌面歌词", icon: iconSubtitles, checked: a.settings.DeskLyrics, do: a.toggleDeskLyrics}
+	if !noMode {
+		return []menuAction{desk}
+	}
 	var modes []menuAction
 	for _, mode := range []player.PlayMode{player.ModeOrder, player.ModeLoop, player.ModeOne, player.ModeShuffle} {
 		modes = append(modes, menuAction{label: mode.Name(), icon: modeIcon(mode), checked: a.pl.Mode() == mode, do: func() {
@@ -148,13 +166,10 @@ func (a *app) compactPlayerActions(tr *model.Track) []menuAction {
 			a.say("mode", mode.Name())
 		}})
 	}
-	actions := []menuAction{
+	return []menuAction{
 		{label: "播放模式", icon: modeIcon(a.pl.Mode()), note: a.pl.Mode().Name(), sub: [][]menuAction{modes}},
-		{label: "桌面歌词", icon: iconSubtitles, checked: a.settings.DeskLyrics, do: a.toggleDeskLyrics},
-		{label: "迷你窗口", icon: iconMiniWin, do: a.showMini},
+		desk,
 	}
-
-	return actions
 }
 
 // songContext opens the menu of tr, listed in pid if set, on a right click
@@ -163,8 +178,7 @@ func (a *app) songContext(el ui.Element, tr *model.Track, pid int64) {
 	a.contextMenu(el, false, func() [][]menuAction { return a.songActions(tr, pid) }, a.songHead(tr))
 }
 
-// independentQualityAction is the per-song and player-bar 音质 submenu in
-// independent mode, letting the listener pick a bitrate tier at any time.
+// independentQualityAction changes the global source quality preference.
 func (a *app) independentQualityAction() menuAction {
 	cfg := a.sources.config
 	type tier struct {

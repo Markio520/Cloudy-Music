@@ -72,7 +72,7 @@ func TestDragSongInPlaylist(t *testing.T) {
 func TestDragChosenSongs(t *testing.T) {
 	a := orderTestApp(t)
 	a.startOrder(a.localPlaylist(10))
-	a.batch.selected = map[int64]bool{1: true, 3: true}
+	a.batch.selected = map[trackKey]bool{keyOfTrack(&model.Track{ID: 1}): true, keyOfTrack(&model.Track{ID: 3}): true}
 	tt := ui.NewTester(a.view, 1200, 900)
 	tt.Frame()
 	dragSong(t, tt, "歌曲 3", "歌曲 4")

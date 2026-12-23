@@ -82,7 +82,6 @@ type privateCloudState struct {
 	backupOpen     bool
 	serverOpen     bool
 	extrasOpen     bool
-	devicesOpen    bool
 
 	lastSuccess        time.Time
 	lastError          string
@@ -624,9 +623,8 @@ func (a *app) cloudSettings(k *settingsKit) {
 	if s.pendingBind && !s.revoked {
 		return
 	}
-	k.group("设备与数据", func() {
+	k.group("连接与数据", func() {
 		if s.device.Token != "" && !s.pendingBind && !s.revoked {
-			a.ownDevices(k, dir)
 			k.cloudSection("connection", "连接详情", &s.connectionOpen, func() {
 				a.cloudIdentityRows(k)
 				a.cloudButton(k, "preview", "刷新云端内容", "只读取服务器上的曲目数量，不发送本地曲库", "预览", func() {
@@ -639,11 +637,12 @@ func (a *app) cloudSettings(k *settingsKit) {
 						return err
 					})
 				})
-				k.row("断开本机连接", "移除本机保存的登录信息，保留音乐库。", func() {
+				k.helpRow("退出并释放本机名额", "需要连接服务器，保留本地音乐。", func() { k.confirm("cloud-logout", "退出登录", s.busy, func() { a.logoutAccount(dir) }) })
+				k.helpRow("仅断开本机，保留名额", "清除本机凭据，仍可在其他授权设备管理名额。", func() {
 					k.confirm("cloud-disconnect", "断开", s.busy, func() {
 						clearProtectedDevice(dir)
 						s.resetDisconnected(s.mode)
-						a.say("cloud", "已断开当前设备授权")
+						a.say("cloud", "已断开本机连接，服务器仍保留设备授权")
 					})
 				})
 			})
@@ -966,7 +965,6 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 				a.startLibrarySync(dir, false)
 			}
 		})
-		a.inviteDeviceRow(k)
 		if r := s.pendingResume; r != nil {
 			desc := fmt.Sprintf("%s · %s", r.Song.Title, clock(time.Duration(r.PositionMS)*time.Millisecond))
 			k.stateRow("另一台设备的播放进度", desc, func() {

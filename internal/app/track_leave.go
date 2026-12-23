@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/player"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
@@ -16,20 +17,10 @@ import (
 // the order they were. Anything else, a list loaded again, sorted or
 // searched, shows as it is.
 
-// trackKey is a song's identity in a list: a file NetEase knows nothing
-// of by its path.
-type trackKey struct {
-	id, program int64
-	path        string
-}
+// Rows and queue entries must agree even with colliding numeric IDs.
+type trackKey = player.QueueKey
 
-func keyOfTrack(tr *model.Track) trackKey {
-	k := trackKey{id: tr.ID, program: tr.ProgramID}
-	if tr.ID == 0 && tr.ProgramID == 0 {
-		k.path = tr.LocalPath
-	}
-	return k
-}
+func keyOfTrack(tr *model.Track) trackKey { return player.QueueIdentity(tr) }
 
 // trackLeaveMost is the most songs that leave a list at once, row by row:
 // more, as a list cleared, simply go.

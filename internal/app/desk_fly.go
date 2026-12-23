@@ -94,7 +94,7 @@ func (a *app) deskLines() (main deskMain, next string) {
 	}
 	tr := a.pl.Current()
 	if tr == nil {
-		return deskMain{text: mygo.App.Name(), size: 30 * scale}, ""
+		return deskMain{text: playerName(), size: 30 * scale}, ""
 	}
 	lines, _ := a.shownLyrics()
 	cur := lyrics.Index(lines, a.lyricPos())

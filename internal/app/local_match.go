@@ -56,7 +56,7 @@ func (a *app) noteLocalFiles() {
 // song, or, with PreferLocal, one by its title and first artist and as
 // long. It is safe on any goroutine.
 func (a *app) localFileFor(t model.Track) string {
-	if path := a.downloadedFile(t.ID); path != "" {
+	if path := a.downloadedFile(t); path != "" {
 		return path
 	}
 	idx, _ := a.localFiles.Load().(*localIndex)

@@ -144,7 +144,7 @@ func (a *app) aboutCopyText(meta buildMeta) string {
 	if clientVer == "" {
 		clientVer = sourcepack.ClientVersion
 	}
-	return fmt.Sprintf("Cloudy Music %s\n提交: %s\n构建日期: %s\n平台架构: %s\n私人云服务: cloudyd %s (客户端 %s / 兼容 ≥ %s)\n音源扩展包: sourcepack v1 / v2 (minClient ≤ %s)\n本机桥接组件: %s",
+	return fmt.Sprintf("Cloudy %s\n提交: %s\n构建日期: %s\n平台架构: %s\n私人云服务: cloudyd %s (客户端 %s / 兼容 ≥ %s)\n音源扩展包: sourcepack v1 / v2 (minClient ≤ %s)\n本机桥接组件: %s",
 		meta.desktopLabel(), commit, date, meta.platform,
 		privatecloud.ServerVersion, clientVer, sourcepack.ClientVersion, sourcepack.ClientVersion, bridgeVer)
 }
@@ -178,7 +178,7 @@ func (a *app) aboutCard(k *settingsKit) {
 		ui.Image(c, a.iconBitmap(a.settings.IconLook, c.Theme().Dark)).Size(56, 56).Fit(ui.Cover).Shrink(0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Cloudy Music").FontSize(18).FontWeight(700).Shrink(0)
+				ui.Text(c, "Cloudy").FontSize(18).FontWeight(700).Shrink(0)
 				ui.Text(c, v).FontSize(13.5).FontFeatures("tnum").TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0)
 
 			})

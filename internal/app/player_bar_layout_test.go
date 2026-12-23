@@ -120,11 +120,11 @@ func TestPlayerBarCompactActions(t *testing.T) {
 	a := playerBarLayoutApp()
 	a.library.lists = []model.Playlist{{ID: 42, Name: "收藏测试"}}
 	tt := playerBarTester(a, 880)
-	if err := tt.Click("歌曲详情"); err != nil {
-		t.Fatal(err)
-	}
-	if err := chooseItem(tt, "播放模式", "单曲循环"); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 5 && a.pl.Mode() != player.ModeOne; i++ {
+		if err := tt.Click(a.pl.Mode().Name()); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
 	}
 	if a.pl.Mode() != player.ModeOne {
 		t.Fatal("compact menu did not set playback mode")
@@ -141,6 +141,34 @@ func TestPlayerBarCompactActions(t *testing.T) {
 	}
 	if !a.library.edit.open || len(a.library.edit.command.tracks) != 1 || a.library.edit.command.tracks[0].ID != 7 {
 		t.Fatal("playlist action lost the current song")
+	}
+}
+
+func TestPlayerBarCompactMenuOnlyIncludesHiddenControls(t *testing.T) {
+	for _, width := range []int{840, 1000} {
+		a := playerBarLayoutApp()
+		tt := playerBarTester(a, width)
+		_, modeVisible := tt.Find(a.pl.Mode().Name())
+		if !modeVisible {
+			t.Fatalf("width %d: mode visible %v", width, modeVisible)
+		}
+		if err := tt.Click("歌曲详情"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if _, ok := tt.Find("播放模式"); ok == modeVisible {
+			t.Fatalf("width %d: mode visible %v and in menu %v", width, modeVisible, ok)
+		}
+		if _, ok := tt.Find("桌面歌词"); !ok {
+			t.Fatal("missing desktop lyrics")
+		}
+		for _, group := range a.menu.groups {
+			for _, action := range group {
+				if action.label == "迷你窗口" {
+					t.Fatal("menu repeats the top bar's mini window action")
+				}
+			}
+		}
 	}
 }
 
@@ -180,11 +208,11 @@ func TestPlayerBarEvenSteps(t *testing.T) {
 	for _, width := range []int{1180, 1440} {
 		a := playerBarLayoutApp()
 		tt := playerBarTester(a, width)
-		add, queue, volume := barElement(t, tt, "添加到歌单"), barElement(t, tt, "播放列表"), barElement(t, tt, "音量")
+		add, queue, volume := barElement(t, tt, "添加到歌单"), barElement(t, tt, "播放队列"), barElement(t, tt, "音量")
 		if gap := queue.X - (add.X + add.W); gap < 0 || gap > 5 || queue.X+queue.W > volume.X {
 			t.Fatalf("%d: want add, queue, volume adjacent, got %+v %+v %+v", width, add, queue, volume)
 		}
-		for _, name := range []string{"桌面歌词", "歌词翻译", "添加到歌单", "播放列表", "音量", "歌曲详情"} {
+		for _, name := range []string{"桌面歌词", "歌词翻译", "添加到歌单", "播放队列", "音量", "歌曲详情"} {
 			if r := barElement(t, tt, name); r.W < 33 {
 				t.Fatalf("%d: %q still has its old size: %+v", width, name, r)
 			}
@@ -197,7 +225,10 @@ func TestPlayerBarEvenSteps(t *testing.T) {
 	}
 	a := playerBarLayoutApp()
 	tt := playerBarTester(a, 880)
-	trans, queue, volume := barElement(t, tt, "歌词翻译"), barElement(t, tt, "播放列表"), barElement(t, tt, "音量")
+	if tt.HasText("歌词翻译") {
+		t.Fatal("lyrics displaced mode")
+	}
+	trans, queue, volume := barElement(t, tt, a.pl.Mode().Name()), barElement(t, tt, "播放队列"), barElement(t, tt, "音量")
 	if queue.X < trans.X+trans.W || queue.X+queue.W > volume.X {
 		t.Fatalf("compact queue is no longer with the tools: %+v %+v %+v", trans, queue, volume)
 	}

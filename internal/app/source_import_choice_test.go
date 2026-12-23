@@ -73,7 +73,7 @@ func TestWelcomeSourceChoice(t *testing.T) {
 			}
 			a.settingsView.open = false
 			settle(tt)
-			if !tt.HasText("已有音源，尚未启用") || tt.HasText("欢迎使用 Cloudy Music") {
+			if !tt.HasText("已有音源，尚未启用") || tt.HasText("欢迎使用 Cloudy") {
 				t.Fatal(tt.Texts())
 			}
 			saveImportStep(t, tt, theme+"-disabled")

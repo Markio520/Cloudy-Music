@@ -309,27 +309,12 @@ func (a *app) startInviteDevice() {
 	})
 }
 
-func (a *app) inviteDeviceRow(k *settingsKit) {
-	s := &a.privateCloud
-	if !s.canUpload() || s.identity.UserID == "" {
-		return
-	}
-	if isLoopbackBase(s.device.Base) {
-		return
-	}
-	k.row("添加手机或其他电脑", "在新设备扫码、粘贴邀请链接或输入地址和配对码。", func() {
-		if k.button("own-invite", "邀请新设备", nil, s.busy, false).Clicked() {
-			a.startInviteDevice()
-		}
-	})
-}
-
 // Keep the invitation out of search results. Only display a credential
-// while its account is active and the private cloud settings are open.
+// while its account is active and the account settings are open.
 func (a *app) cloudInvitationDialog(c *ui.Context) {
 	s := &a.privateCloud
 	p := s.own.pairing
-	onAllowedTab := a.settingsView.tab == settingsHome || a.settingsView.tab == settingsMyAccount
+	onAllowedTab := a.settingsView.tab == settingsMyAccount
 	open := p.Link != "" && !s.own.dismissed && a.settingsView.open && onAllowedTab && !a.settingsView.searching() && s.canUpload()
 	drawn := a.dialogProgress(c, "cloud-device-invite", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
 		if p.Link == "" {
@@ -385,53 +370,6 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 	}
 }
 
-func (a *app) ownDevices(k *settingsKit, dir string) {
-	s := &a.privateCloud
-	if s.device.Token == "" || s.identity.UserID == "" || s.revoked {
-		return
-	}
-	info := a.effectiveAccountInfo()
-	k.cloudSection("devices", "我的设备", &s.devicesOpen, func() {
-		if s.canUpload() {
-			k.row("已授权设备", "只能查看和撤销自己的设备", func() {
-				if k.secondary("own-refresh", "刷新设备", nil, s.busy).Clicked() {
-					a.loadOwnDevices()
-				}
-			})
-			for _, d := range s.own.devices {
-				dev := d
-				label := dev.Name
-				if label == "" {
-					label = "未命名设备"
-				}
-				if dev.Current {
-					label += " · 本机"
-				}
-				k.stateRow(label, "设备标识  "+dev.Hash[:min(12, len(dev.Hash))], func() {
-					if !dev.Current && (info.AllowSelfRemove || info.Admin) {
-						k.confirm("own-remove-"+dev.Hash, "撤销授权", s.busy, func() {
-							a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-								if err := n.device.RemoveDevice(ctx, dev.Hash); err != nil {
-									return err
-								}
-								devices, _ := n.device.MyDevices(ctx)
-								n.own.devices = devices
-								if inf, iErr := n.device.AccountInfo(ctx); iErr == nil && inf.UserID != "" {
-									n.accountInfo = &inf
-								}
-								return nil
-							})
-						})
-					}
-				})
-			}
-		}
-		k.rowOf(settingRow{label: "当前账号", desc: "撤销这台设备的授权，保留本机音乐库。", keywords: "退出登录"}, func() {
-			k.confirm("account-logout", "退出登录", s.busy, func() { a.logoutAccount(dir) })
-		})
-	}, a.previewOwnDevices)
-}
-
 func (a *app) logoutAccount(dir string) {
 	s := &a.privateCloud
 	if s.busy || s.device.Token == "" {
@@ -450,60 +388,14 @@ func (a *app) logoutAccount(dir string) {
 			}
 			s.busy = false
 			s.cancel = nil
-			if err != nil && !errors.Is(err, cloud.ErrUnauthorized) {
-				a.say("cloud", "未能撤销服务器授权，请检查连接后重试")
+			if err != nil {
+				a.say("cloud", "未确认释放名额，请重试或在其他授权设备撤销本机授权")
 				a.afterCloudBusy()
 				return
 			}
 			clearProtectedDevice(dir)
 			s.resetDisconnected(1)
 			a.say("cloud", "已退出并撤销本机授权")
-		})
-	}()
-}
-
-func (a *app) loadOwnDevices() {
-	if !a.privateCloud.canUpload() {
-		return
-	}
-	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-		devices, err := n.device.MyDevices(ctx)
-		n.own.devices = devices
-		if err == nil {
-			if info, iErr := n.device.AccountInfo(ctx); iErr == nil && info.UserID != "" {
-				n.accountInfo = &info
-			}
-		}
-		return err
-	})
-}
-
-// A background refresh must not block sync or overwrite later device edits.
-func (a *app) previewOwnDevices() {
-	s := &a.privateCloud
-	if !s.canUpload() {
-		return
-	}
-	s.deviceRead++
-	read, gen, d := s.deviceRead, s.gen, s.device
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		devices, err := d.MyDevices(ctx)
-		info, infoErr := d.AccountInfo(ctx)
-		a.cloudPost(func() {
-			if !s.owns(d, gen) || read != s.deviceRead || s.busy || !s.devicesOpen {
-				return
-			}
-			if err != nil {
-				a.say("cloud", "无法加载设备，请刷新重试")
-				return
-			}
-			s.own.devices = devices
-			if infoErr == nil && info.UserID != "" {
-				a.syncAccountInfoToState(info)
-			}
-			a.redraw()
 		})
 	}()
 }

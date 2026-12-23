@@ -7,7 +7,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
 func TestSongMenuCopies(t *testing.T) {
@@ -65,12 +67,15 @@ func TestSongMenuPlaylists(t *testing.T) {
 	}
 	settle(tt)
 	// The Now Playing button has the same label as the submenu. Select the
-	// menu item directly below the quality group.
-	quality, ok := tt.Find("音质")
-	if !ok {
-		t.Fatal("quality row not mounted")
+	// menu item directly above the copy group.
+	if _, ok := tt.Find("音质"); ok {
+		t.Fatal("offline playback offered a source quality setting")
 	}
-	tt.ClickAt(quality.X+quality.W/2, quality.Y+quality.H/2+menuRowHeight+menuLineHeight)
+	copyName, ok := tt.Find("复制歌名")
+	if !ok {
+		t.Fatal("copy row not mounted")
+	}
+	tt.ClickAt(copyName.X+copyName.W/2, copyName.Y+copyName.H/2-menuRowHeight-menuLineHeight)
 	settle(tt)
 	if !tt.HasText("钢琴曲") || tt.HasText("复制歌名") {
 		t.Errorf("the playlists are not all it shows: %q", tt.Texts())
@@ -81,6 +86,33 @@ func TestSongMenuPlaylists(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("复制歌名") || tt.HasText("钢琴曲") {
 		t.Errorf("back did not show the menu: %q", tt.Texts())
+	}
+}
+
+func TestSourceQualityOnlyInEnabledPlayerMenu(t *testing.T) {
+	for _, tc := range []struct{ global, source, pack bool }{{false, true, false}, {true, false, false}, {true, true, false}, {false, false, true}} {
+		a := playerBarLayoutApp()
+		a.sources.config = customsource.Config{Enabled: tc.global, Sources: []customsource.SourceConfig{{Name: "test", Enabled: tc.source}}}
+		pack := sourcepack.Entry{Enabled: tc.pack}
+		pack.Sources = []sourcepack.Child{{Source: customsource.SourceConfig{Name: "pack", Enabled: true, Endpoint: "http://127.0.0.1:30002/resolve"}}}
+		a.sources.packs.entries = []sourcepack.Entry{pack}
+		for _, song := range []model.Track{{ID: 7, LocalPath: "test.flac"}, {ID: 7, SourceID: "test", SourceKey: "7"}} {
+			for _, group := range a.songActions(&song, 0) {
+				for _, action := range group {
+					if action.label == "音质" {
+						t.Fatal("per-song menu exposed global source preferences")
+					}
+				}
+			}
+		}
+		tt := playerBarTester(a, 1200)
+		if err := tt.Click("歌曲详情"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if _, ok := tt.Find("音质"); ok != (tc.global && tc.source || tc.pack) {
+			t.Fatalf("quality shown %v with %+v", ok, tc)
+		}
 	}
 }
 

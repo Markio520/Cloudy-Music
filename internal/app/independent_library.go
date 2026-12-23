@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,7 +193,11 @@ func (a *app) startLibrary(path string, post func(func())) {
 				if c.kind == "load" || c.kind == "reload_all" {
 					a.say("library", "无法读取本地音乐库")
 				} else {
-					a.say("library", "本地音乐库保存失败，请检查磁盘空间和权限")
+					if len(c.tracks) > 0 {
+						a.say("library", fmt.Sprintf("保存失败 %d 首，请检查磁盘空间和权限", len(c.tracks)))
+					} else {
+						a.say("library", "本地音乐库保存失败，请检查磁盘空间和权限")
+					}
 				}
 				return
 			}
@@ -220,7 +225,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 			}
 			switch origKind {
-			case "like", "create", "rename", "delete", "add", "remove", "reorder", "restore_conflict":
+			case "like", "create", "rename", "delete", "add", "remove", "undo_remove", "reorder", "restore_conflict":
 				a.triggerAutoSyncDebounced()
 			case "playlist_import":
 				// Offline file import and re-import change playlists and the
@@ -309,6 +314,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 		switch pl.ID {
 		case likedCollection:
 			a.invalidateWindows(redrawMini | redrawNotch | redrawTray)
+			added = len(pl.Tracks) - len(l.likes.Tracks)
 			l.likes = pl
 			l.hearts = make(map[string]bool, len(pl.Tracks))
 			for i := range pl.Tracks {
@@ -322,7 +328,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 			if c.kind == "load" {
 				l.lists = append(l.lists, pl)
 			} else if prev := a.localPlaylist(pl.ID); prev != nil {
-				added = pl.TrackCount - prev.TrackCount
+				added = len(pl.Tracks) - len(prev.Tracks)
 				*prev = pl
 			} else {
 				l.lists = append([]model.Playlist{pl}, l.lists...)
@@ -380,13 +386,37 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 		} else {
 			a.say("like", "已取消喜欢")
 		}
-	case "add":
-		if added == 0 {
-			a.say("library", "歌曲已在歌单中")
-		} else {
-			a.say("library", "已添加到歌单")
+	case "clear_recent":
+		if c.original != nil {
+			a.offerUndo("已清空最近播放", func() {
+				a.changeLibrary(libraryCommand{kind: "undo_recent", id: recentCollection, tracks: c.original})
+			})
 		}
-	case "remove":
-		a.say("library", "已从歌单移除")
+	case "add", "remove", "undo_remove":
+		if c.kind == "remove" && added == -1 && len(c.tracks) == 1 && c.original != nil {
+			a.offerUndo("已从歌单移除："+c.tracks[0].Name, func() {
+				a.changeLibrary(libraryCommand{kind: "undo_remove", id: c.id, tracks: c.tracks, original: c.original})
+			})
+			return
+		}
+		verb, rest := "已添加到歌单", "已存在"
+		if c.id == likedCollection {
+			verb = "已喜欢"
+		}
+		if c.kind == "remove" {
+			added = -added
+			verb, rest = "已从歌单移除", "未移除"
+			if c.id == likedCollection {
+				verb = "已取消喜欢"
+			}
+		}
+		if c.kind == "undo_remove" {
+			verb = "已恢复"
+		}
+		msg := fmt.Sprintf("%s %d 首", verb, added)
+		if n := len(c.tracks) - added; n > 0 {
+			msg += fmt.Sprintf("，%s %d 首", rest, n)
+		}
+		a.say("library", msg)
 	}
 }

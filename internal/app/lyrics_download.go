@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -132,6 +134,7 @@ func (a *app) lyricDownloadDialog(c *ui.Context) {
 // Changing tracks while a file dialog or network request is open cannot change it.
 type lyricDownloadRequest struct {
 	song         model.Track
+	sources      *customsource.Manager
 	lines        []lyrics.Line
 	loaded       bool
 	format       string
@@ -143,8 +146,8 @@ type lyricDownloadRequest struct {
 
 func (a *app) lyricDownloadRequest(song model.Track, format string, translations bool) lyricDownloadRequest {
 	r := lyricDownloadRequest{song: song, format: format, translations: translations, separate: translations && a.lyricDownload.separate, folder: a.downloadFolder(), parent: a.win}
-	if current := a.pl.Current(); current != nil && current.ID == song.ID && current.LocalPath == song.LocalPath &&
-		current.SourceID == song.SourceID && current.SourceKey == song.SourceKey {
+	r.sources = a.pl.CustomSources.Load()
+	if current := a.pl.Current(); current != nil && player.QueueIdentity(current) == player.QueueIdentity(&song) {
 		lines, loaded := a.pl.Lyrics()
 		r.lines, r.loaded = append([]lyrics.Line(nil), lines...), loaded
 	}
@@ -161,6 +164,11 @@ var confirmLyricOverwrite = mygo.Dialog.Message
 func (r lyricDownloadRequest) load() ([]lyrics.Line, error) {
 	if r.loaded {
 		return r.lines, nil
+	}
+	if r.sources != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return player.IndependentLyrics(ctx, r.song, r.sources), nil
 	}
 	return player.FetchLyrics(r.song, downloadLyricsOf)
 }

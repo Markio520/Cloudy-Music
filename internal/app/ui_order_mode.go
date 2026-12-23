@@ -16,7 +16,7 @@ import (
 
 // startOrder enters the order mode of pl, its songs in view.
 func (a *app) startOrder(pl *model.Playlist) {
-	a.batch = batchSelection{on: true, order: true, playlist: pl.ID, selected: map[int64]bool{}}
+	a.batch = batchSelection{on: true, order: true, playlist: pl.ID, selected: map[trackKey]bool{}}
 	// In the playlist's own order, all of it.
 	v := &a.plView
 	if v.sort != 0 || strings.TrimSpace(v.query) != "" || v.album != "" {
@@ -90,7 +90,7 @@ func (a *app) orderBar(c *ui.Context, pl *model.Playlist, foreground float32) {
 		}
 		ui.Text(c, words).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		if n > 0 && pillButton(c.Key("order-none"), nil, "取消选择", pal.hover.Over(pal.bg), pal.text).Clicked() {
-			a.batch.selected = map[int64]bool{}
+			a.batch.selected = map[trackKey]bool{}
 		}
 		if pillButton(c.Key("order-done"), iconCheck, "完成", pal.accent, pal.onAccent).Clicked() {
 			a.cancelBatch()

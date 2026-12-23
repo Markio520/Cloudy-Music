@@ -283,7 +283,7 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 		k.sub("模糊强度", "", blurs, func() {
 			a.settingSlider(c.Key("lyric-blur-level"), "模糊强度", &s.LyricBlurLevel, blurs, k.ink)
 		})
-		k.row("歌词字号", "鼠标移到播放页也能调", func() {
+		k.row("歌词字号", "移动鼠标后，也可在播放页歌词下方的工具栏调整", func() {
 			labels, values := scaleChoices(70, 160)
 			k.choose("lyric-scale", "歌词字号", scaleLabel(s.LyricScale), labels, func(i int) {
 				s.LyricScale = values[i]
@@ -296,7 +296,7 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 func (a *app) settingsLyricsPage(k *settingsKit) {
 	s := &a.settings
 	k.group("歌词内容", func() {
-		k.row("原文下方", "意译是翻译，音译是日语、韩语等的读音；播放页歌词上方和播放栏的翻译按钮也能切换", func() {
+		k.row("原文下方", "意译是翻译，音译是日语、韩语等的读音；播放页歌词下方的工具栏和播放栏的翻译按钮也能切换", func() {
 			under := a.lyricUnder()
 			a.segmentedControl(k.context().Key("lyric-under"), &under, lyricUnderLabels, true, a.setLyricUnder)
 		})
@@ -430,7 +430,6 @@ func (a *app) materialGroup(k *settingsKit) {
 			}
 			switch picked {
 			case materialGlass:
-				// Asked first, as its switch asks.
 				sv.confirmGlass = true
 				return
 			case materialFlat:
@@ -457,17 +456,6 @@ func (a *app) materialGroup(k *settingsKit) {
 		})
 		// What it opens: in a drawer, but as rows where a search looks.
 		parts := func() {
-			k.sub("全局液态玻璃", "通透的封面色背景，播放栏、菜单和对话框都用玻璃", true, func() {
-				on := s.GlobalGlass
-				if settingSwitch(c.Key("global-glass"), &on).Label("切换全局液态玻璃").Changed() {
-					if on {
-						sv.confirmGlass = true
-					} else {
-						s.GlobalGlass = false
-						a.changed()
-					}
-				}
-			})
 			part := func(key, label string, stored *bool, after func()) {
 				if s.GlobalGlass {
 					on := true
@@ -508,7 +496,7 @@ func (a *app) materialGroup(k *settingsKit) {
 				s.GlobalGlass, s.SidebarGlass, s.MainGlass, s.LiquidGlass, s.GlassPanels = false, true, true, true, true
 				s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
 				s.BarFrost = false
-				a.say("appearance", "已关闭全局液态玻璃")
+				a.say("appearance", "已关闭通透玻璃")
 			}
 			glassKind := func(key, label string, scene glassScene, glazed bool, pick func(i int)) {
 				i := 0

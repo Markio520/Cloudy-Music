@@ -66,12 +66,12 @@ func TestDownloadsTellThePlayer(t *testing.T) {
 	a := newTestApp()
 	a.dl.items = []download.Item{{Track: model.Track{ID: 7}, Path: `C:\m\7.flac`}}
 	a.noteDownloads()
-	if a.downloadedFile(7) != `C:\m\7.flac` || a.downloadedFile(8) != "" {
+	if a.downloadedFile(model.Track{ID: 7}) != `C:\m\7.flac` || a.downloadedFile(model.Track{ID: 8}) != "" {
 		t.Fatal("the player does not know the downloads")
 	}
 	a.dl.items = nil
 	a.noteDownloads()
-	if a.downloadedFile(7) != "" {
+	if a.downloadedFile(model.Track{ID: 7}) != "" {
 		t.Fatal("a deleted download still plays from its file")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 )
 
@@ -163,10 +164,21 @@ func TestInstalledServerExport(t *testing.T) {
 	}
 	t.Log("verified all five exported payloads against the unmodified installation manifest")
 	dataDir := filepath.Join(t.TempDir(), "隔离 数据")
+	// -devices is read-only and refuses to initialize a nonexistent database.
+	empty, err := privatecloud.Start(dataDir, "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty.Close()
 	cmd := exec.CommandContext(t.Context(), filepath.Join(out, "cloudyd.exe"), "-dir", dataDir, "-listen", "127.0.0.1:0", "-devices")
 	cmd.Dir = out
+	var inventory, diagnostics bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &inventory, &diagnostics
 	if err = serverbundle.WithVerified(out, cmd.Run); err != nil {
-		t.Fatal(err)
+		t.Fatalf("device inventory: %v: %s", err, &diagnostics)
+	}
+	if len(bytes.TrimSpace(inventory.Bytes())) != 0 {
+		t.Fatal("expected an empty device inventory")
 	}
 	t.Log("started exported cloudyd.exe in an isolated Chinese path with an empty device inventory")
 	if runExportedServer != nil {

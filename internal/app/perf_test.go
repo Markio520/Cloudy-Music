@@ -266,12 +266,15 @@ func TestIndependentFilterRestFrames(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		a.motion = motionFull
-		a.content(c, 1)
+		ui.Row(c).Fill().Children(func() {
+			ui.Column(c).Width(240).Shrink(0).Padding(14).Children(func() { a.librarySearchField(c) })
+			ui.Box(c).Grow(1).Children(func() { a.content(c, 1) })
+		})
 		a.menuOverlay(c)
 	}, 1180, 700)
 	settle(tt)
-	if err := chooseItem(tt, "全部音源", "本地音乐"); err != nil {
-		t.Fatal(err)
+	if err := chooseItem(tt, "搜索范围：全部", "本地音乐"); err != nil {
+		t.Fatalf("%v, menu=%v, texts=%v", err, a.menu.open, tt.Texts())
 	}
 	if a.catalog.filter != "local" {
 		t.Fatal("local filter not applied")

@@ -51,7 +51,7 @@ var feedbackMailOpen = false
 // feedbackIntro is what the empty message asks for.
 func feedbackIntro() string {
 	if feedbackBilibiliUID == 0 {
-		return "问题、想法或建议都可以写在这里，会连同图片和软件版本一起发给nya"
+		return "写下问题或建议，反馈会附上图片和软件版本"
 	}
 	return "写下遇到的问题或想法…"
 }

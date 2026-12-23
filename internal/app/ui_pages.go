@@ -276,8 +276,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 	// What can be done with a song, in its row as it is looked at (#245).
 	actsFit := !batch && !ordering && rowActsFit(a.pageWidth(c))
 	cells := func(c *ui.Context, row ui.Element, tr *model.Track, at int, hovered bool) {
-		playing := cur != nil && cur.ID == tr.ID
-		selected := batch && a.batch.selected[tr.ID]
+		playing := cur != nil && sameSong(cur, tr)
+		selected := batch && a.batch.selected[keyOfTrack(tr)]
 		length, timeInk := clock(tr.Length()), p.muted
 		if d.moving() && tr.ID == d.id && len(d.ids) > 1 {
 			// How many its card stands for.
@@ -438,8 +438,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			return
 		}
 		tr := &tracks[i]
-		playing := cur != nil && cur.ID == tr.ID
-		selected := batch && a.batch.selected[tr.ID]
+		playing := cur != nil && sameSong(cur, tr)
+		selected := batch && a.batch.selected[keyOfTrack(tr)]
 		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
@@ -502,6 +502,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		}
 		if shown < 1 {
 			row.Opacity(shown)
+		}
+		if !batch && a.route.page == pagePlaylist && a.listFiltered() && a.plView.album == "" {
+			row.Tooltip("从此处接着播放原歌单")
 		}
 		a.pressPose(row, 0.99)
 		row.Children(func() { cells(c, row, tr, i+d.part(i), active) })
@@ -602,9 +605,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		// The row it comes to be, chosen or playing, shows as its pane goes.
 		rest := float32(0)
 		switch {
-		case batch && a.batch.selected[tr.ID]:
+		case batch && a.batch.selected[keyOfTrack(tr)]:
 			rest = 0.14
-		case cur != nil && cur.ID == tr.ID:
+		case cur != nil && sameSong(cur, tr):
 			rest = 0.09
 		}
 		ui.Row(c.Key("cells")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PaddingX(12).Gap(14).AlignItems(ui.Center).

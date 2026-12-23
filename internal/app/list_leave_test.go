@@ -70,7 +70,7 @@ func TestQueueRowLeaves(t *testing.T) {
 	}
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	if err := tt.Click("从待播清单移除"); err != nil {
+	if err := tt.Click("从播放队列移除"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -99,7 +99,7 @@ func TestQueueRowLeaves(t *testing.T) {
 	r, _ = tt.Find("第 5 首")
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	tt.Click("从待播清单移除")
+	tt.Click("从播放队列移除")
 	tt.Frame()
 	if len(a.leaves["queue"]) != 0 {
 		t.Error("a row leaves with motion off")
@@ -119,7 +119,7 @@ func TestQueueRowLeaveFrames(t *testing.T) {
 	r, _ := tt.Find("第 3 首")
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	tt.Click("从待播清单移除")
+	tt.Click("从播放队列移除")
 	for i := range 12 {
 		tt.Frame()
 		f, _ := os.Create(filepath.Join(dir, fmt.Sprintf("queue-%02d.png", i)))
@@ -229,7 +229,7 @@ func TestQueuePaneMenuRemoves(t *testing.T) {
 			a.pl.PlayQueue(songs, 0)
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.Advance(time.Second)
-			if err := tt.Click("播放列表"); err != nil {
+			if err := tt.Click("播放队列"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Advance(time.Second)
@@ -258,6 +258,27 @@ func TestQueuePaneMenuRemoves(t *testing.T) {
 				t.Errorf("%d songs once settled, want 5", len(a.pl.Queue()))
 			}
 		})
+	}
+}
+
+func TestQueueTakeOutSameID(t *testing.T) {
+	a := newTestApp()
+	a.pl.Cue([]model.Track{
+		{ID: 7, SourceID: "one", SourceKey: "a"},
+		{ID: 7, SourceID: "one", SourceKey: "b"},
+		{ID: 7, SourceID: "two", SourceKey: "b"},
+		{ID: 7, LocalPath: "x.flac"},
+		{ID: 7, LocalPath: "y.flac"},
+	})
+	a.queueTakeOut = append(a.queueTakeOut, a.pl.Queue()[2])
+	a.takeOutOfQueue(time.Now(), 44, queueLook{}, 32)
+	if q := a.pl.Queue(); len(q) != 4 || q[1].SourceID != "one" || q[2].LocalPath != "x.flac" {
+		t.Fatalf("removed wrong source recording: %+v", q)
+	}
+	a.queueTakeOut = append(a.queueTakeOut, a.pl.Queue()[3])
+	a.settleQueueTakeOut()
+	if q := a.pl.Queue(); len(q) != 3 || q[2].LocalPath != "x.flac" {
+		t.Fatalf("removed wrong file: %+v", q)
 	}
 }
 

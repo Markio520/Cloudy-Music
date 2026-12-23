@@ -20,7 +20,8 @@ func TestMiniSeeksAndSetsVolume(t *testing.T) {
 	tt := ui.NewTester(a.miniView, miniW, miniH)
 	tt.Frame()
 
-	const y = miniH - 12
+	scrub := barElement(t, tt, "播放进度")
+	y := scrub.Y + scrub.H/2
 	left, width := float32(18), float32(miniW-36)
 	tt.Press(left+width/4, y)
 	tt.Frame()

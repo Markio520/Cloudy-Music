@@ -579,12 +579,7 @@ func (a *app) downloadDuration() time.Duration {
 func (a *app) noteDownloads() {
 	a.dl.rev++
 	a.applyOwnCovers(a.dl.items)
-	files := make(map[int64]string, len(a.dl.items))
-	for _, it := range a.dl.items {
-		if id := it.Track.ID; id > 0 && files[id] == "" {
-			files[id] = it.Path
-		}
-	}
+	files := downloadIndex(a.dl.items)
 	a.dl.files.Store(files)
 	a.computeDownloadStats()
 	a.noteLocalFiles()
@@ -600,29 +595,39 @@ func (a *app) noteDownloadsAtStart() {
 		if err != nil {
 			return
 		}
-		files := make(map[int64]string, len(items))
-		for _, it := range items {
-			if id := it.Track.ID; id > 0 && files[id] == "" {
-				files[id] = it.Path
-			}
-		}
+		files := downloadIndex(items)
 		a.dl.files.CompareAndSwap(nil, files)
 	}()
 }
 
-// downloadedFile is where the song with id was downloaded to, or "". It is
-// safe on any goroutine.
-func (a *app) downloadedFile(id int64) string {
-	if files, ok := a.dl.files.Load().(map[int64]string); ok {
-		return files[id]
+func downloadIndex(items []download.Item) map[string]string {
+	files := make(map[string]string, len(items))
+	for _, it := range items {
+		for _, key := range it.Track.IdentityKeys() {
+			if key != "" && files[key] == "" {
+				files[key] = it.Path
+			}
+		}
+	}
+	return files
+}
+
+// downloadedFile is safe on the playback goroutine and never touches the disk.
+func (a *app) downloadedFile(tr model.Track) string {
+	files, _ := a.dl.files.Load().(map[string]string)
+	for _, key := range tr.IdentityKeys() {
+		if path := files[key]; path != "" {
+			return path
+		}
 	}
 	return ""
 }
-
-// downloaded reports whether the song is already saved.
-func (a *app) downloaded(id int64) bool {
+func (a *app) hasDownload(tr model.Track, verify bool) bool {
+	if !verify {
+		return a.downloadedFile(tr) != ""
+	}
 	for _, it := range a.dl.items {
-		if it.Track.ID == id {
+		if tr.SameRecording(&it.Track) {
 			if _, err := os.Stat(it.Path); err == nil {
 				return true
 			}
@@ -642,7 +647,7 @@ func (a *app) startDownload(tr model.Track) {
 		return
 	}
 	a.loadDownloads(false)
-	if a.downloaded(tr.ID) {
+	if a.hasDownload(tr, true) {
 		a.toast = "这首歌已经下载过了"
 		a.redraw()
 		return

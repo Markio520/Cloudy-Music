@@ -111,10 +111,10 @@ func TestQueueRealUserActionsAndSilentPeerProtection(t *testing.T) {
 		t.Fatalf("peer B did not receive queue remove: got %d", len(b.pl.Queue()))
 	}
 
-	// 4. Real UI clear ("播放列表" -> "清空待播") -> propagates explicit clear to B.
+	// 4. Real UI clear ("播放队列" -> "停止并清空队列") -> propagates explicit clear to B.
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Advance(time.Second)
-	for _, label := range []string{"播放列表", "清空待播"} {
+	for _, label := range []string{"播放队列", "停止并清空队列", "确认清空"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %s: %v", label, err)
 		}

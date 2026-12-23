@@ -76,7 +76,7 @@ func holderWords(who string) string {
 // Cloudy knows who has it; muted, where it can only say 其他软件.
 func (a *app) holderColor(ink paneInk) ui.Color {
 	if a.keys.holder != "" {
-		return warnColor
+		return a.warnInk()
 	}
 	return ink.muted
 }
@@ -166,7 +166,7 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 			})
 			ui.Spacer(c)
 			if st.errFor == act.id && st.err != "" {
-				ui.Text(c, st.err).FontSize(12.5).TextColor(warnColor).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, st.err).FontSize(12.5).TextColor(a.warnInk()).SingleLine().Shrink(1).MinWidth(0)
 			}
 			b := actionBase(c.Key("keys-" + act.id)).Height(32).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).
 				FocusRing(false).Label(act.label + "的组合键").Tooltip("点击录制新的组合键")

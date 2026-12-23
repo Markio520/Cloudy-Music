@@ -43,6 +43,7 @@ type libraryCommand struct {
 	id           int64
 	name         string
 	tracks       []model.Track
+	original     []model.Track
 	conflictID   string
 	cloudGen     int
 	relinkTarget model.Track
@@ -136,6 +137,8 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		err = library.RenamePlaylist(tx, id, c.name)
 	case "delete":
 		err = library.DeletePlaylist(tx, id)
+	case "undo_remove":
+		err = library.RestoreRemoved(tx, id, c.tracks[0], c.original)
 	case "reorder":
 		err = library.ReorderPlaylist(tx, id, c.tracks)
 	case "relink":
@@ -143,10 +146,22 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 			err = library.RelinkTrack(tx, c.tracks[0], c.relinkTarget)
 			id = 0
 		}
+	case "undo_recent":
+		id = recentCollection
+		err = library.RestoreRecent(tx, c.tracks, historyLimit)
 	case "merge_recent":
 		err = library.MergeRecent(tx, c.tracks, historyLimit)
 		id = recentCollection
 	case "clear_recent":
+		if c.original != nil {
+			current, err := libraryRows(tx, recentCollection)
+			if err != nil {
+				return nil, err
+			}
+			if len(current) != 1 || !sameTrackSnapshot(current[0].Tracks, c.original) {
+				return nil, errors.New("history changed")
+			}
+		}
 		err = library.ClearRecent(tx)
 		id = recentCollection
 	case "like", "play", "remove", "add", "create":

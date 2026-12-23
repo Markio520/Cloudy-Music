@@ -7,20 +7,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// toggleLyricTrans shows or hides the translations of lyrics, and says
-// which, as the player bar's button does.
+// The player bar cycles through the same options as the lyric tools.
 func (a *app) toggleLyricTrans() {
-	a.settings.LyricTrans = !a.settings.LyricTrans
-	if a.settings.LyricTrans {
-		a.settings.LyricRoman = false // the one or the other under a line
-	}
-	a.settings.save()
-	if a.settings.LyricTrans {
-		a.say("lyric-trans", "已显示歌词翻译")
-	} else {
-		a.say("lyric-trans", "已隐藏歌词翻译")
-	}
-	a.invalidateWindows(redrawLyrics)
+	next := (a.lyricUnder() + 1) % len(lyricUnderLabels)
+	a.setLyricUnder(next)
+	a.say("lyric-trans", "歌词："+lyricUnderLabels[next])
 }
 
 // lyricUnder is what shows under each line of the lyrics on Now Playing

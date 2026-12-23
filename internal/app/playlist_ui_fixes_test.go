@@ -106,7 +106,8 @@ func TestSearchScopePreSubmitCancelAndStability(t *testing.T) {
 		a.independentContent(c)
 	}, 1100, 760)
 	ttSearch.Frame()
-	filter0, ok := ttSearch.Find("全部音源")
+	ttField.Frame()
+	filter0, ok := ttField.Find("搜索范围：全部")
 	if !ok {
 		t.Fatalf("missing scope filter at 0 results: %v", ttSearch.Texts())
 	}
@@ -117,12 +118,16 @@ func TestSearchScopePreSubmitCancelAndStability(t *testing.T) {
 		{ID: 11, Name: "稻香", Artists: []model.Artist{{Name: "周杰伦"}}, Duration: 223000, Candidates: []customsource.Candidate{{SourceID: "s1", Key: "k2", Codec: "flac"}}},
 	}
 	ttSearch.Frame()
-	filter2, ok := ttSearch.Find("全部音源")
+	ttField.Frame()
+	filter2, ok := ttField.Find("搜索范围：全部")
 	if !ok {
 		t.Fatal("missing scope filter at 2 results")
 	}
 	if abs(filter2.X-filter0.X) > 1 {
 		t.Fatalf("filter button shifted during progressive search: x=%.1f -> %.1f", filter0.X, filter2.X)
+	}
+	if _, exists := ttSearch.Find("全部音源"); exists {
+		t.Fatal("duplicate scope filter on search results page")
 	}
 	// Duplicate "2 首" header count must not appear beside listTools "共 2 首 · ...".
 	if slices.Contains(ttSearch.Texts(), "2 首") {
@@ -169,7 +174,7 @@ func TestEmptyCollectionsMultiSelectPickerAndUndo(t *testing.T) {
 	}
 	pid := a.library.lists[0].ID
 
-	// 1. Empty custom playlist shows "添加歌曲", "导入歌单…", "管理歌单".
+	// 1. Empty custom playlist shows only actions for this playlist.
 	a.route = route{page: pagePlaylist, id: pid}
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
@@ -179,7 +184,10 @@ func TestEmptyCollectionsMultiSelectPickerAndUndo(t *testing.T) {
 		a.paneToasts(c)
 	}, 1100, 760)
 	tt.Frame()
-	for _, label := range []string{"添加歌曲", "导入歌单…", "管理歌单"} {
+	if tt.HasText("导入歌单…") {
+		t.Fatal("import creates a different playlist")
+	}
+	for _, label := range []string{"添加歌曲", "管理歌单"} {
 		if !tt.HasText(label) {
 			t.Fatalf("empty playlist missing %q: %v", label, tt.Texts())
 		}
@@ -263,7 +271,14 @@ func TestEmptyCollectionsMultiSelectPickerAndUndo(t *testing.T) {
 	next()
 	a.library.recent.Tracks = []model.Track{a.lib.tracks[0]}
 	tt.Frame()
-	if err := tt.Click("清空记录"); err != nil {
+	if err := tt.Click("清空全部记录（1）"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if len(a.localRecent()) != 1 {
+		t.Fatal("cleared without confirmation")
+	}
+	if err := tt.Click("确认清空"); err != nil {
 		t.Fatalf("populated recent missing 清空记录: %v (%v)", err, tt.Texts())
 	}
 	next()
@@ -315,15 +330,15 @@ func TestHomePopulatedOverviewStripDataDriven(t *testing.T) {
 	if tt.HasText("最近播放") || tt.HasText("我喜欢的音乐") {
 		t.Fatalf("home overview showed empty placeholder tiles: %v", tt.Texts())
 	}
-	if !tt.HasText("每日推荐") || !tt.HasText("私人 FM") || !tt.HasText("全部曲库") {
-		t.Fatalf("home overview missing real-data tiles: %v", tt.Texts())
+	if tt.HasText("每日推荐") || tt.HasText("私人 FM") || !tt.HasText("全部曲库") || !tt.HasText("播放全部") {
+		t.Fatalf("home must offer playback without duplicate navigation: %v", tt.Texts())
 	}
 
-	// Once recent & likes exist, their tiles appear with real data.
+	// Populated collections must not duplicate the sidebar either.
 	a.library.recent.Tracks = []model.Track{a.lib.tracks[0]}
 	a.library.likes.Tracks = []model.Track{a.lib.tracks[1]}
 	tt.Frame()
-	if !tt.HasText("最近播放") || !tt.HasText("我喜欢的音乐") || !tt.HasText("1 首收藏") {
-		t.Fatalf("home overview did not show real recent/likes tiles: %v", tt.Texts())
+	if tt.HasText("最近播放") || tt.HasText("我喜欢的音乐") || !tt.HasText("晴天") || !tt.HasText("稻香") {
+		t.Fatalf("home duplicated links or lost music: %v", tt.Texts())
 	}
 }

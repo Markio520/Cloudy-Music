@@ -307,8 +307,8 @@ func (a *app) automixDownloadDialog(c *ui.Context) {
 		dialogHeader(c, ink, "下载完全体模型？", "", func() { a.automix.asking = false })
 		// What it costs, set apart in the color of the settings' cautions.
 		ui.Column(c).Padding(0, 28).Children(func() {
-			ui.Row(c).Padding(12, 14).Gap(10).Radius(14).Background(warnColor.Alpha(0.14)).Children(func() {
-				ui.Icon(c, iconWarn).Size(18, 18).Shrink(0).TextColor(warnColor)
+			ui.Row(c).Padding(12, 14).Gap(10).Radius(14).Background(a.warnInk().Alpha(0.14)).Children(func() {
+				ui.Icon(c, iconWarn).Size(18, 18).Shrink(0).TextColor(a.warnInk())
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 					ui.Text(c, "使用时会额外占用 400 MB～1 GB 内存").FontSize(14.5).FontWeight(600).LineHeight(1.4)
 					ui.Text(c, "每次换歌前后约两分钟，后台还会占用一部分 CPU").FontSize(12.5).TextColor(ink.muted).LineHeight(1.4)

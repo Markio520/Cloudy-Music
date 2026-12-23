@@ -63,7 +63,7 @@ func (a *app) downloadsHeader(c *ui.Context) {
 	tracks := a.downloadTracks()
 	meta := "保存在本机 · 无损原文件"
 	if len(a.dl.items) > 0 {
-		meta = fmt.Sprintf("保存在本机 · %d 首 · %s · %s", len(a.dl.items), longTime(a.downloadDuration()), sizeText(a.downloadBytes()))
+		meta = fmt.Sprintf("保存在本机 · %s", sizeText(a.downloadBytes()))
 	}
 	if scanning, _, _ := a.scanningDownloads(); scanning {
 		meta += " · " + a.scanText(c)
@@ -78,15 +78,11 @@ func (a *app) downloadsHeader(c *ui.Context) {
 			}
 		},
 		more: func() [][]menuAction {
-			var groups [][]menuAction
-			if len(a.dl.items) > 0 {
-				groups = append(groups, []menuAction{{label: "批量删除", icon: iconTrash, do: a.startDownloadBatch}})
-			}
-			return append(groups, []menuAction{
+			return [][]menuAction{{
 				{label: "打开文件夹", icon: iconFolder, do: a.openDownloadFolder},
 				{label: "更换文件夹…", icon: iconFolderSwap, do: a.pickDownloadFolder},
 				{label: "重新扫描", icon: iconReload, do: a.rescanDownloads},
-			})
+			}}
 		},
 		below: a.downloadProgress,
 	}
@@ -155,9 +151,6 @@ func (a *app) downloadProgress(c *ui.Context) {
 				if len(a.dl.queue.Failed) > 0 {
 					a.retryDownloads()
 				}
-			}
-			if pillButton(c.Key("download-open-queue"), nil, "查看队列", p.hover.Over(p.bg), p.text).Clicked() {
-				a.openDownloadQueue()
 			}
 		})
 		return

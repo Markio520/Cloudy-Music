@@ -959,7 +959,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 		return
 	}
 
-	// Disconnected or revoked: clean local mode card with connect & reset actions.
+	// Disconnected or revoked: offer the connection flow. Password reset belongs to login.
 	if s.device.Token == "" || s.revoked {
 		k.group("", func() {
 			k.block("本地用户 离线本地模式 未连接私人云", func() {
@@ -984,12 +984,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 					if s.revoked {
 						s.resetDisconnected(1)
 					}
-					a.settingsView.tab = settingsHome
-				}
-			})
-			k.row("忘记登录密码", "使用管理员提供的一次性重置码", func() {
-				if k.button("my-account-reset", "使用重置码重置密码", nil, s.busy, false).Clicked() {
-					a.openPasswordReset(s.pairBase, "", s.account.user)
+					a.settingsView.tab, a.settingsView.query = settingsHome, ""
 				}
 			})
 		})
@@ -1056,13 +1051,9 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 					})
 				})
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if !info.HasPassword && info.AllowPassword {
-						if k.button("header-set-pwd", "设置账号密码", nil, s.busy, false).Clicked() {
-							a.openPasswordModal(passwordModeSetup)
-						}
-					} else if s.pendingBind {
+					if s.pendingBind {
 						if k.button("header-complete-bind", "去完成连接", nil, s.busy, false).Clicked() {
-							a.settingsView.tab = settingsHome
+							a.settingsView.tab, a.settingsView.query = settingsHome, ""
 						}
 					}
 					if k.secondary("header-refresh", "刷新", nil, s.busy).Clicked() {
@@ -1147,6 +1138,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 		k.stateRow("当前设备", curDev, func() {})
 		k.row("已授权设备", "查看与管理本账号的已授权设备", func() {
 			if k.button("open-my-devices", formatDeviceQuota(info.DeviceCount, info.DeviceLimit)+" ›", nil, s.busy || !s.canUpload(), false).Clicked() {
+				a.settingsView.tab, a.settingsView.query = settingsMyAccount, ""
 				s.myDevicesSubpage = true
 				s.renamingHash = ""
 				s.confirmRemoveHash = ""
@@ -1170,8 +1162,8 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 
 	// Group 3: 同步与操作
 	k.group("同步与操作", func() {
-		k.row("自动同步", "有更改时自动同步收藏与歌单", func() {
-			k.toggle("my-account-autosync", "自动同步", &a.settings.CloudAutoSync, s.busy, func() {
+		k.row("自动同步", "自动更新所选同步内容，不上传音频文件", func() {
+			k.toggle("my-account-autosync", "自动同步开关", &a.settings.CloudAutoSync, s.busy, func() {
 				a.settings.setAutoSyncChoice(a.settings.CloudAutoSync)
 				if a.settings.CloudAutoSync {
 					a.scheduleAutoSyncPoll()
@@ -1182,7 +1174,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 		})
 		k.row("同步内容与备份", "前往私人云与同步管理范围与备份", func() {
 			if k.button("open-cloud-sync", "私人云与同步 ›", nil, false, false).Clicked() {
-				a.settingsView.tab = settingsHome
+				a.settingsView.tab, a.settingsView.query = settingsHome, ""
 			}
 		})
 		k.rowOf(settingRow{label: "本机登录状态", desc: "撤销本机授权并保留本地音乐", keywords: "退出登录"}, func() {
@@ -1243,11 +1235,7 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 
 	k.group("已授权设备", func() {
 		if len(s.own.devices) == 0 {
-			k.stateRow("设备列表", "正在加载或暂无记录", func() {
-				if k.button("empty-refresh-devices", "刷新", nil, s.busy, false).Clicked() {
-					a.loadMyDevicesBackground()
-				}
-			})
+			k.stateRow("设备列表", "正在加载或暂无记录", func() {})
 		}
 		for _, d := range s.own.devices {
 			dev := d
@@ -1743,7 +1731,7 @@ func (a *app) submitPasswordReset() {
 					s.account.user = user
 				}
 				s.lastError = ""
-				a.settingsView.tab = settingsHome
+				a.settingsView.tab, a.settingsView.query = settingsHome, ""
 			}
 			a.say("cloud", "密码已重置，请使用新密码登录")
 			a.redraw()

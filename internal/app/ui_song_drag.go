@@ -69,7 +69,7 @@ func (a *app) followSongDrag(pl *model.Playlist, lowest float32) {
 		}
 		*d = songDrag{on: true, pid: pl.ID, id: pl.Tracks[i].ID, from: i, slot: i, n: d.n + 1, base: d.base, left: d.left, width: d.width}
 		d.ids = []int64{d.id}
-		if a.batchActive(pl.ID) && a.batch.selected[d.id] {
+		if a.batchActive(pl.ID) && a.batch.selected[keyOfTrack(&pl.Tracks[i])] {
 			d.ids = nil
 			for _, tr := range a.chosenOf(pl.Tracks) {
 				d.ids = append(d.ids, tr.ID)

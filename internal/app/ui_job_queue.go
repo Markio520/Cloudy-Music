@@ -12,6 +12,7 @@ import (
 // queueWindow is the state of one queue's window.
 type queueWindow struct {
 	confirmClear bool
+	pending      map[string]bool
 	open         bool
 	selected     map[string]bool // by the queue's key
 	list         ui.ListState
@@ -281,14 +282,19 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 			})
 			chosen := q.chosen(entries)
 			dialogFooter(c, func() {
-				ui.Textf(c, "共 %d 项，已选 %d 项", len(entries), chosen).FontSize(12).TextColor(ink.muted).Grow(1)
+				if !q.confirmClear {
+					ui.Textf(c, "共 %d 项，已选 %d 项", len(entries), chosen).FontSize(12).TextColor(ink.muted).Grow(1)
+				}
 				if q.confirmClear {
+					ui.Textf(c, "取消 %d 项，含所选失败记录。保留已下载文件", len(q.pending)).FontSize(12).TextColor(ink.muted).Grow(1)
 					if settingButton(c.Key("dq-back"), ink, "返回", nil, false, false).Clicked() {
 						q.confirmClear = false
 					}
-					if settingButton(c.Key("dq-confirm"), ink, "确认取消全部下载", nil, len(entries) == 0, true).Clicked() {
+					if settingButton(c.Key("dq-confirm"), ink, "确认取消下载", nil, len(q.pending) == 0, true).Clicked() {
 						q.confirmClear = false
-						a.clearDownloadQueue()
+						q.selected = q.pending
+						q.pending = nil
+						a.cancelSelectedDownloads()
 					}
 					return
 				}
@@ -302,16 +308,26 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 				}
 				label := "全选"
 				if q.all(entries) {
-					label = "取消全选"
+					label = "清除选择"
 				}
 				if settingButton(c.Key("dq-all"), ink, label, nil, len(entries) == 0, false).Clicked() {
 					q.selectAll(entries)
 					a.redraw()
 				}
-				if settingButton(c.Key("dq-cancel"), ink, "取消所选下载", nil, chosen == 0, true).Clicked() {
-					a.cancelSelectedDownloads()
+				if !q.all(entries) && settingButton(c.Key("dq-cancel"), ink, "取消所选下载", nil, chosen == 0, true).Clicked() {
+					q.pending = make(map[string]bool)
+					for _, e := range entries {
+						if q.selected[e.key] {
+							q.pending[e.key] = true
+						}
+					}
+					q.confirmClear = true
 				}
-				if settingButton(c.Key("dq-clear"), ink, "全部取消", nil, len(entries) == 0, true).Clicked() {
+				if settingButton(c.Key("dq-clear"), ink, "取消全部下载", nil, len(entries) == 0, true).Clicked() {
+					q.pending = make(map[string]bool)
+					for _, e := range entries {
+						q.pending[e.key] = true
+					}
 					q.confirmClear = true
 				}
 			})

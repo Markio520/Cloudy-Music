@@ -46,8 +46,7 @@ func TestOwnLyricsKeptForTheSong(t *testing.T) {
 }
 
 // Under each line on Now Playing shows the one or the other: its
-// translation or how it reads, as the segments choose, and the bar's
-// translation button turns reading off.
+// translation or how it reads. The bar cycles through all three choices.
 func TestLyricUnderIsOneOrTheOther(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -59,8 +58,16 @@ func TestLyricUnderIsOneOrTheOther(t *testing.T) {
 		t.Fatalf("音译 chosen: trans %v roman %v", a.settings.LyricTrans, a.settings.LyricRoman)
 	}
 	a.toggleLyricTrans()
+	if a.settings.LyricTrans || a.settings.LyricRoman || a.lyricUnder() != 0 {
+		t.Error("the bar did not return to the original after reading")
+	}
+	a.toggleLyricTrans()
 	if !a.settings.LyricTrans || a.settings.LyricRoman || a.lyricUnder() != 1 {
 		t.Errorf("the bar's button left trans %v roman %v", a.settings.LyricTrans, a.settings.LyricRoman)
+	}
+	a.toggleLyricTrans()
+	if !a.settings.LyricRoman || a.settings.LyricTrans || a.lyricUnder() != 2 {
+		t.Error("the bar did not switch from translation to reading")
 	}
 	a.setLyricUnder(0)
 	if a.settings.LyricTrans || a.settings.LyricRoman {

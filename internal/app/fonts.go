@@ -105,7 +105,7 @@ type fontLang struct {
 // digits, then Japanese, kana and the Han characters of a line with kana.
 var fontLangs = []fontLang{
 	{"中文", "云音乐 Cloudy 0123"},
-	{"英文", "Cloudy Music 0123"},
+	{"英文", "Cloudy 0123"},
 	{"日文", "きみの歌 Cloudy"},
 }
 

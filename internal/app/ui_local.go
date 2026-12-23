@@ -91,15 +91,12 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 // songs, what it says, and what plays it or changes its folders.
 func (a *app) localHeader(c *ui.Context) {
 	tracks := a.lib.tracks
-	var total time.Duration
 	var size int64
-	for i := range tracks {
-		total += tracks[i].Length()
-	}
+
 	for _, it := range a.lib.items {
 		size += it.Size
 	}
-	meta := fmt.Sprintf("%d 首 · %s · %s · %d 个文件夹 · FLAC / WAV", len(tracks), longTime(total), sizeText(size), len(a.settings.LocalFolders))
+	meta := fmt.Sprintf("%s · %d 个文件夹 · FLAC / WAV", sizeText(size), len(a.settings.LocalFolders))
 	if scanning, _, _ := a.scanningLibrary(); scanning {
 		meta += " · " + a.libraryScanText(c)
 	}
@@ -118,7 +115,6 @@ func (a *app) localHeader(c *ui.Context) {
 		buttons: func(c *ui.Context, words bool) { a.localFoldersButton(c, words) },
 		more: func() [][]menuAction {
 			return [][]menuAction{{
-				{label: "添加文件夹…", icon: iconPlus, do: a.pickLibraryFolder},
 				{label: "重新扫描", icon: iconReload, do: func() {
 					a.lib.manualScan = true
 					a.scanLibraryLater()
@@ -147,5 +143,9 @@ func (a *app) localFoldersButton(c *ui.Context, words bool) {
 				{label: "从本地音乐移除", icon: iconTrash, do: func() { a.removeLibraryFolder(dir) }},
 			}}})
 	}
-	a.menuBelow(b, false, [][]menuAction{acts, {{label: "添加文件夹…", icon: iconPlus, do: a.pickLibraryFolder}}}, nil)
+	groups := [][]menuAction{acts}
+	if len(a.lib.tracks) > 0 {
+		groups = append(groups, []menuAction{{label: "添加文件夹…", icon: iconPlus, do: a.pickLibraryFolder}})
+	}
+	a.menuBelow(b, false, groups, nil)
 }

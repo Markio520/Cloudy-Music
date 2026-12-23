@@ -2,11 +2,13 @@ package app
 
 import (
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
+	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
 // queueLook is how the rows of the queue are colored: white over Now
@@ -38,7 +40,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	}
 	queue := pl.Queue()
 	// Keyed by the song: removing one shifts the indices of those after it.
-	list.Key = func(row int) any { return queue[order[row]].ID }
+	list.Key = func(row int) any { return player.QueueIdentity(&queue[order[row]]) }
 	// Dragged, the rows move in the play order; the song playing plays on.
 	list.Reorder = func(rows []int, to int) {
 		pl.Reorder(rows, to)
@@ -48,7 +50,9 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	// up (list_leave.go): the rows of the list are the songs and those.
 	leaving := a.leavingRows(c, "queue")
 	if len(leaving) > 0 {
-		list.Key = func(row int) any { return leaveKeyOf(leaving, row, func(r int) any { return queue[order[r]].ID }) }
+		list.Key = func(row int) any {
+			return leaveKeyOf(leaving, row, func(r int) any { return player.QueueIdentity(&queue[order[r]]) })
+		}
 		list.Reorder = func(rows []int, to int) {
 			var songs []int
 			for _, row := range rows {
@@ -67,12 +71,23 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	now := c.Now()
 	// Taken out as the queue is built next: the player changes the order
 	// in place, which the rows after it read still as this one is.
-	remove := func(r int) {
-		a.queueTakeOut = append(a.queueTakeOut, queue[order[r]])
+	remove := func(track model.Track) {
+		a.queueTakeOut = append(a.queueTakeOut, track)
+		a.queueClearFor = nil
 		a.redraw()
 	}
 	if len(order) > 0 {
 		ui.Row(c.Key("queue-head")).Height(36).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
+			if a.queueClearFor == list {
+				ui.Text(c, "清空后将停止播放").FontSize(12).TextColor(look.head).Grow(1).MinWidth(0).SingleLine()
+				if pillButton(c.Key("confirm-clear"), nil, "确认清空", look.pill, look.text).Clicked() {
+					a.clearPlayQueue(c)
+				}
+				if pillButton(c.Key("cancel-clear"), nil, "取消", look.pill, look.text).Clicked() {
+					a.queueClearFor = nil
+				}
+				return
+			}
 			left := len(order) - max(cur, 0) - 1
 			ui.Text(c, fmt.Sprintf("共 %d 首 · 接下来 %d 首", len(order), left)).FontSize(12).TextColor(look.head).Grow(1).MinWidth(0).SingleLine().
 				Tooltip("拖动歌曲可调整顺序")
@@ -80,7 +95,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			// open in a drawer under the head, not a menu: over the queue's
 			// pane a menu's press closed the pane, and the menu with it,
 			// before it chose.
-			add := iconButton(c.Key("queue-add-list"), iconPlus, 14, look.text, "添加歌单到播放列表").Size(28, 28)
+			add := iconButton(c.Key("queue-add-list"), iconPlus, 14, look.text, "添加歌单到播放队列").Size(28, 28)
 			if a.queueAdding {
 				add.Background(look.hover)
 			}
@@ -93,28 +108,9 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 				}
 
 			}
-			if pillButton(c.Key("clear-queue"), nil, "清空待播", look.pill, look.text).Tooltip("清空整个待播清单，正在播放的歌曲也会停止").Clicked() {
+			if pillButton(c.Key("clear-queue"), nil, "停止并清空队列", look.pill, look.text).Tooltip("清空整个播放队列，正在播放的歌曲也会停止").Clicked() {
 				a.queueAdding = false
-				session, ok := pl.Session()
-				playing := pl.Playing()
-				pl.Clear()
-				if ok {
-					c.ToastAction("已清空播放队列", "撤销", func() {
-						if len(pl.Queue()) != 0 {
-							a.toast = "播放队列已更改"
-							return
-						}
-						if pl.Restore(session) {
-							if playing {
-								pl.TogglePlay()
-							}
-							a.markCloudExtraDirty("queue")
-							a.redraw()
-						}
-					})
-				}
-				a.markCloudExtraDirty("queue")
-
+				a.queueClearFor = list
 			}
 		})
 		a.queueAddDrawer(c, look)
@@ -128,14 +124,15 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		i := order[r]
 		tr := &queue[i]
 		playing := r == cur
-		row := actionBase(c.Key(tr.ID)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
+		row := actionBase(c.Key(player.QueueIdentity(tr))).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		if y := a.leaveShift(leaving, r, 2, now); y > 0 {
 			row.Translate(0, y)
 		}
 		a.contextMenu(row, look.dark, func() [][]menuAction {
 			acts := a.songActions(tr, 0)
 			if !playing {
-				acts = append([][]menuAction{{{label: "从待播清单移除", icon: iconX, do: func() { remove(r) }}}}, acts...)
+				song := *tr
+				acts = append([][]menuAction{{{label: "从播放队列移除", icon: iconX, do: func() { remove(song) }}}}, acts...)
 			}
 			return acts
 		}, a.songHead(tr))
@@ -163,8 +160,8 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			// 播放中的歌曲不可移除，但仍保留操作区，让各行时长对齐。
 			reveal(ui.Box(c.Key("remove-reveal")).Size(26, 26).Shrink(0), row.Hovered()).Children(func() {
 				if !playing {
-					if iconButton(c.Key("remove"), iconX, 12, look.artist, "从待播清单移除").Size(26, 26).Clicked() {
-						remove(r)
+					if iconButton(c.Key("remove"), iconX, 12, look.artist, "从播放队列移除").Size(26, 26).Clicked() {
+						remove(*tr)
 					}
 				}
 			})
@@ -183,6 +180,30 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	}).Grow(1).Padding(8, 0, 40, 0).Gap(2)
 }
 
+func (a *app) clearPlayQueue(c *ui.Context) {
+	a.queueClearFor = nil
+	pl := a.pl
+	session, ok := pl.Session()
+	playing := pl.Playing()
+	pl.Clear()
+	a.markCloudExtraDirty("queue")
+	if ok {
+		c.ToastAction("已清空播放队列", "撤销", func() {
+			if len(pl.Queue()) != 0 {
+				a.toast = "播放队列已更改"
+				return
+			}
+			if pl.Restore(session) {
+				if playing {
+					pl.TogglePlay()
+				}
+				a.markCloudExtraDirty("queue")
+				a.redraw()
+			}
+		})
+	}
+}
+
 // queueButton opens the queue from the player bar, in a pane over the
 // page: the songs to play, the one playing in view.
 func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
@@ -191,7 +212,7 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 	if q.open {
 		tint = a.pal.accent
 	}
-	b := iconButton(c.Key("queue-button"), crisp(iconQueue), size, tint, "播放列表").Tooltip("待播清单").Size(size+18, size+18)
+	b := iconButton(c.Key("queue-button"), crisp(iconQueue), size, tint, "播放队列").Tooltip("播放队列").Size(size+18, size+18)
 	if b.Clicked() {
 		switch {
 		case q.open:
@@ -218,10 +239,10 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 	ui.Overlay(c, func() {
 		spec := growSpec{key: "queue", k: k, open: q.open, from: r, fromRadius: min(r.H/2, 14), full: full, radius: 20}
 		shape, _ := a.growPane(c, spec, func(panel ui.Element) {
-			panel.Padding(10, 8, 0, 8).TextColor(ink.text).Label("播放列表")
+			panel.Padding(10, 8, 0, 8).TextColor(ink.text).Label("播放队列")
 			panel.Children(func() {
 				ui.Row(c).PaddingX(10).Height(30).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "待播清单").FontSize(15).FontWeight(700).Grow(1)
+					ui.Text(c, "播放队列").FontSize(15).FontWeight(700).Grow(1)
 					if iconButton(c.Key("queue-close"), iconX, 12, ink.muted, "关闭").Size(26, 26).Clicked() {
 						q.open = false
 					}
@@ -315,11 +336,11 @@ func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 	drawer(c, "queue-add", a.queueAdding, func() {
 		lists, names := a.ownLists()
 		ui.Column(c).Padding(2, 6, 8, 6).Gap(2).Children(func() {
-			ui.Text(c, "添加歌单到待播清单").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
+			ui.Text(c, "添加歌单到播放队列").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
 			for i, pl := range lists {
 				id, name := pl.ID, names[i]
 				b := actionBase(c.Key(id)).Height(40).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
-					Label("加入播放列表 " + name)
+					Label("加入播放队列 " + name)
 				bg := look.hover.Alpha(0)
 				if b.Hovered() {
 					bg = look.hover
@@ -371,12 +392,13 @@ func (a *app) takeOutOfQueue(now time.Time, rowH float32, look queueLook, coverS
 	for _, gone := range a.queueTakeOut {
 		order, _ := pl.PlayOrder()
 		q := pl.Queue()
-		at := slices.IndexFunc(order, func(i int) bool { return q[i].ID == gone.ID && q[i].ProgramID == gone.ProgramID })
+		key := player.QueueIdentity(&gone)
+		at := slices.IndexFunc(order, func(i int) bool { return player.QueueIdentity(&q[i]) == key })
 		if at < 0 || !pl.RemoveAt(at) {
 			continue
 		}
 		a.markCloudExtraDirty("queue")
-		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: gone.ID, draw: func(c *ui.Context) {
+		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: key, draw: func(c *ui.Context) {
 			a.queueGhost(c, &gone, look, rowH, coverSize)
 		}})
 	}
@@ -389,6 +411,9 @@ func (a *app) takeOutOfQueue(now time.Time, rowH float32, look queueLook, coverS
 func (a *app) settleQueueTakeOut() {
 	built := a.queueRowsBuilt
 	a.queueRowsBuilt = false
+	if !built {
+		a.queueClearFor = nil
+	}
 	if built || len(a.queueTakeOut) == 0 {
 		return
 	}
@@ -396,7 +421,8 @@ func (a *app) settleQueueTakeOut() {
 	for _, gone := range a.queueTakeOut {
 		order, _ := pl.PlayOrder()
 		q := pl.Queue()
-		if at := slices.IndexFunc(order, func(i int) bool { return q[i].ID == gone.ID && q[i].ProgramID == gone.ProgramID }); at >= 0 {
+		key := player.QueueIdentity(&gone)
+		if at := slices.IndexFunc(order, func(i int) bool { return player.QueueIdentity(&q[i]) == key }); at >= 0 {
 			if pl.RemoveAt(at) {
 				a.markCloudExtraDirty("queue")
 			}

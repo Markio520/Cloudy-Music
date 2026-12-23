@@ -340,7 +340,7 @@ func TestSettingsRowOpensAsAWhole(t *testing.T) {
 		t.Fatal("a click on its name did not open the drawer")
 	}
 	settle(tt)
-	if !tt.HasText("全局液态玻璃") {
+	if !tt.HasText("侧栏封面色背景") || !tt.HasText("播放栏玻璃") {
 		t.Fatal("material options did not expand")
 	}
 }

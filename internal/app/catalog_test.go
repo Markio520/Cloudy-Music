@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -32,6 +34,43 @@ func TestSearchHistoryChoice(t *testing.T) {
 	a.search("迷星叫")
 	if gen == 0 || a.catalog.searching.gen <= gen || a.catalog.searching.query != "迷星叫" || !slices.Equal(a.settings.SearchHistory, []string{"迷星叫", "春日影"}) {
 		t.Fatalf("search generation %d, history %q", a.catalog.searching.gen, a.settings.SearchHistory)
+	}
+}
+
+func TestSearchHistoryRemoveOne(t *testing.T) {
+	a := newTestApp()
+	path := filepath.Join(t.TempDir(), "settings.json")
+	a.settings = loadSettingsFrom(path)
+	a.settings.SearchHistory = []string{"21", "3", "31"}
+	a.query = "未提交"
+	tt := ui.NewTester(a.view, 1100, 760)
+	click := func(label string) {
+		t.Helper()
+		settle(tt)
+		if dir := os.Getenv("NM_FRAMES"); dir != "" {
+			shot(t, filepath.Join(dir, fmt.Sprintf("history-%d-%t.png", len(a.settings.SearchHistory), a.menu.open)), tt)
+		}
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+	}
+	click("搜索历史")
+	for _, term := range []string{"3", "21", "31"} {
+		click("删除搜索记录「" + term + "」")
+		if a.query != "未提交" || a.catalog.searching.gen != 0 || a.route.page == pageSearch {
+			t.Fatal("removing a history item submitted a search or changed the input")
+		}
+		got := loadSettingsFrom(path).SearchHistory
+		if slices.Contains(got, term) || !slices.Equal(got, a.settings.SearchHistory) {
+			t.Fatalf("removed %q, persisted %q", term, got)
+		}
+		if term == "3" && !slices.Equal(got, []string{"21", "31"}) {
+			t.Fatalf("other entries changed: %q", got)
+		}
+	}
+	if a.menu.open || len(a.settings.SearchHistory) != 0 {
+		t.Fatal("last deletion left an empty menu open or retained history")
 	}
 }
 

@@ -17,6 +17,7 @@ type libraryToast struct {
 }
 
 type libraryEditor struct {
+	clearRecent  []model.Track
 	open         bool
 	command      libraryCommand
 	pickerQuery  string
@@ -91,7 +92,25 @@ func (a *app) localAddMenu(tracks []model.Track) [][]menuAction {
 	var lists []menuAction
 	for _, pl := range a.localPlaylists() {
 		id := pl.ID
-		lists = append(lists, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(id),
+		name := pl.Name
+		count := 0
+		seen := make(map[string]bool, len(pl.Tracks))
+		for i := range pl.Tracks {
+			library.MarkIdentity(seen, &pl.Tracks[i])
+		}
+		for i := range tracks {
+			if library.IdentitySeen(seen, &tracks[i]) {
+				count++
+			}
+		}
+		if count > 0 {
+			name += fmt.Sprintf(" · 已包含 %d 首", count)
+		}
+		locked := ""
+		if count > 0 && count == len(tracks) {
+			locked = "歌曲已在歌单中"
+		}
+		lists = append(lists, menuAction{label: name, locked: locked, icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(id),
 			do: func() { a.changeLibrary(libraryCommand{kind: "add", id: id, tracks: tracks}) }})
 	}
 	if len(lists) > 0 {
@@ -117,10 +136,8 @@ func (a *app) playlistActions(tr *model.Track, id int64) []menuAction {
 		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return s.SameRecording(&t) }) {
 			actions = append(actions, menuAction{label: "从歌单中移除", icon: iconTrash, danger: true,
 				do: func() {
-					a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks})
-					a.offerUndo("已从歌单移除："+t.Name, func() {
-						a.changeLibrary(libraryCommand{kind: "add", id: id, tracks: tracks})
-					})
+					original := slices.Clone(pl.Tracks)
+					a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks, original: original})
 				}})
 		}
 	}
@@ -129,6 +146,31 @@ func (a *app) playlistActions(tr *model.Track, id int64) []menuAction {
 
 func (a *app) libraryDialog(c *ui.Context) {
 	d := &a.library.edit
+	if snap := d.clearRecent; snap != nil {
+		open := true
+		a.dialog(c, "clear-recent", 0.35, &open, func(panel ui.Element) {
+			ink := a.inkOn(false)
+			a.dialogPane(panel, 26, false)
+			panel.Width(400).TextColor(ink.text)
+			dialogHeader(c, ink, "清空最近播放", fmt.Sprintf("将清空全部 %d 条记录，包括筛选外的歌曲。", len(snap)), func() { open = false })
+			dialogFooter(c, func() {
+				if settingButton(c.Key("cancel"), ink, "取消", nil, false, false).Clicked() {
+					open = false
+				}
+				if dangerButton(c.Key("clear"), "确认清空", iconTrash, false).Clicked() {
+					open = false
+					if !sameTrackSnapshot(a.localRecent(), snap) {
+						a.say("history", "记录已变化，请重新确认")
+						return
+					}
+					a.changeLibrary(libraryCommand{kind: "clear_recent", id: recentCollection, original: snap})
+				}
+			})
+		})
+		if !open {
+			d.clearRecent = nil
+		}
+	}
 	if t := d.pendingToast; t != nil {
 		d.pendingToast = nil
 		c.ToastAction(t.title, t.action, t.do)

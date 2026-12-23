@@ -292,7 +292,7 @@ func TestDownloadsBatchDelete(t *testing.T) {
 		a.menuOverlay(c)
 	}, 1200, 800)
 	tt.Frame()
-	if err := chooseItem(tt, "更多", "批量删除"); err != nil {
+	if err := tt.Click("批量操作"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

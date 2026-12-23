@@ -77,7 +77,7 @@ func TestDownloadFinishesInEarlierFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.finishDownload(download.Item{Track: qsong(1, "x"), Path: path}, nil)
-	if len(a.dl.items) != 0 || a.downloadedFile(1) != "" {
+	if len(a.dl.items) != 0 || a.downloadedFile(model.Track{ID: 1}) != "" {
 		t.Fatalf("listed %+v", a.dl.items)
 	}
 	if _, err := os.Stat(path); err != nil {

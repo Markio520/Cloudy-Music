@@ -94,13 +94,13 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 	}, 1100, 760)
 	tt.Frame()
 
-	if !tt.HasText("播放结果 (2)") {
+	if !tt.HasText("只播放筛选结果（2）") {
 		t.Fatalf("expected filtered play label, got %v", tt.Texts())
 	}
 	if !tt.HasText("找到 2 首 / 共 3 首") {
 		t.Fatalf("expected unified filtered count, got %v", tt.Texts())
 	}
-	if err := tt.Click("播放结果 (2)"); err != nil {
+	if err := tt.Click("只播放筛选结果（2）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -127,7 +127,7 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 	// 1 match hides redundant Shuffle button.
 	a.plView.query = "Anchor"
 	tt.Frame()
-	if !tt.HasText("播放结果 (1)") || tt.HasText("随机播放") {
+	if !tt.HasText("只播放筛选结果（1）") || tt.HasText("随机播放") {
 		t.Fatalf("single match should hide shuffle: %v", tt.Texts())
 	}
 
@@ -150,7 +150,7 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 		a.localPage(c)
 	}, 1100, 760)
 	ttLocal.Frame()
-	if err := ttLocal.Click("播放结果 (2)"); err != nil {
+	if err := ttLocal.Click("只播放筛选结果（2）"); err != nil {
 		t.Fatalf("listHeader did not show filtered play label: %v (%v)", err, ttLocal.Texts())
 	}
 	ttLocal.Frame()
@@ -159,7 +159,7 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 	}
 	a.plView.query = "没有匹配"
 	ttLocal.Frame()
-	if ttLocal.HasText("播放") || ttLocal.HasText("播放结果") || ttLocal.HasText("随机播放") {
+	if ttLocal.HasText("播放全部") || ttLocal.HasText("播放结果") || ttLocal.HasText("随机播放") {
 		t.Fatalf("local listHeader must hide play/shuffle on 0 matches: %v", ttLocal.Texts())
 	}
 
@@ -173,7 +173,7 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 		a.playlistTop(c)
 	}, 800, 120)
 	ttTop.Frame()
-	if err := ttTop.Click("播放结果 (1)"); err != nil {
+	if err := ttTop.Click("只播放筛选结果（1）"); err != nil {
 		t.Fatalf("playlistTop did not use filtered play button: %v", err)
 	}
 	ttTop.Frame()
@@ -182,10 +182,10 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 	}
 	a.plView.query = "无匹配"
 	ttTop.Frame()
-	if _, ok := ttTop.Find("播放结果 (0)"); ok {
+	if _, ok := ttTop.Find("只播放筛选结果（0）"); ok {
 		t.Fatal("playlistTop should hide play button when 0 tracks match")
 	}
-	if _, ok := ttTop.Find("播放"); ok {
+	if _, ok := ttTop.Find("播放全部"); ok {
 		t.Fatal("playlistTop should not show unfiltered play button when 0 tracks match")
 	}
 }

@@ -89,6 +89,44 @@ func (a *app) searchPlaceholder() string {
 	}
 }
 
+func (a *app) searchHistoryMenu() [][]menuAction {
+	items := make([]menuAction, 0, len(a.settings.SearchHistory))
+	for _, query := range a.settings.SearchHistory {
+		items = append(items, menuAction{
+			label: query, icon: iconHistory,
+			do: func() {
+				a.query = query
+				a.search(query)
+				if a.catalog.filter == "local" {
+					a.stopCatalogSearch()
+				}
+			},
+			alternate: &menuAction{
+				label: "删除搜索记录「" + query + "」", icon: iconX,
+				do: func() { a.removeSearchHistory(query) },
+			},
+		})
+	}
+	return [][]menuAction{items, {{label: "清空搜索历史", icon: iconTrash, danger: true, do: a.clearSearchHistory}}}
+}
+
+func (a *app) removeSearchHistory(query string) {
+	next := a.settings
+	next.SearchHistory = slices.DeleteFunc(slices.Clone(next.SearchHistory), func(s string) bool { return s == query })
+	if err := next.save(); err != nil {
+		a.say("search-history", "删除搜索记录失败")
+		return
+	}
+	a.settings.SearchHistory = next.SearchHistory
+	if len(next.SearchHistory) > 0 {
+		a.menu.groups = a.searchHistoryMenu()
+		a.menu.open = true
+		if !a.menu.searchable() {
+			a.menu.query = ""
+		}
+	}
+}
+
 func (a *app) librarySearchField(c *ui.Context) {
 	p := a.pal
 	field := ui.Row(c.Key("catalog-search")).Height(34).Padding(0, 8, 0, 7).Gap(4).Radius(17).AlignItems(ui.Center).Margin(0, 0, 14, 0)
@@ -103,6 +141,10 @@ func (a *app) librarySearchField(c *ui.Context) {
 		if a.query != "" && iconButton(c.Key("clear"), iconX, 13, p.muted, "清除搜索").Size(24, 28).KeepFocus().Clicked() {
 			a.query = ""
 			a.stopCatalogSearch()
+			if a.route.page == pageSearch {
+				a.open(route{page: pageHome})
+				a.plView.query = ""
+			}
 			a.searchBox.Focus(c)
 		}
 		scopeCol := p.muted
@@ -117,18 +159,7 @@ func (a *app) librarySearchField(c *ui.Context) {
 		if len(a.settings.SearchHistory) > 0 {
 			b := iconButton(c.Key("history"), iconHistory, 14, p.muted, "搜索历史").Size(24, 28).Tooltip("搜索历史")
 			if b.Clicked() {
-				items := make([]menuAction, 0, len(a.settings.SearchHistory))
-				for _, q := range a.settings.SearchHistory {
-					query := q
-					items = append(items, menuAction{label: query, icon: iconHistory, do: func() {
-						a.query = query
-						a.search(query)
-						if a.catalog.filter == "local" {
-							a.stopCatalogSearch()
-						}
-					}})
-				}
-				a.menuBelow(field, false, [][]menuAction{items, {{label: "清空搜索历史", icon: iconTrash, danger: true, do: a.clearSearchHistory}}}, nil)
+				a.menuBelow(field, false, a.searchHistoryMenu(), nil)
 			}
 		}
 		if box.Submitted() || submit.Clicked() {
@@ -159,7 +190,7 @@ func (a *app) libraryNavigation(c *ui.Context) {
 	a.navItem(c, iconDownload, "已下载", route{page: pageDownloads})
 	ui.Row(c.Key("playlists")).AlignItems(ui.Center).Margin(12, 2, 0, 10).Children(func() {
 		ui.Text(c, "我的歌单").Grow(1).FontSize(12).FontWeight(600).TextColor(a.pal.muted)
-		add := iconButton(c.Key("new-list"), iconPlus, 14, a.pal.muted, "新建歌单").Tooltip("新建歌单")
+		add := iconButton(c.Key("new-list"), iconPlus, 14, a.pal.muted, "新建或导入歌单").Tooltip("新建或导入歌单")
 		if add.Clicked() {
 			a.growFrom("local-playlist", add, 14)
 			a.menuBelow(add, false, [][]menuAction{{
@@ -214,25 +245,33 @@ func (a *app) accountShortcut(c *ui.Context) {
 	b := actionBase(c.Key("my-account-shortcut")).Label("我的账号").Height(48).Radius(14).PaddingX(9).Gap(9).
 		AlignItems(ui.Center).Border(1, border)
 	bg := p.hover.Alpha(0.55)
+	if !online {
+		b.Height(40).Border(0, ui.Transparent)
+		bg = ui.Transparent
+	}
 	if b.Hovered() {
 		bg = p.hover
 	}
 	b.Background(b.AnimateColor("bg", bg, motionHover))
 	b.Children(func() {
+		if !online {
+			ui.Icon(c, iconUser).Size(16, 16).TextColor(p.muted)
+			ui.Text(c, name).FontSize(12.5).TextColor(p.muted).SingleLine()
+			ui.Text(c, sub).FontSize(11).TextColor(subColor).SingleLine().Shrink(1).MinWidth(0)
+			return
+		}
 		ui.Box(c).Size(30, 30).Radius(999).Center().Shrink(0).Background(avBg).Children(func() {
 			if initial != "" {
 				ui.Text(c, initial).FontSize(12.5).FontWeight(700).TextColor(avFg).SingleLine()
 			} else {
 				ui.Icon(c, iconUser).Size(15, 15).TextColor(avFg)
 			}
-			if online {
-				dotCol := a.okInk()
-				if len(a.effectiveAccountInfo().PendingApprovals) > 0 {
-					dotCol = a.warnInk()
-				}
-				ui.Box(c).Absolute().Bottom(0).Right(0).Size(8, 8).Radius(999).
-					Background(dotCol).Border(1.5, p.bg)
+			dotCol := a.okInk()
+			if len(a.effectiveAccountInfo().PendingApprovals) > 0 {
+				dotCol = a.warnInk()
 			}
+			ui.Box(c).Absolute().Bottom(0).Right(0).Size(8, 8).Radius(999).
+				Background(dotCol).Border(1.5, p.bg)
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, name).FontSize(13).FontWeight(600).SingleLine()
@@ -247,69 +286,6 @@ func (a *app) accountShortcut(c *ui.Context) {
 	}
 }
 
-func (a *app) homeOverviewTile(c *ui.Context, key string, icon *ui.SVG, coverTrack *model.Track, title, sub string, onClick func()) {
-	p := a.pal
-	tile := actionBase(c.Key(key)).Height(60).MinWidth(168).MaxWidth(236).Grow(1).Padding(8, 12).Gap(10).Radius(14).
-		AlignItems(ui.Center).Border(0.5, p.hairline).Label(title)
-	bg := p.hover.Alpha(0.75)
-	if tile.Hovered() {
-		bg = p.hover
-	}
-	tile.Background(tile.AnimateColor("bg", bg, motionHover))
-	a.pressPose(tile, 0.97)
-	tile.Children(func() {
-		if coverTrack != nil && coverTrack.Album.PicURL != "" {
-			a.trackCover(c, coverTrack, 96, 40, 8).Shrink(0)
-		} else {
-			ui.Box(c).Size(40, 40).Radius(8).Center().Shrink(0).Background(p.accent.Alpha(0.14)).Children(func() {
-				ui.Icon(c, icon).Size(18, 18).TextColor(p.accent)
-			})
-		}
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(13.5).FontWeight(600).SingleLine()
-			ui.Text(c, sub).FontSize(11.5).TextColor(p.muted).SingleLine()
-		})
-	})
-	if tile.Clicked() {
-		onClick()
-	}
-}
-
-func (a *app) homeOverviewStrip(c *ui.Context, tracks []model.Track) {
-	recent := a.localRecent()
-	likes := a.localLikes()
-	daily := a.localRecommendations()
-	if len(recent) == 0 && len(likes) == 0 && len(daily) == 0 && len(tracks) == 0 {
-		return
-	}
-	ui.Row(c.Key("home-overview")).Gap(10).Margin(6, 0, 12, 0).Wrap().Children(func() {
-		if len(recent) > 0 {
-			sub := recent[0].Name
-			if sub == "" {
-				sub = fmt.Sprintf("%d 首记录", len(recent))
-			}
-			a.homeOverviewTile(c, "home-recent", iconHistory, &recent[0], "最近播放", sub, func() {
-				a.open(route{page: pageRecent})
-			})
-		}
-		if len(likes) > 0 {
-			a.homeOverviewTile(c, "home-likes", iconHeartFill, &likes[0], "我喜欢的音乐", fmt.Sprintf("%d 首收藏", len(likes)), func() {
-				a.open(route{page: pagePlaylist, id: likedCollection})
-			})
-		}
-		if len(daily) > 0 {
-			a.homeOverviewTile(c, "home-daily", iconSparkles, &daily[0], "每日推荐", fmt.Sprintf("今日 %d 首精选", len(daily)), func() {
-				a.open(route{page: pageDaily})
-			})
-		}
-		if len(tracks) > 0 {
-			a.homeOverviewTile(c, "home-fm", iconRadio, nil, "私人 FM", "按口味随心连播", func() {
-				a.open(route{page: pageFM})
-			})
-		}
-	})
-}
-
 func (a *app) independentContent(c *ui.Context) {
 	r := a.route
 	var tracks []model.Track
@@ -320,7 +296,7 @@ func (a *app) independentContent(c *ui.Context) {
 		tracks = a.catalogTracks("")
 		req = &a.catalog.listing
 	case pageSearch:
-		title = r.query
+		title = "全局搜索 · " + r.query
 		tracks = a.filterCatalogBySource(a.catalogTracks(r.query), a.catalog.filter)
 		req = &a.catalog.searching
 		empty = "没有找到匹配的歌曲，试试其他歌名、歌手或专辑。"
@@ -358,7 +334,7 @@ func (a *app) independentContent(c *ui.Context) {
 		} else if pl := a.localPlaylist(r.id); pl != nil {
 			title = pl.Name
 			tracks = pl.Tracks
-			empty = "这个歌单还没有歌曲，可以从曲库直接添加或导入歌单。"
+			empty = "这个歌单还没有歌曲，可以从曲库直接添加歌曲。"
 		} else {
 			a.centered(c, "歌单不可用", nil)
 			return
@@ -375,7 +351,7 @@ func (a *app) independentContent(c *ui.Context) {
 		p := a.pal
 		shown := a.listShown(tracks)
 		ui.Column(c.Key("list-title")).Padding(14, 12, 16, 12).Gap(8).Children(func() {
-			ui.Text(c, title).FontSize(30).FontWeight(700).LetterSpacing(-0.6).MaxLines(2)
+			listTitle(c, title)
 
 			// Status / hint line without duplicating the track count shown in listTools.
 			var status string
@@ -395,17 +371,20 @@ func (a *app) independentContent(c *ui.Context) {
 				ui.Text(c, status).FontSize(13).TextColor(p.muted)
 			}
 
-			if r.page == pageHome && !a.listFiltered() {
-				a.homeOverviewStrip(c, tracks)
+			if strings.TrimSpace(a.plView.query) != "" {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "当前列表筛选 · "+a.plView.query).SingleLine().Shrink(1).TextColor(p.muted)
+					if a.wordPill(c.Key("clear-filter"), iconX, "清除列表筛选", true).Clicked() {
+						a.plView.query = ""
+					}
+				})
 			}
-
+			if a.rowsBatchActive() {
+				return
+			}
 			ui.Row(c.Key("actions")).Gap(10).Margin(8, 0, 0, 0).AlignItems(ui.Center).Wrap().Children(func() {
 				if r.page == pageSearch {
-					// Keep scope filter & stop/refresh at a stable leading position so
-					// progressive results (0 -> 1+) never shift controls under the pointer.
-					if b := a.wordPill(c.Key("filter"), iconFilter, a.searchScopeLabel(false), true); b.Clicked() {
-						a.openSearchScopeMenu(b)
-					}
+					// Keep stop/refresh in place as progressive results arrive.
 					if req != nil && req.cancel != nil {
 						if a.wordPill(c.Key("stop-search"), iconX, "停止", true).Clicked() {
 							a.stopCatalogSearch()
@@ -416,15 +395,8 @@ func (a *app) independentContent(c *ui.Context) {
 							a.scanLibraryLater()
 						}
 					}
-					if len(shown) > 0 {
-						if pillButton(c.Key("all"), iconPlay, a.listPlayLabel(shown, "播放全部"), p.accent, p.onAccent).Clicked() {
-							a.playList(shown, false)
-						}
-						if len(shown) > 1 && a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", true).Clicked() {
-							a.playList(shown, true)
-						}
-					}
-					if len(tracks) == 0 || (req != nil && req.failed) || a.pl.CustomSources.Load() == nil {
+					a.listPlayButtons(c, shown, true)
+					if a.catalog.filter != "local" && !a.listFiltered() && ((req != nil && req.failed) || a.sources.invalid || a.sources.packs.invalid || (len(tracks) == 0 && len(a.sources.config.Sources) > 0 && a.pl.CustomSources.Load() == nil)) {
 						if b := a.wordPill(c.Key("manage"), iconHeadset, "管理音源", true); b.Clicked() {
 							a.manageSources(b)
 						}
@@ -432,14 +404,7 @@ func (a *app) independentContent(c *ui.Context) {
 					return
 				}
 
-				if len(shown) > 0 {
-					if pillButton(c.Key("all"), iconPlay, a.listPlayLabel(shown, "播放全部"), p.accent, p.onAccent).Clicked() {
-						a.playList(shown, false)
-					}
-					if len(shown) > 1 && a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", true).Clicked() {
-						a.playList(shown, true)
-					}
-				}
+				a.listPlayButtons(c, shown, true)
 				switch r.page {
 				case pageHome:
 					if a.wordPill(c.Key("rescan"), iconReload, "刷新", true).Clicked() {
@@ -469,12 +434,18 @@ func (a *app) independentContent(c *ui.Context) {
 						if pillButton(c.Key("recent-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
 							a.open(route{page: pageHome})
 						}
-					} else if a.wordPill(c.Key("clear-recent"), iconTrash, "清空记录", true).Clicked() {
+					} else {
+						label := fmt.Sprintf("清空全部记录（%d）", len(tracks))
 						snap := slices.Clone(tracks)
-						a.changeLibrary(libraryCommand{kind: "clear_recent", id: recentCollection})
-						a.offerUndo("已清空最近播放", func() {
-							a.changeLibrary(libraryCommand{kind: "merge_recent", id: recentCollection, tracks: snap})
-						})
+						ask := func() { a.library.edit.clearRecent = snap }
+						if a.listFiltered() {
+							b := a.wordPill(c.Key("recent-more"), iconMore, "更多", true)
+							if b.Clicked() {
+								a.menuBelow(b, false, [][]menuAction{{{label: label, icon: iconTrash, danger: true, do: ask}}}, nil)
+							}
+						} else if a.wordPill(c.Key("clear-recent"), iconTrash, label, true).Clicked() {
+							ask()
+						}
 					}
 				case pagePlaylist:
 					if r.id == likedCollection {
@@ -492,9 +463,7 @@ func (a *app) independentContent(c *ui.Context) {
 								a.growFrom("local-playlist", b, 14)
 								a.openPlaylistPicker(r.id)
 							}
-							if a.wordPill(c.Key("import-list"), iconDownload, "导入歌单…", true).Clicked() {
-								a.openPlaylistImport()
-							}
+
 						} else if b := a.wordPill(c.Key("pick-songs"), iconPlus, "添加歌曲", true); b.Clicked() {
 							a.growFrom("local-playlist", b, 14)
 							a.openPlaylistPicker(r.id)
@@ -586,7 +555,7 @@ func (a *app) emptyCatalog(c *ui.Context) {
 		}
 	}
 	if welcome {
-		title = "欢迎使用 Cloudy Music"
+		title = "欢迎使用 Cloudy"
 		sub = "选择音乐来源，随时开始无损聆听"
 		sourceLabel = "导入音源"
 	}

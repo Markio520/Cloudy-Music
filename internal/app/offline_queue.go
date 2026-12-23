@@ -210,24 +210,52 @@ func (a *app) downloadIndependent(t model.Track) {
 			return
 		}
 	}
+	if a.enqueueOffline([]model.Track{t}) > 0 {
+		a.say("download", "已加入下载队列："+t.Name)
+	}
+}
+
+// enqueueOffline publishes the whole batch before any of its workers start.
+// Existing jobs, including their partial files, survive a failed write.
+func (a *app) enqueueOffline(tracks []model.Track) int {
+	if a.pl.CustomSources.Load() == nil {
+		a.say("download", "请先启用音源")
+		return 0
+	}
 	if a.offline == nil {
 		a.offline = make(independentDownloadState)
-	}
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return
 	}
 	n := 0
 	for _, j := range a.offline {
 		n = max(n, j.order+1)
 	}
-	a.offline[key] = &offlineJob{track: t, token: hex.EncodeToString(token[:]), dir: a.downloadFolder(), order: n}
-	if !a.saveOffline() {
-		delete(a.offline, key)
-		return
+	dir := a.downloadFolder()
+	added := make([]string, 0, len(tracks))
+	for _, t := range tracks {
+		key := offlineKey(t)
+		if a.offline[key] != nil {
+			continue
+		}
+		var token [16]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			a.say("download", "无法创建下载任务")
+			continue
+		}
+		a.offline[key] = &offlineJob{track: t, token: hex.EncodeToString(token[:]), dir: dir, order: n}
+		added = append(added, key)
+		n++
 	}
-	a.say("download", "已加入下载队列："+t.Name)
+	if len(added) == 0 {
+		return 0
+	}
+	if !a.saveOffline() {
+		for _, key := range added {
+			delete(a.offline, key)
+		}
+		return 0
+	}
 	a.pumpOffline()
+	return len(added)
 }
 
 func (a *app) pumpOffline() {

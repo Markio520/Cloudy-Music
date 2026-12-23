@@ -58,7 +58,7 @@ func TestAboutCopyVersionAndMetadata(t *testing.T) {
 	a.settingsView.query = "abcdef1"
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Cloudy Music") || !tt.HasText("构建与平台") {
+	if !tt.HasText("Cloudy") || !tt.HasText("构建与平台") {
 		t.Fatalf("searching commit hash did not find about metadata: %v", tt.Texts())
 	}
 }
@@ -74,7 +74,7 @@ func TestAboutFrames(t *testing.T) {
 	defer func() { independent = old }()
 	defer mygo.App.SetName(mygo.App.Name())
 	defer mygo.App.SetVersion(mygo.App.Version())
-	mygo.App.SetName("Cloudy Music")
+	mygo.App.SetName("Cloudy")
 	mygo.App.SetVersion("1.0.0")
 	for _, theme := range []string{"light", "dark"} {
 		a := newTestApp()

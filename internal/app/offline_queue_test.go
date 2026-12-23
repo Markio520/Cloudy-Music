@@ -34,6 +34,53 @@ func TestOfflineQueueCollision(t *testing.T) {
 	}
 }
 
+func TestPlaylistBatchLegacySaveRollback(t *testing.T) {
+	a := testDownloadApp(t)
+	block := filepath.Join(t.TempDir(), "block")
+	if err := os.WriteFile(block, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.settings.path = filepath.Join(block, "settings.json")
+	q := &a.dl.queue
+	q.add(model.Track{ID: 1, Downloadable: true})
+	tr := model.Track{ID: 2, Downloadable: true}
+	q.fail(tr, "retry")
+	a.downloadAll([]model.Track{tr, tr})
+	if q.Running != nil || len(q.Waiting) != 1 || q.Waiting[0].ID != 1 || len(q.Failed) != 1 || q.Failed[0].Item.ID != 2 || !strings.Contains(a.toast, "保存失败") {
+		t.Fatalf("lost existing jobs after write failure: %+v %q", q, a.toast)
+	}
+}
+
+func TestOfflineQueueBatchCountsPersistedJobs(t *testing.T) {
+	a := testDownloadApp(t)
+	a.quitting = true // keep workers from consuming the jobs
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	tr := model.Track{ID: 9, SourceID: "first", SourceKey: "a", Downloadable: true}
+	tracks := []model.Track{tr, tr}
+	tr.SourceKey = "b"
+	tracks = append(tracks, tr)
+	a.downloadAll(tracks)
+	if len(a.offline) != 0 || !strings.Contains(a.toast, "启用音源") {
+		t.Fatalf("disabled sources: queue %d, toast %q", len(a.offline), a.toast)
+	}
+	a.pl.CustomSources.Store(offlineManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected download") }))
+	a.downloadAll(tracks)
+	if len(a.offline) != 2 || a.toast != "已加入 2 首下载，跳过 1 首" {
+		t.Fatalf("duplicate: queue %d, toast %q", len(a.offline), a.toast)
+	}
+	var records []offlineRecord
+	data, err := os.ReadFile(a.offlinePath())
+	if err != nil || json.Unmarshal(data, &records) != nil || len(records) != 2 || records[0].Key != "a" || records[1].Key != "b" {
+		t.Fatalf("persisted order: %v, %v", records, err)
+	}
+	a.settings.path = filepath.Join(a.offlinePath(), "blocked.json")
+	tr.SourceKey = "c"
+	a.downloadAll([]model.Track{tr})
+	if len(a.offline) != 2 || a.offline[offlineKey(tr)] != nil || !strings.Contains(a.toast, "保存失败") {
+		t.Fatalf("write error: queue %d, toast %q", len(a.offline), a.toast)
+	}
+}
+
 // A truncated response can only be joined to a byte-exact range of the same entity.
 func TestOfflineResume(t *testing.T) {
 	for _, mode := range []string{"resume", "etag", "bad range", "no range", "tampered", "weak", "catalogue", "resolver"} {
@@ -283,6 +330,13 @@ func TestOfflineWindow(t *testing.T) {
 	}
 	settle(tt)
 	if err := tt.Click("取消所选下载"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.dl.view.confirmClear {
+		t.Fatal("missing confirmation")
+	}
+	if err := tt.Click("确认取消下载"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

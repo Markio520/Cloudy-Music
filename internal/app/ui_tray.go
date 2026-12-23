@@ -242,7 +242,7 @@ func (a *app) trayCommands() [][]trayCommand {
 		return func() { mygo.App.Focus(); fn() }
 	}
 	return [][]trayCommand{
-		{{icon: iconHome, label: "打开 Cloudy Music", run: a.showMain}},
+		{{icon: iconHome, label: "打开 Cloudy", run: a.showMain}},
 		{
 			{icon: iconLyrics, label: "桌面歌词", status: lyricsState, run: a.toggleDeskLyrics},
 			{icon: iconLock, label: lockLabel, status: lockState, disabled: !a.settings.DeskLyrics, run: a.toggleDeskLock},
@@ -251,7 +251,7 @@ func (a *app) trayCommands() [][]trayCommand {
 		{
 			{icon: iconSettings, label: "设置…", run: front(a.openSettings)},
 			{icon: iconLibrary, label: "音源管理…", run: front(func() { a.openSettingsAt(settingsAccount) })},
-			{icon: iconSignOut, label: "退出 Cloudy Music", run: mygo.App.Quit},
+			{icon: iconSignOut, label: "退出 Cloudy", run: mygo.App.Quit},
 		},
 	}
 }

@@ -56,7 +56,7 @@ func (a *app) applyTray() {
 		if runtime.GOOS == "windows" {
 			menu = nil // Right click belongs to the independent native-UI flyout.
 		}
-		t, err := mygo.NewTray(mygo.TrayOptions{ID: "cloudy-music", Icon: icon, IconIsTemplate: template, ToolTip: mygo.App.Name(), Menu: menu})
+		t, err := mygo.NewTray(mygo.TrayOptions{ID: "cloudy-music", Icon: icon, IconIsTemplate: template, ToolTip: playerName(), Menu: menu})
 		if err != nil {
 			log.Println("tray:", err)
 			return
@@ -94,7 +94,7 @@ func (a *app) trayMenu() *mygo.Menu {
 			fn()
 		}
 	}
-	name := mygo.App.Name()
+	name := playerName()
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "打开" + name, Click: run(a.showMain)},
 		mygo.Separator(),

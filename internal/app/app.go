@@ -96,6 +96,7 @@ type app struct {
 	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
 	queueTakeOut   []model.Track          // songs to take out of the queue as it is built next
 	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
+	queueClearFor  *ui.ListState          // queue pane awaiting confirmation
 	trackSeen      trackSeen              // what the list of songs showed last (track_leave.go)
 	tracksLeaving  bool                   // songs are leaving the list of songs
 	seen           map[string]*keyedSeen  // what keyed lists showed last (list_leave.go)
@@ -429,7 +430,10 @@ func (a *app) showMain() {
 // Run runs the app until it quits.
 func Run() error {
 	independent = true
-	mygo.App.SetName("Cloudy Music")
+	// MyGo uses this technical name for PathUserData, updates and single-instance identity.
+	if !isTestName(mygo.App.Name()) {
+		mygo.App.SetName("Cloudy Music")
+	}
 	disableImplicitNetwork()
 	if err := prepareIsolatedProfile(); err != nil {
 		return err
@@ -535,7 +539,7 @@ func Run() error {
 		startHidden := a.startsHidden()
 		a.art.setHidden(startHidden)
 		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:         mygo.App.Name(),
+			Title:         playerName(),
 			Width:         1180,
 			Height:        780,
 			MinWidth:      880,

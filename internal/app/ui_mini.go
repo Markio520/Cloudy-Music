@@ -26,8 +26,9 @@ import (
 const (
 	miniMinW, miniMaxW = 260, 720
 	miniMinH, miniMaxH = 64, 440
-	miniGrip           = 6  // how far in from an edge the pointer resizes
-	miniCorner         = 14 // and from a corner
+	miniGrip           = 6            // how far in from an edge the pointer resizes
+	miniScrubInset     = miniGrip + 5 // leave a gap between seeking and resizing
+	miniCorner         = 14           // and from a corner
 )
 
 type miniLayout int
@@ -42,7 +43,7 @@ const (
 // miniLayoutOf is the layout of a mini window w by h.
 func miniLayoutOf(w, h float32) miniLayout {
 	switch {
-	case h < 100:
+	case h < miniH: // Leave room for two rows of controls above the scrubber.
 		return miniStrip
 	case h < 170:
 		return miniStandard
@@ -469,8 +470,8 @@ func (a *app) miniScrubber(c *ui.Context) ui.Element {
 
 // miniStripView is the strip: everything in a row.
 func (a *app) miniStripView(c *ui.Context, tr *model.Track, w, h float32, over bool) {
-	disc := h - 20
-	ui.Row(c.Key("strip")).Fill().Padding(0, 12, 8, 10).Gap(10).AlignItems(ui.Center).Children(func() {
+	disc := min(h-32, miniDisc)
+	ui.Row(c.Key("strip")).Fill().Padding(0, 12, 20, 10).Gap(10).AlignItems(ui.Center).Children(func() {
 		a.miniCover(c, tr, disc, false)
 		a.miniTitle(c, tr, 13.5, true)
 		ui.Row(c).Gap(0).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -479,7 +480,7 @@ func (a *app) miniStripView(c *ui.Context, tr *model.Track, w, h float32, over b
 		a.miniBack(c, over, w >= 340, w >= 300)
 	})
 	sideInset := max(h/2, float32(miniCorner)+4)
-	a.miniScrubber(c).Absolute().Left(sideInset).Right(sideInset).Bottom(miniGrip + 1)
+	a.miniScrubber(c).Absolute().Left(sideInset).Right(sideInset).Bottom(miniScrubInset)
 }
 
 // miniStandardView is the mini window as it always was.
@@ -500,7 +501,7 @@ func (a *app) miniStandardView(c *ui.Context, tr *model.Track, w float32, over b
 			})
 		})
 	})
-	a.miniScrubber(c).Absolute().Left(18).Right(18).Bottom(miniGrip + 1)
+	a.miniScrubber(c).Absolute().Left(18).Right(18).Bottom(miniScrubInset)
 }
 
 // miniLyric is the line sung, and under it what 原文下方 asks for or the

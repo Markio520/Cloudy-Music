@@ -158,8 +158,8 @@ type queueFile[T, F any] = download.QueueFile[T, F]
 
 // saveQueueFile keeps a queue at path, or removes the file once it is
 // empty.
-func saveQueueFile[T, F any](path string, queue []T, failed []F) {
-	_ = download.SaveQueueFile(path, queue, failed)
+func saveQueueFile[T, F any](path string, queue []T, failed []F) error {
+	return download.SaveQueueFile(path, queue, failed)
 }
 
 // readQueueFile reads a queue kept at path.

@@ -161,7 +161,7 @@ func (a *app) openDeskMore() {
 		win = mygo.NewFlyout(mygo.FlyoutOptions{Tray: a.tray, Hidden: true, Focusable: true, Width: w, Height: h, Content: ui.View(a.deskMoreView)})
 	} else {
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title: mygo.App.Name() + " 桌面歌词设置", Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			Title: playerName() + " 桌面歌词设置", Panel: true, Hidden: true, Frameless: true, Transparent: true,
 			DisableShadow: true, DisableResize: true, AlwaysOnTop: true, SkipTaskbar: true,
 			Width: w, Height: h, Content: ui.View(a.deskMoreView),
 		})

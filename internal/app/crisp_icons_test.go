@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"testing"
 )
 
@@ -15,6 +16,7 @@ func TestBarToolsCrisp(t *testing.T) {
 		t.Error("a filled icon changed")
 	}
 	a := playerBarLayoutApp()
+	a.pl.SetLyrics([]lyrics.Line{{Text: "有可用歌词"}})
 	tt := playerBarTester(a, 1280)
 	tt.SetScale(1.5)
 	tt.Frame()

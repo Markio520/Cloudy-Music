@@ -23,7 +23,7 @@ func (a *app) confirmDeleteDownload(tr model.Track) {
 	if path == "" {
 		a.loadDownloads(false)
 		for _, it := range a.dl.items {
-			if it.Track.ID == tr.ID {
+			if it.Track.SameRecording(&tr) {
 				path = it.Path
 				break
 			}
@@ -70,7 +70,7 @@ func (a *app) deleteDownload() {
 	a.dropEmptyDownloadDirs(d.path)
 	keep := a.dl.items[:0]
 	for _, it := range a.dl.items {
-		if it.Track.ID != d.track.ID && downloadPathKey(it.Path) != downloadPathKey(d.path) {
+		if downloadPathKey(it.Path) != downloadPathKey(d.path) {
 			keep = append(keep, it)
 		}
 	}

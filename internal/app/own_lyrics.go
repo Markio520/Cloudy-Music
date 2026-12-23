@@ -154,6 +154,8 @@ func (a *app) dropOwnLyrics(t model.Track) {
 	if path := ownLyricsPath(a.ownLyricsDir(), t); path != "" {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			log.Printf("own lyrics: %v", err)
+			a.toast = "移除自选歌词失败：" + err.Error()
+			return
 		}
 	}
 	a.toast = "已恢复歌曲原来的歌词"

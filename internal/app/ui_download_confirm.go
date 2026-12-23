@@ -39,9 +39,9 @@ func (a *app) confirmDownload(chosen []model.Track, album string) {
 	d := downloadConfirm{open: true, chosen: len(chosen), album: album}
 	for _, tr := range chosen {
 		switch {
-		case tr.LocalPath != "" || a.downloaded(tr.ID):
+		case tr.LocalPath != "" || a.hasDownload(tr, true):
 			d.have++
-		case a.downloadPending(tr.ID) || a.offline[offlineKey(tr)] != nil:
+		case a.downloadPending(tr) || a.offline[offlineKey(tr)] != nil:
 			d.pending++
 		case tr.ProgramID != 0 || !tr.Playable() || !canDownloadTrack(tr):
 			d.locked++

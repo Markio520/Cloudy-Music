@@ -27,7 +27,7 @@ func (a *app) view(c *ui.Context) {
 		a.privateCloud.account.invitation = ""
 		a.privateCloud.pairCode = ""
 	}
-	if !a.settingsView.open || (a.settingsView.tab != settingsHome && a.settingsView.tab != settingsMyAccount) {
+	if !a.settingsView.open || a.settingsView.tab != settingsMyAccount {
 		a.privateCloud.own.pairing.Link = ""
 		a.privateCloud.own.qr = nil
 	}
@@ -67,7 +67,6 @@ func (a *app) view(c *ui.Context) {
 	a.zoom(c)
 	a.revealFrame(c)
 
-	a.shortcuts(c)
 	a.syncThumbs()
 	// The bar says where its button is, if it shows it this frame.
 	a.deskBtn = ui.Rect{}
@@ -142,6 +141,7 @@ func (a *app) view(c *ui.Context) {
 				main.Background(p.bg)
 			}
 			main.Children(func() {
+				a.plView.hasFilter = false
 				a.content(c, foreground)
 				// The bars float over the page, which scrolls under them:
 				// positioned, they paint over it.
@@ -190,6 +190,7 @@ func (a *app) view(c *ui.Context) {
 	a.paneToasts(c)
 
 	a.menuOverlay(c)
+	a.shortcuts(c)
 	editing := a.editing || a.sources.open || a.library.edit.open || a.playlistImport.open
 	blocked := a.dialogsUp > 0 || a.menu.open || a.volumeOpen || a.pageGallery.open
 	if !editing && a.keys.setup.recording == "" {
@@ -347,6 +348,13 @@ func (a *app) shortcuts(c *ui.Context) {
 		})
 		return
 	}
+	// Settings itself counts as one dialog. A child dialog owns the keys.
+	if a.settingsView.open && a.dialogsUp == 1 && !a.menu.open {
+		c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.settingsView.searchBox.Focus(c) })
+	}
+	if a.settingsView.open || a.dialogsUp > 0 || a.menu.open {
+		return
+	}
 	// The side buttons of a mouse, the keys of keyboards that have them
 	// and swipes between pages, and the keys of Music.
 	c.OnShortcut(0, ui.KeyBack, a.back)
@@ -360,7 +368,17 @@ func (a *app) shortcuts(c *ui.Context) {
 			a.openWallFind()
 			return
 		}
+		if !a.nowPlaying && a.plView.hasFilter && a.plView.route == a.route {
+			switch a.route.page {
+			case pagePlaylist, pageLocal, pageDownloads:
+				a.trackList.ScrollTo(0, ui.Start)
+				a.plView.filterFocus = true
+				a.filterBox.Focus(c)
+				return
+			}
+		}
 		a.nowPlaying = false
+		a.plView.filterFocus = false
 		a.searchBox.Focus(c)
 	})
 	// F11 goes in and out of full screen from any page.
@@ -526,15 +544,6 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 
 			})
 		})
-		// A right press where nothing of the sidebar's own takes it: to
-		// edit what it shows.
-
-		// What plays, as a card at the foot of the sidebar, over who listens.
-		// Not with the bar of glass, which says as much, and more, beside it.
-		if tr := a.pl.Current(); tr != nil && !a.settings.barFloats() {
-			a.sidebarNowPlaying(c, tr)
-		}
-
 		a.sourceShortcut(c)
 		a.accountShortcut(c)
 
@@ -579,30 +588,6 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 		a.contextMenu(b, false, func() [][]menuAction { return a.listMenu(r.id) }, nil)
 	}
 
-}
-
-func (a *app) sidebarNowPlaying(c *ui.Context, tr *model.Track) {
-	p := a.pal
-	card := actionBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).Label("正在播放")
-	bg := p.hover
-	if card.Hovered() || card.FocusVisible() {
-		bg = p.press
-	}
-	card.Background(a.animColor(card, "bg", bg))
-	card.Children(func() {
-		a.cover(c, tr.Album.PicURL, 96, 40, 8).Shadow(0, 2, 6, 0, p.cardShade)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, tr.Name).FontSize(12.5).FontWeight(600).SingleLine().Tooltip(tr.Name)
-			artists := tr.ArtistNames()
-			art := a.artistLinks(c, tr, p.muted, p.text).FontSize(11.5).SingleLine()
-			if artists != "" {
-				art.Tooltip(artists)
-			}
-		})
-	})
-	if card.Clicked() {
-		a.nowPlaying = true
-	}
 }
 
 // playerBarHeight is the height of the player along the foot of the pages.

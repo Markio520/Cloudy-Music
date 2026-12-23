@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,7 +100,7 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	bridgeTrustedKey = base64.StdEncoding.EncodeToString(pub)
 	defer func() { bridgeTrustedKey = oldKey }()
 
-	device := cloud.Device{Base: "https://music.example.com", Token: cloud.ID(), Library: cloud.ID()}
+	device := cloud.Device{Token: cloud.ID(), Library: cloud.ID()}
 	info := cloud.PackageInfo{
 		ID: "cloudy-sample-studio", Format: 2, Version: "1.1.0", MinClient: "1.0.0", Size: 1843,
 		SHA256: strings.Repeat("ab", 32), Fingerprint: strings.Repeat("cd", 32),
@@ -120,6 +122,21 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 		return tt
 	}
 
+	// Exercise the package request and UI completion before toggling sync.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/package-info" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]cloud.PackageInfo{info})
+	}))
+	defer srv.Close()
+	device.Base = srv.URL
+	replies := make(chan func(), 8)
+	a.privateCloud.postOverride = func(f func()) { replies <- f }
+	defer a.privateCloud.stopAutoTimers()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+
 	// --- 1. Before pairing: scope note and pairing entry ---
 	a.settingsView.open = true
 	a.settingsView.tab = settingsHome
@@ -136,7 +153,6 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	a.privateCloud.pendingBind = false
 	a.privateCloud.lastSuccess = time.Now()
 	a.privateCloud.summary = "1 首收藏 · 1 张歌单"
-	a.privateCloud.packageInfos = []cloud.PackageInfo{info}
 	a.settings.CloudAutoSync = true
 	a.settings.CloudAutoSyncChoice = "on"
 	a.settings.CloudBoundLibraries = []string{device.Library}
@@ -149,6 +165,14 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	tt = newTester(1180, 2400, false)
 	if err := tt.Click("共享音源"); err != nil {
 		t.Fatal(err)
+	}
+	for a.privateCloud.busy {
+		select {
+		case done := <-replies:
+			done()
+		case <-time.After(5 * time.Second):
+			t.Fatal("package list request did not complete")
+		}
 	}
 	settle(tt)
 	if !tt.HasText("cloudy-sample-studio · v1.1.0") || !tt.HasText("查看并安装…") {
@@ -173,10 +197,13 @@ func TestPrivateCloudCWalkthrough(t *testing.T) {
 	shot(ttNarrow, "c-06-bound-settings-scrolled-880.png")
 
 	// Operation: the real auto sync switch records a manual off and back on.
-	// The page shares its saved scroll position with the narrow view above.
-	ttOp := newTester(1180, 800, false)
-	ttOp.Wheel(600, 500, 0, -1400)
+	a.settingsView.tab = settingsMyAccount
+	a.privateCloud.accountInfo = &cloud.AccountInfo{UserID: "fixture", Nickname: "测试用户"}
+	ttOp := newTester(1180, 1100, false)
+	// The switch is in the last group of My Account.
+	ttOp.Wheel(600, 500, 0, 1400)
 	settle(ttOp)
+	shot(ttOp, "c-06-account-sync-light-1180.png")
 	clickAutoSync := func() {
 		t.Helper()
 		if err := ttOp.Click("自动同步开关"); err != nil {

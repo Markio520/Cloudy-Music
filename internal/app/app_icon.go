@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,7 +48,16 @@ var iconLooks = []struct{ id, label string }{
 }
 
 // testBuild tells whether this build is not the release, by its name.
-var testBuild = sync.OnceValue(func() bool { return mygo.App.Name() != "Cloudy Music" })
+func isTestName(name string) bool {
+	return name == "Cloudy Test" || name == "Cloudy Music Test" || strings.HasPrefix(name, "Cloudy MCP Test ")
+}
+func testBuild() bool { return isTestName(mygo.App.Name()) }
+func playerName() string {
+	if testBuild() {
+		return "Cloudy Test"
+	}
+	return "Cloudy"
+}
 
 // brandFile is the embedded icon of a look, light or dark; on the
 // taskbar, a test build's gradient is the warm one. The cat is one
