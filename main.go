@@ -1,3 +1,4 @@
+// Package main 为 Cloudy Music 桌面端主程序入口。
 package main
 
 import (

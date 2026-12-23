@@ -1,6 +1,6 @@
 # Cloudy Music 的来源与许可
 
-Markio520 于 2026 年 12 月 16 日基于 [Cloudy 独立版](https://github.com/Markio520/Cloudy/commit/fea60e90dd8d6557a45e29a66d3554b6b76376c9) 建立 [Cloudy Music](https://github.com/Markio520/Cloudy-Music)。本次修改移除内置在线目录、私有适配器和自动补充音源的行为，保留本地曲库与手动导入。项目延续 [GNU AGPL 第 3 版](../LICENSE)，保留原作者及贡献者的版权声明。
+Markio520 于 2026 年 12 月 16 日基于 [Cloudy 独立版](https://github.com/Markio520/Cloudy/commit/fea60e90dd8d6557a45e29a66d3554b6b76376c9) 建立 [Cloudy Music](https://github.com/Markio520/Cloudy-Music)。本次修改移除内置在线目录、私有适配器和自动补充音源的行为，保留本地曲库与手动导入，并随后重构跨端共享核心、新增可选独立私人云（Cloudy Server）与 Android 原生客户端。项目延续 [GNU AGPL 第 3 版](../LICENSE)，保留原作者及贡献者的版权声明。
 
 [Cloudy](https://github.com/nya-owo/cloudy) 由 nya-owo 和贡献者开发，改自 egoist 的 [mygo-cloudmusic](https://github.com/egoist/mygo-cloudmusic)。界面使用 [MyGo](https://github.com/egoist/mygo) 的 [nya-owo 分支](https://github.com/nya-owo/mygo)。原项目在接口实现和歌词动画方面参考了 [NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi) 与 [folia-major](https://github.com/chthollyphile/folia-major)。
 
