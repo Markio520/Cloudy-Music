@@ -89,7 +89,7 @@ object Motion {
     const val STAGGER_MAX_INDEX = 10
     const val STAGGER_ITEM_MS = 260
 
-    /** Items composed later than this after the screen appeared (i.e. by scrolling) do not animate. */
+    /** Items composed later than this after the screen's first frame (i.e. by scrolling) do not animate. */
     const val STAGGER_WINDOW_MS = 700L
 
     fun <T> tween(durationMillis: Int, easing: Easing = Standard, delayMillis: Int = 0): androidx.compose.animation.core.TweenSpec<T> =
@@ -107,10 +107,11 @@ object MotionPolicy {
 
     /**
      * Delay of the [index]-th item in a first-appearance stagger, or null when the item should
-     * simply be shown (motion reduced, or composed after the screen's stagger window by scrolling).
+     * simply be shown (motion reduced, or composed after the screen's stagger window closed, i.e.
+     * reached by scrolling).
      */
-    fun staggerDelayMs(index: Int, reduce: Boolean, msSinceScreenStart: Long): Int? {
-        if (reduce || index < 0 || msSinceScreenStart > Motion.STAGGER_WINDOW_MS) return null
+    fun staggerDelayMs(index: Int, reduce: Boolean, windowOpen: Boolean): Int? {
+        if (reduce || index < 0 || !windowOpen) return null
         return index.coerceAtMost(Motion.STAGGER_MAX_INDEX) * Motion.STAGGER_STEP_MS
     }
 
@@ -235,18 +236,23 @@ fun Modifier.heartBounce(liked: Boolean): Modifier = composed {
     }
 }
 
-/** Per-screen gate for [staggerIn]: remembers when the screen first appeared (saved across tab switches). */
-class StaggerGate internal constructor(private val startedAtMs: Long, private val alreadyPlayed: Boolean) {
-    fun delayFor(index: Int, reduce: Boolean): Int? =
-        if (alreadyPlayed) null else MotionPolicy.staggerDelayMs(index, reduce, System.currentTimeMillis() - startedAtMs)
+/**
+ * Per-screen gate for [staggerIn]. The window stays open for [Motion.STAGGER_WINDOW_MS] of frame
+ * time after the screen's first frame (so a slow first layout still staggers); once closed it is
+ * remembered across tab switches.
+ */
+class StaggerGate internal constructor(alreadyPlayed: Boolean) {
+    internal var open by mutableStateOf(!alreadyPlayed)
+    fun delayFor(index: Int, reduce: Boolean): Int? = MotionPolicy.staggerDelayMs(index, reduce, open)
 }
 
 @Composable
 fun rememberStaggerGate(): StaggerGate {
     var played by rememberSaveable { mutableStateOf(false) }
-    val gate = remember { StaggerGate(System.currentTimeMillis(), played) }
+    val gate = remember { StaggerGate(played) }
     LaunchedEffect(Unit) {
         delay(Motion.STAGGER_WINDOW_MS)
+        gate.open = false
         played = true
     }
     return gate

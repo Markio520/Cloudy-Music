@@ -32,16 +32,16 @@ class MotionPolicyTest {
 
     @Test
     fun staggerOnlyOnFirstAppearanceAndCapped() {
-        assertEquals(0, MotionPolicy.staggerDelayMs(0, reduce = false, msSinceScreenStart = 0))
-        assertEquals(3 * Motion.STAGGER_STEP_MS, MotionPolicy.staggerDelayMs(3, reduce = false, msSinceScreenStart = 10))
+        assertEquals(0, MotionPolicy.staggerDelayMs(0, reduce = false, windowOpen = true))
+        assertEquals(3 * Motion.STAGGER_STEP_MS, MotionPolicy.staggerDelayMs(3, reduce = false, windowOpen = true))
         // Long lists: everything past the cap shares the last delay instead of trickling in.
         assertEquals(
             Motion.STAGGER_MAX_INDEX * Motion.STAGGER_STEP_MS,
-            MotionPolicy.staggerDelayMs(40, reduce = false, msSinceScreenStart = 10),
+            MotionPolicy.staggerDelayMs(40, reduce = false, windowOpen = true),
         )
         // Composed later by scrolling, or with animations off: no stagger.
-        assertNull(MotionPolicy.staggerDelayMs(2, reduce = false, msSinceScreenStart = Motion.STAGGER_WINDOW_MS + 1))
-        assertNull(MotionPolicy.staggerDelayMs(2, reduce = true, msSinceScreenStart = 0))
+        assertNull(MotionPolicy.staggerDelayMs(2, reduce = false, windowOpen = false))
+        assertNull(MotionPolicy.staggerDelayMs(2, reduce = true, windowOpen = true))
     }
 
     @Test
