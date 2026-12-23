@@ -28,14 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -64,7 +60,6 @@ import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
 import com.markio520.cloudymusic.data.cloud.FirstConnectPreview
 import com.markio520.cloudymusic.data.cloud.LocalBackupEntry
 import com.markio520.cloudymusic.data.cloud.PersonalBackupSnapshot
-import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
@@ -543,159 +538,6 @@ fun FirstConnectMergePreviewDialog(
                 checked = scope.syncPreferences,
                 onCheckedChange = { update(scope.copy(syncPreferences = it)) },
             )
-        }
-    }
-}
-
-// =============================================================================
-// C04: Cross-Device Continuation Card
-// =============================================================================
-
-@Composable
-fun CrossDeviceContinueCard(
-    continuation: RemoteContinuationInfo,
-    onContinuePlay: (RemoteContinuationInfo) -> Unit,
-    onRematch: (RemoteContinuationInfo) -> Unit,
-    onDismiss: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val c = CloudyTheme.colors
-    val sourceDevice = continuation.deviceName.ifBlank { "其他已授权设备" }
-    val posText = formatDurationMs(continuation.positionMs)
-    val durText = if (continuation.song.duration > 0L) {
-        " / ${formatDurationMs(continuation.song.duration)}"
-    } else {
-        ""
-    }
-
-    GlassCard(
-        modifier = modifier.fillMaxWidth(),
-        cornerRadius = CloudyCorners.Pane,
-        padding = 16.dp,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(c.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Devices,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Column {
-                    Text(
-                        text = "来自 $sourceDevice 的接续播放",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = c.accent,
-                    )
-                    if (continuation.updatedAtMs > 0L) {
-                        Text(
-                            text = "更新于 ${formatSyncTimestamp(continuation.updatedAtMs)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.inkMuted,
-                        )
-                    }
-                }
-            }
-            if (onDismiss != null) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭接续卡片",
-                        tint = c.inkMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Text(
-            text = continuation.song.title.ifBlank { "未知曲目" },
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            color = c.inkPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = buildString {
-                append(continuation.song.artist.ifBlank { "未知歌手" })
-                if (continuation.song.album.isNotBlank()) {
-                    append(" · ")
-                    append(continuation.song.album)
-                }
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "进度 $posText$durText",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.inkPrimary,
-                )
-                Text(
-                    text = if (continuation.needsRematch) {
-                        "本机未找到对应音频，请手动重新匹配"
-                    } else if (continuation.queueSongs.size > 1) {
-                        "已匹配本机曲库 · 队列共 ${continuation.queueSongs.size} 首"
-                    } else {
-                        "已匹配本机曲库 · 点击后才开始播放"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (continuation.needsRematch) c.warn else c.emerald,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            if (continuation.needsRematch) {
-                CloudySecondaryButton(
-                    label = "重新匹配",
-                    icon = Icons.Rounded.Search,
-                    onClick = { onRematch(continuation) },
-                )
-            } else {
-                CloudyPrimaryButton(
-                    label = "继续播放",
-                    icon = Icons.Rounded.PlayArrow,
-                    onClick = { onContinuePlay(continuation) },
-                )
-            }
         }
     }
 }

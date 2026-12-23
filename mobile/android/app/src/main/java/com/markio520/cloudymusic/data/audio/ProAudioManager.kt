@@ -12,13 +12,8 @@ import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.io.RandomAccessFile
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -824,47 +819,6 @@ data class AdvancedPlaybackConfig(
     }
 }
 
-data class AbLoopState(
-    val trackKey: String = "",
-    val pointAMs: Long? = null,
-    val pointBMs: Long? = null,
-) {
-    val isValid: Boolean
-        get() = trackKey.isNotBlank() &&
-            pointAMs != null &&
-            pointBMs != null &&
-            pointAMs >= 0L &&
-            pointBMs > pointAMs + MIN_LOOP_SPAN_MS
-
-    val isActive: Boolean get() = isValid
-
-    /**
-     * Returns point A position (ms) when playback reaches or passes point B on the same track;
-     * returns null otherwise.
-     */
-    fun resolveLoopTargetMs(currentTrackKey: String, currentPositionMs: Long): Long? {
-        if (!isActive || currentTrackKey != trackKey) return null
-        val a = pointAMs ?: return null
-        val b = pointBMs ?: return null
-        return if (currentPositionMs >= b) a else null
-    }
-
-    companion object {
-        const val MIN_LOOP_SPAN_MS = 1_000L
-
-        fun validatePoints(pointAMs: Long, pointBMs: Long): Boolean =
-            pointAMs >= 0L && pointBMs > pointAMs + MIN_LOOP_SPAN_MS
-    }
-}
-
-data class PlaybackBookmark(
-    val id: String,
-    val trackKey: String,
-    val positionMs: Long,
-    val note: String,
-    val createdAtMs: Long,
-)
-
 data class LongAudioProgressEntry(
     val trackKey: String,
     val positionMs: Long,
@@ -977,7 +931,7 @@ class LongAudioProgressStore(private val store: KeyValueStore) {
 }
 
 // =============================================================================
-// H04: Music Tag Management (TrackTagOverride & SafeTagFileWriter)
+// H04: Track Tag Overrides (read-only; existing kv_state entries still apply)
 // =============================================================================
 
 data class TrackTagOverride(
@@ -994,289 +948,6 @@ data class TrackTagOverride(
     val customLyricsPath: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
-
-enum class TagWriteStatus {
-    SAVED_INTERNAL_ONLY,
-    WRITTEN_WITH_BACKUP,
-    UNSUPPORTED_FORMAT,
-    PERMISSION_DENIED,
-    FAILED,
-}
-
-data class TagWriteResult(
-    val status: TagWriteStatus,
-    val message: String,
-    val backupFilePath: String? = null,
-)
-
-/**
- * Safely writes ID3v2.3 metadata back to local writable MP3 files ONLY when explicitly authorized
- * by the user, always creating a `.cloudy.bak` backup first and supporting one-click restoration.
- */
-object SafeTagFileWriter {
-
-    const val BACKUP_SUFFIX = ".cloudy.bak"
-
-    fun backupFileFor(targetFile: File): File =
-        File(targetFile.parentFile, targetFile.name + BACKUP_SUFFIX)
-
-    fun resolveLocalFile(uriOrPath: String): File? {
-        val trimmed = uriOrPath.trim()
-        if (trimmed.isBlank()) return null
-        if (trimmed.startsWith("content://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            return null
-        }
-        val path = if (trimmed.startsWith("file://", ignoreCase = true)) {
-            trimmed.removePrefix("file://").removePrefix("FILE://")
-        } else {
-            trimmed
-        }
-        return if (path.isBlank()) null else File(path)
-    }
-
-    fun isWritableLocalFile(uriOrPath: String): Boolean {
-        val file = resolveLocalFile(uriOrPath) ?: return false
-        return file.exists() && file.isFile && file.canRead() && file.canWrite()
-    }
-
-    fun isFormatSupportedForWriteBack(file: File): Boolean {
-        if (!file.isAbsolute || !file.isFile || Files.isSymbolicLink(file.toPath()) || !file.extension.equals("mp3", true)) return false
-        val header = runCatching {
-            FileInputStream(file).use { input ->
-                val buf = ByteArray(64)
-                val n = input.read(buf)
-                if (n > 0) buf.copyOf(n) else ByteArray(0)
-            }
-        }.getOrDefault(ByteArray(0))
-        val (_, codec) = RealAudioProbe.detectContainerAndCodecFromHeader(header)
-        return codec == "MP3" && runCatching { readOriginalTag(file); true }.getOrDefault(false)
-    }
-
-    @Synchronized
-    fun writeTagsSafely(
-        uriOrPath: String,
-        override: TrackTagOverride,
-        userAuthorizedWriteBack: Boolean,
-    ): TagWriteResult {
-        if (!userAuthorizedWriteBack) {
-            return TagWriteResult(
-                status = TagWriteStatus.SAVED_INTERNAL_ONLY,
-                message = "已仅保存为 Cloudy 内部自定义标签，未修改原音频文件",
-            )
-        }
-
-        val targetFile = resolveLocalFile(uriOrPath)
-            ?: return TagWriteResult(
-                status = TagWriteStatus.UNSUPPORTED_FORMAT,
-                message = "当前音频为只读内容 URI 或非本地文件，不支持直接写回，已仅保存 Cloudy 内部标签",
-            )
-
-        if (!targetFile.exists() || !targetFile.isFile || !targetFile.canRead() || !targetFile.canWrite()) {
-            return TagWriteResult(
-                status = TagWriteStatus.PERMISSION_DENIED,
-                message = "目标文件不可写或无存储写入权限，已仅保存 Cloudy 内部标签",
-            )
-        }
-
-        if (!isFormatSupportedForWriteBack(targetFile)) {
-            return TagWriteResult(
-                status = TagWriteStatus.UNSUPPORTED_FORMAT,
-                message = "当前音频格式暂不支持安全写回原文件，已仅保存 Cloudy 内部自定义标签",
-            )
-        }
-
-        val backupFile = backupFileFor(targetFile)
-        return runCatching {
-            val oldTag = readOriginalTag(targetFile)
-            val newHeader = buildId3v23Tag(override, oldTag)
-            if (!backupFile.exists()) {
-                require(!Files.isSymbolicLink(backupFile.toPath()))
-                replaceFile(backupFile) { out -> targetFile.inputStream().use { it.copyTo(out) } }
-            }
-            require(sameAudioPayload(targetFile, backupFile)) { "备份与原音频不匹配" }
-            replaceFile(targetFile) { out ->
-                out.write(newHeader)
-                targetFile.inputStream().use { input ->
-                    require(input.skip(oldTag.size.toLong()) == oldTag.size.toLong())
-                    input.copyTo(out)
-                }
-            }
-
-            TagWriteResult(
-                status = TagWriteStatus.WRITTEN_WITH_BACKUP,
-                message = "已安全写回音频标签，原文件已备份至 ${backupFile.name}",
-                backupFilePath = backupFile.absolutePath,
-            )
-        }.getOrElse { err ->
-            TagWriteResult(
-                status = TagWriteStatus.FAILED,
-                message = "写回音频文件失败(${err.message ?: "未知错误"})，已保留 Cloudy 内部标签",
-                backupFilePath = backupFile.takeIf { it.exists() }?.absolutePath,
-            )
-        }
-    }
-
-    @Synchronized
-    fun restoreFromBackup(uriOrPath: String): TagWriteResult {
-        val targetFile = resolveLocalFile(uriOrPath)
-            ?: return TagWriteResult(
-                status = TagWriteStatus.FAILED,
-                message = "无法定位本地原文件路径",
-            )
-        val backupFile = backupFileFor(targetFile)
-        if (!backupFile.exists() || !backupFile.isFile) {
-            return TagWriteResult(
-                status = TagWriteStatus.FAILED,
-                message = "未找到备份文件 ${backupFile.name}",
-            )
-        }
-        return runCatching {
-            require(isFormatSupportedForWriteBack(targetFile) && sameAudioPayload(targetFile, backupFile)) {
-                "原音频已变更或备份不可用"
-            }
-            replaceFile(targetFile) { out -> backupFile.inputStream().use { it.copyTo(out) } }
-            backupFile.delete()
-            TagWriteResult(
-                status = TagWriteStatus.WRITTEN_WITH_BACKUP,
-                message = "已从 ${backupFile.name} 成功恢复原音频文件",
-            )
-        }.getOrElse { err ->
-            TagWriteResult(
-                status = TagWriteStatus.FAILED,
-                message = "恢复备份失败: ${err.message ?: "未知错误"}",
-            )
-        }
-    }
-
-    private fun replaceFile(target: File, write: (FileOutputStream) -> Unit) {
-        val staging = File.createTempFile("cloudy-tag-", ".tmp", target.parentFile)
-        try {
-            FileOutputStream(staging).use { out ->
-                write(out)
-                out.fd.sync()
-            }
-            Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            staging.delete()
-        }
-    }
-
-    // Only rewrite simple ID3v2.3 or untagged MPEG Layer III. Reject malformed tags,
-    // other containers and advanced ID3 flags instead of guessing where audio starts.
-    private fun readOriginalTag(file: File): ByteArray = RandomAccessFile(file, "r").use { input ->
-        val header = ByteArray(10)
-        val read = input.read(header)
-        require(read >= 4)
-        input.seek(0)
-        val tag = if (String(header, 0, 3, Charsets.US_ASCII) == "ID3") {
-            require(read == 10 && header[3].toInt() == 3 && header[5].toInt() == 0)
-            var size = 0
-            for (i in 6..9) {
-                require(header[i] >= 0)
-                size = (size shl 7) or header[i].toInt()
-            }
-            require(size <= 8 * 1024 * 1024)
-            ByteArray(10 + size).also { input.readFully(it) }
-        } else ByteArray(0)
-        val frame = input.readInt()
-        require(frame ushr 21 == 0x7ff && ((frame ushr 17) and 3) == 1)
-        require(((frame ushr 12) and 15) !in listOf(0, 15) && ((frame ushr 10) and 3) != 3)
-        tag
-    }
-
-    private fun sameAudioPayload(a: File, b: File): Boolean {
-        if (!b.isFile || Files.isSymbolicLink(b.toPath())) return false
-        val startA = readOriginalTag(a).size.toLong()
-        val startB = readOriginalTag(b).size.toLong()
-        if (a.length() - startA != b.length() - startB) return false
-        return RandomAccessFile(a, "r").use { left ->
-            RandomAccessFile(b, "r").use { right ->
-                left.seek(startA)
-                right.seek(startB)
-                val first = ByteArray(65536)
-                val second = ByteArray(65536)
-                var remaining = left.length() - startA
-                while (remaining > 0) {
-                    val n = minOf(remaining, first.size.toLong()).toInt()
-                    left.readFully(first, 0, n)
-                    right.readFully(second, 0, n)
-                    if (!first.contentEquals(second)) return false
-                    remaining -= n
-                }
-                true
-            }
-        }
-    }
-
-    private fun buildId3v23Tag(override: TrackTagOverride, oldTag: ByteArray): ByteArray {
-        val frames = mutableListOf<ByteArray>()
-        fun addTextFrame(id: String, value: String) {
-            val text = value.trim()
-            if (text.isEmpty()) return
-            // Encoding 0x01 = UTF-16 with BOM (universally supported in ID3v2.3)
-            val textBytes = text.toByteArray(StandardCharsets.UTF_16)
-            val payloadSize = 1 + textBytes.size
-            val frame = ByteArray(10 + payloadSize)
-            val idBytes = id.toByteArray(StandardCharsets.ISO_8859_1)
-            System.arraycopy(idBytes, 0, frame, 0, 4)
-            frame[4] = ((payloadSize ushr 24) and 0xFF).toByte()
-            frame[5] = ((payloadSize ushr 16) and 0xFF).toByte()
-            frame[6] = ((payloadSize ushr 8) and 0xFF).toByte()
-            frame[7] = (payloadSize and 0xFF).toByte()
-            frame[8] = 0
-            frame[9] = 0
-            frame[10] = 0x01 // UTF-16 with BOM
-            System.arraycopy(textBytes, 0, frame, 11, textBytes.size)
-            frames.add(frame)
-        }
-
-        addTextFrame("TIT2", override.title)
-        addTextFrame("TPE1", override.artist)
-        addTextFrame("TALB", override.album)
-        addTextFrame("TPE2", override.albumArtist)
-        addTextFrame("TYER", override.year)
-        addTextFrame("TCON", override.genre)
-        addTextFrame("TRCK", override.trackNumber)
-        addTextFrame("TPOS", override.discNumber)
-
-        // Preserve embedded art, ReplayGain, lyrics and unedited fields.
-        val changed = frames.map { String(it, 0, 4, Charsets.US_ASCII) }.toSet()
-        var offset = 10
-        while (offset < oldTag.size && oldTag[offset].toInt() != 0) {
-            require(offset + 10 <= oldTag.size)
-            val id = String(oldTag, offset, 4, Charsets.US_ASCII)
-            val size = java.nio.ByteBuffer.wrap(oldTag, offset + 4, 4).int
-            require(size in 0..(oldTag.size - offset - 10))
-            val end = offset + 10 + size
-            if (id !in changed) frames.add(oldTag.copyOfRange(offset, end))
-            offset = end
-        }
-        val bodySize = frames.sumOf { it.size }
-        require(bodySize <= 8 * 1024 * 1024)
-        val result = ByteArray(10 + bodySize)
-        result[0] = 'I'.code.toByte()
-        result[1] = 'D'.code.toByte()
-        result[2] = '3'.code.toByte()
-        result[3] = 3 // ID3v2.3
-        result[4] = 0
-        result[5] = 0
-        // Sync-safe 28-bit size
-        result[6] = ((bodySize ushr 21) and 0x7F).toByte()
-        result[7] = ((bodySize ushr 14) and 0x7F).toByte()
-        result[8] = ((bodySize ushr 7) and 0x7F).toByte()
-        result[9] = (bodySize and 0x7F).toByte()
-
-        var pos = 10
-        for (frame in frames) {
-            System.arraycopy(frame, 0, result, pos, frame.size)
-            pos += frame.size
-        }
-        return result
-    }
-}
 
 // =============================================================================
 // H05: Smart Duplicate Song Analysis (6 Categories, Zero Auto-Delete)
@@ -1603,12 +1274,6 @@ class ProAudioManager(private val store: KeyValueStore) {
     private val _playbackConfig = MutableStateFlow(loadPlaybackConfig())
     val playbackConfig: StateFlow<AdvancedPlaybackConfig> = _playbackConfig.asStateFlow()
 
-    private val _abLoopState = MutableStateFlow(AbLoopState())
-    val abLoopState: StateFlow<AbLoopState> = _abLoopState.asStateFlow()
-
-    private val _bookmarks = MutableStateFlow(loadBookmarks())
-    val bookmarks: StateFlow<List<PlaybackBookmark>> = _bookmarks.asStateFlow()
-
     private val _tagOverrides = MutableStateFlow(loadTagOverrides())
     val tagOverrides: StateFlow<Map<String, TrackTagOverride>> = _tagOverrides.asStateFlow()
 
@@ -1652,7 +1317,7 @@ class ProAudioManager(private val store: KeyValueStore) {
         )
     }
 
-    // --- H03: Advanced Playback, A-B Loop & Bookmarks ---
+    // --- H03: Advanced Playback ---
 
     fun updatePlaybackConfig(config: AdvancedPlaybackConfig) {
         val sanitized = config.sanitized()
@@ -1660,116 +1325,13 @@ class ProAudioManager(private val store: KeyValueStore) {
         persistPlaybackConfig(sanitized)
     }
 
-    fun setAbLoopPointA(trackKey: String, positionMs: Long): AbLoopState {
-        if (trackKey.isBlank()) return _abLoopState.value
-        val safeA = positionMs.coerceAtLeast(0L)
-        val current = _abLoopState.value
-        val keptB = if (current.trackKey == trackKey &&
-            current.pointBMs != null &&
-            AbLoopState.validatePoints(safeA, current.pointBMs)
-        ) {
-            current.pointBMs
-        } else {
-            null
-        }
-        val next = AbLoopState(trackKey = trackKey, pointAMs = safeA, pointBMs = keptB)
-        _abLoopState.value = next
-        return next
-    }
-
-    /**
-     * Sets point B if and only if point A is set on the same track and `B > A + 1000ms`.
-     * Returns true when point B was accepted.
-     */
-    fun setAbLoopPointB(trackKey: String, positionMs: Long): Boolean {
-        val current = _abLoopState.value
-        val a = current.pointAMs ?: return false
-        if (current.trackKey != trackKey) return false
-        if (!AbLoopState.validatePoints(a, positionMs)) return false
-        _abLoopState.value = current.copy(pointBMs = positionMs)
-        return true
-    }
-
-    fun clearAbLoop() {
-        _abLoopState.value = AbLoopState()
-    }
-
-    fun evaluateAbLoopJump(currentTrackKey: String, currentPositionMs: Long): Long? =
-        _abLoopState.value.resolveLoopTargetMs(currentTrackKey, currentPositionMs)
-
-    fun addBookmark(
-        trackKey: String,
-        positionMs: Long,
-        note: String,
-        nowMs: Long = System.currentTimeMillis(),
-    ): PlaybackBookmark {
-        val bookmark = PlaybackBookmark(
-            id = "bm-${UUID.randomUUID().toString().take(8)}",
-            trackKey = trackKey,
-            positionMs = positionMs.coerceAtLeast(0L),
-            note = note.trim().ifBlank { "书签" },
-            createdAtMs = nowMs,
-        )
-        _bookmarks.update { listOf(bookmark) + it }
-        persistBookmarks(_bookmarks.value)
-        return bookmark
-    }
-
-    fun updateBookmarkNote(id: String, newNote: String): Boolean {
-        val list = _bookmarks.value
-        if (list.none { it.id == id }) return false
-        val updated = list.map { bm ->
-            if (bm.id == id) bm.copy(note = newNote.trim().ifBlank { "书签" }) else bm
-        }
-        _bookmarks.value = updated
-        persistBookmarks(updated)
-        return true
-    }
-
-    fun deleteBookmark(id: String): Boolean {
-        val before = _bookmarks.value
-        val after = before.filterNot { it.id == id }
-        if (after.size == before.size) return false
-        _bookmarks.value = after
-        persistBookmarks(after)
-        return true
-    }
-
-    fun bookmarksForTrack(trackKey: String): List<PlaybackBookmark> =
-        _bookmarks.value.filter { it.trackKey == trackKey }.sortedBy { it.positionMs }
-
     // --- H04: Track Tag Overrides ---
-
-    fun saveTagOverride(override: TrackTagOverride) {
-        if (override.identityKey.isBlank()) return
-        _tagOverrides.update { it + (override.identityKey to override) }
-        persistTagOverrides(_tagOverrides.value)
-    }
-
-    fun removeTagOverride(identityKey: String) {
-        if (identityKey !in _tagOverrides.value) return
-        _tagOverrides.update { it - identityKey }
-        persistTagOverrides(_tagOverrides.value)
-    }
 
     fun getTagOverride(identityKey: String): TrackTagOverride? =
         _tagOverrides.value[identityKey]
 
     fun applyTagOverrides(tracks: List<TrackItem>): List<TrackItem> =
         applyOverrides(tracks, _tagOverrides.value)
-
-    fun saveTagAndOptionallyWriteFile(
-        override: TrackTagOverride,
-        trackUri: String,
-        userAuthorizedWriteBack: Boolean,
-    ): TagWriteResult {
-        saveTagOverride(override)
-        return SafeTagFileWriter.writeTagsSafely(
-            uriOrPath = trackUri,
-            override = override,
-            userAuthorizedWriteBack = userAuthorizedWriteBack,
-        )
-    }
 
     // --- H05: Duplicate Analysis ---
 
@@ -1850,47 +1412,6 @@ class ProAudioManager(private val store: KeyValueStore) {
         store.put(KEY_PLAYBACK_CONFIG, obj.toString())
     }
 
-    private fun loadBookmarks(): List<PlaybackBookmark> {
-        val raw = store.get(KEY_BOOKMARKS, "")
-        if (raw.isBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id")
-                    val trackKey = obj.optString("trackKey")
-                    if (id.isBlank() || trackKey.isBlank()) continue
-                    add(
-                        PlaybackBookmark(
-                            id = id,
-                            trackKey = trackKey,
-                            positionMs = obj.optLong("positionMs", 0L),
-                            note = obj.optString("note", "书签"),
-                            createdAtMs = obj.optLong("createdAtMs", 0L),
-                        ),
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun persistBookmarks(bookmarks: List<PlaybackBookmark>) {
-        val arr = JSONArray()
-        for (bm in bookmarks) {
-            arr.put(
-                JSONObject().apply {
-                    put("id", bm.id)
-                    put("trackKey", bm.trackKey)
-                    put("positionMs", bm.positionMs)
-                    put("note", bm.note)
-                    put("createdAtMs", bm.createdAtMs)
-                },
-            )
-        }
-        store.put(KEY_BOOKMARKS, arr.toString())
-    }
-
     private fun loadTagOverrides(): Map<String, TrackTagOverride> {
         val raw = store.get(KEY_TRACK_TAG_OVERRIDES, "")
         if (raw.isBlank()) return emptyMap()
@@ -1920,33 +1441,9 @@ class ProAudioManager(private val store: KeyValueStore) {
         }.getOrDefault(emptyMap())
     }
 
-    private fun persistTagOverrides(overrides: Map<String, TrackTagOverride>) {
-        val arr = JSONArray()
-        for (ov in overrides.values) {
-            arr.put(
-                JSONObject().apply {
-                    put("identityKey", ov.identityKey)
-                    put("title", ov.title)
-                    put("artist", ov.artist)
-                    put("album", ov.album)
-                    put("albumArtist", ov.albumArtist)
-                    put("year", ov.year)
-                    put("genre", ov.genre)
-                    put("trackNumber", ov.trackNumber)
-                    put("discNumber", ov.discNumber)
-                    put("customCoverUri", ov.customCoverUri)
-                    put("customLyricsPath", ov.customLyricsPath)
-                    put("updatedAtMs", ov.updatedAtMs)
-                },
-            )
-        }
-        store.put(KEY_TRACK_TAG_OVERRIDES, arr.toString())
-    }
-
     companion object {
         const val KEY_DEVICE_PROFILES = "pro_audio_device_profiles_v1"
         const val KEY_PLAYBACK_CONFIG = "pro_audio_playback_config_v1"
-        const val KEY_BOOKMARKS = "pro_audio_bookmarks_v1"
         const val KEY_TRACK_TAG_OVERRIDES = "track_tag_overrides_v1"
 
         /**

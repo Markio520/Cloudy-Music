@@ -162,7 +162,6 @@ fun NowPlayingScreen(
     onToggleFavorite: (TrackItem) -> Unit,
     onAddToPlaylist: (TrackItem) -> Unit,
     lyricsPrefs: com.markio520.cloudymusic.model.LyricsUserPrefs = com.markio520.cloudymusic.model.LyricsUserPrefs(),
-    sleepTimerSummary: String = "",
     onOpenMore: (PlayerMoreSubPanel) -> Unit = {},
     onRetryPlayback: () -> Unit = {},
     sceneSource: com.markio520.cloudymusic.data.scene.SceneSource? = null,
@@ -310,23 +309,6 @@ fun NowPlayingScreen(
                     accent = c.accentBright,
                     onRetry = onRetryPlayback,
                 )
-            }
-            val speedOn = kotlin.math.abs(playback.playbackSpeed - 1.0f) > 0.02f
-            if ((sleepTimerSummary.isNotBlank() || speedOn) && chromeAlpha > 0f) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().alpha(chromeAlpha).padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (sleepTimerSummary.isNotBlank()) {
-                        StatusChip(sleepTimerSummary) { onOpenMore(PlayerMoreSubPanel.SLEEP_TIMER) }
-                    }
-                    if (speedOn) {
-                        StatusChip("${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×") {
-                            onOpenMore(PlayerMoreSubPanel.SPEED)
-                        }
-                    }
-                }
             }
         }
         val stage: @Composable () -> Unit = {
@@ -581,19 +563,6 @@ private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, o
                 .clickable(onClick = onRetry)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         )
-    }
-}
-
-@Composable
-private fun StatusChip(text: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.14f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 3.dp),
-    ) {
-        Text(text, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.9f))
     }
 }
 

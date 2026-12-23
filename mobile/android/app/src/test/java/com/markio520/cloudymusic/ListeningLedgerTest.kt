@@ -244,7 +244,7 @@ class ListeningLedgerTest {
     }
 
     @Test
-    fun ledgerStore_persistsReloadsAndBuildsStatsAndCoPlayPairs() {
+    fun ledgerStore_persistsReloadsAndBuildsStats() {
         val file = File(tempFolder.root, "ledger.json")
         val store = ListeningLedgerStore(file)
         val base = 1_700_000_000_000L
@@ -305,12 +305,6 @@ class ListeningLedgerTest {
         assertEquals(1, k1Stats.effectivePlayCount)
         assertEquals(1, k1Stats.skipCount)
         assertEquals(70_000L, k1Stats.totalEffectiveDurationMs)
-
-        val pairs = ListeningLedgerStore.buildCoPlayPairs(reloaded.getAllEvents())
-        assertEquals(1, pairs.size)
-        assertEquals("k1", pairs[0].firstKey)
-        assertEquals("k2", pairs[0].secondKey)
-        assertEquals(1, pairs[0].count)
     }
 
     @Test

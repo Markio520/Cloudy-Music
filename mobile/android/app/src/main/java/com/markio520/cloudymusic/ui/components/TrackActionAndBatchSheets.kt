@@ -24,14 +24,11 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
@@ -87,19 +84,15 @@ fun TrackActionBottomSheet(
     onShowDetails: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onRemoveFromLibrary: (() -> Unit)? = null,
-    onDeleteLocalFile: (() -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
     onOpenAlbum: ((String, String) -> Unit)? = null,
-    onOpenSimilar: ((TrackItem) -> Unit)? = null,
-    onEditTags: ((TrackItem) -> Unit)? = null,
     onShareInfo: ((TrackItem) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     val canOpenArtist = onOpenArtist != null && track.artist.isNotBlank()
     val canOpenAlbum = onOpenAlbum != null && track.album.isNotBlank()
     val hasRemoveGroup = (showRemoveFromPlaylist && onRemoveFromPlaylist != null) ||
-        (showRemoveFromLibrary && onRemoveFromLibrary != null) ||
-        (track.isLocal && onDeleteLocalFile != null)
+        (showRemoveFromLibrary && onRemoveFromLibrary != null)
 
     // Mock 27: header with the red heart, then groups play / collect & share / look up / remove (red, last).
     // Items that open a further step end with「…」.
@@ -139,13 +132,7 @@ fun TrackActionBottomSheet(
             if (canOpenArtist) {
                 SheetActionRow(CloudyIcons.Mine, "查看歌手", onClick = { onDismiss(); onOpenArtist?.invoke(track.artist) })
             }
-            if (onOpenSimilar != null) {
-                SheetActionRow(Icons.Rounded.AutoAwesome, "相似歌曲", onClick = { onDismiss(); onOpenSimilar(track) })
-            }
             SheetActionRow(CloudyIcons.Info, "歌曲信息", onClick = { onDismiss(); onShowDetails() })
-            if (onEditTags != null) {
-                SheetActionRow(Icons.Rounded.Edit, "编辑歌曲信息…", onClick = { onDismiss(); onEditTags(track) })
-            }
 
             if (hasRemoveGroup) {
                 SheetGroupDivider()
@@ -154,9 +141,6 @@ fun TrackActionBottomSheet(
                 }
                 if (showRemoveFromLibrary && onRemoveFromLibrary != null) {
                     SheetActionRow(CloudyIcons.Trash, "从曲库移除（保留文件）", danger = true, onClick = { onRemoveFromLibrary(); onDismiss() })
-                }
-                if (track.isLocal && onDeleteLocalFile != null) {
-                    SheetActionRow(Icons.Rounded.DeleteForever, "删除本地文件…", danger = true, onClick = { onDismiss(); onDeleteLocalFile() })
                 }
             }
             Spacer(Modifier.height(16.dp))

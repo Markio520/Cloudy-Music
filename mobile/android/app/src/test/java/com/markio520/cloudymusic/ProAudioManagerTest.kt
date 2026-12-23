@@ -1,6 +1,5 @@
 package com.markio520.cloudymusic
 
-import com.markio520.cloudymusic.data.audio.AbLoopState
 import com.markio520.cloudymusic.data.audio.AdvancedPlaybackConfig
 import com.markio520.cloudymusic.data.audio.AudioOutputDeviceType
 import com.markio520.cloudymusic.data.audio.DeviceAudioProfile
@@ -10,19 +9,13 @@ import com.markio520.cloudymusic.data.audio.RealAudioProbe
 import com.markio520.cloudymusic.data.audio.ReplayGainEngine
 import com.markio520.cloudymusic.data.audio.ReplayGainInfo
 import com.markio520.cloudymusic.data.audio.ReplayGainMode
-import com.markio520.cloudymusic.data.audio.SafeTagFileWriter
 import com.markio520.cloudymusic.data.audio.SmartDuplicateAnalyzer
-import com.markio520.cloudymusic.data.audio.TagWriteStatus
-import com.markio520.cloudymusic.data.audio.TrackTagOverride
 import com.markio520.cloudymusic.data.audio.VerifiedQualityTier
 import com.markio520.cloudymusic.data.local.KeyValueStore
 import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -55,31 +48,6 @@ class ProAudioManagerTest {
         assertEquals(Short.MAX_VALUE, com.markio520.cloudymusic.playback.scalePcm16(24000, 2f))
         assertEquals(Short.MIN_VALUE, com.markio520.cloudymusic.playback.scalePcm16(-24000, 2f))
         assertEquals((-12000).toShort(), com.markio520.cloudymusic.playback.scalePcm16(-24000, 0.5f))
-    }
-
-    @Test
-    fun rejectsInvalidMp3AndNeverOverwritesChangedAudio() {
-        val folder = Files.createTempDirectory("cloudy_safe_tag").toFile()
-        try {
-            val target = File(folder, "test.mp3")
-            val metadata = TrackTagOverride("sample", "New title")
-            val original = buildId3v23WithTxxx("REPLAYGAIN_TRACK_GAIN" to "-4.0 dB")
-            val malformed = original.copyOf(original.size - 4)
-            target.writeBytes(malformed)
-            assertEquals(TagWriteStatus.UNSUPPORTED_FORMAT, SafeTagFileWriter.writeTagsSafely(target.path, metadata, true).status)
-            assertArrayEquals(malformed, target.readBytes())
-            assertFalse(SafeTagFileWriter.backupFileFor(target).exists())
-            target.writeBytes(original)
-            assertEquals(TagWriteStatus.WRITTEN_WITH_BACKUP, SafeTagFileWriter.writeTagsSafely(target.path, metadata, true).status)
-            assertEquals(-4f, ReplayGainEngine.parseReplayGainFromBytes(target.readBytes()).trackGainDb!!, 0.01f)
-            val changed = target.readBytes() + byteArrayOf(1)
-            target.writeBytes(changed)
-            assertEquals(TagWriteStatus.FAILED, SafeTagFileWriter.restoreFromBackup(target.path).status)
-            assertArrayEquals(changed, target.readBytes())
-            assertArrayEquals(original, SafeTagFileWriter.backupFileFor(target).readBytes())
-        } finally {
-            folder.deleteRecursively()
-        }
     }
 
     private class InMemoryKvStore : KeyValueStore {
@@ -322,42 +290,13 @@ class ProAudioManagerTest {
     }
 
     // =========================================================================
-    // H03: A-B Loop, Bookmarks & Long Audio Progress Store
+    // H03: Long Audio Progress Store
     // =========================================================================
 
     @Test
-    fun abLoop_enforcesMinSpan_andTriggersLoopBack() {
-        val manager = ProAudioManager(InMemoryKvStore())
-        manager.setAbLoopPointA("track:1", 30_000L)
-
-        // B <= A + 1000ms must be rejected
-        assertFalse(manager.setAbLoopPointB("track:1", 30_500L))
-        assertFalse(manager.setAbLoopPointB("track:1", 31_000L))
-        assertFalse(manager.abLoopState.value.isActive)
-
-        // B > A + 1000ms accepted
-        assertTrue(manager.setAbLoopPointB("track:1", 45_000L))
-        assertTrue(manager.abLoopState.value.isActive)
-        assertTrue(AbLoopState.validatePoints(30_000L, 45_000L))
-
-        // Before B -> no jump; at/after B -> jump to A; wrong track -> no jump
-        assertNull(manager.evaluateAbLoopJump("track:1", 44_999L))
-        assertEquals(30_000L, manager.evaluateAbLoopJump("track:1", 45_000L))
-        assertEquals(30_000L, manager.evaluateAbLoopJump("track:1", 46_200L))
-        assertNull(manager.evaluateAbLoopJump("track:2", 50_000L))
-
-        manager.clearAbLoop()
-        assertFalse(manager.abLoopState.value.isActive)
-    }
-
-    @Test
-    fun bookmarksAndLongAudioProgress_persistAcrossSessions() {
+    fun longAudioProgress_persistAcrossSessions() {
         val store = InMemoryKvStore()
         val manager = ProAudioManager(store)
-
-        val bm1 = manager.addBookmark("track:1", 62_000L, "副歌切入")
-        val bm2 = manager.addBookmark("track:1", 15_000L, "前奏")
-        assertTrue(manager.updateBookmarkNote(bm1.id, "高潮段落"))
 
         val config = AdvancedPlaybackConfig(
             crossfadeDurationMs = 4_000,
@@ -376,14 +315,7 @@ class ProAudioManagerTest {
 
         // Reload and verify
         val reloaded = ProAudioManager(store)
-        val trackBookmarks = reloaded.bookmarksForTrack("track:1")
-        assertEquals(2, trackBookmarks.size)
-        assertEquals(bm2.id, trackBookmarks[0].id) // sorted by position ascending
-        assertEquals("高潮段落", trackBookmarks[1].note)
-
         assertEquals(720_000L, reloaded.longAudioProgressStore.getResumePosition("podcast:1", config))
-        assertTrue(reloaded.deleteBookmark(bm2.id))
-        assertEquals(1, reloaded.bookmarksForTrack("track:1").size)
 
         // Reaching near end clears saved long-audio breakpoint
         reloaded.longAudioProgressStore.saveProgress("podcast:1", 1_795_000L, 1_800_000L, config)
@@ -391,104 +323,31 @@ class ProAudioManagerTest {
     }
 
     // =========================================================================
-    // H04: Track Tag Overrides & SafeTagFileWriter Backup / Restore
+    // H04: Existing Track Tag Overrides (editor removed; stored entries still apply)
     // =========================================================================
 
     @Test
-    fun tagOverrides_persistedInKvState_andAppliedWithoutMutatingOriginals() {
+    fun tagOverrides_loadedFromKvState_andAppliedWithoutMutatingOriginals() {
         val store = InMemoryKvStore()
-        val manager = ProAudioManager(store)
-        val original = sampleTrack(id = "local:1", title = "旧歌名", artist = "旧歌手", album = "旧专辑")
-
-        val override = TrackTagOverride(
-            identityKey = "local:1",
-            title = "晴天 (精修)",
-            artist = "周杰伦",
-            album = "叶惠美",
-            year = "2003",
-            genre = "华语流行",
-            customCoverUri = "file:///covers/yehuimei.jpg",
-            customLyricsPath = "/storage/emulated/0/Lyrics/qingtian.lrc",
+        store.put(
+            ProAudioManager.KEY_TRACK_TAG_OVERRIDES,
+            """[{"identityKey":"local:1","title":"晴天 (精修)","artist":"周杰伦","album":"叶惠美",""" +
+                """"year":"2003","genre":"华语流行","customCoverUri":"file:///covers/yehuimei.jpg"},{"title":"无键"}]""",
         )
-        manager.saveTagOverride(override)
-
-        assertTrue(store.backing.containsKey(ProAudioManager.KEY_TRACK_TAG_OVERRIDES))
         assertEquals("track_tag_overrides_v1", ProAudioManager.KEY_TRACK_TAG_OVERRIDES)
+        val original = sampleTrack(id = "local:1", title = "旧歌名", artist = "旧歌手", album = "旧专辑")
+        val other = sampleTrack(id = "local:2", title = "别的歌", artist = "别人", album = "别的专辑")
 
-        val reloaded = ProAudioManager(store)
-        val applied = reloaded.applyTagOverrides(listOf(original))
+        val manager = ProAudioManager(store)
+        val applied = manager.applyTagOverrides(listOf(original, other))
         assertEquals("晴天 (精修)", applied.first().title)
         assertEquals("周杰伦", applied.first().artist)
         assertEquals("file:///covers/yehuimei.jpg", applied.first().coverUri)
-        // Original object remains unchanged
+        assertEquals("2003", manager.getTagOverride("local:1")?.year)
+        assertEquals(other, applied[1])
+        // Original object remains unchanged; entries without a key are skipped
         assertEquals("旧歌名", original.title)
-
-        reloaded.removeTagOverride("local:1")
-        assertEquals("旧歌名", reloaded.applyTagOverrides(listOf(original)).first().title)
-    }
-
-    @Test
-    fun safeTagFileWriter_createsBackupBeforeWrite_andRestoresOriginalBytes() {
-        val tempDir = Files.createTempDirectory("cloudy_tag_test").toFile()
-        try {
-            val mp3File = File(tempDir, "demo.mp3")
-            val originalBytes = buildId3v23WithTxxx("REPLAYGAIN_TRACK_GAIN" to "-3.0 dB") +
-                byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55)
-            mp3File.writeBytes(originalBytes)
-
-            val override = TrackTagOverride(
-                identityKey = "local:mp3",
-                title = "夜曲",
-                artist = "周杰伦",
-                album = "十一月的萧邦",
-                year = "2005",
-            )
-
-            // 1. Without explicit authorization -> internal only, file untouched
-            val noAuthResult = SafeTagFileWriter.writeTagsSafely(
-                uriOrPath = mp3File.absolutePath,
-                override = override,
-                userAuthorizedWriteBack = false,
-            )
-            assertEquals(TagWriteStatus.SAVED_INTERNAL_ONLY, noAuthResult.status)
-            assertArrayEquals(originalBytes, mp3File.readBytes())
-            assertFalse(SafeTagFileWriter.backupFileFor(mp3File).exists())
-
-            // 2. Content URI -> unsupported, never crashes
-            val contentResult = SafeTagFileWriter.writeTagsSafely(
-                uriOrPath = "content://media/external/audio/media/42",
-                override = override,
-                userAuthorizedWriteBack = true,
-            )
-            assertEquals(TagWriteStatus.UNSUPPORTED_FORMAT, contentResult.status)
-
-            // 3. With explicit authorization on writable MP3 -> creates .cloudy.bak & updates ID3v2
-            val writeResult = SafeTagFileWriter.writeTagsSafely(
-                uriOrPath = mp3File.absolutePath,
-                override = override,
-                userAuthorizedWriteBack = true,
-            )
-            assertEquals(TagWriteStatus.WRITTEN_WITH_BACKUP, writeResult.status)
-            assertNotNull(writeResult.backupFilePath)
-            val backupFile = SafeTagFileWriter.backupFileFor(mp3File)
-            assertTrue(backupFile.exists())
-            assertArrayEquals(originalBytes, backupFile.readBytes())
-            // Audio payload tail preserved after rewrite
-            val writtenBytes = mp3File.readBytes()
-            assertTrue(writtenBytes.size >= 5)
-            assertArrayEquals(
-                byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55),
-                writtenBytes.copyOfRange(writtenBytes.size - 5, writtenBytes.size),
-            )
-
-            // 4. One-click restore from .cloudy.bak restores exact original file
-            val restoreResult = SafeTagFileWriter.restoreFromBackup(mp3File.absolutePath)
-            assertEquals(TagWriteStatus.WRITTEN_WITH_BACKUP, restoreResult.status)
-            assertArrayEquals(originalBytes, mp3File.readBytes())
-            assertFalse(backupFile.exists())
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        assertEquals(1, manager.tagOverrides.value.size)
     }
 
     // =========================================================================

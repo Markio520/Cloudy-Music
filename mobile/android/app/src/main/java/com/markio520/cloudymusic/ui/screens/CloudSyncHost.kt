@@ -40,8 +40,6 @@ class CloudActions internal constructor(
         private set
     var conflicts by mutableStateOf(emptyList<ConflictCopyRecord>())
         private set
-    var continuation by mutableStateOf<RemoteContinuationInfo?>(null)
-        internal set
     var history by mutableStateOf(emptyList<CloudSong>())
         internal set
     var preview by mutableStateOf<FirstConnectPreview?>(null)
@@ -130,28 +128,10 @@ class CloudActions internal constructor(
         }
     }
 
-    fun rematch(info: RemoteContinuationInfo) = findSong(info.song)
-
     fun findSong(song: CloudSong) {
         vm.setSearchScope(SearchScope.LOCAL)
         vm.updateSearchQuery(song.title)
         vm.openSearch()
-    }
-
-    fun resume(info: RemoteContinuationInfo) {
-        if (device == null || device != vm.ui.value.cloudDevice) return
-        runTask {
-            val (track, queue) = withContext(Dispatchers.Default) {
-                val local = repo.getAllTracks().filter { it.playable }
-                Coordinator.matchLocalTrack(info.song, local) to info.queueSongs.mapNotNull { Coordinator.matchLocalTrack(it, local) }
-            }
-            if (track == null) return@runTask rematch(info)
-            val start = queue.indexOfFirst { it.identityKey == track.identityKey }
-            if (vm.playback.awaitConnected() == null) return@runTask vm.showMessage("请稍后再试，播放器还未就绪")
-            vm.playback.playQueue(if (start >= 0) queue else listOf(track), start.coerceAtLeast(0))
-            vm.playback.seekTo(info.positionMs)
-            vm.openPlayer()
-        }
     }
 
     fun restoreCopy(record: ConflictCopyRecord) = runTask {
@@ -237,7 +217,6 @@ fun CloudSyncHost(viewModel: MainViewModel, ui: MainUiState): CloudActions = key
                 if (actions.prefs.syncLyricOffsets) viewModel.reloadCloudPreferences()
             }
         }
-        LaunchedEffect(session) { session.continuation.collect { actions.continuation = it } }
         LaunchedEffect(session) { session.history.collect { actions.history = it } }
         if (actions.confirmed && actions.prefs.autoSyncEnabled) {
             LaunchedEffect(owner, actions.prefs) {

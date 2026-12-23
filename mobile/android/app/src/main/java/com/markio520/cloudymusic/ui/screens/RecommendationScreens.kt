@@ -26,25 +26,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.PersonOff
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -67,12 +59,9 @@ import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
 import com.markio520.cloudymusic.data.recommend.RecommendedTrack
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CircularIconButton
-import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.GlassCard
-import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
@@ -279,196 +268,6 @@ private fun DailyDateCard(month: Int, day: Int) {
             fontWeight = FontWeight.Bold,
             color = Color.White,
         )
-    }
-}
-
-// =============================================================================
-// 2. SimilarTracksScreen (R04)
-// =============================================================================
-
-@Composable
-fun SimilarTracksScreen(
-    seedTrack: TrackItem,
-    similarTracks: List<RecommendedTrack>,
-    currentTrackKey: String?,
-    isPlaying: Boolean,
-    favoriteKeys: Set<String>,
-    onBack: () -> Unit,
-    onStartRoam: (List<TrackItem>) -> Unit,
-    onPlayTrack: (TrackItem, Int) -> Unit,
-    onToggleFavorite: (TrackItem) -> Unit,
-    onAddToPlaylist: (TrackItem) -> Unit,
-    onMoreClick: (TrackItem) -> Unit,
-) {
-    val c = CloudyTheme.colors
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.background),
-    ) {
-        TopMistWash()
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = "相似音乐",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = c.inkPrimary,
-                    maxLines = 1,
-                )
-            }
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // Seed track card
-                item(key = "seed_header") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                    ) {
-                        Text(
-                            text = "当前种子曲目",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.accent,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CoverArt(
-                                coverUri = seedTrack.coverUri,
-                                size = 62.dp,
-                                cornerRadius = CloudyCorners.Card,
-                                seed = seedTrack.title + seedTrack.artist,
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = seedTrack.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = CloudyType.Section,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = c.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    QualityBadge(label = seedTrack.qualityBadge)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = buildString {
-                                            append(seedTrack.artist)
-                                            if (seedTrack.album.isNotBlank()) {
-                                                append(" · ")
-                                                append(seedTrack.album)
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = c.inkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(CircleShape)
-                                .clickable {
-                                    val roamQueue = buildList {
-                                        add(seedTrack)
-                                        similarTracks.forEach { add(it.track) }
-                                    }
-                                    onStartRoam(roamQueue)
-                                },
-                            color = c.accent,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Radio,
-                                    contentDescription = null,
-                                    tint = c.accentOnSolid,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "从此曲创建漫游播放",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = CloudyType.Control,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = c.accentOnSolid,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (similarTracks.isEmpty()) {
-                    item(key = "similar_empty") {
-                        EmptyStateView(
-                            icon = Icons.Rounded.Album,
-                            title = "暂无可靠关联的相似曲目",
-                        )
-                    }
-                } else {
-                    item(key = "similar_section_title") {
-                        Text(
-                            text = "找到 ${similarTracks.size} 首关联曲目",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.inkSecondary,
-                            modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
-                        )
-                    }
-                    itemsIndexed(
-                        items = similarTracks,
-                        key = { _, item -> item.track.identityKey },
-                    ) { index, item ->
-                        RecommendedTrackRow(
-                            item = item,
-                            isCurrent = item.track.identityKey == currentTrackKey,
-                            isActuallyPlaying = item.track.identityKey == currentTrackKey && isPlaying,
-                            isFavorite = item.track.identityKey in favoriteKeys,
-                            onClick = { onPlayTrack(item.track, index) },
-                            onToggleFavorite = { onToggleFavorite(item.track) },
-                            onAddToPlaylist = { onAddToPlaylist(item.track) },
-                            onMoreClick = { onMoreClick(item.track) },
-                            onDislikeTrack = null,
-                            onReduceArtist = null,
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

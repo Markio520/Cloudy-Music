@@ -1,15 +1,12 @@
 package com.markio520.cloudymusic.data.local
 
-import android.content.ContentUris
 import android.content.Context
-import android.content.IntentSender
 import android.media.AudioFormat
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.markio520.cloudymusic.model.TrackItem
@@ -17,7 +14,6 @@ import java.io.File
 import java.net.URLDecoder
 import java.text.Collator
 import java.util.Locale
-import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -165,18 +161,6 @@ data class TrackAudioDetails(
 // =============================================================================
 // L05 曲库维护
 // =============================================================================
-
-data class DuplicateGroup(
-    val groupKey: String,
-    val reason: String,
-    val tracks: List<TrackItem>,
-)
-
-sealed class DeleteFileResult {
-    data object Deleted : DeleteFileResult()
-    data class RequiresSystemConfirmation(val intentSender: IntentSender) : DeleteFileResult()
-    data class Failed(val reason: String) : DeleteFileResult()
-}
 
 data class MediaStoreExtraMetadata(
     val folderPaths: Map<String, String>,
@@ -1096,158 +1080,8 @@ object LibraryManager {
     }
 
     // -------------------------------------------------------------------------
-    // L05: Library Maintenance (Broken Tracks, Duplicates, Safe Removal & Delete)
+    // L05: Library Maintenance (safe removal from the index; files are never touched)
     // -------------------------------------------------------------------------
-
-    /**
-     * Checks local tracks whose URIs cannot be opened or no longer exist on storage.
-     */
-    suspend fun findBrokenTracks(context: Context, tracks: List<TrackItem>): List<TrackItem> =
-        withContext(Dispatchers.IO) {
-            val broken = mutableListOf<TrackItem>()
-            for (track in tracks) {
-                val uriStr = track.uri.trim()
-                if (!track.isLocal && !uriStr.startsWith("content://") && !uriStr.startsWith("file://")) {
-                    continue
-                }
-                if (uriStr.isEmpty()) {
-                    broken.add(track)
-                    continue
-                }
-                val ok = when {
-                    uriStr.startsWith("file://", ignoreCase = true) -> {
-                        val path = runCatching { Uri.parse(uriStr).path }.getOrNull()
-                        !path.isNullOrBlank() && File(path).let { it.exists() && it.isFile }
-                    }
-                    uriStr.startsWith("content://", ignoreCase = true) -> {
-                        val parsed = runCatching { Uri.parse(uriStr) }.getOrNull()
-                        if (parsed == null) {
-                            false
-                        } else {
-                            runCatching {
-                                context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
-                            }.getOrDefault(false)
-                        }
-                    }
-                    else -> true
-                }
-                if (!ok) broken.add(track)
-            }
-            broken
-        }
-
-    /**
-     * Pure duplicate detection.
-     * NEVER judges duplicates by title alone:
-     * - Rule A: normalized(title) == normalized(title) AND normalized(artist) == normalized(artist)
-     *           AND duration difference <= 3 seconds.
-     * - Rule B: identical positive file size (from [fileSizeMap]) AND duration difference <= 3 seconds.
-     */
-    fun findDuplicateGroups(
-        tracks: List<TrackItem>,
-        fileSizeMap: Map<String, Long> = emptyMap(),
-    ): List<DuplicateGroup> {
-        if (tracks.size < 2) return emptyList()
-
-        val parent = IntArray(tracks.size) { it }
-        val reasons = mutableMapOf<Int, MutableSet<String>>()
-
-        fun find(x: Int): Int {
-            var cur = x
-            while (parent[cur] != cur) {
-                parent[cur] = parent[parent[cur]]
-                cur = parent[cur]
-            }
-            return cur
-        }
-
-        fun union(a: Int, b: Int, reason: String) {
-            val ra = find(a)
-            val rb = find(b)
-            val root = if (ra != rb) {
-                parent[rb] = ra
-                val merged = reasons.remove(rb)
-                if (merged != null) reasons.getOrPut(ra) { linkedSetOf() }.addAll(merged)
-                ra
-            } else {
-                ra
-            }
-            reasons.getOrPut(root) { linkedSetOf() }.add(reason)
-        }
-
-        val normTitles = tracks.map { normalizeForDuplicate(it.title) }
-        val normArtists = tracks.map { normalizeForDuplicate(it.artist) }
-        val sizes = tracks.map { fileSizeMap[it.identityKey] ?: fileSizeMap[it.uri] ?: 0L }
-
-        // Index by normalized (title, artist) for O(n) average grouping
-        val byTitleArtist = mutableMapOf<Pair<String, String>, MutableList<Int>>()
-        for (i in tracks.indices) {
-            val t = normTitles[i]
-            val a = normArtists[i]
-            if (t.isNotEmpty() && a.isNotEmpty()) {
-                byTitleArtist.getOrPut(t to a) { mutableListOf() }.add(i)
-            }
-        }
-        for ((_, indices) in byTitleArtist) {
-            if (indices.size < 2) continue
-            for (i in 0 until indices.size) {
-                for (j in i + 1 until indices.size) {
-                    val ia = indices[i]
-                    val ib = indices[j]
-                    val d1 = tracks[ia].durationMs
-                    val d2 = tracks[ib].durationMs
-                    if (d1 > 0L && d2 > 0L && abs(d1 - d2) <= DUPLICATE_DURATION_TOLERANCE_MS) {
-                        union(ia, ib, "同名同歌手且时长相近")
-                    }
-                }
-            }
-        }
-
-        // Index by exact positive file size
-        val byFileSize = mutableMapOf<Long, MutableList<Int>>()
-        for (i in tracks.indices) {
-            val sz = sizes[i]
-            if (sz > 0L) byFileSize.getOrPut(sz) { mutableListOf() }.add(i)
-        }
-        for ((_, indices) in byFileSize) {
-            if (indices.size < 2) continue
-            for (i in 0 until indices.size) {
-                for (j in i + 1 until indices.size) {
-                    val ia = indices[i]
-                    val ib = indices[j]
-                    val d1 = tracks[ia].durationMs
-                    val d2 = tracks[ib].durationMs
-                    if (d1 > 0L && d2 > 0L && abs(d1 - d2) <= DUPLICATE_DURATION_TOLERANCE_MS) {
-                        union(ia, ib, "文件大小与时长一致")
-                    }
-                }
-            }
-        }
-
-        val groups = linkedMapOf<Int, MutableList<TrackItem>>()
-        for (i in tracks.indices) {
-            groups.getOrPut(find(i)) { mutableListOf() }.add(tracks[i])
-        }
-
-        return groups.entries
-            .filter { it.value.size >= 2 }
-            .map { (rootIdx, list) ->
-                val reasonText = reasons[rootIdx]?.joinToString(" / ") ?: "疑似重复"
-                val key = "${normTitles[rootIdx]}::${normArtists[rootIdx]}::${list.first().identityKey}"
-                DuplicateGroup(
-                    groupKey = key,
-                    reason = reasonText,
-                    tracks = list,
-                )
-            }
-    }
-
-    internal fun normalizeForDuplicate(text: String): String = text
-        .trim()
-        .lowercase(Locale.ROOT)
-        .replace('（', '(')
-        .replace('）', ')')
-        .replace(Regex("\\s+"), " ")
 
     /**
      * Safely removes track entries from the local SQLite library index only.
@@ -1267,82 +1101,6 @@ object LibraryManager {
             writable.endTransaction()
         }
         return removed
-    }
-
-    /**
-     * Creates a system-confirmed delete [IntentSender] for MediaStore tracks on Android 11+ (API 30+).
-     * Caller Activity launches it via `IntentSenderRequest.Builder(intentSender).build()`.
-     */
-    fun createMediaStoreDeleteIntent(context: Context, tracks: List<TrackItem>): IntentSender? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val uris = tracks.mapNotNull { track ->
-            val u = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return@mapNotNull null
-            if (u.scheme == "content" && u.authority == MediaStore.AUTHORITY) {
-                u
-            } else if (track.identityKey.startsWith("local:ms:")) {
-                val id = track.identityKey.removePrefix("local:ms:").toLongOrNull() ?: return@mapNotNull null
-                ContentUris.withAppendedId(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), id)
-            } else {
-                null
-            }
-        }.distinct()
-        if (uris.isEmpty()) return null
-        return runCatching {
-            MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
-        }.getOrNull()
-    }
-
-    /**
-     * Deletes a local audio file with explicit safety gates:
-     * - Requires `userConfirmed == true` (in-app secondary confirmation).
-     * - On Android 11+ for MediaStore files, returns [DeleteFileResult.RequiresSystemConfirmation]
-     *   with a system [IntentSender] instead of silent deletion.
-     * - For SAF files, uses [DocumentsContract.deleteDocument] only after [userConfirmed].
-     */
-    suspend fun deleteLocalTrackFile(
-        context: Context,
-        track: TrackItem,
-        userConfirmed: Boolean,
-    ): DeleteFileResult = withContext(Dispatchers.IO) {
-        if (!userConfirmed) {
-            return@withContext DeleteFileResult.Failed("删除本地文件前必须经过二次确认")
-        }
-        val uri = runCatching { Uri.parse(track.uri) }.getOrNull()
-            ?: return@withContext DeleteFileResult.Failed("无效的文件路径")
-
-        when (uri.scheme?.lowercase(Locale.ROOT)) {
-            "content" -> {
-                if (uri.authority == MediaStore.AUTHORITY) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val sender = createMediaStoreDeleteIntent(context, listOf(track))
-                            ?: return@withContext DeleteFileResult.Failed("无法发起系统删除授权")
-                        return@withContext DeleteFileResult.RequiresSystemConfirmation(sender)
-                    }
-                    val deletedRows = runCatching {
-                        context.contentResolver.delete(uri, null, null)
-                    }.getOrDefault(0)
-                    if (deletedRows > 0) DeleteFileResult.Deleted
-                    else DeleteFileResult.Failed("系统未允许删除该媒体文件")
-                } else {
-                    val deleted = runCatching {
-                        DocumentsContract.deleteDocument(context.contentResolver, uri)
-                    }.getOrDefault(false)
-                    if (deleted) DeleteFileResult.Deleted
-                    else DeleteFileResult.Failed("无法删除该 SAF 文档，可能缺少写入权限")
-                }
-            }
-            "file" -> {
-                val path = uri.path
-                if (path.isNullOrBlank()) {
-                    DeleteFileResult.Failed("无效的文件路径")
-                } else {
-                    val file = File(path)
-                    if (!file.exists() || file.delete()) DeleteFileResult.Deleted
-                    else DeleteFileResult.Failed("无法删除本地文件")
-                }
-            }
-            else -> DeleteFileResult.Failed("仅支持删除本地音频文件")
-        }
     }
 
     private fun decodeUrlSafe(value: String): String = runCatching {

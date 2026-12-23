@@ -32,7 +32,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -58,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
 import com.markio520.cloudymusic.data.recommend.RecommendedTrack
 import com.markio520.cloudymusic.data.scene.SceneSource
 import com.markio520.cloudymusic.model.TrackItem
@@ -111,9 +109,6 @@ fun DiscoverScreen(
     onOpenTrackActions: (TrackItem) -> Unit,
     onAddMusic: () -> Unit,
     onOpenPrivateCloud: () -> Unit,
-    remoteContinuation: RemoteContinuationInfo? = null,
-    onContinueRemotePlayback: (RemoteContinuationInfo) -> Unit = {},
-    onRematchRemotePlayback: (RemoteContinuationInfo) -> Unit = {},
     /** Long-press on the scene / header opens 换场景. */
     onOpenScenePicker: () -> Unit = {},
 ) {
@@ -264,25 +259,12 @@ fun DiscoverScreen(
                 item(key = "home_empty") { EmptyMusicLibrary(onAddMusic, onOpenPrivateCloud) }
             }
 
-            if (remoteContinuation != null) {
-                item(key = "home_remote_continue") {
-                    RemoteContinueRow(
-                        continuation = remoteContinuation,
-                        ink = ink,
-                        onClick = {
-                            if (remoteContinuation.needsRematch) onRematchRemotePlayback(remoteContinuation)
-                            else onContinueRemotePlayback(remoteContinuation)
-                        },
-                    )
-                }
-            }
-
             if (recentPlays.isNotEmpty()) {
                 item(key = "home_recent_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 12.dp, top = if (remoteContinuation != null) 14.dp else 24.dp, bottom = 6.dp),
+                            .padding(start = 20.dp, end = 12.dp, top = 24.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -484,45 +466,5 @@ private fun RecentRow(
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )
         }
-    }
-}
-
-/** 远端续播 as one slim row above 最近播放 (decisions.md item 1); only rendered when a remote position exists. */
-@Composable
-private fun RemoteContinueRow(
-    continuation: RemoteContinuationInfo,
-    ink: Color,
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    val device = continuation.deviceName.ifBlank { "其他设备" }
-    val title = continuation.song.title.ifBlank { "未知曲目" }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 22.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (c.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.55f))
-            .clickable(onClick = onClick)
-            .height(44.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(Icons.Rounded.Devices, null, tint = c.accent, modifier = Modifier.size(16.dp))
-        Text(
-            text = "$device 上的「$title」",
-            fontSize = 12.5.sp,
-            color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = if (continuation.needsRematch) "重新匹配" else "继续播放",
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = c.accent,
-        )
     }
 }

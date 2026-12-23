@@ -294,9 +294,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
-                    headsetMonitor?.onPlayerPausedByBecomingNoisy()
-                } else if (playWhenReady && !playback.sleepTimer.isFadingOut() && !playback.isFading() && player.volume == 0f) {
+                if (playWhenReady && !playback.sleepTimer.isFadingOut() && !playback.isFading() && player.volume == 0f) {
                     player.volume = 1.0f
                 }
             }
@@ -310,19 +308,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             context = this,
             isPlaying = { player.isPlaying || player.playWhenReady },
             onForcePause = { player.pause() },
-            onResumeAfterReconnect = {
-                if (player.mediaItemCount > 0) {
-                    if (!playback.sleepTimer.isFadingOut() && player.volume < 0.05f) {
-                        player.volume = 1.0f
-                    }
-                    player.play()
-                }
-            },
-            isResumeOnBluetoothReconnect = { playback.state.value.resumeOnBluetoothReconnect },
-        ).also { monitor ->
-            playback.onManualPlaybackAction = { monitor.onManualPlaybackChange() }
-            monitor.register()
-        }
+        ).also { it.register() }
 
         refreshFavoriteAndWidget(playback, player)
     }
@@ -394,7 +380,6 @@ class CloudyPlaybackService : MediaLibraryService() {
         audioBridge = null
         val playback = (application as? CloudyApp)?.playback
         playback?.onFavoriteStateRefreshNeeded = null
-        playback?.onManualPlaybackAction = null
         playback?.audioEffects?.release()
         headsetMonitor?.unregister()
         headsetMonitor = null

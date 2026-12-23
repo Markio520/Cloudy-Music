@@ -2,7 +2,6 @@ package com.markio520.cloudymusic.ui
 
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.data.discovery.*
-import com.markio520.cloudymusic.model.TrackItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -13,8 +12,6 @@ sealed interface MusicPage {
     data class Album(val name: String, val artist: String) : MusicPage
     data class Auto(val type: AutoSmartPlaylistType) : MusicPage
     data class Custom(val playlist: CustomSmartPlaylist) : MusicPage
-    data class Similar(val seed: TrackItem) : MusicPage
-    data class Tags(val track: TrackItem) : MusicPage
 }
 
 class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel, private val scope: CoroutineScope) {

@@ -59,7 +59,6 @@ data class FmFeedbackUndo(
  * - R01: Local preference scoring model with explainable Chinese reasons
  * - R02: Deterministic daily recommendations with manual batch refresh & cross-day decay
  * - R03: Private FM session engine (via [PrivateFmEngine])
- * - R04: Metadata & co-play based similar track finder without fabricated reasons
  * - R05: Isolated preference persistence in `kv_state` (`recommend_prefs_v1`)
  */
 object RecommendationEngine {
@@ -89,7 +88,6 @@ object RecommendationEngine {
     )
 
     private val ARTIST_SPLIT_REGEX = Regex("\\s*(?:/|、|,|，|&|\\bfeat\\.?\\b|\\bft\\.?)\\s*", RegexOption.IGNORE_CASE)
-    private val GENRE_SPLIT_REGEX = Regex("\\s*(?:/|、|,|，|;|；)\\s*")
 
     internal data class AffinityProfile(
         val artistScores: Map<String, Double>,
@@ -564,133 +562,6 @@ object RecommendationEngine {
     }
 
     // -------------------------------------------------------------------------
-    // R04: Similar Tracks Recommendation
-    // -------------------------------------------------------------------------
-
-    /**
-     * Finds tracks similar to [seedTrack] using only verifiable local signals:
-     * same artist, same album, shared genre/style metadata, frequent co-play pairs,
-     * and shared favorite collection. Never fabricates reasons or pads unrelated tracks.
-     */
-    fun findSimilarTracks(
-        seedTrack: TrackItem,
-        allTracks: List<TrackItem>,
-        favoriteKeys: Set<String>,
-        coPlayPairs: Map<String, Map<String, Int>> = emptyMap(),
-        prefs: RecommendationPreferences = RecommendationPreferences(),
-        limit: Int = 20,
-        genres: Map<String, String> = emptyMap(),
-        albumArtists: Map<String, String> = emptyMap(),
-    ): List<RecommendedTrack> {
-        if (limit <= 0 || allTracks.isEmpty()) return emptyList()
-
-        val seedArtists = splitArtists(seedTrack.artist).toSet()
-        val seedAlbum = normalizeAlbum(seedTrack.album)
-        fun genreTokens(track: TrackItem): Set<String> {
-            val override = genres[track.identityKey].orEmpty()
-            return if (override.isBlank()) extractGenres(track)
-            else override.split(GENRE_SPLIT_REGEX).map { it.trim() }.filter { normalizeToken(it).isNotBlank() }.toSet()
-        }
-        fun artistCredit(track: TrackItem) = normalizeToken(albumArtists[track.identityKey].orEmpty().ifBlank { track.artist })
-        val seedCredit = artistCredit(seedTrack)
-        val seedGenres = genreTokens(seedTrack)
-        val seedIsFav = seedTrack.identityKey in favoriteKeys
-
-        val candidates = mutableListOf<RecommendedTrack>()
-
-        for (candidate in allTracks.distinctBy { it.identityKey }) {
-            if (candidate.identityKey == seedTrack.identityKey) continue
-            if (isTrackExcluded(candidate, prefs)) continue
-
-            var score = 0.0
-            val signals = mutableListOf<Pair<Double, String>>()
-
-            // 1. Same artist
-            if (seedArtists.isNotEmpty()) {
-                val candArtists = splitArtists(candidate.artist)
-                val sharedArtist = candArtists.firstOrNull { it in seedArtists }
-                if (sharedArtist != null) {
-                    val artistWeight = 36.0
-                    score += artistWeight
-                    val displayName = findDisplayArtistToken(candidate.artist, sharedArtist)
-                    signals.add(artistWeight to "同一歌手 · $displayName")
-                }
-            }
-
-            // 2. Same album
-            val candAlbum = normalizeAlbum(candidate.album)
-            if (seedAlbum.isNotEmpty() && candAlbum == seedAlbum &&
-                seedCredit.isNotEmpty() && artistCredit(candidate) == seedCredit) {
-                val albumWeight = 28.0
-                score += albumWeight
-                signals.add(albumWeight to "来自同一专辑《${seedTrack.album.trim()}》")
-            }
-
-            // 3. Shared genre / style from reliable metadata
-            if (seedGenres.isNotEmpty()) {
-                val candGenres = genreTokens(candidate)
-                val sharedGenres = seedGenres.filter { a -> candGenres.any { b -> a.equals(b, ignoreCase = true) } }
-                if (sharedGenres.isNotEmpty()) {
-                    val genreWeight = min(30.0, sharedGenres.size * 22.0)
-                    score += genreWeight
-                    signals.add(genreWeight to "相似风格 · ${sharedGenres.first()}")
-                }
-            }
-
-            // 4. Co-play pairs (frequently played consecutively)
-            val forwardCoPlay = coPlayPairs[seedTrack.identityKey]?.get(candidate.identityKey) ?: 0
-            val reverseCoPlay = coPlayPairs[candidate.identityKey]?.get(seedTrack.identityKey) ?: 0
-            val totalCoPlay = forwardCoPlay + reverseCoPlay
-            if (totalCoPlay > 1) {
-                val coPlayWeight = min(32.0, totalCoPlay * 11.0)
-                score += coPlayWeight
-                signals.add(coPlayWeight to "经常和这首歌连续收听")
-            }
-
-            // 5. Related favorites (only when BOTH seed and candidate are favorited)
-            if (seedIsFav && candidate.identityKey in favoriteKeys) {
-                val favWeight = 10.0
-                score += favWeight
-                signals.add(favWeight to "同在你的喜欢曲库中")
-            }
-
-            if (score > 0.0 && signals.isNotEmpty()) {
-                val topReason = signals.maxByOrNull { it.first }!!.second
-                candidates.add(RecommendedTrack(track = candidate, score = score, reason = topReason))
-            }
-        }
-
-        return candidates
-            .sortedWith(compareByDescending<RecommendedTrack> { it.score }.thenBy { it.track.identityKey })
-            .take(limit)
-    }
-
-    /**
-     * Builds a roam playback queue starting with [seedTrack] followed by verified similar tracks.
-     */
-    fun buildRoamQueueFromSeed(
-        seedTrack: TrackItem,
-        allTracks: List<TrackItem>,
-        favoriteKeys: Set<String>,
-        coPlayPairs: Map<String, Map<String, Int>> = emptyMap(),
-        prefs: RecommendationPreferences = RecommendationPreferences(),
-        limit: Int = 20,
-    ): List<TrackItem> {
-        val similar = findSimilarTracks(
-            seedTrack = seedTrack,
-            allTracks = allTracks,
-            favoriteKeys = favoriteKeys,
-            coPlayPairs = coPlayPairs,
-            prefs = prefs,
-            limit = limit,
-        )
-        return buildList {
-            add(seedTrack)
-            similar.forEach { add(it.track) }
-        }
-    }
-
-    // -------------------------------------------------------------------------
     // R05: Preference Persistence & Reset
     // -------------------------------------------------------------------------
 
@@ -842,39 +713,6 @@ object RecommendationEngine {
             .map { normalizeToken(it) }
             .filter { it.isNotEmpty() }
             .distinct()
-    }
-
-    private fun findDisplayArtistToken(rawArtist: String, normalizedTarget: String): String {
-        val parts = rawArtist.split(ARTIST_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
-        return parts.firstOrNull { normalizeToken(it) == normalizedTarget } ?: rawArtist.trim()
-    }
-
-    internal fun extractGenres(track: TrackItem): Set<String> {
-        val raw = track.rawSourceJson.trim()
-        if (!raw.startsWith("{")) return emptySet()
-        return runCatching {
-            val obj = JSONObject(raw)
-            val result = LinkedHashSet<String>()
-            for (field in listOf("genre", "style", "tags")) {
-                when (val value = obj.opt(field)) {
-                    is String -> {
-                        value.split(GENRE_SPLIT_REGEX)
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && normalizeToken(it).isNotEmpty() }
-                            .forEach { result.add(it) }
-                    }
-                    is JSONArray -> {
-                        for (i in 0 until value.length()) {
-                            val item = value.optString(i).trim()
-                            if (item.isNotEmpty() && normalizeToken(item).isNotEmpty()) {
-                                result.add(item)
-                            }
-                        }
-                    }
-                }
-            }
-            result
-        }.getOrElse { emptySet() }
     }
 
     internal fun stableHash64(input: String): Long {

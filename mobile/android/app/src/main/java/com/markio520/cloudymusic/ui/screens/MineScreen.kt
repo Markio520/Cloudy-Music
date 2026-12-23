@@ -22,8 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,6 +42,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import com.markio520.cloudymusic.ui.components.CloudyDialog
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
 import com.markio520.cloudymusic.data.stats.ListeningEvent
 import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
 import com.markio520.cloudymusic.data.stats.StatsPeriod
@@ -140,7 +143,6 @@ fun MineScreen(
     activeDownloadCount: Int = 0,
     onOpenListeningStats: () -> Unit = {},
     onOpenCloudBackup: () -> Unit = {},
-    onOpenRecommendPrefs: () -> Unit = {},
     avatarFile: java.io.File? = null,
     onPickAvatar: () -> Unit = {},
     onClearAvatar: () -> Unit = {},
@@ -338,16 +340,52 @@ fun MineScreen(
                 }
             }
 
-            // 推荐偏好 is not in the mock; kept until the owner decides (extras-inventory.md category 2).
-            item(key = "more") {
-                GroupCard {
-                    GroupRow(
-                        title = "推荐偏好",
-                        leading = { IconTile(Icons.Rounded.Tune, MineTileColors.Red) },
-                        onClick = onOpenRecommendPrefs,
-                    )
-                }
+            // 关于: one line of small text at the very bottom (AGPL v3 and the original authors must stay visible).
+            item(key = "about") {
+                AboutFooter()
             }
+        }
+    }
+}
+
+@Composable
+private fun AboutFooter() {
+    val c = CloudyTheme.colors
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0.0"
+    }
+    var open by remember { mutableStateOf(false) }
+    Text(
+        text = "Cloudy v$version · GNU AGPL v3 · 原作 Cloudy / Cloudy Independent",
+        fontSize = 11.5.sp,
+        color = c.inkMuted,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { open = true }
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+    )
+    if (open) {
+        CloudyDialog(
+            title = "关于 Cloudy",
+            subtitle = "v$version · Android · GNU AGPL v3",
+            onDismissRequest = { open = false },
+            confirmLabel = "好",
+            onConfirm = { open = false },
+            dismissLabel = null,
+        ) {
+            Text(
+                text = "听歌记录、推荐与本地曲库完全在本机离线运行；私人云凭据加密保存在本机，备份与同步不上传凭据或本地路径。",
+                fontSize = 12.5.sp,
+                color = c.inkSecondary,
+            )
+            Text(
+                text = "保留原作 Cloudy / Cloudy Independent 与各贡献者署名。完全离线独立可用，私人云始终可选。",
+                fontSize = 12.5.sp,
+                color = c.inkMuted,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
     }
 }

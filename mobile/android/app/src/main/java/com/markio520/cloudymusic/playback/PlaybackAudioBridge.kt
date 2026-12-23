@@ -153,7 +153,7 @@ internal class PlaybackAudioBridge(
         val playback = app.playback
         if (!player.isPlaying || next == null || current == null || current.mediaId == next.mediaId ||
             player.repeatMode == Player.REPEAT_MODE_ONE || playback.sleepTimerState.value.active ||
-            playback.state.value.abLoop.isActive || playback.isFading() || player.duration < window * 2 ||
+            playback.isFading() || player.duration < window * 2 ||
             remain > window + 1000 || remain <= 0 || !isLocal(current) || !isLocal(next) ||
             (config.albumGaplessEnabled && !current.mediaMetadata.albumTitle.isNullOrBlank() &&
                 current.mediaMetadata.albumTitle == next.mediaMetadata.albumTitle &&

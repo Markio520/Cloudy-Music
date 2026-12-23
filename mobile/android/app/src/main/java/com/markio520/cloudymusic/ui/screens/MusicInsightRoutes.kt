@@ -5,22 +5,15 @@ import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import com.markio520.cloudymusic.CloudyApp
-import com.markio520.cloudymusic.data.recommend.RecommendationEngine
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
-import com.markio520.cloudymusic.data.recommend.RecommendedTrack
-import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
 import com.markio520.cloudymusic.data.stats.ListeningPlaySources
 import com.markio520.cloudymusic.data.stats.StatsExportFormat
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainViewModel
 import java.time.LocalDate
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 
 @Composable
 private fun currentPlayback(vm: MainViewModel): Pair<String?, Boolean> {
@@ -72,47 +65,6 @@ fun DailyRoute(
         onReduceArtist = vm.music::reduceArtist,
         onOpenPrefs = onPrefs,
         onScanLibrary = onScan,
-    )
-}
-
-@Composable
-fun SimilarRoute(
-    vm: MainViewModel,
-    seed: TrackItem,
-    onMore: (TrackItem) -> Unit,
-    onAdd: (TrackItem) -> Unit,
-) {
-    val tracks = insightTracks(vm)
-    val config by vm.music.prefs.collectAsState()
-    val ledger by vm.music.ledger.collectAsState()
-    val ui by vm.ui.collectAsState()
-    val (playingKey, isPlaying) = currentPlayback(vm)
-    val hearts = if (config.personalizedEnabled) ui.favoriteKeys else emptySet()
-    val similar by produceState<List<RecommendedTrack>>(emptyList(), seed, tracks, hearts, config, ledger) {
-        value = withContext(Dispatchers.Default) {
-            val pairs = if (config.personalizedEnabled) ListeningLedgerStore.buildCoPlayPairs(ledger.events)
-                .groupBy { it.firstKey }.mapValues { (_, list) -> list.associate { it.secondKey to it.count } }
-                else emptyMap()
-            val tags = vm.getApplication<CloudyApp>().proAudio.tagOverrides.value
-            RecommendationEngine.findSimilarTracks(
-                seed, tracks, hearts, pairs, config,
-                genres = tags.mapValues { it.value.genre },
-                albumArtists = tags.mapValues { it.value.albumArtist },
-            )
-        }
-    }
-    SimilarTracksScreen(
-        seedTrack = seed,
-        similarTracks = similar,
-        currentTrackKey = playingKey,
-        isPlaying = isPlaying,
-        favoriteKeys = ui.favoriteKeys,
-        onBack = vm::closeOverlay,
-        onStartRoam = { vm.playTracksFrom(it, 0, ListeningPlaySources.HOME) },
-        onPlayTrack = { _, index -> vm.playTracksFrom(similar.map { it.track }, index, ListeningPlaySources.HOME) },
-        onToggleFavorite = vm::toggleFavorite,
-        onAddToPlaylist = onAdd,
-        onMoreClick = onMore,
     )
 }
 

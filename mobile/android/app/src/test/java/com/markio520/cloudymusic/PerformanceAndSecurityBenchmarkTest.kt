@@ -1,7 +1,5 @@
 package com.markio520.cloudymusic
 
-import com.markio520.cloudymusic.data.audio.SafeTagFileWriter
-import com.markio520.cloudymusic.data.audio.TrackTagOverride
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
 import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
@@ -10,7 +8,6 @@ import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
 import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.LibrarySortField
 import com.markio520.cloudymusic.data.local.CategorySortFilterPrefs
-import com.markio520.cloudymusic.data.audio.TagWriteStatus
 import com.markio520.cloudymusic.data.recommend.RecommendationEngine
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
 import com.markio520.cloudymusic.model.TrackItem
@@ -171,20 +168,5 @@ class PerformanceAndSecurityBenchmarkTest {
             uri = "",
         )
         assertFalse(SystemShareAndShortcuts.canShareAudioFile(pendingTrack))
-
-        // 6. Tag file writer rejects write-back without explicit authorization or on content:// URI.
-        val override = TrackTagOverride(identityKey = "local:ms:1", title = "Edited")
-        val noAuth = SafeTagFileWriter.writeTagsSafely(
-            uriOrPath = "file:///tmp/test.flac",
-            override = override,
-            userAuthorizedWriteBack = false,
-        )
-        assertTrue(noAuth.status == TagWriteStatus.SAVED_INTERNAL_ONLY)
-        val contentUriRes = SafeTagFileWriter.writeTagsSafely(
-            uriOrPath = "content://media/external/audio/media/1",
-            override = override,
-            userAuthorizedWriteBack = true,
-        )
-        assertTrue(contentUriRes.status == TagWriteStatus.UNSUPPORTED_FORMAT)
     }
 }

@@ -104,9 +104,12 @@ import com.markio520.cloudymusic.playback.SleepTimerManager
 import com.markio520.cloudymusic.playback.SleepTimerMode
 import com.markio520.cloudymusic.playback.SleepTimerState
 import com.markio520.cloudymusic.ui.components.formatDuration
+import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class PlayerMoreSubPanel {
@@ -170,15 +173,14 @@ fun PlayerMoreBottomSheet(
     onSelectAudioQuality: (AudioQualityPreference) -> Unit = {},
     onShareTrack: () -> Unit = {},
     onSetKaraokeStyle: (KaraokeStyle) -> Unit = {},
+    floatingLyrics: FloatingLyricsConfig = FloatingLyricsConfig(),
+    hasOverlayPermission: Boolean = false,
+    onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
+    onRequestOverlayPermission: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
-    var advanced by remember { mutableStateOf(false) }
-    if (advanced) {
-        com.markio520.cloudymusic.ui.screens.ProAudioPanel { advanced = false }
-        return
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -275,8 +277,6 @@ fun PlayerMoreBottomSheet(
                             if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
                             else "逐字动效 · ${lyricsPrefs.karaokeStyle.label}",
                         ) { panel = PlayerMoreSubPanel.LYRICS }
-                        // Not in mock 08c; kept until the owner decides (extras-inventory.md category 2).
-                        MenuValueRow("专业播放与书签", "响度 · 渐变 · A-B") { advanced = true }
                     }
                 }
 
@@ -391,6 +391,12 @@ fun PlayerMoreBottomSheet(
                                 onCopyLyricsFeedback("已复制歌词到剪贴板")
                             }
                         },
+                    )
+                    FloatingLyricsSection(
+                        config = floatingLyrics,
+                        hasOverlayPermission = hasOverlayPermission,
+                        onUpdate = onUpdateFloatingLyrics,
+                        onRequestPermission = onRequestOverlayPermission,
                     )
                 }
 
@@ -847,6 +853,88 @@ private fun LyricsManagePanelContent(
             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = c.inkPrimary)
             Spacer(Modifier.width(4.dp))
             Text("复制", color = c.inkPrimary)
+        }
+    }
+}
+
+/** 桌面悬浮歌词 (moved here from 设置): one switch, then compact chip rows once it is on. */
+@Composable
+private fun FloatingLyricsSection(
+    config: FloatingLyricsConfig,
+    hasOverlayPermission: Boolean,
+    onUpdate: (FloatingLyricsConfig) -> Unit,
+    onRequestPermission: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("桌面悬浮歌词", fontSize = 14.sp, color = c.inkPrimary)
+            if (!hasOverlayPermission) {
+                Text("开启时才会申请悬浮窗权限", fontSize = 12.sp, color = c.inkMuted)
+            }
+        }
+        CloudySwitch(
+            checked = config.enabled,
+            onCheckedChange = { want ->
+                if (want && !hasOverlayPermission) onRequestPermission() else onUpdate(config.copy(enabled = want))
+            },
+        )
+    }
+    if (!config.enabled) return
+    LyricChipRow(
+        "显示",
+        listOf("双行" to config.twoLines, "优先翻译" to config.showTranslation, "暂停时隐藏" to config.hideWhenPaused, "锁定位置" to config.locked),
+    ) { label ->
+        onUpdate(
+            when (label) {
+                "双行" -> config.copy(twoLines = !config.twoLines)
+                "优先翻译" -> config.copy(showTranslation = !config.showTranslation)
+                "暂停时隐藏" -> config.copy(hideWhenPaused = !config.hideWhenPaused)
+                else -> config.copy(locked = !config.locked)
+            },
+        )
+    }
+    val sizes = listOf(14f to "小", 16f to "标准", 19f to "大", 22f to "特大")
+    val size = sizes.minBy { abs(it.first - config.fontSizeSp) }.first
+    LyricChipRow("字号", sizes.map { it.second to (it.first == size) }) { label ->
+        onUpdate(config.copy(fontSizeSp = sizes.first { it.second == label }.first))
+    }
+    val alphas = listOf(0.55f to "55%", 0.75f to "75%", 0.88f to "88%", 1.0f to "100%")
+    val alpha = alphas.minBy { abs(it.first - config.alpha) }.first
+    LyricChipRow("不透明度", alphas.map { it.second to (it.first == alpha) }) { label ->
+        onUpdate(config.copy(alpha = alphas.first { it.second == label }.first))
+    }
+    val colors = listOf("#FFFFFF" to "白色", "#89EBCB" to "薄荷", "#FFDB88" to "暖黄", "#FFABCC" to "粉色")
+    LyricChipRow("颜色", colors.map { it.second to (it.first == config.textColorHex) }) { label ->
+        onUpdate(config.copy(textColorHex = colors.first { it.second == label }.first))
+    }
+}
+
+@Composable
+private fun LyricChipRow(title: String, chips: List<Pair<String, Boolean>>, onClick: (String) -> Unit) {
+    val c = CloudyTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontSize = 12.5.sp, color = c.inkSecondary, modifier = Modifier.width(56.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            chips.forEach { (label, active) ->
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (active) c.accent else c.hoverVeil)
+                        .clickable { onClick(label) }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                ) {
+                    Text(label, fontSize = 12.sp, color = if (active) Color.White else c.inkPrimary)
+                }
+            }
         }
     }
 }

@@ -17,8 +17,6 @@ import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.core.LyricLine
 import com.markio520.cloudymusic.data.CloudyRepository
-import com.markio520.cloudymusic.data.audio.AbLoopState
-import com.markio520.cloudymusic.data.audio.PlaybackBookmark
 import com.markio520.cloudymusic.data.audio.ProAudioManager
 import com.markio520.cloudymusic.data.stats.EffectiveListenTracker
 import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
@@ -64,9 +62,6 @@ data class PlaybackUiState(
     val canUndoQueueClear: Boolean = false,
     val queueTotalDurationMs: Long = 0L,
     val fadeOnPlayPause: Boolean = true,
-    val resumeOnBluetoothReconnect: Boolean = false,
-    val abLoop: AbLoopState = AbLoopState(),
-    val bookmarks: List<PlaybackBookmark> = emptyList(),
     val playSource: String = ListeningPlaySources.OTHER,
 )
 
@@ -167,7 +162,6 @@ class PlaybackController(
     val favoriteUpdates: SharedFlow<Pair<String, Boolean>> = _favoriteUpdates.asSharedFlow()
 
     internal var onFavoriteStateRefreshNeeded: (() -> Unit)? = null
-    internal var onManualPlaybackAction: (() -> Unit)? = null
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -343,7 +337,6 @@ class PlaybackController(
                             preservePitch = prefs.preservePitch,
                             queueTotalDurationMs = restored.totalDurationMs(),
                             fadeOnPlayPause = prefs.fadeOnPlayPause,
-                            resumeOnBluetoothReconnect = prefs.resumeOnBluetoothReconnect,
                         )
                         // Strictly stay paused on restore (never auto-play on launch).
                         ctrl.playWhenReady = false
@@ -360,7 +353,6 @@ class PlaybackController(
                         playbackSpeed = prefs.speed,
                         preservePitch = prefs.preservePitch,
                         fadeOnPlayPause = prefs.fadeOnPlayPause,
-                        resumeOnBluetoothReconnect = prefs.resumeOnBluetoothReconnect,
                     )
                 }
                 applyPlayMode(ctrl, prefs.playMode)
@@ -394,7 +386,6 @@ class PlaybackController(
             preservePitch = prefs.preservePitch,
             queueTotalDurationMs = queue.totalDurationMs(),
             fadeOnPlayPause = prefs.fadeOnPlayPause,
-            resumeOnBluetoothReconnect = prefs.resumeOnBluetoothReconnect,
         )
     }
 
@@ -403,7 +394,6 @@ class PlaybackController(
         val speed: Float,
         val preservePitch: Boolean,
         val fadeOnPlayPause: Boolean,
-        val resumeOnBluetoothReconnect: Boolean,
     )
 
     private fun loadPersistedPrefs(): PersistedPrefs {
@@ -411,8 +401,7 @@ class PlaybackController(
         val speed = clampPlaybackSpeed(repository.db.getState(KEY_PLAYBACK_SPEED, "1.0").toFloatOrNull() ?: 1.0f)
         val preservePitch = repository.db.getState(KEY_PRESERVE_PITCH, "true") != "false"
         val fade = repository.db.getState(KEY_FADE_ON_PLAY_PAUSE, "true") != "false"
-        val btResume = repository.db.getState(KEY_RESUME_ON_BT_RECONNECT, "false") == "true"
-        return PersistedPrefs(mode, speed, preservePitch, fade, btResume)
+        return PersistedPrefs(mode, speed, preservePitch, fade)
     }
 
     internal fun isFading(): Boolean = fadeJob?.isActive == true
@@ -463,7 +452,6 @@ class PlaybackController(
         val index = startIndex.coerceIn(tracks.indices)
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
-        onManualPlaybackAction?.invoke()
         select { ctrl ->
             val st = _state.value
             if (ctrl.mediaItemCount == tracks.size && st.queue.sameQueue(tracks)) {
@@ -493,7 +481,6 @@ class PlaybackController(
         if (index in _state.value.queue.indices) {
             consecutiveFailureCount = 0
             lastHandledFailureTrackKey = null
-            onManualPlaybackAction?.invoke()
             playIndex(ctrl, index)
         }
     }
@@ -649,13 +636,6 @@ class PlaybackController(
             isPlaying = ctrl.isPlaying,
             isBuffering = isBuffering,
         )
-        val keepLoop = previousState.abLoop.trackKey == track.identityKey
-        val nextAbLoop = if (keepLoop) {
-            previousState.abLoop
-        } else {
-            proAudioProvider()?.clearAbLoop()
-            AbLoopState()
-        }
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -667,15 +647,12 @@ class PlaybackController(
                 lyrics = emptyList(),
                 errorMessage = null,
                 recoveryHint = null,
-                abLoop = nextAbLoop,
-                bookmarks = if (previousTrack?.identityKey == track.identityKey) it.bookmarks else emptyList(),
             )
         }
         if (track.usesRemoteStream() && (ctrl.playWhenReady || ctrl.playbackState != Player.STATE_IDLE)) {
             resolveCurrent(ctrl, track)
         }
         loadLyricsFor(track)
-        loadBookmarksFor(track.identityKey)
         if (!reconnecting) {
             maybeRestoreLongAudioResume(ctrl, track)
         }
@@ -754,7 +731,6 @@ class PlaybackController(
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
         retried = false
-        onManualPlaybackAction?.invoke()
         streams.invalidate(track.identityKey)
         _state.update { it.copy(errorMessage = null, recoveryHint = null, isBuffering = true) }
         if (track.usesRemoteStream()) {
@@ -778,7 +754,6 @@ class PlaybackController(
     }
 
     fun togglePlayPause() = select { ctrl ->
-        onManualPlaybackAction?.invoke()
         if (ctrl.playWhenReady && ctrl.playerError == null) {
             pauseWithOptionalFade(ctrl)
         } else {
@@ -809,7 +784,6 @@ class PlaybackController(
     fun skipToNext() = select { ctrl ->
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
-        onManualPlaybackAction?.invoke()
         if (ctrl.hasNextMediaItem()) {
             ctrl.seekToNextMediaItem()
             start(ctrl)
@@ -828,7 +802,6 @@ class PlaybackController(
     fun skipToPrevious() = select { ctrl ->
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
-        onManualPlaybackAction?.invoke()
         if (ctrl.mediaItemCount == 0) return@select
         if (ctrl.currentPosition.coerceAtLeast(0L) > PREVIOUS_RESTART_THRESHOLD_MS) {
             ctrl.seekTo(0L)
@@ -917,13 +890,6 @@ class PlaybackController(
         }
     }
 
-    fun setResumeOnBluetoothReconnect(enabled: Boolean) {
-        _state.update { it.copy(resumeOnBluetoothReconnect = enabled) }
-        scope.launch(writes + storageErrors) {
-            repository.db.putState(KEY_RESUME_ON_BT_RECONNECT, enabled.toString())
-        }
-    }
-
     // --- T01: Listening Ledger Play Source ---
 
     fun setListeningRecording(enabled: Boolean) {
@@ -940,102 +906,7 @@ class PlaybackController(
         _state.update { it.copy(playSource = normalized) }
     }
 
-    // --- H02/H03: A-B Loop, Bookmarks & Long Audio Resume ---
-
-    fun setAbLoopPointA(): AbLoopState {
-        val st = _state.value
-        val trackKey = st.currentTrack?.identityKey.orEmpty()
-        if (trackKey.isBlank()) return st.abLoop
-        val pos = (controller?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
-        val manager = proAudioProvider()
-        val next = if (manager != null) {
-            manager.setAbLoopPointA(trackKey, pos)
-        } else {
-            val keptB = if (st.abLoop.trackKey == trackKey &&
-                st.abLoop.pointBMs != null &&
-                AbLoopState.validatePoints(pos, st.abLoop.pointBMs)
-            ) {
-                st.abLoop.pointBMs
-            } else {
-                null
-            }
-            AbLoopState(trackKey = trackKey, pointAMs = pos, pointBMs = keptB)
-        }
-        _state.update { it.copy(abLoop = next) }
-        return next
-    }
-
-    fun setAbLoopPointB(): Boolean {
-        val st = _state.value
-        val trackKey = st.currentTrack?.identityKey.orEmpty()
-        if (trackKey.isBlank()) return false
-        val pos = (controller?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
-        val manager = proAudioProvider()
-        return if (manager != null) {
-            val accepted = manager.setAbLoopPointB(trackKey, pos)
-            if (accepted) {
-                _state.update { it.copy(abLoop = manager.abLoopState.value) }
-            }
-            accepted
-        } else {
-            val a = st.abLoop.pointAMs
-            if (st.abLoop.trackKey == trackKey && a != null && AbLoopState.validatePoints(a, pos)) {
-                _state.update { it.copy(abLoop = st.abLoop.copy(pointBMs = pos)) }
-                true
-            } else {
-                false
-            }
-        }
-    }
-
-    fun clearAbLoop() {
-        proAudioProvider()?.clearAbLoop()
-        _state.update { it.copy(abLoop = AbLoopState()) }
-    }
-
-    fun addBookmark(note: String = ""): PlaybackBookmark? {
-        val st = _state.value
-        val trackKey = st.currentTrack?.identityKey.orEmpty()
-        if (trackKey.isBlank()) return null
-        val pos = st.positionMs.coerceAtLeast(0L)
-        val manager = proAudioProvider() ?: return null
-        val bookmark = manager.addBookmark(trackKey, pos, note)
-        _state.update { if (it.currentTrack?.identityKey == trackKey) it.copy(bookmarks = manager.bookmarksForTrack(trackKey)) else it }
-        return bookmark
-    }
-
-    fun deleteBookmark(id: String): Boolean {
-        val manager = proAudioProvider() ?: return false
-        val removed = manager.deleteBookmark(id)
-        if (removed) {
-            val trackKey = _state.value.currentTrack?.identityKey.orEmpty()
-            _state.update {
-                it.copy(
-                    bookmarks = if (trackKey.isBlank()) emptyList() else manager.bookmarksForTrack(trackKey),
-                )
-            }
-        }
-        return removed
-    }
-
-    fun jumpToBookmark(posMs: Long) {
-        seekTo(posMs.coerceAtLeast(0L))
-    }
-
-    private fun loadBookmarksFor(trackKey: String) {
-        if (trackKey.isBlank()) {
-            _state.update { it.copy(bookmarks = emptyList()) }
-            return
-        }
-        scope.launch {
-            val items = withContext(Dispatchers.IO) {
-                proAudioProvider()?.bookmarksForTrack(trackKey).orEmpty()
-            }
-            if (_state.value.currentTrack?.identityKey == trackKey) {
-                _state.update { it.copy(bookmarks = items) }
-            }
-        }
-    }
+    // --- H03: Long Audio Resume ---
 
     private fun saveLongAudioProgressForCurrent() {
         val st = _state.value
@@ -1260,7 +1131,6 @@ class PlaybackController(
         if (queue.isEmpty()) {
             saveLongAudioProgressForCurrent()
             listenTracker.finalizeCurrent(completed = false, explicitSkip = false)
-            proAudioProvider()?.clearAbLoop()
             streamJob?.cancel()
             lyricJob?.cancel()
             tickerJob?.cancel()
@@ -1276,8 +1146,6 @@ class PlaybackController(
                     durationMs = 0L,
                     lyrics = emptyList(),
                     queueTotalDurationMs = 0L,
-                    abLoop = AbLoopState(),
-                    bookmarks = emptyList(),
                 )
             }
             ctrl?.removeMediaItem(index)
@@ -1328,7 +1196,6 @@ class PlaybackController(
         )
         saveLongAudioProgressForCurrent()
         listenTracker.finalizeCurrent(completed = false, explicitSkip = false)
-        proAudioProvider()?.clearAbLoop()
         streamJob?.cancel()
         lyricJob?.cancel()
         tickerJob?.cancel()
@@ -1352,8 +1219,6 @@ class PlaybackController(
                 recoveryHint = null,
                 canUndoQueueClear = true,
                 queueTotalDurationMs = 0L,
-                abLoop = AbLoopState(),
-                bookmarks = emptyList(),
             )
         }
         persistSnapshot()
@@ -1574,24 +1439,11 @@ class PlaybackController(
                 val isBuffering = ctrl.playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
                 listenTracker.onPlaybackStateChanged(isPlaying = ctrl.isPlaying, isBuffering = isBuffering)
                 val pos = ctrl.currentPosition.coerceAtLeast(0L)
-                val currentKey = _state.value.currentTrack?.identityKey.orEmpty()
-                val loopTarget = _state.value.abLoop.resolveLoopTargetMs(currentKey, pos)
-                if (loopTarget != null) {
-                    listenTracker.onSeek(loopTarget)
-                    ctrl.seekTo(loopTarget)
-                    _state.update {
-                        it.copy(
-                            positionMs = loopTarget,
-                            durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: it.durationMs,
-                        )
-                    }
-                } else {
-                    _state.update {
-                        it.copy(
-                            positionMs = pos,
-                            durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: it.durationMs,
-                        )
-                    }
+                _state.update {
+                    it.copy(
+                        positionMs = pos,
+                        durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: it.durationMs,
+                    )
                 }
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastSavedAt > 5000L) {
@@ -1686,7 +1538,6 @@ class PlaybackController(
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
         private const val KEY_PRESERVE_PITCH = "playback_preserve_pitch"
         private const val KEY_FADE_ON_PLAY_PAUSE = "fade_on_play_pause"
-        private const val KEY_RESUME_ON_BT_RECONNECT = "resume_on_bt_reconnect"
 
         val retryableErrors = setOf(
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,

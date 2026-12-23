@@ -120,15 +120,6 @@ data class TrackPlayStats(
 )
 
 /**
- * Co-listening pair between two distinct tracks played consecutively within a session window.
- */
-data class CoPlayPair(
-    val firstKey: String,
-    val secondKey: String,
-    val count: Int,
-)
-
-/**
  * T02: Listening stats home overview summary.
  */
 data class ListeningOverview(
@@ -654,38 +645,6 @@ class ListeningLedgerStore(
                     firstPlayedAtMs = if (firstPlayed == Long.MAX_VALUE) 0L else firstPlayed,
                 )
             }
-        }
-
-        /**
-         * Builds co-play pairs between consecutive effective plays within [maxGapMs] (default 30 min).
-         */
-        fun buildCoPlayPairs(
-            events: List<ListeningEvent>,
-            maxGapMs: Long = 30L * 60_000L,
-        ): List<CoPlayPair> {
-            val effective = events
-                .filter { it.isEffectivePlay() }
-                .sortedBy { it.startedAtMs }
-            if (effective.size < 2) return emptyList()
-
-            val counts = HashMap<Pair<String, String>, Int>()
-            for (i in 0 until effective.lastIndex) {
-                val prev = effective[i]
-                val next = effective[i + 1]
-                if (prev.identityKey == next.identityKey) continue
-                val gap = next.startedAtMs - prev.startedAtMs
-                if (gap in 0L..maxGapMs) {
-                    val pair = if (prev.identityKey < next.identityKey) {
-                        prev.identityKey to next.identityKey
-                    } else {
-                        next.identityKey to prev.identityKey
-                    }
-                    counts[pair] = (counts[pair] ?: 0) + 1
-                }
-            }
-            return counts.entries
-                .map { (pair, count) -> CoPlayPair(pair.first, pair.second, count) }
-                .sortedWith(compareByDescending<CoPlayPair> { it.count }.thenBy { it.firstKey }.thenBy { it.secondKey })
         }
 
         /**

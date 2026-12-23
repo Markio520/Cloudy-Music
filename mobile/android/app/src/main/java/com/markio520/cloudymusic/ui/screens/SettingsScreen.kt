@@ -3,7 +3,6 @@ package com.markio520.cloudymusic.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -46,16 +44,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.data.download.formatByteSize
 import com.markio520.cloudymusic.model.AccentPreset
 import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
-import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.ui.MainUiState
-import com.markio520.cloudymusic.ui.components.CloudyBrandIcon
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
 import com.markio520.cloudymusic.ui.components.CloudyIcons
@@ -73,8 +68,8 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /**
  * 设置 (mock 25/26): large title under a plain back chevron, search field, then grouped cards
- * 账号 / 外观 / 播放 / 存储 as drawn. Rows not in the mock were removed (their entries live in 我的 / 22 / 23 / 08c);
- * the groups after 存储 hold capabilities that still await the owner's decision (extras-inventory.md category 2).
+ * 账号 / 外观 / 播放 / 存储 as drawn — nothing else. Former extra groups were moved to their design homes
+ * (悬浮歌词 → 08c 歌词, 同步范围 → 私人云, 推荐偏好 → 每日推荐 ⋯, 关于 → 我的 page footer) or deleted.
  */
 @Composable
 fun SettingsScreen(
@@ -87,15 +82,7 @@ fun SettingsScreen(
     onToggleSwipeToSkip: (Boolean) -> Unit,
     onSetTapSongInserts: (Boolean) -> Unit,
     onOpenPrivateCloud: () -> Unit,
-    resumeOnBluetoothReconnect: Boolean = false,
-    onToggleResumeOnBluetoothReconnect: (Boolean) -> Unit = {},
-    onScanBrokenAndDuplicates: () -> Unit = {},
     onOpenProAudio: () -> Unit = {},
-    floatingLyricsConfig: FloatingLyricsConfig = FloatingLyricsConfig(),
-    hasOverlayPermission: Boolean = false,
-    onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
-    onRequestOverlayPermission: () -> Unit = {},
-    onOpenRecommendPrefs: () -> Unit = {},
     cacheBytes: Long? = null,
     onClearCache: () -> Unit = {},
 ) {
@@ -119,15 +106,8 @@ fun SettingsScreen(
         "播放", "单击歌曲", "插播", "替换列表", "舞台", "滑动切歌", "音效", "高级音频", "ReplayGain", "交叉渐变", "无缝", "均衡器",
     )
     val showStorage = matches("存储", "缓存", "清除")
-    val showLyrics = matches("歌词", "桌面悬浮歌词", "悬浮窗", "翻译", "双行", "字号", "透明度", "锁定")
-    val showLocal = matches("本地音乐", "失效", "重复", "体检", "曲库")
-    val showCloudSync = matches("私人云与同步", "同步", "策略")
-    val showRecommend = matches("推荐与听歌记录", "推荐偏好", "不喜欢")
-    val showSystem = matches("系统", "蓝牙", "重连", "续播")
-    val showAbout = matches("隐私、安全与关于", "隐私", "安全", "离线", "关于", "版本", "AGPL", "Cloudy")
 
-    val anyMatched = showAccount || showAppearance || showPlayback || showStorage ||
-        showLyrics || showLocal || showCloudSync || showRecommend || showSystem || showAbout
+    val anyMatched = showAccount || showAppearance || showPlayback || showStorage
 
     Box(
         modifier = Modifier
@@ -284,164 +264,6 @@ fun SettingsScreen(
                             chevron = false,
                             onClick = { confirmClearCache = true },
                         )
-                    }
-                }
-            }
-
-            // 歌词
-            if (showLyrics) {
-                item(key = "lyrics") {
-                    GroupHeader("歌词")
-                    GroupCard {
-                        SwitchRow(
-                            title = "桌面悬浮歌词",
-                            subtitle = if (hasOverlayPermission) "在其他应用上方显示实时歌词" else "开启时才会申请悬浮窗权限",
-                            checked = floatingLyricsConfig.enabled,
-                            first = true,
-                            onCheckedChange = { wantEnable ->
-                                if (wantEnable && !hasOverlayPermission) {
-                                    onRequestOverlayPermission()
-                                } else {
-                                    onUpdateFloatingLyrics(floatingLyricsConfig.copy(enabled = wantEnable))
-                                }
-                            },
-                        )
-                        if (floatingLyricsConfig.enabled || hasOverlayPermission) {
-                            SwitchRow("双行歌词", "同时显示当前句与下一句或翻译", floatingLyricsConfig.twoLines) {
-                                onUpdateFloatingLyrics(floatingLyricsConfig.copy(twoLines = it))
-                            }
-                            SwitchRow("优先显示翻译", null, floatingLyricsConfig.showTranslation) {
-                                onUpdateFloatingLyrics(floatingLyricsConfig.copy(showTranslation = it))
-                            }
-                            SwitchRow("暂停时自动隐藏", null, floatingLyricsConfig.hideWhenPaused) {
-                                onUpdateFloatingLyrics(floatingLyricsConfig.copy(hideWhenPaused = it))
-                            }
-                            SwitchRow("锁定位置（防误触）", null, floatingLyricsConfig.locked) {
-                                onUpdateFloatingLyrics(floatingLyricsConfig.copy(locked = it))
-                            }
-                            GroupRow(
-                                title = "字号",
-                                divider = true,
-                                trailing = {
-                                    val sizes = listOf(14f to "小", 16f to "标准", 19f to "大", 22f to "特大")
-                                    val current = sizes.minBy { kotlin.math.abs(it.first - floatingLyricsConfig.fontSizeSp) }.first
-                                    DesktopSegmentedControl(
-                                        items = sizes.map { it.first to it.second },
-                                        selected = current,
-                                        onSelect = { onUpdateFloatingLyrics(floatingLyricsConfig.copy(fontSizeSp = it)) },
-                                    )
-                                },
-                            )
-                            GroupRow(
-                                title = "不透明度",
-                                divider = true,
-                                trailing = {
-                                    val alphas = listOf(0.55f to "55%", 0.75f to "75%", 0.88f to "88%", 1.0f to "100%")
-                                    val current = alphas.minBy { kotlin.math.abs(it.first - floatingLyricsConfig.alpha) }.first
-                                    DesktopSegmentedControl(
-                                        items = alphas,
-                                        selected = current,
-                                        onSelect = { onUpdateFloatingLyrics(floatingLyricsConfig.copy(alpha = it)) },
-                                    )
-                                },
-                            )
-                            GroupRow(
-                                title = "颜色",
-                                divider = true,
-                                trailing = {
-                                    val colors = listOf("#FFFFFF" to "白色", "#89EBCB" to "薄荷", "#FFDB88" to "暖黄", "#FFABCC" to "粉色")
-                                    val current = colors.firstOrNull { it.first == floatingLyricsConfig.textColorHex }?.first ?: ""
-                                    Box(Modifier.horizontalScroll(rememberScrollState())) {
-                                        DesktopSegmentedControl(
-                                            items = colors,
-                                            selected = current,
-                                            onSelect = { onUpdateFloatingLyrics(floatingLyricsConfig.copy(textColorHex = it)) },
-                                        )
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 本地音乐
-            if (showLocal) {
-                item(key = "local") {
-                    GroupHeader("本地音乐")
-                    GroupCard {
-                        GroupRow(title = "失效与重复歌曲体检", value = "检查", onClick = onScanBrokenAndDuplicates)
-                    }
-                }
-            }
-
-            // 私人云与同步
-            if (showCloudSync) {
-                item(key = "cloud") {
-                    GroupHeader("私人云与同步")
-                    GroupCard {
-                        GroupRow(
-                            title = "同步范围与策略",
-                            value = if (cloudConnected) null else "需先连接",
-                            onClick = onOpenPrivateCloud,
-                        )
-                    }
-                }
-            }
-
-            // 推荐与听歌记录
-            if (showRecommend) {
-                item(key = "recommend") {
-                    GroupHeader("推荐与听歌记录")
-                    GroupCard {
-                        GroupRow(title = "推荐偏好", onClick = onOpenRecommendPrefs)
-                    }
-                }
-            }
-
-            // 系统与快捷操作
-            if (showSystem) {
-                item(key = "system") {
-                    GroupHeader("系统")
-                    GroupCard {
-                        SwitchRow(
-                            title = "蓝牙重连后自动续播",
-                            subtitle = null,
-                            checked = resumeOnBluetoothReconnect,
-                            first = true,
-                            onCheckedChange = onToggleResumeOnBluetoothReconnect,
-                        )
-                    }
-                }
-            }
-
-            // 隐私、安全与关于
-            if (showAbout) {
-                item(key = "about") {
-                    GroupHeader("关于")
-                    GroupCard {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CloudyBrandIcon(size = 42.dp, cornerRadius = 12.dp)
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text("Cloudy", fontSize = CloudyType.Body, fontWeight = FontWeight.Bold, color = c.inkPrimary)
-                                    Text("v1.0.0 · Android · GNU AGPL v3", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "听歌记录、推荐与本地曲库完全在本机离线运行；私人云凭据加密保存在本机，备份与同步不上传凭据或本地路径。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "保留原作 Cloudy / Cloudy Independent 与各贡献者署名。完全离线独立可用，私人云始终可选。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkMuted,
-                            )
-                        }
                     }
                 }
             }

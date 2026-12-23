@@ -264,15 +264,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
     var pendingCoverPlaylistId by remember { mutableStateOf<String?>(null) }
     var pendingLyricsTrack by remember { mutableStateOf<TrackItem?>(null) }
-    var relocateKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val relocatePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val key = relocateKey
-        relocateKey = null
-        if (uri != null && key != null) viewModel.relocateTrackFile(key, uri)
-    }
-    var showMaintenanceDialog by remember { mutableStateOf(false) }
-    var deleteLocalFileTarget by remember { mutableStateOf<TrackItem?>(null) }
-    var pendingSystemDeleteTrack by remember { mutableStateOf<TrackItem?>(null) }
     val scope = rememberCoroutineScope()
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     val currentTrack = playback.currentTrack
@@ -453,22 +444,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             scope.launch {
                 val res = com.markio520.cloudymusic.data.PlaylistExporter.writeExportToUri(context, uri, content)
                 viewModel.showMessage(if (res.isSuccess) "歌单文件已导出保存" else "导出失败：${res.exceptionOrNull()?.message ?: "无法写入"}")
-            }
-        }
-    }
-
-    val mediaStoreDeleteLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult(),
-    ) { res ->
-        val deleted = pendingSystemDeleteTrack
-        pendingSystemDeleteTrack = null
-        if (res.resultCode == android.app.Activity.RESULT_OK) {
-            if (deleted != null) {
-                viewModel.removeTracksFromLibrary(listOf(deleted.identityKey))
-                viewModel.showMessage("已删除本地文件「${deleted.title}」")
-            } else {
-                viewModel.refreshLibrary()
-                viewModel.showMessage("已删除本地文件")
             }
         }
     }
@@ -714,9 +689,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onOpenTrackActions = { actionSheetTrack = it },
                             onAddMusic = { showAddMusic = true },
                             onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                            remoteContinuation = cloud.continuation,
-                            onContinueRemotePlayback = cloud::resume,
-                            onRematchRemotePlayback = cloud::rematch,
                             onOpenScenePicker = viewModel::openScenePicker,
                         )
                     }
@@ -794,7 +766,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
                             onOpenListeningStats = { viewModel.openOverlay(AppOverlay.STATS) },
                             onOpenCloudBackup = cloud::openBackup,
-                            onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
                             activeDownloadCount = downloadTasks.count { it.isActive },
                             onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
                             downloadedCount = downloadTasks.count { it.status == DownloadStatus.COMPLETED },
@@ -899,17 +870,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             }
                         },
                         onOpenProAudio = { audioPanel = true },
-                        onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
-                        floatingLyricsConfig = lyrics,
-                        hasOverlayPermission = canOverlay,
-                        onRequestOverlayPermission = {
-                            runCatching { overlayLauncher.launch(FloatingLyricsPermission.buildPermissionIntent(context).setFlags(0)) }
-                                .onFailure { viewModel.showMessage("请在系统设置中允许显示在其他应用上层") }
-                        },
-                        onUpdateFloatingLyrics = { config ->
-                            lyrics = config
-                            viewModel.saveFloatingLyrics(config)
-                        },
                         ui = ui,
                         onBack = viewModel::closeOverlay,
                         onSelectTheme = viewModel::setThemePreference,
@@ -919,12 +879,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onToggleSwipeToSkip = viewModel::setSwipeToSkip,
                         onSetTapSongInserts = viewModel::setTapSongInserts,
                         onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                        resumeOnBluetoothReconnect = playback.resumeOnBluetoothReconnect,
-                        onToggleResumeOnBluetoothReconnect = viewModel.playback::setResumeOnBluetoothReconnect,
-                        onScanBrokenAndDuplicates = {
-                            viewModel.scanBrokenAndDuplicateTracks()
-                            showMaintenanceDialog = true
-                        },
                     )
                 }
 
@@ -1108,8 +1062,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 // Sub-pages that show the mini player in the design (11, 14–16, 20, 21) plus list pages like them.
                 AppOverlay.SEARCH, AppOverlay.PLAYLIST_DETAIL, AppOverlay.STATS, AppOverlay.DAILY,
                 AppOverlay.DOWNLOADS, AppOverlay.RECENT_PLAYS, AppOverlay.PLAYLIST_IMPORT_MANAGE,
-                AppOverlay.LIBRARY_FOLDERS, AppOverlay.LIBRARY_SOURCES -> true
-                AppOverlay.MUSIC_DETAIL -> ui.musicPages.lastOrNull() !is MusicPage.Tags
+                AppOverlay.LIBRARY_FOLDERS, AppOverlay.LIBRARY_SOURCES, AppOverlay.MUSIC_DETAIL -> true
                 else -> false
             },
                 enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it } + fadeIn(Motion.tween(Motion.MEDIUM)),
@@ -1222,7 +1175,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onToggleFavorite = viewModel::toggleFavorite,
                     onAddToPlaylist = { trackToAddToPlaylist = it },
                     lyricsPrefs = ui.lyricsPrefs,
-                    sleepTimerSummary = if (sleepTimer.active) sleepTimer.summaryText else "",
                     onOpenMore = { panel -> playerMorePanel = panel },
                     onRetryPlayback = viewModel.playback::retryCurrent,
                     sceneSource = sceneSource,
@@ -1285,6 +1237,16 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         if (!Sharing.shareTrackInfo(context, currentTrack)) viewModel.showMessage("无法打开分享面板")
                     },
                     onSetKaraokeStyle = viewModel::setKaraokeStyle,
+                    floatingLyrics = lyrics,
+                    hasOverlayPermission = canOverlay,
+                    onRequestOverlayPermission = {
+                        runCatching { overlayLauncher.launch(FloatingLyricsPermission.buildPermissionIntent(context).setFlags(0)) }
+                            .onFailure { viewModel.showMessage("请在系统设置中允许显示在其他应用上层") }
+                    },
+                    onUpdateFloatingLyrics = { config ->
+                        lyrics = config
+                        viewModel.saveFloatingLyrics(config)
+                    },
                 )
             }
 
@@ -1323,12 +1285,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onShowDetails = { detailSheetTrack = tr },
                     onOpenArtist = viewModel::openArtist,
                     onOpenAlbum = if (ui.localTracks.any { it.album == tr.album }) viewModel::openAlbum else null,
-                    onOpenSimilar = { viewModel.openMusicPage(MusicPage.Similar(it)) },
-                    onEditTags = if (tr.isLocal) ({ viewModel.openMusicPage(MusicPage.Tags(it)) }) else null,
                     onShareInfo = { if (!Sharing.shareTrackInfo(context, it)) viewModel.showMessage("无法打开分享面板") },
                     onRemoveFromPlaylist = if (activePl != null) { { viewModel.removeTrackFromPlaylist(activePl.id, tr) } } else null,
                     onRemoveFromLibrary = { viewModel.removeTracksFromLibrary(listOf(tr.identityKey)) },
-                    onDeleteLocalFile = { deleteLocalFileTarget = tr },
                 )
             }
 
@@ -1427,95 +1386,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                             )
-                        }
-                    }
-                }
-            }
-
-            // Delete Local File Confirmation (L05)
-            deleteLocalFileTarget?.let { target ->
-                CloudyDialog(
-                    title = "删除本地文件",
-                    onDismissRequest = { deleteLocalFileTarget = null },
-                    confirmLabel = "确认删除",
-                    isDanger = true,
-                    onConfirm = {
-                        deleteLocalFileTarget = null
-                        scope.launch {
-                            when (val res = com.markio520.cloudymusic.data.local.LibraryManager.deleteLocalTrackFile(context, target, userConfirmed = true)) {
-                                is com.markio520.cloudymusic.data.local.DeleteFileResult.Deleted -> {
-                                    viewModel.removeTracksFromLibrary(listOf(target.identityKey))
-                                    viewModel.showMessage("已删除本地文件「${target.title}」")
-                                }
-                                is com.markio520.cloudymusic.data.local.DeleteFileResult.RequiresSystemConfirmation -> {
-                                    pendingSystemDeleteTrack = target
-                                    mediaStoreDeleteLauncher.launch(
-                                        androidx.activity.result.IntentSenderRequest.Builder(res.intentSender).build(),
-                                    )
-                                }
-                                is com.markio520.cloudymusic.data.local.DeleteFileResult.Failed -> {
-                                    viewModel.showMessage("删除失败：${res.reason}")
-                                }
-                            }
-                        }
-                    },
-                ) {
-                    Text(
-                        text = "确定永久删除本地音频「${target.title}」吗？此操作无法撤销。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-                }
-            }
-
-            // Broken & Duplicate Tracks Maintenance Dialog (L05)
-            if (showMaintenanceDialog) {
-                CloudyDialog(
-                    title = "曲库维护体检",
-                    subtitle = "失效 ${ui.brokenTracks.size} 首 · 疑似重复 ${ui.duplicateGroups.size} 组",
-                    onDismissRequest = { showMaintenanceDialog = false },
-                    confirmLabel = "关闭",
-                    onConfirm = { showMaintenanceDialog = false },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (ui.brokenTracks.isNotEmpty()) {
-                            ui.brokenTracks.forEach { missing ->
-                                Text(
-                                    text = "重新定位 · " + missing.title,
-                                    color = c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        relocateKey = missing.identityKey
-                                        showMaintenanceDialog = false
-                                        relocatePicker.launch(arrayOf("audio/*"))
-                                    }.padding(vertical = 12.dp),
-                                )
-                            }
-                            Text("失效曲目（文件已移动或删除）：${ui.brokenTracks.size} 首", color = c.warn)
-                            Text(
-                                text = "从曲库清理全部失效条目（不删除磁盘文件）",
-                                color = c.accent,
-                                modifier = Modifier
-                                    .clickable {
-                                        viewModel.removeTracksFromLibrary(ui.brokenTracks.map { it.identityKey })
-                                        showMaintenanceDialog = false
-                                    }
-                                    .padding(vertical = 4.dp),
-                            )
-                        } else {
-                            Text("未发现失效本地音频", color = c.inkSecondary)
-                        }
-                        if (ui.duplicateGroups.isNotEmpty()) {
-                            Text("疑似重复分组（需人工确认，绝不自动删文件）：", color = c.inkPrimary)
-                            ui.duplicateGroups.take(4).forEach { grp ->
-                                Text(
-                                    "• ${grp.tracks.first().title} (${grp.tracks.size} 首 · ${grp.reason})",
-                                    color = c.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        } else {
-                            Text("未发现疑似重复曲目", color = c.inkSecondary)
                         }
                     }
                 }

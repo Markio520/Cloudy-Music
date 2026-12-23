@@ -41,8 +41,6 @@ fun MusicDetail(
     val album: (AlbumDetailModel) -> Unit = { vm.openAlbum(it.title, it.albumArtist) }
     key(page) {
         when (page) {
-            is MusicPage.Similar -> SimilarRoute(vm, page.seed, onMore, onAdd)
-            is MusicPage.Tags -> TrackTagEditor(page.track, vm::closeOverlay, vm::refreshLibrary)
             is MusicPage.Artist -> {
                 val data by produceState<ArtistDetailModel?>(null, context) {
                     value = withContext(Dispatchers.Default) { SmartDiscoveryEngine.buildArtistDetail(page.name, context) }

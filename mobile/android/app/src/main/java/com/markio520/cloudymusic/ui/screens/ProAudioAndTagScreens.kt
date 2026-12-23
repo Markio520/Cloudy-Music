@@ -1,8 +1,5 @@
 package com.markio520.cloudymusic.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,29 +27,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BluetoothAudio
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -74,19 +61,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.markio520.cloudymusic.data.audio.AbLoopState
 import com.markio520.cloudymusic.data.audio.AdvancedPlaybackConfig
 import com.markio520.cloudymusic.data.audio.AudioOutputDeviceType
 import com.markio520.cloudymusic.data.audio.DeviceAudioProfile
 import com.markio520.cloudymusic.data.audio.DuplicateCategory
-import com.markio520.cloudymusic.data.audio.PlaybackBookmark
 import com.markio520.cloudymusic.data.audio.RealAudioProbe
 import com.markio520.cloudymusic.data.audio.ReplayGainMode
 import com.markio520.cloudymusic.data.audio.SmartDuplicateAnalyzer
 import com.markio520.cloudymusic.data.audio.SmartDuplicateGroup
-import com.markio520.cloudymusic.data.audio.TagWriteResult
-import com.markio520.cloudymusic.data.audio.TagWriteStatus
-import com.markio520.cloudymusic.data.audio.TrackTagOverride
 import com.markio520.cloudymusic.data.audio.VerifiedAudioInfo
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CircularIconButton
@@ -116,10 +98,6 @@ fun ProAudioControlSheet(
     activeDeviceType: AudioOutputDeviceType,
     selectedDeviceProfile: DeviceAudioProfile,
     playbackConfig: AdvancedPlaybackConfig,
-    abLoopState: AbLoopState,
-    currentTrackKey: String,
-    currentPositionMs: Long,
-    bookmarks: List<PlaybackBookmark>,
     verifiedAudioInfo: VerifiedAudioInfo? = null,
     onDismiss: () -> Unit,
     onSelectDeviceProfile: (AudioOutputDeviceType) -> Unit,
@@ -127,15 +105,8 @@ fun ProAudioControlSheet(
     onDisableDeviceEffects: (AudioOutputDeviceType) -> Unit,
     onResetDeviceProfile: (AudioOutputDeviceType) -> Unit,
     onUpdatePlaybackConfig: (AdvancedPlaybackConfig) -> Unit,
-    onSetAbPointA: () -> Unit,
-    onSetAbPointB: () -> Unit,
-    onClearAbLoop: () -> Unit,
-    onAddBookmark: (note: String) -> Unit,
-    onSeekToBookmark: (PlaybackBookmark) -> Unit,
-    onDeleteBookmark: (PlaybackBookmark) -> Unit,
 ) {
     val c = CloudyTheme.colors
-    var bookmarkNote by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -408,507 +379,7 @@ fun ProAudioControlSheet(
                 )
             }
 
-            // H03: A-B Loop Control
-            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Repeat,
-                            contentDescription = null,
-                            tint = if (abLoopState.isActive) c.accent else c.inkSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "A-B 片段循环",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.inkPrimary,
-                        )
-                    }
-                    Text(
-                        text = when {
-                            abLoopState.isActive -> "${formatDuration(abLoopState.pointAMs ?: 0L)} → ${formatDuration(abLoopState.pointBMs ?: 0L)}"
-                            abLoopState.pointAMs != null && abLoopState.trackKey == currentTrackKey -> "A: ${formatDuration(abLoopState.pointAMs)} · 待设 B 点"
-                            else -> "当前 ${formatDuration(currentPositionMs)}"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (abLoopState.isActive) c.accent else c.inkSecondary,
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CloudySecondaryButton(
-                        label = "设为 A 点",
-                        onClick = onSetAbPointA,
-                        enabled = currentTrackKey.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    CloudyPrimaryButton(
-                        label = "设为 B 点",
-                        onClick = onSetAbPointB,
-                        enabled = currentTrackKey.isNotBlank() &&
-                            abLoopState.trackKey == currentTrackKey &&
-                            abLoopState.pointAMs != null &&
-                            AbLoopState.validatePoints(abLoopState.pointAMs, currentPositionMs),
-                        modifier = Modifier.weight(1f),
-                    )
-                    CloudySecondaryButton(
-                        label = "清除",
-                        onClick = onClearAbLoop,
-                        enabled = abLoopState.pointAMs != null || abLoopState.pointBMs != null,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "提示: B 点需晚于 A 点至少 1 秒以上",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.inkMuted,
-                )
-            }
-
-            // H03: Playback Bookmarks
-            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.BookmarkBorder,
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "播放书签 (${bookmarks.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.inkPrimary,
-                        )
-                    }
-                    Text(
-                        text = formatDuration(currentPositionMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary,
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CloudyTextField(
-                        value = bookmarkNote,
-                        onValueChange = { bookmarkNote = it },
-                        placeholder = "输入书签备注（如：副歌、吉他独奏）",
-                        modifier = Modifier.weight(1f),
-                    )
-                    CloudyPrimaryButton(
-                        label = "添加",
-                        icon = Icons.Rounded.BookmarkAdd,
-                        enabled = currentTrackKey.isNotBlank(),
-                        onClick = {
-                            onAddBookmark(bookmarkNote)
-                            bookmarkNote = ""
-                        },
-                    )
-                }
-
-                if (bookmarks.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        bookmarks.forEach { bm ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                                    .background(c.surfaceElevated)
-                                    .clickable { onSeekToBookmark(bm) }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = formatDuration(bm.positionMs),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = c.accent,
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = bm.note,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = { onDeleteBookmark(bm) },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "删除书签",
-                                        tint = c.inkMuted,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-// =============================================================================
-// H04: TrackTagEditorScreen
-// =============================================================================
-
-@Composable
-fun TrackTagEditorScreen(
-    track: TrackItem,
-    existingOverride: TrackTagOverride? = null,
-    hasBackupFile: Boolean = false,
-    lastWriteResult: TagWriteResult? = null,
-    onBack: () -> Unit,
-    onSave: (override: TrackTagOverride, writeBackToFile: Boolean) -> Unit,
-    onResetOverride: (() -> Unit)? = null,
-    onRestoreBackup: (() -> Unit)? = null,
-) {
-    val c = CloudyTheme.colors
-
-    var title by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.title?.ifBlank { track.title } ?: track.title)
-    }
-    var artist by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.artist?.ifBlank { track.artist } ?: track.artist)
-    }
-    var album by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.album?.ifBlank { track.album } ?: track.album)
-    }
-    var albumArtist by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.albumArtist.orEmpty())
-    }
-    var year by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.year.orEmpty())
-    }
-    var genre by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.genre.orEmpty())
-    }
-    var trackNumber by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.trackNumber.orEmpty())
-    }
-    var discNumber by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.discNumber.orEmpty())
-    }
-    var customCoverUri by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.customCoverUri?.ifBlank { track.coverUri } ?: track.coverUri)
-    }
-    var customLyricsPath by remember(track.identityKey, existingOverride) {
-        mutableStateOf(existingOverride?.customLyricsPath.orEmpty())
-    }
-    var authorizeWriteBack by remember(track.identityKey) { mutableStateOf(false) }
-    val context = LocalContext.current
-    fun keepAccess(uri: android.net.Uri, update: (String) -> Unit) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            update(uri.toString())
-        }.onFailure { android.widget.Toast.makeText(context, "无法保留文件访问权限", android.widget.Toast.LENGTH_SHORT).show() }
-    }
-    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) keepAccess(uri) { customCoverUri = it }
-    }
-    val lyricsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) keepAccess(uri) { customLyricsPath = it }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.background),
-    ) {
-        TopMistWash()
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "编辑歌曲标签",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = "默认保存为 Cloudy 内部标签，不改动原音频文件",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (onResetOverride != null && existingOverride != null) {
-                    CloudySecondaryButton(
-                        label = "还原",
-                        onClick = onResetOverride,
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                // Preview header card
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CoverArt(
-                            coverUri = customCoverUri,
-                            size = 56.dp,
-                            cornerRadius = 14.dp,
-                            seed = title + artist,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = title.ifBlank { track.title },
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = c.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                QualityBadge(label = track.qualityBadge)
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "${artist.ifBlank { track.artist }} · ${album.ifBlank { "未知专辑" }}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Result banner if any
-                if (lastWriteResult != null) {
-                    val isOk = lastWriteResult.status == TagWriteStatus.SAVED_INTERNAL_ONLY ||
-                        lastWriteResult.status == TagWriteStatus.WRITTEN_WITH_BACKUP
-                    val bannerTint = if (isOk) c.emerald else c.warn
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(CloudyCorners.Card))
-                            .background(bannerTint.copy(alpha = 0.12f))
-                            .border(1.dp, bannerTint.copy(alpha = 0.30f), RoundedCornerShape(CloudyCorners.Card))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (isOk) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = bannerTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = lastWriteResult.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkPrimary,
-                        )
-                    }
-                }
-
-                // Core metadata fields
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                    Text(
-                        text = "基础曲目信息",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = c.inkPrimary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    LabeledField("歌名", title, { title = it }, "输入歌曲名称")
-                    Spacer(Modifier.height(10.dp))
-                    LabeledField("歌手", artist, { artist = it }, "输入演唱者")
-                    Spacer(Modifier.height(10.dp))
-                    LabeledField("专辑", album, { album = it }, "输入专辑名称")
-                    Spacer(Modifier.height(10.dp))
-                    LabeledField("专辑艺术家", albumArtist, { albumArtist = it }, "可选，如群星/原声带")
-                    Spacer(Modifier.height(10.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            LabeledField("年份", year, { year = it }, "如 2024")
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            LabeledField("流派", genre, { genre = it }, "如 流行 / 爵士")
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            LabeledField("曲目号", trackNumber, { trackNumber = it }, "如 1/12")
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            LabeledField("碟号", discNumber, { discNumber = it }, "如 1/1")
-                        }
-                    }
-                }
-
-                // Custom cover & local lyrics binding
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                    Text(
-                        text = "封面与本地歌词绑定",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = c.inkPrimary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(if (customCoverUri.isBlank()) "未设置封面" else "更换封面", color = c.inkPrimary, modifier = Modifier.weight(1f))
-                        CircularIconButton(
-                            icon = Icons.Rounded.Image, contentDescription = "选择封面",
-                            onClick = { coverPicker.launch(arrayOf("image/*")) },
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(if (customLyricsPath.isBlank()) "绑定本地歌词" else "重新选择歌词", color = c.inkPrimary, modifier = Modifier.weight(1f))
-                        CircularIconButton(
-                            icon = Icons.Rounded.Lyrics, contentDescription = "选择歌词文件",
-                            onClick = { lyricsPicker.launch(arrayOf("text/*", "application/octet-stream", "application/x-lrc")) },
-                        )
-                    }
-                }
-
-                // Safe file write-back consent card
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "写入策略与原文件保护",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.inkPrimary,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "默认仅保存至 Cloudy 内部自定义标签库，安全无损。仅在你明确开启下方开关时，才会在支持格式下尝试写回原文件。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    SettingToggleRow(
-                        title = "授权同时写回原音频文件",
-                        subtitle = "写入前自动创建 .cloudy.bak 备份；只读或不支持格式将自动仅存内部标签",
-                        checked = authorizeWriteBack,
-                        onCheckedChange = { authorizeWriteBack = it },
-                    )
-
-                    if (hasBackupFile && onRestoreBackup != null) {
-                        Spacer(Modifier.height(10.dp))
-                        CloudySecondaryButton(
-                            label = "从 .cloudy.bak 一键恢复原文件",
-                            icon = Icons.Rounded.Restore,
-                            onClick = onRestoreBackup,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-            }
-
-            // Footer save button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.navBarSurface)
-                    .border(0.75.dp, c.hairline)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CloudySecondaryButton(
-                    label = "取消",
-                    onClick = onBack,
-                    modifier = Modifier.weight(0.38f),
-                )
-                CloudyPrimaryButton(
-                    label = if (authorizeWriteBack) "保存并安全写回" else "保存内部标签",
-                    icon = Icons.Rounded.Save,
-                    onClick = {
-                        val override = TrackTagOverride(
-                            identityKey = track.identityKey,
-                            title = title.trim(),
-                            artist = artist.trim(),
-                            album = album.trim(),
-                            albumArtist = albumArtist.trim(),
-                            year = year.trim(),
-                            genre = genre.trim(),
-                            trackNumber = trackNumber.trim(),
-                            discNumber = discNumber.trim(),
-                            customCoverUri = customCoverUri.trim(),
-                            customLyricsPath = customLyricsPath.trim(),
-                            updatedAtMs = System.currentTimeMillis(),
-                        )
-                        onSave(override, authorizeWriteBack)
-                        authorizeWriteBack = false
-                    },
-                    modifier = Modifier.weight(0.62f),
-                )
-            }
         }
     }
 }

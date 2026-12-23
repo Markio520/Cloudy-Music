@@ -102,23 +102,6 @@ class RecommendationEngineTest {
     }
 
     @Test
-    fun similarRequiresReliableCreditsAndSupportsEditedLocalGenres() {
-        val seed = track("a", album = "同名专辑")
-        val b = track("b", album = "同名专辑")
-        val c = track("c")
-        val d = track("d")
-        val results = RecommendationEngine.findSimilarTracks(
-            seed, listOf(seed, b, c, d), emptySet(), coPlayPairs = mapOf("a" to mapOf("c" to 1)),
-            genres = mapOf("a" to "Jazz", "d" to "jazz"),
-        )
-        assertEquals(listOf("d"), results.map { it.track.identityKey })
-        val compilation = RecommendationEngine.findSimilarTracks(
-            seed, listOf(b), emptySet(), albumArtists = mapOf("a" to "乐团", "b" to "乐团"),
-        )
-        assertEquals("b", compilation.single().track.identityKey)
-    }
-
-    @Test
     fun dailyRestoresSavedOrderAndSkipsHiddenOrMissingItems() {
         val date = "2026-12-23"
         val pool = (1..45).map { track("t$it") }
@@ -458,72 +441,6 @@ class RecommendationEngineTest {
         val library = listOf(track("only1"))
         assertTrue(engine.ensureQueue(library, emptySet(), emptyMap(), nowMs = baseNowMs).isEmpty())
         assertNull(engine.nextTrack(library, emptySet(), emptyMap(), nowMs = baseNowMs))
-    }
-
-    // -------------------------------------------------------------------------
-    // R04: Similar Tracks Recommendation
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun findSimilarTracks_matchesReliableMetadataAndCoPlayWithoutFabrication() {
-        val seed = track(
-            id = "seed",
-            title = "晴天",
-            artist = "周杰伦",
-            album = "叶惠美",
-            rawSourceJson = """{"genre":"华语流行/摇滚"}""",
-        )
-        val sameArtist = track("s1", title = "稻香", artist = "周杰伦", album = "魔杰座")
-        val sameAlbum = track("s2", title = "以父之名", artist = "周杰伦", album = "叶惠美")
-        val sameGenre = track("s3", title = "夜空中最亮的星", artist = "逃跑计划", album = "世界", rawSourceJson = """{"genre":"摇滚"}""")
-        val coPlayed = track("s4", title = "安静", artist = "其他歌手", album = "其他专辑")
-        val unrelated = track("s5", title = "完全无关曲目", artist = "路人甲", album = "路人专辑")
-
-        val coPlays = mapOf("seed" to mapOf("s4" to 3))
-        val results = RecommendationEngine.findSimilarTracks(
-            seedTrack = seed,
-            allTracks = listOf(seed, sameArtist, sameAlbum, sameGenre, coPlayed, unrelated),
-            favoriteKeys = emptySet(),
-            coPlayPairs = coPlays,
-        )
-
-        val byKey = results.associateBy { it.track.identityKey }
-        assertFalse("Seed track itself must be excluded", "seed" in byKey)
-        assertFalse("Unrelated track must NOT be fabricated into similar list", "s5" in byKey)
-        assertEquals(setOf("s1", "s2", "s3", "s4"), byKey.keys)
-        assertEquals("s2", results.first().track.identityKey) // same artist + same album ranks highest
-        assertTrue(byKey["s1"]!!.reason.contains("同一歌手"))
-        assertTrue(byKey["s3"]!!.reason.contains("相似风格"))
-        assertTrue(byKey["s4"]!!.reason.contains("连续收听"))
-    }
-
-    @Test
-    fun findSimilarTracks_returnsEmptyWhenNoReliableAssociationExists() {
-        val seed = track("seed", artist = "独立歌手A", album = "专辑A")
-        val unrelated1 = track("u1", artist = "独立歌手B", album = "专辑B")
-        val unrelated2 = track("u2", artist = "独立歌手C", album = "专辑C")
-
-        val results = RecommendationEngine.findSimilarTracks(
-            seedTrack = seed,
-            allTracks = listOf(seed, unrelated1, unrelated2),
-            favoriteKeys = setOf("u1"), // seed itself is not favorited, so u1 has no reliable link to seed
-        )
-
-        assertTrue("Should return empty instead of fabricating reasons", results.isEmpty())
-    }
-
-    @Test
-    fun buildRoamQueueFromSeed_startsWithSeedFollowedBySimilar() {
-        val seed = track("seed", artist = "周杰伦", album = "范特西")
-        val sim1 = track("s1", artist = "周杰伦", album = "范特西")
-        val unrelated = track("u1", artist = "无关歌手", album = "无关专辑")
-
-        val roam = RecommendationEngine.buildRoamQueueFromSeed(
-            seedTrack = seed,
-            allTracks = listOf(seed, sim1, unrelated),
-            favoriteKeys = emptySet(),
-        )
-        assertEquals(listOf("seed", "s1"), roam.map { it.identityKey })
     }
 
     // -------------------------------------------------------------------------

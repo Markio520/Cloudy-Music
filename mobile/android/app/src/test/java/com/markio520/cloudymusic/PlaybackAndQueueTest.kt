@@ -351,11 +351,9 @@ class PlaybackAndQueueTest {
     // --- S04: Bluetooth & Headset Policy ---
 
     @Test
-    fun bluetoothHeadsetDisconnectPausesAndRespectsReconnectPreference() {
+    fun bluetoothHeadsetDisconnectPausesAndNeverAutoResumes() {
         var playing = true
         var pauseCalls = 0
-        var resumeCalls = 0
-        var allowAutoResume = false
 
         val monitor = HeadsetDisconnectPolicy(
             isPlaying = { playing },
@@ -363,36 +361,23 @@ class PlaybackAndQueueTest {
                 playing = false
                 pauseCalls++
             },
-            onResumeAfterReconnect = {
-                playing = true
-                resumeCalls++
-            },
-            isResumeOnBluetoothReconnect = { allowAutoResume },
         )
 
-        // Unplug while playing -> pauses; reconnect while preference is false -> never auto-resumes.
+        // Disconnect while playing -> pauses.
         monitor.handleAudioRouteEvent(AudioRouteEvent.BLUETOOTH_A2DP_DISCONNECTED)
         assertEquals(1, pauseCalls)
         assertFalse(playing)
 
-        monitor.handleAudioRouteEvent(AudioRouteEvent.BLUETOOTH_A2DP_CONNECTED)
-        assertEquals(0, resumeCalls)
-        assertFalse(playing)
+        // Already paused -> nothing to do.
+        monitor.handleAudioRouteEvent(AudioRouteEvent.WIRED_HEADSET_UNPLUGGED)
+        assertEquals(1, pauseCalls)
 
-        // Enable preference -> reconnect resumes after disconnect pause.
         playing = true
-        allowAutoResume = true
         monitor.handleAudioRouteEvent(AudioRouteEvent.BECOMING_NOISY)
         assertEquals(2, pauseCalls)
-        monitor.handleAudioRouteEvent(AudioRouteEvent.BLUETOOTH_A2DP_CONNECTED)
-        assertEquals(1, resumeCalls)
-        assertTrue(playing)
-
-        // Manual playback change clears disconnect memory so reconnect does not resume unexpectedly.
+        playing = true
         monitor.handleAudioRouteEvent(AudioRouteEvent.WIRED_HEADSET_UNPLUGGED)
         assertEquals(3, pauseCalls)
-        monitor.onManualPlaybackChange()
-        monitor.handleAudioRouteEvent(AudioRouteEvent.WIRED_HEADSET_PLUGGED)
-        assertEquals(1, resumeCalls)
+        assertFalse(playing)
     }
 }

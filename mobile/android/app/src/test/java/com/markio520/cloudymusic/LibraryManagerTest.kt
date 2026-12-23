@@ -397,40 +397,4 @@ class LibraryManagerTest {
         assertEquals(foldersPrefs, LibraryManager.loadCategorySortFilter(store, "folders"))
         assertEquals(CategorySortFilterPrefs(), LibraryManager.loadCategorySortFilter(store, "albums"))
     }
-
-    // =========================================================================
-    // L05: Duplicate Detection Tests
-    // =========================================================================
-
-    @Test
-    fun findDuplicateGroups_doesNotFlagSameTitleDifferentArtist() {
-        val tracks = listOf(
-            track("1", "红豆", artist = "王菲", durationMs = 255_000L),
-            track("2", "红豆", artist = "方大同", durationMs = 256_000L),
-            track("3", "红豆", artist = "王菲", durationMs = 257_000L), // same title+artist, diff 2s -> duplicate
-            track("4", "红豆", artist = "王菲", durationMs = 310_000L), // Live version, diff > 3s -> NOT duplicate
-        )
-
-        val groups = LibraryManager.findDuplicateGroups(tracks)
-        assertEquals(1, groups.size)
-        assertEquals(setOf("1", "3"), groups.first().tracks.map { it.identityKey }.toSet())
-    }
-
-    @Test
-    fun findDuplicateGroups_groupsIdenticalFileSizeAndSimilarDuration() {
-        val tracks = listOf(
-            track("1", "Track One", artist = "Artist A", durationMs = 210_000L),
-            track("2", "Renamed Copy", artist = "Unknown", durationMs = 211_500L),
-            track("3", "Different Song", artist = "Artist B", durationMs = 180_000L),
-        )
-        val sizes = mapOf(
-            "1" to 42_123_456L,
-            "2" to 42_123_456L,
-            "3" to 12_000_000L,
-        )
-
-        val groups = LibraryManager.findDuplicateGroups(tracks, sizes)
-        assertEquals(1, groups.size)
-        assertEquals(setOf("1", "2"), groups.first().tracks.map { it.identityKey }.toSet())
-    }
 }

@@ -159,8 +159,6 @@ data class MainUiState(
     val scanConfig: com.markio520.cloudymusic.data.local.ScanConfig = com.markio520.cloudymusic.data.local.ScanConfig(),
     val mediaStoreExtra: com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata = com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap()),
     val categorySortFilter: Map<String, com.markio520.cloudymusic.data.local.CategorySortFilterPrefs> = emptyMap(),
-    val brokenTracks: List<TrackItem> = emptyList(),
-    val duplicateGroups: List<com.markio520.cloudymusic.data.local.DuplicateGroup> = emptyList(),
     // Scene (首页 + 沉浸场景 player, design 08d) and avatar, persisted in kv_state / filesDir
     val scene: com.markio520.cloudymusic.data.scene.SceneSelection = com.markio520.cloudymusic.data.scene.SceneSelection.DEFAULT,
     val sceneUserImages: List<String> = emptyList(),
@@ -1619,39 +1617,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun scanBrokenAndDuplicateTracks() {
-        viewModelScope.launch {
-            val local = repo.getLocalTracks()
-            val broken = com.markio520.cloudymusic.data.local.LibraryManager.findBrokenTracks(app, local)
-            val dups = com.markio520.cloudymusic.data.local.LibraryManager.findDuplicateGroups(
-                local, _ui.value.mediaStoreExtra.fileSizes,
-            )
-            _ui.update { it.copy(brokenTracks = broken, duplicateGroups = dups) }
-            showMessage("检测完成：失效 ${broken.size} 首，疑似重复 ${dups.size} 组")
-        }
-    }
-
     fun removeTracksFromLibrary(keys: Collection<String>) {
         if (keys.isEmpty()) return
         viewModelScope.launch {
             val count = repo.removeTracksFromLibrary(keys)
             refreshLibrary()
             showMessage("已从音乐库移除 $count 首（未删除磁盘文件）")
-        }
-    }
-
-    fun relocateTrackFile(identityKey: String, newUri: Uri) {
-        viewModelScope.launch {
-            val accessible = withContext(Dispatchers.IO) {
-                runCatching {
-                    app.contentResolver.takePersistableUriPermission(newUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    app.contentResolver.openFileDescriptor(newUri, "r")?.use { true } == true
-                }.getOrDefault(false)
-            }
-            if (!accessible) return@launch showMessage("无法持续访问该文件，请重新授权")
-            repo.updateTrackUri(identityKey, newUri.toString())
-            refreshLibrary()
-            showMessage("已重新定位文件")
         }
     }
 

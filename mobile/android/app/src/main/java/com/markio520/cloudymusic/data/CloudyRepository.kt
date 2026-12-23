@@ -299,7 +299,6 @@ class CloudyRepository(private val context: Context) {
     suspend fun clearRecentPlays() = withContext(Dispatchers.IO) { db.clearRecentPlays() }
     suspend fun restoreRecentPlays(items: List<Pair<TrackItem, Long>>) = withContext(Dispatchers.IO) { db.restoreRecentPlays(items) }
     suspend fun removeTracksFromLibrary(identityKeys: Collection<String>): Int = withContext(Dispatchers.IO) { db.removeTracks(identityKeys) }
-    suspend fun updateTrackUri(identityKey: String, newUri: String) = withContext(Dispatchers.IO) { db.updateTrackUri(identityKey, newUri) }
     suspend fun updateTrackLyrics(identityKey: String, lyricsText: String) = withContext(Dispatchers.IO) { db.updateTrackLyrics(identityKey, lyricsText) }
 
     fun loadPlaylistExtraMeta(): Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> =
