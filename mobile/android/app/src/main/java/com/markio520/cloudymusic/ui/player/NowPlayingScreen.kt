@@ -166,6 +166,8 @@ fun NowPlayingScreen(
     isDownloaded: Boolean = false,
     onDownload: (TrackItem) -> Unit = {},
     onFmDislike: (TrackItem) -> Unit = {},
+    /** FM: long-press 不喜欢 → 少推这位歌手 (moved here from the old home FM capsule). */
+    onFmReduceArtist: (TrackItem) -> Unit = {},
 ) {
     val track = playback.currentTrack ?: return
     // Lyrics open: 沉浸场景 shows the full list over the scene (09); 黑胶 temporarily switches to 流光.
@@ -452,6 +454,7 @@ fun NowPlayingScreen(
                 onToggleFavorite = { onToggleFavorite(track) },
                 onOpenQueue = { onQueueChange(true) },
                 onDislike = { onFmDislike(track) },
+                onReduceArtist = { onFmReduceArtist(track) },
                 onDownload = { onDownload(track) },
                 onTogglePlay = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -598,6 +601,7 @@ private fun PlayerBottomControls(
     onToggleFavorite: () -> Unit,
     onOpenQueue: () -> Unit,
     onDislike: () -> Unit,
+    onReduceArtist: () -> Unit,
     onDownload: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -606,7 +610,21 @@ private fun PlayerBottomControls(
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (isPrivateFm) {
-                BarIcon(Icons.Rounded.ThumbDownOffAlt, "不喜欢", soft, enabled, onDislike)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            enabled = enabled,
+                            onClickLabel = "不喜欢",
+                            onLongClickLabel = "少推这位歌手",
+                            onClick = onDislike,
+                            onLongClick = onReduceArtist,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ThumbDownOffAlt, "不喜欢（长按少推这位歌手）", tint = soft, modifier = Modifier.size(20.dp))
+                }
             } else {
                 Box(
                     modifier = Modifier

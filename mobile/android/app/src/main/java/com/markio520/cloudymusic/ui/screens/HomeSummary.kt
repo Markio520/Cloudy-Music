@@ -1,0 +1,59 @@
+package com.markio520.cloudymusic.ui.screens
+
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
+import com.markio520.cloudymusic.model.TrackItem
+import java.time.LocalDate
+
+/** Pure text / count helpers behind the 首页 (01/02); kept free of Compose so they can be unit-tested. */
+
+/** 早上好 05–10 · 中午好 11–12 · 下午好 13–17 · 晚上好 18–04. */
+fun homeGreeting(hour: Int): String = when (hour) {
+    in 5..10 -> "早上好"
+    in 11..12 -> "中午好"
+    in 13..17 -> "下午好"
+    else -> "晚上好"
+}
+
+/** 「每日推荐 · 12月23日」 */
+fun dailyHeadline(date: LocalDate): String = "每日推荐 · ${date.monthValue}月${date.dayOfMonth}日"
+
+/** 「落日飞行 等 30 首」; a single track shows only its title. */
+fun dailyTitle(tracks: List<TrackItem>): String {
+    val first = tracks.firstOrNull()?.title?.ifBlank { "未知曲目" } ?: return ""
+    return if (tracks.size > 1) "$first 等 ${tracks.size} 首" else first
+}
+
+/** Distinct artists of the first tracks, e.g. 「北纬三十度 · 白鸟乐队 · 周南」. */
+fun dailyArtists(tracks: List<TrackItem>, max: Int = 3): String =
+    tracks.asSequence()
+        .flatMap { SmartDiscoveryEngine.splitArtists(it.artist).asSequence() }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "未知艺术家" && it != "未知歌手" }
+        .distinct()
+        .take(max)
+        .joinToString(" · ")
+
+/** Window for the 「最近添加」 tile. */
+const val RECENT_ADDED_WINDOW_DAYS = 30
+
+/** Library tracks added in the last [windowDays] days, newest first. */
+fun recentlyAddedTracks(library: List<TrackItem>, nowMs: Long, windowDays: Int = RECENT_ADDED_WINDOW_DAYS): List<TrackItem> {
+    val cutoff = nowMs - windowDays * 24L * 60 * 60 * 1000
+    return library.filter { it.addedAt in cutoff..nowMs }.sortedByDescending { it.addedAt }
+}
+
+data class HomeTileCounts(val favorites: Int, val recentAdded: Int, val lossless: Int)
+
+/** Counts on the 我喜欢 / 最近添加 / 无损音乐 tiles (lossless matches the 无损音乐 smart playlist). */
+fun homeTileCounts(library: List<TrackItem>, favoriteCount: Int, nowMs: Long): HomeTileCounts = HomeTileCounts(
+    favorites = favoriteCount.coerceAtLeast(0),
+    recentAdded = recentlyAddedTracks(library, nowMs).size,
+    lossless = library.count { SmartDiscoveryEngine.isLosslessTrack(it) },
+)
+
+/** 「128 首」; zero reads as 「暂无」. */
+fun tileCountLabel(count: Int): String = if (count > 0) "$count 首" else "暂无"
+
+/** 「北纬三十度 · 落日飞行」 under a 最近播放 row; album dropped when blank. */
+fun artistAlbumLine(track: TrackItem): String =
+    listOf(track.artist, track.album).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")

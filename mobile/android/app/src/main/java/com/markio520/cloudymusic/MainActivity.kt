@@ -102,6 +102,8 @@ import com.markio520.cloudymusic.ui.MainTab
 import com.markio520.cloudymusic.ui.MainViewModel
 import com.markio520.cloudymusic.ui.player.NowPlayingScreen
 import com.markio520.cloudymusic.ui.screens.DiscoverScreen
+import com.markio520.cloudymusic.ui.screens.RECENT_ADDED_WINDOW_DAYS
+import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
 import com.markio520.cloudymusic.ui.screens.LibraryScreen
 import com.markio520.cloudymusic.ui.screens.MineScreen
 import com.markio520.cloudymusic.ui.screens.PlaylistDetailScreen
@@ -225,7 +227,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val downloadedKeys by viewModel.downloadedKeys.collectAsState()
     val context = LocalContext.current
     val daily by viewModel.music.daily.collectAsState()
-    val playStats by viewModel.music.stats.collectAsState()
     val app = context.applicationContext as CloudyApp
     var audioPanel by rememberSaveable { mutableStateOf(false) }
     var canOverlay by remember { mutableStateOf(FloatingLyricsPermission.canDrawOverlays(context)) }
@@ -510,10 +511,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         val c = CloudyTheme.colors
         val view = LocalView.current
         val darkSystemChrome = c.isDark || ui.isPlayerExpanded || showQrScanner
+        // 首页 draws its scene under the status bar: icons stay white there in both themes.
+        val sceneUnderStatusBar = ui.selectedTab == MainTab.HOME && ui.activeOverlay == AppOverlay.NONE
         SideEffect {
             val window = (context as? ComponentActivity)?.window ?: return@SideEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
-            insetsController.isAppearanceLightStatusBars = !darkSystemChrome
+            insetsController.isAppearanceLightStatusBars = !(darkSystemChrome || sceneUnderStatusBar)
             insetsController.isAppearanceLightNavigationBars = !darkSystemChrome
         }
 
@@ -632,45 +635,41 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             currentPlayingKey = currentTrack?.identityKey,
                             isPlaying = playback.isPlaying,
                             bottomContentPadding = primaryBottomPadding,
-                            onPlayPrivateFm = viewModel::playPrivateFm,
-                            onPlayTracks = { tracks, index -> viewModel.playTracksFrom(tracks, index, "daily") },
+                            sceneSource = sceneSource,
+                            sceneDynamic = ui.scene.dynamic,
                             recommendedTracks = daily,
-                            playStats = playStats,
-                            onRefreshDaily = viewModel.music::refreshDaily,
+                            avatarFile = if (ui.avatarStamp > 0L) viewModel.sceneStore.avatarFile else null,
+                            onOpenMine = { viewModel.selectTab(MainTab.MINE) },
+                            onPlayDaily = { tracks -> viewModel.playTracksFrom(tracks, 0, "daily") },
                             onOpenDailyList = { viewModel.openOverlay(AppOverlay.DAILY) },
-                            onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
-                            onOpenArtist = viewModel::openArtist,
-                            onOpenAlbumDetail = viewModel::openAlbum,
-                            remoteContinuation = cloud.continuation,
-                            onContinueRemotePlayback = cloud::resume,
-                            onRematchRemotePlayback = cloud::rematch,
-                            onFmDislike = { currentTrack?.let(viewModel.music::dislike) },
-                            onFmReduceArtist = { currentTrack?.let { viewModel.music.reduceArtist(it.artist) } },
-                            onOpenScenePicker = viewModel::openScenePicker,
-                            onOpenRecentAlbums = { tracks -> viewModel.openVirtualCollection(id = "recent_albums", title = "最近听过的专辑", subtitle = "共 ${tracks.size} 首", tracks = tracks) },
-                            onOpenDailyMore = { tracks ->
-                                viewModel.openVirtualCollection(
-                                    id = "virtual_daily",
-                                    title = "每日推荐",
-                                    subtitle = "${tracks.size} 首精选曲目",
-                                    tracks = tracks,
-                                )
+                            onOpenFavorites = openFavorites,
+                            onPlayPrivateFm = viewModel::playPrivateFm,
+                            onOpenRecentAdded = { recent ->
+                                if (recent.isEmpty()) {
+                                    viewModel.openMusicPage(MusicPage.Auto(AutoSmartPlaylistType.RECENT_ADDED))
+                                } else {
+                                    viewModel.openVirtualCollection(
+                                        id = "virtual_recent_added",
+                                        title = "最近添加",
+                                        subtitle = "近 ${RECENT_ADDED_WINDOW_DAYS} 天 · ${recent.size} 首",
+                                        tracks = recent,
+                                    )
+                                }
                             },
-                            onOpenAlbum = { album ->
-                                viewModel.openVirtualCollection(
-                                    id = "album_${album.name}",
-                                    title = album.name,
-                                    subtitle = "${album.artist} · ${album.tracks.size} 首",
-                                    tracks = album.tracks,
-                                    coverUri = album.coverUri,
-                                )
+                            onOpenLossless = { viewModel.openMusicPage(MusicPage.Auto(AutoSmartPlaylistType.LOSSLESS)) },
+                            onOpenRecentPlays = {
+                                viewModel.refreshExtendedMetadata()
+                                viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
                             },
+                            onPlayRecent = viewModel::playTracks,
                             onToggleFavorite = viewModel::toggleFavorite,
-                            onPlayNext = viewModel::playNext,
-                            onRequestAddToPlaylist = { trackToAddToPlaylist = it },
                             onOpenTrackActions = { actionSheetTrack = it },
                             onAddMusic = { showAddMusic = true },
                             onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                            remoteContinuation = cloud.continuation,
+                            onContinueRemotePlayback = cloud::resume,
+                            onRematchRemotePlayback = cloud::rematch,
+                            onOpenScenePicker = viewModel::openScenePicker,
                         )
                     }
 
@@ -1140,6 +1139,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onDownload = viewModel::downloadTrack,
                     // In FM, dislike also drops the track from the FM queue (MusicInsights.applyFeedback).
                     onFmDislike = viewModel.music::dislike,
+                    onFmReduceArtist = { viewModel.music.reduceArtist(it.artist) },
                 )
             }
 
