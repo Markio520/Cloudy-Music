@@ -113,9 +113,11 @@ fun CloudyMenuItem(
     onClick: () -> Unit,
     isDanger: Boolean = false,
     selected: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val c = CloudyTheme.colors
     val tint = when {
+        !enabled -> c.inkMuted
         isDanger -> c.danger
         selected -> c.accent
         else -> c.inkPrimary
@@ -125,7 +127,7 @@ fun CloudyMenuItem(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) c.accentSoft else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

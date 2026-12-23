@@ -1,8 +1,14 @@
 package com.markio520.cloudymusic.ui.theme
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.graphics.Color
+import coil.imageLoader
+import coil.request.ImageRequest
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Generates serene, low-saturation ambient gradient colors and calibrated
@@ -29,8 +35,14 @@ object CoverPaletteExtractor {
     )
 
     fun fallbackFor(seed: String): AmbientPalette {
-        val idx = abs(seed.hashCode()) % harmonicSeeds.size
+        val idx = abs(seed.hashCode() % harmonicSeeds.size)
         return harmonicSeeds[idx]
+    }
+
+    suspend fun load(context: Context, uri: String): AmbientPalette? = withContext(Dispatchers.IO) {
+        val request = ImageRequest.Builder(context).data(uri).size(128).allowHardware(false).build()
+        val image = context.imageLoader.execute(request).drawable as? BitmapDrawable
+        extractFromBitmap(image?.bitmap)
     }
 
     fun extractFromBitmap(bitmap: Bitmap?): AmbientPalette? {

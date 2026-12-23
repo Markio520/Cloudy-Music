@@ -11,23 +11,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,14 +41,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
@@ -59,9 +68,12 @@ import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.validCloudAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun PrivateCloudScreen(
@@ -71,23 +83,26 @@ fun PrivateCloudScreen(
     onOpenQrScanner: () -> Unit,
     onPair: (String) -> Unit,
     onLogin: (String, String, String) -> Unit,
-    onResetPassword: (String, String, String, String) -> Unit,
+    onResetPassword: suspend (String, String, String, String) -> String?,
     onSyncNow: () -> Unit,
     onRefreshProfile: () -> Unit,
-    onUpdateNickname: (String) -> Unit,
-    onSetInitialPassword: (String, String, String) -> Unit,
+    onUpdateNickname: suspend (String) -> String?,
+    onSetInitialPassword: suspend (String, String, String) -> String?,
     onDismissFirstJoin: () -> Unit,
-    onChangePassword: (String, String) -> Unit,
-    onRenameDevice: (String, String) -> Unit,
+    onChangePassword: suspend (String, String) -> String?,
+    onRenameDevice: suspend (String, String) -> String?,
     onRemoveDevice: (String) -> Unit,
     onGenerateDeviceInvite: () -> Unit,
     onDismissDeviceInvite: () -> Unit,
     onResolveApproval: (String, Boolean) -> Unit,
-    onSubmitQuotaRequest: (Int, String) -> Unit,
+    onSubmitQuotaRequest: suspend (Int, String) -> String?,
     onCancelPendingLogin: () -> Unit,
-    onLogout: () -> Unit,
+    onLogout: suspend () -> String?,
     onDismissConflict: (Long) -> Unit,
+    cloud: CloudActions,
 ) {
+    val conflictCopies = cloud.conflicts
+    val syncAction = if (cloud.confirmed) onSyncNow else cloud::sync
     val c = CloudyTheme.colors
     var loginTab by remember { mutableIntStateOf(0) } // 0: 扫码/6位码 1: 账号密码
     var inviteInput by remember { mutableStateOf("") }
@@ -103,6 +118,17 @@ fun PrivateCloudScreen(
     var confirmRemoveHash by remember { mutableStateOf<String?>(null) }
     var renameDeviceTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
+    LaunchedEffect(ui.cloudDevice) {
+        passwordInput = ""
+        showResetDialog = false
+        showNicknameDialog = false
+        showPasswordDialog = false
+        showQuotaDialog = false
+        showLogoutConfirm = false
+        renameDeviceTarget = null
+        confirmRemoveHash = null
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -113,7 +139,8 @@ fun PrivateCloudScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -152,7 +179,7 @@ fun PrivateCloudScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("本地离线模式", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                                Text("凭据由 Android Keystore 硬件加密保护", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                                Text("登录信息仅保存在本机并加密保护", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                             }
                         }
                         Spacer(Modifier.height(14.dp))
@@ -176,10 +203,10 @@ fun PrivateCloudScreen(
                 item {
                     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
                         if (loginTab == 0) {
-                            Text("粘贴邀请链接或 6 位短期码", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+                            Text("使用配对链接或 6 位短期码", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "支持完整配对链接（https://...#token）或服务器地址加 6 位短期码（https://...#123456）。",
+                                "粘贴完整配对链接，或输入 6 位短期码和私人云地址。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = c.inkSecondary,
                             )
@@ -189,11 +216,16 @@ fun PrivateCloudScreen(
                                 onValueChange = { inviteInput = it },
                                 placeholder = "粘贴邀请链接或 6 位码",
                             )
+                            val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
+                            if (shortCode) {
+                                Spacer(Modifier.height(8.dp))
+                                CloudyTextField(value = baseUrlInput, onValueChange = { baseUrlInput = it }, placeholder = "私人云地址")
+                            }
                             Spacer(Modifier.height(12.dp))
                             CloudyPrimaryButton(
                                 label = if (ui.isCloudBusy) "连接中..." else "确认配对",
                                 enabled = !ui.isCloudBusy && inviteInput.isNotBlank(),
-                                onClick = { onPair(inviteInput) },
+                                onClick = { onPair(if (shortCode) baseUrlInput.trim() + "#" + inviteInput.trim() else inviteInput.trim()) },
                                 modifier = Modifier.fillMaxWidth().height(42.dp),
                             )
                         } else {
@@ -237,6 +269,42 @@ fun PrivateCloudScreen(
                         }
                     }
                 }
+
+                // Offline Local Backup & Restore Entry (C06 works offline too)
+                item {
+                    GlassCard(
+                        cornerRadius = CloudyCorners.Pane,
+                        padding = 16.dp,
+                        onClick = cloud::openBackup,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.accentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Backup, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+                                }
+                                Column {
+                                    Text("个人本地备份与恢复", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                                    Text("无需联网即可管理本地恢复点与偏好备份", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                                }
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted)
+                        }
+                    }
+                }
             } else {
                 val profile = ui.accountProfile
                 item {
@@ -275,23 +343,114 @@ fun PrivateCloudScreen(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        val syncLabel = if (ui.lastSyncAt > 0L) {
-                            "上次同步：${SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ui.lastSyncAt))}"
+                        val lastSync = maxOf(cloud.status.lastSyncAtMs, ui.lastSyncAt)
+                        val syncLabel = if (!cloud.confirmed) "首次同步前请预览并确认合并范围" else if (lastSync > 0L) {
+                            "上次同步：${SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(lastSync))}"
                         } else "尚未同步"
                         Text(syncLabel, style = MaterialTheme.typography.labelMedium, color = c.inkMuted)
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CloudyPrimaryButton(
-                                label = if (ui.isSyncing) "同步中..." else "立即双向同步",
+                                label = if (ui.isSyncing || cloud.busy) "处理中…" else if (cloud.confirmed) "立即双向同步" else "预览合并",
                                 icon = Icons.Rounded.Sync,
-                                enabled = !ui.isSyncing,
-                                onClick = onSyncNow,
+                                enabled = !ui.isSyncing && !cloud.busy,
+                                onClick = syncAction,
                                 modifier = Modifier.weight(1f),
                             )
                             CloudySecondaryButton(
                                 label = "刷新状态",
                                 onClick = onRefreshProfile,
                             )
+                        }
+                    }
+                }
+
+                // C01 / C03 / C06: Sync Scope, Auto-Sync Policy & Personal Backup Entry
+                item(key = "cloud_sync_scope_and_auto") {
+                    CloudSyncScopeAndAutoSection(
+                        scopePrefs = cloud.prefs,
+                        autoSyncStatus = cloud.status,
+                        syncing = ui.isSyncing,
+                        onUpdateScope = cloud::update,
+                        onSyncNow = syncAction,
+                        onOpenBackupRestore = cloud::openBackup,
+                    )
+                }
+
+                if (cloud.prefs.syncHistory && cloud.history.isNotEmpty()) {
+                    item(key = "cloud_history") {
+                        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+                            Text("云端最近播放", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+                            Text("点按曲目在本机查找，不计入本机听歌时长", color = c.inkSecondary)
+                            cloud.history.take(10).forEach { song ->
+                                Text(
+                                    text = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "),
+                                    modifier = Modifier.fillMaxWidth().clickable { cloud.findSong(song) }.padding(vertical = 12.dp),
+                                    color = c.inkPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // C05: Sync Conflict Copies (recoverable without data loss)
+                if (conflictCopies.isNotEmpty()) {
+                    item(key = "conflict_copies_card") {
+                        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "同步冲突副本 (${conflictCopies.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = c.inkPrimary,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "多端并发编辑时已自动保留冲突副本，可随时恢复而不丢失内容。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.inkSecondary,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            conflictCopies.forEach { record ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .clip(RoundedCornerShape(CloudyCorners.Card))
+                                        .background(c.surfaceElevated)
+                                        .padding(12.dp),
+                                ) {
+                                    Text(
+                                        text = record.title.ifBlank { "冲突副本" },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = c.inkPrimary,
+                                    )
+                                    if (record.summary.isNotBlank()) {
+                                        Text(
+                                            text = record.summary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = c.inkSecondary,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                    if (record.createdAtMs > 0L) {
+                                        Text(
+                                            text = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(record.createdAtMs)),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.inkMuted,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    CloudySecondaryButton(
+                                        label = if (record.resolved) "再次恢复副本" else "恢复为新歌单副本",
+                                        icon = Icons.Rounded.Restore,
+                                        onClick = { cloud.restoreCopy(record) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -474,7 +633,7 @@ fun PrivateCloudScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                         CloudySecondaryButton(
-                            label = "退出私人云并释放本机名额",
+                            label = "退出私人云",
                             icon = Icons.AutoMirrored.Rounded.Logout,
                             isDanger = true,
                             onClick = { showLogoutConfirm = true },
@@ -514,14 +673,13 @@ fun PrivateCloudScreen(
         } else if (pending.limitMeta != null) {
             var reqLimit by remember { mutableStateOf("${(pending.limitMeta.limit + 1).coerceAtLeast(3)}") }
             var reqReason by remember { mutableStateOf("新增 Android 手机") }
-            CloudyDialog(
+            CloudForm(
                 title = "已达设备数量上限",
                 subtitle = "当前已授权 ${pending.limitMeta.current} / ${pending.limitMeta.limit} 台设备",
                 onDismissRequest = onCancelPendingLogin,
                 confirmLabel = "提交提额申请",
-                onConfirm = {
-                    onSubmitQuotaRequest(reqLimit.toIntOrNull() ?: (pending.limitMeta.limit + 1), reqReason)
-                },
+                validation = if ((reqLimit.toIntOrNull() ?: 0) !in (pending.limitMeta.limit + 1)..1000) "申请上限须大于当前上限且不超过 1000" else null,
+                submit = { onSubmitQuotaRequest(reqLimit.toInt(), reqReason) },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("你可以在旧设备上移除闲置设备，或直接向管理员申请增加额度。", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
@@ -536,13 +694,14 @@ fun PrivateCloudScreen(
         var user by remember { mutableStateOf(first.username) }
         var pw by remember { mutableStateOf("") }
         var nick by remember { mutableStateOf(first.nickname) }
-        CloudyDialog(
+        CloudForm(
             title = "欢迎加入私人云",
             subtitle = "可为家庭账号设置用户名与至少 8 位密码，也可暂时跳过。",
             onDismissRequest = onDismissFirstJoin,
             confirmLabel = "设置密码",
             dismissLabel = "暂时跳过",
-            onConfirm = { onSetInitialPassword(user, pw, nick) },
+            validation = passwordError(user, pw),
+            submit = { onSetInitialPassword(user, pw, nick) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CloudyTextField(value = nick, onValueChange = { nick = it }, placeholder = "昵称（可选）")
@@ -553,6 +712,9 @@ fun PrivateCloudScreen(
     }
 
     ui.deviceInvite?.let { inv ->
+        @Suppress("DEPRECATION")
+        val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
+        var copied by remember(inv) { mutableStateOf("") }
         CloudyDialog(
             title = "新设备配对码",
             subtitle = "有效期 5 分钟，单次使用后即失效。",
@@ -564,6 +726,21 @@ fun PrivateCloudScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("6 位短期码：${inv.code}", style = MaterialTheme.typography.headlineMedium, color = c.accent)
                 Text("配对链接：${inv.link}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("配对码" to inv.code, "链接" to inv.link).forEach { (label, text) ->
+                        if (text.isNotBlank()) CloudySecondaryButton(
+                            label = if (copied == label) "已复制" else "复制$label",
+                            onClick = {
+                                val clip = android.content.ClipData.newPlainText(label, text)
+                                clip.description.extras = android.os.PersistableBundle().apply {
+                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                }
+                                clipboard?.setPrimaryClip(clip) ?: return@CloudySecondaryButton
+                                copied = label
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -573,14 +750,16 @@ fun PrivateCloudScreen(
         var rUser by remember { mutableStateOf(usernameInput) }
         var rCode by remember { mutableStateOf("") }
         var rNewPw by remember { mutableStateOf("") }
-        CloudyDialog(
+        CloudForm(
             title = "一次性重置码改密",
             onDismissRequest = { showResetDialog = false },
             confirmLabel = "确认重置",
-            onConfirm = {
-                onResetPassword(rBase, rUser, rCode, rNewPw)
-                showResetDialog = false
+            validation = when {
+                !validCloudAddress(rBase) -> "请输入完整的私人云地址"
+                !rCode.trim().matches(Regex("(?i)(RST-)?[0-9]{6}")) -> "请输入管理员提供的重置码"
+                else -> passwordError(rUser, rNewPw)
             },
+            submit = { onResetPassword(rBase, rUser, rCode, rNewPw) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CloudyTextField(value = rBase, onValueChange = { rBase = it }, placeholder = "服务器地址")
@@ -593,14 +772,12 @@ fun PrivateCloudScreen(
 
     if (showNicknameDialog) {
         var nick by remember { mutableStateOf(ui.accountProfile?.nickname.orEmpty()) }
-        CloudyDialog(
+        CloudForm(
             title = "修改昵称",
             onDismissRequest = { showNicknameDialog = false },
             confirmLabel = "保存",
-            onConfirm = {
-                onUpdateNickname(nick)
-                showNicknameDialog = false
-            },
+            validation = if (nick.isBlank()) "请输入昵称" else null,
+            submit = { onUpdateNickname(nick) },
         ) {
             CloudyTextField(value = nick, onValueChange = { nick = it }, placeholder = "输入新昵称")
         }
@@ -611,14 +788,16 @@ fun PrivateCloudScreen(
         var curPw by remember { mutableStateOf("") }
         var user by remember { mutableStateOf(ui.accountProfile?.username.orEmpty()) }
         var newPw by remember { mutableStateOf("") }
-        CloudyDialog(
+        CloudForm(
             title = if (hasPw) "修改个人密码" else "补设个人密码",
             onDismissRequest = { showPasswordDialog = false },
             confirmLabel = "保存",
-            onConfirm = {
-                if (hasPw) onChangePassword(curPw, newPw) else onSetInitialPassword(user, newPw, ui.accountProfile?.nickname.orEmpty())
-                showPasswordDialog = false
+            validation = when {
+                hasPw && curPw.isBlank() -> "请输入当前密码"
+                hasPw && curPw == newPw -> "新密码不能与当前密码相同"
+                else -> passwordError(if (hasPw) null else user, newPw)
             },
+            submit = { if (hasPw) onChangePassword(curPw, newPw) else onSetInitialPassword(user, newPw, ui.accountProfile?.nickname.orEmpty()) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hasPw) {
@@ -634,14 +813,12 @@ fun PrivateCloudScreen(
     if (showQuotaDialog) {
         var targetLimit by remember { mutableStateOf("${((ui.accountProfile?.deviceLimit ?: 2) + 1)}") }
         var reason by remember { mutableStateOf("") }
-        CloudyDialog(
+        CloudForm(
             title = "申请增加设备上限",
             onDismissRequest = { showQuotaDialog = false },
             confirmLabel = "提交申请",
-            onConfirm = {
-                onSubmitQuotaRequest(targetLimit.toIntOrNull() ?: 3, reason)
-                showQuotaDialog = false
-            },
+            validation = if ((targetLimit.toIntOrNull() ?: 0) !in ((ui.accountProfile?.deviceLimit ?: 2) + 1)..1000) "申请上限须大于当前上限且不超过 1000" else null,
+            submit = { onSubmitQuotaRequest(targetLimit.toInt(), reason) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CloudyTextField(value = targetLimit, onValueChange = { targetLimit = it.filter(Char::isDigit) }, placeholder = "期望设备上限（台）")
@@ -651,18 +828,16 @@ fun PrivateCloudScreen(
     }
 
     if (showLogoutConfirm) {
-        CloudyDialog(
+        CloudForm(
             title = "确认退出私人云",
             onDismissRequest = { showLogoutConfirm = false },
-            confirmLabel = "退出并释放名额",
+            confirmLabel = "确认退出",
             isDanger = true,
-            onConfirm = {
-                showLogoutConfirm = false
-                onLogout()
-            },
+            validation = null,
+            submit = { onLogout() },
         ) {
             Text(
-                "退出后将释放本机设备授权名额；你的本地音乐、收藏与离线歌单仍会完整保留在手机上。",
+                "联网退出会释放本机设备名额。若无法连接服务器，将只断开本机连接。本地音乐、收藏与歌单会保留。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.inkSecondary,
             )
@@ -671,16 +846,71 @@ fun PrivateCloudScreen(
 
     renameDeviceTarget?.let { (hash, oldName) ->
         var devName by remember { mutableStateOf(oldName) }
-        CloudyDialog(
+        CloudForm(
             title = "重命名设备",
             onDismissRequest = { renameDeviceTarget = null },
             confirmLabel = "保存",
-            onConfirm = {
-                onRenameDevice(hash, devName)
-                renameDeviceTarget = null
-            },
+            validation = if (devName.isBlank() || devName.trim().length > 48) "请输入 1 到 48 个字符的设备名称" else null,
+            submit = { onRenameDevice(hash, devName) },
         ) {
             CloudyTextField(value = devName, onValueChange = { devName = it }, placeholder = "设备名称")
+        }
+    }
+}
+
+internal fun passwordError(user: String?, password: String): String? = when {
+    user != null && user.isBlank() -> "请输入用户名"
+    password.isBlank() || password.length < 8 -> "请输入至少 8 位密码"
+    else -> null
+}
+
+@Composable
+private fun CloudForm(
+    title: String,
+    subtitle: String? = null,
+    onDismissRequest: () -> Unit,
+    confirmLabel: String,
+    dismissLabel: String = "取消",
+    isDanger: Boolean = false,
+    validation: String?,
+    submit: suspend () -> String?,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    CloudyDialog(
+        title = title,
+        subtitle = subtitle,
+        onDismissRequest = { if (!sending) onDismissRequest() },
+        confirmLabel = if (sending) "提交中…" else confirmLabel,
+        confirmEnabled = !sending,
+        dismissLabel = if (sending) null else dismissLabel,
+        isDanger = isDanger,
+        onConfirm = {
+            if (!sending) {
+                error = validation
+                if (validation == null) {
+                    sending = true
+                    scope.launch {
+                        try {
+                            error = submit()
+                            if (error == null) onDismissRequest()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            error = "提交失败，请检查网络后重试"
+                        } finally {
+                            sending = false
+                        }
+                    }
+                }
+            }
+        },
+    ) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            content()
+            error?.let { Text(it, color = CloudyTheme.colors.danger, modifier = Modifier.padding(top = 8.dp)) }
         }
     }
 }

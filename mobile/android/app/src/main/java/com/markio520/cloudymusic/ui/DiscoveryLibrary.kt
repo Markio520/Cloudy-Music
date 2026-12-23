@@ -1,0 +1,73 @@
+package com.markio520.cloudymusic.ui
+
+import com.markio520.cloudymusic.CloudyApp
+import com.markio520.cloudymusic.data.discovery.*
+import com.markio520.cloudymusic.model.TrackItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+sealed interface MusicPage {
+    data class Artist(val name: String) : MusicPage
+    data class Album(val name: String, val artist: String) : MusicPage
+    data class Auto(val type: AutoSmartPlaylistType) : MusicPage
+    data class Custom(val playlist: CustomSmartPlaylist) : MusicPage
+    data class Similar(val seed: TrackItem) : MusicPage
+    data class Tags(val track: TrackItem) : MusicPage
+}
+
+class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel, private val scope: CoroutineScope) {
+    private val storage = Dispatchers.IO.limitedParallelism(1)
+    private val lists = MutableStateFlow<List<CustomSmartPlaylist>>(emptyList())
+    val custom = lists.asStateFlow()
+    private val key = "custom_smart_playlists_v1"
+
+    init {
+        scope.launch(storage) {
+            lists.value = SmartDiscoveryEngine.deserializeCustomSmartPlaylists(app.repository.db.getState(key))
+        }
+    }
+
+    fun save(playlist: CustomSmartPlaylist) = update(playlist.id, playlist)
+    fun delete(id: String) = update(id, null)
+
+    private fun update(id: String, playlist: CustomSmartPlaylist?) {
+        scope.launch(storage) {
+            val next = lists.value.filterNot { it.id == id } + listOfNotNull(playlist)
+            runCatching {
+                app.repository.db.putState(key, SmartDiscoveryEngine.serializeCustomSmartPlaylists(next))
+                lists.value = next
+            }.onFailure { vm.showMessage("智能歌单保存失败，请检查可用空间") }
+        }
+    }
+
+    // Ignore unrelated changes (typing, navigation and snackbars) when rebuilding the index.
+    private val library = vm.ui.distinctUntilChanged { a, b ->
+        a.localTracks === b.localTracks && a.favoriteTimes === b.favoriteTimes &&
+            a.recentEntries === b.recentEntries && a.playlists === b.playlists &&
+            a.mediaStoreExtra === b.mediaStoreExtra
+    }
+    val context = combine(library, vm.music.stats, vm.music.daily, vm.downloadedKeys) { ui, stats, daily, downloads ->
+        val recent = ui.recentEntries.associate { it.first.identityKey to it.second }
+        val metadata = ui.mediaStoreExtra
+        val tags = app.proAudio.tagOverrides.value
+        val byId = ui.localTracks.associate { track ->
+            val id = track.identityKey
+            val entry = stats[id]
+            val tag = tags[id]
+            id to TrackListeningStats(
+                playCount = entry?.effectivePlayCount ?: 0,
+                lastPlayedAtMs = maxOf(entry?.lastPlayedAtMs ?: 0L, recent[id] ?: 0L),
+                favoritedAtMs = ui.favoriteTimes[id] ?: 0L,
+                recentRepeatCount = entry?.repeatCount ?: 0,
+                folderPath = metadata.folderPaths[id].orEmpty(),
+                discNumber = tag?.discNumber?.toIntOrNull() ?: 1,
+                trackNumber = tag?.trackNumber?.toIntOrNull() ?: metadata.trackNumbers[id] ?: 0,
+                albumArtist = tag?.albumArtist.orEmpty(),
+                year = tag?.year?.toIntOrNull() ?: 0,
+            )
+        }
+        DiscoveryContext(ui.localTracks, ui.favoriteKeys, byId, downloads, ui.playlists, daily = daily.map { it.track })
+    }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(5000), DiscoveryContext(emptyList()))
+}

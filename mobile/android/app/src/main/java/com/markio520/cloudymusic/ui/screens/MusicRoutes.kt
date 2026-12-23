@@ -1,0 +1,116 @@
+package com.markio520.cloudymusic.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.markio520.cloudymusic.data.discovery.*
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.ui.MainViewModel
+import com.markio520.cloudymusic.ui.MusicPage
+import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+fun SmartHub(vm: MainViewModel) {
+    val context by vm.discovery.context.collectAsState()
+    val custom by vm.discovery.custom.collectAsState()
+    SmartPlaylistsHubScreen(
+        context, custom, vm::closeOverlay,
+        onOpenAutoPlaylist = { vm.openMusicPage(MusicPage.Auto(it)) },
+        onOpenCustomPlaylist = { vm.openMusicPage(MusicPage.Custom(it)) },
+        onSaveCustomPlaylist = vm.discovery::save,
+        onDeleteCustomPlaylist = vm.discovery::delete,
+        onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
+    )
+}
+
+@Composable
+fun MusicDetail(
+    vm: MainViewModel, page: MusicPage, current: String?, playing: Boolean,
+    onMore: (TrackItem) -> Unit, onAdd: (TrackItem) -> Unit, onAddAll: (List<TrackItem>) -> Unit,
+) {
+    val context by vm.discovery.context.collectAsState()
+    val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.playRow(list, list.indexOf(track)) }
+    val shuffle: (List<TrackItem>) -> Unit = { vm.playTracks(it.shuffled(), 0) }
+    val playAll: (List<TrackItem>) -> Unit = { vm.playTracks(it, 0) }
+    val album: (AlbumDetailModel) -> Unit = { vm.openAlbum(it.title, it.albumArtist) }
+    key(page) {
+        when (page) {
+            is MusicPage.Similar -> SimilarRoute(vm, page.seed, onMore, onAdd)
+            is MusicPage.Tags -> TrackTagEditor(page.track, vm::closeOverlay, vm::refreshLibrary)
+            is MusicPage.Artist -> {
+                val data by produceState<ArtistDetailModel?>(null, context) {
+                    value = withContext(Dispatchers.Default) { SmartDiscoveryEngine.buildArtistDetail(page.name, context) }
+                }
+                data?.let {
+                    ArtistDetailScreen(
+                        it, current, playing, context.favoriteIds, vm::closeOverlay, playAll, shuffle, onAddAll,
+                        play, vm::toggleFavorite, album, vm::playNext, onAdd, onMore,
+                    )
+                } ?: MusicLoading()
+            }
+            is MusicPage.Album -> {
+                val data by produceState<AlbumDetailModel?>(null, context) {
+                    if (context.tracks.isEmpty()) {
+                        if (vm.ui.value.libraryReady && vm.ui.value.localTracks.isEmpty()) {
+                            vm.showMessage("本机暂无此专辑的歌曲")
+                            vm.closeOverlay()
+                        }
+                        return@produceState
+                    }
+                    value = withContext(Dispatchers.Default) {
+                        SmartDiscoveryEngine.buildAlbumDetailByTitleAndArtist(page.name, page.artist, context)
+                    }
+                    if (value == null) {
+                        vm.showMessage("本机没有匹配的专辑")
+                        vm.closeOverlay()
+                    }
+                }
+                data?.let { detail ->
+                    AlbumDetailScreen(
+                        detail, current, playing, context.favoriteIds,
+                        isAlbumFavorited = detail.allTracks.all { context.isFavorite(it) },
+                        onBack = vm::closeOverlay, onOpenArtist = vm::openArtist, onPlayAlbum = playAll,
+                        onToggleFavoriteAlbum = { vm.batchSmartToggleFavorite(it.allTracks) },
+                        onDownloadAlbum = { vm.downloadTracks(it.allTracks) },
+                        onPlayTrack = play, onToggleFavoriteTrack = vm::toggleFavorite,
+                        onOpenRelatedAlbum = album, onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
+                    )
+                } ?: MusicLoading()
+            }
+            is MusicPage.Auto, is MusicPage.Custom -> {
+                val auto = (page as? MusicPage.Auto)?.type
+                val custom = (page as? MusicPage.Custom)?.playlist
+                val tracks by produceState<List<TrackItem>?>(null, context) {
+                    value = withContext(Dispatchers.Default) {
+                        if (auto != null) SmartDiscoveryEngine.resolveAutoSmartPlaylist(auto, context, Int.MAX_VALUE)
+                        else SmartDiscoveryEngine.evaluateCustomSmartPlaylist(requireNotNull(custom), context)
+                    }
+                }
+                tracks?.let {
+                    SmartPlaylistDetailScreen(
+                        title = auto?.title ?: custom!!.name,
+                        subtitle = auto?.subtitle ?: "动态匹配 · " + custom!!.matchMode.label,
+                        tracks = it, currentTrackId = current, isActuallyPlaying = playing,
+                        favoriteIds = context.favoriteIds, onBack = vm::closeOverlay, onPlayAll = playAll,
+                        onShufflePlay = shuffle, onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
+                        onPlayTrack = play, onToggleFavorite = vm::toggleFavorite,
+                        onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
+                    )
+                } ?: MusicLoading()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicLoading() {
+    Box(Modifier.fillMaxSize().background(CloudyTheme.colors.background), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+    }
+}

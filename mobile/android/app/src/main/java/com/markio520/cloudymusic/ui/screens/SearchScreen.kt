@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.background
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,42 +32,66 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.outlined.FilterAlt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.markio520.cloudymusic.data.discovery.DiscoveryContext
+import com.markio520.cloudymusic.data.discovery.SearchQualityFilter
+import com.markio520.cloudymusic.data.discovery.SearchSortBy
+import com.markio520.cloudymusic.data.discovery.SearchSourceFilter
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
+import com.markio520.cloudymusic.data.discovery.TrackSearchHit
 import com.markio520.cloudymusic.model.AlbumSummary
+import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
+import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CircularIconButton
-import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
-import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
-import com.markio520.cloudymusic.ui.components.EmptyStateView
+import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.GlassCard
+import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.TrackRowSkeleton
@@ -83,12 +110,20 @@ fun SearchScreen(
     onSelectScope: (SearchScope) -> Unit,
     onSearchSubmit: () -> Unit,
     onClearHistory: () -> Unit,
+    onRemoveHistory: (String) -> Unit,
+    onManageSources: () -> Unit,
+    onPlayNow: (TrackItem) -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
     onPlayNext: (TrackItem) -> Unit,
     onRequestAddToPlaylist: (TrackItem) -> Unit,
-    onOpenSources: () -> Unit,
+    onOpenTrackActions: ((TrackItem) -> Unit)? = null,
+    onOpenArtist: (String) -> Unit = {},
+    onOpenAlbumDetail: ((String, String) -> Unit)? = null,
+    onOpenPlaylist: (PlaylistItem) -> Unit = {},
+    onOpenFolder: (String) -> Unit = {},
+    discoveryContext: DiscoveryContext,
 ) {
     val c = CloudyTheme.colors
     val focusRequester = remember { FocusRequester() }
@@ -96,31 +131,30 @@ fun SearchScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
+    var sortBy by remember { mutableStateOf(SearchSortBy.RELEVANCE) }
+    var qualityFilter by remember { mutableStateOf(SearchQualityFilter.ALL) }
+    var sourceFilter by remember { mutableStateOf(SearchSourceFilter.ALL) }
+
     val q = ui.searchQuery.trim()
-    val localMatches = remember(q, ui.localTracks) {
-        if (q.isEmpty()) emptyList() else {
-            ui.localTracks.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    it.artist.contains(q, ignoreCase = true) ||
-                    it.album.contains(q, ignoreCase = true) ||
-                    it.qualityBadge.equals(q, ignoreCase = true)
-            }
-        }
+    val canSubmit = q.isNotEmpty() && !ui.isSearching
+    val keyboard = LocalSoftwareKeyboardController.current
+    val submit = {
+        keyboard?.hide()
+        onSearchSubmit()
     }
-    val matchingAlbums = remember(localMatches) {
-        localMatches
-            .groupBy { it.album.ifBlank { "未知专辑" } }
-            .entries
-            .map { (name, list) ->
-                AlbumSummary(
-                    name = name,
-                    artist = list.firstOrNull()?.artist ?: "未知艺术家",
-                    coverUri = list.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(),
-                    qualityBadge = list.firstOrNull()?.qualityBadge ?: "SQ",
-                    tracks = list,
-                )
+
+    val enhanced = androidx.compose.runtime.key(q, discoveryContext, sortBy, qualityFilter, sourceFilter, ui.searchScope) {
+        androidx.compose.runtime.produceState<com.markio520.cloudymusic.data.discovery.EnhancedSearchResult?>(null) {
+            if (q.isNotEmpty() && ui.searchScope != SearchScope.REMOTE) {
+                kotlinx.coroutines.delay(150)
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    SmartDiscoveryEngine.searchEnhanced(
+                        query = q, context = discoveryContext, sortBy = sortBy,
+                        qualityFilter = qualityFilter, sourceFilter = sourceFilter,
+                    )
+                }
             }
-            .take(6)
+        }.value
     }
 
     val suggestedTags = remember(ui.localTracks) {
@@ -144,15 +178,17 @@ fun SearchScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .imePadding(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
-            // Dedicated Search Top Bar: Back + Frosted Capsule Search Input
-            item {
+            // Sticky Search Bar (retains right-side funnel scope menu, NO permanent segmented bar)
+            stickyHeader {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                        .background(c.background)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -181,8 +217,12 @@ fun SearchScreen(
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (ui.searchQuery.isEmpty()) {
                                 Text(
-                                    text = "搜索歌曲、歌手、专辑或音源...",
-                                    fontSize = 13.5.sp,
+                                    text = when (ui.searchScope) {
+                                        SearchScope.ALL -> "搜索歌曲、歌手、专辑、拼音或歌词"
+                                        SearchScope.LOCAL -> "搜索本地曲库（支持拼音与歌词）"
+                                        SearchScope.REMOTE -> "搜索在线音源"
+                                    },
+                                    fontSize = 13.sp,
                                     color = c.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -195,7 +235,7 @@ fun SearchScreen(
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary),
                                 cursorBrush = SolidColor(c.accent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                                keyboardActions = KeyboardActions(onSearch = { if (canSubmit) submit() }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(focusRequester),
@@ -206,53 +246,19 @@ fun SearchScreen(
                                 Icon(Icons.Rounded.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                             }
                         }
+                        SearchScopeMenu(ui.searchScope, onSelectScope)
                     }
                     Text(
-                        text = "搜索",
+                        text = if (ui.isSearching) "搜索中" else "搜索",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (q.isNotEmpty()) c.accent else c.inkMuted,
+                        color = if (canSubmit) c.accent else c.inkMuted,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(enabled = q.isNotEmpty(), onClick = onSearchSubmit)
+                            .clickable(enabled = canSubmit, onClick = submit)
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                     )
                 }
-            }
-
-            // Scope Segmented Switcher
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    DesktopSegmentedControl(
-                        items = listOf(
-                            SearchScope.ALL to "全部源",
-                            SearchScope.LOCAL to "仅本地",
-                            SearchScope.REMOTE to "声明式源",
-                        ),
-                        selected = ui.searchScope,
-                        onSelect = onSelectScope,
-                    )
-                    if (q.isNotEmpty() && ui.searchScope != SearchScope.LOCAL) {
-                        Text(
-                            text = if (ui.isSearching) "检索中..." else "检索音源",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.accentSoft)
-                                .clickable(enabled = !ui.isSearching, onClick = onSearchSubmit)
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
             }
 
             if (q.isEmpty()) {
@@ -280,17 +286,26 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(c.surface)
-                                            .border(1.dp, c.hairline, CircleShape)
-                                            .clickable {
-                                                onQueryChange(term)
-                                                onSearchSubmit()
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            .border(1.dp, c.hairline, CircleShape),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(Icons.Rounded.History, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(13.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(term, fontSize = 12.5.sp, color = c.inkPrimary, maxLines = 1)
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .clickable {
+                                                    onQueryChange(term)
+                                                    if (ui.searchScope != SearchScope.LOCAL) submit()
+                                                }
+                                                .padding(start = 12.dp, top = 9.dp, bottom = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.History, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(13.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(term, fontSize = 12.5.sp, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        IconButton(onClick = { onRemoveHistory(term) }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+                                        }
                                     }
                                 }
                             }
@@ -300,7 +315,7 @@ fun SearchScreen(
                 }
 
                 // Suggested Quick Discovery Chips from Local Library
-                if (suggestedTags.isNotEmpty()) {
+                if (ui.searchScope != SearchScope.REMOTE && suggestedTags.isNotEmpty()) {
                     item {
                         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
                             Text("曲库快捷筛选", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
@@ -333,82 +348,237 @@ fun SearchScreen(
                     }
                 }
 
-                // Source Scope Overview Card
-                item {
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 4.dp),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 14.dp,
-                        onClick = onOpenSources,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.accentSoft),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.Extension, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("全站联合搜索已就绪", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
-                                Text(
-                                    "本机 ${ui.localTracks.size} 首音频 · $enabledSourcesCount 个已启用声明式源",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.inkSecondary,
-                                )
-                            }
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
-                        }
+                if (ui.searchScope != SearchScope.LOCAL && enabledSourcesCount == 0) {
+                    item {
+                        Text(
+                            "管理音源",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.accent,
+                            modifier = Modifier
+                                .clickable(onClick = onManageSources)
+                                .padding(horizontal = 18.dp, vertical = 8.dp),
+                        )
                     }
                 }
             } else {
-                // Active Search Results
-                if (ui.searchScope != SearchScope.REMOTE && matchingAlbums.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "相关专辑",
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.inkPrimary,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                        )
+                // Active Search Results (I05 Enhanced Local Search)
+                if (ui.searchScope != SearchScope.REMOTE && enhanced != null) {
+                    // Search suggestions strip
+                    val suggestions = enhanced.suggestions.filterNot { it.equals(q, ignoreCase = true) }.take(6)
+                    if (suggestions.isNotEmpty()) {
+                        item(key = "search_suggestions") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(suggestions, key = { "sug_$it" }) { sug ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.hoverVeil)
+                                            .clickable { onQueryChange(sug) }
+                                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(sug, fontSize = 12.sp, color = c.inkSecondary, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Lightweight Quality / Source Filter & Sort Bar
+                    item(key = "search_filter_bar") {
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(matchingAlbums, key = { "salb_${it.name}" }) { album ->
-                                AlbumGalleryCard(
-                                    title = album.name,
-                                    subtitle = album.artist,
-                                    coverUri = album.coverUri,
-                                    qualityBadge = null,
-                                    showPlayOverlay = true,
-                                    onClick = { onOpenAlbum(album) },
-                                    onPlayClick = { onPlayTracks(album.tracks, 0) },
-                                    modifier = Modifier.width(114.dp),
+                            item {
+                                EnumFilterChip(
+                                    label = "排序：${sortBy.label}",
+                                    active = sortBy != SearchSortBy.RELEVANCE,
+                                    entries = SearchSortBy.entries,
+                                    entryLabel = { it.label },
+                                    selected = sortBy,
+                                    onSelect = { sortBy = it },
+                                )
+                            }
+                            item {
+                                EnumFilterChip(
+                                    label = qualityFilter.label,
+                                    active = qualityFilter != SearchQualityFilter.ALL,
+                                    entries = SearchQualityFilter.entries,
+                                    entryLabel = { it.label },
+                                    selected = qualityFilter,
+                                    onSelect = { qualityFilter = it },
+                                )
+                            }
+                            item {
+                                EnumFilterChip(
+                                    label = sourceFilter.label,
+                                    active = sourceFilter != SearchSourceFilter.ALL,
+                                    entries = SearchSourceFilter.entries,
+                                    entryLabel = { it.label },
+                                    selected = sourceFilter,
+                                    onSelect = { sourceFilter = it },
                                 )
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
                     }
-                }
 
-                if (ui.searchScope != SearchScope.REMOTE) {
-                    item {
-                        Text(
-                            text = "本地曲库 (${localMatches.size})",
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.inkPrimary,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                        )
+                    // 1. Matching Artists
+                    if (enhanced.artists.isNotEmpty()) {
+                        item(key = "search_artists") {
+                            SearchSectionTitle("歌手 (${enhanced.artists.size})")
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(enhanced.artists.take(10), key = { "sart_${it.artist.name}" }) { hit ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(CloudyCorners.Card))
+                                            .background(c.surface)
+                                            .border(1.dp, c.hairline, RoundedCornerShape(CloudyCorners.Card))
+                                            .clickable { onOpenArtist(hit.artist.name) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CoverArt(coverUri = hit.artist.coverUri, size = 34.dp, cornerRadius = 17.dp)
+                                        Column {
+                                            Text(
+                                                text = highlightAnnotated(hit.artist.name, hit.nameHighlights, c.accent),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.inkPrimary,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = "${hit.artist.tracks.size} 首歌曲",
+                                                fontSize = 11.sp,
+                                                color = c.inkSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
                     }
-                    if (localMatches.isEmpty()) {
+
+                    // 2. Matching Albums
+                    if (enhanced.albums.isNotEmpty()) {
+                        item(key = "search_albums") {
+                            SearchSectionTitle("专辑 (${enhanced.albums.size})")
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(enhanced.albums.take(10), key = { "salb_${it.album.key}" }) { hit ->
+                                    val alb = hit.album
+                                    AlbumGalleryCard(
+                                        title = alb.title,
+                                        subtitle = alb.albumArtist,
+                                        coverUri = alb.coverUri,
+                                        qualityBadge = null,
+                                        showPlayOverlay = true,
+                                        onClick = {
+                                            if (onOpenAlbumDetail != null) {
+                                                onOpenAlbumDetail(alb.title, alb.albumArtist)
+                                            } else {
+                                                onOpenAlbum(
+                                                    AlbumSummary(
+                                                        name = alb.title,
+                                                        artist = alb.albumArtist,
+                                                        coverUri = alb.coverUri,
+                                                        qualityBadge = alb.allTracks.firstOrNull()?.qualityBadge.orEmpty(),
+                                                        tracks = alb.allTracks,
+                                                    ),
+                                                )
+                                            }
+                                        },
+                                        onPlayClick = { onPlayTracks(alb.allTracks, 0) },
+                                        modifier = Modifier.width(114.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+
+                    // 3. Matching Playlists
+                    if (enhanced.playlists.isNotEmpty()) {
+                        item(key = "search_playlists_header") {
+                            SearchSectionTitle("歌单 (${enhanced.playlists.size})")
+                        }
+                        items(enhanced.playlists.take(6), key = { "spl_${it.playlist.id}" }) { hit ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(CloudyCorners.Card))
+                                    .background(c.surface)
+                                    .border(1.dp, c.hairline, RoundedCornerShape(CloudyCorners.Card))
+                                    .clickable { onOpenPlaylist(hit.playlist) }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CoverArt(coverUri = hit.playlist.coverUri, size = 40.dp, cornerRadius = 10.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = highlightAnnotated(hit.playlist.name, hit.nameHighlights, c.accent),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text("${hit.playlist.trackCount} 首歌曲", fontSize = 11.5.sp, color = c.inkSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Matching Folders
+                    if (enhanced.folders.isNotEmpty()) {
+                        item(key = "search_folders") {
+                            SearchSectionTitle("文件夹 (${enhanced.folders.size})")
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(enhanced.folders.take(8), key = { "sfld_${it.folderPath}" }) { hit ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.surface)
+                                            .border(1.dp, c.hairline, CircleShape)
+                                            .clickable { onOpenFolder(hit.folderPath) }
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = highlightAnnotated(hit.folderName, hit.nameHighlights, c.accent),
+                                            fontSize = 12.5.sp,
+                                            color = c.inkPrimary,
+                                            maxLines = 1,
+                                        )
+                                        Text("(${hit.trackCount})", fontSize = 11.5.sp, color = c.inkMuted)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+
+                    // 5. Matching Local Tracks (with highlights & lyrics snippet)
+                    item(key = "search_tracks_header") {
+                        SearchSectionTitle("本地曲库 (${enhanced.tracks.size})")
+                    }
+                    if (enhanced.tracks.isEmpty()) {
                         item {
                             Text(
                                 text = "本地曲库未找到「$q」相关曲目",
@@ -418,47 +588,38 @@ fun SearchScreen(
                             )
                         }
                     } else {
-                        itemsIndexed(localMatches, key = { _, t -> "search_loc_${t.identityKey}" }) { idx, track ->
-                            Box(modifier = Modifier.padding(horizontal = 10.dp)) {
-                                TrackRow(
-                                    track = track,
-                                    isPlaying = track.identityKey == currentPlayingKey,
-                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
-                                    isFavorite = track.identityKey in ui.favoriteKeys,
-                                    onClick = { onPlayTracks(localMatches, idx) },
-                                    onToggleFavorite = { onToggleFavorite(track) },
-                                    onPlayNext = { onPlayNext(track) },
-                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                )
-                            }
+                        val hitTracks = enhanced.tracks.map { it.track }
+                        itemsIndexed(enhanced.tracks, key = { _, h -> "search_loc_${h.track.identityKey}" }) { idx, hit ->
+                            HighlightedSearchTrackRow(
+                                hit = hit,
+                                isPlaying = hit.track.identityKey == currentPlayingKey,
+                                isActuallyPlaying = hit.track.identityKey == currentPlayingKey && isPlaying,
+                                isFavorite = hit.track.identityKey in ui.favoriteKeys,
+                                onClick = {
+                                    if (hitTracks.size > 1) onPlayTracks(hitTracks, idx) else onPlayNow(hit.track)
+                                },
+                                onToggleFavorite = { onToggleFavorite(hit.track) },
+                                onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
+                                    ?: { onPlayNext(hit.track) },
+                            )
                         }
                     }
                 }
 
+                // Online Sources Section (ONLY when scope != LOCAL — never sends requests in LOCAL mode)
                 if (ui.searchScope != SearchScope.LOCAL) {
                     item {
                         Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "声明式音源 (${ui.remoteSearchResults.size})",
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = c.inkPrimary,
-                            )
-                            if (ui.remoteSearchResults.isEmpty() && !ui.isSearching && ui.searchError.isNullOrBlank()) {
-                                CloudyPrimaryButton(
-                                    label = "搜索音源",
-                                    icon = Icons.Rounded.TravelExplore,
-                                    onClick = onSearchSubmit,
-                                )
-                            }
-                        }
+                        SearchSectionTitle(
+                            when {
+                                enabledSourcesCount == 0 -> "在线音源未启用"
+                                ui.isSearching -> "正在搜索在线音源"
+                                ui.searchError != null -> "在线搜索失败"
+                                !ui.submitted -> "点击搜索以查询在线音源"
+                                ui.remoteSearchResults.isEmpty() -> "在线没有匹配歌曲"
+                                else -> "在线音源 (${ui.remoteSearchResults.size})"
+                            },
+                        )
                     }
 
                     if (ui.isSearching) {
@@ -475,42 +636,249 @@ fun SearchScreen(
                                 padding = 14.dp,
                             ) {
                                 Text(ui.searchError, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = "前往「声明式音源管理」导入并启用 →",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = c.accent,
-                                    modifier = Modifier.clickable(onClick = onOpenSources),
-                                )
                             }
                         }
                     } else if (ui.remoteSearchResults.isNotEmpty()) {
-                        itemsIndexed(ui.remoteSearchResults, key = { _, t -> "search_rem_${t.identityKey}" }) { idx, track ->
+                        itemsIndexed(ui.remoteSearchResults, key = { _, t -> "search_rem_${t.identityKey}" }) { _, track ->
                             Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                                 TrackRow(
                                     track = track,
                                     isPlaying = track.identityKey == currentPlayingKey,
                                     isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
                                     isFavorite = track.identityKey in ui.favoriteKeys,
-                                    onClick = { onPlayTracks(ui.remoteSearchResults, idx) },
+                                    onClick = { onPlayNow(track) },
                                     onToggleFavorite = { onToggleFavorite(track) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                    onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
                                 )
                             }
                         }
-                    } else if (ui.searchScope == SearchScope.REMOTE && !ui.isSearching) {
+                    } else if (!ui.isSearching && enabledSourcesCount == 0) {
                         item {
-                            EmptyStateView(
-                                icon = Icons.Rounded.TravelExplore,
-                                title = "搜索已启用的声明式音源",
-                                subtitle = "点击上方「搜索音源」按钮或键盘搜索键，在已签名声明式音源中检索「$q」。",
-                                actionLabel = "立即检索",
-                                onAction = onSearchSubmit,
+                            Text(
+                                "管理音源",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.accent,
+                                modifier = Modifier
+                                    .clickable(onClick = onManageSources)
+                                    .padding(horizontal = 18.dp, vertical = 8.dp),
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSectionTitle(text: String) {
+    val c = CloudyTheme.colors
+    Text(
+        text = text,
+        fontSize = 14.5.sp,
+        fontWeight = FontWeight.Bold,
+        color = c.inkPrimary,
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun HighlightedSearchTrackRow(
+    hit: TrackSearchHit,
+    isPlaying: Boolean,
+    isActuallyPlaying: Boolean,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val track = hit.track
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp)
+            .clip(RoundedCornerShape(CloudyCorners.Card))
+            .background(if (isPlaying) c.accentSoft.copy(alpha = 0.5f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            CoverArt(coverUri = track.coverUri, size = 46.dp, cornerRadius = 11.dp)
+            if (isPlaying) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color.Black.copy(alpha = 0.36f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedEqBars(isPlaying = isActuallyPlaying, color = Color.White, barCount = 3, maxHeight = 14.dp)
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = highlightAnnotated(track.title, hit.titleHighlights, c.accent),
+                fontSize = 14.5.sp,
+                fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (isPlaying) c.accent else c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (track.qualityBadge.isNotBlank()) {
+                    QualityBadge(label = track.qualityBadge)
+                }
+                val artistText = highlightAnnotated(track.artist.ifBlank { "未知歌手" }, hit.artistHighlights, c.accent)
+                val metaAnnotated = buildAnnotatedString {
+                    append(artistText)
+                    if (track.album.isNotBlank()) {
+                        append(" · ")
+                        append(highlightAnnotated(track.album, hit.albumHighlights, c.accent))
+                    }
+                }
+                Text(
+                    text = metaAnnotated,
+                    fontSize = 12.sp,
+                    color = c.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (hit.matchedInLyrics && hit.lyricsSnippet.isNotBlank()) {
+                Text(
+                    text = "歌词：${hit.lyricsSnippet}",
+                    fontSize = 11.sp,
+                    color = c.accent.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
+                tint = if (isFavorite) c.accent else c.inkMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        IconButton(onClick = onMoreClick, modifier = Modifier.size(34.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "更多操作",
+                tint = c.inkMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+private fun highlightAnnotated(text: String, ranges: List<IntRange>, highlightColor: Color): AnnotatedString {
+    if (ranges.isEmpty() || text.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        for (r in ranges) {
+            val start = r.first.coerceIn(0, text.length)
+            val end = (r.last + 1).coerceIn(start, text.length)
+            if (end > start) {
+                addStyle(
+                    style = SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold),
+                    start = start,
+                    end = end,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> EnumFilterChip(
+    label: String,
+    active: Boolean,
+    entries: List<T>,
+    entryLabel: (T) -> String,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (active) c.accentSoft else c.surface)
+                .border(1.dp, if (active) c.sqBorder else c.hairline, CircleShape)
+                .clickable { expanded = true }
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) c.accent else c.inkSecondary,
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (active) c.accent else c.inkMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        CloudyDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            entries.forEach { item ->
+                CloudyMenuItem(
+                    label = entryLabel(item),
+                    icon = if (item == selected) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.QueueMusic,
+                    selected = item == selected,
+                    onClick = {
+                        expanded = false
+                        onSelect(item)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchScopeMenu(scope: SearchScope, onSelect: (SearchScope) -> Unit) {
+    val c = CloudyTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(36.dp)) {
+            Icon(
+                Icons.Outlined.FilterAlt,
+                contentDescription = "搜索范围：${scope.label}",
+                tint = if (scope == SearchScope.ALL) c.inkSecondary else c.accent,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        CloudyDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SearchScope.entries.forEach { option ->
+                CloudyMenuItem(
+                    label = option.label,
+                    icon = when {
+                        option == scope -> Icons.Rounded.Check
+                        option == SearchScope.LOCAL -> Icons.Rounded.PhoneAndroid
+                        option == SearchScope.REMOTE -> Icons.Rounded.Cloud
+                        else -> Icons.Rounded.Search
+                    },
+                    selected = option == scope,
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
             }
         }
     }

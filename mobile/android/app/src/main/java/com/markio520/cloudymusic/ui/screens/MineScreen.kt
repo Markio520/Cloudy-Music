@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,20 +24,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,6 +70,7 @@ import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
+import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
@@ -82,7 +83,6 @@ fun MineScreen(
     onOpenQrScanner: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPrivateCloud: () -> Unit,
-    onOpenSources: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenRecent: () -> Unit,
     onOpenLocal: () -> Unit,
@@ -92,9 +92,18 @@ fun MineScreen(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onImportPlaylistFile: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
+    onOpenScanManage: () -> Unit = {},
+    activeDownloadCount: Int = 0,
+    onOpenListeningStats: (() -> Unit)? = null,
+    onOpenSmartPlaylists: () -> Unit = {},
+    onOpenSmartDuplicates: () -> Unit = {},
+    onOpenCloudBackup: () -> Unit = {},
+    onOpenRecommendPrefs: () -> Unit = {},
+    onPinPlaylist: ((PlaylistItem) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
-    var subTab by remember { mutableIntStateOf(0) } // 0: 我的 1: 听歌统计
+    var subTab by remember { mutableIntStateOf(0) } // 0: 我的 1: 听歌统计 (fallback when onOpenListeningStats == null)
     var playlistsExpanded by remember { mutableStateOf(true) }
     var managePlaylistsMode by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
@@ -109,7 +118,6 @@ fun MineScreen(
     val losslessCount = remember(ui.localTracks) {
         ui.localTracks.count { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" }
     }
-    val enabledSourcesCount = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
     val recentCover = remember(ui.recentTracks) {
         ui.recentTracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty()
     }
@@ -164,17 +172,25 @@ fun MineScreen(
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClick = { subTab = 1 },
+                                    onClick = {
+                                        if (onOpenListeningStats != null) {
+                                            onOpenListeningStats()
+                                        } else {
+                                            subTab = 1
+                                        }
+                                    },
                                 )
                                 .padding(bottom = 1.dp),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularIconButton(
-                            icon = Icons.Rounded.QrCodeScanner,
-                            contentDescription = "扫码配对私人云",
-                            onClick = onOpenQrScanner,
-                        )
+                        if (!cloudConnected) {
+                            CircularIconButton(
+                                icon = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "扫码配对私人云",
+                                onClick = onOpenQrScanner,
+                            )
+                        }
                         CircularIconButton(
                             icon = Icons.Rounded.Settings,
                             contentDescription = "外观与设置",
@@ -184,13 +200,12 @@ fun MineScreen(
                 }
             }
 
-            if (subTab == 1) {
-                // Listening Stats View (real SQLite library metrics)
+            if (subTab == 1 && onOpenListeningStats == null) {
                 item {
-                    ListeningStatsSection(ui = ui, losslessCount = losslessCount)
+                    ListeningStatsSection(ui)
                 }
             } else {
-                // 1. Single Concise 3-State Identity Card (NO redundant "普通成员" tag)
+                // 1. Single Concise 3-State Identity Card
                 item {
                     GlassCard(
                         cornerRadius = CloudyCorners.Pane,
@@ -240,7 +255,7 @@ fun MineScreen(
                                             .padding(horizontal = 8.dp, vertical = 2.dp),
                                     ) {
                                         Text(
-                                            text = if (cloudConnected) "私人云已同步" else "仅本地离线",
+                                            text = if (cloudConnected) "私人云已连接" else "仅本地离线",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (cloudConnected) c.emerald else c.inkSecondary,
@@ -258,7 +273,7 @@ fun MineScreen(
                                     val onlineHint = if ((profile?.onlineCount ?: 0) > 1) "多端在线 · " else ""
                                     "$onlineHint$devSummary"
                                 } else {
-                                    "完全离线独立运行 · 点击扫码连接私人云"
+                                    "离线播放 · 点击连接私人云"
                                 }
                                 Text(
                                     text = subText,
@@ -278,7 +293,7 @@ fun MineScreen(
                     }
                 }
 
-                // 2. 2×2 Soft-Tinted Big-Number Matrix Front-and-Center
+                // 2. 2×2 Soft-Tinted Big-Number Matrix
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -328,7 +343,69 @@ fun MineScreen(
                     }
                 }
 
-                // 3. Kugou Concept Collapsible Playlist Header: ^ 我创建的歌单 N   +  ☰
+                // 2.5 Concise 2-Column Utility Grid (Downloads / Scan / Smart Playlists / Duplicates / Backup / Recommend Prefs)
+                item {
+                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 12.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MineUtilityCell(
+                                    title = "下载与缓存",
+                                    subtitle = if (activeDownloadCount > 0) "$activeDownloadCount 个任务进行中" else "离线任务与缓存",
+                                    highlightSubtitle = activeDownloadCount > 0,
+                                    onClick = onOpenDownloads,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MineUtilityCell(
+                                    title = "扫描与维护",
+                                    subtitle = "${ui.scanConfig.folders.size} 个目录",
+                                    onClick = onOpenScanManage,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MineUtilityCell(
+                                    title = "智能歌单",
+                                    subtitle = "自动分类与规则",
+                                    onClick = onOpenSmartPlaylists,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MineUtilityCell(
+                                    title = "查重整理",
+                                    subtitle = "识别重复与失效",
+                                    onClick = onOpenSmartDuplicates,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MineUtilityCell(
+                                    title = "备份与恢复",
+                                    subtitle = "恢复点与换机迁移",
+                                    onClick = onOpenCloudBackup,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MineUtilityCell(
+                                    title = "推荐偏好",
+                                    subtitle = "个性化与过滤管理",
+                                    onClick = onOpenRecommendPrefs,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Collapsible Playlist Header
                 item {
                     Row(
                         modifier = Modifier
@@ -400,12 +477,15 @@ fun MineScreen(
                                 }
                             }
                             IconButton(
-                                onClick = { managePlaylistsMode = !managePlaylistsMode },
+                                onClick = {
+                                    playlistsExpanded = true
+                                    managePlaylistsMode = !managePlaylistsMode
+                                },
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                    contentDescription = "管理歌单",
+                                    imageVector = if (managePlaylistsMode) Icons.Rounded.Check else Icons.Rounded.Edit,
+                                    contentDescription = if (managePlaylistsMode) "完成管理" else "管理歌单",
                                     tint = if (managePlaylistsMode) c.accent else c.inkSecondary,
                                     modifier = Modifier.size(19.dp),
                                 )
@@ -458,13 +538,26 @@ fun MineScreen(
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = "${pl.trackCount} 首 · ${if (cloudConnected) "已同步" else "本地曲库"}",
+                                        text = "${pl.trackCount} 首",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = c.inkSecondary,
                                     )
                                 }
                                 AnimatedVisibility(visible = managePlaylistsMode) {
                                     Row {
+                                        if (onPinPlaylist != null) {
+                                            IconButton(
+                                                onClick = { onPinPlaylist(pl) },
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.PushPin,
+                                                    contentDescription = "固定到桌面",
+                                                    tint = c.accent,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                        }
                                         IconButton(
                                             onClick = {
                                                 renameTarget = pl
@@ -482,51 +575,6 @@ fun MineScreen(
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // 4. Bottom Single-Row 「音源管理」 Entry
-                item {
-                    Spacer(Modifier.height(2.dp))
-                    GlassCard(
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 14.dp,
-                        onClick = onOpenSources,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = c.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "音源管理",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = c.inkPrimary,
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (enabledSourcesCount > 0) "$enabledSourcesCount 个已签名源" else "导入声明式源",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.inkSecondary,
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = c.inkMuted,
-                                    modifier = Modifier.size(17.dp),
-                                )
                             }
                         }
                     }
@@ -600,6 +648,37 @@ fun MineScreen(
 }
 
 @Composable
+private fun MineUtilityCell(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    highlightSubtitle: Boolean = false,
+) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(CloudyCorners.Small))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                color = if (highlightSubtitle) c.accent else c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
 private fun MineStatTile(
     title: String,
     count: Int,
@@ -621,20 +700,12 @@ private fun MineStatTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(modifier = Modifier.size(width = if (peekingCoverUri != null) 46.dp else 40.dp, height = 40.dp)) {
-                if (peekingCoverUri != null) {
-                    CoverArt(
-                        coverUri = peekingCoverUri,
-                        size = 34.dp,
-                        cornerRadius = 10.dp,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .offset(x = 2.dp),
-                    )
-                }
-                Box(
+            Box(modifier = Modifier.size(32.dp)) {
+                if (!peekingCoverUri.isNullOrBlank()) {
+                    CoverArt(coverUri = peekingCoverUri, size = 32.dp, cornerRadius = 10.dp)
+                } else Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(32.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(tileBg),
                     contentAlignment = Alignment.Center,
@@ -653,7 +724,8 @@ private fun MineStatTile(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.inkPrimary,
-                    maxLines = 1,
+                    minLines = if (LocalDensity.current.fontScale > 1.2f) 2 else 1,
+                    maxLines = 2,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -667,65 +739,64 @@ private fun MineStatTile(
 }
 
 @Composable
-private fun ListeningStatsSection(
-    ui: MainUiState,
-    losslessCount: Int,
-) {
+private fun ListeningStatsSection(ui: MainUiState) {
     val c = CloudyTheme.colors
-    val topArtists = remember(ui.localTracks, ui.recentTracks) {
-        val pool = ui.recentTracks.ifEmpty { ui.localTracks }
-        pool.groupingBy { it.artist.ifBlank { "未知艺术家" } }
+    val recent = ui.recentTracks
+    if (recent.isEmpty()) {
+        EmptyStateView(
+            icon = Icons.Rounded.History,
+            title = "还没有听歌记录",
+            subtitle = "播放歌曲后，这里会显示最近听过的歌曲和歌手。",
+        )
+        return
+    }
+    val artists = remember(recent) {
+        recent.groupingBy { it.artist.ifBlank { "未知艺术家" } }
             .eachCount()
             .entries
             .sortedByDescending { it.value }
-            .take(5)
     }
-    val losslessPct = if (ui.localTracks.isNotEmpty()) (losslessCount * 100 / ui.localTracks.size) else 0
+    val losslessPct = recent.count { it.qualityBadge == "Hi-Res" || it.qualityBadge == "SQ" } * 100 / recent.size
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-            Text("本机曲库与聆听概览", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+            Text("最近聆听概览", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
             Spacer(Modifier.height(12.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StatMetricItem("本地曲目", "${ui.localTracks.size}")
-                StatMetricItem("红心收藏", "${ui.favoriteTracks.size}")
-                StatMetricItem("最近聆听", "${ui.recentTracks.size}")
+                StatMetricItem("听过的歌", "${recent.size}")
+                StatMetricItem("歌手", "${artists.size}")
                 StatMetricItem("无损占比", "$losslessPct%")
             }
         }
         GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
             Text("常听歌手", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
             Spacer(Modifier.height(10.dp))
-            if (topArtists.isEmpty()) {
-                Text("开始听歌后，这里会展示你的常听歌手分布。", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-            } else {
-                topArtists.forEachIndexed { idx, (artist, count) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "%02d".format(idx + 1),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (idx == 0) c.accent else c.inkMuted,
-                            modifier = Modifier.width(26.dp),
-                        )
-                        Text(
-                            text = artist,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "$count 首",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.inkSecondary,
-                        )
-                    }
+            artists.take(5).forEachIndexed { idx, (artist, count) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "%02d".format(idx + 1),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (idx == 0) c.accent else c.inkMuted,
+                        modifier = Modifier.width(26.dp),
+                    )
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = c.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$count 首",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkSecondary,
+                    )
                 }
             }
         }

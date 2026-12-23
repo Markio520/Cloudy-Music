@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui
 
+import com.markio520.cloudymusic.data.acceptExternalUri
+import com.markio520.cloudymusic.data.LYRICS_LIMIT
+import com.markio520.cloudymusic.data.readDocumentText
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -8,6 +11,7 @@ import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.core.AccountProfile
 import com.markio520.cloudymusic.core.AuthorizedDevice
 import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.core.CoreResult
 import com.markio520.cloudymusic.core.DeviceLimitMeta
 import com.markio520.cloudymusic.core.DevicePairingInvite
 import com.markio520.cloudymusic.core.PairOutcome
@@ -15,6 +19,7 @@ import com.markio520.cloudymusic.core.PendingApprovalMeta
 import com.markio520.cloudymusic.core.PlaylistImportPreview
 import com.markio520.cloudymusic.core.SourcePackPreview
 import com.markio520.cloudymusic.data.SyncSummary
+import com.markio520.cloudymusic.data.local.asKeyValueStore
 import com.markio520.cloudymusic.model.AccentPreset
 import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.InstalledSourcePack
@@ -26,20 +31,51 @@ import com.markio520.cloudymusic.model.SyncConflictNotice
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal fun validCloudAddress(value: String): Boolean = runCatching {
+    val uri = java.net.URI(value.trim())
+    val secure = uri.scheme == "https" || (uri.scheme == "http" && uri.host in setOf("127.0.0.1", "[::1]"))
+    secure && !uri.host.isNullOrBlank() &&
+        uri.userInfo == null && uri.fragment == null && uri.query == null
+}.getOrDefault(false)
 
 enum class MainTab { DISCOVER, MINE }
 
 enum class DiscoverSubPage { DISCOVER, LIBRARY }
 
-enum class AppOverlay { NONE, SEARCH, PLAYLIST_DETAIL, SETTINGS, PRIVATE_CLOUD, SOURCES }
+enum class AppOverlay {
+    NONE,
+    SEARCH,
+    PLAYLIST_DETAIL,
+    SETTINGS,
+    PRIVATE_CLOUD,
+    SOURCES,
+    DOWNLOADS,
+    SCAN_MANAGE,
+    RECENT_PLAYS,
+    PLAYLIST_IMPORT_MANAGE,
+    MUSIC_DETAIL,
+    SMART_PLAYLISTS,
+    DAILY,
+    PREFERENCES,
+    STATS,
+    DUPLICATES,
+}
 
 data class VirtualCollection(
     val id: String,
@@ -61,13 +97,18 @@ data class PendingLoginContext(
 data class MainUiState(
     val selectedTab: MainTab = MainTab.DISCOVER,
     val discoverSubPage: DiscoverSubPage = DiscoverSubPage.DISCOVER,
-    val activeOverlay: AppOverlay = AppOverlay.NONE,
+    val overlayStack: List<AppOverlay> = emptyList(),
+    val musicPages: List<MusicPage> = emptyList(),
+    val libraryReady: Boolean = false,
+    val favoriteTimes: Map<String, Long> = emptyMap(),
+    val libraryQuery: String = "",
+    val isPrivateFm: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val accentPreset: AccentPreset = AccentPreset.CLASSIC_RED,
     val surfaceMaterial: SurfaceMaterial = SurfaceMaterial.LIQUID,
     val stageStyle: PlayerStageStyle = PlayerStageStyle.SCENE,
     val audioQuality: AudioQualityPreference = AudioQualityPreference.LOSSLESS_FIRST,
-    val swipeDownNextTrack: Boolean = true,
+    val swipeToSkip: Boolean = true,
     val isPlayerExpanded: Boolean = false,
     val isScanningLocal: Boolean = false,
     val localTracks: List<TrackItem> = emptyList(),
@@ -102,44 +143,144 @@ data class MainUiState(
     val sourcePreview: SourcePackPreview? = null,
     val isSourceBusy: Boolean = false,
     // Playlist Import
+    val importing: Boolean = false,
+    val importPlan: com.markio520.cloudymusic.model.ImportPlan? = null,
+    val submitted: Boolean = false,
     val playlistImportPreview: PlaylistImportPreview? = null,
+    val pendingReimportPlaylistId: String? = null,
+    // Round 2 extended states (persisted in kv_state / filesDir, no SQLite schema changes)
+    val recentEntries: List<Pair<TrackItem, Long>> = emptyList(),
+    val recentClearUndo: com.markio520.cloudymusic.model.RecentClearUndo? = null,
+    val playlistExtraMeta: Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = emptyMap(),
+    val playlistImportRecords: Map<String, com.markio520.cloudymusic.model.PlaylistImportRecord> = emptyMap(),
+    val playlistRemoveUndo: com.markio520.cloudymusic.model.PlaylistRemoveUndo? = null,
+    val lyricsPrefs: com.markio520.cloudymusic.model.LyricsUserPrefs = com.markio520.cloudymusic.model.LyricsUserPrefs(),
+    val scanConfig: com.markio520.cloudymusic.data.local.ScanConfig = com.markio520.cloudymusic.data.local.ScanConfig(),
+    val mediaStoreExtra: com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata = com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap()),
+    val categorySortFilter: Map<String, com.markio520.cloudymusic.data.local.CategorySortFilterPrefs> = emptyMap(),
+    val brokenTracks: List<TrackItem> = emptyList(),
+    val duplicateGroups: List<com.markio520.cloudymusic.data.local.DuplicateGroup> = emptyList(),
     // Toast / Banner feedback
     val snackbarMessage: String? = null,
-)
+) {
+    val activeOverlay: AppOverlay get() = overlayStack.lastOrNull() ?: AppOverlay.NONE
+
+    fun push(overlay: AppOverlay): MainUiState {
+        if (overlay == AppOverlay.NONE) return clearOverlays()
+        if (overlay == activeOverlay) return this
+        return copy(overlayStack = overlayStack + overlay)
+    }
+
+    fun pop(): MainUiState {
+        val previous = copy(overlayStack = overlayStack.dropLast(1))
+        return when (activeOverlay) {
+            AppOverlay.PLAYLIST_DETAIL -> previous.clearDetail()
+            AppOverlay.MUSIC_DETAIL -> previous.copy(musicPages = musicPages.dropLast(1))
+            else -> previous
+        }
+    }
+
+    fun clearOverlays() = clearDetail().copy(overlayStack = emptyList(), musicPages = emptyList())
+
+    private fun clearDetail() = copy(
+        activePlaylist = null, activePlaylistTracks = emptyList(), activeCollection = null,
+    )
+
+    fun disconnected() = copy(
+        cloudDevice = null, accountProfile = null, myDevices = emptyList(), deviceInvite = null,
+        pendingLoginContext = null, firstJoinPrompt = null, isSyncing = false,
+        lastSyncAt = 0, lastSyncSummary = null, syncConflicts = emptyList(),
+    )
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as CloudyApp
     private val repo = app.repository
     val playback = app.playback
+    val downloadManager = app.downloadManager
 
     val playbackState: StateFlow<PlaybackUiState> = playback.state
+    val sleepTimerState = playback.sleepTimerState
+    val audioEffectState = playback.audioEffectState
+    val downloadTasks = downloadManager.tasks
+    val downloadedKeys = downloadManager.downloadedTrackKeys
 
     private val _ui = MutableStateFlow(MainUiState())
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
 
+    val music = MusicInsights(app, this, viewModelScope)
+    val discovery = DiscoveryLibrary(app, this, viewModelScope)
+
     private var approvalPollJob: Job? = null
+    private var syncJob: Job? = null
+    private var profileJob: Job? = null
+    private var searchJob: Job? = null
+    private var refreshJob: Job? = null
+    private var reorderJob: Job? = null
+    private val preferences = Dispatchers.IO.limitedParallelism(1)
 
     init {
+        downloadManager.setOnLocalLibraryChangedListener { refreshLibrary() }
+        viewModelScope.launch { playback.recentUpdates.collect { refreshLibrary() } }
+        viewModelScope.launch {
+            playback.favoriteUpdates.collect { (key, liked) ->
+                _ui.update { st ->
+                    val nextKeys = if (liked) st.favoriteKeys + key else st.favoriteKeys - key
+                    st.copy(favoriteKeys = nextKeys)
+                }
+                refreshLibrary()
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                playback.state,
+                _ui.map { it.favoriteKeys }.distinctUntilChanged(),
+            ) { st, favKeys ->
+                st to (st.currentTrack?.identityKey in favKeys)
+            }
+                .distinctUntilChangedBy { (st, fav) ->
+                    Triple(st.currentTrack?.identityKey, st.isPlaying, fav)
+                }
+                .collect { (st, fav) ->
+                    com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateAllWidgets(app, st, fav)
+                }
+        }
         playback.connect()
         viewModelScope.launch {
-            val savedDevice = repo.loadSavedCloudDevice()
-            _ui.update {
-                it.copy(
-                    themePreference = repo.getThemePreference(),
-                    accentPreset = repo.getAccentPreset(),
-                    surfaceMaterial = repo.getSurfaceMaterial(),
-                    stageStyle = repo.getPlayerStageStyle(),
-                    audioQuality = repo.getAudioQualityPreference(),
-                    swipeDownNextTrack = repo.getSwipeDownNextTrack(),
-                    searchHistory = repo.getSearchHistory(),
-                    cloudDevice = savedDevice,
-                    lastSyncAt = repo.getLastSyncTimestamp(),
-                )
+            withContext(preferences) {
+                val savedDevice = repo.loadSavedCloudDevice()
+                if (savedDevice == null) repo.takeCredentialError()?.let(::showMessage)
+                val extraMeta = repo.loadPlaylistExtraMeta()
+                val importRecords = repo.loadPlaylistImportRecords()
+                val lyricsPrefs = repo.loadLyricsPrefs()
+                val scanCfg = com.markio520.cloudymusic.data.local.LibraryManager.loadScanConfig(repo.db)
+                val catKeys = listOf("albums", "songs", "artists", "folders", "sources")
+                val catPrefs = catKeys.associateWith {
+                    com.markio520.cloudymusic.data.local.LibraryManager.loadCategorySortFilter(repo.db, it)
+                }
+                _ui.update {
+                    it.copy(
+                        themePreference = repo.getThemePreference(),
+                        accentPreset = repo.getAccentPreset(),
+                        surfaceMaterial = repo.getSurfaceMaterial(),
+                        stageStyle = repo.getPlayerStageStyle(),
+                        audioQuality = repo.getAudioQualityPreference(),
+                        swipeToSkip = repo.getSwipeToSkip(),
+                        searchHistory = repo.getSearchHistory(),
+                        cloudDevice = savedDevice,
+                        lastSyncAt = repo.getLastSyncTimestamp(),
+                        playlistExtraMeta = extraMeta,
+                        playlistImportRecords = importRecords,
+                        lyricsPrefs = lyricsPrefs,
+                        scanConfig = scanCfg,
+                        categorySortFilter = catPrefs,
+                    )
+                }
             }
             refreshLibrary()
             refreshSourcePacks()
-            if (savedDevice != null) {
+            if (_ui.value.cloudDevice != null) {
                 refreshCloudProfile()
             }
         }
@@ -148,45 +289,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Navigation ---
 
     fun selectTab(tab: MainTab) {
-        _ui.update { it.copy(selectedTab = tab, activeOverlay = AppOverlay.NONE) }
+        _ui.update { it.clearOverlays().copy(selectedTab = tab, discoverSubPage = if (tab == MainTab.DISCOVER) DiscoverSubPage.DISCOVER else it.discoverSubPage) }
     }
 
     fun selectDiscoverSubPage(page: DiscoverSubPage) {
         _ui.update {
-            it.copy(
+            it.clearOverlays().copy(
                 selectedTab = MainTab.DISCOVER,
                 discoverSubPage = page,
-                activeOverlay = AppOverlay.NONE,
             )
         }
     }
 
     fun openOverlay(overlay: AppOverlay) {
-        _ui.update { it.copy(activeOverlay = overlay) }
+        _ui.update { it.push(overlay) }
     }
 
-    fun closeOverlay() {
+    fun openMusicPage(page: MusicPage) {
         _ui.update {
-            it.copy(
-                activeOverlay = AppOverlay.NONE,
-                activePlaylist = null,
-                activePlaylistTracks = emptyList(),
-                activeCollection = null,
-            )
+            if (it.activeOverlay == AppOverlay.MUSIC_DETAIL && it.musicPages.lastOrNull() == page) it
+            else it.copy(overlayStack = it.overlayStack + AppOverlay.MUSIC_DETAIL, musicPages = it.musicPages + page)
         }
+    }
+
+    fun openArtist(name: String) = openMusicPage(MusicPage.Artist(name))
+    fun openAlbum(name: String, artist: String) = openMusicPage(MusicPage.Album(name, artist))
+
+    fun closeOverlay() {
+        _ui.update { it.pop() }
     }
 
     fun openPlayer() {
         if (playbackState.value.currentTrack != null) {
             _ui.update { it.copy(isPlayerExpanded = true) }
         } else {
-            val pool = _ui.value.recentTracks.ifEmpty { _ui.value.localTracks }
-            if (pool.isNotEmpty()) {
-                playTracks(pool, 0)
-                _ui.update { it.copy(isPlayerExpanded = true) }
-            } else {
-                showMessage("曲库暂无歌曲，先扫描本机音乐或通过 SAF 导入音频吧")
-            }
+            selectDiscoverSubPage(DiscoverSubPage.LIBRARY)
         }
     }
 
@@ -197,43 +334,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Theme, Material & Preferences ---
 
     fun setThemePreference(pref: ThemePreference) {
-        repo.setThemePreference(pref)
+        viewModelScope.launch(preferences) { repo.setThemePreference(pref) }
         _ui.update { it.copy(themePreference = pref) }
     }
 
-    fun quickToggleLightDark(currentlyDark: Boolean) {
-        setThemePreference(if (currentlyDark) ThemePreference.LIGHT else ThemePreference.DARK)
-    }
-
     fun setAccentPreset(preset: AccentPreset) {
-        repo.setAccentPreset(preset)
+        viewModelScope.launch(preferences) { repo.setAccentPreset(preset) }
         _ui.update { it.copy(accentPreset = preset) }
     }
 
     fun setSurfaceMaterial(material: SurfaceMaterial) {
-        repo.setSurfaceMaterial(material)
+        viewModelScope.launch(preferences) { repo.setSurfaceMaterial(material) }
         _ui.update { it.copy(surfaceMaterial = material) }
     }
 
     fun cycleStageStyle() {
         val next = _ui.value.stageStyle.next()
-        repo.setPlayerStageStyle(next)
+        viewModelScope.launch(preferences) { repo.setPlayerStageStyle(next) }
         _ui.update { it.copy(stageStyle = next) }
     }
 
     fun setStageStyle(style: PlayerStageStyle) {
-        repo.setPlayerStageStyle(style)
+        viewModelScope.launch(preferences) { repo.setPlayerStageStyle(style) }
         _ui.update { it.copy(stageStyle = style) }
     }
 
     fun setAudioQualityPreference(pref: AudioQualityPreference) {
-        repo.setAudioQualityPreference(pref)
+        viewModelScope.launch {
+            withContext(preferences) { repo.setAudioQualityPreference(pref) }
+            playback.invalidateResolvedStreams()
+        }
         _ui.update { it.copy(audioQuality = pref) }
     }
 
-    fun setSwipeDownNextTrack(enabled: Boolean) {
-        repo.setSwipeDownNextTrack(enabled)
-        _ui.update { it.copy(swipeDownNextTrack = enabled) }
+    fun saveFloatingLyrics(config: com.markio520.cloudymusic.overlay.FloatingLyricsConfig) {
+        viewModelScope.launch(preferences) {
+            val current = com.markio520.cloudymusic.overlay.FloatingLyricsConfig.load(repo.db)
+            val next = config.copy(posY = current.posY)
+            com.markio520.cloudymusic.overlay.FloatingLyricsConfig.save(repo.db, next)
+            if (!com.markio520.cloudymusic.overlay.FloatingLyricsPermission.syncService(app, next)) {
+                showMessage("悬浮歌词未能启动，请检查系统权限")
+            }
+        }
+    }
+
+    fun setSwipeToSkip(enabled: Boolean) {
+        viewModelScope.launch(preferences) { repo.setSwipeToSkip(enabled) }
+        _ui.update { it.copy(swipeToSkip = enabled) }
     }
 
     fun clearSnackbar() {
@@ -248,34 +395,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playPrivateFm() {
         val state = _ui.value
-        val combined = LinkedHashMap<String, TrackItem>()
-        state.favoriteTracks.forEach { combined[it.identityKey] = it }
-        state.recentTracks.forEach { combined.putIfAbsent(it.identityKey, it) }
-        state.localTracks.forEach { combined.putIfAbsent(it.identityKey, it) }
-        val pool = combined.values.toList()
-        if (pool.isEmpty()) {
-            showMessage("曲库为空，请先扫描本地音频或导入歌单即可畅听私人 FM")
+        if (state.isPrivateFm && playbackState.value.currentTrack != null) {
+            if (!playbackState.value.isPlaying) playback.togglePlayPause()
+            openPlayer()
             return
         }
-        val fmQueue = pool.shuffled()
-        playTracks(fmQueue, 0)
-        _ui.update { it.copy(isPlayerExpanded = true) }
-        showMessage("已开启私人 FM · 漫游 ${fmQueue.size} 首曲目")
+        music.playFm { _ui.update { it.copy(isPrivateFm = true, isPlayerExpanded = true) } }
     }
 
     // --- Local Library ---
 
     fun refreshLibrary() {
-        viewModelScope.launch {
-            val local = repo.getLocalTracks()
-            val favKeys = repo.getFavoriteKeys()
-            val favs = repo.getFavoriteTracks()
-            val recent = repo.getRecentTracks()
-            val playlists = repo.getPlaylists()
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            reorderJob?.join()
+            val local = withContext(Dispatchers.IO) { app.proAudio.applyTagOverrides(repo.getLocalTracks()) }
+            val favoriteTimes = withContext(Dispatchers.IO) { repo.db.favoriteTimes() }
+            val favs = withContext(Dispatchers.IO) { app.proAudio.applyTagOverrides(repo.getFavoriteTracks()) }
+            val recentWithTs = withContext(Dispatchers.IO) {
+                repo.getRecentTracksWithTimestamps().map { (track, time) ->
+                    app.proAudio.applyTagOverrides(listOf(track)).first() to time
+                }
+            }
+            val recent = recentWithTs.take(60).map { it.first }
+            val rawPlaylists = repo.getPlaylists()
+            val extraMeta = _ui.value.playlistExtraMeta
+            val playlists = com.markio520.cloudymusic.model.sortPlaylistsWithPinned(rawPlaylists, extraMeta)
             val conflicts = repo.getConflictNotices()
+            val msExtra = runCatching {
+                withContext(Dispatchers.IO) { com.markio520.cloudymusic.data.local.LibraryManager.queryMediaStoreExtraMetadata(app) }
+            }.getOrDefault(_ui.value.mediaStoreExtra)
             val activePl = _ui.value.activePlaylist
             val updatedActivePl = activePl?.let { cur -> playlists.firstOrNull { it.id == cur.id } ?: cur }
-            val activePlTracks = if (updatedActivePl != null) repo.getPlaylistTracks(updatedActivePl.id) else emptyList()
+            val activePlTracks = if (updatedActivePl != null) playlistWithTags(updatedActivePl.id) else emptyList()
             val curCol = _ui.value.activeCollection
             val updatedCol = when (curCol?.id) {
                 "virtual_likes" -> curCol.copy(tracks = favs, subtitle = "${favs.size} 首红心私藏")
@@ -286,14 +438,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update {
                 it.copy(
                     localTracks = local,
-                    favoriteKeys = favKeys,
+                    libraryReady = true,
+                    favoriteTimes = favoriteTimes,
+                    favoriteKeys = favoriteTimes.keys,
                     favoriteTracks = favs,
                     recentTracks = recent,
+                    recentEntries = recentWithTs,
+                    mediaStoreExtra = msExtra,
                     playlists = playlists,
                     syncConflicts = conflicts,
-                    activePlaylist = updatedActivePl,
-                    activePlaylistTracks = activePlTracks,
-                    activeCollection = updatedCol,
+                    activePlaylist = if (it.activePlaylist == activePl) updatedActivePl else it.activePlaylist,
+                    activePlaylistTracks = if (it.activePlaylist == activePl) activePlTracks else it.activePlaylistTracks,
+                    activeCollection = if (it.activeCollection == curCol) updatedCol else it.activeCollection,
                 )
             }
         }
@@ -302,10 +458,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun scanLocalMusic() {
         viewModelScope.launch {
             _ui.update { it.copy(isScanningLocal = true) }
-            val tracks = repo.scanLocalMusic()
-            _ui.update { it.copy(isScanningLocal = false, localTracks = tracks) }
-            refreshLibrary()
-            showMessage("已扫描本地音乐，共 ${tracks.size} 首")
+            try {
+                val cfg = _ui.value.scanConfig
+                val tracks = repo.scanLocalMusic(
+                    minDurationMs = cfg.minDurationSec * 1000L,
+                    excludedFolders = cfg.excludedFolders,
+                )
+                refreshLibrary()
+                showMessage("已扫描本地音乐，共 ${tracks.size} 首")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("无法扫描本机音乐，请检查权限后重试")
+            } finally {
+                _ui.update { it.copy(isScanningLocal = false) }
+            }
         }
     }
 
@@ -332,14 +499,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playTracks(tracks: List<TrackItem>, index: Int) {
-        if (tracks.isEmpty()) return
-        viewModelScope.launch {
-            tracks.getOrNull(index)?.let { repo.upsertTrack(it) }
-            playback.playQueue(tracks, index)
-            delay(150)
-            refreshLibrary()
+    fun playNow(track: TrackItem) {
+        if (_ui.value.activeOverlay == AppOverlay.SEARCH && !_ui.value.isPrivateFm) playback.setPlaySource("search")
+        playback.insert(track, true, ::showMessage)
+    }
+
+    fun playNext(track: TrackItem) = playback.insert(track, false, ::showMessage)
+
+    suspend fun playlistMembership(track: TrackItem) = withContext(Dispatchers.IO) {
+        repo.db.playlistsContaining(track.identityKey)
+    }
+
+    fun playRow(tracks: List<TrackItem>, index: Int) {
+        if (tracks.getOrNull(index)?.playable != true) {
+            showMessage("待匹配，请添加对应音频后重新导入歌单")
+            return
         }
+        playTracks(tracks, index)
+    }
+
+    fun playTracks(tracks: List<TrackItem>, index: Int) {
+        val ui = _ui.value
+        val source = when (ui.activeOverlay) {
+            AppOverlay.SEARCH -> "search"
+            AppOverlay.RECENT_PLAYS -> "recent"
+            AppOverlay.PLAYLIST_DETAIL -> if (ui.activeCollection?.id == "virtual_likes") "liked" else "playlist"
+            AppOverlay.MUSIC_DETAIL -> when (ui.musicPages.lastOrNull()) {
+                is MusicPage.Artist -> "artist"
+                is MusicPage.Album -> "album"
+                else -> "playlist"
+            }
+            else -> "local"
+        }
+        playTracksFrom(tracks, index, source)
+    }
+
+    fun playTracksFrom(tracks: List<TrackItem>, index: Int, source: String) {
+        if (tracks.isEmpty()) return
+        val available = tracks.filter { it.playable }
+        if (available.isEmpty()) return showMessage("全部歌曲待匹配，保留原播放队列")
+        _ui.update { it.copy(isPrivateFm = false) }
+        if (available.size != tracks.size) showMessage("已跳过 ${tracks.size - available.size} 首待匹配歌曲")
+        playback.setPlaySource(source)
+        playback.playQueue(available, tracks.take(index.coerceAtLeast(0)).count { it.playable })
     }
 
     fun toggleFavorite(track: TrackItem) {
@@ -370,28 +572,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.deletePlaylist(id)
             if (_ui.value.activePlaylist?.id == id) {
-                _ui.update {
-                    it.copy(
-                        activePlaylist = null,
-                        activePlaylistTracks = emptyList(),
-                        activeOverlay = AppOverlay.NONE,
-                    )
-                }
+                _ui.update { it.clearOverlays() }
             }
             refreshLibrary()
             showMessage("已删除歌单")
         }
     }
 
+    private suspend fun playlistWithTags(id: String) = withContext(Dispatchers.IO) {
+        app.proAudio.applyTagOverrides(repo.getPlaylistTracks(id))
+    }
+
     fun openPlaylist(playlist: PlaylistItem) {
         viewModelScope.launch {
-            val tracks = repo.getPlaylistTracks(playlist.id)
+            val tracks = playlistWithTags(playlist.id)
             _ui.update {
-                it.copy(
+                it.push(AppOverlay.PLAYLIST_DETAIL).copy(
                     activePlaylist = playlist,
                     activePlaylistTracks = tracks,
                     activeCollection = null,
-                    activeOverlay = AppOverlay.PLAYLIST_DETAIL,
                 )
             }
         }
@@ -405,7 +604,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         coverUri: String = tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(),
     ) {
         _ui.update {
-            it.copy(
+            it.push(AppOverlay.PLAYLIST_DETAIL).copy(
                 activePlaylist = null,
                 activePlaylistTracks = emptyList(),
                 activeCollection = VirtualCollection(
@@ -416,29 +615,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tracks = tracks,
                     isEditablePlaylist = false,
                 ),
-                activeOverlay = AppOverlay.PLAYLIST_DETAIL,
             )
         }
     }
 
-    fun closePlaylistDetail() {
-        closeOverlay()
+    fun createPlaylistWithTrack(name: String, track: TrackItem) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val plan = com.markio520.cloudymusic.model.ImportPlan(listOf(track), 0, 0)
+                val playlist = repo.commitPlaylistImport(name.trim(), plan)
+                refreshLibrary()
+                showMessage("已新建并加入「${playlist.name}」")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { showMessage("未能新建歌单，请重试") }
+        }
     }
 
     fun addTrackToPlaylist(playlistId: String, track: TrackItem) {
         viewModelScope.launch {
-            repo.addTrackToPlaylist(playlistId, track)
-            refreshLibrary()
-            showMessage("已添加到歌单")
+            try {
+                val added = repo.addTrackToPlaylist(playlistId, track)
+                if (added) refreshLibrary()
+                showMessage(if (added) "已添加到歌单" else "已添加，无需重复操作")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { showMessage("添加失败，请重试") }
         }
     }
 
     fun removeTrackFromPlaylist(playlistId: String, track: TrackItem) {
         viewModelScope.launch {
+            val currentTracks = if (_ui.value.activePlaylist?.id == playlistId) {
+                _ui.value.activePlaylistTracks
+            } else {
+                repo.getPlaylistTracks(playlistId)
+            }
+            val idx = currentTracks.indexOfFirst { it.identityKey == track.identityKey }
+            val undo = if (idx >= 0) {
+                com.markio520.cloudymusic.model.createPlaylistRemoveUndo(playlistId, currentTracks, idx)
+            } else null
             repo.removeTrackFromPlaylist(playlistId, track)
+            _ui.update { it.copy(playlistRemoveUndo = undo) }
             refreshLibrary()
-            showMessage("已从歌单移除")
+            showMessage("已从歌单移除「${track.title}」")
         }
+    }
+
+    fun undoPlaylistTrackRemove() {
+        val undo = _ui.value.playlistRemoveUndo ?: return
+        _ui.update { it.copy(playlistRemoveUndo = null) }
+        viewModelScope.launch {
+            runCatching {
+                val current = repo.getPlaylistTracks(undo.playlistId).map { it.identityKey }
+                repo.addTrackToPlaylist(undo.playlistId, undo.removedTrack)
+                val restoredOrder = com.markio520.cloudymusic.model.restoreRemovedTrackOrder(current, undo)
+                repo.reorderPlaylistTracks(undo.playlistId, restoredOrder)
+            }.onSuccess {
+                refreshLibrary()
+                showMessage("已撤销移除，恢复「${undo.removedTrack.title}」至原位置")
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                refreshLibrary()
+                showMessage("未能撤销移除，歌单可能已被删除")
+            }
+        }
+    }
+
+    fun dismissPlaylistRemoveUndo() {
+        _ui.update { it.copy(playlistRemoveUndo = null) }
     }
 
     fun moveActivePlaylistTrack(fromIndex: Int, toIndex: Int) {
@@ -448,8 +692,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val moved = current.removeAt(fromIndex)
         current.add(toIndex, moved)
         _ui.update { it.copy(activePlaylistTracks = current) }
-        viewModelScope.launch {
-            repo.reorderPlaylistTracks(pl.id, current.map { it.identityKey })
+        refreshJob?.cancel()
+        val previous = reorderJob
+        reorderJob = viewModelScope.launch {
+            previous?.join()
+            try {
+                repo.reorderPlaylistTracks(pl.id, current.map { it.identityKey })
+                if (_ui.value.activePlaylistTracks === current) showMessage("顺序已自动保存")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { refreshLibrary(); showMessage("保存失败，正在重新读取歌单") }
         }
     }
 
@@ -457,70 +708,224 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun previewPlaylistImport(input: String, name: String) {
         viewModelScope.launch {
-            val res = repo.previewPlaylistImport(input, name)
-            if (res.ok && res.data != null) {
-                _ui.update { it.copy(playlistImportPreview = res.data) }
-            } else {
-                showMessage(res.error.ifBlank { "无法解析歌单内容" })
+            try {
+                val res = repo.previewPlaylistImport(input, name)
+                val preview = res.data
+                if (res.ok && preview != null) {
+                    val plan = repo.planImport(preview)
+                    _ui.update { it.copy(playlistImportPreview = preview, importPlan = plan) }
+                } else {
+                    showMessage(res.error.ifBlank { "无法解析歌单内容" })
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { showMessage("无法读取歌单，请重新选择文件") }
+        }
+    }
+
+    fun setPendingReimportPlaylist(playlistId: String?) {
+        _ui.update { it.copy(pendingReimportPlaylistId = playlistId) }
+    }
+
+    fun confirmPlaylistImport(name: String) {
+        val preview = _ui.value.playlistImportPreview
+        val plan = _ui.value.importPlan ?: return
+        if (plan.tracks.isEmpty() || _ui.value.importing) return
+        val reimportPlaylistId = _ui.value.pendingReimportPlaylistId
+        _ui.update { it.copy(importing = true) }
+        viewModelScope.launch {
+            try {
+                val existingRecord = reimportPlaylistId?.let { _ui.value.playlistImportRecords[it] }
+                if (reimportPlaylistId != null && existingRecord != null) {
+                    val existingTracks = repo.getPlaylistTracks(reimportPlaylistId)
+                    val existingKeys = existingTracks.map { it.identityKey }
+                    val mergedKeys = com.markio520.cloudymusic.model.mergeReimportKeepingManual(
+                        existingTrackKeys = existingKeys,
+                        importRecord = existingRecord,
+                        newPlanTracks = plan.tracks,
+                    )
+                    val mergedKeySet = mergedKeys.toHashSet()
+                    val existingKeySet = existingKeys.toHashSet()
+                    val newTracksByKey = plan.tracks.associateBy { it.identityKey }
+                    for (oldTrack in existingTracks) {
+                        if (oldTrack.identityKey !in mergedKeySet) {
+                            repo.removeTrackFromPlaylist(reimportPlaylistId, oldTrack)
+                        }
+                    }
+                    for (key in mergedKeys) {
+                        if (key !in existingKeySet) {
+                            newTracksByKey[key]?.let { repo.addTrackToPlaylist(reimportPlaylistId, it) }
+                        }
+                    }
+                    repo.reorderPlaylistTracks(reimportPlaylistId, mergedKeys)
+
+                    val lockedBySig = existingRecord.items
+                        .filter { it.locked && !it.matchedIdentityKey.isNullOrBlank() }
+                        .associateBy { "${it.rawTitle.trim().lowercase()}\u001f${it.rawArtist.trim().lowercase()}" }
+                    val mergedItems = plan.tracks.mapIndexed { idx, tr ->
+                        val sig = "${tr.title.trim().lowercase()}\u001f${tr.artist.trim().lowercase()}"
+                        val lockedOld = lockedBySig[sig]
+                        if (lockedOld != null) {
+                            lockedOld
+                        } else {
+                            val status = if (tr.playable) {
+                                com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED
+                            } else {
+                                com.markio520.cloudymusic.model.ImportTrackStatus.PENDING
+                            }
+                            com.markio520.cloudymusic.model.ImportTrackRecord(
+                                id = "$reimportPlaylistId:$idx:${tr.identityKey}",
+                                rawTitle = tr.title,
+                                rawArtist = tr.artist,
+                                rawAlbum = tr.album,
+                                durationMs = tr.durationMs,
+                                status = status,
+                                matchedIdentityKey = if (tr.playable) tr.identityKey else "",
+                                locked = false,
+                                manuallyAdded = false,
+                            )
+                        }
+                    }
+                    val rec = com.markio520.cloudymusic.model.PlaylistImportRecord(
+                        playlistId = reimportPlaylistId,
+                        sourceName = preview?.name?.ifBlank { existingRecord.sourceName } ?: existingRecord.sourceName,
+                        format = preview?.format ?: existingRecord.format,
+                        importedAt = System.currentTimeMillis(),
+                        totalRawRows = plan.tracks.size + plan.duplicates + plan.missing,
+                        matchedCount = mergedItems.count { it.status == com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED },
+                        pendingCount = mergedItems.count { it.status == com.markio520.cloudymusic.model.ImportTrackStatus.PENDING },
+                        duplicateCount = plan.duplicates,
+                        failedCount = plan.missing,
+                        items = mergedItems,
+                    )
+                    val updatedRecords = _ui.value.playlistImportRecords + (reimportPlaylistId to rec)
+                    withContext(preferences) { repo.savePlaylistImportRecords(updatedRecords) }
+                    _ui.update {
+                        it.copy(
+                            playlistImportPreview = null,
+                            importPlan = null,
+                            pendingReimportPlaylistId = null,
+                            playlistImportRecords = updatedRecords,
+                        )
+                    }
+                    refreshLibrary()
+                    showMessage("已重新导入并合并歌单（保留手动添加与已锁定曲目），共 ${mergedKeys.size} 首")
+                    return@launch
+                }
+
+                val pl = repo.commitPlaylistImport(name.trim().ifBlank { "导入歌单" }, plan)
+                // Save import record for B03 import management
+                val importItems = plan.tracks.mapIndexed { idx, tr ->
+                    val status = if (tr.playable) {
+                        com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED
+                    } else {
+                        com.markio520.cloudymusic.model.ImportTrackStatus.PENDING
+                    }
+                    com.markio520.cloudymusic.model.ImportTrackRecord(
+                        id = "${pl.id}:$idx:${tr.identityKey}",
+                        rawTitle = tr.title,
+                        rawArtist = tr.artist,
+                        rawAlbum = tr.album,
+                        durationMs = tr.durationMs,
+                        status = status,
+                        matchedIdentityKey = if (tr.playable) tr.identityKey else "",
+                        locked = false,
+                        manuallyAdded = false,
+                    )
+                }
+                val rec = com.markio520.cloudymusic.model.PlaylistImportRecord(
+                    playlistId = pl.id,
+                    sourceName = preview?.name?.ifBlank { pl.name } ?: pl.name,
+                    format = preview?.format ?: "txt",
+                    importedAt = System.currentTimeMillis(),
+                    totalRawRows = plan.tracks.size + plan.duplicates + plan.missing,
+                    matchedCount = plan.tracks.count { it.playable },
+                    pendingCount = plan.pending,
+                    duplicateCount = plan.duplicates,
+                    failedCount = plan.missing,
+                    items = importItems,
+                )
+                val updatedRecords = _ui.value.playlistImportRecords + (pl.id to rec)
+                withContext(preferences) { repo.savePlaylistImportRecords(updatedRecords) }
+                _ui.update {
+                    it.copy(
+                        playlistImportPreview = null,
+                        importPlan = null,
+                        pendingReimportPlaylistId = null,
+                        playlistImportRecords = updatedRecords,
+                    )
+                }
+                refreshLibrary()
+                showMessage("已生成「${pl.name}」，加入 ${pl.trackCount} 首，跳过重复 ${plan.duplicates} 首，缺标题 ${plan.missing} 条，其中 ${plan.pending} 首待匹配，失败 0 首")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("生成失败，${plan.tracks.size} 首均未写入，请重试")
+            } finally {
+                _ui.update { it.copy(importing = false) }
             }
         }
     }
 
-    fun confirmPlaylistImport() {
-        val preview = _ui.value.playlistImportPreview ?: return
-        viewModelScope.launch {
-            val pl = repo.commitPlaylistImport(preview)
-            _ui.update { it.copy(playlistImportPreview = null) }
-            refreshLibrary()
-            showMessage("已导入歌单「${pl.name}」（${pl.trackCount} 首）")
-        }
-    }
-
     fun dismissPlaylistImport() {
-        _ui.update { it.copy(playlistImportPreview = null) }
+        _ui.update {
+            if (it.importing) it
+            else it.copy(playlistImportPreview = null, importPlan = null, pendingReimportPlaylistId = null)
+        }
     }
 
     // --- Search (Local + Declarative Sources) ---
 
+    fun updateLibraryQuery(q: String) {
+        _ui.update { it.copy(libraryQuery = q) }
+    }
+
     fun updateSearchQuery(q: String) {
-        _ui.update { it.copy(searchQuery = q, searchError = null) }
+        if (_ui.value.searchQuery == q) return
+        searchJob?.cancel()
+        _ui.update { it.copy(searchQuery = q, submitted = false, searchError = null, isSearching = false, remoteSearchResults = emptyList()) }
     }
 
     fun setSearchScope(scope: SearchScope) {
-        _ui.update { it.copy(searchScope = scope, searchError = null) }
+        if (_ui.value.searchScope == scope) return
+        searchJob?.cancel()
+        _ui.update { it.copy(searchScope = scope, submitted = false, remoteSearchResults = emptyList(), isSearching = false, searchError = null) }
+    }
+
+    fun removeSearchHistory(term: String) {
+        viewModelScope.launch(preferences) {
+            val remaining = repo.removeSearchHistory(term)
+            _ui.update { it.copy(searchHistory = remaining) }
+        }
     }
 
     fun clearSearchHistory() {
-        repo.clearSearchHistory()
-        _ui.update { it.copy(searchHistory = emptyList()) }
-    }
-
-    fun recordSearchQuery(q: String) {
-        val updated = repo.addSearchHistory(q)
-        _ui.update { it.copy(searchHistory = updated) }
-    }
-
-    fun cycleSearchScope() {
-        val next = when (_ui.value.searchScope) {
-            SearchScope.ALL -> SearchScope.LOCAL
-            SearchScope.LOCAL -> SearchScope.REMOTE
-            SearchScope.REMOTE -> SearchScope.ALL
+        viewModelScope.launch(preferences) {
+            repo.clearSearchHistory()
+            _ui.update { it.copy(searchHistory = emptyList()) }
         }
-        _ui.update { it.copy(searchScope = next, searchError = null) }
+    }
+
+    private fun recordSearchQuery(q: String) {
+        viewModelScope.launch(preferences) {
+            val updated = repo.addSearchHistory(q)
+            _ui.update { it.copy(searchHistory = updated) }
+        }
     }
 
     fun executeRemoteSearch() {
         val q = _ui.value.searchQuery.trim()
         if (q.isEmpty()) return
         recordSearchQuery(q)
-        if (_ui.value.searchScope == SearchScope.LOCAL) return
-        viewModelScope.launch {
-            _ui.update { it.copy(isSearching = true, searchError = null) }
+        if (_ui.value.searchScope == SearchScope.LOCAL || _ui.value.sourcePacks.none { it.enabled }) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _ui.update { it.copy(isSearching = true, submitted = true, remoteSearchResults = emptyList(), searchError = null) }
             val res = repo.searchDeclarativeSources(q)
+            if (!isActive || _ui.value.searchQuery.trim() != q) return@launch
             if (res.ok && res.data != null) {
                 val mapped = res.data!!.map { r ->
                     TrackItem(
-                        identityKey = "src:${r.sourceId.length}:${r.sourceId}:${r.key}",
+                        identityKey = "src:${r.sourceId.toByteArray().size}:${r.sourceId}:${r.key}",
                         title = r.title,
                         artist = r.artists.joinToString(" / ").ifBlank { "未知艺术家" },
                         album = r.album,
@@ -543,8 +948,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Private Cloud & Family Auth ---
 
     fun pairWithCloud(invite: String) {
-        if (invite.isBlank()) {
-            showMessage("请输入配对链接或 6 位短期码")
+        if (!validCloudAddress(invite.substringBefore("#")) || invite.substringAfter("#", "").isBlank()) {
+            showMessage("请输入完整配对链接，或填写服务器地址和配对码")
             return
         }
         viewModelScope.launch {
@@ -554,24 +959,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (res.ok && res.data != null) {
                 val out = res.data!!
                 _ui.update {
-                    it.copy(
+                    it.push(AppOverlay.PRIVATE_CLOUD).copy(
                         cloudDevice = out.device,
                         firstJoinPrompt = if (out.firstJoin && out.canSetPassword && !out.hasPassword) out else null,
                     )
                 }
                 showMessage("私人云配对成功")
                 refreshCloudProfile()
-                syncNow()
             } else if (res.deviceLimit != null) {
                 _ui.update {
-                    it.copy(
+                    it.push(AppOverlay.PRIVATE_CLOUD).copy(
                         pendingLoginContext = PendingLoginContext(
                             base = "",
                             username = "",
                             password = "",
                             limitMeta = res.deviceLimit,
                         ),
-                        activeOverlay = AppOverlay.PRIVATE_CLOUD,
                     )
                 }
             } else {
@@ -582,7 +985,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loginWithPassword(base: String, username: String, password: String) {
         val cleanBase = base.trim().trimEnd('/')
-        if (cleanBase.isBlank() || username.isBlank() || password.length < 8) {
+        if (!validCloudAddress(cleanBase) || username.isBlank() || password.length < 8) {
             showMessage("请填写完整服务器地址、用户名与至少 8 位密码")
             return
         }
@@ -595,7 +998,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(cloudDevice = res.data, pendingLoginContext = null) }
                     showMessage("账号登录成功")
                     refreshCloudProfile()
-                    syncNow()
                 }
                 res.deviceLimit != null -> {
                     _ui.update {
@@ -634,15 +1036,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 delay(2500L)
                 val res = repo.pollPendingApproval(base, pollToken)
+                if (res.code == "credential_error") {
+                    showMessage(res.error)
+                    _ui.update { it.copy(pendingLoginContext = null) }
+                    break
+                }
                 if (!res.ok) continue
                 val outcome = res.data ?: continue
                 when (outcome.status) {
                     "approved" -> {
-                        val dev = repo.loadSavedCloudDevice()
+                        val dev = withContext(Dispatchers.IO) { repo.loadSavedCloudDevice() }
+                        if (dev == null) {
+                            cancelPendingLogin()
+                            showMessage(repo.takeCredentialError() ?: "未能保存授权，请重新登录")
+                            break
+                        }
                         _ui.update { it.copy(cloudDevice = dev, pendingLoginContext = null) }
                         showMessage("新设备授权已通过")
                         refreshCloudProfile()
-                        syncNow()
                         break
                     }
                     "rejected", "expired" -> {
@@ -660,50 +1071,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(pendingLoginContext = null) }
     }
 
-    fun submitQuotaRequest(requestedLimit: Int, reason: String) {
-        viewModelScope.launch {
-            _ui.update { it.copy(isCloudBusy = true) }
-            val pending = _ui.value.pendingLoginContext
-            val res = if (_ui.value.cloudDevice != null) {
+    suspend fun submitQuotaRequest(requestedLimit: Int, reason: String): String? {
+        val pending = _ui.value.pendingLoginContext
+        return submitCloudChange("已提交设备提额申请，请等待管理员审批") {
+            if (_ui.value.cloudDevice != null) {
                 repo.requestQuotaIncrease(requestedLimit, reason)
             } else if (pending != null && pending.base.isNotBlank()) {
                 repo.requestQuotaWithLogin(pending.base, pending.username, pending.password, requestedLimit, reason)
             } else {
-                showMessage("请先输入账号密码或连接私人云后再提交提额申请")
-                _ui.update { it.copy(isCloudBusy = false) }
-                return@launch
-            }
-            _ui.update { it.copy(isCloudBusy = false) }
-            if (res.ok) {
-                _ui.update { it.copy(pendingLoginContext = null) }
-                showMessage("已提交设备提额申请，请等待管理员审批")
-            } else {
-                showMessage(res.error.ifBlank { "提交申请失败" })
+                CoreResult<Boolean>(false, error = "请先使用账号密码登录，再提交提额申请")
             }
         }
     }
 
     fun refreshCloudProfile() {
-        viewModelScope.launch {
-            val accRes = repo.fetchAccountProfile()
-            val devRes = repo.fetchMyDevices()
-            if (accRes.code == "unauthorized" || devRes.code == "unauthorized") {
-                showMessage("本机授权已失效或被撤销，请重新配对")
+        val device = _ui.value.cloudDevice ?: return
+        profileJob?.cancel()
+        profileJob = viewModelScope.launch {
+            val account = repo.fetchAccountProfile()
+            val devices = if (account.code == "unauthorized") null
+                else repo.fetchMyDevices()
+            if (_ui.value.cloudDevice != device) return@launch
+            if (account.code == "unauthorized" || devices?.code == "unauthorized") {
+                syncJob?.cancel()
+                val cleared = withContext(Dispatchers.IO) { repo.clearCloudDeviceLocal() }
+                _ui.update { it.disconnected() }
+                showMessage(if (cleared.ok) "本机授权已失效或被撤销，请重新配对" else cleared.error)
+                return@launch
+            }
+            if (account.code == "credential_error" || devices?.code == "credential_error") {
+                _ui.update { it.disconnected() }
+                showMessage("无法读取登录信息，请重新登录")
+                return@launch
             }
             _ui.update {
                 it.copy(
-                    accountProfile = if (accRes.ok) accRes.data else it.accountProfile,
-                    myDevices = if (devRes.ok) devRes.data.orEmpty() else it.myDevices,
+                    accountProfile = account.data ?: it.accountProfile,
+                    myDevices = devices?.data ?: it.myDevices,
                 )
             }
         }
     }
 
+    fun reloadCloudPreferences() {
+        viewModelScope.launch(preferences) {
+            _ui.update {
+                it.copy(
+                    themePreference = repo.getThemePreference(), accentPreset = repo.getAccentPreset(),
+                    surfaceMaterial = repo.getSurfaceMaterial(), stageStyle = repo.getPlayerStageStyle(),
+                    audioQuality = repo.getAudioQualityPreference(), swipeToSkip = repo.getSwipeToSkip(),
+                    lyricsPrefs = repo.loadLyricsPrefs(),
+                )
+            }
+        }
+        refreshSourcePacks()
+    }
+
     fun syncNow() {
+        val device = _ui.value.cloudDevice ?: return
         if (_ui.value.isSyncing) return
-        viewModelScope.launch {
+        syncJob = viewModelScope.launch {
             _ui.update { it.copy(isSyncing = true) }
             val res = repo.syncWithCloud()
+            if (_ui.value.cloudDevice != device) return@launch
             _ui.update { it.copy(isSyncing = false) }
             if (res.ok && res.data != null) {
                 val sum = res.data!!
@@ -712,59 +1142,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshCloudProfile()
                 showMessage("同步完成：上传 ${sum.pushed} 项，拉取 ${sum.pulled} 项")
             } else {
+                if (res.code == "unauthorized") refreshCloudProfile()
                 showMessage(res.error.ifBlank { "同步失败" })
             }
         }
     }
 
-    fun updateNickname(nickname: String) {
-        viewModelScope.launch {
-            val res = repo.updateNickname(nickname)
-            if (res.ok) {
-                showMessage("昵称已更新")
-                refreshCloudProfile()
-            } else showMessage(res.error)
-        }
+    // The form stays open on failure and renders the returned error next to its fields.
+    private suspend fun submitCloudChange(
+        success: String,
+        refresh: Boolean = false,
+        request: suspend () -> CoreResult<*>,
+    ): String? {
+        val result = withContext(Dispatchers.IO) { request() }
+        if (!result.ok) return result.error.ifBlank { "未能保存，请稍后重试" }
+        if (refresh) refreshCloudProfile()
+        showMessage(success)
+        return null
     }
 
-    fun setInitialPassword(username: String, password: String, nickname: String = "") {
-        viewModelScope.launch {
-            val res = repo.setInitialPassword(username, password, nickname)
-            if (res.ok) {
-                _ui.update { it.copy(firstJoinPrompt = null) }
-                showMessage("已设置个人账号密码")
-                refreshCloudProfile()
-            } else showMessage(res.error)
+    suspend fun updateNickname(nickname: String) =
+        submitCloudChange("昵称已更新", refresh = true) { repo.updateNickname(nickname.trim()) }
+
+    suspend fun setInitialPassword(username: String, password: String, nickname: String) =
+        submitCloudChange("已设置个人账号密码", refresh = true) {
+            repo.setInitialPassword(username.trim(), password, nickname.trim())
         }
-    }
 
     fun dismissFirstJoinPrompt() {
         _ui.update { it.copy(firstJoinPrompt = null) }
     }
 
-    fun changePassword(current: String, next: String) {
-        viewModelScope.launch {
-            val res = repo.changePassword(current, next)
-            if (res.ok) showMessage("密码已修改") else showMessage(res.error)
-        }
-    }
+    suspend fun changePassword(current: String, next: String) =
+        submitCloudChange("密码已修改") { repo.changePassword(current, next) }
 
-    fun resetPasswordWithCode(base: String, username: String, code: String, newPassword: String) {
-        viewModelScope.launch {
-            val res = repo.resetPasswordWithCode(base, username, code, newPassword)
-            if (res.ok) showMessage("密码已重置，可使用新密码登录") else showMessage(res.error)
+    suspend fun resetPasswordWithCode(base: String, username: String, code: String, newPassword: String) =
+        submitCloudChange("密码已重置，可使用新密码登录") {
+            repo.resetPasswordWithCode(base.trim(), username.trim(), code.trim(), newPassword)
         }
-    }
 
-    fun renameDevice(hash: String, name: String) {
-        viewModelScope.launch {
-            val res = repo.renameDevice(hash, name)
-            if (res.ok) {
-                showMessage("设备名称已更新")
-                refreshCloudProfile()
-            } else showMessage(res.error)
-        }
-    }
+    suspend fun renameDevice(hash: String, name: String) =
+        submitCloudChange("设备名称已更新", refresh = true) { repo.renameDevice(hash, name.trim()) }
 
     fun removeDevice(hash: String) {
         viewModelScope.launch {
@@ -799,19 +1217,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun logoutCloud() {
-        viewModelScope.launch {
-            repo.logoutCloud()
-            _ui.update {
-                it.copy(
-                    cloudDevice = null,
-                    accountProfile = null,
-                    myDevices = emptyList(),
-                    deviceInvite = null,
-                )
-            }
-            showMessage("已退出私人云并释放本机设备名额")
-        }
+    suspend fun logoutCloud(): String? {
+        profileJob?.cancel()
+        syncJob?.cancel()
+        _ui.update { it.copy(isSyncing = false) }
+        val result = repo.logoutCloud()
+        if (result.code == "credential_error") return result.error.ifBlank { "未能清除本机登录信息" }
+        _ui.update { it.disconnected() }
+        showMessage(if (result.ok || result.code == "unauthorized") "已退出私人云并释放本机设备名额"
+            else "已在本机断开连接，服务器上的设备名额尚未释放")
+        return null
     }
 
     fun dismissConflict(id: Long) {
@@ -825,7 +1240,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSourcePacks() {
         viewModelScope.launch {
-            _ui.update { it.copy(sourcePacks = repo.getSourcePacks()) }
+            val packs = repo.getSourcePacks()
+            if (_ui.value.sourcePacks != packs) playback.invalidateResolvedStreams()
+            _ui.update { it.copy(sourcePacks = packs) }
         }
     }
 
@@ -858,7 +1275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.installSourcePack(preview)
             _ui.update { it.copy(sourcePreview = null) }
             refreshSourcePacks()
-            showMessage("已安装声明式音源「${preview.id}」")
+            showMessage("已安装音源「${preview.id}」")
         }
     }
 
@@ -882,7 +1299,673 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        downloadManager.setOnLocalLibraryChangedListener(null)
         approvalPollJob?.cancel()
         super.onCleared()
+    }
+
+    // =========================================================================
+    // Round 2 Extended Operations (P01-P05, Q01-Q04, D01-D05, L01-L05, B01-B05, E01-E03, S01)
+    // =========================================================================
+
+    fun refreshExtendedMetadata() {
+        viewModelScope.launch {
+            val recentWithTs = repo.getRecentTracksWithTimestamps()
+            val msExtra = runCatching {
+                com.markio520.cloudymusic.data.local.LibraryManager.queryMediaStoreExtraMetadata(app)
+            }.getOrDefault(com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap()))
+            _ui.update {
+                it.copy(
+                    recentEntries = recentWithTs,
+                    mediaStoreExtra = msExtra,
+                )
+            }
+        }
+    }
+
+    // --- Q01-Q04 Queue Operations ---
+
+    fun appendToQueue(tracks: List<TrackItem>) {
+        playback.appendToQueue(tracks) { showMessage(it) }
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        playback.moveQueueItem(from, to)
+    }
+
+    fun clearQueueWithUndo(notify: Boolean = true) {
+        _ui.update { it.copy(isPlayerExpanded = false) }
+        playback.clearQueueWithUndo { if (notify) showMessage(it) }
+    }
+
+    fun undoLastQueueClear() {
+        playback.undoLastQueueClear { showMessage(it) }
+    }
+
+    fun clearOtherQueueTracks() {
+        playback.clearOtherTracks { showMessage(it) }
+    }
+
+    fun clearPlayedQueueTracks() {
+        playback.clearPlayedTracks { showMessage(it) }
+    }
+
+    fun removeQueueItems(keys: Set<String>) {
+        playback.removeQueueItems(keys) { showMessage(it) }
+    }
+
+    fun saveQueueAsPlaylist(name: String) {
+        saveTracksAsPlaylist(name, playbackState.value.queue)
+    }
+
+    fun saveTracksAsPlaylist(name: String, queue: List<TrackItem>) {
+        if (queue.isEmpty()) {
+            showMessage("当前播放队列为空")
+            return
+        }
+        viewModelScope.launch {
+            val pl = repo.createPlaylist(name.trim().ifBlank { "我的队列" })
+            val (added, _) = repo.addTracksToPlaylist(pl.id, queue)
+            refreshLibrary()
+            showMessage("已保存为歌单「${pl.name}」（共 $added 首）")
+        }
+    }
+
+    // --- D01-D05 Download Operations ---
+
+    fun downloadTrack(track: TrackItem) {
+        viewModelScope.launch {
+            val res = downloadManager.enqueueTrack(track)
+            showMessage(res.message)
+        }
+    }
+
+    fun downloadTracks(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val summary = downloadManager.enqueueTracks(tracks)
+            showMessage(summary.toUserMessage())
+        }
+    }
+
+    fun setDownloadFolderTree(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "自定义目录" } ?: "自定义目录"
+            downloadManager.setDownloadTreeUri(uri, label)
+            showMessage("已设置下载目录：$label")
+        }
+    }
+
+    // --- L02-L05 Local Library Management ---
+
+    fun updateCategorySortFilter(categoryKey: String, prefs: com.markio520.cloudymusic.data.local.CategorySortFilterPrefs) {
+        viewModelScope.launch(preferences) {
+            com.markio520.cloudymusic.data.local.LibraryManager.saveCategorySortFilter(repo.db, categoryKey, prefs)
+        }
+        _ui.update { it.copy(categorySortFilter = it.categorySortFilter + (categoryKey to prefs)) }
+    }
+
+    fun addScanFolder(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val displayName = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "已选文件夹" } ?: "已选文件夹"
+            val imported = repo.importSafFolder(uri)
+            val updated = withContext(preferences) {
+                val store = repo.db.asKeyValueStore()
+                val cfg = com.markio520.cloudymusic.data.local.LibraryManager.loadScanConfig(store)
+                val nextFolders = com.markio520.cloudymusic.data.local.LibraryManager.addOrUpdateScanFolder(
+                    store,
+                    com.markio520.cloudymusic.data.local.ScanFolderEntry(
+                        uri = uri.toString(),
+                        displayName = displayName,
+                        enabled = true,
+                        permissionValid = true,
+                        trackCount = imported.size,
+                    ),
+                )
+                cfg.copy(folders = nextFolders)
+            }
+            _ui.update { it.copy(scanConfig = updated) }
+            refreshLibrary()
+            showMessage("已添加扫描目录「$displayName」，导入 ${imported.size} 首")
+        }
+    }
+
+    fun toggleScanFolder(uri: String, enabled: Boolean) {
+        viewModelScope.launch(preferences) {
+            val next = com.markio520.cloudymusic.data.local.LibraryManager.toggleScanFolderEnabled(
+                repo.db.asKeyValueStore(), uri, enabled,
+            )
+            _ui.update { it.copy(scanConfig = it.scanConfig.copy(folders = next)) }
+        }
+    }
+
+    fun removeScanFolder(uri: String) {
+        viewModelScope.launch(preferences) {
+            val next = com.markio520.cloudymusic.data.local.LibraryManager.removeScanFolder(
+                repo.db.asKeyValueStore(), uri,
+            )
+            _ui.update { it.copy(scanConfig = it.scanConfig.copy(folders = next)) }
+            showMessage("已移除扫描目录（原始音乐文件保持不变）")
+        }
+    }
+
+    fun addExcludedFolder(path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(preferences) {
+            val next = com.markio520.cloudymusic.data.local.LibraryManager.addExcludedFolder(
+                repo.db.asKeyValueStore(), clean,
+            )
+            _ui.update { it.copy(scanConfig = it.scanConfig.copy(excludedFolders = next)) }
+        }
+    }
+
+    fun removeExcludedFolder(path: String) {
+        viewModelScope.launch(preferences) {
+            val next = com.markio520.cloudymusic.data.local.LibraryManager.removeExcludedFolder(
+                repo.db.asKeyValueStore(), path,
+            )
+            _ui.update { it.copy(scanConfig = it.scanConfig.copy(excludedFolders = next)) }
+        }
+    }
+
+    fun setMinScanDurationSec(sec: Int) {
+        viewModelScope.launch(preferences) {
+            val clamped = sec.coerceIn(0, 600)
+            com.markio520.cloudymusic.data.local.LibraryManager.saveMinDurationSec(repo.db, clamped)
+            _ui.update { it.copy(scanConfig = it.scanConfig.copy(minDurationSec = clamped)) }
+        }
+    }
+
+    fun rescanManagedFolders(incremental: Boolean) {
+        if (_ui.value.isScanningLocal) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isScanningLocal = true) }
+            try {
+                val result = repo.rescanManagedFolders(incremental)
+                _ui.update { it.copy(scanConfig = result.config, mediaStoreExtra = result.extra) }
+                refreshLibrary()
+                val stats = result.config.lastStats ?: return@launch
+                val warning = if (result.failedSources > 0) "，${result.failedSources} 个来源不可读，已保留原记录" else ""
+                showMessage("扫描完成，发现 ${stats.totalFound} 首，新增 ${stats.added} 首，更新 ${stats.updated} 首$warning")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("扫描本地目录失败，请检查存储权限")
+            } finally {
+                _ui.update { it.copy(isScanningLocal = false) }
+            }
+        }
+    }
+
+    fun scanBrokenAndDuplicateTracks() {
+        viewModelScope.launch {
+            val local = repo.getLocalTracks()
+            val broken = com.markio520.cloudymusic.data.local.LibraryManager.findBrokenTracks(app, local)
+            val dups = com.markio520.cloudymusic.data.local.LibraryManager.findDuplicateGroups(
+                local, _ui.value.mediaStoreExtra.fileSizes,
+            )
+            _ui.update { it.copy(brokenTracks = broken, duplicateGroups = dups) }
+            showMessage("检测完成：失效 ${broken.size} 首，疑似重复 ${dups.size} 组")
+        }
+    }
+
+    fun removeTracksFromLibrary(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            val count = repo.removeTracksFromLibrary(keys)
+            refreshLibrary()
+            showMessage("已从音乐库移除 $count 首（未删除磁盘文件）")
+        }
+    }
+
+    fun relocateTrackFile(identityKey: String, newUri: Uri) {
+        viewModelScope.launch {
+            val accessible = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.takePersistableUriPermission(newUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    app.contentResolver.openFileDescriptor(newUri, "r")?.use { true } == true
+                }.getOrDefault(false)
+            }
+            if (!accessible) return@launch showMessage("无法持续访问该文件，请重新授权")
+            repo.updateTrackUri(identityKey, newUri.toString())
+            refreshLibrary()
+            showMessage("已重新定位文件")
+        }
+    }
+
+    // --- B01-B05 Batch, Playlist Meta, Import Manage, Recent Plays ---
+
+    fun batchToggleFavorite(tracks: List<TrackItem>, liked: Boolean) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val changed = repo.setFavoriteBatch(tracks, liked)
+            refreshLibrary()
+            showMessage(if (liked) "已收藏 $changed 首" else "已取消收藏 $changed 首")
+        }
+    }
+
+    fun batchSmartToggleFavorite(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        val favKeys = _ui.value.favoriteKeys
+        val allFavorited = tracks.all { it.identityKey in favKeys }
+        batchToggleFavorite(tracks, liked = !allFavorited)
+    }
+
+    fun batchAddToPlaylist(playlistId: String, tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val (added, existing) = repo.addTracksToPlaylist(playlistId, tracks)
+            refreshLibrary()
+            val msg = if (existing > 0) "已添加 $added 首，跳过已存在 $existing 首" else "已添加 $added 首到歌单"
+            showMessage(msg)
+        }
+    }
+
+    fun batchRemoveFromPlaylist(playlistId: String, tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            for (t in tracks) repo.removeTrackFromPlaylist(playlistId, t)
+            refreshLibrary()
+            showMessage("已从歌单移除 ${tracks.size} 首")
+        }
+    }
+
+    fun updatePlaylistMeta(
+        playlistId: String,
+        description: String? = null,
+        customCoverUri: String? = null,
+        pinned: Boolean? = null,
+    ) {
+        viewModelScope.launch(preferences) {
+            val current = _ui.value.playlistExtraMeta[playlistId]
+                ?: com.markio520.cloudymusic.model.PlaylistExtraMeta(playlistId)
+            val next = current.copy(
+                description = description ?: current.description,
+                customCoverUri = customCoverUri ?: current.customCoverUri,
+                pinned = pinned ?: current.pinned,
+                pinnedAt = if (pinned == true && !current.pinned) System.currentTimeMillis()
+                else if (pinned == false) 0L else current.pinnedAt,
+            )
+            val updated = _ui.value.playlistExtraMeta + (playlistId to next)
+            repo.savePlaylistExtraMeta(updated)
+            _ui.update {
+                it.copy(
+                    playlistExtraMeta = updated,
+                    playlists = com.markio520.cloudymusic.model.sortPlaylistsWithPinned(it.playlists, updated),
+                )
+            }
+        }
+    }
+
+    fun duplicatePlaylist(sourceId: String, newName: String) {
+        viewModelScope.launch {
+            val pl = repo.duplicatePlaylist(sourceId, newName)
+            refreshLibrary()
+            showMessage("已复制歌单「${pl.name}」（共 ${pl.trackCount} 首）")
+        }
+    }
+
+    fun mergePlaylists(sourceId: String, targetId: String) = transfer(sourceId, targetId, null)
+
+    private fun transfer(sourceId: String, targetId: String, move: List<TrackItem>?) {
+        if (sourceId == targetId || move?.isEmpty() == true) return
+        viewModelScope.launch {
+            val added = try {
+                repo.transferPlaylist(sourceId, targetId, move)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return@launch showMessage("歌单操作失败，已保留原歌单")
+            }
+            refreshLibrary()
+            when {
+                added == null -> showMessage("歌单内容已变化，请重新选择")
+                move == null -> showMessage("已合并 $added 首歌曲到目标歌单")
+                else -> showMessage("已移动 ${move.size} 首歌曲（目标新增 $added 首）")
+            }
+        }
+    }
+
+    fun deduplicatePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            val tracks = repo.getPlaylistTracks(playlistId)
+            val result = com.markio520.cloudymusic.model.deduplicateTracks(tracks)
+            if (result.removed.isEmpty()) {
+                showMessage("歌单内没有重复歌曲")
+                return@launch
+            }
+            for (t in result.removed) {
+                repo.removeTrackFromPlaylist(playlistId, t)
+            }
+            refreshLibrary()
+            showMessage("已清理 ${result.removed.size} 首重复歌曲")
+        }
+    }
+
+    fun moveTracksToOtherPlaylist(sourcePlaylistId: String, targetPlaylistId: String, tracks: List<TrackItem>) {
+        transfer(sourcePlaylistId, targetPlaylistId, tracks)
+    }
+
+    private suspend fun removeImportPlaceholderIfPresent(
+        playlistId: String,
+        item: com.markio520.cloudymusic.model.ImportTrackRecord,
+        playlistTracks: List<TrackItem>,
+    ) {
+        val prefix = "$playlistId:"
+        val keyFromId = if (item.id.startsWith(prefix)) {
+            item.id.removePrefix(prefix).substringAfter(':', "")
+        } else ""
+        val placeholder = playlistTracks.firstOrNull { tr ->
+            !tr.playable && (
+                (keyFromId.isNotBlank() && tr.identityKey == keyFromId) ||
+                    (tr.identityKey.startsWith("import:") &&
+                        tr.title.equals(item.rawTitle, ignoreCase = true) &&
+                        (item.rawArtist.isBlank() || tr.artist.equals(item.rawArtist, ignoreCase = true)))
+                )
+        }
+        if (placeholder != null) {
+            repo.removeTrackFromPlaylist(playlistId, placeholder)
+        }
+    }
+
+    fun replaceImportMatch(playlistId: String, itemId: String, replacement: TrackItem) {
+        viewModelScope.launch {
+            val rec = _ui.value.playlistImportRecords[playlistId] ?: return@launch
+            val oldItem = rec.items.firstOrNull { it.id == itemId } ?: return@launch
+            val playlistTracks = repo.getPlaylistTracks(playlistId)
+            val oldKey = oldItem.matchedIdentityKey
+            if (!oldKey.isNullOrBlank()) {
+                repo.db.getTrack(oldKey)?.let { repo.removeTrackFromPlaylist(playlistId, it) }
+            }
+            removeImportPlaceholderIfPresent(playlistId, oldItem, playlistTracks)
+            repo.addTrackToPlaylist(playlistId, replacement)
+            val nextItems = rec.items.map {
+                if (it.id == itemId) it.copy(
+                    status = com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED,
+                    matchedIdentityKey = replacement.identityKey,
+                    locked = true,
+                ) else it
+            }
+            val nextRec = rec.copy(items = nextItems).recalculateCounts()
+            val updated = _ui.value.playlistImportRecords + (playlistId to nextRec)
+            withContext(preferences) { repo.savePlaylistImportRecords(updated) }
+            _ui.update { it.copy(playlistImportRecords = updated) }
+            refreshLibrary()
+            showMessage("已匹配并锁定「${replacement.title}」")
+        }
+    }
+
+    fun toggleImportLock(playlistId: String, itemId: String) {
+        viewModelScope.launch(preferences) {
+            val rec = _ui.value.playlistImportRecords[playlistId] ?: return@launch
+            val nextItems = rec.items.map { if (it.id == itemId) it.copy(locked = !it.locked) else it }
+            val nextRec = rec.copy(items = nextItems)
+            val updated = _ui.value.playlistImportRecords + (playlistId to nextRec)
+            repo.savePlaylistImportRecords(updated)
+            _ui.update { it.copy(playlistImportRecords = updated) }
+        }
+    }
+
+    fun rematchPendingImportItems(playlistId: String) {
+        viewModelScope.launch {
+            val rec = _ui.value.playlistImportRecords[playlistId] ?: return@launch
+            val local = repo.getLocalTracks()
+            val playlistTracks = repo.getPlaylistTracks(playlistId)
+            var matchedNow = 0
+            val nextItems = rec.items.map { item ->
+                if (item.status == com.markio520.cloudymusic.model.ImportTrackStatus.PENDING && !item.locked) {
+                    val found = local.firstOrNull {
+                        it.title.equals(item.rawTitle, ignoreCase = true) &&
+                            (item.rawArtist.isBlank() || it.artist.contains(item.rawArtist, ignoreCase = true))
+                    }
+                    if (found != null) {
+                        removeImportPlaceholderIfPresent(playlistId, item, playlistTracks)
+                        repo.addTrackToPlaylist(playlistId, found)
+                        matchedNow++
+                        item.copy(
+                            status = com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED,
+                            matchedIdentityKey = found.identityKey,
+                        )
+                    } else item
+                } else item
+            }
+            val nextRec = rec.copy(items = nextItems).recalculateCounts()
+            val updated = _ui.value.playlistImportRecords + (playlistId to nextRec)
+            withContext(preferences) { repo.savePlaylistImportRecords(updated) }
+            _ui.update { it.copy(playlistImportRecords = updated) }
+            refreshLibrary()
+            showMessage(if (matchedNow > 0) "重新匹配成功 $matchedNow 首" else "未找到新的可匹配本地歌曲")
+        }
+    }
+
+    fun deleteRecentPlay(identityKey: String) {
+        viewModelScope.launch {
+            repo.deleteRecentPlay(identityKey)
+            refreshLibrary()
+            refreshExtendedMetadata()
+            showMessage("已移除该播放记录")
+        }
+    }
+
+    fun batchDeleteRecentPlays(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            for (key in keys) {
+                repo.deleteRecentPlay(key)
+            }
+            refreshLibrary()
+            refreshExtendedMetadata()
+            showMessage("已移除 ${keys.size} 条播放记录")
+        }
+    }
+
+    fun batchPlayNext(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            var inserted = 0
+            for (track in tracks.asReversed()) {
+                if (track.playable) {
+                    playback.insert(track, false) {}
+                    inserted++
+                }
+            }
+            if (inserted > 0) {
+                showMessage("已将 $inserted 首歌曲加入下一首播放")
+            } else {
+                showMessage("所选歌曲均无法播放")
+            }
+        }
+    }
+
+    fun clearAllRecentPlays() {
+        viewModelScope.launch {
+            val snapshot = repo.getRecentTracksWithTimestamps()
+            if (snapshot.isEmpty()) return@launch
+            repo.clearRecentPlays()
+            _ui.update {
+                it.copy(
+                    recentClearUndo = com.markio520.cloudymusic.model.RecentClearUndo(
+                        clearedItems = snapshot,
+                        clearedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            refreshLibrary()
+            refreshExtendedMetadata()
+            showMessage("已清空 ${snapshot.size} 条最近播放记录")
+        }
+    }
+
+    fun undoClearRecentPlays() {
+        val undo = _ui.value.recentClearUndo ?: return
+        _ui.update { it.copy(recentClearUndo = null) }
+        viewModelScope.launch {
+            val current = repo.getRecentTracksWithTimestamps()
+            val merged = com.markio520.cloudymusic.model.restoreClearedRecentPlays(current, undo)
+            repo.restoreRecentPlays(merged)
+            refreshLibrary()
+            refreshExtendedMetadata()
+            showMessage("已恢复最近播放记录")
+        }
+    }
+
+    fun dismissRecentClearUndo() {
+        _ui.update { it.copy(recentClearUndo = null) }
+    }
+
+    // --- E01 Lyrics Management ---
+
+    fun adjustTrackLyricOffset(identityKey: String, deltaMs: Long) {
+        val next = _ui.value.lyricsPrefs.adjustOffset(identityKey, deltaMs)
+        persistLyricsPrefs(next)
+    }
+
+    fun resetTrackLyricOffset(identityKey: String) {
+        val next = _ui.value.lyricsPrefs.resetOffset(identityKey)
+        persistLyricsPrefs(next)
+        showMessage("已恢复默认歌词时间偏移")
+    }
+
+    fun setLyricFontScale(scale: Float) {
+        persistLyricsPrefs(_ui.value.lyricsPrefs.withFontScale(scale))
+    }
+
+    fun setLyricDisplayMode(mode: com.markio520.cloudymusic.model.LyricDisplayMode) {
+        persistLyricsPrefs(_ui.value.lyricsPrefs.withDisplayMode(mode))
+    }
+
+    fun bindLocalLyricsFile(track: TrackItem, uri: Uri) {
+        viewModelScope.launch {
+            val content = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                runCatching {
+                    app.contentResolver.openInputStream(uri)?.use { it.readDocumentText(LYRICS_LIMIT) }
+                }.getOrNull().orEmpty()
+            }
+            if (content.isBlank()) {
+                showMessage("歌词不可读或超过 2 MB")
+                return@launch
+            }
+            repo.updateTrackLyrics(track.identityKey, content)
+            persistLyricsPrefs(_ui.value.lyricsPrefs.bindLocalLyrics(track.identityKey, uri.toString()))
+            playback.reloadCurrentLyrics()
+            refreshLibrary()
+            showMessage("已绑定本地歌词并即时生效")
+        }
+    }
+
+    fun unbindLocalLyrics(track: TrackItem) {
+        viewModelScope.launch {
+            repo.updateTrackLyrics(track.identityKey, "")
+            persistLyricsPrefs(_ui.value.lyricsPrefs.unbindLocalLyrics(track.identityKey))
+            playback.reloadCurrentLyrics()
+            refreshLibrary()
+            showMessage("已解除本地歌词绑定")
+        }
+    }
+
+    fun refetchTrackLyrics(track: TrackItem) {
+        viewModelScope.launch {
+            if (track.rawSourceJson.isBlank()) {
+                showMessage("本地歌曲请通过「绑定本地歌词」选择 .lrc 文件")
+                return@launch
+            }
+            val lrc = repo.fetchDeclarativeLyrics(track).orEmpty()
+            if (lrc.isNotBlank()) {
+                repo.updateTrackLyrics(track.identityKey, lrc)
+                playback.reloadCurrentLyrics()
+                refreshLibrary()
+                showMessage("已重新获取并保存歌词")
+            } else {
+                showMessage("未从已启用音源找到可用歌词")
+            }
+        }
+    }
+
+    private fun persistLyricsPrefs(next: com.markio520.cloudymusic.model.LyricsUserPrefs) {
+        _ui.update { it.copy(lyricsPrefs = next) }
+        viewModelScope.launch(preferences) { repo.saveLyricsPrefs(next) }
+    }
+
+    // --- S01 External File / Share Intent Handling ---
+
+    fun handleExternalAudioUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val accepted = withContext(Dispatchers.IO) {
+                    uris.distinct().filter { uri ->
+                        app.acceptExternalUri(uri) && runCatching {
+                            val mime = app.contentResolver.getType(uri)
+                            mime.isNullOrBlank() || mime.startsWith("audio/") ||
+                                mime in setOf("application/ogg", "application/octet-stream", "application/flac")
+                        }.getOrDefault(false)
+                    }
+                }
+                val persistableUris = mutableListOf<Uri>()
+                val ephemeralUris = mutableListOf<Uri>()
+                for (uri in accepted) {
+                    val persisted = runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            uri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (persisted) persistableUris.add(uri) else ephemeralUris.add(uri)
+                }
+                val imported = mutableListOf<TrackItem>()
+                if (persistableUris.isNotEmpty()) {
+                    imported.addAll(repo.importSafAudio(persistableUris))
+                }
+                if (ephemeralUris.isNotEmpty()) {
+                    val tempTracks = withContext(Dispatchers.IO) {
+                        ephemeralUris.mapNotNull { uri ->
+                            com.markio520.cloudymusic.data.local.LocalAudioScanner.importSafUri(app, uri)
+                        }
+                    }
+                    imported.addAll(tempTracks)
+                }
+                if (imported.isEmpty()) {
+                    showMessage("无法识别所选音频文件")
+                    return@launch
+                }
+                if (persistableUris.isNotEmpty()) {
+                    refreshLibrary()
+                }
+                playTracksFrom(imported, 0, "local")
+                _ui.update { it.copy(isPlayerExpanded = true) }
+                showMessage(
+                    if (ephemeralUris.isNotEmpty() && persistableUris.isEmpty()) {
+                        "已临时打开 ${imported.size} 首外部音频（仅当前播放队列）"
+                    } else {
+                        "已打开 ${imported.size} 首音频"
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("打开外部音频文件失败，请确认文件格式有效")
+            }
+        }
     }
 }

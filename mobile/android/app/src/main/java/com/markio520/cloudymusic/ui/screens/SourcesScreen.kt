@@ -4,21 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FileOpen
@@ -33,13 +33,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
@@ -48,6 +47,7 @@ import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
+import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 
@@ -94,7 +94,7 @@ fun SourcesScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "声明式音源管理",
+                        text = "音源管理",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = c.inkPrimary,
@@ -107,11 +107,11 @@ fun SourcesScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Extension, contentDescription = null, tint = c.emerald, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("已签名声明式音源 (${ui.sourcePacks.size})", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+                        Text("已安装音源包 (${ui.sourcePacks.size})", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "仅支持经 Ed25519 签名校验的声明式音源包（HTTP / Mapped）。Android 端严格拦截且不包含 Windows 专属子进程 LX 脚本引擎。",
+                        "请选择来自可信发布者的音源包。安装前会验证签名，手机端不支持脚本音源。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkSecondary,
                     )
@@ -173,13 +173,13 @@ fun SourcesScreen(
 
     if (showUrlDialog) {
         CloudyDialog(
-            title = "声明式音源订阅链接",
-            subtitle = "仅接受 HTTPS 签名音源清单，安装前需核验 Ed25519 指纹。",
+            title = "音源订阅链接",
+            subtitle = "请输入以 https:// 开头的链接，安装前请核对发布者信息。",
             onDismissRequest = { showUrlDialog = false },
-            confirmLabel = "验签预览",
+            confirmLabel = "验证并预览",
             onConfirm = {
                 showUrlDialog = false
-                onPreviewSourceUrl(urlInput)
+                onPreviewSourceUrl(urlInput.trim())
             },
         ) {
             CloudyTextField(
@@ -202,7 +202,7 @@ fun SourcesScreen(
             },
         ) {
             Text(
-                text = "确定卸载声明式音源「$packName」吗？本地音乐与已同步歌单记录不受影响。",
+                text = "确定卸载音源「$packName」吗？本地音乐与已同步歌单记录不受影响。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.inkSecondary,
             )
@@ -218,11 +218,11 @@ fun SourcesScreen(
             onConfirm = onConfirmInstallSource,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("来源域：${preview.origin}", style = MaterialTheme.typography.bodyMedium, color = c.inkPrimary)
-                Text("声明权限：${preview.permissions.joinToString("、")}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                Text("来源：${preview.origin}", style = MaterialTheme.typography.bodyMedium, color = c.inkPrimary)
+                Text("所需权限：${preview.permissions.joinToString("、")}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text("包含音源：${preview.sourceNames.joinToString("、")}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
-                    "Ed25519 指纹：${preview.fingerprint.take(24)}…",
+                    "签名指纹：${preview.fingerprint}",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.inkMuted,
                 )

@@ -1,13 +1,27 @@
 package com.markio520.cloudymusic
 
-import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
+import android.Manifest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import com.markio520.cloudymusic.model.playlistFileName
+import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
+import com.markio520.cloudymusic.ui.player.PlayerMoreBottomSheet
+import com.markio520.cloudymusic.ui.player.PlayerMoreSubPanel
+import com.markio520.cloudymusic.ui.components.PlaylistExportBottomSheet
+import com.markio520.cloudymusic.ui.components.TrackActionBottomSheet
+import com.markio520.cloudymusic.ui.screens.DownloadsScreen
+import com.markio520.cloudymusic.ui.screens.PlaylistImportManageScreen
+import com.markio520.cloudymusic.ui.screens.RecentPlaysScreen
+import com.markio520.cloudymusic.ui.screens.ScanManageScreen
+import com.markio520.cloudymusic.ui.screens.TrackDetailSheet
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,45 +36,71 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.data.PLAYLIST_LIMIT
+import com.markio520.cloudymusic.data.SOURCE_LIMIT
+import com.markio520.cloudymusic.data.readDocumentText
+import com.markio520.cloudymusic.data.acceptExternalUri
 import com.markio520.cloudymusic.ui.AppOverlay
+import com.markio520.cloudymusic.ui.MusicPage
+import com.markio520.cloudymusic.ui.screens.*
+import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
+import com.markio520.cloudymusic.overlay.FloatingLyricsPermission
+import com.markio520.cloudymusic.system.SystemShareAndShortcuts as Sharing
+import kotlinx.coroutines.flow.first
+import com.markio520.cloudymusic.ui.components.AddMusicSheet
+import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.CapsuleBottomBar
+import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
 import com.markio520.cloudymusic.ui.DiscoverSubPage
 import com.markio520.cloudymusic.ui.MainTab
 import com.markio520.cloudymusic.ui.MainViewModel
-import com.markio520.cloudymusic.ui.components.CloudyDialog
-import com.markio520.cloudymusic.ui.components.ConceptEdgeToEdgeBottomBar
-import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
 import com.markio520.cloudymusic.ui.player.NowPlayingScreen
 import com.markio520.cloudymusic.ui.screens.DiscoverScreen
 import com.markio520.cloudymusic.ui.screens.LibraryScreen
@@ -75,6 +115,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyMusicTheme
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -84,8 +125,93 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
         setContent {
             CloudyRoot(viewModel = viewModel)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.music.recheckDaily()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        if (incoming == null) return
+        if (incoming.getBooleanExtra(com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING, false)) {
+            viewModel.openPlayer()
+            return
+        }
+        val action = incoming.action ?: return
+        val mime = incoming.type.orEmpty().lowercase()
+        when (action) {
+            Sharing.ACTION_SHORTCUT_SEARCH -> viewModel.openOverlay(AppOverlay.SEARCH)
+            Sharing.ACTION_SHORTCUT_FAVORITES, Sharing.ACTION_SHORTCUT_RECENT,
+            Sharing.ACTION_SHORTCUT_FM, Sharing.ACTION_SHORTCUT_PLAYLIST -> lifecycleScope.launch {
+                val ui = viewModel.ui.first { it.libraryReady }
+                when (action) {
+                    Sharing.ACTION_SHORTCUT_RECENT -> viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
+                    Sharing.ACTION_SHORTCUT_FAVORITES -> viewModel.openVirtualCollection(
+                        "virtual_likes", "我喜欢的音乐", "${ui.favoriteTracks.size} 首红心私藏", ui.favoriteTracks,
+                    )
+                    Sharing.ACTION_SHORTCUT_FM -> viewModel.playPrivateFm()
+                    Sharing.ACTION_SHORTCUT_PLAYLIST -> {
+                        val id = incoming.getStringExtra(Sharing.EXTRA_PLAYLIST_ID)
+                        ui.playlists.firstOrNull { it.id == id }?.let(viewModel::openPlaylist)
+                            ?: viewModel.showMessage("找不到此歌单，可能已移除")
+                    }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val uri = incoming.data ?: return
+                val path = uri.toString().lowercase()
+                val isPlaylist = mime.contains("mpegurl") || mime.contains("csv") || mime.contains("json") ||
+                    path.endsWith(".m3u8") || path.endsWith(".m3u") || path.endsWith(".csv") || path.endsWith(".json")
+                if (isPlaylist) {
+                    lifecycleScope.launch {
+                        val text = withContext(Dispatchers.IO) {
+                            runCatching {
+                                require(acceptExternalUri(uri))
+                                contentResolver.openInputStream(uri)?.use { it.readDocumentText(PLAYLIST_LIMIT) }
+                            }.getOrNull()
+                        }
+                        if (!text.isNullOrBlank()) {
+                            viewModel.setPendingReimportPlaylist(null)
+                            viewModel.previewPlaylistImport(text, playlistFileName(uri.lastPathSegment.orEmpty()))
+                        } else {
+                            viewModel.showMessage("无法读取歌单，请检查文件权限和大小（上限 16 MB）")
+                        }
+                    }
+                } else {
+                    viewModel.handleExternalAudioUris(listOf(uri))
+                }
+            }
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    incoming.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) viewModel.handleExternalAudioUris(listOf(uri))
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (!uris.isNullOrEmpty()) viewModel.handleExternalAudioUris(uris)
+            }
         }
     }
 }
@@ -94,40 +220,101 @@ class MainActivity : ComponentActivity() {
 private fun CloudyRoot(viewModel: MainViewModel) {
     val ui by viewModel.ui.collectAsState()
     val playback by viewModel.playbackState.collectAsState()
+    val sleepTimer by viewModel.sleepTimerState.collectAsState()
+    val audioEffects by viewModel.audioEffectState.collectAsState()
+    val downloadTasks by viewModel.downloadTasks.collectAsState()
+    val downloadedKeys by viewModel.downloadedKeys.collectAsState()
     val context = LocalContext.current
+    val daily by viewModel.music.daily.collectAsState()
+    val playStats by viewModel.music.stats.collectAsState()
+    val app = context.applicationContext as CloudyApp
+    var audioPanel by rememberSaveable { mutableStateOf(false) }
+    var canOverlay by remember { mutableStateOf(FloatingLyricsPermission.canDrawOverlays(context)) }
+    var lyrics by remember { mutableStateOf(FloatingLyricsConfig()) }
+    val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        canOverlay = FloatingLyricsPermission.canDrawOverlays(context)
+        viewModel.showMessage(if (canOverlay) "权限已授予，可开启悬浮歌词" else "未授予悬浮窗权限，播放不受影响")
+    }
+    LaunchedEffect(ui.activeOverlay) {
+        if (ui.activeOverlay == AppOverlay.SETTINGS) {
+            canOverlay = FloatingLyricsPermission.canDrawOverlays(context)
+            lyrics = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var showAddMusic by rememberSaveable { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var trackToAddToPlaylist by remember { mutableStateOf<TrackItem?>(null) }
-    var coverAccentLight by remember { mutableStateOf<Color?>(null) }
-    var coverAccentDark by remember { mutableStateOf<Color?>(null) }
-
-    // Extract dynamic cover accent whenever current track changes
+    var batchTracksToAdd by remember { mutableStateOf<List<TrackItem>?>(null) }
+    var actionSheetTrack by remember { mutableStateOf<TrackItem?>(null) }
+    var detailSheetTrack by remember { mutableStateOf<TrackItem?>(null) }
+    var playerMorePanel by remember { mutableStateOf<PlayerMoreSubPanel?>(null) }
+    var exportRequest by remember { mutableStateOf<Triple<String, List<TrackItem>, Pair<List<TrackItem>, List<TrackItem>>>?>(null) }
+    var pendingExportContent by remember { mutableStateOf<String?>(null) }
+    var pendingCoverPlaylistId by remember { mutableStateOf<String?>(null) }
+    var pendingLyricsTrack by remember { mutableStateOf<TrackItem?>(null) }
+    var relocateKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val relocatePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val key = relocateKey
+        relocateKey = null
+        if (uri != null && key != null) viewModel.relocateTrackFile(key, uri)
+    }
+    var showMaintenanceDialog by remember { mutableStateOf(false) }
+    var deleteLocalFileTarget by remember { mutableStateOf<TrackItem?>(null) }
+    var pendingSystemDeleteTrack by remember { mutableStateOf<TrackItem?>(null) }
+    val scope = rememberCoroutineScope()
+    var queueOpen by rememberSaveable { mutableStateOf(false) }
     val currentTrack = playback.currentTrack
+    var ambient by remember(currentTrack?.identityKey, currentTrack?.coverUri) {
+        mutableStateOf(CoverPaletteExtractor.fallbackFor(currentTrack?.let { it.title + it.artist }.orEmpty()))
+    }
     LaunchedEffect(currentTrack?.identityKey, currentTrack?.coverUri) {
-        if (currentTrack == null) {
-            coverAccentLight = null
-            coverAccentDark = null
-            return@LaunchedEffect
+        val uri = currentTrack?.coverUri?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        CoverPaletteExtractor.load(context, uri)?.let { ambient = it }
+    }
+    LaunchedEffect(playback.queue.isEmpty(), playback.canUndoQueueClear) {
+        if (playback.queue.isEmpty() && !playback.canUndoQueueClear) {
+            queueOpen = false
         }
-        val fallback = CoverPaletteExtractor.fallbackFor(currentTrack.title + currentTrack.artist)
-        coverAccentLight = fallback.accentLight
-        coverAccentDark = fallback.accentDark
-        if (currentTrack.coverUri.startsWith("content://")) {
-            val extracted = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(currentTrack.coverUri))?.use { stream ->
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                        val bmp = BitmapFactory.decodeStream(stream, null, opts)
-                        val pal = CoverPaletteExtractor.extractFromBitmap(bmp)
-                        bmp?.recycle()
-                        pal
-                    }
-                }.getOrNull()
+    }
+    LaunchedEffect(currentTrack == null) {
+        if (currentTrack == null && ui.isPlayerExpanded) {
+            viewModel.closePlayer()
+        }
+    }
+
+    fun denied(permission: String, message: String) {
+        val canAsk = (context as? ComponentActivity)?.shouldShowRequestPermissionRationale(permission) == true
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message, actionLabel = if (canAsk) null else "应用设置", duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
             }
-            if (extracted != null) {
-                coverAccentLight = extracted.accentLight
-                coverAccentDark = extracted.accentDark
+        }
+    }
+
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted && Build.VERSION.SDK_INT >= 33) {
+            denied(Manifest.permission.POST_NOTIFICATIONS, "未授予通知权限，可在系统设置中开启通知以使用通知栏与锁屏播控")
+        }
+    }
+    var notificationRequested by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(playback.isPlaying) {
+        if (Build.VERSION.SDK_INT >= 33 && playback.isPlaying && !notificationRequested) {
+            val asked = withContext(Dispatchers.IO) {
+                context.getSharedPreferences("permissions", android.content.Context.MODE_PRIVATE)
+                    .getBoolean("notifications", false)
+            }
+            notificationRequested = true
+            if (!asked && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                withContext(Dispatchers.IO) {
+                    context.getSharedPreferences("permissions", android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean("notifications", true).apply()
+                }
             }
         }
     }
@@ -135,7 +322,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     // Snackbar feedback observer
     LaunchedEffect(ui.snackbarMessage) {
         val msg = ui.snackbarMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        val undo = viewModel.music.canUndo.value && viewModel.music.feedbackMessage == msg
+        val result = snackbarHostState.showSnackbar(
+            msg, actionLabel = if (undo) "撤销" else null, duration = SnackbarDuration.Short,
+        )
+        if (undo && result == androidx.compose.material3.SnackbarResult.ActionPerformed) viewModel.music.undoFeedback()
         viewModel.clearSnackbar()
     }
     LaunchedEffect(playback.errorMessage) {
@@ -153,7 +344,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) viewModel.scanLocalMusic()
+        if (granted) viewModel.scanLocalMusic() else denied(audioPermission, "扫描音乐需要音频权限，也可以手动选择文件")
     }
     val requestScanLocal = {
         if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
@@ -167,7 +358,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val cameraPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) showQrScanner = true
+        if (granted) showQrScanner = true else denied(Manifest.permission.CAMERA, "扫码需要相机权限，也可以粘贴配对链接")
     }
     val openQrScanner = {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -191,40 +382,107 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         if (treeUri != null) viewModel.importSafFolder(treeUri)
     }
 
-    // SAF declarative source pack file picker
-    val sourcePackPicker = rememberLauncherForActivityResult(
+    val downloadDirPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) viewModel.setDownloadFolderTree(treeUri)
+    }
+
+    val scanFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) viewModel.addScanFolder(treeUri)
+    }
+
+    val customCoverPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            val content = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()
-            if (!content.isNullOrBlank()) {
-                viewModel.previewSourceContent(content)
+        val plId = pendingCoverPlaylistId
+        pendingCoverPlaylistId = null
+        if (uri != null && plId != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            viewModel.updatePlaylistMeta(plId, customCoverUri = uri.toString())
+            viewModel.showMessage("已更新歌单封面")
+        }
+    }
+
+    val localLyricsPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val target = pendingLyricsTrack
+        pendingLyricsTrack = null
+        if (uri != null && target != null) {
+            viewModel.bindLocalLyricsFile(target, uri)
+        }
+    }
+
+    val exportFileCreator = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val content = pendingExportContent
+        pendingExportContent = null
+        if (uri != null && content != null) {
+            scope.launch {
+                val res = com.markio520.cloudymusic.data.PlaylistExporter.writeExportToUri(context, uri, content)
+                viewModel.showMessage(if (res.isSuccess) "歌单文件已导出保存" else "导出失败：${res.exceptionOrNull()?.message ?: "无法写入"}")
             }
         }
     }
 
-    // SAF playlist file picker (M3U8 / CSV / JSON / TXT)
-    val playlistImportPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            val text = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()
-            if (!text.isNullOrBlank()) {
-                val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "导入歌单"
-                viewModel.previewPlaylistImport(text, name)
+    val mediaStoreDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { res ->
+        val deleted = pendingSystemDeleteTrack
+        pendingSystemDeleteTrack = null
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
+            if (deleted != null) {
+                viewModel.removeTracksFromLibrary(listOf(deleted.identityKey))
+                viewModel.showMessage("已删除本地文件「${deleted.title}」")
+            } else {
+                viewModel.refreshLibrary()
+                viewModel.showMessage("已删除本地文件")
             }
         }
     }
 
-    BackHandler(enabled = ui.isPlayerExpanded || showQrScanner || ui.activeOverlay != AppOverlay.NONE) {
+    fun readDocument(uri: Uri, limit: Int = PLAYLIST_LIMIT, onRead: (String) -> Unit) {
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readDocumentText(limit) } }.getOrNull()
+            }
+            if (text.isNullOrBlank()) viewModel.showMessage("文件为空、不可读或超出大小限制") else onRead(text)
+        }
+    }
+    val sourcePackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) readDocument(uri, SOURCE_LIMIT, viewModel::previewSourceContent)
+    }
+    val playlistImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) {
+            viewModel.setPendingReimportPlaylist(null)
+            return@rememberLauncherForActivityResult
+        }
+        readDocument(uri) { text ->
+            scope.launch {
+                val name = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    }.getOrNull()
+                }
+                viewModel.previewPlaylistImport(text, playlistFileName(name.orEmpty()))
+            }
+        }
+    }
+
+    val libraryOpen = ui.selectedTab == MainTab.DISCOVER && ui.discoverSubPage == DiscoverSubPage.LIBRARY
+    BackHandler(enabled = libraryOpen || ui.isPlayerExpanded || showQrScanner || ui.activeOverlay != AppOverlay.NONE) {
         when {
             showQrScanner -> showQrScanner = false
             ui.isPlayerExpanded -> viewModel.closePlayer()
             ui.activeOverlay != AppOverlay.NONE -> viewModel.closeOverlay()
+            libraryOpen -> viewModel.selectDiscoverSubPage(DiscoverSubPage.DISCOVER)
         }
     }
 
@@ -232,8 +490,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         preference = ui.themePreference,
         accentPreset = ui.accentPreset,
         material = ui.surfaceMaterial,
-        coverAccentLight = coverAccentLight,
-        coverAccentDark = coverAccentDark,
+        coverAccentLight = currentTrack?.let { ambient.accentLight },
+        coverAccentDark = currentTrack?.let { ambient.accentDark },
     ) {
         val c = CloudyTheme.colors
         val view = LocalView.current
@@ -250,9 +508,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
         } ?: 0f
 
+        val cloud = CloudSyncHost(viewModel, ui)
+        val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         val isPrimaryPage = ui.activeOverlay == AppOverlay.NONE
-        val primaryBottomPadding = 96.dp
-        val subPageBottomPadding = if (currentTrack != null) 96.dp else 32.dp
+        val primaryBottomPadding = 100.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val subPageBottomPadding = (if (currentTrack != null && !keyboard) 96.dp else 12.dp) +
+            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
         Box(
             modifier = Modifier
@@ -260,150 +522,167 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 .background(c.background),
         ) {
             // Primary Tabs (Discover / Library / Mine)
-            when (ui.selectedTab) {
-                MainTab.DISCOVER -> {
-                    if (ui.discoverSubPage == DiscoverSubPage.DISCOVER) {
-                        DiscoverScreen(
+            if (isPrimaryPage) pages.SaveableStateProvider("${ui.selectedTab}-${ui.discoverSubPage}") {
+                when (ui.selectedTab) {
+                    MainTab.DISCOVER -> {
+                        if (ui.discoverSubPage == DiscoverSubPage.DISCOVER) {
+                            DiscoverScreen(
+                                ui = ui,
+                                currentPlayingKey = currentTrack?.identityKey,
+                                isPlaying = playback.isPlaying,
+                                bottomContentPadding = primaryBottomPadding,
+                                onOpenLibrary = { viewModel.selectDiscoverSubPage(DiscoverSubPage.LIBRARY) },
+                                onOpenSearch = { viewModel.openOverlay(AppOverlay.SEARCH) },
+                                onPlayPrivateFm = viewModel::playPrivateFm,
+                                onPlayTracks = { tracks, index -> viewModel.playTracksFrom(tracks, index, "daily") },
+                                recommendedTracks = daily,
+                                playStats = playStats,
+                                onRefreshDaily = viewModel.music::refreshDaily,
+                                onOpenDailyList = { viewModel.openOverlay(AppOverlay.DAILY) },
+                                onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
+                                onOpenArtist = viewModel::openArtist,
+                                onOpenAlbumDetail = viewModel::openAlbum,
+                                remoteContinuation = cloud.continuation,
+                                onContinueRemotePlayback = cloud::resume,
+                                onRematchRemotePlayback = cloud::rematch,
+                                onFmDislike = { currentTrack?.let(viewModel.music::dislike) },
+                                onFmReduceArtist = { currentTrack?.let { viewModel.music.reduceArtist(it.artist) } },
+                                onOpenRecentAlbums = { tracks -> viewModel.openVirtualCollection(id = "recent_albums", title = "最近听过的专辑", subtitle = "共 ${tracks.size} 首", tracks = tracks) },
+                                onOpenDailyMore = { tracks ->
+                                    viewModel.openVirtualCollection(
+                                        id = "virtual_daily",
+                                        title = "每日推荐",
+                                        subtitle = "${tracks.size} 首精选曲目",
+                                        tracks = tracks,
+                                    )
+                                },
+                                onOpenAlbum = { album ->
+                                    viewModel.openVirtualCollection(
+                                        id = "album_${album.name}",
+                                        title = album.name,
+                                        subtitle = "${album.artist} · ${album.tracks.size} 首",
+                                        tracks = album.tracks,
+                                        coverUri = album.coverUri,
+                                    )
+                                },
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onPlayNext = viewModel::playNext,
+                                onRequestAddToPlaylist = { trackToAddToPlaylist = it },
+                                onOpenTrackActions = { actionSheetTrack = it },
+                                onAddMusic = { showAddMusic = true },
+                                onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                            )
+                        } else {
+                            LibraryScreen(
+                                ui = ui,
+                                currentPlayingKey = currentTrack?.identityKey,
+                                isPlaying = playback.isPlaying,
+                                bottomContentPadding = primaryBottomPadding,
+                                onOpenDiscover = { viewModel.selectDiscoverSubPage(DiscoverSubPage.DISCOVER) },
+                                onOpenSearch = { viewModel.openOverlay(AppOverlay.SEARCH) },
+                                onQueryChange = viewModel::updateLibraryQuery,
+                                onAddMusic = { showAddMusic = true },
+                                onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                                onPlayTracks = viewModel::playTracks,
+                                onOpenAlbum = { viewModel.openAlbum(it.name, it.artist) },
+                                onOpenArtistCollection = { artist, _ -> viewModel.openArtist(artist) },
+                                onOpenSourceCollection = { sourceName, tracks ->
+                                    viewModel.openVirtualCollection(
+                                        id = "source_$sourceName",
+                                        title = sourceName,
+                                        subtitle = "${tracks.size} 首本地音频",
+                                        tracks = tracks,
+                                    )
+                                },
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onPlayNext = viewModel::playNext,
+                                onRequestAddToPlaylist = { trackToAddToPlaylist = it },
+                                onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
+                                onUpdateCategoryPrefs = viewModel::updateCategorySortFilter,
+                                onAppendToQueue = viewModel::appendToQueue,
+                                onBatchFavorite = viewModel::batchSmartToggleFavorite,
+                                onBatchAddToPlaylist = { batchTracksToAdd = it },
+                                onBatchDownload = viewModel::downloadTracks,
+                                onBatchRemoveFromLibrary = { list -> viewModel.removeTracksFromLibrary(list.map { it.identityKey }) },
+                                onOpenTrackActions = { actionSheetTrack = it },
+                            )
+                        }
+                    }
+
+                    MainTab.MINE -> {
+                        MineScreen(
                             ui = ui,
-                            currentPlayingKey = currentTrack?.identityKey,
-                            isPlaying = playback.isPlaying,
                             bottomContentPadding = primaryBottomPadding,
-                            onOpenLibrary = { viewModel.selectDiscoverSubPage(DiscoverSubPage.LIBRARY) },
-                            onOpenSearch = { viewModel.openOverlay(AppOverlay.SEARCH) },
-                            onPlayPrivateFm = viewModel::playPrivateFm,
-                            onToggleTheme = viewModel::quickToggleLightDark,
-                            onPlayTracks = viewModel::playTracks,
-                            onOpenDailyMore = { tracks ->
-                                viewModel.openVirtualCollection(
-                                    id = "virtual_daily",
-                                    title = "每日推荐",
-                                    subtitle = "${tracks.size} 首精选曲目",
-                                    tracks = tracks,
-                                )
-                            },
-                            onOpenAlbum = { album ->
-                                viewModel.openVirtualCollection(
-                                    id = "album_${album.name}",
-                                    title = album.name,
-                                    subtitle = "${album.artist} · ${album.tracks.size} 首",
-                                    tracks = album.tracks,
-                                    coverUri = album.coverUri,
-                                )
-                            },
-                            onToggleFavorite = viewModel::toggleFavorite,
-                            onPlayNext = viewModel.playback::addToQueueNext,
-                            onRequestAddToPlaylist = { trackToAddToPlaylist = it },
-                            onScanLocal = requestScanLocal,
-                            onImportSaf = { safAudioPicker.launch(arrayOf("audio/*")) },
-                            onImportFolder = { safFolderPicker.launch(null) },
-                            onImportPlaylist = { playlistImportPicker.launch(arrayOf("*/*")) },
+                            onOpenQrScanner = openQrScanner,
+                            onOpenSettings = { viewModel.openOverlay(AppOverlay.SETTINGS) },
                             onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                        )
-                    } else {
-                        LibraryScreen(
-                            ui = ui,
-                            currentPlayingKey = currentTrack?.identityKey,
-                            isPlaying = playback.isPlaying,
-                            bottomContentPadding = primaryBottomPadding,
-                            onOpenDiscover = { viewModel.selectDiscoverSubPage(DiscoverSubPage.DISCOVER) },
-                            onOpenSearch = { viewModel.openOverlay(AppOverlay.SEARCH) },
-                            onPlayPrivateFm = viewModel::playPrivateFm,
-                            onQueryChange = viewModel::updateSearchQuery,
-                            onCycleSearchScope = viewModel::cycleSearchScope,
-                            onSearchSubmit = viewModel::executeRemoteSearch,
-                            onScanLocal = requestScanLocal,
-                            onImportSafAudio = { safAudioPicker.launch(arrayOf("audio/*")) },
-                            onImportSafFolder = { safFolderPicker.launch(null) },
-                            onImportPlaylistFile = { playlistImportPicker.launch(arrayOf("*/*")) },
+                            onOpenFavorites = {
+                                viewModel.openVirtualCollection(
+                                    id = "virtual_likes",
+                                    title = "我喜欢的音乐",
+                                    subtitle = "${ui.favoriteTracks.size} 首红心私藏",
+                                    tracks = ui.favoriteTracks,
+                                )
+                            },
+                            onOpenRecent = {
+                                viewModel.refreshExtendedMetadata()
+                                viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
+                            },
+                            onOpenLocal = {
+                                viewModel.openVirtualCollection(
+                                    id = "virtual_local",
+                                    title = "本地音乐",
+                                    subtitle = "${ui.localTracks.size} 首本地音频",
+                                    tracks = ui.localTracks,
+                                )
+                            },
+                            onOpenLossless = {
+                                val lossless = ui.localTracks.filter { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" }
+                                viewModel.openVirtualCollection(
+                                    id = "virtual_lossless",
+                                    title = "无损本地曲目",
+                                    subtitle = "${lossless.size} 首 SQ / Hi-Res 音频",
+                                    tracks = lossless,
+                                )
+                            },
+                            onOpenPlaylist = viewModel::openPlaylist,
                             onCreatePlaylist = viewModel::createPlaylist,
-                            onPlayTracks = viewModel::playTracks,
-                            onOpenAlbum = { album ->
-                                viewModel.openVirtualCollection(
-                                    id = "album_${album.name}",
-                                    title = album.name,
-                                    subtitle = "${album.artist} · ${album.tracks.size} 首",
-                                    tracks = album.tracks,
-                                    coverUri = album.coverUri,
-                                )
+                            onRenamePlaylist = viewModel::renamePlaylist,
+                            onDeletePlaylist = viewModel::deletePlaylist,
+                            onImportPlaylistFile = {
+                                viewModel.setPendingReimportPlaylist(null)
+                                playlistImportPicker.launch(arrayOf("*/*"))
                             },
-                            onOpenArtistCollection = { artist, tracks ->
-                                viewModel.openVirtualCollection(
-                                    id = "artist_$artist",
-                                    title = artist,
-                                    subtitle = "${tracks.size} 首作品",
-                                    tracks = tracks,
-                                )
+                            onOpenDownloads = { viewModel.openOverlay(AppOverlay.DOWNLOADS) },
+                            onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
+                            onOpenListeningStats = { viewModel.openOverlay(AppOverlay.STATS) },
+                            onOpenSmartPlaylists = { viewModel.openOverlay(AppOverlay.SMART_PLAYLISTS) },
+                            onOpenSmartDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
+                            onOpenCloudBackup = cloud::openBackup,
+                            onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
+                            onPinPlaylist = { playlist ->
+                                val requested = Sharing.pinPlaylistShortcut(context, playlist).getOrDefault(false)
+                                if (!requested) viewModel.showMessage("当前桌面不支持固定歌单快捷方式")
                             },
-                            onOpenFolderCollection = { folderName, tracks ->
-                                viewModel.openVirtualCollection(
-                                    id = "folder_$folderName",
-                                    title = folderName,
-                                    subtitle = "${tracks.size} 首本地音频",
-                                    tracks = tracks,
-                                )
-                            },
-                            onToggleFavorite = viewModel::toggleFavorite,
-                            onPlayNext = viewModel.playback::addToQueueNext,
-                            onRequestAddToPlaylist = { trackToAddToPlaylist = it },
-                            onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
+                            activeDownloadCount = downloadTasks.count { it.isActive },
                         )
                     }
                 }
 
-                MainTab.MINE -> {
-                    MineScreen(
-                        ui = ui,
-                        bottomContentPadding = primaryBottomPadding,
-                        onOpenQrScanner = openQrScanner,
-                        onOpenSettings = { viewModel.openOverlay(AppOverlay.SETTINGS) },
-                        onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                        onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
-                        onOpenFavorites = {
-                            viewModel.openVirtualCollection(
-                                id = "virtual_likes",
-                                title = "我喜欢的音乐",
-                                subtitle = "${ui.favoriteTracks.size} 首红心私藏",
-                                tracks = ui.favoriteTracks,
-                            )
-                        },
-                        onOpenRecent = {
-                            viewModel.openVirtualCollection(
-                                id = "virtual_recent",
-                                title = "最近播放",
-                                subtitle = "${ui.recentTracks.size} 首聆听足迹",
-                                tracks = ui.recentTracks,
-                            )
-                        },
-                        onOpenLocal = {
-                            viewModel.openVirtualCollection(
-                                id = "virtual_local",
-                                title = "本地音乐",
-                                subtitle = "${ui.localTracks.size} 首本地音频",
-                                tracks = ui.localTracks,
-                            )
-                        },
-                        onOpenLossless = {
-                            val lossless = ui.localTracks.filter { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" }
-                            viewModel.openVirtualCollection(
-                                id = "virtual_lossless",
-                                title = "无损本地曲目",
-                                subtitle = "${lossless.size} 首 SQ / Hi-Res 音频",
-                                tracks = lossless,
-                            )
-                        },
-                        onOpenPlaylist = viewModel::openPlaylist,
-                        onCreatePlaylist = viewModel::createPlaylist,
-                        onRenamePlaylist = viewModel::renamePlaylist,
-                        onDeletePlaylist = viewModel::deletePlaylist,
-                        onImportPlaylistFile = { playlistImportPicker.launch(arrayOf("*/*")) },
-                    )
-                }
             }
-
             // Sub-Page Overlays (Search / Playlist Detail / Settings / Private Cloud / Sources)
             when (ui.activeOverlay) {
                 AppOverlay.SEARCH -> {
+                    val discovery by viewModel.discovery.context.collectAsState()
                     SearchScreen(
+                        discoveryContext = discovery,
+                        onOpenArtist = viewModel::openArtist,
+                        onOpenAlbumDetail = viewModel::openAlbum,
+                        onOpenPlaylist = viewModel::openPlaylist,
+                        onOpenFolder = { path ->
+                            val tracks = discovery.tracks.filter { discovery.folderOf(it) == path }
+                            viewModel.openVirtualCollection("folder:$path", path, "${tracks.size} 首", tracks)
+                        },
                         ui = ui,
                         currentPlayingKey = currentTrack?.identityKey,
                         isPlaying = playback.isPlaying,
@@ -412,7 +691,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onQueryChange = viewModel::updateSearchQuery,
                         onSelectScope = viewModel::setSearchScope,
                         onSearchSubmit = viewModel::executeRemoteSearch,
+                        onPlayNow = viewModel::playNow,
+                        onManageSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
                         onClearHistory = viewModel::clearSearchHistory,
+                        onRemoveHistory = viewModel::removeSearchHistory,
                         onPlayTracks = viewModel::playTracks,
                         onOpenAlbum = { album ->
                             viewModel.openVirtualCollection(
@@ -424,16 +706,20 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             )
                         },
                         onToggleFavorite = viewModel::toggleFavorite,
-                        onPlayNext = viewModel.playback::addToQueueNext,
+                        onPlayNext = viewModel::playNext,
                         onRequestAddToPlaylist = { trackToAddToPlaylist = it },
-                        onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
+                        onOpenTrackActions = { actionSheetTrack = it },
                     )
                 }
 
                 AppOverlay.PLAYLIST_DETAIL -> {
                     val tracks = if (ui.activePlaylist != null) ui.activePlaylistTracks else ui.activeCollection?.tracks.orEmpty()
+                    val pl = ui.activePlaylist
                     PlaylistDetailScreen(
-                        playlist = ui.activePlaylist,
+                        playlists = ui.playlists,
+                        onMergePlaylist = viewModel::mergePlaylists,
+                        onMoveToPlaylist = viewModel::moveTracksToOtherPlaylist,
+                        playlist = pl,
                         collection = ui.activeCollection,
                         tracks = tracks,
                         favoriteKeys = ui.favoriteKeys,
@@ -444,19 +730,59 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onBack = viewModel::closeOverlay,
                         onPlayTracks = viewModel::playTracks,
                         onToggleFavorite = viewModel::toggleFavorite,
-                        onPlayNext = viewModel.playback::addToQueueNext,
+                        onPlayNext = viewModel::playNext,
                         onRequestAddToPlaylist = { trackToAddToPlaylist = it },
                         onRemoveFromPlaylist = viewModel::removeTrackFromPlaylist,
                         onMoveTrack = viewModel::moveActivePlaylistTrack,
+                        onPlayRow = viewModel::playRow,
+                        onAddSong = { viewModel.addTrackToPlaylist(ui.activePlaylist!!.id, it) },
+                        choices = ui.localTracks,
                         onRenamePlaylist = viewModel::renamePlaylist,
                         onDeletePlaylist = viewModel::deletePlaylist,
-                        onImportPlaylistFile = { playlistImportPicker.launch(arrayOf("*/*")) },
                         onExportedNotice = viewModel::showMessage,
+                        playlistMeta = pl?.let { ui.playlistExtraMeta[it.id] },
+                        hasImportRecord = pl != null && ui.playlistImportRecords.containsKey(pl.id),
+                        removeUndo = ui.playlistRemoveUndo,
+                        onUndoRemove = viewModel::undoPlaylistTrackRemove,
+                        onDismissUndoRemove = viewModel::dismissPlaylistRemoveUndo,
+                        onTogglePinPlaylist = { id, pin -> viewModel.updatePlaylistMeta(id, pinned = pin) },
+                        onEditDescription = { id, desc -> viewModel.updatePlaylistMeta(id, description = desc) },
+                        onPickCustomCover = { id ->
+                            pendingCoverPlaylistId = id
+                            customCoverPicker.launch(arrayOf("image/*"))
+                        },
+                        onDuplicatePlaylist = viewModel::duplicatePlaylist,
+                        onDeduplicatePlaylist = viewModel::deduplicatePlaylist,
+                        onOpenImportManage = { viewModel.openOverlay(AppOverlay.PLAYLIST_IMPORT_MANAGE) },
+                        onAppendAllToQueue = viewModel::appendToQueue,
+                        onRequestExportSheet = { name, full, filtered, selected ->
+                            exportRequest = Triple(name, full, filtered to selected)
+                        },
+                        onBatchFavorite = viewModel::batchSmartToggleFavorite,
+                        onBatchAddToPlaylist = { batchTracksToAdd = it },
+                        onBatchDownload = viewModel::downloadTracks,
+                        onBatchRemoveFromPlaylist = viewModel::batchRemoveFromPlaylist,
+                        onOpenTrackActions = { actionSheetTrack = it },
                     )
                 }
 
                 AppOverlay.SETTINGS -> {
                     SettingsScreen(
+                        onOpenProAudio = { audioPanel = true },
+                        onOpenSmartDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
+                        onOpenCloudBackup = cloud::openBackup,
+                        onOpenRecommendPrefs = { viewModel.openOverlay(AppOverlay.PREFERENCES) },
+                        onOpenListeningStats = { viewModel.openOverlay(AppOverlay.STATS) },
+                        floatingLyricsConfig = lyrics,
+                        hasOverlayPermission = canOverlay,
+                        onRequestOverlayPermission = {
+                            runCatching { overlayLauncher.launch(FloatingLyricsPermission.buildPermissionIntent(context).setFlags(0)) }
+                                .onFailure { viewModel.showMessage("请在系统设置中允许显示在其他应用上层") }
+                        },
+                        onUpdateFloatingLyrics = { config ->
+                            lyrics = config
+                            viewModel.saveFloatingLyrics(config)
+                        },
                         ui = ui,
                         onBack = viewModel::closeOverlay,
                         onSelectTheme = viewModel::setThemePreference,
@@ -464,15 +790,25 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onSelectMaterial = viewModel::setSurfaceMaterial,
                         onSelectStageStyle = viewModel::setStageStyle,
                         onSelectAudioQuality = viewModel::setAudioQualityPreference,
-                        onToggleSwipeDownNext = viewModel::setSwipeDownNextTrack,
+                        onToggleSwipeToSkip = viewModel::setSwipeToSkip,
                         onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                        onOpenQrScanner = openQrScanner,
                         onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
+                        fadeOnPlayPause = playback.fadeOnPlayPause,
+                        onToggleFadeOnPlayPause = viewModel.playback::setFadeOnPlayPause,
+                        resumeOnBluetoothReconnect = playback.resumeOnBluetoothReconnect,
+                        onToggleResumeOnBluetoothReconnect = viewModel.playback::setResumeOnBluetoothReconnect,
+                        onOpenDownloads = { viewModel.openOverlay(AppOverlay.DOWNLOADS) },
+                        onOpenScanManage = { viewModel.openOverlay(AppOverlay.SCAN_MANAGE) },
+                        onScanBrokenAndDuplicates = {
+                            viewModel.scanBrokenAndDuplicateTracks()
+                            showMaintenanceDialog = true
+                        },
                     )
                 }
 
                 AppOverlay.PRIVATE_CLOUD -> {
                     PrivateCloudScreen(
+                        cloud = cloud,
                         ui = ui,
                         bottomContentPadding = 36.dp,
                         onBack = viewModel::closeOverlay,
@@ -511,28 +847,131 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     )
                 }
 
+                AppOverlay.DOWNLOADS -> {
+                    DownloadsScreen(
+                        downloadManager = viewModel.downloadManager,
+                        onBack = viewModel::closeOverlay,
+                        onPickDownloadFolder = { downloadDirPicker.launch(null) },
+                        onPlayDownloadedTrack = { task ->
+                            val found = ui.localTracks.firstOrNull { it.uri == task.targetUri || it.identityKey == task.trackIdentityKey }
+                            if (found != null) viewModel.playNow(found)
+                            else viewModel.showMessage("未能定位已下载文件，请先扫描本地曲库")
+                        },
+                    )
+                }
+
+                AppOverlay.SCAN_MANAGE -> {
+                    ScanManageScreen(
+                        config = ui.scanConfig,
+                        isScanning = ui.isScanningLocal,
+                        onBack = viewModel::closeOverlay,
+                        onAddScanFolder = { scanFolderPicker.launch(null) },
+                        onToggleFolderEnabled = { entry, enabled -> viewModel.toggleScanFolder(entry.uri, enabled) },
+                        onRemoveScanFolder = { entry -> viewModel.removeScanFolder(entry.uri) },
+                        onReauthorizeFolder = { scanFolderPicker.launch(null) },
+                        onAddExcludedFolder = viewModel::addExcludedFolder,
+                        onRemoveExcludedFolder = viewModel::removeExcludedFolder,
+                        onChangeMinDurationSec = viewModel::setMinScanDurationSec,
+                        onRescanAll = { viewModel.rescanManagedFolders(incremental = false) },
+                        onIncrementalScan = { viewModel.rescanManagedFolders(incremental = true) },
+                    )
+                }
+
+                AppOverlay.RECENT_PLAYS -> {
+                    RecentPlaysScreen(
+                        recentItems = ui.recentEntries,
+                        favoriteKeys = ui.favoriteKeys,
+                        currentPlayingKey = currentTrack?.identityKey,
+                        isPlaying = playback.isPlaying,
+                        bottomContentPadding = subPageBottomPadding,
+                        onBack = viewModel::closeOverlay,
+                        onPlayTrack = viewModel::playTracks,
+                        onPlayNext = viewModel::playNext,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onAddToPlaylist = { trackToAddToPlaylist = it },
+                        onRemoveItem = { viewModel.deleteRecentPlay(it.identityKey) },
+                        onClearAll = viewModel::clearAllRecentPlays,
+                        undoBannerVisible = ui.recentClearUndo != null,
+                        undoClearedCount = ui.recentClearUndo?.clearedItems?.size ?: 0,
+                        onUndoClear = viewModel::undoClearRecentPlays,
+                        onDismissUndo = viewModel::dismissRecentClearUndo,
+                        onBatchPlayNext = viewModel::batchPlayNext,
+                        onBatchAddToPlaylist = { batchTracksToAdd = it },
+                        onBatchRemove = { list -> viewModel.batchDeleteRecentPlays(list.map { it.identityKey }) },
+                        onOpenTrackActions = { actionSheetTrack = it },
+                    )
+                }
+
+                AppOverlay.PLAYLIST_IMPORT_MANAGE -> {
+                    val pl = ui.activePlaylist
+                    val rec = pl?.let { ui.playlistImportRecords[it.id] }
+                    if (pl != null && rec != null) {
+                        PlaylistImportManageScreen(
+                            playlistName = pl.name,
+                            record = rec,
+                            libraryTracks = ui.localTracks,
+                            bottomContentPadding = subPageBottomPadding,
+                            onBack = viewModel::closeOverlay,
+                            onReplaceMatch = { itemId, track -> viewModel.replaceImportMatch(pl.id, itemId, track) },
+                            onToggleLock = { itemId -> viewModel.toggleImportLock(pl.id, itemId) },
+                            onRematchPending = { viewModel.rematchPendingImportItems(pl.id) },
+                            onReimport = {
+                                viewModel.setPendingReimportPlaylist(pl.id)
+                                playlistImportPicker.launch(arrayOf("*/*"))
+                            },
+                        )
+                    } else {
+                        LaunchedEffect(Unit) { viewModel.closeOverlay() }
+                    }
+                }
+
+                AppOverlay.SMART_PLAYLISTS -> SmartHub(viewModel)
+                AppOverlay.MUSIC_DETAIL -> MusicDetail(
+                    viewModel, ui.musicPages.last(), currentTrack?.identityKey, playback.isPlaying,
+                    onMore = { actionSheetTrack = it }, onAdd = { trackToAddToPlaylist = it },
+                    onAddAll = { batchTracksToAdd = it },
+                )
+                AppOverlay.DAILY -> DailyRoute(
+                    viewModel, { actionSheetTrack = it }, { trackToAddToPlaylist = it },
+                    { viewModel.openOverlay(AppOverlay.PREFERENCES) }, { showAddMusic = true },
+                )
+                AppOverlay.STATS -> StatsRoute(viewModel, viewModel::openArtist, viewModel::openAlbum)
+                AppOverlay.PREFERENCES -> PreferencesRoute(viewModel)
+                AppOverlay.DUPLICATES -> SmartDuplicates(ui.localTracks, viewModel::closeOverlay) { tracks ->
+                    viewModel.removeTracksFromLibrary(tracks.map { it.identityKey })
+                }
                 AppOverlay.NONE -> Unit
             }
 
-            // Bottom Navigation:
-            // - Primary pages: Kugou Concept Full-Width Edge-to-Edge Glass Bottom Bar (发现 - 唱片 - 我的)
-            // - Playlist Detail sub-page: Desktop-origin Floating Mini Player Capsule
+            LaunchedEffect(currentTrack != null, isPrimaryPage) {
+                val hints = context.getSharedPreferences("hints", android.content.Context.MODE_PRIVATE)
+                if (currentTrack != null && isPrimaryPage && !hints.getBoolean("capsule", false)) {
+                    viewModel.showMessage("点封面展开播放页，长按可播放或暂停")
+                    hints.edit().putBoolean("capsule", true).apply()
+                }
+            }
             if (isPrimaryPage) {
-                ConceptEdgeToEdgeBottomBar(
+                CapsuleBottomBar(
                     selectedTab = ui.selectedTab,
                     currentTrack = currentTrack,
                     isPlaying = playback.isPlaying,
                     progress = currentProgress,
                     onSelectTab = viewModel::selectTab,
-                    onOpenPlayer = viewModel::openPlayer,
+                    onTogglePlay = viewModel.playback::togglePlayPause,
+                    onOpenPlayer = { if (currentTrack == null) showAddMusic = true else viewModel.openPlayer() },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
-            } else if ((ui.activeOverlay == AppOverlay.PLAYLIST_DETAIL || ui.activeOverlay == AppOverlay.SEARCH) && currentTrack != null) {
+            } else if (currentTrack != null && !keyboard && when (ui.activeOverlay) {
+                AppOverlay.SEARCH, AppOverlay.PLAYLIST_DETAIL, AppOverlay.STATS, AppOverlay.DAILY -> true
+                AppOverlay.MUSIC_DETAIL -> ui.musicPages.lastOrNull() !is MusicPage.Tags
+                else -> false
+            }) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding(),
+                        .navigationBarsPadding()
+                        .imePadding(),
                 ) {
                     FloatingMiniPlayer(
                         track = currentTrack,
@@ -540,7 +979,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         progress = currentProgress,
                         onOpenPlayer = viewModel::openPlayer,
                         onTogglePlay = viewModel.playback::togglePlayPause,
-                        onOpenQueue = viewModel::openPlayer,
+                        onOpenQueue = {
+                            queueOpen = true
+                        },
                     )
                 }
             }
@@ -548,12 +989,14 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             // Refined Desktop-Style Floating Pill Toast
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier
+                modifier = Modifier.zIndex(1f)
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (isPrimaryPage) 78.dp else 82.dp, start = 24.dp, end = 24.dp),
+                    .padding(bottom = if (isPrimaryPage) 94.dp else 82.dp, start = 24.dp, end = 24.dp),
             ) { data ->
-                Surface(
+                if (data.visuals.actionLabel != null) {
+                    Snackbar(snackbarData = data)
+                } else Surface(
                     shape = CircleShape,
                     color = if (c.isDark) Color(0xF025252C) else Color(0xF5FFFFFF),
                     shadowElevation = 12.dp,
@@ -568,6 +1011,35 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 }
             }
 
+            if (queueOpen) EnhancedQueueSheet(
+                playback = playback,
+                onDismiss = { queueOpen = false },
+                onSelectIndex = { idx ->
+                    viewModel.playback.selectQueueIndex(idx)
+                    queueOpen = false
+                },
+                onRemoveIndex = viewModel.playback::removeFromQueue,
+                onMoveItem = viewModel::moveQueueItem,
+                onRemoveBatch = viewModel::removeQueueItems,
+                onClearAll = {
+                    viewModel.clearQueueWithUndo(notify = false)
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = "已清空播放队列",
+                            actionLabel = "撤销",
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.undoLastQueueClear()
+                        }
+                    }
+                },
+                onClearOthers = viewModel::clearOtherQueueTracks,
+                onClearPlayed = viewModel::clearPlayedQueueTracks,
+                onUndoClear = viewModel::undoLastQueueClear,
+                onSaveAsPlaylist = viewModel::saveQueueAsPlaylist,
+            )
+
             // Full-Screen Immersive `onDark` Now Playing Overlay
             AnimatedVisibility(
                 visible = ui.isPlayerExpanded && currentTrack != null,
@@ -577,12 +1049,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 NowPlayingScreen(
                     playback = playback,
                     isFavorite = currentTrack != null && currentTrack.identityKey in ui.favoriteKeys,
-                    stageStyle = ui.stageStyle,
-                    swipeDownNextTrack = ui.swipeDownNextTrack,
-                    cloudConnected = ui.cloudDevice != null,
+                    defaultStage = ui.stageStyle,
+                    swipeToSkip = ui.swipeToSkip,
+                    ambient = ambient,
+                    onQueueChange = { queueOpen = it },
                     onDismiss = viewModel::closePlayer,
                     onCycleStageStyle = viewModel::cycleStageStyle,
-                    onSelectStageStyle = viewModel::setStageStyle,
                     onTogglePlay = viewModel.playback::togglePlayPause,
                     onNext = viewModel.playback::skipToNext,
                     onPrevious = viewModel.playback::skipToPrevious,
@@ -590,17 +1062,280 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onCyclePlayMode = viewModel.playback::cyclePlayMode,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onAddToPlaylist = { trackToAddToPlaylist = it },
-                    onOpenPrivateCloud = {
-                        viewModel.closePlayer()
-                        viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD)
+                    lyricsPrefs = ui.lyricsPrefs,
+                    sleepTimerSummary = if (sleepTimer.active) sleepTimer.summaryText else "",
+                    onOpenMore = { panel -> playerMorePanel = panel },
+                    onRetryPlayback = viewModel.playback::retryCurrent,
+                )
+            }
+
+            // Player More Bottom Sheet (P01-P03, E01-E02, D01, L04)
+            if (playerMorePanel != null && currentTrack != null) {
+                PlayerMoreBottomSheet(
+                    track = currentTrack,
+                    playback = playback,
+                    sleepTimer = sleepTimer,
+                    audioEffects = audioEffects,
+                    lyricsPrefs = ui.lyricsPrefs,
+                    isDownloaded = currentTrack.identityKey in downloadedKeys,
+                    initialPanel = playerMorePanel!!,
+                    onDismiss = { playerMorePanel = null },
+                    onSelectPlayMode = viewModel.playback::setPlayMode,
+                    onStartSleepMinutes = viewModel.playback::startSleepTimerMinutes,
+                    onStartSleepAfterCurrent = viewModel.playback::startSleepTimerAfterCurrentTrack,
+                    onStartSleepAfterTracks = viewModel.playback::startSleepTimerAfterTracks,
+                    onToggleSleepFade = viewModel.playback::setSleepTimerFadeOut,
+                    onCancelSleepTimer = viewModel.playback::cancelSleepTimer,
+                    onSetSpeed = viewModel.playback::setPlaybackSpeed,
+                    onResetSpeed = viewModel.playback::resetPlaybackSpeed,
+                    onBindLocalLyrics = {
+                        pendingLyricsTrack = currentTrack
+                        localLyricsPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                     },
-                    onSelectQueueIndex = { idx -> viewModel.playTracks(playback.queue, idx) },
-                    onRemoveQueueIndex = viewModel.playback::removeFromQueue,
-                    onAmbientExtracted = { pal ->
-                        coverAccentLight = pal.accentLight
-                        coverAccentDark = pal.accentDark
+                    onUnbindLocalLyrics = { viewModel.unbindLocalLyrics(currentTrack) },
+                    onAdjustLyricOffset = { delta -> viewModel.adjustTrackLyricOffset(currentTrack.identityKey, delta) },
+                    onResetLyricOffset = { viewModel.resetTrackLyricOffset(currentTrack.identityKey) },
+                    onSetLyricFontScale = viewModel::setLyricFontScale,
+                    onSetLyricDisplayMode = viewModel::setLyricDisplayMode,
+                    onRefetchLyrics = { viewModel.refetchTrackLyrics(currentTrack) },
+                    onCopyLyricsFeedback = viewModel::showMessage,
+                    onToggleEqEnabled = viewModel.playback.audioEffects::setEnabled,
+                    onSelectEqPreset = viewModel.playback.audioEffects::selectPreset,
+                    onSetEqBand = viewModel.playback.audioEffects::setBandLevel,
+                    onSetBassBoost = viewModel.playback.audioEffects::setBassBoostStrength,
+                    onSetChannelBalance = viewModel.playback.audioEffects::setChannelBalance,
+                    onResetEq = viewModel.playback.audioEffects::resetToDefault,
+                    onDownloadTrack = { viewModel.downloadTrack(currentTrack) },
+                    onAddToPlaylist = { trackToAddToPlaylist = currentTrack },
+                    onShowTrackDetail = { detailSheetTrack = currentTrack },
+                )
+            }
+
+            if (audioPanel) ProAudioPanel { audioPanel = false }
+
+            // Unified Track Action Sheet (Q01 + D01 + L04 + L05)
+            actionSheetTrack?.let { tr ->
+                val activePl = ui.activePlaylist
+                val queueIdx = playback.queue.indexOfFirst { it.identityKey == tr.identityKey }
+                TrackActionBottomSheet(
+                    track = tr,
+                    isFavorite = tr.identityKey in ui.favoriteKeys,
+                    isDownloaded = tr.identityKey in downloadedKeys,
+                    inQueue = queueIdx >= 0,
+                    showRemoveFromPlaylist = activePl != null && ui.activeOverlay == AppOverlay.PLAYLIST_DETAIL,
+                    showRemoveFromLibrary = tr.isLocal,
+                    onDismiss = { actionSheetTrack = null },
+                    onPlayNow = { viewModel.playNow(tr) },
+                    onPlayNext = { viewModel.playNext(tr) },
+                    onAppendToQueue = { viewModel.appendToQueue(listOf(tr)) },
+                    onToggleFavorite = { viewModel.toggleFavorite(tr) },
+                    onAddToPlaylist = { trackToAddToPlaylist = tr },
+                    onDownload = { viewModel.downloadTrack(tr) },
+                    onShowDetails = { detailSheetTrack = tr },
+                    onOpenArtist = viewModel::openArtist,
+                    onOpenAlbum = if (ui.localTracks.any { it.album == tr.album }) viewModel::openAlbum else null,
+                    onOpenSimilar = { viewModel.openMusicPage(MusicPage.Similar(it)) },
+                    onEditTags = if (tr.isLocal) ({ viewModel.openMusicPage(MusicPage.Tags(it)) }) else null,
+                    onShareInfo = { if (!Sharing.shareTrackInfo(context, it)) viewModel.showMessage("无法打开分享面板") },
+                    onShareAudioFile = if (Sharing.canShareAudioFile(tr)) ({
+                        Sharing.shareAudioFile(context, it).onFailure { viewModel.showMessage("音频文件不可访问") }
+                    }) else null,
+                    onDislikeTrack = viewModel.music::dislike,
+                    onBindLyrics = { pendingLyricsTrack = tr; localLyricsPicker.launch(arrayOf("*/*")) },
+                    onRemoveFromQueue = if (queueIdx >= 0) { { viewModel.playback.removeFromQueue(queueIdx) } } else null,
+                    onRemoveFromPlaylist = if (activePl != null) { { viewModel.removeTrackFromPlaylist(activePl.id, tr) } } else null,
+                    onRemoveFromLibrary = { viewModel.removeTracksFromLibrary(listOf(tr.identityKey)) },
+                    onDeleteLocalFile = { deleteLocalFileTarget = tr },
+                )
+            }
+
+            // Track Audio Detail Sheet (L04)
+            detailSheetTrack?.let { tr ->
+                TrackDetailSheet(
+                    track = tr,
+                    isDownloaded = tr.identityKey in downloadedKeys,
+                    onDismiss = { detailSheetTrack = null },
+                    onPlayTrack = {
+                        viewModel.playNow(tr)
+                        detailSheetTrack = null
                     },
                 )
+            }
+
+            // Playlist Export Bottom Sheet (B04)
+            exportRequest?.let { (name, full, pair) ->
+                val (filtered, selected) = pair
+                PlaylistExportBottomSheet(
+                    playlistName = name,
+                    fullCount = full.size,
+                    filteredCount = filtered.size,
+                    selectedCount = selected.size,
+                    onDismiss = { exportRequest = null },
+                    onExportFile = { fmt, exportScope ->
+                        val targetTracks = when (exportScope) {
+                            com.markio520.cloudymusic.data.ExportScope.FULL -> full
+                            com.markio520.cloudymusic.data.ExportScope.FILTERED -> filtered
+                            com.markio520.cloudymusic.data.ExportScope.SELECTED -> selected
+                        }
+                        scope.launch {
+                            val res = com.markio520.cloudymusic.data.PlaylistExporter.generateExport(name, fmt, targetTracks)
+                            if (res.count == 0) {
+                                viewModel.showMessage("所选范围内没有可导出的有效歌曲")
+                            } else {
+                                pendingExportContent = res.content
+                                val fileName = com.markio520.cloudymusic.data.PlaylistExporter.suggestedFileName(name, fmt)
+                                exportFileCreator.launch(fileName)
+                            }
+                        }
+                    },
+                    onShare = { range ->
+                        val tracks = when (range) {
+                            com.markio520.cloudymusic.data.ExportScope.FULL -> full
+                            com.markio520.cloudymusic.data.ExportScope.FILTERED -> filtered
+                            com.markio520.cloudymusic.data.ExportScope.SELECTED -> selected
+                        }
+                        scope.launch {
+                            val fmt = com.markio520.cloudymusic.data.ExportFormat.CSV
+                            val export = withContext(Dispatchers.Default) {
+                                val safe = tracks.map { it.copy(uri = "", sourceKey = "", rawSourceJson = "") }
+                                com.markio520.cloudymusic.data.PlaylistExporter.generateExport(name, fmt, safe)
+                            }
+                            if (export.count == 0) viewModel.showMessage("没有可分享的歌曲")
+                            else Sharing.sharePlaylistFile(context, name, export.content, fmt.extension, fmt.mimeType)
+                                .onFailure { viewModel.showMessage("无法分享歌单文件") }
+                        }
+                    },
+                    onCopyM3u8Text = {
+                        scope.launch {
+                            val res = com.markio520.cloudymusic.data.PlaylistExporter.generateExport(
+                                name,
+                                com.markio520.cloudymusic.data.ExportFormat.M3U8,
+                                full,
+                            )
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(name, res.content))
+                            viewModel.showMessage("已复制完整歌单中的 ${res.count} 首，跳过 ${res.skipped} 首")
+                        }
+                    },
+                )
+            }
+
+            // Batch Add-to-Playlist Picker Dialog
+            batchTracksToAdd?.let { list ->
+                CloudyDialog(
+                    title = "批量添加到歌单（${list.size} 首）",
+                    onDismissRequest = { batchTracksToAdd = null },
+                    confirmLabel = "关闭",
+                    onConfirm = { batchTracksToAdd = null },
+                ) {
+                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(ui.playlists, key = { "bpl_${it.id}" }) { pl ->
+                            Text(
+                                "${pl.name}（${pl.trackCount} 首）",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = c.inkPrimary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.hoverVeil)
+                                    .clickable {
+                                        viewModel.batchAddToPlaylist(pl.id, list)
+                                        batchTracksToAdd = null
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Delete Local File Confirmation (L05)
+            deleteLocalFileTarget?.let { target ->
+                CloudyDialog(
+                    title = "删除本地文件",
+                    onDismissRequest = { deleteLocalFileTarget = null },
+                    confirmLabel = "确认删除",
+                    isDanger = true,
+                    onConfirm = {
+                        deleteLocalFileTarget = null
+                        scope.launch {
+                            when (val res = com.markio520.cloudymusic.data.local.LibraryManager.deleteLocalTrackFile(context, target, userConfirmed = true)) {
+                                is com.markio520.cloudymusic.data.local.DeleteFileResult.Deleted -> {
+                                    viewModel.removeTracksFromLibrary(listOf(target.identityKey))
+                                    viewModel.showMessage("已删除本地文件「${target.title}」")
+                                }
+                                is com.markio520.cloudymusic.data.local.DeleteFileResult.RequiresSystemConfirmation -> {
+                                    pendingSystemDeleteTrack = target
+                                    mediaStoreDeleteLauncher.launch(
+                                        androidx.activity.result.IntentSenderRequest.Builder(res.intentSender).build(),
+                                    )
+                                }
+                                is com.markio520.cloudymusic.data.local.DeleteFileResult.Failed -> {
+                                    viewModel.showMessage("删除失败：${res.reason}")
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "确定永久删除本地音频「${target.title}」吗？此操作无法撤销。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.inkSecondary,
+                    )
+                }
+            }
+
+            // Broken & Duplicate Tracks Maintenance Dialog (L05)
+            if (showMaintenanceDialog) {
+                CloudyDialog(
+                    title = "曲库维护体检",
+                    subtitle = "失效 ${ui.brokenTracks.size} 首 · 疑似重复 ${ui.duplicateGroups.size} 组",
+                    onDismissRequest = { showMaintenanceDialog = false },
+                    confirmLabel = "关闭",
+                    onConfirm = { showMaintenanceDialog = false },
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ui.brokenTracks.isNotEmpty()) {
+                            ui.brokenTracks.forEach { missing ->
+                                Text(
+                                    text = "重新定位 · " + missing.title,
+                                    color = c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        relocateKey = missing.identityKey
+                                        showMaintenanceDialog = false
+                                        relocatePicker.launch(arrayOf("audio/*"))
+                                    }.padding(vertical = 12.dp),
+                                )
+                            }
+                            Text("失效曲目（文件已移动或删除）：${ui.brokenTracks.size} 首", color = c.warn)
+                            Text(
+                                text = "从曲库清理全部失效条目（不删除磁盘文件）",
+                                color = c.accent,
+                                modifier = Modifier
+                                    .clickable {
+                                        viewModel.removeTracksFromLibrary(ui.brokenTracks.map { it.identityKey })
+                                        showMaintenanceDialog = false
+                                    }
+                                    .padding(vertical = 4.dp),
+                            )
+                        } else {
+                            Text("未发现失效本地音频", color = c.inkSecondary)
+                        }
+                        if (ui.duplicateGroups.isNotEmpty()) {
+                            Text("疑似重复分组（需人工确认，绝不自动删文件）：", color = c.inkPrimary)
+                            ui.duplicateGroups.take(4).forEach { grp ->
+                                Text(
+                                    "• ${grp.tracks.first().title} (${grp.tracks.size} 首 · ${grp.reason})",
+                                    color = c.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text("未发现疑似重复曲目", color = c.inkSecondary)
+                        }
+                    }
+                }
             }
 
             // Full-Screen Offline QR Code Scanner
@@ -619,24 +1354,38 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             }
         }
 
+        if (showAddMusic) {
+            AddMusicSheet(
+                onDismiss = { showAddMusic = false },
+                onScan = requestScanLocal,
+                onFolder = { safFolderPicker.launch(null) },
+                onAudio = { safAudioPicker.launch(arrayOf("audio/*")) },
+                onPlaylist = {
+                    viewModel.setPendingReimportPlaylist(null)
+                    playlistImportPicker.launch(arrayOf("*/*"))
+                },
+                onCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+            )
+        }
+
         // Global Playlist Import Preview Dialog
         ui.playlistImportPreview?.let { preview ->
+            val plan = ui.importPlan ?: return@let
+            val isReimport = ui.pendingReimportPlaylistId != null
+            var title by rememberSaveable(preview.name) { mutableStateOf(preview.name.ifBlank { "导入歌单" }) }
             CloudyDialog(
-                title = "确认导入歌单",
-                subtitle = "${preview.format.uppercase()} · 共 ${preview.entries.size} 首曲目",
+                title = if (isReimport) "确认重新导入并合并" else "确认导入歌单",
+                subtitle = "${preview.format.uppercase()} · 原始 ${preview.entries.size} 条 · 可加入 ${plan.tracks.size} 首",
                 onDismissRequest = viewModel::dismissPlaylistImport,
-                confirmLabel = "导入到曲库",
-                onConfirm = viewModel::confirmPlaylistImport,
+                confirmLabel = if (ui.importing) "正在处理" else if (isReimport) "合并到当前歌单" else "生成歌单",
+                confirmEnabled = !ui.importing && plan.tracks.isNotEmpty() && (isReimport || title.isNotBlank()),
+                onConfirm = { viewModel.confirmPlaylistImport(title) },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("歌单名称：${preview.name}", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                    if (preview.duplicateCount > 0 || preview.missingCount > 0) {
-                        Text(
-                            "重复项 ${preview.duplicateCount} 条，缺标题 ${preview.missingCount} 条",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.warn,
-                        )
-                    }
+                    CloudyTextField(value = title, onValueChange = { title = it }, placeholder = "歌单名称")
+                    Text("跳过重复 ${plan.duplicates} 条 · 缺标题 ${plan.missing} 条 · 待匹配 ${plan.pending} 首",
+                        style = MaterialTheme.typography.bodyMedium, color = c.warn)
+                    if (plan.tracks.isEmpty()) Text("没有有效歌曲，请重新选择文件")
                     preview.entries.take(4).forEach { e ->
                         Text(
                             "• ${e.title} - ${e.artists.joinToString("/")}",
@@ -651,37 +1400,43 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
 
         // Global Add-to-Playlist Picker Dialog
-        trackToAddToPlaylist?.let { targetTrack ->
+        trackToAddToPlaylist?.let { track ->
+            var included by remember(track) { mutableStateOf<Set<String>?>(null) }
+            LaunchedEffect(track, ui.playlists) { included = viewModel.playlistMembership(track) }
+            var creating by remember(track) { mutableStateOf(false) }
+            var name by remember(track) { mutableStateOf("") }
             CloudyDialog(
-                title = "添加到歌单",
-                subtitle = "${targetTrack.title} · ${targetTrack.artist}",
-                onDismissRequest = { trackToAddToPlaylist = null },
-                confirmLabel = "关闭",
-                dismissLabel = null,
-                onConfirm = { trackToAddToPlaylist = null },
+                title = if (creating) "新建歌单并加入" else "添加到歌单",
+                subtitle = "${track.title} · ${track.artist}",
+                onDismissRequest = { if (creating) creating = false else trackToAddToPlaylist = null },
+                confirmLabel = if (creating) "新建并加入" else "关闭",
+                confirmEnabled = !creating || name.isNotBlank(),
+                dismissLabel = if (creating) "返回" else null,
+                onConfirm = {
+                    if (creating) viewModel.createPlaylistWithTrack(name, track)
+                    trackToAddToPlaylist = null
+                },
             ) {
-                if (ui.playlists.isEmpty()) {
-                    Text(
-                        "你还没有创建歌单，可在「我的」页面点击「+」新建或导入歌单。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
+                if (creating) {
+                    CloudyTextField(value = name, onValueChange = { name = it }, placeholder = "歌单名称")
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ui.playlists.forEach { pl ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.hoverVeil)
-                                    .clickable {
-                                        viewModel.addTrackToPlaylist(pl.id, targetTrack)
+                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        item {
+                            Text(
+                                "+ 新建歌单并加入", color = c.accent,
+                                modifier = Modifier.fillMaxWidth().clickable { creating = true }.padding(14.dp),
+                            )
+                        }
+                        items(ui.playlists, key = { it.id }) { pl ->
+                            Text(
+                                "${pl.name}（${pl.trackCount} 首）" + if (included?.contains(pl.id) == true) " · 已添加" else "",
+                                style = MaterialTheme.typography.titleMedium, color = c.inkPrimary,
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.hoverVeil)
+                                    .clickable(enabled = included?.contains(pl.id) == false) {
+                                        viewModel.addTrackToPlaylist(pl.id, track)
                                         trackToAddToPlaylist = null
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                            ) {
-                                Text("${pl.name}（${pl.trackCount} 首）", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-                            }
+                                    }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
                         }
                     }
                 }
