@@ -1,67 +1,68 @@
 package com.markio520.cloudymusic.ui.player
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.ViewInAr
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -77,34 +80,35 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.markio520.cloudymusic.core.LyricLine
+import com.markio520.cloudymusic.model.KaraokeStyle
+import com.markio520.cloudymusic.model.LyricDisplayMode
 import com.markio520.cloudymusic.model.PlayerStageStyle
-import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.ui.components.CloudyScrubBar
 import com.markio520.cloudymusic.ui.components.formatDuration
-import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.theme.AmbientPalette
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
@@ -113,7 +117,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** White lyric ink on scenes: soft wide shadow plus a tight one (mock: 0 2 16 .45, 0 1 3 .3). */
+private val LyricShadow = Shadow(Color(0x73000000), Offset(0f, 4f), 22f)
+private val TitleShadow = Shadow(Color(0x4D000000), Offset(0f, 2f), 12f)
+
+/** 09 full lyrics: extra veil on top of the 08 player gradient to reach .55 / .45 / .40 / .50 / .65. */
+private val FullLyricsVeil = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha = 0.22f),
+    0.37f to Color.Black.copy(alpha = 0.37f),
+    0.55f to Color.Black.copy(alpha = 0.40f),
+    0.85f to Color.Transparent,
+    1f to Color.Transparent,
+)
+
+/**
+ * Now Playing (08 / 08b / 09 / 12).
+ * - 沉浸场景: full-screen scene, big current lyric + next line at the upper left, compact bottom rows.
+ * - Tap an empty area to hide ⌄ / ⋯ and the bottom controls (title and artist stay); tap again to restore.
+ * - Tap the lyric to open the full lyric list over a darker scene; tap a line to seek, empty area to return.
+ * - 私人 FM uses the same layout with 不喜欢 / 下载 in the bottom row and no previous-track gesture.
+ * - 黑胶 and 流光 keep their stages and share the same top bar and bottom rows.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NowPlayingScreen(
     playback: PlaybackUiState,
@@ -137,12 +162,21 @@ fun NowPlayingScreen(
     onRetryPlayback: () -> Unit = {},
     sceneSource: com.markio520.cloudymusic.data.scene.SceneSource? = null,
     sceneDynamic: Boolean = false,
+    isPrivateFm: Boolean = false,
+    isDownloaded: Boolean = false,
+    onDownload: (TrackItem) -> Unit = {},
+    onFmDislike: (TrackItem) -> Unit = {},
 ) {
     val track = playback.currentTrack ?: return
-    var temporaryLyrics by remember(defaultStage) { mutableStateOf(false) }
-    val stageStyle = if (temporaryLyrics) PlayerStageStyle.LYRICS else defaultStage
+    // Lyrics open: 沉浸场景 shows the full list over the scene (09); 黑胶 temporarily switches to 流光.
+    var lyricsOpen by remember(defaultStage) { mutableStateOf(false) }
+    var controlsHidden by remember { mutableStateOf(false) }
+    val sceneStage = defaultStage == PlayerStageStyle.SCENE
+    val stageStyle = if (lyricsOpen && !sceneStage) PlayerStageStyle.LYRICS else defaultStage
     val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 460
-    androidx.activity.compose.BackHandler(enabled = temporaryLyrics) { temporaryLyrics = false }
+    androidx.activity.compose.BackHandler(enabled = lyricsOpen || controlsHidden) {
+        if (controlsHidden) controlsHidden = false else lyricsOpen = false
+    }
     val c = CloudyTheme.colors
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -162,6 +196,7 @@ fun NowPlayingScreen(
         playback.positionMs,
         lyricsPrefs.offsetFor(track.identityKey),
     )
+    val smoothLyricPos = rememberSmoothLyricPosition(lyricPosMs, playback.isPlaying, playback.playbackSpeed)
     val activeLyricIndex = remember(playback.lyrics, lyricPosMs) {
         var idx = -1
         for (i in playback.lyrics.indices) {
@@ -169,8 +204,6 @@ fun NowPlayingScreen(
         }
         idx
     }
-    val currentLyric = playback.lyrics.getOrNull(activeLyricIndex)?.text.orEmpty()
-    val nextLyric = playback.lyrics.getOrNull(activeLyricIndex + 1)?.text.orEmpty()
 
     val effectiveDuration = playback.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
     val sliderFraction = if (isScrubbing) {
@@ -178,6 +211,9 @@ fun NowPlayingScreen(
     } else {
         (playback.positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
     }
+    val chromeAlpha by animateFloatAsState(if (controlsHidden) 0f else 1f, tween(260), label = "chrome")
+    val veilAlpha by animateFloatAsState(if (sceneStage && lyricsOpen) 1f else 0f, tween(320), label = "veil")
+    val toggleControls = { controlsHidden = !controlsHidden }
 
     Box(
         modifier = Modifier
@@ -200,22 +236,20 @@ fun NowPlayingScreen(
                 )
             },
     ) {
-        // Background layer: chosen scene image (沉浸场景), blurred cover, or deep silk ambient glow
-        if (stageStyle == PlayerStageStyle.SCENE && sceneSource != null) {
+        // Background: chosen scene image (沉浸场景), blurred cover fallback, or the deep silk ambient glow.
+        if (sceneStage && sceneSource != null) {
             com.markio520.cloudymusic.ui.components.SceneBackground(
                 source = sceneSource,
                 mode = com.markio520.cloudymusic.ui.components.SceneMode.PLAYER,
                 dark = true,
                 dynamic = sceneDynamic,
             )
-        } else if (stageStyle == PlayerStageStyle.SCENE && track.coverUri.isNotBlank()) {
+        } else if (sceneStage && track.coverUri.isNotBlank()) {
             AsyncImage(
                 model = track.coverUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(18.dp),
+                modifier = Modifier.fillMaxSize().blur(18.dp),
             )
             Box(
                 modifier = Modifier
@@ -230,157 +264,55 @@ fun NowPlayingScreen(
                     ),
             )
         } else {
-            AmbientGlowCanvas(ambient = smoothAmbient, isScene = stageStyle == PlayerStageStyle.SCENE)
+            AmbientGlowCanvas(ambient = smoothAmbient, isScene = sceneStage)
+        }
+        if (veilAlpha > 0f) {
+            Box(Modifier.fillMaxSize().alpha(veilAlpha).background(FullLyricsVeil))
         }
 
         val content = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-            .padding(horizontal = if (short) 10.dp else 20.dp)
-        val header: @Composable () -> Unit = {
-            // Keep title and artist centered between equal margins.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OnDarkGlassCircleButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "收起播放页",
-                    onClick = onDismiss,
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = track.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = track.artist,
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.74f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        QualityBadge(label = track.qualityBadge, onDark = true)
-                    }
-                }
-                IconButton(onClick = { onToggleFavorite(track) }) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (isFavorite) "取消红心" else "红心收藏",
-                        tint = if (isFavorite) c.accentBright else Color.White.copy(alpha = 0.86f),
-                    )
-                }
-                IconButton(onClick = { onOpenMore(PlayerMoreSubPanel.MENU) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "更多播放选项",
-                        tint = Color.White.copy(alpha = 0.86f),
-                    )
-                }
-            }
-
+        val topBar: @Composable () -> Unit = {
+            PlayerTopBar(
+                title = if (isPrivateFm) "私人 FM" else track.title,
+                subtitle = if (isPrivateFm) listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" · ") else track.artist,
+                chromeAlpha = chromeAlpha,
+                onDismiss = onDismiss,
+                onMore = { onOpenMore(PlayerMoreSubPanel.MENU) },
+            )
             if (playback.errorMessage != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .clip(RoundedCornerShape(CloudyCorners.Small))
-                        .background(Color(0xCC2B1418))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = playback.errorMessage,
-                            fontSize = 12.sp,
-                            color = Color.White,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        playback.recoveryHint?.let { hint ->
-                            Text(
-                                text = hint,
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Text(
-                        text = "重试",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.accentBright,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onRetryPlayback)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
+                PlaybackErrorBanner(
+                    message = playback.errorMessage,
+                    hint = playback.recoveryHint,
+                    accent = c.accentBright,
+                    onRetry = onRetryPlayback,
+                )
             }
-
-            if (sleepTimerSummary.isNotBlank() || kotlin.math.abs(playback.playbackSpeed - 1.0f) > 0.02f) {
+            val speedOn = kotlin.math.abs(playback.playbackSpeed - 1.0f) > 0.02f
+            if ((sleepTimerSummary.isNotBlank() || speedOn) && chromeAlpha > 0f) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth().alpha(chromeAlpha).padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (sleepTimerSummary.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
-                                .clickable { onOpenMore(PlayerMoreSubPanel.SLEEP_TIMER) }
-                                .padding(horizontal = 10.dp, vertical = 3.dp),
-                        ) {
-                            Text(sleepTimerSummary, fontSize = 11.sp, color = Color.White.copy(alpha = 0.9f))
-                        }
+                        StatusChip(sleepTimerSummary) { onOpenMore(PlayerMoreSubPanel.SLEEP_TIMER) }
                     }
-                    if (sleepTimerSummary.isNotBlank() && kotlin.math.abs(playback.playbackSpeed - 1.0f) > 0.02f) {
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    if (kotlin.math.abs(playback.playbackSpeed - 1.0f) > 0.02f) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
-                                .clickable { onOpenMore(PlayerMoreSubPanel.SPEED) }
-                                .padding(horizontal = 10.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                "${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×",
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.9f),
-                            )
+                    if (speedOn) {
+                        StatusChip("${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×") {
+                            onOpenMore(PlayerMoreSubPanel.SPEED)
                         }
                     }
                 }
             }
-
         }
         val stage: @Composable () -> Unit = {
-            // Swiping belongs to the stage, separate from transport actions.
+            // Swiping belongs to the stage, separate from transport actions. FM has no previous track.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
-                    .pointerInput(swipeToSkip, stageStyle) {
+                    .pointerInput(Unit) { detectTapGestures(onTap = { toggleControls() }) }
+                    .pointerInput(swipeToSkip, stageStyle, isPrivateFm) {
                         if (!swipeToSkip) {
                             // Consume drags beyond touch slop so the stage does not treat them as taps.
                             detectHorizontalDragGestures { change, _ -> change.consume() }
@@ -393,7 +325,7 @@ fun NowPlayingScreen(
                                             onNext()
                                             scope.launch { dragOffsetX.snapTo(0f) }
                                         }
-                                        dragOffsetX.value > threshold -> {
+                                        dragOffsetX.value > threshold && !isPrivateFm -> {
                                             onPrevious()
                                             scope.launch { dragOffsetX.snapTo(0f) }
                                         }
@@ -412,21 +344,40 @@ fun NowPlayingScreen(
                     },
             ) {
                 AnimatedContent(
-                    targetState = Pair(stageStyle, track.identityKey),
+                    targetState = Triple(stageStyle, lyricsOpen && sceneStage, track.identityKey),
                     transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
                     label = "playerStage",
                     modifier = Modifier.fillMaxSize(),
-                ) { (style, _) ->
-                    when (style) {
-                        PlayerStageStyle.SCENE -> {
-                            SceneAtmosphereStage(
-                                track = track,
-                                currentLyric = currentLyric,
-                                nextLyric = nextLyric,
-                                onTapLyrics = { temporaryLyrics = true },
+                ) { (style, sceneLyrics, _) ->
+                    when {
+                        style == PlayerStageStyle.SCENE && sceneLyrics -> {
+                            ImmersiveLyricsView(
+                                lines = playback.lyrics,
+                                positionMs = lyricPosMs,
+                                smoothPosition = smoothLyricPos,
+                                accentHighlight = c.accentBright,
+                                fontScale = lyricsPrefs.fontScale,
+                                displayMode = lyricsPrefs.displayMode,
+                                karaoke = lyricsPrefs.karaokeStyle,
+                                sceneStyle = true,
+                                onSeek = onSeek,
+                                onTapEmpty = { lyricsOpen = false },
                             )
                         }
-                        PlayerStageStyle.VINYL -> {
+                        style == PlayerStageStyle.SCENE -> {
+                            SceneLyricHeadline(
+                                lines = playback.lyrics,
+                                activeIndex = activeLyricIndex,
+                                smoothPosition = smoothLyricPos,
+                                displayMode = lyricsPrefs.displayMode,
+                                karaoke = lyricsPrefs.karaokeStyle,
+                                fontScale = lyricsPrefs.fontScale,
+                                compact = short,
+                                onOpenLyrics = { lyricsOpen = true },
+                            )
+                        }
+                        style == PlayerStageStyle.VINYL -> {
+                            val currentLyric = playback.lyrics.getOrNull(activeLyricIndex)?.text.orEmpty()
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
@@ -435,7 +386,7 @@ fun NowPlayingScreen(
                                     VinylStage(
                                         coverUri = track.coverUri,
                                         isPlaying = playback.isPlaying,
-                                        onTap = { temporaryLyrics = true },
+                                        onTap = { lyricsOpen = true },
                                     )
                                     if (!short) {
                                         Spacer(Modifier.height(18.dp))
@@ -448,190 +399,391 @@ fun NowPlayingScreen(
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .clickable { temporaryLyrics = true }
+                                                .clickable { lyricsOpen = true }
                                                 .padding(horizontal = 12.dp, vertical = 4.dp),
                                         )
                                     }
                                 }
                             }
                         }
-                        PlayerStageStyle.LYRICS -> {
+                        else -> {
                             ImmersiveLyricsView(
                                 lines = playback.lyrics,
                                 positionMs = lyricPosMs,
+                                smoothPosition = smoothLyricPos,
                                 accentHighlight = c.accentBright,
                                 fontScale = lyricsPrefs.fontScale,
                                 displayMode = lyricsPrefs.displayMode,
+                                karaoke = lyricsPrefs.karaokeStyle,
+                                sceneStyle = false,
                                 onSeek = onSeek,
-                                onTapEmpty = { if (temporaryLyrics) temporaryLyrics = false else onCycleStageStyle() },
+                                onTapEmpty = { if (lyricsOpen) lyricsOpen = false else toggleControls() },
                             )
                         }
                     }
                 }
-
             }
         }
-        val actions: @Composable () -> Unit = {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.34f), CircleShape),
-                    onClick = { onAddToPlaylist(track) },
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "添加到歌单", tint = Color.White)
-                }
-
-                // Stage selector
-                Box(
-                    modifier = Modifier
-                        .size(width = 62.dp, height = 52.dp)
-                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                        .background(Color.Black.copy(alpha = 0.34f))
-                        .border(0.85.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(CloudyCorners.Card))
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (temporaryLyrics) temporaryLyrics = false else onCycleStageStyle()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = when (stageStyle) {
-                                PlayerStageStyle.SCENE -> Icons.Rounded.ViewInAr
-                                PlayerStageStyle.VINYL -> Icons.Rounded.Album
-                                PlayerStageStyle.LYRICS -> Icons.Rounded.Lyrics
-                            },
-                            contentDescription = "切换舞台",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp),
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (temporaryLyrics) "返回" else stageStyle.label,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.92f),
-                        )
-                    }
-                }
-
-            }
-        }
-        val controls: @Composable () -> Unit = {
-            // The scrubber keeps the full width, even on narrow screens.
+        val bottom: @Composable () -> Unit = {
             val displayPos = if (isScrubbing) (scrubPosition * effectiveDuration).toLong() else playback.positionMs
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = formatDuration(displayPos),
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                    color = Color.White.copy(alpha = 0.72f),
-                )
-                CloudyScrubBar(
-                    value = sliderFraction,
-                    onValueChange = { frac ->
-                        isScrubbing = true
-                        scrubPosition = frac
-                    },
-                    onValueChangeFinished = {
-                        isScrubbing = false
-                        onSeek((scrubPosition * effectiveDuration).toLong())
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 10.dp),
-                )
-                Text(
-                    text = formatDuration(effectiveDuration),
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                    color = Color.White.copy(alpha = 0.72f),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onCyclePlayMode) {
-                    Icon(
-                        imageVector = playModeIcon(playback.playMode),
-                        contentDescription = "播放模式：${playback.playMode.label}",
-                        tint = Color.White.copy(alpha = 0.84f),
-                    )
-                }
-                IconButton(onClick = onPrevious) {
-                    Icon(Icons.Rounded.SkipPrevious, "上一首", tint = Color.White, modifier = Modifier.size(32.dp))
-                }
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onTogglePlay()
-                    },
-                    modifier = Modifier.size(60.dp).background(Color.White, CircleShape),
-                ) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playback.isPlaying) "暂停" else "播放",
-                        tint = Color(0xFF18181E),
-                        modifier = Modifier.size(36.dp),
-                    )
-                }
-                IconButton(onClick = onNext) {
-                    Icon(Icons.Rounded.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(32.dp))
-                }
-                IconButton(onClick = { onQueueChange(true) }) {
-                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", tint = Color.White.copy(alpha = 0.84f))
-                }
-            }
+            PlayerBottomControls(
+                modifier = Modifier.alpha(chromeAlpha),
+                enabled = !controlsHidden,
+                isPrivateFm = isPrivateFm,
+                playModeIcon = playModeIcon(playback.playMode),
+                playModeLabel = playback.playMode.label,
+                isFavorite = isFavorite,
+                isDownloaded = isDownloaded,
+                isPlaying = playback.isPlaying,
+                positionText = formatDuration(displayPos),
+                durationText = formatDuration(effectiveDuration),
+                fraction = sliderFraction,
+                onScrub = { frac ->
+                    isScrubbing = true
+                    scrubPosition = frac
+                },
+                onScrubFinished = {
+                    isScrubbing = false
+                    onSeek((scrubPosition * effectiveDuration).toLong())
+                },
+                onCyclePlayMode = onCyclePlayMode,
+                onOpenPlayModePanel = { onOpenMore(PlayerMoreSubPanel.PLAY_MODE) },
+                onAddToPlaylist = { onAddToPlaylist(track) },
+                onToggleFavorite = { onToggleFavorite(track) },
+                onOpenQueue = { onQueueChange(true) },
+                onDislike = { onFmDislike(track) },
+                onDownload = { onDownload(track) },
+                onTogglePlay = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onTogglePlay()
+                },
+                onNext = onNext,
+            )
         }
         if (short) {
-            Row(content, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(0.42f)) { stage() }
-                Column(Modifier.weight(0.58f), verticalArrangement = Arrangement.Center) {
-                    header()
-                    actions()
-                    controls()
+            Row(content.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(0.46f)) { stage() }
+                Column(Modifier.weight(0.54f), verticalArrangement = Arrangement.Center) {
+                    topBar()
+                    Spacer(Modifier.height(8.dp))
+                    bottom()
                 }
             }
         } else {
             Column(content) {
-                header()
+                topBar()
                 Box(Modifier.weight(1f)) { stage() }
-                actions()
-                controls()
+                bottom()
             }
-
         }
     }
+}
 
+/** 52 high: ⌄ (44) · centered title 15/600 + subtitle 11.5 · ⋯ (44). Side buttons fade with the controls. */
+@Composable
+private fun PlayerTopBar(
+    title: String,
+    subtitle: String,
+    chromeAlpha: Float,
+    onDismiss: () -> Unit,
+    onMore: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onDismiss,
+            enabled = chromeAlpha > 0.5f,
+            modifier = Modifier.size(44.dp).alpha(chromeAlpha),
+        ) {
+            Icon(Icons.Rounded.KeyboardArrowDown, "收起播放页", tint = Color.White, modifier = Modifier.size(26.dp))
+        }
+        Column(
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = title,
+                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White, shadow = TitleShadow),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TextStyle(fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.75f), shadow = TitleShadow),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(
+            onClick = onMore,
+            enabled = chromeAlpha > 0.5f,
+            modifier = Modifier.size(44.dp).alpha(chromeAlpha),
+        ) {
+            Icon(Icons.Rounded.MoreHoriz, "更多播放选项", tint = Color.White, modifier = Modifier.size(24.dp))
+        }
+    }
 }
 
 @Composable
-private fun OnDarkGlassCircleButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
+private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, onRetry: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(CloudyCorners.Small))
+            .background(Color(0xCC2B1418))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(message, fontSize = 12.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            hint?.let {
+                Text(it, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(
+            text = "重试",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onRetry)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatusChip(text: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(36.dp)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.14f))
-            .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 3.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = Color.White.copy(alpha = 0.92f),
-            modifier = Modifier.size(19.dp),
-        )
+        Text(text, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.9f))
+    }
+}
+
+/**
+ * Bottom rows (08 / 12). Row 1: left 播放模式 + 加到歌单 (FM: 不喜欢 + 加到歌单), right 红心 + 播放队列
+ * (FM: 红心 + 下载). Row 2: time · thin progress · total · pause · next. Long-press 播放模式 for the list.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PlayerBottomControls(
+    modifier: Modifier,
+    enabled: Boolean,
+    isPrivateFm: Boolean,
+    playModeIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    playModeLabel: String,
+    isFavorite: Boolean,
+    isDownloaded: Boolean,
+    isPlaying: Boolean,
+    positionText: String,
+    durationText: String,
+    fraction: Float,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: () -> Unit,
+    onCyclePlayMode: () -> Unit,
+    onOpenPlayModePanel: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onDislike: () -> Unit,
+    onDownload: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val soft = Color.White.copy(alpha = 0.88f)
+    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (isPrivateFm) {
+                BarIcon(Icons.Rounded.ThumbDownOffAlt, "不喜欢", soft, enabled, onDislike)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            enabled = enabled,
+                            onClickLabel = "切换播放模式",
+                            onLongClickLabel = "选择播放模式",
+                            onClick = onCyclePlayMode,
+                            onLongClick = onOpenPlayModePanel,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(playModeIcon, "播放模式：$playModeLabel", tint = soft, modifier = Modifier.size(20.dp))
+                }
+            }
+            BarIcon(Icons.AutoMirrored.Rounded.PlaylistAdd, "加到歌单", soft, enabled, onAddToPlaylist)
+            Spacer(Modifier.weight(1f))
+            BarIcon(
+                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                description = if (isFavorite) "取消红心" else "红心收藏",
+                tint = if (isFavorite) Color(0xFFFF6B72) else soft,
+                enabled = enabled,
+                onClick = onToggleFavorite,
+            )
+            if (isPrivateFm) {
+                BarIcon(
+                    icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                    description = if (isDownloaded) "已下载" else "下载",
+                    tint = soft,
+                    enabled = enabled,
+                    onClick = onDownload,
+                )
+            } else {
+                BarIcon(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", soft, enabled, onOpenQueue)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val timeStyle = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.8f))
+            Text(positionText, style = timeStyle, modifier = Modifier.width(34.dp), maxLines = 1)
+            CloudyScrubBar(
+                value = fraction,
+                onValueChange = { if (enabled) onScrub(it) },
+                onValueChangeFinished = { if (enabled) onScrubFinished() },
+                inactiveColor = Color.White.copy(alpha = 0.3f),
+                activeColor = Color.White,
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+            )
+            Text(durationText, style = timeStyle.copy(textAlign = TextAlign.End), modifier = Modifier.width(34.dp), maxLines = 1)
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onTogglePlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "暂停" else "播放",
+                    tint = Color.White,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+            Box(
+                modifier = Modifier.size(width = 34.dp, height = 40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onNext),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(26.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    tint: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
+        Icon(icon, description, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Lyric text for the chosen display mode (原文 / 翻译 / 音译 / 双语 → 原文 as the main line). */
+private fun primaryLyricText(line: LyricLine, mode: LyricDisplayMode): String = when (mode) {
+    LyricDisplayMode.TRANSLATION -> line.translation.ifBlank { line.text }
+    LyricDisplayMode.ROMAN -> line.roman.ifBlank { line.text }
+    else -> line.text
+}
+
+/** Karaoke runs on the original text only; translation / romanization lines stay static. */
+private fun karaokeApplies(karaoke: KaraokeStyle, mode: LyricDisplayMode, line: LyricLine): Boolean =
+    karaoke != KaraokeStyle.OFF && line.text.isNotBlank() &&
+        (mode == LyricDisplayMode.ORIGINAL || mode == LyricDisplayMode.BILINGUAL ||
+            (mode == LyricDisplayMode.TRANSLATION && line.translation.isBlank()) ||
+            (mode == LyricDisplayMode.ROMAN && line.roman.isBlank()))
+
+/**
+ * 08: current line 27/800 (line height 40) with per-character karaoke, next line 16/600 at 60%,
+ * starting 92 dp under the top bar, 28 dp side margins. Tapping the lyric opens the full list (09);
+ * taps elsewhere fall through to the stage (toggle controls).
+ */
+@Composable
+private fun SceneLyricHeadline(
+    lines: List<LyricLine>,
+    activeIndex: Int,
+    smoothPosition: State<Long>,
+    displayMode: LyricDisplayMode,
+    karaoke: KaraokeStyle,
+    fontScale: Float,
+    compact: Boolean,
+    onOpenLyrics: () -> Unit,
+) {
+    val current = lines.getOrNull(activeIndex)
+    val next = lines.getOrNull(activeIndex + 1)
+    val mainStyle = TextStyle(
+        fontSize = (27f * fontScale).sp,
+        lineHeight = (40f * fontScale).sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 0.5.sp,
+        color = Color.White,
+        shadow = LyricShadow,
+    )
+    val subStyle = TextStyle(
+        fontSize = (16f * fontScale).sp,
+        lineHeight = (24f * fontScale).sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Color.White.copy(alpha = 0.6f),
+        shadow = LyricShadow,
+    )
+    val noTap = remember { MutableInteractionSource() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 28.dp, end = 28.dp, top = if (compact) 12.dp else 92.dp)
+            .clickable(interactionSource = noTap, indication = null, onClick = onOpenLyrics),
+    ) {
+        when {
+            lines.isEmpty() -> Text("纯音乐，请欣赏", style = subStyle)
+            current == null -> {
+                // Before the first line: show what comes next, dimmed.
+                Text(primaryLyricText(lines.first(), displayMode), style = subStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            else -> {
+                AnimatedContent(
+                    targetState = current,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                    label = "sceneLyric",
+                ) { line ->
+                    if (karaokeApplies(karaoke, displayMode, line)) {
+                        KaraokeLine(
+                            line = line,
+                            nextStartMs = lines.getOrNull(lines.indexOf(line) + 1)?.startMs,
+                            position = smoothPosition,
+                            style = mainStyle,
+                            intensity = karaoke.intensity,
+                        )
+                    } else {
+                        Text(primaryLyricText(line, displayMode).ifBlank { "♪" }, style = mainStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                val sub = when {
+                    displayMode == LyricDisplayMode.BILINGUAL && current.translation.isNotBlank() -> current.translation
+                    next != null -> primaryLyricText(next, displayMode)
+                    else -> ""
+                }
+                if (sub.isNotBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(sub, style = subStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
     }
 }
 
@@ -673,60 +825,6 @@ private fun AmbientGlowCanvas(ambient: AmbientPalette, isScene: Boolean) {
                     center = Offset(size.width * 0.82f, size.height * 0.68f),
                     radius = size.width * 0.78f,
                 ),
-            )
-        }
-    }
-}
-
-/**
- * Unobstructed atmospheric Scene stage with large breathing sky lyrics.
- */
-@Composable
-private fun SceneAtmosphereStage(
-    track: TrackItem,
-    currentLyric: String,
-    nextLyric: String,
-    onTapLyrics: () -> Unit,
-) {
-    val mainLine = currentLyric.ifBlank { "轻触查看歌词" }
-    val subLine = nextLyric.ifBlank {
-        if (currentLyric.isBlank()) track.album else ""
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(onClick = onTapLyrics)
-            .padding(top = 34.dp, end = 12.dp),
-        verticalArrangement = Arrangement.Top,
-    ) {
-        val splitIdx = mainLine.offsetByCodePoints(0, mainLine.codePointCount(0, mainLine.length) / 2)
-        val firstPart = if (mainLine.length >= 6) mainLine.substring(0, splitIdx) else mainLine
-        val secondPart = if (mainLine.length >= 6) mainLine.substring(splitIdx) else ""
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(fontSize = 31.sp, fontWeight = FontWeight.Black, color = Color.White)) {
-                    append(firstPart)
-                }
-                if (secondPart.isNotBlank()) {
-                    withStyle(SpanStyle(fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.92f))) {
-                        append(secondPart)
-                    }
-                }
-            },
-            lineHeight = 40.sp,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (subLine.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = subLine,
-                fontSize = 14.5.sp,
-                lineHeight = 22.sp,
-                color = Color.White.copy(alpha = 0.74f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -861,13 +959,22 @@ private fun VinylStage(
         }
 }
 
+/**
+ * Scrolling lyric list. [sceneStyle] = 09 over the scene: left aligned, inactive 17/600 at 50%,
+ * the current line 20/800 kept near the vertical center; otherwise the 流光 look (24 / 17).
+ * The current line uses the karaoke animation when enabled. Tap a line to seek; tap empty space
+ * for [onTapEmpty]. Auto-follow pauses for 3.5 s after the user scrolls.
+ */
 @Composable
 private fun ImmersiveLyricsView(
     lines: List<LyricLine>,
     positionMs: Long,
+    smoothPosition: State<Long>,
     accentHighlight: Color,
     fontScale: Float = 1.0f,
-    displayMode: com.markio520.cloudymusic.model.LyricDisplayMode = com.markio520.cloudymusic.model.LyricDisplayMode.BILINGUAL,
+    displayMode: LyricDisplayMode = LyricDisplayMode.BILINGUAL,
+    karaoke: KaraokeStyle = KaraokeStyle.LARGE,
+    sceneStyle: Boolean = false,
     onSeek: (Long) -> Unit,
     onTapEmpty: () -> Unit,
 ) {
@@ -875,7 +982,7 @@ private fun ImmersiveLyricsView(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(onClick = onTapEmpty),
+                .pointerInput(Unit) { detectTapGestures(onTap = { onTapEmpty() }) },
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -886,7 +993,7 @@ private fun ImmersiveLyricsView(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "轻触返回封面",
+                text = "轻触返回",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.50f),
             )
@@ -909,97 +1016,121 @@ private fun ImmersiveLyricsView(
         if (listState.isScrollInProgress) lastUserScrollAt = System.currentTimeMillis()
     }
 
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && System.currentTimeMillis() - lastUserScrollAt > 3500L) {
-            listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Top padding puts the item scrolled to at ~38% height, so the current line sits near the center.
+        val leadPadding = maxHeight * 0.38f
+        LaunchedEffect(activeIndex) {
+            if (activeIndex >= 0 && System.currentTimeMillis() - lastUserScrollAt > 3500L) {
+                listState.animateScrollToItem(activeIndex)
+            }
         }
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.15f to Color.Black,
-                        0.85f to Color.Black,
-                        1.0f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-        contentPadding = PaddingValues(vertical = 84.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        itemsIndexed(lines) { index, line ->
-            val isActive = index == activeIndex
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        lastUserScrollAt = 0L
-                        onSeek(line.startMs)
-                    }
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-            ) {
-                val activeSize = (24f * fontScale).sp
-                val inactiveSize = (17f * fontScale).sp
-                val activeLineHeight = (35f * fontScale).sp
-                val inactiveLineHeight = (26f * fontScale).sp
-                val primaryText = when (displayMode) {
-                    com.markio520.cloudymusic.model.LyricDisplayMode.TRANSLATION ->
-                        line.translation.ifBlank { line.text }
-                    com.markio520.cloudymusic.model.LyricDisplayMode.ROMAN ->
-                        line.roman.ifBlank { line.text }
-                    else -> line.text
-                }
-                if (isActive && line.words.isNotEmpty() &&
-                    (displayMode == com.markio520.cloudymusic.model.LyricDisplayMode.ORIGINAL ||
-                        displayMode == com.markio520.cloudymusic.model.LyricDisplayMode.BILINGUAL)
-                ) {
-                    val annotated = buildAnnotatedString {
-                        for (word in line.words) {
-                            val spanDur = (word.endMs - word.startMs).coerceAtLeast(1L)
-                            val frac = ((positionMs - word.startMs).toFloat() / spanDur.toFloat()).coerceIn(0f, 1f)
-                            val wordColor = when {
-                                frac <= 0f -> Color.White.copy(alpha = 0.34f)
-                                frac < 1f -> lerp(accentHighlight, Color.White, frac)
-                                else -> Color.White
-                            }
-                            withStyle(SpanStyle(color = wordColor, fontWeight = FontWeight.Bold)) {
-                                append(word.text)
-                            }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) { detectTapGestures(onTap = { onTapEmpty() }) }
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            (if (sceneStyle) 0.12f else 0.15f) to Color.Black,
+                            (if (sceneStyle) 0.82f else 0.85f) to Color.Black,
+                            1.0f to Color.Transparent,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                },
+            contentPadding = PaddingValues(
+                start = if (sceneStyle) 22.dp else 14.dp,
+                end = if (sceneStyle) 22.dp else 14.dp,
+                top = leadPadding,
+                bottom = maxHeight * 0.5f,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (sceneStyle) 10.dp else 20.dp),
+        ) {
+            itemsIndexed(lines) { index, line ->
+                val isActive = index == activeIndex
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            lastUserScrollAt = 0L
+                            onSeek(line.startMs)
                         }
-                    }
-                    Text(
-                        text = annotated,
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                ) {
+                    val activeSize = ((if (sceneStyle) 20f else 24f) * fontScale).sp
+                    val inactiveSize = (17f * fontScale).sp
+                    val activeLineHeight = ((if (sceneStyle) 28f else 35f) * fontScale).sp
+                    val inactiveLineHeight = ((if (sceneStyle) 28f else 26f) * fontScale).sp
+                    val shadow = if (sceneStyle) LyricShadow else null
+                    val activeStyle = TextStyle(
                         fontSize = activeSize,
                         lineHeight = activeLineHeight,
-                        textAlign = TextAlign.Start,
+                        fontWeight = if (sceneStyle) FontWeight.ExtraBold else FontWeight.Bold,
+                        color = Color.White,
+                        shadow = shadow,
                     )
-                } else {
-                    Text(
-                        text = primaryText,
-                        fontSize = if (isActive) activeSize else inactiveSize,
-                        lineHeight = if (isActive) activeLineHeight else inactiveLineHeight,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isActive) Color.White else Color.White.copy(alpha = 0.38f),
-                    )
-                }
-                if (displayMode == com.markio520.cloudymusic.model.LyricDisplayMode.BILINGUAL) {
-                    val sub = line.translation.ifBlank { line.roman }
-                    if (sub.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = sub,
-                            fontSize = if (isActive) (15f * fontScale).sp else (13f * fontScale).sp,
-                            color = if (isActive) Color.White.copy(alpha = 0.76f) else Color.White.copy(alpha = 0.28f),
+                    val primaryText = primaryLyricText(line, displayMode)
+                    when {
+                        isActive && karaokeApplies(karaoke, displayMode, line) -> {
+                            KaraokeLine(
+                                line = line,
+                                nextStartMs = lines.getOrNull(index + 1)?.startMs,
+                                position = smoothPosition,
+                                style = activeStyle,
+                                intensity = karaoke.intensity,
+                                dimAlpha = 0.45f,
+                                fadeOutWhenSung = false,
+                            )
+                        }
+                        isActive && !sceneStyle && line.words.isNotEmpty() &&
+                            (displayMode == LyricDisplayMode.ORIGINAL || displayMode == LyricDisplayMode.BILINGUAL) -> {
+                            // 流光 with the animation off: per-word colour sweep as before.
+                            val annotated = buildAnnotatedString {
+                                for (word in line.words) {
+                                    val spanDur = (word.endMs - word.startMs).coerceAtLeast(1L)
+                                    val frac = ((positionMs - word.startMs).toFloat() / spanDur.toFloat()).coerceIn(0f, 1f)
+                                    val wordColor = when {
+                                        frac <= 0f -> Color.White.copy(alpha = 0.34f)
+                                        frac < 1f -> lerp(accentHighlight, Color.White, frac)
+                                        else -> Color.White
+                                    }
+                                    withStyle(SpanStyle(color = wordColor, fontWeight = FontWeight.Bold)) {
+                                        append(word.text)
+                                    }
+                                }
+                            }
+                            Text(text = annotated, fontSize = activeSize, lineHeight = activeLineHeight, textAlign = TextAlign.Start)
+                        }
+                        isActive -> Text(primaryText, style = activeStyle)
+                        else -> Text(
+                            text = primaryText,
+                            style = TextStyle(
+                                fontSize = inactiveSize,
+                                lineHeight = inactiveLineHeight,
+                                fontWeight = if (sceneStyle) FontWeight.SemiBold else FontWeight.Normal,
+                                color = Color.White.copy(alpha = if (sceneStyle) 0.5f else 0.38f),
+                                shadow = shadow,
+                            ),
                         )
+                    }
+                    if (displayMode == LyricDisplayMode.BILINGUAL) {
+                        val sub = line.translation.ifBlank { line.roman }
+                        if (sub.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = sub,
+                                style = TextStyle(
+                                    fontSize = if (isActive) (15f * fontScale).sp else (13f * fontScale).sp,
+                                    color = if (isActive) Color.White.copy(alpha = 0.76f) else Color.White.copy(alpha = if (sceneStyle) 0.4f else 0.28f),
+                                    shadow = shadow,
+                                ),
+                            )
+                        }
                     }
                 }
             }

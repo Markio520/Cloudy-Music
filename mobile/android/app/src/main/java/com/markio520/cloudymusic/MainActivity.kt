@@ -1134,6 +1134,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onRetryPlayback = viewModel.playback::retryCurrent,
                     sceneSource = sceneSource,
                     sceneDynamic = ui.scene.dynamic,
+                    isPrivateFm = ui.isPrivateFm &&
+                        playback.playSource == com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM,
+                    isDownloaded = currentTrack != null && currentTrack.identityKey in downloadedKeys,
+                    onDownload = viewModel::downloadTrack,
+                    // In FM, dislike also drops the track from the FM queue (MusicInsights.applyFeedback).
+                    onFmDislike = viewModel.music::dislike,
                 )
             }
 
@@ -1178,6 +1184,14 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onShowTrackDetail = { detailSheetTrack = currentTrack },
                     sceneName = com.markio520.cloudymusic.ui.player.sceneLabel(ui.scene),
                     onOpenScenePicker = viewModel::openScenePicker,
+                    stageStyle = ui.stageStyle,
+                    onSelectStageStyle = viewModel::setStageStyle,
+                    audioQuality = ui.audioQuality,
+                    onSelectAudioQuality = viewModel::setAudioQualityPreference,
+                    onShareTrack = {
+                        if (!Sharing.shareTrackInfo(context, currentTrack)) viewModel.showMessage("无法打开分享面板")
+                    },
+                    onSetKaraokeStyle = viewModel::setKaraokeStyle,
                 )
             }
 

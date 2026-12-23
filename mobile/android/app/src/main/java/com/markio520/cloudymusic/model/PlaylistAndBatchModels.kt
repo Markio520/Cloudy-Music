@@ -533,6 +533,22 @@ enum class LyricDisplayMode(val label: String) {
 }
 
 /**
+ * 逐字歌词动效档位：关闭，或按「小 / 中 / 大」控制弹入缩放、字号错落与倾斜的幅度。
+ */
+enum class KaraokeStyle(val label: String, val intensity: Float) {
+    OFF("关闭", 0f),
+    SMALL("小", 0.2f),
+    MEDIUM("中", 0.5f),
+    LARGE("大", 1f),
+    ;
+
+    companion object {
+        fun fromStorage(raw: String): KaraokeStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: LARGE
+    }
+}
+
+/**
  * 歌词用户偏好配置，以 JSON 序列化持久化至 `kv_state`。
  */
 data class LyricsUserPrefs(
@@ -540,6 +556,7 @@ data class LyricsUserPrefs(
     val displayMode: LyricDisplayMode = LyricDisplayMode.BILINGUAL,
     val trackOffsetsMs: Map<String, Long> = emptyMap(),
     val boundLocalLyricsUri: Map<String, String> = emptyMap(),
+    val karaokeStyle: KaraokeStyle = KaraokeStyle.LARGE,
 ) {
     fun offsetFor(identityKey: String): Long = trackOffsetsMs[identityKey] ?: 0L
 
@@ -566,6 +583,9 @@ data class LyricsUserPrefs(
     fun withDisplayMode(mode: LyricDisplayMode): LyricsUserPrefs =
         copy(displayMode = mode)
 
+    fun withKaraokeStyle(style: KaraokeStyle): LyricsUserPrefs =
+        copy(karaokeStyle = style)
+
     fun bindLocalLyrics(identityKey: String, uri: String): LyricsUserPrefs {
         if (identityKey.isBlank() || uri.isBlank()) return this
         return copy(boundLocalLyricsUri = boundLocalLyricsUri + (identityKey to uri))
@@ -579,6 +599,7 @@ data class LyricsUserPrefs(
     fun toJson(): String = JSONObject().apply {
         put("fontScale", fontScale.toDouble())
         put("displayMode", displayMode.name)
+        put("karaokeStyle", karaokeStyle.name)
         put("trackOffsetsMs", JSONObject().apply {
             trackOffsetsMs.forEach { (k, v) -> if (k.isNotBlank() && v != 0L) put(k, v) }
         })
@@ -602,6 +623,7 @@ data class LyricsUserPrefs(
                 val fontScale = obj.optDouble("fontScale", 1.0).toFloat()
                     .coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
                 val displayMode = LyricDisplayMode.fromStorage(obj.optString("displayMode", ""))
+                val karaokeStyle = KaraokeStyle.fromStorage(obj.optString("karaokeStyle", ""))
                 val offsetsObj = obj.optJSONObject("trackOffsetsMs")
                 val offsets = buildMap {
                     if (offsetsObj != null) {
@@ -629,6 +651,7 @@ data class LyricsUserPrefs(
                     displayMode = displayMode,
                     trackOffsetsMs = offsets,
                     boundLocalLyricsUri = bound,
+                    karaokeStyle = karaokeStyle,
                 )
             }.getOrDefault(LyricsUserPrefs())
         }

@@ -1,0 +1,290 @@
+package com.markio520.cloudymusic.ui.player
+
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import com.markio520.cloudymusic.core.LyricLine
+
+/** One animated unit of a karaoke line: a CJK character, a Latin word, or a space. */
+data class KaraokeUnit(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+    val isSpace: Boolean = false,
+)
+
+/**
+ * Pure timing math for the per-character lyric animation (设计说明 13 / 待定项):
+ * - with a word timeline (YRC), each word's span is split evenly over the characters in it;
+ * - with plain line LRC, the line's duration is divided evenly by its character count
+ *   (capped per character so long interludes do not stretch the last syllables).
+ * Each character pops in over [APPEAR_MS] with a cubic ease-out (scale 1.6→1.0 + fade-in);
+ * sizes vary 0.75–1.4× and tilt ±7° from a deterministic per-character pseudo-random value;
+ * a fully sung line fades out over [LINE_FADE_MS] when there is a gap before the next line.
+ */
+object KaraokeTiming {
+    const val APPEAR_MS = 200L
+    const val LINE_FADE_MS = 500L
+    const val MAX_PER_UNIT_MS = 600L
+    const val FALLBACK_PER_UNIT_MS = 300L
+    const val MIN_SIZE_FACTOR = 0.75f
+    const val MAX_SIZE_FACTOR = 1.4f
+    const val MAX_TILT_DEG = 7f
+    const val POP_START_SCALE = 1.6f
+
+    /** Splits text into animation units: runs of Latin letters/digits stay whole, spaces collapse. */
+    fun splitUnits(text: String): List<String> {
+        val out = ArrayList<String>()
+        val latin = StringBuilder()
+        fun flushLatin() {
+            if (latin.isNotEmpty()) {
+                out += latin.toString()
+                latin.setLength(0)
+            }
+        }
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val str = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            when {
+                Character.isWhitespace(cp) -> {
+                    flushLatin()
+                    if (out.lastOrNull() != " ") out += " "
+                }
+                isLatinWordChar(cp) || (latin.isNotEmpty() && (cp == '\''.code || cp == '’'.code)) -> latin.append(str)
+                isCombining(cp) && (latin.isNotEmpty() || out.isNotEmpty()) -> {
+                    if (latin.isNotEmpty()) latin.append(str) else out[out.lastIndex] = out.last() + str
+                }
+                else -> {
+                    flushLatin()
+                    out += str
+                }
+            }
+        }
+        flushLatin()
+        while (out.firstOrNull() == " ") out.removeAt(0)
+        while (out.lastOrNull() == " ") out.removeAt(out.lastIndex)
+        return out
+    }
+
+    private fun isLatinWordChar(cp: Int): Boolean =
+        (Character.isLetterOrDigit(cp) && Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN) ||
+            cp in '0'.code..'9'.code
+
+    private fun isCombining(cp: Int): Boolean {
+        val t = Character.getType(cp)
+        return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt() ||
+            t == Character.ENCLOSING_MARK.toInt()
+    }
+
+    /** End of the line used for estimation when only line-level timing exists. */
+    fun estimatedLineEndMs(line: LyricLine, nextStartMs: Long?, unitCount: Int): Long {
+        val next = nextStartMs?.takeIf { it > line.startMs }
+        val own = line.endMs.takeIf { it > line.startMs }
+        return when {
+            own != null && next != null -> minOf(own, next)
+            own != null -> own
+            next != null -> next
+            else -> line.startMs + FALLBACK_PER_UNIT_MS * unitCount.coerceAtLeast(1)
+        }
+    }
+
+    /** Per-unit timings for [line]. Spaces carry the time of the next sung unit and no duration. */
+    fun units(line: LyricLine, nextStartMs: Long? = null): List<KaraokeUnit> {
+        val words = line.words.filter { it.text.isNotEmpty() }
+        if (words.isNotEmpty()) {
+            val out = ArrayList<KaraokeUnit>()
+            for (word in words) {
+                val parts = splitUnitsKeepingEdgeSpaces(word.text)
+                val sung = parts.count { it != " " }
+                val start = word.startMs
+                val span = (word.endMs - word.startMs).coerceAtLeast(0L)
+                var k = 0
+                for (part in parts) {
+                    if (part == " ") {
+                        val t = start + if (sung == 0) 0L else span * k / sung
+                        if (out.lastOrNull()?.isSpace != true && out.isNotEmpty()) out += KaraokeUnit(" ", t, t, isSpace = true)
+                        continue
+                    }
+                    val s = start + span * k / sung
+                    val e = start + span * (k + 1) / sung
+                    out += KaraokeUnit(part, s, e)
+                    k++
+                }
+            }
+            while (out.lastOrNull()?.isSpace == true) out.removeAt(out.lastIndex)
+            return out
+        }
+        val parts = splitUnits(line.text)
+        val sung = parts.count { it != " " }
+        if (sung == 0) return emptyList()
+        val end = estimatedLineEndMs(line, nextStartMs, sung)
+        val per = ((end - line.startMs) / sung).coerceIn(1L, MAX_PER_UNIT_MS)
+        val out = ArrayList<KaraokeUnit>(parts.size)
+        var k = 0
+        for (part in parts) {
+            val s = line.startMs + per * k
+            if (part == " ") {
+                out += KaraokeUnit(" ", s, s, isSpace = true)
+            } else {
+                out += KaraokeUnit(part, s, s + per)
+                k++
+            }
+        }
+        return out
+    }
+
+    /** Like [splitUnits] but keeps a leading / trailing space so word boundaries survive in YRC. */
+    private fun splitUnitsKeepingEdgeSpaces(text: String): List<String> {
+        val core = splitUnits(text)
+        val lead = text.isNotEmpty() && Character.isWhitespace(text.codePointAt(0))
+        val trail = text.isNotEmpty() && Character.isWhitespace(text.codePointBefore(text.length))
+        if (!lead && !trail) return core
+        return buildList {
+            if (lead) add(" ")
+            addAll(core)
+            if (trail && (core.isNotEmpty() || !lead)) add(" ")
+        }
+    }
+
+    /** Linear 0..1 progress of a unit's pop-in at [positionMs]. */
+    fun appearProgress(unit: KaraokeUnit, positionMs: Long): Float {
+        if (positionMs < unit.startMs) return 0f
+        return ((positionMs - unit.startMs).toFloat() / APPEAR_MS.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun easeOutCubic(t: Float): Float {
+        val u = 1f - t.coerceIn(0f, 1f)
+        return 1f - u * u * u
+    }
+
+    /**
+     * Line opacity: 1 while singing; fades to 0 over [LINE_FADE_MS] once the line is sung, but only
+     * when there is a real gap before the next line (otherwise the next line simply replaces it).
+     */
+    fun lineAlpha(line: LyricLine, units: List<KaraokeUnit>, nextStartMs: Long?, positionMs: Long): Float {
+        val sungEnd = units.lastOrNull { !it.isSpace }?.endMs ?: return 1f
+        val fadeStart = if (line.words.isNotEmpty()) {
+            maxOf(sungEnd, line.endMs.takeIf { it > line.startMs } ?: sungEnd)
+        } else {
+            maxOf(sungEnd, estimatedLineEndMs(line, nextStartMs, units.count { !it.isSpace }))
+        }
+        if (nextStartMs != null && nextStartMs <= fadeStart) return 1f
+        if (positionMs <= fadeStart) return 1f
+        return (1f - (positionMs - fadeStart).toFloat() / LINE_FADE_MS.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /** Deterministic pseudo-random value in [0, 1) for a (line seed, unit index, stream) triple. */
+    fun pseudoRandom(seed: Long, index: Int, stream: Int = 0): Float {
+        var z = seed * 0x9E3779B97F4A7C15uL.toLong() + index * 0xBF58476D1CE4E5B9uL.toLong() + stream * 0x94D049BB133111EBuL.toLong()
+        z = (z xor (z ushr 30)) * 0xBF58476D1CE4E5B9uL.toLong()
+        z = (z xor (z ushr 27)) * 0x94D049BB133111EBuL.toLong()
+        z = z xor (z ushr 31)
+        return ((z ushr 40).toFloat() / (1L shl 24).toFloat()).coerceIn(0f, 0.99999994f)
+    }
+
+    /** Font-size factor: [MIN_SIZE_FACTOR]..[MAX_SIZE_FACTOR] at full intensity, 1 when off. */
+    fun sizeFactor(seed: Long, index: Int, intensity: Float): Float {
+        val k = intensity.coerceIn(0f, 1f)
+        val r = pseudoRandom(seed, index, 0)
+        val full = MIN_SIZE_FACTOR + (MAX_SIZE_FACTOR - MIN_SIZE_FACTOR) * r
+        return 1f + (full - 1f) * k
+    }
+
+    /** Tilt in degrees: ±[MAX_TILT_DEG] at full intensity. */
+    fun tiltDegrees(seed: Long, index: Int, intensity: Float): Float {
+        val k = intensity.coerceIn(0f, 1f)
+        return (pseudoRandom(seed, index, 1) * 2f - 1f) * MAX_TILT_DEG * k
+    }
+
+    /** Scale a unit pops in from: 1.6 at full intensity. */
+    fun popStartScale(intensity: Float): Float = 1f + (POP_START_SCALE - 1f) * intensity.coerceIn(0f, 1f)
+}
+
+/**
+ * Lyric position interpolated between the ~60 ms playback ticks so 200 ms pop-ins stay smooth.
+ * Never runs more than 400 ms ahead of the last reported position (stalls, buffering).
+ */
+@Composable
+fun rememberSmoothLyricPosition(positionMs: Long, isPlaying: Boolean, speed: Float): State<Long> {
+    val state = remember { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, isPlaying, speed) {
+        val current = state.longValue
+        // Small backward corrections are absorbed to keep the animation monotonic.
+        val base = if (isPlaying && current > positionMs && current - positionMs < 150L) current else positionMs
+        state.longValue = base
+        if (!isPlaying) return@LaunchedEffect
+        var startNanos = -1L
+        while (true) {
+            withFrameNanos { now ->
+                if (startNanos < 0L) startNanos = now
+                val elapsed = ((now - startNanos) / 1_000_000L * speed.coerceIn(0.25f, 4f)).toLong()
+                state.longValue = base + elapsed.coerceAtMost(400L)
+            }
+        }
+    }
+    return state
+}
+
+/**
+ * Per-character karaoke line: each unit pops in (scale + fade from [dimAlpha]) at its time.
+ * Only the draw layer reads [position], so the frame-by-frame animation does not recompose.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun KaraokeLine(
+    line: LyricLine,
+    nextStartMs: Long?,
+    position: State<Long>,
+    style: TextStyle,
+    intensity: Float,
+    modifier: Modifier = Modifier,
+    dimAlpha: Float = 0.28f,
+    fadeOutWhenSung: Boolean = true,
+) {
+    val units = remember(line, nextStartMs) { KaraokeTiming.units(line, nextStartMs) }
+    val seed = line.startMs
+    val popStart = KaraokeTiming.popStartScale(intensity)
+    FlowRow(
+        modifier = modifier.graphicsLayer {
+            alpha = if (fadeOutWhenSung) KaraokeTiming.lineAlpha(line, units, nextStartMs, position.value) else 1f
+        },
+    ) {
+        units.forEachIndexed { index, unit ->
+            if (unit.isSpace) {
+                Text(" ", style = style, modifier = Modifier.alignByBaseline())
+                return@forEachIndexed
+            }
+            val factor = KaraokeTiming.sizeFactor(seed, index, intensity)
+            val tilt = KaraokeTiming.tiltDegrees(seed, index, intensity)
+            Text(
+                text = unit.text,
+                style = style.copy(fontSize = style.fontSize * factor),
+                softWrap = false,
+                modifier = Modifier
+                    .alignByBaseline()
+                    .graphicsLayer {
+                        val t = KaraokeTiming.easeOutCubic(KaraokeTiming.appearProgress(unit, position.value))
+                        val sung = position.value >= unit.startMs
+                        val scale = if (sung) popStart + (1f - popStart) * t else 1f
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = if (sung) dimAlpha + (1f - dimAlpha) * t else dimAlpha
+                        rotationZ = tilt
+                        transformOrigin = TransformOrigin(0.5f, 0.7f)
+                    },
+            )
+        }
+    }
+}

@@ -1938,6 +1938,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistLyricsPrefs(_ui.value.lyricsPrefs.withDisplayMode(mode))
     }
 
+    fun setKaraokeStyle(style: com.markio520.cloudymusic.model.KaraokeStyle) {
+        persistLyricsPrefs(_ui.value.lyricsPrefs.withKaraokeStyle(style))
+    }
+
     fun bindLocalLyricsFile(track: TrackItem, uri: Uri) {
         viewModelScope.launch {
             val content = withContext(Dispatchers.IO) {

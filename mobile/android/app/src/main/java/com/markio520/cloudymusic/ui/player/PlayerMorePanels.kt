@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,7 +32,6 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -40,17 +40,18 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,7 +88,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.markio520.cloudymusic.model.AudioQualityPreference
+import com.markio520.cloudymusic.model.KaraokeStyle
 import com.markio520.cloudymusic.model.LyricDisplayMode
+import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.TrackItem
@@ -112,6 +116,8 @@ enum class PlayerMoreSubPanel {
     SPEED,
     LYRICS,
     EQUALIZER,
+    STAGE_STYLE,
+    QUALITY,
 }
 
 fun playModeIcon(mode: PlayMode): ImageVector = when (mode) {
@@ -159,6 +165,12 @@ fun PlayerMoreBottomSheet(
     onShowTrackDetail: () -> Unit,
     sceneName: String = "",
     onOpenScenePicker: (() -> Unit)? = null,
+    stageStyle: PlayerStageStyle = PlayerStageStyle.SCENE,
+    onSelectStageStyle: (PlayerStageStyle) -> Unit = {},
+    audioQuality: AudioQualityPreference = AudioQualityPreference.LOSSLESS_FIRST,
+    onSelectAudioQuality: (AudioQualityPreference) -> Unit = {},
+    onShareTrack: () -> Unit = {},
+    onSetKaraokeStyle: (KaraokeStyle) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
@@ -173,7 +185,7 @@ fun PlayerMoreBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.surface,
-        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
     ) {
         Column(
             modifier = Modifier
@@ -181,104 +193,125 @@ fun PlayerMoreBottomSheet(
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (panel == PlayerMoreSubPanel.MENU) 14.dp else 12.dp),
         ) {
             when (panel) {
                 PlayerMoreSubPanel.MENU -> {
-                    Text(
-                        text = track.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = track.artist,
-                        fontSize = 12.5.sp,
-                        color = c.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    HorizontalDivider(color = c.hairline)
-
-                    MoreActionRow(
-                        icon = playModeIcon(playback.playMode),
-                        title = "播放模式",
-                        trailing = playback.playMode.label,
-                        onClick = { panel = PlayerMoreSubPanel.PLAY_MODE },
-                    )
-                    if (onOpenScenePicker != null) {
-                        MoreActionRow(
-                            icon = Icons.Rounded.Wallpaper,
-                            title = "换场景…",
-                            trailing = sceneName,
+                    // 08c: track card · 5 quick actions · volume · 播放器样式 / 换场景 / 音质 / 倍速 / 歌词.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.hoverVeil),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (track.coverUri.isNotBlank()) {
+                                coil.compose.AsyncImage(
+                                    model = track.coverUri,
+                                    contentDescription = null,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(Icons.Rounded.MusicNote, null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                                fontSize = 12.5.sp,
+                                color = c.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        QuickTile(
+                            icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            label = if (isDownloaded) "已下载" else "下载",
                             onClick = {
+                                onDownloadTrack()
                                 onDismiss()
-                                onOpenScenePicker()
                             },
                         )
-                    }
-                    MoreActionRow(
-                        icon = Icons.Rounded.Bedtime,
-                        title = "定时关闭",
-                        trailing = if (sleepTimer.active) sleepTimer.summaryText else "未开启",
-                        onClick = { panel = PlayerMoreSubPanel.SLEEP_TIMER },
-                    )
-                    MoreActionRow(
-                        icon = Icons.Rounded.Speed,
-                        title = "播放速度",
-                        trailing = "${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×",
-                        onClick = { panel = PlayerMoreSubPanel.SPEED },
-                    )
-                    MoreActionRow(
-                        icon = Icons.Rounded.Lyrics,
-                        title = "歌词管理与偏移",
-                        trailing = lyricsPrefs.displayMode.label,
-                        onClick = { panel = PlayerMoreSubPanel.LYRICS },
-                    )
-                    MoreActionRow(
-                        icon = Icons.Rounded.Equalizer,
-                        title = "专业播放与书签",
-                        trailing = "响度 · 渐变 · A-B",
-                        onClick = { advanced = true },
-                    )
-                    MoreActionRow(
-                        icon = Icons.Rounded.Equalizer,
-                        title = "音效与均衡器",
-                        trailing = when {
-                            !audioEffects.supported && !audioEffects.balanceSupported -> "设备不支持"
-                            audioEffects.enabled -> audioEffects.preset.label
-                            else -> "已关闭"
-                        },
-                        onClick = { panel = PlayerMoreSubPanel.EQUALIZER },
-                    )
-                    HorizontalDivider(color = c.hairline)
-                    MoreActionRow(
-                        icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                        title = if (isDownloaded) "已下载到本地" else "下载此歌曲",
-                        trailing = if (track.isLocal) "本地曲目" else "",
-                        onClick = {
-                            onDownloadTrack()
-                            onDismiss()
-                        },
-                    )
-                    MoreActionRow(
-                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        title = "添加到歌单",
-                        onClick = {
+                        QuickTile(Icons.AutoMirrored.Rounded.PlaylistAdd, "加到歌单") {
                             onDismiss()
                             onAddToPlaylist()
-                        },
-                    )
-                    MoreActionRow(
-                        icon = Icons.Rounded.Info,
-                        title = "歌曲详细信息",
-                        onClick = {
+                        }
+                        QuickTile(Icons.Rounded.GraphicEq, "音效") { panel = PlayerMoreSubPanel.EQUALIZER }
+                        QuickTile(Icons.Rounded.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭") {
+                            panel = PlayerMoreSubPanel.SLEEP_TIMER
+                        }
+                        QuickTile(Icons.Rounded.IosShare, "分享…") {
+                            onDismiss()
+                            onShareTrack()
+                        }
+                    }
+                    SystemVolumeRow()
+                    Column {
+                        MenuValueRow("播放器样式", stageStyle.label) { panel = PlayerMoreSubPanel.STAGE_STYLE }
+                        if (onOpenScenePicker != null) {
+                            MenuValueRow("换场景…", sceneName) {
+                                onDismiss()
+                                onOpenScenePicker()
+                            }
+                        }
+                        MenuValueRow("音质", audioQuality.label) { panel = PlayerMoreSubPanel.QUALITY }
+                        MenuValueRow("倍速", "${"%.2f".format(playback.playbackSpeed).trimEnd('0').trimEnd('.')}×") {
+                            panel = PlayerMoreSubPanel.SPEED
+                        }
+                        MenuValueRow(
+                            "歌词",
+                            if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
+                            else "逐字动效 · ${lyricsPrefs.karaokeStyle.label}",
+                        ) { panel = PlayerMoreSubPanel.LYRICS }
+                        MenuValueRow("播放模式", playback.playMode.label) { panel = PlayerMoreSubPanel.PLAY_MODE }
+                        MenuValueRow("专业播放与书签", "响度 · 渐变 · A-B") { advanced = true }
+                        MenuValueRow("歌曲详细信息", "") {
                             onDismiss()
                             onShowTrackDetail()
-                        },
-                    )
+                        }
+                    }
+                }
+
+                PlayerMoreSubPanel.STAGE_STYLE -> {
+                    SubPanelHeader("播放器样式", onBack = { panel = PlayerMoreSubPanel.MENU })
+                    PlayerStageStyle.entries.forEach { style ->
+                        ChoiceRow(
+                            title = style.label,
+                            subtitle = when (style) {
+                                PlayerStageStyle.SCENE -> "场景图铺满，左上大字歌词"
+                                PlayerStageStyle.VINYL -> "旋转黑胶唱片"
+                                PlayerStageStyle.LYRICS -> "流光背景上的滚动歌词"
+                            },
+                            selected = stageStyle == style,
+                        ) {
+                            onSelectStageStyle(style)
+                            panel = PlayerMoreSubPanel.MENU
+                        }
+                    }
+                }
+
+                PlayerMoreSubPanel.QUALITY -> {
+                    SubPanelHeader("在线音质偏好", onBack = { panel = PlayerMoreSubPanel.MENU })
+                    Text("实际音质取决于所选音源支持；本地歌曲按文件原样播放", fontSize = 12.5.sp, color = c.inkSecondary)
+                    listOf(AudioQualityPreference.LOSSLESS_FIRST, AudioQualityPreference.HIGH_QUALITY).forEach { pref ->
+                        ChoiceRow(title = pref.label, subtitle = "", selected = audioQuality == pref) {
+                            onSelectAudioQuality(pref)
+                            panel = PlayerMoreSubPanel.MENU
+                        }
+                    }
                 }
 
                 PlayerMoreSubPanel.PLAY_MODE -> {
@@ -352,6 +385,7 @@ fun PlayerMoreBottomSheet(
                         onResetOffset = onResetLyricOffset,
                         onSetFontScale = onSetLyricFontScale,
                         onSetDisplayMode = onSetLyricDisplayMode,
+                        onSetKaraokeStyle = onSetKaraokeStyle,
                         onRefetch = onRefetchLyrics,
                         onCopy = {
                             val text = formatLyricsForCopy(playback.lyrics, lyricsPrefs.displayMode)
@@ -384,6 +418,128 @@ fun PlayerMoreBottomSheet(
 }
 
 @Composable
+private fun QuickTile(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Column(
+        modifier = Modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.hoverVeil.copy(alpha = (c.hoverVeil.alpha * 1.6f).coerceAtMost(1f))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, fontSize = 11.5.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 48-high menu row: title 15 · value 14 muted · chevron. */
+@Composable
+private fun MenuValueRow(title: String, value: String, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(CloudyCorners.Small))
+            .clickable(onClick = onClick)
+            .padding(start = 4.dp, end = 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 15.sp, color = c.inkPrimary, modifier = Modifier.weight(1f), maxLines = 1)
+        if (value.isNotBlank()) {
+            Text(value, fontSize = 14.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun ChoiceRow(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CloudyCorners.Small))
+            .background(if (selected) c.accent.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.5.sp, color = c.inkMuted)
+        }
+        if (selected) {
+            Icon(Icons.Rounded.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/**
+ * System media volume (STREAM_MUSIC) slider. Follows hardware-key changes through a settings
+ * observer while the sheet is open.
+ */
+@Composable
+private fun SystemVolumeRow() {
+    val c = CloudyTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val audio = remember(context) {
+        context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+    } ?: return
+    val max = remember(audio) { audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var level by remember { mutableStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+    androidx.compose.runtime.DisposableEffect(audio) {
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                level = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            }
+        }
+        context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    fun apply(fraction: Float) {
+        val target = (fraction * max).roundToInt().coerceIn(0, max)
+        if (target != level) {
+            runCatching { audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0) }
+            level = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp)
+            .semantics { contentDescription = "媒体音量 $level / $max" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.AutoMirrored.Rounded.VolumeDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        com.markio520.cloudymusic.ui.components.CloudyScrubBar(
+            value = if (dragging) dragFraction else level.toFloat() / max,
+            onValueChange = { frac ->
+                dragging = true
+                dragFraction = frac
+                apply(frac)
+            },
+            onValueChangeFinished = { dragging = false },
+            activeColor = c.inkPrimary,
+            inactiveColor = c.inkPrimary.copy(alpha = 0.12f),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
 private fun SubPanelHeader(title: String, onBack: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
@@ -393,31 +549,6 @@ private fun SubPanelHeader(title: String, onBack: () -> Unit) {
     ) {
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
         TextButton(onClick = onBack) { Text("返回", color = c.accent) }
-    }
-}
-
-@Composable
-private fun MoreActionRow(
-    icon: ImageVector,
-    title: String,
-    trailing: String = "",
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CloudyCorners.Small))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        if (trailing.isNotBlank()) {
-            Text(trailing, fontSize = 12.5.sp, color = c.inkMuted)
-        }
     }
 }
 
@@ -626,6 +757,7 @@ private fun LyricsManagePanelContent(
     onResetOffset: () -> Unit,
     onSetFontScale: (Float) -> Unit,
     onSetDisplayMode: (LyricDisplayMode) -> Unit,
+    onSetKaraokeStyle: (KaraokeStyle) -> Unit,
     onRefetch: () -> Unit,
     onCopy: () -> Unit,
 ) {
@@ -653,6 +785,23 @@ private fun LyricsManagePanelContent(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(mode.label, fontSize = 12.5.sp, color = if (active) Color.White else c.inkPrimary)
+            }
+        }
+    }
+
+    // 逐字动效: 关闭 / 小 / 中 / 大
+    Text("逐字动效", fontSize = 13.sp, color = c.inkSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        KaraokeStyle.entries.forEach { style ->
+            val active = prefs.karaokeStyle == style
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (active) c.accent else c.hoverVeil)
+                    .clickable { onSetKaraokeStyle(style) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(style.label, fontSize = 12.5.sp, color = if (active) Color.White else c.inkPrimary)
             }
         }
     }
