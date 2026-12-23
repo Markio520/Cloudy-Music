@@ -168,9 +168,10 @@ fun buildCloudyColors(
         accentGlow = accent.copy(alpha = if (isDark) 0.34f else 0.24f),
         sqBorder = accent.copy(alpha = if (isDark) 0.45f else 0.36f),
         accentOnSolid = inkOnAccent(accent),
-        mistStrong = accent.copy(alpha = if (isDark) 0.20f else 0.14f),
-        mistSoft = accent.copy(alpha = if (isDark) 0.11f else 0.08f),
-        mistTop = accent.copy(alpha = if (isDark) 0.10f else 0.065f),
+        // Final mocks (03–26) use a flat page background: no accent wash in dark mode, only a faint one in light.
+        mistStrong = accent.copy(alpha = if (isDark) 0f else 0.05f),
+        mistSoft = accent.copy(alpha = if (isDark) 0f else 0.03f),
+        mistTop = accent.copy(alpha = if (isDark) 0f else 0.02f),
         vinylGold = if (isDark) Color(0xFFE8C684) else Color(0xFF8C5F11),
         emerald = if (isDark) Color(0xFF30A46C) else Color(0xFF18794E),
         warn = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309),

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -108,7 +109,6 @@ import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.ui.components.CloudyScrubBar
-import com.markio520.cloudymusic.ui.components.formatDuration
 import com.markio520.cloudymusic.ui.theme.AmbientPalette
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
@@ -437,8 +437,8 @@ fun NowPlayingScreen(
                 isFavorite = isFavorite,
                 isDownloaded = isDownloaded,
                 isPlaying = playback.isPlaying,
-                positionText = formatDuration(displayPos),
-                durationText = formatDuration(effectiveDuration),
+                positionText = formatPlayerTime(displayPos),
+                durationText = formatPlayerTime(effectiveDuration),
                 fraction = sliderFraction,
                 onScrub = { frac ->
                     isScrubbing = true
@@ -764,6 +764,9 @@ private fun SceneLyricHeadline(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            // AnimatedContent hands its fillMaxSize constraints down; without this the tap target
+            // covers the whole stage and a tap on empty space opens the lyrics instead of hiding the controls (08b).
+            .wrapContentHeight(Alignment.Top)
             .padding(start = 28.dp, end = 28.dp, top = if (compact) 12.dp else 92.dp)
             .clickable(interactionSource = noTap, indication = null, onClick = onOpenLyrics),
     ) {
@@ -1154,4 +1157,13 @@ private fun ImmersiveLyricsView(
             }
         }
     }
+}
+
+/** Player time labels follow the mock (1:16 / 4:12); hours only when needed. */
+internal fun formatPlayerTime(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    val h = total / 3600L
+    val m = (total % 3600L) / 60L
+    val sec = total % 60L
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }
