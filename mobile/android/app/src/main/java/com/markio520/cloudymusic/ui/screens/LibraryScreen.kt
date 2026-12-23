@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.model.albumsMatching
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +63,7 @@ import com.markio520.cloudymusic.model.AlbumSummary
 import com.markio520.cloudymusic.model.librarySource
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
+import com.markio520.cloudymusic.ui.components.mistHeaderBackground
 import com.markio520.cloudymusic.ui.components.EmptyMusicLibrary
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
@@ -201,9 +205,12 @@ fun LibraryScreen(
         ) {
             // Page header: 音乐库 (tab) or a back-navigable browser title
             stickyHeader {
+                // Same backdrop as the page (colour + top mist) so the header has no visible edge (design 03).
+                val statusTop = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth().background(c.background)
+                        .fillMaxWidth()
+                        .mistHeaderBackground(c, statusTop)
                         .padding(start = if (browse != null) 8.dp else 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,

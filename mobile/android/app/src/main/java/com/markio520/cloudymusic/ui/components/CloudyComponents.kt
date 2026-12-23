@@ -59,8 +59,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,6 +82,7 @@ import coil.compose.AsyncImage
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.R
 import com.markio520.cloudymusic.ui.MainTab
+import com.markio520.cloudymusic.ui.theme.CloudyColors
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
@@ -86,7 +91,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /**
- * Delicate airy top mist wash tinted by the active desktop accent (seamless edge-free radial blend).
+ * Delicate airy top mist wash tinted by the desktop accent (seamless edge-free radial blend).
  */
 @Composable
 fun TopMistWash(modifier: Modifier = Modifier) {
@@ -94,29 +99,54 @@ fun TopMistWash(modifier: Modifier = Modifier) {
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(260.dp),
+            .height(TopMistHeight),
     ) {
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.0f to c.mistTop,
-                0.65f to c.mistTop.copy(alpha = c.mistTop.alpha * 0.25f),
-                1.0f to Color.Transparent,
-            ),
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(c.mistStrong, Color.Transparent),
-                center = Offset(size.width * 0.86f, -size.height * 0.14f),
-                radius = minOf(size.width * 0.92f, size.height * 1.14f),
-            ),
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(c.mistSoft, Color.Transparent),
-                center = Offset(size.width * 0.12f, -size.height * 0.10f),
-                radius = minOf(size.width * 0.78f, size.height * 1.10f),
-            ),
-        )
+        drawTopMist(c, size)
+    }
+}
+
+val TopMistHeight = 260.dp
+
+/** Draws the [TopMistWash] gradients into an area of [mistSize] starting at the current origin. */
+fun DrawScope.drawTopMist(c: CloudyColors, mistSize: Size) {
+    drawRect(
+        brush = Brush.verticalGradient(
+            0.0f to c.mistTop,
+            0.65f to c.mistTop.copy(alpha = c.mistTop.alpha * 0.25f),
+            1.0f to Color.Transparent,
+            endY = mistSize.height,
+        ),
+        size = mistSize,
+    )
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(c.mistStrong, Color.Transparent),
+            center = Offset(mistSize.width * 0.86f, -mistSize.height * 0.14f),
+            radius = minOf(mistSize.width * 0.92f, mistSize.height * 1.14f),
+        ),
+        size = mistSize,
+    )
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(c.mistSoft, Color.Transparent),
+            center = Offset(mistSize.width * 0.12f, -mistSize.height * 0.10f),
+            radius = minOf(mistSize.width * 0.78f, mistSize.height * 1.10f),
+        ),
+        size = mistSize,
+    )
+}
+
+/**
+ * Background for a sticky page header that sits [topOffsetPx] below the top of a [TopMistWash] page:
+ * page colour plus the same slice of the mist, so the header blends into the page (no seam) yet still
+ * hides rows scrolling underneath it.
+ */
+fun Modifier.mistHeaderBackground(c: CloudyColors, topOffsetPx: Float): Modifier = drawBehind {
+    drawRect(c.background)
+    clipRect {
+        translate(top = -topOffsetPx) {
+            drawTopMist(c, Size(size.width, TopMistHeight.toPx()))
+        }
     }
 }
 
@@ -686,9 +716,16 @@ fun CapsuleBottomBar(
             .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             .fillMaxWidth()
             .height(64.dp)
-            .shadow(18.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.35f))
+            .shadow(18.dp, CircleShape, ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.6f else 0.25f), spotColor = Color.Black.copy(alpha = if (c.isDark) 0.7f else 0.35f))
             .background(c.navBarSurface.copy(alpha = maxOf(0.94f, c.navBarSurface.alpha)), CircleShape)
-            .border(0.5.dp, c.glassBorder, CircleShape)
+            // Dark (design 02 / 10): a slightly lighter capsule with a soft top sheen so it lifts off the page.
+            .then(
+                if (c.isDark) Modifier.background(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.05f))),
+                    CircleShape,
+                ) else Modifier,
+            )
+            .border(if (c.isDark) 0.75.dp else 0.5.dp, if (c.isDark) Color.White.copy(alpha = 0.12f) else c.glassBorder, CircleShape)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -908,10 +945,10 @@ fun AlbumGalleryCard(
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
+    // No clip on the whole card: its rounded bottom-left corner used to shave the first glyph of the
+    // subtitle (e.g. "Echo Lane"). Only the cover is rounded.
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(CloudyCorners.Card))
-            .clickable(onClick = onClick),
+        modifier = modifier.clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
