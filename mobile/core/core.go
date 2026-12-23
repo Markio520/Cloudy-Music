@@ -1,7 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,11 +12,13 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/playlistimport"
 	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
 const CoreVersion = "1.0.0"
@@ -121,6 +126,10 @@ func marshalError(err error) string {
 		code = "unsupported"
 	case errors.Is(err, privatecloud.ErrInvalidChange):
 		code = "invalid_change"
+	case errors.Is(err, privatecloud.ErrProfileConflict):
+		code = "profile_conflict"
+	case errors.Is(err, privatecloud.ErrProfileUnsupported):
+		code = "profile_unsupported"
 	}
 	return marshalEnvelope(Envelope{OK: false, Code: code, Error: err.Error()})
 }
@@ -184,6 +193,14 @@ func dispatch(ctx context.Context, method string, raw []byte) (any, error) {
 		return handleCloudExchange(ctx, raw)
 	case "cloud.exchange_order":
 		return handleCloudExchangeOrder(ctx, raw)
+	case "cloud.exchange_extras":
+		return handleCloudExchangeExtras(ctx, raw)
+	case "cloud.load_profile":
+		return handleCloudLoadProfile(ctx, raw)
+	case "cloud.save_profile":
+		return handleCloudSaveProfile(ctx, raw)
+	case "cloud.preview_restore":
+		return handleCloudPreviewRestore(ctx, raw)
 
 	case "source.preview_url":
 		return handleSourcePreviewURL(ctx, raw)
@@ -195,6 +212,13 @@ func dispatch(ctx context.Context, method string, raw []byte) (any, error) {
 		return handleSourceResolve(ctx, raw)
 	case "source.lyrics":
 		return handleSourceLyrics(ctx, raw)
+
+	case "download.safe_filename":
+		return handleDownloadSafeFilename(raw)
+	case "download.validate_header":
+		return handleDownloadValidateHeader(raw)
+	case "playlist.export":
+		return handlePlaylistExport(raw)
 
 	default:
 		return nil, fmt.Errorf("未知核心指令: %s", method)
@@ -609,6 +633,95 @@ func handleCloudExchangeOrder(ctx context.Context, raw []byte) (any, error) {
 	}, nil
 }
 
+func handleCloudExchangeExtras(ctx context.Context, raw []byte) (any, error) {
+	var req struct {
+		Device  deviceDTO                `json:"device"`
+		After   int64                    `json:"after"`
+		Items   []privatecloud.ExtraItem `json:"items"`
+		Cursors map[string]int64         `json:"cursors"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("扩展同步参数解析失败")
+	}
+	res, err := syncclient.ExchangeExtrasSince(ctx, req.Device.toDevice(), req.After, req.Items, req.Cursors)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"supported":   res.Supported,
+		"after":       res.After,
+		"history":     res.History,
+		"progress":    res.Progress,
+		"queue":       res.Queue,
+		"lyricOffset": res.LyricOffset,
+	}, nil
+}
+
+func handleCloudLoadProfile(ctx context.Context, raw []byte) (any, error) {
+	var req struct {
+		Device deviceDTO `json:"device"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("个人配置参数解析失败")
+	}
+	profile, err := req.Device.toDevice().LoadProfile(ctx)
+	if err != nil {
+		if errors.Is(err, privatecloud.ErrProfileUnsupported) {
+			return map[string]any{"supported": false}, nil
+		}
+		return nil, err
+	}
+	return map[string]any{
+		"supported": true,
+		"profile":   profile,
+	}, nil
+}
+
+func handleCloudSaveProfile(ctx context.Context, raw []byte) (any, error) {
+	var req struct {
+		Device  deviceDTO            `json:"device"`
+		Profile privatecloud.Profile `json:"profile"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("个人配置保存参数解析失败")
+	}
+	saved, err := req.Device.toDevice().SaveProfile(ctx, req.Profile)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"supported": true,
+		"profile":   saved,
+	}, nil
+}
+
+func handleCloudPreviewRestore(ctx context.Context, raw []byte) (any, error) {
+	var req struct {
+		Device deviceDTO `json:"device"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("恢复预览参数解析失败")
+	}
+	snap, err := syncclient.ReadRestoreSnapshot(ctx, req.Device.toDevice(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"library":       snap.Library,
+		"extraFailed":   snap.ExtraFailed,
+		"profileFailed": snap.ProfileFailed,
+		"extras": map[string]any{
+			"supported":   snap.Extra.Supported,
+			"after":       snap.Extra.After,
+			"history":     snap.Extra.History,
+			"progress":    snap.Extra.Progress,
+			"queue":       snap.Extra.Queue,
+			"lyricOffset": snap.Extra.LyricOffset,
+		},
+		"profile": snap.Profile,
+	}, nil
+}
+
 // --- Declarative Sources (Explicitly excludes Windows LX Script Engine) ---
 
 type sourcePreviewDTO struct {
@@ -682,11 +795,16 @@ func handleSourcePreviewBytes(raw []byte) (any, error) {
 	return buildPreviewDTO(p)
 }
 
-func buildDeclarativeManager(sources []customsource.SourceConfig) (*customsource.Manager, error) {
+func buildDeclarativeManager(sources []customsource.SourceConfig, quality string) (*customsource.Manager, error) {
 	cfg := customsource.DefaultConfig()
 	cfg.Enabled = true
 	cfg.TimeoutMS = 8000
 	cfg.TotalTimeoutMS = 14000
+	// Match the desktop high-quality mode for sources that support it.
+	if quality == "high" {
+		cfg.PreferHiRes, cfg.PreferLossy = false, true
+		cfg.MinKbps, cfg.MinAACKbps = 320, 256
+	}
 	for _, sc := range sources {
 		if strings.EqualFold(sc.Type, "lx") || sc.HasScriptData() {
 			return nil, errors.New("Android 端不支持 Windows 专属 LX 脚本音源")
@@ -708,7 +826,7 @@ func handleSourceSearch(ctx context.Context, raw []byte) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, errors.New("搜索参数解析失败")
 	}
-	mgr, err := buildDeclarativeManager(req.Sources)
+	mgr, err := buildDeclarativeManager(req.Sources, "")
 	if err != nil {
 		return nil, err
 	}
@@ -727,7 +845,7 @@ func handleSourceResolve(ctx context.Context, raw []byte) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, errors.New("解析播放地址参数失败")
 	}
-	mgr, err := buildDeclarativeManager(req.Sources)
+	mgr, err := buildDeclarativeManager(req.Sources, req.Track.Quality)
 	if err != nil {
 		return nil, err
 	}
@@ -760,10 +878,193 @@ func handleSourceLyrics(ctx context.Context, raw []byte) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, errors.New("歌词请求参数失败")
 	}
-	mgr, err := buildDeclarativeManager(req.Sources)
+	mgr, err := buildDeclarativeManager(req.Sources, "")
 	if err != nil {
 		return nil, err
 	}
 	text := mgr.Lyrics(ctx, req.Track)
 	return map[string]string{"lrc": text}, nil
+}
+
+// --- Download Helpers & Playlist Export ---
+
+func handleDownloadSafeFilename(raw []byte) (any, error) {
+	var req struct {
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
+		Album  string `json:"album"`
+		Ext    string `json:"ext"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("文件名参数解析失败")
+	}
+	ext := strings.TrimSpace(strings.TrimPrefix(req.Ext, "."))
+	if ext == "" {
+		ext = "mp3"
+	}
+	tr := model.Track{
+		Name:  strings.TrimSpace(req.Title),
+		Album: model.Album{Name: strings.TrimSpace(req.Album)},
+	}
+	if a := strings.TrimSpace(req.Artist); a != "" {
+		tr.Artists = []model.Artist{{Name: a}}
+	}
+	name := download.FileName(tr, ext)
+	return map[string]string{"filename": name}, nil
+}
+
+func detectAudioHeader(head []byte) (bool, string, string) {
+	if len(head) < 4 {
+		return false, "", "文件过小，不是有效音频"
+	}
+	trimmed := bytes.TrimSpace(head)
+	if len(trimmed) > 0 {
+		low := bytes.ToLower(trimmed)
+		if bytes.HasPrefix(low, []byte("<!doctype")) ||
+			bytes.HasPrefix(low, []byte("<html")) ||
+			bytes.HasPrefix(low, []byte("<?xml")) ||
+			bytes.HasPrefix(low, []byte("{")) ||
+			bytes.HasPrefix(low, []byte("[")) {
+			return false, "", "返回内容为网页或接口错误，不是音频文件"
+		}
+	}
+	switch {
+	case bytes.HasPrefix(head, []byte("fLaC")):
+		return true, "FLAC", ""
+	case len(head) >= 12 && bytes.HasPrefix(head, []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WAVE")):
+		return true, "WAV", ""
+	case bytes.HasPrefix(head, []byte("ID3")):
+		return true, "MP3", ""
+	case head[0] == 0xFF && (head[1]&0xE0) == 0xE0:
+		return true, "MP3", ""
+	case len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")):
+		return true, "M4A", ""
+	case bytes.HasPrefix(head, []byte("OggS")):
+		return true, "OGG", ""
+	case bytes.HasPrefix(head, []byte("MAC ")):
+		return true, "APE", ""
+	case bytes.HasPrefix(head, []byte("DSD ")):
+		return true, "DSF", ""
+	case bytes.HasPrefix(head, []byte("FRM8")):
+		return true, "DFF", ""
+	case len(head) >= 12 && bytes.HasPrefix(head, []byte("FORM")) && bytes.Equal(head[8:12], []byte("AIFF")):
+		return true, "AIFF", ""
+	default:
+		return false, "", "未识别的音频文件头，可能不是有效音频"
+	}
+}
+
+func handleDownloadValidateHeader(raw []byte) (any, error) {
+	var req struct {
+		HeaderBase64 string `json:"headerBase64"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("音频头校验参数解析失败")
+	}
+	head, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.HeaderBase64))
+	if err != nil {
+		return nil, errors.New("音频头数据编码无效")
+	}
+	valid, format, reason := detectAudioHeader(head)
+	return map[string]any{
+		"valid":  valid,
+		"format": format,
+		"reason": reason,
+	}, nil
+}
+
+func handlePlaylistExport(raw []byte) (any, error) {
+	var req struct {
+		Name   string `json:"name"`
+		Format string `json:"format"`
+		Tracks []struct {
+			Title      string `json:"title"`
+			Artist     string `json:"artist"`
+			Album      string `json:"album"`
+			DurationMs int64  `json:"durationMs"`
+			URI        string `json:"uri"`
+			SourceID   string `json:"sourceId"`
+			SourceKey  string `json:"sourceKey"`
+		} `json:"tracks"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, errors.New("歌单导出参数解析失败")
+	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	switch format {
+	case "m3u8":
+		var b strings.Builder
+		b.WriteString("#EXTM3U\n")
+		if name := strings.TrimSpace(req.Name); name != "" {
+			b.WriteString("#PLAYLIST:")
+			b.WriteString(strings.ReplaceAll(strings.ReplaceAll(name, "\r", " "), "\n", " "))
+			b.WriteString("\n")
+		}
+		count, skipped := 0, 0
+		for _, t := range req.Tracks {
+			u := strings.TrimSpace(t.URI)
+			if u == "" {
+				skipped++
+				continue
+			}
+			sec := t.DurationMs / 1000
+			if sec < 0 {
+				sec = 0
+			}
+			artist := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(t.Artist), "\r", " "), "\n", " ")
+			title := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(t.Title), "\r", " "), "\n", " ")
+			b.WriteString(fmt.Sprintf("#EXTINF:%d,%s - %s\n%s\n", sec, artist, title, u))
+			count++
+		}
+		return map[string]any{
+			"content":   b.String(),
+			"mimeType":  "audio/x-mpegurl",
+			"extension": "m3u8",
+			"count":     count,
+			"skipped":   skipped,
+		}, nil
+	case "csv":
+		var buf bytes.Buffer
+		buf.WriteString("\xEF\xBB\xBF")
+		w := csv.NewWriter(&buf)
+		_ = w.Write([]string{"Title", "Artist", "Album", "DurationMs", "SourceId", "SourceKey", "URI"})
+		for _, t := range req.Tracks {
+			_ = w.Write([]string{
+				t.Title,
+				t.Artist,
+				t.Album,
+				fmt.Sprintf("%d", t.DurationMs),
+				t.SourceID,
+				t.SourceKey,
+				t.URI,
+			})
+		}
+		w.Flush()
+		return map[string]any{
+			"content":   buf.String(),
+			"mimeType":  "text/csv",
+			"extension": "csv",
+			"count":     len(req.Tracks),
+			"skipped":   0,
+		}, nil
+	case "json":
+		doc := map[string]any{
+			"name":    req.Name,
+			"version": 1,
+			"tracks":  req.Tracks,
+		}
+		out, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"content":   string(out),
+			"mimeType":  "application/json",
+			"extension": "json",
+			"count":     len(req.Tracks),
+			"skipped":   0,
+		}, nil
+	default:
+		return nil, fmt.Errorf("不支持的导出格式: %s", req.Format)
+	}
 }

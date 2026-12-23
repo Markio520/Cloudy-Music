@@ -152,6 +152,46 @@ func TestPrivateCloudPairSyncAndAccountFlow(t *testing.T) {
 	if !devsEnv.OK || !strings.Contains(string(devsEnv.Data), "Pixel-Test") {
 		t.Fatalf("my_devices failed: %+v", devsEnv)
 	}
+
+	list := privatecloud.ID()
+	order := privatecloud.OrderUpdate{
+		ID: privatecloud.ID(), List: list,
+		Songs: []privatecloud.OrderSong{{Source: "demo", Key: "2"}, {Source: "demo", Key: "1"}},
+	}
+	for _, updates := range [][]privatecloud.OrderUpdate{{order}, nil} {
+		out := mustInvoke(t, "cloud.exchange_order", map[string]any{"device": dev, "after": 0, "updates": updates})
+		var batch struct {
+			Supported bool                       `json:"supported"`
+			After     int64                      `json:"after"`
+			Records   []privatecloud.OrderRecord `json:"records"`
+		}
+		if !out.OK || json.Unmarshal(out.Data, &batch) != nil || !batch.Supported || batch.After != 1 ||
+			len(batch.Records) != 1 || batch.Records[0].List != list || len(batch.Records[0].Songs) != 2 ||
+			batch.Records[0].Songs[0] != order.Songs[0] || batch.Records[0].Songs[1] != order.Songs[1] {
+			t.Fatalf("order exchange failed: %v, %s", out.Error, out.Data)
+		}
+	}
+	if logout := mustInvoke(t, "cloud.logout", map[string]any{"device": dev}); !logout.OK {
+		t.Fatal(logout.Error)
+	}
+	for _, method := range []string{"cloud.account_info", "cloud.my_devices", "cloud.logout"} {
+		res := mustInvoke(t, method, map[string]any{"device": dev})
+		if res.OK || res.Code != "unauthorized" {
+			t.Fatalf("%s after logout: %q, want unauthorized", method, res.Code)
+		}
+	}
+}
+
+func TestLogoutDeniedIsNotRevoked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	dev := deviceDTO{Base: srv.URL, Token: privatecloud.ID(), Library: privatecloud.ID()}
+	res := mustInvoke(t, "cloud.logout", map[string]any{"device": dev})
+	if res.OK || res.Code != "account_denied" {
+		t.Fatalf("forbidden logout: %q, want account_denied", res.Code)
+	}
 }
 
 func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
@@ -170,7 +210,13 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 			},
 		})
 	})
+	qualities := make(chan string, 4)
 	mux.HandleFunc("/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var track customsource.Track
+		if err := json.NewDecoder(r.Body).Decode(&track); err != nil {
+			t.Error(err)
+		}
+		qualities <- track.Quality
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"url":        srvURL + "/stream/101.flac",
 			"codec":      "flac",
@@ -227,6 +273,27 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 		t.Fatalf("source.search failed: %+v", searchEnv)
 	}
 
+	var found struct{ Tracks []customsource.Track }
+	if err := json.Unmarshal(searchEnv.Data, &found); err != nil || len(found.Tracks) != 1 {
+		t.Fatalf("search results: %v, %v", found, err)
+	}
+	for _, quality := range []string{"lossless", "high"} {
+		track := found.Tracks[0]
+		track.Quality = quality
+		res := mustInvoke(t, "source.resolve", map[string]any{"track": track, "sources": preview.Sources})
+		if !res.OK {
+			t.Fatalf("source.resolve (%s): %s", quality, res.Error)
+		}
+		select {
+		case got := <-qualities:
+			if got != quality {
+				t.Fatalf("resolved quality %q, want %q", got, quality)
+			}
+		default:
+			t.Fatal("no resolve request")
+		}
+	}
+
 	// Reject LX script source explicitly
 	lxEnv := mustInvoke(t, "source.search", map[string]any{
 		"query": "test",
@@ -236,5 +303,147 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 	})
 	if lxEnv.OK || !strings.Contains(lxEnv.Error, "LX") {
 		t.Fatalf("expected LX rejection, got %+v", lxEnv)
+	}
+}
+
+func TestDownloadHelpersAndPlaylistExport(t *testing.T) {
+	// Safe filename strips invalid characters
+	fnEnv := mustInvoke(t, "download.safe_filename", map[string]string{
+		"title":  "Song: A/B*?",
+		"artist": "Artist <1>",
+		"ext":    ".flac",
+	})
+	if !fnEnv.OK {
+		t.Fatalf("download.safe_filename failed: %s", fnEnv.Error)
+	}
+	var fnOut struct{ Filename string }
+	if err := json.Unmarshal(fnEnv.Data, &fnOut); err != nil || !strings.HasSuffix(fnOut.Filename, ".flac") || strings.ContainsAny(fnOut.Filename, "/\\:*?<>|") {
+		t.Fatalf("unsafe filename: %+v", fnOut)
+	}
+
+	// Validate audio headers: FLAC passes, HTML error page fails
+	flacB64 := "ZkxhQwAAAA==" // "fLaC\x00\x00\x00"
+	okEnv := mustInvoke(t, "download.validate_header", map[string]string{"headerBase64": flacB64})
+	if !okEnv.OK || !strings.Contains(string(okEnv.Data), `"valid":true`) || !strings.Contains(string(okEnv.Data), `"FLAC"`) {
+		t.Fatalf("expected valid FLAC header, got %+v", okEnv)
+	}
+	htmlB64 := "PCFET0NUWVBFIGh0bWw+PGh0bWw+NDA0PC9odG1sPg=="
+	badEnv := mustInvoke(t, "download.validate_header", map[string]string{"headerBase64": htmlB64})
+	if !badEnv.OK || !strings.Contains(string(badEnv.Data), `"valid":false`) {
+		t.Fatalf("expected HTML header rejected, got %+v", badEnv)
+	}
+
+	// Playlist export M3U8, CSV, JSON
+	tracks := []map[string]any{
+		{"title": "Blue, \"Live\"", "artist": "Singer", "album": "Alb", "durationMs": 120000, "uri": "content://media/1", "sourceId": "local", "sourceKey": "ms:1"},
+		{"title": "Pending", "artist": "Unknown", "album": "", "durationMs": 0, "uri": "", "sourceId": "import", "sourceKey": "p1"},
+	}
+	for _, format := range []string{"m3u8", "csv", "json"} {
+		expEnv := mustInvoke(t, "playlist.export", map[string]any{"name": "My List", "format": format, "tracks": tracks})
+		if !expEnv.OK {
+			t.Fatalf("playlist.export %s failed: %s", format, expEnv.Error)
+		}
+		var out struct {
+			Content string
+			Count   int
+			Skipped int
+		}
+		if err := json.Unmarshal(expEnv.Data, &out); err != nil {
+			t.Fatal(err)
+		}
+		if format == "m3u8" && (out.Count != 1 || out.Skipped != 1 || !strings.Contains(out.Content, "#EXTM3U")) {
+			t.Fatalf("unexpected m3u8 export: %+v", out)
+		}
+		if format == "csv" && (out.Count != 2 || !strings.Contains(out.Content, `"Blue, ""Live"""`)) {
+			t.Fatalf("unexpected csv export: %+v", out)
+		}
+		if format == "json" && (out.Count != 2 || !strings.Contains(out.Content, `"My List"`)) {
+			t.Fatalf("unexpected json export: %+v", out)
+		}
+	}
+}
+
+func TestCloudExtrasAndProfileSync(t *testing.T) {
+	srv, err := privatecloud.Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	code, err := srv.Invite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairEnv := mustInvoke(t, "cloud.pair", map[string]string{
+		"invite":     code,
+		"deviceName": "Android-Test",
+		"platform":   "android",
+	})
+	if !pairEnv.OK {
+		t.Fatalf("pair failed: %s", pairEnv.Error)
+	}
+	var dev deviceDTO
+	if err := json.Unmarshal(pairEnv.Data, &dev); err != nil {
+		t.Fatal(err)
+	}
+
+	now := int64(1735000000000)
+	progPayload, _ := json.Marshal(privatecloud.ProgressExtra{
+		Song: privatecloud.Song{
+			Source: "demo", Key: "k1", Title: "晴天", Artist: "周杰伦", Album: "叶惠美", Duration: 269000,
+		},
+		PositionMS: 92000,
+		UpdatedAt:  now,
+		DeviceName: "Windows-PC",
+	})
+	offPayload, _ := json.Marshal(privatecloud.LyricOffsetExtra{
+		Offsets:   map[string]int{"demo\x00k1": -500},
+		UpdatedAt: now,
+	})
+	exEnv := mustInvoke(t, "cloud.exchange_extras", map[string]any{
+		"device": dev,
+		"after":  0,
+		"items": []privatecloud.ExtraItem{
+			{Kind: "progress", UpdatedAt: now, Payload: progPayload},
+			{Kind: "lyric_offset", UpdatedAt: now, Payload: offPayload},
+		},
+	})
+	if !exEnv.OK {
+		t.Fatalf("exchange_extras push failed: %s", exEnv.Error)
+	}
+
+	pullEnv := mustInvoke(t, "cloud.exchange_extras", map[string]any{
+		"device": dev,
+		"after":  0,
+	})
+	if !pullEnv.OK || !strings.Contains(string(pullEnv.Data), "Windows-PC") || !strings.Contains(string(pullEnv.Data), "-500") {
+		t.Fatalf("exchange_extras pull unexpected: %+v", pullEnv)
+	}
+
+	// Save & Load Profile
+	saveProf := mustInvoke(t, "cloud.save_profile", map[string]any{
+		"device": dev,
+		"profile": privatecloud.Profile{
+			Version: 0,
+			Preferences: &privatecloud.Preferences{
+				Appearance: "dark",
+				Motion:     "lite",
+				LyricTrans: true,
+			},
+		},
+	})
+	if !saveProf.OK || !strings.Contains(string(saveProf.Data), `"Appearance":"dark"`) {
+		t.Fatalf("save_profile failed: %+v", saveProf)
+	}
+
+	loadProf := mustInvoke(t, "cloud.load_profile", map[string]any{"device": dev})
+	if !loadProf.OK || !strings.Contains(string(loadProf.Data), `"Appearance":"dark"`) {
+		t.Fatalf("load_profile failed: %+v", loadProf)
+	}
+
+	// Preview restore snapshot
+	prevEnv := mustInvoke(t, "cloud.preview_restore", map[string]any{"device": dev})
+	if !prevEnv.OK || !strings.Contains(string(prevEnv.Data), "Windows-PC") || !strings.Contains(string(prevEnv.Data), `"Appearance":"dark"`) {
+		t.Fatalf("preview_restore unexpected: %+v", prevEnv)
 	}
 }

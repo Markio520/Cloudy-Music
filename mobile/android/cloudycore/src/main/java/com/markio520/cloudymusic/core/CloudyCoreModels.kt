@@ -193,3 +193,110 @@ data class PlaylistImportPreview(
     val missingCount: Int,
     val warnings: List<String>,
 )
+
+data class AudioHeaderValidation(
+    val valid: Boolean,
+    val format: String,
+    val reason: String,
+)
+
+data class PlaylistExportResult(
+    val content: String,
+    val mimeType: String,
+    val extension: String,
+    val count: Int,
+    val skipped: Int,
+)
+
+data class ExportTrackPayload(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val uri: String,
+    val sourceId: String,
+    val sourceKey: String,
+)
+
+data class CloudProgressExtra(
+    val song: CloudSong,
+    val positionMs: Long,
+    val updatedAt: Long,
+    val deviceName: String = "",
+)
+
+data class CloudHistoryExtra(
+    val songs: List<CloudSong>,
+    val updatedAt: Long,
+)
+
+data class CloudQueueExtra(
+    val songs: List<CloudSong>,
+    val index: Int,
+    val positionMs: Long,
+    val updatedAt: Long,
+)
+
+data class CloudLyricOffsetExtra(
+    val offsets: Map<String, Int>,
+    val updatedAt: Long,
+)
+
+data class CloudExtraUploadItem(
+    val kind: String, // "history" | "progress" | "queue" | "lyric_offset"
+    val updatedAt: Long,
+    val payloadJson: String,
+    val clear: Boolean = false,
+)
+
+data class CloudExtrasOutcome(
+    val supported: Boolean,
+    val after: Long,
+    val history: CloudHistoryExtra? = null,
+    val progress: CloudProgressExtra? = null,
+    val queue: CloudQueueExtra? = null,
+    val lyricOffset: CloudLyricOffsetExtra? = null,
+)
+
+data class CloudProfilePreferences(
+    val appearance: String = "",
+    val motion: String = "",
+    val liquidGlass: Boolean = false,
+    val globalGlass: Boolean = false,
+    val sidebarGlass: Boolean = false,
+    val mainGlass: Boolean = false,
+    val glassPanels: Boolean = false,
+    val lyricTrans: Boolean = true,
+    val lyricBlur: Boolean = false,
+)
+
+data class CloudProfileChild(
+    val id: String,
+    val enabled: Boolean,
+)
+
+data class CloudProfileSource(
+    val id: String,
+    val fingerprint: String,
+    val enabled: Boolean,
+    val children: List<CloudProfileChild> = emptyList(),
+)
+
+data class CloudProfile(
+    val version: Long = 0L,
+    val preferences: CloudProfilePreferences? = null,
+    val sources: List<CloudProfileSource>? = null,
+)
+
+data class CloudProfileOutcome(
+    val supported: Boolean,
+    val profile: CloudProfile? = null,
+)
+
+data class CloudRestorePreview(
+    val library: String,
+    val extraFailed: Boolean,
+    val profileFailed: Boolean,
+    val extras: CloudExtrasOutcome,
+    val profile: CloudProfile? = null,
+)
