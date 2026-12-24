@@ -14,12 +14,11 @@ import (
 
 // listHead is what a page of the listener's own songs says at its head.
 type listHead struct {
-	kind, title string
-	meta        string
-	warn        string // what went wrong, under meta, in the accent
-	cover       string
-	covers      []string // stacked on the right, as a playlist's are
-	tracks      []model.Track
+	title  string
+	meta   string
+	warn   string // what went wrong, under meta, in the accent
+	cover  string
+	tracks []model.Track
 	// hint takes the buttons' place while songs are being chosen.
 	hint string
 	// buttons are the page's own, after 播放 and 随机播放; words says
@@ -50,14 +49,13 @@ func (a *app) listPlayButtons(c *ui.Context, shown []model.Track, words bool) {
 // listHeader draws h as the head of a page of songs.
 func (a *app) listHeader(c *ui.Context, h listHead) {
 	p := a.pal
-	ui.Row(c).Gap(28).AlignItems(ui.End).Padding(14, 12, 16, 12).Children(func() {
+	ui.Row(c).Gap(24).AlignItems(ui.Center).Padding(14, 12, 16, 12).Children(func() {
 		if h.cover != "" {
-			a.headCover(c, h.cover)
+			a.headCover(c, h.cover, listCoverSize)
 		}
 		info := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8)
 		a.loadedIn(info, 0)
 		info.Children(func() {
-			ui.Text(c, h.kind).FontSize(12).FontWeight(600).TextColor(p.accent)
 			listTitle(c, h.title)
 			ui.Text(c, h.meta).FontSize(13).TextColor(p.muted)
 			if h.warn != "" {
@@ -87,14 +85,14 @@ func (a *app) listHeader(c *ui.Context, h listHead) {
 				h.below(c)
 			}
 		})
-		if len(h.covers) > 1 {
-			a.coverStackURLs(c, h.covers)
-		}
 	})
 }
 
-// listCovers are the first three different covers of tracks, to stack
-// beside a head.
+// listCoverSize is the cover of a list page's head, small enough to leave
+// the page to its songs.
+const listCoverSize = 132
+
+// listCovers are the first three different covers of tracks.
 func listCovers(tracks []model.Track) []string {
 	urls := make([]string, 0, 3)
 	seen := map[string]bool{}

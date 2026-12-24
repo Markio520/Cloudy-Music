@@ -110,8 +110,8 @@ func (a *app) localHeader(c *ui.Context) {
 		cover = covers[0]
 	}
 	a.listHeader(c, listHead{
-		kind: "本地", title: "本地音乐", meta: meta, warn: warn,
-		cover: cover, covers: covers, tracks: tracks,
+		title: "本地音乐", meta: meta, warn: warn,
+		cover: cover, tracks: tracks,
 		buttons: func(c *ui.Context, words bool) { a.localFoldersButton(c, words) },
 		more: func() [][]menuAction {
 			return [][]menuAction{{

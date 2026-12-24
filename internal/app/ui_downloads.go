@@ -51,12 +51,6 @@ func (a *app) downloadArtURL() string {
 	return ""
 }
 
-// downloadCovers are the cached covers the page can stack beside its title.
-func (a *app) downloadCovers() []string {
-	a.ensureDownloadStats()
-	return a.dl.covers
-}
-
 // downloadsHeader is the page as a playlist is (listHeader): its newest
 // cover, what it says, and what plays, shows or reads it.
 func (a *app) downloadsHeader(c *ui.Context) {
@@ -69,8 +63,8 @@ func (a *app) downloadsHeader(c *ui.Context) {
 		meta += " · " + a.scanText(c)
 	}
 	h := listHead{
-		kind: "下载", title: "已下载", meta: meta,
-		cover: a.downloadArtURL(), covers: a.downloadCovers(), tracks: tracks,
+		title: "已下载", meta: meta,
+		cover: a.downloadArtURL(), tracks: tracks,
 		buttons: func(c *ui.Context, words bool) {
 			count := a.downloadQueueCount() + len(a.dl.queue.Failed)
 			if a.countPill(c.Key("queue"), iconQueue, "下载队列", count, words).Clicked() {

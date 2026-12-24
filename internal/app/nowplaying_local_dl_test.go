@@ -336,9 +336,6 @@ func TestDownloadsZeroPerFrameStatAndCachedStats(t *testing.T) {
 	if got := a.downloadDuration(); got != 420*time.Second {
 		t.Fatalf("downloadDuration = %v, want 7m0s", got)
 	}
-	if covers := a.downloadCovers(); len(covers) != 2 || covers[0] != "https://example.com/a.jpg" {
-		t.Fatalf("downloadCovers = %v", covers)
-	}
 
 	// Updating items via noteDownloads refreshes cached stats immediately.
 	a.dl.items = a.dl.items[:1]

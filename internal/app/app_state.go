@@ -43,7 +43,6 @@ type downloadState struct {
 	statsRev, statsLen int
 	totalBytes         int64
 	totalDur           time.Duration
-	covers             []string
 	scanNotify         bool
 }
 

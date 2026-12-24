@@ -403,8 +403,8 @@ func (a *app) pageArt() string {
 // headCover is the cover in a page's header, which a flight lands on and
 // leaves from. From the top: the words beside it grow down, or a long name
 // would push it from where its skeleton and the flight to it put it.
-func (a *app) headCover(c *ui.Context, url string) {
-	cover := ui.Box(c).Size(212, 212).Radius(14).Shadow(0, 18, 40, -10, a.pal.cardShade).AlignSelf(ui.Start)
+func (a *app) headCover(c *ui.Context, url string, size float32) {
+	cover := ui.Box(c).Size(size, size).Radius(14).Shadow(0, 14, 32, -10, a.pal.cardShade).AlignSelf(ui.Start)
 	a.headAt = cover.LayoutBounds()
 	a.landCover(c, cover)
 	cover.Children(func() { a.pageCover(c, url) })
@@ -561,16 +561,6 @@ func (a *app) coverStack(c *ui.Context, pl *model.Playlist) {
 	}
 	if !a.stackFits(c) {
 		return // the buttons need the room
-	}
-	a.coverStackItems(c, items)
-}
-
-// coverStackURLs piles the covers of a page's first songs, where there is
-// room for three.
-func (a *app) coverStackURLs(c *ui.Context, urls []string) {
-	items := make([]stackCover, len(urls))
-	for i, url := range urls {
-		items[i] = stackCover{url: url}
 	}
 	a.coverStackItems(c, items)
 }

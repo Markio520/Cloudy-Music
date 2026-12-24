@@ -131,7 +131,7 @@ func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []model.Track) {
 		}
 		ui.Row(c).Gap(28).AlignItems(ui.End).Children(func() {
 			if g.cover != "" {
-				a.headCover(c, g.cover)
+				a.headCover(c, g.cover, 212)
 			} else {
 				ui.Box(c).Size(212, 212).Radius(14).Background(p.hover).Center().AlignSelf(ui.Start).Children(func() {
 					ui.Icon(c, iconAlbum).Size(64, 64).TextColor(p.muted)

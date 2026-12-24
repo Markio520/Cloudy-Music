@@ -367,8 +367,6 @@ func (a *app) independentContent(c *ui.Context) {
 				}
 			case req != nil && req.failed:
 				status = "音源没有响应，请检查连接"
-			case r.page == pageSearch && len(tracks) > 0:
-				status = "点击歌曲立即插播，播放全部会替换播放队列"
 			}
 			if status != "" {
 				ui.Text(c, status).FontSize(13).TextColor(p.muted)
@@ -387,7 +385,8 @@ func (a *app) independentContent(c *ui.Context) {
 			}
 			ui.Row(c.Key("actions")).Gap(10).Margin(8, 0, 0, 0).AlignItems(ui.Center).Wrap().Children(func() {
 				if r.page == pageSearch {
-					// Keep stop/refresh in place as progressive results arrive.
+					// Playing comes first, as on every page.
+					a.listPlayButtons(c, shown, true)
 					if req != nil && req.cancel != nil {
 						if a.wordPill(c.Key("stop-search"), iconX, "停止", true).Clicked() {
 							a.stopCatalogSearch()
@@ -398,7 +397,6 @@ func (a *app) independentContent(c *ui.Context) {
 							a.scanLibraryLater()
 						}
 					}
-					a.listPlayButtons(c, shown, true)
 					if a.catalog.filter != "local" && !a.listFiltered() && ((req != nil && req.failed) || a.sources.invalid || a.sources.packs.invalid || (len(tracks) == 0 && len(a.sources.config.Sources) > 0 && a.pl.CustomSources.Load() == nil)) {
 						if b := a.wordPill(c.Key("manage"), iconHeadset, "管理音源", true); b.Clicked() {
 							a.manageSources(b)
@@ -469,9 +467,6 @@ func (a *app) independentContent(c *ui.Context) {
 
 			if len(tracks) == 0 && (req == nil || req.cancel == nil && !req.failed) {
 				ui.Text(c, empty).Margin(20, 0, 0, 0).FontSize(13).TextColor(p.muted)
-			}
-			if r.page == pageHome && len(tracks) > 0 {
-				ui.Text(c, "全部曲库").FontSize(16).FontWeight(700).Margin(14, 0, 0, 0)
 			}
 		})
 	})

@@ -235,7 +235,7 @@ func TestCoverShowsAllTheWay(t *testing.T) {
 	a.open(route{page: pagePlaylist, id: 7})
 	marks := watchCover(t, a, tt, 44, nil)
 	for i, m := range marks {
-		if m.area < 30000 {
+		if m.area < listCoverSize*listCoverSize*9/10 {
 			t.Fatalf("frame %d shows %d of the cover", i, m.area)
 		}
 		if i > 0 && marks[i-1].y-m.y > 40 {

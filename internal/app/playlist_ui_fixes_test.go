@@ -330,7 +330,7 @@ func TestHomePopulatedOverviewStripDataDriven(t *testing.T) {
 	if tt.HasText("最近播放") || tt.HasText("我喜欢的音乐") {
 		t.Fatalf("home overview showed empty placeholder tiles: %v", tt.Texts())
 	}
-	if tt.HasText("每日推荐") || tt.HasText("私人 FM") || !tt.HasText("全部曲库") || !tt.HasText("播放全部") {
+	if tt.HasText("每日推荐") || tt.HasText("私人 FM") || !tt.HasText("播放全部") {
 		t.Fatalf("home must offer playback without duplicate navigation: %v", tt.Texts())
 	}
 

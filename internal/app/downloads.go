@@ -538,24 +538,15 @@ func (a *app) ensureDownloadStats() {
 func (a *app) computeDownloadStats() {
 	var totalBytes int64
 	var totalDur time.Duration
-	covers := make([]string, 0, 3)
-	seen := make(map[string]bool, 3)
 	for i := range a.dl.items {
 		it := &a.dl.items[i]
 		if it.Size > 0 {
 			totalBytes += it.Size
 		}
 		totalDur += it.Track.Length()
-		if len(covers) < 3 {
-			if url := it.Track.Album.PicURL; url != "" && !seen[url] {
-				seen[url] = true
-				covers = append(covers, url)
-			}
-		}
 	}
 	a.dl.totalBytes = totalBytes
 	a.dl.totalDur = totalDur
-	a.dl.covers = covers
 	a.dl.statsRev = a.dl.rev
 	a.dl.statsLen = len(a.dl.items)
 }
