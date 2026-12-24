@@ -85,6 +85,7 @@ func localFold(s string) string {
 func (a *app) scanDownloadsSoon() {
 	time.AfterFunc(6*time.Second, func() {
 		a.post(func() {
+			a.checkOrigins()
 			if a.dl.loaded {
 				return
 			}

@@ -282,6 +282,17 @@ func (a *app) flushLibrary() {
 
 func (a *app) tryChangeLibrary(c libraryCommand) bool {
 	l := &a.library
+	switch c.kind {
+	case "like", "add", "create", "play":
+		c.tracks = a.onlineSongs(c.tracks)
+	case "remove":
+		// A row relinked to the file itself goes too.
+		for _, t := range c.tracks {
+			if online := a.onlineSong(t); online.LocalPath != t.LocalPath {
+				c.tracks = append(slices.Clip(c.tracks), online)
+			}
+		}
+	}
 	if l.commands == nil {
 		a.say("library", "本地音乐库不可用")
 		return false

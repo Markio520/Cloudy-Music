@@ -411,6 +411,8 @@ func (a *app) songGroups(song model.Track, pid int64) [][]menuAction {
 	}
 	if song.LocalPath != "" {
 		extra = append(extra, menuAction{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }})
+	} else if path := a.checkedOriginFile(song); path != "" {
+		extra = append(extra, menuAction{label: "在文件夹中显示", icon: iconFolder, do: func() { a.showDownloaded(path) }})
 	} else if canDownloadTrack(song) {
 		extra = append(extra, menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.downloadIndependent(song) }})
 	}

@@ -196,6 +196,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		epoch := m.beginHealth(source.ID())
 		r, err := source.Resolve(attempt, q)
 		m.applyQuality(&r, source.Name())
+		r.SourceID = id
 		openFailed := false
 		if err == nil && r.Preview {
 			err = errors.New("preview unavailable")

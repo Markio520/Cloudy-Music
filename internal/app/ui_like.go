@@ -15,7 +15,10 @@ func (a *app) toggleLike(tr *model.Track) {
 
 func heartless(tr *model.Track) bool { return tr == nil }
 func (a *app) isLiked(tr *model.Track) bool {
-
+	if tr.LocalPath != "" {
+		song := a.onlineSong(*tr)
+		tr = &song
+	}
 	for _, key := range tr.IdentityKeys() {
 		if a.library.hearts[key] {
 			return true

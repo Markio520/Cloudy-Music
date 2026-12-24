@@ -33,6 +33,7 @@ type offlineJob struct {
 	published, discard bool
 	stopped            chan struct{}
 	recheck            bool
+	path, from         string // the file published, and the source it came from
 }
 
 func (j *offlineJob) stop(discard bool) bool {
@@ -59,6 +60,7 @@ func (a *app) shutdownOffline() {
 			<-j.stopped
 		}
 		if j.published {
+			a.addOrigin(j)
 			delete(a.offline, k)
 		}
 	}
@@ -206,7 +208,8 @@ func (a *app) restoreOffline() {
 		if r.FolderHash != digest(downloadPathKey(dir)) {
 			j.failed = "目录已变更，重试将保存至当前目录"
 		}
-		if canDownloadTrack(t) {
+		// Saved just as the app was killed, it is not downloaded again.
+		if canDownloadTrack(t) && a.checkedOriginFile(t) == "" {
 			a.offline[offlineKey(t)] = j
 		}
 	}
@@ -216,6 +219,10 @@ func (a *app) restoreOffline() {
 func (a *app) downloadIndependent(t model.Track) {
 	if !canDownloadTrack(t) {
 		a.say("download", "这首歌不可下载")
+		return
+	}
+	if a.checkedOriginFile(t) != "" {
+		a.say("download", "这首歌已经下载过了")
 		return
 	}
 	if a.pl.CustomSources.Load() == nil {
@@ -329,27 +336,34 @@ func (a *app) pumpOffline() {
 				j.done.Store(n)
 			})
 			close(j.stopped)
-			a.post(func() {
-				if a.quitting || a.offline[key] != j {
-					return
-				}
-				j.cancel = nil
-				if err != nil {
-					j.failed = err.Error()
-					if errors.Is(err, context.Canceled) {
-						j.failed = "音源或目录已变更，请重试"
-					} else if errors.Is(err, context.DeadlineExceeded) {
-						j.failed = "下载超时，请重试"
-					}
-					a.say("download", "下载失败："+j.failed)
-				} else {
-					a.finishIndependentDownload(j.track, j.dir, nil)
-				}
-				a.saveOffline()
-				a.pumpOffline()
-			})
+			a.post(func() { a.offlineDone(key, j, err) })
 		}()
 	}
+}
+
+// offlineDone takes in how the transfer of j ended.
+func (a *app) offlineDone(key string, j *offlineJob, err error) {
+	if a.quitting || a.offline[key] != j {
+		return
+	}
+	j.cancel = nil
+	if err != nil {
+		j.failed = err.Error()
+		if errors.Is(err, context.Canceled) {
+			j.failed = "音源或目录已变更，请重试"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			j.failed = "下载超时，请重试"
+		}
+		a.say("download", "下载失败："+j.failed)
+	} else {
+		kept := a.addOrigin(j)
+		a.finishIndependentDownload(j.track, j.dir, nil)
+		if !kept {
+			a.say("download", "已下载："+j.track.Name+"，但下载记录没有保存")
+		}
+	}
+	a.saveOffline()
+	a.pumpOffline()
 }
 
 func (a *app) removeOffline(key string) bool {

@@ -2,7 +2,6 @@ package app
 
 import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,7 +47,7 @@ func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 		canDownload := canDownloadTrack(*tr)
 		if path := a.downloadedSongPath(tr); path != "" {
 			if menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent, "已下载")).Tooltip("已下载 · 在文件夹中显示").Clicked() {
-				mygo.Shell.ShowItemInFolder(path)
+				a.showDownloaded(path)
 			}
 		} else if canDownload {
 			b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载")

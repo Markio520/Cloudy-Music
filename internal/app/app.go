@@ -525,6 +525,7 @@ func Run() error {
 		// 换景 sets each part of a song by how loud it is.
 		a.pl.WantCurve = func() bool { return a.settings.StageStyle == "scene" }
 		go player.DropStreamSpools()
+		a.pl.LocalFile = a.playbackFile
 		a.noteDownloadsAtStart()
 		a.pl.SongStopped = func() {
 			a.sleep.minutes = 0
@@ -612,6 +613,8 @@ func Run() error {
 			a.syncDock()
 			a.releaseHidden(true)
 		})
+		// The listener may have deleted or moved files meanwhile.
+		a.win.OnFocus(func() { a.post(a.checkOrigins) })
 		a.win.OnBlur(func() {
 			a.releaseAfter(blurDelay, eventWorth)
 		})

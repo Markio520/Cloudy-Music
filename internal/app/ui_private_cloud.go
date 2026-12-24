@@ -1569,7 +1569,7 @@ func (a *app) pendingCloudProgress(now int64) (cloud.ExtraItem, string) {
 	if cur == nil {
 		return cloud.ExtraItem{}, ""
 	}
-	song, ok := buildSafeExtraSong(*cur)
+	song, ok := buildSafeExtraSong(a.onlineSong(*cur))
 	if !ok {
 		return cloud.ExtraItem{}, ""
 	}
@@ -1737,7 +1737,7 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 		if a.settings.CloudSyncQueue {
 			var songs []cloud.Song
 			for _, tr := range a.pl.Queue() {
-				if sg, ok := buildSafeExtraSong(tr); ok {
+				if sg, ok := buildSafeExtraSong(a.onlineSong(tr)); ok {
 					songs = append(songs, sg)
 					if len(songs) >= 500 {
 						break

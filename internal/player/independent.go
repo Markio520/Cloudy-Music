@@ -30,7 +30,8 @@ func (p *Player) SourcesChanged() {
 	p.disarm()
 	p.cutTail()
 	p.fadeInNext, p.crossNext, p.startAt = 0, nil, 0
-	if p.track != nil && p.track.LocalPath != "" {
+	// An online song playing from its downloaded file needs no source either.
+	if p.track != nil && (p.track.LocalPath != "" || p.Ready() && p.infoPath() != "") {
 		if p.endFade == p.gen {
 			p.endFade = 0
 			if p.playing {

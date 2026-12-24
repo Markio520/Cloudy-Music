@@ -147,6 +147,7 @@ func (a *app) localListActions(id int64) []menuAction {
 }
 
 func (a *app) localAddMenu(tracks []model.Track) [][]menuAction {
+	tracks = a.onlineSongs(tracks)
 	groups := [][]menuAction{{{label: "新建歌单…", icon: iconPlus, do: func() {
 		a.editLibrary(libraryCommand{kind: "create", tracks: tracks})
 	}}}}

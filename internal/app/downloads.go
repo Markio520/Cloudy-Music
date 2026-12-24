@@ -176,6 +176,7 @@ func (a *app) loadDownloads(scan bool) {
 	}
 	if scan || broken || missing {
 		a.scanDownloadsLater(dir, items)
+		a.checkOrigins()
 		return
 	}
 	if a.win == nil {
@@ -580,6 +581,7 @@ func (a *app) noteDownloads() {
 // player to know them before the downloads page is first opened. What the
 // page reads, if it comes first, stays.
 func (a *app) noteDownloadsAtStart() {
+	a.noteOriginsAtStart()
 	store := a.downloadStore()
 	go func() {
 		items, err := store.Load()
@@ -605,6 +607,9 @@ func downloadIndex(items []download.Item) map[string]string {
 
 // downloadedFile is safe on the playback goroutine and never touches the disk.
 func (a *app) downloadedFile(tr model.Track) string {
+	if path := a.originFile(tr); path != "" {
+		return path
+	}
 	files, _ := a.dl.files.Load().(map[string]string)
 	for _, key := range tr.IdentityKeys() {
 		if path := files[key]; path != "" {
@@ -616,6 +621,9 @@ func (a *app) downloadedFile(tr model.Track) string {
 func (a *app) hasDownload(tr model.Track, verify bool) bool {
 	if !verify {
 		return a.downloadedFile(tr) != ""
+	}
+	if a.checkedOriginFile(tr) != "" {
+		return true
 	}
 	for _, it := range a.dl.items {
 		if tr.SameRecording(&it.Track) {

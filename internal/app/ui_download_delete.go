@@ -41,7 +41,7 @@ func (a *app) confirmDeleteDownload(tr model.Track) {
 		a.redraw()
 		return
 	}
-	if cur := a.pl.Current(); cur != nil && cur.LocalPath != "" && downloadPathKey(cur.LocalPath) == downloadPathKey(path) {
+	if a.playingFile() == downloadPathKey(path) {
 		a.toast = "这首歌正在播放，请先切歌再删除"
 		a.redraw()
 		return
@@ -112,6 +112,22 @@ func (a *app) deleteDownloadItems(items []download.Item) {
 	})
 }
 
+// playingFile is the file that plays, by downloadPathKey, or "": an online
+// song may play from the one it was downloaded to.
+func (a *app) playingFile() string {
+	cur := a.pl.Current()
+	if cur == nil {
+		return ""
+	}
+	if cur.LocalPath != "" {
+		return downloadPathKey(cur.LocalPath)
+	}
+	if st := a.pl.Stream(); st != nil && st.Path != "" {
+		return downloadPathKey(st.Path)
+	}
+	return ""
+}
+
 // removeDownloads deletes the files at paths away from the window, which a
 // slow disk would hold up, then takes those gone, by downloadPathKey, off
 // the list and hands done what went and why the others stayed.
@@ -121,10 +137,7 @@ func (a *app) removeDownloads(paths []string, done func(removed map[string]bool,
 		return
 	}
 	d.busy, d.open = true, false
-	playing := ""
-	if cur := a.pl.Current(); cur != nil && cur.LocalPath != "" {
-		playing = downloadPathKey(cur.LocalPath)
-	}
+	playing := a.playingFile()
 	root := a.downloadFolder()
 	a.redraw()
 	a.offWindow(func() func() {
@@ -153,6 +166,7 @@ func (a *app) removeDownloads(paths []string, done func(removed map[string]bool,
 					}
 				}
 				a.dl.items = keep
+				a.dropOrigins(removed)
 			}
 			done(removed, kept)
 			a.redraw()

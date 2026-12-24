@@ -67,6 +67,7 @@ type Result struct {
 	RejectUnknown bool         `json:"-"`
 	MinKbps       int          `json:"-"`
 	MinDurationMS int64        `json:"-"`
+	SourceID      string       `json:"-"`
 	SourceName    string       `json:"-"`
 	URL           string       `json:"url"`
 	Format        string       `json:"format"`

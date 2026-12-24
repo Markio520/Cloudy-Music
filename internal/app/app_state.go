@@ -35,6 +35,8 @@ type downloadState struct {
 	// files is the file of each song in items, by its ID, for the player,
 	// which reads it off the window's goroutine; noteDownloads keeps it.
 	files atomic.Value // map[string]string
+	// origins says which online song each file downloaded is.
+	origins downloadOrigins
 	// rev counts the changes to items; tracks are they as the player
 	// queues them, made once for tracksRev, not each frame.
 	rev, tracksRev int

@@ -1458,6 +1458,15 @@ func (p *Player) openContext(ctx context.Context, t model.Track, level string) (
 		if t.LocalPath != "" {
 			return openLosslessFile(t.LocalPath, t.Duration)
 		}
+		// Only a source's own identity names a downloaded file, never a bare
+		// ID. One gone or damaged streams instead.
+		if _, ok := t.Key(); ok && p.LocalFile != nil {
+			if path := p.LocalFile(t); path != "" {
+				if st, s, err := openLosslessFile(path, t.Duration); err == nil {
+					return st, s, nil
+				}
+			}
+		}
 		return p.openCustom(ctx, t, level)
 	}
 	if t.LocalPath != "" {

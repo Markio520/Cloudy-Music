@@ -180,7 +180,7 @@ func (j *offlineJob) run(ctx context.Context, m *customsource.Manager, progress 
 
 // Reserve the name exclusively even when two different recordings have the
 // same artist and title. Rename replaces only the empty file we just made.
-func publishIndependent(tmp, path string) error {
+func publishIndependent(tmp, path string) (string, error) {
 	ext := filepath.Ext(path)
 	base := strings.TrimSuffix(path, ext)
 	for i := 1; ; i++ {
@@ -190,7 +190,7 @@ func publishIndependent(tmp, path string) error {
 		// A hard link publishes the complete file in one step. FAT volumes
 		// do not support links, so reserve a name there before renaming.
 		if err := os.Link(tmp, path); err == nil {
-			return nil
+			return path, nil
 		} else if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -199,15 +199,16 @@ func publishIndependent(tmp, path string) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err = f.Close(); err == nil {
 			err = os.Rename(tmp, path)
 		}
 		if err != nil {
 			os.Remove(path)
+			return "", err
 		}
-		return err
+		return path, nil
 	}
 }
 
@@ -279,6 +280,7 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 	err := m.TryDownload(ctx, q, func(attempt context.Context, r customsource.Result) error {
 		var e error
 		audio, e = openIndependentAudio(ctx, attempt, r, cp)
+		j.from = r.SourceID
 		return e
 	})
 	if audio != nil {
@@ -422,9 +424,10 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 	if ctx.Err() != nil || j.discard {
 		return context.Canceled
 	}
-	if publishIndependent(path, filepath.Join(j.dir, download.FileName(j.track, audio.ext))) != nil {
+	saved, err := publishIndependent(path, filepath.Join(j.dir, download.FileName(j.track, audio.ext)))
+	if err != nil {
 		return errors.New("无法保存下载文件")
 	}
-	j.published = true
+	j.path, j.published = saved, true
 	return nil
 }
