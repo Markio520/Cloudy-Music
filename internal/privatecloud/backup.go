@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +27,9 @@ type BackupInfo struct {
 	Users         int
 	CurrentUsers  int  // members in the database a restore would replace
 	StaleDevices  bool // set by a restore when some devices may be ahead of it
+	// MissingRecord names lost restore records. Without them every device that
+	// has synced before stops after the restore.
+	MissingRecord string
 	Path          string
 	Library       string
 	Revision      int64
@@ -70,7 +75,9 @@ func snapshotDSN(path string) string {
 }
 
 // createPrivateFile makes sure path exists and only its owner can access it.
-// VACUUM INTO accepts an empty destination and keeps its mode.
+// VACUUM INTO accepts an empty destination and keeps its mode. Some mounts and
+// files of another owner refuse the change; that is no reason to stop, and
+// StartWithOptions points it out.
 func createPrivateFile(path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -78,9 +85,17 @@ func createPrivateFile(path string) error {
 	}
 	info, err := f.Stat()
 	if err == nil && info.Mode().Perm()&0077 != 0 {
-		err = f.Chmod(0600)
+		_ = chmodPrivate(f, 0600)
 	}
 	return errors.Join(err, f.Close())
+}
+
+var chmodPrivate = (*os.File).Chmod
+
+// readableByOthers reports whether other accounts can access path.
+func readableByOthers(path string) bool {
+	info, err := os.Stat(path)
+	return runtime.GOOS != "windows" && err == nil && info.Mode().Perm()&0077 != 0
 }
 
 func vacuumInto(db *sql.DB, path string) error {
@@ -513,14 +528,16 @@ func verifyBackupSnapshot(path string, expected backupStateFingerprint) error {
 }
 
 // ListBackups returns backup-*.sqlite files ordered newest first.
-func ListBackups(dir string) ([]BackupInfo, error) {
+func ListBackups(dir string) ([]BackupInfo, error) { return listSnapshots(dir, "backup-") }
+
+func listSnapshots(dir, prefix string) ([]BackupInfo, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	var out []BackupInfo
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "backup-") || !strings.HasSuffix(e.Name(), ".sqlite") {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ".sqlite") {
 			continue
 		}
 		info, err := e.Info()
@@ -540,6 +557,13 @@ func ListBackups(dir string) ([]BackupInfo, error) {
 		return out[i].Path > out[j].Path
 	})
 	return out, nil
+}
+
+// ListRestorePoints returns the newest copies that restores made of the data
+// they replaced, newest first. Restoring one undoes that restore.
+func ListRestorePoints(dir string) ([]BackupInfo, error) {
+	list, err := listSnapshots(dir, "pre-restore-")
+	return list[:min(len(list), 3)], err
 }
 
 func pruneBackups(dir string, keep int, newest string) error {
@@ -613,6 +637,20 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 	if info.SchemaVersion == 0 && info.CurrentUsers > 1 {
 		return info, fmt.Errorf("当前服务器有 %d 位成员，而该备份只含一位用户的数据，请恢复到新的空目录", info.CurrentUsers)
 	}
+	var missing []string
+	for _, database := range []string{livePath, backupPath} {
+		if live == nil && database == livePath {
+			continue
+		}
+		name, err := missingRestoreGuard(dir, database)
+		if err != nil {
+			return info, err
+		}
+		if name != "" && !slices.Contains(missing, name) {
+			missing = append(missing, name)
+		}
+	}
+	info.MissingRecord = strings.Join(missing, "、")
 	if !confirm {
 		return info, nil
 	}

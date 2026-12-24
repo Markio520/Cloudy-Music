@@ -182,8 +182,8 @@ func (w *window) startService(approved *cloud.MigrationPreview) {
 	if w.busy || !w.checkStartOptions() {
 		return
 	}
-	w.upgrading = approved != nil
 	w.perform(w.startTask(approved))
+	w.upgrading = approved != nil
 }
 
 func (w *window) startTask(approved *cloud.MigrationPreview) task {

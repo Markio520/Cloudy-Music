@@ -22,16 +22,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptParams = $PSBoundParameters
 $taskName = 'CloudyMusicPrivateServer'
-$pidMetaFile = Join-Path $DataDir 'cloudyd.pid.json'
-$legacyPidFile = Join-Path $DataDir 'cloudyd.pid'
 
 function Resolve-FullPathSafe([string]$Path) {
+    # GetFullPath 按进程的启动目录解析相对路径，不随 Set-Location 改变。
     try {
-        return [System.IO.Path]::GetFullPath($Path)
+        return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     } catch {
         return $Path
     }
 }
+$pidMetaFile = Join-Path (Resolve-FullPathSafe $DataDir) 'cloudyd.pid.json'
+$legacyPidFile = Join-Path (Resolve-FullPathSafe $DataDir) 'cloudyd.pid'
 
 if ($CtlExe -eq '') {
     $resolvedServerPath = $null

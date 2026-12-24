@@ -31,10 +31,23 @@ type restoreGuard struct {
 	// Known limits the check to these devices. It is set only when there was no
 	// previous database to read the lost range from.
 	Known map[string]bool `json:"known,omitempty"`
+	// Rebuilt marks a stand-in for a lost record, see rebuildRestoreGuard.
+	Rebuilt bool `json:"rebuilt,omitempty"`
 }
 
 // restoreWindow covers the ambiguous cursors Floor < cursor <= Head.
 type restoreWindow struct{ Floor, Head int64 }
+
+// join returns the smallest window covering both.
+func (w restoreWindow) join(o restoreWindow) restoreWindow {
+	if o.Head <= o.Floor {
+		return w
+	}
+	if w.Head <= w.Floor {
+		return o
+	}
+	return restoreWindow{min(w.Floor, o.Floor), max(w.Head, o.Head)}
+}
 
 // How far devices may have been ahead of a backup restored into an empty
 // directory, where the real position is unknown.
@@ -42,11 +55,16 @@ const restoreUnknownSpan = 10000
 
 const maxIssuedCursors = 512
 
-func restoreGuardPath(dir string, epoch int32) string {
-	return filepath.Join(dir, fmt.Sprintf("restore-guard-%08x.json", uint32(epoch)))
+func restoreGuardName(epoch int32) string {
+	return fmt.Sprintf("restore-guard-%08x.json", uint32(epoch))
 }
 
-// readRestoreGuard returns nil when the database was never restored here.
+func restoreGuardPath(dir string, epoch int32) string {
+	return filepath.Join(dir, restoreGuardName(epoch))
+}
+
+// readRestoreGuard returns nil when the database was never restored, or when
+// its record is lost. Only the first has epoch 0.
 func readRestoreGuard(dir string, epoch int32) (*restoreGuard, error) {
 	if epoch == 0 {
 		return nil, nil
@@ -57,10 +75,41 @@ func readRestoreGuard(dir string, epoch int32) (*restoreGuard, error) {
 		return nil, nil
 	}
 	g := &restoreGuard{path: path}
-	if err != nil || json.Unmarshal(raw, g) != nil || g.Epoch != epoch {
-		return nil, fmt.Errorf("恢复保护记录 %s 无法读取", filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("无法读取恢复保护记录 %s，请检查文件权限后重试: %w", filepath.Base(path), err)
+	}
+	if json.Unmarshal(raw, g) != nil || g.Epoch != epoch {
+		return nil, fmt.Errorf("恢复保护记录 %s 已损坏。请停止服务，用备份里的同名文件替换它；找不回时把它移出数据目录再重试，之后已配对的设备会停止同步，本机歌单不受影响", filepath.Base(path))
 	}
 	return g, nil
+}
+
+// rebuildRestoreGuard stands in for a lost record. Nobody knows any more which
+// cursors belong to a lost history, so every position is checked: devices stop
+// until the original file is put back, but none of them misses changes.
+func rebuildRestoreGuard(dir string, epoch int32, heads map[string]int64) *restoreGuard {
+	g := &restoreGuard{path: restoreGuardPath(dir, epoch), Epoch: epoch, Windows: make(map[string]restoreWindow, len(heads)), Rebuilt: true}
+	for owner, head := range heads {
+		g.Windows[owner] = restoreWindow{0, head + restoreUnknownSpan}
+	}
+	return g
+}
+
+// missingRestoreGuard names the record that a database needs but dir lacks.
+func missingRestoreGuard(dir, database string) (string, error) {
+	db, err := sql.Open("sqlite", snapshotDSN(database))
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	var epoch int32
+	if err = db.QueryRow("PRAGMA application_id").Scan(&epoch); err != nil || epoch == 0 {
+		return "", err
+	}
+	if g, err := readRestoreGuard(dir, epoch); err != nil || g != nil && !g.Rebuilt {
+		return "", err
+	}
+	return restoreGuardName(epoch), nil
 }
 
 func loadRestoreGuard(db *sql.DB, dir string) (*restoreGuard, error) {
@@ -68,7 +117,29 @@ func loadRestoreGuard(db *sql.DB, dir string) (*restoreGuard, error) {
 	if err := db.QueryRow("PRAGMA application_id").Scan(&epoch); err != nil {
 		return nil, err
 	}
-	return readRestoreGuard(dir, epoch)
+	g, err := readRestoreGuard(dir, epoch)
+	if g != nil || err != nil || epoch == 0 {
+		return g, err
+	}
+	heads := make(map[string]int64)
+	rows, err := db.Query("SELECT u.id,COALESCE((SELECT MAX(seq) FROM changes WHERE owner=u.id),0) FROM users u")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner string
+		var head int64
+		if err = rows.Scan(&owner, &head); err != nil {
+			return nil, err
+		}
+		heads[owner] = head
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	g = rebuildRestoreGuard(dir, epoch, heads)
+	return g, g.save()
 }
 
 func (g *restoreGuard) save() error {
@@ -111,6 +182,23 @@ func (g *restoreGuard) issue(owner, hash string, cursor int64) error {
 	list := append(g.Issued[hash], cursor)
 	g.Issued[hash] = list[max(0, len(list)-maxIssuedCursors):]
 	return g.save()
+}
+
+// keepIssued copies the cursors that still fit after another restore.
+func (g *restoreGuard) keepIssued(from *restoreGuard, owner string, devices map[string]string, valid func(int64) bool) {
+	if from == nil {
+		return
+	}
+	for hash, cursors := range from.Issued {
+		if devices[hash] != owner {
+			continue
+		}
+		for _, c := range cursors {
+			if valid(c) && !slices.Contains(g.Issued[hash], c) {
+				g.Issued[hash] = append(g.Issued[hash], c)
+			}
+		}
+	}
 }
 
 // restoreMerge compares a staged restore ("main") with the database it is
@@ -235,9 +323,9 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 		if prior, err = readRestoreGuard(dir, g.Previous); err != nil {
 			return nil, err
 		}
-		if original, err = readRestoreGuard(dir, source); err != nil {
-			return nil, err
-		}
+	}
+	if original, err = readRestoreGuard(dir, source); err != nil {
+		return nil, err
 	}
 	devices, err := restoredDevices(db, m.mainMulti)
 	if err != nil {
@@ -270,7 +358,14 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 		}
 		if !m.hasPrior {
 			if len(devices) > 0 {
-				g.Windows[owner] = restoreWindow{head, head + restoreUnknownSpan}
+				w := restoreWindow{head, head + restoreUnknownSpan}
+				if original != nil {
+					w = w.join(original.Windows[owner])
+				} else if source != 0 {
+					w.Floor = 0
+				}
+				g.Windows[owner] = w
+				g.keepIssued(original, owner, devices, func(c int64) bool { return c <= head })
 			}
 			continue
 		}
@@ -282,37 +377,32 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 		if err != nil {
 			return nil, err
 		}
-		w, proof, valid := restoreWindow{shared, newerHead}, prior, shared
+		// Every position that is wrong for the current history is in the
+		// window of its record. The restore adds the part being dropped now.
+		w := restoreWindow{shared, newerHead}
+		old := restoreWindow{}
 		if prior != nil {
-			if old, ok := prior.Windows[owner]; ok {
-				if shared == newerHead && source == prior.Previous && head >= old.Head {
-					// Undoing a restore before anything new was synced brings
-					// back the history that the devices already have.
-					w, proof, valid = restoreWindow{}, original, head
-					if original != nil {
-						w = original.Windows[owner]
-					}
-				} else {
-					w = restoreWindow{min(old.Floor, w.Floor), max(old.Head, w.Head)}
-				}
+			old = prior.Windows[owner]
+		} else if g.Previous != 0 {
+			old = restoreWindow{0, newerHead + restoreUnknownSpan}
+		}
+		// Going back to the history that the current one replaced makes its
+		// positions valid again, as far as this backup reaches.
+		back := prior != nil && !prior.Rebuilt && source == prior.Previous && (source == 0 || original != nil)
+		if back && old.Head > old.Floor {
+			old = restoreWindow{head, old.Head}
+			if original != nil {
+				w = w.join(original.Windows[owner])
 			}
 		}
-		if w.Head <= w.Floor {
+		if w = w.join(old); w.Head <= w.Floor {
 			continue
 		}
 		g.Windows[owner] = w
-		if proof == nil {
-			continue
-		}
-		for hash, cursors := range proof.Issued {
-			if devices[hash] != owner {
-				continue
-			}
-			for _, c := range cursors {
-				if c <= valid {
-					g.Issued[hash] = append(g.Issued[hash], c)
-				}
-			}
+		g.keepIssued(prior, owner, devices, func(c int64) bool { return c <= shared })
+		if back {
+			// The same number may since have been handed out for another change.
+			g.keepIssued(original, owner, devices, func(c int64) bool { return c <= head && (c <= shared || c > newerHead) })
 		}
 	}
 	if quotas {

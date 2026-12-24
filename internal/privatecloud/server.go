@@ -273,8 +273,23 @@ END;`)
 		}()
 	}
 	s.logf("server started listen=%s lib=%s", ln.Addr().String(), s.Library[:min(12, len(s.Library))])
+	if path := filepath.Join(opts.Dir, "server.sqlite"); readableByOthers(path) {
+		s.logf("WARN server.sqlite is accessible to other accounts and its mode cannot be changed; restrict access to the data directory")
+	}
+	if name := s.MissingRestoreRecord(); name != "" {
+		s.logf("WARN restore record %s is missing: paired devices stay stopped until the original file is put back while the server is stopped", name)
+	}
 	lock = nil
 	return s, nil
+}
+
+// MissingRestoreRecord names the lost restore record that the server stands in
+// for by stopping every device that has synced before.
+func (s *Server) MissingRestoreRecord() string {
+	if s.guard == nil || !s.guard.Rebuilt {
+		return ""
+	}
+	return filepath.Base(s.guard.path)
 }
 
 // ListenAddr returns the actual bound TCP listen address (useful when started with :0).
@@ -738,6 +753,9 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 			return Batch{}, err
 		}
 		if head < b.After || !s.guard.allows(owner, hash, b.After) {
+			if s.faults.allow("cursor:"+hash, time.Now()) {
+				s.logf("WARN device stopped prefix=%s position=%d: it belongs to data dropped by a restore, or was handed out by a version without restore records; see the restore guide, section 3.3", hash[:min(12, len(hash))], b.After)
+			}
 			return Batch{}, ErrCursorRollback
 		}
 		for _, op := range b.Changes {

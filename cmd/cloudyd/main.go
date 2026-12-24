@@ -391,6 +391,9 @@ func run() error {
 			fmt.Printf("PREVIEW integrity=%s library=%s revision=%d devices=%d changes=%d (加 -confirm 执行恢复)\n",
 				info.Integrity, info.Library, info.Revision, info.Devices, info.Changes)
 			fmt.Printf("成员数：当前 %d，恢复后 %d\n", info.CurrentUsers, info.Users)
+			if info.MissingRecord != "" {
+				fmt.Printf("缺少恢复保护记录 %s：请先从原数据目录或备份归档中找回，放进数据目录后再恢复；否则已配对的设备可能都会停止同步\n", info.MissingRecord)
+			}
 			return nil
 		}
 		fmt.Printf("RESTORED library=%s revision=%d devices=%d changes=%d\n",
@@ -529,6 +532,9 @@ func run() error {
 		return err
 	}
 	defer srv.Close()
+	if name := srv.MissingRestoreRecord(); name != "" {
+		fmt.Fprintf(os.Stderr, "缺少恢复保护记录 %s，已配对的设备会停止同步。请停止服务，把原文件放回数据目录后再启动\n", name)
+	}
 	if !oneShot {
 		_ = os.Remove(filepath.Join(cfg.dir, "admin-secret.txt"))
 		_ = os.Remove(filepath.Join(cfg.dir, "invite.txt"))

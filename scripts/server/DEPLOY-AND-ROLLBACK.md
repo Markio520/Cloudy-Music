@@ -42,7 +42,7 @@ if ($LASTEXITCODE) { throw '状态检查失败' }
 
 网关模板见 [Nginx](reverse-proxy/nginx.conf.example) 和 [Caddy](reverse-proxy/Caddyfile.example)，仅作候选。先检查独立站点、路径白名单、认证头和超时，再按检查表验证。严禁直接放行回环端口。
 
-升级前冻结写入，停发邀请，等待未用邀请失效。在线快照后，另存 packages、bridge、当前程序和配置，保留上一版本的清单与摘要。快照含授权与私人数据，须加密异机保管。禁止归档 invite.txt、control.json、管理员口令、证书私钥及签名种子。
+升级前冻结写入，停发邀请，等待未用邀请失效。在线快照后，另存 packages、bridge、`restore-guard-*.json`（如有）、当前程序和配置，保留上一版本的清单与摘要。快照含授权与私人数据，须加密异机保管。禁止归档 invite.txt、control.json、管理员口令、证书私钥及签名种子。
 
 ```powershell
 $snapshot = .\cloudyd-ctl.exe -dir $dir -backup -backup-keep 7
@@ -56,7 +56,7 @@ if ($LASTEXITCODE) { throw '备份未通过完整性校验' }
 
 ## 3. 版本回退与数据恢复
 
-- 停机保全现场，包括数据库及同名 WAL、SHM（如有）。无数据损坏且兼容时，先仅切换到保留的旧版程序、控制工具和网关配置。恢复原地址与目录，不发新邀请。若回退到 B4，桥接与包元数据接口不可用。先验收后再恢复流量。
+- 停机保全现场，包括数据库及同名 WAL、SHM（如有）。无数据损坏且兼容时，先仅切换到保留的旧版程序、控制工具和网关配置。恢复原地址与目录，不发新邀请。若回退到 B4，桥接与包元数据接口不可用。先验收后再恢复流量。曾经恢复过备份（数据目录里有 `restore-guard-*.json`）时，先看[退回旧版的限制](../../docs/server/backup-and-restore.md#35-恢复过备份后不要随意退回旧版程序)。
 - 确需回退数据时，保持停机，在隔离副本先验证快照摘要、库标识、设备列表、修订号和变更数。恢复前须单独批准可丢失的变更窗口。使用副本作为恢复输入，保全归档原件。
 
 ```powershell

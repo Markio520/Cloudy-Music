@@ -396,11 +396,14 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 		v := *opts.AllowPassword
 		allowPwdCopy = &v
 	}
-	if withShortCode {
-		s.dbRW.RLock()
-		defer s.dbRW.RUnlock()
-	}
 	a := &s.accounts
+	var code, codeHash string
+	if withShortCode {
+		var err error
+		if code, codeHash, err = s.reserveMemberCode(); err != nil {
+			return Pairing{}, err
+		}
+	}
 	a.invitations.Lock()
 	defer a.invitations.Unlock()
 	now := time.Now()
@@ -423,6 +426,7 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 		}
 	}
 	if len(a.pending) >= 64 {
+		delete(a.pendingCode, codeHash)
 		return Pairing{}, ErrAccountBusy
 	}
 	token := ID()
@@ -436,40 +440,58 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 		AllowPassword: allowPwdCopy,
 		ApprovalMode:  opts.ApprovalMode,
 		AllowPairSkip: withShortCode,
+		CodeHash:      codeHash,
 	}
-	p := Pairing{Link: s.Base + "#register-" + token, Expires: expires}
-	if withShortCode {
-		for range 16 {
-			n, err := rand.Int(rand.Reader, big.NewInt(1000000))
-			if err != nil {
-				return Pairing{}, err
-			}
-			code := fmt.Sprintf("%06d", n.Int64())
-			codeHash := digest(code)
-			if _, dup := a.pendingCode[codeHash]; dup {
-				continue
-			}
-			if s.db != nil {
-				var dbDup int
-				if err := s.db.QueryRow(`SELECT COUNT(*) FROM invite WHERE code=? AND expires>?`, codeHash, now.Unix()).Scan(&dbDup); err != nil {
-					return Pairing{}, err
-				}
-				if dbDup > 0 {
-					continue
-				}
-			}
-			p.Code = code
-			meta.CodeHash = codeHash
-			a.pendingCode[codeHash] = tokenHash
-			break
-		}
-		if p.Code == "" {
-			return Pairing{}, ErrAccountBusy
-		}
+	p := Pairing{Link: s.Base + "#register-" + token, Code: code, Expires: expires}
+	if codeHash != "" {
+		a.pendingCode[codeHash] = tokenHash
 	}
 	a.pending[tokenHash] = expires
 	a.pendingMeta[tokenHash] = meta
 	return p, nil
+}
+
+// reserveMemberCode finds a short code that no other invitation uses. The code
+// is reserved in memory first and the database is read without the lock, see
+// accountState.invitations.
+func (s *Server) reserveMemberCode() (code, codeHash string, err error) {
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
+	a := &s.accounts
+	for range 16 {
+		n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+		if err != nil {
+			return "", "", err
+		}
+		code = fmt.Sprintf("%06d", n.Int64())
+		codeHash = digest(code)
+		a.invitations.Lock()
+		if a.pendingCode == nil {
+			a.pendingCode = make(map[string]string)
+		}
+		_, dup := a.pendingCode[codeHash]
+		if !dup {
+			a.pendingCode[codeHash] = ""
+		}
+		a.invitations.Unlock()
+		if dup {
+			continue
+		}
+		var used int
+		if s.db != nil {
+			err = s.db.QueryRow(`SELECT COUNT(*) FROM invite WHERE code=? AND expires>?`, codeHash, time.Now().Unix()).Scan(&used)
+		}
+		if err == nil && used == 0 {
+			return code, codeHash, nil
+		}
+		a.invitations.Lock()
+		delete(a.pendingCode, codeHash)
+		a.invitations.Unlock()
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return "", "", ErrAccountBusy
 }
 
 func (s *Server) lookupMemberInvite(token string) (tokenHash string, meta pendingMemberInvite, ok bool) {
@@ -1279,11 +1301,11 @@ FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.disa
 			w.WriteHeader(400)
 			return
 		}
-		if !s.accounts.loginSem.acquire(r) {
+		if !s.accounts.changeSem.acquire(r) {
 			writeAccountBusy(w)
 			return
 		}
-		defer s.accounts.loginSem.release()
+		defer s.accounts.changeSem.release()
 		s.dbRW.RLock()
 		var salt string
 		var verifier []byte
@@ -1306,8 +1328,8 @@ WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 			return
 		}
 		// Same budget as signing in, but its own bucket: a stolen device must not
-		// be able to lock the member out of password login. The login slot is
-		// held, so attempts cannot run in parallel.
+		// be able to lock the member out of password login. The slot is held,
+		// so attempts cannot run in parallel.
 		bucket := digest("change:" + owner)
 		now := time.Now().Unix()
 		var failures int
@@ -1648,11 +1670,11 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if !s.accounts.loginSem.acquire(r) {
+		if !s.accounts.resetSem.acquire(r) {
 			writeAccountBusy(w)
 			return
 		}
-		defer s.accounts.loginSem.release()
+		defer s.accounts.resetSem.release()
 
 		rawCode := strings.TrimSpace(req.ResetCode)
 		if _, frag, ok := strings.Cut(rawCode, "#reset-"); ok {
@@ -1807,14 +1829,11 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if !s.accounts.loginSem.acquire(r) {
-			writeAccountBusy(w)
-			return
-		}
-		defer s.accounts.loginSem.release()
-		owner, _, _, err := s.verifyAccountPassword(strings.TrimSpace(req.Username), req.Password)
+		owner, _, _, err := s.verifyAccountPassword(r, strings.TrimSpace(req.Username), req.Password)
 		if err != nil {
 			switch {
+			case errors.Is(err, ErrServerBusy):
+				writeAccountBusy(w)
 			case errors.Is(err, ErrAccountBusy):
 				w.WriteHeader(429)
 			case errors.Is(err, ErrAccountDenied):

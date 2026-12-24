@@ -293,7 +293,7 @@ Web 管理页**默认关闭**。**切勿**在默认 Bridge 网络下将 `CLOUDYD
    - 群晖 Container Manager / 威联通 Container Station：在项目/应用中点击重新构建或重新部署容器。
    - 只要 `/data` 映射路径不变，曲库、成员、设备授权与共享音源包均会完整保留。
 4. **重启后复核**：检查容器健康状态及 `docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -status`。
-5. **回退**：新版有问题时执行 `docker tag cloudy-server:rollback cloudy-server:local`，再按第 3 步重建容器（命令行用 `docker compose up -d --force-recreate`）。数据本身需要回退时按第 9.2 节恢复备份。
+5. **回退**：新版有问题时执行 `docker tag cloudy-server:rollback cloudy-server:local`，再按第 3 步重建容器（命令行用 `docker compose up -d --force-recreate`）。曾经恢复过备份（数据目录里有 `restore-guard-*.json`）时，先看[退回旧版的限制](../server/backup-and-restore.md#35-恢复过备份后不要随意退回旧版程序)。数据本身需要回退时按第 9.2 节恢复备份。
 
 ---
 

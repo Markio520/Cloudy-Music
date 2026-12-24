@@ -3,6 +3,8 @@ package privatecloud
 import (
 	"context"
 	"errors"
+	"net/http"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
@@ -31,6 +33,36 @@ type PackageInfo struct {
 	Sources     []PackageSourceInfo `json:"sources"`
 }
 
+// errBusy: every worker for downloads is taken, see Server.acquireFiles.
+var errBusy = errors.New("服务器正忙，请稍后重试")
+
+// workersBusy tells writeBusy from a gateway whose server is down.
+func workersBusy(res *http.Response) bool {
+	return res.StatusCode == http.StatusServiceUnavailable && res.Header.Get("Retry-After") != ""
+}
+
+var busyRetryWait, busyRetryFor = 3 * time.Second, 40 * time.Second
+
+// retryBusy repeats a download while the server serves others, as happens when
+// a family updates at the same time.
+func retryBusy(ctx context.Context, do func() error) error {
+	stop := time.Now().Add(busyRetryFor)
+	if until, ok := ctx.Deadline(); ok && until.Add(-2*busyRetryWait).Before(stop) {
+		stop = until.Add(-2 * busyRetryWait)
+	}
+	for {
+		err := do()
+		if !errors.Is(err, errBusy) || time.Now().After(stop) {
+			return err
+		}
+		select {
+		case <-time.After(busyRetryWait):
+		case <-ctx.Done():
+			return err
+		}
+	}
+}
+
 func (d Device) Packages(ctx context.Context) ([]string, error) {
 	var names []string
 	err := d.post(ctx, "packages", struct{}{}, &names)
@@ -41,7 +73,8 @@ func (d Device) Package(ctx context.Context, id string) (sourcepack.Preview, err
 	if id == "" {
 		return sourcepack.Preview{}, errors.New("缺少音源包标识")
 	}
-	if err := d.post(ctx, "packages", map[string]string{"ID": id}, &data); err != nil {
+	err := retryBusy(ctx, func() error { return d.post(ctx, "packages", map[string]string{"ID": id}, &data) })
+	if err != nil {
 		return sourcepack.Preview{}, err
 	}
 	p, err := sourcepack.Parse(data)

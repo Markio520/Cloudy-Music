@@ -29,6 +29,9 @@ CREATE TRIGGER IF NOT EXISTS revoke_self_invite AFTER DELETE ON devices BEGIN
 END;`
 
 type accountState struct {
+	// Lock order: dbRW, then the only database connection (a query or an open
+	// transaction), then invitations. Never use the database while holding it:
+	// a transaction may be waiting for it.
 	invitations    sync.Mutex
 	pending        map[string]int64
 	pendingMeta    map[string]pendingMemberInvite
@@ -37,14 +40,20 @@ type accountState struct {
 	approvedTokens map[string]approvedDeviceGrant
 	seenMu         sync.Mutex
 	lastSeen       map[string]int64
-	loginSem       *accountSlot
-	registerSem    *accountSlot
+	// Everybody can reach the first two; strangers trying passwords must not
+	// stand in the way of a reset or of a signed-in member.
+	loginSem    *accountSlot
+	registerSem *accountSlot
+	resetSem    *accountSlot
+	changeSem   *accountSlot
 }
 
 func newAccountState() accountState {
 	return accountState{
 		loginSem:    newAccountSlot(),
 		registerSem: newAccountSlot(),
+		resetSem:    newAccountSlot(),
+		changeSem:   newAccountSlot(),
 	}
 }
 
@@ -53,9 +62,11 @@ func newAccountState() accountState {
 const (
 	accountSlotWait  = 5 * time.Second
 	accountSlotQueue = 8
-	// Once strangers have failed too often, every attempt is delayed instead of
-	// refused. At one attempt at a time this still allows at most 30 a minute.
+	// Once strangers have failed too often, a wrong password is answered late
+	// and unknown names no longer reach the slot, see verifyAccountPassword.
 	accountFloodDelay = 2 * time.Second
+	// Unknown names remembered while that lasts.
+	accountFloodNames = 1000
 )
 
 // accountSlot admits one password derivation at a time.
@@ -135,21 +146,17 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 	// Bound password work independently of sync and release the DB connection
 	// before deriving a key. Separate login and register slots with a brief
 	// bounded wait prevent spurious 429s when two users arrive simultaneously.
-	sem := s.accounts.loginSem
-	if registration != "" {
-		sem = s.accounts.registerSem
-	}
-	if !sem.acquire(r) {
-		writeAccountBusy(w)
-		return
-	}
-	defer sem.release()
 	var reply accountReply
 	var err error
 	if registration != "" {
+		if !s.accounts.registerSem.acquire(r) {
+			writeAccountBusy(w)
+			return
+		}
+		defer s.accounts.registerSem.release()
 		reply, err = s.registerAccount(req, registration)
 	} else {
-		reply, err = s.loginAccount(req)
+		reply, err = s.loginAccount(r, req)
 	}
 	var limitErr *DeviceLimitError
 	var pendingErr *PendingApprovalError
@@ -162,6 +169,8 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 		writeAccountError(w, 403, err)
 	case errors.Is(err, ErrAccountDenied):
 		w.WriteHeader(403)
+	case errors.Is(err, ErrServerBusy):
+		writeAccountBusy(w)
 	case errors.Is(err, ErrAccountBusy):
 		w.WriteHeader(429)
 	case errors.Is(err, ErrNameTaken):
@@ -288,11 +297,99 @@ func grantLogin(tx *sql.Tx, owner, lib, deviceName, platform string) (accountRep
 }
 
 // verifyAccountPassword checks rate limits and PBKDF2 verifier for a username+password pair.
-func (s *Server) verifyAccountPassword(loginName, password string) (owner, lib, bucket string, err error) {
+//
+// While strangers are flooding the login, unknown names are turned away without
+// deriving a password: nothing can match them, and members keep the slot. That
+// leaves the limit per name to bound the guesses at real accounts. Every wrong
+// answer takes the same time, so it does not tell whether a name exists.
+func (s *Server) verifyAccountPassword(r *http.Request, loginName, password string) (owner, lib, bucket string, err error) {
+	reply := time.Now().Add(accountFloodDelay)
+	flooded, err := s.refuseUnknownName(loginName)
+	if err == nil {
+		owner, lib, bucket, err = s.checkAccountPassword(r, loginName, password)
+	}
+	if flooded && errors.Is(err, ErrAccountDenied) {
+		select {
+		case <-time.After(time.Until(reply)):
+		case <-r.Context().Done():
+		}
+	}
+	return owner, lib, bucket, err
+}
+
+const accountByNameSQL = ` FROM accounts a
+JOIN users u ON u.id=a.owner
+LEFT JOIN user_policies up ON up.owner=u.id
+WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`
+
+// refuseUnknownName reports whether the login is flooded and, only then, counts
+// and refuses an attempt at a name without a password.
+func (s *Server) refuseUnknownName(loginName string) (flooded bool, err error) {
+	now := time.Now().Unix()
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
+	// One transaction, so that parallel attempts cannot get past the count.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM login_limits WHERE bucket='all' AND failures>=30 AND expires>?)", now).Scan(&flooded); err != nil || !flooded {
+		return false, err
+	}
+	var known bool
+	var folded string
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1"+accountByNameSQL+"), lower(?1)", loginName).Scan(&known, &folded); err != nil || known {
+		return true, err
+	}
+	bucket := digest(folded)
+	var blocked bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM login_limits WHERE bucket=? AND failures>=5 AND expires>?)", bucket, now).Scan(&blocked); err != nil {
+		return true, err
+	}
+	if blocked {
+		return true, ErrAccountBusy
+	}
+	if _, err = tx.Exec("DELETE FROM login_limits WHERE expires<=?", now); err != nil {
+		return true, err
+	}
+	var names int
+	if err = tx.QueryRow("SELECT count(*) FROM login_limits").Scan(&names); err != nil {
+		return true, err
+	}
+	if names >= accountFloodNames {
+		bucket = "all"
+	}
+	if err = errors.Join(countLoginFailure(tx, bucket), tx.Commit()); err != nil {
+		return true, err
+	}
+	return true, ErrAccountDenied
+}
+
+// countLoginFailure also keeps a flood marked as such while it goes on.
+func countLoginFailure(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, bucket string) error {
+	now := time.Now().Unix()
+	if bucket != "all" {
+		if _, err := db.Exec("INSERT INTO login_limits VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1", bucket, now+300); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`INSERT INTO login_limits VALUES('all',?,1) ON CONFLICT(bucket) DO UPDATE SET
+ failures=failures+1, expires=CASE WHEN failures>=30 THEN max(expires,excluded.expires) ELSE expires END`, now+60)
+	return err
+}
+
+func (s *Server) checkAccountPassword(r *http.Request, loginName, password string) (owner, lib, bucket string, err error) {
+	if !s.accounts.loginSem.acquire(r) {
+		return "", "", "", ErrServerBusy
+	}
+	defer s.accounts.loginSem.release()
 	now := time.Now().Unix()
 	var salt string
 	var verifier []byte
-	var blocked, flooded int
+	var blocked int
 	err = func() error {
 		s.dbRW.RLock()
 		defer s.dbRW.RUnlock()
@@ -304,17 +401,13 @@ func (s *Server) verifyAccountPassword(loginName, password string) (owner, lib, 
 			return err
 		}
 		bucket = digest(folded)
-		if err := s.db.QueryRow("SELECT count(CASE WHEN bucket=? AND failures>=5 THEN 1 END), count(CASE WHEN bucket='all' AND failures>=30 THEN 1 END) FROM login_limits", bucket).Scan(&blocked, &flooded); err != nil {
+		if err := s.db.QueryRow("SELECT count(*) FROM login_limits WHERE bucket=? AND failures>=5", bucket).Scan(&blocked); err != nil {
 			return err
 		}
 		if blocked != 0 {
 			return ErrAccountBusy
 		}
-		err := s.db.QueryRow(`SELECT a.owner, u.library, a.salt, a.verifier
-FROM accounts a
-JOIN users u ON u.id=a.owner
-LEFT JOIN user_policies up ON up.owner=u.id
-WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`, loginName).Scan(&owner, &lib, &salt, &verifier)
+		err := s.db.QueryRow("SELECT a.owner, u.library, a.salt, a.verifier"+accountByNameSQL, loginName).Scan(&owner, &lib, &salt, &verifier)
 		if errors.Is(err, sql.ErrNoRows) {
 			salt = ID()
 			verifier = make([]byte, 32)
@@ -325,9 +418,6 @@ WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`,
 	if err != nil {
 		return "", "", "", err
 	}
-	if flooded != 0 {
-		time.Sleep(accountFloodDelay)
-	}
 	test, err := passwordVerifier(password, salt)
 	if err != nil {
 		return "", "", "", err
@@ -335,9 +425,7 @@ WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`,
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	if subtle.ConstantTimeCompare(test, verifier) != 1 || owner == "" {
-		failNow := time.Now().Unix()
-		_, err = s.db.Exec("INSERT INTO login_limits VALUES(?,?,1),('all',?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1", bucket, failNow+300, failNow+60)
-		if err != nil {
+		if err = countLoginFailure(s.db, bucket); err != nil {
 			return "", "", "", err
 		}
 		return "", "", "", ErrAccountDenied
@@ -355,8 +443,8 @@ WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`,
 
 // An outer limit covers username rotation and bounds the number of buckets.
 // Both the lookup and limiter use the same SQLite NOCASE name semantics.
-func (s *Server) loginAccount(req accountRequest) (accountReply, error) {
-	owner, lib, bucket, err := s.verifyAccountPassword(req.Name, req.Password)
+func (s *Server) loginAccount(r *http.Request, req accountRequest) (accountReply, error) {
+	owner, lib, bucket, err := s.verifyAccountPassword(r, req.Name, req.Password)
 	if err != nil {
 		return accountReply{}, err
 	}

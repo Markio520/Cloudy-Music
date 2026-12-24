@@ -232,7 +232,7 @@ docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup /data/backup-XXX
 
 ### 6.2 版本回退与数据恢复
 
-- **仅回退镜像版本**：用升级前留下的标签恢复旧镜像，再重建容器：
+- **仅回退镜像版本**：曾经恢复过备份（数据目录里有 `restore-guard-*.json`）时，先看[退回旧版的限制](../server/backup-and-restore.md#35-恢复过备份后不要随意退回旧版程序)。用升级前留下的标签恢复旧镜像，再重建容器：
   ```bash
   docker tag cloudy-server:rollback cloudy-server:local
   docker compose up -d --force-recreate

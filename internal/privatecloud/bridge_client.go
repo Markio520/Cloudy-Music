@@ -66,7 +66,16 @@ func (d Device) BridgeBinary(ctx context.Context, sha string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", d.Base+"/v1/bridge", bytes.NewReader(data))
+	var out []byte
+	err = retryBusy(ctx, func() (err error) {
+		out, err = d.bridgeBinary(ctx, data)
+		return err
+	})
+	return out, err
+}
+
+func (d Device) bridgeBinary(ctx context.Context, query []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", d.Base+"/v1/bridge", bytes.NewReader(query))
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +95,9 @@ func (d Device) BridgeBinary(ctx context.Context, sha string) ([]byte, error) {
 		case 404:
 			return nil, errors.New("服务器没有提供该组件版本")
 		default:
+			if workersBusy(res) {
+				return nil, errBusy
+			}
 			return nil, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}
 	}

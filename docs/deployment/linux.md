@@ -163,7 +163,7 @@ sudo -u cloudy /usr/local/bin/cloudy-server-manage upgrade-check
 
 ### 4.2 回退与数据恢复
 
-- **仅回退程序**：`sudo systemctl stop cloudy-server` → 恢复旧版二进制 → `sudo systemctl start cloudy-server`。
+- **仅回退程序**：`sudo systemctl stop cloudy-server` → 恢复旧版二进制 → `sudo systemctl start cloudy-server`。曾经恢复过备份（数据目录里有 `restore-guard-*.json`）时，先看[退回旧版的限制](../server/backup-and-restore.md#35-恢复过备份后不要随意退回旧版程序)。
 - **回退数据库快照**：保持服务已停止，先预览后确认：
   ```bash
   sudo -u cloudy /usr/local/bin/cloudyd -dir /var/lib/cloudy-server -restore "$SNAP"

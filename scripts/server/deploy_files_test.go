@@ -46,6 +46,13 @@ func TestWindowsManageScript(t *testing.T) {
 	if !strings.Contains(section(t, ps, "'stop' {", "'restart' {"), "Get-ControlledServerPid") {
 		t.Error("stop ignores servers it did not start")
 	}
+	// .NET resolves relative paths against the directory PowerShell started in.
+	if strings.Contains(ps, "GetFullPath($") || strings.Count(ps, "GetUnresolvedProviderPathFromPSPath($Path)") != 1 || strings.Contains(ps, "Join-Path $DataDir") {
+		t.Error("relative paths ignore Set-Location")
+	}
+	if !strings.HasPrefix(ps, "\ufeff") {
+		t.Error("Windows PowerShell needs the BOM")
+	}
 	if strings.Count(ps, "{") != strings.Count(ps, "}") || strings.Count(ps, "(") != strings.Count(ps, ")") {
 		t.Error("unbalanced brackets")
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ type state struct {
 	defaultsOK   bool
 	approvals    []cloud.ApprovalRequest
 	backups      []cloud.BackupInfo
+	undo         []cloud.BackupInfo // made by restores, see cloud.ListRestorePoints
 	files        []string
 	autorun      bool
 	usageBytes   diskUsage
@@ -321,6 +323,7 @@ func snapshot(dir, exe string) (s state, e error) {
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return s, e
 	}
+	s.undo, _ = cloud.ListRestorePoints(dir)
 	s.status, s.online, e = localStatus(dir)
 	if e != nil {
 		// A failed JSON decode may still have populated the management URL.
@@ -375,7 +378,7 @@ func (w *window) performSwitch(job func() (string, *state, func(), error)) {
 	if w.busy {
 		return
 	}
-	w.busy = true
+	w.busy, w.upgrading = true, false
 	if w.confirm != setupOptions && w.confirm != setupReview {
 		w.confirm = ""
 	}
@@ -516,7 +519,7 @@ func (w *window) updateState(next state) {
 	}
 	if w.preview.Path != "" {
 		valid := false
-		for _, b := range next.backups {
+		for _, b := range slices.Concat(next.backups, next.undo) {
 			if w.preview.Path == b.Path && b.SizeBytes == w.preview.SizeBytes && b.ModifiedAt.Equal(w.preview.ModifiedAt) {
 				valid = true
 				break
@@ -1330,6 +1333,13 @@ func (w *window) pair(id string) {
 	})
 }
 
+func restoredNotice(info cloud.BackupInfo) string {
+	if !info.StaleDevices {
+		return "已恢复，启动服务后生效"
+	}
+	return "已恢复，启动服务后生效。在该备份之后同步过的设备会停止同步，本机歌单不受影响；如需撤销，请恢复列表中的「恢复前副本」"
+}
+
 func (w *window) backup(k *kit) {
 	if w.settingsConflict() {
 		if w.online {
@@ -1343,16 +1353,24 @@ func (w *window) backup(k *kit) {
 	k.group("快照", func() {
 		if len(w.backups) == 0 {
 			k.detailRow("暂无备份记录", "服务运行时可点击下方「立即备份」生成完整快照。", nil)
-			return
 		}
-		for _, b := range w.backups {
+		for i, b := range slices.Concat(w.backups, w.undo) {
 			label := dayTime(b.ModifiedAt, "15:04:05", "2006-01-02 15:04:05")
 			size := formatBytes(b.SizeBytes)
+			if i >= len(w.backups) {
+				size = "恢复前副本 · " + size
+			}
 			k.plainRow(rowSpec{label: label, desc: size}, func() {
 				if k.action("verify"+b.Path, "验证", nil, w.busy, false).Clicked() {
 					w.preview = cloud.BackupInfo{}
+					dir, online := w.dir, w.online
 					w.performSelection(func() (func(), error) {
 						info, e := cloud.VerifyBackup(b.Path)
+						if e == nil && !online {
+							if p, err := cloud.RestoreServerBackup(dir, b.Path, false); err == nil {
+								info.MissingRecord = p.MissingRecord
+							}
+						}
 						return func() {
 							w.preview = info
 							w.setNotice(fmt.Sprintf("验证通过 · 修订 %d · %d 台设备 · %d 条变更", info.Revision, info.Devices, info.Changes))
@@ -1364,26 +1382,31 @@ func (w *window) backup(k *kit) {
 				} else {
 					k.confirm("restore"+b.Path, "恢复", w.busy, func() {
 						w.preview = cloud.BackupInfo{}
-						w.do("已恢复，启动服务后生效", func() error {
-							if _, ok, e := localStatus(w.dir); ok || e != nil {
-								return errors.New("请先停止服务")
+						dir := w.dir
+						w.perform(func() (func(), error) {
+							if _, ok, e := localStatus(dir); ok || e != nil {
+								return nil, errors.New("请先停止服务")
 							}
-							_, e := cloud.RestoreServerBackup(w.dir, b.Path, true)
-							if e == nil {
-								invalidateDiskUsageCache(w.dir)
+							info, e := cloud.RestoreServerBackup(dir, b.Path, true)
+							if e != nil {
+								return nil, e
 							}
-							return e
+							invalidateDiskUsageCache(dir)
+							return func() { w.setNotice(restoredNotice(info)) }, nil
 						})
 					})
 				}
 			})
 		}
 	})
-	if len(w.backups) > 0 && (w.online || w.preview.Path == "") {
+	if len(w.backups)+len(w.undo) > 0 && (w.online || w.preview.Path == "") {
 		k.foot("停止服务并验证备份后可恢复")
 	}
 	if !w.online && w.preview.Path != "" {
-		k.foot("恢复会替换所有成员的数据，系统将先保存当前副本。")
+		k.foot("恢复会替换所有成员的数据，系统将先保存当前副本。在该备份之后同步过的设备会停止同步。")
+		if w.preview.MissingRecord != "" {
+			k.footWarn("缺少恢复保护记录 " + w.preview.MissingRecord + "，请先从原数据目录找回并放进当前数据目录，否则已配对的设备可能都会停止同步。")
+		}
 	}
 	k.group("自动备份", func() {
 		daily, keep := w.Daily, w.BackupKeep
