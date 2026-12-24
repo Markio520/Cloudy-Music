@@ -1323,6 +1323,7 @@ class PlaybackController(
         val removedCurrent = index == st.currentIndex
         val ctrl = controller
         if (queue.isEmpty()) {
+            stopWaitingForNetwork()
             saveLongAudioProgressForCurrent()
             listenTracker.finalizeCurrent(completed = false, explicitSkip = false)
             streamJob?.cancel()
@@ -1339,6 +1340,8 @@ class PlaybackController(
                     positionMs = 0L,
                     durationMs = 0L,
                     lyrics = emptyList(),
+                    errorMessage = null,
+                    recoveryHint = null,
                     queueTotalDurationMs = 0L,
                 )
             }

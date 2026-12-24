@@ -9,6 +9,7 @@ import com.markio520.cloudymusic.data.download.DownloadStateCodec
 import com.markio520.cloudymusic.data.download.DownloadStatus
 import com.markio520.cloudymusic.data.download.DownloadTask
 import com.markio520.cloudymusic.data.download.EnqueueOutcome
+import com.markio520.cloudymusic.data.download.NetworkLosses
 import com.markio520.cloudymusic.data.download.evaluateBatchEnqueue
 import com.markio520.cloudymusic.data.download.evaluateEnqueueCandidate
 import com.markio520.cloudymusic.data.download.reserveDownloadJobs
@@ -500,5 +501,18 @@ class DownloadManagerTest {
         assertFalse(stalePart.exists())
         assertTrue(activePart.exists())
         assertTrue(userMusicFile.exists())
+    }
+
+    @Test
+    fun switchingNetworksWithoutAGapCountsAsALoss() {
+        val losses = NetworkLosses()
+        losses.onAvailable("wifi")
+        losses.onAvailable("wifi")
+        assertEquals(0L, losses.get())
+        losses.onAvailable("mobile")
+        assertEquals(1L, losses.get())
+        losses.onLost()
+        losses.onAvailable("wifi")
+        assertEquals(2L, losses.get())
     }
 }

@@ -16,6 +16,7 @@ import com.markio520.cloudymusic.core.OrderSong
 import com.markio520.cloudymusic.core.OrderUpdate
 import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
+import com.markio520.cloudymusic.data.sameRecording
 import com.markio520.cloudymusic.model.ImportPlan
 import com.markio520.cloudymusic.model.ImportTrackRecord
 import com.markio520.cloudymusic.model.ImportTrackStatus
@@ -456,5 +457,71 @@ class CloudyDatabaseTest {
         assertEquals(listOf("local:2"), CloudyAutoBrowseTree.selection(repo, CloudyAutoBrowseTree.PREFIX_TRACK + "local:2", "").tracks.map { it.identityKey })
         assertTrue(CloudyAutoBrowseTree.selection(repo, "", "没有这首歌").tracks.isEmpty())
         assertEquals(listOf("歌local:42"), CloudyAutoBrowseTree.selection(repo, "", "歌local:42").tracks.map { it.title })
+    }
+
+    @Test
+    fun anotherPhonesSongWithTheSameKeyIsNotMixedUpWithOurs() = runBlocking {
+        val repo = repository()
+        val ours = scanned(1).copy(title = "晴天", durationMs = 269_000)
+        repo.db.upsertTracks(listOf(ours))
+        val playlist = repo.createPlaylist("歌单")
+        val theirs = CloudSong("local", "ms:1", "海阔天空", "Beyond", "", 326_000)
+        val third = CloudSong("local", "ms:1", "稻香", "周杰伦", "", 223_000)
+        for (song in listOf(theirs, third)) {
+            repo.receive("add", "likes", song)
+            repo.receive("add", playlist.id, song)
+        }
+        assertEquals(setOf("海阔天空", "稻香"), repo.db.getFavoriteTracks().map { it.title }.toSet())
+        assertEquals(listOf("海阔天空", "稻香"), repo.getPlaylistTracks(playlist.id).map { it.title })
+
+        repo.toggleFavorite(ours)
+        repo.addTracksToPlaylist(playlist.id, listOf(ours))
+        for (list in listOf("likes", playlist.id)) repo.receive("remove", list, theirs)
+        assertEquals(setOf("晴天", "稻香"), repo.db.getFavoriteTracks().map { it.title }.toSet())
+        assertEquals(listOf("稻香", "晴天"), repo.getPlaylistTracks(playlist.id).map { it.title })
+
+        // Our own song still comes back as itself, also after its title was edited there.
+        for (list in listOf("likes", playlist.id)) {
+            repo.receive("remove", list, CloudSong("local", "ms:1", "晴天 (修正)", "周杰伦", "", 269_000))
+        }
+        assertEquals(listOf("稻香"), repo.db.getFavoriteTracks().map { it.title })
+        assertEquals(listOf("稻香"), repo.getPlaylistTracks(playlist.id).map { it.title })
+    }
+
+    @Test
+    fun aPendingEditDoesNotSwallowAnotherPhonesSongWithTheSameKey() {
+        val ours = CloudSong("local", "ms:1", "晴天", "周杰伦", "", 269_000)
+        assertFalse(sameRecording(ours, ours.copy(title = "海阔天空", duration = 326_000)))
+        assertTrue(sameRecording(ours, ours.copy(duration = 0)))
+        assertTrue(sameRecording(ours, ours.copy(title = "")))
+        // Online keys mean the same song everywhere, whatever it is called.
+        assertTrue(sameRecording(ours.copy(source = "netease"), ours.copy(source = "netease", title = "Sunny Day", duration = 1)))
+    }
+
+    @Test
+    fun reimportReplacesThePlaceholderOnceItsAudioIsThere() = runBlocking {
+        val repo = repository()
+        val placeholder = TrackItem(identityKey = "import:x", title = "稻香", artist = "周杰伦", sourceId = "import", sourceKey = "imp-x")
+        val playlist = repo.commitPlaylistImport("歌单", ImportPlan(listOf(placeholder), 0, 0)) {
+            record(it.id, 0).copy(items = listOf(ImportTrackRecord(id = "${it.id}:0:import:x", rawTitle = "稻香", rawArtist = "周杰伦",
+                status = ImportTrackStatus.PENDING, matchedIdentityKey = "")))
+        }
+        val manual = scanned(7)
+        repo.addTracksToPlaylist(playlist.id, listOf(manual))
+        val before = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
+        val found = scanned(9).copy(title = "稻香")
+        repo.reimportPlaylist(before, ImportPlan(listOf(found), 0, 0), before)
+        assertEquals(setOf("local:ms:9", "local:ms:7"), repo.getPlaylistTracks(playlist.id).map { it.identityKey }.toSet())
+    }
+
+    @Test
+    fun scanningTheDownloadFolderDoesNotListDownloadsTwice() {
+        val db = open()
+        val download = TrackItem(identityKey = "local:dl:a", title = "下载", artist = "歌手", uri = "content://docs/a", sourceKey = "dl:src:a")
+        val scannedAgain = TrackItem(identityKey = "local:saf:a", title = "下载", artist = "歌手", uri = "content://docs/a", sourceKey = "saf:a")
+        val other = scannedAgain.copy(identityKey = "local:saf:b", uri = "content://docs/b", sourceKey = "saf:b")
+        db.upsertTracks(listOf(download))
+        db.importSafTracks(listOf(scannedAgain, other), rescan = true)
+        assertEquals(setOf("local:dl:a", "local:saf:b"), db.getAllTracks().map { it.identityKey }.toSet())
     }
 }

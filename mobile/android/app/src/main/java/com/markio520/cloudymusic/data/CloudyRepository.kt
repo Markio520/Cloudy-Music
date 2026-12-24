@@ -4,6 +4,7 @@ import android.content.Context
 import com.markio520.cloudymusic.data.cloud.*
 import com.markio520.cloudymusic.data.local.asKeyValueStore
 import kotlinx.coroutines.CancellationException
+import com.markio520.cloudymusic.model.normalizeTrackKeyPart
 import com.markio520.cloudymusic.model.planImport
 import com.markio520.cloudymusic.model.ImportPlan
 import android.net.Uri
@@ -62,13 +63,20 @@ internal const val STORAGE_FULL_MESSAGE = "私人云空间已满，其他设备�
 internal fun pageStalled(cursor: Long, after: Long, records: Int): Boolean =
     after < cursor || (records > 0 && after == cursor)
 
+/** Every phone numbers its own files, so the same local key can be another song on another phone. */
+internal fun sameRecording(a: CloudSong, b: CloudSong): Boolean =
+    a.source != "local" || a.title.isBlank() || b.title.isBlank() ||
+        normalizeTrackKeyPart(a.title) == normalizeTrackKeyPart(b.title) ||
+        // The title may have been edited since the song was uploaded.
+        (a.duration > 0L && a.duration == b.duration)
+
 internal fun TrackItem.orderSong(): OrderSong =
     CloudSyncCoordinator.sanitizeSongForCloud(this).let { OrderSong(it.source, it.key) }
 
 internal fun mergePlaylistOrder(tracks: List<TrackItem>, remote: List<OrderSong>): List<String> {
-    val local = tracks.associateBy { it.orderSong() }
+    val local = tracks.groupBy { it.orderSong() }
     val ordered = linkedSetOf<String>()
-    for (song in remote) local[song]?.let { ordered.add(it.identityKey) }
+    for (song in remote) local[song]?.forEach { ordered.add(it.identityKey) }
     for (track in tracks) ordered.add(track.identityKey)
     return ordered.toList()
 }
@@ -891,9 +899,10 @@ class CloudyRepository(private val context: Context) {
                                 val song = ch.song
                                 if (song != null) {
                                     val hasLocalSongEdit = unsentForList.any { op ->
-                                        (op.kind == "add" || op.kind == "remove") &&
-                                            op.song?.source == song.source &&
-                                            op.song?.key == song.key
+                                        val edited = op.song
+                                        (op.kind == "add" || op.kind == "remove") && edited != null &&
+                                            edited.source == song.source && edited.key == song.key &&
+                                            sameRecording(edited, song)
                                     }
                                     if (hasLocalSongEdit) {
                                         conflicts++
@@ -983,6 +992,21 @@ class CloudyRepository(private val context: Context) {
 
     private fun CloudChange.fallbackKey(s: CloudSong) = "src:${s.source.toByteArray().size}:${s.source}:${s.key}"
 
+    /** Every identity [s] may have on this device, best first, without those that are a different recording here. */
+    private fun CloudChange.identitiesOf(s: CloudSong, alternateKey: (String, String) -> String?): List<String> = listOfNotNull(
+        alternateKey(s.source, s.key),
+        fallbackKey(s),
+        // Two other phones may both use this key.
+        if (s.source == "local") "${fallbackKey(s)}:${normalizeTrackKeyPart(s.title)}" else null,
+    ).filter { holds(it, s) }
+
+    /** False only when [identityKey] is known here as a different recording than [s]. */
+    private fun holds(identityKey: String, s: CloudSong): Boolean {
+        if (s.source != "local") return true
+        val track = db.getTrack(identityKey) ?: db.hiddenTrack(identityKey) ?: return true
+        return sameRecording(CloudSyncCoordinator.sanitizeSongForCloud(track), s)
+    }
+
     internal fun applyRemoteChange(ch: CloudChange, alternateKey: (String, String) -> String?) {
         when (ch.kind) {
             "create" -> if (!db.playlistExists(ch.list)) db.upsertPlaylist(ch.list, ch.name.ifBlank { "云端歌单" })
@@ -994,7 +1018,7 @@ class CloudyRepository(private val context: Context) {
                     // Safely skip remote add for a playlist that has already been deleted locally.
                     return
                 }
-                val idKey = alternateKey(s.source, s.key) ?: ch.fallbackKey(s)
+                val idKey = ch.identitiesOf(s, alternateKey).firstOrNull() ?: return
                 if (db.getTrack(idKey) == null) {
                     // Already in the list and only hidden from the library: leave it hidden.
                     if (idKey in (if (ch.list == "likes") db.getFavoriteLinks() else db.playlistKeys(ch.list))) return
@@ -1021,7 +1045,7 @@ class CloudyRepository(private val context: Context) {
             "remove" -> {
                 val s = ch.song ?: return
                 // Earlier versions may have added the same song a second time under the fallback key.
-                for (idKey in setOfNotNull(alternateKey(s.source, s.key), ch.fallbackKey(s))) {
+                for (idKey in ch.identitiesOf(s, alternateKey)) {
                     if (ch.list == "likes") db.setFavorite(idKey, false) else db.removeTrackFromPlaylist(ch.list, idKey)
                 }
             }

@@ -284,7 +284,17 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 val queue = getState("last_queue")
                 if (queue.isNotEmpty()) putState("last_queue", queue.lines().joinToString("\n") { migrated[it] ?: it })
             }
-            mergeTracks(tracks)
+            // A scan of the download folder finds files that are already in the library as downloads.
+            val downloaded = if (rescan) downloadedUris() else emptySet()
+            mergeTracks(tracks.filterNot { it.uri in downloaded })
+        }
+    }
+
+    private fun SQLiteDatabase.downloadedUris(): Set<String> = buildSet {
+        rawQuery("SELECT uri FROM tracks WHERE identity_key GLOB 'local:dl:*' AND uri != ''", null).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
         }
     }
 
@@ -297,12 +307,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             restoreHiddenDownloads(tracks.mapTo(hashSetOf()) { it.uri }, rescan = true)
             // Coordinate deduplication with DownloadManager: skip MediaStore rows whose URI
             // is already managed by a `local:dl:*` downloaded track.
-            val downloadedUris = hashSetOf<String>()
-            rawQuery("SELECT uri FROM tracks WHERE identity_key GLOB 'local:dl:*' AND uri != ''", null).use { c ->
-                while (c.moveToNext()) {
-                    c.getString(0)?.takeIf { it.isNotBlank() }?.let { downloadedUris.add(it) }
-                }
-            }
+            val downloadedUris = downloadedUris()
             val dedupedTracks = if (downloadedUris.isEmpty()) {
                 tracks
             } else {

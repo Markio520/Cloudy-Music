@@ -20,6 +20,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaButtonReceiver
@@ -42,9 +43,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val RESTORE_WAIT_MS = 2_000L
+private const val RESTORE_POLL_MS = 20L
 
 /**
  * Foreground Media3 MediaLibraryService powering background playback,
@@ -315,6 +321,10 @@ class CloudyPlaybackService : MediaLibraryService() {
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = serviceScope.future(Dispatchers.Main.immediate) {
                 // Connecting restores the saved queue, position, play mode and speed into this player.
                 playback.awaitRestored()
+                // The restored queue is sent to the player in a later message of this thread.
+                withTimeoutOrNull(RESTORE_WAIT_MS) {
+                    while (player.mediaItemCount == 0 && playback.state.value.queue.isNotEmpty()) delay(RESTORE_POLL_MS)
+                }
                 if (player.mediaItemCount == 0) throw UnsupportedOperationException("没有可继续播放的歌曲")
                 playback.keepShuffleOrder(player.currentTimeline)
                 MediaSession.MediaItemsWithStartPosition(
@@ -342,6 +352,7 @@ class CloudyPlaybackService : MediaLibraryService() {
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
             .setSessionActivity(sessionActivity)
+            .setBitmapLoader(CacheBitmapLoader(ArtworkBitmapLoader(this, serviceScope)))
             .build()
 
         player.addListener(object : Player.Listener {

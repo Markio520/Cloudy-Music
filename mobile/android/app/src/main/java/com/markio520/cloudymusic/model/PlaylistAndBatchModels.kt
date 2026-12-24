@@ -399,6 +399,10 @@ data class PlaylistImportRecord(
     }
 }
 
+/** Pending rows have no match yet. Their placeholder song is named in the row id: `playlist:row:song`. */
+internal fun ImportTrackRecord.placeholderKey(playlistId: String): String? =
+    if (id.startsWith("$playlistId:")) id.removePrefix("$playlistId:").substringAfter(':', "").ifBlank { null } else null
+
 private fun importSlotSignature(title: String, artist: String): String =
     "${normalizeTrackKeyPart(title)}\u001f${normalizeTrackKeyPart(artist)}"
 
@@ -429,8 +433,8 @@ fun mergeReimportKeepingManual(
     }
 
     val autoImportedKeys = importRecord.items
-        .filter { !it.manuallyAdded && !it.locked && !it.matchedIdentityKey.isNullOrBlank() }
-        .mapNotNullTo(hashSetOf()) { it.matchedIdentityKey }
+        .filter { !it.manuallyAdded && !it.locked }
+        .mapNotNullTo(hashSetOf()) { it.matchedIdentityKey?.ifBlank { null } ?: it.placeholderKey(importRecord.playlistId) }
 
     // 现有歌单中所有非“未锁定自动导入”的曲目（含用户手动加入与已锁定项）均须保留
     val protectedManualKeys = existingTrackKeys.filter { key ->

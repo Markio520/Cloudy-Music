@@ -44,7 +44,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicLong
 import java.net.URL
 import java.util.Locale
 import java.util.UUID
@@ -318,7 +317,7 @@ class DownloadManager(
     private val stateMutex = Mutex()
     private val controlMutex = Mutex()
     private val restoredState = CompletableDeferred<Unit>()
-    private val networkLosses = AtomicLong()
+    private val networkLosses = NetworkLosses()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
     private val pausedByUserIds = ConcurrentHashMap.newKeySet<String>()
@@ -335,12 +334,13 @@ class DownloadManager(
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
-            networkLosses.incrementAndGet()
+            networkLosses.onLost()
             val interrupted = activeConnections.values.toList()
             scope.launch { interrupted.forEach { runCatching { it.disconnect() } } }
         }
 
         override fun onAvailable(network: Network) {
+            networkLosses.onAvailable(network)
             scheduleDownloads()
         }
 

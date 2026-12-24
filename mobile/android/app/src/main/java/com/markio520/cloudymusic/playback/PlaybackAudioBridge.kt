@@ -19,6 +19,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
 
+/** The headphones or Bluetooth output among [types], or the speaker when there is none. */
+internal fun audioOutputOf(types: List<Int>): AudioOutputDeviceType = when {
+    types.any { it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+        it == AudioDeviceInfo.TYPE_BLE_SPEAKER || it == AudioDeviceInfo.TYPE_HEARING_AID } -> AudioOutputDeviceType.BLUETOOTH
+    types.any { it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        it == AudioDeviceInfo.TYPE_USB_HEADSET || it == AudioDeviceInfo.TYPE_USB_DEVICE } -> AudioOutputDeviceType.WIRED_HEADSET
+    else -> AudioOutputDeviceType.SPEAKER
+}
+
 /** Binds the live decoder, audio route and local overlap player to the service lifecycle. */
 @UnstableApi
 internal class PlaybackAudioBridge(
@@ -34,7 +43,12 @@ internal class PlaybackAudioBridge(
     private var originalVolume: Float? = null
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = refreshRoute()
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = refreshRoute()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            // Nothing plays while waiting for the network, so the system does not announce the unplugging itself.
+            // The song must not come back through the speaker.
+            if (audioOutputOf(removed.map { it.type }) != AudioOutputDeviceType.SPEAKER) app.playback.cancelNetworkWait()
+            refreshRoute()
+        }
     }
 
     fun start() {
@@ -74,13 +88,7 @@ internal class PlaybackAudioBridge(
                 manager.getAudioDevicesForAttributes(media).map { it.type }
             } else emptyList()
         }.getOrDefault(emptyList()).ifEmpty { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type } }
-        val device = when {
-            types.any { it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                it == AudioDeviceInfo.TYPE_BLE_SPEAKER || it == AudioDeviceInfo.TYPE_HEARING_AID } -> AudioOutputDeviceType.BLUETOOTH
-            types.any { it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                it == AudioDeviceInfo.TYPE_USB_HEADSET || it == AudioDeviceInfo.TYPE_USB_DEVICE } -> AudioOutputDeviceType.WIRED_HEADSET
-            else -> AudioOutputDeviceType.SPEAKER
-        }
+        val device = audioOutputOf(types)
         scope.launch(Dispatchers.IO) { app.proAudio.setActiveDevice(device) }
     }
 

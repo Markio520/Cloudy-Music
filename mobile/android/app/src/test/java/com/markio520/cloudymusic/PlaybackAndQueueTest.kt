@@ -2,6 +2,8 @@ package com.markio520.cloudymusic.playback
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import android.media.AudioDeviceInfo
+import com.markio520.cloudymusic.data.audio.AudioOutputDeviceType
 import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.TrackItem
 import kotlinx.coroutines.CoroutineScope
@@ -379,5 +381,25 @@ class PlaybackAndQueueTest {
         monitor.handleAudioRouteEvent(AudioRouteEvent.WIRED_HEADSET_UNPLUGGED)
         assertEquals(3, pauseCalls)
         assertFalse(playing)
+    }
+
+    @Test
+    fun savedCurveKeepsEveryHardwareBandAfterRestart() {
+        val saved = listOf(0, 0, 0, 900, 0, 0, -300, 0, 0, 0)
+        val store = mutableMapOf(AudioEffectManager.KEY_FX_PRESET to "CUSTOM", AudioEffectManager.KEY_FX_BAND_LEVELS to saved.joinToString(","))
+        val manager = AudioEffectManager(getState = { k, d -> store[k] ?: d }, putState = { k, v -> store[k] = v })
+        fun hardware() = manager.resolveBandLevelsForHardware(manager.state.value, 10, -1500, 1500)
+        assertEquals(saved, hardware())
+        manager.setEnabled(true)
+        assertEquals(saved, hardware())
+        manager.selectPreset(AudioEffectPreset.FLAT)
+        assertEquals(List(10) { 0 }, hardware())
+    }
+
+    @Test
+    fun removedHeadphonesAreToldFromTheSpeaker() {
+        assertEquals(AudioOutputDeviceType.BLUETOOTH, audioOutputOf(listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)))
+        assertEquals(AudioOutputDeviceType.WIRED_HEADSET, audioOutputOf(listOf(AudioDeviceInfo.TYPE_USB_HEADSET)))
+        assertEquals(AudioOutputDeviceType.SPEAKER, audioOutputOf(listOf(AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_REMOTE_SUBMIX)))
     }
 }

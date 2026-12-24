@@ -58,4 +58,21 @@ class ExperienceRegressionTest {
         val unknown=queue.map { it.copy(album="") }
         assertTrue(unknown.albumsMatching(unknown).isEmpty())
     }
+
+    @Test fun importMatchingIgnoresWidthAndSpaces() {
+        val live = blue.copy(identityKey = "live", title = "晴天(Live)", artist = "周杰伦")
+        val row = PlaylistImportEntry(0, "晴天 （ＬＩＶＥ）", listOf("周杰伦"), "", 0, "", "")
+        assertEquals(listOf(live), PlaylistImportPreview("Mix", "csv", listOf(row), 1, 1, emptyList()).planImport(listOf(live)).tracks)
+    }
+
+    @Test fun pendingRowsMatchLikeANewImport() {
+        val song = blue.copy(identityKey = "s", title = "稻香", artist = "周杰伦、方文山", album = "魔杰座")
+        fun row(artist: String, album: String = "") = ImportTrackRecord("p:0:import:x", "稻香", artist, album, status = ImportTrackStatus.PENDING)
+        val library = listOf(song.copy(identityKey = "other", album = "精选"), song, song.copy(identityKey = "gone", uri = "")).playableByTitle()
+        assertEquals("other", row("未知艺术家").findMatch(library)?.identityKey)
+        assertEquals("s", row("周杰伦 / 方文山", "魔杰座").findMatch(library)?.identityKey)
+        assertNull(row("林俊杰").findMatch(library))
+        assertEquals("import:x", row("").placeholderKey("p"))
+        assertNull(row("").placeholderKey("q"))
+    }
 }

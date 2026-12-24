@@ -1,6 +1,9 @@
 package com.markio520.cloudymusic.ui
 
 import com.markio520.cloudymusic.model.PlayMode
+import com.markio520.cloudymusic.model.findMatch
+import com.markio520.cloudymusic.model.placeholderKey
+import com.markio520.cloudymusic.model.playableByTitle
 import com.markio520.cloudymusic.data.acceptExternalUri
 import com.markio520.cloudymusic.data.LYRICS_LIMIT
 import com.markio520.cloudymusic.data.readDocumentText
@@ -1901,13 +1904,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         item: com.markio520.cloudymusic.model.ImportTrackRecord,
         playlistTracks: List<TrackItem>,
     ) {
-        val prefix = "$playlistId:"
-        val keyFromId = if (item.id.startsWith(prefix)) {
-            item.id.removePrefix(prefix).substringAfter(':', "")
-        } else ""
+        val keyFromId = item.placeholderKey(playlistId)
         val placeholder = playlistTracks.firstOrNull { tr ->
             !tr.playable && (
-                (keyFromId.isNotBlank() && tr.identityKey == keyFromId) ||
+                tr.identityKey == keyFromId ||
                     (tr.identityKey.startsWith("import:") &&
                         tr.title.equals(item.rawTitle, ignoreCase = true) &&
                         (item.rawArtist.isBlank() || tr.artist.equals(item.rawArtist, ignoreCase = true)))
@@ -1925,7 +1925,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val playlistTracks = repo.getPlaylistTracks(playlistId)
             val oldKey = oldItem.matchedIdentityKey
             if (!oldKey.isNullOrBlank()) {
-                repo.db.getTrack(oldKey)?.let { repo.removeTrackFromPlaylist(playlistId, it) }
+                // Read from the playlist: the song may be hidden from the library.
+                withContext(Dispatchers.IO) { repo.db.getPlaylistLinks(playlistId) }.firstOrNull { it.identityKey == oldKey }
+                    ?.let { repo.removeTrackFromPlaylist(playlistId, it) }
             }
             removeImportPlaceholderIfPresent(playlistId, oldItem, playlistTracks)
             repo.addTrackToPlaylist(playlistId, replacement)
@@ -1958,14 +1960,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val rec = _ui.value.playlistImportRecords[playlistId] ?: return@launch
             val local = repo.getLocalTracks()
+            val byTitle = withContext(Dispatchers.Default) { local.playableByTitle() }
             val playlistTracks = repo.getPlaylistTracks(playlistId)
             var matchedNow = 0
             val nextItems = rec.items.map { item ->
                 if (item.status == com.markio520.cloudymusic.model.ImportTrackStatus.PENDING && !item.locked) {
-                    val found = local.firstOrNull {
-                        it.title.equals(item.rawTitle, ignoreCase = true) &&
-                            (item.rawArtist.isBlank() || it.artist.contains(item.rawArtist, ignoreCase = true))
-                    }
+                    val found = item.findMatch(byTitle)
                     if (found != null) {
                         removeImportPlaceholderIfPresent(playlistId, item, playlistTracks)
                         repo.addTrackToPlaylist(playlistId, found)

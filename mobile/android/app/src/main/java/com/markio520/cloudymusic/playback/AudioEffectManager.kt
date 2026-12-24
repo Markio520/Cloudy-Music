@@ -77,6 +77,8 @@ class AudioEffectManager(
     scope: CoroutineScope? = null,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    // As saved, with the band count of this device's equalizer. The state shows five bands until one is attached.
+    private var savedLevels: List<Int> = if (scope == null) readSavedLevels() else emptyList()
     private val _state = MutableStateFlow(if (scope == null) loadInitialState() else AudioEffectState())
     val state: StateFlow<AudioEffectState> = _state.asStateFlow()
 
@@ -89,8 +91,9 @@ class AudioEffectManager(
     init {
         if (scope != null) {
             scope.launch {
-                val loaded = withContext(ioDispatcher) { loadInitialState() }
+                val (loaded, levels) = withContext(ioDispatcher) { loadInitialState() to readSavedLevels() }
                 if (!userModified) {
+                    savedLevels = levels
                     _state.update { current ->
                         val bands = if (current.audioSessionId > 0 && current.supported) {
                             val mapped = resolveBandLevelsForHardware(
@@ -331,7 +334,7 @@ class AudioEffectManager(
         val preset = AudioEffectPreset.fromStorage(getState(KEY_FX_PRESET, AudioEffectPreset.FLAT.name))
         val bass = clampBassBoost(getState(KEY_FX_BASS_STRENGTH, "0").toIntOrNull() ?: 0)
         val balance = clampChannelBalance(getState(KEY_FX_BALANCE, "0.0").toFloatOrNull() ?: 0f)
-        val savedLevels = parseBandLevels(getState(KEY_FX_BAND_LEVELS, ""))
+        val savedLevels = readSavedLevels()
         val baseBands = defaultEqualizerBands()
         val bands = when {
             preset != AudioEffectPreset.CUSTOM && savedLevels.isEmpty() -> {
@@ -353,13 +356,17 @@ class AudioEffectManager(
         )
     }
 
-    private fun resolveBandLevelsForHardware(
+    private fun readSavedLevels() = parseBandLevels(getState(KEY_FX_BAND_LEVELS, ""))
+
+    internal fun resolveBandLevelsForHardware(
         state: AudioEffectState,
         bandCount: Int,
         minMb: Int,
         maxMb: Int,
     ): List<Int> {
-        val source = if (state.preset == AudioEffectPreset.CUSTOM || state.bands.isNotEmpty()) {
+        val source = if (savedLevels.isNotEmpty()) {
+            savedLevels
+        } else if (state.preset == AudioEffectPreset.CUSTOM || state.bands.isNotEmpty()) {
             state.bands.map { it.levelMb }
         } else {
             state.preset.gainsMb
@@ -368,6 +375,7 @@ class AudioEffectManager(
     }
 
     private fun persistBandLevels(bands: List<EqualizerBand>) {
+        savedLevels = bands.map { it.levelMb }
         putState(KEY_FX_BAND_LEVELS, bands.joinToString(",") { it.levelMb.toString() })
     }
 
