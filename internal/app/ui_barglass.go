@@ -83,13 +83,19 @@ func (a *app) barMaterial(dark bool) ui.Material {
 // over the window's material, so the glass has to take what it shows through
 // as translucent too: read as opaque, the clear parts of the page are black,
 // and in light mode the middle of the bar went dark.
+//
+// The rows of a page scroll under them: the bars blur enough that a song's
+// name does not read through their own words, and take half of the
+// listener's clearness, which still moves them.
 func (a *app) floatGlass(dark bool) barGlass {
-	return barGlass{dark: dark, clear: a.settings.glassClear(a.pal.dark), bend: float32(a.settings.GlassBend),
-		translucent: a.settings.GlobalGlass || a.settings.mainGlass()}
+	return barGlass{dark: dark, clear: a.settings.glassClear(a.pal.dark) * floatGlassClear, bend: float32(a.settings.GlassBend),
+		translucent: a.settings.GlobalGlass || a.settings.mainGlass(), frost: floatGlassFrost}
 }
 
 // How the glass of the bar looks, whatever the listener chose.
 const (
+	floatGlassClear = 0.5  // how much of the chosen clearness the floating bars take
+	floatGlassFrost = 16   // the least they blur, in DIPs
 	barGlassSpread  = 0.05 // how far apart red and blue bend, of the bend
 	barGlassRimWide = 1.1  // how wide the lit rim is, in DIPs
 	// barGlassSheen is how bright the sheen from the top left corner is, on
