@@ -143,7 +143,7 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 	a.lib.loaded = true
 	a.lib.tracks = tracks
 	a.settings.LocalFolders = []string{"C:\\Music"}
-	a.plView = plView{route: a.route, query: "周杰伦", sort: 1} // sort by name: 晴天(1), 稻香(3)
+	a.plView = plView{route: a.route, query: "周杰伦", sort: 1} // sort by name, by pinyin: 稻香(3), 晴天(1)
 	ttLocal := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		a.motion = motionOff
@@ -154,7 +154,7 @@ func TestPlayAllAndShuffleRespectActiveFilterAndSort(t *testing.T) {
 		t.Fatalf("listHeader did not show filtered play label: %v (%v)", err, ttLocal.Texts())
 	}
 	ttLocal.Frame()
-	if q := a.pl.Queue(); len(q) != 2 || q[0].ID != 1 || q[1].ID != 3 {
+	if q := a.pl.Queue(); len(q) != 2 || q[0].ID != 3 || q[1].ID != 1 {
 		t.Fatalf("local listHeader Play ignored filter/sort: %+v", q)
 	}
 	a.plView.query = "没有匹配"

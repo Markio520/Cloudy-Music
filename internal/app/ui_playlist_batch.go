@@ -138,6 +138,43 @@ type batchSelection struct {
 	anchor        trackKey
 	confirmRemove bool
 	removing      []model.Track
+	rev           int // counts the changes to selected
+	sum           batchSum
+}
+
+// batchSum is what the bar says of the songs chosen, worked out as they or
+// the list change rather than by copying them each frame.
+type batchSum struct {
+	of                       trackSpan
+	rev, selected            int
+	downloads, offline, jobs int  // what canDownload was worked out against
+	n                        int  // of the list's songs, those chosen
+	canDownload              bool // whether one of them can be
+}
+
+// batchSumOf is the batchSum of the songs chosen of tracks.
+func (a *app) batchSumOf(tracks []model.Track) batchSum {
+	b := &a.batch
+	want := batchSum{of: spanOf(tracks), rev: b.rev, selected: len(b.selected),
+		downloads: a.dl.rev, offline: len(a.offline), jobs: a.dl.queue.count()}
+	have := b.sum
+	have.n, have.canDownload = 0, false
+	if want.of.n > 0 && have == want {
+		return b.sum
+	}
+	if len(b.selected) > 0 {
+		for i := range tracks {
+			tr := &tracks[i]
+			if !b.selected[keyOfTrack(tr)] {
+				continue
+			}
+			want.n++
+			want.canDownload = want.canDownload || tr.LocalPath == "" && tr.ProgramID == 0 && tr.Playable() && canDownloadTrack(*tr) &&
+				a.offline[offlineKey(*tr)] == nil && !a.downloadPending(*tr) && !a.hasDownload(*tr, false)
+		}
+	}
+	b.sum = want
+	return want
 }
 
 // startBatch enters selection in the playlist itself: no dialog, just the
@@ -234,6 +271,7 @@ func (a *app) toggleBatch(id trackKey) {
 	} else {
 		a.batch.selected[id] = true
 	}
+	a.batch.rev++
 	a.batch.anchor = id
 	a.redraw()
 }
@@ -267,6 +305,7 @@ func (a *app) clickBatch(tracks []model.Track, at int, mods ui.Modifiers) {
 			delete(a.batch.selected, keyOfTrack(&tracks[i]))
 		}
 	}
+	a.batch.rev++
 	a.redraw()
 }
 
@@ -284,19 +323,58 @@ func (a *app) batchAll(pl *model.Playlist) bool {
 	return len(pl.Tracks) > 0 && a.batchCount(pl) == len(pl.Tracks)
 }
 
-func (a *app) downloadBatchCount() int { return len(a.chosenOf(a.shownTracks)) }
+func (a *app) downloadBatchCount() int { return a.batchSumOf(a.shownTracks).n }
 func (a *app) downloadBatchAll() bool {
 	return len(a.shownTracks) > 0 && a.downloadBatchCount() == len(a.shownTracks)
 }
 func (a *app) downloadBatchSelectAll() {
-	all := a.downloadBatchAll()
-	clear(a.batch.selected)
-	if !all {
-		for i := range a.shownTracks {
-			a.batch.selected[keyOfTrack(&a.shownTracks[i])] = true
+	a.chooseAll(a.shownTracks, !a.downloadBatchAll())
+	a.redraw()
+}
+
+// chooseAll chooses every song of tracks, or none.
+func (a *app) chooseAll(tracks []model.Track, all bool) {
+	a.batch.selected = map[trackKey]bool{}
+	a.batch.rev++
+	if all {
+		for i := range tracks {
+			a.batch.selected[keyOfTrack(&tracks[i])] = true
 		}
 	}
-	a.redraw()
+}
+
+// batchKeys are the keys of a page whose songs are being chosen: Ctrl+A
+// chooses them all, and Delete asks to take out those chosen, where the
+// bar has a button for it.
+func (a *app) batchKeys(c *ui.Context) {
+	if a.batch.order || !a.rowsBatchActive() {
+		return
+	}
+	c.OnShortcut(ui.Cmd, ui.KeyA, func() {
+		a.chooseAll(a.shownTracks, true)
+		a.redraw()
+	})
+	c.OnShortcut(0, ui.KeyDelete, func() {
+		switch {
+		case a.batch.downloads:
+			a.confirmDeleteSelectedDownloads()
+		case a.batchCanRemove() && a.batchSumOf(a.shownTracks).n > 0:
+			a.askRemoveChosen(a.shownTracks)
+		}
+	})
+}
+
+// batchCanRemove reports whether the songs chosen can leave the list: it is
+// a playlist of the listener's.
+func (a *app) batchCanRemove() bool {
+	pid := a.route.id
+	return a.batchActive(pid) && pid > 0 && a.localPlaylist(pid) != nil
+}
+
+// askRemoveChosen asks before those chosen of tracks leave the playlist.
+func (a *app) askRemoveChosen(tracks []model.Track) {
+	a.batch.removing = a.chosenOf(tracks)
+	a.batch.confirmRemove = true
 }
 func (a *app) downloadBatchItems() []download.Item {
 	var out []download.Item
@@ -338,6 +416,7 @@ func (a *app) batchBar(c *ui.Context, foreground float32) {
 		}
 		if len(visible) != len(a.batch.selected) {
 			a.batch.selected = visible
+			a.batch.rev++
 			a.batch.anchor = trackKey{}
 			a.say("selection", "已排除不在当前列表中的选择")
 		}
@@ -371,11 +450,10 @@ func (a *app) batchBar(c *ui.Context, foreground float32) {
 // Cancel. Those of the liked songs are unliked, the others liked.
 func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foreground float32) {
 	pal := a.pal
-	chosen := a.chosenOf(tracks)
-	chosenN := len(chosen)
+	sum := a.batchSumOf(tracks)
+	chosenN := sum.n
 	all := len(tracks) > 0 && chosenN == len(tracks)
-	pid := a.route.id
-	canRemove := a.batchActive(pid) && pid > 0 && a.localPlaylist(pid) != nil
+	canRemove := a.batchCanRemove()
 	w, _ := c.Size()
 	page := w - a.sideWidth(w)
 	compact, narrow := page < 960, page < 740
@@ -397,24 +475,11 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 			label = "取消全选"
 		}
 		if len(a.shownTracks) > 0 && pillButton(c.Key("batch-all"), nil, label, pal.hover.Over(pal.bg), pal.text).Clicked() {
-			if all {
-				a.batch.selected = map[trackKey]bool{}
-			} else {
-				a.batch.selected = make(map[trackKey]bool, len(tracks))
-				for _, tr := range tracks {
-					a.batch.selected[keyOfTrack(&tr)] = true
-				}
-			}
+			a.chooseAll(tracks, !all)
 		}
 		ui.Spacer(c)
 		var download ui.Element
-		canDownload := chosenN == 0 && a.route.page != pageLocal
-		for _, tr := range chosen {
-			if tr.LocalPath == "" && tr.ProgramID == 0 && tr.Playable() && canDownloadTrack(tr) && a.offline[offlineKey(tr)] == nil && !a.downloadPending(tr) && !a.hasDownload(tr, false) {
-				canDownload = true
-				break
-			}
-		}
+		canDownload := chosenN == 0 && a.route.page != pageLocal || sum.canDownload
 		if canDownload {
 			download = pill("batch-download", iconDownload, "下载", pal.hover.Over(pal.bg), pal.text, narrow)
 		}
@@ -468,8 +533,7 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 			a.addAllMenu(toList, false, a.chosenOf(tracks))
 		case canRemove && remove.Clicked():
 			a.growFrom("playlist-delete", remove, 999)
-			a.batch.removing = a.chosenOf(tracks)
-			a.batch.confirmRemove = true
+			a.askRemoveChosen(tracks)
 		}
 		if pillButton(c.Key("batch-cancel"), nil, "取消", pal.hover.Over(pal.bg), pal.text).Clicked() {
 			a.cancelBatch()

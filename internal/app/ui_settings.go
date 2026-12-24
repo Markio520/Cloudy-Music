@@ -78,7 +78,7 @@ func (a *app) openSettings() {
 	a.settingsView.query = ""
 	a.settingsView.open = true
 	a.settingsView.fromNp = false
-	a.showMain()
+	a.openMain()
 	a.redraw()
 }
 
@@ -103,6 +103,7 @@ func (a *app) changed() {
 			a.windowMaterial = material
 			a.win.SetVibrancy(material)
 		}
+		a.fitZoom()
 	}
 	if a.notch != nil {
 		a.notch.setEnabled(a.settings.Notch)
@@ -198,7 +199,7 @@ func (a *app) settingsSidebar(c *ui.Context) {
 	ink := a.inkOn(false)
 	searching := strings.TrimSpace(a.settingsView.query) != ""
 	line := ink.line
-	ui.Column(c.Key("settings-nav")).Width(224).Shrink(0).Padding(22, 12, 16, 14).Gap(2).Label("设置分类").Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Column(c.Key("settings-nav")).Width(a.settingsNavWidth(c)).Shrink(0).Padding(22, 12, 16, 14).Gap(2).Label("设置分类").Draw(func(p *ui.Painter, r ui.Rect) {
 		// A hairline between it and what it lists.
 		p.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
 	}).Children(func() {
@@ -223,6 +224,21 @@ func (a *app) settingsSidebar(c *ui.Context) {
 		})
 		ui.Scroll(c.Key("settings-nav-list")).Grow(1).MinHeight(0).Gap(2).Margin(0, -6, 0, -6).Padding(0, 6).Children(func() { a.settingsNavItems(c, ink, searching) })
 	})
+}
+
+// settingsNarrow reports whether the settings have too little room, zoomed
+// in on a small screen, for their rows as they are: the categories go
+// without icons, and a control too wide for its line goes under its name.
+func (a *app) settingsNarrow(c *ui.Context) bool {
+	w, _ := c.Size()
+	return w < 760
+}
+
+func (a *app) settingsNavWidth(c *ui.Context) float32 {
+	if a.settingsNarrow(c) {
+		return 128
+	}
+	return 224
 }
 
 func (a *app) settingsCategoryOrder() []settingsCategory {
@@ -266,9 +282,11 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			if selected {
 				tile, glyph = a.pal.accent, white
 			}
-			ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(a.animColor(button, "tile", tile)).Children(func() {
-				ui.Icon(c, category.icon).Size(15, 15).TextColor(a.animColor(button, "glyph", glyph))
-			})
+			if !a.settingsNarrow(c) {
+				ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(a.animColor(button, "tile", tile)).Children(func() {
+					ui.Icon(c, category.icon).Size(15, 15).TextColor(a.animColor(button, "glyph", glyph))
+				})
+			}
 			ui.Text(c, category.label).FontSize(14).FontWeight(weight)
 		})
 		if button.Clicked() {
@@ -541,6 +559,10 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	if tip != "" && !menuSplit && r.menu != nil {
 		row.Tooltip(tip)
 	}
+	narrow := k.a.settingsNarrow(c)
+	if narrow {
+		row.Wrap()
+	}
 	row.Padding(4, 12, 4, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			rowLit(p, b, r.opens)
@@ -787,6 +809,10 @@ func (k *settingsKit) actionMenu(key, label, value string, actions []string, sep
 	}
 }
 
+// confirmGuard is how long a two-step action takes no second click once it
+// asks, for a double click not to answer it.
+const confirmGuard = 500 * time.Millisecond
+
 // confirm is a destructive two-step action: first click arms a red confirmation
 // pill for 4 seconds; second click executes run.
 func (k *settingsKit) confirm(key, label string, disabled bool, run func()) {
@@ -800,8 +826,8 @@ func (k *settingsKit) confirmSafe(key, label string, disabled bool, run func()) 
 }
 
 func (k *settingsKit) confirmKind(key, label string, disabled bool, kind settingActionKind, run func()) {
-	v := &k.a.settingsView
-	asking := v.confirming == key && time.Since(v.confirmAt) < 4*time.Second
+	v, now := &k.a.settingsView, k.context().Now()
+	asking := v.confirming == key && now.Sub(v.confirmAt) < 4*time.Second
 	words := label
 	if asking {
 		words = "确认" + label
@@ -811,11 +837,14 @@ func (k *settingsKit) confirmKind(key, label string, disabled bool, kind setting
 		return
 	}
 	if asking {
+		if now.Sub(v.confirmAt) < confirmGuard {
+			return
+		}
 		v.confirming = ""
 		run()
 		return
 	}
-	v.confirming, v.confirmAt = key, time.Now()
+	v.confirming, v.confirmAt = key, now
 	a := k.a
 	time.AfterFunc(4*time.Second+50*time.Millisecond, func() { a.post(a.redraw) })
 }
@@ -1163,7 +1192,11 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 			dark := c.Theme().Dark
 			base := paletteFor(c.Theme())
 			cover := s.AccentCover
-			ui.Row(c.Key("accents")).Gap(2).AlignItems(ui.Center).Children(func() {
+			accents := ui.Row(c.Key("accents")).Gap(2).AlignItems(ui.Center)
+			if a.settingsNarrow(c) {
+				accents.Wrap()
+			}
+			accents.Children(func() {
 				for _, ac := range accentColors {
 					fill := base.accent
 					if ac.hex != "" {

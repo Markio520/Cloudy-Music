@@ -1597,6 +1597,24 @@ func (a *app) showMini() {
 	}
 }
 
+// miniOpen reports whether the player is in its small window.
+func (a *app) miniOpen() bool {
+	if onMiniOpen != nil {
+		return onMiniOpen(a)
+	}
+	return a.miniWin != nil && a.miniWin.IsVisible()
+}
+
+// openMain brings the main window as the listener asks for it: out of the
+// mini window, which stands in for it, if that is open.
+func (a *app) openMain() {
+	if a.miniOpen() && !automationQuiet() {
+		a.closeMini()
+		return
+	}
+	a.showMain()
+}
+
 // closeMini goes back to the main window: the small one goes back into its bar.
 func (a *app) closeMini() {
 	if onCloseMini != nil {

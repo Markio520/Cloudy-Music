@@ -335,11 +335,15 @@ func (a *app) ownLists() (lists []*model.Playlist, names []string) {
 func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 	drawer(c, "queue-add", a.queueAdding, func() {
 		lists, names := a.ownLists()
-		ui.Column(c).Padding(2, 6, 8, 6).Gap(2).Children(func() {
-			ui.Text(c, "添加歌单到播放队列").FontSize(12).FontWeight(600).TextColor(look.head).Margin(2, 0, 4, 6)
+		// Its rows scroll once they are more than a third of the window, for
+		// the queue under them to keep its room.
+		const rowH, rowGap = 40, 2
+		rowsH := min(float32(len(lists)*(rowH+rowGap)-rowGap), clampF(a.winHeight(c)*0.35, 104, 300))
+		ui.Text(c, "添加歌单到播放队列").FontSize(12).FontWeight(600).TextColor(look.head).Margin(4, 6, 6, 12)
+		ui.Scroll(c.Key("queue-add-lists")).Height(rowsH).Margin(0, 0, 8, 0).PaddingX(6).Gap(rowGap).Children(func() {
 			for i, pl := range lists {
 				id, name := pl.ID, names[i]
-				b := actionBase(c.Key(id)).Height(40).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
+				b := actionBase(c.Key(id)).Height(rowH).Shrink(0).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).
 					Label("加入播放队列 " + name)
 				bg := look.hover.Alpha(0)
 				if b.Hovered() {

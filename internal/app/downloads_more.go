@@ -145,11 +145,10 @@ func removeDownload(path string) error {
 	return nil
 }
 
-// dropEmptyDownloadDirs takes away the folders a deleted song left empty,
-// up to the download folder: laid out in folders of its artist or album
+// dropEmptyDirs takes away the folders a deleted song left empty, up to
+// root, the download folder: laid out in folders of its artist or album
 // (#83), they would stay behind. A folder with anything in it stays.
-func (a *app) dropEmptyDownloadDirs(path string) {
-	root := a.downloadFolder()
+func dropEmptyDirs(root, path string) {
 	for dir := filepath.Dir(path); pathWithin(root, dir) && downloadPathKey(dir) != downloadPathKey(root); dir = filepath.Dir(dir) {
 		if os.Remove(dir) != nil {
 			return

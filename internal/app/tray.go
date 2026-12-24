@@ -64,7 +64,7 @@ func (a *app) applyTray() {
 		// Windows' left click, where the right one opens the menu.
 		t.OnClick(func() {
 			a.closeTrayPopup()
-			a.showMain()
+			a.openMain()
 		})
 		t.OnAppearanceChange(func() { a.post(a.readTaskbarDark) })
 		a.tray = t
@@ -96,7 +96,7 @@ func (a *app) trayMenu() *mygo.Menu {
 	}
 	name := playerName()
 	return mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "打开" + name, Click: run(a.showMain)},
+		{Label: "打开" + name, Click: run(a.openMain)},
 		mygo.Separator(),
 		{Label: "播放/暂停", Click: run(func() { a.pl.TogglePlay() })},
 		{Label: "下一首", Click: run(func() { a.pl.Next() })},

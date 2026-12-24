@@ -83,6 +83,11 @@ type palette struct {
 	pane ui.Color
 }
 
+// statusInk is the color of small print that says how things stand, on what
+// is written in text: quiet, and still read at 4.5:1, as muted is not where
+// it is light.
+func statusInk(text ui.Color) ui.Color { return text.Alpha(0.64) }
+
 func paletteFor(t *ui.Theme) palette {
 	if t.Dark {
 		return palette{

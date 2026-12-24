@@ -734,6 +734,24 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	} else {
 		middle, sideGrow = 160, 0
 	}
+	// Zoomed in on a small screen, less than all of it fits: the song gives
+	// way first, its name and then itself, then the queue and the volume.
+	// The controls always show.
+	showSong, showName, showTools := true, true, true
+	if short := songMin + tools + 2*gap + middle - available; short > 0 {
+		const songLeast = 48 + 32 + 4 // the cover and the heart
+		if songMin-short < songLeast {
+			showTools = false
+			tools = toolButton // the details
+			short = songMin + tools + 2*gap + middle - available
+		}
+		songMin = min(songMin, songMin-short)
+		showSong = songMin >= songLeast
+		showName = songMin >= songLeast+12+56 // three characters of it
+		if !showSong {
+			songMin, tools = 0, 0
+		}
+	}
 	bar := ui.Row(c).Absolute().Gap(gap).AlignItems(ui.Center)
 	a.barBox = bar.LayoutBounds()
 	if floats {
@@ -760,6 +778,9 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	bar.Children(func() {
 		// What plays, with the heart.
 		ui.Row(c.Key("song-info")).Grow(sideGrow).Basis(0).MinWidth(songMin).Gap(4).AlignItems(ui.Center).Opacity(foreground).Children(func() {
+			if !showSong {
+				return
+			}
 			if tr == nil {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(48, 48).Radius(cover).Background(p.hover).Center().Children(func() {
@@ -798,6 +819,9 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 						})
 					}
 				})
+				if !showName {
+					return
+				}
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 					rate, bits := pl.SourceFormat()
 					badge, detail := playerBarStreamMeta(pl.Stream(), rate, bits)
@@ -921,9 +945,11 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					a.addToPlaylistMenu(add, tr)
 				}
 			}
-			a.queueButton(c, muted, toolGlyph)
-			a.volumeButton(c, p.text.Alpha(0.75), toolGlyph)
-			if tr != nil {
+			if showTools {
+				a.queueButton(c, muted, toolGlyph)
+				a.volumeButton(c, p.text.Alpha(0.75), toolGlyph)
+			}
+			if tr != nil && showSong {
 				if compact {
 					a.songMenuLabeled(c.Key("details"), tr, false, toolGlyph, muted, "歌曲详情", a.compactPlayerActions(false)).Size(toolButton, toolButton)
 				} else {

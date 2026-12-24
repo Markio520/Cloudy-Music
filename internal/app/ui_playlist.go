@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -22,12 +25,14 @@ type plView struct {
 	filterFocus bool
 	hasFilter   bool
 	sort        int
+	desc        bool // the other way round: chosen again
 	// What these gave last, sorting and searching a thousand songs being more
 	// than a frame should do each time.
 	of      *model.Track
 	n       int
 	asked   string
 	sorted  int
+	turned  bool // desc, as sorted
 	tracks  []model.Track
 	matched bool
 	whole   []model.Track // the list searched, whose songs tracks are
@@ -81,7 +86,9 @@ type albumGroup struct {
 // Where 按歌手 and 按专辑 are among plSorts: those whose songs show under
 // a title for each artist or album.
 const (
+	sortTitle  = 1
 	sortArtist = 2
+	sortLength = 3
 	sortAlbum  = 4
 )
 
@@ -116,6 +123,22 @@ func artistGroups(tracks []model.Track) []albumGroup {
 			artistID: id, start: i, n: 1, length: t.Length()})
 	}
 	return groups
+}
+
+// chooseSort sorts the list by the i-th of plSorts, or, sorted by it
+// already, turns it round: not the list's own order, nor the albums, whose
+// songs go by their numbers.
+func (v *plView) chooseSort(i int) {
+	v.desc = i == v.sort && !v.desc && i != 0 && i != sortAlbum
+	v.sort = i
+}
+
+// sortLabel names how the list is sorted.
+func (v *plView) sortLabel() string {
+	if v.desc {
+		return plSorts[v.sort] + " · 倒序"
+	}
+	return plSorts[v.sort]
 }
 
 // How a list of songs can be sorted.
@@ -299,7 +322,7 @@ func (a *app) listShown(tracks []model.Track) []model.Track {
 		v.groups, v.all, v.matched = nil, nil, false
 		return tracks
 	}
-	if v.matched && v.of == &tracks[0] && v.n == len(tracks) && v.asked == q && v.sorted == v.sort && v.only == v.album {
+	if v.matched && v.of == &tracks[0] && v.n == len(tracks) && v.asked == q && v.sorted == v.sort && v.turned == v.desc && v.only == v.album {
 		return v.tracks
 	}
 	var out []model.Track
@@ -328,24 +351,59 @@ func (a *app) listShown(tracks []model.Track) []model.Track {
 			}
 		}
 	}
-	v.of, v.n, v.asked, v.sorted, v.tracks, v.matched, v.only = &tracks[0], len(tracks), q, v.sort, out, true, v.album
+	v.of, v.n, v.asked, v.sorted, v.turned, v.tracks, v.matched, v.only = &tracks[0], len(tracks), q, v.sort, v.desc, out, true, v.album
 	v.whole = tracks
 	return out
 }
 
 // sortShown sorts tracks as the list is sorted.
 func (a *app) sortShown(tracks []model.Track) {
+	desc := a.plView.desc
 	switch a.plView.sort {
-	case 1:
-		slices.SortStableFunc(tracks, func(x, y model.Track) int { return strings.Compare(x.Name, y.Name) })
-	case 2:
-		slices.SortStableFunc(tracks, func(x, y model.Track) int { return strings.Compare(firstArtist(&x), firstArtist(&y)) })
-	case 3:
-		slices.SortStableFunc(tracks, func(x, y model.Track) int { return int(y.Length() - x.Length()) })
+	case sortTitle:
+		sortByWords(tracks, desc, func(t *model.Track) string { return t.Name })
+	case sortArtist:
+		sortByWords(tracks, desc, firstArtist)
+	case sortLength:
+		slices.SortStableFunc(tracks, func(x, y model.Track) int {
+			if desc {
+				x, y = y, x
+			}
+			return cmp.Compare(y.Length(), x.Length())
+		})
 	case sortAlbum:
 
 		joinKnownAlbums(tracks) // tracks are the list's copies
 		slices.SortStableFunc(tracks, byAlbum)
+	}
+}
+
+// sortByWords sorts tracks by what words says of each: Chinese by its
+// pinyin, after the Latin, whose case does not count. Those of the same
+// words stay in their order, desc or not.
+func sortByWords(tracks []model.Track, desc bool, words func(*model.Track) string) {
+	type keyed struct {
+		key, words string
+		track      model.Track
+	}
+	by := collate.New(language.Chinese, collate.IgnoreCase)
+	var buf collate.Buffer
+	rows := make([]keyed, len(tracks))
+	for i := range tracks {
+		w := words(&tracks[i])
+		rows[i] = keyed{string(by.KeyFromString(&buf, w)), w, tracks[i]}
+		buf.Reset()
+	}
+	slices.SortStableFunc(rows, func(x, y keyed) int {
+		if desc {
+			x, y = y, x
+		}
+		// Told apart by their letters at last, for an artist's songs to
+		// stay together.
+		return cmp.Or(strings.Compare(x.key, y.key), strings.Compare(x.words, y.words))
+	})
+	for i := range rows {
+		tracks[i] = rows[i].track
 	}
 }
 
@@ -743,7 +801,9 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		if narrow {
 			filterW = 160
 		}
-		field := ui.Row(c).Width(filterW).Shrink(1).MinWidth(100).Height(32).PaddingX(12).Gap(7).Radius(999).AlignItems(ui.Center)
+		// Keyed: the button before it goes as the results come to none, and
+		// the field, told apart by its place, would lose the focus.
+		field := ui.Row(c.Key("filter-field")).Width(filterW).Shrink(1).MinWidth(100).Height(32).PaddingX(12).Gap(7).Radius(999).AlignItems(ui.Center)
 		if c.Focused(a.filterBox) {
 			field.Background(p.bg).Shadow(0, 0, 0, 3, p.accent.Alpha(0.25)).Border(1, p.accent.Alpha(0.6))
 		} else {
@@ -761,7 +821,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 					a.filterBox.CancelFocus(c)
 				}
 			})
-			if v.query != "" && iconButton(c.Key("clear"), iconX, 11, p.muted, "清除筛选").Size(20, 20).Clicked() {
+			if v.query != "" && iconButton(c.Key("clear"), iconX, 11, p.muted, "清除列表筛选").Size(20, 20).Clicked() {
 				v.query = ""
 			}
 		})
@@ -772,7 +832,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		sort.Background(a.animColor(sort, "bg", bg))
 		sort.Children(func() {
-			ui.Text(c, plSorts[v.sort]).FontSize(12.5).SingleLine()
+			ui.Text(c, v.sortLabel()).FontSize(12.5).SingleLine()
 			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.muted)
 		})
 		if len(v.all) > 1 {
@@ -784,7 +844,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		if sort.Clicked() {
 			acts := make([]menuAction, len(plSorts))
 			for i, label := range plSorts {
-				acts[i] = menuAction{label: label, checked: i == v.sort, do: func() { v.sort = i }}
+				acts[i] = menuAction{label: label, checked: i == v.sort, do: func() { v.chooseSort(i) }}
 			}
 			a.menuBelow(sort, false, [][]menuAction{acts}, nil)
 		}

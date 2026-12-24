@@ -16,6 +16,7 @@ import (
 // downloadState is the songs saved to disk, the ones on their way there,
 // and where both are kept.
 type downloadState struct {
+	rows      queueRowsKept // the queue window's rows (ui_job_queue.go)
 	items     []download.Item
 	loaded    bool
 	err       string

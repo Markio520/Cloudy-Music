@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"strconv"
 	"time"
@@ -13,6 +14,7 @@ import (
 type queueWindow struct {
 	confirmClear bool
 	pending      map[string]bool
+	one          queueEntry // the only one of pending, asked by its row's ✕
 	open         bool
 	selected     map[string]bool // by the queue's key
 	list         ui.ListState
@@ -115,10 +117,91 @@ func (a *app) openDownloadQueue() {
 	a.redraw()
 }
 
+// queueRowsKept are the rows of the download queue's window as they were
+// last listed, with what they were listed from: listed again only as a job
+// comes, goes or changes state, not each frame of a download.
+type queueRowsKept struct {
+	sources *customsource.Manager
+	running *model.Track
+	waiting []int64 // the songs' IDs
+	failed  []queueFailed
+	jobs    []offlineRowKept
+	entries []queueEntry
+	keys    []any // the entries' keys, for keyedRowsLeaving
+}
+
+type queueFailed struct {
+	id     int64
+	reason string
+}
+
+// offlineRowKept is a job from a source, and its state as it was listed.
+type offlineRowKept struct {
+	key    string
+	job    *offlineJob
+	active bool
+	failed string
+}
+
+// current reports whether the rows are still those of a's queues.
+func (k *queueRowsKept) current(a *app) bool {
+	q := &a.dl.queue
+	if k.entries == nil || k.sources != a.pl.CustomSources.Load() || k.running != q.Running ||
+		len(k.waiting) != len(q.Waiting) || len(k.failed) != len(q.Failed) || len(k.jobs) != len(a.offline) {
+		return false
+	}
+	for i := range q.Waiting {
+		if k.waiting[i] != q.Waiting[i].ID {
+			return false
+		}
+	}
+	for i := range q.Failed {
+		if k.failed[i] != (queueFailed{q.Failed[i].Item.ID, q.Failed[i].Reason}) {
+			return false
+		}
+	}
+	for i := range k.jobs {
+		r := &k.jobs[i]
+		if a.offline[r.key] != r.job || r.active != (r.job.cancel != nil) || r.failed != r.job.failed {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *app) downloadQueueEntries() []queueEntry {
-	entries := queueEntries(&a.dl.queue, func(tr model.Track) queueEntry {
+	k := &a.dl.rows
+	if !k.current(a) {
+		a.listDownloadQueue()
+	}
+	// What moves while the rows stay: how far those downloading are.
+	if k.running != nil {
+		k.entries[0].done, k.entries[0].size = a.dl.queue.Done, a.dl.queue.Size
+	}
+	first := len(k.entries) - len(k.jobs)
+	for i := range k.jobs {
+		if r := &k.jobs[i]; r.active {
+			e := &k.entries[first+i]
+			e.done, e.size = r.job.done.Load(), r.job.size.Load()
+		}
+	}
+	return k.entries
+}
+
+// listDownloadQueue lists the rows of the download queue anew.
+func (a *app) listDownloadQueue() {
+	q, sources := &a.dl.queue, a.pl.CustomSources.Load()
+	k := queueRowsKept{sources: sources, running: q.Running}
+	k.entries = make([]queueEntry, 0, 1+len(q.Waiting)+len(q.Failed)+len(a.offline))
+	k.entries = append(k.entries, queueEntries(q, func(tr model.Track) queueEntry {
 		return queueEntry{title: tr.Name, sub: tr.ArtistNames(), cover: tr.Album.PicURL}
-	})
+	})...)
+	for i := range q.Waiting {
+		k.waiting = append(k.waiting, q.Waiting[i].ID)
+	}
+	for i := range q.Failed {
+		k.failed = append(k.failed, queueFailed{q.Failed[i].Item.ID, q.Failed[i].Reason})
+	}
 	waiting := 0
 	for _, j := range a.offline.ordered() {
 		tr := j.track
@@ -127,7 +210,7 @@ func (a *app) downloadQueueEntries() []queueEntry {
 			source = tr.SourceID
 		}
 		sub := tr.ArtistNames()
-		if name := a.pl.CustomSources.Load().Name(source); name != "" {
+		if name := sources.Name(source); name != "" {
 			sub += " · " + name
 		}
 		e := queueEntry{key: offlineKey(tr), title: tr.Name, sub: sub, cover: tr.Album.PicURL, active: j.cancel != nil, done: j.done.Load(), size: j.size.Load(), failed: j.failed}
@@ -135,9 +218,14 @@ func (a *app) downloadQueueEntries() []queueEntry {
 			waiting++
 			e.pos = waiting
 		}
-		entries = append(entries, e)
+		k.jobs = append(k.jobs, offlineRowKept{key: e.key, job: j, active: e.active, failed: e.failed})
+		k.entries = append(k.entries, e)
 	}
-	return entries
+	k.keys = make([]any, len(k.entries))
+	for i := range k.entries {
+		k.keys[i] = k.entries[i].key
+	}
+	a.dl.rows = k
 }
 
 // cancelSelectedDownloads takes the chosen songs out of the queue, cancels
@@ -206,6 +294,7 @@ func songID(key string) int64 {
 func (a *app) downloadQueueDialog(c *ui.Context) {
 	q := &a.dl.view
 	if !q.open {
+		a.dl.rows = queueRowsKept{}
 		return
 	}
 	const id = "download-queue"
@@ -259,11 +348,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 				// A song taken off the list, or done, leaves where it was,
 				// those after it closing up (list_leave.go).
 				list := "jobs:" + id
-				keys := make([]any, len(entries))
-				for i, e := range entries {
-					keys[i] = e.key
-				}
-				leaving := a.keyedRowsLeaving(c, list, id, keys, func(i int) any { return entries[i] }, 10)
+				leaving := a.keyedRowsLeaving(c, list, id, a.dl.rows.keys, func(i int) any { return entries[i] }, 10)
 				for _, l := range leaving {
 					e := l.item.(queueEntry)
 					l.draw = func(c *ui.Context) { a.queueRow(c, q, e, -1) }
@@ -293,12 +378,23 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 					ui.Textf(c, "共 %d 项，已选 %d 项", len(entries), chosen).FontSize(12).TextColor(ink.muted).Grow(1)
 				}
 				if q.confirmClear {
-					ui.Textf(c, "取消 %d 项，含所选失败记录。保留已下载文件", len(q.pending)).FontSize(12).TextColor(ink.muted).Grow(1)
+					ask := fmt.Sprintf("取消 %d 项，含所选失败记录。保留已下载文件", len(q.pending))
+					if q.one.key != "" {
+						ask = "取消下载“" + q.one.title + "”？"
+						if q.one.failed != "" {
+							ask = "不再下载“" + q.one.title + "”？"
+						}
+					}
+					ui.Text(c, ask).FontSize(12).TextColor(ink.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine().Tooltip(ask)
 					if settingButton(c.Key("dq-back"), ink, "返回", nil, false, false).Clicked() {
 						q.confirmClear = false
 					}
 					if settingButton(c.Key("dq-confirm"), ink, "确认取消下载", nil, len(q.pending) == 0, true).Clicked() {
 						q.confirmClear = false
+						if q.one.key != "" {
+							a.removeQueued(q.one.key)
+							return
+						}
 						q.selected = q.pending
 						q.pending = nil
 						a.cancelSelectedDownloads()
@@ -322,7 +418,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 					a.redraw()
 				}
 				if !q.all(entries) && settingButton(c.Key("dq-cancel"), ink, "取消所选下载", nil, chosen == 0, true).Clicked() {
-					q.pending = make(map[string]bool)
+					q.pending, q.one = make(map[string]bool), queueEntry{}
 					for _, e := range entries {
 						if q.selected[e.key] {
 							q.pending[e.key] = true
@@ -331,7 +427,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 					q.confirmClear = true
 				}
 				if settingButton(c.Key("dq-clear"), ink, "取消全部下载", nil, len(entries) == 0, true).Clicked() {
-					q.pending = make(map[string]bool)
+					q.pending, q.one = make(map[string]bool), queueEntry{}
 					for _, e := range entries {
 						q.pending[e.key] = true
 					}
@@ -340,6 +436,17 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// removeQueued takes the song of key, a row of the window, out of the queue.
+func (a *app) removeQueued(key string) {
+	if a.offline[key] != nil {
+		a.removeOffline(key)
+		a.saveOffline()
+		a.pumpOffline()
+		return
+	}
+	a.removeDownload(songID(key))
 }
 
 func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
@@ -367,7 +474,7 @@ func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 			ui.Text(c, e.title).FontSize(13).FontWeight(600).SingleLine()
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, e.sub).FontSize(11.5).TextColor(ink.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				status, color := fmt.Sprintf("等待中 · 第 %d 位", e.pos), ink.faint
+				status, color := fmt.Sprintf("等待中 · 第 %d 位", e.pos), statusInk(ink.text)
 				switch {
 				case e.failed != "":
 					status, color = "下载失败 · "+e.failed, dangerColor
@@ -407,13 +514,10 @@ func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 			label = "不再下载"
 		}
 		if iconButton(c.Key("remove"), iconX, 13, ink.muted, label).Clicked() {
-			if a.offline[e.key] != nil {
-				a.removeOffline(e.key)
-				a.saveOffline()
-				a.pumpOffline()
-			} else {
-				a.removeDownload(songID(e.key))
-			}
+			// Asked in the foot, as for those chosen: it is beside 重新下载.
+			q.pending, q.one = map[string]bool{e.key: true}, e
+			q.confirmClear = true
+			a.redraw()
 		}
 	})
 	if row.Changed() {

@@ -45,7 +45,7 @@ type trackSeen struct {
 // it. A grid of albums shows no rows.
 func (a *app) trackRowsLeaving(c *ui.Context, tracks []model.Track, items []int, grid bool) []*rowLeave {
 	s := &a.trackSeen
-	view := fmt.Sprint(a.route, "|", a.plView.asked, "|", a.plView.sort, "|", a.plView.album, "|", grid)
+	view := fmt.Sprint(a.route, "|", a.plView.asked, "|", a.plView.sort, a.plView.desc, "|", a.plView.album, "|", grid)
 	var first *model.Track
 	if len(tracks) > 0 {
 		first = &tracks[0]

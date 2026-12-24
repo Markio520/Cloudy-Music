@@ -22,7 +22,7 @@ func (a *app) startOrder(pl *model.Playlist) {
 	if v.sort != 0 || strings.TrimSpace(v.query) != "" || v.album != "" {
 		a.say("order", "已切回歌单默认顺序以调整排序")
 	}
-	v.sort, v.query, v.album = 0, "", ""
+	v.sort, v.desc, v.query, v.album = 0, false, "", ""
 	a.orderGlide = 4
 	a.redraw()
 }

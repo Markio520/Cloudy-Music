@@ -346,8 +346,10 @@ func (a *app) shortcuts(c *ui.Context) {
 					a.sources.open = false
 				}
 			} else if a.library.edit.open {
-				a.library.edit.open = false
-			} else {
+				if !a.library.edit.draft() {
+					a.library.edit.open = false
+				}
+			} else if !a.playlistImport.draft() {
 				a.playlistImportClose()
 			}
 		})
@@ -393,6 +395,7 @@ func (a *app) shortcuts(c *ui.Context) {
 	}
 	if !a.nowPlaying && a.batch.on && !a.menu.open && !a.songDrag.moving() {
 		c.OnShortcut(0, ui.KeyEscape, a.cancelBatch)
+		a.batchKeys(c)
 	}
 	if a.nowPlaying {
 		c.OnShortcut(0, ui.KeyEscape, func() {

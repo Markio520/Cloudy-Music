@@ -24,7 +24,68 @@ type libraryEditor struct {
 	pickerSel    map[string]model.Track
 	pickerOrder  []string
 	pickerScroll ui.ListState
+	pickerFound  pickerFound
 	pendingToast *libraryToast
+}
+
+// draft reports whether the picker holds songs chosen but not yet added,
+// which a press outside it or Esc should not lose.
+func (d *libraryEditor) draft() bool {
+	return d.command.kind == "pick" && len(d.pickerSel) > 0
+}
+
+// pickerFound keeps the songs the picker lists, for them to be worked out
+// again only as the library or the words searched change, not each frame.
+type pickerFound struct {
+	made       bool
+	from       [5]trackSpan
+	downloads  int // a.dl.rev
+	candidates []model.Track
+	words      []string // of candidates, once searched
+	asked      string
+	shown      []model.Track
+}
+
+// trackSpan tells a snapshot of songs from another: they are replaced
+// whole, never changed in place.
+type trackSpan struct {
+	first *model.Track
+	n     int
+}
+
+func spanOf(tracks []model.Track) trackSpan { return trackSpan{firstTrack(tracks), len(tracks)} }
+
+// pickerSongs returns the songs that can be added to pl, and those of them
+// matching q, in lower case.
+func (a *app) pickerSongs(d *libraryEditor, pl *model.Playlist, q string) (candidates, shown []model.Track) {
+	f := &d.pickerFound
+	from := [5]trackSpan{1: spanOf(a.catalog.tracks), 2: spanOf(a.lib.tracks), 3: spanOf(a.localLikes()), 4: spanOf(a.localRecent())}
+	if pl != nil {
+		from[0] = spanOf(pl.Tracks)
+	}
+	if !f.made || f.from != from || f.downloads != a.dl.rev {
+		*f = pickerFound{made: true, from: from, downloads: a.dl.rev, candidates: a.pickerCandidates(pl)}
+		f.shown = f.candidates
+	}
+	if q == f.asked {
+		return f.candidates, f.shown
+	}
+	f.asked, f.shown = q, f.candidates
+	if q != "" {
+		if f.words == nil {
+			f.words = make([]string, len(f.candidates))
+			for i := range f.candidates {
+				f.words[i] = trackWords(&f.candidates[i])
+			}
+		}
+		f.shown = nil
+		for i := range f.candidates {
+			if strings.Contains(f.words[i], q) {
+				f.shown = append(f.shown, f.candidates[i])
+			}
+		}
+	}
+	return f.candidates, f.shown
 }
 
 func (a *app) offerUndo(title string, undo func()) {
@@ -175,7 +236,8 @@ func (a *app) libraryDialog(c *ui.Context) {
 		d.pendingToast = nil
 		c.ToastAction(t.title, t.action, t.do)
 	}
-	a.dialog(c, "local-playlist", 0.35, &d.open, func(panel ui.Element) {
+	shown := d.open
+	built := a.dialogProgress(c, "local-playlist", 0.35, &shown, func(panel ui.Element, _ float32, _ bool) {
 		ink := a.inkOn(false)
 		a.dialogPane(panel, 26, false)
 		panel.TextColor(ink.text)
@@ -236,27 +298,24 @@ func (a *app) libraryDialog(c *ui.Context) {
 			}
 		})
 	})
+	// Dismissed from outside: songs chosen stay, for 取消 or ✕ to drop.
+	if !shown && !d.draft() {
+		d.open = false
+	}
+	if !built {
+		d.pickerFound = pickerFound{}
+	}
 }
 
 func (a *app) playlistPickerBody(c *ui.Context, panel ui.Element, ink paneInk, d *libraryEditor) {
 	p := a.pal
 	panel.Width(520)
 	pl := a.localPlaylist(d.command.id)
-	candidates := a.pickerCandidates(pl)
 	sub := fmt.Sprintf("从现有曲库勾选歌曲加入“%s”", d.command.name)
 	dialogHeader(c, ink, "添加歌曲", sub, func() { d.open = false })
 
 	q := strings.ToLower(strings.TrimSpace(d.pickerQuery))
-	var shown []model.Track
-	if q == "" {
-		shown = candidates
-	} else {
-		for _, tr := range candidates {
-			if strings.Contains(trackWords(&tr), q) {
-				shown = append(shown, tr)
-			}
-		}
-	}
+	candidates, shown := a.pickerSongs(d, pl, q)
 
 	ui.Column(c).Padding(0, 28).Gap(10).Children(func() {
 		if len(candidates) > 0 {
@@ -347,7 +406,11 @@ func (a *app) playlistPickerBody(c *ui.Context, panel ui.Element, ink paneInk, d
 			pid := d.command.id
 			d.open = false
 			if len(selected) > 0 {
-				a.changeLibrary(libraryCommand{kind: "add", id: pid, tracks: selected})
+				if !a.tryChangeLibrary(libraryCommand{kind: "add", id: pid, tracks: selected}) {
+					// It says why; the songs chosen stay, to try again.
+					d.open = true
+					return
+				}
 				a.say("library", fmt.Sprintf("已添加 %d 首歌曲到歌单", len(selected)))
 			}
 		}

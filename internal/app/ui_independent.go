@@ -137,14 +137,26 @@ func (a *app) librarySearchField(c *ui.Context) {
 	}
 	field.Children(func() {
 		submit := searchButton(c.Key("submit"), p.muted, strings.TrimSpace(a.query) != "")
-		box := a.editor(ui.TextInputBase(c.Key("query"), &a.query)).Bind(&a.searchBox).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder(a.searchPlaceholder())
-		if a.query != "" && iconButton(c.Key("clear"), iconX, 13, p.muted, "清除搜索").Size(24, 28).KeepFocus().Clicked() {
+		box := a.editor(ui.TextInputBase(c.Key("query"), &a.query)).Bind(&a.searchBox).FocusBind(&a.searchFocus, true).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder(a.searchPlaceholder())
+		clearSearch := func() {
 			a.query = ""
 			a.stopCatalogSearch()
 			if a.route.page == pageSearch {
 				a.open(route{page: pageHome})
 				a.plView.query = ""
 			}
+		}
+		// As in the list's filter: Esc clears it, then leaves it.
+		box.OnShortcut(0, ui.KeyEscape, func() {
+			if a.query != "" {
+				clearSearch()
+			} else {
+				a.searchFocus = false
+				a.searchBox.CancelFocus(c)
+			}
+		})
+		if a.query != "" && iconButton(c.Key("clear"), iconX, 13, p.muted, "清除搜索").Size(24, 28).KeepFocus().Clicked() {
+			clearSearch()
 			a.searchBox.Focus(c)
 		}
 		scopeCol := p.muted
@@ -370,14 +382,6 @@ func (a *app) independentContent(c *ui.Context) {
 				ui.Text(c, status).FontSize(13).TextColor(p.muted)
 			}
 
-			if strings.TrimSpace(a.plView.query) != "" {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "当前列表筛选 · "+a.plView.query).SingleLine().Shrink(1).TextColor(p.muted)
-					if a.wordPill(c.Key("clear-filter"), iconX, "清除列表筛选", true).Clicked() {
-						a.plView.query = ""
-					}
-				})
-			}
 			if a.rowsBatchActive() {
 				return
 			}

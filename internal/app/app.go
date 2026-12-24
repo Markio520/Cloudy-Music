@@ -288,6 +288,8 @@ type app struct {
 	resume       resumeState    // where playlists were left (#145)
 
 	listen         listenState // 听歌账本: every play, by week (listen_log.go)
+	searchFocus    bool        // the search has the focus, for Esc to leave it
+	minSize        [2]int      // the main window's least size, as last set (ui_zoom.go)
 	queueAdding    bool        // the queue's drawer of playlists to add it to is open
 	lyricDownload  lyricDownloadState
 	progressAt     progressShown // what the taskbar button last showed of the song
@@ -455,12 +457,12 @@ func Run() error {
 		// Started out of sight (the MCP server, in the background): the
 		// window stays where it is.
 		if hasArg(args, localCloudFlag) && a.win != nil {
-			a.showMain()
+			a.openMain()
 			a.openLocalCloud()
 			return
 		}
 		if !hasArg(args, "--hidden") {
-			a.showMain()
+			a.openMain()
 		}
 	})
 	a.listenForOpenedFiles()
@@ -542,8 +544,8 @@ func Run() error {
 			Title:         playerName(),
 			Width:         1180,
 			Height:        780,
-			MinWidth:      880,
-			MinHeight:     580,
+			MinWidth:      mainMinW,
+			MinHeight:     mainMinH,
 			StateKey:      "main",
 			TitleBarStyle: mygo.TitleBarHidden,
 			// As tall as the edge over a page (Linux, Windows).
@@ -557,6 +559,7 @@ func Run() error {
 			// Started at login, as the listener asked: to the tray.
 			Hidden: startHidden,
 		})
+		a.fitZoom()
 		a.setMenu()
 		a.initLibrary()
 		a.initSources()
@@ -585,6 +588,10 @@ func Run() error {
 			a.syncDock()
 		})
 		a.win.OnRestore(a.win.Invalidate)
+		// Zoomed while it was maximized, it comes back at its old size.
+		fit := func() { a.post(a.fitZoom) }
+		a.win.OnUnmaximize(fit)
+		a.win.OnLeaveFullScreen(fit)
 		a.win.OnHide(func() {
 			a.syncDock()
 			a.releaseHidden(true)
@@ -607,7 +614,12 @@ func Run() error {
 		a.applyTray()
 		a.syncDock()
 		a.applyDeskLyrics()
-		mygo.Screen.OnDisplaysChanged(func() { a.post(a.refitFloats) })
+		mygo.Screen.OnDisplaysChanged(func() {
+			a.post(func() {
+				a.fitZoom()
+				a.refitFloats()
+			})
+		})
 		// The thumbnail's buttons, and their glyphs as the taskbar turns
 		// light or dark.
 		a.readTaskbarDark()

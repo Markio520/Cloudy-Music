@@ -10,6 +10,7 @@ import (
 	_ "image/png"
 	"math"
 	"slices"
+	"sync"
 	"time"
 	"weak"
 
@@ -53,7 +54,8 @@ type artCache struct {
 	// was rather than loading again.
 	gone  map[string]weak.Pointer[artwork]
 	busy  map[string]bool
-	sem   chan struct{}
+	queue artQueue
+	load  func(disk *artDisk, url string, backdrop bool) (*artwork, error)
 	post  func(func())
 	ready func(url string, backdrop bool)
 	now   func() time.Time
@@ -78,7 +80,7 @@ const (
 )
 
 func newArtCache(post func(func())) *artCache {
-	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, 8), post: post, now: time.Now, limit: artLimit}
+	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, load: loadArtVia, post: post, now: time.Now, limit: artLimit}
 }
 
 // add keeps a cover, and drops those asked for least recently once the
@@ -207,31 +209,118 @@ func (c *artCache) get(url string, backdrop bool) *artwork {
 		}
 	}
 	if c.busy[key] {
+		c.queue.again(key, now)
 		return nil
 	}
 	c.busy[key] = true
-	go func() {
-		c.sem <- struct{}{}
-		a, err := loadArtVia(c.disk, url, backdrop)
-		<-c.sem
-		c.post(func() {
-			delete(c.busy, key)
-			if err != nil {
-				now := c.now()
-				c.add(key, &artwork{failed: true, used: now, retryAt: now.Add(artRetry), size: failedArtWeight})
-				return
+	dropped, start := c.queue.push(artAsk{key: key, url: url, backdrop: backdrop, at: now})
+	if dropped != "" {
+		delete(c.busy, dropped)
+	}
+	if start {
+		go func() {
+			for {
+				ask, ok := c.queue.next()
+				if !ok {
+					return
+				}
+				c.loadAsked(ask)
 			}
-			a.used = c.now()
-			c.add(key, a)
-			if c.ready != nil {
-				c.ready(url, backdrop)
-			}
-			// Shown by the frame post draws, the cover drops its pixels,
-			// which its data decodes again if they are needed.
-			time.AfterFunc(artRelease, func() { mygo.RunOnMain(a.bmp.ReleasePixels) })
-		})
-	}()
+		}()
+	}
 	return nil
+}
+
+// loadAsked loads a cover asked for, off the main thread.
+func (c *artCache) loadAsked(ask artAsk) {
+	a, err := c.load(c.disk, ask.url, ask.backdrop)
+	c.post(func() {
+		delete(c.busy, ask.key)
+		if err != nil {
+			now := c.now()
+			c.add(ask.key, &artwork{failed: true, used: now, retryAt: now.Add(artRetry), size: failedArtWeight})
+			return
+		}
+		a.used = c.now()
+		c.add(ask.key, a)
+		if c.ready != nil {
+			c.ready(ask.url, ask.backdrop)
+		}
+		// Shown by the frame post draws, the cover drops its pixels,
+		// which its data decodes again if they are needed.
+		time.AfterFunc(artRelease, func() { mygo.RunOnMain(a.bmp.ReleasePixels) })
+	})
+}
+
+const (
+	artWorkers = 8 // covers loading at once
+	// artWaiting is how many covers wait at most, more than a window shows:
+	// those asked for longest ago have scrolled away, and are asked for
+	// again if they come back.
+	artWaiting = 128
+	// artTogether is how close covers are asked for to be of one frame,
+	// which loads them in the order it lists them.
+	artTogether = 50 * time.Millisecond
+)
+
+// artAsk is a cover waiting to load.
+type artAsk struct {
+	key, url string
+	backdrop bool
+	at       time.Time // when a frame last asked for it
+}
+
+// artQueue holds the covers waiting to load, those asked for last at the
+// end: they load first, being the ones on screen.
+type artQueue struct {
+	mu      sync.Mutex
+	waiting []artAsk
+	running int
+}
+
+// push adds a cover, and says which waiting one it dropped for it, if any,
+// and whether to start another worker.
+func (q *artQueue) push(ask artAsk) (dropped string, start bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting = append(q.waiting, ask)
+	if len(q.waiting) > artWaiting {
+		dropped = q.waiting[0].key
+		q.waiting = slices.Delete(q.waiting, 0, 1)
+	}
+	if q.running < artWorkers {
+		q.running++
+		start = true
+	}
+	return dropped, start
+}
+
+// again notes that a frame still asks for the cover of key.
+func (q *artQueue) again(key string, now time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if i := slices.IndexFunc(q.waiting, func(a artAsk) bool { return a.key == key }); i >= 0 {
+		ask := q.waiting[i]
+		ask.at = now
+		q.waiting = append(slices.Delete(q.waiting, i, i+1), ask)
+	}
+}
+
+// next takes the cover to load next, or ends the worker asking.
+func (q *artQueue) next() (artAsk, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	i := len(q.waiting) - 1
+	if i < 0 {
+		q.running--
+		return artAsk{}, false
+	}
+	for last := q.waiting[i].at; i > 0 && last.Sub(q.waiting[i-1].at) < artTogether; {
+		i--
+	}
+	ask := q.waiting[i]
+	q.waiting = slices.Delete(q.waiting, i, i+1)
+	return ask, true
 }
 
 // artRelease is how long a cover keeps its pixels once loaded: past the

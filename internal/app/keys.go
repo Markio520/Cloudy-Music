@@ -148,17 +148,24 @@ func (a *app) pauseKeys(on bool) {
 	a.keys.held = nil
 }
 
-// toggleWindow shows the window when it is hidden, and hides it when it is
-// showing, for the global shortcut.
+// toggleHides reports whether the shortcut that shows or hides the window
+// hides it: only in front of the listener. Minimized or behind another
+// app's window it still counts as visible.
+func toggleHides(visible, minimized, focused bool) bool {
+	return visible && !minimized && focused
+}
+
+// toggleWindow hides the window when it is in front, and else brings it
+// there, for the global shortcut.
 func (a *app) toggleWindow() {
 	if a.win == nil {
 		return
 	}
-	if a.win.IsVisible() {
+	if toggleHides(a.win.IsVisible(), a.win.IsMinimized(), a.win.IsFocused()) {
 		a.hideMain()
 		return
 	}
-	a.showMain()
+	a.openMain()
 }
 
 func (a *app) nudgeVolume(by float64) {

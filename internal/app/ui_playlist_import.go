@@ -111,7 +111,14 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 		a.playlistImportOnClosed()
 	}
 	s.wasOpen = s.open
-	a.dialog(c, "playlist-import", 0.35, &s.open, func(panel ui.Element) {
+	shown := s.open
+	defer func() {
+		// 点外面或按 Esc：已填内容留着，由“取消”或 ✕ 放弃。
+		if !shown && !s.draft() {
+			s.open = false
+		}
+	}()
+	a.dialog(c, "playlist-import", 0.35, &shown, func(panel ui.Element) {
 		ink := a.inkOn(false)
 		a.dialogPane(panel, 26, false)
 		w, _ := c.Size()
@@ -125,6 +132,17 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 			a.playlistImportInputPanel(c, ink, s)
 		}
 	})
+}
+
+// draft 表示有填好但还没导入的内容：误点窗口外或按 Esc 不应丢掉。
+func (s *playlistImportState) draft() bool {
+	switch s.step {
+	case 0:
+		return strings.TrimSpace(s.text) != "" || s.path != ""
+	case 1:
+		return true
+	}
+	return false
 }
 
 func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistImportState) {

@@ -363,13 +363,13 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 						if artists != "" {
 							text = "· " + srcLabel
 						}
-						ui.Text(c, text).MaxWidth(120).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
+						ui.Text(c, text).MaxWidth(120).FontSize(11.5).TextColor(statusInk(p.text)).SingleLine().Shrink(1).MinWidth(0).Tooltip(candidate.Attribution)
 					}
 					if metaTag != "" {
 						ui.Text(c, metaTag).FontSize(10.5).FontWeight(600).TextColor(p.muted).Background(p.hover).Padding(1, 5).Radius(4).SingleLine().Shrink(0).Tooltip(candidate.Attribution)
 					}
 				} else if a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
-					ui.Text(c, "本机缺少文件或来源").MaxWidth(140).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, "本机缺少文件或来源").MaxWidth(140).FontSize(11.5).TextColor(statusInk(p.text)).SingleLine().Shrink(1).MinWidth(0)
 				}
 			})
 		})

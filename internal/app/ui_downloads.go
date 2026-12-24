@@ -177,7 +177,7 @@ func (a *app) downloadProgress(c *ui.Context) {
 				ui.Text(c, sizeText(done)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
 			}
 			if waiting > 0 {
-				ui.Text(c, fmt.Sprintf("还有 %d 首", waiting)).FontSize(10.5).TextColor(p.faint)
+				ui.Text(c, fmt.Sprintf("还有 %d 首", waiting)).FontSize(10.5).TextColor(statusInk(p.text))
 			}
 			if failedCount > 0 {
 				ui.Text(c, fmt.Sprintf("%d 首失败", failedCount)).FontSize(10.5).TextColor(dangerColor)

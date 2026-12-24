@@ -1,8 +1,14 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
+	"io/fs"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
 
 	"github.com/egoist/mygo/ui"
 
@@ -14,6 +20,7 @@ type downloadDelete struct {
 	track model.Track
 	path  string
 	items []download.Item
+	busy  bool // files are being deleted
 }
 
 // confirmDeleteDownload asks before a file the listener downloaded leaves
@@ -39,6 +46,11 @@ func (a *app) confirmDeleteDownload(tr model.Track) {
 		a.redraw()
 		return
 	}
+	if a.dl.deletion.busy {
+		a.toast = "正在删除，请稍候"
+		a.redraw()
+		return
+	}
 	a.dl.deletion = downloadDelete{open: true, track: tr, path: path}
 	a.redraw()
 }
@@ -46,6 +58,11 @@ func (a *app) confirmDeleteDownload(tr model.Track) {
 func (a *app) confirmDeleteSelectedDownloads() {
 	items := a.downloadBatchItems()
 	if len(items) == 0 {
+		return
+	}
+	if a.dl.deletion.busy {
+		a.toast = "正在删除，请稍候"
+		a.redraw()
 		return
 	}
 	a.dl.deletion = downloadDelete{open: true, items: items}
@@ -62,67 +79,156 @@ func (a *app) deleteDownload() {
 		d.open = false
 		return
 	}
-	if err := removeDownload(d.path); err != nil {
-		a.toast = "无法删除本地文件，请先切歌后再试"
-		a.redraw()
-		return
-	}
-	a.dropEmptyDownloadDirs(d.path)
-	keep := a.dl.items[:0]
-	for _, it := range a.dl.items {
-		if downloadPathKey(it.Path) != downloadPathKey(d.path) {
-			keep = append(keep, it)
+	path, name := d.path, d.track.Name
+	a.removeDownloads([]string{path}, func(_ map[string]bool, kept []error) {
+		switch err := a.keepDownloads(); {
+		case len(kept) > 0:
+			a.toast = "没有删除“" + name + "”：" + deleteReason(kept[0])
+		case err != nil:
+			a.toast = "已删除文件，但下载记录没有保存"
+		default:
+			a.toast = "已从本地删除：" + name
 		}
-	}
-	a.dl.items = keep
-	a.noteDownloads()
-	if err := a.saveDownloads(); err != nil {
-		a.toast = "已删除文件，但下载记录没有保存"
-	} else {
-		a.toast = "已从本地删除：" + d.track.Name
-	}
-	d.open = false
-	a.redraw()
+	})
 }
 
 // deleteDownloadItems deletes the chosen files, keeping one that is playing
 // and any one the file system refuses. Its index entries go with the files.
 func (a *app) deleteDownloadItems(items []download.Item) {
-	d := &a.dl.deletion
-	removed := map[string]bool{}
-	failed := 0
-	playing := a.pl.Current()
-	for _, it := range items {
-		if playing != nil && playing.LocalPath != "" && downloadPathKey(playing.LocalPath) == downloadPathKey(it.Path) {
-			failed++
-			continue
-		}
-		if err := removeDownload(it.Path); err != nil {
-			failed++
-			continue
-		}
-		a.dropEmptyDownloadDirs(it.Path)
-		removed[downloadPathKey(it.Path)] = true
-	}
-	keep := a.dl.items[:0]
-	for _, it := range a.dl.items {
-		if !removed[downloadPathKey(it.Path)] {
-			keep = append(keep, it)
-		}
-	}
-	a.dl.items = keep
-	a.noteDownloads()
-	n := len(removed)
-	if err := a.saveDownloads(); err != nil {
-		a.toast = fmt.Sprintf("已删除 %d 首，但下载记录没有保存", n)
-	} else if failed > 0 {
-		a.toast = fmt.Sprintf("已删除 %d 首，%d 首未删除", n, failed)
-	} else {
-		a.toast = fmt.Sprintf("已从本地删除 %d 首", n)
+	paths := make([]string, len(items))
+	for i := range items {
+		paths[i] = items[i].Path
 	}
 	a.batch = batchSelection{}
-	d.open = false
+	a.removeDownloads(paths, func(removed map[string]bool, kept []error) {
+		n := len(removed)
+		if err := a.keepDownloads(); err != nil {
+			a.toast = fmt.Sprintf("已删除 %d 首，但下载记录没有保存", n)
+		} else if len(kept) > 0 {
+			a.toast = fmt.Sprintf("已删除 %d 首，%d 首未删除：%s", n, len(kept), deleteReasons(kept))
+		} else {
+			a.toast = fmt.Sprintf("已从本地删除 %d 首", n)
+		}
+	})
+}
+
+// removeDownloads deletes the files at paths away from the window, which a
+// slow disk would hold up, then takes those gone, by downloadPathKey, off
+// the list and hands done what went and why the others stayed.
+func (a *app) removeDownloads(paths []string, done func(removed map[string]bool, kept []error)) {
+	d := &a.dl.deletion
+	if d.busy {
+		return
+	}
+	d.busy, d.open = true, false
+	playing := ""
+	if cur := a.pl.Current(); cur != nil && cur.LocalPath != "" {
+		playing = downloadPathKey(cur.LocalPath)
+	}
+	root := a.downloadFolder()
 	a.redraw()
+	a.offWindow(func() func() {
+		removed := make(map[string]bool, len(paths))
+		var kept []error
+		for _, path := range paths {
+			key := downloadPathKey(path)
+			if key == playing {
+				kept = append(kept, errDownloadPlaying)
+				continue
+			}
+			if err := removeDownload(path); err != nil {
+				kept = append(kept, err)
+				continue
+			}
+			dropEmptyDirs(root, path)
+			removed[key] = true
+		}
+		return func() {
+			d.busy = false
+			if len(removed) > 0 {
+				keep := make([]download.Item, 0, len(a.dl.items))
+				for _, it := range a.dl.items {
+					if !removed[downloadPathKey(it.Path)] {
+						keep = append(keep, it)
+					}
+				}
+				a.dl.items = keep
+			}
+			done(removed, kept)
+			a.redraw()
+		}
+	})
+}
+
+// keepDownloads tells the player and the index of a.dl.items as changed.
+func (a *app) keepDownloads() error {
+	a.noteDownloads()
+	return a.saveDownloads()
+}
+
+// runOffWindow, when set, stands in for a goroutine, for the tests.
+var runOffWindow func(work func() func(), post func(func()))
+
+// offWindow runs work away from the window, and what it returns back on it.
+func (a *app) offWindow(work func() func()) {
+	if runOffWindow != nil {
+		runOffWindow(work, a.post)
+		return
+	}
+	if a.win == nil {
+		// No window to come back to (tests): at once.
+		work()()
+		return
+	}
+	go func() {
+		done := work()
+		a.post(done)
+	}()
+}
+
+var errDownloadPlaying = errors.New("正在播放")
+
+// deleteReason says why a file could not be deleted.
+func deleteReason(err error) string {
+	switch {
+	case errors.Is(err, errDownloadPlaying):
+		return "正在播放"
+	case fileInUse(err):
+		return "文件正被占用"
+	case errors.Is(err, fs.ErrPermission):
+		return "没有删除权限"
+	case errors.Is(err, syscall.EROFS):
+		return "磁盘只读"
+	}
+	return "系统拒绝删除"
+}
+
+// deleteReasons says why several could not, the most common first.
+func deleteReasons(errs []error) string {
+	count := map[string]int{}
+	var order []string
+	for _, err := range errs {
+		r := deleteReason(err)
+		if count[r]++; count[r] == 1 {
+			order = append(order, r)
+		}
+	}
+	if len(order) == 1 {
+		return order[0]
+	}
+	slices.SortStableFunc(order, func(x, y string) int { return count[y] - count[x] })
+	for i, r := range order {
+		order[i] = fmt.Sprintf("%s %d 首", r, count[r])
+	}
+	return strings.Join(order, "，")
+}
+
+// fileInUse reports whether another program, or this one, holds the file:
+// Windows' ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION and
+// ERROR_USER_MAPPED_FILE.
+func fileInUse(err error) bool {
+	var no syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &no) && (no == 32 || no == 33 || no == 1224)
 }
 
 func (a *app) downloadDeleteDialog(c *ui.Context) {
