@@ -14,9 +14,13 @@ internal const val STREAM_SCHEME = "cloudy-stream"
 // Share the request and its short-lived URL with that callback and subsequent range reads.
 internal class QueueStreams(
     private val scope: CoroutineScope,
+    /** Address of the downloaded file of an online song, null without a readable one. */
+    private val downloaded: suspend (TrackItem) -> String? = { null },
     private val resolve: suspend (TrackItem) -> ResolvedStream?,
 ) {
     private val requests = LinkedHashMap<String, Deferred<ResolvedStream?>>(8, 0.75f, true)
+    private val localFiles = HashMap<String, String>()
+    private val brokenFiles = HashMap<String, String>()
 
     suspend fun get(track: TrackItem): ResolvedStream? {
         if (track.rawSourceJson.isBlank()) return null
@@ -25,7 +29,7 @@ internal class QueueStreams(
                 if (requests.size >= 8) requests.remove(requests.keys.first())
                 scope.async {
                     try {
-                        resolve(track)?.takeIf { it.url.isNotBlank() }
+                        localFile(track) ?: resolve(track)?.takeIf { it.url.isNotBlank() }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -41,6 +45,26 @@ internal class QueueStreams(
         return stream
     }
 
+    private suspend fun localFile(track: TrackItem): ResolvedStream? {
+        val url = downloaded(track).orEmpty()
+        synchronized(requests) {
+            if (url.isBlank() || brokenFiles[track.identityKey] == url) {
+                localFiles.remove(track.identityKey)
+                return null
+            }
+            localFiles[track.identityKey] = url
+        }
+        return ResolvedStream(url, "", 0, 0, "", false)
+    }
+
+    /** The song failed to play. True when that was its downloaded file: the next request goes online. */
+    fun skipLocalFile(key: String): Boolean = synchronized(requests) {
+        val url = localFiles.remove(key) ?: return false
+        brokenFiles[key] = url
+        requests.remove(key)
+        true
+    }
+
     fun invalidate(key: String) {
         synchronized(requests) { requests.remove(key) }
     }
@@ -49,6 +73,7 @@ internal class QueueStreams(
         synchronized(requests) {
             if (cancel) requests.values.forEach { it.cancel() }
             requests.clear()
+            brokenFiles.clear()
         }
     }
 }

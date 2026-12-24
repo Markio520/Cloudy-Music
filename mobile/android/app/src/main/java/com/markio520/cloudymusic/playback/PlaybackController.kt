@@ -107,10 +107,17 @@ class PlaybackController(
     private val proAudioProvider: () -> ProAudioManager? = {
         (context.applicationContext as? CloudyApp)?.proAudio
     },
+    private val downloadedFile: suspend (String) -> String? = { key ->
+        (context.applicationContext as? CloudyApp)?.downloadManager?.downloadedFile(key)
+    },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val writes = Dispatchers.IO.limitedParallelism(1)
-    private val streams = QueueStreams(CoroutineScope(scope.coroutineContext + Dispatchers.IO), repository::resolveDeclarativeTrack)
+    private val streams = QueueStreams(
+        CoroutineScope(scope.coroutineContext + Dispatchers.IO),
+        downloaded = { downloadedFile(it.identityKey) },
+        resolve = repository::resolveDeclarativeTrack,
+    )
     private val storageErrors = CoroutineExceptionHandler { _, error ->
         if (error !is SQLiteException) throw error
         _state.update { it.copy(errorMessage = "本地记录读写失败，请检查设备存储空间", recoveryHint = "请清理设备存储空间后重试") }
@@ -287,7 +294,10 @@ class PlaybackController(
             val track = current(ctrl) ?: return
             // Refresh a signed/temporary URL once. Preparing again reopens the same
             // Media3 item through the resolver and retains the current position.
-            if (track.usesRemoteStream() && !retried && error.errorCode in retryableErrors) {
+            // A downloaded file that does not play falls back to the online song, which keeps its own retry.
+            if (track.usesRemoteStream() && streams.skipLocalFile(track.identityKey)) {
+                resolveCurrent(ctrl, track, retry = true)
+            } else if (track.usesRemoteStream() && !retried && error.errorCode in retryableErrors) {
                 retried = true
                 streams.invalidate(track.identityKey)
                 resolveCurrent(ctrl, track, retry = true)

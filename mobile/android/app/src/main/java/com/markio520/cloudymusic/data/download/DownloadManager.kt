@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import java.io.File
 import java.io.FileInputStream
@@ -136,6 +137,10 @@ internal data class EnqueueDecision(
     val message: String,
     val resolved: ResolvedStream? = null,
 )
+
+internal fun downloadedKeys(tasks: List<DownloadTask>, missingIds: Set<String>): Set<String> = tasks
+    .filter { it.status == DownloadStatus.COMPLETED && it.id !in missingIds }
+    .mapTo(HashSet()) { it.trackIdentityKey }
 
 /**
  * Pure, JVM-testable permission and deduplication decision for single-track download requests.
@@ -378,6 +383,11 @@ class DownloadManager(
     private val _downloadedTrackKeys = MutableStateFlow<Set<String>>(emptySet())
     val downloadedTrackKeys: StateFlow<Set<String>> = _downloadedTrackKeys.asStateFlow()
 
+    /** Completed downloads whose file was not there at the last check. Guarded by [stateMutex]. */
+    @Volatile
+    private var missingIds: Set<String> = emptySet()
+    private var fileCheck: Job? = null
+
     private val _cacheStats = MutableStateFlow(CacheStats(maxCacheMb = _settings.value.maxCacheMb))
     val cacheStats: StateFlow<CacheStats> = _cacheStats.asStateFlow()
 
@@ -400,6 +410,7 @@ class DownloadManager(
                 refreshDownloadedKeys(restored)
             }
             restoredState.complete(Unit)
+            checkDownloadedFiles()
             scanCacheStats()
             if (restored.any { it.status == DownloadStatus.QUEUED }) {
                 scheduleDownloads()
@@ -424,6 +435,33 @@ class DownloadManager(
     // --- D01: Enqueue & License Boundary ---
 
     fun isDownloaded(identityKey: String): Boolean = identityKey in _downloadedTrackKeys.value
+
+    /** Address of the downloaded file of an online song, null when there is none or it cannot be read. */
+    suspend fun downloadedFile(identityKey: String): String? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(RESTORE_WAIT_MS) { restoredState.await() } ?: return@withContext null
+        val task = _tasks.value.firstOrNull {
+            it.trackIdentityKey == identityKey && it.status == DownloadStatus.COMPLETED
+        } ?: return@withContext null
+        val present = isTargetAccessible(task)
+        if (present == (task.id in missingIds)) checkDownloadedFiles()
+        task.targetUri.takeIf { present }
+    }
+
+    /** Files can be deleted or come back outside the app. Updates which songs show as downloaded. */
+    @Synchronized
+    fun checkDownloadedFiles() {
+        if (fileCheck?.isActive == true) return
+        fileCheck = scope.launch {
+            restoredState.await()
+            val missing = _tasks.value
+                .filter { it.status == DownloadStatus.COMPLETED && !isTargetAccessible(it) }
+                .mapTo(HashSet()) { it.id }
+            stateMutex.withLock {
+                missingIds = missing
+                refreshDownloadedKeys(_tasks.value)
+            }
+        }
+    }
 
     suspend fun enqueueTrack(
         track: TrackItem,
@@ -1891,9 +1929,7 @@ class DownloadManager(
     }
 
     private fun refreshDownloadedKeys(list: List<DownloadTask>) {
-        _downloadedTrackKeys.value = list
-            .filter { it.status == DownloadStatus.COMPLETED }
-            .mapTo(HashSet()) { it.trackIdentityKey }
+        _downloadedTrackKeys.value = downloadedKeys(list, missingIds)
     }
 
     private suspend fun refreshMobileDataPromptLocked() {
@@ -1989,6 +2025,7 @@ class DownloadManager(
     }
 
     companion object {
+        private const val RESTORE_WAIT_MS = 2_000L
         private const val PERSISTENCE_FILE_NAME = "cloudy_downloads.json"
         private const val DOWNLOADED_LYRICS_DIR = "downloaded_lyrics"
         private const val DOWNLOADED_COVERS_DIR = "downloaded_covers"

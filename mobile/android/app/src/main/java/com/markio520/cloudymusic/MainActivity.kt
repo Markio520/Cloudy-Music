@@ -158,6 +158,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.playback.screenVisible = true
+        viewModel.downloadManager.checkDownloadedFiles()
     }
 
     override fun onStop() {

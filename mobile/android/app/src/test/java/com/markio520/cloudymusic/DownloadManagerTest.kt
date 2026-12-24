@@ -10,6 +10,7 @@ import com.markio520.cloudymusic.data.download.DownloadStatus
 import com.markio520.cloudymusic.data.download.DownloadTask
 import com.markio520.cloudymusic.data.download.EnqueueOutcome
 import com.markio520.cloudymusic.data.download.NetworkLosses
+import com.markio520.cloudymusic.data.download.downloadedKeys
 import com.markio520.cloudymusic.data.download.evaluateBatchEnqueue
 import com.markio520.cloudymusic.data.download.evaluateEnqueueCandidate
 import com.markio520.cloudymusic.data.download.reserveDownloadJobs
@@ -41,6 +42,19 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class DownloadManagerTest {
+    @Test
+    fun onlyDownloadsWithTheirFileCountAsDownloaded() {
+        val tasks = listOf(
+            DownloadTask(id = "1", trackIdentityKey = "a", title = "一", artist = "歌手", status = DownloadStatus.COMPLETED),
+            DownloadTask(id = "2", trackIdentityKey = "b", title = "二", artist = "歌手", status = DownloadStatus.COMPLETED),
+            DownloadTask(id = "3", trackIdentityKey = "c", title = "三", artist = "歌手", status = DownloadStatus.PAUSED),
+        )
+        assertEquals(setOf("a", "b"), downloadedKeys(tasks, emptySet()))
+        assertEquals(setOf("a"), downloadedKeys(tasks, setOf("2")))
+        // The new download of a song whose old file is gone counts again.
+        assertEquals(setOf("a", "b"), downloadedKeys(tasks + tasks[1].copy(id = "4"), setOf("2")))
+    }
+
     @Test
     fun simultaneousSchedulersReserveEachIdOnlyOnceAndRespectGlobalLimit() = runTest {
         val active = ConcurrentHashMap<String, Job>()

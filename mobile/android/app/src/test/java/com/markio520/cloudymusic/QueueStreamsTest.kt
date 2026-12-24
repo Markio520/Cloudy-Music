@@ -76,6 +76,34 @@ class QueueStreamsTest {
     }
 
     @Test
+    fun downloadedSongPlaysItsFileAndGoesOnlineWhenTheFileFails() = runTest {
+        var file: String? = "content://media/7"
+        var online = 0
+        val streams = QueueStreams(this, downloaded = { file }) {
+            online++
+            stream("https://example.invalid/$online")
+        }
+        assertEquals("content://media/7", streams.get(track)?.url)
+        assertEquals(0, online)
+
+        // A damaged file is still there, so it must not be picked again.
+        assertTrue(streams.skipLocalFile(track.identityKey))
+        assertEquals("https://example.invalid/1", streams.get(track)?.url)
+        assertFalse(streams.skipLocalFile(track.identityKey))
+        streams.invalidate(track.identityKey)
+        assertEquals("https://example.invalid/2", streams.get(track)?.url)
+
+        // Downloaded again to another place, then deleted outside the app.
+        file = "content://media/8"
+        streams.invalidate(track.identityKey)
+        assertEquals("content://media/8", streams.get(track)?.url)
+        file = null
+        streams.invalidate(track.identityKey)
+        assertEquals("https://example.invalid/3", streams.get(track)?.url)
+        assertFalse(streams.skipLocalFile(track.identityKey))
+    }
+
+    @Test
     fun queueIdentityPreservesOrderAndRepeatedEntries() {
         val second = track.copy(identityKey = "src:1:b:42", sourceId = "b")
         val queue = listOf(track, second, track)
