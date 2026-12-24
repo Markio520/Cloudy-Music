@@ -456,6 +456,13 @@ class ListeningLedgerStore(
     constructor(context: Context) : this(File(context.filesDir, LEDGER_FILE_NAME))
 
     private val lock = Any()
+
+    /**
+     * Plays recorded since the main file was written, one JSON object per line. The main file names the
+     * generation that belongs to it, so a crash while rewriting can neither repeat nor revive entries.
+     */
+    private var generation = 0
+    private val appendFile get() = File("${storageFile.path}.new-$generation")
     private val _snapshot = MutableStateFlow(loadFromDisk())
     val snapshot: StateFlow<ListeningLedgerSnapshot> = _snapshot.asStateFlow()
 
@@ -484,7 +491,7 @@ class ListeningLedgerStore(
             val current = _snapshot.value
             if (!current.recordingEnabled) return false
             val updated = current.copy(events = current.events + event)
-            persistLocked(updated)
+            appendLocked(listOf(event), updated)
             _snapshot.value = updated
             return true
         }
@@ -496,7 +503,7 @@ class ListeningLedgerStore(
             val current = _snapshot.value
             if (!current.recordingEnabled) return 0
             val updated = current.copy(events = current.events + events)
-            persistLocked(updated)
+            appendLocked(events, updated)
             _snapshot.value = updated
             return events.size
         }
@@ -540,10 +547,19 @@ class ListeningLedgerStore(
 
     /**
      * T05: Clears all recorded listening events while preserving the recordingEnabled preference.
+     * An unreadable file is set aside first. Recording then stays paused until the user turns it on.
      */
     fun clearAll(): Int {
         synchronized(lock) {
             val current = _snapshot.value
+            if (current.readFailed) {
+                val backup = File(storageFile.parentFile, "${storageFile.name}.damaged-${System.currentTimeMillis()}")
+                java.nio.file.Files.move(storageFile.toPath(), backup.toPath())
+                val rebuilt = ListeningLedgerSnapshot(recordingEnabled = false)
+                persistLocked(rebuilt)
+                _snapshot.value = rebuilt
+                return 0
+            }
             val removed = current.events.size
             if (removed > 0) {
                 val updated = current.copy(events = emptyList())
@@ -562,12 +578,13 @@ class ListeningLedgerStore(
 
     private fun loadFromDisk(): ListeningLedgerSnapshot {
         synchronized(lock) {
-            if (!storageFile.exists()) return ListeningLedgerSnapshot()
+            if (!storageFile.exists()) return ListeningLedgerSnapshot(events = readAppended(emptyList()))
             return runCatching {
                 val raw = storageFile.readText(Charsets.UTF_8)
                 val root = JSONObject(raw)
                 require(root.optInt("schemaVersion", 1) == SCHEMA_VERSION)
                 val recordingEnabled = root.getBoolean("recordingEnabled")
+                generation = root.optInt("appendGeneration", 0)
                 val arr = root.getJSONArray("events")
                 val events = ArrayList<ListeningEvent>(arr.length())
                 for (i in 0 until arr.length()) {
@@ -575,9 +592,23 @@ class ListeningLedgerStore(
                     require(obj.getString("identityKey").isNotBlank())
                     events.add(eventFromJson(obj))
                 }
-                ListeningLedgerSnapshot(events = events, recordingEnabled = recordingEnabled)
+                ListeningLedgerSnapshot(events = readAppended(events), recordingEnabled = recordingEnabled)
             }.getOrElse { ListeningLedgerSnapshot(recordingEnabled = false, readFailed = true) }
         }
+    }
+
+    private fun appendLocked(added: List<ListeningEvent>, updated: ListeningLedgerSnapshot) {
+        if (appendFile.length() > MAX_APPENDED_BYTES) return persistLocked(updated)
+        storageFile.parentFile?.mkdirs()
+        // Starts with a line break, so a line cut off by a crash cannot swallow the next one.
+        appendFile.appendText(added.joinToString("") { "\n" + eventsToJsonArray(listOf(it)).getJSONObject(0) }, Charsets.UTF_8)
+    }
+
+    private fun readAppended(saved: List<ListeningEvent>): List<ListeningEvent> {
+        if (!appendFile.exists()) return saved
+        return saved + appendFile.readLines(Charsets.UTF_8).mapNotNull { line ->
+            if (line.isBlank()) null else runCatching { eventFromJson(JSONObject(line)) }.getOrNull()
+        }.filter { it.identityKey.isNotBlank() }
     }
 
     private fun persistLocked(snapshot: ListeningLedgerSnapshot) {
@@ -585,8 +616,12 @@ class ListeningLedgerStore(
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
+        val merged = appendFile
+        val next = generation + 1
+        File("${storageFile.path}.new-$next").delete()
         val root = JSONObject().apply {
             put("schemaVersion", SCHEMA_VERSION)
+            put("appendGeneration", next)
             put("recordingEnabled", snapshot.recordingEnabled)
             put("updatedAtMs", System.currentTimeMillis())
             put("events", eventsToJsonArray(snapshot.events))
@@ -600,6 +635,8 @@ class ListeningLedgerStore(
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                 java.nio.file.StandardCopyOption.ATOMIC_MOVE,
             )
+            generation = next
+            merged.delete()
         } finally {
             tempFile.delete()
         }
@@ -608,6 +645,7 @@ class ListeningLedgerStore(
     companion object {
         const val LEDGER_FILE_NAME = "cloudy_listening_ledger.json"
         private const val SCHEMA_VERSION = 1
+        private const val MAX_APPENDED_BYTES = 512 * 1024L
         private val DAY_LABEL_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd", Locale.ROOT)
         private val FULL_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
 

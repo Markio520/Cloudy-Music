@@ -71,6 +71,60 @@ class ListeningLedgerTest {
     }
 
     @Test
+    fun recordingAppendsInsteadOfRewritingTheWholeFile() {
+        fun event(id: Int) = ListeningEvent(id = "$id", identityKey = "track:$id", title = "歌\n$id", artist = "a",
+            startedAtMs = 1_700_000_000_000L + id, effectiveDurationMs = 40_000L)
+        val file = File(tempFolder.root, "append.json")
+        val store = ListeningLedgerStore(file)
+        store.recordEvents(List(20) { event(it) })
+        store.setRecordingEnabled(false)
+        store.setRecordingEnabled(true)
+        val main = file.readText()
+        store.recordEvent(event(20))
+        store.recordEvent(event(21))
+        assertEquals(main, file.readText())
+        assertEquals(List(22) { event(it) }, ListeningLedgerStore(file).getAllEvents())
+
+        // A line cut off by a crash loses that play only.
+        val log = tempFolder.root.listFiles()!!.single { ".new-" in it.name }
+        log.appendText("\n{\"id\":\"cut")
+        val reopened = ListeningLedgerStore(file)
+        assertTrue(reopened.recordEvent(event(22)))
+        assertEquals(List(23) { event(it) }, ListeningLedgerStore(file).getAllEvents())
+
+        // Deleted plays stay deleted even if the old log could not be removed.
+        val leftover = log.readText()
+        assertEquals(1, reopened.deleteByTrack("track:21"))
+        log.writeText(leftover)
+        assertEquals(22, ListeningLedgerStore(file).getAllEvents().size)
+    }
+
+    @Test
+    fun aLongLogIsFoldedBackIntoTheMainFile() {
+        val file = File(tempFolder.root, "fold.json")
+        val store = ListeningLedgerStore(file)
+        repeat(1500) {
+            store.recordEvent(ListeningEvent(id = "$it", identityKey = "k", title = "t".repeat(200), artist = "a", startedAtMs = it.toLong(), effectiveDurationMs = 40_000L))
+        }
+        assertTrue(file.exists())
+        assertTrue(tempFolder.root.listFiles()!!.filter { ".new-" in it.name }.sumOf { it.length() } < 600 * 1024)
+        assertEquals(store.getAllEvents(), ListeningLedgerStore(file).getAllEvents())
+    }
+
+    @Test
+    fun clearingADamagedLedgerKeepsABackupAndMakesRecordingPossibleAgain() {
+        val file = File(tempFolder.root, "broken-clear.json")
+        file.writeText("{\"events\":[")
+        val store = ListeningLedgerStore(file)
+        assertEquals(0, store.clearAll())
+        assertFalse(store.snapshot.value.readFailed)
+        assertFalse(store.isRecordingEnabled)
+        assertEquals("{\"events\":[", tempFolder.root.listFiles()!!.single { ".damaged-" in it.name }.readText())
+        store.setRecordingEnabled(true)
+        assertTrue(ListeningLedgerStore(file).isRecordingEnabled)
+    }
+
+    @Test
     fun largeLedgerRoundTripMaintainsCountsAndBoundedLongReports() {
         val file = File(tempFolder.root, "many-events.json")
         val events = List(5000) { index ->
