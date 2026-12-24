@@ -148,15 +148,30 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 	if off || !global {
 		dim = 0.5
 	}
-	ui.Row(c.Key("shortcut-row-"+act.id)).Padding(4, 12, 4, 16).Gap(10).AlignItems(ui.Center).MinHeight(48).
+	// With little room the names take only what they need, for the switches
+	// to stay in.
+	narrow, gap := a.settingsNarrow(c), float32(10)
+	if narrow {
+		gap = 6
+	}
+	ui.Row(c.Key("shortcut-row-"+act.id)).Padding(4, 12, 4, 16).Gap(gap).AlignItems(ui.Center).MinHeight(48).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			if !first {
 				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
 			}
 		}).
 		Children(func() {
-			ui.Text(c, act.label).FontSize(14).Width(shortcutNameWidth).Shrink(0).SingleLine().Opacity(dim)
-			ui.Box(c).Size(28, 20).Shrink(0).AlignItems(ui.Center).Children(func() {
+			name := ui.Text(c, act.label).FontSize(14).SingleLine().Opacity(dim)
+			if narrow {
+				name.Shrink(1).MinWidth(0)
+			} else {
+				name.Width(shortcutNameWidth).Shrink(0)
+			}
+			room := float32(28)
+			if narrow && !held {
+				room = 0
+			}
+			ui.Box(c).Size(room, 20).Shrink(0).AlignItems(ui.Center).Children(func() {
 				if held {
 					why := a.keysHolder() + "正在用这个组合键，点它换一个"
 					ui.Box(c.Key("in-use-"+act.id)).Size(20, 20).Center().Tooltip(why).Label(why).Children(func() {
@@ -169,7 +184,7 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 				ui.Text(c, st.err).FontSize(12.5).TextColor(a.warnInk()).SingleLine().Shrink(1).MinWidth(0)
 			}
 			b := actionBase(c.Key("keys-" + act.id)).Height(32).PaddingX(6).Gap(4).Radius(8).AlignItems(ui.Center).Shrink(0).
-				FocusRing(false).Label(act.label + "的组合键").Tooltip("点击录制新的组合键")
+				Label(act.label + "的组合键").Tooltip("点击录制新的组合键")
 			bg := ui.Transparent
 			if b.Hovered() || recording {
 				bg = ink.hover
@@ -200,7 +215,7 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 				}
 				a.redraw()
 			}
-			more := actionBase(c.Key("more-"+act.id)).Size(26, 32).Radius(8).Center().Shrink(0).FocusRing(false).Label(act.label + "的更多选项")
+			more := actionBase(c.Key("more-"+act.id)).Size(26, 32).Radius(8).Center().Shrink(0).Label(act.label + "的更多选项")
 			mbg := ui.Transparent
 			if more.Hovered() {
 				mbg = ink.hover
@@ -303,16 +318,8 @@ func (a *app) recordShortcut(ev ui.InputEvent) bool {
 	if !ok {
 		return wrong("要按 Ctrl/Alt 加一个键，或 F1–F12")
 	}
-	for _, other := range shortcutActions {
-		if other.id == act.id {
-			continue
-		}
-		if _, off := a.shortcutSetting(other.id); off {
-			continue
-		}
-		if used, _ := a.shortcutShown(other); used != "" && strings.EqualFold(used, keys) {
-			return wrong("已用于「" + other.label + "」")
-		}
+	if other := a.shortcutUser(act, keys); other != "" {
+		return wrong("已用于「" + other + "」")
 	}
 	// Held by another app (NetEase's own player holds Ctrl+Alt+M), it would
 	// not work: the listener learns it now, not after saving.
@@ -429,10 +436,53 @@ func keyLabel(acc string) string {
 	return strings.Join(parts, "+")
 }
 
+// shortcutUser is the name of the action besides act that has keys, on, or "".
+func (a *app) shortcutUser(act shortcutAction, keys string) string {
+	if keys == "" {
+		return ""
+	}
+	for _, other := range shortcutActions {
+		if other.id == act.id {
+			continue
+		}
+		if _, off := a.shortcutSetting(other.id); off {
+			continue
+		}
+		if used, _ := a.shortcutShown(other); used != "" && strings.EqualFold(used, keys) {
+			return other.label
+		}
+	}
+	return ""
+}
+
+// shortcutFree reports whether act may have keys, one of them being enough;
+// else it says in act's row which action has them.
+func (a *app) shortcutFree(act shortcutAction, keys []string) bool {
+	used := ""
+	for _, key := range keys {
+		if used = a.shortcutUser(act, key); used == "" {
+			return true
+		}
+	}
+	if used == "" {
+		return true // it has none of its own
+	}
+	a.keys.setup.err, a.keys.setup.errFor = "已用于「"+used+"」", act.id
+	a.redraw()
+	return false
+}
+
 // setShortcutOff turns act's key off, or back on with the key it had: the
 // one chosen, else its default.
 func (a *app) setShortcutOff(act shortcutAction, off bool) {
 	custom, _ := a.shortcutSetting(act.id)
+	keys := act.keys
+	if custom != "" {
+		keys = []string{custom}
+	}
+	if !off && !a.shortcutFree(act, keys) {
+		return
+	}
 	if a.settings.Shortcuts == nil {
 		a.settings.Shortcuts = map[string]string{}
 	}
@@ -456,6 +506,9 @@ func (a *app) setShortcutOff(act shortcutAction, off bool) {
 
 // resetShortcut gives act its default keys back, on.
 func (a *app) resetShortcut(act shortcutAction) {
+	if !a.shortcutFree(act, act.keys) {
+		return
+	}
 	delete(a.settings.Shortcuts, act.id)
 	a.settings.save()
 	a.applyGlobalKeys()

@@ -105,7 +105,7 @@ func (a *app) fontPickerDialog(c *ui.Context) {
 				for _, name := range shown {
 					id := systemFontPrefix + name
 					row := actionBase(c.Key(name)).Height(52).PaddingX(12).Gap(10).Radius(14).AlignItems(ui.Center).
-						Justify(ui.Start).FocusRing(false).Label(name)
+						Justify(ui.Start).Label(name)
 					if id == chosen {
 						row.Background(a.pal.accent.Alpha(0.12))
 					} else if row.Hovered() {

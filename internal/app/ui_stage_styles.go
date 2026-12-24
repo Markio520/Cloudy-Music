@@ -51,7 +51,7 @@ func (a *app) stageStyleButton(c *ui.Context) {
 		}
 	}
 	b := actionBase(c.Key("stage-style")).Padding(6, 10, 6, 14).Radius(999).Gap(4).AlignItems(ui.Center).
-		FocusRing(false).Label("律动效果").Tooltip("律动效果")
+		Label("律动效果").Tooltip("律动效果")
 	bg, fg := ui.Transparent, white.Alpha(0.55)
 	if b.Hovered() {
 		bg, fg = white.Alpha(0.06), white.Alpha(0.8)
@@ -189,8 +189,9 @@ type partitaRow struct {
 }
 
 // partitaRows breaks l into rows as 云阶 does, unevenly, as a hand would:
-// as many as the units of its words, up to as many as fit in h.
-func partitaRows(l *lyrics.Line, h float32) []partitaRow {
+// as many as the units of its words, up to as many as fit in h; or, even,
+// each about as long as the others, for a line too long to break as unevenly.
+func partitaRows(l *lyrics.Line, h float32, even bool) []partitaRow {
 	units := stageUnits(l.Words)
 	if len(units) == 0 {
 		return nil
@@ -207,6 +208,9 @@ func partitaRows(l *lyrics.Line, h float32) []partitaRow {
 			n = min(int(math.Ceil(float64(avg*1.5))), max(1, int(math.Round(float64(avg+(random()-0.5)*avg)))))
 		}
 		n = max(1, min(n, left-(count-i-1)))
+		if even {
+			n = (left + count - i - 1) / (count - i)
+		}
 		stagger := 20 + random()*80
 		r := partitaRow{
 			from:  units[unit][0],
@@ -248,6 +252,9 @@ func partitaShapes(c *ui.Context, words []lyrics.Word, row partitaRow, f float32
 	return shapes, widths
 }
 
+// partitaLeast is the least size of the words on 云阶.
+const partitaLeast = 12
+
 // partitaFit is the size of the words of l's rows: f if their stack fits
 // in room, else smaller till it does, for a long line in many rows ran down
 // over the translation under it, and a long row off the sides (#118).
@@ -288,7 +295,7 @@ func partitaFit(c *ui.Context, l *lyrics.Line, rows []partitaRow, f float32, roo
 			k = min(k, (room.W-fixed)/across)
 		}
 	}
-	return max(12, f*k)
+	return max(partitaLeast, f*k)
 }
 
 // partitaLine shows l on 云阶 as it is at pos: its rows stacked in the
@@ -297,12 +304,17 @@ func partitaFit(c *ui.Context, l *lyrics.Line, rows []partitaRow, f float32, roo
 // opacity fade, swelling a little as it goes.
 func (a *app) partitaLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, h float32, room ui.Rect, fade float32, accent ui.Color) {
 	const lookahead = 80 * time.Millisecond
-	rows := partitaRows(l, h)
+	rows := partitaRows(l, h, false)
 	if wordsLength(l.Words) > 40 {
 		f *= 0.8
 	}
 	f *= 0.8
-	f = partitaFit(c, l, rows, f, room)
+	whole := f
+	if f = partitaFit(c, l, rows, whole, room); f <= partitaLeast {
+		// What the uneven rows leave for the last ran off the side.
+		rows = partitaRows(l, h, true)
+		f = partitaFit(c, l, rows, whole, room)
+	}
 	amp := float32(a.stageAmp())
 	grow := 1 + 0.05*(1-fade)
 	ui.Column(c.Key(l.At)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().

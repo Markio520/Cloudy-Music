@@ -118,7 +118,7 @@ func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []model.Track) {
 	head := ui.Column(c.Key("album-open-"+g.key)).Gap(14).Padding(0, 0, 26, 0)
 	head.Children(func() {
 		back := actionBase(c.Key("album-back")).Height(30).PaddingX(10).Gap(4).Radius(999).AlignItems(ui.Center).
-			AlignSelf(ui.Start).FocusRing(false).Label("返回全部专辑").Margin(0, 0, 0, -10)
+			AlignSelf(ui.Start).Label("返回全部专辑").Margin(0, 0, 0, -10)
 		if back.Hovered() {
 			back.Background(p.hover)
 		}

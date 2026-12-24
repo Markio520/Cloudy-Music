@@ -75,6 +75,41 @@ func stageShapes(c *ui.Context, l *lyrics.Line, f float32) []wordShape {
 	return shapes
 }
 
+// stageFit is the size of l's words on 流光: f if its rows, wide across,
+// fit in high, else smaller till they do: the last rows of a long line ran
+// into the foot and were cut.
+func stageFit(c *ui.Context, l *lyrics.Line, f, wide, high float32) float32 {
+	const least = 14
+	if len(l.Words) == 0 || high <= 0 {
+		return f
+	}
+	shapes := stageShapes(c, l, f)
+	widths := make([]float32, len(l.Words))
+	line := float32(0)
+	for i, w := range l.Words {
+		var h float32
+		widths[i], h = c.MeasureText(0, ui.Span{Text: w.Text, Size: f, Weight: 800})
+		line = max(line, h)
+	}
+	for k := float32(1); ; k *= 0.95 {
+		rows, x := 1, float32(0)
+		for i := range widths {
+			across := (widths[i] + shapes[i].margin) * k
+			if x > 0 && x+across > wide {
+				rows, x = rows+1, 0
+			}
+			x += across
+		}
+		// What a word swells past its row at the top and the foot as it is
+		// sung, how far words are moved up or down and turned, and the
+		// line's lift.
+		need := (float32(rows)+0.85)*line*k + 24 + 0.09*high
+		if need <= high || f*k <= least {
+			return max(min(f, least), f*k)
+		}
+	}
+}
+
 // spaceWords leaves room after each word, so that a word swelling as it
 // is sung does not run into the next: half of each one's growth, and how
 // far it is moved towards the next, as Folia spaces them, and gap.
@@ -192,7 +227,7 @@ func (a *app) stage(c *ui.Context, tr *model.Track, accent ui.Color) {
 			})
 
 			// The translation, and the line coming next, along the foot.
-			ui.Column(c).Absolute().Left(0).Right(0).Bottom(24).AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
+			ui.Column(c).Absolute().Left(0).Right(0).Bottom(24).PaddingX(max(24, w*0.06)).AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
 				if cur >= 0 && lines[cur].Translation != "" && a.settings.LyricTrans {
 					ui.Text(c.Key("translation"), lines[cur].Translation).FontSize(18).SingleLine().FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
 				} else if cur >= 0 && lines[cur].Roman != "" && a.settings.LyricRoman {
@@ -273,6 +308,7 @@ func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, 
 		return
 	}
 	seed := float64(l.At / time.Millisecond)
+	f = stageFit(c, l, f, w*0.8, room.H)
 	shapes := stageShapes(c, l, f)
 	// Where the line sits: to one side or the middle, a little up or down.
 	justify := []ui.Align{ui.Start, ui.Center, ui.End}[int(seed)%3]

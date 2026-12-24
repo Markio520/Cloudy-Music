@@ -89,6 +89,10 @@ func (a *app) autoChoose(genres, moods []string) {
 func (a *app) autoApply(fx player.Effects, note string) {
 	fx.On = true
 	a.auto.fx, a.auto.note, a.auto.listen = &fx, note, time.Time{}
+	// The pane shows what is heard, and 自定义 goes on from it; where the
+	// sound is placed stays the listener's.
+	e := &a.settings.Effects
+	e.Bands, e.Bass, e.Treble, e.Vocal, e.Loudness, e.Depth, e.Width = fx.Bands, fx.Bass, fx.Treble, fx.Vocal, fx.Loudness, fx.Depth, fx.Width
 	a.pl.GlideEffects(a.currentEffects())
 	a.redraw()
 }
@@ -99,6 +103,15 @@ func (a *app) autoApply(fx player.Effects, note string) {
 func (a *app) autoListen() {
 	if a.auto.listen.IsZero() {
 		return
+	}
+	if a.settings.EffectsPreset == moodPreset {
+		// The lyrics load after the song starts.
+		if lines, ok := a.pl.Lyrics(); ok && a.pl.Current() != nil && a.pl.Current().ID == a.auto.song {
+			if m, by := moodOf(nil, lines); m != nil {
+				a.autoApply(m.fx, "当前情绪："+m.label+by)
+				return
+			}
+		}
 	}
 	if lv, ok := a.pl.Levels(); ok {
 		if a.auto.heard == nil {

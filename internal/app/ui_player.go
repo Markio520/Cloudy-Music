@@ -901,12 +901,12 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 				return
 			}
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, clock(a.scrubPos(&a.barScrub))).FontSize(10.5).FontFeatures("tnum").TextColor(timeInk).Width(34).TextAlign(ui.End)
+				ui.Text(c, clock(a.scrubPos(&a.barScrub))).FontSize(10.5).FontFeatures("tnum").TextColor(timeInk).MinWidth(34).Shrink(0).SingleLine().TextAlign(ui.End)
 				scrub := a.scrubber(c.Key("bar-scrub"), &a.barScrub, track, p.text.Alpha(0.75), 14, p.accent).Grow(1)
 				a.barSpot.scrub = scrub.LayoutBounds()
 				a.barSpot.radius, a.barSpot.track, a.barSpot.fill, a.barSpot.smoke = cover, track, p.text.Alpha(0.75), p.accent
 				a.lifted(scrub)
-				ui.Text(c, clock(pl.Duration())).FontSize(10.5).FontFeatures("tnum").TextColor(timeInk).Width(34)
+				ui.Text(c, clock(pl.Duration())).FontSize(10.5).FontFeatures("tnum").TextColor(timeInk).MinWidth(34).Shrink(0).SingleLine()
 			})
 		})
 

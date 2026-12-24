@@ -226,12 +226,16 @@ func (a *app) settingsSidebar(c *ui.Context) {
 	})
 }
 
+// settingsWideMin is the least width the settings show at in full: at a large
+// zoom on a small screen, wide rows (主页渐变, four keycaps) ran off the pane.
+const settingsWideMin = 840
+
 // settingsNarrow reports whether the settings have too little room, zoomed
 // in on a small screen, for their rows as they are: the categories go
 // without icons, and a control too wide for its line goes under its name.
 func (a *app) settingsNarrow(c *ui.Context) bool {
 	w, _ := c.Size()
-	return w < 760
+	return w < settingsWideMin
 }
 
 func (a *app) settingsNavWidth(c *ui.Context) float32 {

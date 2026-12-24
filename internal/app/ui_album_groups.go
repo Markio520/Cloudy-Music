@@ -46,7 +46,7 @@ func (a *app) albumIndexButton(c *ui.Context, v *plView) {
 	// An album chosen opens as a page of its own (albumHead), whose head
 	// says which and goes back: the chip stays the index, not a filter.
 	chosen := ""
-	b := actionBase(c.Key("album-index")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).
+	b := actionBase(c.Key("album-index")).Height(32).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).
 		Label(indexName(v)).MaxWidth(240)
 	bg := p.hover
 	switch {

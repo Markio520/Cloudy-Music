@@ -79,10 +79,15 @@ func (a *app) effectsSettle() {
 	a.settings.save()
 }
 
-// usePreset starts from p, turning the effects on.
+// usePreset starts from p, turning the effects on. Where the sound is placed
+// and its room go with any preset but 原声, the sound as it was recorded.
 func (a *app) usePreset(p effectPreset) {
 	e := &a.settings.Effects
+	kept := *e
 	*e = player.Effects{}
+	if p.id != effectPresets[0].id {
+		e.Spatial, e.Orbit, e.Room = kept.Spatial, kept.Orbit, kept.Room
+	}
 	e.On, e.Bands, e.Bass, e.Width, e.Vocal, e.Loudness = true, p.bands, p.bass, p.width, p.vocal, p.loud
 	a.settings.EffectsPreset = p.id
 	a.effectsChanged()
@@ -706,12 +711,14 @@ func (a *app) effectsNote() string {
 }
 
 func (a *app) compactPresets(c *ui.Context, ink paneInk) {
-	if b := settingButton(c.Key("presets"), ink, "选择预设", iconDown, false, false); b.Clicked() {
-		items := []menuAction{{label: "智能音效", do: func() { a.useAuto(smartPreset) }}, {label: "情绪调音", do: func() { a.useAuto(moodPreset) }}}
+	id := a.settings.EffectsPreset
+	if b := settingButton(c.Key("presets"), ink, "选择预设", iconDown, false, false).AlignSelf(ui.Start).Margin(0, 0, 14, 0); b.Clicked() {
+		items := []menuAction{{label: "智能音效", checked: id == smartPreset, do: func() { a.useAuto(smartPreset) }},
+			{label: "情绪调音", checked: id == moodPreset, do: func() { a.useAuto(moodPreset) }}}
 		for _, p := range effectPresets {
-			items = append(items, menuAction{label: p.label, checked: a.settings.EffectsPreset == p.id, do: func() { a.usePreset(p) }})
+			items = append(items, menuAction{label: p.label, checked: id == p.id, do: func() { a.usePreset(p) }})
 		}
-		items = append(items, menuAction{label: "自定义", do: a.shaped})
+		items = append(items, menuAction{label: "自定义", checked: id == customPreset, do: a.shaped})
 		a.menuBelow(b, false, [][]menuAction{items}, nil)
 	}
 }

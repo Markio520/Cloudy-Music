@@ -61,7 +61,7 @@ func (a *app) listFloats(c *ui.Context, bottom float32, grid bool) {
 	ui.Column(c.Key("list-floats")).Absolute().Right(pagePad).Bottom(bottom + 16).Gap(10).Children(func() {
 		float := func(key string, label string, icon *ui.SVG, turn float32) ui.Element {
 			b := actionBase(c.Key(key)).Size(40, 40).Center().Radius(999).TextColor(p.text.Alpha(0.8)).
-				FocusRing(false).Label(label).Tooltip(label)
+				Label(label).Tooltip(label)
 			a.pane(b, 20, false).Shadow(0, 4, 14, -4, ui.RGBA(0, 0, 0, 0.3))
 			if b.Hovered() {
 				b.TextColor(p.text)

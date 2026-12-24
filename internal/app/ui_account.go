@@ -6,7 +6,7 @@ import (
 )
 
 func textLink(c *ui.Context, label string, fg ui.Color) ui.Element {
-	b := actionBase(c).Padding(4, 2).FocusRing(false).Label(label)
+	b := actionBase(c).Padding(4, 2).Radius(4).Label(label)
 	underline := b.Hovered()
 	b.Children(func() {
 		t := ui.Text(c, label).FontSize(12).TextColor(fg)

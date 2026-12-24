@@ -72,7 +72,7 @@ func (a *app) volumeBar(c *ui.Context, key string, width float32, color, track, 
 			*at = now
 		}
 		pressed := s.Pressed()
-		hot := s.Hovered() || pressed
+		hot := s.Hovered() || pressed || s.FocusVisible()
 		thick, knob := float32(4), float32(0)
 		if hot {
 			// As the progress does: thicker, with its knob.

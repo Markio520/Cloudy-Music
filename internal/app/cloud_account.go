@@ -26,25 +26,24 @@ type accountForm struct {
 }
 type ownDeviceState struct {
 	devices   []cloud.AccountDevice
+	failed    bool // the list could not be read last
 	pairing   cloud.Pairing
 	qr        *qr.Code
 	dismissed bool
 	drawn     bool
 }
 
-func (a *app) accountField(k *settingsKit, label, hint string, value *string, secret bool) {
-	a.accountFieldOnChange(k, label, hint, value, secret, nil)
-}
-
-func (a *app) accountFieldOnChange(k *settingsKit, label, hint string, value *string, secret bool, onChange func()) {
+// accountField is a field of the connection forms; Enter in it runs submit,
+// what the form's button does.
+func (a *app) accountField(k *settingsKit, label, hint string, value *string, secret bool, submit func()) {
 	k.row(label, "", func() {
 		ui.Row(k.context().Key(label)).Width(256).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(a.inkOn(false).hover).Children(func() {
 			input := a.editor(ui.TextInputBase(k.context().Key("input"), value)).Grow(1).MinWidth(0).FontSize(12.5).Label(label).Placeholder(hint).Disabled(a.privateCloud.busy)
 			if secret {
 				input.Password()
 			}
-			if input.Changed() && onChange != nil {
-				onChange()
+			if input.Submitted() && !a.privateCloud.busy {
+				submit()
 			}
 		})
 	})
@@ -128,6 +127,24 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 		*f = accountForm{mode: i}
 		s.pairCode, s.lastError = "", ""
 	}
+	submit := func() { a.submitAccount(dir) }
+	switch {
+	case f.mode == inviteLink:
+		submit = func() { a.useCloudInvitation(dir, f.invitation) }
+	case f.mode != accountRegistration && strings.Contains(s.pairBase, "#"):
+		submit = func() { a.detectInvitePaste(dir) }
+	case f.mode == devicePairing:
+		submit = func() {
+			s.mode = 1
+			link, err := shortInvitation(s.pairBase, s.pairCode)
+			if err != nil {
+				a.say("cloud", err.Error())
+				return
+			}
+			s.pairCode, s.lastError = "", ""
+			a.pairCloudLink(dir, link)
+		}
+	}
 	if f.mode == accountRegistration {
 		k.helpRow("创建私人云账号", "请核对邀请中的服务器地址，确认来自可信的管理员。", func() {
 			if k.secondary("cancel-registration", "返回", nil, s.busy).Clicked() {
@@ -135,13 +152,13 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 			}
 		})
 		k.stateRow("服务器地址", s.pairBase, func() {})
-		a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
-		a.accountField(k, "密码", "至少 8 个字符", &f.password, true)
-		a.accountField(k, "确认密码", "再次输入密码", &f.repeat, true)
-		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
+		a.accountField(k, "用户名", "最多 48 个字符", &f.user, false, submit)
+		a.accountField(k, "密码", "至少 8 个字符", &f.password, true, submit)
+		a.accountField(k, "确认密码", "再次输入密码", &f.repeat, true, submit)
+		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false, submit)
 		k.row("预览音乐库", "不会保存密码，确认前不上传音乐库", func() {
 			if k.cloudPrimary("account-submit", "创建账号并预览", s.busy) {
-				a.submitAccount(dir)
+				submit()
 			}
 		})
 		return
@@ -154,50 +171,43 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 		}
 	})
 	if f.mode == inviteLink {
-		a.accountField(k, "邀请链接", "粘贴设备或注册邀请链接", &f.invitation, false)
-		a.accountField(k, "设备名称", "可选，例如书房电脑", &s.pairName, false)
+		a.accountField(k, "邀请链接", "粘贴设备或注册邀请链接", &f.invitation, false, submit)
+		a.accountField(k, "设备名称", "可选，例如书房电脑", &s.pairName, false, submit)
 		k.row("确认前不会上传本机内容", "连接后先预览曲库", func() {
 			if k.cloudPrimary("cloud-invitation", "连接并预览", s.busy) {
-				a.useCloudInvitation(dir, f.invitation)
+				submit()
 			}
 		})
 		return
 	}
-	a.accountField(k, "服务器地址", "https://… 或粘贴完整邀请链接", &s.pairBase, false)
+	a.accountField(k, "服务器地址", "https://… 或粘贴完整邀请链接", &s.pairBase, false, submit)
 	if strings.Contains(s.pairBase, "#") {
 		k.helpRow("检测到邀请", "核对服务器地址后再继续。", func() {
 			if k.button("use-link", "使用邀请链接", nil, s.busy, false).Clicked() {
-				a.detectInvitePaste(dir)
+				submit()
 			}
 		})
 		return
 	}
 	if f.mode == devicePairing {
-		a.accountField(k, "六位配对码", "五分钟内有效", &s.pairCode, false)
-		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
+		a.accountField(k, "六位配对码", "五分钟内有效", &s.pairCode, false, submit)
+		a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false, submit)
 		k.row("确认前不会上传本机内容", "连接后先预览曲库", func() {
 			if k.cloudPrimary("cloud-short", "连接并预览", s.busy) {
-				s.mode = 1
-				link, err := shortInvitation(s.pairBase, s.pairCode)
-				if err != nil {
-					a.say("cloud", err.Error())
-					return
-				}
-				s.pairCode, s.lastError = "", ""
-				a.pairCloudLink(dir, link)
+				submit()
 			}
 		})
 		return
 	}
-	a.accountField(k, "用户名", "最多 48 个字符", &f.user, false)
-	a.accountField(k, "密码", "至少 8 个字符", &f.password, true)
-	a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false)
+	a.accountField(k, "用户名", "最多 48 个字符", &f.user, false, submit)
+	a.accountField(k, "密码", "至少 8 个字符", &f.password, true, submit)
+	a.accountField(k, "设备名称", "可选，最多 48 个字符", &s.pairName, false, submit)
 	k.row("确认前不会上传本机内容", "不会保存密码", func() {
 		if k.button("account-forgot-password", "忘记密码？使用重置码", nil, s.busy, false).Clicked() {
 			a.openPasswordReset(s.pairBase, "", f.user)
 		}
 		if k.cloudPrimary("account-submit", "登录并预览", s.busy) {
-			a.submitAccount(dir)
+			submit()
 		}
 	})
 }
@@ -228,8 +238,13 @@ func (a *app) submitAccount(dir string) {
 		a.say("cloud", s.lastError)
 		return
 	}
+	if len(f.password) > 256 {
+		s.lastError = passwordTooLong
+		a.say("cloud", s.lastError)
+		return
+	}
 	user := strings.TrimSpace(f.user)
-	if user == "" || utf8.RuneCountInString(user) > 48 || strings.TrimSpace(f.password) == "" || utf8.RuneCountInString(f.password) < cloud.MinPasswordLength || len(f.password) > 256 {
+	if user == "" || utf8.RuneCountInString(user) > 48 || strings.TrimSpace(f.password) == "" || utf8.RuneCountInString(f.password) < cloud.MinPasswordLength {
 		s.lastError = "请填写 1 到 48 个字符的用户名和至少 8 个字符的密码"
 		a.say("cloud", s.lastError)
 		return

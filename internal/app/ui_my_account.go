@@ -79,11 +79,17 @@ func friendlyCloudError(err error) string {
 	}
 }
 
+// passwordTooLong is said of a password over the server's 256 bytes.
+const passwordTooLong = "密码过长，最多 256 个英文字符（一个汉字按 3 个算）"
+
 func validateNewPassword(pw, repeat, label string) string {
 	if strings.TrimSpace(pw) == "" {
 		return label + "不能为空或仅包含空格"
 	}
-	if utf8.RuneCountInString(pw) < cloud.MinPasswordLength || len(pw) > 256 {
+	if len(pw) > 256 {
+		return passwordTooLong
+	}
+	if utf8.RuneCountInString(pw) < cloud.MinPasswordLength {
 		return label + "至少需要 8 个字符"
 	}
 	if pw != repeat {
@@ -262,7 +268,7 @@ func (a *app) ensureAccountInfoPolling() {
 				return
 			}
 			if s.myDevicesSubpage {
-				a.loadMyDevicesBackground()
+				a.loadMyDevices(false)
 			} else {
 				a.refreshAccountInfo(false)
 			}
@@ -380,6 +386,11 @@ func (a *app) effectiveAccountInfo() cloud.AccountInfo {
 	}
 }
 
+// syncTrouble reports whether the last sync failed, or left changes behind.
+func (s *privateCloudState) syncTrouble() bool {
+	return s.lastError != "" || s.heldReason != "" || s.libraryMismatch
+}
+
 func (a *app) sidebarAccountSummary(p palette) (name, sub string, subColor ui.Color, initial string, avBg, avFg, border ui.Color, online bool) {
 	s := &a.privateCloud
 	if s.device.Token == "" || s.revoked {
@@ -401,6 +412,10 @@ func (a *app) sidebarAccountSummary(p palette) (name, sub string, subColor ui.Co
 		prefix = "待确认"
 	} else if s.syncing {
 		prefix = "同步中"
+	} else if s.syncTrouble() {
+		prefix, ok = "同步未完成", warn
+	} else if a.settings.CloudAutoSyncChoice == "off" {
+		prefix = "自动同步已关"
 	}
 	if !info.HasPassword {
 		return name, prefix + " · 未设密码", warn, initial, warn.Alpha(0.16), warn, p.hairline, true
@@ -458,6 +473,10 @@ func (a *app) refreshAccountInfo(force bool) {
 			}
 			if err != nil {
 				a.noteCloudError(err)
+				if force && !s.revoked {
+					a.say("cloud", "刷新失败："+friendlyCloudError(err))
+					a.redraw()
+				}
 				return
 			}
 			a.syncAccountInfoToState(info)
@@ -466,7 +485,9 @@ func (a *app) refreshAccountInfo(force bool) {
 	}()
 }
 
-func (a *app) loadMyDevicesBackground() {
+// loadMyDevices reads the account's devices again; asked for by the
+// listener, it says why it could not.
+func (a *app) loadMyDevices(asked bool) {
 	s := &a.privateCloud
 	if !s.canUpload() {
 		return
@@ -482,8 +503,13 @@ func (a *app) loadMyDevicesBackground() {
 			if !s.owns(d, gen) || read != s.deviceRead {
 				return
 			}
+			s.own.failed = devErr != nil
 			if devErr != nil {
 				a.noteCloudError(devErr)
+				if asked && !s.revoked {
+					a.say("cloud", "刷新失败："+friendlyCloudError(devErr))
+				}
+				a.redraw()
 				return
 			}
 			s.own.devices = devices
@@ -500,6 +526,10 @@ func (a *app) saveMyNickname(nickname string) {
 	nickname = strings.TrimSpace(nickname)
 	if nickname == "" || utf8.RuneCountInString(nickname) > 48 {
 		a.say("cloud", "昵称需为 1 到 48 个字符")
+		return
+	}
+	if s.syncing {
+		a.say("cloud", "正在同步，请稍后再保存")
 		return
 	}
 	if !s.canUpload() || s.busy {
@@ -549,6 +579,10 @@ func (a *app) renameMyDevice(hash, name string) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > 48 {
 		a.say("cloud", "设备名称需为 1 到 48 个字符")
+		return
+	}
+	if s.syncing {
+		a.say("cloud", "正在同步，请稍后再保存")
 		return
 	}
 	if !s.canUpload() || s.busy {
@@ -1025,6 +1059,8 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 				syncState = "待确认首次同步"
 			} else if s.syncing {
 				syncState = "正在同步"
+			} else if s.syncTrouble() {
+				syncState, ok = "同步未完成", warn
 			} else if !a.settings.CloudAutoSync {
 				syncState = "自动同步已关闭"
 			}
@@ -1066,7 +1102,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 		if s.editingNickname && !k.searching {
 			k.row("昵称", "", func() {
 				ui.Row(c.Key("nick-edit-box")).Width(170).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Background(ink.hover).Children(func() {
-					in := a.editor(ui.TextInputBase(c.Key("nick-input"), &s.nicknameDraft)).Grow(1).MinWidth(0).FontSize(13).Label("修改昵称").Placeholder("输入新昵称").AutoFocus().Disabled(s.busy)
+					in := a.editor(ui.TextInputBase(c.Key("nick-input"), &s.nicknameDraft)).Grow(1).MinWidth(0).FontSize(13).Label("修改昵称").Placeholder("输入新昵称").AutoFocus().Disabled(s.busy && !s.syncing)
 					if in.Submitted() {
 						a.saveMyNickname(s.nicknameDraft)
 					}
@@ -1139,7 +1175,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 				s.myDevicesSubpage = true
 				s.renamingHash = ""
 				s.confirmRemoveHash = ""
-				a.loadMyDevicesBackground()
+				a.loadMyDevices(true)
 			}
 		})
 		k.stateRow("新设备授权方式", approvalModeLabel(info.ApprovalMode), func() {})
@@ -1208,7 +1244,7 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 			}
 			ui.Text(c, formatDeviceQuota(devCount, info.DeviceLimit)).FontSize(13).FontWeight(600).TextColor(quotaCol)
 			if k.secondary("refresh-my-devices", "刷新", nil, s.busy).Clicked() {
-				a.loadMyDevicesBackground()
+				a.loadMyDevices(true)
 			}
 		})
 	})
@@ -1232,7 +1268,11 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 
 	k.group("已授权设备", func() {
 		if len(s.own.devices) == 0 {
-			k.stateRow("设备列表", "正在加载或暂无记录", func() {})
+			state := "正在加载…"
+			if s.own.failed {
+				state = "加载失败，请点刷新重试"
+			}
+			k.stateRow("设备列表", state, func() {})
 		}
 		for _, d := range s.own.devices {
 			dev := d
@@ -1244,7 +1284,7 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 			k.rowOf(settingRow{label: name, desc: detail, detail: true}, func() {
 				if s.renamingHash == dev.Hash {
 					ui.Row(c.Key("rename-box-" + dev.Hash)).Width(150).Height(30).PaddingX(8).Radius(8).AlignItems(ui.Center).Background(ink.hover).Children(func() {
-						in := a.editor(ui.TextInputBase(c.Key("rename-in-"+dev.Hash), &s.renameDraft)).Grow(1).MinWidth(0).FontSize(12.5).Label("设备名称").Placeholder("输入设备名").AutoFocus().Disabled(s.busy)
+						in := a.editor(ui.TextInputBase(c.Key("rename-in-"+dev.Hash), &s.renameDraft)).Grow(1).MinWidth(0).FontSize(12.5).Label("设备名称").Placeholder("输入设备名").AutoFocus().Disabled(s.busy && !s.syncing)
 						if in.Submitted() {
 							a.renameMyDevice(dev.Hash, s.renameDraft)
 						}
@@ -1358,6 +1398,7 @@ func (a *app) firstJoinSetupDialog(c *ui.Context) {
 	canShow := s.device.Token != "" && !s.revoked
 	wasBusy := p != nil && p.busy
 	open := p != nil && p.open && canShow
+	left := false // by its own buttons
 	drawn := a.dialogProgress(c, "first-join-setup", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
 		if p == nil {
 			return
@@ -1371,7 +1412,7 @@ func (a *app) firstJoinSetupDialog(c *ui.Context) {
 		panel.Children(func() {
 			dialogHeader(c, ink, "设置登录账号", "已连接 "+s.device.Base+" · 可暂时跳过", func() {
 				if !p.busy {
-					open = false
+					open, left = false, true
 				}
 			})
 			a.dialogCard(c, ink, func() {
@@ -1386,7 +1427,7 @@ func (a *app) firstJoinSetupDialog(c *ui.Context) {
 			ui.Text(c, "稍后可在「我的账号」中补设登录密码").FontSize(12).TextColor(ink.muted).Margin(10, 28, 0, 28)
 			dialogFooter(c, func() {
 				if settingButton(c.Key("fj-skip"), ink, "暂时跳过", nil, p.busy, false).Clicked() {
-					open = false
+					open, left = false, true
 				}
 				if primaryButton(c.Key("fj-submit"), "设置并继续", nil, a.pal, p.busy).Clicked() {
 					submit()
@@ -1395,6 +1436,9 @@ func (a *app) firstJoinSetupDialog(c *ui.Context) {
 		})
 	})
 	if p != nil {
+		if !open && !left && p.open && (p.password != "" || p.repeat != "") && canShow {
+			open = true // a press outside or Esc: what was typed stays
+		}
 		if (wasBusy || p.busy) && p.open && canShow {
 			open = true
 		}
@@ -1474,6 +1518,7 @@ func (a *app) accountPasswordDialog(c *ui.Context) {
 	canShow := s.device.Token != "" && !s.revoked
 	wasBusy := m != nil && m.busy
 	open := m != nil && m.open && canShow
+	left := false // by its own buttons
 	drawn := a.dialogProgress(c, "account-password-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
 		if m == nil {
 			return
@@ -1493,7 +1538,7 @@ func (a *app) accountPasswordDialog(c *ui.Context) {
 		panel.Children(func() {
 			dialogHeader(c, ink, title, "", func() {
 				if !m.busy {
-					open = false
+					open, left = false, true
 				}
 			})
 			a.dialogCard(c, ink, func() {
@@ -1513,7 +1558,7 @@ func (a *app) accountPasswordDialog(c *ui.Context) {
 			ui.Text(c, hint).FontSize(12).TextColor(ink.muted).Margin(10, 28, 0, 28)
 			dialogFooter(c, func() {
 				if settingButton(c.Key("ap-cancel"), ink, "取消", nil, m.busy, false).Clicked() {
-					open = false
+					open, left = false, true
 				}
 				if primaryButton(c.Key("ap-save"), "保存", nil, a.pal, m.busy).Clicked() {
 					submit()
@@ -1522,6 +1567,9 @@ func (a *app) accountPasswordDialog(c *ui.Context) {
 		})
 	})
 	if m != nil {
+		if !open && !left && m.open && (m.currentPassword != "" || m.newPassword != "" || m.repeat != "") && canShow {
+			open = true // a press outside or Esc: what was typed stays
+		}
 		if (wasBusy || m.busy) && m.open && canShow {
 			open = true
 		}
@@ -1613,6 +1661,7 @@ func (a *app) passwordResetDialog(c *ui.Context) {
 	m := s.resetModal
 	wasBusy := m != nil && m.busy
 	open := m != nil && m.open
+	left := false // by its own buttons
 	drawn := a.dialogProgress(c, "password-reset-modal", 0.3, &open, func(panel ui.Element, _ float32, _ bool) {
 		if m == nil {
 			return
@@ -1626,7 +1675,7 @@ func (a *app) passwordResetDialog(c *ui.Context) {
 		panel.Children(func() {
 			dialogHeader(c, ink, "重置登录密码", "使用管理员提供的一次性重置码设置新密码", func() {
 				if !m.busy {
-					open = false
+					open, left = false, true
 				}
 			})
 			// If user pastes a full #reset-<token> link into resetCode or base, split it cleanly.
@@ -1647,7 +1696,7 @@ func (a *app) passwordResetDialog(c *ui.Context) {
 			}
 			dialogFooter(c, func() {
 				if settingButton(c.Key("pr-cancel"), ink, "取消", nil, m.busy, false).Clicked() {
-					open = false
+					open, left = false, true
 				}
 				if primaryButton(c.Key("pr-submit"), "重置密码", nil, a.pal, m.busy).Clicked() {
 					submit()
@@ -1656,6 +1705,9 @@ func (a *app) passwordResetDialog(c *ui.Context) {
 		})
 	})
 	if m != nil {
+		if !open && !left && m.open && (m.resetCode != "" || m.newPassword != "" || m.repeat != "") {
+			open = true // a press outside or Esc: what was typed stays
+		}
 		if (wasBusy || m.busy) && m.open {
 			open = true
 		}
@@ -1810,7 +1862,7 @@ func (a *app) deviceLimitDialog(c *ui.Context) {
 						open = false
 						s.myDevicesSubpage = true
 						a.openSettingsAt(settingsMyAccount)
-						a.loadMyDevicesBackground()
+						a.loadMyDevices(true)
 					}
 				}
 				if settingButton(c.Key("lim-close"), ink, "关闭", nil, m.busy, false).Clicked() {

@@ -575,20 +575,29 @@ func (a *app) lyricLines(c *ui.Context, key, main, next string, size, gap, rise 
 
 // miniCardView is the card: the cover beside all the rest.
 func (a *app) miniCardView(c *ui.Context, tr *model.Track, w, h float32, over bool) {
-	side := min(h-32, w*0.42, 300)
+	high := min(h-32, w*0.42, 300)
 	scale := min(1.3, max(1, h/220))
+	// The buttons, five of 30 and the gaps between them, keep their room:
+	// the cover gives way, and then the last two of them go.
+	const pads = 16 + 18 + 18
+	buttons := 5*30*scale + 8
+	side := min(high, max(72, w-pads-buttons))
+	extras := w-pads-side >= buttons-1
 	ui.Row(c.Key("card")).Fill().Padding(16, 18, 16, 16).Gap(18).AlignItems(ui.Center).Children(func() {
 		a.miniCover(c, tr, side, true)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Height(side).Gap(0).Children(func() {
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Height(high).Gap(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
 				a.miniTitle(c, tr, 16*scale, false)
-				a.miniBack(c, over, true, true)
+				// In a narrow one the title has their room till the pointer
+				// comes for them.
+				roomy := over || w-pads-side >= 200
+				a.miniBack(c, over, roomy || a.settings.MiniLocked, roomy)
 			})
 			ui.Spacer(c)
 			a.miniLyric(c, tr, 15*scale, false)
 			ui.Spacer(c)
 			ui.Row(c).Gap(2).AlignItems(ui.Center).Margin(0, 0, 4, -6).Children(func() {
-				a.miniControls(c, tr, scale, true)
+				a.miniControls(c, tr, scale, extras)
 				ui.Spacer(c)
 			})
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {

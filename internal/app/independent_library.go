@@ -132,7 +132,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 						a.privateCloud.lastError = msg
 						a.say("cloud", msg)
 					default:
-						a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
+						// Retried by itself while offline, it says so once.
+						if !c.silent || s.autoSyncFailures == 0 {
+							a.say("cloud", "同步失败，已保留本地数据。请检查授权、服务器和曲库是否匹配")
+						}
 						a.scheduleAutoSyncRetry()
 					}
 					return
