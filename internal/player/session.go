@@ -366,14 +366,5 @@ func writeSessionFileAtomic(path string, b []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	part := path + ".part"
-	if err := os.WriteFile(part, b, perm); err != nil {
-		os.Remove(part)
-		return err
-	}
-	if err := atomicfile.Replace(part, path); err != nil {
-		os.Remove(part)
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(path, b, perm)
 }

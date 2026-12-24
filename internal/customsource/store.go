@@ -41,16 +41,7 @@ func WriteConfig(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	part := path + ".part"
-	if err := os.WriteFile(part, append(data, '\n'), 0o600); err != nil {
-		_ = os.Remove(part)
-		return err
-	}
-	if err := atomicfile.Replace(part, path); err != nil {
-		_ = os.Remove(part)
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(path, append(data, '\n'), 0o600)
 }
 
 // PlaybackConfig returns the enabled source order seen by New after merging

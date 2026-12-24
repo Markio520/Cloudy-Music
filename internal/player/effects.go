@@ -330,6 +330,14 @@ func (s *shaper) Read(dst []float32) (int, error) {
 // sample shapes one frame.
 func (s *shaper) sample(l, r float64) (float32, float32) {
 	e := &s.applied
+	// A damaged float file may hold samples that are no numbers. Once in the
+	// filters' memory, one would silence all that follows.
+	if math.IsNaN(l) || math.IsInf(l, 0) {
+		l = 0
+	}
+	if math.IsNaN(r) || math.IsInf(r, 0) {
+		r = 0
+	}
 	l, r = l*s.pre, r*s.pre
 	for k := range s.filters {
 		f := &s.filters[k]

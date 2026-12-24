@@ -26,8 +26,9 @@ import (
 // Empty means this build trusts no publisher and refuses every component.
 var bridgeTrustedKey = ""
 
-// bridgeDownloadTimeout bounds one component download.
-var bridgeDownloadTimeout = 60 * time.Second
+// bridgeDownloadTimeout bounds one component download, of up to 64 MiB: as
+// long as the server goes on sending it. The listener can cancel it.
+var bridgeDownloadTimeout = 2 * time.Minute
 
 // bridgeComponentItem is one verified manifest and, when non-empty, the reason
 // this build cannot install it (platform, protocol or minimum client).

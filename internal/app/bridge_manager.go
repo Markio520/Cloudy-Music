@@ -102,6 +102,7 @@ type bridgeState struct {
 	opCancel           context.CancelFunc
 	recovering         bool
 	recoveries         int
+	readyAt            time.Time // when the managed process last became ready
 	recoverGen         int
 	comp               bridgeComponentState
 	post               func(func()) // Test hook; nil dispatches through a.post.
@@ -126,6 +127,10 @@ var bridgeRecoveryDelay = 3 * time.Second
 
 // bridgeMaxRecoveries bounds automatic restarts after an unexpected exit.
 const bridgeMaxRecoveries = 2
+
+// bridgeStableRun is how long a bridge must run for an exit to be a new
+// incident, with retries of its own.
+const bridgeStableRun = time.Minute
 
 func (a *app) postBridge(fn func()) {
 	if a.bridge.post != nil {
@@ -681,10 +686,7 @@ func (a *app) launchVerifiedBridge(binPath, expectedSHA string) {
 						}
 						return
 					}
-					b.recovering, b.recoveries = false, 0
-					b.recoverGen++
-					b.status, b.version, b.protocol, b.detail = bridgeRunningManaged, v, pr, "运行中（本程序按需启动）"
-					a.say("bridge", "桥接组件已就绪")
+					a.managedBridgeReady(v, pr)
 				})
 				a.watchManagedBridge(gen, p, run, pid, done)
 				return
@@ -745,10 +747,30 @@ func (a *app) watchManagedBridge(gen int, p *bridgeProc, run uint64, pid int, do
 			if gen != a.bridge.gen && a.bridge.starting {
 				return
 			}
-			a.bridge.status, a.bridge.detail = bridgeStopped, "桥接程序已退出"
-			a.scheduleBridgeRecovery()
+			a.managedBridgeExited()
 		})
 	}()
+}
+
+// managedBridgeReady notes that the started process answers. The retries
+// made so far still count until it has run for bridgeStableRun: a bridge that
+// starts well and crashes soon after must not be restarted for ever.
+func (a *app) managedBridgeReady(version, protocol string) {
+	b := &a.bridge
+	b.recovering, b.readyAt = false, time.Now()
+	b.recoverGen++
+	b.status, b.version, b.protocol, b.detail = bridgeRunningManaged, version, protocol, "运行中（本程序按需启动）"
+	a.say("bridge", "桥接组件已就绪")
+}
+
+// managedBridgeExited restarts a process that ended unasked, within limits.
+func (a *app) managedBridgeExited() {
+	b := &a.bridge
+	if time.Since(b.readyAt) >= bridgeStableRun {
+		b.recoveries = 0
+	}
+	b.status, b.detail = bridgeStopped, "桥接程序已退出"
+	a.scheduleBridgeRecovery()
 }
 
 // scheduleBridgeRecovery retries the verified bridge after an unexpected exit

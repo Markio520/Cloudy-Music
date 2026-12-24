@@ -19,7 +19,7 @@ import (
 // executable is several megabytes even on a slow uplink.
 var bridgeDownloadClient = &http.Client{
 	Transport: &http.Transport{TLSHandshakeTimeout: 8 * time.Second},
-	Timeout:   90 * time.Second,
+	Timeout:   2 * time.Minute, // as long as the server goes on sending
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},

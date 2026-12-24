@@ -269,6 +269,10 @@ func (j *offlineJob) checkpoint(ctx context.Context) (cp offlineCheckpoint) {
 	return cp
 }
 
+// offlineStall is how long a download may go without a byte before it gives
+// its place in the queue up. What arrived is kept for the retry.
+var offlineStall = time.Minute
+
 func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q customsource.Track, progress func(int64, int64)) error {
 	cp := j.checkpoint(ctx)
 	var audio *independentAudio
@@ -362,8 +366,12 @@ func (j *offlineJob) transfer(ctx context.Context, m *customsource.Manager, q cu
 	progress(n, audio.size)
 	last := time.Now()
 	buf := make([]byte, 128<<10)
+	stall := time.AfterFunc(offlineStall, audio.cancel)
+	defer stall.Stop()
 	for {
+		stall.Reset(offlineStall)
 		k, readErr := audio.reader.Read(buf)
+		stall.Stop() // a slow disk is not a stalled server
 		if k > 0 {
 			if _, err := dest.Write(buf[:k]); err != nil {
 				return errors.New("下载写入失败")

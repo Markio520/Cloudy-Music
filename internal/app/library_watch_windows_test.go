@@ -18,7 +18,7 @@ func TestLibraryWatchArmedBeforeReturn(t *testing.T) {
 			case events <- struct{}{}:
 			default:
 			}
-		})
+		}, func() { t.Error("a watch that was stopped was reported lost") })
 		if stop == nil {
 			t.Fatal("watch registration failed")
 		}
@@ -33,5 +33,28 @@ func TestLibraryWatchArmedBeforeReturn(t *testing.T) {
 		}
 		stop()
 		stop()
+	}
+}
+
+// A watched folder that goes away must be reported, or it would never be
+// watched again once it is back.
+func TestLibraryWatchReportsLoss(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "drive")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lost := make(chan struct{}, 2)
+	stop := watchFolder(dir, func() {}, func() { lost <- struct{}{} })
+	if stop == nil {
+		t.Fatal("watch registration failed")
+	}
+	t.Cleanup(stop)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-lost:
+	case <-time.After(3 * time.Second):
+		t.Fatal("loss not reported")
 	}
 }

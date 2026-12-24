@@ -13,10 +13,33 @@ import (
 var (
 	checkUpdate   = func(ctx context.Context) (*mygo.Update, error) { return mygo.Updater.Check(ctx) }
 	installUpdate = func(up *mygo.Update, progress func(got, total int64)) error {
-		return installWithServer(context.Background(), up, progress)
+		return installWatched(updateStall, progress, func(ctx context.Context, progress func(got, total int64)) error {
+			return installWithServer(ctx, up, progress)
+		})
 	}
 	relaunchApp = mygo.App.Relaunch
 )
+
+// updateStall is how long the update may go without a byte.
+const updateStall = 2 * time.Minute
+
+// installWatched runs install and cancels it once its download has not moved
+// for stall, so that it can be tried again. What follows the download,
+// unpacking and replacing, reports no progress and is never interrupted.
+func installWatched(stall time.Duration, progress func(got, total int64), install func(context.Context, func(got, total int64)) error) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watch := time.AfterFunc(stall, cancel)
+	defer watch.Stop()
+	return install(ctx, func(got, total int64) {
+		if got < total {
+			watch.Reset(stall)
+		} else {
+			watch.Stop()
+		}
+		progress(got, total)
+	})
+}
 
 // updateState is what the update pane shows: the check under way, the update
 // it found, and the download of it.

@@ -15,8 +15,10 @@ import (
 // watchFolder calls changed, on a goroutine of its own, each time relevant
 // audio files or directories in dir or below it are added, removed, renamed
 // or written. Clearly non-audio temporary/system files are ignored.
-// It returns what stops it, or nil when dir cannot be watched.
-func watchFolder(dir string, changed func()) (stop func()) {
+// It returns what stops it, or nil when dir cannot be watched. lost is called
+// once, on that goroutine, if watching ends unasked, as when the drive or
+// the share dir is on goes away.
+func watchFolder(dir string, changed, lost func()) (stop func()) {
 	path, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return nil
@@ -44,6 +46,12 @@ func watchFolder(dir string, changed func()) (stop func()) {
 	var mu sync.Mutex
 	closed := false
 	go func() {
+		first, stopped := true, false
+		defer func() {
+			if !first && !stopped {
+				lost()
+			}
+		}()
 		defer func() {
 			mu.Lock()
 			defer mu.Unlock()
@@ -53,7 +61,6 @@ func watchFolder(dir string, changed func()) (stop func()) {
 			windows.CloseHandle(h)
 		}()
 		buf := make([]byte, 16<<10)
-		first := true
 		for {
 			ov := windows.Overlapped{HEvent: got}
 			if err := windows.ReadDirectoryChanges(h, &buf[0], uint32(len(buf)), true, mask, nil, &ov, 0); err != nil {
@@ -68,6 +75,7 @@ func watchFolder(dir string, changed func()) (stop func()) {
 			}
 			ev, err := windows.WaitForMultipleObjects([]windows.Handle{got, quit}, false, windows.INFINITE)
 			if err != nil || ev != windows.WAIT_OBJECT_0 {
+				stopped = err == nil
 				// Stopped: the read is cancelled, and waited for, before
 				// its buffer and handle go.
 				windows.CancelIoEx(h, &ov)

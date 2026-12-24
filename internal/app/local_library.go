@@ -166,9 +166,14 @@ func (a *app) syncLibraryWatchers(dirs []string) {
 	gen := a.lib.watchGen
 	go func() {
 		added := make(map[string]func(), len(missing))
+		gone := make(map[string]*atomic.Bool, len(missing))
 		for _, dir := range missing {
-			if off := watchFolder(dir, func() { a.post(a.libraryChanged) }); off != nil {
-				added[downloadPathKey(dir)] = off
+			key, lost := downloadPathKey(dir), new(atomic.Bool)
+			if off := watchFolder(dir, func() { a.post(a.libraryChanged) }, func() {
+				lost.Store(true)
+				a.post(func() { a.dropLibraryWatch(key) })
+			}); off != nil {
+				added[key], gone[key] = off, lost
 			}
 		}
 		if len(added) == 0 {
@@ -189,7 +194,7 @@ func (a *app) syncLibraryWatchers(dirs []string) {
 				a.lib.watchers = make(map[string]func(), len(added))
 			}
 			for key, stop := range added {
-				if !curWant[key] || a.lib.watchers[key] != nil {
+				if !curWant[key] || a.lib.watchers[key] != nil || gone[key].Load() {
 					stop()
 					continue
 				}
@@ -197,6 +202,15 @@ func (a *app) syncLibraryWatchers(dirs []string) {
 			}
 		})
 	}()
+}
+
+// dropLibraryWatch forgets a watcher that ended by itself, its drive or
+// share gone, so that the next scan which finds the folder watches it again.
+func (a *app) dropLibraryWatch(key string) {
+	if stop := a.lib.watchers[key]; stop != nil {
+		stop()
+		delete(a.lib.watchers, key)
+	}
 }
 
 // stopLibraryWatch stops all active directory watchers and invalidates any

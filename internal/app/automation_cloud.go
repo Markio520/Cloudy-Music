@@ -391,7 +391,7 @@ func (a *app) automationBridgeInstall(req automationRequest) error {
 	}
 	components := filepath.Join(dir, "bridge", "components")
 	finalPath := filepath.Join(components, bridgeComponentFileName(verified))
-	ctx, cancel := context.WithTimeout(context.Background(), bridgeDownloadTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), min(bridgeDownloadTimeout, time.Minute))
 	defer cancel()
 	tmp, err := a.downloadBridgeComponent(ctx, a.privateCloud.device, verified, components)
 	if err != nil {

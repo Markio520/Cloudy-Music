@@ -241,7 +241,8 @@ func sourceFailure(err error) bool {
 		"invalid size or duration",
 		"source did not authorize download",
 		"track is unavailable for download",
-		"invalid mapped audio or preview":
+		"invalid mapped audio or preview",
+		"library file not found":
 		return false
 	}
 	return true

@@ -99,6 +99,32 @@ func (r offlineRecord) valid() bool {
 	}
 	return true
 }
+
+// offlineTrack is t without the candidates whose identity the queue cannot
+// keep, and whether what is left can still be downloaded. One odd entry of a
+// source must not hold back the rest of a batch.
+func offlineTrack(t model.Track) (model.Track, bool) {
+	if k, ok := t.Key(); ok && (!validOfflineKey(k.SourceID) || !validOfflineKey(k.Key)) {
+		return t, false
+	}
+	if t.PinnedSource != "" && !validOfflineKey(t.PinnedSource) {
+		return t, false
+	}
+	if len(t.Candidates) == 0 {
+		return t, true
+	}
+	kept := make([]customsource.Candidate, 0, len(t.Candidates))
+	for _, c := range t.Candidates {
+		if validOfflineKey(c.SourceID) && validOfflineKey(c.Key) {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == 0 {
+		return t, false
+	}
+	t.Candidates = kept
+	return t, canDownloadTrack(t)
+}
 func (d independentDownloadState) ordered() []*offlineJob {
 	list := make([]*offlineJob, 0, len(d))
 	for _, j := range d {
@@ -231,9 +257,15 @@ func (a *app) enqueueOffline(tracks []model.Track) int {
 	}
 	dir := a.downloadFolder()
 	added := make([]string, 0, len(tracks))
+	odd := 0
 	for _, t := range tracks {
 		key := offlineKey(t)
 		if a.offline[key] != nil {
+			continue
+		}
+		t, ok := offlineTrack(t)
+		if !ok {
+			odd++
 			continue
 		}
 		var token [16]byte
@@ -244,6 +276,9 @@ func (a *app) enqueueOffline(tracks []model.Track) int {
 		a.offline[key] = &offlineJob{track: t, token: hex.EncodeToString(token[:]), dir: dir, order: n}
 		added = append(added, key)
 		n++
+	}
+	if odd > 0 {
+		a.say("download", fmt.Sprintf("%d 首歌的音源标识异常，无法下载", odd))
 	}
 	if len(added) == 0 {
 		return 0
@@ -303,6 +338,8 @@ func (a *app) pumpOffline() {
 					j.failed = err.Error()
 					if errors.Is(err, context.Canceled) {
 						j.failed = "音源或目录已变更，请重试"
+					} else if errors.Is(err, context.DeadlineExceeded) {
+						j.failed = "下载超时，请重试"
 					}
 					a.say("download", "下载失败："+j.failed)
 				} else {
