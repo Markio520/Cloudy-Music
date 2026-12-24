@@ -107,6 +107,31 @@ internal fun validResumeTotal(header: String?, offset: Long, length: Long): Long
     return total.takeIf { start == offset && end >= start && end < total && (length < 0 || end - start + 1 == length) }
 }
 
+/** Value for `If-Range`. A weak ETag is not allowed there. */
+internal fun resumeValidator(etag: String?, lastModified: String?): String =
+    etag?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("W/") } ?: lastModified?.trim().orEmpty()
+
+/** Whether a 206 response continues the file the saved part belongs to. Unknown values do not object. */
+internal fun DownloadTask.continuesSameFile(total: Long, validator: String): Boolean =
+    (partTotalBytes <= 0L || partTotalBytes == total) &&
+        (partValidator.isEmpty() || validator.isEmpty() || partValidator == validator)
+
+/** Everything was received earlier and only saving failed. */
+internal fun DownloadTask.hasWholeFile(partBytes: Long): Boolean = partTotalBytes > 0L && partBytes == partTotalBytes
+
+/**
+ * Bytes needed and available when space is short, else null. Saving copies the finished part, so for
+ * a moment both files exist. [targetFree] is null when both are on the same storage.
+ */
+internal fun spaceShortage(remaining: Long, total: Long, buffer: Long, cacheFree: Long, targetFree: Long?): Pair<Long, Long>? {
+    val left = remaining.coerceAtLeast(0L)
+    val copy = total.coerceAtLeast(0L)
+    val needed = left + buffer + if (targetFree == null) copy else 0L
+    if (cacheFree < needed) return needed to cacheFree
+    if (targetFree != null && targetFree < copy + buffer) return copy + buffer to targetFree
+    return null
+}
+
 internal data class EnqueueDecision(
     val outcome: EnqueueOutcome,
     val message: String,
@@ -120,7 +145,7 @@ internal suspend fun evaluateEnqueueCandidate(
     track: TrackItem,
     existingTasks: List<DownloadTask>,
     isCompletedFilePresent: (DownloadTask) -> Boolean,
-    resolveStream: suspend (TrackItem) -> ResolvedStream?,
+    resolveStream: (suspend (TrackItem) -> ResolvedStream?)?,
 ): EnqueueDecision {
     if (track.isLocal && track.uri.isNotBlank()) {
         return EnqueueDecision(
@@ -154,6 +179,11 @@ internal suspend fun evaluateEnqueueCandidate(
             outcome = EnqueueOutcome.NO_SOURCE,
             message = "《${track.title}》缺少在线音源信息，无法下载",
         )
+    }
+
+    // Batch requests are queued at once. Address and permission are checked when the download starts.
+    if (resolveStream == null) {
+        return EnqueueDecision(outcome = EnqueueOutcome.ENQUEUED, message = "已将《${track.title}》加入下载队列")
     }
 
     val resolved = resolveStream(track)
@@ -191,7 +221,7 @@ internal suspend fun evaluateBatchEnqueue(
     existingTasks: List<DownloadTask>,
     quality: DownloadQuality,
     isCompletedFilePresent: (DownloadTask) -> Boolean,
-    resolveStream: suspend (TrackItem) -> ResolvedStream?,
+    resolveStream: (suspend (TrackItem) -> ResolvedStream?)?,
 ): Pair<List<DownloadTask>, BatchEnqueueSummary> {
     val workingTasks = existingTasks.toMutableList()
     val createdTasks = mutableListOf<DownloadTask>()
@@ -210,8 +240,7 @@ internal suspend fun evaluateBatchEnqueue(
         )
         when (decision.outcome) {
             EnqueueOutcome.ENQUEUED -> {
-                val resolved = decision.resolved!!
-                val task = buildDownloadTask(track, resolved, quality)
+                val task = buildDownloadTask(track, decision.resolved, quality)
                 createdTasks.add(task)
                 workingTasks.add(0, task)
                 enqueued++
@@ -236,11 +265,11 @@ internal suspend fun evaluateBatchEnqueue(
 
 internal fun buildDownloadTask(
     track: TrackItem,
-    resolved: ResolvedStream,
+    resolved: ResolvedStream?,
     quality: DownloadQuality,
 ): DownloadTask {
     val now = System.currentTimeMillis()
-    val format = resolved.format.ifBlank { track.format }.uppercase(Locale.ROOT)
+    val format = resolved?.format.orEmpty().ifBlank { track.format }.uppercase(Locale.ROOT)
     return DownloadTask(
         id = UUID.randomUUID().toString().replace("-", "").take(16),
         trackIdentityKey = track.identityKey,
@@ -248,7 +277,7 @@ internal fun buildDownloadTask(
         artist = track.artist.ifBlank { "未知艺术家" },
         album = track.album,
         coverUri = track.coverUri,
-        durationMs = if (resolved.durationMs > 0L) resolved.durationMs else track.durationMs,
+        durationMs = resolved?.durationMs?.takeIf { it > 0L } ?: track.durationMs,
         sourceId = track.sourceId,
         sourceKey = track.sourceKey,
         rawSourceJson = track.rawSourceJson,
@@ -256,12 +285,12 @@ internal fun buildDownloadTask(
         format = format,
         status = DownloadStatus.QUEUED,
         downloadedBytes = 0L,
-        totalBytes = resolved.size.coerceAtLeast(0L),
+        totalBytes = resolved?.size?.coerceAtLeast(0L) ?: 0L,
         progress = 0f,
         speedBytesPerSec = 0L,
         resumable = true,
-        resolvedUrl = resolved.url,
-        sourceName = resolved.sourceName,
+        resolvedUrl = resolved?.url.orEmpty(),
+        sourceName = resolved?.sourceName.orEmpty(),
         createdAt = now,
         updatedAt = now,
     )
@@ -470,7 +499,7 @@ class DownloadManager(
             existingTasks = existingSnapshot,
             quality = quality,
             isCompletedFilePresent = { isTargetAccessible(it) },
-            resolveStream = { resolveForDownload(it, quality) },
+            resolveStream = null,
         )
         if (created.isNotEmpty()) {
             var extraQueued = 0
@@ -991,8 +1020,12 @@ class DownloadManager(
             started
         }
 
+        val partFile = File(downloadTmpDir, "$taskId.part")
+        var existingBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+        val received = workingTask.hasWholeFile(existingBytes)
+
         // Re-verify license and resolve fresh URL if needed.
-        if (workingTask.resolvedUrl.isBlank()) {
+        if (!received && workingTask.resolvedUrl.isBlank()) {
             val resolved = resolveForDownload(workingTask.toMinimalTrack(), workingTask.quality)
             if (resolved == null || resolved.url.isBlank()) {
                 if (generation != networkLosses.get() || !hasNetworkConnection()) {
@@ -1013,11 +1046,8 @@ class DownloadManager(
             updateSingleTask(taskId, persist = true) { workingTask }
         }
 
-        val partFile = File(downloadTmpDir, "$taskId.part")
-        var existingBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
-
-        // Pre-download storage space check (expected + 50 MB buffer).
-        val spaceError = checkAvailableSpace(workingTask.totalBytes)
+        // Pre-download storage space check (rest of the file, its saved copy and a 50 MB buffer).
+        val spaceError = checkAvailableSpace(workingTask.totalBytes - existingBytes, workingTask.totalBytes)
         if (spaceError != null) {
             markTaskFailed(taskId, spaceError)
             return
@@ -1026,6 +1056,11 @@ class DownloadManager(
         var receiving = true
         var connection: HttpURLConnection? = null
         try {
+            if (received) {
+                receiving = false
+                publish(workingTask, partFile, existingBytes)
+                return
+            }
             val url = URL(workingTask.resolvedUrl)
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -1035,6 +1070,8 @@ class DownloadManager(
                 setRequestProperty("User-Agent", "CloudyMusic-Android/1.0")
                 if (existingBytes > 0L) {
                     setRequestProperty("Range", "bytes=$existingBytes-")
+                    // Another version of the file is then sent from the start instead of being appended.
+                    if (workingTask.partValidator.isNotEmpty()) setRequestProperty("If-Range", workingTask.partValidator)
                 }
             }
             activeConnections[taskId] = connection
@@ -1044,6 +1081,7 @@ class DownloadManager(
             connection.connect()
 
             val responseCode = connection.responseCode
+            val validator = resumeValidator(connection.getHeaderField("ETag"), connection.getHeaderField("Last-Modified"))
             val appendMode: Boolean
             val resumable: Boolean
             val totalBytes: Long
@@ -1058,6 +1096,11 @@ class DownloadManager(
                         connection.contentLengthLong,
                     ) ?: run {
                         markTaskFailed(taskId, "断点响应范围不匹配，已保留原下载片段")
+                        return
+                    }
+                    if (!workingTask.continuesSameFile(totalBytes, validator)) {
+                        connection.disconnect()
+                        restartFromZero(taskId, partFile)
                         return
                     }
                 }
@@ -1076,19 +1119,7 @@ class DownloadManager(
                 416 -> {
                     // Requested Range Not Satisfiable — restart cleanly from byte 0.
                     connection.disconnect()
-                    if (existingBytes == 0L || !partFile.delete()) {
-                        markTaskFailed(taskId, "服务器拒绝断点续传，请重新下载")
-                        return
-                    }
-                    updateSingleTask(taskId, persist = true) {
-                        it.copy(
-                            downloadedBytes = 0L,
-                            progress = 0f,
-                            resumable = false,
-                            status = DownloadStatus.QUEUED,
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                    }
+                    restartFromZero(taskId, partFile)
                     return
                 }
                 else -> {
@@ -1098,19 +1129,21 @@ class DownloadManager(
             }
 
             // Re-check disk space now that Content-Length is known.
-            val remainingNeeded = (totalBytes - existingBytes).coerceAtLeast(0L)
-            val confirmedSpaceError = checkAvailableSpace(remainingNeeded)
+            val confirmedSpaceError = checkAvailableSpace(totalBytes - existingBytes, totalBytes)
             if (confirmedSpaceError != null) {
                 markTaskFailed(taskId, confirmedSpaceError)
                 return
             }
 
-            updateSingleTask(taskId, persist = false) {
+            // Saved now: a later resume compares the remote file with these two values.
+            updateSingleTask(taskId, persist = true) {
                 it.copy(
                     downloadedBytes = existingBytes,
                     totalBytes = totalBytes,
                     progress = computeProgress(existingBytes, totalBytes),
                     resumable = resumable,
+                    partTotalBytes = if (appendMode) totalBytes else connection.contentLengthLong.coerceAtLeast(0L),
+                    partValidator = validator,
                 )
             }
 
@@ -1198,107 +1231,7 @@ class DownloadManager(
             }
 
             receiving = false
-            // D04: Audio header magic-byte validation (local + Go core).
-            val validation = validateDownloadedFile(partFile)
-            if (!validation.valid) {
-                partFile.delete()
-                markTaskFailed(taskId, validation.reason.ifBlank { "音频完整性校验失败，已拦截保存" })
-                return
-            }
-
-            val detectedExt = DownloadFileNameHelper.normalizeExtension(
-                validation.format.ifBlank { workingTask.format }.ifBlank { "mp3" },
-            )
-            val safeFileName = resolveSafeFileName(
-                title = workingTask.title,
-                artist = workingTask.artist,
-                album = workingTask.album,
-                ext = detectedExt,
-            )
-
-            // Fetch lyrics & cache cover locally so offline playback has lyrics and artwork.
-            val lyricsText = runCatching {
-                repository.fetchDeclarativeLyrics(workingTask.toMinimalTrack()).orEmpty()
-            }.getOrDefault("")
-
-            val cachedCoverUri = cacheCoverForOffline(workingTask.id, workingTask.coverUri)
-
-            // Secondary check right before writing final file.
-            if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
-                throw CancellationException("Download interrupted by user")
-            }
-
-            // Serialize publication, library registration and terminal state with stop/delete.
-            controlMutex.withLock {
-                currentCoroutineContext().ensureActive()
-                val saved = persistValidatedFile(
-                    taskId = workingTask.id,
-                    partFile = partFile,
-                    desiredFileName = safeFileName,
-                    extension = detectedExt,
-                    title = workingTask.title,
-                    artist = workingTask.artist,
-                    album = workingTask.album,
-                    lyricsText = lyricsText,
-                )
-                val finalFormat = validation.format.ifBlank { detectedExt.uppercase(Locale.ROOT) }
-                val finalSize = saved.fileSizeBytes.coerceAtLeast(downloaded)
-                val now = System.currentTimeMillis()
-                val namespacedSourceKey = buildString {
-                    append("dl:")
-                    append(workingTask.sourceId.ifBlank { "remote" })
-                    append(':')
-                    append(workingTask.sourceKey.ifBlank { workingTask.trackIdentityKey })
-                }
-
-                // Register newly downloaded local track into SQLite library.
-                // Clear rawSourceJson so offline playback always resolves the local file directly.
-                val localTrack = TrackItem(
-                    identityKey = "local:dl:${workingTask.id}",
-                    title = workingTask.title,
-                    artist = workingTask.artist,
-                    album = workingTask.album,
-                    durationMs = workingTask.durationMs,
-                    uri = saved.uri,
-                    coverUri = cachedCoverUri.ifBlank { workingTask.coverUri },
-                    sourceId = "local",
-                    sourceKey = namespacedSourceKey,
-                    format = finalFormat,
-                    lyricsText = lyricsText,
-                    rawSourceJson = "",
-                    addedAt = now,
-                )
-                try {
-                    repository.db.upsertTracks(listOf(localTrack))
-                } catch (e: Exception) {
-                    deleteDownloadedTarget(workingTask.copy(targetUri = saved.uri, localFileName = saved.fileName, lyricsSaved = saved.lyricsSaved, lyricsUri = saved.lyricsUri))
-                    deletePrivateSidecars(taskId)
-                    throw e
-                }
-
-                updateSingleTask(taskId, persist = true) {
-                    it.copy(
-                        status = DownloadStatus.COMPLETED,
-                        coverUri = cachedCoverUri.ifBlank { it.coverUri },
-                        format = finalFormat,
-                        downloadedBytes = finalSize,
-                        totalBytes = finalSize,
-                        progress = 1f,
-                        speedBytesPerSec = 0L,
-                        errorMessage = "",
-                        targetUri = saved.uri,
-                        targetDisplayPath = saved.displayPath,
-                        localFileName = saved.fileName,
-                        lyricsSaved = saved.lyricsSaved,
-                        lyricsUri = saved.lyricsUri,
-                        completedAt = now,
-                        updatedAt = now,
-                    )
-                }
-                partFile.delete()
-            }
-            localLibraryChangedListener?.invoke()
-            scanCacheStats()
+            publish(workingTask, partFile, downloaded)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -1317,6 +1250,130 @@ class DownloadManager(
             activeConnections.remove(taskId)
             runCatching { connection?.disconnect() }
         }
+    }
+
+    private suspend fun restartFromZero(taskId: String, partFile: File) {
+        if (partFile.length() == 0L || !partFile.delete()) {
+            markTaskFailed(taskId, "服务器拒绝断点续传，请重新下载")
+            return
+        }
+        updateSingleTask(taskId, persist = true) {
+            it.copy(
+                downloadedBytes = 0L,
+                progress = 0f,
+                resumable = false,
+                status = DownloadStatus.QUEUED,
+                partTotalBytes = 0L,
+                partValidator = "",
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    /** Validates the received file, saves it to the chosen place and registers it in the library. */
+    private suspend fun publish(workingTask: DownloadTask, partFile: File, downloaded: Long) {
+        val taskId = workingTask.id
+        // D04: Audio header magic-byte validation (local + Go core).
+        val validation = validateDownloadedFile(partFile)
+        if (!validation.valid) {
+            partFile.delete()
+            markTaskFailed(taskId, validation.reason.ifBlank { "音频完整性校验失败，已拦截保存" })
+            return
+        }
+
+        val detectedExt = DownloadFileNameHelper.normalizeExtension(
+            validation.format.ifBlank { workingTask.format }.ifBlank { "mp3" },
+        )
+        val safeFileName = resolveSafeFileName(
+            title = workingTask.title,
+            artist = workingTask.artist,
+            album = workingTask.album,
+            ext = detectedExt,
+        )
+
+        // Fetch lyrics & cache cover locally so offline playback has lyrics and artwork.
+        val lyricsText = runCatching {
+            repository.fetchDeclarativeLyrics(workingTask.toMinimalTrack()).orEmpty()
+        }.getOrDefault("")
+
+        val cachedCoverUri = cacheCoverForOffline(workingTask.id, workingTask.coverUri)
+
+        // Secondary check right before writing final file.
+        if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
+            throw CancellationException("Download interrupted by user")
+        }
+
+        // Serialize publication, library registration and terminal state with stop/delete.
+        controlMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            val saved = persistValidatedFile(
+                taskId = workingTask.id,
+                partFile = partFile,
+                desiredFileName = safeFileName,
+                extension = detectedExt,
+                title = workingTask.title,
+                artist = workingTask.artist,
+                album = workingTask.album,
+                lyricsText = lyricsText,
+            )
+            val finalFormat = validation.format.ifBlank { detectedExt.uppercase(Locale.ROOT) }
+            val finalSize = saved.fileSizeBytes.coerceAtLeast(downloaded)
+            val now = System.currentTimeMillis()
+            val namespacedSourceKey = buildString {
+                append("dl:")
+                append(workingTask.sourceId.ifBlank { "remote" })
+                append(':')
+                append(workingTask.sourceKey.ifBlank { workingTask.trackIdentityKey })
+            }
+
+            // Register newly downloaded local track into SQLite library.
+            // Clear rawSourceJson so offline playback always resolves the local file directly.
+            val localTrack = TrackItem(
+                identityKey = "local:dl:${workingTask.id}",
+                title = workingTask.title,
+                artist = workingTask.artist,
+                album = workingTask.album,
+                durationMs = workingTask.durationMs,
+                uri = saved.uri,
+                coverUri = cachedCoverUri.ifBlank { workingTask.coverUri },
+                sourceId = "local",
+                sourceKey = namespacedSourceKey,
+                format = finalFormat,
+                lyricsText = lyricsText,
+                rawSourceJson = "",
+                addedAt = now,
+            )
+            try {
+                repository.db.upsertTracks(listOf(localTrack))
+            } catch (e: Exception) {
+                deleteDownloadedTarget(workingTask.copy(targetUri = saved.uri, localFileName = saved.fileName, lyricsSaved = saved.lyricsSaved, lyricsUri = saved.lyricsUri))
+                deletePrivateSidecars(taskId)
+                throw e
+            }
+
+            updateSingleTask(taskId, persist = true) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED,
+                    coverUri = cachedCoverUri.ifBlank { it.coverUri },
+                    format = finalFormat,
+                    downloadedBytes = finalSize,
+                    totalBytes = finalSize,
+                    progress = 1f,
+                    speedBytesPerSec = 0L,
+                    errorMessage = "",
+                    targetUri = saved.uri,
+                    targetDisplayPath = saved.displayPath,
+                    localFileName = saved.fileName,
+                    lyricsSaved = saved.lyricsSaved,
+                    lyricsUri = saved.lyricsUri,
+                    completedAt = now,
+                    updatedAt = now,
+                )
+            }
+            partFile.delete()
+        }
+        localLibraryChangedListener?.invoke()
+        scanCacheStats()
     }
 
     private suspend fun validateDownloadedFile(partFile: File): LocalHeaderValidation {
@@ -1689,16 +1746,29 @@ class DownloadManager(
         )
     }
 
-    private fun checkAvailableSpace(expectedBytes: Long): String? {
-        val required = expectedBytes.coerceAtLeast(0L) + SPACE_BUFFER_BYTES
+    private fun checkAvailableSpace(remainingBytes: Long, totalBytes: Long): String? {
         val checkDir = downloadTmpDir.takeIf { it.exists() } ?: appContext.cacheDir
-        val available = runCatching {
-            StatFs(checkDir.absolutePath).availableBytes
-        }.getOrDefault(Long.MAX_VALUE)
-        if (available < required) {
-            return "存储空间不足（需至少 ${formatByteSize(required)}，当前可用 ${formatByteSize(available)}）"
+        val cacheFree = runCatching { StatFs(checkDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+        val (required, available) = spaceShortage(
+            remainingBytes, totalBytes, SPACE_BUFFER_BYTES, cacheFree, separateTargetFree(),
+        ) ?: return null
+        return "存储空间不足（需至少 ${formatByteSize(required)}，当前可用 ${formatByteSize(available)}）"
+    }
+
+    /** Free space where the file is saved, or null when that is the storage the part is on. */
+    private fun separateTargetFree(): Long? {
+        val tree = _settings.value.downloadTreeUri
+        val volume = if (tree.isBlank()) "primary" else runCatching {
+            DocumentsContract.getTreeDocumentId(Uri.parse(tree)).substringBefore(':')
+        }.getOrDefault("")
+        val root = if (volume == "primary") {
+            if (Environment.isExternalStorageEmulated()) return null
+            Environment.getExternalStorageDirectory()
+        } else {
+            File("/storage", volume)
         }
-        return null
+        // A folder of another app reports nothing. It must not block the download.
+        return runCatching { StatFs(root.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
     }
 
     private fun isTargetAccessible(task: DownloadTask): Boolean {
@@ -1735,7 +1805,8 @@ class DownloadManager(
                     val deletedDoc = runCatching {
                         DocumentsContract.deleteDocument(appContext.contentResolver, uri)
                     }.getOrDefault(false)
-                    if (deletedDoc) {
+                    // Providers report a file the user already removed as a failure.
+                    if (deletedDoc || isTargetGone(uri)) {
                         if (task.lyricsUri.isNotBlank()) runCatching {
                             DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(task.lyricsUri))
                         }
@@ -1763,6 +1834,18 @@ class DownloadManager(
                 if (!f.exists() || f.delete()) null else "未能删除本地音频文件"
             }
         }
+    }
+
+    /** Only an explicit "not found" counts. Lost access must stay an error. */
+    private fun isTargetGone(uri: Uri): Boolean = try {
+        appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.close()
+        false
+    } catch (_: java.io.FileNotFoundException) {
+        true
+    } catch (_: IllegalArgumentException) {
+        true
+    } catch (_: Exception) {
+        false
     }
 
     private fun deletePartFile(taskId: String) {

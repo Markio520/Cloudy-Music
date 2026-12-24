@@ -71,6 +71,9 @@ data class DownloadTask(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long = 0L,
+    /** Length and ETag / Last-Modified of the remote file the partial data came from. */
+    val partTotalBytes: Long = 0L,
+    val partValidator: String = "",
 ) {
     val isActive: Boolean
         get() = status == DownloadStatus.QUEUED ||
@@ -120,6 +123,8 @@ data class DownloadTask(
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("completedAt", completedAt)
+        put("partTotalBytes", partTotalBytes)
+        put("partValidator", partValidator)
     }
 
     companion object {
@@ -158,6 +163,8 @@ data class DownloadTask(
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                 completedAt = obj.optLong("completedAt", 0L),
+                partTotalBytes = obj.optLong("partTotalBytes", 0L),
+                partValidator = obj.optString("partValidator", ""),
             )
         }
     }

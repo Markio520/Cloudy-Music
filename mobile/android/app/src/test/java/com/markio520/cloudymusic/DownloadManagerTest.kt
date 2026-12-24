@@ -16,6 +16,10 @@ import com.markio520.cloudymusic.data.download.reserveNewDownload
 import com.markio520.cloudymusic.data.download.requireSelectedDirectory
 import com.markio520.cloudymusic.data.download.validResumeTotal
 import com.markio520.cloudymusic.data.download.waitForNetwork
+import com.markio520.cloudymusic.data.download.spaceShortage
+import com.markio520.cloudymusic.data.download.resumeValidator
+import com.markio520.cloudymusic.data.download.hasWholeFile
+import com.markio520.cloudymusic.data.download.continuesSameFile
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +80,41 @@ class DownloadManagerTest {
         assertEquals(null, validResumeTotal("bytes 512-4095/4096", 1024L, 3584L))
         assertEquals(null, validResumeTotal("bytes 1024-4095/4096", 1024L, 3000L))
         assertEquals(null, validResumeTotal(null, 1024L, -1L))
+    }
+
+    @Test
+    fun resumingContinuesOnlyTheSameRemoteFile() {
+        val task = DownloadTask("id", "key", "song", "artist", partTotalBytes = 4096, partValidator = "\"v1\"")
+        assertTrue(task.continuesSameFile(4096, "\"v1\""))
+        assertTrue(task.continuesSameFile(4096, ""))
+        assertFalse(task.continuesSameFile(5000, "\"v1\""))
+        assertFalse(task.continuesSameFile(4096, "\"v2\""))
+        assertTrue(DownloadTask("id", "key", "song", "artist").continuesSameFile(4096, "\"v1\""))
+        assertEquals(task, DownloadTask.fromJson(task.toJson()))
+        assertEquals("\"v1\"", resumeValidator("\"v1\"", "yesterday"))
+        assertEquals("yesterday", resumeValidator("W/\"v1\"", "yesterday"))
+        assertEquals("", resumeValidator(null, null))
+        // Received in full before saving failed: no request is needed.
+        assertTrue(task.hasWholeFile(4096))
+        assertFalse(task.hasWholeFile(4095))
+        assertFalse(DownloadTask("id", "key", "song", "artist").hasWholeFile(0))
+    }
+
+    @Test
+    fun spaceCheckCountsTheRestAndTheSavedCopy() {
+        assertEquals(null, spaceShortage(remaining = 1, total = 100, buffer = 50, cacheFree = 151, targetFree = null))
+        assertEquals(151L to 150L, spaceShortage(remaining = 1, total = 100, buffer = 50, cacheFree = 150, targetFree = null))
+        assertEquals(null, spaceShortage(remaining = 100, total = 100, buffer = 50, cacheFree = 150, targetFree = 150))
+        assertEquals(150L to 149L, spaceShortage(remaining = 1, total = 100, buffer = 50, cacheFree = 500, targetFree = 149))
+        assertEquals(50L to 10L, spaceShortage(remaining = -5, total = 0, buffer = 50, cacheFree = 10, targetFree = null))
+    }
+
+    @Test
+    fun batchQueuesEverySongBeforeAnyAddressIsResolved() = runTest {
+        val tracks = List(300) { TrackItem(identityKey = "s:$it", title = "t$it", artist = "a", sourceId = "s", rawSourceJson = "{}", format = "flac") }
+        val (created, summary) = evaluateBatchEnqueue(tracks, emptyList(), DownloadQuality.LOSSLESS_FIRST, { false }, null)
+        assertEquals(300, summary.enqueuedCount)
+        assertTrue(created.all { it.status == DownloadStatus.QUEUED && it.resolvedUrl.isEmpty() && it.format == "FLAC" })
     }
 
     @Test
