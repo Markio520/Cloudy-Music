@@ -988,9 +988,6 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 				}
 			})
 		})
-		if !k.probe && !k.searching {
-			settingsFootnote(c, ink, "本地音乐与离线播放始终独立可用，连接私人云完全可选。")
-		}
 		return
 	}
 

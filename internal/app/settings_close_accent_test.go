@@ -10,10 +10,10 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
-// The settings' switches take the cover's color while the pane shows, its
-// exit included: closing it flashed them in the listener's own color as
-// the pane went (#97).
-func TestSettingsKeepCoverAccentAsTheyClose(t *testing.T) {
+// The settings' switches take the theme accent, the one the buttons have:
+// opening the pane does not change it, nor closing it, its exit included
+// (#97).
+func TestSettingsSwitchesKeepThemeAccent(t *testing.T) {
 	for _, follow := range []bool{false, true} {
 		a := newTestApp()
 		a.settings = defaultSettings()
@@ -32,8 +32,8 @@ func TestSettingsKeepCoverAccentAsTheyClose(t *testing.T) {
 		settle(tt)
 		settle(tt)
 		open := accent
-		if open == closed && !follow {
-			t.Fatalf("follow=%v: the open settings did not take the cover's color (%v)", follow, open)
+		if open != closed {
+			t.Fatalf("follow=%v: the open settings show %v, the theme accent is %v", follow, open, closed)
 		}
 		a.settingsView.open = false
 		for _, step := range []time.Duration{0, 30 * time.Millisecond, 60 * time.Millisecond, 120 * time.Millisecond} {
