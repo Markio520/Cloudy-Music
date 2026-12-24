@@ -7,11 +7,14 @@ import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.sqlite.transaction
 import com.markio520.cloudymusic.core.CloudChange
 import com.markio520.cloudymusic.core.CloudSong
+import com.markio520.cloudymusic.model.ImportTrackRecord
 import com.markio520.cloudymusic.model.InstalledSourcePack
+import com.markio520.cloudymusic.model.PlaylistImportRecord
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.SyncConflictNotice
 import com.markio520.cloudymusic.model.TrackItem
+import org.json.JSONObject
 
 // Keep import aliases aligned with TrackItem.toCloudSong and orderSong.
 // Older snapshots may have an empty source key even when identityKey is valid.
@@ -143,10 +146,36 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             )
             """.trimIndent(),
         )
+        createImportTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Reserved for future schema migrations.
+        // Structure only, so opening the library stays quick and cannot trip over an oversized
+        // legacy record. Its content is moved by loadImportRecords().
+        if (oldVersion < 2) createImportTables(db)
+    }
+
+    /** v2: import details, one row per song, and an index for looking up a song's playlists. */
+    private fun createImportTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE playlist_imports (
+                playlist_id TEXT PRIMARY KEY,
+                summary_json TEXT NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE playlist_import_items (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                item_json TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, position)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX idx_playlist_tracks_identity ON playlist_tracks(identity_key)")
     }
 
     // --- Tracks ---
@@ -425,12 +454,13 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         arrayOf(limit.toString()),
     )
 
+    /** Read after every song, so without lyrics. The player loads those by key. */
     fun getRecentTracksWithTimestamps(limit: Int = 500): List<Pair<TrackItem, Long>> {
         val out = mutableListOf<Pair<TrackItem, Long>>()
         val sql = """
             SELECT t.identity_key, t.title, t.artist, t.album, t.duration_ms, t.uri, t.cover_uri,
                    t.source_id, t.source_key, t.format, t.bitrate_kbps, t.sample_rate_hz,
-                   t.lyrics_text, t.raw_source_json, t.added_at, r.played_at
+                   '' AS lyrics_text, t.raw_source_json, t.added_at, r.played_at
             FROM tracks t
             INNER JOIN recent_plays r ON t.identity_key = r.identity_key
             ORDER BY r.played_at DESC
@@ -482,16 +512,15 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    // Same rule as a file that disappears during a scan: only the track row goes. Favorites, playlist
+    // positions and recent plays stay and show again once the recording is back. The user's lists are
+    // unchanged, so there is nothing to sync.
     fun removeTracks(identityKeys: Collection<String>): Int {
         if (identityKeys.isEmpty()) return 0
         var removed = 0
         writableDatabase.transaction {
             for (key in identityKeys) {
-                val args = arrayOf(key)
-                removed += delete("tracks", "identity_key = ?", args)
-                delete("favorites", "identity_key = ?", args)
-                delete("playlist_tracks", "identity_key = ?", args)
-                delete("recent_plays", "identity_key = ?", args)
+                removed += delete("tracks", "identity_key = ?", arrayOf(key))
             }
         }
         return removed
@@ -559,6 +588,8 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.delete("playlist_tracks", "playlist_id = ?", arrayOf(id))
             db.delete("playlists", "id = ?", arrayOf(id))
             db.delete("kv_state", "k = ?", arrayOf("pending_order:$id"))
+            db.delete("playlist_imports", "playlist_id = ?", arrayOf(id))
+            db.delete("playlist_import_items", "playlist_id = ?", arrayOf(id))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -574,31 +605,43 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         arrayOf(playlistId),
     ).use { it.moveToFirst() }
 
-    fun addTrackToPlaylist(playlistId: String, identityKey: String): Boolean {
-        return writableDatabase.transaction {
-            val exists = rawQuery(
-                "SELECT 1 FROM playlists WHERE id = ? LIMIT 1",
-                arrayOf(playlistId),
-            ).use { it.moveToFirst() }
-            if (!exists) return@transaction false
+    fun addTrackToPlaylist(playlistId: String, identityKey: String): Boolean =
+        identityKey in addTracksToPlaylist(playlistId, listOf(identityKey))
 
-            val pos = rawQuery(
+    /** Appends the songs that are not in the playlist yet and returns them. */
+    fun addTracksToPlaylist(playlistId: String, identityKeys: List<String>): Set<String> {
+        return writableDatabase.transaction {
+            if (!playlistExists(playlistId)) return@transaction emptySet()
+            // Read the end of the list once. Looking it up per song made large imports quadratic.
+            var pos = rawQuery(
                 "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?",
                 arrayOf(playlistId),
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-            val cv = ContentValues().apply {
-                put("playlist_id", playlistId)
-                put("identity_key", identityKey)
-                put("position", pos)
-                put("added_at", System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val added = linkedSetOf<String>()
+            for (key in identityKeys) {
+                val cv = ContentValues().apply {
+                    put("playlist_id", playlistId)
+                    put("identity_key", key)
+                    put("position", pos)
+                    put("added_at", now)
+                }
+                if (insertWithOnConflict("playlist_tracks", null, cv, SQLiteDatabase.CONFLICT_IGNORE) == -1L) continue
+                added.add(key)
+                pos++
             }
-            if (insertWithOnConflict("playlist_tracks", null, cv, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
-                return@transaction false
+            if (added.isNotEmpty()) {
+                val upd = ContentValues().apply { put("updated_at", now) }
+                update("playlists", upd, "id = ?", arrayOf(playlistId))
             }
-            val upd = ContentValues().apply { put("updated_at", System.currentTimeMillis()) }
-            update("playlists", upd, "id = ?", arrayOf(playlistId)) > 0
+            added
         }
     }
+
+    /** Every song linked to the playlist, including songs whose recording is currently missing. */
+    fun playlistKeys(playlistId: String): Set<String> = readableDatabase.rawQuery(
+        "SELECT identity_key FROM playlist_tracks WHERE playlist_id = ?", arrayOf(playlistId),
+    ).use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
 
     fun removeTrackFromPlaylist(playlistId: String, identityKey: String) {
         writableDatabase.delete(
@@ -788,9 +831,22 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     // --- KV State (Sync Cursor, Theme, Stage Style, Last Queue/Progress) ---
 
+    // A row beyond the ~2 MB cursor window cannot be read whole, so long values come back in pieces.
     fun getState(key: String, default: String = ""): String {
-        readableDatabase.rawQuery("SELECT v FROM kv_state WHERE k = ? LIMIT 1", arrayOf(key)).use { c ->
-            return if (c.moveToFirst()) c.getString(0) else default
+        val db = readableDatabase
+        val length = db.rawQuery(
+            "SELECT length(v) AS n, CASE WHEN length(v) <= $STATE_CHUNK THEN v END AS v FROM kv_state WHERE k = ? LIMIT 1",
+            arrayOf(key),
+        ).use { c ->
+            if (!c.moveToFirst()) return default
+            c.getString(1)?.let { return it }
+            c.getInt(0)
+        }
+        return buildString(length) {
+            for (start in 1..length step STATE_CHUNK) {
+                db.rawQuery("SELECT substr(v, $start, $STATE_CHUNK) AS part FROM kv_state WHERE k = ?", arrayOf(key))
+                    .use { if (it.moveToFirst()) append(it.getString(0)) }
+            }
         }
     }
 
@@ -805,16 +861,85 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     fun getSyncCursor(): Long = getState("sync_cursor", "0").toLongOrNull() ?: 0L
     fun setSyncCursor(cursor: Long) = putState("sync_cursor", cursor.toString())
 
-    fun savePlaybackSnapshot(queueKeys: List<String>, index: Int, positionMs: Long, mode: PlayMode) = writableDatabase.transaction {
-        putState("last_queue", queueKeys.joinToString("\n"))
+    /** Pass null for [queueKeys] when only the position moved: the saved queue is left untouched. */
+    fun savePlaybackSnapshot(queueKeys: List<String>?, index: Int, positionMs: Long, mode: PlayMode) = writableDatabase.transaction {
+        if (queueKeys != null) putState("last_queue", queueKeys.joinToString("\n"))
         putState("last_index", index.toString())
         putState("last_pos_ms", positionMs.toString())
         putState("last_play_mode", mode.name)
     }
 
+    // --- Playlist import details ---
+
+    fun saveImportRecord(record: PlaylistImportRecord) {
+        writableDatabase.transaction {
+            delete("playlist_import_items", "playlist_id = ?", arrayOf(record.playlistId))
+            val summary = ContentValues().apply {
+                put("playlist_id", record.playlistId)
+                put("summary_json", record.copy(items = emptyList()).toJson().toString())
+            }
+            insertWithOnConflict("playlist_imports", null, summary, SQLiteDatabase.CONFLICT_REPLACE)
+            record.items.forEachIndexed { index, item ->
+                val row = ContentValues().apply {
+                    put("playlist_id", record.playlistId)
+                    put("position", index)
+                    put("item_json", item.toJson().toString())
+                }
+                insertOrThrow("playlist_import_items", null, row)
+            }
+        }
+    }
+
+    /** Moves a v1 record into the tables first. Unreadable data is dropped; playlists are never touched. */
+    fun loadImportRecords(): ImportRecords {
+        var dropped = !migrateLegacyImports()
+        val items = hashMapOf<String, MutableList<ImportTrackRecord>>()
+        readableDatabase.rawQuery(
+            "SELECT playlist_id,item_json FROM playlist_import_items ORDER BY playlist_id,position", null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val item = runCatching { ImportTrackRecord.fromJson(JSONObject(c.getString(1))) }.getOrNull()
+                if (item == null) dropped = true
+                else items.getOrPut(c.getString(0)) { mutableListOf() }.add(item)
+            }
+        }
+        val records = linkedMapOf<String, PlaylistImportRecord>()
+        readableDatabase.rawQuery("SELECT playlist_id,summary_json FROM playlist_imports", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val summary = runCatching { PlaylistImportRecord.fromJson(JSONObject(c.getString(1))) }.getOrNull()
+                if (summary == null) dropped = true
+                else records[id] = summary.copy(items = items[id].orEmpty())
+            }
+        }
+        return ImportRecords(records, dropped)
+    }
+
+    private fun migrateLegacyImports(): Boolean {
+        val key = PlaylistImportRecord.KV_KEY
+        val records = try {
+            val raw = getState(key)
+            if (raw.isEmpty()) return true
+            PlaylistImportRecord.mapFromJson(raw).also { if (it.isEmpty() && raw.trim() != "[]") error("unreadable") }
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+        writableDatabase.transaction {
+            // Records of playlists deleted under v1 were never cleaned up. Leave them behind.
+            records?.values?.filter { playlistExists(it.playlistId) }?.forEach(::saveImportRecord)
+            delete("kv_state", "k = ?", arrayOf(key))
+        }
+        return records != null
+    }
+
+    class ImportRecords(val records: Map<String, PlaylistImportRecord>, val dropped: Boolean)
+
     companion object {
         private const val DB_NAME = "cloudy_music_library.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
+        private const val STATE_CHUNK = 256 * 1024
         private const val UPSERT_TRACK = """
             INSERT INTO tracks (identity_key,title,artist,album,duration_ms,uri,cover_uri,source_id,source_key,
                 format,bitrate_kbps,sample_rate_hz,lyrics_text,raw_source_json,added_at)

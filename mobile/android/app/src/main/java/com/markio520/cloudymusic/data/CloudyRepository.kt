@@ -174,12 +174,17 @@ class CloudyRepository(private val context: Context) {
         val scanCfg = com.markio520.cloudymusic.data.local.LibraryManager.loadScanConfig(db)
         val effectiveMinMs = minDurationMs ?: (scanCfg.minDurationSec.coerceAtLeast(0) * 1000L)
         val effectiveExcluded = excludedFolders ?: scanCfg.excludedFolders
+        // Files unchanged since the last scan keep their probed format. 「完整重扫」 still reads everything.
+        val started = System.currentTimeMillis()
+        val since = db.getState("scan_mediastore").toLongOrNull() ?: 0L
         val scanned = LocalAudioScanner.scanMediaStore(
             context = context,
             minDurationMs = effectiveMinMs,
             excludedFolders = effectiveExcluded,
+            index = ScanIndex(db.getAllLocalTracks().associateBy { it.uri }, since),
         )
-        db.replaceMediaStoreTracks(scanned.accepted)
+        db.replaceMediaStoreTracks(scanned.accepted, incremental = true)
+        db.putState("scan_mediastore", started.toString())
         db.getAllLocalTracks()
     }
 
@@ -313,17 +318,14 @@ class CloudyRepository(private val context: Context) {
         )
     }
 
-    fun loadPlaylistImportRecords(): Map<String, com.markio520.cloudymusic.model.PlaylistImportRecord> =
-        com.markio520.cloudymusic.model.PlaylistImportRecord.mapFromJson(
-            db.getState(com.markio520.cloudymusic.model.PlaylistImportRecord.KV_KEY, ""),
-        )
-
-    fun savePlaylistImportRecords(map: Map<String, com.markio520.cloudymusic.model.PlaylistImportRecord>) {
-        db.putState(
-            com.markio520.cloudymusic.model.PlaylistImportRecord.KV_KEY,
-            com.markio520.cloudymusic.model.PlaylistImportRecord.mapToJson(map),
-        )
+    /** Import details are optional: a failed read reports null and never keeps the app from starting. */
+    fun loadPlaylistImportRecords(): CloudyDatabase.ImportRecords? = try {
+        db.loadImportRecords()
+    } catch (_: android.database.sqlite.SQLiteException) {
+        null
     }
+
+    fun savePlaylistImportRecord(record: com.markio520.cloudymusic.model.PlaylistImportRecord) = db.saveImportRecord(record)
 
     fun loadLyricsPrefs(): com.markio520.cloudymusic.model.LyricsUserPrefs =
         com.markio520.cloudymusic.model.LyricsUserPrefs.fromJson(
@@ -342,11 +344,7 @@ class CloudyRepository(private val context: Context) {
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 val created = newPlaylist(newName, id, createOp)
-                var added = 0
-                tracks.forEachIndexed { idx, t ->
-                    if (insertSong(created.id, t, trackOps[idx])) added++
-                }
-                created.copy(trackCount = added)
+                created.copy(trackCount = insertSongs(created.id, tracks, trackOps))
             }
         }
     }
@@ -366,10 +364,9 @@ class CloudyRepository(private val context: Context) {
                     if (!source.keys.containsAll(pending.keys) || (selected == null && source.size != pending.size)) {
                         return@transaction null
                     }
-                    var added = 0
+                    val added = insertSongs(targetId, pending.keys.map(source::getValue), pending.values.map { it.first })
                     for ((key, ops) in pending) {
                         val track = source.getValue(key)
-                        if (insertSong(targetId, track, ops.first)) added++
                         ops.second?.let { op ->
                             check(targetId in db.playlistsContaining(key))
                             db.removeTrackFromPlaylist(sourceId, key)
@@ -389,12 +386,8 @@ class CloudyRepository(private val context: Context) {
         val trackOps = tracks.map { generateSyncId() }
         libraryLock.withLock {
             db.writableDatabase.transaction {
-                var added = 0
-                var existing = 0
-                tracks.forEachIndexed { idx, t ->
-                    if (insertSong(playlistId, t, trackOps[idx])) added++ else existing++
-                }
-                added to existing
+                val added = insertSongs(playlistId, tracks, trackOps)
+                added to tracks.size - added
             }
         }
     }
@@ -440,8 +433,9 @@ class CloudyRepository(private val context: Context) {
         val opId = generateSyncId()
         libraryLock.withLock {
             db.writableDatabase.transaction {
-                db.upsertTracks(listOf(track))
+                // Read before the track row exists: a kept link to a removed song shows as not liked.
                 val isLiked = track.identityKey in db.getFavoriteKeys()
+                db.upsertTracks(listOf(track))
                 val nextLiked = !isLiked
                 db.setFavorite(track.identityKey, nextLiked)
                 if (!track.isLocal || track.sourceKey.isNotBlank()) {
@@ -503,35 +497,53 @@ class CloudyRepository(private val context: Context) {
         }
     }
 
-    private fun insertSong(playlistId: String, track: TrackItem, op: String): Boolean {
-        if (playlistId in db.playlistsContaining(track.identityKey)) return false
-        db.upsertTracks(listOf(track))
-        if (!db.addTrackToPlaylist(playlistId, track.identityKey)) return false
-        db.enqueueSyncOp(
-            CloudChange(
-                id = op,
-                kind = "add",
-                list = playlistId,
-                song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-            ),
-        )
-        return true
+    private fun insertSong(playlistId: String, track: TrackItem, op: String): Boolean =
+        insertSongs(playlistId, listOf(track), listOf(op)) > 0
+
+    /** Call inside a transaction. Returns how many songs became visible in the playlist. */
+    private fun insertSongs(playlistId: String, tracks: List<TrackItem>, ops: List<String>): Int {
+        val linked = db.playlistKeys(playlistId)
+        val (known, fresh) = tracks.distinctBy { it.identityKey }.partition { it.identityKey in linked }
+        // Linked but removed from the library: bring the recording back at its old position.
+        val hidden = known.filter { db.getTrack(it.identityKey) == null }
+        db.upsertTracks(fresh + hidden)
+        val added = db.addTracksToPlaylist(playlistId, fresh.map { it.identityKey })
+        fresh.forEachIndexed { index, track ->
+            if (track.identityKey !in added) return@forEachIndexed
+            db.enqueueSyncOp(
+                CloudChange(
+                    id = ops[index],
+                    kind = "add",
+                    list = playlistId,
+                    song = CloudSyncCoordinator.sanitizeSongForCloud(track),
+                ),
+            )
+        }
+        return added.size + hidden.size
     }
 
-    suspend fun removeTrackFromPlaylist(playlistId: String, track: TrackItem) = withContext(Dispatchers.IO) {
-        val opId = generateSyncId()
+    suspend fun removeTrackFromPlaylist(playlistId: String, track: TrackItem) =
+        removeTracksFromPlaylist(playlistId, listOf(track))
+
+    /** All or nothing: a failure leaves the whole playlist as it was. */
+    suspend fun removeTracksFromPlaylist(playlistId: String, tracks: List<TrackItem>) = withContext(Dispatchers.IO) {
+        val ops = tracks.map { generateSyncId() }
         libraryLock.withLock {
-            db.writableDatabase.transaction {
-                db.removeTrackFromPlaylist(playlistId, track.identityKey)
-                db.enqueueSyncOp(
-                    CloudChange(
-                        id = opId,
-                        kind = "remove",
-                        list = playlistId,
-                        song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-                    ),
-                )
-            }
+            db.writableDatabase.transaction { removeSongs(playlistId, tracks, ops) }
+        }
+    }
+
+    private fun removeSongs(playlistId: String, tracks: List<TrackItem>, ops: List<String>) {
+        tracks.forEachIndexed { index, track ->
+            db.removeTrackFromPlaylist(playlistId, track.identityKey)
+            db.enqueueSyncOp(
+                CloudChange(
+                    id = ops[index],
+                    kind = "remove",
+                    list = playlistId,
+                    song = CloudSyncCoordinator.sanitizeSongForCloud(track),
+                ),
+            )
         }
     }
 
@@ -552,7 +564,11 @@ class CloudyRepository(private val context: Context) {
         preview.planImport(db.getAllTracks())
     }
 
-    internal suspend fun commitPlaylistImport(name: String, plan: ImportPlan) = withContext(Dispatchers.IO) {
+    internal suspend fun commitPlaylistImport(
+        name: String,
+        plan: ImportPlan,
+        record: ((PlaylistItem) -> com.markio520.cloudymusic.model.PlaylistImportRecord)? = null,
+    ) = withContext(Dispatchers.IO) {
         require(plan.tracks.isNotEmpty())
         val id = generateSyncId()
         val op = generateSyncId()
@@ -560,19 +576,54 @@ class CloudyRepository(private val context: Context) {
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 val playlist = newPlaylist(name, id, op)
-                plan.tracks.forEachIndexed { i, song -> check(insertSong(playlist.id, song, ops[i])) }
+                check(insertSongs(playlist.id, plan.tracks, ops) == plan.tracks.size)
                 val count = db.getPlaylistTracks(playlist.id).size
                 check(count == plan.tracks.size)
+                record?.let { db.saveImportRecord(it(playlist)) }
                 playlist.copy(trackCount = count)
             }
         }
     }
 
+    /** Replaces an imported playlist in one transaction, keeping manual additions and locked matches. */
+    internal suspend fun reimportPlaylist(
+        previous: com.markio520.cloudymusic.model.PlaylistImportRecord,
+        plan: ImportPlan,
+        record: com.markio520.cloudymusic.model.PlaylistImportRecord,
+    ): Int = withContext(Dispatchers.IO) {
+        val id = previous.playlistId
+        val addOps = plan.tracks.map { generateSyncId() }
+        val orderOp = generateSyncId()
+        libraryLock.withLock {
+            val existing = db.getPlaylistTracks(id)
+            val merged = com.markio520.cloudymusic.model.mergeReimportKeepingManual(
+                existingTrackKeys = existing.map { it.identityKey },
+                importRecord = previous,
+                newPlanTracks = plan.tracks,
+            )
+            val keep = merged.toHashSet()
+            val removed = existing.filterNot { it.identityKey in keep }
+            val removeOps = removed.map { generateSyncId() }
+            db.writableDatabase.transaction {
+                check(db.playlistExists(id))
+                removeSongs(id, removed, removeOps)
+                insertSongs(id, plan.tracks.filter { it.identityKey in keep }, addOps)
+                db.reorderPlaylistTracks(id, merged, orderOp)
+                db.saveImportRecord(record)
+            }
+            merged.size
+        }
+    }
+
     // --- Playback Snapshot ---
 
-    fun savePlaybackSnapshot(queueKeys: List<String>, index: Int, positionMs: Long, mode: PlayMode) {
+    fun savePlaybackSnapshot(queueKeys: List<String>?, index: Int, positionMs: Long, mode: PlayMode) {
         db.savePlaybackSnapshot(queueKeys, index, positionMs, mode)
     }
+
+    /** Whether a saved queue has at least one song that can still be played. */
+    fun hasResumableQueue(): Boolean =
+        db.getState("last_queue").lineSequence().any { it.isNotBlank() && db.getTrack(it)?.playable == true }
 
     suspend fun loadPlaybackSnapshot(): PlaybackSnapshot? = withContext(Dispatchers.IO) {
         val raw = db.getState("last_queue", "")
