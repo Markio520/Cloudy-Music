@@ -2,6 +2,13 @@
 
 快照日期 2026-12-23 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-24 服务端三分支合并与联测（分支 server-web-b，仅本机）
+
+- **合并**：server-auth、server-web、server-native 合入基线 82b82bd。安全页套用网页后台版式并进入侧栏与手机底栏；公网未开二次验证提醒显示在各管理页顶部；Nginx / Caddy 模板只额外放行 `GET /`（替代下文“模板未改”的记录）。
+- **验证**：`go vet`（Linux 与 `GOOS=windows`）、Windows x64 交叉编译通过；`internal/serverui` 测试在 Linux 临时副本中以 Win32 替身运行通过；回环 HTTPS 起服务，无头 Chromium 走通登录、递增锁定、二次验证、备用码、信任设备、本机重置、邀请说明页（经 Caddy 仓库模板）与侧栏收起。
+- **基线原有失败（未改）**：`TestAccountConcurrentLoginAndRegisterFairness`、`internal/app` 5 个桥接组件用例及默认 10 分钟超时、`internal/player` 3 个 AAC 用例（Linux 不支持 AAC）。
+- **尚未验证**：Windows 实机、Nginx 实跑、真实公网与受信证书、真实验证器 App 扫码、Safari / Firefox、手机真机。
+
 ## 2026-12-24 服务端网页后台改版与邀请链接说明页（分支 server-web，仅本机）
 
 - 网页后台按设计稿 B 版重做：侧栏 / 底栏分页、成员「列表 + 详情」、弹窗与轻提示叠在原页面上；桌面侧栏可收起为图标栏（偏好 cookie）；仍为零脚本、原 CSP、原 CSRF 与同源检查。登录、限流逻辑未改。
