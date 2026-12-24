@@ -176,7 +176,7 @@ func (s *Server) ServerDefaults() (ServerDefaults, error) {
 	return d, nil
 }
 
-func (s *Server) SetServerDefaults(d ServerDefaults) error {
+func (d ServerDefaults) valid() error {
 	if d.PublicRegistration {
 		return errors.New("家庭私人云禁止开启公开注册")
 	}
@@ -185,6 +185,13 @@ func (s *Server) SetServerDefaults(d ServerDefaults) error {
 	}
 	if !validApprovalMode(d.DefaultApprovalMode) {
 		return errors.New("无效的默认审批方式")
+	}
+	return nil
+}
+
+func (s *Server) SetServerDefaults(d ServerDefaults) error {
+	if err := d.valid(); err != nil {
+		return err
 	}
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
@@ -232,6 +239,98 @@ func (s *Server) SetUserPolicy(id string, p UserPolicy) error {
 		a.invitations.Lock()
 		delete(a.resets, id)
 		a.invitations.Unlock()
+	}
+	return nil
+}
+
+// ErrPolicyChanged reports that a setting is no longer what the caller saw.
+var ErrPolicyChanged = errors.New("这项设置刚在别处改过，本次未保存，请核对后重试")
+
+// policyChange builds an update that writes only the fields differing between
+// was and now, and only while each of them still holds was (or already holds
+// now). With all set, the untouched fields must still hold was too. The two
+// policy tables share their column names, apart from prefix.
+func policyChange(table, key, id, prefix string, was, now UserPolicy, all bool) (string, []any) {
+	set, where := []string{prefix + "device_limit=" + prefix + "device_limit"}, key+"=?"
+	var values []any
+	args := []any{id}
+	for _, f := range []struct {
+		name     string
+		was, now any
+	}{
+		{"device_limit", was.DeviceLimit, now.DeviceLimit},
+		{"approval_mode", was.ApprovalMode, now.ApprovalMode},
+		{"allow_self_remove", boolToInt(was.AllowSelfRemove), boolToInt(now.AllowSelfRemove)},
+		{"allow_password", boolToInt(was.AllowPassword), boolToInt(now.AllowPassword)},
+	} {
+		if f.was == f.now {
+			if all {
+				where += " AND " + prefix + f.name + "=?"
+				args = append(args, f.was)
+			}
+			continue
+		}
+		set = append(set, prefix+f.name+"=?")
+		values = append(values, f.now)
+		where += " AND " + prefix + f.name + " IN (?,?)"
+		args = append(args, f.was, f.now)
+	}
+	return "UPDATE " + table + " SET " + strings.Join(set, ",") + " WHERE " + where, append(values, args...)
+}
+
+// ChangeUserPolicy is SetUserPolicy for an editor that saw was: fields it did
+// not touch keep whatever another editor has stored since.
+func (s *Server) ChangeUserPolicy(id string, was, now UserPolicy, all bool) error {
+	if now.DeviceLimit < 0 || now.DeviceLimit > 1000 {
+		return errors.New("设备上限须在 0（不限）到 1000 之间")
+	}
+	if !validApprovalMode(now.ApprovalMode) {
+		return errors.New("无效的新设备审批方式")
+	}
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
+	query, args := policyChange("user_policies", "owner", id, "", was, now, all)
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		var known bool
+		if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM user_policies WHERE owner=?)", id).Scan(&known); err != nil {
+			return err
+		}
+		if !known {
+			return errors.New("找不到指定成员")
+		}
+		return ErrPolicyChanged
+	}
+	if id != "admin" && was.AllowPassword && !now.AllowPassword {
+		a := &s.accounts
+		a.invitations.Lock()
+		delete(a.resets, id)
+		a.invitations.Unlock()
+	}
+	return nil
+}
+
+func (d ServerDefaults) policy() UserPolicy {
+	return UserPolicy{DeviceLimit: d.DefaultDeviceLimit, ApprovalMode: d.DefaultApprovalMode, AllowSelfRemove: d.DefaultAllowSelfRemove, AllowPassword: d.DefaultAllowPassword}
+}
+
+// ChangeServerDefaults is ChangeUserPolicy for the new member defaults.
+func (s *Server) ChangeServerDefaults(was, now ServerDefaults, all bool) error {
+	if err := now.valid(); err != nil {
+		return err
+	}
+	s.dbRW.RLock()
+	defer s.dbRW.RUnlock()
+	query, args := policyChange("server_defaults", "id", "1", "default_", was.policy(), now.policy(), all)
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrPolicyChanged
 	}
 	return nil
 }

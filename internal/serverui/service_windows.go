@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -98,9 +99,11 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 	if err = v.check(dir); err != nil {
 		return err
 	}
-	if _, ok, err := cloud.CallLocalStatus(dir); ok || err != nil {
+	if _, ok, err := localStatus(dir); ok || err != nil {
 		return errors.New("服务已经运行或控制通道异常，请刷新状态")
 	}
+	// Whatever is left of an instance that did not exit cleanly is dead now.
+	_ = os.Remove(filepath.Join(dir, "control.json"))
 	current, err := cloud.PreviewMigration(dir)
 	if err != nil {
 		return err
@@ -120,6 +123,11 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 	cmd := exec.Command(exe, args...)
 	cmd.Env = daemonEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	output := startOutput(dir)
+	if output != nil {
+		cmd.Stderr = output
+		defer output.Close()
+	}
 	var stdin io.WriteCloser
 	if password != "" {
 		stdin, err = cmd.StdinPipe()
@@ -143,14 +151,18 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 				_ = cmd.Process.Kill()
 			}
 			_ = cmd.Wait()
-			return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
+			return startFailure(dir, "启动失败，请检查端口占用、数据目录权限和服务日志")
 		}
 	}
 	pid := 0
 	if cmd.Process != nil {
 		pid = cmd.Process.Pid
 	}
-	deadline := time.NewTimer(30 * time.Second)
+	limit := startLimit
+	if approved != nil {
+		limit = upgradeLimit
+	}
+	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
@@ -161,9 +173,9 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 				_ = cmd.Process.Kill()
 			}
 			_ = cmd.Wait()
-			return errors.New("启动等待超时，已终止未响应的后台进程。请检查端口占用、安全软件拦截或服务日志后重试。")
+			return startFailure(dir, "启动等待超时，已终止未响应的后台进程。请检查端口占用、安全软件拦截或服务日志后重试。")
 		case <-tick.C:
-			if _, ok, e := cloud.CallLocalStatus(dir); ok && e == nil {
+			if _, ok, e := localStatus(dir); ok && e == nil {
 				if cmd.Process != nil {
 					_ = cmd.Process.Release()
 				}
@@ -179,11 +191,82 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 			}
 			if pid > 0 && !isProcessAlive(pid) {
 				_ = cmd.Wait()
-				return errors.New("启动失败，请检查端口占用、数据目录权限和服务日志")
+				return startFailure(dir, "启动失败，请检查端口占用、数据目录权限和服务日志")
 			}
 		}
 	}
 }
+
+// localStatus asks the daemon named in control.json. An instance that died
+// leaves the file behind, and its port may since belong to another program:
+// neither counts as a running service.
+func localStatus(dir string) (cloud.LocalStatus, bool, error) {
+	pid, known := readControlPID(dir)
+	if known && !isProcessAlive(pid) {
+		return cloud.LocalStatus{}, false, nil
+	}
+	if !known || isDaemon(pid) {
+		return cloud.CallLocalStatus(dir)
+	}
+	status, ok, err := cloud.CallLocalStatusWithin(dir, 4*time.Second)
+	if err != nil {
+		return cloud.LocalStatus{}, false, nil
+	}
+	return status, ok, err
+}
+
+const (
+	startLimit = 30 * time.Second
+	// Upgrading an old database rewrites all of it before the service answers.
+	upgradeLimit = 10 * time.Minute
+	startLogName = "cloudyd-start.log"
+)
+
+// startOutput receives what the daemon prints before its own log is open.
+func startOutput(dir string) *os.File {
+	logs := filepath.Join(dir, "logs")
+	if os.MkdirAll(logs, 0700) != nil {
+		return nil
+	}
+	f, err := os.OpenFile(filepath.Join(logs, startLogName), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+// startFailure adds the daemon's last words to msg and to the service log,
+// which the daemon itself had not opened yet.
+func startFailure(dir, msg string) error {
+	reason := lastStartLine(dir)
+	line := msg
+	if reason != "" {
+		msg = strings.TrimRight(msg, "。") + "。原因：" + reason
+		line = reason
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "logs", "cloudyd.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err == nil {
+		_, _ = fmt.Fprintf(f, "%s ERROR 启动失败：%s\n", time.Now().Format(time.RFC3339), line)
+		_ = f.Close()
+	}
+	return errors.New(msg)
+}
+
+func lastStartLine(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "logs", startLogName))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(sanitizeLogText(string(raw[max(0, len(raw)-4096):]))), "\n")
+	line := strings.TrimSpace(logStampRe.ReplaceAllString(strings.TrimSpace(lines[len(lines)-1]), ""))
+	if r := []rune(strings.ToValidUTF8(line, "")); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return strings.ToValidUTF8(line, "")
+}
+
+var logStampRe = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d `)
+
 func cleanupStaleControl(dir string) bool {
 	pid, ok := readControlPID(dir)
 	if !ok || isProcessAlive(pid) {

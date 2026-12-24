@@ -113,6 +113,7 @@ func (w *window) selectPage(i int) {
 	} else if !w.logLoaded && !w.logLoading {
 		w.loadLogs()
 	}
+	w.pollNow()
 }
 
 func (w *window) openHelpShortcut() {
@@ -221,7 +222,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					b.Children(func() {
 						tile, glyph := p.hover, p.muted
 						if selected {
-							tile, glyph = p.accent, white
+							tile, glyph = p.accentFill, white
 						}
 						ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(k.tint(b, "tile", tile)).Children(func() {
 							ui.Icon(c, item.icon).Size(15, 15).TextColor(k.tint(b, "glyph", glyph))
@@ -229,7 +230,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 						ui.Text(c, item.label).FontSize(14).FontWeight(weight).SingleLine().Grow(1).MinWidth(0)
 						if i == pageApprovals {
 							if n := w.pendingApprovalCount(); n > 0 {
-								ui.Box(c).MinWidth(18).Height(18).PaddingX(5).Radius(999).Center().Shrink(0).Background(dangerColor).Children(func() {
+								ui.Box(c).MinWidth(18).Height(18).PaddingX(5).Radius(999).Center().Shrink(0).Background(p.dangerFill).Children(func() {
 									ui.Text(c, fmt.Sprint(n)).FontSize(11).FontWeight(700).TextColor(white).SingleLine()
 								})
 							}
@@ -270,14 +271,15 @@ func (w *window) rail(k *kit, p palette) {
 					Label(item.label).Selected(selected).Disabled(locked).Tooltip(item.label)
 				bg, fg := ui.Transparent, p.muted
 				if selected {
-					bg, fg = p.accent, white
+					bg, fg = p.accentFill, white
 				} else if b.Hovered() && !locked {
 					bg, fg = p.hover, p.text
 				}
 				b.Background(k.tint(b, "nav", bg)).Children(func() {
 					ui.Icon(c, item.icon).Size(18, 18).TextColor(fg)
 					if i == pageApprovals && w.pendingApprovalCount() > 0 {
-						ui.Box(c).Absolute().Right(2).Top(2).Size(8, 8).Radius(999).Background(dangerColor).
+						// The ring keeps the dot apart from the selected page's red tile.
+						ui.Box(c).Absolute().Right(1).Top(1).Size(11, 11).Radius(999).Background(p.dangerFill).Border(1.5, white).
 							Label(fmt.Sprintf("%d 项待审批", w.pendingApprovalCount()))
 					}
 				})
@@ -340,7 +342,7 @@ func (w *window) compactNav(c *ui.Context, p palette) {
 						Label(item.label).Selected(selected).Disabled(locked)
 					bg, fg, weight := ui.Transparent, p.muted, 400
 					if selected {
-						bg, fg, weight = p.accent.Alpha(0.14), p.accent, 600
+						bg, fg, weight = p.accent.Alpha(0.12), p.accentInk, 600
 					} else if b.Hovered() && !locked {
 						bg, fg = p.hover, p.text
 					}
@@ -349,7 +351,7 @@ func (w *window) compactNav(c *ui.Context, p palette) {
 						ui.Text(c, item.label).FontSize(12).FontWeight(weight).SingleLine().Shrink(1).MinWidth(0)
 						if i == pageApprovals {
 							if n := w.pendingApprovalCount(); n > 0 {
-								ui.Box(c).MinWidth(16).Height(16).PaddingX(4).Radius(999).Center().Shrink(0).Background(dangerColor).Children(func() {
+								ui.Box(c).MinWidth(16).Height(16).PaddingX(4).Radius(999).Center().Shrink(0).Background(p.dangerFill).Children(func() {
 									ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
 								})
 							}

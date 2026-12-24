@@ -39,9 +39,41 @@ func publicWarning(csrf, ret string) string {
 		securityForm("warning/dismiss", csrf, ret, `class="in"`) + `<button class="btn s">不再提醒</button></form></div></div></div></div>`
 }
 
+// securityRefused shows the dialog of a refused 2FA change again.
+func (a *adminServer) securityRefused(w http.ResponseWriter, r *http.Request, disable bool, status int, msg string) {
+	csrf, dialog := r.PostForm.Get("csrf"), totpOnDialog
+	if disable {
+		dialog = totpOffDialog
+	}
+	v, failed := a.securityPage(r, csrf)
+	if failed != nil {
+		adminError(w, status, msg, adminSecurityPath)
+		return
+	}
+	w.WriteHeader(status)
+	adminShell(w, csrf, v, a.pendingCount(), v.dialogs+dialog(csrf, "", msg))
+}
+
+func totpOffDialog(csrf, id, msg string) string {
+	back := dialogClose(id, adminSecurityPath)
+	return adminDialog(id, "关闭二次验证", back, `<p class="sub">关闭后备用码与全部信任设备一并失效。</p>`+
+		securityForm("totp/disable", csrf, "", "")+passwordInput(id)+codeInput+fieldError(msg)+
+		`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">关闭二次验证</button></div></form>`)
+}
+
+func totpOnDialog(csrf, id, msg string) string {
+	back := dialogClose(id, adminSecurityPath)
+	return adminDialog(id, "开启二次验证", back, `<p class="sub">登录时除口令外，再输入验证器 App 的一次性验证码。</p>`+
+		securityForm("totp/begin", csrf, "", "")+passwordInput(id)+fieldError(msg)+
+		`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">开始绑定</button></div></form>`)
+}
+
+func passwordInput(dialog string) string {
+	return `<label class="field"><span>当前管理口令</span><input class="input" type="password" name="password" autocomplete="current-password" required` + dialogFocus(dialog) + `></label>`
+}
+
 const (
-	passwordInput = `<label class="field"><span>当前管理口令</span><input class="input" type="password" name="password" autocomplete="current-password" required></label>`
-	codeInput     = `<label class="field"><span>验证码或备用码</span><input class="input" type="text" name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="20" required></label>`
+	codeInput = `<label class="field"><span>验证码或备用码</span><input class="input" type="text" name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="20" required></label>`
 	// Login records shown before the rest is folded away.
 	recentLogins = 10
 )
@@ -62,18 +94,14 @@ func (a *adminServer) securityPage(r *http.Request, csrf string) (adminView, *ad
 	state, toggle := "未开启", `<a class="btn s p" href="#totp-on">开启</a>`
 	if v.TOTPEnabled {
 		state, toggle = fmt.Sprintf("已开启 · 剩余备用码 %d 个", v.BackupLeft), `<a class="btn s d" href="#totp-off">关闭</a>`
-		dialogs.WriteString(adminDialog("totp-off", "关闭二次验证", "#", `<p class="sub">关闭后备用码与全部信任设备一并失效。</p>`+
-			securityForm("totp/disable", csrf, "", "")+passwordInput+codeInput+
-			`<div class="acts"><a class="btn" href="#">取消</a><button class="btn p">关闭二次验证</button></div></form>`))
+		dialogs.WriteString(totpOffDialog(csrf, "totp-off", ""))
 	} else {
-		dialogs.WriteString(adminDialog("totp-on", "开启二次验证", "#", `<p class="sub">登录时除口令外，再输入验证器 App 的一次性验证码。</p>`+
-			securityForm("totp/begin", csrf, "", "")+passwordInput+
-			`<div class="acts"><a class="btn" href="#">取消</a><button class="btn p">开始绑定</button></div></form>`))
+		dialogs.WriteString(totpOnDialog(csrf, "totp-on", ""))
 	}
 	fmt.Fprintf(&b, `<h2>二次验证</h2><div class="card"><div class="row"><span class="ico">%s</span><div class="t"><b>验证器</b><span>%s</span></div>%s</div></div>`,
 		adminIcon("key"), state, toggle)
 	if v.TOTPEnabled {
-		b.WriteString(`<p class="sub hint">验证器丢失时用备用码登录，或在服务器本机执行 cloudyd -dir &lt;数据目录&gt; -reset-admin-2fa。</p>`)
+		b.WriteString(`<p class="sub hint">备用码用完或丢失时，关闭后重新绑定即可换新。验证器丢失时用备用码登录，或在服务器本机执行 cloudyd -dir &lt;数据目录&gt; -reset-admin-2fa。</p>`)
 	}
 
 	b.WriteString(`<div class="group-head"><h2>信任设备</h2>`)
@@ -137,16 +165,12 @@ func (a *adminServer) renderTOTPEnroll(w http.ResponseWriter, csrf, secret, msg 
 	for i := 0; i < len(secret); i += 4 {
 		groups = append(groups, secret[i:min(i+4, len(secret))])
 	}
-	alert := ""
-	if msg != "" {
-		alert = `<p class="err" role="alert">` + adminIcon("warn") + `<span>` + html.EscapeString(msg) + `</span></p>`
-	}
 	adminSoloPage(w, "绑定验证器", `<p class="sub">用验证器 App 扫描二维码，或手动输入密钥</p>`+
 		`<div class="qr"><img alt="验证器绑定二维码" src="data:image/png;base64,`+base64.StdEncoding.EncodeToString(code.PNG())+`"></div>`+
 		`<p><code class="secret">`+strings.Join(groups, " ")+`</code></p><p class="sub">基于时间 · SHA-1 · 6 位 · 30 秒</p>`+
 		securityForm("totp/confirm", csrf, "", "")+
 		`<label class="field"><span>App 显示的验证码（验证通过后才启用）</span><input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>`+
-		alert+`<div class="acts"><a class="btn" href="`+adminSecurityPath+`">取消</a><button class="btn p">验证并启用</button></div></form>`)
+		fieldError(msg)+`<div class="acts"><a class="btn" href="`+adminSecurityPath+`">取消</a><button class="btn p">验证并启用</button></div></form>`)
 }
 
 func (a *adminServer) renderBackupCodes(w http.ResponseWriter, codes []string) {

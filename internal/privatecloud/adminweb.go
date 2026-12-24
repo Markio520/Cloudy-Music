@@ -30,6 +30,8 @@ var adminFlashes sync.Map
 const (
 	adminUsersPrefix  = "/admin/users/"
 	adminMemberPrefix = "/admin/members/"
+	adminSourcePrefix = "/admin/sources/"
+	adminSearchPath   = "/admin/search"
 	usersPerPage      = 20
 )
 
@@ -42,6 +44,28 @@ var adminSections = map[string]string{
 	"/admin#backups":   "/admin/backups",
 }
 
+// adminSection is the page an action belongs to: where it returns without a
+// valid return address, and where its own address leads when opened directly.
+func adminSection(path string) string {
+	switch path {
+	case "/admin/users", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite", "/admin/register-invite", "/admin/invite-member", "/admin/reset-password":
+		return "/admin/members"
+	case "/admin/approval/approve", "/admin/approval/reject":
+		return "/admin/approvals"
+	case "/admin/defaults":
+		return "/admin/defaults"
+	case "/admin/packages/upload", "/admin/packages/delete":
+		return "/admin/sources"
+	case "/admin/backup", "/admin/verify":
+		return "/admin/backups"
+	case "/admin/security/totp/begin", "/admin/security/totp/confirm", "/admin/security/totp/disable", "/admin/security/trusted/delete", "/admin/security/trusted/clear":
+		return adminSecurityPath
+	case "/admin/login", "/admin/logout", "/admin/review", "/admin/sidebar", "/admin/security/warning/dismiss":
+		return "/admin"
+	}
+	return ""
+}
+
 // safeAdminReturn strictly restricts return links and redirects to the known
 // management pages, member pages and positive paginated history pages.
 func safeAdminReturn(raw string) string {
@@ -50,7 +74,7 @@ func safeAdminReturn(raw string) string {
 		return path
 	}
 	switch raw {
-	case "/admin", adminSecurityPath, "/admin/members", "/admin/approvals", "/admin/defaults", "/admin/sources", "/admin/backups":
+	case "/admin", adminSecurityPath, "/admin/members", adminSearchPath, "/admin/approvals", "/admin/defaults", "/admin/sources", "/admin/backups":
 		return raw
 	}
 	if id, ok := strings.CutPrefix(raw, adminMemberPrefix); ok && validMemberID(id) {
@@ -84,11 +108,10 @@ func adminReturnFor(r *http.Request, fallback string) string {
 }
 
 func adminReturnHidden(ret string) string {
-	safe := safeAdminReturn(ret)
-	if safe == "/admin" {
+	if ret == "" {
 		return ""
 	}
-	return `<input type="hidden" name="return" value="` + html.EscapeString(safe) + `">`
+	return `<input type="hidden" name="return" value="` + html.EscapeString(safeAdminReturn(ret)) + `">`
 }
 
 func adminSuccess(w http.ResponseWriter, r *http.Request, message, fallback string) {
@@ -102,6 +125,18 @@ func adminSuccess(w http.ResponseWriter, r *http.Request, message, fallback stri
 // decimal MB, without rounding them up to a larger limit or down to zero.
 func quotaMB(n int64) string {
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%d.%06d", n/1e6, n%1e6), "0"), ".")
+}
+
+// maxQuotaMB is the largest whole number of MB parseQuotaMB accepts.
+const maxQuotaMB = 1<<42 - 1
+
+// quotaError explains why parseQuotaMB refused s.
+func quotaError(s string) string {
+	whole, _, _ := strings.Cut(strings.TrimSpace(s), ".")
+	if _, err := strconv.ParseUint(whole, 10, 42); errors.Is(err, strconv.ErrRange) {
+		return "数值过大，请输入较小的容量；不限制请填 0。"
+	}
+	return "请输入非负容量（MB），最多保留六位小数。"
 }
 
 func parseQuotaMB(s string) (int64, bool) {
@@ -131,20 +166,70 @@ func validLowerHex64(s string) bool {
 	return true
 }
 
-// Destructive actions post to a confirmation step first, shown over the page
-// they came from. The final POST goes through the same session, origin and CSRF
-// checks as the first one.
-func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
-	action := r.PostForm.Get("action")
-	field, target := "id", r.PostForm.Get("id")
-	defaultRet := "/admin"
-	switch action {
-	case "disable", "revoke":
-		defaultRet = "/admin/members"
-	case "packages/delete":
-		defaultRet = "/admin/sources"
+// Confirmation pages for destructive actions have an address of their own and
+// only show the question, so that going back or reloading is harmless. The POST
+// behind the button goes through the session, origin and CSRF checks.
+func disablePath(id string) string { return adminMemberPrefix + id + "/disable" }
+
+func revokePath(id, hash string) string { return adminMemberPrefix + id + "/remove/" + hash }
+
+func removeSourcePath(id string) string { return adminSourcePrefix + id + "/remove" }
+
+// confirmPath splits the address of a confirmation page into the action, its
+// target and the page it is shown over.
+func confirmPath(path string) (action, target, ret string) {
+	if rest, ok := strings.CutPrefix(path, adminSourcePrefix); ok {
+		if id, ok := strings.CutSuffix(rest, "/remove"); ok {
+			return "packages/delete", id, "/admin/sources"
+		}
 	}
-	ret := adminReturnFor(r, defaultRet)
+	rest, _ := strings.CutPrefix(path, adminMemberPrefix)
+	id, rest, _ := strings.Cut(rest, "/")
+	if !validMemberID(id) {
+		return "", "", ""
+	}
+	if rest == "disable" {
+		return "disable", id, adminMemberPrefix + id
+	}
+	if hash, ok := strings.CutPrefix(rest, "remove/"); ok {
+		return "revoke", hash, adminMemberPrefix + id
+	}
+	return "", "", ""
+}
+
+func (a *adminServer) serveConfirm(w http.ResponseWriter, r *http.Request, csrf, action, target, ret string) {
+	dialog, status, _ := a.confirmDialog(r, csrf, action, target, ret)
+	if status != 200 {
+		// Already done, or gone since: show where it was.
+		http.Redirect(w, r, ret, http.StatusSeeOther)
+		return
+	}
+	a.respond(w, csrf, ret, 200, dialog)
+}
+
+// reviewAction is the same step for forms that post to it.
+func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
+	action, target := r.PostForm.Get("action"), r.PostForm.Get("id")
+	if action == "revoke" {
+		target = r.PostForm.Get("hash")
+	}
+	defaultRet := adminSection("/admin/" + action)
+	if defaultRet == "" {
+		defaultRet = "/admin"
+	}
+	ret, csrf := adminReturnFor(r, defaultRet), r.PostForm.Get("csrf")
+	dialog, status, msg := a.confirmDialog(r, csrf, action, target, ret)
+	if status != 200 {
+		a.actionError(w, r, status, msg, ret)
+		return
+	}
+	a.respond(w, csrf, ret, 200, dialog)
+}
+
+// confirmDialog asks before action; without a valid target it returns the
+// status and message to answer with instead.
+func (a *adminServer) confirmDialog(r *http.Request, csrf, action, target, ret string) (dialog string, status int, msg string) {
+	field := "id"
 	var title, detail, label string
 	switch action {
 	case "disable":
@@ -154,42 +239,92 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 		err := a.srv.db.QueryRowContext(r.Context(), "SELECT COALESCE(NULLIF(up.nickname,''), u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.id!='admin' AND u.disabled=0", target).Scan(&name)
 		a.srv.dbRW.RUnlock()
 		if err != nil {
-			a.actionError(w, r, 400, "该成员不存在、已停用或无法停用。", ret)
-			return
+			return "", 400, "该成员不存在、已停用或无法停用。"
 		}
 		title = "停用" + name + "？"
 	case "revoke":
-		detail, label = "该设备将无法继续同步，重新使用时需要再次配对。", "移除"
-		field, target = "hash", r.PostForm.Get("hash")
+		field, label = "hash", "移除"
 		if !validLowerHex64(target) {
-			a.actionError(w, r, 400, "设备标识无效", ret)
-			return
+			return "", 400, "设备标识无效"
 		}
-		name, _ := a.srv.DeviceName(target)
+		var owner, name, platform string
+		var seen int64
+		a.srv.dbRW.RLock()
+		err := a.srv.db.QueryRowContext(r.Context(), `SELECT COALESCE(NULLIF(up.nickname,''), u.name), COALESCE(n.name,''), COALESCE(m.platform,''), COALESCE(m.last_seen_at,0)
+FROM devices d JOIN users u ON u.id=d.owner LEFT JOIN user_policies up ON up.owner=u.id
+LEFT JOIN device_names n ON n.hash=d.token_hash LEFT JOIN device_meta m ON m.hash=d.token_hash WHERE d.token_hash=?`, target).Scan(&owner, &name, &platform, &seen)
+		a.srv.dbRW.RUnlock()
+		if err != nil {
+			return "", 404, "该设备不存在或已移除。"
+		}
 		if name = strings.TrimSpace(name); name == "" {
 			name = "未命名设备 " + target[:12]
 		}
 		title = "移除「" + name + "」？"
+		facts := []string{owner}
+		if platform != "" {
+			facts = append(facts, platform)
+		}
+		if seen > 0 {
+			facts = append(facts, relativeTime(seen)+"在线")
+		}
+		detail = `<bdi>` + html.EscapeString(strings.Join(facts, " · ")) + `</bdi><br>该设备将无法继续同步，重新使用时需要再次配对。`
 	case "packages/delete":
 		ids, err := a.srv.listValidPackageIDs()
 		if err != nil {
-			a.actionError(w, r, 500, "无法读取音源包", ret)
-			return
+			return "", 500, "无法读取音源包"
 		}
 		if !slices.Contains(ids, target) {
-			a.actionError(w, r, 404, "音源包不存在", ret)
-			return
+			return "", 404, "音源包不存在"
 		}
 		detail, label = "服务器将删除此音源包，所有用户都将无法再从这里下载。", "移除"
 		title = "移除「" + target + "」？"
 	default:
-		a.actionError(w, r, 400, "请选择需要确认的操作。", ret)
-		return
+		return "", 400, "请选择需要确认的操作。"
 	}
-	csrf := r.PostForm.Get("csrf")
-	a.respond(w, csrf, ret, 200, adminDialog("", title, ret, `<p class="sub">`+detail+`</p><div class="acts"><a class="btn" href="`+html.EscapeString(ret)+`">取消</a>`+
-		adminPostForm(action, csrf, ret, "", field, target)+`<button class="btn p">`+label+`</button></form></div>`))
+	return adminDialog("", title, ret, `<p class="sub">`+detail+`</p><div class="acts"><a class="btn" href="`+html.EscapeString(ret)+`">取消</a>`+
+		adminPostForm(action, csrf, ret, "", field, target)+`<button class="btn p">`+label+`</button></form></div>`), 200, ""
 }
+
+// firstSubmit takes the number of a one-time form. Forms without one are not
+// limited. A number is given back with forgetSubmit when the action failed.
+func (a *adminServer) firstSubmit(r *http.Request) bool {
+	once := r.PostForm.Get("once")
+	if once == "" {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	for k, until := range a.submitted {
+		if now.After(until) {
+			delete(a.submitted, k)
+		}
+	}
+	if _, used := a.submitted[once]; used {
+		return false
+	}
+	if a.submitted == nil {
+		a.submitted = make(map[string]time.Time)
+	}
+	// Longer than a session lasts: the form cannot be sent again after that.
+	a.submitted[once] = now.Add(time.Hour)
+	return true
+}
+
+func (a *adminServer) forgetSubmit(r *http.Request) {
+	a.mu.Lock()
+	delete(a.submitted, r.PostForm.Get("once"))
+	a.mu.Unlock()
+}
+
+// repeated answers a reloaded result page.
+func (a *adminServer) repeated(w http.ResponseWriter, r *http.Request, msg, ret string) {
+	a.respond(w, r.PostForm.Get("csrf"), ret, http.StatusConflict, adminDialog("", "没有重复执行", ret,
+		`<p class="sub">`+msg+`</p><div class="acts"><a class="btn p" href="`+html.EscapeString(ret)+`">完成</a></div>`))
+}
+
+const codeRepeated = "这个页面被刷新或重复提交，没有生成新码。之前的码在有效期内仍可用；需要新码请重新操作。"
 
 func (a *adminServer) renderLogin(w http.ResponseWriter, r *http.Request, msg string) {
 	v := a.loginView(r, msg)
@@ -202,10 +337,23 @@ func (a *adminServer) renderLogin(w http.ResponseWriter, r *http.Request, msg st
 			}
 			msg += "，连续 5 次起锁定，越错越久"
 		}
-		alert = `<p class="err" role="alert">` + adminIcon("warn") + `<span>` + html.EscapeString(msg) + `</span></p>`
+		alert = fieldError(msg)
+	}
+	// Go back to where the visitor was, not always to the overview.
+	ret := r.PostForm.Get("return")
+	if ret == "" {
+		if ret = adminSection(r.URL.Path); ret == "" {
+			ret = r.URL.Path
+			if _, _, over := confirmPath(ret); over != "" {
+				ret = over
+			}
+		}
 	}
 	var b strings.Builder
 	b.WriteString(`<form method="post" action="/admin/login">`)
+	if ret = safeAdminReturn(ret); ret != "/admin" {
+		b.WriteString(adminReturnHidden(ret))
+	}
 	writeLoginFields(&b, v)
 	b.WriteString(alert + `<div class="acts"><button class="btn p">登录</button></div></form>`)
 	adminSoloPage(w, "Cloudy Server", b.String())
@@ -213,18 +361,9 @@ func (a *adminServer) renderLogin(w http.ResponseWriter, r *http.Request, msg st
 
 func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	id := r.PostForm.Get("id")
-	defaultRet := "/admin"
-	switch r.URL.Path {
-	case "/admin/users", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite-member", "/admin/reset-password":
-		defaultRet = "/admin/members"
-	case "/admin/approval/approve", "/admin/approval/reject":
-		defaultRet = "/admin/approvals"
-	case "/admin/defaults":
-		defaultRet = "/admin/defaults"
-	case "/admin/packages/delete":
-		defaultRet = "/admin/sources"
-	case "/admin/backup", "/admin/verify":
-		defaultRet = "/admin/backups"
+	defaultRet := adminSection(r.URL.Path)
+	if defaultRet == "" {
+		defaultRet = "/admin"
 	}
 	ret := adminReturnFor(r, defaultRet)
 	var err error
@@ -246,7 +385,11 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/admin/users":
 		message = "成员已创建"
-		_, err = a.srv.CreateUser(strings.TrimSpace(r.PostForm.Get("name")))
+		if _, err = a.srv.CreateUser(strings.TrimSpace(r.PostForm.Get("name"))); err != nil {
+			csrf := r.PostForm.Get("csrf")
+			a.respond(w, csrf, ret, 400, createDialog(csrf, "", ret, r.PostForm.Get("name"), a.publicError(err)))
+			return
+		}
 	case "/admin/disable", "/admin/enable":
 		message = "已恢复使用"
 		if r.URL.Path == "/admin/disable" {
@@ -274,12 +417,17 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		message = "成员设备与审批策略已保存"
-		err = a.srv.SetUserPolicy(id, UserPolicy{
+		now := UserPolicy{
 			DeviceLimit:     limit,
 			ApprovalMode:    mode,
 			AllowSelfRemove: parseFormBool(r.PostForm.Get("allow_self_remove")),
 			AllowPassword:   parseFormBool(r.PostForm.Get("allow_password")),
-		})
+		}
+		if was, ok := parsePolicyWas(r.PostForm.Get("was")); ok {
+			err = a.srv.ChangeUserPolicy(id, was, now, true)
+		} else {
+			err = a.srv.SetUserPolicy(id, now)
+		}
 	case "/admin/defaults":
 		limit, convErr := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("default_device_limit")))
 		if convErr != nil || limit < 0 || limit > 1000 {
@@ -292,13 +440,18 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		message = "已保存新成员默认策略（不影响已有成员）"
-		err = a.srv.SetServerDefaults(ServerDefaults{
+		now := ServerDefaults{
 			PublicRegistration:     parseFormBool(r.PostForm.Get("public_registration")),
 			DefaultDeviceLimit:     limit,
 			DefaultApprovalMode:    mode,
 			DefaultAllowSelfRemove: parseFormBool(r.PostForm.Get("default_allow_self_remove")),
 			DefaultAllowPassword:   parseFormBool(r.PostForm.Get("default_allow_password")),
-		})
+		}
+		if was, ok := parsePolicyWas(r.PostForm.Get("was")); ok {
+			err = a.srv.ChangeServerDefaults(ServerDefaults{false, was.DeviceLimit, was.ApprovalMode, was.AllowSelfRemove, was.AllowPassword}, now, true)
+		} else {
+			err = a.srv.SetServerDefaults(now)
+		}
 	case "/admin/approval/approve", "/admin/approval/reject":
 		approve := r.URL.Path == "/admin/approval/approve"
 		if strings.TrimSpace(id) == "" {
@@ -321,15 +474,21 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 	case "/admin/quota":
 		limit, ok := parseQuotaMB(r.PostForm.Get("mb"))
 		if !ok {
-			a.actionError(w, r, 400, "请输入非负容量（MB），最多保留六位小数。", ret)
+			csrf, mb := r.PostForm.Get("csrf"), r.PostForm.Get("mb")
+			a.respond(w, csrf, ret, 400, quotaDialog(csrf, "", ret, id, mb, quotaError(mb)))
 			return
 		}
 		message = "容量上限已更新"
 		err = a.srv.SetUserQuota(id, limit)
 	case "/admin/space":
+		if !a.firstSubmit(r) {
+			a.repeated(w, r, "这个页面被刷新或重复提交，没有再次备份。之前的备份已保存。", ret)
+			return
+		}
 		var path string
-		path, err = a.srv.BackupUser(id)
-		if err == nil {
+		if path, err = a.srv.BackupUser(id); err != nil {
+			a.forgetSubmit(r)
+		} else {
 			a.respond(w, r.PostForm.Get("csrf"), ret, 200, adminDialog("", "个人空间备份已校验", ret,
 				`<p class="sub">已保存到服务器数据目录的 `+html.EscapeString(filepath.Base(path))+`。请妥善保管，恢复时使用全新目录并重新配对设备。</p><div class="acts"><a class="btn p" href="`+html.EscapeString(ret)+`">完成</a></div>`))
 			return
@@ -359,20 +518,28 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 		a.actionError(w, r, 404, "找不到该管理操作。", ret)
 		return
 	}
+	if errors.Is(err, ErrPolicyChanged) {
+		a.actionError(w, r, http.StatusConflict, err.Error(), ret)
+		return
+	}
 	if err != nil {
-		// Show the cause without exposing the server's filesystem layout.
-		var pathErr *os.PathError
-		var linkErr *os.LinkError
-		switch {
-		case errors.As(err, &pathErr):
-			err = pathErr.Err
-		case errors.As(err, &linkErr):
-			err = linkErr.Err
-		}
-		a.actionError(w, r, 400, strings.ReplaceAll(err.Error(), a.srv.dir, "数据目录"), ret)
+		a.actionError(w, r, 400, a.publicError(err), ret)
 		return
 	}
 	adminSuccess(w, r, message, defaultRet)
+}
+
+// publicError is the cause without the server's filesystem layout.
+func (a *adminServer) publicError(err error) string {
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	switch {
+	case errors.As(err, &pathErr):
+		err = pathErr.Err
+	case errors.As(err, &linkErr):
+		err = linkErr.Err
+	}
+	return strings.ReplaceAll(err.Error(), a.srv.dir, "数据目录")
 }
 
 const ServerVersion = "1.1.0"

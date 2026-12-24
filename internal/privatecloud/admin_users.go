@@ -18,7 +18,7 @@ import (
 
 // renderCodeDialog shows a one-time grant over the page it was requested from.
 // The grant is only ever written to this response.
-func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, who, code, link, qrAlt string, expires int64) {
+func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, who, code, link, qrAlt, hint string, expires int64) {
 	minutes := max(1, (expires-time.Now().Unix()+30)/60)
 	var b strings.Builder
 	if who != "" {
@@ -31,6 +31,9 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 		fmt.Fprintf(&b, `<div class="code">%s<i>%s</i></div>`, html.EscapeString(code[:3]), html.EscapeString(code[3:]))
 	case code != "":
 		fmt.Fprintf(&b, `<div class="code long">%s</div>`, html.EscapeString(code))
+	}
+	if hint != "" {
+		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(hint))
 	}
 	fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(a.srv.Base))
 	if image, e := qr.Encode(link, qr.M); e == nil {
@@ -62,6 +65,10 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 	var name string
 	var err error
 	if register {
+		if !a.firstSubmit(r) {
+			a.repeated(w, r, codeRepeated, ret)
+			return
+		}
 		pair, err = a.srv.InviteRegistration()
 	} else {
 		ids := r.PostForm["id"]
@@ -78,18 +85,23 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 			a.actionError(w, r, 400, "所选用户不存在、已禁用或暂时无法读取。请刷新用户列表后重试。", ret)
 			return
 		}
+		if !a.firstSubmit(r) {
+			a.repeated(w, r, codeRepeated, ret)
+			return
+		}
 		pair, err = a.srv.InviteUser(ids[0])
 	}
 	if err != nil {
+		a.forgetSubmit(r)
 		a.actionError(w, r, 400, "邀请未生成，请核对用户状态并稍后重试。", ret)
 		return
 	}
 	// Never store the invitation in dashboard state, redirects or logs.
 	csrf := r.PostForm.Get("csrf")
 	if register {
-		a.renderCodeDialog(w, csrf, ret, "邀请新用户", "", "", pair.Link, "一次性邀请二维码", pair.Expires)
+		a.renderCodeDialog(w, csrf, ret, "邀请新用户", "", "", pair.Link, "一次性邀请二维码", "", pair.Expires)
 	} else {
-		a.renderCodeDialog(w, csrf, ret, "添加设备", name, pair.Code, pair.Link, "一次性邀请二维码", pair.Expires)
+		a.renderCodeDialog(w, csrf, ret, "添加设备", name, pair.Code, pair.Link, "一次性邀请二维码", "", pair.Expires)
 	}
 }
 
@@ -97,11 +109,18 @@ func (a *adminServer) memberInvitation(w http.ResponseWriter, r *http.Request) {
 	ret := adminReturnFor(r, "/admin/members")
 	nickname := strings.TrimSpace(r.PostForm.Get("nickname"))
 	opts := MemberInviteOptions{Nickname: nickname}
+	refuse := func(msg string) {
+		csrf, mode := r.PostForm.Get("csrf"), r.PostForm.Get("invite_mode")
+		if mode != "pairOnly" {
+			mode = "password"
+		}
+		a.respond(w, csrf, ret, 400, inviteDialog(csrf, "", ret, nickname, r.PostForm.Get("device_limit"), mode, msg))
+	}
 
 	if rawLimit := strings.TrimSpace(r.PostForm.Get("device_limit")); rawLimit != "" {
 		n, err := strconv.Atoi(rawLimit)
 		if err != nil || n < 0 || n > 1000 {
-			a.actionError(w, r, 400, "设备上限须为 0（不限）到 1000 之间的整数。", ret)
+			refuse("设备上限须为 0（不限）到 1000 之间的整数。")
 			return
 		}
 		opts.DeviceLimit = &n
@@ -116,7 +135,7 @@ func (a *adminServer) memberInvitation(w http.ResponseWriter, r *http.Request) {
 		v := false
 		opts.AllowPassword = &v
 	default:
-		a.actionError(w, r, 400, "无效的邀请模式，请选择可设密码或仅配对。", ret)
+		refuse("无效的邀请模式，请选择可设密码或仅配对。")
 		return
 	}
 	if am := strings.TrimSpace(r.PostForm.Get("approval_mode")); am != "" {
@@ -127,12 +146,17 @@ func (a *adminServer) memberInvitation(w http.ResponseWriter, r *http.Request) {
 		opts.ApprovalMode = am
 	}
 
-	pair, err := a.srv.InviteMember(opts)
-	if err != nil {
-		a.actionError(w, r, 400, err.Error(), ret)
+	if !a.firstSubmit(r) {
+		a.repeated(w, r, codeRepeated, ret)
 		return
 	}
-	a.renderCodeDialog(w, r.PostForm.Get("csrf"), ret, "邀请已生成", nickname, pair.Code, pair.Link, "一次性邀请二维码", pair.Expires)
+	pair, err := a.srv.InviteMember(opts)
+	if err != nil {
+		a.forgetSubmit(r)
+		refuse(a.publicError(err))
+		return
+	}
+	a.renderCodeDialog(w, r.PostForm.Get("csrf"), ret, "邀请已生成", nickname, pair.Code, pair.Link, "一次性邀请二维码", "", pair.Expires)
 }
 
 func (a *adminServer) passwordResetPage(w http.ResponseWriter, r *http.Request) {
@@ -142,10 +166,15 @@ func (a *adminServer) passwordResetPage(w http.ResponseWriter, r *http.Request) 
 		a.actionError(w, r, http.StatusBadRequest, "请在用户列表中选择一位成员，再生成密码重置码。", ret)
 		return
 	}
+	if !a.firstSubmit(r) {
+		a.repeated(w, r, codeRepeated, ret)
+		return
+	}
 	rst, err := a.srv.IssuePasswordReset(ids[0])
 	if err != nil {
+		a.forgetSubmit(r)
 		a.actionError(w, r, http.StatusBadRequest, err.Error(), ret)
 		return
 	}
-	a.renderCodeDialog(w, r.PostForm.Get("csrf"), ret, "重置密码", rst.UserName, rst.Code, rst.Link, "一次性密码重置二维码", rst.Expires)
+	a.renderCodeDialog(w, r.PostForm.Get("csrf"), ret, "重置密码", rst.UserName, rst.Code, rst.Link, "一次性密码重置二维码", "安卓请在登录页点「忘记密码」输入重置码", rst.Expires)
 }

@@ -77,7 +77,7 @@ func (w *window) deployment(k *kit) {
 				k.input("remote-base", "服务器根地址", "https://music.example.com", &w.baseDraft, 230, false)
 			})
 			base, err := remoteBase(strings.TrimSpace(w.baseDraft))
-			help := "应用到启动设置，下次启动时生效。"
+			help := "下次启动服务时生效。"
 			if w.online {
 				help = "保存会暂时中断同步并关闭本次网页管理。"
 			}
@@ -93,13 +93,20 @@ func (w *window) deployment(k *kit) {
 				}
 				if w.online {
 					k.confirm("restart-base", "保存并重启", w.busy || err != nil || w.settingsConflict(), func() { cfg := w.settings; cfg.Base = base; w.restartWith(cfg) })
-				} else if k.primaryAction("apply-base", "应用", nil, w.busy || err != nil).Clicked() {
+				} else if k.primaryAction("apply-base", "应用", nil, w.busy || err != nil || w.settingsConflict()).Clicked() {
+					if w.saved != (settingsVersion{}) {
+						cfg := w.disk.cfg
+						cfg.Base = base
+						w.applyBase(cfg)
+						return
+					}
+					// Nothing is on disk before the first start.
 					w.Base = base
 					w.editingBase = false
 					w.baseDraft = ""
 					w.diag.remote = ""
 					w.diag.remoteErr = false
-					w.setNotice("已应用到启动设置，请在概览启动服务。")
+					w.setNotice("已应用，首次启动服务时保存")
 				}
 			})
 		}
@@ -134,6 +141,23 @@ func (w *window) deployment(k *kit) {
 			k.detailRow("邀请与配对", "自己的设备用设备邀请，其他成员用注册邀请。凭证限 5 分钟内使用一次。", nil)
 			k.detailRow("备份与升级", "备份并验证后停止服务，另存数据目录。备份含账号验证数据，请限制访问。", nil)
 		})
+	})
+}
+
+// applyBase saves the address alone; other drafts in the window stay drafts.
+func (w *window) applyBase(cfg settings) {
+	save := w.saveSettingsTask(cfg, "外部地址已保存，下次启动服务时生效")
+	w.perform(func() (func(), error) {
+		apply, err := save()
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			apply()
+			w.Base = cfg.Base
+			w.editingBase, w.baseDraft = false, ""
+			w.diag.remote, w.diag.remoteErr = "", false
+		}, nil
 	})
 }
 

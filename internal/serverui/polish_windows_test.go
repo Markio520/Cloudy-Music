@@ -24,7 +24,7 @@ func TestPaletteSemanticTokensAndHierarchy(t *testing.T) {
 	if light.warn == dark.warn || light.ok == dark.ok {
 		t.Fatalf("warn/ok tokens must differ between light and dark palettes")
 	}
-	if light.warn != ui.Hex("#b86800") || light.ok != ui.Hex("#209e5a") {
+	if light.warn != ui.Hex("#985800") || light.ok != ui.Hex("#19794a") {
 		t.Fatalf("unexpected light semantic colors: warn=%v ok=%v", light.warn, light.ok)
 	}
 	if dark.warn != ui.Hex("#f5a623") || dark.ok != ui.Hex("#34c77b") {

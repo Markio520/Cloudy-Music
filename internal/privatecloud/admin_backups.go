@@ -67,7 +67,7 @@ func (a *adminServer) verifySnapshot(w http.ResponseWriter, r *http.Request, id 
 			break
 		}
 	}
-	inner := `<p class="err" role="alert">` + adminIcon("warn") + `<span>备份不存在、已损坏或不属于当前曲库。</span></p><div class="acts"><a class="btn" href="` + html.EscapeString(ret) + `">返回备份列表</a>`
+	inner := fieldError("备份不存在、已损坏或不属于当前曲库。") + `<div class="acts"><a class="btn" href="` + html.EscapeString(ret) + `">返回备份列表</a>`
 	if foundInList {
 		// Safe idempotent retry only for a regular snapshot listed in adminSnapshots.
 		inner += adminPostForm("verify", csrf, ret, "", "id", id) + `<button class="btn p">重新验证</button></form>`

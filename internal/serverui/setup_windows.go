@@ -72,7 +72,7 @@ func (w *window) setupFailure(err error, clearedPassword bool) {
 	if clearedPassword && !w.online {
 		msg += " 网页管理密码已清除，如需启用请重新填写。"
 	}
-	w.setNotice(msg)
+	w.fail(msg)
 	if w.firstRun && !w.online && w.migration == nil && w.migrationErr == nil {
 		if isDirectorySetupError(err) {
 			w.confirm = ""

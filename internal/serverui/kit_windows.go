@@ -1,9 +1,10 @@
 package serverui
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -24,17 +25,18 @@ type palette struct {
 	disabledBg ui.Color
 	disabledFg ui.Color
 	accent     ui.Color
+	accentInk  ui.Color // text on the accent's own tints
+	accentFill ui.Color // behind onAccent text
 	onAccent   ui.Color
+	danger     ui.Color
+	dangerFill ui.Color // behind white text
 	warn       ui.Color
 	ok         ui.Color
 	cardFill   ui.Color
 	cardEdge   ui.Color
 }
 
-var (
-	white       = ui.Hex("#ffffff")
-	dangerColor = ui.Hex("#e5484d")
-)
+var white = ui.Hex("#ffffff")
 
 func paletteFor(dark bool) palette {
 	if dark {
@@ -54,7 +56,11 @@ func paletteFor(dark bool) palette {
 			disabledBg: ui.RGBA(255, 255, 255, 0.08),
 			disabledFg: ui.RGBA(235, 235, 245, 0.38),
 			accent:     ui.Oklch(0.66, 0.2, 22),
+			accentInk:  ui.Oklch(0.76, 0.14, 22),
+			accentFill: ui.Oklch(0.57, 0.2, 22),
 			onAccent:   white,
+			danger:     ui.Hex("#ff9095"),
+			dangerFill: ui.Hex("#c8353c"),
 			warn:       ui.Hex("#f5a623"),
 			ok:         ui.Hex("#34c77b"),
 			cardFill:   white.Alpha(0.05),
@@ -68,17 +74,21 @@ func paletteFor(dark bool) palette {
 		surface:    ui.Hex("#ffffff"),
 		toastEdge:  ui.RGBA(0, 0, 0, 0.12),
 		text:       ui.Hex("#1d1d1f"),
-		muted:      ui.RGBA(60, 60, 67, 0.62),
+		muted:      ui.RGBA(60, 60, 67, 0.76),
 		faint:      ui.RGBA(60, 60, 67, 0.42),
 		hairline:   ui.RGBA(0, 0, 0, 0.08),
 		hover:      ui.RGBA(0, 0, 0, 0.04),
 		press:      ui.RGBA(0, 0, 0, 0.08),
 		disabledBg: ui.RGBA(0, 0, 0, 0.06),
 		disabledFg: ui.RGBA(60, 60, 67, 0.42),
-		accent:     ui.Oklch(0.6, 0.21, 24),
+		accent:     ui.Oklch(0.54, 0.21, 24),
+		accentInk:  ui.Oklch(0.47, 0.18, 24),
+		accentFill: ui.Oklch(0.54, 0.21, 24),
 		onAccent:   white,
-		warn:       ui.Hex("#b86800"),
-		ok:         ui.Hex("#209e5a"),
+		danger:     ui.Hex("#b8252c"),
+		dangerFill: ui.Hex("#c22d35"),
+		warn:       ui.Hex("#985800"),
+		ok:         ui.Hex("#19794a"),
 		cardFill:   white.Alpha(0.88),
 		cardEdge:   ui.RGBA(0, 0, 0, 0.08),
 	}
@@ -154,6 +164,7 @@ type kit struct {
 	context func() *ui.Context
 	p       palette
 	rows    int
+	entered bool // Enter was pressed in the last text field
 }
 
 func (w *window) newKit(c *ui.Context, p palette) *kit {
@@ -269,6 +280,11 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 	if r.sub {
 		inset, height = 36, 44
 	}
+	// A narrow window gives a long value the line under its label.
+	value, under := r.value, ""
+	if width, _ := c.Size(); width < 600 && utf8.RuneCountInString(value) > 24 {
+		value, under = "", value
+	}
 	ui.Row(c).Padding(10, 16, 10, inset).Gap(18).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(pt *ui.Painter, b ui.Rect) {
 			if !first {
@@ -276,7 +292,7 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 			}
 		}).
 		Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(100).Gap(3).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(80).Gap(3).Children(func() {
 				label := ui.Text(c, r.label).FontSize(14).FontWeight(500).TextColor(k.p.text).Shrink(1).MinWidth(0)
 				if r.sub {
 					label.TextColor(k.p.muted)
@@ -290,15 +306,20 @@ func (k *kit) plainRow(r rowSpec, control func()) {
 					}
 					ui.Text(c, r.desc).FontSize(12).TextColor(col).LineHeight(1.45)
 				}
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).MinWidth(0).Children(func() {
-				if r.value != "" {
-					ui.Text(c, r.value).FontSize(14).TextColor(k.p.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.value)
-				}
-				if control != nil {
-					control()
+				if under != "" {
+					ui.Text(c, under).FontSize(13).TextColor(k.p.muted).SingleLine().Tooltip(under)
 				}
 			})
+			// Only the value gives way; the controls keep their size and place.
+			if value != "" {
+				text := ui.Text(c, value).FontSize(14).TextColor(k.p.muted).SingleLine().Shrink(20).MinWidth(0).Tooltip(value)
+				if control == nil {
+					text.Margin(0, 6, 0, 0)
+				}
+			}
+			if control != nil {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(control)
+			}
 		})
 }
 
@@ -423,8 +444,8 @@ func (k *kit) toolAction(key, label string, icon *ui.SVG, disabled bool) ui.Elem
 // primaryAction renders a solid accent primary CTA capsule.
 func (k *kit) primaryAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	return k.pill(key, label, icon, disabled, pillStyle{
-		bg:      k.p.accent,
-		hoverBg: k.p.accent.Mix(k.p.text, 0.12),
+		bg:      k.p.accentFill,
+		hoverBg: k.p.accentFill.Mix(ui.Hex("#000000"), 0.12),
 		fg:      k.p.onAccent,
 		hoverFg: k.p.onAccent,
 		padX:    14,
@@ -435,11 +456,11 @@ func (k *kit) primaryAction(key, label string, icon *ui.SVG, disabled bool) ui.E
 // softDangerAction renders a soft-tinted destructive trigger capsule.
 func (k *kit) softDangerAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	return k.pill(key, label, icon, disabled, pillStyle{
-		bg:      dangerColor.Alpha(0.10),
-		hoverBg: dangerColor.Alpha(0.18),
-		border:  dangerColor.Alpha(0.28),
-		fg:      dangerColor,
-		hoverFg: dangerColor,
+		bg:      k.p.dangerFill.Alpha(0.10),
+		hoverBg: k.p.dangerFill.Alpha(0.16),
+		border:  k.p.dangerFill.Alpha(0.28),
+		fg:      k.p.danger,
+		hoverFg: k.p.danger,
 		padX:    12,
 		weight:  600,
 	})
@@ -448,31 +469,28 @@ func (k *kit) softDangerAction(key, label string, icon *ui.SVG, disabled bool) u
 // solidDangerAction renders a high-emphasis solid red confirmation capsule.
 func (k *kit) solidDangerAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	return k.pill(key, label, icon, disabled, pillStyle{
-		bg:      dangerColor,
-		hoverBg: dangerColor.Mix(k.p.text, 0.12),
+		bg:      k.p.dangerFill,
+		hoverBg: k.p.dangerFill.Mix(ui.Hex("#000000"), 0.12),
 		fg:      white,
 		hoverFg: white,
-		padX:    14,
+		padX:    12,
 		weight:  600,
 	})
 }
 
 func (k *kit) confirm(key, label string, disabled bool, run func()) {
-	asking := k.w.confirm == key
-	words := label
-	if asking {
-		words = "确认" + label
-		b := k.solidDangerAction(key, words, nil, disabled)
-		if b.Clicked() {
+	if k.w.confirm == key {
+		// A button of its own: a second Enter must not confirm what the first asked.
+		if k.solidDangerAction(key+"-confirm", "确认"+label, iconWarn, disabled).Clicked() {
 			k.w.confirm = ""
 			run()
 		}
-		if k.action(key+"-cancel", "取消", nil, false, false).Clicked() {
+		if k.action(key+"-cancel", "取消", nil, false, false).AutoFocus().Clicked() {
 			k.w.confirm = ""
 		}
 		return
 	}
-	if k.softDangerAction(key, words, nil, disabled).Clicked() {
+	if k.softDangerAction(key, label, nil, disabled).Clicked() {
 		k.w.confirm = key
 	}
 }
@@ -609,6 +627,7 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 		}
 		box.Border(1, k.tint(box, "edge", edge))
 		changed = in.Changed()
+		k.entered = in.Submitted()
 	})
 	return changed
 }
@@ -635,7 +654,7 @@ func (k *kit) addRow(key, label string, run func()) {
 		bg = k.p.hover
 	}
 	bg = k.tint(b, "hover", bg)
-	fg := k.p.accent
+	fg := k.p.accentInk
 	if k.w.busy {
 		fg = k.p.disabledFg
 	}
@@ -661,9 +680,15 @@ var navigationOrder = [...]int{pageOverview, pagePeople, pageApprovals, pageShar
 func (k *kit) stepper(key string, val *int, minVal, maxVal int, unlimited *bool, disabled bool) bool {
 	c := k.ctx()
 	changed := false
+	k.entered = false
 	isUnlim := unlimited != nil && *unlimited
 	ui.Row(c.Key(key)).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		decDisabled := disabled || isUnlim || *val <= minVal
+		decDisabled := disabled || *val <= minVal
+		if isUnlim {
+			// Without a limit there is no number to set.
+			k.unlimitedToggle(key, unlimited, disabled, &changed)
+			return
+		}
 		dec := k.button(c.Key("dec")).Size(28, 28).Radius(8).Center().Label("减少设备上限").Disabled(decDisabled)
 		decBg, decFg := k.p.hover, k.p.text
 		if decDisabled {
@@ -677,21 +702,15 @@ func (k *kit) stepper(key string, val *int, minVal, maxVal int, unlimited *bool,
 			ui.Text(c, "－").FontSize(14).FontWeight(600).TextColor(decFg).SingleLine()
 		})
 		if dec.Clicked() && !decDisabled {
-			if *val > minVal {
-				*val--
-				changed = true
-			}
+			*val--
+			k.w.stepKey, changed = "", true
 		}
 
-		display := fmt.Sprintf("%d 台", *val)
-		if isUnlim {
-			display = "不限"
+		if k.stepValue(key, val, minVal, maxVal, disabled) {
+			changed = true
 		}
-		ui.Box(c).MinWidth(46).Center().Children(func() {
-			ui.Text(c, display).FontSize(13.5).FontWeight(600).TextColor(k.p.text).SingleLine()
-		})
 
-		incDisabled := disabled || isUnlim || *val >= maxVal
+		incDisabled := disabled || *val >= maxVal
 		inc := k.button(c.Key("inc")).Size(28, 28).Radius(8).Center().Label("增加设备上限").Disabled(incDisabled)
 		incBg, incFg := k.p.hover, k.p.text
 		if incDisabled {
@@ -705,18 +724,52 @@ func (k *kit) stepper(key string, val *int, minVal, maxVal int, unlimited *bool,
 			ui.Text(c, "＋").FontSize(14).FontWeight(600).TextColor(incFg).SingleLine()
 		})
 		if inc.Clicked() && !incDisabled {
-			if *val < maxVal {
-				*val++
-				changed = true
-			}
+			*val++
+			k.w.stepKey, changed = "", true
 		}
+		k.unlimitedToggle(key, unlimited, disabled, &changed)
+	})
+	return changed
+}
 
-		if unlimited != nil {
-			ui.Text(c, "不限").FontSize(12.5).TextColor(k.p.muted).SingleLine().Margin(0, 2, 0, 6)
-			if k.toggle(key+"-unlimited", "不限设备数量", unlimited, disabled) {
-				changed = true
+func (k *kit) unlimitedToggle(key string, unlimited *bool, disabled bool, changed *bool) {
+	if unlimited == nil {
+		return
+	}
+	c := k.ctx()
+	ui.Text(c, "不限").FontSize(12.5).TextColor(k.p.muted).SingleLine().Margin(0, 2, 0, 6)
+	if k.toggle(key+"-unlimited", "不限设备数量", unlimited, disabled) {
+		*changed = true
+	}
+}
+
+// stepValue is the number between the two buttons, open to typing. What is
+// typed stays as it is while the field has the focus and counts once in range.
+func (k *kit) stepValue(key string, val *int, minVal, maxVal int, disabled bool) bool {
+	c, w := k.ctx(), k.w
+	text := strconv.Itoa(*val)
+	if w.stepKey == key {
+		text = w.stepText
+	}
+	changed := false
+	box := ui.Row(c.Key("value")).Height(28).PaddingX(5).Gap(2).Radius(8).AlignItems(ui.Center).Shrink(0)
+	box.Children(func() {
+		in := ui.TextInputBase(c.Key("in"), &text).Width(32).TextAlign(ui.End).FontSize(13.5).Label("设备上限").Disabled(disabled)
+		if in.Changed() {
+			w.stepKey, w.stepText = key, text
+			if n, err := strconv.Atoi(strings.TrimSpace(text)); err == nil && n >= minVal && n <= maxVal && n != *val {
+				*val, changed = n, true
 			}
+		} else if !in.Focused() && w.stepKey == key {
+			w.stepKey = ""
 		}
+		k.entered = in.Submitted()
+		edge := k.p.hairline
+		if in.Focused() {
+			edge = k.p.accent.Alpha(0.72)
+		}
+		box.Border(1, edge)
+		ui.Text(c, "台").FontSize(13.5).TextColor(k.p.text).SingleLine()
 	})
 	return changed
 }

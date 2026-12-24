@@ -40,6 +40,9 @@ type LocalStatus struct {
 	Backups    int    `json:"backups"`
 	Version    string `json:"version,omitempty"`
 	LastSyncAt string `json:"last_sync_at,omitempty"`
+	// The automatic backup this process runs with; empty from older servers.
+	BackupInterval string `json:"backup_interval,omitempty"`
+	BackupKeep     int    `json:"backup_keep,omitempty"`
 }
 
 type localControl struct {
@@ -193,13 +196,21 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(400)
 				return
 			}
-			err = lc.srv.SetServerDefaults(*req.Defaults)
+			if req.DefaultsWas != nil {
+				err = lc.srv.ChangeServerDefaults(*req.DefaultsWas, *req.Defaults, false)
+			} else {
+				err = lc.srv.SetServerDefaults(*req.Defaults)
+			}
 		case "/control/user-policy":
 			if req.Policy == nil {
 				w.WriteHeader(400)
 				return
 			}
-			err = lc.srv.SetUserPolicy(req.ID, *req.Policy)
+			if req.PolicyWas != nil {
+				err = lc.srv.ChangeUserPolicy(req.ID, *req.PolicyWas, *req.Policy, false)
+			} else {
+				err = lc.srv.SetUserPolicy(req.ID, *req.Policy)
+			}
 		case "/control/approvals":
 			out, err = lc.srv.ListApprovals(req.Status)
 		case "/control/resolve-approval":
@@ -286,6 +297,9 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Backups:    len(backups),
 			Version:    ServerVersion,
 			LastSyncAt: lastSyncAt,
+
+			BackupInterval: lc.srv.backupEvery.String(),
+			BackupKeep:     lc.srv.backupKeep,
 		})
 	case "/control/devices":
 		ids, err := lc.srv.Devices()
@@ -339,6 +353,14 @@ func readControlDescriptor(dir string) (controlDescriptor, bool) {
 }
 
 func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
+	timeout := 45 * time.Second
+	if endpoint == "/control/backup-user" || endpoint == "/control/backup" {
+		timeout = backupTimeout
+	}
+	return callLocalControlWithin(dir, endpoint, timeout, body, out)
+}
+
+func callLocalControlWithin(dir, endpoint string, timeout time.Duration, body, out any) (bool, error) {
 	desc, ok := readControlDescriptor(dir)
 	if !ok {
 		return false, nil
@@ -357,10 +379,6 @@ func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
 		return false, nil
 	}
 	defer conn.Close()
-	timeout := 45 * time.Second
-	if endpoint == "/control/backup-user" || endpoint == "/control/backup" {
-		timeout = backupTimeout
-	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
 	var reqBuf bytes.Buffer
@@ -528,6 +546,14 @@ func CallLocalStatus(dir string) (LocalStatus, bool, error) {
 	return reply, ok, err
 }
 
+// CallLocalStatusWithin is CallLocalStatus with a limit of its own, for when
+// another program may be listening on the port of a service that crashed.
+func CallLocalStatusWithin(dir string, timeout time.Duration) (LocalStatus, bool, error) {
+	var reply LocalStatus
+	ok, err := callLocalControlWithin(dir, "/control/status", timeout, nil, &reply)
+	return reply, ok, err
+}
+
 // CallLocalDevices queries authorized device hashes from a running cloudyd instance.
 func CallLocalDevices(dir string) ([]string, bool, error) {
 	var reply struct {
@@ -556,6 +582,10 @@ type userRequest struct {
 	Invite   *MemberInviteOptions `json:"invite,omitempty"`
 	Status   string               `json:"status,omitempty"`
 	Approve  bool                 `json:"approve,omitempty"`
+	// What the editor saw. Without them the whole policy is written, as
+	// older managers expect.
+	DefaultsWas *ServerDefaults `json:"defaultsWas,omitempty"`
+	PolicyWas   *UserPolicy     `json:"policyWas,omitempty"`
 }
 
 // SpaceUsage counts payload and operation ID bytes. A zero limit is unlimited.
@@ -609,6 +639,17 @@ func LocalSetServerDefaults(dir string, d ServerDefaults) (bool, error) {
 
 func LocalSetUserPolicy(dir, id string, p UserPolicy) (bool, error) {
 	return callLocalControl(dir, "/control/user-policy", userRequest{ID: id, Policy: &p}, nil)
+}
+
+// LocalChangeServerDefaults writes only the fields that differ from was, and
+// fails if one of those was changed elsewhere meanwhile.
+func LocalChangeServerDefaults(dir string, was, d ServerDefaults) (bool, error) {
+	return callLocalControl(dir, "/control/set-defaults", userRequest{Defaults: &d, DefaultsWas: &was}, nil)
+}
+
+// LocalChangeUserPolicy is LocalChangeServerDefaults for one member.
+func LocalChangeUserPolicy(dir, id string, was, p UserPolicy) (bool, error) {
+	return callLocalControl(dir, "/control/user-policy", userRequest{ID: id, Policy: &p, PolicyWas: &was}, nil)
 }
 
 func LocalUserDeviceDetails(dir, id string) (out []AccountDevice, ok bool, err error) {

@@ -88,8 +88,9 @@ func (w *window) spaceView(k *kit) {
 		k.stateRow("当前用量", fmt.Sprintf("已用 %s · 上限 %s", formatBytes(w.usage.Used), limit), nil)
 		k.row("新上限", "0 表示不限，支持最多 6 位小数；降低上限不会删除已有数据", func() {
 			k.input("limit", "新上限（MB）", "0 表示不限，支持小数", &w.limit, 130, false)
+			enter := k.entered
 			ui.Text(k.ctx(), "MB").FontSize(13).TextColor(k.p.muted)
-			if k.primaryAction("apply", "应用上限", nil, w.busy).Clicked() {
+			if k.primaryAction("apply", "应用上限", nil, w.busy).Clicked() || enter && !w.busy {
 				bytesLimit, ok := parseQuotaMB(w.limit)
 				if !ok {
 					w.setNotice("请输入非负容量（最多 6 位小数），0 表示不限")

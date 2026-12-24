@@ -29,6 +29,7 @@ type User struct {
 	Admin, Disabled   bool
 	DeviceCount       int    `json:"deviceCount,omitempty"`
 	OnlineCount       int    `json:"onlineCount,omitempty"`
+	LastSeenAt        int64  `json:"lastSeenAt,omitempty"` // of any of the devices
 	Nickname          string `json:"nickname,omitempty"`
 	Username          string `json:"username,omitempty"`
 	HasPassword       bool   `json:"hasPassword,omitempty"`
@@ -118,6 +119,7 @@ func (s *Server) Users() ([]User, error) {
 	rows, err := s.db.Query(`SELECT u.id, u.name, u.library, u.disabled,
   COALESCE(d.n, 0),
   COALESCE(o.n, 0),
+  COALESCE(o.seen, 0),
   COALESCE(NULLIF(up.nickname,''), u.name),
   COALESCE(up.username, ''),
   EXISTS(SELECT 1 FROM accounts a WHERE a.owner=u.id),
@@ -129,7 +131,7 @@ func (s *Server) Users() ([]User, error) {
 FROM users u
 LEFT JOIN user_policies up ON up.owner=u.id
 LEFT JOIN (SELECT owner, count(*) n FROM devices GROUP BY owner) d ON d.owner=u.id
-LEFT JOIN (SELECT d.owner, count(*) n FROM devices d JOIN device_meta m ON m.hash=d.token_hash WHERE m.last_seen_at>=? GROUP BY d.owner) o ON o.owner=u.id
+LEFT JOIN (SELECT d.owner, sum(m.last_seen_at>=?) n, max(m.last_seen_at) seen FROM devices d JOIN device_meta m ON m.hash=d.token_hash GROUP BY d.owner) o ON o.owner=u.id
 ORDER BY u.rowid`, cutoff)
 	if err != nil {
 		return nil, err
@@ -139,7 +141,7 @@ ORDER BY u.rowid`, cutoff)
 	for rows.Next() {
 		var u User
 		var hasPwd, allowSelfRem, allowPwd int
-		if err := rows.Scan(&u.ID, &u.Name, &u.Library, &u.Disabled, &u.DeviceCount, &u.OnlineCount,
+		if err := rows.Scan(&u.ID, &u.Name, &u.Library, &u.Disabled, &u.DeviceCount, &u.OnlineCount, &u.LastSeenAt,
 			&u.Nickname, &u.Username, &hasPwd, &u.JoinedAt, &u.DeviceLimit, &u.ApprovalMode,
 			&allowSelfRem, &allowPwd); err != nil {
 			return nil, err

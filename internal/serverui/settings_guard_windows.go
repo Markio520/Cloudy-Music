@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -132,8 +133,53 @@ func (w *window) settingsConflictView(k *kit) {
 
 // Persist only backup preferences. Unapplied address and port drafts stay local.
 func (w *window) saveBackupTask() task {
-	dir, version, cfg := w.dir, w.saved, w.disk.cfg
+	cfg := w.disk.cfg
 	cfg.Daily, cfg.BackupKeep = w.Daily, w.backupKeep()
+	return w.saveSettingsTask(cfg, "已保存备份策略，下次启动服务时生效")
+}
+
+// unsavedSettings reports a draft that a later start on its own would miss.
+func (w *window) unsavedSettings() bool {
+	if w.saved == (settingsVersion{}) || w.settingsConflict() {
+		return false
+	}
+	draft, disk := w.settings, w.disk.cfg
+	return strings.TrimSpace(draft.Port) != disk.Port || strings.TrimSpace(draft.Base) != disk.Base ||
+		draft.Daily != disk.Daily || draft.backupKeep() != disk.backupKeep()
+}
+
+// saveSettings writes the settings the next start uses, however it comes about.
+func (w *window) saveSettings(cfg settings, message string) {
+	cfg.Port, cfg.Base = strings.TrimSpace(cfg.Port), strings.TrimSpace(cfg.Base)
+	if _, err := cfg.arguments(w.dir, ""); err != nil {
+		w.setNotice(err.Error())
+		return
+	}
+	save := w.saveSettingsTask(cfg, message)
+	w.perform(func() (func(), error) {
+		apply, err := save()
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			apply()
+			w.settings = cfg
+			w.editingBase, w.baseDraft = false, ""
+		}, nil
+	})
+}
+
+// backupPending reports that the running service still uses an older policy.
+func (w *window) backupPending() bool {
+	if !w.online || w.status.BackupInterval == "" || w.settingsConflict() {
+		return false
+	}
+	every, err := time.ParseDuration(w.status.BackupInterval)
+	return err == nil && ((every > 0) != w.disk.cfg.Daily || w.status.BackupKeep != w.disk.cfg.backupKeep())
+}
+
+func (w *window) saveSettingsTask(cfg settings, message string) task {
+	dir, version := w.dir, w.saved
 	return func() (func(), error) {
 		guard, err := lockManager(dir)
 		if err != nil {
@@ -148,13 +194,20 @@ func (w *window) saveBackupTask() task {
 		if err = json.Unmarshal(raw, &fields); err != nil || fields == nil {
 			return nil, errSettingsChanged
 		}
+		known := map[string]any{"Port": cfg.Port, "Base": cfg.Base, "Daily": cfg.Daily, "BackupKeep": cfg.BackupKeep}
+		if cfg.BackupKeep == 0 {
+			delete(known, "BackupKeep")
+		}
 		for key := range fields {
-			if strings.EqualFold(key, "Daily") || strings.EqualFold(key, "BackupKeep") {
-				delete(fields, key)
+			for name := range known {
+				if strings.EqualFold(key, name) {
+					delete(fields, key)
+				}
 			}
 		}
-		fields["Daily"], _ = json.Marshal(cfg.Daily)
-		fields["BackupKeep"], _ = json.Marshal(cfg.BackupKeep)
+		for name, value := range known {
+			fields[name], _ = json.Marshal(value)
+		}
 		raw, err = json.Marshal(fields)
 		if err != nil {
 			return nil, err
@@ -164,7 +217,7 @@ func (w *window) saveBackupTask() task {
 		}
 		return func() {
 			w.saved = sha256.Sum256(raw)
-			w.setNotice("已保存备份策略，下次启动服务时生效")
+			w.setNotice(message)
 		}, nil
 	}
 }

@@ -51,21 +51,33 @@ func adminIconClass(name, class string) string {
 	return `<svg class="i ` + class + `" viewBox="0 0 24 24" aria-hidden="true">` + adminIcons[name] + `</svg>`
 }
 
+// adminHead is the page head with a title that tells tabs and history entries
+// apart. title is plain text.
+func adminHead(title string) string {
+	if title == "" || title == "Cloudy Server" {
+		return adminHeader
+	}
+	return strings.Replace(adminHeader, "<title>", "<title>"+html.EscapeString(title)+" · ", 1)
+}
+
 // adminSoloPage writes a centred card without navigation. title is plain text,
 // inner is trusted markup; callers escape anything they interpolate into it.
 func adminSoloPage(w io.Writer, title, inner string) {
-	fmt.Fprintf(w, `%s<main class="solo"><section class="dlg">%s<h3>%s</h3>%s</section></main></body></html>`, adminHeader, adminLogoMark, html.EscapeString(title), inner)
+	fmt.Fprintf(w, `%s<main class="solo"><section class="dlg">%s<h3>%s</h3>%s</section></main></body></html>`, adminHead(title), adminLogoMark, html.EscapeString(title), inner)
 }
 
 // adminDialog wraps inner in a modal card. An empty id renders it open (a
-// server response); otherwise it stays hidden until a link targets #id.
+// server response) with the keyboard inside; otherwise it stays hidden until a
+// link targets #id.
 // close is the address of the close button.
 func adminDialog(id, title, close, inner string) string {
-	attr := `class="veil"`
+	attr, focus := `class="veil"`, ""
 	if id != "" {
 		attr = `class="veil t" id="` + id + `"`
+	} else if !strings.Contains(inner, " autofocus") {
+		focus = ` tabindex="-1" autofocus`
 	}
-	return `<div ` + attr + `><div class="dlg" role="dialog" aria-modal="true" aria-label="` + html.EscapeString(title) + `"><h3><bdi>` + html.EscapeString(title) +
+	return `<div ` + attr + `><div class="dlg" role="dialog" aria-modal="true"` + focus + ` aria-label="` + html.EscapeString(title) + `"><h3><bdi>` + html.EscapeString(title) +
 		`</bdi><a class="x" href="` + html.EscapeString(close) + `" aria-label="关闭">` + adminIcon("x") + `</a></h3>` + inner + `</div></div>`
 }
 
@@ -85,11 +97,18 @@ func adminPostForm(action, csrf, ret, attrs string, fields ...string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<form method="post" action="/admin/%s" %s><input type="hidden" name="csrf" value="%s">`, action, attrs, html.EscapeString(csrf))
 	b.WriteString(adminReturnHidden(ret))
+	if adminOnce[action] {
+		fmt.Fprintf(&b, `<input type="hidden" name="once" value="%s">`, ID())
+	}
 	for i := 0; i+1 < len(fields); i += 2 {
 		fmt.Fprintf(&b, `<input type="hidden" name="%s" value="%s">`, html.EscapeString(fields[i]), html.EscapeString(fields[i+1]))
 	}
 	return b.String()
 }
+
+// Forms whose answer is the result itself carry a number that is good for one
+// submission, so that reloading the answer does not repeat the action.
+var adminOnce = map[string]bool{"invite": true, "invite-member": true, "register-invite": true, "reset-password": true, "space": true}
 
 // adminAction is a form that consists of one button.
 func adminAction(action, csrf, ret, class, content string, fields ...string) string {
@@ -162,14 +181,18 @@ func adminPrefs(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
 }
 
 // adminShell writes a signed-in page: sidebar, content, bottom tabs, overlays.
-func adminShell(w io.Writer, csrf, on string, pending int, content, overlay string) {
+func adminShell(w io.Writer, csrf string, v adminView, pending int, overlay string) {
 	page, _ := w.(adminPage)
+	on, content, title := v.nav, v.content, v.title
 	var side, tabs strings.Builder
 	ret := ""
 	for _, n := range adminNav {
 		class, badge := "", ""
 		if n.key == on {
 			class, ret = " on", n.path
+			if title == "" {
+				title = n.label
+			}
 		}
 		if n.key == "approvals" && pending > 0 {
 			badge = fmt.Sprintf(`<em aria-label="%d 项待处理">%d</em>`, pending, pending)
@@ -191,14 +214,27 @@ func adminShell(w io.Writer, csrf, on string, pending int, content, overlay stri
 	}
 	toggle := adminPostForm("sidebar", csrf, ret, `class="in toggle"`, "rail", next) +
 		`<button class="nav" aria-label="` + label + `" title="` + label + `">` + adminIcon(icon) + `</button></form>`
-	fmt.Fprintf(w, `%s<aside class="%s"><div class="brand">%s<span>Cloudy Server</span>%s</div><nav aria-label="管理分区">%s</nav>%s</aside><main>%s</main><nav class="tabs" aria-label="管理分区">%s</nav>%s</body></html>`,
-		adminHeader, class, adminLogoMark, toggle, side.String(), adminAction("logout", csrf, "", "nav foot", adminIcon("out")+`<span>退出登录</span>`), content, tabs.String(), overlay)
+	// The page behind an open dialog is out of reach for the keyboard too.
+	inert := ""
+	if strings.Contains(overlay, `class="veil"`) {
+		inert = " inert"
+	}
+	fmt.Fprintf(w, `%s<aside class="%s"%s><div class="brand">%s<span>Cloudy Server</span>%s</div><nav aria-label="管理分区">%s</nav>%s</aside><main%s>%s</main><nav class="tabs" aria-label="管理分区"%s>%s</nav>%s</body></html>`,
+		adminHead(title), class, inert, adminLogoMark, toggle, side.String(), adminAction("logout", csrf, "", "nav foot", adminIcon("out")+`<span>退出登录</span>`), inert, content, inert, tabs.String(), overlay)
+}
+
+// fieldError reports a refused value inside the form it belongs to.
+func fieldError(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	return `<p class="err" role="alert">` + adminIcon("warn") + `<span>` + html.EscapeString(msg) + `</span></p>`
 }
 
 func adminError(w http.ResponseWriter, status int, msg, ret string) {
 	back := safeAdminReturn(ret)
 	w.WriteHeader(status)
-	inner := `<p class="err" role="alert">` + adminIcon("warn") + `<span>` + html.EscapeString(msg) + `</span></p><div class="acts">`
+	inner := fieldError(msg) + `<div class="acts">`
 	if back != "/admin" {
 		inner += `<a class="btn" href="/admin">返回管理页</a>`
 	}

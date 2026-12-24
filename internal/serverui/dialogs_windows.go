@@ -5,6 +5,7 @@ import (
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -82,6 +83,31 @@ func (w *window) invitation(k *kit) {
 	})
 }
 
+// scheduleResetExpiry takes the code off the screen when it stops working.
+func (w *window) scheduleResetExpiry(res cloud.PasswordReset) {
+	if w.resetTimer != nil {
+		w.resetTimer.Stop()
+		w.resetTimer = nil
+	}
+	if w.win == nil || w.closed || res.Expires <= 0 {
+		return
+	}
+	w.resetTimer = time.AfterFunc(max(0, time.Until(time.Unix(res.Expires, 0))), func() {
+		mygo.RunOnMain(func() { w.expireReset(res.Code) })
+	})
+}
+
+func (w *window) expireReset(code string) {
+	if w.closed || w.passwordReset == nil || w.passwordReset.Code != code {
+		return
+	}
+	w.passwordReset = nil
+	w.setNotice("重置码已过期，请重新生成")
+	if w.win != nil {
+		w.win.Invalidate()
+	}
+}
+
 func (w *window) resetCode(k *kit) {
 	c, p := k.ctx(), k.p
 	res := w.passwordReset
@@ -124,13 +150,16 @@ func (w *window) openInviteForm() {
 func (w *window) inviteForm(k *kit) {
 	c := k.ctx()
 	hasBase := strings.TrimSpace(w.Base) != ""
+	enter := false
 	ui.Column(c).AlignSelf(ui.Stretch).Margin(6, 0, 0, 0).Children(func() {
 		k.card(func() {
 			k.row("成员名称", "", func() {
 				k.input("invite-name", "成员名称", "选填", &w.inviteName, 180, false)
+				enter = k.entered
 			})
 			k.row("设备上限", "", func() {
 				k.stepper("invite-limit", &w.inviteLimit, 1, 1000, &w.inviteUnlimited, w.busy)
+				enter = enter || k.entered
 			})
 			k.row("邀请方式", "", func() {
 				k.pick("invite-mode", "邀请方式", &w.inviteMode, w.busy, "可设密码", "仅配对")
@@ -151,7 +180,7 @@ func (w *window) inviteForm(k *kit) {
 			if w.busy {
 				label = "处理中…"
 			}
-			if k.primaryAction("invite-member", label, nil, w.busy).Clicked() {
+			if k.primaryAction("invite-member", label, nil, w.busy).Clicked() || enter && !w.busy {
 				limit := w.inviteLimit
 				if w.inviteUnlimited {
 					limit = 0
@@ -182,7 +211,8 @@ func (w *window) inviteForm(k *kit) {
 			})
 			k.row("手动添加", "", func() {
 				k.input("name", "新用户名称", "用户名", &w.name, 130, false)
-				if k.action("add", "创建", iconPlus, w.busy, false).Clicked() {
+				enter := k.entered
+				if k.action("add", "创建", iconPlus, w.busy, false).Clicked() || enter && !w.busy {
 					name := strings.TrimSpace(w.name)
 					if name == "" {
 						w.setNotice("请填写用户名称")
@@ -196,7 +226,11 @@ func (w *window) inviteForm(k *kit) {
 						return func() {
 							w.name = ""
 							w.inviting = false
-							w.setNotice("已创建，请点开成员后选择「添加设备」")
+							if hasBase {
+								w.setNotice("已创建，请点开成员后选择「添加设备」")
+							} else {
+								w.setNotice("已创建，可在该成员的「更多操作」里选择「本机配对」")
+							}
 						}, nil
 					})
 				}

@@ -16,7 +16,8 @@ import (
 
 // adminView is the content of one management page. Dialogs that belong to the
 // page travel with it so a server response can be shown on top.
-type adminView struct{ nav, content, dialogs string }
+// title is for the browser tab; empty means the section's name.
+type adminView struct{ nav, content, dialogs, title string }
 
 type adminViewError struct {
 	status int
@@ -32,6 +33,8 @@ func (a *adminServer) view(path, csrf string) (adminView, *adminViewError) {
 		return a.overviewView(csrf)
 	case "/admin/members":
 		return a.membersView(csrf, 1)
+	case adminSearchPath:
+		return a.searchView(csrf)
 	case "/admin/approvals":
 		return a.approvalsView(csrf), nil
 	case "/admin/defaults":
@@ -75,6 +78,15 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 		adminError(w, http.StatusNotFound, "找不到该页面。", "/admin")
 		return
 	}
+	if action, target, ret := confirmPath(r.URL.Path); action != "" {
+		a.serveConfirm(w, r, sess.csrf, action, target, ret)
+		return
+	}
+	// Addresses that only take forms, reached from the history or the address bar.
+	if section := adminSection(r.URL.Path); section != "" && section != r.URL.Path {
+		http.Redirect(w, r, section, http.StatusSeeOther)
+		return
+	}
 	var v adminView
 	var failed *adminViewError
 	if r.URL.Path == adminSecurityPath {
@@ -90,7 +102,7 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
 		overlay += adminToast(*notice.(*string), false)
 	}
-	adminShell(w, sess.csrf, v.nav, a.pendingCount(), v.content, overlay)
+	adminShell(w, sess.csrf, v, a.pendingCount(), overlay)
 }
 
 // respond redraws the page at ret with overlay on top. A page that no longer
@@ -103,7 +115,7 @@ func (a *adminServer) respond(w http.ResponseWriter, csrf, ret string, status in
 		}
 	}
 	w.WriteHeader(status)
-	adminShell(w, csrf, v.nav, a.pendingCount(), v.content, v.dialogs+overlay)
+	adminShell(w, csrf, v, a.pendingCount(), v.dialogs+overlay)
 }
 
 // actionError reports a failed form over the page it was submitted from. It is
@@ -163,7 +175,7 @@ func pageHead(title, right string) string {
 }
 
 func pageView(nav, content, dialogs string) adminView {
-	return adminView{nav, `<div class="page">` + content + `</div>`, dialogs}
+	return adminView{nav: nav, content: `<div class="page">` + content + `</div>`, dialogs: dialogs}
 }
 
 func alertCard(msg string) string {
@@ -298,8 +310,8 @@ func (a *adminServer) approvalsView(csrf string) adminView {
 
 // --- shared form controls ---
 
-func numberPill(name string, value int) string {
-	return fmt.Sprintf(`<input class="num" type="number" inputmode="numeric" name="%s" min="0" max="1000" value="%d" aria-label="设备上限（0 为不限）" required>`, name, value)
+func numberPill(name, value string) string {
+	return fmt.Sprintf(`<input class="num" type="number" inputmode="numeric" name="%s" min="0" max="1000" value="%s" aria-label="设备上限（0 为不限）" required>`, name, html.EscapeString(value))
 }
 
 func segmented(name, selected string, options [][2]string) string {
@@ -324,12 +336,25 @@ func switchRow(label, name string, on bool) string {
 	return `<label class="row"><span class="t">` + label + `</span><input class="sw" type="checkbox" role="switch" name="` + name + `" value="1"` + checked + `></label>`
 }
 
+// policyWas records the policy a form was drawn from, so that saving a page
+// that has gone stale is noticed instead of undoing a newer change.
+func policyWas(p UserPolicy) string {
+	return fmt.Sprintf("%d %s %d %d", p.DeviceLimit, p.ApprovalMode, boolToInt(p.AllowSelfRemove), boolToInt(p.AllowPassword))
+}
+
+func parsePolicyWas(raw string) (p UserPolicy, ok bool) {
+	var remove, password int
+	n, err := fmt.Sscanf(raw, "%d %s %d %d", &p.DeviceLimit, &p.ApprovalMode, &remove, &password)
+	p.AllowSelfRemove, p.AllowPassword = remove != 0, password != 0
+	return p, err == nil && n == 4
+}
+
 // policyRows are the four device rules shared by members and the defaults.
 func policyRows(limitName string, limit int, modeName, mode, removeName string, remove bool, passwordName string, password bool) string {
 	if !validApprovalMode(mode) {
 		mode = ApprovalDevice
 	}
-	return `<div class="row"><div class="t">设备上限<span>0 为不限</span></div>` + numberPill(limitName, limit) + `</div>` +
+	return `<div class="row"><div class="t">设备上限<span>0 为不限</span></div>` + numberPill(limitName, strconv.Itoa(limit)) + `</div>` +
 		`<div class="row stack"><div class="t">新设备审批</div>` + segmented(modeName, mode, [][2]string{{ApprovalDevice, "已授权设备"}, {ApprovalAdmin, "管理员"}, {ApprovalSelf, "成员自主"}}) + `</div>` +
 		switchRow("自行移除旧设备", removeName, remove) + switchRow("设置登录密码", passwordName, password)
 }
@@ -342,7 +367,7 @@ func (a *adminServer) defaultsView(csrf string) adminView {
 	if err != nil {
 		return pageView("defaults", content+alertCard("无法读取默认策略"), "")
 	}
-	content += adminPostForm("defaults", csrf, "/admin/defaults", "") + `<div class="card">` +
+	content += adminPostForm("defaults", csrf, "/admin/defaults", "", "was", policyWas(d.policy())) + `<div class="card">` +
 		policyRows("default_device_limit", d.DefaultDeviceLimit, "default_approval_mode", d.DefaultApprovalMode,
 			"default_allow_self_remove", d.DefaultAllowSelfRemove, "default_allow_password", d.DefaultAllowPassword) +
 		`<div class="row"><div class="t">公开注册</div><span class="val">关闭 · 仅邀请</span></div></div><div class="foot-actions"><span class="sub">仅对新成员生效</span><button class="btn p">保存</button></div></form>`
@@ -459,12 +484,27 @@ func memberRows(users []adminUserRow) string {
 	return b.String()
 }
 
+func searchForm(csrf, query string) string {
+	return adminPostForm("search", csrf, "/admin/members", `class="find"`) + adminIcon("search") +
+		`<input type="search" name="q" value="` + html.EscapeString(query) + `" placeholder="搜索" aria-label="搜索成员" maxlength="48"><button>搜索</button></form>`
+}
+
+// searchNote tells an empty or cut off result apart from a complete one.
+func searchNote(shown int, more bool) string {
+	switch {
+	case shown == 0:
+		return `<p class="empty">没有匹配的成员</p>`
+	case more:
+		return fmt.Sprintf(`<p class="sub center more-note">只显示前 %d 位，请缩小范围</p>`, shown)
+	}
+	return ""
+}
+
 // memberPane is the desktop list beside a member's details.
 func memberPane(csrf, selected, query string, users []adminUserRow, total, page int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<div class="list only-d"><div class="list-head">成员<a class="btn p ic" href="#invite" aria-label="邀请成员">%s</a></div>`, adminIcon("plus"))
-	fmt.Fprintf(&b, `%s%s<input type="search" name="q" value="%s" placeholder="搜索" aria-label="搜索成员" maxlength="48"><button>搜索</button></form>`,
-		adminPostForm("search", csrf, "/admin/members", `class="find"`), adminIcon("search"), html.EscapeString(query))
+	b.WriteString(searchForm(csrf, query))
 	for _, u := range users {
 		on := ""
 		if u.ID == selected {
@@ -473,11 +513,10 @@ func memberPane(csrf, selected, query string, users []adminUserRow, total, page 
 		fmt.Fprintf(&b, `<a class="m%s" href="%s%s">%s<div><b><bdi>%s</bdi></b><span class="sub">%s</span></div></a>`,
 			on, adminMemberPrefix, html.EscapeString(u.ID), adminAvatar(u.ID, displayName(u), u.Disabled), html.EscapeString(displayName(u)), presence(u, true))
 	}
-	if query != "" && len(users) == 0 {
-		b.WriteString(`<p class="empty">没有匹配的成员</p>`)
-	}
 	if query == "" {
 		b.WriteString(memberPager(total, page))
+	} else {
+		b.WriteString(searchNote(len(users), total > len(users)))
 	}
 	b.WriteString(`</div>`)
 	return b.String()
@@ -491,15 +530,51 @@ func (a *adminServer) inviteDialogs(csrf string) string {
 			mode = "pairOnly"
 		}
 	}
-	invite := adminPostForm("invite-member", csrf, "/admin/members", "") +
-		`<label class="field"><span>昵称</span><input class="input" type="text" name="nickname" placeholder="可选" maxlength="48"></label>` +
+	return inviteDialog(csrf, "invite", "/admin/members", "", strconv.Itoa(limit), mode, "") + createDialog(csrf, "create", "/admin/members", "", "")
+}
+
+// Form dialogs are drawn hidden under an id with the page, and again without
+// one, open, with what was entered and the reason, when a value is refused.
+func dialogClose(id, ret string) string {
+	if id != "" {
+		return "#"
+	}
+	return ret
+}
+
+// dialogFocus moves the keyboard into a dialog that is drawn open.
+func dialogFocus(id string) string {
+	if id != "" {
+		return ""
+	}
+	return " autofocus"
+}
+
+func inviteDialog(csrf, id, ret, nickname, limit, mode, msg string) string {
+	back := dialogClose(id, ret)
+	inner := adminPostForm("invite-member", csrf, ret, "") +
+		`<label class="field"><span>昵称</span><input class="input" type="text" name="nickname" value="` + html.EscapeString(nickname) + `" placeholder="可选" maxlength="48"` + dialogFocus(id) + `></label>` +
 		`<div class="inline"><span>设备上限 <span class="sub">0 为不限</span></span>` + numberPill("device_limit", limit) + `</div>` +
-		`<div class="inline">加入方式` + segmented("invite_mode", mode, [][2]string{{"password", "可设密码"}, {"pairOnly", "仅配对"}}) + `</div>` +
-		`<div class="acts"><a class="btn" href="#">取消</a><button class="btn p">生成邀请</button></div></form><a class="textbtn" href="#create">只创建账号，稍后配对</a>`
-	create := adminPostForm("users", csrf, "/admin/members", "") +
-		`<label class="field"><span>名称</span><input class="input" name="name" required pattern=".*\S.*" title="请输入非空名称" maxlength="48"></label>` +
-		`<div class="acts"><a class="btn" href="#">取消</a><button class="btn p">创建</button></div></form>`
-	return adminDialog("invite", "邀请成员", "#", invite) + adminDialog("create", "只创建账号", "#", create)
+		`<div class="inline">加入方式` + segmented("invite_mode", mode, [][2]string{{"password", "可设密码"}, {"pairOnly", "仅配对"}}) + `</div>` + fieldError(msg) +
+		`<div class="acts"><a class="btn" href="` + html.EscapeString(back) + `">取消</a><button class="btn p">生成邀请</button></div></form>`
+	if id != "" {
+		inner += `<a class="textbtn" href="#create">只创建账号，稍后配对</a>`
+	}
+	return adminDialog(id, "邀请成员", back, inner)
+}
+
+func createDialog(csrf, id, ret, name, msg string) string {
+	back, focus := dialogClose(id, ret), dialogFocus(id)
+	return adminDialog(id, "只创建账号", back, adminPostForm("users", csrf, ret, "")+
+		`<label class="field"><span>名称</span><input class="input" name="name" value="`+html.EscapeString(name)+`" required pattern=".*\S.*" title="请输入非空名称" maxlength="48"`+focus+`></label>`+fieldError(msg)+
+		`<div class="acts"><a class="btn" href="`+html.EscapeString(back)+`">取消</a><button class="btn p">创建</button></div></form>`)
+}
+
+func quotaDialog(csrf, id, ret, member, mb, msg string) string {
+	back, focus := dialogClose(id, ret), dialogFocus(id)
+	return adminDialog(id, "存储上限", back, adminPostForm("quota", csrf, ret, "", "id", member)+
+		fmt.Sprintf(`<label class="field"><span>上限（MB），0 为不限</span><input class="input" type="number" inputmode="decimal" min="0" max="%d" step="any" required name="mb" value="%s"%s></label>`, int64(maxQuotaMB), html.EscapeString(mb), focus)+fieldError(msg)+
+		`<div class="acts"><a class="btn" href="`+html.EscapeString(back)+`">取消</a><button class="btn p">保存</button></div></form>`)
 }
 
 // memberPage loads the list page holding id (or the given page when id is "").
@@ -516,14 +591,14 @@ func (a *adminServer) membersView(csrf string, page int) (adminView, *adminViewE
 		ret = fmt.Sprintf("%s%d", adminUsersPrefix, page)
 	}
 	head := pageHead("成员", `<a class="btn ic" href="/admin/defaults" aria-label="默认策略">`+adminIcon("sliders")+`</a><a class="btn p" href="#invite">`+adminIcon("plus")+`邀请成员</a>`)
-	content := `<div class="page only-m">` + head + memberRows(users) + memberPager(total, page) + `</div>`
+	content := `<div class="page only-m">` + head + searchForm(csrf, "") + memberRows(users) + memberPager(total, page) + `</div>`
 	dialogs := a.inviteDialogs(csrf)
 	if len(users) > 0 {
 		detail, extra := memberDetail(csrf, ret, users[0])
 		content += `<div class="split only-d">` + memberPane(csrf, users[0].ID, "", users, total, page) + `<div class="pane">` + detail + `</div></div>`
 		dialogs += extra
 	}
-	return adminView{"members", content, dialogs}, nil
+	return adminView{nav: "members", content: content, dialogs: dialogs}, nil
 }
 
 func (a *adminServer) memberView(csrf, id string) (adminView, *adminViewError) {
@@ -556,30 +631,62 @@ func (a *adminServer) memberView(csrf, id string) (adminView, *adminViewError) {
 	}
 	detail, dialogs := memberDetail(csrf, adminMemberPrefix+id, found[0])
 	content := `<div class="split">` + memberPane(csrf, id, "", users, total, page) + `<div class="pane"><a class="back" href="` + back + `">` + adminIcon("left") + `成员</a>` + detail + `</div></div>`
-	return adminView{"members", content, a.inviteDialogs(csrf) + dialogs}, nil
+	return adminView{"members", content, a.inviteDialogs(csrf) + dialogs, displayName(found[0]) + " · 成员"}, nil
 }
 
-// searchMembers redraws the member page with the matching names in the list.
+const searchLimit = 100
+
+// searchMembers remembers the words in the session and shows them on a page of
+// its own, so that going back to the results works. Routes take no query string.
 func (a *adminServer) searchMembers(w http.ResponseWriter, r *http.Request) {
 	csrf, query := r.PostForm.Get("csrf"), strings.TrimSpace(r.PostForm.Get("q"))
+	a.mu.Lock()
+	for sid, s := range a.sessions {
+		if s.csrf == csrf {
+			s.search = query
+			a.sessions[sid] = s
+		}
+	}
+	a.mu.Unlock()
 	if query == "" {
 		http.Redirect(w, r, "/admin/members", http.StatusSeeOther)
 		return
 	}
+	http.Redirect(w, r, adminSearchPath, http.StatusSeeOther)
+}
+
+// searchView is the member page with the matching names in the list.
+func (a *adminServer) searchView(csrf string) (adminView, *adminViewError) {
+	query := ""
+	a.mu.Lock()
+	for _, s := range a.sessions {
+		if s.csrf == csrf {
+			query = s.search
+		}
+	}
+	a.mu.Unlock()
+	if query == "" {
+		return a.membersView(csrf, 1)
+	}
 	a.srv.dbRW.RLock()
-	users, err := a.queryAdminUsers("WHERE instr(lower(COALESCE(NULLIF(up.nickname,''), u.name)), lower(?))>0 ORDER BY u.rowid LIMIT 100", query)
+	users, err := a.queryAdminUsers(`WHERE instr(lower(COALESCE(NULLIF(up.nickname,''), u.name)||char(10)||u.name||char(10)||COALESCE(up.username,'')), lower(?))>0 ORDER BY u.rowid LIMIT ?`, query, searchLimit+1)
 	a.srv.dbRW.RUnlock()
 	if err != nil {
-		a.actionError(w, r, 500, "无法读取用户列表", "/admin/members")
-		return
+		return adminView{}, &adminViewError{500, "无法读取用户列表", "/admin/members"}
 	}
+	total := len(users)
+	users = users[:min(total, searchLimit)]
 	detail, dialogs, selected := "", "", ""
 	if len(users) > 0 {
 		selected = users[0].ID
 		detail, dialogs = memberDetail(csrf, adminMemberPrefix+selected, users[0])
 	}
-	content := `<div class="split">` + memberPane(csrf, selected, query, users, len(users), 1) + `<div class="pane"><a class="back" href="/admin/members">` + adminIcon("left") + `成员</a>` + detail + `</div></div>`
-	adminShell(w, csrf, "members", a.pendingCount(), content, a.inviteDialogs(csrf)+dialogs)
+	content := `<div class="page only-m"><a class="back" href="/admin/members">` + adminIcon("left") + `成员</a>` + searchForm(csrf, query)
+	if len(users) > 0 {
+		content += memberRows(users)
+	}
+	content += searchNote(len(users), total > len(users)) + `</div><div class="split only-d">` + memberPane(csrf, selected, query, users, total, 1) + `<div class="pane">` + detail + `</div></div>`
+	return adminView{"members", content, a.inviteDialogs(csrf) + dialogs, "搜索成员"}, nil
 }
 
 // memberDetail renders one member and the dialogs its buttons open.
@@ -615,7 +722,7 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 	}
 	b.WriteString(adminAction("space", csrf, ret, "", adminIcon("box")+"备份个人空间", "id", u.ID))
 	if !u.Disabled && !u.Admin {
-		b.WriteString(`<div class="d">` + adminAction("review", csrf, ret, "", adminIcon("stop")+"停用成员", "action", "disable", "id", u.ID) + `</div>`)
+		b.WriteString(`<div class="d"><a href="` + disablePath(html.EscapeString(u.ID)) + `">` + adminIcon("stop") + `停用成员</a></div>`)
 	}
 	b.WriteString(`</div></details></div>`)
 
@@ -653,8 +760,7 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 			platform = "在线"
 		}
 		fmt.Fprintf(&b, `<div class="slot"><span class="ico">%s</span>%s<div class="t"><b><bdi>%s</bdi></b><span>%s<bdi>%s</bdi></span></div></div>`,
-			adminIcon(icon), adminPostForm("review", csrf, ret, `class="in"`, "action", "revoke", "hash", d.Hash)+
-				`<button class="rm" aria-label="移除 `+html.EscapeString(label)+`" title="移除">`+adminIcon("x")+`</button></form>`,
+			adminIcon(icon), `<a class="rm" href="`+revokePath(html.EscapeString(u.ID), d.Hash)+`" aria-label="移除 `+html.EscapeString(label)+`" title="移除">`+adminIcon("x")+`</a>`,
 			html.EscapeString(label), dot, html.EscapeString(platform))
 	}
 	if !u.Disabled {
@@ -675,7 +781,7 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 		fmt.Fprintf(&b, `<p class="err" role="alert">%s<span>已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</span></p>`, adminIcon("warn"))
 	}
 
-	b.WriteString(adminPostForm("user-policy", csrf, ret, "", "id", u.ID) + `<div class="sec">权限<button class="btn s p">保存</button></div><div class="card perm">` +
+	b.WriteString(adminPostForm("user-policy", csrf, ret, "", "id", u.ID, "was", policyWas(UserPolicy{u.DeviceLimit, u.ApprovalMode, u.AllowSelfRemove, u.AllowPassword})) + `<div class="sec">权限<button class="btn s p">保存</button></div><div class="card perm">` +
 		policyRows("device_limit", u.DeviceLimit, "approval_mode", u.ApprovalMode, "allow_self_remove", u.AllowSelfRemove, "allow_password", u.AllowPassword) + `</div></form>`)
 
 	var sync []string
@@ -692,10 +798,7 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 	}
 	fmt.Fprintf(&b, `<p class="sub" style="margin-top:14px">%s</p></div>`, strings.Join(sync, " · "))
 
-	quota := adminPostForm("quota", csrf, ret, "", "id", u.ID) +
-		`<label class="field"><span>上限（MB），0 为不限</span><input class="input" type="number" inputmode="decimal" min="0" step="any" required name="mb" value="` + quotaMB(u.Quota) + `"></label>` +
-		`<div class="acts"><a class="btn" href="#">取消</a><button class="btn p">保存</button></div></form>`
-	return b.String(), adminDialog("quota", "存储上限", "#", quota)
+	return b.String(), quotaDialog(csrf, "quota", ret, u.ID, quotaMB(u.Quota), "")
 }
 
 // --- shared source packages ---
@@ -715,7 +818,7 @@ func (a *adminServer) sourcesView(csrf string) adminView {
 		for _, p := range pkgs {
 			fmt.Fprintf(&b, `<div class="row"><span class="ico">%s</span><div class="t"><b><bdi>%s</bdi></b><span>v%s · %d 个音源 · %s</span></div>%s</div>`,
 				adminIcon("wave"), html.EscapeString(p.ID), html.EscapeString(p.Version), len(p.Sources), kilobytes(int64(p.Size)),
-				adminAction("review", csrf, "/admin/sources", "btn s d", "移除", "action", "packages/delete", "id", p.ID))
+				`<a class="btn s d" href="`+removeSourcePath(html.EscapeString(p.ID))+`">移除</a>`)
 		}
 		content += b.String() + `</div>`
 	}
@@ -764,6 +867,9 @@ func (a *adminServer) backupsView(csrf string, page int) (adminView, *adminViewE
 	fmt.Fprintf(&b, `<span>共 %d 份`, len(list))
 	if pages > 1 {
 		fmt.Fprintf(&b, ` · 第 %d / %d 页`, page, pages)
+	}
+	if a.srv.backupKeep > 0 {
+		fmt.Fprintf(&b, ` · 保留最近 %d 份，超出自动清理`, a.srv.backupKeep)
 	}
 	b.WriteString(` · 恢复需在服务器本机操作</span>`)
 	if page < pages {

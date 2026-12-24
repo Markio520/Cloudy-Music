@@ -67,7 +67,7 @@ func (w *window) selectDirectoryWithState(dir string) (state, func(), error) {
 	// Only block switching if the old directory actually has a live, authenticated
 	// service running (ok && e == nil) or autostart registered. A stale/corrupt
 	// control channel or unreadable old directory must not trap the user.
-	if _, ok, e := cloud.CallLocalStatus(w.dir); (ok && e == nil) || startup(w.exe, w.dir) {
+	if _, ok, e := localStatus(w.dir); (ok && e == nil) || startup(w.exe, w.dir) {
 		return state{}, nil, errors.New("请先停止服务并关闭自动启动")
 	}
 	dir = filepath.Clean(dir)
@@ -118,7 +118,7 @@ func (w *window) selectDirectoryWithState(dir string) (state, func(), error) {
 		w.dir = dir
 		w.settings, w.saved = s.disk.cfg, s.disk.version
 		w.state = s
-		w.name, w.password = "", ""
+		w.name, w.password, w.startErr = "", "", ""
 		w.page = 0
 		msg := "已切换数据目录，原目录保持不变"
 		if freeBytes < lowDiskSpaceBytes {
@@ -182,6 +182,7 @@ func (w *window) startService(approved *cloud.MigrationPreview) {
 	if w.busy || !w.checkStartOptions() {
 		return
 	}
+	w.upgrading = approved != nil
 	w.perform(w.startTask(approved))
 }
 
@@ -200,10 +201,20 @@ func (w *window) startTask(approved *cloud.MigrationPreview) task {
 				return func() { w.saved = cfg.version() }, nil
 			}
 		}
-		if err != nil && (first || password != "") {
-			return func() { w.setupFailure(err, password != "") }, nil
+		if !first && password == "" && errors.Is(err, errSettingsChanged) {
+			// Nothing was started; the page asks to reload the settings.
+			return nil, err
 		}
-		return nil, err
+		return func() {
+			if !w.firstRun {
+				w.startErr = err.Error()
+			}
+			if first || password != "" {
+				w.setupFailure(err, password != "")
+				return
+			}
+			w.fail(err.Error())
+		}, nil
 	}
 }
 

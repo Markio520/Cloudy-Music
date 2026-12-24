@@ -85,12 +85,13 @@ func TestCountRecentLogAlertsAndStaleControlCleanup(t *testing.T) {
 	if err := os.MkdirAll(logsDir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	stamp := time.Now().Add(-time.Hour).Format(time.RFC3339)
 	content := strings.Join([]string{
-		"2026-12-21T10:00:00Z INFO started",
-		"2026-12-21T10:01:00Z WARN rate limit reached",
-		"2026-12-21T10:02:00Z ERROR disk flush failed",
-		"2026-12-21T10:03:00Z WARN request rejected",
-		"2026-12-21T10:04:00Z FATAL panic recovered",
+		stamp + " INFO started",
+		stamp + " WARN rate limit reached",
+		stamp + " ERROR disk flush failed",
+		stamp + " WARN request rejected",
+		stamp + " FATAL panic recovered",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(logsDir, "cloudyd.log"), []byte(content), 0600); err != nil {
 		t.Fatal(err)

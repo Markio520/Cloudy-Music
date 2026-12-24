@@ -23,6 +23,7 @@ import (
 type adminSession struct {
 	csrf    string
 	expires time.Time
+	search  string // last words on the member search page
 }
 
 type adminServer struct {
@@ -40,7 +41,11 @@ type adminServer struct {
 	addr      string
 	origins   http.CrossOriginProtection
 	workers   chan struct{}
+	submitted map[string]time.Time // one-time forms already used; see firstSubmit
 }
+
+// uploadTimeout bounds receiving one source pack from a signed-in browser.
+var uploadTimeout = 2 * time.Minute
 
 func startAdmin(srv *Server, addr, passHash string, configs ...*tls.Config) (*adminServer, error) {
 	host, _, err := net.SplitHostPort(addr)
@@ -151,10 +156,18 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sid, sess, authed := a.currentSession(r)
 	if !authed {
+		msg := ""
+		if r.Method == http.MethodPost && r.URL.Path != "/admin/logout" {
+			msg = "登录已过期，刚才的操作没有完成"
+			if r.URL.Path != "/admin/packages/upload" {
+				r.Body = http.MaxBytesReader(w, r.Body, 4096)
+				_ = r.ParseForm() // only for the page to return to
+			}
+		}
 		if r.Method != "GET" || r.URL.Path != "/admin" {
 			w.WriteHeader(401)
 		}
-		a.renderLogin(w, r, "")
+		a.renderLogin(w, r, msg)
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/" {
@@ -172,6 +185,10 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if r.URL.Path == "/admin/packages/upload" {
 			r.Body = http.MaxBytesReader(w, r.Body, sourcepack.MaxSize+4096)
+			// The general limits are too short for a full pack on a slow line.
+			until, rc := time.Now().Add(uploadTimeout), http.NewResponseController(w)
+			_ = rc.SetReadDeadline(until)
+			_ = rc.SetWriteDeadline(until.Add(time.Minute))
 			defer func() {
 				if r.MultipartForm != nil {
 					_ = r.MultipartForm.RemoveAll()
@@ -188,8 +205,11 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/admin/packages/upload" {
 				ret = "/admin#packages"
 				var maxErr *http.MaxBytesError
-				if errors.As(err, &maxErr) {
+				switch {
+				case errors.As(err, &maxErr):
 					msg = "音源包超过 1 MiB"
+				case errors.Is(err, os.ErrDeadlineExceeded):
+					msg = "上传超时，请检查网络后重试"
 				}
 			}
 			adminError(w, 400, msg, ret)
@@ -202,7 +222,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !a.checkCSRF(r, sess) {
-			adminError(w, 403, "CSRF 校验失败", adminReturnFor(r, "/admin"))
+			adminError(w, 403, "页面已过期，请重新操作", adminReturnFor(r, "/admin"))
 			return
 		}
 		// The write deadline includes time spent copying and checking SQLite.
@@ -250,6 +270,7 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	message := "已上传共享音源包"
 	raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
 	if err != nil || len(raw) > sourcepack.MaxSize {
 		a.actionError(w, r, 400, "音源包超过 1 MiB", ret)
@@ -261,6 +282,11 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(a.srv.PackageDir(), p.ID+".cloudysource")
+	if old, e := os.ReadFile(target); e == nil {
+		if was, e := sourcepack.Parse(old); e == nil && was.Version != p.Version {
+			message = "已将 " + was.Version + " 替换为 " + p.Version
+		}
+	}
 	tmp, err := os.CreateTemp(a.srv.PackageDir(), ".upload-*")
 	if err == nil {
 		defer os.Remove(tmp.Name())
@@ -278,5 +304,5 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	a.srv.invalidatePkgCache()
 	a.srv.logf("admin uploaded package id=%s version=%s", p.ID, p.Version)
-	adminSuccess(w, r, "已上传共享音源包", "/admin#packages")
+	adminSuccess(w, r, message, "/admin#packages")
 }

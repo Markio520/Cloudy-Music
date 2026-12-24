@@ -871,12 +871,12 @@ func TestAdminWebLayout(t *testing.T) {
 	searchReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	searchReq.AddCookie(cookie)
 	searchRes, err := client.Do(searchReq)
-	if err != nil || searchRes.StatusCode != 200 {
+	if err != nil || searchRes.StatusCode != 303 || searchRes.Header.Get("Location") != "/admin/search" {
 		t.Fatalf("search failed: res=%v err=%v", searchRes, err)
 	}
-	found, _ := io.ReadAll(searchRes.Body)
 	searchRes.Body.Close()
-	if !strings.Contains(string(found), "待启用成员") || strings.Contains(string(found), "客厅音箱成员") {
+	found := page("/search", 200)
+	if !strings.Contains(found, "待启用成员") || strings.Contains(found, "客厅音箱成员") {
 		t.Error("search did not narrow the member list")
 	}
 }

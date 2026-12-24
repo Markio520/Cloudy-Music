@@ -39,7 +39,6 @@ type state struct {
 	daemonMemOK  bool
 	recentErrors int
 	recentWarns  int
-	lastSeen     map[string]int64
 }
 
 type window struct {
@@ -112,6 +111,18 @@ type window struct {
 	// Deployment reverse-proxy template selection (0=Caddy, 1=Nginx).
 	proxyTab  int
 	packDraft *packDraft
+
+	// startErr keeps why the service last failed to start, until it runs.
+	startErr  string
+	failed    bool // the running task ended in a failure
+	upgrading bool // the running task upgrades an old database
+
+	pollTimer, resetTimer *time.Timer
+	polling               bool
+
+	// The number being typed in the stepper named by stepKey.
+	stepKey, stepText string
+	memberRows        ui.ListState
 }
 
 func Run(dir string, background bool) error {
@@ -143,7 +154,7 @@ func Run(dir string, background bool) error {
 		if info, e := os.Stat(dir); e != nil || !info.IsDir() {
 			return errors.New("请先在 Cloudy Server 中确认数据目录并启动服务")
 		}
-		if _, ok, _ := cloud.CallLocalStatus(dir); ok {
+		if _, ok, err := localStatus(dir); ok && err == nil {
 			return nil
 		}
 		return file.version.launch(dir, w.daemon(), file.cfg, "", nil, false)
@@ -163,13 +174,20 @@ func Run(dir string, background bool) error {
 	if !app.RequestSingleInstanceLock() {
 		return nil
 	}
-	app.OnSecondInstance(func(_ []string, _ string) {
-		mygo.RunOnMain(w.showMain)
+	app.OnSecondInstance(func(args []string, cwd string) {
+		mygo.RunOnMain(func() {
+			w.showMain()
+			if other := requestedDir(args, cwd); other != "" && !strings.EqualFold(other, w.dir) {
+				w.setNotice("无法同时管理两个数据目录，此窗口仍在管理 " + w.dir)
+			}
+		})
 	})
+	app.SetWindowStateStore(windowSize{filepath.Join(root, "window.json")})
 	app.WhenReady(func() {
 		w.nativeTheme()
 		w.opaque = mygo.Theme.Preferences().ReduceTransparency
-		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: 1040, Height: 700, MinWidth: 510, MinHeight: 450, Content: ui.View(w.view)})
+		width, height := firstSize(mygo.Screen.PrimaryDisplay().WorkArea)
+		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: width, Height: height, MinWidth: min(510, width), MinHeight: min(450, height), StateKey: "main", Content: ui.View(w.view)})
 		w.syncTray()
 		mygo.Theme.OnUpdated(func() {
 			mygo.RunOnMain(func() {
@@ -199,6 +217,9 @@ func Run(dir string, background bool) error {
 			}
 		})
 		w.win.OnClosed(w.cleanup)
+		w.win.OnFocus(w.pollNow)
+		w.win.OnShow(w.pollNow)
+		w.win.OnRestore(w.pollNow)
 		w.perform(nil)
 	})
 	app.OnQuit(w.cleanup)
@@ -248,6 +269,11 @@ func (w *window) releaseTransientMemory() {
 func (w *window) cleanup() {
 	w.closed = true
 	w.stopInviteTimer()
+	for _, t := range []*time.Timer{w.pollTimer, w.resetTimer} {
+		if t != nil {
+			t.Stop()
+		}
+	}
 	if w.diag.cancel != nil {
 		w.diag.cancel()
 		w.diag.cancel = nil
@@ -259,6 +285,8 @@ func (w *window) cleanup() {
 }
 
 func (w *window) showMain() {
+	// Asking for the window takes back an earlier close that is still waiting.
+	w.closeAfterTask, w.quitting = false, false
 	if w.closed || w.win == nil {
 		return
 	}
@@ -293,7 +321,7 @@ func snapshot(dir, exe string) (s state, e error) {
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return s, e
 	}
-	s.status, s.online, e = cloud.CallLocalStatus(dir)
+	s.status, s.online, e = localStatus(dir)
 	if e != nil {
 		// A failed JSON decode may still have populated the management URL.
 		s.status = cloud.LocalStatus{}
@@ -326,26 +354,7 @@ func snapshot(dir, exe string) (s state, e error) {
 		}
 	}
 	s.daemonWS, s.daemonPriv, s.daemonMemOK = queryDaemonMemory(dir)
-	s.lastSeen = memberLastSeen(dir, s.users)
 	return s, e
-}
-
-// memberLastSeen reads when offline members' devices were last in touch.
-func memberLastSeen(dir string, users []cloud.User) map[string]int64 {
-	seen := map[string]int64{}
-	for _, u := range users {
-		if u.Disabled || u.OnlineCount > 0 || u.DeviceCount == 0 {
-			continue
-		}
-		devices, ok, err := cloud.LocalUserDeviceDetails(dir, u.ID)
-		if !ok || err != nil {
-			continue
-		}
-		for _, d := range devices {
-			seen[u.ID] = max(seen[u.ID], d.LastSeenAt)
-		}
-	}
-	return seen
 }
 
 // A task runs away from the render thread. Only its completion closure mutates the window.
@@ -371,6 +380,7 @@ func (w *window) performSwitch(job func() (string, *state, func(), error)) {
 		w.confirm = ""
 	}
 	w.notice = ""
+	w.failed = false
 	oldDir := w.dir
 	go func() {
 		var nextDir string
@@ -401,7 +411,7 @@ func (w *window) performSwitch(job func() (string, *state, func(), error)) {
 			w.busy = false
 			if err != nil {
 				w.updateState(s)
-				w.setNotice(err.Error())
+				w.fail(err.Error())
 			} else if apply != nil {
 				if nextDir != "" {
 					apply()
@@ -413,19 +423,42 @@ func (w *window) performSwitch(job func() (string, *state, func(), error)) {
 			} else {
 				w.updateState(s)
 			}
-			if w.closeAfterTask && w.win != nil {
-				w.closeAfterTask = false
+			leave, reveal := w.afterTask()
+			if leave && w.win != nil {
 				w.win.Close()
 				return
 			}
 			if refreshErr != nil {
 				w.setNotice(strings.TrimSpace(w.notice + " 无法读取完整状态，请检查服务版本及数据目录"))
 			}
+			if reveal && w.win != nil {
+				w.win.Show()
+			}
 			if w.win != nil {
 				w.win.Invalidate()
 			}
 		})
 	}()
+}
+
+// fail reports a failed task and keeps a waiting close from hiding it.
+func (w *window) fail(msg string) {
+	w.failed = true
+	w.setNotice(msg)
+}
+
+// afterTask settles a close that waited for the task: the window leaves, or
+// comes back to show what went wrong.
+func (w *window) afterTask() (leave, reveal bool) {
+	if !w.closeAfterTask {
+		return false, false
+	}
+	w.closeAfterTask = false
+	if w.failed {
+		w.quitting = false
+		return false, true
+	}
+	return true, false
 }
 
 // Keep state refreshes, but discard page-specific results after navigation.
@@ -494,6 +527,9 @@ func (w *window) updateState(next state) {
 			w.confirm = ""
 		}
 	}
+	if next.online {
+		w.startErr = ""
+	}
 	if !next.online {
 		w.defaultsDraftInit = false
 		w.inviteInit = false
@@ -551,6 +587,7 @@ func (w *window) resetSelection() {
 	w.opening = ""
 	w.menuOpen = false
 	w.inviting = false
+	w.stepKey = ""
 }
 
 func (w *window) do(message string, fn func() error) {
@@ -594,7 +631,10 @@ func (w *window) restartWith(cfg settings) {
 			return nil, err
 		}
 		if err := version.launch(dir, exe, cfg, "", nil, true); err != nil {
-			return nil, fmt.Errorf("原服务已停止，重新启动失败：%w", err)
+			return func() {
+				w.startErr = err.Error()
+				w.fail("原服务已停止，重新启动失败")
+			}, nil
 		}
 		return func() {
 			w.resetSelection()
@@ -690,7 +730,7 @@ func (w *window) view(c *ui.Context) {
 func noticeDotColor(msg string, p palette) ui.Color {
 	for _, kw := range []string{"失败", "无法", "错误", "占用", "超时", "无效", "未通过", "异常"} {
 		if strings.Contains(msg, kw) {
-			return dangerColor
+			return p.dangerFill
 		}
 	}
 	for _, kw := range []string{"注意", "不足", "请先", "请填写", "请输入", "已过期", "已停止", "已拒绝", "已变化", "不可用", "高于"} {
@@ -887,14 +927,21 @@ func (w *window) currentDefaultsDraft() cloud.ServerDefaults {
 }
 
 func (w *window) saveDefaultsTask(d cloud.ServerDefaults) task {
+	was, known := w.defaults, w.defaultsOK
 	return func() (func(), error) {
-		if err := managed(cloud.LocalSetServerDefaults(w.dir, d)); err != nil {
+		var err error
+		if known {
+			err = managed(cloud.LocalChangeServerDefaults(w.dir, was, d))
+		} else {
+			err = managed(cloud.LocalSetServerDefaults(w.dir, d))
+		}
+		if err != nil {
 			return nil, err
 		}
 		return func() {
-			w.defaults = d
-			w.defaultsOK = true
-			w.syncDefaultsDraft(d)
+			if w.defaultsOK {
+				w.syncDefaultsDraft(w.defaults)
+			}
 			w.inviteInit = false
 			w.setNotice("新成员默认规则已保存")
 		}, nil
@@ -993,6 +1040,14 @@ func (w *window) overview(k *kit) {
 		w.setupView(k)
 		return
 	}
+	if w.upgrading && w.busy {
+		k.group("", func() {
+			k.detailRow("正在升级数据库", "可能需要几分钟，请勿关机", func() {
+				ui.Spinner(k.ctx()).Size(18, 18)
+			})
+		})
+		return
+	}
 	k.group("存储", func() {
 		w.directory(k)
 		if w.migrationErr != nil {
@@ -1004,6 +1059,20 @@ func (w *window) overview(k *kit) {
 	}
 	w.serviceOptions(k)
 	k.group("", func() {
+		if w.startErr != "" {
+			k.warnRow("上次启动失败", w.startErr, func() {
+				if k.action("start-logs", "查看日志", iconTerminal, false, false).Clicked() {
+					w.selectPage(pageLogs)
+				}
+			})
+		}
+		if w.unsavedSettings() {
+			k.row("设置尚未保存", "", func() {
+				if k.action("save-settings", "保存", nil, w.busy, false).Clicked() {
+					w.saveSettings(w.settings, "启动设置已保存")
+				}
+			})
+		}
 		if w.migration != nil {
 			k.detailRow("检测到旧版单用户数据库", "升级前请先预览并确认", func() {
 				if k.primaryAction("migration", "预览旧库升级", nil, w.busy).Clicked() {
@@ -1296,7 +1365,7 @@ func (w *window) backup(k *kit) {
 					k.confirm("restore"+b.Path, "恢复", w.busy, func() {
 						w.preview = cloud.BackupInfo{}
 						w.do("已恢复，启动服务后生效", func() error {
-							if _, ok, e := cloud.CallLocalStatus(w.dir); ok || e != nil {
+							if _, ok, e := localStatus(w.dir); ok || e != nil {
 								return errors.New("请先停止服务")
 							}
 							_, e := cloud.RestoreServerBackup(w.dir, b.Path, true)
@@ -1322,6 +1391,11 @@ func (w *window) backup(k *kit) {
 			k.toggle("backup-daily", "自动备份开关", &w.Daily, w.busy)
 		})
 		w.retentionRow(k, "backup-keep-page")
+		if w.backupPending() {
+			k.detailRow("重启服务后生效", "", func() {
+				k.confirm("restart-backup", "重启", w.busy || w.settingsConflict(), w.restartService)
+			})
+		}
 		if daily != w.Daily || keep != w.BackupKeep {
 			w.saveBackupChoice(daily, keep)
 		}
@@ -1363,7 +1437,7 @@ func (w *window) saveBackupChoice(daily bool, keep int) {
 		if err != nil {
 			return func() {
 				w.Daily, w.BackupKeep = daily, keep
-				w.setNotice(err.Error())
+				w.fail(err.Error())
 			}, nil
 		}
 		return apply, nil
@@ -1378,7 +1452,7 @@ func (w *window) logsView(k *kit) {
 		k.row("日志级别筛选", "按需查看最新 64 KB 运行日志，敏感信息已自动隐藏", func() {
 			k.pick("log-level", "日志级别筛选", &w.logLevel, false, "全部", "警告/错误", "仅错误")
 		})
-		k.row("操作", "复制的诊断摘要不包含密码、配对码或登录凭据", func() {
+		tools := func() {
 			ui.Row(k.ctx()).Gap(6).Wrap().AlignItems(ui.Center).Justify(ui.End).Shrink(1).MinWidth(0).Children(func() {
 				if k.action("log-refresh", "刷新日志", iconRefresh, w.logLoading, false).Clicked() {
 					w.loadLogs()
@@ -1388,7 +1462,12 @@ func (w *window) logsView(k *kit) {
 				}
 				w.folder(k, "logs", "打开日志目录")
 			})
-		})
+		}
+		if width, _ := k.ctx().Size(); width < 600 {
+			k.block(func() { ui.Box(k.ctx()).Padding(2, 16, 12, 16).Children(tools) })
+		} else {
+			k.row("操作", "复制的诊断摘要不包含密码、配对码或登录凭据", tools)
+		}
 	})
 	title := "运行日志 · 已隐藏敏感信息"
 	if w.logTruncated {

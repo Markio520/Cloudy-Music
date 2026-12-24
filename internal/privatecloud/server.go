@@ -60,6 +60,7 @@ type Server struct {
 	Base, Library  string
 	dir            string
 	backupKeep     int
+	backupEvery    time.Duration
 
 	syncSem     chan struct{}
 	pkgSem      chan struct{} // component and package downloads
@@ -187,6 +188,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		dir:         opts.Dir,
 		db:          db,
 		backupKeep:  opts.BackupKeep,
+		backupEvery: opts.BackupInterval,
 		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
 		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
 		listSem:     make(chan struct{}, 1),

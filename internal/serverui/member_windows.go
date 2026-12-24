@@ -1,6 +1,7 @@
 package serverui
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -70,7 +71,7 @@ func memberListSummary(u cloud.User) (string, bool) {
 		if u.HasPassword {
 			acct = "已设密码"
 		} else {
-			acct = "未设密码"
+			acct = "未设登录密码"
 		}
 	}
 	limitText := "不限"
@@ -148,6 +149,10 @@ func (w *window) loadMember(u cloud.User) task {
 			w.devices = nil
 			w.deviceNames = nil
 			w.passwordReset = nil
+			// The refresh that ran before this may have brought newer rules.
+			if now, ok := w.memberByID(u.ID); ok {
+				u = now
+			}
 			w.syncMemberPolicyDraft(u)
 			w.usage = usage
 			if !hasUsage || usageErr != nil {
@@ -157,9 +162,16 @@ func (w *window) loadMember(u cloud.User) task {
 	}
 }
 
+// saveMemberPolicyTask sends the policy with the one on screen, so that only
+// what was changed here is written.
 func (w *window) saveMemberPolicyTask(userID string, policy cloud.UserPolicy) task {
+	shown, ok := w.memberByID(userID)
+	was := userSavedPolicy(shown)
 	return func() (func(), error) {
-		if err := managed(cloud.LocalSetUserPolicy(w.dir, userID, policy)); err != nil {
+		if !ok {
+			return nil, errors.New("找不到指定成员")
+		}
+		if err := managed(cloud.LocalChangeUserPolicy(w.dir, userID, was, policy)); err != nil {
 			return nil, err
 		}
 		return func() {
@@ -176,8 +188,10 @@ func (w *window) saveMemberPolicyTask(userID string, policy cloud.UserPolicy) ta
 
 func (w *window) applyMemberPolicy(fallback cloud.User, policy cloud.UserPolicy, preserveLimitDraft bool) {
 	limitDraft, unlimDraft := w.policyLimit, w.policyUnlimited
+	preserveLimitDraft = preserveLimitDraft && w.currentMemberDeviceLimit() != fallback.DeviceLimit
+	save := w.saveMemberPolicyTask(fallback.ID, policy)
 	w.performSelection(func() (func(), error) {
-		apply, err := w.saveMemberPolicyTask(fallback.ID, policy)()
+		apply, err := save()
 		if err != nil {
 			return func() {
 				synced := false
@@ -191,7 +205,7 @@ func (w *window) applyMemberPolicy(fallback cloud.User, policy cloud.UserPolicy,
 				if !synced {
 					w.syncMemberPolicyDraft(fallback)
 				}
-				w.setNotice(err.Error())
+				w.fail(err.Error())
 			}, nil
 		}
 		return func() {
@@ -214,6 +228,7 @@ func (w *window) issuePasswordResetTask(userID string) task {
 		return func() {
 			copyRes := res
 			w.passwordReset = &copyRes
+			w.scheduleResetExpiry(copyRes)
 			w.setNotice("已生成一次性密码重置码")
 		}, nil
 	}
@@ -264,8 +279,8 @@ func (w *window) memberPresence(u cloud.User) string {
 		return fmt.Sprintf("%d 台在线", u.OnlineCount)
 	case u.DeviceCount == 0:
 		return "无设备"
-	case w.lastSeen[u.ID] > 0:
-		return relativeSeen(w.lastSeen[u.ID], time.Now())
+	case u.LastSeenAt > 0:
+		return relativeSeen(u.LastSeenAt, time.Now())
 	}
 	return "离线"
 }
@@ -391,20 +406,24 @@ func (w *window) memberList(k *kit, p palette, two bool, width float32) {
 		ui.Row(c).Shrink(0).Children(func() {
 			k.input("member-search", "搜索成员", "搜索", &w.memberQuery, 0, false)
 		})
-		ui.Scroll(c.Key("member-rows")).Grow(1).MinHeight(0).Gap(2).Padding(0, 0, 88, 0).Children(func() {
-			users := w.visibleMembers()
-			if len(users) == 0 {
-				msg := "无匹配成员"
-				if len(w.users) == 0 {
-					msg = "暂无成员记录"
-				}
-				ui.Text(c, msg).FontSize(13).TextColor(p.muted).Margin(10, 0, 0, 8)
-				return
+		users := w.visibleMembers()
+		if len(users) == 0 {
+			msg := "无匹配成员"
+			if len(w.users) == 0 {
+				msg = "暂无成员记录"
 			}
-			for _, u := range users {
-				w.memberRow(k, p, u)
+			ui.Text(c, msg).FontSize(13).TextColor(p.muted).Margin(10, 0, 0, 8)
+			return
+		}
+		// Only the rows in view are built; the last one leaves room for notices.
+		w.memberRows.Key = func(i int) any { return users[i].ID }
+		ui.List(c.Key("member-rows"), &w.memberRows, len(users), func(i int) {
+			row := ui.Column(c).Padding(0, 0, 2, 0)
+			if i == len(users)-1 {
+				row.Padding(0, 0, 88, 0)
 			}
-		})
+			row.Children(func() { w.memberRow(k, p, users[i]) })
+		}).Grow(1).MinHeight(0)
 	})
 }
 
@@ -430,7 +449,7 @@ func (w *window) memberRow(k *kit, p palette, u cloud.User) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
 				if u.Admin && name != "管理员" {
-					k.badge("管理员", p.accent, p.accent.Alpha(.14))
+					k.badge("管理员", p.accentInk, p.accent.Alpha(.12))
 				}
 			})
 			ui.Text(c, w.memberPresence(u)).FontSize(12).TextColor(p.muted).SingleLine()
@@ -493,7 +512,8 @@ func (w *window) memberDetails(k *kit, u cloud.User, width float32) {
 	k.card(func() {
 		k.row("设备数量上限", "", func() {
 			k.stepper("member-limit", &w.policyLimit, 1, 1000, &w.policyUnlimited, w.busy)
-			if draftLimit != u.DeviceLimit && k.primaryAction("apply-member-limit", "应用", nil, w.busy).Clicked() {
+			enter := k.entered
+			if draftLimit != u.DeviceLimit && (k.primaryAction("apply-member-limit", "应用", nil, w.busy).Clicked() || enter && !w.busy) {
 				pol := userSavedPolicy(u)
 				pol.DeviceLimit = draftLimit
 				w.applyMemberPolicy(u, pol, false)
@@ -531,7 +551,7 @@ func (w *window) memberHeader(k *kit, u cloud.User) {
 		if u.HasPassword {
 			acct = "已设密码"
 		} else {
-			acct = "未设密码"
+			acct = "未设登录密码"
 		}
 	}
 	presence := w.memberPresence(u)
@@ -553,7 +573,7 @@ func (w *window) memberHeader(k *kit, u cloud.User) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, name).FontSize(22).FontWeight(700).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0).Tooltip(name)
 				if u.Admin && name != "管理员" {
-					k.badge("管理员", p.accent, p.accent.Alpha(.14))
+					k.badge("管理员", p.accentInk, p.accent.Alpha(.12))
 				} else if u.Disabled {
 					k.badge("已停用", p.muted, p.hover)
 				}
@@ -585,16 +605,44 @@ func (w *window) memberHeader(k *kit, u cloud.User) {
 				w.menuOpen = false
 				w.performSelection(w.issuePasswordResetTask(u.ID))
 			}
+			if !u.Disabled && strings.TrimSpace(w.Base) == "" && k.menuItem("pair-local", "本机配对", iconDevice, p.text) {
+				w.menuOpen = false
+				w.pair(u.ID)
+			}
 			if k.menuItem("backup-space", "备份个人空间", iconArchive, p.text) {
 				w.menuOpen = false
 				w.performSelection(w.backupSpaceTask(u.ID))
 			}
-			if !u.Disabled && !u.Admin && k.menuItem("disable", "停用成员", iconStop, dangerColor) {
+			if !u.Disabled && !u.Admin && k.menuItem("disable", "停用成员", iconStop, p.danger) {
 				w.menuOpen = false
 				w.confirm = "disable" + u.ID
 			}
 		})
 	})
+}
+
+const unnamedDevice = "未命名设备"
+
+// platformName spells what a client reported the way its maker does.
+func platformName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	switch strings.ToLower(raw) {
+	case "":
+		return "未知系统"
+	case "windows":
+		return "Windows"
+	case "android":
+		return "Android"
+	case "macos", "darwin":
+		return "macOS"
+	case "linux":
+		return "Linux"
+	case "ios":
+		return "iOS"
+	case "ipados":
+		return "iPadOS"
+	}
+	return raw
 }
 
 type deviceSlot struct {
@@ -606,17 +654,17 @@ type deviceSlot struct {
 func (w *window) deviceSlots() []deviceSlot {
 	clean := func(name string) string {
 		if name = strings.TrimSpace(name); name == "" || name == "设备" {
-			return "未命名设备"
+			return unnamedDevice
 		}
 		return name
 	}
 	var out []deviceSlot
 	for _, d := range w.memberDevices {
-		platform := strings.TrimSpace(d.Platform)
-		if platform == "" {
-			platform = "未知系统"
+		name := clean(d.Name)
+		if name == unnamedDevice {
+			name += " " + d.Hash[:min(len(d.Hash), 6)]
 		}
-		out = append(out, deviceSlot{id: d.Hash, name: clean(d.Name), platform: platform, online: d.Online, seen: d.LastSeenAt})
+		out = append(out, deviceSlot{id: d.Hash, name: name, platform: platformName(d.Platform), online: d.Online, seen: d.LastSeenAt})
 	}
 	if len(out) > 0 {
 		return out
@@ -630,6 +678,9 @@ func (w *window) deviceSlots() []deviceSlot {
 func (d deviceSlot) status() string {
 	if d.legacy != "" {
 		return d.legacy
+	}
+	if !d.online && d.seen > 0 {
+		return d.platform + " · " + relativeSeen(d.seen, time.Now())
 	}
 	if !d.online {
 		return d.platform + " · 离线"
@@ -705,7 +756,13 @@ func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width floa
 		}
 		if addable {
 			ui.Row(c).Margin(8, 0, 0, 0).Justify(ui.Center).Children(func() {
-				if k.primaryAction("add-device", addLabel, iconPlus, w.busy).Clicked() {
+				button := k.primaryAction
+				if !remote {
+					button = func(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+						return k.action(key, label, icon, disabled, false)
+					}
+				}
+				if button("add-device", addLabel, iconPlus, w.busy).Clicked() {
 					add()
 				}
 			})
@@ -732,15 +789,19 @@ func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width floa
 		}
 		b := k.button(c.Key("add-device")).Column().Height(124).Radius(14).Gap(6).Padding(8).
 			Label(addLabel).Disabled(w.busy).Justify(ui.Center).AlignItems(ui.Center)
-		fill, edge, ink := p.accent.Alpha(.05), p.accent.Alpha(.55), p.accent
+		fill, hover, edge, ink := p.accent.Alpha(.05), p.accent.Alpha(.10), p.accent.Alpha(.55), p.accentInk
+		if !remote {
+			// Setting up the address is a detour, not a call to action or an error.
+			fill, hover, edge, ink = ui.Transparent, p.hover, p.muted.Alpha(.45), p.muted
+		}
 		if b.Hovered() && !w.busy {
-			fill = p.accent.Alpha(.10)
+			fill = hover
 		}
 		if w.busy {
 			b.Cursor(ui.CursorDefault)
 			fill, edge, ink = p.disabledBg, p.hairline, p.disabledFg
 		}
-		b.Background(k.tint(b, "slot", fill)).Border(1, edge).Children(func() {
+		b.Background(k.tint(b, "slot", fill)).Border(1, edge).BorderStyle(ui.BorderDashed).Children(func() {
 			ui.Icon(c, iconPlus).Size(18, 18).TextColor(ink)
 			ui.Text(c, addLabel).FontSize(13.5).FontWeight(600).TextColor(ink).SingleLine()
 			if !remote {
@@ -756,7 +817,7 @@ func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width floa
 func (w *window) deviceCard(k *kit, u cloud.User, d deviceSlot) {
 	c, p := k.ctx(), k.p
 	key := "revoke" + d.id
-	ui.Column(c.Key("slot-"+d.id)).Height(124).MinWidth(0).Padding(12).Radius(14).Background(p.cardFill).Border(1, p.cardEdge).Children(func() {
+	ui.Column(c.Key("slot-"+d.id)).MinHeight(124).MinWidth(0).Padding(12).Radius(14).Background(p.cardFill).Border(1, p.cardEdge).Children(func() {
 		if w.confirm == key {
 			ui.Text(c, d.name).FontSize(13.5).FontWeight(600).TextColor(p.text).SingleLine()
 			ui.Text(c, "移除后需重新配对").FontSize(12).TextColor(p.muted).SingleLine()
@@ -794,7 +855,7 @@ func (w *window) storageSection(k *kit, u cloud.User) {
 	c, p := k.ctx(), k.p
 	text := "暂时无法读取"
 	if w.usage.Used >= 0 {
-		text = formatBytes(w.usage.Used) + " / 不限"
+		text = "不限"
 		if w.usage.Limit > 0 {
 			text = formatBytes(w.usage.Used) + " / " + formatBytes(w.usage.Limit)
 		}
@@ -808,6 +869,8 @@ func (w *window) storageSection(k *kit, u cloud.User) {
 					pt.Fill(r, p.press, 4)
 					pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, p.accent, 4)
 				})
+			} else if w.usage.Used >= 0 {
+				ui.Text(c, "已用 "+formatBytes(w.usage.Used)).FontSize(14).TextColor(p.text).SingleLine().Grow(1).MinWidth(0)
 			} else {
 				ui.Box(c).Grow(1)
 			}

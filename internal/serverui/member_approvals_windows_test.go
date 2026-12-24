@@ -137,11 +137,11 @@ func TestMemberDetailDowngradeProtectionAndPasswordReset(t *testing.T) {
 	}
 	for _, want := range []string{
 		"爸爸", "1 台在线 · baba", "添加设备", "2 / 2",
-		"权限", "设备数量上限", "2 台", "新设备审批", "管理员审批", "已授权设备", "自主管理",
+		"权限", "设备数量上限", "台", "新设备审批", "管理员审批", "已授权设备", "自主管理",
 		"允许自行移除旧设备", "允许密码登录",
 		"客厅电脑", "Windows 11",
 		"爸爸的手机", "Android · 离线",
-		"存储", "3.60 MB / 不限", "调整上限",
+		"存储", "不限", "已用 3.60 MB", "调整上限",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %v", want, tt.Texts())
@@ -274,7 +274,7 @@ func TestSettingsGlobalDefaultsView(t *testing.T) {
 
 	for _, want := range []string{
 		"新成员默认规则", "公开注册", "仅管理员邀请",
-		"默认设备上限", "2 台", "默认新设备审批", "管理员审批", "已授权设备", "自主管理",
+		"默认设备上限", "台", "默认新设备审批", "管理员审批", "已授权设备", "自主管理",
 		"允许自行移除旧设备", "允许自行设置密码", "保存默认规则",
 		"修改仅对后续新加入成员生效，已有成员保留各自设置。",
 	} {

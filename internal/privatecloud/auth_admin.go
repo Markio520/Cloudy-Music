@@ -344,7 +344,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if res.trustToken != "" {
 		http.SetCookie(w, &http.Cookie{Name: trustCookie, Value: res.trustToken, Path: "/admin", Secure: r.TLS != nil, MaxAge: int(trustedLifetime / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	}
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	http.Redirect(w, r, safeAdminReturn(r.PostForm.Get("return")), http.StatusSeeOther)
 }
 
 func isPublicIP(raw string) bool {
@@ -416,12 +416,12 @@ func (a *adminServer) reauthorize(w http.ResponseWriter, r *http.Request, withCo
 	wait, ok := a.limiter.begin(key)
 	if !ok {
 		setRetryAfter(w, wait)
-		adminError(w, http.StatusTooManyRequests, "尝试过于频繁，请 "+waitText(wait)+"后再试", adminSecurityPath)
+		a.securityRefused(w, r, withCode, http.StatusTooManyRequests, "尝试过于频繁，请 "+waitText(wait)+"后再试")
 		return false
 	}
 	if !a.acquireVerify(r.Context()) {
 		a.limiter.release(key)
-		adminError(w, http.StatusServiceUnavailable, "管理页繁忙，请稍后重试", adminSecurityPath)
+		a.securityRefused(w, r, withCode, http.StatusServiceUnavailable, "管理页繁忙，请稍后重试")
 		return false
 	}
 	ok = a.checkPassword(r.PostForm.Get("password"))
@@ -443,7 +443,11 @@ func (a *adminServer) reauthorize(w http.ResponseWriter, r *http.Request, withCo
 	a.limiter.done(key, ok)
 	if !ok {
 		a.recordLogin(ip, false, "security")
-		adminError(w, http.StatusForbidden, errBadCredentials.Error(), adminSecurityPath)
+		msg := "口令错误"
+		if withCode {
+			msg = errBadCredentials.Error()
+		}
+		a.securityRefused(w, r, withCode, http.StatusForbidden, msg)
 	}
 	return ok
 }
@@ -491,7 +495,11 @@ func (a *adminServer) securityAction(w http.ResponseWriter, r *http.Request, sid
 		a.mu.Lock()
 		p := a.pending
 		a.mu.Unlock()
-		if st.TOTPSecret != "" || p.sid != sid || time.Now().After(p.expires) {
+		if st.TOTPSecret != "" {
+			adminError(w, 400, "二次验证已启用，备用码不再显示。", adminSecurityPath)
+			return
+		}
+		if p.sid != sid || time.Now().After(p.expires) {
 			adminError(w, 400, "绑定已过期，请重新开始。", adminSecurityPath)
 			return
 		}

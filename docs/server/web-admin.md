@@ -57,8 +57,12 @@ Web 管理后台内置了多层强制安全约束，无法通过配置绕过：
   - 计数只在内存中，最多 4096 个地址，重启清零；
   - 口令校验最多并发 2 个；管理页请求受 2 个工作槽位限制，繁忙时返回 `503`，不影响同步端口。
 - **登录记录**：时间、IP、成功/失败与验证方式，口令正确而验证码错误的单独标明，保留最近 200 条（`<DataDir>/admin-logins.json`），在「安全」页查看。锁定期间被拒绝的请求不记录。
-- **危险操作二次确认（`/admin/review`）**：
-  - 停用成员、移除设备授权、移除共享音源包均先提交至 `/admin/review`，在原页面上弹出目标对象与影响说明，经二次 `POST` 确认后才真正执行。
+- **危险操作二次确认**：
+  - 停用成员、移除设备授权、移除共享音源包各有自己的确认页（见下方路由表），在原页面上弹出目标对象与影响说明，经 `POST` 确认后才真正执行。确认页是普通 `GET` 地址，可后退、刷新，本身不改变任何数据。
+- **并发修改与重复提交**：
+  - 成员权限和默认策略表单带有打开页面时的原值，只写入改动的项目。同一项已在别处改过时返回 `409`，不写入并提示核对；
+  - 邀请、配对、重置码和手动备份的表单带有一次性编号，刷新结果页不会再次执行，返回 `409`。
+- **登录过期**：过期后的提交返回登录页并说明操作没有完成，重新登录后回到原页面。
 - **错误消息脱敏**：
   - 底层文件系统错误仅展示错误原因，并将数据目录路径替换为“数据目录”，不泄露宿主机目录结构。
 
@@ -99,7 +103,7 @@ Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#31-�
 桌面端为左侧栏，手机端为固定底栏（概览、成员、审批、音源、备份、安全；默认策略与退出登录从概览底部进入）。桌面端侧栏可收起为图标栏再展开，选择存在 `cloudy_admin_rail` 偏好 cookie（`HttpOnly`、`SameSite=Strict`、路径 `/admin`，保存一年，退出登录后仍保留），由服务端按它渲染；切换是 `POST /admin/sidebar`，同样经过会话、来源与 CSRF 校验。各分区是独立页面：
 
 1. **概览**（`/admin`）：成员数、在线设备、同步数据量、上次备份、待处理审批（可直接处理）与服务信息（版本、协议、磁盘、内存与 CPU 时间、运行时长）；
-2. **成员**（`/admin/members`）：桌面端为「列表 + 详情」两栏，手机端为列表进详情。邀请成员、只创建账号、按姓名搜索、添加与移除设备、存储上限与个人空间备份、设备上限与审批策略、重置密码、停用与恢复；
+2. **成员**（`/admin/members`）：桌面端为「列表 + 详情」两栏，手机端为列表进详情。邀请成员、只创建账号、按昵称、名称或登录名搜索（手机端同样可用，最多显示 100 位）、添加与移除设备、存储上限与个人空间备份、设备上限与审批策略、重置密码、停用与恢复；
 3. **审批**（`/admin/approvals`，导航上带待审数量）：处理新设备授权（`device_auth`）与设备上限提升（`quota_increase`）申请；
 4. **默认策略**（`/admin/defaults`）：新成员的默认设备上限、审批方式、自行移除旧设备与设密码开关（公开注册强制关闭，修改只影响后续新成员）；
 5. **音源**（`/admin/sources`）：上传与移除已签名声明式共享音源包（`.cloudysource`）；
@@ -115,14 +119,15 @@ Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#31-�
 | `/admin/members`、`/admin/members/<成员 ID>` | `GET` | 成员列表与单个成员详情。 |
 | `/admin/approvals`、`/admin/defaults`、`/admin/sources`、`/admin/backups` | `GET` | 审批、默认策略、共享音源、备份快照页面。 |
 | `/admin/sidebar` | `POST` | 收起或展开桌面侧栏（`rail=1` 收起）。 |
-| `/admin/search` | `POST` | 按姓名筛选成员列表（用 `POST` 是因为路由禁止查询串）。 |
+| `/admin/search` | `POST` / `GET` | `POST` 提交搜索词（路由禁止查询串，词保存在会话中）后 `303` 到同一地址的 `GET` 结果页。 |
 | `/admin/login` / `/admin/logout` | `POST` | 管理员登录与登出（清除会话并作废 Cookie）。 |
 | `/admin/security` | `GET` | 「安全」页：二次验证、信任设备、登录记录。 |
 | `/admin/security/totp/begin`、`confirm`、`disable` | `POST` | 开始绑定（需口令）、验证并启用、关闭（需口令和验证码或备用码）。 |
 | `/admin/security/trusted/delete`、`clear` | `POST` | 删除单个或全部信任设备。 |
 | `/admin/security/warning/dismiss` | `POST` | 关闭公网未开二次验证提醒。 |
 | `/admin/status` | `GET` | 返回服务端运行状态与指标摘要（JSON）。 |
-| `/admin/review` | `POST` | 危险操作二次确认页（用于拦截并确认禁用用户、撤销设备、移除共享音源包）。 |
+| `/admin/members/<成员 ID>/disable`、`/admin/members/<成员 ID>/remove/<设备指纹>`、`/admin/sources/<包 ID>/remove` | `GET` | 停用成员、移除设备、移除音源包的确认页。 |
+| `/admin/review` | `POST` | 上述确认页的旧入口，仍可用。 |
 | `/admin/users/<页码>` | `GET` | **成员列表分页**（每页 **20** 名，纯路径分页，无查询串），不展示歌单与曲目内容。 |
 | `/admin/users` | `POST` | 创建新成员账号（1～48 字）。 |
 | `/admin/invite-member` | `POST` | 生成家庭新成员邀请（支持预设昵称、设备上限、`password`/`pairOnly` 加入方式与审批模式，输出一次性 `#register-` 邀请链接、6 位短期邀请码与二维码，5 分钟有效）。 |
@@ -133,12 +138,12 @@ Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#31-�
 | `/admin/approval/approve` | `POST` | 批准指定待处理审批请求（`device_auth` 新设备授权或 `quota_increase` 设备上限提升）。 |
 | `/admin/approval/reject` | `POST` | 拒绝指定待处理审批请求。 |
 | `/admin/reset-password` | `POST` | 为指定启用成员签发一次性密码重置码（`RST-XXXXXX`）、一次性重置链接（`#reset-<token>`）与二维码（15 分钟有效，仅内存保存，单次使用）。 |
-| `/admin/disable` / `/admin/enable` | `POST` | 禁用（需经 `/admin/review` 确认）或恢复启用普通成员。 |
-| `/admin/revoke` | `POST` | 撤销指定 64 位指纹设备的授权（需经 `/admin/review` 确认）。 |
+| `/admin/disable` / `/admin/enable` | `POST` | 禁用（需先确认）或恢复启用普通成员。 |
+| `/admin/revoke` | `POST` | 撤销指定 64 位指纹设备的授权（需先确认）。 |
 | `/admin/quota` | `POST` | 更新指定用户的存储空间上限（MB，支持非负值及最多 6 位小数，`0` 表示不限制）。 |
 | `/admin/space` | `POST` | 为指定用户生成并校验独立的个人空间备份（`space-*.sqlite`）。 |
 | `/admin/packages/upload` | `POST` | 上传已签名声明式音源包（`.cloudysource`，大小上限 **1 MiB**），页面仅展示包元数据（包 ID、版本、来源与权限声明等）。 |
-| `/admin/packages/delete` | `POST` | 移除指定共享音源包（需经 `/admin/review` 确认）。 |
+| `/admin/packages/delete` | `POST` | 移除指定共享音源包（需先确认）。 |
 | `/admin/backup` | `POST` | 立即触发一次全库热备份并应用当前保留策略。 |
 | `/admin/backups/<页码>` | `GET` | **备份快照分页**（每页 **10** 份，仅列出常规 `backup-*.sqlite`，不列出个人空间导出、恢复前副本或符号链接）。 |
 | `/admin/verify` | `POST` | 对指定全库快照执行 `VerifyBackup` 完整性与曲库归属校验。 |
@@ -154,7 +159,7 @@ Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#31-�
 
 ## 5. 邀请链接说明页
 
-邀请链接与重置链接（`<BaseURL>#…`）是给播放器粘贴用的。用浏览器打开时，**同步端口**（不是管理端口）的 `GET /` 返回一页固定的说明：复制地址栏链接，到播放器里粘贴。
+邀请链接与重置链接（`<BaseURL>#…`）是给播放器粘贴用的。用浏览器打开时，**同步端口**（不是管理端口）的 `GET /` 返回一页固定的说明：打开 Cloudy，把地址栏链接粘贴到邀请或重置密码的位置；没有安装时先安装，链接过期时找管理员重新生成。
 
 - 令牌位于 `#` 之后，浏览器不会发送给服务器；页面无脚本，也读不到它。页面内容对所有访问者相同。
 - 只有不带查询串的 `GET /` 会得到该页面，同步端口的其他请求行为不变。Tunnel 模式的网关同样只额外放行这一个请求。

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -157,6 +158,22 @@ func isProcessAlive(pid int) bool {
 	return code == processStillActive
 }
 
+// isDaemon reports whether pid runs cloudyd. A process that cannot be asked
+// counts as one, so nothing running is ever mistaken for a leftover.
+func isDaemon(pid int) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return true
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n := uint32(len(buf))
+	if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) != nil {
+		return true
+	}
+	return strings.EqualFold(filepath.Base(windows.UTF16ToString(buf[:n])), "cloudyd.exe")
+}
+
 func queryDaemonMemory(dir string) (workingSet uint64, privateBytes uint64, ok bool) {
 	pid, found := readControlPID(dir)
 	if !found {
@@ -180,6 +197,9 @@ func queryDaemonMemory(dir string) (workingSet uint64, privateBytes uint64, ok b
 	return uint64(pmc.workingSetSize), uint64(pmc.privateUsage), true
 }
 
+// alertWindow is how long a logged problem stays on the overview.
+const alertWindow = 7 * 24 * time.Hour
+
 func countRecentLogAlerts(dir string) (errCount, warnCount int) {
 	if dir == "" {
 		return 0, 0
@@ -200,6 +220,7 @@ func countRecentLogAlerts(dir string) (errCount, warnCount int) {
 		}
 		skippedPartial = true
 	}
+	oldest, recent := time.Now().Add(-alertWindow), true
 	sc := bufio.NewScanner(io.LimitReader(f, alertScanMaxBytes))
 	for sc.Scan() {
 		if skippedPartial {
@@ -208,6 +229,14 @@ func countRecentLogAlerts(dir string) (errCount, warnCount int) {
 		}
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
+			continue
+		}
+		// A line without a time belongs to the entry above it.
+		stamp, _, _ := strings.Cut(line, " ")
+		if at, err := time.Parse(time.RFC3339, stamp); err == nil {
+			recent = at.After(oldest)
+		}
+		if !recent {
 			continue
 		}
 		upper := strings.ToUpper(line)
