@@ -716,6 +716,8 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	if compact {
 		gap = 12
 		tools = 3*toolButton + 2*toolGap // the queue, the speaker, the details
+		// The song takes what the middle can spare, so its name fits.
+		songMin = min(280, max(songMin, available-tools-2*gap-240))
 	}
 	// Sides of one width keep the controls centered when that leaves the
 	// middle a long progress; short of it, the sides keep only what they
