@@ -45,6 +45,9 @@ type Options struct {
 	LogStdout          bool
 	AllowNonLoopback   bool
 	EnableLocalControl bool
+	// TrustedProxies lists the addresses or CIDR ranges, separated by commas,
+	// whose X-Forwarded-For is believed. Empty trusts nobody.
+	TrustedProxies string
 }
 
 type Server struct {
@@ -61,6 +64,7 @@ type Server struct {
 	dir            string
 	backupKeep     int
 	backupEvery    time.Duration
+	proxies        trustedProxies
 
 	syncSem     chan struct{}
 	pkgSem      chan struct{} // component and package downloads
@@ -140,6 +144,10 @@ func StartWithOptions(opts Options) (*Server, error) {
 			return nil, err
 		}
 	}
+	proxies, err := parseTrustedProxies(opts.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
 		return nil, err
@@ -189,6 +197,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		db:          db,
 		backupKeep:  opts.BackupKeep,
 		backupEvery: opts.BackupInterval,
+		proxies:     trustedProxies{nets: proxies},
 		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
 		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
 		listSem:     make(chan struct{}, 1),
@@ -515,6 +524,9 @@ func (s *Server) admitSync(w http.ResponseWriter, r *http.Request, hash string, 
 	case err != nil:
 		s.fail(w, r, err)
 		return false
+	}
+	if key, vouched := s.clientAddr(r); vouched {
+		s.accounts.familiar.add(owner, key)
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {

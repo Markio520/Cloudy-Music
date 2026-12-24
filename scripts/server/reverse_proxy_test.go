@@ -273,6 +273,7 @@ func TestReverseProxyConfigsConsistentWithPrivateCloud(t *testing.T) {
 		for _, required := range []string{
 			"http2 on;",
 			"proxy_pass_request_headers off;",
+			"proxy_set_header X-Forwarded-For $remote_addr;",
 			`proxy_set_header X-Cloudy-Control-Token "";`,
 			`proxy_set_header Cookie "";`,
 			"location / { return 404; }",

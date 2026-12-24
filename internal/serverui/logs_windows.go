@@ -402,6 +402,8 @@ server {
     proxy_set_header Authorization $http_authorization;
     proxy_set_header Content-Type application/json;
     proxy_set_header Connection "";
+    # cloudyd 须设置 -trusted-proxies 127.0.0.1 才会采信
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Cloudy-Control-Token "";
     proxy_set_header Cookie "";
     proxy_connect_timeout 3s;

@@ -173,6 +173,7 @@ type cliConfig struct {
 	addr             string
 	tunnel           bool
 	allowNonLoopback bool
+	trustedProxies   string
 	base             string
 	invite           bool
 	backup           bool
@@ -276,6 +277,7 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	fs.StringVar(&cfg.addr, "listen", envString(getenv, "CLOUDYD_LISTEN", "127.0.0.1:19763"), "监听地址（默认仅回环）")
 	fs.BoolVar(&cfg.tunnel, "tunnel", defTunnel, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
 	fs.BoolVar(&cfg.allowNonLoopback, "allow-non-loopback", defAllowNonLoopback, "允许监听非回环地址（需配合显式 HTTPS -base）")
+	fs.StringVar(&cfg.trustedProxies, "trusted-proxies", envString(getenv, "CLOUDYD_TRUSTED_PROXIES", ""), "可信代理的地址或 CIDR，多个用逗号分隔；只采信它们转发的 X-Forwarded-For（默认都不信任）")
 	fs.StringVar(&cfg.base, "base", envString(getenv, "CLOUDYD_BASE", ""), "外部 HTTPS 地址")
 	fs.BoolVar(&cfg.invite, "invite", false, "生成五分钟有效的管理员单次配对链接并写入数据目录")
 	fs.BoolVar(&cfg.backup, "backup", false, "备份服务器数据后退出")
@@ -490,6 +492,7 @@ func run() error {
 		cfg.addr = "127.0.0.1:0"
 		cfg.allowNonLoopback = false
 		cfg.tunnel = false
+		cfg.trustedProxies = ""
 		cfg.base = ""
 		cfg.adminListen = ""
 		cfg.backupInterval = 0
@@ -519,6 +522,7 @@ func run() error {
 		Base:               cfg.base,
 		Tunnel:             cfg.tunnel,
 		AllowNonLoopback:   cfg.allowNonLoopback,
+		TrustedProxies:     cfg.trustedProxies,
 		BackupKeep:         cfg.backupKeep,
 		BackupInterval:     cfg.backupInterval,
 		AdminAddr:          cfg.adminListen,

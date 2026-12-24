@@ -74,12 +74,17 @@ func TestDockerFiles(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"docker/docker-compose.example.yml", "docker/docker-compose.build.yml"} {
-		if !strings.Contains(readText(t, name), "${CLOUDYD_BASE:?") {
+		text := readText(t, name)
+		if !strings.Contains(text, "${CLOUDYD_BASE:?") {
 			t.Errorf("%s starts without a public address", name)
 		}
+		// The setting must reach the server, and trust nobody by default.
+		if !strings.Contains(text, `CLOUDYD_TRUSTED_PROXIES: "${CLOUDYD_TRUSTED_PROXIES:-}"`) {
+			t.Errorf("%s does not pass the trusted proxies on", name)
+		}
 	}
-	if strings.Contains(readText(t, "docker/.env.example"), "TRUSTED_PROXIES") {
-		t.Error("setting without effect")
+	if !strings.Contains(readText(t, "docker/.env.example"), "\nCLOUDYD_TRUSTED_PROXIES=\n") {
+		t.Error("the example must trust no proxy")
 	}
 }
 

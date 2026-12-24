@@ -61,6 +61,7 @@ sudo chmod 0640 /etc/cloudy-server/cloudy-server.env
 | `CLOUDYD_BASE` | （空） | 外部 HTTPS 根地址（如 `https://music.example.com`，不含路径与查询串）。 |
 | `CLOUDYD_ALLOW_NON_LOOPBACK` | `0` | 是否允许监听非回环地址（设为 `1` 时必须同时设置 `https://` 的 `CLOUDYD_BASE`）。 |
 | `CLOUDYD_TUNNEL` | `0` | 设为 `1` 启用 Tunnel 严格网关校验模式。 |
+| `CLOUDYD_TRUSTED_PROXIES` | （空，都不信任） | 反向代理或 cloudflared 的地址，同机填 `127.0.0.1`。设置后登录失败按真实来访地址计数，陌生人不能把成员锁在外面，见[说明](../server/user-and-device.md#51-来访地址从哪里来)。 |
 | `CLOUDYD_BACKUP_INTERVAL` | `24h`（代码默认 `0`） | 后台定时热备份间隔（如 `12h`、`24h`，`0` 关闭）。 |
 | `CLOUDYD_BACKUP_KEEP` | `7` | 自动保留最近备份份数（`0` 表示不自动清理）。 |
 | `CLOUDYD_MEM_LIMIT` | `10` | Go 运行时软内存上限（MiB）。 |
@@ -95,6 +96,8 @@ sudo systemctl status cloudy-server
   - 进程与控制通道：`sudo -u cloudy /usr/local/bin/cloudyd-ctl -dir /var/lib/cloudy-server -status`
   - HTTP 探针：`curl -fsS http://127.0.0.1:19763/healthz`（返回 `{"status":"ok","version":"1.1.0"}`）
 - **HTTPS 反向代理**：参考随包附带的 `Caddyfile.example` 或 `nginx.conf.example`（仓库位置 `scripts/server/reverse-proxy/`），将公网 HTTPS 域名转发至 `127.0.0.1:19763`（**仅放行 14 个 `POST /v1/*` 业务接口**，包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限，绝不转发 `/healthz`、`/admin`、`/control`，读取超时 ≥ 120s）。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
+
+  配好代理后在环境文件中设置 `CLOUDYD_TRUSTED_PROXIES=127.0.0.1` 并重启服务。Nginx 须有 `proxy_set_header X-Forwarded-For $remote_addr;`（模板已包含，旧配置请补上）。
 
   Nginx 模板里的 `http2 on;` 需要 1.25.1 或更高版本；Debian 12、Ubuntu 24.04 自带的版本较旧，按模板内注释改成旧写法。
 

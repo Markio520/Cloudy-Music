@@ -168,7 +168,8 @@ func TestStrangersCannotLockOutMembers(t *testing.T) {
 		t.Fatalf("right password during a flood: %v", err)
 	}
 	// The limit per name still holds, even for the right password.
-	if _, err := s.db.Exec("INSERT INTO login_limits VALUES(?,?,5) ON CONFLICT(bucket) DO UPDATE SET failures=5", digest("victim"), soon); err != nil {
+	here := loginAttempt{folded: digest("victim"), key: "127.0.0.1"}
+	if _, err := s.db.Exec("INSERT INTO login_limits VALUES(?,?,5) ON CONFLICT(bucket) DO UPDATE SET failures=5", here.pair(), soon); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Login(t.Context(), s.Base, "victim", "right-pass", ""); !errors.Is(err, ErrAccountBusy) || errors.Is(err, ErrServerBusy) {

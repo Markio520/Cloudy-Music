@@ -36,6 +36,9 @@ server {
     proxy_set_header Authorization $http_authorization;
     proxy_set_header Content-Type application/json;
     proxy_set_header Connection "";
+    # 告诉 cloudyd 真实来访地址；cloudyd 须设置 -trusted-proxies 127.0.0.1 才会采信。
+    # 用 $remote_addr 覆盖，不要改成会保留来访者自带内容的写法。
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Cloudy-Control-Token "";
     proxy_set_header Cookie "";
     proxy_connect_timeout 3s;

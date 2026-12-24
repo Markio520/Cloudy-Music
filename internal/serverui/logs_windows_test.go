@@ -63,6 +63,9 @@ func TestReverseProxyTemplatesForbidAdminPort(t *testing.T) {
 	if !strings.Contains(nginx, "http2 on;") || !strings.Contains(nginx, "client_max_body_size 2m;") {
 		t.Fatalf("nginx template missing `http2 on;` or `client_max_body_size 2m;`:\n%s", nginx)
 	}
+	if !strings.Contains(nginx, "proxy_set_header X-Forwarded-For $remote_addr;") {
+		t.Fatalf("nginx template hides the client address:\n%s", nginx)
+	}
 	if !strings.Contains(caddy, "max_size 2097152") {
 		t.Fatalf("caddy template missing 2 MiB max_size:\n%s", caddy)
 	}

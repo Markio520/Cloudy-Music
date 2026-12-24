@@ -40,7 +40,7 @@ D 使用 TLS 1.2 及以上、带 Content-Length 的 POST 和流式响应。Caddy
 
 配置步骤与启动参数见 [Windows 部署指南 3.1 节](../../docs/deployment/windows.md#31-可选让网页管理后台可从公网访问)：域名解析与端口放行、受信证书 PEM、口令文件、`-admin-listen 0.0.0.0:19764 -admin-cert … -admin-key … -admin-password-file …`。证书续期后须重启。验收时确认明文 HTTP 不可用、登录页证书链正确、连续错误 5 次后返回 429、二次验证与本机重置命令可用。
 
-不建议在管理端口前再加反向代理：服务端不信任 `X-Forwarded-For`，所有访问者会被视为同一地址，互相影响锁定。
+不建议在管理端口前再加反向代理：管理页不采信 `X-Forwarded-For`（`-trusted-proxies` 只用于同步端口），所有访问者会被视为同一地址，互相影响锁定。
 
 ## 获准后的操作顺序
 
@@ -53,6 +53,8 @@ D 使用 TLS 1.2 及以上、带 Content-Length 的 POST 和流式响应。Caddy
 ## 独立 Tunnel 直连模式
 
 同机连接器可将业务主机转给 http://127.0.0.1:19763，cloudyd 启动参数增加 `-tunnel`，`-base` 使用对应 HTTPS 根地址。保留外部 Host，禁用缓存、挑战页及 URL 重写，确保 POST 通过时有固定 Content-Length。连接器到回环的 HTTP 仅用于同一台主机，外部 HTTPS 在边缘终止。无需再运行独立反代。不要发布控制、管理、指标端口。未加该开关时仍需原有网关。
+
+使用 cloudflared 时再加 `-trusted-proxies 127.0.0.1`，登录失败才会按真实来访地址计数（Cloudflare 把来访地址追加在 `X-Forwarded-For` 最右边）。其他连接器须先确认会写入或追加该头；纯 TCP 转发的不要加，否则来访者可以伪造地址。`-tunnel` 本身不会自动采信。
 
 Windows 内存受限环境本轮采用 Go 1.27.5 amd64 的 [GOFIPS140=certified](https://go.dev/doc/security/fips140) 构建，仅对服务端构建和对应测试设置。该选项会改变密码模块和默认运行模式。更换工具链时记录实际模块版本并复测签名兼容性和两项内存峰值。以下命令从仓库根目录在单独的 PowerShell 会话运行。
 

@@ -36,9 +36,11 @@ func newLoginLimiter() *loginLimiter {
 	return &loginLimiter{clients: make(map[string]*loginClient), now: time.Now}
 }
 
-// loginAddr returns the peer address and its throttling key. Forwarding headers
-// are deliberately ignored: the project has no trusted proxy setting, so they
-// are attacker controlled. IPv6 clients are grouped by /64.
+// loginAddr returns an address and its throttling key. IPv6 clients are grouped
+// by /64. The admin pages pass the peer itself and ignore forwarding headers
+// even from a trusted proxy: behind a container gateway, direct visitors of the
+// admin port have the same address as the proxy of the sync port. See
+// clientAddr for the sync port.
 func loginAddr(remote string) (ip, key string) {
 	host, _, err := net.SplitHostPort(remote)
 	if err != nil {

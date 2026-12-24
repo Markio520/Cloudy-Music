@@ -99,6 +99,7 @@ CLOUDYD_BACKUP_KEEP=7
 CLOUDYD_MEM_LIMIT=10
 CLOUDYD_LOG_STDOUT=1
 CLOUDYD_TUNNEL=0
+CLOUDYD_TRUSTED_PROXIES=
 ```
 
 ### 3.2 启动与验证
@@ -110,6 +111,21 @@ docker compose logs -f cloudy-server
 ```
 
 确认日志中出现服务启动提示且 `docker compose ps` 状态变为 `healthy` 后，配置同机 HTTPS 反向代理（参见 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`），**仅转发 14 个 `POST /v1/*` 业务接口**（包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限）至 `127.0.0.1:19763`，**绝不转发 `/healthz`、`/admin`、`/control`**。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
+
+### 3.3 设置可信代理
+
+登录失败按来访地址计数。容器看到的来访者都是网桥网关，不设置时，知道用户名的陌生人可以把该账号锁住 5 分钟。代理配好后查出网关地址：
+
+```bash
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' cloudy-server
+```
+
+写入 `.env`（例如 `CLOUDYD_TRUSTED_PROXIES=172.18.0.1`），再执行 `docker compose up -d`。
+
+- 只适用于端口映射为 `127.0.0.1:19763:19763`、代理在同一台主机上的情况。代理也在容器里时，填那个容器在共用网络中的地址；代理在另一台设备上时，多数环境填那台设备的地址。
+- 网关地址会代表所有经端口映射进来的连接，因此 `19763` 不能同时对外开放，否则来访者可以伪造地址。
+- 重建网络后网关可能变化，届时日志会提示 `X-Forwarded-For ignored`，按上面的命令重新核对。
+- 代理须写入 `X-Forwarded-For`。仓库的 Caddy、Nginx 模板都会写；NAS 自带的反向代理请按[核对方法](../server/user-and-device.md#51-来访地址从哪里来)确认。
 
 ---
 

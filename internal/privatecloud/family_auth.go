@@ -1801,7 +1801,9 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 			}
 			var folded1, folded2 string
 			_ = tx.QueryRow("SELECT lower(?), lower(?)", targetUser, dbName).Scan(&folded1, &folded2)
-			_, _ = tx.Exec("DELETE FROM login_limits WHERE bucket IN (?,?)", digest(folded1), digest(folded2))
+			for _, folded := range []string{folded1, folded2} {
+				_, _ = tx.Exec("DELETE FROM login_limits WHERE bucket='name:'||?1 OR substr(bucket,1,64)=?1", digest(folded))
+			}
 			if err := tx.Commit(); err != nil {
 				return 500, err
 			}

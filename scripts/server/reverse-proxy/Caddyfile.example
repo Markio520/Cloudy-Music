@@ -1,6 +1,7 @@
 # 专项 E 备选。仅供已有网关评审，启用前确认自动证书行为与日志策略。
 # 仅转发同步端口 127.0.0.1:19763，不转发网页管理端口 19764、健康检查或本地控制通道。
 # 网页管理如需放公网，由 cloudyd 在独立端口自带 HTTPS 提供（见部署文档），不经本站点。
+# Caddy 会自动写入 X-Forwarded-For；cloudyd 须设置 -trusted-proxies 127.0.0.1 才会按真实来访地址限制登录。
 music-sync.example.com {
     @cloudy_4k {
         method POST

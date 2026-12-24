@@ -87,6 +87,7 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 
 - **默认仅回环监听**：`-listen` 默认 `127.0.0.1:19763`；非回环监听必须同时显式开启 `-allow-non-loopback` 并提供 `https://` 根地址 `-base`（不得含路径、查询串或认证信息），否则拒绝启动。
 - **Tunnel 网关模式**：开启 `-tunnel` 时，启用严格主机名、路径与请求体上限校验，防止直连暴露非预期入口。
+- **可信代理**：`-trusted-proxies` 默认为空，不采信任何转发头；设置后只用于账号登录按来访地址限流，见[来访地址从哪里来](user-and-device.md#51-来访地址从哪里来)。
 - **协议版本与 14 个 `/v1/*` 客户端业务接口**：
   - 协议摘要为 `v1 (/v1/pair,/v1/sync,/v1/packages) + order-v1 + extras-v1 + profile-v1`，已认证响应统一携带 `X-Cloudy-Capabilities: order-v1,extras-v1,profile-v1`。
   - 同步端口仅对外提供 14 个 `POST /v1/*` 业务接口（禁止查询字符串），反代模板分级限制请求体上限：

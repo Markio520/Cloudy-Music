@@ -54,6 +54,7 @@ sudo chmod 0700 /你的路径/cloudy-server/data /你的路径/cloudy-server/bac
 | `CLOUDYD_ALLOW_NON_LOOPBACK` | `1` | Bridge 模式下允许容器内监听 `0.0.0.0:19763`（启用时必须设置 `https://` 的 `CLOUDYD_BASE`）。 |
 | `CLOUDYD_BASE` | **必填** | 外部 HTTPS 根地址（如 `https://music.example.com`）。 |
 | `CLOUDYD_TUNNEL` | `0` | 仅当部署在严格 Tunnel 网关后时设为 `1`（此时需将健康检查改为 `cloudyd-ctl -dir /data -status`）。 |
+| `CLOUDYD_TRUSTED_PROXIES` | （空，都不信任） | 反向代理的地址，Bridge 模式下是容器看到的网关地址。设置后陌生人不能把成员的账号锁在外面，见 [Docker 部署指南](docker.md#33-设置可信代理)。 |
 | `CLOUDYD_LOG_STDOUT` | `1` | 输出脱敏日志至容器标准输出，便于 NAS 日志界面查看。 |
 | `CLOUDYD_BACKUP_INTERVAL` | `24h` | 自动热备份间隔（`0` 表示关闭定时备份）。 |
 | `CLOUDYD_BACKUP_KEEP` | `7` | 自动保留最近备份份数。 |

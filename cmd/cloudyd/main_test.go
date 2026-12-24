@@ -76,6 +76,7 @@ func TestParseConfigEnvVarsAndOverrides(t *testing.T) {
 		"CLOUDYD_BACKUP_KEEP":         "14",
 		"CLOUDYD_MEM_LIMIT":           "24",
 		"CLOUDYD_LOG_STDOUT":          "true",
+		"CLOUDYD_TRUSTED_PROXIES":     "127.0.0.1, 172.18.0.1",
 	}
 	getenv := func(k string) string { return env[k] }
 
@@ -95,6 +96,7 @@ func TestParseConfigEnvVarsAndOverrides(t *testing.T) {
 		cfg.backupInterval != 12*time.Hour ||
 		cfg.backupKeep != 14 ||
 		cfg.memLimitMB != 24 ||
+		cfg.trustedProxies != "127.0.0.1, 172.18.0.1" ||
 		!cfg.logStdout {
 		t.Fatalf("unexpected cfg from env: %+v", cfg)
 	}
@@ -106,12 +108,18 @@ func TestParseConfigEnvVarsAndOverrides(t *testing.T) {
 		"-allow-non-loopback=false",
 		"-backup-keep", "3",
 		"-log-stdout=false",
+		"-trusted-proxies=",
 	}, getenv)
 	if err != nil {
 		t.Fatalf("parseConfig override failed: %v", err)
 	}
-	if cfg2.dir != "/override" || cfg2.addr != "127.0.0.1:0" || cfg2.allowNonLoopback || cfg2.backupKeep != 3 || cfg2.logStdout {
+	if cfg2.dir != "/override" || cfg2.addr != "127.0.0.1:0" || cfg2.allowNonLoopback || cfg2.backupKeep != 3 || cfg2.logStdout || cfg2.trustedProxies != "" {
 		t.Fatalf("CLI flags did not override env: %+v", cfg2)
+	}
+
+	// Nobody is trusted unless asked for.
+	if def, err := parseConfig(nil, func(string) string { return "" }); err != nil || def.trustedProxies != "" {
+		t.Fatal("default trusts a proxy", err)
 	}
 
 	// Invalid env values fail cleanly.
