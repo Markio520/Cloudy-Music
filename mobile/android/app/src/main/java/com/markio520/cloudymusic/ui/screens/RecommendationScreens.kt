@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -73,7 +73,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import com.markio520.cloudymusic.ui.components.BarIconButton
 import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.DetailTopBar
 import com.markio520.cloudymusic.ui.components.DetailTopBarHeight
@@ -225,7 +225,7 @@ fun DailyRecommendScreen(
         DetailTopBar(title = "每日推荐", collapsed = collapsed, onBack = onBack) {
             Box {
                 BarIconButton(icon = CloudyIcons.More, contentDescription = "更多", onClick = { showMenu = true })
-                CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                CloudyMenuSheet(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     CloudyMenuItem(label = "换一批", icon = CloudyIcons.Refresh, onClick = {
                         showMenu = false
                         onRefreshBatch()
@@ -526,44 +526,17 @@ fun RecommendationPrefsScreen(
     }
 
     if (showResetDialog) {
-        AlertDialog(
+        CloudyDialog(
+            title = "确认重置推荐偏好？",
+            subtitle = "收藏与歌单不受影响。",
             onDismissRequest = { showResetDialog = false },
-            containerColor = c.surfaceElevated,
-            titleContentColor = c.inkPrimary,
-            textContentColor = c.inkSecondary,
-            shape = RoundedCornerShape(CloudyCorners.Dialog),
-            title = {
-                Text(
-                    text = "确认重置推荐偏好？",
-                    style = MaterialTheme.typography.titleLarge,
-                )
+            confirmLabel = "确认重置",
+            isDanger = true,
+            onConfirm = {
+                showResetDialog = false
+                onResetPreferences()
             },
-            text = {
-                Text(
-                    text = "收藏与歌单不受影响。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showResetDialog = false
-                        onResetPreferences()
-                    },
-                ) {
-                    Text(
-                        text = "确认重置",
-                        color = c.danger,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
-                    Text(text = "取消", color = c.inkSecondary)
-                }
-            },
-        )
+        ) {}
     }
 }
 
@@ -600,7 +573,7 @@ private fun RecommendedTrackRow(
             recommendationReason = item.reason,
         )
         Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 44.dp)) {
-            CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+            CloudyMenuSheet(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                 CloudyMenuItem(label = "加入歌单…", icon = CloudyIcons.PlaylistAdd, onClick = {
                     showMenu = false
                     onAddToPlaylist()

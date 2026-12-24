@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
@@ -55,8 +56,6 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,8 +80,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.markio520.cloudymusic.data.discovery.AlbumDetailModel
 import com.markio520.cloudymusic.data.discovery.ArtistDetailModel
 import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
@@ -119,7 +116,7 @@ import androidx.compose.ui.platform.LocalDensity
 import coil.compose.AsyncImage
 import com.markio520.cloudymusic.ui.components.BarIconButton
 import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.DetailHeader
 import com.markio520.cloudymusic.ui.components.DetailTopBar
@@ -560,23 +557,11 @@ private fun CustomSmartPlaylistEditorDialog(
         }.value
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .heightIn(max = 680.dp)
-                .clip(RoundedCornerShape(CloudyCorners.Dialog))
-                .border(1.dp, c.glassBorder, RoundedCornerShape(CloudyCorners.Dialog)),
-            color = c.surfaceElevated,
-        ) {
+    CloudySheet(onDismiss = onDismiss) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -803,7 +788,6 @@ private fun CustomSmartPlaylistEditorDialog(
                     }
                 }
             }
-        }
     }
 }
 
@@ -846,13 +830,12 @@ private fun SmartRuleEditorRow(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
-                DropdownMenu(
-                    expanded = expanded,
-                    onDismissRequest = { expanded = false },
-                ) {
+                CloudyMenuSheet(expanded = expanded, onDismissRequest = { expanded = false }) {
                     SmartRuleField.entries.forEach { field ->
-                        DropdownMenuItem(
-                            text = { Text(field.label) },
+                        CloudyMenuItem(
+                            label = field.label,
+                            icon = Icons.Rounded.Tune,
+                            selected = field == rule.field,
                             onClick = {
                                 onUpdate(rule.copy(field = field))
                                 expanded = false
@@ -1323,7 +1306,7 @@ fun ArtistDetailScreen(
                     tint = if (hasPhoto && !collapsed) Color.White else c.inkPrimary,
                     onClick = { showMenu = true },
                 )
-                CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                CloudyMenuSheet(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     CloudyMenuItem(label = "随机播放", icon = CloudyIcons.Shuffle, enabled = artist.tracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onShufflePlay(artist.tracks)
@@ -1550,7 +1533,7 @@ fun AlbumDetailScreen(
         DetailTopBar(title = album.title, collapsed = collapsed, onBack = onBack) {
             Box {
                 BarIconButton(icon = CloudyIcons.More, contentDescription = "更多", onClick = { showMenu = true })
-                CloudyDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                CloudyMenuSheet(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     CloudyMenuItem(label = "随机播放", icon = CloudyIcons.Shuffle, enabled = allTracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onPlayAlbum(allTracks.shuffled())

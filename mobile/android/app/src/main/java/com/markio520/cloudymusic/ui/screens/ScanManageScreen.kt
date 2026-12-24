@@ -47,7 +47,7 @@ import com.markio520.cloudymusic.data.local.ScanConfig
 import com.markio520.cloudymusic.data.local.ScanFolderEntry
 import com.markio520.cloudymusic.data.local.ScanResultStats
 import com.markio520.cloudymusic.ui.components.CloudyDialog
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
@@ -379,7 +379,7 @@ private fun ScanFolderRow(
                     iconSize = 18.dp,
                     modifier = Modifier.size(36.dp),
                 )
-                CloudyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
                     CloudyMenuItem(
                         label = if (entry.enabled) "停用扫描" else "启用扫描",
                         icon = if (entry.enabled) Icons.Rounded.ToggleOff else Icons.Rounded.ToggleOn,

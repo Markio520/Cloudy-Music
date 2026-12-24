@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -993,68 +995,68 @@ private fun DownloadSettingsDialog(
         dismissLabel = null,
         onConfirm = onDismiss,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("仅 Wi-Fi 下载", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, modifier = Modifier.weight(1f))
-            CloudySwitch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("下载音质", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-            DesktopSegmentedControl(
-                items = listOf(
-                    DownloadQuality.LOSSLESS_FIRST to "无损优先",
-                    DownloadQuality.HIGH_QUALITY to "高品质",
-                ),
-                selected = settings.quality,
-                onSelect = onSelectQuality,
-            )
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text("下载保存目录", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = settings.downloadDirLabel,
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                CloudySecondaryButton(
-                    label = "选择文件夹",
-                    icon = Icons.Rounded.FolderOpen,
-                    onClick = onPickDownloadFolder,
-                    modifier = Modifier.weight(1f),
+                Text("仅 Wi-Fi 下载", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, modifier = Modifier.weight(1f))
+                CloudySwitch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
+            }
+    
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
+    
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("下载音质", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                DesktopSegmentedControl(
+                    items = listOf(
+                        DownloadQuality.LOSSLESS_FIRST to "无损优先",
+                        DownloadQuality.HIGH_QUALITY to "高品质",
+                    ),
+                    selected = settings.quality,
+                    onSelect = onSelectQuality,
                 )
-                if (settings.downloadTreeUri.isNotBlank()) {
+            }
+    
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
+    
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("下载保存目录", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = settings.downloadDirLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     CloudySecondaryButton(
-                        label = "恢复默认",
-                        onClick = onResetDownloadFolder,
+                        label = "选择文件夹",
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = onPickDownloadFolder,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (settings.downloadTreeUri.isNotBlank()) {
+                        CloudySecondaryButton(
+                            label = "恢复默认",
+                            onClick = onResetDownloadFolder,
+                        )
+                    }
                 }
             }
         }
     }
 }
-
-
 
 @Composable
 private fun EmptyStateBlock(

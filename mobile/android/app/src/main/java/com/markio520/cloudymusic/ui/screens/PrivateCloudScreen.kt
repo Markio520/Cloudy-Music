@@ -743,7 +743,8 @@ private fun CloudForm(
     CloudyDialog(
         title = title,
         subtitle = subtitle,
-        onDismissRequest = { if (!sending) onDismissRequest() },
+        onDismissRequest = onDismissRequest,
+        canDismiss = { !sending },
         confirmLabel = if (sending) "提交中…" else confirmLabel,
         confirmEnabled = !sending,
         dismissLabel = if (sending) null else dismissLabel,

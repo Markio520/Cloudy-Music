@@ -46,7 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.ui.components.CloudyDialog
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
@@ -195,7 +195,7 @@ private fun PlaylistRow(
             IconButton(onClick = { menu = true }) {
                 Icon(CloudyIcons.MoreV, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(20.dp))
             }
-            CloudyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
                 CloudyMenuItem(label = "打开歌单", icon = Icons.AutoMirrored.Rounded.PlaylistPlay, onClick = {
                     menu = false
                     onOpenPlaylist(pl)

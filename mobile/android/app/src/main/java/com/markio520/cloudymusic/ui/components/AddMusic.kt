@@ -82,7 +82,7 @@ fun AddMusicSheet(
         onDismiss()
         action()
     }
-    CloudyGlassSheet(onDismiss = onDismiss) {
+    CloudySheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
             Text(
                 "添加音乐",

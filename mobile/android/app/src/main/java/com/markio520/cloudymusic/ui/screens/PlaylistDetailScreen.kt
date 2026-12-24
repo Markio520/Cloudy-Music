@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.Dp
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CloudyDialog
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuDivider
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyTextField
@@ -481,7 +481,7 @@ fun PlaylistDetailScreen(
                     contentDescription = "更多",
                     onClick = { showMoreMenu = true },
                 )
-                CloudyDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                CloudyMenuSheet(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                     if (canReorder) {
                         CloudyMenuItem(
                             label = if (reorderMode) "完成调序" else "调整顺序",

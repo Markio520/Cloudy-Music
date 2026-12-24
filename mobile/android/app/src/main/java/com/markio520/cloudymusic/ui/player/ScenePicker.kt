@@ -29,9 +29,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,11 +60,7 @@ import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CoverArt
-import com.markio520.cloudymusic.ui.components.CloudyGlassSheet
-import com.markio520.cloudymusic.ui.components.GlassStyles
-import com.markio520.cloudymusic.ui.components.lightPanelColors
-import com.markio520.cloudymusic.ui.theme.LocalCloudyColors
-import androidx.compose.runtime.CompositionLocalProvider
+import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.theme.AmbientPalette
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
@@ -104,20 +98,12 @@ fun ScenePickerSheet(
     onDeleteUserImage: (String) -> Unit,
     onDismiss: () -> Unit,
     coverPalette: AmbientPalette? = null,
-    overPlayer: Boolean = true,
 ) {
-    // 08d: over the player it is a light, near-opaque floating glass panel whatever the theme;
-    // from 首页 / 设置 it follows the theme like the other sheets (27 / 29).
-    val c = if (overPlayer) lightPanelColors() else CloudyTheme.colors
+    val c = CloudyTheme.colors
     var chip by rememberSaveable { mutableStateOf(CHIP_ALL) }
     var deleteTarget by rememberSaveable { mutableStateOf<String?>(null) }
 
-    CloudyGlassSheet(
-        onDismiss = onDismiss,
-        scrim = Color.Black.copy(alpha = if (overPlayer) 0.35f else 0.32f),
-        panel = if (overPlayer) GlassStyles.playerPanel(0.95f) else GlassStyles.dialog(c),
-    ) {
-      CompositionLocalProvider(LocalCloudyColors provides c) {
+    CloudySheet(onDismiss = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -218,7 +204,6 @@ fun ScenePickerSheet(
                 }
             }
         }
-      }
     }
 
     deleteTarget?.let { id ->

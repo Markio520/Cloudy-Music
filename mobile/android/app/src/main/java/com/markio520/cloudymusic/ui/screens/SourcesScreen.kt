@@ -52,7 +52,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.SearchScope
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
@@ -135,7 +135,7 @@ fun SourcesScreen(
                                     CloudySwitch(checked = pack.enabled, onCheckedChange = { onToggleSourcePack(pack.id, it) })
                                 },
                             )
-                            CloudyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
                                 CloudyMenuItem(
                                     label = if (pack.enabled) "停用" else "启用",
                                     icon = CloudyIcons.Globe,
@@ -189,7 +189,7 @@ fun SourcesScreen(
                                         Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                                     },
                                 )
-                                CloudyDropdownMenu(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }) {
+                                CloudyMenuSheet(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }) {
                                     SearchScope.entries.forEach { scope ->
                                         CloudyMenuItem(
                                             label = scope.label,

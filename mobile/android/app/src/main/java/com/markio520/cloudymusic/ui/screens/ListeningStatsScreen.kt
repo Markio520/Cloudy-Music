@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.CloudyDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,7 +46,6 @@ import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -249,13 +250,13 @@ internal fun ListeningStatsScreen(
     }
 
     if (showPrivacyDialog) {
-        AlertDialog(
+        CloudyDialog(
+            title = "隐私与记录管理",
             onDismissRequest = { showPrivacyDialog = false },
-            containerColor = c.surfaceElevated,
-            title = {
-                Text("隐私与记录管理", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
-            },
-            text = {
+            confirmLabel = "完成",
+            dismissLabel = null,
+            onConfirm = { showPrivacyDialog = false },
+        ) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -319,13 +320,7 @@ internal fun ListeningStatsScreen(
                         )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPrivacyDialog = false }) {
-                    Text("完成", color = c.accent)
-                }
-            },
-        )
+        }
     }
 
     if (showDeleteRangeDialog) {
@@ -347,12 +342,15 @@ internal fun ListeningStatsScreen(
         val matches = remember(filter, recent) {
             recent.filter { it.title.contains(filter, true) || it.artist.contains(filter, true) }
         }
-        AlertDialog(
+        CloudyDialog(
+            title = "选择要清理的歌曲",
             onDismissRequest = { chooseTrack = false },
-            title = { Text("选择要清理的歌曲") },
-            text = {
+            confirmLabel = "取消",
+            dismissLabel = null,
+            onConfirm = { chooseTrack = false },
+        ) {
                 Column {
-                    OutlinedTextField(filter, { filter = it }, label = { Text("歌曲或歌手") }, singleLine = true)
+                    CloudyTextField(value = filter, onValueChange = { filter = it }, placeholder = "歌曲或歌手")
                     LazyColumn(Modifier.weight(1f, fill = false)) {
                         items(matches, key = { it.identityKey }) { event ->
                             Column(Modifier.fillMaxWidth().clickable {
@@ -365,9 +363,7 @@ internal fun ListeningStatsScreen(
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { chooseTrack = false }) { Text("取消") } },
-        )
+        }
     }
 
     val target = deleteTrack
@@ -378,50 +374,31 @@ internal fun ListeningStatsScreen(
             if (target != null) it.identityKey == target.identityKey
             else interval != null && it.startedAtMs in interval.first..interval.second
         }
-        AlertDialog(
+        CloudyDialog(
+            title = "确认删除听歌记录？",
+            subtitle = "将删除 $count 条记录，无法撤销。",
             onDismissRequest = dismiss,
-            title = { Text("确认删除听歌记录？") },
-            text = { Text("将删除 $count 条记录，无法撤销。") },
-            dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (target != null) onDeleteByTrack(target.identityKey)
-                    else if (interval != null) onDeleteByDateRange(interval.first, interval.second)
-                    dismiss()
-                }) { Text("确认删除", color = c.danger) }
+            confirmLabel = "确认删除",
+            isDanger = true,
+            onConfirm = {
+                if (target != null) onDeleteByTrack(target.identityKey)
+                else if (interval != null) onDeleteByDateRange(interval.first, interval.second)
+                dismiss()
             },
-        )
+        ) {}
     }
     if (showClearConfirmDialog) {
-        AlertDialog(
+        CloudyDialog(
+            title = "确认清空全部听歌记录？",
+            subtitle = "将删除 ${events.size} 条记录，无法撤销。",
             onDismissRequest = { showClearConfirmDialog = false },
-            containerColor = c.surfaceElevated,
-            title = {
-                Text("确认清空全部听歌记录？", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+            confirmLabel = "确认清空",
+            isDanger = true,
+            onConfirm = {
+                showClearConfirmDialog = false
+                onClearAllRecords()
             },
-            text = {
-                Text(
-                    "将删除 ${events.size} 条记录，无法撤销。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirmDialog = false }) {
-                    Text("取消", color = c.inkSecondary)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearConfirmDialog = false
-                        onClearAllRecords()
-                    },
-                ) {
-                    Text("确认清空", color = c.danger, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
+        ) {}
     }
 }
 
@@ -926,13 +903,33 @@ private fun DateRangeInputDialog(
     var endText by remember { mutableStateOf(today.format(ISO_DATE_FMT)) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    CloudyDialog(
+        title = title,
         onDismissRequest = onDismiss,
-        containerColor = c.surfaceElevated,
-        title = {
-            Text(title, style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+        confirmLabel = confirmLabel,
+        isDanger = isDanger,
+        onConfirm = {
+                val zone = ZoneId.systemDefault()
+                val parsedStart = runCatching { LocalDate.parse(startText, ISO_DATE_FMT) }.getOrNull()
+                val parsedEnd = runCatching { LocalDate.parse(endText, ISO_DATE_FMT) }.getOrNull()
+                when {
+                    parsedStart == null || parsedEnd == null -> {
+                        errorText = "日期格式不正确，请使用 YYYY-MM-DD"
+                    }
+                    parsedStart.isAfter(parsedEnd) -> {
+                        errorText = "开始日期不能晚于结束日期"
+                    }
+                    parsedStart.year !in 1..9999 || parsedEnd.year !in 1..9999 -> {
+                        errorText = "请使用四位年份"
+                    }
+                    else -> {
+                        val startMs = parsedStart.atStartOfDay(zone).toInstant().toEpochMilli()
+                        val endMs = parsedEnd.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+                        onConfirm(startMs, endMs)
+                    }
+                }
         },
-        text = {
+    ) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = startText,
@@ -962,44 +959,7 @@ private fun DateRangeInputDialog(
                     )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = c.inkSecondary)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val zone = ZoneId.systemDefault()
-                    val parsedStart = runCatching { LocalDate.parse(startText, ISO_DATE_FMT) }.getOrNull()
-                    val parsedEnd = runCatching { LocalDate.parse(endText, ISO_DATE_FMT) }.getOrNull()
-                    when {
-                        parsedStart == null || parsedEnd == null -> {
-                            errorText = "日期格式不正确，请使用 YYYY-MM-DD"
-                        }
-                        parsedStart.isAfter(parsedEnd) -> {
-                            errorText = "开始日期不能晚于结束日期"
-                        }
-                        parsedStart.year !in 1..9999 || parsedEnd.year !in 1..9999 -> {
-                            errorText = "请使用四位年份"
-                        }
-                        else -> {
-                            val startMs = parsedStart.atStartOfDay(zone).toInstant().toEpochMilli()
-                            val endMs = parsedEnd.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
-                            onConfirm(startMs, endMs)
-                        }
-                    }
-                },
-            ) {
-                Text(
-                    text = confirmLabel,
-                    color = if (isDanger) c.danger else c.accent,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        },
-    )
+    }
 }
 
 private fun TrackRankEntry.toFallbackTrackItem(): TrackItem = TrackItem(

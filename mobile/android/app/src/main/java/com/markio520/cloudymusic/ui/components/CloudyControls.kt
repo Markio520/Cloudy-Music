@@ -1,5 +1,13 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.SheetValue
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -85,30 +93,18 @@ import com.markio520.cloudymusic.ui.theme.CloudyColors
 import com.markio520.cloudymusic.ui.theme.buildCloudyColors
 
 /**
- * Refined desktop-aligned popover menu (`20dp` corner, subtle border, icon-aligned compact rows).
+ * Menu as a [CloudySheet] of [CloudyMenuItem] rows; every former popover menu uses this.
  */
 @Composable
-fun CloudyDropdownMenu(
+fun CloudyMenuSheet(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
-    offset: DpOffset = DpOffset(0.dp, 6.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val c = CloudyTheme.colors
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        offset = offset,
-        shape = RoundedCornerShape(CloudyCorners.Pane),
-        containerColor = if (c.isDark) Color(0xF5222228) else Color(0xFAFFFFFF),
-        tonalElevation = 0.dp,
-        shadowElevation = 14.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, c.hairline),
-        modifier = Modifier.widthIn(min = 168.dp, max = 236.dp),
-    ) {
+    if (!expanded) return
+    CloudySheet(onDismiss = onDismissRequest) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
             content = content,
         )
     }
@@ -133,23 +129,22 @@ fun CloudyMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) c.accentSoft else Color.Transparent)
+            .height(48.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (isDanger) c.danger else if (selected) c.accent else c.inkSecondary,
-            modifier = Modifier.size(17.dp),
+            tint = if (!enabled) c.inkMuted else if (isDanger) c.danger else if (selected) c.accent else c.inkSecondary,
+            modifier = Modifier.size(22.dp),
         )
-        Spacer(Modifier.width(10.dp))
         Text(
             text = label,
-            fontSize = CloudyType.Value,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = CloudyType.Body,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -168,67 +163,37 @@ fun CloudyMenuDivider() {
 }
 
 /**
- * Final-design bottom sheet frame (mock 27/29, 08c/08d): floats 8dp from the screen edges, 26dp
- * corners on all sides, `.glass` surface (blurred screen behind, tint, 0.5dp edge, soft shadow)
- * over a [scrim], and a 36×4 handle. [panel] overrides the glass recipe (player panels are light and
- * near-opaque whatever the theme, see [lightPanelColors]).
+ * The one presentation every popup in the app uses (it is the play queue's): docked to the bottom
+ * edge, full width, 26dp top corners, M3 drag handle, scrim, slide and swipe-to-dismiss, content up
+ * to 580dp. The fill is the queue's card colour made opaque, so the page does not show through.
+ * [canDismiss] returning false keeps the sheet up (e.g. while a form is being submitted).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CloudyGlassSheet(
+fun CloudySheet(
     onDismiss: () -> Unit,
-    scrim: Color = Color.Black.copy(alpha = 0.32f),
-    panel: GlassStyle? = null,
+    canDismiss: () -> Boolean = { true },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
-    val shape = RoundedCornerShape(CloudyCorners.Dialog)
-    val style = (panel ?: GlassStyles.pane(c)).copy(scrim = scrim)
-    val source = LocalSheetBackdrop.current
+    val dismissible by rememberUpdatedState(canDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = shape,
-        containerColor = Color.Transparent,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || dismissible() },
+        ),
+        containerColor = c.surface.compositeOver(c.background),
         contentColor = c.inkPrimary,
-        tonalElevation = 0.dp,
-        scrimColor = scrim,
-        dragHandle = null,
+        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 580.dp)
                 .navigationBarsPadding()
-                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-                .glass(shape, style, source)
-                .clip(shape),
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 8.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(c.inkMuted.copy(alpha = 0.6f)),
-            )
-            content()
-        }
-    }
-}
-
-/** Light ink/surfaces for panels the design always draws light (08c / 08d over the dark player). */
-@Composable
-fun lightPanelColors(c: CloudyColors = CloudyTheme.colors): CloudyColors = if (!c.isDark) c else {
-    remember(c) {
-        buildCloudyColors(isDark = false, material = c.material).copy(
-            accent = c.accent,
-            accentBright = c.accentBright,
-            accentSoft = c.accent.copy(alpha = 0.10f),
-            accentGlow = c.accent.copy(alpha = 0.24f),
-            sqBorder = c.accent.copy(alpha = 0.36f),
-            accentOnSolid = c.accentOnSolid,
-            heart = c.accent,
+                .imePadding(),
+            content = content,
         )
     }
 }
@@ -344,7 +309,7 @@ fun CloudyTrackActionSheet(
     onAddToPlaylist: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
 ) {
-    CloudyGlassSheet(onDismiss = onDismiss) {
+    CloudySheet(onDismiss = onDismiss) {
         SheetTrackHeader(
             track = track,
             isFavorite = isFavorite,
@@ -369,8 +334,10 @@ fun CloudyTrackActionSheet(
 }
 
 /**
- * Confirmation dialog (mock 28): glass card 36dp from the screen edges, 26dp corners, 18sp title,
- * 12.5sp explanation of the impact, 36dp capsule buttons (plain cancel + accent or red confirm).
+ * Confirmation / short form, shown in the shared [CloudySheet]: 18sp title, 12.5sp explanation of the
+ * impact, capsule buttons (plain cancel + accent or red confirm). The content scrolls its own lists;
+ * the buttons stay visible. Swiping down or back calls [onDismissRequest]; [onSecondary] is the left
+ * button when it means something else than closing.
  */
 @Composable
 fun CloudyDialog(
@@ -382,73 +349,60 @@ fun CloudyDialog(
     confirmEnabled: Boolean = true,
     isDanger: Boolean = false,
     dismissLabel: String? = "取消",
+    canDismiss: () -> Boolean = { true },
+    onSecondary: () -> Unit = onDismissRequest,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
-    val shape = RoundedCornerShape(CloudyCorners.Dialog)
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        // `.glass.dlg` over a 32% scrim: blurred screen, 90% tint, 0.5dp edge, 0 18 44 -12 shadow.
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.setDimAmount(0.32f) }
-        val source = LocalSheetBackdrop.current
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 36.dp)
-                .dialogEnter()
-                .glass(shape, GlassStyles.dialog(c).copy(scrim = Color.Black.copy(alpha = 0.32f)), source)
-                .clip(shape),
-            color = Color.Transparent,
-        ) {
-            Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 20.dp)) {
+    CloudySheet(onDismiss = onDismissRequest, canDismiss = canDismiss) {
+        Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 20.dp)) {
+            Text(
+                text = title,
+                fontSize = CloudyType.DialogTitle,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.Bold,
+                color = c.inkPrimary,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = title,
-                    fontSize = CloudyType.DialogTitle,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.inkPrimary,
+                    text = subtitle,
+                    fontSize = CloudyType.Secondary,
+                    lineHeight = 19.sp,
+                    color = c.inkSecondary,
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = subtitle,
-                        fontSize = CloudyType.Secondary,
-                        lineHeight = 19.sp,
-                        color = c.inkSecondary,
-                    )
-                }
-                // Extra content gets 12dp of air only when it actually draws something.
-                Column(
-                    Modifier.layout { measurable, constraints ->
-                        val placeable = measurable.measure(constraints)
-                        val top = if (placeable.height > 0) 12.dp.roundToPx() else 0
+            }
+            // Extra content gets 12dp of air only when it actually draws something.
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .layout { measurable, constraints ->
+                        val gap = 12.dp.roundToPx()
+                        val placeable = measurable.measure(constraints.offset(vertical = -gap))
+                        val top = if (placeable.height > 0) gap else 0
                         layout(placeable.width, placeable.height + top) { placeable.place(0, top) }
                     },
-                    content = content,
-                )
-                Spacer(Modifier.height(22.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (dismissLabel != null) {
-                        CloudySecondaryButton(
-                            label = dismissLabel,
-                            onClick = onDismissRequest,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    CloudyPrimaryButton(
-                        label = confirmLabel,
-                        onClick = onConfirm,
-                        enabled = confirmEnabled,
-                        isDanger = isDanger,
+                content = content,
+            )
+            Spacer(Modifier.height(22.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (dismissLabel != null) {
+                    CloudySecondaryButton(
+                        label = dismissLabel,
+                        onClick = onSecondary,
                     )
+                    Spacer(Modifier.width(10.dp))
                 }
+                CloudyPrimaryButton(
+                    label = confirmLabel,
+                    onClick = onConfirm,
+                    enabled = confirmEnabled,
+                    isDanger = isDanger,
+                )
             }
         }
     }

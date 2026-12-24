@@ -54,7 +54,7 @@ import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CloudyDialog
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudySwitch
@@ -233,7 +233,7 @@ fun SettingsScreen(
                                     Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                                 },
                             )
-                            CloudyDropdownMenu(expanded = showStageMenu, onDismissRequest = { showStageMenu = false }) {
+                            CloudyMenuSheet(expanded = showStageMenu, onDismissRequest = { showStageMenu = false }) {
                                 PlayerStageStyle.entries.forEach { st ->
                                     CloudyMenuItem(
                                         label = st.label,

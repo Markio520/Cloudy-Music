@@ -2,6 +2,9 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
@@ -291,7 +294,7 @@ fun LibraryScreen(
                                 contentDescription = if (segTab == "playlists") "新建或导入歌单" else "添加音乐",
                                 onClick = { if (segTab == "playlists") showPlaylistAddMenu = true else onAddMusic() },
                             )
-                            com.markio520.cloudymusic.ui.components.CloudyDropdownMenu(
+                            com.markio520.cloudymusic.ui.components.CloudyMenuSheet(
                                 expanded = showPlaylistAddMenu,
                                 onDismissRequest = { showPlaylistAddMenu = false },
                             ) {
@@ -721,11 +724,14 @@ fun LibraryScreen(
         )
 
         if (showSortFilterSheet) {
-            androidx.compose.material3.AlertDialog(
+            CloudyDialog(
+                title = "排序与筛选",
                 onDismissRequest = { showSortFilterSheet = false },
-                title = { Text("排序与筛选", fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                confirmLabel = "完成",
+                dismissLabel = null,
+                onConfirm = { showSortFilterSheet = false },
+            ) {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Text filter for the library lists (global search stays on the 搜索 tab).
                         CloudyTextField(
                             value = ui.libraryQuery,
@@ -791,13 +797,7 @@ fun LibraryScreen(
                             }
                         }
                     }
-                },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(onClick = { showSortFilterSheet = false }) {
-                        Text("完成", color = c.accent)
-                    }
-                },
-            )
+            }
         }
     }
 }

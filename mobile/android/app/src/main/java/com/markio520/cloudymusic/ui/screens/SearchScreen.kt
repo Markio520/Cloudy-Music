@@ -88,7 +88,7 @@ import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
-import com.markio520.cloudymusic.ui.components.CloudyDropdownMenu
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.GlassCard
@@ -944,7 +944,7 @@ private fun SearchFilterMenu(
                 modifier = Modifier.size(18.dp),
             )
         }
-        CloudyDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        CloudyMenuSheet(expanded = expanded, onDismissRequest = { expanded = false }) {
             MenuGroupLabel("搜索范围")
             SearchScope.entries.forEach { option ->
                 CloudyMenuItem(

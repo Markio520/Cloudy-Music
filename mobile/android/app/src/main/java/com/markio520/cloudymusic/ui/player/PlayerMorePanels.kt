@@ -1,13 +1,10 @@
 package com.markio520.cloudymusic.ui.player
 
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.material3.LocalContentColor
+import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.CloudySheet
 import androidx.compose.ui.draw.drawBehind
 import com.markio520.cloudymusic.ui.components.CloudyIcons
-import com.markio520.cloudymusic.ui.components.CloudyGlassSheet
-import com.markio520.cloudymusic.ui.components.GlassStyles
-import com.markio520.cloudymusic.ui.components.lightPanelColors
-import com.markio520.cloudymusic.ui.theme.LocalCloudyColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,20 +58,17 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -186,17 +180,11 @@ fun PlayerMoreBottomSheet(
     onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
 ) {
-    // 08c: a light, near-opaque floating glass panel over the dark player, whatever the app theme.
-    val c = lightPanelColors()
+    val c = CloudyTheme.colors
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
 
-    CloudyGlassSheet(
-        onDismiss = onDismiss,
-        scrim = Color.Black.copy(alpha = 0.45f),
-        panel = GlassStyles.playerPanel(0.94f),
-    ) {
-      CompositionLocalProvider(LocalCloudyColors provides c, LocalContentColor provides c.inkPrimary) {
+    CloudySheet(onDismiss = onDismiss) {
         val menu = panel == PlayerMoreSubPanel.MENU
         Column(
             modifier = Modifier
@@ -420,7 +408,6 @@ fun PlayerMoreBottomSheet(
             }
             Spacer(Modifier.height(if (menu) 18.dp else 10.dp))
         }
-      }
     }
 }
 
@@ -1100,17 +1087,10 @@ fun EnhancedQueueSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surface,
-        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
-    ) {
+    CloudySheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 580.dp)
-                .navigationBarsPadding()
                 .padding(horizontal = 18.dp),
         ) {
             // Header: title + count + total duration + actions
@@ -1346,48 +1326,34 @@ fun EnhancedQueueSheet(
             "others" -> "清除当前以外的歌曲" to "将移除 ${playback.queue.size - 1} 首。"
             else -> "清除已播放歌曲" to "将移除 ${playback.currentIndex} 首。"
         }
-        AlertDialog(
+        CloudyDialog(
+            title = title,
+            subtitle = msg,
             onDismissRequest = { confirmClearAction = null },
-            title = { Text(title) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = {
-                    when (action) {
-                        "all" -> onClearAll()
-                        "others" -> onClearOthers()
-                        "played" -> onClearPlayed()
-                    }
-                    confirmClearAction = null
-                }) { Text("确认", color = c.accent) }
+            confirmLabel = "确认",
+            onConfirm = {
+                when (action) {
+                    "all" -> onClearAll()
+                    "others" -> onClearOthers()
+                    "played" -> onClearPlayed()
+                }
+                confirmClearAction = null
             },
-            dismissButton = {
-                TextButton(onClick = { confirmClearAction = null }) { Text("取消") }
-            },
-        )
+        ) {}
     }
 
     if (showSaveDialog) {
-        AlertDialog(
+        CloudyDialog(
+            title = "将队列保存为歌单",
             onDismissRequest = { showSaveDialog = false },
-            title = { Text("将队列保存为歌单") },
-            text = {
-                OutlinedTextField(
-                    value = saveName,
-                    onValueChange = { saveName = it },
-                    label = { Text("歌单名称") },
-                    singleLine = true,
-                )
+            confirmLabel = "保存",
+            onConfirm = {
+                onSaveAsPlaylist(saveName)
+                showSaveDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    onSaveAsPlaylist(saveName)
-                    showSaveDialog = false
-                }) { Text("保存", color = c.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) { Text("取消") }
-            },
-        )
+        ) {
+            CloudyTextField(value = saveName, onValueChange = { saveName = it }, placeholder = "歌单名称")
+        }
     }
 }
 

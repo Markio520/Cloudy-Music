@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.rememberSystemReduceMotion
 import com.markio520.cloudymusic.ui.components.navTransform
@@ -1313,7 +1315,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onDeleteUserImage = viewModel::deleteSceneImage,
                     onDismiss = viewModel::closeScenePicker,
                     coverPalette = ambient,
-                    overPlayer = ui.isPlayerExpanded,
                 )
             }
 
@@ -1486,7 +1487,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 confirmEnabled = !ui.importing && plan.tracks.isNotEmpty() && (isReimport || title.isNotBlank()),
                 onConfirm = { viewModel.confirmPlaylistImport(title) },
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     CloudyTextField(value = title, onValueChange = { title = it }, placeholder = "歌单名称")
                     Text("跳过重复 ${plan.duplicates} 条 · 缺标题 ${plan.missing} 条 · 待匹配 ${plan.pending} 首",
                         style = MaterialTheme.typography.bodyMedium, color = c.warn)
@@ -1540,7 +1541,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             CloudyDialog(
                 title = if (creating) "新建歌单并加入" else "添加到歌单",
                 subtitle = "${track.title} · ${track.artist}",
-                onDismissRequest = { if (creating) creating = false else trackToAddToPlaylist = null },
+                onDismissRequest = { trackToAddToPlaylist = null },
+                onSecondary = { creating = false },
                 confirmLabel = if (creating) "新建并加入" else "关闭",
                 confirmEnabled = !creating || name.isNotBlank(),
                 dismissLabel = if (creating) "返回" else null,
