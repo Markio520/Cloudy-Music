@@ -19,6 +19,7 @@ type appearance struct {
 	Motion         int
 	Glass          bool
 	MinimizeToTray bool `json:"MinimizeToTray,omitempty"`
+	NavCollapsed   bool `json:"NavCollapsed,omitempty"`
 }
 
 func readAppearance(path string) appearance {
@@ -145,6 +146,22 @@ func sidebarWidth(winWidth float32) float32 {
 	return 224
 }
 
+// navWidth is sidebarWidth with the user's choice to fold the labelled
+// sidebar away; narrower windows fold it on their own.
+func (w *window) navWidth(winWidth float32) float32 {
+	width := sidebarWidth(winWidth)
+	if w.NavCollapsed && width > railWidth {
+		return railWidth
+	}
+	return width
+}
+
+func (w *window) setNavCollapsed(collapsed bool) {
+	before := w.appearance
+	w.NavCollapsed = collapsed
+	w.persistAppearance(before)
+}
+
 // sidebar renders the native left navigation rail matching internal/app/ui_settings.go.
 func (w *window) sidebar(c *ui.Context, p palette) {
 	line := p.hairline
@@ -152,7 +169,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 	winW, _ := c.Size()
 	k := w.newKit(c, p)
 	defer k.release()
-	if sidebarWidth(winW) == railWidth {
+	if w.navWidth(winW) == railWidth {
 		w.rail(k, p)
 		return
 	}
@@ -162,7 +179,7 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 			pt.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
 		}).
 		Children(func() {
-			ui.Row(c).Height(38).Shrink(0).PaddingX(8).Gap(10).AlignItems(ui.Center).Margin(0, 0, 10, 0).Children(func() {
+			ui.Row(c).Height(38).Shrink(0).Padding(0, 0, 0, 8).Gap(10).AlignItems(ui.Center).Margin(0, 0, 10, 0).Children(func() {
 				ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(p.hover).Children(func() {
 					ui.Icon(c, iconCloud).Size(15, 15).TextColor(p.muted)
 				})
@@ -177,6 +194,11 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 					}
 					ui.Text(c, statusText).Tooltip("关闭窗口后服务继续运行").FontSize(12).TextColor(statusCol).SingleLine()
 				})
+				fold := k.iconButton("nav-collapse", "收起导航", iconBack, false)
+				fold.Size(28, 28)
+				if fold.Clicked() {
+					w.setNavCollapsed(true)
+				}
 			})
 			ui.Scroll(c.Key("server-nav-list")).Grow(1).MinHeight(0).Gap(2).Margin(0, -6, 0, -6).Padding(0, 6).Children(func() {
 				for _, i := range navigationOrder {
@@ -234,6 +256,12 @@ func (w *window) rail(k *kit, p palette) {
 			pt.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 16, W: 1, H: r.H - 32}, p.hairline, 0)
 		}).
 		Children(func() {
+			// A window too narrow for labels has nothing to expand into.
+			if winW, _ := c.Size(); sidebarWidth(winW) > railWidth {
+				if k.iconButton("nav-expand", "展开导航", iconNext, false).Clicked() {
+					w.setNavCollapsed(false)
+				}
+			}
 			for _, i := range navigationOrder {
 				item := navItems[i]
 				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview

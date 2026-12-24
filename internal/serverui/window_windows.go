@@ -727,7 +727,7 @@ func (w *window) noticeOverlay(c *ui.Context, p palette) {
 	defer k.release()
 	width, _ := c.Size()
 	narrow := width < 600
-	sideW := sidebarWidth(width)
+	sideW := w.navWidth(width)
 	shadowCol := ui.RGBA(0, 0, 0, 0.16)
 	if p.dark {
 		shadowCol = ui.RGBA(0, 0, 0, 0.44)

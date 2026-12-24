@@ -17,6 +17,7 @@ var (
 	iconDots   = strokeIcon(`<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>`)
 	iconKey    = strokeIcon(`<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/>`)
 	iconStop   = strokeIcon(`<circle cx="12" cy="12" r="8"/><path d="m6.5 6.5 11 11"/>`)
+	iconNext   = strokeIcon(`<path d="m9 18 6-6-6-6"/>`)
 )
 
 func userDisplayName(u cloud.User) string {
@@ -336,7 +337,7 @@ func (w *window) peoplePane(k *kit, p palette) {
 		case w.space.ID != "":
 			w.spaceView(k)
 		case chosen:
-			detail := width - sidebarWidth(width) - 2*pad
+			detail := width - w.navWidth(width) - 2*pad
 			if two {
 				detail -= listW
 			}
