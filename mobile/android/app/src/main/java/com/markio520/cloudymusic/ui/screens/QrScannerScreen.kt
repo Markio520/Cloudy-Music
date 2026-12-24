@@ -3,6 +3,7 @@ package com.markio520.cloudymusic.ui.screens
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import android.util.Size
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -29,10 +30,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
@@ -62,6 +67,7 @@ fun QrScannerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember(context) { PreviewView(context) }
     val scanned = rememberUpdatedState(onScanned)
+    var cameraError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(previewView, lifecycleOwner) {
         val executor = Executors.newSingleThreadExecutor()
@@ -73,7 +79,10 @@ fun QrScannerScreen(
         val delivered = AtomicBoolean(false)
         providerFuture.addListener({
             if (disposed) return@addListener
-            val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener
+            val provider = runCatching { providerFuture.get() }.getOrNull() ?: run {
+                cameraError = "无法打开相机"
+                return@addListener
+            }
             cameraProvider = provider
             val preview = Preview.Builder().build().also {
                 it.surfaceProvider = previewView.surfaceProvider
@@ -103,8 +112,12 @@ fun QrScannerScreen(
             }
             runCatching {
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-            }
+                val camera = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                // A camera that is taken or blocked by policy fails after binding.
+                camera.cameraInfo.cameraState.observe(lifecycleOwner) { state ->
+                    if (!disposed) cameraError = state.error?.let { cameraErrorText(it.code) }
+                }
+            }.onFailure { cameraError = "没有可用的后置相机" }
         }, main)
         onDispose {
             disposed = true
@@ -141,6 +154,14 @@ fun QrScannerScreen(
                 Text("扫描私人云二维码", style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             Spacer(Modifier.weight(1f))
+            cameraError?.let { reason ->
+                Text(reason, style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Spacer(Modifier.height(12.dp))
+                // The pairing code field is on the page below.
+                TextButton(onClick = onClose) { Text("输入配对码") }
+                Spacer(Modifier.weight(1f))
+                return@Column
+            }
             Box(
                 modifier = Modifier
                     .size(240.dp)
@@ -155,6 +176,12 @@ fun QrScannerScreen(
             Spacer(Modifier.weight(1f))
         }
     }
+}
+
+internal fun cameraErrorText(code: Int): String = when (code) {
+    CameraState.ERROR_CAMERA_IN_USE, CameraState.ERROR_MAX_CAMERAS_IN_USE -> "相机正被其他应用使用"
+    CameraState.ERROR_CAMERA_DISABLED, CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "相机已被系统停用"
+    else -> "无法打开相机"
 }
 
 internal fun decodePairingFrame(
