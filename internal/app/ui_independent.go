@@ -228,11 +228,9 @@ func (a *app) sourceShortcut(c *ui.Context) {
 				}
 			}
 		}
-		status := "仅本地"
 		if count > 0 {
-			status = fmt.Sprintf("%d 个已启用", count)
+			ui.Text(c, fmt.Sprintf("%d 个已启用", count)).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 		}
-		ui.Text(c, status).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 	})
 	if b.Clicked() {
 		a.manageSources(b)
@@ -246,7 +244,8 @@ func (a *app) accountShortcut(c *ui.Context) {
 		AlignItems(ui.Center).Border(1, border)
 	bg := p.hover.Alpha(0.55)
 	if !online {
-		b.Height(40).Border(0, ui.Transparent)
+		// Offline it is one more row, in line with 音源管理 above it.
+		b.Height(40).Border(0, ui.Transparent).PaddingX(10).Gap(10).Justify(ui.Start)
 		bg = ui.Transparent
 	}
 	if b.Hovered() {
@@ -255,9 +254,8 @@ func (a *app) accountShortcut(c *ui.Context) {
 	b.Background(b.AnimateColor("bg", bg, motionHover))
 	b.Children(func() {
 		if !online {
-			ui.Icon(c, iconUser).Size(16, 16).TextColor(p.muted)
-			ui.Text(c, name).FontSize(12.5).TextColor(p.muted).SingleLine()
-			ui.Text(c, sub).FontSize(11).TextColor(subColor).SingleLine().Shrink(1).MinWidth(0)
+			ui.Icon(c, iconUser).Size(18, 18).TextColor(p.muted)
+			ui.Text(c, name).FontSize(13).FontWeight(600).SingleLine()
 			return
 		}
 		ui.Box(c).Size(30, 30).Radius(999).Center().Shrink(0).Background(avBg).Children(func() {
@@ -472,7 +470,7 @@ func (a *app) independentContent(c *ui.Context) {
 	})
 }
 
-func (a *app) welcomeStepCard(c *ui.Context, key string, icon *ui.SVG, title, desc string, primary bool) ui.Element {
+func (a *app) welcomeStepCard(c *ui.Context, key string, icon *ui.SVG, title string, primary bool) ui.Element {
 	p := a.pal
 	card := actionBase(c.Key(key)).WidthPercent(100).Padding(12, 16).Gap(12).Radius(14).
 		AlignItems(ui.Center).Label(title)
@@ -501,7 +499,6 @@ func (a *app) welcomeStepCard(c *ui.Context, key string, icon *ui.SVG, title, de
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, title).FontSize(14).FontWeight(600).SingleLine()
-			ui.Text(c, desc).FontSize(12).TextColor(p.muted).SingleLine()
 		})
 		ui.Icon(c, iconForward).Size(15, 15).TextColor(p.faint).Shrink(0)
 	})
@@ -542,7 +539,7 @@ func (a *app) emptyCatalog(c *ui.Context) {
 	}
 	if welcome {
 		title = "欢迎使用 Cloudy"
-		sub = "选择音乐来源，随时开始无损聆听"
+		sub = ""
 		sourceLabel = "导入音源"
 	}
 	ui.Column(c.Key("library-empty")).Grow(1).Padding(top, 32, bottom, 32).Center().Gap(10).Children(func() {
@@ -557,17 +554,17 @@ func (a *app) emptyCatalog(c *ui.Context) {
 		}
 		if welcome {
 			ui.Column(c.Key("welcome-steps")).WidthPercent(100).MaxWidth(460).Gap(8).Margin(10, 0, 4, 0).Children(func() {
-				if a.welcomeStepCard(c, "folders", iconFolder, "添加文件夹", "支持 FLAC / WAV 无损音乐，也可直接拖入窗口", true).Clicked() {
+				if a.welcomeStepCard(c, "folders", iconFolder, "添加文件夹", true).Clicked() {
 					a.pickLibraryFolder()
 				}
-				if b := a.welcomeStepCard(c, "sources", iconHeadset, sourceLabel, "导入兼容文件、链接或连接音乐服务器", false); b.Clicked() {
+				if b := a.welcomeStepCard(c, "sources", iconHeadset, sourceLabel, false); b.Clicked() {
 					a.manageSources(b)
 					// The first import should reveal its switch. Leave an existing
 					// user's collapsed list alone when editing settings directly.
 					a.sources.listOpen = true
 					a.openImportChoice()
 				}
-				if b := a.welcomeStepCard(c, "connect-cloud", iconCloud, "连接私人云", "同步收藏与歌单", false); b.Clicked() {
+				if b := a.welcomeStepCard(c, "connect-cloud", iconCloud, "连接私人云", false); b.Clicked() {
 					a.growFrom("settings", b, 14)
 					if a.privateCloud.mode == 0 && !a.privateCloud.busy {
 						a.privateCloud.mode = 1

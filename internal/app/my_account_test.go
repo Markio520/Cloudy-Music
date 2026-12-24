@@ -21,7 +21,7 @@ func TestSidebarAccountShortcutThreeModes(t *testing.T) {
 	settle(tt)
 
 	// State 1: Offline / local user
-	if !tt.HasText("本地用户") || !tt.HasText("未连接私人云") {
+	if !tt.HasText("本地用户") || tt.HasText("未连接私人云") || tt.HasText("仅本地") {
 		t.Fatalf("expected offline sidebar account card, got texts: %v", tt.Texts())
 	}
 
