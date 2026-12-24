@@ -16,7 +16,7 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
   ```
   不加 `-backup-keep` 时按运行中服务器自己的保留份数清理；加上则以命令中的数字为准。
   > 注：直接执行 `cloudyd -dir <DataDir> -backup` 也会优先探测并路由至本地控制通道（含快速低内存路径 `tryFastLocalBackup`）；仅当服务未运行时才执行离线备份。
-- **后台定时热备份**：通过启动参数 `-backup-interval 24h`（或环境变量 `CLOUDYD_BACKUP_INTERVAL=24h`）开启，`0` 表示关闭；保留份数由 `-backup-keep`（默认 `7`，`0` 表示不自动清理旧快照）控制。间隔从最近一份备份的时间算起，重启不会重新计时；启动时已经超过间隔的，约一分钟后补做一次；失败后最多 10 分钟重试。
+- **后台定时热备份**：通过启动参数 `-backup-interval 24h`（或环境变量 `CLOUDYD_BACKUP_INTERVAL=24h`）开启，`0` 表示关闭；保留份数由 `-backup-keep`（默认 `7`，`0` 表示不自动清理旧快照）控制。间隔从最近一份备份的时间算起，重启不会重新计时，电脑睡眠的时间也计入；启动时已经超过间隔的，约一分钟后补做一次；失败后最多 10 分钟重试。
 - **桌面端 / Web 管理页**：在 Windows `Cloudy Server.exe` 界面或 Web 管理页（`POST /admin/backup`）一键触发。
 
 ### 1.2 一致性快照与发布流程
@@ -28,6 +28,7 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 3. 把临时快照转成不依赖 `-wal` 附属文件的单一文件，再在同一连接上将它 `ATTACH` 为 `bak_verify`，执行 `PRAGMA bak_verify.quick_check`、`verifySpaceSchema` 与 `readStateFingerprint` 逐项比对，确认快照与在线库完全一致。
 4. 对临时文件执行 `fsync` 落盘后再原子重命名（`os.Rename`）发布为正式 `backup-*.sqlite`。
 5. **保留策略边界（`pruneBackups`）**：仅在新快照校验通过并原子发布后才按修改时间清理超出 `keep` 的最旧快照；即使发生时钟回拨或时间戳相同，也**绝不会**误删刚刚生成的新快照。
+6. **不会自动清理的副本**：`pre-restore-*`（恢复前）、`pre-users-*`（旧库升级前）和 `space-*`（个人空间备份）不计入 `keep`，会一直保留，每份都占一份数据的空间。确认不再需要后请手动移走或删除。升级反复失败时只保留第一份升级前副本，原库保持不变。
 
 ---
 

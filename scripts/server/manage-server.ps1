@@ -293,7 +293,9 @@ switch ($Action) {
         if ($null -eq $proc) { throw "启动 cloudyd 失败" }
 
         $ready = $false
-        $deadline = (Get-Date).AddSeconds(10)
+        # 升级旧数据库时要先重写整库才会就绪，中途结束进程会让升级永远做不完。
+        $deadline = (Get-Date).AddMinutes(10)
+        $noticeAt = (Get-Date).AddSeconds(10)
         $ctrlPath = Join-Path $resolvedData 'control.json'
         while ((Get-Date) -lt $deadline) {
             if ($proc.HasExited) {
@@ -305,6 +307,10 @@ switch ($Action) {
             if ($ctrlPid -eq $proc.Id -and (Test-TcpReady $Listen)) {
                 $ready = $true
                 break
+            }
+            if ((Get-Date) -ge $noticeAt) {
+                Write-Host '仍在启动。升级旧数据库可能需要几分钟，请勿关闭窗口'
+                $noticeAt = [DateTime]::MaxValue
             }
             Start-Sleep -Milliseconds 120
         }
@@ -475,7 +481,7 @@ switch ($Action) {
         if ($serverRunning) {
             # Online hot backup MUST NOT fall back to spawning a second cloudyd.exe while the server is alive.
             try {
-                $resp = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/backup' -JsonBody $body -TimeoutSec 45
+                $resp = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/backup' -JsonBody $body -TimeoutSec 300
                 if ($null -ne $resp -and $resp.path) {
                     Write-Output $resp.path
                     exit 0

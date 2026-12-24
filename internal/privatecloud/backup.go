@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"modernc.org/sqlite"
@@ -121,10 +122,10 @@ func useRollbackJournal(path string) error {
 	return errors.Join(err, db.Close())
 }
 
-// removeStaleTemps deletes snapshots that a killed process left half written.
+// removeStaleTemps deletes files that a killed process left half written.
 // The caller holds the directory lock.
 func removeStaleTemps(dir string) {
-	for _, pattern := range []string{".backup-*.sqlite.tmp", "space-*.sqlite.tmp", "pre-restore-*.sqlite.partial", ".restore-*.sqlite"} {
+	for _, pattern := range []string{".backup-*.sqlite.tmp", ".pre-users-*.sqlite.tmp", "space-*.sqlite.tmp", "pre-restore-*.sqlite.partial", ".restore-*.sqlite", ".admin-*", controlFileName + ".*.tmp", "packages/.upload-*"} {
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 			names, _ := fs.Glob(os.DirFS(dir), pattern+suffix)
 			for _, name := range names {
@@ -135,6 +136,27 @@ func removeStaleTemps(dir string) {
 			}
 		}
 	}
+}
+
+func isDiskFull(err error) bool {
+	var dbErr *sqlite.Error
+	if errors.As(err, &dbErr) {
+		return dbErr.Code()&0xff == sqlite3.SQLITE_FULL
+	}
+	var code syscall.Errno
+	if !errors.As(err, &code) {
+		return false
+	}
+	// ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL are not mapped to ENOSPC.
+	return code == syscall.ENOSPC || runtime.GOOS == "windows" && (code == 39 || code == 112)
+}
+
+// ErrorText is err as shown to the administrator.
+func ErrorText(err error) string {
+	if isDiskFull(err) {
+		return "服务器磁盘空间不足，请清理后重试"
+	}
+	return err.Error()
 }
 
 // VerifyBackup opens a snapshot read-only, runs SQLite integrity_check, and
@@ -718,7 +740,7 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 			_ = os.Remove(guard.path)
 		}
 	}()
-	info.StaleDevices = len(guard.Windows) > 0
+	info.StaleDevices = guard.stale
 	staged, err := VerifyBackup(stage)
 	if err != nil {
 		return info, err

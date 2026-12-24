@@ -68,6 +68,9 @@ func (l *rotatingLogger) Printf(format string, args ...any) {
 	line := fmt.Sprintf("%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.file == nil && l.path != "" {
+		l.reopenLocked() // the last rotation could not
+	}
 	if l.file != nil {
 		if l.size+int64(len(line)) > l.maxBytes {
 			l.rotateLocked()
@@ -111,12 +114,24 @@ func (l *rotatingLogger) rotateLocked() {
 	}
 }
 
+func (l *rotatingLogger) reopenLocked() {
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return
+	}
+	l.file, l.size = f, 0
+	if info, err := f.Stat(); err == nil {
+		l.size = info.Size()
+	}
+}
+
 func (l *rotatingLogger) Close() {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.path = ""
 	if l.file != nil {
 		_ = l.file.Close()
 		l.file = nil

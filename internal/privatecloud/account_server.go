@@ -176,7 +176,7 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 	case errors.Is(err, ErrNameTaken):
 		w.WriteHeader(409)
 	case err != nil:
-		w.WriteHeader(500)
+		s.fail(w, r, err)
 	default:
 		json.NewEncoder(w).Encode(reply)
 	}
@@ -322,6 +322,10 @@ JOIN users u ON u.id=a.owner
 LEFT JOIN user_policies up ON up.owner=u.id
 WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`
 
+// No limit lasts longer than 300 seconds. One that seems to was recorded while
+// the clock was ahead.
+const forgetLimitsSQL = "DELETE FROM login_limits WHERE expires<=?1 OR expires>?1+300"
+
 // refuseUnknownName reports whether the login is flooded and, only then, counts
 // and refuses an attempt at a name without a password.
 func (s *Server) refuseUnknownName(loginName string) (flooded bool, err error) {
@@ -334,7 +338,7 @@ func (s *Server) refuseUnknownName(loginName string) (flooded bool, err error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM login_limits WHERE bucket='all' AND failures>=30 AND expires>?)", now).Scan(&flooded); err != nil || !flooded {
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM login_limits WHERE bucket='all' AND failures>=30 AND expires>?1 AND expires<=?1+300)", now).Scan(&flooded); err != nil || !flooded {
 		return false, err
 	}
 	var known bool
@@ -342,15 +346,19 @@ func (s *Server) refuseUnknownName(loginName string) (flooded bool, err error) {
 	if err = tx.QueryRow("SELECT EXISTS(SELECT 1"+accountByNameSQL+"), lower(?1)", loginName).Scan(&known, &folded); err != nil || known {
 		return true, err
 	}
+	// Known names are turned away uncounted while the queue is full.
+	if s.accounts.loginSem.waiting.Load() >= accountSlotQueue {
+		return true, ErrServerBusy
+	}
 	bucket := digest(folded)
 	var blocked bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM login_limits WHERE bucket=? AND failures>=5 AND expires>?)", bucket, now).Scan(&blocked); err != nil {
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM login_limits WHERE bucket=?1 AND failures>=5 AND expires>?2 AND expires<=?2+300)", bucket, now).Scan(&blocked); err != nil {
 		return true, err
 	}
 	if blocked {
 		return true, ErrAccountBusy
 	}
-	if _, err = tx.Exec("DELETE FROM login_limits WHERE expires<=?", now); err != nil {
+	if _, err = tx.Exec(forgetLimitsSQL, now); err != nil {
 		return true, err
 	}
 	var names int
@@ -393,7 +401,7 @@ func (s *Server) checkAccountPassword(r *http.Request, loginName, password strin
 	err = func() error {
 		s.dbRW.RLock()
 		defer s.dbRW.RUnlock()
-		if _, err := s.db.Exec("DELETE FROM login_limits WHERE expires<=?", now); err != nil {
+		if _, err := s.db.Exec(forgetLimitsSQL, now); err != nil {
 			return err
 		}
 		var folded string

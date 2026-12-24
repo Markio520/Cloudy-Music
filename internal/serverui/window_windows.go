@@ -414,7 +414,7 @@ func (w *window) performSwitch(job func() (string, *state, func(), error)) {
 			w.busy = false
 			if err != nil {
 				w.updateState(s)
-				w.fail(err.Error())
+				w.fail(cloud.ErrorText(err))
 			} else if apply != nil {
 				if nextDir != "" {
 					apply()

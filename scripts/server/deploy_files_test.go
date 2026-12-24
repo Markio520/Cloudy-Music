@@ -43,6 +43,11 @@ func TestWindowsManageScript(t *testing.T) {
 	if !strings.Contains(section(t, ps, "'start' {", "'stop' {"), "$ctrlPid -eq $proc.Id") {
 		t.Error("start accepts another instance as ready")
 	}
+	// R4-SRV-01: upgrades and backups take minutes; see upgradeLimit in serverui
+	// and backupTimeout in privatecloud.
+	if !strings.Contains(section(t, ps, "'start' {", "'stop' {"), "AddMinutes(10)") || !strings.Contains(section(t, ps, "'backup' {", "'verify' {"), "-TimeoutSec 300") {
+		t.Error("start or backup gives up too early")
+	}
 	if !strings.Contains(section(t, ps, "'stop' {", "'restart' {"), "Get-ControlledServerPid") {
 		t.Error("stop ignores servers it did not start")
 	}

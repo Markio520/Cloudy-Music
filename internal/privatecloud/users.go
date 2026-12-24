@@ -7,7 +7,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -40,7 +42,7 @@ type User struct {
 	AllowPassword     bool   `json:"allowPassword"`
 }
 
-func initializeUsers(db *sql.DB, dir string) error {
+func initializeUsers(db *sql.DB, dir string) (err error) {
 	var ver, existing int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil {
 		return err
@@ -55,16 +57,33 @@ func initializeUsers(db *sql.DB, dir string) error {
 		return err
 	}
 	if existing > 0 {
-		pre := filepath.Join(dir, "pre-users-"+ID()[:12]+".sqlite")
-		if err := vacuumInto(db, pre); err != nil {
+		name := "pre-users-" + ID()[:12] + ".sqlite"
+		pre, tmp := filepath.Join(dir, name), filepath.Join(dir, "."+name+".tmp")
+		defer os.Remove(tmp)
+		earlier, _ := fs.Glob(os.DirFS(dir), "pre-users-*.sqlite")
+		if err := vacuumInto(db, tmp); err != nil {
 			return err
 		}
-		if err := useRollbackJournal(pre); err != nil {
+		if err := useRollbackJournal(tmp); err != nil {
 			return err
 		}
-		if _, err := VerifyBackup(pre); err != nil {
+		if _, err := VerifyBackup(tmp); err != nil {
 			return err
 		}
+		if err := publishSnapshot(tmp, pre); err != nil {
+			return err
+		}
+		// Service managers retry a failed start for ever. While the database is
+		// still the old one, one copy is enough; more would only fill the disk.
+		defer func() {
+			if err == nil || len(earlier) == 0 {
+				return
+			}
+			_, _ = db.Exec("ROLLBACK")
+			if db.QueryRow("PRAGMA user_version").Scan(&ver) == nil && ver == 0 {
+				_ = os.Remove(pre)
+			}
+		}()
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -175,7 +194,7 @@ func (s *Server) CreateUser(name string) (User, error) {
 	}
 	u := User{ID: ID(), Name: name, Library: ID()}
 	if _, err := tx.Exec("INSERT INTO users(id,name,library) VALUES(?,?,?)", u.ID, name, u.Library); err != nil {
-		return User{}, errors.New("创建用户失败，请检查用户名是否重复")
+		return User{}, err
 	}
 	var allowSelfRem, allowPwd int
 	if err := tx.QueryRow(`SELECT COALESCE(NULLIF(nickname,''), ?), COALESCE(joined_at,0), COALESCE(device_limit,2), COALESCE(approval_mode,'device'), COALESCE(allow_self_remove,1), COALESCE(allow_password,1) FROM user_policies WHERE owner=?`, name, u.ID).
@@ -340,6 +359,9 @@ func (s *Server) redeem(token, name, platform string) (PairResult, error) {
 		var failures int
 		if err := tx.QueryRow("SELECT until_at,failures FROM attempts").Scan(&until, &failures); err != nil {
 			return PairResult{}, err
+		}
+		if until > now+300 {
+			until = 0 // recorded while the clock was ahead
 		}
 		if until > now && failures >= 5 {
 			return PairResult{}, &PairLockedError{Seconds: int(until - now)}

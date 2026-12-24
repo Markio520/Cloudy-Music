@@ -334,6 +334,12 @@ const (
 	backupRetryDelay = 10 * time.Minute
 )
 
+// elapsed counts the time a machine was asleep, which timers leave out, and is
+// not misled by a clock that was set back.
+func elapsed(start, now time.Time) time.Duration {
+	return max(now.Sub(start), now.Round(0).Sub(start.Round(0)))
+}
+
 // nextBackupDelay counts from the newest snapshot rather than from startup, so
 // a machine that is switched off every day still gets its scheduled backups.
 func (s *Server) nextBackupDelay(interval time.Duration) time.Duration {
@@ -349,12 +355,15 @@ func (s *Server) nextBackupDelay(interval time.Duration) time.Duration {
 func (s *Server) backupLoop(interval time.Duration) {
 	wait := s.nextBackupDelay(interval)
 	for {
-		t := time.NewTimer(wait)
-		select {
-		case <-s.stopCh:
-			t.Stop()
-			return
-		case <-t.C:
+		start := time.Now()
+		for left := wait; left > 0; left = wait - elapsed(start, time.Now()) {
+			t := time.NewTimer(min(left, time.Hour))
+			select {
+			case <-s.stopCh:
+				t.Stop()
+				return
+			case <-t.C:
+			}
 		}
 		if _, err := s.BackupWithRetention(s.backupKeep); err != nil {
 			s.logf("scheduled backup failed: %v", err)
@@ -555,6 +564,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var dbErr *sqlite.Error
 	if errors.As(err, &dbErr) {
 		reason = dbErr.Error()
+	} else if isDiskFull(err) {
+		reason = "disk is full"
 	}
 	s.logf("request failed path=%s status=500 reason=%s", r.URL.Path, reason)
 }
@@ -659,7 +670,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		case err != nil:
-			w.WriteHeader(500)
+			s.fail(w, r, err)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{

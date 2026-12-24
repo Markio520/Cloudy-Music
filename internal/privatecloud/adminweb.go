@@ -531,6 +531,9 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 
 // publicError is the cause without the server's filesystem layout.
 func (a *adminServer) publicError(err error) string {
+	if isDiskFull(err) {
+		return ErrorText(err)
+	}
 	var pathErr *os.PathError
 	var linkErr *os.LinkError
 	switch {

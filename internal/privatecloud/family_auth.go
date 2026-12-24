@@ -686,7 +686,7 @@ func (s *Server) touchDeviceSeen(hash string) {
 	if a.lastSeen == nil {
 		a.lastSeen = make(map[string]int64)
 	}
-	if prev := a.lastSeen[hash]; now-prev < 60 {
+	if prev := a.lastSeen[hash]; now >= prev && now-prev < 60 {
 		a.seenMu.Unlock()
 		return
 	}
@@ -710,6 +710,8 @@ func (s *Server) touchDeviceSeen(hash string) {
 		_, _ = s.db.Exec(`INSERT INTO device_meta(hash,platform,created_at,last_seen_at)
 SELECT token_hash, '', ?, ? FROM devices WHERE token_hash=?
 ON CONFLICT(hash) DO UPDATE SET last_seen_at=excluded.last_seen_at`, now, now, hash)
+		// Recorded while the clock was ahead; those devices would stay online.
+		_, _ = s.db.Exec("UPDATE device_meta SET last_seen_at=?1 WHERE last_seen_at>?1+60", now)
 	}
 }
 
@@ -1334,7 +1336,7 @@ WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 		now := time.Now().Unix()
 		var failures int
 		s.dbRW.RLock()
-		err = s.db.QueryRow("SELECT COALESCE((SELECT failures FROM login_limits WHERE bucket=? AND expires>?),0)", bucket, now).Scan(&failures)
+		err = s.db.QueryRow("SELECT COALESCE((SELECT failures FROM login_limits WHERE bucket=?1 AND expires>?2 AND expires<=?2+300),0)", bucket, now).Scan(&failures)
 		s.dbRW.RUnlock()
 		if err != nil {
 			w.WriteHeader(500)
@@ -1353,7 +1355,7 @@ WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 			now = time.Now().Unix()
 			s.dbRW.RLock()
 			_, err = s.db.Exec(`INSERT INTO login_limits VALUES(?1,?2,1) ON CONFLICT(bucket) DO UPDATE SET
- failures=CASE WHEN expires<=?3 THEN 1 ELSE failures+1 END, expires=CASE WHEN expires<=?3 THEN ?2 ELSE expires END`, bucket, now+300, now)
+ failures=CASE WHEN expires<=?3 OR expires>?2 THEN 1 ELSE failures+1 END, expires=CASE WHEN expires<=?3 OR expires>?2 THEN ?2 ELSE expires END`, bucket, now+300, now)
 			s.dbRW.RUnlock()
 			if err != nil {
 				w.WriteHeader(500)
@@ -1689,7 +1691,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		byLink := validID(rawCode)
 		if !byLink {
 			s.dbRW.RLock()
-			_, _ = s.db.Exec("DELETE FROM login_limits WHERE expires<=?", now)
+			_, _ = s.db.Exec(forgetLimitsSQL, now)
 			var blocked int
 			err := s.db.QueryRow("SELECT count(*) FROM login_limits WHERE bucket=? AND failures>=10", resetBucket).Scan(&blocked)
 			s.dbRW.RUnlock()

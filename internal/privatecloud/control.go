@@ -220,7 +220,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return
 		}
 		json.NewEncoder(w).Encode(out)
@@ -234,7 +234,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/control/unlock-admin":
 		if err := lc.srv.unlockAdminLogin(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
@@ -256,7 +256,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path, err := lc.srv.BackupWithRetention(keep)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"path": path})
@@ -264,7 +264,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		devs, err := lc.srv.Devices()
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return
 		}
 		backups, _ := ListBackups(lc.srv.dir)
@@ -305,7 +305,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ids, err := lc.srv.Devices()
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string][]string{"devices": ids})
@@ -319,7 +319,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := lc.srv.Revoke(req.Hash); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})

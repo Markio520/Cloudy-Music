@@ -23,6 +23,8 @@ import (
 type restoreGuard struct {
 	mu   sync.Mutex
 	path string
+	// stale is set when devices kept by the restore may be ahead of it.
+	stale bool
 
 	Epoch    int32                    `json:"epoch"`
 	Previous int32                    `json:"previous"` // epoch of the replaced database
@@ -207,6 +209,7 @@ type restoreMerge struct {
 	db                  *sql.DB
 	mainMulti, newMulti bool
 	hasPrior            bool
+	newerOwners         []string
 }
 
 func (m restoreMerge) multi(schema string) bool {
@@ -265,8 +268,10 @@ func (m restoreMerge) raiseVersions(table, columns, owner string) error {
 	if err != nil {
 		return err
 	}
+	// Where the replaced database does not have the owner, an earlier restore
+	// dropped the versions in use.
 	shift := int64(1) << 32
-	if m.hasPrior {
+	if slices.Contains(m.newerOwners, owner) {
 		if shift, err = m.max("newer", table, "version", owner); err != nil {
 			return err
 		}
@@ -323,6 +328,9 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 		if prior, err = readRestoreGuard(dir, g.Previous); err != nil {
 			return nil, err
 		}
+		if m.newerOwners, err = restoredOwners(db, "newer", m.newMulti); err != nil {
+			return nil, err
+		}
 	}
 	if original, err = readRestoreGuard(dir, source); err != nil {
 		return nil, err
@@ -331,7 +339,7 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 	if err != nil {
 		return nil, err
 	}
-	owners, err := restoredOwners(db, m.mainMulti)
+	owners, err := restoredOwners(db, "main", m.mainMulti)
 	if err != nil {
 		return nil, err
 	}
@@ -405,6 +413,10 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 			g.keepIssued(original, owner, devices, func(c int64) bool { return c <= head && (c <= shared || c > newerHead) })
 		}
 	}
+	g.stale = len(g.Windows) > 0
+	if err = m.keepAbsentWindows(g, prior, original, owners); err != nil {
+		return nil, err
+	}
 	if quotas {
 		if _, err = db.Exec("UPDATE main.user_storage SET quota=-quota"); err != nil {
 			return nil, err
@@ -425,11 +437,44 @@ func guardRestoredSync(dir, stage, pre string, version int) (*restoreGuard, erro
 	return g, g.save()
 }
 
-func restoredOwners(db *sql.DB, multi bool) ([]string, error) {
+// keepAbsentWindows remembers how far members got who are missing from the
+// staged backup. Restoring a newer one later can bring them back.
+func (m restoreMerge) keepAbsentWindows(g, prior, original *restoreGuard, staged []string) error {
+	if !m.hasPrior {
+		return nil
+	}
+	absent := make(map[string]restoreWindow)
+	for _, owner := range m.newerOwners {
+		head, err := m.max("newer", "changes", "seq", owner)
+		if err != nil {
+			return err
+		}
+		if prior == nil && g.Previous != 0 {
+			head += restoreUnknownSpan
+		}
+		absent[owner] = restoreWindow{0, head}
+	}
+	for _, from := range []*restoreGuard{prior, original} {
+		if from == nil {
+			continue
+		}
+		for owner, w := range from.Windows {
+			absent[owner] = absent[owner].join(w)
+		}
+	}
+	for owner, w := range absent {
+		if w.Head > w.Floor && !slices.Contains(staged, owner) {
+			g.Windows[owner] = w
+		}
+	}
+	return nil
+}
+
+func restoredOwners(db *sql.DB, schema string, multi bool) ([]string, error) {
 	if !multi {
 		return []string{"admin"}, nil
 	}
-	rows, err := db.Query("SELECT id FROM main.users")
+	rows, err := db.Query("SELECT id FROM " + schema + ".users")
 	if err != nil {
 		return nil, err
 	}
