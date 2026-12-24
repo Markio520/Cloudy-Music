@@ -2,6 +2,7 @@ package app
 
 import (
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -213,16 +214,7 @@ func (a *app) view(c *ui.Context) {
 			a.seekKeys(c)
 		}
 	}
-	if a.toast != "" {
-		if a.toastAs != "" {
-			// What it says replaces what the last of its kind said, in
-			// its place, rather than stacking over it.
-			c.AddToast(ui.Toast{ID: a.toastAs, Title: a.toast})
-		} else {
-			c.Toast(a.toast)
-		}
-		a.toast, a.toastAs = "", ""
-	}
+	a.showToasts(c)
 	a.settleQueueTakeOut()
 	a.syncWindows()
 }
@@ -808,8 +800,39 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 
 var beijing = time.FixedZone("CST", 8*60*60)
 
+// say says msg, in the place of what was last said of what, and beside
+// what is said of all else before the next frame.
 func (a *app) say(what, msg string) {
-	a.toast, a.toastAs = msg, "state:"+what
+	a.keepToast()
+	id := "state:" + what
+	a.toasts = append(slices.DeleteFunc(a.toasts, func(t ui.Toast) bool { return t.ID == id }), ui.Toast{ID: id, Title: msg})
+	// Unseen, as while the window is hidden, the oldest go.
+	if n := len(a.toasts); n > maxToasts {
+		a.toasts = slices.Delete(a.toasts, 0, n-maxToasts)
+	}
+	a.toast, a.toastAs = msg, id
+}
+
+// maxToasts is how many toasts show at once (ui.Context.Toast).
+const maxToasts = 3
+
+// keepToast adds what a.toast was set to since the last said to those to
+// show: it is of no kind, for it not to replace another.
+func (a *app) keepToast() {
+	if n := len(a.toasts); a.toast != "" && (n == 0 || a.toasts[n-1].Title != a.toast) {
+		a.toasts = append(a.toasts, ui.Toast{ID: a.toast, Title: a.toast})
+	}
+}
+
+// showToasts shows what was said since the last frame. What has an ID
+// replaces what the last of its kind said, in its place, rather than
+// stacking over it.
+func (a *app) showToasts(c *ui.Context) {
+	a.keepToast()
+	for _, t := range a.toasts {
+		c.AddToast(t)
+	}
+	a.toasts, a.toast, a.toastAs = nil, "", ""
 }
 
 func firstPlayable(tracks []model.Track) int {

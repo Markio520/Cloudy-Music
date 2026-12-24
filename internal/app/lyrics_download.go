@@ -63,7 +63,7 @@ func (a *app) lyricDownloadDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, a.nowPlaying)
 		panel.Children(func() {
 			dialogHeader(c, ink, "下载歌词", s.song.Name, func() { s.open = false })
-			ui.Column(c.Key("options")).PaddingX(28).Children(func() {
+			dialogBody(c).PaddingX(28).Children(func() {
 				ui.Row(c.Key("timestamp-row")).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "包含时间戳").FontSize(14)
 					ui.Switch(c.Key("timestamps"), &s.timestamps).Label("切换歌词时间戳")

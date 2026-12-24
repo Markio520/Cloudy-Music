@@ -317,7 +317,7 @@ func (a *app) playlistPickerBody(c *ui.Context, panel ui.Element, ink paneInk, d
 	q := strings.ToLower(strings.TrimSpace(d.pickerQuery))
 	candidates, shown := a.pickerSongs(d, pl, q)
 
-	ui.Column(c).Padding(0, 28).Gap(10).Children(func() {
+	ui.Column(c).Shrink(1).MinHeight(0).Padding(0, 28).Gap(10).Children(func() {
 		if len(candidates) > 0 {
 			field := ui.Row(c.Key("picker-search")).Height(34).PaddingX(12).Gap(8).Radius(17).AlignItems(ui.Center).
 				Background(ink.hover).Border(1, ink.line)
@@ -383,7 +383,7 @@ func (a *app) playlistPickerBody(c *ui.Context, panel ui.Element, ink paneInk, d
 						}
 					}
 				}
-			}).Height(296)
+			}).Height(296).Shrink(1).MinHeight(0)
 		}
 	})
 

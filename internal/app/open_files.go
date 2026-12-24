@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // openedFiles are the songs opened with Cloudy from the file manager, as
@@ -56,9 +58,15 @@ func (a *app) playOpenedFiles() {
 	}
 	tracks, other := droppedTracks(paths, art)
 	a.post(func() {
-		a.showMain()
-		a.playDropped(tracks, other)
+		a.playOpened(tracks, other)
 	})
+}
+
+// playOpened brings the main window, out of the mini window too, and plays
+// the songs opened.
+func (a *app) playOpened(tracks []model.Track, other int) {
+	a.openMain()
+	a.playDropped(tracks, other)
 }
 
 // Use a separate registration so both builds can coexist.

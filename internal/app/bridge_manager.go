@@ -941,7 +941,7 @@ func (a *app) bridgeConfirmDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			dialogHeader(c, ink, "按需启动本机桥接组件？", "仅监听本机回环地址，退出 Cloudy 时将自动停止本次启动的实例。", func() { b.confirm = false })
-			ui.Column(c).Padding(4, 28).Gap(6).Children(func() {
+			dialogBody(c).Padding(4, 28).Gap(6).Children(func() {
 				ui.Text(c, "程序路径："+b.pendingPath).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "监听地址："+b.addr).FontSize(12.5).TextColor(ink.muted)
 				if settingButton(c.Key("technical"), ink, "查看技术详情", nil, false, false).Clicked() {

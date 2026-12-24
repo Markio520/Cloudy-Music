@@ -80,7 +80,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		ui.Row(c.Key("queue-head")).Height(36).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			if a.queueClearFor == list {
 				ui.Text(c, "清空后将停止播放").FontSize(12).TextColor(look.head).Grow(1).MinWidth(0).SingleLine()
-				if pillButton(c.Key("confirm-clear"), nil, "确认清空", look.pill, look.text).Clicked() {
+				if pillButton(c.Key("confirm-clear"), nil, "确认清空", look.pill, look.text).Clicked() && c.Now().Sub(a.queueClearAt) >= confirmGuard {
 					a.clearPlayQueue(c)
 				}
 				if pillButton(c.Key("cancel-clear"), nil, "取消", look.pill, look.text).Clicked() {
@@ -110,7 +110,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			}
 			if pillButton(c.Key("clear-queue"), nil, "停止并清空队列", look.pill, look.text).Tooltip("清空整个播放队列，正在播放的歌曲也会停止").Clicked() {
 				a.queueAdding = false
-				a.queueClearFor = list
+				a.queueClearFor, a.queueClearAt = list, c.Now()
 			}
 		})
 		a.queueAddDrawer(c, look)

@@ -45,7 +45,7 @@ func (a *app) whatsNewDialog(c *ui.Context) {
 		panel.Width(560).TextColor(ink.text).Label("更新内容")
 		title := "已更新到 "
 		dialogHeader(c, ink, title+strings.TrimPrefix(w.version, "v"), "本次更新内容", func() { w.open = false })
-		ui.Column(c).Padding(0, 28).Gap(12).Children(func() {
+		ui.Column(c).Shrink(1).MinHeight(0).Padding(0, 28).Gap(12).Children(func() {
 			a.notesBoxSized(c, w.version, w.notes, ink, 340, 13)
 		})
 		dialogFooter(c, func() {

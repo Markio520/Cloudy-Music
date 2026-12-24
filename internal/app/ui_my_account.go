@@ -1310,7 +1310,7 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 // dialogCard wraps a list of rows in a native rounded settings card inside a modal.
 func (a *app) dialogCard(c *ui.Context, ink paneInk, body func()) {
 	fill, edge := a.cardColors()
-	ui.Column(c).Margin(0, 24, 0, 24).Radius(14).Background(fill).Border(0.5, edge).Children(body)
+	dialogBody(c).Margin(0, 24, 0, 24).Radius(14).Background(fill).Border(0.5, edge).Children(body)
 }
 
 func (a *app) dialogFieldRow(c *ui.Context, ink paneInk, first bool, key, label, placeholder string, value *string, secret, disabled bool, autoFocus bool, onChange, onSubmit func()) {

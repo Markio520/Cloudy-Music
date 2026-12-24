@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/text/collate"
@@ -361,9 +363,9 @@ func (a *app) sortShown(tracks []model.Track) {
 	desc := a.plView.desc
 	switch a.plView.sort {
 	case sortTitle:
-		sortByWords(tracks, desc, func(t *model.Track) string { return t.Name })
+		sortByWords(tracks, desc, func(t *model.Track) string { return t.Name }, nil)
 	case sortArtist:
-		sortByWords(tracks, desc, firstArtist)
+		sortByWords(tracks, desc, firstArtist, readSurname)
 	case sortLength:
 		slices.SortStableFunc(tracks, func(x, y model.Track) int {
 			if desc {
@@ -374,27 +376,16 @@ func (a *app) sortShown(tracks []model.Track) {
 	case sortAlbum:
 
 		joinKnownAlbums(tracks) // tracks are the list's copies
-		slices.SortStableFunc(tracks, byAlbum)
+		sortByAlbum(tracks)
 	}
 }
 
 // sortByWords sorts tracks by what words says of each: Chinese by its
 // pinyin, after the Latin, whose case does not count. Those of the same
-// words stay in their order, desc or not.
-func sortByWords(tracks []model.Track, desc bool, words func(*model.Track) string) {
-	type keyed struct {
-		key, words string
-		track      model.Track
-	}
-	by := collate.New(language.Chinese, collate.IgnoreCase)
-	var buf collate.Buffer
-	rows := make([]keyed, len(tracks))
-	for i := range tracks {
-		w := words(&tracks[i])
-		rows[i] = keyed{string(by.KeyFromString(&buf, w)), w, tracks[i]}
-		buf.Reset()
-	}
-	slices.SortStableFunc(rows, func(x, y keyed) int {
+// words stay in their order, desc or not. read, if any, spells the words as
+// they are read.
+func sortByWords(tracks []model.Track, desc bool, words func(*model.Track) string, read func(string) string) {
+	sortKeyed(tracks, words, read, func(x, y keyedTrack) int {
 		if desc {
 			x, y = y, x
 		}
@@ -402,9 +393,78 @@ func sortByWords(tracks []model.Track, desc bool, words func(*model.Track) strin
 		// stay together.
 		return cmp.Or(strings.Compare(x.key, y.key), strings.Compare(x.words, y.words))
 	})
+}
+
+// sortByAlbum sorts tracks as byAlbum, the albums' names in the order of
+// sortByWords.
+func sortByAlbum(tracks []model.Track) {
+	sortKeyed(tracks, func(t *model.Track) string { return t.Album.Name }, nil, func(x, y keyedTrack) int {
+		if x.words != "" && y.words != "" && x.key != y.key {
+			return strings.Compare(x.key, y.key)
+		}
+		return byAlbum(x.track, y.track)
+	})
+}
+
+// keyedTrack is a track with the words it is sorted by, and their key.
+type keyedTrack struct {
+	key, words string
+	track      model.Track
+}
+
+// sortKeyed sorts tracks by compare, their keys made once.
+func sortKeyed(tracks []model.Track, words func(*model.Track) string, read func(string) string, compare func(x, y keyedTrack) int) {
+	by := collate.New(language.Chinese, collate.IgnoreCase)
+	var buf collate.Buffer
+	rows := make([]keyedTrack, len(tracks))
+	for i := range tracks {
+		w := words(&tracks[i])
+		as := w
+		if read != nil {
+			as = read(w)
+		}
+		rows[i] = keyedTrack{string(by.KeyFromString(&buf, as)), w, tracks[i]}
+		buf.Reset()
+	}
+	slices.SortStableFunc(rows, compare)
 	for i := range rows {
 		tracks[i] = rows[i].track
 	}
+}
+
+// surnames gives words read another way as a surname, each a word that
+// always reads that way: the collation knows one reading of each.
+var surnames = map[rune]rune{
+	'曾': '增', // zēng
+	'单': '善', // shàn
+	'仇': '求', // qiú
+	'解': '谢', // xiè
+	'区': '欧', // ōu
+	'查': '渣', // zhā
+	'朴': '瓢', // piáo
+	'盖': '葛', // gě
+	'缪': '妙', // miào
+	'翟': '宅', // zhái
+	'乐': '悦', // yuè
+	'尉': '卫', // wèi
+}
+
+// notSurnames are the singers whose first word reads as it mostly does.
+var notSurnames = []string{"朴树", "查理", "查尔", "查克", "查斯", "乐队", "单身", "单色", "解放", "解忧"}
+
+// readSurname is a singer's name with its surname spelled as it is read.
+func readSurname(name string) string {
+	first, n := utf8.DecodeRuneInString(name)
+	read, ok := surnames[first]
+	if !ok || slices.ContainsFunc(notSurnames, func(s string) bool { return strings.HasPrefix(name, s) }) {
+		return name
+	}
+	for _, r := range name {
+		if !unicode.Is(unicode.Han, r) {
+			return name
+		}
+	}
+	return string(read) + name[n:]
 }
 
 // toolRows lists tracks as trackRows does, with listTools under the header,

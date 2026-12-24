@@ -542,7 +542,7 @@ func (a *app) bridgeInstallDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			dialogHeader(c, ink, title+"？", "组件由内置公钥对应的发布者签名；确认后只下载并校验，不会自动运行。", func() { comp.confirm = false })
-			ui.Column(c).Padding(4, 28).Gap(6).Children(func() {
+			dialogBody(c).Padding(4, 28).Gap(6).Children(func() {
 				ui.Text(c, "组件："+p.Component).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "版本："+p.Version+" · 平台："+p.OS+"/"+p.Arch+" · 协议："+p.Protocol).FontSize(12.5).LineHeight(1.4)
 				ui.Text(c, "大小："+sizeText(p.Size)+fmt.Sprintf("（%d 字节）", p.Size)).FontSize(12.5).TextColor(ink.muted)

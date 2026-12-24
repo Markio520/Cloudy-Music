@@ -357,6 +357,8 @@ func (a *app) dialogProgress(c *ui.Context, key string, dim float32, open *bool,
 		backdrop.Background(ui.RGBA(0, 0, 0, dim*clamp01(k)))
 		a.dialogScaling = k < 1 && a.motion == motionFull || fly && (k < 0.999 || k > 1.001)
 		a.dialogFlying, a.dialogFlyK = fly, k
+		_, h := c.Size()
+		panel.MaxHeight(h - 24)
 		fn(panel, clamp01(k), !shown)
 		a.dialogScaling, a.dialogFlying = false, false
 		if fly {

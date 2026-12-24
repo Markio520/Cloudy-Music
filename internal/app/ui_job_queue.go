@@ -13,6 +13,7 @@ import (
 // queueWindow is the state of one queue's window.
 type queueWindow struct {
 	confirmClear bool
+	askedAt      time.Time // when it asked, for a double click not to answer (confirmGuard)
 	pending      map[string]bool
 	one          queueEntry // the only one of pending, asked by its row's ✕
 	open         bool
@@ -389,7 +390,7 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 					if settingButton(c.Key("dq-back"), ink, "返回", nil, false, false).Clicked() {
 						q.confirmClear = false
 					}
-					if settingButton(c.Key("dq-confirm"), ink, "确认取消下载", nil, len(q.pending) == 0, true).Clicked() {
+					if settingButton(c.Key("dq-confirm"), ink, "确认取消下载", nil, len(q.pending) == 0, true).Clicked() && c.Now().Sub(q.askedAt) >= confirmGuard {
 						q.confirmClear = false
 						if q.one.key != "" {
 							a.removeQueued(q.one.key)
@@ -424,14 +425,14 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 							q.pending[e.key] = true
 						}
 					}
-					q.confirmClear = true
+					q.confirmClear, q.askedAt = true, c.Now()
 				}
 				if settingButton(c.Key("dq-clear"), ink, "取消全部下载", nil, len(entries) == 0, true).Clicked() {
 					q.pending, q.one = make(map[string]bool), queueEntry{}
 					for _, e := range entries {
 						q.pending[e.key] = true
 					}
-					q.confirmClear = true
+					q.confirmClear, q.askedAt = true, c.Now()
 				}
 			})
 		})
@@ -516,7 +517,7 @@ func (a *app) queueRow(c *ui.Context, q *queueWindow, e queueEntry, i int) {
 		if iconButton(c.Key("remove"), iconX, 13, ink.muted, label).Clicked() {
 			// Asked in the foot, as for those chosen: it is beside 重新下载.
 			q.pending, q.one = map[string]bool{e.key: true}, e
-			q.confirmClear = true
+			q.confirmClear, q.askedAt = true, c.Now()
 			a.redraw()
 		}
 	})

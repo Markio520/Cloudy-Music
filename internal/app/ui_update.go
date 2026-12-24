@@ -40,7 +40,7 @@ func (a *app) updateDialog(c *ui.Context) {
 		}
 		dialogHeader(c, ink, title, sub, func() { u.open = false })
 		if (u.downloading || u.up != nil) && !u.ready && u.err == "" {
-			ui.Column(c).Padding(0, 28).Gap(12).Children(func() {
+			ui.Column(c).Shrink(1).MinHeight(0).Padding(0, 28).Gap(12).Children(func() {
 				a.updateNotes(c, u.up, ink)
 				if u.downloading {
 					a.updateProgress(c, ink)
@@ -110,7 +110,7 @@ func (a *app) notesBoxSized(c *ui.Context, version, notes string, ink paneInk, m
 		return
 	}
 	height := min(float32(len(lines))*(size*1.5+2.25)+28, most)
-	ui.Scroll(c).Height(height).Padding(12, 16).Radius(14).Background(ink.hover).Border(0.5, ink.line).Children(func() {
+	ui.Scroll(c).Height(height).MinHeight(0).Padding(12, 16).Radius(14).Background(ink.hover).Border(0.5, ink.line).Children(func() {
 		ui.Column(c).Gap(6).Children(func() {
 			for _, line := range lines {
 				ui.Text(c, line).FontSize(size).TextColor(ink.muted).LineHeight(1.5)

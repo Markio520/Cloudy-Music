@@ -147,7 +147,7 @@ func (s *playlistImportState) draft() bool {
 
 func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
 	dialogHeader(c, ink, "导入歌单", "", func() { a.playlistImportClose() })
-	ui.Column(c).Padding(0, 28).Gap(8).Children(func() {
+	dialogBody(c).Padding(0, 28).Gap(8).Children(func() {
 		ta := a.editor(ui.TextArea(c.Key("import-text"), &s.text)).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
 			FontSize(13).Height(120).Label("歌单文本")
 		if ta.Changed() && strings.TrimSpace(s.text) != "" {
@@ -239,7 +239,7 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 		sub += " · 部分结果"
 	}
 	dialogHeader(c, ink, title, sub, func() { a.playlistImportClose() })
-	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
+	dialogBody(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.reimport != 0 {
 			d := playlistImportDiffFor(s.rows, s.removed, p.Entries)
 			actualRemoved := len(d.Removed) - len(d.Protected)
@@ -358,7 +358,7 @@ func (a *app) playlistImportStatusPanel(c *ui.Context, ink paneInk, s *playlistI
 	sub := fmt.Sprintf("已匹配 %d · 待确认 %d · 未匹配 %d · 查询失败 %d · 候选命中 %d · 目录可播 %d",
 		st.Matched, st.Pending, st.Unmatched, st.QueryFailed, st.CandidateHits, st.Playable)
 	dialogHeader(c, ink, title, sub, func() { a.playlistImportClose() })
-	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
+	dialogBody(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.notice != "" {
 			ui.Text(c, s.notice).FontSize(12.5).TextColor(ink.muted)
 		}

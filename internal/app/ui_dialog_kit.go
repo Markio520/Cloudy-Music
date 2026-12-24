@@ -27,6 +27,12 @@ func dialogHeader(c *ui.Context, ink paneInk, title, sub string, close func()) {
 	})
 }
 
+// dialogBody is what a dialog holds between its head and its foot: where
+// the window is too short for all of it, it scrolls, and the foot stays.
+func dialogBody(c *ui.Context) ui.Element {
+	return ui.Scroll(c.Key("dialog-body")).Shrink(1).MinHeight(0)
+}
+
 // dialogFooter is the foot of a dialog, its buttons on the right.
 func dialogFooter(c *ui.Context, buttons func()) {
 	ui.Row(c).Padding(14, 28, 22, 28).Gap(10).AlignItems(ui.Center).Justify(ui.End).Children(buttons)

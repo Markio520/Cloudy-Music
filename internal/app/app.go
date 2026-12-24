@@ -97,6 +97,7 @@ type app struct {
 	queueTakeOut   []model.Track          // songs to take out of the queue as it is built next
 	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
 	queueClearFor  *ui.ListState          // queue pane awaiting confirmation
+	queueClearAt   time.Time              // when it asked (confirmGuard)
 	trackSeen      trackSeen              // what the list of songs showed last (track_leave.go)
 	tracksLeaving  bool                   // songs are leaving the list of songs
 	seen           map[string]*keyedSeen  // what keyed lists showed last (list_leave.go)
@@ -104,6 +105,7 @@ type app struct {
 	cadenza        cadenzaState           // 心象's layouts and choruses (ui_stage_cadenza.go)
 	toast          string                 // a message to show once
 	toastAs        string                 // what the toast says the state of, to take the place of the last
+	toasts         []ui.Toast             // all said since the last frame (say, showToasts)
 	trackList      ui.ListState
 	trackLayout    trackRowLayout
 	trackRow       []int // the row of trackList each song shown is at
@@ -296,6 +298,9 @@ type app struct {
 	progressActive *atomic.Bool  // whether followProgress should poll on the main thread
 	progressWake   chan struct{} // wakes followProgress when playback resumes
 	progressStop   chan struct{} // stops followProgress on quit
+
+	fitArea  mygo.Rectangle // the work area of the screen the main window was last fit to
+	moveRest *time.Timer    // runs as the main window rests from a move
 }
 
 // Update schedules the callback asynchronously and already redraws the
@@ -523,9 +528,9 @@ func Run() error {
 		a.noteDownloadsAtStart()
 		a.pl.SongStopped = func() {
 			a.sleep.minutes = 0
-			a.toast = "定时结束，本首播完后已暂停"
+			a.say("sleep", "定时结束，本首播完后已暂停")
 		}
-		a.pl.Skipped = func(t model.Track) { a.toast = "已跳过无法播放的「" + t.Name + "」" }
+		a.pl.Skipped = func(t model.Track) { a.say("skip", "已跳过无法播放的「"+t.Name+"」") }
 		a.pl.Changed = func() {
 			a.keepSession()
 			if a.pl.Ready() && a.pl.Playing() {
@@ -594,9 +599,13 @@ func Run() error {
 			a.win.Invalidate()
 			a.syncDock()
 		})
-		a.win.OnRestore(a.win.Invalidate)
+		a.win.OnRestore(func() {
+			a.win.Invalidate()
+			a.post(a.fitMoved)
+		})
+		a.win.OnMove(a.mainMoved)
 		// Zoomed while it was maximized, it comes back at its old size.
-		fit := func() { a.post(a.fitZoom) }
+		fit := func() { a.post(a.fitMoved) }
 		a.win.OnUnmaximize(fit)
 		a.win.OnLeaveFullScreen(fit)
 		a.win.OnHide(func() {

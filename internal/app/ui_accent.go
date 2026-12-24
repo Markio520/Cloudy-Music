@@ -117,7 +117,7 @@ func (a *app) accentDialog(c *ui.Context) {
 				title = "自定义渐变颜色"
 			}
 			dialogHeader(c, ink, title, "", func() { d.open = false })
-			ui.Column(c).PaddingX(28).Gap(12).Children(func() {
+			dialogBody(c).PaddingX(28).Gap(12).Children(func() {
 				picker := ui.ColorPicker(c, &d.color)
 				if picker.Changed() {
 					d.color.A = 255

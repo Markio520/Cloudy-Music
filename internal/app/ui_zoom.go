@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -31,29 +32,101 @@ func mainMinSize(zoom float32, area mygo.Rectangle) (w, h int) {
 	return w, h
 }
 
-// fitZoom keeps the main window as large as its zoom needs, growing it
-// within the screen as the zoom, or the screen, changes.
-func (a *app) fitZoom() {
-	if a.win == nil {
+// mainScreen returns the work area of the screen a window at b is the most
+// on, or the first's off them all, and whether it lies across to another: a
+// quarter of it or more is there.
+func mainScreen(areas []mygo.Rectangle, b mygo.Rectangle) (area mygo.Rectangle, across bool) {
+	best, sum := 0, 0
+	for _, r := range areas {
+		w := min(b.X+b.Width, r.X+r.Width) - max(b.X, r.X)
+		h := min(b.Y+b.Height, r.Y+r.Height) - max(b.Y, r.Y)
+		if w <= 0 || h <= 0 {
+			continue
+		}
+		sum += w * h
+		if w*h > best {
+			best, area = w*h, r
+		}
+	}
+	if best == 0 && len(areas) > 0 {
+		area = areas[0]
+	}
+	return area, (sum-best)*4 >= b.Width*b.Height && sum > best
+}
+
+// fitMain returns where the main window at b goes for it to be w×h at
+// least, and with shrink no larger than area: within area where its size
+// changes, and as it is where it does not.
+func fitMain(b, area mygo.Rectangle, w, h int, shrink bool) mygo.Rectangle {
+	to := b
+	if shrink {
+		to.Width, to.Height = min(b.Width, area.Width), min(b.Height, area.Height)
+	}
+	to.Width, to.Height = max(to.Width, w), max(to.Height, h)
+	if to != b {
+		to.X = clampInt(b.X, area.X, area.X+area.Width-to.Width)
+		to.Y = clampInt(b.Y, area.Y, area.Y+area.Height-to.Height)
+	}
+	return to
+}
+
+// movedPause is how long after its last move the main window rests.
+const movedPause = 250 * time.Millisecond
+
+// mainMoved fits the main window to the screen it was moved to, once it
+// rests there: never while the listener still holds it, so only where that
+// can be told.
+func (a *app) mainMoved() {
+	if _, known := primaryButtonDown(); !known {
 		return
 	}
-	area := a.mainWorkArea()
+	if a.moveRest == nil {
+		a.moveRest = time.AfterFunc(movedPause, func() { a.post(a.fitMoved) })
+		return
+	}
+	a.moveRest.Reset(movedPause)
+}
+
+func (a *app) fitMoved() {
+	if down, _ := primaryButtonDown(); down {
+		a.mainMoved()
+		return
+	}
+	a.fitWindow(true)
+}
+
+// fitZoom keeps the main window as large as its zoom needs, growing it
+// within the screen as the zoom, or the screen, changes.
+func (a *app) fitZoom() { a.fitWindow(false) }
+
+// fitWindow is fitZoom, and with moved takes a window come to another
+// screen down to what that one holds.
+func (a *app) fitWindow(moved bool) {
+	// Minimized it is on no screen: it fits as it is restored.
+	if a.win == nil || a.win.IsMinimized() {
+		return
+	}
+	// Where it is, hidden or not.
+	b := a.win.Bounds()
+	area, across := mainScreen(workAreas(), b)
+	if area.Width <= 0 {
+		return
+	}
 	w, h := mainMinSize(a.uiZoom(), area)
 	if least := [2]int{w, h}; a.minSize != least {
 		a.minSize = least
 		a.win.SetMinimumSize(w, h)
 	}
-	if a.win.IsMaximized() || a.win.IsFullScreen() || a.win.IsMinimized() {
+	if a.win.IsMaximized() || a.win.IsFullScreen() {
 		return
 	}
-	b := a.win.Bounds()
-	if b.Width >= w && b.Height >= h {
-		return
+	shrink := moved && !across && a.fitArea != area
+	if moved && !across || a.fitArea.Width == 0 {
+		a.fitArea = area
 	}
-	b.Width, b.Height = max(b.Width, w), max(b.Height, h)
-	b.X = clampInt(b.X, area.X, area.X+area.Width-b.Width)
-	b.Y = clampInt(b.Y, area.Y, area.Y+area.Height-b.Height)
-	a.win.SetBounds(b)
+	if to := fitMain(b, area, w, h, shrink); to != b {
+		a.win.SetBounds(to)
+	}
 }
 
 // uiZoom is how much larger than as designed the main window shows
