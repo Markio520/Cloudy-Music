@@ -221,7 +221,7 @@ func (d Device) postStatus(ctx context.Context, path string, body, out any) (int
 			return res.StatusCode, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
 		default:
 			if workersBusy(res) {
-				return res.StatusCode, errBusy
+				return res.StatusCode, ErrWorkersBusy
 			}
 			return res.StatusCode, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}

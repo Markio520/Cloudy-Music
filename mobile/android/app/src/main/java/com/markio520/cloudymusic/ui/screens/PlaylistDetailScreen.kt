@@ -117,6 +117,7 @@ fun PlaylistDetailScreen(
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
     onPlayNext: (TrackItem) -> Unit,
+    onBatchPlayNext: (List<TrackItem>) -> Unit,
     onRequestAddToPlaylist: (TrackItem) -> Unit,
     onRemoveFromPlaylist: ((String, TrackItem) -> Unit)?,
     onMoveTrack: ((Int, Int) -> Unit)?,
@@ -452,7 +453,7 @@ fun PlaylistDetailScreen(
                 onToggleSelectAll = { batchState = batchState.toggleSelectAll(visibleTracks) },
                 onExit = { batchState = batchState.exit() },
                 onPlayNext = {
-                    selectedOrdered.asReversed().forEach(onPlayNext)
+                    onBatchPlayNext(selectedOrdered)
                     batchState = batchState.exit()
                 },
                 onAppendToQueue = {

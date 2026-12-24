@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -294,6 +295,19 @@ class CloudyPlaybackService : MediaLibraryService() {
                 }
             }
 
+            // A pause key while waiting for the network changes nothing in the player itself.
+            override fun onMediaButtonEvent(
+                session: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                intent: Intent,
+            ): Boolean {
+                val key = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                if (key?.action == KeyEvent.ACTION_DOWN &&
+                    (key.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || key.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)
+                ) playback.cancelNetworkWait()
+                return super.onMediaButtonEvent(session, controllerInfo, intent)
+            }
+
             /** Headset play key or the system media card after the process was gone. */
             override fun onPlaybackResumption(
                 mediaSession: MediaSession,
@@ -302,6 +316,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                 // Connecting restores the saved queue, position, play mode and speed into this player.
                 playback.awaitRestored()
                 if (player.mediaItemCount == 0) throw UnsupportedOperationException("没有可继续播放的歌曲")
+                playback.keepShuffleOrder(player.currentTimeline)
                 MediaSession.MediaItemsWithStartPosition(
                     List(player.mediaItemCount, player::getMediaItemAt),
                     player.currentMediaItemIndex,
@@ -367,8 +382,12 @@ class CloudyPlaybackService : MediaLibraryService() {
 
         headsetMonitor = BluetoothHeadsetMonitor(
             context = this,
-            isPlaying = { player.isPlaying || player.playWhenReady },
-            onForcePause = { player.pause() },
+            // Waiting for the network counts: it would otherwise go on through the speaker later.
+            isPlaying = { player.isPlaying || player.playWhenReady || playback.isWaitingForNetwork },
+            onForcePause = {
+                playback.cancelNetworkWait()
+                player.pause()
+            },
         ).also { it.register() }
 
         refreshFavoriteAndWidget(playback, player)
@@ -431,6 +450,7 @@ class CloudyPlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        (application as? CloudyApp)?.playback?.cancelNetworkWait()
         val player = mediaLibrarySession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
             stopSelf()

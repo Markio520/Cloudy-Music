@@ -111,8 +111,9 @@ class CloudActions internal constructor(
             if (device != vm.ui.value.cloudDevice) return@launch
             refresh()
             if (result.code == "unauthorized" || result.code == "credential_error") vm.refreshCloudProfile()
+            // With full storage the sync reports a failure but still received changes.
+            if ((result.data?.pulled ?: 0) != 0) vm.refreshLibrary()
             if (result.ok) {
-                if (result.data?.pulled != 0) vm.refreshLibrary()
                 if (prefs.syncLyricOffsets) vm.reloadCloudPreferences()
             }
         }

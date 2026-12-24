@@ -576,6 +576,12 @@ object CloudSyncCoordinator {
     fun buildRecoveryHint(errorCode: String, errorMessage: String): String {
         val lower = "${errorCode.lowercase(Locale.ROOT)} ${errorMessage.lowercase(Locale.ROOT)}"
         return when {
+            errorCode == "storage_full" ->
+                "请联系管理员调高容量，之后会自动补传。删除歌曲不会腾出空间。"
+            errorCode == "cursor_rollback" ->
+                "云端可能恢复过旧备份。请退出私人云后重新登录，本机歌单会保留。"
+            errorCode == "server_busy" ->
+                "稍后会自动重试，也可手动点击立即同步。"
             "unauthorized" in lower || "401" in lower || "token" in lower || "revoked" in lower ->
                 "设备授权已失效，请重新登录私人云或在设备管理中确认授权。"
             "device_limit" in lower ->

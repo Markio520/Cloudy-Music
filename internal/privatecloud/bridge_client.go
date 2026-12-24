@@ -96,7 +96,7 @@ func (d Device) bridgeBinary(ctx context.Context, query []byte) ([]byte, error) 
 			return nil, errors.New("服务器没有提供该组件版本")
 		default:
 			if workersBusy(res) {
-				return nil, errBusy
+				return nil, ErrWorkersBusy
 			}
 			return nil, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}

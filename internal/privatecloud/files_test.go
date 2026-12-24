@@ -72,7 +72,7 @@ func TestDownloadsWaitForEachOther(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s.pkgSem <- struct{}{}
 			time.AfterFunc(workerWait+time.Second, func() { <-s.pkgSem })
-			if err := get(t.Context()); err == nil || errors.Is(err, errBusy) || strings.Contains(err.Error(), "503") {
+			if err := get(t.Context()); err == nil || errors.Is(err, ErrWorkersBusy) || strings.Contains(err.Error(), "503") {
 				t.Fatal("gave up early:", err)
 			}
 		})
@@ -82,7 +82,7 @@ func TestDownloadsWaitForEachOther(t *testing.T) {
 	defer func() { <-s.pkgSem }()
 	ctx, cancel := context.WithTimeout(t.Context(), workerWait+2*busyRetryWait)
 	defer cancel()
-	if _, err := d.Package(ctx, "missing"); !errors.Is(err, errBusy) || errors.Is(err, ErrAccountBusy) || ctx.Err() != nil {
+	if _, err := d.Package(ctx, "missing"); !errors.Is(err, ErrWorkersBusy) || errors.Is(err, ErrAccountBusy) || ctx.Err() != nil {
 		t.Fatal(err, ctx.Err())
 	}
 }
@@ -98,7 +98,7 @@ func TestGatewayErrorIsNotRetried(t *testing.T) {
 	d := Device{Base: gateway.URL, Token: ID(), Library: ID()}
 	_, packageErr := d.Package(t.Context(), "missing")
 	_, bridgeErr := d.BridgeBinary(t.Context(), strings.Repeat("a", 64))
-	if packageErr == nil || errors.Is(packageErr, errBusy) || bridgeErr == nil || errors.Is(bridgeErr, errBusy) || calls.Load() != 2 {
+	if packageErr == nil || errors.Is(packageErr, ErrWorkersBusy) || bridgeErr == nil || errors.Is(bridgeErr, ErrWorkersBusy) || calls.Load() != 2 {
 		t.Fatal(packageErr, bridgeErr, calls.Load())
 	}
 }

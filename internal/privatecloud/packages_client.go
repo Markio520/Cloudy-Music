@@ -33,8 +33,9 @@ type PackageInfo struct {
 	Sources     []PackageSourceInfo `json:"sources"`
 }
 
-// errBusy: every worker for downloads is taken, see Server.acquireFiles.
-var errBusy = errors.New("服务器正忙，请稍后重试")
+// ErrWorkersBusy means that the server has no worker free for a sync or a
+// download right now. Unlike ErrServerBusy it is not about signing in.
+var ErrWorkersBusy = errors.New("服务器正忙，请稍后重试")
 
 // workersBusy tells writeBusy from a gateway whose server is down.
 func workersBusy(res *http.Response) bool {
@@ -52,7 +53,7 @@ func retryBusy(ctx context.Context, do func() error) error {
 	}
 	for {
 		err := do()
-		if !errors.Is(err, errBusy) || time.Now().After(stop) {
+		if !errors.Is(err, ErrWorkersBusy) || time.Now().After(stop) {
 			return err
 		}
 		select {

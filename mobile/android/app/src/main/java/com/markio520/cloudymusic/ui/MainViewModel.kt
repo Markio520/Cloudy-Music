@@ -924,6 +924,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val current = repo.getPlaylistTracks(undo.playlistId).map { it.identityKey }
                 repo.addTrackToPlaylist(undo.playlistId, undo.removedTrack)
+                // Adding to a deleted playlist does nothing, so confirm the song is back.
+                check(repo.getPlaylistTracks(undo.playlistId).any { it.identityKey == undo.removedTrack.identityKey })
                 val restoredOrder = com.markio520.cloudymusic.model.restoreRemovedTrackOrder(current, undo)
                 repo.reorderPlaylistTracks(undo.playlistId, restoredOrder)
             }.onSuccess {
@@ -1395,6 +1397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("同步完成：上传 ${sum.pushed} 项，拉取 ${sum.pulled} 项")
             } else {
                 if (res.code == "unauthorized") refreshCloudProfile()
+                if ((res.data?.pulled ?: 0) > 0) refreshLibrary()
                 showMessage(res.error.ifBlank { "同步失败" })
             }
         }

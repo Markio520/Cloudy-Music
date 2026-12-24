@@ -475,6 +475,9 @@ func (d Device) postOptional(ctx context.Context, path string, body, out any) (b
 		case 401, 403:
 			return true, res.Header, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
 		default:
+			if workersBusy(res) {
+				return true, res.Header, ErrWorkersBusy
+			}
 			return true, res.Header, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}
 	}

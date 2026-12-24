@@ -108,6 +108,8 @@ func marshalError(err error) string {
 		code = "unauthorized"
 	case errors.Is(err, privatecloud.ErrAccountDenied):
 		code = "account_denied"
+	case errors.Is(err, privatecloud.ErrServerBusy), errors.Is(err, privatecloud.ErrWorkersBusy):
+		code = "server_busy"
 	case errors.Is(err, privatecloud.ErrAccountBusy):
 		code = "account_busy"
 	case errors.Is(err, privatecloud.ErrAccountUnsupported):
@@ -130,6 +132,10 @@ func marshalError(err error) string {
 		code = "profile_conflict"
 	case errors.Is(err, privatecloud.ErrProfileUnsupported):
 		code = "profile_unsupported"
+	case errors.Is(err, privatecloud.ErrStorageFull):
+		code = "storage_full"
+	case errors.Is(err, privatecloud.ErrCursorRollback):
+		code = "cursor_rollback"
 	}
 	return marshalEnvelope(Envelope{OK: false, Code: code, Error: err.Error()})
 }

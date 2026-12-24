@@ -13,8 +13,11 @@ import com.markio520.cloudymusic.core.ApprovalPollOutcome
 import com.markio520.cloudymusic.core.ApprovalRequestInfo
 import com.markio520.cloudymusic.core.CloudChange
 import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.core.CloudSong
 import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.core.CoreResult
+import com.markio520.cloudymusic.core.ExchangeOutcome
+import com.markio520.cloudymusic.core.OrderExchange
 import com.markio520.cloudymusic.core.OrderSong
 import com.markio520.cloudymusic.core.OrderUpdate
 import com.markio520.cloudymusic.core.PairOutcome
@@ -53,6 +56,8 @@ import org.json.JSONArray
 private const val CREDENTIAL_READ_ERROR = "本机登录信息无法读取，请重新连接私人云"
 private const val CREDENTIAL_UNAVAILABLE = "本机凭据暂时不可用，请解锁设备后重试"
 private const val MAX_SYNC_PAGES = 1000
+internal const val STORAGE_FULL = "storage_full"
+internal const val STORAGE_FULL_MESSAGE = "私人云空间已满，其他设备的更新已收取，本机改动暂未上传"
 
 internal fun pageStalled(cursor: Long, after: Long, records: Int): Boolean =
     after < cursor || (records > 0 && after == cursor)
@@ -259,7 +264,7 @@ class CloudyRepository(private val context: Context) {
                 val before = db.getAllLocalTracks().associateBy { it.identityKey }
                 val saf = scans.values.filterNot { it === media }
                 val candidates = saf.flatMap { it.accepted }.distinctBy { it.identityKey }
-                db.importSafTracks(if (incremental) changedScanRows(candidates, before) else candidates)
+                db.importSafTracks(if (incremental) changedScanRows(candidates, before) else candidates, rescan = true)
                 val ignored = saf.flatMapTo(hashSetOf()) { it.filteredUris }
                 // Only hide a filtered tree document. Its file and the user's
                 // playlist/favorite links survive if the rule is later removed.
@@ -595,7 +600,7 @@ class CloudyRepository(private val context: Context) {
         val addOps = plan.tracks.map { generateSyncId() }
         val orderOp = generateSyncId()
         libraryLock.withLock {
-            val existing = db.getPlaylistTracks(id)
+            val existing = db.getPlaylistLinks(id)
             val merged = com.markio520.cloudymusic.model.mergeReimportKeepingManual(
                 existingTrackKeys = existing.map { it.identityKey },
                 importRecord = previous,
@@ -779,6 +784,12 @@ class CloudyRepository(private val context: Context) {
                 val library = syncLibrary(dev, prefs)
                 if (library.ok && stillConnected(dev, prefs)) {
                     cloud.syncOptional(dev, prefs)
+                } else if (library.code == STORAGE_FULL && stillConnected(dev, prefs)) {
+                    // The library result already tells the user what to do.
+                    try {
+                        cloud.syncOptional(dev, prefs, upload = false)
+                    } catch (_: CloudSyncFailure) {
+                    }
                 }
                 library
             } catch (e: CancellationException) {
@@ -802,7 +813,13 @@ class CloudyRepository(private val context: Context) {
     internal fun stillConnected(dev: CloudDevice, prefs: CloudSyncScopePrefs): Boolean =
         creds.loadDevice().getOrNull() == dev && CloudSyncCoordinator.loadScopePrefs(db) == prefs
 
-    private suspend fun syncLibrary(dev: CloudDevice, prefs: CloudSyncScopePrefs): CoreResult<SyncSummary> {
+    internal suspend fun syncLibrary(
+        dev: CloudDevice,
+        prefs: CloudSyncScopePrefs,
+        exchange: suspend (CloudDevice, Long, List<CloudChange>) -> CoreResult<ExchangeOutcome> = CloudyCore::exchange,
+        exchangeOrder: suspend (CloudDevice, Long, List<OrderUpdate>) -> CoreResult<OrderExchange> = CloudyCore::exchangeOrder,
+        stillConnected: (CloudDevice, CloudSyncScopePrefs) -> Boolean = this::stillConnected,
+    ): CoreResult<SyncSummary> {
         val include = cloud.pendingForMember()
         val pending = db.getPendingSyncOps().filter { include(it.id) && prefs.includesList(it.list) }
         val copied = hashSetOf<String>()
@@ -815,11 +832,18 @@ class CloudyRepository(private val context: Context) {
         val pendingIds = pending.mapTo(hashSetOf()) { it.id }
         val alternateKeys by lazy { db.alternateTrackKeys() }
         var pages = 0
-        if (prefs.syncFavorites || prefs.syncPlaylists) do {
+        // The cloud refused uploads for lack of space. Keep receiving, local edits stay queued.
+        var storageFull = false
+        var more = prefs.syncFavorites || prefs.syncPlaylists
+        while (more) {
             if (!stillConnected(dev, prefs)) return CoreResult(false, error = "连接或范围已变更，请重新同步")
             if (++pages > MAX_SYNC_PAGES) return CoreResult(false, error = "本次同步内容较多，请再次同步以继续")
-            val toSend = pending.subList(pushed, minOf(pushed + 100, pending.size))
-            val res = CloudyCore.exchange(dev, cursor, toSend)
+            val toSend = if (storageFull) emptyList() else pending.subList(pushed, minOf(pushed + 100, pending.size))
+            val res = exchange(dev, cursor, toSend)
+            if (res.code == STORAGE_FULL && toSend.isNotEmpty()) {
+                storageFull = true
+                continue
+            }
             val batch = res.data
             if (!res.ok || batch == null) return CoreResult(false, error = res.error, code = res.code)
             if (pageStalled(cursor, batch.after, batch.changes.size)) {
@@ -893,25 +917,32 @@ class CloudyRepository(private val context: Context) {
                         applyRemoteChange(ch) { source, key -> alternateKeys[source to key] }
                         pulled++
                     }
-                    db.clearPendingSyncOps(toSend.map { it.id })
+                    // An upload whose reply was lost may come back here and needs no second one.
+                    db.clearPendingSyncOps(toSend.map { it.id } + if (storageFull) batch.changes.map { it.id } else emptyList())
                     cloud.advance(cursors, prefs, batch.after)
                 }
             }
             pushed += toSend.size
             cursor = batch.after
-        } while (pushed < pending.size || batch.changes.isNotEmpty())
+            more = (!storageFull && pushed < pending.size) || batch.changes.isNotEmpty()
+        }
 
         var orderCursor = db.getState("order_cursor").toLongOrNull() ?: 0L
         val pendingOrders = db.pendingOrders().filterValues(include).entries.toList()
         var sent = 0
         pages = 0
-        if (prefs.syncPlaylistOrder && prefs.syncPlaylists) do {
+        more = prefs.syncPlaylistOrder && prefs.syncPlaylists
+        while (more) {
             if (!stillConnected(dev, prefs)) return CoreResult(false, error = "连接或范围已变更，请重新同步")
             if (++pages > MAX_SYNC_PAGES) return CoreResult(false, error = "歌单排序较多，请再次同步以继续")
-            val updates = pendingOrders.subList(sent, minOf(sent + 64, pendingOrders.size)).map { (list, id) ->
-                OrderUpdate(id, list, db.getPlaylistTracks(list).map { it.orderSong() }.distinct())
+            val updates = (if (storageFull) emptyList() else pendingOrders.subList(sent, minOf(sent + 64, pendingOrders.size))).map { (list, id) ->
+                OrderUpdate(id, list, db.getPlaylistLinks(list).map { it.orderSong() }.distinct())
             }
-            val res = CloudyCore.exchangeOrder(dev, orderCursor, updates)
+            val res = exchangeOrder(dev, orderCursor, updates)
+            if (res.code == STORAGE_FULL && updates.isNotEmpty()) {
+                storageFull = true
+                continue
+            }
             val batch = res.data
             if (!res.ok || batch == null) return CoreResult(false, error = res.error, code = res.code)
             if (!batch.supported) {
@@ -927,7 +958,7 @@ class CloudyRepository(private val context: Context) {
                 for (rec in batch.records) {
                     // Preserve edits made during the request and unsent local orders.
                     if (rec.list == "likes" || db.getState("pending_order:${rec.list}").isNotEmpty()) continue
-                    val tracks = db.getPlaylistTracks(rec.list)
+                    val tracks = db.getPlaylistLinks(rec.list)
                     val keys = mergePlaylistOrder(tracks, rec.songs)
                     if (keys != tracks.map { it.identityKey }) {
                         if (updates.any { it.list == rec.list } && copied.add(rec.list)) {
@@ -942,12 +973,17 @@ class CloudyRepository(private val context: Context) {
             sent += updates.size
             orderCursor = batch.after
             // Replies may be truncated by byte size before reaching 100 records.
-        } while (sent < pendingOrders.size || batch.records.isNotEmpty())
+            more = (!storageFull && sent < pendingOrders.size) || batch.records.isNotEmpty()
+        }
 
-        return CoreResult(true, data = SyncSummary(pushed, pulled, conflicts, cursor))
+        val summary = SyncSummary(pushed, pulled, conflicts, cursor)
+        return if (storageFull) CoreResult(false, data = summary, error = STORAGE_FULL_MESSAGE, code = STORAGE_FULL)
+            else CoreResult(true, data = summary)
     }
 
-    private fun applyRemoteChange(ch: CloudChange, alternateKey: (String, String) -> String?) {
+    private fun CloudChange.fallbackKey(s: CloudSong) = "src:${s.source.toByteArray().size}:${s.source}:${s.key}"
+
+    internal fun applyRemoteChange(ch: CloudChange, alternateKey: (String, String) -> String?) {
         when (ch.kind) {
             "create" -> if (!db.playlistExists(ch.list)) db.upsertPlaylist(ch.list, ch.name.ifBlank { "云端歌单" })
             "rename" -> db.renamePlaylist(ch.list, ch.name.ifBlank { "云端歌单" })
@@ -958,11 +994,13 @@ class CloudyRepository(private val context: Context) {
                     // Safely skip remote add for a playlist that has already been deleted locally.
                     return
                 }
-                val idKey = alternateKey(s.source, s.key) ?: "src:${s.source.toByteArray().size}:${s.source}:${s.key}"
+                val idKey = alternateKey(s.source, s.key) ?: ch.fallbackKey(s)
                 if (db.getTrack(idKey) == null) {
+                    // Already in the list and only hidden from the library: leave it hidden.
+                    if (idKey in (if (ch.list == "likes") db.getFavoriteLinks() else db.playlistKeys(ch.list))) return
                     db.upsertTracks(
                         listOf(
-                            TrackItem(
+                            db.hiddenTrack(idKey) ?: TrackItem(
                                 identityKey = idKey,
                                 title = s.title.ifBlank { s.key },
                                 artist = s.artist.ifBlank { "未知艺术家" },
@@ -982,11 +1020,9 @@ class CloudyRepository(private val context: Context) {
             }
             "remove" -> {
                 val s = ch.song ?: return
-                val idKey = alternateKey(s.source, s.key) ?: "src:${s.source.toByteArray().size}:${s.source}:${s.key}"
-                if (ch.list == "likes") {
-                    db.setFavorite(idKey, false)
-                } else {
-                    db.removeTrackFromPlaylist(ch.list, idKey)
+                // Earlier versions may have added the same song a second time under the fallback key.
+                for (idKey in setOfNotNull(alternateKey(s.source, s.key), ch.fallbackKey(s))) {
+                    if (ch.list == "likes") db.setFavorite(idKey, false) else db.removeTrackFromPlaylist(ch.list, idKey)
                 }
             }
         }

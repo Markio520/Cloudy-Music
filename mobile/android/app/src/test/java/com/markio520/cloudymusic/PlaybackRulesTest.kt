@@ -1,18 +1,25 @@
 package com.markio520.cloudymusic
 
+import android.app.ActivityManager
 import androidx.camera.core.CameraState
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
+import com.markio520.cloudymusic.playback.NETWORK_WAIT_LIMIT_MS
+import com.markio520.cloudymusic.playback.NetworkBack
 import com.markio520.cloudymusic.playback.PlayTap
 import com.markio520.cloudymusic.playback.SleepTimerManager
 import com.markio520.cloudymusic.playback.countsAsOffline
 import com.markio520.cloudymusic.playback.insertAllNext
 import com.markio520.cloudymusic.playback.insertNext
 import com.markio520.cloudymusic.playback.isOnlineScheme
+import com.markio520.cloudymusic.playback.networkBackAction
 import com.markio520.cloudymusic.playback.playTapAction
 import com.markio520.cloudymusic.playback.progressIntervalMs
+import com.markio520.cloudymusic.playback.shuffleOrderOf
 import com.markio520.cloudymusic.ui.approvalPollDelayMs
 import com.markio520.cloudymusic.ui.approvalWaitMs
 import com.markio520.cloudymusic.ui.AppOverlay
@@ -44,6 +51,42 @@ class PlaybackRulesTest {
         assertEquals(2, moved.inserted.size)
         assertEquals(listOf("A"), emptyList<TrackItem>().insertAllNext(-1, listOf(track("A"))).queue.map { it.identityKey })
         assertArrayEquals(intArrayOf(5, 0, 1, 2, 3, 4), insertNext(intArrayOf(2, 0, 1), 1, 3))
+    }
+
+    @Test
+    fun playbackResumesByItselfOnlyWhereAllowedAndForTenMinutes() {
+        val top = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        val overlay = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+        val background = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+        assertEquals(NetworkBack.RESUME, networkBackAction(60_000L, 35, top))
+        assertEquals(NetworkBack.RESUME, networkBackAction(60_000L, 35, overlay))
+        assertEquals(NetworkBack.RESUME, networkBackAction(60_000L, 30, background))
+        assertEquals(NetworkBack.ASK, networkBackAction(60_000L, 31, background))
+        assertEquals(NetworkBack.ASK, networkBackAction(60_000L, 35, background))
+        assertEquals(NetworkBack.ASK, networkBackAction(60_000L, 35, top, wasPlaying = false))
+        assertEquals(NetworkBack.EXPIRED, networkBackAction(NETWORK_WAIT_LIMIT_MS + 1, 35, top))
+    }
+
+    @Test
+    fun aResumedQueueKeepsItsShuffleOrder() {
+        val order = intArrayOf(2, 0, 3, 1)
+        val timeline = object : Timeline() {
+            override fun getWindowCount() = order.size
+            override fun getPeriodCount() = order.size
+            override fun getWindow(index: Int, window: Window, projection: Long): Window {
+                window.mediaItem = MediaItem.Builder().setMediaId("song$index").build()
+                return window
+            }
+            override fun getPeriod(index: Int, period: Period, setIds: Boolean) = period
+            override fun getIndexOfPeriod(uid: Any) = -1
+            override fun getUidOfPeriod(index: Int): Any = index
+            override fun getFirstWindowIndex(shuffle: Boolean) = if (shuffle) order.first() else 0
+            override fun getNextWindowIndex(index: Int, repeatMode: Int, shuffle: Boolean) =
+                (if (shuffle) order.getOrNull(order.indexOf(index) + 1) else index + 1) ?: -1
+        }
+        val (ids, kept) = shuffleOrderOf(timeline)!!
+        assertEquals(List(4) { "song$it" }, ids)
+        assertArrayEquals(order, kept)
     }
 
     @Test

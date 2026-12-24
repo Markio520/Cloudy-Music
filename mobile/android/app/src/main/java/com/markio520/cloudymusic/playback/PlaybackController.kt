@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.playback
 
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.database.sqlite.SQLiteException
@@ -8,6 +9,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import java.io.File
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -129,6 +132,9 @@ class PlaybackController(
     private var pendingShuffle: Pair<List<String>, IntArray>? = null
     private var longAudioResumedKey: String? = null
     private var networkWait: ConnectivityManager.NetworkCallback? = null
+    private var networkWaitExpiry: Job? = null
+    private var networkWaitSince: Long? = null // Kept across retries until playback runs or the user acts.
+    private var preparedOnly = false // Loaded after the network came back, but only the user may start it.
     private var savedQueue: List<TrackItem>? = null // Only touched on [writes].
 
     /** Set by the activity and the floating lyrics: how fine the position updates need to be. */
@@ -204,6 +210,7 @@ class PlaybackController(
                         listenTracker.onTrackStarted(it, _state.value.playSource, true, isBuffering)
                     }
                 }
+                stopWaitingForNetwork()
                 consecutiveFailureCount = 0
                 lastHandledFailureTrackKey = null
                 _state.update { it.copy(isPlaying = true, errorMessage = null, recoveryHint = null) }
@@ -219,6 +226,10 @@ class PlaybackController(
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             val ctrl = controller ?: return
+            if (playWhenReady) {
+                preparedOnly = false
+                if (networkWait != null) stopWaitingForNetwork() // Started by a headset or the notification.
+            }
             val track = current(ctrl) ?: return
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                 // The service stopped the player on the last allowed song, before the next one started.
@@ -659,6 +670,7 @@ class PlaybackController(
         lyricJob?.cancel()
         retried = false
         lastHandledFailureTrackKey = null
+        if (!reconnecting && previousTrack?.identityKey != track.identityKey) stopWaitingForNetwork()
         recorded = reconnecting && ctrl.isPlaying
         if (!reconnecting) {
             longAudioResumedKey = null
@@ -743,8 +755,15 @@ class PlaybackController(
             // continue when the network is back.
             ctrl.pause()
             ctrl.stop()
-            fail("网络已断开，停在《${track.title}》", "网络恢复后会自动继续播放")
+            fail("网络已断开，停在《${track.title}》", "网络恢复后自动继续，在后台时需点一下播放")
             waitForNetwork()
+            return
+        }
+        if (preparedOnly) {
+            // Nothing was playing: do not move on to another song by itself.
+            preparedOnly = false
+            ctrl.stop()
+            fail(message, recoveryHint)
             return
         }
         consecutiveFailureCount++
@@ -783,7 +802,9 @@ class PlaybackController(
     }
 
     private fun waitForNetwork() {
-        stopWaitingForNetwork()
+        unregisterNetworkWait()
+        val now = SystemClock.elapsedRealtime()
+        val since = networkWaitSince ?: now.also { networkWaitSince = it }
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
         val failedOn = cm.activeNetwork
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -792,21 +813,69 @@ class PlaybackController(
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val usable = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || network != failedOn)
-                if (usable) scope.launch { if (networkWait === self) retryCurrent() }
+                if (usable) scope.launch { if (networkWait === self) onNetworkBack(since) }
             }
         }
         networkWait = callback
         runCatching { cm.registerDefaultNetworkCallback(callback) }.onFailure { networkWait = null }
+        networkWaitExpiry = scope.launch {
+            delay((since + NETWORK_WAIT_LIMIT_MS - now).coerceAtLeast(0L))
+            if (networkWait === callback) cancelNetworkWait()
+        }
     }
 
-    private fun stopWaitingForNetwork() {
+    private fun unregisterNetworkWait() {
+        networkWaitExpiry?.cancel()
+        networkWaitExpiry = null
         val callback = networkWait ?: return
         networkWait = null
         runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
     }
 
-    fun retryCurrent() = select { ctrl ->
+    private fun stopWaitingForNetwork() {
+        unregisterNetworkWait()
+        networkWaitSince = null
+        preparedOnly = false
+    }
+
+    internal val isWaitingForNetwork: Boolean get() = networkWait != null
+
+    /** Ends the wait and says so. The song stays where it is until the user starts it. */
+    internal fun cancelNetworkWait() {
+        if (networkWait == null) return
         stopWaitingForNetwork()
+        _state.update { if (it.errorMessage == null) it else it.copy(recoveryHint = "已停止等待网络，点播放继续") }
+    }
+
+    private fun onNetworkBack(since: Long) {
+        val process = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+        when (networkBackAction(SystemClock.elapsedRealtime() - since, Build.VERSION.SDK_INT, process.importance, wasPlaying = !preparedOnly)) {
+            NetworkBack.EXPIRED -> cancelNetworkWait()
+            NetworkBack.RESUME -> {
+                unregisterNetworkWait()
+                retry()
+            }
+            NetworkBack.ASK -> select { ctrl ->
+                // Loading brings the paused media notification back, and a tap there may start playback.
+                stopWaitingForNetwork()
+                val track = current(ctrl) ?: return@select
+                consecutiveFailureCount = 0
+                lastHandledFailureTrackKey = null
+                retried = false
+                streams.invalidate(track.identityKey)
+                preparedOnly = true
+                fail("网络已恢复", "点播放继续《${track.title}》")
+                ctrl.prepare()
+            }
+        }
+    }
+
+    fun retryCurrent() {
+        stopWaitingForNetwork()
+        retry()
+    }
+
+    private fun retry() = select { ctrl ->
         val track = current(ctrl) ?: return@select
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
@@ -1314,6 +1383,7 @@ class PlaybackController(
     fun clearQueueWithUndo(notice: (String) -> Unit) {
         val st = _state.value
         if (st.queue.isEmpty()) return
+        stopWaitingForNetwork()
         lastClearedSnapshot = QueueUndoSnapshot(
             queue = st.queue,
             currentIndex = st.currentIndex.coerceIn(0, st.queue.lastIndex),
@@ -1492,6 +1562,8 @@ class PlaybackController(
     }
 
     fun clearError() {
+        unregisterNetworkWait()
+        networkWaitSince = null
         _state.update { it.copy(errorMessage = null, recoveryHint = null) }
     }
 
@@ -1591,6 +1663,11 @@ class PlaybackController(
         }
     }
 
+    /** The system sets the restored queue a second time when it resumes playback. Shuffle it the same way. */
+    internal fun keepShuffleOrder(timeline: Timeline) {
+        pendingShuffle = shuffleOrderOf(timeline)
+    }
+
     // Only the service's ExoPlayer knows the authoritative shuffle permutation.
     // Record it when the playlist changes, not on each position tick.
     internal fun onServicePlaylistChanged(timeline: Timeline): IntArray? {
@@ -1603,13 +1680,7 @@ class PlaybackController(
             }
         }
         scope.launch(writes + storageErrors) {
-            val window = Timeline.Window()
-            val ids = List(timeline.windowCount) { timeline.getWindow(it, window).mediaItem.mediaId }
-            var next = timeline.getFirstWindowIndex(true)
-            val order = IntArray(ids.size) {
-                if (next !in ids.indices) return@launch
-                next.also { next = timeline.getNextWindowIndex(it, Player.REPEAT_MODE_OFF, true) }
-            }
+            val (ids, order) = shuffleOrderOf(timeline) ?: return@launch
             repository.db.putState(SavedShuffle.KEY, SavedShuffle.encode(ids, order))
         }
         return null
@@ -1685,6 +1756,33 @@ class PlaybackController(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         )
     }
+}
+
+internal enum class NetworkBack { RESUME, ASK, EXPIRED }
+
+internal const val NETWORK_WAIT_LIMIT_MS = 10 * 60_000L
+
+/**
+ * What to do when the network returns. Android 12 and later do not let an app in the background start
+ * playback by itself, Android 15 also withholds the audio focus, so there the user has to tap once.
+ */
+internal fun networkBackAction(waitedMs: Long, sdk: Int, importance: Int, wasPlaying: Boolean = true): NetworkBack = when {
+    waitedMs > NETWORK_WAIT_LIMIT_MS -> NetworkBack.EXPIRED
+    !wasPlaying -> NetworkBack.ASK
+    sdk < Build.VERSION_CODES.S || importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> NetworkBack.RESUME
+    else -> NetworkBack.ASK
+}
+
+/** Media IDs in list order and the order in which shuffle plays them, or null when it is incomplete. */
+internal fun shuffleOrderOf(timeline: Timeline): Pair<List<String>, IntArray>? {
+    val window = Timeline.Window()
+    val ids = List(timeline.windowCount) { timeline.getWindow(it, window).mediaItem.mediaId }
+    var next = timeline.getFirstWindowIndex(true)
+    val order = IntArray(ids.size) {
+        if (next !in ids.indices) return null
+        next.also { next = timeline.getNextWindowIndex(it, Player.REPEAT_MODE_OFF, true) }
+    }
+    return ids to order
 }
 
 internal enum class PlayTap { START, PAUSE, WAIT }

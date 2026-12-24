@@ -3,6 +3,8 @@ package com.markio520.cloudymusic.data.cloud
 import androidx.core.database.sqlite.transaction
 import com.markio520.cloudymusic.core.*
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.STORAGE_FULL
+import com.markio520.cloudymusic.data.STORAGE_FULL_MESSAGE
 import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.TrackItem
 import java.security.MessageDigest
@@ -25,6 +27,7 @@ internal suspend fun CloudSyncSession.syncPlayback(
     repo: CloudyRepository,
     device: CloudDevice,
     prefs: CloudSyncScopePrefs,
+    upload: Boolean = true,
 ) {
     val db = repo.db
     val version = JSONObject(db.getState("cloud_optional", "{}"))
@@ -64,9 +67,16 @@ internal suspend fun CloudSyncSession.syncPlayback(
             uploads += CloudExtraUploadItem("lyric_offset", now, data.toString())
         }
     }
-    val changed = uploads.filter { version.optString(it.kind) != it.signature() }
+    var changed = if (!upload) emptyList() else uploads.filter { version.optString(it.kind) != it.signature() }
     if (!repo.stillConnected(device, prefs)) return
-    val response = CloudyCore.exchangeExtras(device, after, changed).checked()
+    var result = CloudyCore.exchangeExtras(device, after, changed)
+    val storageFull = result.code == STORAGE_FULL && changed.isNotEmpty()
+    if (storageFull) {
+        // No space for this device's data. Still receive what the others left.
+        changed = emptyList()
+        result = CloudyCore.exchangeExtras(device, after, changed)
+    }
+    val response = result.checked()
     if (!response.supported) throw CloudSyncFailure("当前服务器不支持扩展同步")
     if (!repo.stillConnected(device, prefs)) return
     val local by lazy { db.getAllTracks().filter(TrackItem::playable) }
@@ -95,4 +105,5 @@ internal suspend fun CloudSyncSession.syncPlayback(
         changed.forEach { version.put(it.kind, it.signature()) }
         db.putState("cloud_optional", version.put("after", response.after).toString())
     }
+    if (storageFull) throw CloudSyncFailure(STORAGE_FULL_MESSAGE, STORAGE_FULL)
 }

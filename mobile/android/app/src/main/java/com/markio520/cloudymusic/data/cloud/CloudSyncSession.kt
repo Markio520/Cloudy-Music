@@ -267,9 +267,9 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         if (repo.stillConnected(device, current.syncScope)) db.putState("cloud_profile_sent", signature)
     }
 
-    internal suspend fun syncOptional(device: CloudDevice, prefs: CloudSyncScopePrefs) {
-        if (prefs.hasAnyExtrasEnabled()) syncPlayback(repo, device, prefs)
-        if (prefs.hasAnyProfileEnabled() && repo.stillConnected(device, prefs)) publishProfile(device, manual = false)
+    internal suspend fun syncOptional(device: CloudDevice, prefs: CloudSyncScopePrefs, upload: Boolean = true) {
+        if (prefs.hasAnyExtrasEnabled()) syncPlayback(repo, device, prefs, upload)
+        if (upload && prefs.hasAnyProfileEnabled() && repo.stillConnected(device, prefs)) publishProfile(device, manual = false)
     }
 }
 

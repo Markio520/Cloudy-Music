@@ -5,7 +5,17 @@ import android.content.ContextWrapper
 import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import com.markio520.cloudymusic.core.CloudChange
+import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.core.CloudSong
+import com.markio520.cloudymusic.core.CoreResult
+import com.markio520.cloudymusic.core.ExchangeOutcome
+import com.markio520.cloudymusic.core.OrderExchange
+import com.markio520.cloudymusic.core.OrderRecord
+import com.markio520.cloudymusic.core.OrderSong
+import com.markio520.cloudymusic.core.OrderUpdate
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
 import com.markio520.cloudymusic.model.ImportPlan
 import com.markio520.cloudymusic.model.ImportTrackRecord
 import com.markio520.cloudymusic.model.ImportTrackStatus
@@ -186,6 +196,166 @@ class CloudyDatabaseTest {
         assertEquals(listOf("a", "b", "c"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
         assertEquals(setOf("b"), repo.db.getFavoriteKeys())
         assertEquals(listOf("b"), repo.db.getRecentTracks().map { it.identityKey })
+    }
+
+    private fun scanned(id: Int) = TrackItem(identityKey = "local:ms:$id", title = "歌$id", artist = "歌手",
+        uri = "content://media/external/audio/media/$id", sourceKey = "ms:$id")
+
+    private fun CloudyRepository.receive(kind: String, list: String, song: CloudSong) {
+        val keys = db.alternateTrackKeys()
+        applyRemoteChange(CloudChange("remote-$kind", kind, list, song = song)) { source, key -> keys[source to key] }
+    }
+
+    @Test
+    fun changesFromOtherDevicesReachSongsRemovedFromTheLibrary() = runBlocking {
+        for (recorded in listOf(true, false)) {
+            val repo = repository()
+            val songs = listOf(scanned(1), scanned(2), scanned(3))
+            val playlist = repo.createPlaylist("歌单")
+            repo.addTracksToPlaylist(playlist.id, songs)
+            repo.toggleFavorite(songs[0])
+            repo.toggleFavorite(songs[2])
+            repo.removeTracksFromLibrary(songs.map { it.identityKey })
+            // Songs hidden by the previous version have no record.
+            if (!recorded) repo.db.writableDatabase.execSQL("DELETE FROM kv_state WHERE k GLOB 'hidden_track:*'")
+
+            repo.receive("remove", "likes", CloudSong("local", "ms:1", "歌1", "歌手", "", 0))
+            repo.receive("remove", playlist.id, CloudSong("local", "ms:2", "歌2", "歌手", "", 0))
+            // This device's own like coming back must not create a second song.
+            repo.receive("add", "likes", CloudSong("local", "ms:3", "歌3", "歌手", "", 0))
+            assertTrue(repo.db.getAllTracks().isEmpty())
+
+            repo.db.replaceMediaStoreTracks(songs)
+            assertEquals(setOf("local:ms:3"), repo.db.getFavoriteKeys())
+            assertEquals(listOf("local:ms:1", "local:ms:3"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
+            assertEquals(3, repo.db.getAllTracks().size)
+            repo.db.writableDatabase.execSQL("DELETE FROM tracks")
+            repo.db.writableDatabase.execSQL("DELETE FROM favorites")
+        }
+    }
+
+    @Test
+    fun aHiddenSongAddedElsewhereShowsUpOnceAndGetsItsFileBack() = runBlocking {
+        val repo = repository()
+        val song = scanned(1)
+        val playlist = repo.createPlaylist("歌单")
+        repo.db.upsertTracks(listOf(song))
+        repo.toggleFavorite(song)
+        repo.removeTracksFromLibrary(listOf(song.identityKey))
+        repo.receive("add", playlist.id, CloudSong("local", "ms:1", "歌1", "歌手", "", 0))
+        assertEquals(listOf("local:ms:1" to false), repo.getPlaylistTracks(playlist.id).map { it.identityKey to it.playable })
+        repo.db.replaceMediaStoreTracks(listOf(song))
+        assertEquals(listOf("local:ms:1" to true), repo.getPlaylistTracks(playlist.id).map { it.identityKey to it.playable })
+        assertEquals(1, repo.db.getAllTracks().size)
+    }
+
+    @Test
+    fun aDownloadRemovedFromTheLibraryComesBackAsTheSameSong() = runBlocking {
+        val repo = repository()
+        val file = temp.newFile("私有 目录.flac")
+        fun download(id: String, uri: String) = TrackItem(identityKey = "local:dl:$id", title = "下载$id", artist = "歌手", uri = uri,
+            sourceKey = "dl:src:$id", format = "FLAC", lyricsText = "[00:01.00]词", addedAt = 5L)
+        val songs = listOf(download("a", "content://media/external/audio/media/9"), download("b", file.toURI().toString()),
+            download("c", "content://media/external/audio/media/10"))
+        val playlist = repo.createPlaylist("歌单")
+        repo.addTracksToPlaylist(playlist.id, songs)
+        repo.toggleFavorite(songs[0])
+        repo.removeTracksFromLibrary(songs.map { it.identityKey })
+        assertTrue(repo.getPlaylistTracks(playlist.id).isEmpty())
+
+        // Picking one unrelated file does not bring removed songs back.
+        repo.db.importSafTracks(listOf(TrackItem(identityKey = "local:saf:other", title = "其他", artist = "歌手",
+            uri = "content://docs/other", sourceKey = "saf:other")))
+        assertEquals(1, repo.db.getAllTracks().size)
+        repo.removeTracksFromLibrary(listOf("local:saf:other"))
+
+        // The file of "c" was deleted. The other two are still there, one of them invisible to the system scan.
+        repo.db.replaceMediaStoreTracks(listOf(scanned(9)))
+        assertEquals(songs.take(2), repo.getPlaylistTracks(playlist.id))
+        assertEquals(setOf("local:dl:a"), repo.db.getFavoriteKeys())
+        assertEquals(2, repo.db.getAllTracks().size)
+    }
+
+    @Test
+    fun reorderingKeepsHiddenSongsInPlaceAndInTheUploadedOrder() = runBlocking {
+        val repo = repository()
+        val songs = List(4) { scanned(it) }
+        val playlist = repo.createPlaylist("歌单")
+        repo.addTracksToPlaylist(playlist.id, songs)
+        repo.removeTracksFromLibrary(listOf("local:ms:2"))
+        repo.reorderPlaylistTracks(playlist.id, listOf("local:ms:3", "local:ms:1", "local:ms:0"))
+        val expected = listOf(3, 1, 2, 0)
+        assertEquals(expected.map { "ms:$it" }, repo.db.getPlaylistLinks(playlist.id).map { it.sourceKey })
+
+        var sent = emptyList<OrderUpdate>()
+        val result = repo.syncLibrary(device, CloudSyncScopePrefs(), { _, after, _ -> CoreResult(true, ExchangeOutcome(after, emptyList())) },
+            { _, after, updates -> if (updates.isNotEmpty()) sent = updates; CoreResult(true, OrderExchange(true, after, emptyList())) }) { _, _ -> true }
+        assertTrue(result.ok)
+        assertEquals(expected.map { OrderSong("local", "ms:$it") }, sent.single().songs)
+        repo.db.upsertTracks(songs)
+        assertEquals(expected.map { "local:ms:$it" }, repo.getPlaylistTracks(playlist.id).map { it.identityKey })
+    }
+
+    @Test
+    fun reimportAlsoDropsOldImportedSongsThatAreHidden() = runBlocking {
+        val repo = repository()
+        val old = ImportPlan(List(3) { scanned(it) }, 0, 0)
+        val playlist = repo.commitPlaylistImport("歌单", old) { record(it.id, 0).copy(items = old.tracks.map { t -> item(t) }) }
+        val before = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
+        repo.removeTracksFromLibrary(listOf("local:ms:1"))
+        val plan = ImportPlan(listOf(scanned(0), scanned(5)), 0, 0)
+        repo.reimportPlaylist(before, plan, before.copy(items = plan.tracks.map(::item)))
+        repo.db.upsertTracks(old.tracks)
+        assertEquals(listOf("local:ms:0", "local:ms:5"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
+    }
+
+    private val device = CloudDevice(base = "https://cloud.invalid", token = "t", library = "l")
+
+    @Test
+    fun fullCloudStorageStillReceivesAndUploadsLater() = runBlocking {
+        val repo = repository()
+        val mine = scanned(1)
+        val playlist = repo.createPlaylist("本机歌单")
+        repo.addTracksToPlaylist(playlist.id, listOf(mine, scanned(2)))
+        repo.reorderPlaylistTracks(playlist.id, listOf("local:ms:2", "local:ms:1"))
+        val waiting = repo.db.getPendingSyncOps()
+        val remote = CloudChange("r1", "add", "likes", song = CloudSong("other", "x", "别的设备加的歌", "歌手", "", 0))
+        val prefs = CloudSyncScopePrefs()
+
+        var full = true
+        val uploads = mutableListOf<Int>()
+        val exchange: suspend (CloudDevice, Long, List<CloudChange>) -> CoreResult<ExchangeOutcome> = { _, after, changes ->
+            uploads += changes.size
+            when {
+                full && changes.isNotEmpty() -> CoreResult(false, error = "满", code = "storage_full")
+                // The first waiting edit had reached the cloud before, only its reply was lost.
+                after == 0L -> CoreResult(true, ExchangeOutcome(2L, listOf(remote, waiting.first())))
+                else -> CoreResult(true, ExchangeOutcome(after + changes.size, changes))
+            }
+        }
+        val orders = mutableListOf<Int>()
+        val exchangeOrder: suspend (CloudDevice, Long, List<OrderUpdate>) -> CoreResult<OrderExchange> = { _, after, updates ->
+            orders += updates.size
+            if (full && updates.isNotEmpty()) CoreResult(false, error = "满", code = "storage_full")
+            else CoreResult(true, OrderExchange(true, after + updates.size, updates.map { OrderRecord(it.list, it.songs) }))
+        }
+
+        val refused = repo.syncLibrary(device, prefs, exchange, exchangeOrder) { _, _ -> true }
+        assertFalse(refused.ok)
+        assertEquals("storage_full", refused.code)
+        assertEquals(2, refused.data?.pulled)
+        assertEquals(setOf("别的设备加的歌"), repo.db.getFavoriteTracks().map { it.title }.toSet())
+        assertEquals(waiting.drop(1).map { it.id }, repo.db.getPendingSyncOps().map { it.id })
+        assertEquals(setOf(playlist.id), repo.db.pendingOrders().keys)
+        assertEquals(listOf(3, 0, 0), uploads)
+        assertEquals(listOf(0), orders)
+
+        full = false
+        val done = repo.syncLibrary(device, prefs, exchange, exchangeOrder) { _, _ -> true }
+        assertTrue(done.ok)
+        assertTrue(repo.db.getPendingSyncOps().isEmpty())
+        assertTrue(repo.db.pendingOrders().isEmpty())
+        assertEquals(listOf("local:ms:2", "local:ms:1"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
     }
 
     @Test

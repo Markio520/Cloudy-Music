@@ -14,12 +14,57 @@ import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.SyncConflictNotice
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.restoreRemovedOrder
+import java.io.File
 import org.json.JSONObject
 
 // Keep import aliases aligned with TrackItem.toCloudSong and orderSong.
 // Older snapshots may have an empty source key even when identityKey is valid.
 internal fun alternateKey(source: String, key: String, identity: String) =
     source.ifBlank { "local" } to key.ifBlank { identity }
+
+/** `kv_state` key prefix of songs whose track row is gone while favorites or playlists still hold them. */
+private const val HIDDEN_TRACK = "hidden_track:"
+
+private fun hiddenRecord(t: TrackItem): String = JSONObject().apply {
+    put("sourceId", t.sourceId)
+    put("sourceKey", t.sourceKey)
+    put("title", t.title)
+    put("artist", t.artist)
+    put("album", t.album)
+    put("durationMs", t.durationMs)
+    if (t.identityKey.startsWith("local:dl:")) {
+        put("uri", t.uri)
+        put("coverUri", t.coverUri)
+        put("format", t.format)
+        put("bitrateKbps", t.bitrateKbps)
+        put("sampleRateHz", t.sampleRateHz)
+        put("lyricsText", t.lyricsText)
+        put("addedAt", t.addedAt)
+    }
+}.toString()
+
+private fun parseHiddenRecord(identityKey: String, record: String): TrackItem = JSONObject(record).run {
+    TrackItem(
+        identityKey = identityKey,
+        title = getString("title"),
+        artist = getString("artist"),
+        album = optString("album"),
+        durationMs = optLong("durationMs"),
+        uri = optString("uri"),
+        coverUri = optString("coverUri"),
+        sourceId = getString("sourceId"),
+        sourceKey = getString("sourceKey"),
+        format = optString("format"),
+        bitrateKbps = optInt("bitrateKbps"),
+        sampleRateHz = optInt("sampleRateHz"),
+        lyricsText = optString("lyricsText"),
+        addedAt = optLong("addedAt", System.currentTimeMillis()),
+    )
+}
+
+private fun isExistingFile(uri: String): Boolean = uri.startsWith("file:") &&
+    runCatching { File(java.net.URI(uri)).isFile }.getOrDefault(false)
 
 /**
  * Offline-first SQLite library database for Cloudy Music Android.
@@ -194,10 +239,12 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         writableDatabase.transaction { mergeTracks(tracks) }
     }
 
-    fun importSafTracks(tracks: List<TrackItem>) {
+    /** [rescan] is false for files the user picked: those say nothing about other songs. */
+    fun importSafTracks(tracks: List<TrackItem>, rescan: Boolean = false) {
         if (tracks.isEmpty()) return
         val byUri = tracks.associateBy { it.uri }
         writableDatabase.transaction {
+            restoreHiddenDownloads(byUri.keys, rescan)
             // Upgrade only a verified URI match. The previous 32-bit hash may
             // collide with another document selected in this very batch.
             val migrated = mutableMapOf<String, String>()
@@ -247,6 +294,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         incremental: Boolean = false,
     ) {
         writableDatabase.transaction {
+            restoreHiddenDownloads(tracks.mapTo(hashSetOf()) { it.uri }, rescan = true)
             // Coordinate deduplication with DownloadManager: skip MediaStore rows whose URI
             // is already managed by a `local:dl:*` downloaded track.
             val downloadedUris = hashSetOf<String>()
@@ -293,11 +341,64 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             mergeTracks(if (incremental) changedScanRows(toMerge, existingMs.associateBy { it.identityKey }) else toMerge)
             // A removable volume may reappear. Keep the user's playlist and
             // favorite links; joins hide them until the recording is available.
-            for (key in stale) delete("tracks", "identity_key = ?", arrayOf(key))
+            hideTracks(stale)
         }
     }
 
+    /**
+     * Drops track rows but keeps what the cloud calls each linked song, so that changes from other
+     * devices and playlist orders still reach it. Downloads keep everything: a scan sees their file
+     * under another identity and could not bring them back.
+     */
+    private fun SQLiteDatabase.hideTracks(keys: Collection<String>): Int {
+        var removed = 0
+        for (key in keys) {
+            val track = queryTracksOn(
+                this,
+                "SELECT * FROM tracks WHERE identity_key = ? AND (identity_key GLOB 'local:dl:*'" +
+                    " OR identity_key IN (SELECT identity_key FROM favorites)" +
+                    " OR identity_key IN (SELECT identity_key FROM playlist_tracks))",
+                arrayOf(key),
+            ).firstOrNull()
+            if (track != null && (track.uri.isNotBlank() || getState(HIDDEN_TRACK + key).isEmpty())) {
+                putState(HIDDEN_TRACK + key, hiddenRecord(track))
+            }
+            removed += delete("tracks", "identity_key = ?", arrayOf(key))
+        }
+        return removed
+    }
+
+    private fun SQLiteDatabase.restoreHiddenDownloads(uris: Set<String>, rescan: Boolean) {
+        val gone = hiddenRecords("local:dl:").filter { it.uri in uris || (rescan && isExistingFile(it.uri)) }
+        if (gone.isNotEmpty()) mergeTracks(gone)
+    }
+
+    private fun hiddenRecords(prefix: String): List<TrackItem> {
+        val keys = mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT k FROM kv_state WHERE k GLOB ?", arrayOf("$HIDDEN_TRACK$prefix*"))
+            .use { while (it.moveToNext()) keys += it.getString(0) }
+        return keys.mapNotNull { k -> runCatching { parseHiddenRecord(k.removePrefix(HIDDEN_TRACK), getState(k)) }.getOrNull() }
+    }
+
+    /** Songs in the favorites or playlists that have no track row at the moment. */
+    private fun hiddenTracks(): Map<String, TrackItem> {
+        val missing = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT identity_key FROM (SELECT identity_key FROM favorites UNION SELECT identity_key FROM playlist_tracks)" +
+                " WHERE identity_key NOT IN (SELECT identity_key FROM tracks)",
+            null,
+        ).use { while (it.moveToNext()) missing += it.getString(0) }
+        if (missing.isEmpty()) return emptyMap()
+        val records = hiddenRecords("").associateBy { it.identityKey }
+        return missing.mapNotNull { key ->
+            // Hidden by an earlier version: scanned files carry their key inside the identity.
+            records[key] ?: key.takeIf { it.startsWith("local:ms:") || it.startsWith("local:saf:") }
+                ?.let { TrackItem(identityKey = it, title = it, artist = "", sourceKey = it.removePrefix("local:")) }
+        }.associateBy { it.identityKey }
+    }
+
     private fun SQLiteDatabase.mergeTracks(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
         for (t in tracks) {
             if (supportsUpsert) {
                 execSQL(
@@ -329,6 +430,10 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 }
             }
         }
+        execSQL(
+            "DELETE FROM kv_state WHERE k GLOB '$HIDDEN_TRACK*'" +
+                " AND substr(k, ${HIDDEN_TRACK.length + 1}) IN (SELECT identity_key FROM tracks WHERE uri != '')",
+        )
     }
 
     fun getAllLocalTracks(): List<TrackItem> = queryTracks(
@@ -358,7 +463,15 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 put(alternateKey(c.getString(0), c.getString(1), identity), identity)
             }
         }
+        for (track in hiddenTracks().values) {
+            val key = alternateKey(track.sourceId, track.sourceKey, track.identityKey)
+            if (key !in this) put(key, track.identityKey)
+        }
     }
+
+    /** The song as remembered when its track row went away. It has no file until it is found again. */
+    fun hiddenTrack(identityKey: String): TrackItem? = getState(HIDDEN_TRACK + identityKey).takeIf { it.isNotEmpty() }
+        ?.let { runCatching { parseHiddenRecord(identityKey, it).copy(uri = "") }.getOrNull() }
 
     fun updateTrackLyrics(identityKey: String, lyricsText: String) {
         val cv = ContentValues().apply { put("lyrics_text", lyricsText) }
@@ -518,11 +631,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     fun removeTracks(identityKeys: Collection<String>): Int {
         if (identityKeys.isEmpty()) return 0
         var removed = 0
-        writableDatabase.transaction {
-            for (key in identityKeys) {
-                removed += delete("tracks", "identity_key = ?", arrayOf(key))
-            }
-        }
+        writableDatabase.transaction { removed = hideTracks(identityKeys) }
         return removed
     }
 
@@ -596,6 +705,10 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    /** Every liked song, including songs that are not in the library at the moment. */
+    fun getFavoriteLinks(): Set<String> = readableDatabase.rawQuery("SELECT identity_key FROM favorites", null)
+        .use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
+
     fun playlistsContaining(identityKey: String): Set<String> = readableDatabase.rawQuery(
         "SELECT playlist_id FROM playlist_tracks WHERE identity_key=?", arrayOf(identityKey)
     ).use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
@@ -656,7 +769,10 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val db = writableDatabase
         db.beginTransaction()
         try {
-            orderedKeys.forEachIndexed { idx, key ->
+            // Songs the caller does not list, usually hidden ones, stay behind their neighbour.
+            val linked = playlistOrder(playlistId)
+            val listed = orderedKeys.toHashSet()
+            restoreRemovedOrder(orderedKeys, linked, linked.filterNot { it in listed }).forEachIndexed { idx, key ->
                 val cv = ContentValues().apply { put("position", idx) }
                 db.update(
                     "playlist_tracks",
@@ -684,6 +800,21 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         """.trimIndent(),
         arrayOf(playlistId),
     )
+
+    private fun playlistOrder(playlistId: String): List<String> = readableDatabase.rawQuery(
+        "SELECT identity_key FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, added_at ASC",
+        arrayOf(playlistId),
+    ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+
+    /** Like [getPlaylistTracks], but includes songs that are not in the library at the moment. */
+    fun getPlaylistLinks(playlistId: String): List<TrackItem> {
+        val visible = getPlaylistTracks(playlistId)
+        val order = playlistOrder(playlistId)
+        if (order.size == visible.size) return visible
+        val byKey = visible.associateBy { it.identityKey }
+        val hidden = hiddenTracks()
+        return order.mapNotNull { byKey[it] ?: hidden[it] }
+    }
 
     fun pendingOrders(): Map<String, String> = buildMap {
         readableDatabase.rawQuery("SELECT k,v FROM kv_state WHERE k GLOB 'pending_order:*' ORDER BY k", null).use { c ->

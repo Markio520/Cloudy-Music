@@ -401,4 +401,12 @@ class CloudSyncCoordinatorTest {
         assertTrue(okResult.rollbackFile!!.isFile)
         assertEquals("DARK", activeAppearance)
     }
+
+    @Test
+    fun syncHintsSayWhatTheUserCanDo() {
+        fun hint(code: String) = CloudSyncCoordinator.buildRecoveryHint(code, "提示")
+        assertTrue("管理员" in hint("storage_full"))
+        assertTrue("重新登录" in hint("cursor_rollback"))
+        assertFalse("重新登录" in hint("server_busy"))
+    }
 }

@@ -150,6 +150,7 @@ internal fun LibraryScreen(
     onOpenSourceCollection: (String, List<TrackItem>) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
     onPlayNext: (TrackItem) -> Unit,
+    onBatchPlayNext: (List<TrackItem>) -> Unit,
     onRequestAddToPlaylist: (TrackItem) -> Unit,
     onOpenScanManage: () -> Unit = {},
     onUpdateCategoryPrefs: (String, com.markio520.cloudymusic.data.local.CategorySortFilterPrefs) -> Unit = { _, _ -> },
@@ -685,7 +686,7 @@ internal fun LibraryScreen(
                 onToggleSelectAll = { batchState = batchState.toggleSelectAll(activeBatchTracks) },
                 onExit = { batchState = batchState.exit() },
                 onPlayNext = {
-                    selectedOrdered.asReversed().forEach(onPlayNext)
+                    onBatchPlayNext(selectedOrdered)
                     batchState = batchState.exit()
                 },
                 onAppendToQueue = {

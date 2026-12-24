@@ -447,3 +447,25 @@ func TestCloudExtrasAndProfileSync(t *testing.T) {
 		t.Fatalf("preview_restore unexpected: %+v", prevEnv)
 	}
 }
+
+func TestCloudErrorCodes(t *testing.T) {
+	for status, code := range map[int]string{
+		http.StatusInsufficientStorage: "storage_full",
+		http.StatusConflict:            "cursor_rollback",
+		http.StatusServiceUnavailable:  "server_busy",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if status == http.StatusServiceUnavailable {
+				w.Header().Set("Retry-After", "5") // as writeBusy does
+			}
+			w.WriteHeader(status)
+		}))
+		device := map[string]any{"base": srv.URL, "token": strings.Repeat("a", 48), "library": strings.Repeat("b", 48)}
+		for _, method := range []string{"cloud.exchange", "cloud.exchange_order"} {
+			if res := mustInvoke(t, method, map[string]any{"device": device, "after": 0}); res.OK || res.Code != code {
+				t.Errorf("%s with status %d = %q %q, want %q", method, status, res.Code, res.Error, code)
+			}
+		}
+		srv.Close()
+	}
+}
