@@ -235,10 +235,13 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 		sub += fmt.Sprintf(" · 失败 %d 首", failed)
 	}
 	if len(entries) == 0 {
-		sub = "当前没有下载任务"
+		sub = ""
 	}
 	a.dialog(c, id, 0.35, &q.open, func(panel ui.Element) {
 		tall := min(560, h-80)
+		if len(entries) == 0 {
+			tall = min(300, tall)
+		}
 		panel.Width(min(680, w-80)).Height(tall).TextColor(ink.text)
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
@@ -281,6 +284,10 @@ func (a *app) downloadQueueDialog(c *ui.Context) {
 				}).Grow(1).Padding(6)
 			})
 			chosen := q.chosen(entries)
+			if len(entries) == 0 {
+				ui.Box(c).Height(24) // nothing to act on
+				return
+			}
 			dialogFooter(c, func() {
 				if !q.confirmClear {
 					ui.Textf(c, "共 %d 项，已选 %d 项", len(entries), chosen).FontSize(12).TextColor(ink.muted).Grow(1)

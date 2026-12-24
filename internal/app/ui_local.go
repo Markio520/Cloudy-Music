@@ -17,8 +17,7 @@ const localFormatNotice = "支持 FLAC、WAV 无损音频（自动扫描子文�
 func (a *app) localPage(c *ui.Context) {
 	a.loadLibrary(false)
 	if len(a.settings.LocalFolders) == 0 {
-		a.localEmpty(c, "还没有添加本地音乐文件夹",
-			localFormatNotice+"。添加文件夹后，Cloudy 会按歌手、专辑整理，文件夹有变化时自动更新。")
+		a.localEmpty(c, "还没有添加本地音乐文件夹", "")
 		return
 	}
 	tracks := a.lib.tracks
@@ -43,9 +42,9 @@ func (a *app) localEmptyMessage() string {
 	case a.lib.err != "":
 		return a.lib.err
 	case diag != "":
-		return diag + "。" + localFormatNotice + "。"
+		return diag + "。"
 	default:
-		return "所选文件夹为空，未找到音频文件。" + localFormatNotice + "。"
+		return ""
 	}
 }
 
@@ -66,13 +65,8 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 	}
 	p := a.pal
 	top, bottom := a.insets(c)
-	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(14).Children(func() {
-		ui.Icon(c, iconFolder).Size(56, 56).TextColor(p.faint)
-		ui.Text(c, title).FontSize(15).FontWeight(600)
-		if body != "" {
-			ui.Text(c, body).FontSize(13).TextColor(p.muted).MaxWidth(560).TextAlign(ui.Center)
-		}
-		ui.Row(c).Wrap().GapX(10).GapY(8).Children(func() {
+	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Children(func() {
+		a.emptyState(c, iconFolder, title, body, func() {
 			if pillButton(c.Key("add"), iconPlus, "添加文件夹", p.accent, p.onAccent).Clicked() {
 				a.pickLibraryFolder()
 			}

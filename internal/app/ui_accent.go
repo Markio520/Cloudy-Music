@@ -119,8 +119,6 @@ func (a *app) accentDialog(c *ui.Context) {
 					d.dirty = true
 					a.redraw()
 				}
-				ui.Text(c, "浅色和深色各自取合适的深浅，不会照搬这个颜色。").
-					FontSize(11.5).TextColor(p.muted).LineHeight(1.4)
 			})
 			dialogFooter(c, func() {
 				if primaryButton(c.Key("done"), "完成", nil, p, false).Clicked() {

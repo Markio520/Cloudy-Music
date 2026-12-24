@@ -128,7 +128,7 @@ func (a *app) playlistImportDialog(c *ui.Context) {
 }
 
 func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistImportState) {
-	dialogHeader(c, ink, "导入歌单", "粘贴分享文本或链接，或选择一个歌单文件（CSV、XLSX、TXT、JSON、M3U、M3U8）。", func() { a.playlistImportClose() })
+	dialogHeader(c, ink, "导入歌单", "", func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(8).Children(func() {
 		ta := a.editor(ui.TextArea(c.Key("import-text"), &s.text)).Placeholder("粘贴分享文本、链接，或 CSV / XLSX / TXT / JSON / M3U8 文本").
 			FontSize(13).Height(120).Label("歌单文本")
@@ -149,8 +149,10 @@ func (a *app) playlistImportInputPanel(c *ui.Context, ink paneInk, s *playlistIm
 			}
 		})
 		a.playlistImportAutoRow(c, ink, s)
-		ui.Text(c, "确认后会向已启用的音源查询 歌曲名 + 歌手（不会发送整张歌单或链接）。").
-			FontSize(12).TextColor(ink.muted).LineHeight(1.4)
+		// What leaves the machine, said only when it will.
+		if s.auto {
+			ui.Text(c, "仅向已启用音源发送歌名与歌手").FontSize(12).TextColor(ink.muted)
+		}
 		if s.preparing {
 			ui.Text(c, "正在读取…").FontSize(12).TextColor(ink.muted)
 		}

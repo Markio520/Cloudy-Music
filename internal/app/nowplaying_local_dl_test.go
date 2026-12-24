@@ -180,7 +180,7 @@ func TestLocalMusicFormatNoticeAndDiagnostics(t *testing.T) {
 	independent = true
 	t.Cleanup(func() { independent = oldInd })
 
-	// 1. Empty state before adding any folder states FLAC/WAV support.
+	// 1. Empty state before adding any folder: what is missing and what to do.
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
@@ -189,8 +189,8 @@ func TestLocalMusicFormatNoticeAndDiagnostics(t *testing.T) {
 	a.open(route{page: pageLocal})
 	tt := ui.NewTester(a.view, 1200, 760)
 	tt.Frame()
-	if !tt.HasText("添加本地音乐") || !tt.HasText("FLAC、WAV") {
-		t.Fatalf("expected format notice before adding folder, got %q", tt.Texts())
+	if !tt.HasText("还没有添加本地音乐文件夹") || !tt.HasText("添加文件夹") {
+		t.Fatalf("expected empty state before adding folder, got %q", tt.Texts())
 	}
 
 	// 2. Folder containing only MP3 reports skippedFormat clearly.
@@ -227,12 +227,12 @@ func TestLocalMusicFormatNoticeAndDiagnostics(t *testing.T) {
 		t.Fatalf("expected corrupt file diagnostic, got %q", tt.Texts())
 	}
 
-	// 4. Empty directory reports empty-folder message with format notice.
+	// 4. Empty directory reports that nothing was found.
 	emptyDir := t.TempDir()
 	a.settings.LocalFolders = []string{emptyDir}
 	a.scanLibraryLater()
 	tt.Frame()
-	if !tt.HasText("所选文件夹为空") || !tt.HasText("FLAC、WAV") {
+	if !tt.HasText("没有找到音乐") || !tt.HasText("重新扫描") {
 		t.Fatalf("expected empty folder diagnostic, got %q", tt.Texts())
 	}
 
@@ -252,8 +252,8 @@ func TestDownloadsUXAndQueueCovers(t *testing.T) {
 	a.open(route{page: pageDownloads})
 	tt := ui.NewTester(a.view, 1180, 760)
 	tt.Frame()
-	if !tt.HasText("仅保存获准的无损原文件（FLAC / WAV）") {
-		t.Fatalf("missing accurate downloads empty copy: %q", tt.Texts())
+	if !tt.HasText("还没有下载歌曲") {
+		t.Fatalf("missing downloads empty state: %q", tt.Texts())
 	}
 	if tt.HasText("按设置里的音质保存到本机") {
 		t.Fatalf("inaccurate legacy copy still present: %q", tt.Texts())

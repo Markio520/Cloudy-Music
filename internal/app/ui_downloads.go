@@ -191,11 +191,8 @@ func (a *app) downloadProgress(c *ui.Context) {
 func (a *app) downloadsEmpty(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
-	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(14).Children(func() {
-		ui.Icon(c, iconDownload).Size(56, 56).TextColor(p.faint)
-		ui.Text(c, "还没有下载歌曲").FontSize(15).FontWeight(600)
-		ui.Text(c, "在支持下载的歌曲上打开「更多」或右键选择「下载到本机」。仅保存获准的无损原文件（FLAC / WAV）。").FontSize(12.5).TextColor(p.muted).MaxWidth(560).TextAlign(ui.Center)
-		ui.Row(c).Wrap().GapX(10).GapY(8).Children(func() {
+	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Children(func() {
+		a.emptyState(c, iconDownload, "还没有下载歌曲", "", func() {
 			if pillButton(c.Key("go-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
 				a.open(route{page: pageHome})
 			}

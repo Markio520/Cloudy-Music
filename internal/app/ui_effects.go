@@ -120,7 +120,7 @@ func (a *app) presetDesc() string {
 	e := a.settings.Effects
 	switch {
 	case !e.On:
-		return "音效已关闭，选一个预设就会打开"
+		return ""
 	case a.effects.compare:
 		return "正在听原声，再次点击恢复"
 	}
@@ -295,7 +295,9 @@ func (a *app) effectsNow(c *ui.Context, ink paneInk) {
 				title = ink.muted
 			}
 			ui.Text(c, a.presetLabel()).FontSize(19).FontWeight(600).TextColor(title).SingleLine()
-			ui.Text(c, a.presetDesc()).FontSize(12.5).TextColor(ink.muted).MaxLines(2).LineHeight(1.4)
+			if desc := a.presetDesc(); desc != "" {
+				ui.Text(c, desc).FontSize(12.5).TextColor(ink.muted).MaxLines(2).LineHeight(1.4)
+			}
 		})
 		b := actionBase(c.Key("fx-compare")).Row().AlignItems(ui.Center).Height(28).PaddingX(12).Gap(6).Radius(999).Shrink(0).
 			Label("原声对比").Disabled(!e.On)
@@ -559,8 +561,6 @@ func (a *app) effectsSpace(c *ui.Context, ink paneInk) {
 			}
 			a.effectsChanged()
 		})
-		ui.Spacer(c)
-		ui.Text(c, "戴耳机效果最好").Shrink(1).MinWidth(0).FontSize(12).TextColor(ink.faint).SingleLine()
 	})
 	if e.Spatial == player.Spatial8D {
 		ui.Row(c).AlignItems(ui.Center).Gap(12).Height(34).Children(func() {
