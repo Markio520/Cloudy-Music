@@ -77,6 +77,14 @@ func (a *app) firstRestoreRows(k *settingsKit, dir string) {
 	if s.lastError != "" {
 		k.rowOf(settingRow{label: "绑定提示", warn: true, desc: s.lastError}, func() {})
 	}
+	if s.rolledBack {
+		k.helpRow("重新开始同步", "合并本机和云端的内容，两边都不会删除。", func() {
+			if !cancelBind() {
+				a.restartSyncButton(k, dir)
+			}
+		})
+		return
+	}
 	if r == nil || s.summary == "" {
 		k.helpRow("需要重新预览", "本机内容尚未上传。请检查连接后重新读取云端内容。", func() {
 			if !cancelBind() {

@@ -94,6 +94,7 @@ type privateCloudState struct {
 	pendingOps         int
 	conflictCopies     []conflictCopy
 	libraryMismatch    bool
+	rolledBack         bool // the cloud went back to an older backup; sync waits for a restart
 	pendingBind        bool
 	backups            []localBackupInfo
 	restorePreview     *localBackupInfo
@@ -312,6 +313,7 @@ func (s *privateCloudState) applyJob(next privateCloudState) (switched bool) {
 		s.resetExtrasState()
 		s.extrasLoaded = !reconnected // continue where the last connection was
 		s.revoked = next.revoked
+		s.rolledBack = false
 	}
 	return switched
 }
@@ -1091,6 +1093,10 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 			statusText = s.lastError
 		}
 		k.rowOf(settingRow{label: s.device.Base, desc: statusText, keep: true, tip: detail, warn: s.lastError != ""}, func() {
+			if s.rolledBack {
+				a.restartSyncButton(k, dir)
+				return
+			}
 			if k.button("cloud-primary", action, nil, s.busy, false).Clicked() {
 				if s.lastError == "" && a.cloudSyncPaused() {
 					a.say("cloud", "请在下方开启要同步的项目")
@@ -1115,15 +1121,38 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 	k.group("同步范围", func() { a.boundScopeRows(k, dir) })
 }
 
+// restartSyncButton backs up first, like every sync the listener starts.
+func (a *app) restartSyncButton(k *settingsKit, dir string) {
+	k.confirmSafe("cloud-restart-sync", "重新开始同步", a.privateCloud.busy, func() { a.restartLibrarySync(dir) })
+}
+
+func (a *app) restartLibrarySync(dir string) {
+	a.startSync(dir, libraryCommand{kind: "sync", restart: true, scopeChoice: a.restoreScopeChoice()})
+}
+
 func (a *app) startVerifiedLibrarySync(dir string, switchLib bool) {
+	a.startSyncChoice(dir, switchLib, a.restoreScopeChoice())
+}
+
+// restoreScopeChoice is what a first bind was told to sync, if this is one.
+func (a *app) restoreScopeChoice() *libraryScope {
 	var choice *libraryScope
 	if s := &a.privateCloud; s.pendingBind && s.restore != nil && s.restore.dir != "" && s.restore.library == s.device.Library && s.restore.scope != 0 {
 		value := s.restore.scope
 		choice = &value
 	}
-	a.startSyncChoice(dir, switchLib, choice)
+	return choice
 }
+
 func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) {
+	kind := "sync"
+	if switchLib {
+		kind = "switch_library"
+	}
+	a.startSync(dir, libraryCommand{kind: kind, scopeChoice: choice})
+}
+
+func (a *app) startSync(dir string, c libraryCommand) {
 	s := &a.privateCloud
 	if a.library.commands == nil || s.device.Token == "" || s.busy {
 		return
@@ -1142,10 +1171,7 @@ func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) 
 	s.busy, s.syncing = true, true
 	gen := s.gen
 	dev := s.device
-	kind := "sync"
-	if switchLib {
-		kind = "switch_library"
-	}
+	c.device, c.ctx, c.cloudGen = dev, ctx, gen
 	go func() {
 		_, err := backupLibrary(dir)
 		if err == nil {
@@ -1175,7 +1201,7 @@ func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) 
 				cancel()
 				s.cancel = nil
 				s.busy, s.syncing = false, false
-			case a.library.commands <- libraryCommand{kind: kind, device: dev, ctx: ctx, cloudGen: gen, scopeChoice: choice}:
+			case a.library.commands <- c:
 			default:
 				cancel()
 				s.cancel = nil

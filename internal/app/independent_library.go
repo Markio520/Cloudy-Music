@@ -63,6 +63,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				// first successful sync; a switch binds a new cloud library.
 				firstBind := a.privateCloud.pendingBind || c.kind == "switch_library"
 				s.busy, s.syncing = false, false
+				s.rolledBack = errors.Is(err, syncclient.ErrCursorRollback)
 				a.privateCloud.cancel = nil
 				// A denial can arrive from the bridge while a sync is in flight,
 				// or from manifest exchange after the main transaction committed.
@@ -115,7 +116,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 					}
 					switch {
 					case errors.Is(err, syncclient.ErrCursorRollback):
-						msg := "云端同步版本早于本机，已保留本地数据，请检查服务器或重新绑定曲库"
+						msg := "云端恢复过旧备份，同步已停止，已保留本地数据。点「重新开始同步」合并两边内容"
 						a.privateCloud.lastError = msg
 						a.say("cloud", msg)
 					case errors.Is(err, syncclient.ErrScopeDamaged):

@@ -79,6 +79,16 @@ func prepareScopedReplica(db *sql.DB, library string, choice *libraryScope, swit
 	return (*replica)(r), lists, err
 }
 
+// restartReplica also reads the import manifests anew: the server may have
+// lost the ones this device uploaded.
+func restartReplica(db *sql.DB, library string) error {
+	if err := syncclient.RestartReplica(db, library, appSyncStoreHooks()); err != nil {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM playlist_import_sync_state WHERE k=?`, playlistImportCursorInitKey)
+	return err
+}
+
 // syncPlan holds the state shared across the 3 phases of a library sync:
 // Phase 1 (local prepare in SQLite), Phase 2 (network exchange off the writer),
 // and Phase 3 (atomic merge & commit in SQLite preserving concurrent local edits).

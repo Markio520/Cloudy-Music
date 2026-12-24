@@ -46,6 +46,9 @@ type Replica struct {
 	Lists          map[string]*SharedList
 	Pending        []cloud.Change
 	PendingOrders  []cloud.OrderUpdate `json:",omitempty"`
+	// Rejoin marks a replica that starts over against the whole server history,
+	// see RestartReplica. It is cleared once both sides are merged.
+	Rejoin bool `json:",omitempty"`
 	// Blocked holds local records that cannot enter the sync protocol. They
 	// stay in the local library; they are never sent and never block the
 	// rest of the queue.
@@ -1192,6 +1195,9 @@ func PrepareAudit(db *sql.DB, d cloud.Device) (*Audit, error) {
 // Replay reads the server's history up to the replica's revision.
 func (a *Audit) Replay(ctx context.Context, d cloud.Device) error {
 	r := &a.r
+	if r.Rejoin {
+		return r.replayRejoin(ctx, d)
+	}
 	history := NewHistory() // each request has its own timeout
 	for history.Revision < r.Revision {
 		out, err := d.Exchange(ctx, cloud.Batch{After: history.Revision})
@@ -1309,9 +1315,15 @@ func PrepareReplica(db *sql.DB, library string, choice *LibraryScope, switching 
 			return nil, nil, err
 		}
 	}
+	queued := make(map[string]bool, len(r.Pending))
+	for _, op := range r.Pending {
+		queued[op.ID] = true
+	}
 	r.Capture(lists)
 	if resumed {
 		r.dropRemovals()
+	} else if r.Rejoin {
+		r.keepBothSides(queued)
 	}
 	if err = r.SaveSlot(tx, slot); err != nil {
 		return nil, nil, err
@@ -1877,7 +1889,7 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 			return nil, err
 		}
 	}
-	r.Reconfirm = false
+	r.Reconfirm, r.Rejoin = false, false
 	if err = r.Save(tx); err != nil {
 		return nil, err
 	}

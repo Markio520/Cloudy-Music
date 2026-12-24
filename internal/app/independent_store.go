@@ -40,6 +40,7 @@ type libraryCommand struct {
 	device       privatecloud.Device
 	ctx          context.Context
 	kind         string
+	restart      bool // merge with the whole cloud history again before syncing
 	id           int64
 	name         string
 	tracks       []model.Track
@@ -739,6 +740,13 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			c.pendingOut = countPending()
 			deliver(c, nil, err)
 			return
+		}
+		if c.restart {
+			if err := restartReplica(db, c.device.Library); err != nil {
+				c.pendingOut = countPending()
+				deliver(c, nil, err)
+				return
+			}
 		}
 		if c.autoPoll && c.kind == "sync" && c.scopeChoice == nil {
 			if probe := prepareAutoPollProbe(db, c.device, writeGen, c.held); probe != nil {
