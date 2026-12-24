@@ -323,28 +323,29 @@ func saveBackup(source, backup string) error {
 		return err
 	}
 	defer f.Close()
-	b, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if os.IsExist(err) {
+	// Written beside it first: ended halfway, half a backup must not take the name.
+	b, err := os.CreateTemp(filepath.Dir(backup), ".migrate-library-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(b.Name())
+	_, err = io.Copy(b, f)
+	if err == nil {
+		err = b.Sync()
+	}
+	if closeErr := b.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Link(b.Name(), backup); os.IsExist(err) {
 		want, e := digest(source)
 		got, e2 := digest(backup)
 		if e != nil || e2 != nil || got != want {
 			return errors.New("已有备份不一致，拒绝覆盖")
 		}
 		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(b, f)
-	if err == nil {
-		err = b.Sync()
-	}
-	closeErr := b.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(backup)
 	}
 	return err
 }

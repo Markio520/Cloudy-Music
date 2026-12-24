@@ -158,7 +158,11 @@ func (a *app) startLibrary(path string, post func(func())) {
 				c.kind = "load"
 				a.privateCloud.lastSuccess = time.Now()
 				a.privateCloud.lastError = ""
-				s.heldReason = ""
+				if c.manifestHeld {
+					s.noteHeldChanges("import manifest: " + c.noticeOut)
+				} else {
+					s.heldReason = ""
+				}
 				a.privateCloud.libraryMismatch = false
 				a.privateCloud.pendingBind = false
 				a.privateCloud.autoSyncFailures = 0
@@ -170,10 +174,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 						a.say("cloud", "已同步："+l.scope.label())
 					}
 				}
-				if c.noticeOut != "" {
-					a.say("cloud", c.noticeOut)
-					a.playlistImport.syncNotice = c.noticeOut
+				if c.noticeOut != "" && (!c.silent || c.noticeOut != a.playlistImport.syncNotice) {
+					a.say("cloud-import", c.noticeOut) // not to be replaced by what binding says next
 				}
+				a.playlistImport.syncNotice = c.noticeOut
 				if !firstBind {
 					a.syncCloudExtras(false)
 				}

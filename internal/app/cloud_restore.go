@@ -259,6 +259,12 @@ func (a *app) applyFirstRestore() {
 	if r.history || r.progress || r.queue || r.offset {
 		s.extrasLoaded, s.extraLibrary = true, s.device.Library
 		s.extrasAfter = r.extra.After
+		if r.offset && len(a.localLyricOffsets()) > 0 {
+			if s.extraDirty == nil {
+				s.extraDirty = map[string]bool{}
+			}
+			s.extraDirty["lyric_offset"] = true // offsets only set here stay
+		}
 		a.applyCloudExtrasResult(r.extra)
 	}
 	if r.preferences || r.packs {

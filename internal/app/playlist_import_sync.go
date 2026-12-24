@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -233,6 +235,7 @@ const (
 	playlistImportCursorLibKey   = "pi_cursor_lib"
 	playlistImportCursorAfterKey = "pi_cursor_after"
 	playlistImportCursorHashKey  = "pi_cursor_hash"
+	playlistImportCursorEarlyKey = "pi_cursor_early"
 )
 
 type playlistImportCursorState struct {
@@ -240,6 +243,7 @@ type playlistImportCursorState struct {
 	library   string
 	after     int64
 	localHash string
+	early     []string // manifests read before their playlists arrived
 }
 
 type playlistImportSnapshot struct {
@@ -273,17 +277,19 @@ func readPlaylistImportCursor(db *sql.DB) playlistImportCursorState {
 	cur.init = read(playlistImportCursorInitKey) == "1"
 	cur.library = read(playlistImportCursorLibKey)
 	cur.localHash = read(playlistImportCursorHashKey)
+	cur.early = strings.Fields(read(playlistImportCursorEarlyKey))
 	if n, err := strconv.ParseInt(read(playlistImportCursorAfterKey), 10, 64); err == nil && n >= 0 {
 		cur.after = n
 	}
 	return cur
 }
 
-func savePlaylistImportCursor(db *sql.DB, library string, after int64, localHash string) {
+func savePlaylistImportCursor(db *sql.DB, library string, after int64, localHash string, early []string) {
 	_, _ = db.Exec(`INSERT OR REPLACE INTO playlist_import_sync_state(k,v) VALUES(?,?)`, playlistImportCursorInitKey, "1")
 	_, _ = db.Exec(`INSERT OR REPLACE INTO playlist_import_sync_state(k,v) VALUES(?,?)`, playlistImportCursorLibKey, library)
 	_, _ = db.Exec(`INSERT OR REPLACE INTO playlist_import_sync_state(k,v) VALUES(?,?)`, playlistImportCursorAfterKey, strconv.FormatInt(after, 10))
 	_, _ = db.Exec(`INSERT OR REPLACE INTO playlist_import_sync_state(k,v) VALUES(?,?)`, playlistImportCursorHashKey, localHash)
+	_, _ = db.Exec(`INSERT OR REPLACE INTO playlist_import_sync_state(k,v) VALUES(?,?)`, playlistImportCursorEarlyKey, strings.Join(early, " "))
 }
 
 func updatePlaylistImportCursorAfter(db *sql.DB, after int64) {
@@ -300,6 +306,8 @@ type playlistImportSyncOutcome struct {
 	noChange     bool
 	nextAfter    int64
 	updateCursor bool
+	localHash    string   // the local manifests this exchange compared
+	early        []string // manifests of playlists not known here yet
 }
 
 // playlistImportSyncSnapshot 在写入协程里取一次本地清单快照（只读事务）。
@@ -347,10 +355,13 @@ func playlistImportSyncNetworkWithCursor(parent context.Context, plan *syncPlan,
 
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	out.attempted = true
+	out.attempted, out.localHash = true, snap.localHash
 
 	// Reuse incremental cursor when initialized for the same library and local manifest is unchanged.
-	incremental := snap.cursor.init && snap.cursor.library == d.Library && snap.localHash == snap.cursor.localHash
+	// A manifest that came before its playlist is read again once the playlist is here.
+	arrived := func(id string) bool { return r.Lists[id] != nil }
+	incremental := snap.cursor.init && snap.cursor.library == d.Library && snap.localHash == snap.cursor.localHash &&
+		!slices.ContainsFunc(snap.cursor.early, arrived)
 	after := int64(0)
 	if incremental {
 		after = snap.cursor.after
@@ -387,7 +398,7 @@ func playlistImportSyncNetworkWithCursor(parent context.Context, plan *syncPlan,
 	if len(conflicts) > 0 {
 		out.notice = playlistImportSyncConflictNotice(conflicts)
 	}
-	finalAfter := batch.After
+	finalAfter, cloudHas := batch.After, remoteRaw
 	if !playlistImportExtraSame(merged, remoteRaw) {
 		merged.UpdatedAt = time.Now().Unix()
 		payload, perr := cloud.EncodePlaylistImportExtra(merged)
@@ -403,11 +414,12 @@ func playlistImportSyncNetworkWithCursor(parent context.Context, plan *syncPlan,
 			}
 			if err2 == nil && ok2 {
 				finalAfter = batch2.After
+				// Another device may have been first: then this is its content, not ours.
+				cloudHas = merged
 				if dec2 := playlistImportExtraFromItems(batch2.Items); dec2 != nil {
-					remote = playlistImportExtraForReplica(*dec2, plan.r)
-				} else {
-					remote = playlistImportExtraForReplica(merged, plan.r)
+					cloudHas = *dec2
 				}
+				remote = playlistImportExtraForReplica(cloudHas, plan.r)
 			} else {
 				out.notice = playlistImportExchangeNotice(ok2, err2)
 				out.remote = remote
@@ -421,6 +433,11 @@ func playlistImportSyncNetworkWithCursor(parent context.Context, plan *syncPlan,
 			out.notice = playlistImportSyncNoticeEncodeFailed
 			out.remote = remote
 			return out
+		}
+	}
+	for id := range cloudHas.Lists {
+		if !arrived(id) {
+			out.early = append(out.early, id)
 		}
 	}
 	out.remote = remote
@@ -449,16 +466,32 @@ func playlistImportSyncCommit(db *sql.DB, plan *syncPlan, out playlistImportSync
 		playlistImportSyncClearNotice(db)
 	}
 	noticeChanged := playlistImportSyncNotice(db) != before
+	was, wasErr := playlistImportExtraLocal(db, plan.r)
 	newLists, applied, err := applyPlaylistImportExtra(db, plan.r, out.remote)
 	if out.updateCursor && err == nil {
 		if freshLocal, lErr := playlistImportExtraLocal(db, plan.r); lErr == nil {
-			savePlaylistImportCursor(db, plan.device.Library, out.nextAfter, playlistImportExtraHash(freshLocal))
+			hash := playlistImportExtraHash(freshLocal)
+			if wasErr != nil || playlistImportExtraHash(was) != out.localHash || playlistImportWaits(freshLocal, out.remote) {
+				hash = "" // the cloud lacks something from here: compare again next time
+			}
+			savePlaylistImportCursor(db, plan.device.Library, out.nextAfter, hash, out.early)
 		}
 	}
 	if err != nil || !applied {
 		return lists, noticeChanged
 	}
 	return newLists, true
+}
+
+// playlistImportWaits reports whether local has a manifest that the cloud has
+// not, or has only in an older revision. Conflicts at one revision stay as they are.
+func playlistImportWaits(local, remote cloud.PlaylistImportExtra) bool {
+	for id, li := range local.Lists {
+		if there, ok := remote.Lists[id]; !ok || li.Rev > there.Rev {
+			return true
+		}
+	}
+	return false
 }
 
 // syncPlaylistImportExtras 是同步组合：快照 → 网络 → 提交。给同步调用方
@@ -592,7 +625,17 @@ func playlistImportApplyRemoteListTx(tx *sql.Tx, local int64, li cloud.PlaylistI
 		}
 	}
 	items := append(make([]playlistImportItem, 0, len(stored)), behind[-1]...)
+	// 云端歌单没有重复的歌，多出来的那份只能来自旧清单：新清单不再重复，就去掉。
+	extra := make([]bool, len(stored))
+	for i, r := range old {
+		if j := at[i]; j >= 0 && !used[i] && !r.Locked && !r.Manual && rowOf[j] < 0 {
+			extra[j] = slices.ContainsFunc(held, func(h int) bool { return h >= 0 && stored[h].key == stored[j].key })
+		}
+	}
 	for j := range stored {
+		if extra[j] {
+			continue
+		}
 		items = append(append(items, playlistImportItem{key: stored[j].key, raw: stored[j].raw, row: rowOf[j]}), behind[j]...)
 	}
 	for n, it := range items {

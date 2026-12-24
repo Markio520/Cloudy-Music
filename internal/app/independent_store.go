@@ -58,6 +58,8 @@ type libraryCommand struct {
 	autoPoll     bool
 	held         bool // changes wait here (cloud full or unsyncable); only look for remote ones
 	remoteNew    bool // the probe found remote changes
+	retrying     bool // the last sync left something waiting here
+	manifestHeld bool // out: the import manifests could not be exchanged
 	backupDir    string
 	noOpOut      bool
 }
@@ -290,6 +292,19 @@ func backupAutoLibrary(dir string) (string, error) {
 	return path, nil
 }
 
+// removeStaleStages deletes the working copies that a backup or a restore left
+// in dir when the program was ended halfway. None of them was ever in use.
+func removeStaleStages(dir string, before time.Time) {
+	for _, pattern := range []string{".snapshot-*", ".autosnapshot-*", ".restore-*"} {
+		names, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, name := range names {
+			if info, err := os.Lstat(name); err == nil && info.IsDir() && info.ModTime().Before(before) {
+				_ = os.RemoveAll(name)
+			}
+		}
+	}
+}
+
 func pruneAutoBackups(dir string, keep int) {
 	if keep <= 0 {
 		return
@@ -464,6 +479,7 @@ func executeAutoPollProbe(parent context.Context, probe *autoPollProbe) (needsFu
 // while the network exchange was in flight.
 func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{}, deliver func(libraryCommand, []model.Playlist, error)) {
 	defer close(done)
+	removeStaleStages(filepath.Dir(path), time.Now().Add(-24*time.Hour))
 	db, err := sql.Open("sqlite", path)
 	if err == nil {
 		defer db.Close()
@@ -587,6 +603,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if res.out.authErr != nil {
 			err = res.out.authErr
 		}
+		c.manifestHeld = res.out.attempted && !res.out.updateCursor
 		deliver(c, lists, err)
 	}
 
@@ -634,7 +651,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			exErr := executeSyncPlan(ctx, plan)
 			// A retry that neither sent nor received anything must not push
 			// the useful backups out.
-			idle := replica.Held() && replica.StartCursor() == start && !c.remoteNew
+			idle := (replica.Held() || c.retrying) && replica.StartCursor() == start && !c.remoteNew
 			if exErr == nil && !idle && c.silent && c.backupDir != "" {
 				// Decoupled auto-sync backup only right before committing actual changes.
 				_, _ = backupAutoLibrary(c.backupDir)

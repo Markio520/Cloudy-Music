@@ -112,7 +112,8 @@ type privateCloudState struct {
 	autoPullTimer      *time.Timer
 	accountPollTimer   *time.Timer
 	autoSyncFailures   int
-	heldReason         string // why local changes cannot be uploaded; "" when they can
+	offsetEdits        map[string]bool // lyric offsets changed here and not yet accepted by the cloud
+	heldReason         string          // why local changes cannot be uploaded; "" when they can
 	heldRetries        int
 	heldRetryAt        time.Time
 	autoSyncQueued     bool
@@ -442,6 +443,7 @@ func (s *privateCloudState) resetExtrasState() {
 	s.extraDirty = nil
 	s.extraDirtyGen = nil
 	s.extraSyncedHash = nil
+	s.offsetEdits = nil
 	s.extrasReqSeq++
 }
 
@@ -482,6 +484,9 @@ func (a *app) resetCloudExtraKind(kind string) {
 	delete(s.extraDirty, kind)
 	delete(s.extraSyncedHash, kind)
 	delete(s.extraErrors, kind)
+	if kind == "lyric_offset" {
+		s.offsetEdits = nil
+	}
 	if kind == "queue" {
 		s.pendingRemoteQueue = nil
 	}
@@ -1214,6 +1219,7 @@ func (a *app) startAutoSync(dir string, autoPoll bool) {
 		silent:    true,
 		autoPoll:  autoPoll,
 		held:      autoPoll && s.heldReason != "" && time.Now().Before(s.heldRetryAt),
+		retrying:  s.heldReason != "",
 		backupDir: dir,
 	}:
 	default:
@@ -1724,19 +1730,7 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			}
 		}
 		if a.settings.CloudSyncLyricOffset {
-			offsets := make(map[string]int)
-			for k, v := range a.settings.CloudLyricOffsets {
-				if v != 0 {
-					offsets[k] = v
-				}
-			}
-			for _, tr := range a.allLocalTracksForExtras() {
-				if off, ok := a.settings.LyricShift[tr.ID]; ok && off != 0 {
-					if sg, ok := buildSafeExtraSong(tr); ok {
-						offsets[sg.Source+"\x00"+sg.Key] = off
-					}
-				}
-			}
+			offsets := a.localLyricOffsets()
 			h := extraPayloadHash(cloud.LyricOffsetExtra{Offsets: offsets})
 			if send, clr := shouldSend("lyric_offset", h, len(offsets) > 0); send {
 				if raw, err := json.Marshal(cloud.LyricOffsetExtra{Offsets: offsets, UpdatedAt: now}); err == nil {
@@ -1800,6 +1794,10 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			if a.privateCloud.extraAfter == nil {
 				a.privateCloud.extraAfter = make(map[string]int64)
 			}
+			// The cloud put its own offsets before ours, or ours were never there:
+			// those only this device has are kept and go up next.
+			keepOffsets := res.LyricOffset != nil && (s.extraSyncedHash["lyric_offset"] == "" ||
+				sentHashes["lyric_offset"] != "" && sentHashes["lyric_offset"] != extraPayloadHash(cloud.LyricOffsetExtra{Offsets: res.LyricOffset.Offsets}))
 			for k, h := range sentHashes {
 				if !a.cloudExtraEnabled(k) {
 					continue
@@ -1807,6 +1805,9 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 				if a.privateCloud.extraDirtyGen[k] == sentDirtyGen[k] {
 					a.privateCloud.extraSyncedHash[k] = h
 					delete(a.privateCloud.extraDirty, k)
+					if k == "lyric_offset" && !keepOffsets {
+						s.offsetEdits = nil
+					}
 				}
 			}
 			if res.After > a.privateCloud.extrasAfter {
@@ -1817,9 +1818,45 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					a.privateCloud.extraAfter[k] = res.After
 				}
 			}
+			if keepOffsets && len(a.localLyricOffsets()) > 0 {
+				if s.extraDirty == nil {
+					s.extraDirty = make(map[string]bool)
+				}
+				s.extraDirty["lyric_offset"] = true
+			}
 			a.applyCloudExtrasResultWithGen(res, sentDirtyGen, pushProgressOnly)
 		})
 	}()
+}
+
+// localLyricOffsets is every offset set here, by the song's portable key.
+func (a *app) localLyricOffsets() map[string]int {
+	offsets := make(map[string]int)
+	for k, v := range a.settings.CloudLyricOffsets {
+		if v != 0 {
+			offsets[k] = v
+		}
+	}
+	for _, tr := range a.allLocalTracksForExtras() {
+		if off, ok := a.settings.LyricShift[tr.ID]; ok && off != 0 {
+			if sg, ok := buildSafeExtraSong(tr); ok {
+				offsets[sg.Source+"\x00"+sg.Key] = off
+			}
+		}
+	}
+	return offsets
+}
+
+// mergeLyricOffsets adds to the cloud's offsets those that wait here. For one
+// song the cloud's value wins, unless it was just changed here.
+func (a *app) mergeLyricOffsets(remote map[string]int) map[string]int {
+	merged := a.localLyricOffsets()
+	for k, v := range remote {
+		if !a.privateCloud.offsetEdits[k] {
+			merged[k] = v
+		}
+	}
+	return merged
 }
 
 func (a *app) allLocalTracksForExtras() []model.Track {
@@ -1967,8 +2004,15 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 	if a.settings.CloudSyncLyricOffset && res.LyricOffset != nil && unchangedDuringSync("lyric_offset") {
 		markKindAfter("lyric_offset")
 		a.privateCloud.extraSyncedHash["lyric_offset"] = extraPayloadHash(cloud.LyricOffsetExtra{Offsets: res.LyricOffset.Offsets})
-		delete(a.privateCloud.extraDirty, "lyric_offset")
-		if len(res.LyricOffset.Offsets) == 0 {
+		remote := res.LyricOffset.Offsets
+		if a.privateCloud.extraDirty["lyric_offset"] {
+			remote = a.mergeLyricOffsets(remote)
+		}
+		if maps.Equal(remote, res.LyricOffset.Offsets) {
+			delete(a.privateCloud.extraDirty, "lyric_offset")
+			a.privateCloud.offsetEdits = nil
+		}
+		if len(remote) == 0 {
 			if len(a.settings.CloudLyricOffsets) > 0 {
 				for _, tr := range a.allLocalTracksForExtras() {
 					if sg, ok := buildSafeExtraSong(tr); ok {
@@ -1986,7 +2030,7 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 				prevOffsets[k] = v
 			}
 			if a.settings.CloudLyricOffsets == nil {
-				a.settings.CloudLyricOffsets = make(map[string]int, len(res.LyricOffset.Offsets))
+				a.settings.CloudLyricOffsets = make(map[string]int, len(remote))
 			}
 			if a.settings.LyricShift == nil {
 				a.settings.LyricShift = make(map[int64]int)
@@ -1994,12 +2038,12 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 			changed := false
 			// Remote offsets map is authoritative: remove keys reset to 0 or dropped on peer.
 			for k := range prevOffsets {
-				if v, ok := res.LyricOffset.Offsets[k]; !ok || v == 0 {
+				if v, ok := remote[k]; !ok || v == 0 {
 					delete(a.settings.CloudLyricOffsets, k)
 					changed = true
 				}
 			}
-			for k, v := range res.LyricOffset.Offsets {
+			for k, v := range remote {
 				if v == 0 {
 					continue
 				}

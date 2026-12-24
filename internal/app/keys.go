@@ -306,6 +306,10 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 		if tr := a.pl.Current(); tr != nil && tr.ID == id {
 			if sg, ok := buildSafeExtraSong(*tr); ok {
 				ck := sg.Source + "\x00" + sg.Key
+				if a.privateCloud.offsetEdits == nil {
+					a.privateCloud.offsetEdits = map[string]bool{}
+				}
+				a.privateCloud.offsetEdits[ck] = true
 				if shift == 0 {
 					delete(s.CloudLyricOffsets, ck)
 				} else {
