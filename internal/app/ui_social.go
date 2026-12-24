@@ -182,8 +182,8 @@ func (a *app) stackFits(c *ui.Context) bool { return a.pageWidth(c) >= playlistS
 // where bare. what is said of the number as the pointer rests on it, as
 // 人收藏.
 func (a *app) socialPill(c *ui.Context, key string, icon *ui.SVG, label string, bare bool, n int, what string, fg ui.Color, fit headFit) ui.Element {
-	p, s := a.pal, &a.more.social
-	bg := p.hover.Over(p.bg)
+	s := &a.more.social
+	bg := a.chip()
 	if s.rolls == nil || s.rollsOf != a.route {
 		s.rolls, s.rollsOf = map[string]*rollState{}, a.route
 	}
