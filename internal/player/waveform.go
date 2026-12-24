@@ -41,7 +41,12 @@ func (p *Player) Wave() (v [WaveBuckets]float32, filled int) {
 	if t == nil || p.stream == nil {
 		return v, 0
 	}
-	key := loudKey(*t, p.infoPath())
+	// Named as the track opened: asking the disk each time the bar is drawn
+	// would hold up the window on a slow one.
+	key := p.loudKeys[1]
+	if p.infoPath() != "" {
+		key = p.loudKeys[0]
+	}
 	if key == "" {
 		return v, 0
 	}

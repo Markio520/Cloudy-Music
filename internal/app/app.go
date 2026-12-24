@@ -471,6 +471,9 @@ func Run() error {
 	mygo.App.SetLanguages(appLanguage)
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
+		a.settings.writer = &settingsWriter{failed: func(error) {
+			a.post(func() { a.say("settings", "保存设置失败，请检查目录写入权限") })
+		}}
 		a.updates = true
 		a.applySessionIsolation()
 		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
@@ -522,6 +525,7 @@ func Run() error {
 			a.sleep.minutes = 0
 			a.toast = "定时结束，本首播完后已暂停"
 		}
+		a.pl.Skipped = func(t model.Track) { a.toast = "已跳过无法播放的「" + t.Name + "」" }
 		a.pl.Changed = func() {
 			a.keepSession()
 			if a.pl.Ready() && a.pl.Playing() {
@@ -563,6 +567,9 @@ func Run() error {
 		a.setMenu()
 		a.initLibrary()
 		a.initSources()
+		if a.settings.readErr != nil {
+			a.say("settings", "设置文件暂时读不到，本次使用默认设置且不会保存，请稍后重新打开")
+		}
 		if isolatedProfile {
 			a.pl.Listened = func(track model.Track, _ time.Duration, ended bool) {
 				if ended {
@@ -741,7 +748,7 @@ func (a *app) cleanupOnQuit() {
 		a.privateCloud.server = nil
 	}
 	a.settings.Volume = a.volume
-	a.settings.save()
+	a.settings.saveNow()
 	a.flushSession()
 	if a.pl != nil && a.pl.Playing() {
 		a.pl.TogglePlay()

@@ -134,6 +134,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 				if c.kind == "switch_library" {
 					a.privateCloud.resetExtrasState()
+					a.keepCloudExtras()
 					a.playlistImportInvalidate()
 				}
 				a.library.lists = nil
@@ -178,6 +179,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				if l.scopePending || previousLibrary == "" || l.scopeLibrary == "" || previousLibrary != l.scopeLibrary {
 					s.cancelPending()
 					s.resetExtrasState()
+					a.keepCloudExtras()
 					s.pendingBind = s.device.Token != ""
 					s.libraryMismatch = s.pendingBind && s.device.Library != l.scopeLibrary
 					s.summary, s.restore = "", nil
@@ -346,7 +348,7 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 			a.playlistImportAfterLoad(out)
 		default:
 			if a.playlistImport.playlistID == out.Playlist {
-				a.playlistImport.rows = out.Rows
+				a.playlistImport.rows, a.playlistImport.removed = out.Rows, out.Removed
 				a.playlistImport.candidates = out.Candidates
 			}
 		}

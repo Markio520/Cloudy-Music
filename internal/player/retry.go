@@ -37,6 +37,28 @@ func (p *Player) retryLoad(skipped, direction int, err error) bool {
 // address is asked for again before it is skipped.
 const songRetries = 3
 
+// skipLimit is how many songs in a row are skipped in independent mode, so a
+// folder moved away or a dead service does not run through the whole queue.
+const skipLimit = 5
+
+// songError is a failure of one song alone, which the queue goes on past.
+type songError struct{ text string }
+
+func (e *songError) Error() string        { return e.text }
+func (e *songError) Is(target error) bool { return target == ErrUnavailable }
+
+// goesPast reports whether the song failing to open with err, after skipped
+// others, is skipped for the next in direction.
+func (p *Player) goesPast(err error, skipped, direction int) bool {
+	if !unplayable(err) || skipped+1 >= len(p.order) {
+		return false
+	}
+	if !p.Independent {
+		return true
+	}
+	return p.playing && p.repeat != RepeatOne && skipped < skipLimit && !(direction > 0 && p.stopsAtQueueEnd())
+}
+
 // unplayable reports whether err means this song cannot be played, so the
 // player goes on to the next, rather than an outage stopping it.
 func unplayable(err error) bool {

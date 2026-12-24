@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -276,7 +277,14 @@ func probeBridgeHealth(ctx context.Context, addr string) (bridgeStatusKind, stri
 	if err != nil {
 		return bridgeError, "", "", "桥接地址格式无效"
 	}
+	connected := false
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected = true },
+	}))
 	res, err := bridgeHTTP.Do(req)
+	if err != nil && connected && !errors.Is(ctx.Err(), context.Canceled) {
+		return bridgeWrongService, "", "", fmt.Sprintf("端口 %s 可能已被其他程序占用（已连接但没有正常回应）", addr)
+	}
 	if err != nil {
 		return bridgeStopped, "", "", "未运行"
 	}

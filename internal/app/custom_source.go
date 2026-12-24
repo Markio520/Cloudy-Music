@@ -593,6 +593,9 @@ func (a *app) checkFullSpec(i int, spec customsource.SourceConfig) {
 				}
 			}
 		}
+		if m.Partial() {
+			msg += " · 有目录读取失败"
+		}
 		ctxErr := ctx.Err()
 		if post == nil {
 			return

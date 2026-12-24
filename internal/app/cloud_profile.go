@@ -34,7 +34,7 @@ func restorePreferences(s *settings, dir string, p *cloud.Preferences) error {
 	next.Appearance, next.Motion = p.Appearance, p.Motion
 	next.LiquidGlass, next.GlobalGlass, next.SidebarGlass, next.MainGlass, next.GlassPanels = p.LiquidGlass, p.GlobalGlass, p.SidebarGlass, p.MainGlass, p.GlassPanels
 	next.LyricTrans, next.LyricBlur = p.LyricTrans, p.LyricBlur
-	if err = next.save(); err != nil {
+	if err = next.saveNow(); err != nil {
 		return err
 	}
 	*s = next

@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"bytes"
 	"regexp"
 	"sort"
 	"strconv"
@@ -8,6 +9,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	utf16 "golang.org/x/text/encoding/unicode"
 )
 
 // A Line is a line of timed lyrics, with its translation if any, and
@@ -348,6 +352,46 @@ func IsPlain(lines []Line) bool {
 	return len(lines) > 0 && lines[0].At >= Untimed
 }
 
+// Decode reads a lyrics file as text: by its byte order mark if it has one,
+// as UTF-8 if it is that, else as GB18030, as older Chinese tools write.
+func Decode(b []byte) string {
+	switch {
+	case bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}):
+		return string(b[3:])
+	case bytes.HasPrefix(b, []byte{0xff, 0xfe}), bytes.HasPrefix(b, []byte{0xfe, 0xff}):
+		if d, err := utf16.UTF16(utf16.LittleEndian, utf16.ExpectBOM).NewDecoder().Bytes(b); err == nil {
+			return string(d)
+		}
+	case !utf8.Valid(b):
+		if d, err := simplifiedchinese.GB18030.NewDecoder().Bytes(b); err == nil {
+			return string(d)
+		}
+	}
+	return string(b)
+}
+
+var lrcOffset = regexp.MustCompile(`(?i)\[offset:\s*([+-]?\d{1,9})\s*\]`)
+
+// applyOffset moves lines by the file's own [offset:] tag, in milliseconds: a
+// positive one shows the lyrics sooner.
+func applyOffset(lines []Line, text string) []Line {
+	m := lrcOffset.FindStringSubmatch(text)
+	if m == nil {
+		return lines
+	}
+	ms, _ := strconv.Atoi(m[1])
+	by := time.Duration(ms) * time.Millisecond
+	for i := range lines {
+		l := &lines[i]
+		l.At, l.End = max(0, l.At-by), max(0, l.End-by)
+		for j := range l.Words {
+			w := &l.Words[j]
+			w.Start, w.End = max(0, w.Start-by), max(0, w.End-by)
+		}
+	}
+	return lines
+}
+
 // FromText makes the lines of lyrics a file carries: word-timed, when they
 // are NetEase's word-timed lyrics or enhanced LRC (parseWordLRC); LRC,
 // timed, when they have its times; else plain lines, one for each line of
@@ -363,7 +407,7 @@ func FromText(text string) []Line {
 	case lrcTime.MatchString(text):
 		// Word times or not, through parseWordLRC: a file may write its
 		// translation under each line, at the same time.
-		return parseWordLRC(text)
+		return applyOffset(parseWordLRC(text), text)
 	}
 	var lines []Line
 	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {

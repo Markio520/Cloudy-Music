@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -443,6 +444,9 @@ type settings struct {
 	CloudRevokedLibraries []string       `json:"cloudRevokedLibraries,omitempty"`
 	CloudPublicBase       string         `json:"cloudPublicBase,omitempty"`
 	CloudLyricOffsets     map[string]int `json:"cloudLyricOffsets,omitempty"`
+	// CloudExtras is how far the optional sync items got, so edits not yet
+	// uploaded survive a restart.
+	CloudExtras *cloudExtraState `json:"cloudExtras,omitempty"`
 
 	// On-demand local source bridge component (explicitly chosen and verified).
 	BridgePath       string `json:"bridgePath,omitempty"`
@@ -462,7 +466,9 @@ type settings struct {
 	DislikedArtists []string `json:"dislikedArtists,omitempty"`
 
 	path    string // where they were loaded from, and are saved to
-	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults
+	readErr error  // the file is there but could not be read: never saved over
+	writer  *settingsWriter
+	pathErr error // startup could not locate the profile, unlike deliberately unsaved defaults
 	loaded  bool
 	// opaque is the desktop asking for opaque surfaces (Windows's
 	// transparency effects off): the glass the app draws itself, the player
@@ -647,7 +653,12 @@ func loadSettings() settings {
 // the next save, of the defaults, does not lose what it held for good.
 func loadSettingsFrom(path string) settings {
 	s := defaultSettings()
-	if b, err := os.ReadFile(path); err == nil {
+	b, err := readSettingsFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		log.Println("settings:", err)
+		s.readErr = err
+	}
+	if err == nil {
 		if err := json.Unmarshal(b, &s); err != nil {
 			log.Println("settings:", err)
 			_ = atomicfile.Replace(path, path+".bad")
@@ -663,22 +674,52 @@ func loadSettingsFrom(path string) settings {
 	return s
 }
 
+// readSettingsFile tries again for a moment when the file is there but cannot
+// be read, as while an antivirus holds it.
+func readSettingsFile(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	for wait := 20 * time.Millisecond; err != nil && !os.IsNotExist(err) && wait <= 320*time.Millisecond; wait *= 2 {
+		time.Sleep(wait)
+		b, err = os.ReadFile(path)
+	}
+	return b, err
+}
+
 // save keeps the settings where they were loaded from; defaults that were
-// never loaded, as in tests, are not saved.
-func (s settings) save() error {
+// never loaded, as in tests, are not saved. Neither are the defaults standing
+// in for a file that could not be read: they would replace a good one. In the
+// running app the file is written in the background; a caller that needs to
+// know it was kept uses saveNow.
+func (s settings) save() error { return s.store(false) }
+
+// saveNow is save, returning once the file is on disk.
+func (s settings) saveNow() error { return s.store(true) }
+
+func (s settings) store(now bool) error {
 	path := s.path
 	if path == "" {
 		return s.pathErr
+	}
+	if s.readErr != nil {
+		return s.readErr
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, b, 0o600); err != nil {
-		log.Println("settings:", err)
-		return err
+	if s.writer != nil && !now {
+		s.writer.enqueue(path, b)
+		return nil
 	}
-	return nil
+	if s.writer != nil {
+		err = s.writer.write(path, b)
+	} else {
+		err = writeFileAtomic(path, b, 0o600)
+	}
+	if err != nil {
+		log.Println("settings:", err)
+	}
+	return err
 }
 
 // applyAppearance makes the windows light, dark, or follow the system.

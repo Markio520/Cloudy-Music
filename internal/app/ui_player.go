@@ -844,6 +844,8 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 						sub = "正在缓冲…"
 					case pl.Err() != "":
 						sub, color = pl.Err(), p.accent
+					case pl.OutputErr() != nil:
+						sub, color = "没有可用的输出设备", p.accent
 					}
 					if sub != "" {
 						ui.Text(c, sub).FontSize(12).TextColor(color).SingleLine().Tooltip(sub)

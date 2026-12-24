@@ -241,15 +241,18 @@ func (a *app) playlistImportPreviewPanel(c *ui.Context, ink paneInk, s *playlist
 	dialogHeader(c, ink, title, sub, func() { a.playlistImportClose() })
 	ui.Column(c).Padding(0, 28).Gap(4).Children(func() {
 		if s.reimport != 0 {
-			d := playlistImportDiffOf(s.rows, p.Entries)
+			d := playlistImportDiffFor(s.rows, s.removed, p.Entries)
 			actualRemoved := len(d.Removed) - len(d.Protected)
 			diffText := fmt.Sprintf("重导差异：新增 %d · 删除 %d · 变化 %d · 保留 %d",
 				len(d.Added), actualRemoved, len(d.Changed), d.Kept+len(d.Protected))
 			if len(d.Protected) > 0 {
 				diffText += fmt.Sprintf("（含 %d 条锁定/人工保留）", len(d.Protected))
 			}
+			if d.Skipped > 0 {
+				diffText += fmt.Sprintf(" · 已移除的 %d 首不恢复", d.Skipped)
+			}
 			ui.Text(c, diffText).FontSize(12.5).TextColor(ink.muted)
-			ui.Text(c, "锁定与人工改选过的条目会保留，不会被覆盖。").FontSize(11.5).TextColor(ink.faint)
+			ui.Text(c, "手动添加的歌、锁定与人工改选过的条目会保留，不会被覆盖。").FontSize(11.5).TextColor(ink.faint)
 		}
 		if p.Partial && p.LimitNote != "" {
 			ui.Text(c, p.LimitNote).FontSize(12.5).TextColor(ink.muted)

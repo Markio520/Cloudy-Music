@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type fileEntry struct {
@@ -28,6 +29,28 @@ type fileLibrary struct {
 	mu    sync.Mutex
 	files map[string]string
 	order []string
+	// The last walk of the folders left out one the server would not list.
+	partial atomic.Bool
+}
+
+// folderFailure reports whether err is the server's word on one folder, which
+// then is left out; a login no longer taken, a limit or an outage is not.
+func folderFailure(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.Code != http.StatusUnauthorized && se.Code != http.StatusTooManyRequests
+}
+
+// Partial reports whether a file library left out folders it could not read.
+func (m *Manager) Partial() bool {
+	if m == nil {
+		return false
+	}
+	for _, s := range m.sources {
+		if f, ok := s.(*fileLibrary); ok && f.partial.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *fileLibrary) cacheFiles(items []cachedFile) {
@@ -101,16 +124,21 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 		s.cacheFiles(matched)
 	}()
 	requests := 0
+	skipped := false
 	for i := 0; i < len(dirs) && requests < maxRequests; i++ {
 		for page := 1; requests < maxRequests; page++ {
 			if err := ctx.Err(); err != nil {
 				return nil, "", err
 			}
 			entries, more, err := s.list(ctx, c, dirs[i], page)
+			requests++
 			if err != nil {
+				if i > 0 && ctx.Err() == nil && folderFailure(err) {
+					skipped = true
+					break
+				}
 				return nil, "", err
 			}
-			requests++
 			var foundFile string
 			for _, item := range entries {
 				name := item.name
@@ -158,7 +186,11 @@ func (s *fileLibrary) scan(ctx context.Context, term, key string) ([]Track, stri
 			break
 		}
 	}
+	s.partial.Store(skipped)
 	if key != "" {
+		if skipped {
+			return nil, "", errors.New("library folders unreadable")
+		}
 		return nil, "", errors.New("library file not found")
 	}
 	return out, "", nil

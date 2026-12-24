@@ -2,10 +2,13 @@ package app
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
@@ -97,8 +100,28 @@ func TestRepairGroup4BridgeHashMismatchRejected(t *testing.T) {
 	// Request confirmation: records full 64-char SHA-256 and path.
 	posts := make(chan func(), 4)
 	a.bridge.post = func(f func()) { posts <- f }
+	// A port of the test's own: whatever listens on the default one of this
+	// machine is not part of it. The wait outlasts the health probe.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.sources.config.Sources = []customsource.SourceConfig{{Name: "bridge", Type: "http", Endpoint: "http://" + l.Addr().String() + "/resolve"}}
+	l.Close()
+	until := func(what string, done func() bool) {
+		t.Helper()
+		limit := time.After(30 * time.Second)
+		for !done() {
+			select {
+			case fn := <-posts:
+				fn()
+			case <-limit:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
 	a.requestBridgeStart()
-	wait(t, posts, "bridge preview")()
+	until("the bridge preview", func() bool { return a.bridge.confirm })
 	if !a.bridge.confirm || len(a.bridge.pendingSHA) != 64 || a.bridge.pendingPath != fakeBin {
 		t.Fatalf("unexpected confirm state: confirm=%t shaLen=%d path=%q", a.bridge.confirm, len(a.bridge.pendingSHA), a.bridge.pendingPath)
 	}
@@ -108,7 +131,7 @@ func TestRepairGroup4BridgeHashMismatchRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.startManagedBridgeConfirmed()
-	wait(t, posts, "verify confirmed bridge")()
+	until("the confirmed bridge", func() bool { return !a.bridge.starting })
 	if a.bridge.starting || a.bridge.status != bridgeError || a.settings.BridgeSHA256 != "" {
 		t.Fatalf("tampered bridge was not rejected: starting=%t status=%d savedSHA=%q", a.bridge.starting, a.bridge.status, a.settings.BridgeSHA256)
 	}
@@ -117,7 +140,7 @@ func TestRepairGroup4BridgeHashMismatchRejected(t *testing.T) {
 	a.settings.BridgeSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
 	a.settings.BridgeAutoStart = true
 	a.maybeAutoStartBridge()
-	wait(t, posts, "verify automatic bridge")()
+	until("the automatic bridge", func() bool { return !a.bridge.starting })
 	if a.bridge.starting || a.bridge.status != bridgeError || a.settings.BridgeAutoStart {
 		t.Fatalf("auto-start did not reject mismatched hash: starting=%t status=%d autoStart=%t", a.bridge.starting, a.bridge.status, a.settings.BridgeAutoStart)
 	}

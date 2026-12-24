@@ -154,6 +154,11 @@ func (s *libraryStream) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			// The file is gone, which is not a connection failing.
+			return &http.Response{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto,
+				ProtoMajor: resp.ProtoMajor, ProtoMinor: resp.ProtoMinor, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+		}
 		return nil, errors.New("library stream unavailable")
 	}
 	resp.Request = r

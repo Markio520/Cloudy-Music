@@ -74,7 +74,9 @@ func (p *Player) openCustom(ctx context.Context, t model.Track, level string) (*
 	case errors.Is(err, context.DeadlineExceeded):
 		return nil, nil, errors.New("自定义音源响应超时，请检查连接后重试")
 	case errors.Is(err, errQuality):
-		return nil, nil, errors.New("未能获取符合音质和时长要求的音频，可在音质菜单中调整码率档位")
+		return nil, nil, &songError{"未能获取符合音质和时长要求的音频，可在音质菜单中调整码率档位"}
+	case errors.Is(err, customsource.ErrNoAudio):
+		return nil, nil, &songError{"当前音源暂无法播放此歌曲，请切换其他音源或换一首歌"}
 	default:
 		return nil, nil, errors.New("当前音源暂无法播放此歌曲，请切换其他音源或换一首歌")
 	}
@@ -83,18 +85,18 @@ func (p *Player) openCustom(ctx context.Context, t model.Track, level string) (*
 func openLosslessFile(path string, durationMS int64) (*model.Stream, stream, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, errors.New("无法打开本地音频文件")
+		return nil, nil, &songError{"无法打开本地音频文件"}
 	}
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, errors.New("无法读取本地音频文件")
+		return nil, nil, &songError{"无法读取本地音频文件"}
 	}
 	dl := opened(f, st.Size())
 	info, s, err := openLossless(dl, durationMS)
 	if err != nil {
 		dl.Close()
-		return nil, nil, errors.New("仅支持完整且时长匹配的 FLAC 或 WAV 无损音频（至少 16 位、44100 Hz）")
+		return nil, nil, &songError{"仅支持完整且时长匹配的 FLAC 或 WAV 无损音频（至少 16 位、44100 Hz）"}
 	}
 	info.Path, info.SourceName = path, "本地音乐"
 	return info, s, nil

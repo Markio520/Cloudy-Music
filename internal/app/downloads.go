@@ -134,7 +134,7 @@ func (a *app) setDownloadFolder(dir string) {
 	}
 	next := a.settings
 	next.DownloadFolder = dir
-	if err := next.save(); err != nil {
+	if err := next.saveNow(); err != nil {
 		a.toast = "无法写入设置，下载位置未更改"
 		a.dl.pathDraft = a.downloadFolder()
 		a.redraw()

@@ -38,6 +38,8 @@ type preload struct {
 	s     stream
 	err   error
 
+	failedAt time.Time // when audio closed, for one that failed
+
 	words *lyricsLoad
 
 	art         chan struct{}
@@ -73,6 +75,14 @@ func (n *preload) ready() bool {
 	}
 }
 
+// preloadRetry is how long a preload that failed is left before the song is
+// tried again: past the ten seconds sources leave a song that failed alone.
+const preloadRetry = 12 * time.Second
+
+func (n *preload) stale() bool {
+	return n.ready() && n.err != nil && time.Since(n.failedAt) >= preloadRetry
+}
+
 // discard stops the preload, and closes its stream once it opened.
 func (n *preload) discard() {
 	n.cancel()
@@ -106,6 +116,7 @@ func (p *Player) startPreload(at int) {
 		defer close(n.audio)
 		defer cancel()
 		n.info, n.s, n.err = p.openContext(ctx, t, n.level)
+		n.failedAt = time.Now()
 	}()
 	coverCtx, cancelCover := context.WithCancel(context.Background())
 	n.cancelCover = cancelCover
@@ -133,7 +144,12 @@ func (p *Player) takePreload(at int, level string, from time.Duration, retries i
 	}
 	if n.at == at && at >= 0 && at < len(p.order) && n.matches(&p.queue[p.order[at]]) &&
 		n.level == level && from == 0 && retries == 0 {
-		if n.ready() && n.err == nil && n.s != nil {
+		if n.ready() && n.err != nil {
+			// It could not be opened then; it may be now.
+			n.discard()
+			return nil
+		}
+		if n.ready() && n.s != nil {
 			if dl, _ := n.s.source(); dl != nil && dl.errSnapshot() != nil {
 				n.discard()
 				return nil
@@ -292,7 +308,7 @@ func FetchLyrics(t model.Track, of func(id int64) (LyricTexts, error)) ([]lyrics
 func fileLyrics(t model.Track) []lyrics.Line {
 	if t.LocalPath != "" {
 		if b, e := os.ReadFile(strings.TrimSuffix(t.LocalPath, filepath.Ext(t.LocalPath)) + ".lrc"); e == nil {
-			if lines := lyrics.FromText(string(b)); len(lines) > 0 {
+			if lines := lyrics.FromText(lyrics.Decode(b)); len(lines) > 0 {
 				return lines
 			}
 		}
@@ -474,7 +490,7 @@ func (p *Player) nearEnd(left time.Duration) {
 		return
 	}
 	next := p.queue[p.order[at]]
-	if n := p.pre; n == nil || n.at != at || !n.matches(&next) || n.level != p.level() {
+	if n := p.pre; n == nil || n.at != at || !n.matches(&next) || n.level != p.level() || n.stale() {
 		if n != nil {
 			n.discard()
 		}

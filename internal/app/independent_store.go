@@ -143,7 +143,9 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		err = library.ReorderPlaylist(tx, id, c.tracks)
 	case "relink":
 		if len(c.tracks) == 1 {
-			err = library.RelinkTrack(tx, c.tracks[0], c.relinkTarget)
+			err = playlistImportFollowRelinkTx(tx, func() error {
+				return library.RelinkTrack(tx, c.tracks[0], c.relinkTarget)
+			})
 			id = 0
 		}
 	case "undo_recent":
@@ -171,6 +173,13 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	switch c.kind {
+	case "remove", "undo_remove", "reorder", "add":
+		// Row numbers in entries are reused: refresh the import links here.
+		if err := playlistImportRelinkTx(tx, id, false); err != nil {
+			return nil, err
+		}
 	}
 	// Starting music is the common write. Send just the new track back
 	// instead of decoding hundreds of songs and their lyrics on each play.
@@ -494,6 +503,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 	var extrasInFlight bool
 	var writeGen int64
 
+	// Counting decodes the whole library: only after an edit that is synced,
+	// and once for a run of them. Playing a song is not one.
+	pending, recount := 0, true
+	countPending := func() int {
+		pending, recount = pendingSyncCount(db), false
+		return pending
+	}
+
 	finishSync := func(res asyncSyncDone) {
 		c := res.cmd
 		var lists []model.Playlist
@@ -522,7 +539,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			}
 		}
 		syncInFlight = false
-		c.pendingOut = pendingSyncCount(db)
+		c.pendingOut = countPending()
 		c.noticeOut = playlistImportSyncNotice(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
@@ -545,7 +562,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			lists = fresh
 		}
 		c := res.cmd
-		c.pendingOut = pendingSyncCount(db)
+		c.pendingOut = countPending()
 		c.noticeOut = playlistImportSyncNotice(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
@@ -560,14 +577,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		if err := ctx.Err(); err != nil {
 			syncInFlight = false
-			c.pendingOut = pendingSyncCount(db)
+			c.pendingOut = countPending()
 			deliver(c, nil, err)
 			return
 		}
 		plan, err := prepareScopedSyncPlan(db, c.device, c.kind == "switch_library", writeGen, c.scopeChoice)
 		if err != nil {
 			syncInFlight = false
-			c.pendingOut = pendingSyncCount(db)
+			c.pendingOut = countPending()
 			deliver(c, nil, err)
 			return
 		}
@@ -575,14 +592,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			// Rare one-time v1->v2 migration audit: run synchronously before exchange.
 			if aErr := auditReplicaCtx(ctx, db, c.device); aErr != nil {
 				syncInFlight = false
-				c.pendingOut = pendingSyncCount(db)
+				c.pendingOut = countPending()
 				deliver(c, nil, aErr)
 				return
 			}
 			plan, err = prepareScopedSyncPlan(db, c.device, false, writeGen, c.scopeChoice)
 			if err != nil {
 				syncInFlight = false
-				c.pendingOut = pendingSyncCount(db)
+				c.pendingOut = countPending()
 				deliver(c, nil, err)
 				return
 			}
@@ -616,7 +633,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		if err != nil {
 			syncInFlight = false
-			c.pendingOut = pendingSyncCount(db)
+			c.pendingOut = countPending()
 			c.noticeOut = playlistImportSyncNotice(db)
 			if copies, cErr := listConflictCopies(db); cErr == nil {
 				c.conflictsOut = copies
@@ -633,7 +650,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		syncInFlight = false
 		c.noOpOut = true
-		c.pendingOut = 0
+		c.pendingOut, pending = 0, 0
 		c.noticeOut = playlistImportSyncNotice(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
@@ -651,7 +668,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			ctx = context.Background()
 		}
 		if err := ctx.Err(); err != nil {
-			c.pendingOut = pendingSyncCount(db)
+			c.pendingOut = countPending()
 			deliver(c, nil, err)
 			return
 		}
@@ -697,7 +714,15 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			if err == nil && c.kind != "load" && c.kind != "reload_all" && c.kind != "play" {
 				writeGen++
 			}
-			c.pendingOut = pendingSyncCount(db)
+			switch c.kind {
+			case "play", "undo_recent", "merge_recent", "clear_recent":
+			default:
+				recount = true
+			}
+			if recount && len(cmdCh) == 0 {
+				countPending()
+			}
+			c.pendingOut = pending
 			if copies, cErr := listConflictCopies(db); cErr == nil {
 				c.conflictsOut = copies
 			}

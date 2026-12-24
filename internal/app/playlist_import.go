@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,6 +37,7 @@ type playlistImportState struct {
 
 	playlistID int64
 	rows       []playlistImportRow
+	removed    []playlistImportRow // 已从歌单移除的导入条目，重导时不恢复
 	candidates map[int][]playlistImportCandidate
 	page       int
 	// reimport 非 0 时，这次预览是在重导这张已导入的歌单：确认前先显示差异。
@@ -409,7 +411,7 @@ func (a *app) playlistImportAfterConfirm(out *playlistImportReadback) {
 	s.confirming = false
 	s.writeOp = ""
 	s.playlistID = out.Playlist
-	s.rows = out.Rows
+	s.rows, s.removed = out.Rows, out.Removed
 	s.candidates = out.Candidates
 	s.step = 2
 	s.page = 0
@@ -429,7 +431,7 @@ func (a *app) playlistImportAfterReimport(out *playlistImportReadback) {
 	s.confirming = false
 	s.writeOp = ""
 	s.playlistID = out.Playlist
-	s.rows = out.Rows
+	s.rows, s.removed = out.Rows, out.Removed
 	s.candidates = out.Candidates
 	s.step = 2
 	s.page = 0
@@ -447,11 +449,11 @@ func (a *app) playlistImportAfterLoad(out *playlistImportReadback) {
 		return
 	}
 	s.playlistID = out.Playlist
-	s.rows = out.Rows
+	s.rows, s.removed = out.Rows, out.Removed
 	s.candidates = out.Candidates
 	s.step = 2
 	s.page = 0
-	if len(out.Rows) == 0 {
+	if len(out.Rows) == 0 && len(out.Removed) == 0 {
 		s.notice = "此歌单没有导入记录（不是通过导入创建的歌单）"
 	} else {
 		s.notice = ""
@@ -713,6 +715,7 @@ type playlistImportDiff struct {
 	Protected []playlistImportRow
 	Changed   []playlistImportChange
 	Kept      int
+	Skipped   int // 用户移除过、这次也不恢复的条目
 }
 
 type playlistImportChange struct {
@@ -781,13 +784,22 @@ func playlistImportAlign(rows []playlistImportRow, entries []playlistimport.Entr
 // playlistImportDiffOf 比较旧导入条目与新预览：新增 / 删除 / 变化。
 // 与重导事务用同一套对齐（playlistImportAlign），预览差异与事务结果一致。
 func playlistImportDiffOf(rows []playlistImportRow, next []playlistimport.Entry) playlistImportDiff {
-	align := playlistImportAlign(rows, next)
+	return playlistImportDiffFor(rows, nil, next)
+}
+
+// playlistImportDiffFor 另外区分用户已移除的条目：它们不算新增，也不恢复。
+func playlistImportDiffFor(rows, removed []playlistImportRow, next []playlistimport.Entry) playlistImportDiff {
+	align := playlistImportAlign(append(slices.Clone(rows), removed...), next)
 	used := make([]bool, len(rows))
 	var d playlistImportDiff
 	for i, e := range next {
 		idx := align[i]
 		if idx < 0 {
 			d.Added = append(d.Added, e)
+			continue
+		}
+		if idx >= len(rows) {
+			d.Skipped++
 			continue
 		}
 		used[idx] = true
@@ -862,13 +874,16 @@ func (a *app) playlistImportReimportConfirm() {
 	if s.reimport == 0 || s.step != 1 || len(s.preview.Entries) == 0 || s.confirming {
 		return
 	}
-	d := playlistImportDiffOf(s.rows, s.preview.Entries)
+	d := playlistImportDiffFor(s.rows, s.removed, s.preview.Entries)
 	actualRemoved := len(d.Removed) - len(d.Protected)
 	notice := "已重新导入：新增 " + strconv.Itoa(len(d.Added)) + "，删除 " +
 		strconv.Itoa(actualRemoved) + "，变化 " + strconv.Itoa(len(d.Changed)) +
 		"，保留 " + strconv.Itoa(d.Kept+len(d.Protected))
 	if len(d.Protected) > 0 {
 		notice += "（含 " + strconv.Itoa(len(d.Protected)) + " 条锁定/人工保护项）"
+	}
+	if d.Skipped > 0 {
+		notice += "，已移除的 " + strconv.Itoa(d.Skipped) + " 首不恢复"
 	}
 	s.notice = notice
 	a.playlistImportInvalidateMatch()

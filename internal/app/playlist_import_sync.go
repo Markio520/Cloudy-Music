@@ -484,36 +484,23 @@ func playlistImportEntriesFromCloud(li cloud.PlaylistImportList) []playlistimpor
 }
 
 // playlistImportInstallRemoteListTx 把远端清单装到一张原本没有 playlist_import
-// 行的本地歌单上：建 import 行（写 rev/hash）并按远端顺序重建 entries 与
-// playlist_import_entries（全部 unmatched）。
+// 行的本地歌单上：建 import 行，再按 playlistImportApplyRemoteListTx 关联条目。
 func playlistImportInstallRemoteListTx(tx *sql.Tx, local int64, li cloud.PlaylistImportList) error {
 	if _, err := tx.Exec(`INSERT INTO playlist_import(playlist,kind,platform,origin_id,imported_at,sync_rev,sync_hash) VALUES(?,?,?,?,?,?,?)`,
 		local, li.Kind, li.Platform, li.OriginID, time.Now().Unix(), li.Rev, li.Hash); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM entries WHERE playlist=?", local); err != nil {
-		return err
-	}
-	targets := make([]playlistImportRebuildTarget, 0, len(li.Entries))
-	for _, e := range playlistImportEntriesFromCloud(li) {
-		targets = append(targets, playlistImportRebuildTarget{Entry: e})
-	}
-	if err := playlistImportRebuildTx(tx, local, targets, nil); err != nil {
-		return err
-	}
-	after, err := playlistImportListOfTx(tx, local)
-	if err != nil {
-		return err
-	}
-	return playlistImportSetSyncManifestTx(tx, local, li.Rev, playlistImportListHash(after))
+	return playlistImportApplyRemoteListTx(tx, local, li)
 }
 
-// playlistImportApplyRemoteListTx 应用一份修订号更高的远端清单：用
-// playlistImportAlign 把远端 entries 与本地旧行对齐，对齐上的旧行保留
-// status/locked/chosen/manual 与旧候选，未对齐的新行是 unmatched；被锁定/
-// 人工选过但不在远端新列表里的旧行仍保留在末尾。重建后写 sync_rev/hash。
+// playlistImportApplyRemoteListTx 应用一份修订号更高的远端清单。歌单里有哪些
+// 歌、按什么顺序，以已经合并好的歌单为准；清单只提供每个条目的原始身份与
+// 重复次数。清单里有而歌单里没有的条目是被用户移除过的，记为不在歌单里；
+// 歌单里有而清单里没有的是手动加的，原样保留。对齐上的旧行保留 status/
+// locked/chosen/manual 与旧候选；被锁定/人工选过、仍在歌单里但不在远端新
+// 列表里的旧行保留在末尾。重建后写 sync_rev/hash。
 func playlistImportApplyRemoteListTx(tx *sql.Tx, local int64, li cloud.PlaylistImportList) error {
-	oldRows, err := readPlaylistImportRows(tx, local)
+	old, err := readPlaylistImportRows(tx, local)
 	if err != nil {
 		return err
 	}
@@ -521,32 +508,102 @@ func playlistImportApplyRemoteListTx(tx *sql.Tx, local int64, li cloud.PlaylistI
 	if err != nil {
 		return err
 	}
-	entries := playlistImportEntriesFromCloud(li)
-	align := playlistImportAlign(oldRows, entries)
-	targets := make([]playlistImportRebuildTarget, 0, len(entries)+len(oldRows))
-	used := make([]bool, len(oldRows))
-	for i, e := range entries {
-		t := playlistImportRebuildTarget{Entry: e}
-		if idx := align[i]; idx >= 0 && idx < len(oldRows) {
-			rr := oldRows[idx]
-			t.Old = &rr
-			used[idx] = true
-		}
-		targets = append(targets, t)
+	stored, err := readPlaylistImportStoredTx(tx, local)
+	if err != nil {
+		return err
 	}
-	for i, r := range oldRows {
-		if used[i] {
+	pool := newPlaylistImportPool(stored)
+	at := pool.linkRows(old)
+	entries := playlistImportEntriesFromCloud(li)
+	align := playlistImportAlignLive(old, func(i int) bool { return at[i] >= 0 }, entries)
+	rows := make([]playlistImportRow, 0, len(entries))
+	cands := make([][]playlistImportCandidate, 0, len(entries))
+	held := make([]int, 0, len(entries)) // 每个条目在 stored 里的下标
+	used := make([]bool, len(old))
+	for i, e := range entries {
+		var from *playlistImportRow
+		var cs []playlistImportCandidate
+		j := -1
+		if k := align[i]; k >= 0 {
+			from, cs, j = &old[k], oldCands[old[k].Pos], at[k]
+			used[k] = true
+		}
+		r := playlistImportRowFor(e, from)
+		if j >= 0 && r.trackKey() != stored[j].key {
+			pool.used[j] = false // 占位曲的原始身份变了，重新找
+			j = -1
+		}
+		rows, cands, held = append(rows, r), append(cands, cs), append(held, j)
+	}
+	for i, r := range old {
+		if used[i] || at[i] < 0 {
 			continue
 		}
 		if r.Locked || r.Manual {
-			rr := r
-			targets = append(targets, playlistImportRebuildTarget{Entry: playlistimport.Entry{
-				Title: r.Title, Artists: r.Artists, Album: r.Album, DurationMS: r.DurationMS,
-				SourceID: r.SourceID, SourceKey: r.SourceKey,
-			}, Old: &rr})
+			rows, cands, held = append(rows, r), append(cands, oldCands[r.Pos]), append(held, at[i])
+		} else {
+			pool.used[at[i]] = false
 		}
 	}
-	if err := playlistImportRebuildTx(tx, local, targets, oldCands); err != nil {
+	for i := range entries {
+		if held[i] < 0 {
+			if held[i] = pool.takeKey(playlistImportPlaceholderKey(entries[i])); held[i] >= 0 && rows[i].ChosenSourceKey != "" {
+				rows[i].Status, rows[i].ChosenSourceID, rows[i].ChosenSourceKey, rows[i].Playable = playlistImportUnmatched, "", "", false
+			}
+		}
+	}
+	for i := range entries {
+		if held[i] < 0 {
+			if held[i] = pool.takeSong(entries[i]); held[i] >= 0 {
+				rows[i].adopt(stored[held[i]].track())
+			}
+		}
+	}
+	// 云端歌单不能重复同一首，重复的条目只在清单里：照已在歌单里的那份补上，
+	// 放在清单中前一个条目之后。
+	same := map[string]int{}
+	for i := range entries {
+		if k := playlistImportPlaceholderKey(entries[i]); held[i] >= 0 {
+			if _, ok := same[k]; !ok {
+				same[k] = i
+			}
+		}
+	}
+	rowOf := make([]int, len(stored))
+	for j := range rowOf {
+		rowOf[j] = -1
+	}
+	behind := map[int][]playlistImportItem{}
+	anchor := -1
+	for i := range rows {
+		if j := held[i]; j >= 0 {
+			rowOf[j], anchor = i, j
+			continue
+		}
+		if i >= len(entries) || align[i] >= 0 {
+			continue
+		}
+		if first, ok := same[playlistImportPlaceholderKey(entries[i])]; ok {
+			src := stored[held[first]]
+			rows[i].Status, rows[i].Playable = rows[first].Status, rows[first].Playable
+			rows[i].ChosenSourceID, rows[i].ChosenSourceKey = rows[first].ChosenSourceID, rows[first].ChosenSourceKey
+			cands[i] = cands[first]
+			behind[anchor] = append(behind[anchor], playlistImportItem{key: src.key, raw: src.raw, row: i})
+		}
+	}
+	items := append(make([]playlistImportItem, 0, len(stored)), behind[-1]...)
+	for j := range stored {
+		items = append(append(items, playlistImportItem{key: stored[j].key, raw: stored[j].raw, row: rowOf[j]}), behind[j]...)
+	}
+	for n, it := range items {
+		// 从云端来的占位曲看着像可播的歌，换成本机的占位写法。
+		if it.row >= 0 && rows[it.row].ChosenSourceKey == "" {
+			if items[n], err = playlistImportTrackItem(playlistImportPlaceholder(rows[it.row].entry()), it.row); err != nil {
+				return err
+			}
+		}
+	}
+	if err := playlistImportWriteTx(tx, local, items, rows, cands); err != nil {
 		return err
 	}
 	after, err := playlistImportListOfTx(tx, local)

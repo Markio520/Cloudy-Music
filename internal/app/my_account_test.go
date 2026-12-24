@@ -102,6 +102,21 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	a.privateCloud.dataDirOverride = dir
 	replies := make(chan func(), 16)
 	a.privateCloud.postOverride = func(fn func()) { replies <- fn }
+	// The page refreshes itself every few seconds through the same queue, so
+	// replies are taken until the state asked for shows, however many it is.
+	// A closing dialog is only gone after the next frames (settle).
+	until := func(what string, done func() bool) {
+		t.Helper()
+		limit := time.After(time.Minute)
+		for !done() {
+			select {
+			case fn := <-replies:
+				fn()
+			case <-limit:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
 
 	// 1. Disconnected My Account page
 	a.settingsView.open = true
@@ -197,8 +212,10 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	a.privateCloud.passwordModal.newPassword = "mama1234"
 	a.privateCloud.passwordModal.repeat = "mama1234"
 	a.submitAccountPassword()
-	takeCloudReply(t, replies)() // SetInitialPassword reply (triggers refreshAccountInfo)
-	takeCloudReply(t, replies)() // refreshAccountInfo reply
+	until("the first password", func() bool {
+		s := &a.privateCloud
+		return (s.passwordModal == nil || !s.passwordModal.open) && s.accountInfo.HasPassword && s.accountInfo.Username == "mama"
+	})
 	settle(tt)
 	if a.privateCloud.passwordModal != nil || !a.privateCloud.accountInfo.HasPassword || a.privateCloud.accountInfo.Username != "mama" {
 		t.Fatalf("initial password setup failed: modal=%v info=%+v", a.privateCloud.passwordModal, a.privateCloud.accountInfo)
@@ -216,8 +233,7 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	a.privateCloud.passwordModal.newPassword = "mama5678"
 	a.privateCloud.passwordModal.repeat = "mama5678"
 	a.submitAccountPassword()
-	takeCloudReply(t, replies)() // ChangePassword reply
-	takeCloudReply(t, replies)() // refreshAccountInfo reply
+	until("the password change", func() bool { return a.privateCloud.passwordModal == nil || !a.privateCloud.passwordModal.open })
 	settle(tt)
 	if a.privateCloud.passwordModal != nil {
 		t.Fatalf("change password modal stayed open: %+v", a.privateCloud.passwordModal)
@@ -253,7 +269,7 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	if err := tt.Click("确认退出登录"); err != nil {
 		t.Fatal(err)
 	}
-	takeCloudReply(t, replies)()
+	until("the logout", func() bool { return a.privateCloud.device.Token == "" })
 	settle(tt)
 	if a.privateCloud.device.Token != "" {
 		t.Fatal("expected disconnected after logout")

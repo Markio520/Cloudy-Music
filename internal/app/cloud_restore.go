@@ -250,13 +250,14 @@ func (a *app) applyFirstRestore() {
 	}
 	a.settings.CloudSyncHistory, a.settings.CloudSyncProgress = r.history, r.progress
 	a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset = r.queue, r.offset
-	if err := a.settings.save(); err != nil {
+	if err := a.settings.saveNow(); err != nil {
 		a.settings.CloudSyncHistory, a.settings.CloudSyncProgress = false, false
 		a.settings.CloudSyncQueue, a.settings.CloudSyncLyricOffset = false, false
 		s.lastError = "绑定已完成，未能保存同步范围。请检查写入权限并重新选择"
 		return
 	}
 	if r.history || r.progress || r.queue || r.offset {
+		s.extrasLoaded, s.extraLibrary = true, s.device.Library
 		s.extrasAfter = r.extra.After
 		a.applyCloudExtrasResult(r.extra)
 	}

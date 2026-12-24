@@ -76,7 +76,7 @@ func TestPlaylistImportSyncFinalKeepsDuplicates(t *testing.T) {
 	t2 := model.Track{SourceID: "s", SourceKey: "2", Name: "稻香", Duration: 2000}
 	cloudOnly := model.Track{SourceID: "s", SourceKey: "9", Name: "云端独有", Duration: 3000}
 	local := []model.Track{t1, t1, t2}
-	got := playlistImportSyncFinal(local, []model.Track{t1, t2, cloudOnly})
+	got := playlistImportSyncFinal(local, []model.Track{t1, t2, cloudOnly}, nil)
 	if len(got) != 4 || got[0].SourceKey != "1" || got[1].SourceKey != "1" || got[2].SourceKey != "2" || got[3].SourceKey != "9" {
 		t.Fatalf("duplicates lost or order changed: %+v", got)
 	}

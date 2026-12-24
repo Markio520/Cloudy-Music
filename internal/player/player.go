@@ -70,6 +70,9 @@ type Player struct {
 	// listener moves on from it or it plays to its end.
 	Listened func(t model.Track, played time.Duration, ended bool)
 
+	// Skipped, if set, is told of a song passed over as it cannot play.
+	Skipped func(t model.Track)
+
 	// Leaving, if set, hears that the listener is about to choose something
 	// else to play (a queue, a song played now, a radio, a song of the
 	// queue) or to empty the queue: what plays still does, where it is.
@@ -587,6 +590,18 @@ func (p *Player) Queue() []model.Track { return p.queue }
 
 // Playing reports what the listener wants: false while paused.
 func (p *Player) Playing() bool { return p.playing }
+
+// outputErr is why the audio library has no real output; tests replace it.
+var outputErr = audio.Err
+
+// OutputErr returns why what plays is not heard: there is no output device,
+// so the audio library runs on in silence until one is back. Nil if it is.
+func (p *Player) OutputErr() error {
+	if p.out == nil || !p.playing {
+		return nil
+	}
+	return outputErr()
+}
 
 // SkippedUnplayable reports whether the current load selected a fallback
 // track after an unplayable one, including after the fallback opens.
@@ -1291,7 +1306,10 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 		}
 		// Only an unavailable song is skipped. A failed connection or
 		// cache must not send the listener through the whole queue.
-		if unplayable(err) && skipped+1 < len(p.order) {
+		if p.goesPast(err, skipped, direction) {
+			if p.Skipped != nil {
+				p.Skipped(t)
+			}
 			next := (p.at + direction + len(p.order)) % len(p.order)
 			if direction > 0 && next == 0 && p.feed != nil {
 				p.awaitFeed()

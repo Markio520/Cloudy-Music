@@ -324,7 +324,6 @@ func (idx *playlistIndex) removeSeq(seq int64) {
 }
 
 // RestoreRecent keeps plays since the clear ahead of restored history.
-// Cloud merges have a different precedence and use MergeRecent below.
 func RestoreRecent(tx *sql.Tx, previous []model.Track, limit int) error {
 	lists, err := Rows(tx, RecentCollection)
 	if err != nil {
@@ -350,40 +349,14 @@ func RestoreRecent(tx *sql.Tx, previous []model.Track, limit int) error {
 	return ReorderPlaylist(tx, RecentCollection, current)
 }
 
-// MergeRecent inserts remote history entries into RecentCollection without
-// duplicating existing recordings and prunes entries past historyLimit.
+// MergeRecent adds another device's history to RecentCollection. The sync
+// protocol carries no play times, so remote songs go behind the local ones:
+// what was just heard here stays first, and a full history loses nothing.
 func MergeRecent(tx *sql.Tx, tracks []model.Track, historyLimit int) error {
 	if historyLimit <= 0 {
 		historyLimit = DefaultHistoryLimit
 	}
-	if len(tracks) > 0 {
-		idx, err := loadPlaylistIndex(tx, RecentCollection)
-		if err != nil {
-			return err
-		}
-		for i := len(tracks) - 1; i >= 0; i-- {
-			t := tracks[i]
-			if idx.exists(&t) {
-				continue
-			}
-			key := t.IdentityKey()
-			b, err := json.Marshal(PersistentTrack(t))
-			if err != nil {
-				return err
-			}
-			res, err := tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", RecentCollection, key, b)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				if seq, err := res.LastInsertId(); err == nil {
-					idx.addTrack(seq, &t, key)
-				}
-			}
-		}
-	}
-	_, err := tx.Exec("DELETE FROM entries WHERE seq IN (SELECT seq FROM entries WHERE playlist=? ORDER BY seq DESC LIMIT -1 OFFSET ?)", RecentCollection, historyLimit)
-	return err
+	return RestoreRecent(tx, tracks, historyLimit)
 }
 
 // ClearRecent deletes all entries from RecentCollection.

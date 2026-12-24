@@ -39,6 +39,9 @@ func (s *privateSource) openCall(ctx context.Context, c libraryCredential, metho
 	if err := libraryJSON(req, &result); err != nil {
 		return openListData{}, err
 	}
+	if result.Code >= 400 && result.Code < 600 {
+		return openListData{}, &statusError{Code: result.Code}
+	}
 	if result.Code != 200 || result.Data == nil {
 		return openListData{}, errLibrary
 	}

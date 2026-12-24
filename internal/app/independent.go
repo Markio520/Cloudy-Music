@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -313,6 +315,9 @@ func (a *app) queryCatalog(query string) {
 			}
 			req.cancel = nil
 			req.failed = err != nil && !errors.Is(err, context.Canceled)
+			if err == nil && m.Partial() {
+				a.say("sources", "有目录读取失败，搜索结果可能不全")
+			}
 			if err == nil {
 				req.originals = credits
 				next := req.remaining(tracks)
@@ -473,6 +478,25 @@ func (a *app) trackSourceMissing(song model.Track) bool {
 	return m == nil || m.Name(song.SourceID) == ""
 }
 
+// relinkFile reads the file at path as a song to relink to, once it is known
+// to play: relinking replaces the song's source in every playlist.
+func relinkFile(path string, artDir string) (model.Track, error) {
+	s, err := local.Read(path)
+	if err != nil {
+		return model.Track{}, errors.New("无法读取所选音频文件")
+	}
+	track := downloadFileTrack(*s, artDir)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := player.CheckLosslessFileContext(ctx, path, track.Duration); err != nil {
+		if ctx.Err() != nil {
+			err = errors.New("检查文件超时")
+		}
+		return model.Track{}, fmt.Errorf("没有关联：%w", err)
+	}
+	return track, nil
+}
+
 func (a *app) relinkTrackFile(song model.Track) {
 	win := a.win
 	go func() {
@@ -481,19 +505,18 @@ func (a *app) relinkTrackFile(song model.Track) {
 			Title:  "选择本地音频文件",
 			Filters: []mygo.FileFilter{{
 				Name:       "音频文件",
-				Extensions: []string{"flac", "wav", "mp3", "m4a", "aac"},
+				Extensions: []string{"flac", "wav"},
 			}},
 		})
 		if err != nil || len(paths) == 0 {
 			return
 		}
 		path := paths[0]
-		s, err := local.Read(path)
+		updated, err := relinkFile(path, a.libraryArt())
 		if err != nil {
-			a.post(func() { a.say("library", "无法读取所选音频文件") })
+			a.post(func() { a.say("library", err.Error()) })
 			return
 		}
-		updated := downloadFileTrack(*s, a.libraryArt())
 		a.post(func() {
 			a.changeLibrary(libraryCommand{kind: "relink", tracks: []model.Track{song}, relinkTarget: updated})
 		})

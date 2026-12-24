@@ -63,7 +63,7 @@ func readOwnLyrics(dir string, t model.Track) []lyrics.Line {
 	if err != nil {
 		return nil
 	}
-	return lyrics.FromText(string(b))
+	return lyrics.FromText(lyrics.Decode(b))
 }
 
 // useOwnLyrics has the player take a song's own lyrics before any other.
@@ -136,14 +136,15 @@ func keepOwnLyrics(dir string, t model.Track, from string) (string, bool) {
 	if err != nil {
 		return "读取歌词文件失败：" + err.Error(), false
 	}
-	if len(lyrics.FromText(string(b))) == 0 {
+	text := lyrics.Decode(b)
+	if len(lyrics.FromText(text)) == 0 {
 		return "这个文件里没有能识别的歌词", false
 	}
 	path := ownLyricsPath(dir, t)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "保存歌词失败：" + err.Error(), false
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		return "保存歌词失败：" + err.Error(), false
 	}
 	return "已使用本地歌词：" + t.Name, true

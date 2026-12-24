@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -135,6 +136,7 @@ func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.T
 			}
 		}
 		if err != nil {
+			err = openFailure(dl, err)
 			if s != nil {
 				s.Close()
 			} else {
@@ -151,6 +153,23 @@ func resolveAudio(ctx context.Context, m *customsource.Manager, q customsource.T
 		return nil, nil, errQuality
 	}
 	return info, s, nil
+}
+
+// openFailure tells a connection that failed from audio that is not there or
+// does not do, which the error of a decoder cut short cannot.
+func openFailure(dl *download, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	cause := dl.errSnapshot()
+	var status *streamHTTPError
+	switch {
+	case cause == nil:
+		return errQuality
+	case errors.As(cause, &status) && (status.code == http.StatusNotFound || status.code == http.StatusGone):
+		return errQuality
+	}
+	return io.ErrUnexpectedEOF
 }
 
 var errQuality = errors.New("custom source: unsupported quality or duration mismatch")

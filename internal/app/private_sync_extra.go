@@ -560,13 +560,16 @@ func applyStagedBackupVerified(db *sql.DB, stagedPath string, version int) (loca
 			return localBackupInfo{}, err
 		}
 	}
+	if err := restorePlaylistTables(tx, version); err != nil {
+		return localBackupInfo{}, err
+	}
+	if err := skipUsedPlaylistIDs(tx, r); err != nil {
+		return localBackupInfo{}, err
+	}
 	if r != nil {
 		if err := saveReplica(tx, r); err != nil {
 			return localBackupInfo{}, err
 		}
-	}
-	if err := restorePlaylistTables(tx, version); err != nil {
-		return localBackupInfo{}, err
 	}
 	var hasConflicts bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM restore_src.sqlite_master WHERE type='table' AND name='conflict_copies')").Scan(&hasConflicts); err != nil {
@@ -588,6 +591,40 @@ func applyStagedBackupVerified(db *sql.DB, stagedPath string, version int) (loca
 		return localBackupInfo{}, err
 	}
 	return verified, nil
+}
+
+// skipUsedPlaylistIDs keeps SQLite from handing a restored library a playlist
+// id the backup had already used: only the surviving playlists come back, so
+// the counter would otherwise fall behind the ids in the sync records. The
+// records of deleted playlists also stop pointing at a local id.
+func skipUsedPlaylistIDs(tx *sql.Tx, r *replica) error {
+	var top int64
+	var counted bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM restore_src.sqlite_master WHERE name='sqlite_sequence')").Scan(&counted); err != nil {
+		return err
+	}
+	if counted {
+		if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM restore_src.sqlite_sequence WHERE name='playlists'").Scan(&top); err != nil {
+			return err
+		}
+	}
+	if r != nil {
+		for _, l := range r.Lists {
+			top = max(top, l.Local)
+			if l.Deleted && !l.Leaving {
+				l.Local = 0
+			}
+		}
+	}
+	res, err := tx.Exec("UPDATE main.sqlite_sequence SET seq=MAX(seq,?) WHERE name='playlists'", top)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO main.sqlite_sequence(name,seq) VALUES('playlists',?)", top)
+	return err
 }
 
 // Both scopes must allow a category. Cursors and pending operations must

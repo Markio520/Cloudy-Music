@@ -131,3 +131,39 @@ func TestLongHistoryReplaysWithIndex(t *testing.T) {
 		t.Fatal("index changes the result", len(a), len(b))
 	}
 }
+
+// A list whose order is too large to send must still show songs that wait for
+// room in a full account.
+func TestFullQuotaKeepsSongsOfOversizedOrder(t *testing.T) {
+	srv, devA, _ := startLoopbackServer(t)
+	db, hooks := openTestLibraryDB(t), testStoreHooks()
+	list := createTestPlaylist(t, db, "Huge")
+	const n = 4500
+	if _, err := db.Exec("BEGIN"); err != nil { // one commit: the database has a single connection
+		t.Fatal(err)
+	}
+	for i := range n {
+		addTestTrack(t, db, list, limitTrack(fmt.Sprintf("%0490d", i)))
+	}
+	if _, err := db.Exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SyncLibrary(context.Background(), db, devA, hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetUserQuota("admin", 1); err != nil {
+		t.Fatal(err)
+	}
+	// Move the first song to the end, then add one that cannot be uploaded.
+	if _, err := db.Exec("UPDATE entries SET seq=(SELECT MAX(seq)+1 FROM entries) WHERE seq=(SELECT MIN(seq) FROM entries WHERE playlist=?)", list); err != nil {
+		t.Fatal(err)
+	}
+	addTestTrack(t, db, list, limitTrack("mine"))
+	var blocked *SyncBlockedError
+	if _, _, err := SyncLibrary(context.Background(), db, devA, hooks); !errors.As(err, &blocked) {
+		t.Fatal("limits not explained", err)
+	}
+	if got := localKeys(t, db, list); len(got) != n+1 || !slices.Contains(got, "mine") {
+		t.Fatal("waiting song disappeared", len(got))
+	}
+}

@@ -3,10 +3,13 @@ package customsource
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +32,8 @@ type Manager struct {
 
 	mu     sync.Mutex
 	failed map[int64]time.Time
+	// missing are those of failed that no source has: see ErrNoAudio.
+	missing map[int64]bool
 }
 
 func parentCanceled(ctx context.Context) bool {
@@ -94,8 +99,16 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		return err
 	}
 	if !download && track.PinnedSource == "" && m.cooling(track.cooldownID()) {
-		return errors.New("recently failed to resolve this track")
+		err := errors.New("recently failed to resolve this track")
+		if m.lastMissing(track.cooldownID()) {
+			return &noAudioError{err}
+		}
+		return err
 	}
+	// A source that could not be asked, or did not answer for itself, leaves
+	// open whether the song can be played.
+	var unsure atomic.Bool
+	resolvers := 0
 	// Resolve only known recording candidates. Legacy saved tracks keep their
 	// original numeric ID, and manual CLI lookups can still name a mirror ID.
 	type attemptSpec struct {
@@ -109,6 +122,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		if !supports(source, CapResolve) || download && !supports(source, CapDownload) {
 			continue
 		}
+		resolvers++
 		if track.PinnedSource != "" && track.PinnedSource != id {
 			continue
 		}
@@ -117,6 +131,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		}
 		if !m.available(id) {
 			coolingSkipped = true
+			unsure.Store(true)
 			continue
 		}
 		if len(track.Candidates) == 0 {
@@ -133,11 +148,17 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			}
 		}
 	}
+	settle := func(err error) error {
+		if download || resolvers == 0 || unsure.Load() {
+			return err
+		}
+		return &noAudioError{err}
+	}
 	if len(choices) == 0 && (download || m.disableFailover || track.PinnedSource != "" || track.Title == "" || len(track.Artists) == 0) {
 		if coolingSkipped {
 			return errors.New("sources temporarily unavailable")
 		}
-		return errors.New("no matching source enabled")
+		return settle(errors.New("no matching source enabled"))
 	}
 	slices.SortStableFunc(choices, func(a, b attemptSpec) int { return m.score(b.c) - m.score(a.c) })
 	origTitle, origArtists := track.Title, track.Artists
@@ -167,6 +188,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			// Another request may have cooled this source after the candidate
 			// list was built; do not touch the upstream while it is cooling.
 			coolingSkipped = true
+			unsure.Store(true)
 			continue
 		}
 		q := m.candidateQuery(track, c, download)
@@ -183,7 +205,10 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		}
 		if err == nil && attempt.Err() == nil {
 			// Errors from the stream may include its signed URL.
-			if open(attempt, r) != nil {
+			if openErr := open(attempt, r); openErr != nil {
+				if transportFailure(openErr) {
+					unsure.Store(true)
+				}
 				if download {
 					// A failed save is local to this download: it must not
 					// cool the source for other songs.
@@ -211,6 +236,9 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		if !parentCanceled(ctx) && sourceFailure(err) && (!openFailed || !download && errors.Is(err, context.DeadlineExceeded)) {
 			m.record(source.ID(), err)
 		}
+		if !songFailure(err) {
+			unsure.Store(true)
+		}
 		var se *statusError
 		if errors.As(err, &se) && (se.Code == 429 || se.Code >= 500) {
 			blocked[source.ID()] = true
@@ -224,7 +252,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		last = err
 	}
 	if allowSearchFallback && direct < maxAttempts && all.Err() == nil && ctx.Err() == nil {
-		fbErr := m.trySearchFallback(all, track, tried, maxAttempts-direct, open)
+		fbErr := m.trySearchFallback(all, track, tried, maxAttempts-direct, open, &unsure)
 		if fbErr == nil {
 			return nil
 		}
@@ -239,7 +267,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		return ctx.Err()
 	}
 	if !download && track.PinnedSource == "" {
-		m.noteFailure(track.cooldownID())
+		m.noteFailure(track.cooldownID(), all.Err() == nil && resolvers > 0 && !unsure.Load())
 	}
 	if all.Err() != nil {
 		return all.Err()
@@ -250,7 +278,44 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		}
 		last = errors.New("no matching source enabled")
 	}
-	return last
+	return settle(last)
+}
+
+// ErrNoAudio matches a failure to play a song that every source answered for:
+// none has it in a form that plays. An outage, a source cooling down, or no
+// source at all is not one.
+var ErrNoAudio = errors.New("no source has this song")
+
+type noAudioError struct{ cause error }
+
+func (e *noAudioError) Error() string        { return e.cause.Error() }
+func (e *noAudioError) Unwrap() error        { return e.cause }
+func (e *noAudioError) Is(target error) bool { return target == ErrNoAudio }
+
+// songFailure reports whether err is a source's answer about the song itself.
+func songFailure(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		switch se.Code {
+		case 401, 403, 407, 408, 429:
+			return false
+		}
+		return se.Code >= 400 && se.Code < 500
+	}
+	switch err.Error() {
+	case "audio validation failed", "preview unavailable", "duration mismatch",
+		"missing or invalid same-origin audio URL", "expected FLAC or WAV",
+		"invalid size or duration", "invalid mapped audio or preview",
+		"library file not found":
+		return true
+	}
+	return false
+}
+
+func transportFailure(err error) bool {
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 func (m *Manager) applyQuality(r *Result, name string) {
@@ -298,11 +363,19 @@ func (m *Manager) cooling(id int64) bool {
 	return time.Now().Before(m.failed[id])
 }
 
-func (m *Manager) noteFailure(id int64) {
+// lastMissing reports whether the failure being cooled was ErrNoAudio.
+func (m *Manager) lastMissing(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.missing[id]
+}
+
+func (m *Manager) noteFailure(id int64, missing bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failed == nil {
 		m.failed = make(map[int64]time.Time)
+		m.missing = make(map[int64]bool)
 	}
 	if len(m.failed) >= 128 {
 		var oldest int64
@@ -312,18 +385,27 @@ func (m *Manager) noteFailure(id int64) {
 			}
 		}
 		delete(m.failed, oldest)
+		delete(m.missing, oldest)
 	}
 	m.failed[id] = time.Now().Add(10 * time.Second)
+	delete(m.missing, id)
+	if missing {
+		m.missing[id] = true
+	}
 }
 
 // trySearchFallback searches other enabled sources by title + primary artist
 // when all direct candidates for a track failed (e.g. stale queue entry or VIP trial).
 var errNoFallbackSources = errors.New("no fallback sources")
 
-func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[string]bool, budget int, open func(context.Context, Result) error) error {
+func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[string]bool, budget int, open func(context.Context, Result) error, unsure *atomic.Bool) error {
 	var others []Source
 	for _, s := range m.sources {
-		if tried[s.ID()] || !supports(s, CapSearch|CapResolve) || !m.available(s.ID()) {
+		if tried[s.ID()] || !supports(s, CapSearch|CapResolve) {
+			continue
+		}
+		if !m.available(s.ID()) {
+			unsure.Store(true)
 			continue
 		}
 		others = append(others, s)
@@ -353,6 +435,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 				return
 			}
 			if !m.available(src.ID()) {
+				unsure.Store(true)
 				// The source may have been cooled while this worker waited
 				// for a slot; never issue an upstream request during cooldown.
 				return
@@ -361,6 +444,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			defer cancel()
 			epoch := m.beginHealth(src.ID())
 			if err := m.waitSearch(sctx, src); err != nil {
+				unsure.Store(true)
 				if !parentCanceled(ctx) {
 					m.record(src.ID(), err)
 				}
@@ -368,10 +452,12 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			}
 			if !m.available(src.ID()) {
 				// Cooled while this worker waited for its throttle slot.
+				unsure.Store(true)
 				return
 			}
 			tracks, err := src.Search(sctx, query)
 			if err != nil {
+				unsure.Store(true)
 				if !parentCanceled(ctx) {
 					m.record(src.ID(), err)
 				}
@@ -404,6 +490,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 		}
 		if !m.available(f.src.ID()) {
 			last = errors.New("sources temporarily unavailable")
+			unsure.Store(true)
 			continue
 		}
 		q := m.candidateQuery(base, f.track.asCandidate(f.src.ID()), false)
@@ -415,10 +502,14 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			err = errors.New("preview unavailable")
 		}
 		if err == nil && attempt.Err() == nil {
-			if open(attempt, r) == nil {
+			openErr := open(attempt, r)
+			if openErr == nil {
 				cancel()
 				m.recordSuccess(f.src.ID(), epoch)
 				return nil
+			}
+			if transportFailure(openErr) {
+				unsure.Store(true)
 			}
 			err = errors.New("audio validation failed")
 		}
@@ -428,6 +519,9 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 		cancel()
 		if !parentCanceled(ctx) {
 			m.record(f.src.ID(), err)
+		}
+		if !songFailure(err) {
+			unsure.Store(true)
 		}
 		last = err
 	}

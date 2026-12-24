@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,34 +144,48 @@ func (a *app) outputRow(c *ui.Context, row func(string, string, func())) {
 	if len(outs) == 0 {
 		return
 	}
-	const follow = "跟随系统默认"
-	labels := []string{follow}
-	chosen := follow
+	labels, ids, chosen := outputChoices(outs, a.settings.OutputDevice)
 	desc := "耳机和音箱来回切换时，可以固定从其中一个播放"
-	found := a.settings.OutputDevice == ""
-	for _, o := range outs {
-		label := o.Name
-		if o.Default {
-			label += "（默认）"
-		}
-		labels = append(labels, label)
-		if o.ID == a.settings.OutputDevice {
-			chosen, found = label, true
-		}
-	}
-	if !found {
+	if chosen == outputGone {
 		desc = "所选设备现在不可用，暂时从系统默认设备播放"
 	}
 	row("输出设备", desc, func() {
 		if a.valueSelect(c.Key("output-device"), "输出设备", &chosen, labels) {
-			a.settings.OutputDevice = ""
-			for i, o := range outs {
-				if labels[i+1] == chosen {
-					a.settings.OutputDevice = o.ID
-				}
+			if i := slices.Index(labels, chosen); i >= 0 {
+				a.settings.OutputDevice = ids[i]
 			}
 			a.applyOutput()
 			a.changed()
 		}
 	})
+}
+
+const (
+	outputFollow = "跟随系统默认"
+	outputGone   = "已选设备（不可用）"
+)
+
+// outputChoices lists the outputs to choose from, each label its own even
+// where devices share a name, with the ids they stand for. A device chosen
+// that is gone stays listed, so that following the system can be chosen.
+func outputChoices(outs []audio.Output, device string) (labels, ids []string, chosen string) {
+	labels, ids, chosen = []string{outputFollow}, []string{""}, outputFollow
+	found := device == ""
+	for _, o := range outs {
+		label := o.Name
+		if o.Default {
+			label += "（默认）"
+		}
+		for base, n := label, 2; slices.Contains(labels, label); n++ {
+			label = base + " (" + strconv.Itoa(n) + ")"
+		}
+		labels, ids = append(labels, label), append(ids, o.ID)
+		if o.ID == device {
+			chosen, found = label, true
+		}
+	}
+	if !found {
+		labels, ids, chosen = append(labels, outputGone), append(ids, device), outputGone
+	}
+	return labels, ids, chosen
 }
