@@ -102,21 +102,7 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	a.privateCloud.dataDirOverride = dir
 	replies := make(chan func(), 16)
 	a.privateCloud.postOverride = func(fn func()) { replies <- fn }
-	// The page refreshes itself every few seconds through the same queue, so
-	// replies are taken until the state asked for shows, however many it is.
-	// A closing dialog is only gone after the next frames (settle).
-	until := func(what string, done func() bool) {
-		t.Helper()
-		limit := time.After(time.Minute)
-		for !done() {
-			select {
-			case fn := <-replies:
-				fn()
-			case <-limit:
-				t.Fatalf("timed out waiting for %s", what)
-			}
-		}
-	}
+	until := cloudRepliesUntil(t, replies)
 
 	// 1. Disconnected My Account page
 	a.settingsView.open = true
@@ -276,6 +262,24 @@ func TestMyAccountPageNoNormalMemberNoQuotaEditAndPasswordFlow(t *testing.T) {
 	}
 }
 
+// The account page refreshes itself every few seconds through the same queue, so
+// replies are taken until the state asked for shows, however many it is.
+// A closing dialog is only gone after the next frames (settle).
+func cloudRepliesUntil(t *testing.T, replies <-chan func()) func(what string, done func() bool) {
+	return func(what string, done func() bool) {
+		t.Helper()
+		limit := time.After(time.Minute)
+		for !done() {
+			select {
+			case fn := <-replies:
+				fn()
+			case <-limit:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+}
+
 func TestMyDevicesSubpageRenameRemoveLimitAndApprove(t *testing.T) {
 	srv, err := cloud.Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
@@ -313,6 +317,7 @@ func TestMyDevicesSubpageRenameRemoveLimitAndApprove(t *testing.T) {
 	a.privateCloud.dataDirOverride = dir
 	replies := make(chan func(), 16)
 	a.privateCloud.postOverride = func(fn func()) { replies <- fn }
+	until := cloudRepliesUntil(t, replies)
 	a.privateCloud.device = dev1
 	a.privateCloud.accountInfo = &info
 	a.privateCloud.own.devices = devices
@@ -337,7 +342,10 @@ func TestMyDevicesSubpageRenameRemoveLimitAndApprove(t *testing.T) {
 	if err := tt.Click("允许"); err != nil {
 		t.Fatal(err)
 	}
-	takeCloudReply(t, replies)()
+	until("the approval", func() bool {
+		s := &a.privateCloud
+		return len(s.own.devices) == 2 && s.accountInfo.DeviceCount == 2
+	})
 	settle(tt)
 	if a.privateCloud.approveModal != nil {
 		t.Fatal("device approve modal should close after resolving last request")
@@ -369,7 +377,7 @@ func TestMyDevicesSubpageRenameRemoveLimitAndApprove(t *testing.T) {
 	}
 	a.privateCloud.limitModal.reason = "新增平板设备"
 	a.submitQuotaIncreaseRequest()
-	takeCloudReply(t, replies)()
+	until("the quota request", func() bool { return a.privateCloud.limitModal.submitted })
 	settle(tt)
 	if !a.privateCloud.limitModal.submitted || !tt.HasText("已提交增加额度申请，等待管理员审批。") {
 		t.Fatalf("quota increase request did not succeed: %+v", a.privateCloud.limitModal)
@@ -395,7 +403,14 @@ func TestMyDevicesSubpageRenameRemoveLimitAndApprove(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	takeCloudReply(t, replies)()
+	until("the rename", func() bool {
+		for _, d := range a.privateCloud.own.devices {
+			if d.Hash == currentHash {
+				return d.Name == "主卧台式机"
+			}
+		}
+		return false
+	})
 	settle(tt)
 	if !tt.HasText("主卧台式机") {
 		t.Fatalf("renamed device not displayed: %v", tt.Texts())
@@ -412,7 +427,9 @@ func TestMyDevicesSubpageRenameRemoveLimitAndApprove(t *testing.T) {
 	if err := tt.Click("确认移除"); err != nil {
 		t.Fatal(err)
 	}
-	takeCloudReply(t, replies)()
+	until("the removal", func() bool {
+		return len(a.privateCloud.own.devices) == 1 && a.privateCloud.accountInfo.DeviceCount == 1
+	})
 	settle(tt)
 	if len(a.privateCloud.own.devices) != 1 || a.privateCloud.accountInfo.DeviceCount != 1 {
 		t.Fatalf("expected 1 device after removal, got %d", len(a.privateCloud.own.devices))
