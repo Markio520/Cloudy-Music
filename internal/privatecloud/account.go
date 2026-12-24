@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -327,9 +326,9 @@ func (d Device) postRaw(ctx context.Context, path string, body any) (int, []byte
 		return 0, nil, errors.New("无法连接私人云")
 	}
 	defer res.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
-	if err != nil || len(b) > 4<<20 {
-		return res.StatusCode, nil, errors.New("同步响应过大")
+	b, err := readReply(res.Body)
+	if err != nil {
+		return res.StatusCode, nil, err
 	}
 	return res.StatusCode, b, nil
 }

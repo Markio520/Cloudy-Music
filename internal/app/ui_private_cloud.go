@@ -112,6 +112,9 @@ type privateCloudState struct {
 	autoPullTimer      *time.Timer
 	accountPollTimer   *time.Timer
 	autoSyncFailures   int
+	heldReason         string // why local changes cannot be uploaded; "" when they can
+	heldRetries        int
+	heldRetryAt        time.Time
 	autoSyncQueued     bool
 	savedCredDir       string
 	savedCredAt        time.Time
@@ -195,6 +198,23 @@ func (a *app) noteCloudError(err error) {
 		a.privateCloud.lastError = err.Error()
 		a.markCloudRevoked()
 	}
+}
+
+// noteHeldChanges records that some local changes cannot be uploaded. Polling
+// goes on, uploads are tried again at growing intervals. It reports whether
+// the reason is new.
+func (s *privateCloudState) noteHeldChanges(reason string) bool {
+	fresh := reason != s.heldReason
+	if fresh {
+		s.heldReason, s.heldRetries = reason, 0
+	}
+	delay := autoSyncLongRetryInterval
+	if s.heldRetries < len(autoSyncRetryDelays) {
+		delay = autoSyncRetryDelays[s.heldRetries]
+		s.heldRetries++
+	}
+	s.heldRetryAt = time.Now().Add(delay)
+	return fresh
 }
 
 // afterCloudBusy resumes automatic sync once an operation that held busy has
@@ -1193,6 +1213,7 @@ func (a *app) startAutoSync(dir string, autoPoll bool) {
 		cloudGen:  gen,
 		silent:    true,
 		autoPoll:  autoPoll,
+		held:      autoPoll && s.heldReason != "" && time.Now().Before(s.heldRetryAt),
 		backupDir: dir,
 	}:
 	default:
@@ -2024,17 +2045,26 @@ func previewCloud(device cloud.Device) (string, error) {
 	return previewCloudCtx(context.Background(), device)
 }
 
+// cloudPreviewTimeout leaves time, within one cloudJob, for what follows the
+// preview when a device pairs.
+var cloudPreviewTimeout = 12 * time.Second
+
 func previewCloudCtx(parent context.Context, device cloud.Device) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	ctx, cancel := context.WithTimeout(parent, cloudPreviewTimeout)
 	defer cancel()
-	r := replica{Lists: map[string]*sharedList{"likes": {}}}
+	r := syncclient.NewHistory()
 	for {
 		out, err := device.Exchange(ctx, cloud.Batch{After: r.Revision})
 		if err != nil {
+			// The counts are only informative: a long history must not keep a
+			// new device from binding, the sync itself has much more time.
+			if r.Revision > 0 && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "内容较多，暂未统计数量", nil
+			}
 			return "", err
 		}
 		for _, op := range out.Changes {
-			r.apply(op)
+			r.Apply(op)
 		}
 		r.Revision = out.After
 		if len(out.Changes) < 100 {

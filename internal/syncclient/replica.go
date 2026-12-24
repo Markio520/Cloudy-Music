@@ -1,6 +1,7 @@
 package syncclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -92,6 +93,10 @@ type SharedList struct {
 	// device-file keys. Never uploaded or shared across lists.
 	LegacyKeys map[string]string `json:",omitempty"`
 }
+
+// Held reports whether local changes stay here because the server is full or
+// they cannot enter the sync protocol.
+func (r *Replica) Held() bool { return r.quotaFull || len(r.Blocked) > 0 }
 
 // SyncBlockedError reports that some local records could not be expressed in
 // the sync protocol while the rest of the queue synced.
@@ -704,6 +709,39 @@ func (r *Replica) resumeListMap(tx *sql.Tx, lists []model.Playlist) error {
 	return nil
 }
 
+// dropMissingLists forgets the playlists a failed switch had linked or queued
+// and that were deleted here since. A switch never deletes on either side: what
+// the target library has of them simply comes back.
+func (r *Replica) dropMissingLists(lists []model.Playlist) {
+	here := make(map[int64]bool, len(lists))
+	for _, pl := range lists {
+		here[pl.ID] = true
+	}
+	gone := map[string]bool{}
+	for id, l := range r.Lists {
+		if id != "likes" && !l.Deleted && l.Local > 0 && !here[l.Local] {
+			gone[id] = true
+			delete(r.Lists, id)
+		}
+	}
+	r.Pending = slices.DeleteFunc(r.Pending, func(op cloud.Change) bool { return gone[op.List] })
+	r.PendingOrders = slices.DeleteFunc(r.PendingOrders, func(u cloud.OrderUpdate) bool { return gone[u.List] })
+}
+
+// dropRemovals takes back what a failed switch had queued and was removed here
+// since: neither the song nor its removal belongs in the target library.
+func (r *Replica) dropRemovals() {
+	removed := map[string]bool{}
+	for _, op := range r.Pending {
+		if op.Kind == "remove" {
+			removed[op.List+"\x00"+SongKeyString(op.Song)] = true
+		}
+	}
+	r.Pending = slices.DeleteFunc(r.Pending, func(op cloud.Change) bool {
+		return op.Kind == "delete" || (op.Kind == "remove" || op.Kind == "add") && removed[op.List+"\x00"+SongKeyString(op.Song)]
+	})
+}
+
 // CollectConflictedLists returns the set of non-likes cloud list IDs that have
 // pending edits, order updates, or blocked changes.
 func (r *Replica) CollectConflictedLists() map[string]bool {
@@ -1097,35 +1135,64 @@ type Plan struct {
 	PrepGen          int64
 }
 
+// NewHistory returns an empty replica that replays a long change log quickly.
+func NewHistory() *Replica {
+	return &Replica{songs: map[string]map[songKey]bool{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
+}
+
+// Audit upgrades a legacy v1 replica to v2. Only Replay uses the network, and
+// it does not touch the database.
+type Audit struct {
+	raw []byte
+	r   Replica
+}
+
 // AuditReplica replays the confirmed server prefix to upgrade legacy v1
 // replicas to v2 before normal sync exchange.
 func AuditReplica(parent context.Context, db *sql.DB, d cloud.Device) error {
-	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+	a, err := PrepareAudit(db, d)
+	if a == nil || err != nil {
 		return err
 	}
-	var raw []byte
-	err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw)
+	if err := a.Replay(parent, d); err != nil {
+		return err
+	}
+	return a.Save(parent, db)
+}
+
+// PrepareAudit reads the replica to upgrade, or nil when there is none.
+func PrepareAudit(db *sql.DB, d cloud.Device) (*Audit, error) {
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cloud_state(id INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		return nil, err
+	}
+	a := &Audit{}
+	err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&a.raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var r Replica
-	if json.Unmarshal(raw, &r) != nil {
-		return errors.New("本地曲库与云端不匹配")
+	r := &a.r
+	if json.Unmarshal(a.raw, r) != nil {
+		return nil, errors.New("本地曲库与云端不匹配")
 	}
 	if err := r.ValidateListMap(); err != nil {
-		return err
+		return nil, err
 	}
 	if r.Library != d.Library || r.Lists["likes"] == nil || r.Revision < 0 || r.State > ScopedReplicaVersion {
-		return errors.New("本地曲库与云端不匹配")
+		return nil, errors.New("本地曲库与云端不匹配")
 	}
 	if !r.NeedsAudit() {
-		return nil
+		return nil, nil
 	}
-	ctx := parent // each request has its own timeout
-	history := Replica{songs: map[string]map[songKey]bool{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
+	return a, nil
+}
+
+// Replay reads the server's history up to the replica's revision.
+func (a *Audit) Replay(ctx context.Context, d cloud.Device) error {
+	r := &a.r
+	history := NewHistory() // each request has its own timeout
 	for history.Revision < r.Revision {
 		out, err := d.Exchange(ctx, cloud.Batch{After: history.Revision})
 		if err != nil {
@@ -1162,12 +1229,32 @@ func AuditReplica(parent context.Context, db *sql.DB, d cloud.Device) error {
 	if r.Scope == nil {
 		r.State = ReplicaStateVersion
 	}
-	data, err := json.Marshal(&r)
+	return nil
+}
+
+// Save stores the upgraded replica unless the stored one changed meanwhile,
+// for example because a backup was restored.
+func (a *Audit) Save(ctx context.Context, db *sql.DB) error {
+	data, err := json.Marshal(&a.r)
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, "UPDATE cloud_state SET data=? WHERE id=1", data)
-	return err
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var now []byte
+	if err := tx.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&now); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if !bytes.Equal(now, a.raw) {
+		return errors.New("本地同步记录刚有变化，请重新同步")
+	}
+	if _, err := tx.Exec("UPDATE cloud_state SET data=? WHERE id=1", data); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PrepareReplica reads or initializes the replica in SQLite, captures local
@@ -1186,6 +1273,7 @@ func PrepareReplica(db *sql.DB, library string, choice *LibraryScope, switching 
 	if switching {
 		slot = 2
 	}
+	resumed := false // retrying a switch to this same library
 	var raw []byte
 	err = tx.QueryRow("SELECT data FROM cloud_state WHERE id=?", slot).Scan(&raw)
 	if err == nil {
@@ -1194,7 +1282,7 @@ func PrepareReplica(db *sql.DB, library string, choice *LibraryScope, switching 
 			return nil, nil, errors.New("本地曲库与云端不匹配")
 		}
 		if !switching || prior.Library == library {
-			r = prior
+			r, resumed = prior, switching
 		}
 		if err := r.ValidateListMap(); err != nil {
 			return nil, nil, err
@@ -1214,12 +1302,17 @@ func PrepareReplica(db *sql.DB, library string, choice *LibraryScope, switching 
 	if err != nil {
 		return nil, nil, err
 	}
-	if switching && raw == nil {
+	if resumed {
+		r.dropMissingLists(lists)
+	} else if switching {
 		if err := r.resumeListMap(tx, lists); err != nil {
 			return nil, nil, err
 		}
 	}
 	r.Capture(lists)
+	if resumed {
+		r.dropRemovals()
+	}
 	if err = r.SaveSlot(tx, slot); err != nil {
 		return nil, nil, err
 	}

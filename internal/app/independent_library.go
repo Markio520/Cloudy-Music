@@ -78,6 +78,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				if err != nil {
 					var blocked *syncBlockedError
 					if errors.As(err, &blocked) {
+						switched := c.kind == "switch_library"
 						a.library.lists = nil
 						c.kind = "load"
 						a.privateCloud.lastSuccess = time.Now()
@@ -86,10 +87,23 @@ func (a *app) startLibrary(path string, post func(func())) {
 						a.privateCloud.pendingBind = false
 						a.privateCloud.autoSyncFailures = 0
 						a.rememberBoundLibrary(c.device.Library)
+						if switched {
+							a.privateCloud.resetExtrasState()
+							a.keepCloudExtras()
+							a.playlistImportInvalidate()
+						}
+						fresh := s.noteHeldChanges(blocked.Reason)
+						if fresh || !c.silent {
+							a.say("cloud", blocked.Error())
+						}
+						if c.noticeOut != "" {
+							a.playlistImport.syncNotice = c.noticeOut
+						}
 						if firstBind {
 							a.completeCloudBind()
+						} else {
+							a.syncCloudExtras(false)
 						}
-						a.say("cloud", blocked.Error())
 						a.applyLibraryWrite(c, lists)
 						a.afterCloudBusy()
 						return
@@ -125,7 +139,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 				}
 				if c.noOpOut && !firstBind {
 					a.privateCloud.lastSuccess = time.Now()
-					a.privateCloud.lastError = ""
+					if !c.held {
+						a.privateCloud.lastError = ""
+						s.heldReason = ""
+					}
 					a.privateCloud.libraryMismatch = false
 					a.privateCloud.autoSyncFailures = 0
 					a.syncCloudExtras(false)
@@ -141,6 +158,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 				c.kind = "load"
 				a.privateCloud.lastSuccess = time.Now()
 				a.privateCloud.lastError = ""
+				s.heldReason = ""
 				a.privateCloud.libraryMismatch = false
 				a.privateCloud.pendingBind = false
 				a.privateCloud.autoSyncFailures = 0
@@ -185,6 +203,7 @@ func (a *app) startLibrary(path string, post func(func())) {
 					s.summary, s.restore = "", nil
 					s.lastError = "恢复后请先重新预览和确认同步范围"
 				}
+				s.heldReason = "" // the restored library may upload what the old one could not
 				a.say("cloud", "已从备份恢复曲库")
 				a.afterCloudBusy()
 			}

@@ -481,9 +481,9 @@ func (d Device) postOptional(ctx context.Context, path string, body, out any) (b
 			return true, res.Header, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
-	if err != nil || len(b) > 4<<20 {
-		return true, res.Header, errors.New("同步响应过大")
+	b, err := readReply(res.Body)
+	if err != nil {
+		return true, res.Header, err
 	}
 	return true, res.Header, json.Unmarshal(b, out)
 }

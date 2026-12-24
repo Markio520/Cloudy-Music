@@ -56,6 +56,8 @@ type libraryCommand struct {
 	importCmd    *playlistImportCommand
 	silent       bool
 	autoPoll     bool
+	held         bool // changes wait here (cloud full or unsyncable); only look for remote ones
+	remoteNew    bool // the probe found remote changes
 	backupDir    string
 	noOpOut      bool
 }
@@ -336,7 +338,9 @@ type autoPollProbe struct {
 	ordersAfter  int64
 }
 
-func prepareAutoPollProbe(db *sql.DB, d privatecloud.Device, writeGen int64) *autoPollProbe {
+// held skips the local changes that wait for space or cannot be synced, so
+// polling still notices other devices without uploading the same things again.
+func prepareAutoPollProbe(db *sql.DB, d privatecloud.Device, writeGen int64, held bool) *autoPollProbe {
 	var raw []byte
 	if err := db.QueryRow("SELECT data FROM cloud_state WHERE id=1").Scan(&raw); err != nil {
 		return nil
@@ -351,7 +355,7 @@ func prepareAutoPollProbe(db *sql.DB, d privatecloud.Device, writeGen int64) *au
 	if r.Reconfirm || r.NeedsAudit() || r.ValidateListMap() != nil {
 		return nil
 	}
-	if len(r.Pending) > 0 || len(r.PendingOrders) > 0 || len(r.Blocked) > 0 {
+	if !held && (len(r.Pending) > 0 || len(r.PendingOrders) > 0 || len(r.Blocked) > 0) {
 		return nil
 	}
 	tx, err := db.Begin()
@@ -365,20 +369,23 @@ func prepareAutoPollProbe(db *sql.DB, d privatecloud.Device, writeGen int64) *au
 	}
 	r.Capture(lists)
 	r.HoldPaused()
-	if len(r.Pending) > 0 || len(r.PendingOrders) > 0 || len(r.Blocked) > 0 {
+	if !held && (len(r.Pending) > 0 || len(r.PendingOrders) > 0 || len(r.Blocked) > 0) {
 		return nil
 	}
 	var piAfter int64
 	allowLists := r.ScopeChoice().Allows(false)
 	if allowLists {
 		cur := readPlaylistImportCursor(db)
-		if !cur.init || cur.library != d.Library {
+		ready := cur.init && cur.library == d.Library
+		if ready {
+			localPI, err := playlistImportExtraLocal(db, (*replica)(&r))
+			ready = err == nil && playlistImportExtraHash(localPI) == cur.localHash
+		}
+		if !ready && !held {
 			return nil
 		}
-		localPI, err := playlistImportExtraLocal(db, (*replica)(&r))
-		if err != nil || playlistImportExtraHash(localPI) != cur.localHash {
-			return nil
-		}
+		// A manifest still waiting to be uploaded goes with the next retry.
+		allowLists = ready
 		piAfter = cur.after
 	}
 	start := r.StartCursor()
@@ -495,7 +502,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		plan  *syncPlan
 		lists []model.Playlist
 		out   playlistImportSyncOutcome
+		err   error // the sync committed, but some local changes stay here
 	}
+	type asyncAuditDone struct {
+		cmd   libraryCommand
+		audit *syncclient.Audit
+		err   error
+	}
+	auditDoneCh := make(chan asyncAuditDone, 1)
 	syncDoneCh := make(chan asyncSyncDone, 1)
 	probeDoneCh := make(chan asyncProbeDone, 1)
 	extrasDoneCh := make(chan asyncExtrasDone, 1)
@@ -524,7 +538,9 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		// 导入清单的网络交换放到写入协程之外：写入协程只取快照和提交。
 		// 交换期间本协程继续处理本地写库（喜欢、歌单等），不被慢网挡住；
 		// 结果经 extrasDoneCh 回到本协程，在写入协程里提交后再交付。
-		if err == nil && res.plan != nil && !extrasInFlight {
+		// 只是部分本地内容传不上去时，歌单已经提交，清单照常交换。
+		var blocked *syncBlockedError
+		if (err == nil || errors.As(err, &blocked)) && res.plan != nil && !extrasInFlight {
 			if snap, ok := playlistImportSyncSnapshotWithCursor(db, res.plan); ok {
 				ctx := c.ctx
 				if ctx == nil {
@@ -533,7 +549,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 				extrasInFlight = true
 				go func() {
 					out := playlistImportSyncNetworkWithCursor(ctx, res.plan, snap)
-					extrasDoneCh <- asyncExtrasDone{cmd: c, plan: res.plan, lists: lists, out: out}
+					extrasDoneCh <- asyncExtrasDone{cmd: c, plan: res.plan, lists: lists, out: out, err: err}
 				}()
 				return
 			}
@@ -567,7 +583,11 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
 		}
-		deliver(c, lists, res.out.authErr)
+		err := res.err
+		if res.out.authErr != nil {
+			err = res.out.authErr
+		}
+		deliver(c, lists, err)
 	}
 
 	startFullAsyncSync := func(c libraryCommand) {
@@ -589,25 +609,33 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			return
 		}
 		if plan.needAudit {
-			// Rare one-time v1->v2 migration audit: run synchronously before exchange.
-			if aErr := auditReplicaCtx(ctx, db, c.device); aErr != nil {
+			// Rare one-time v1->v2 migration audit. It reads the whole history,
+			// so only its short database steps run here.
+			audit, aErr := syncclient.PrepareAudit(db, c.device)
+			if aErr != nil || audit == nil {
+				if aErr == nil {
+					aErr = errors.New("本地同步记录刚有变化，请重新同步")
+				}
 				syncInFlight = false
 				c.pendingOut = countPending()
 				deliver(c, nil, aErr)
 				return
 			}
-			plan, err = prepareScopedSyncPlan(db, c.device, false, writeGen, c.scopeChoice)
-			if err != nil {
-				syncInFlight = false
-				c.pendingOut = countPending()
-				deliver(c, nil, err)
-				return
-			}
+			syncInFlight = true
+			go func() {
+				auditDoneCh <- asyncAuditDone{cmd: c, audit: audit, err: audit.Replay(ctx, c.device)}
+			}()
+			return
 		}
 		syncInFlight = true
 		go func() {
+			replica := (*syncclient.Replica)(plan.r)
+			start := replica.StartCursor()
 			exErr := executeSyncPlan(ctx, plan)
-			if exErr == nil && c.silent && c.backupDir != "" {
+			// A retry that neither sent nor received anything must not push
+			// the useful backups out.
+			idle := replica.Held() && replica.StartCursor() == start && !c.remoteNew
+			if exErr == nil && !idle && c.silent && c.backupDir != "" {
 				// Decoupled auto-sync backup only right before committing actual changes.
 				_, _ = backupAutoLibrary(c.backupDir)
 			}
@@ -623,6 +651,25 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			finishSync(res)
 		case <-timer.C:
 		}
+	}
+
+	finishAudit := func(res asyncAuditDone) {
+		c := res.cmd
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		err := res.err
+		if err == nil {
+			err = res.audit.Save(ctx, db)
+		}
+		if err != nil {
+			syncInFlight = false
+			c.pendingOut = countPending()
+			deliver(c, nil, err)
+			return
+		}
+		startFullAsyncSync(c)
 	}
 
 	finishProbe := func(res asyncProbeDone) {
@@ -642,6 +689,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			return
 		}
 		if res.needsFull || (res.probe != nil && writeGen != res.probe.prepGen) {
+			c.remoteNew = res.needsFull
 			startFullAsyncSync(c)
 			return
 		}
@@ -650,7 +698,10 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		syncInFlight = false
 		c.noOpOut = true
-		c.pendingOut, pending = 0, 0
+		if !c.held {
+			pending = 0
+		}
+		c.pendingOut = pending
 		c.noticeOut = playlistImportSyncNotice(db)
 		if copies, cErr := listConflictCopies(db); cErr == nil {
 			c.conflictsOut = copies
@@ -673,7 +724,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			return
 		}
 		if c.autoPoll && c.kind == "sync" && c.scopeChoice == nil {
-			if probe := prepareAutoPollProbe(db, c.device, writeGen); probe != nil {
+			if probe := prepareAutoPollProbe(db, c.device, writeGen, c.held); probe != nil {
 				syncInFlight = true
 				go func() {
 					needsFull, nextAfter, pErr := executeAutoPollProbe(ctx, probe)
@@ -697,6 +748,8 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		select {
 		case res := <-probeDoneCh:
 			finishProbe(res)
+		case res := <-auditDoneCh:
+			finishAudit(res)
 		case res := <-syncDoneCh:
 			finishSync(res)
 		case res := <-extrasDoneCh:

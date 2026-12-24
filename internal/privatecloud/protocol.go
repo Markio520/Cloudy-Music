@@ -226,12 +226,29 @@ func (d Device) postStatus(ctx context.Context, path string, body, out any) (int
 			return res.StatusCode, fmt.Errorf("私人云服务返回状态 %d", res.StatusCode)
 		}
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
-	if err != nil || len(b) > 4<<20 {
-		return res.StatusCode, errors.New("同步响应过大")
+	b, err := readReply(res.Body)
+	if err != nil {
+		return res.StatusCode, err
 	}
 	return res.StatusCode, json.Unmarshal(b, out)
 }
+
+// readReply reads a whole reply and tells a lost connection or a timeout from
+// a reply that really is too large.
+func readReply(body io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(body, 4<<20+1))
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return nil, errors.New("服务器响应超时，请稍后重试")
+	case err != nil:
+		return nil, errors.New("与服务器的连接中断，请稍后重试")
+	case len(b) > 4<<20:
+		return nil, errors.New("同步响应过大")
+	}
+	return b, nil
+}
+
 func Pair(ctx context.Context, invite string) (Device, error) {
 	return PairNamed(ctx, invite, "")
 }
