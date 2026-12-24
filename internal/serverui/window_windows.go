@@ -39,6 +39,7 @@ type state struct {
 	daemonMemOK  bool
 	recentErrors int
 	recentWarns  int
+	lastSeen     map[string]int64
 }
 
 type window struct {
@@ -74,6 +75,8 @@ type window struct {
 	devices                         []string
 	deviceNames                     map[string]string
 	memberDevices                   []cloud.AccountDevice
+	memberQuery, opening            string
+	autoOpened, menuOpen, inviting  bool
 	policyUserID                    string
 	policyLimit                     int
 	policyUnlimited                 bool
@@ -166,7 +169,7 @@ func Run(dir string, background bool) error {
 	app.WhenReady(func() {
 		w.nativeTheme()
 		w.opaque = mygo.Theme.Preferences().ReduceTransparency
-		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: 880, Height: 620, MinWidth: 510, MinHeight: 450, Content: ui.View(w.view)})
+		w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cloudy Server", Width: 1040, Height: 700, MinWidth: 510, MinHeight: 450, Content: ui.View(w.view)})
 		w.syncTray()
 		mygo.Theme.OnUpdated(func() {
 			mygo.RunOnMain(func() {
@@ -323,7 +326,26 @@ func snapshot(dir, exe string) (s state, e error) {
 		}
 	}
 	s.daemonWS, s.daemonPriv, s.daemonMemOK = queryDaemonMemory(dir)
+	s.lastSeen = memberLastSeen(dir, s.users)
 	return s, e
+}
+
+// memberLastSeen reads when offline members' devices were last in touch.
+func memberLastSeen(dir string, users []cloud.User) map[string]int64 {
+	seen := map[string]int64{}
+	for _, u := range users {
+		if u.Disabled || u.OnlineCount > 0 || u.DeviceCount == 0 {
+			continue
+		}
+		devices, ok, err := cloud.LocalUserDeviceDetails(dir, u.ID)
+		if !ok || err != nil {
+			continue
+		}
+		for _, d := range devices {
+			seen[u.ID] = max(seen[u.ID], d.LastSeenAt)
+		}
+	}
+	return seen
 }
 
 // A task runs away from the render thread. Only its completion closure mutates the window.
@@ -457,6 +479,7 @@ func (w *window) updateState(next state) {
 	}
 	if w.online != next.online || w.status.Library != next.status.Library {
 		w.resetSelection()
+		w.autoOpened = false
 	}
 	if w.preview.Path != "" {
 		valid := false
@@ -525,6 +548,9 @@ func (w *window) resetSelection() {
 	w.policyUserID = ""
 	w.passwordReset = nil
 	w.inviteMeta = ""
+	w.opening = ""
+	w.menuOpen = false
+	w.inviting = false
 }
 
 func (w *window) do(message string, fn func() error) {
@@ -600,28 +626,36 @@ func (w *window) view(c *ui.Context) {
 	width, _ := c.Size()
 	narrow := width < 600
 	nonSetupConfirm := w.confirm != "" && w.confirm != setupOptions && w.confirm != setupReview
-	canEscape := !w.busy && (nonSetupConfirm ||
+	single := width < twoPaneWidth
+	inPeople := w.activePage() == pagePeople
+	overlay := w.code != nil || w.inviting || w.passwordReset != nil || w.menuOpen
+	canEscape := overlay || !w.busy && (nonSetupConfirm ||
 		w.editingBase ||
-		(w.page == pageOverview && w.code != nil) ||
 		(w.page == pageShare && w.packDraft != nil) ||
-		(w.page == pagePeople && (w.space.ID != "" || w.selected != "" || w.code != nil)) ||
+		(inPeople && (w.space.ID != "" || single && w.selected != "")) ||
 		(w.activePage() == pageHelp && w.hasReturn))
 	if canEscape && c.Shortcut(0, ui.KeyEscape) {
 		switch {
+		case w.menuOpen:
+			w.menuOpen = false
+		case w.code != nil:
+			w.closeInvite()
+		case w.inviting:
+			w.inviting = false
+		case w.passwordReset != nil:
+			w.passwordReset = nil
 		case nonSetupConfirm:
 			w.confirm = ""
 		case w.editingBase:
 			w.editingBase = false
 			w.baseDraft = ""
-		case w.page == pageOverview && w.code != nil:
-			w.resetSelection()
 		case w.page == pageShare && w.packDraft != nil:
 			w.packDraft = nil
-		case w.page == pagePeople && w.space.ID != "":
+		case inPeople && w.space.ID != "":
 			w.space = cloud.User{}
 			w.confirm = ""
 			w.notice = ""
-		case w.page == pagePeople && (w.selected != "" || w.code != nil):
+		case inPeople && w.selected != "":
 			w.resetSelection()
 		case w.activePage() == pageHelp && w.hasReturn:
 			w.returnFromHelp()
@@ -649,6 +683,7 @@ func (w *window) view(c *ui.Context) {
 			})
 		}
 	})
+	w.dialogs(c, p)
 	w.noticeOverlay(c, p)
 }
 
@@ -729,7 +764,7 @@ func (w *window) noticeOverlay(c *ui.Context, p palette) {
 }
 
 func (w *window) refreshCurrentView() {
-	if w.activePage() == pagePeople && w.code == nil {
+	if w.activePage() == pagePeople {
 		if w.space.ID != "" {
 			draft := w.limit
 			load := w.loadSpace(w.space, "")
@@ -753,9 +788,13 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 	k := w.newKit(c, p)
 	defer k.release()
 	active := w.activePage()
+	if active == pagePeople && w.online {
+		w.peoplePane(k, p)
+		return
+	}
 	winW, _ := c.Size()
 	padH := float32(28)
-	padV := float32(22)
+	padV := float32(20)
 	padBottom := float32(88)
 	if narrow {
 		padH, padV = 14, 14
@@ -764,9 +803,10 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 	}
 	scrollKey := fmt.Sprint("page", active, w.space.ID, w.selected, w.confirm == "upgrade", w.hasReturn, w.setupStep())
 	body := ui.Scroll(c.Key(scrollKey)).Grow(1).MinWidth(0).MinHeight(0).Padding(padV, padH, padBottom, padH)
+	w.paneBackground(c, p, body)
 	w.transition(c, body)
 	body.Children(func() {
-		titleSize := float32(26)
+		titleSize := float32(24)
 		if narrow {
 			titleSize = 20
 		}
@@ -801,6 +841,19 @@ func (w *window) contentPane(c *ui.Context, p palette, narrow bool) {
 			w.deployment(k)
 		}
 	})
+}
+
+// paneBackground lifts a content column off the navigation; glass lets the
+// window's tint show through it.
+func (w *window) paneBackground(c *ui.Context, p palette, pane ui.Element) {
+	bg := p.surface
+	if p.dark {
+		bg = p.pane
+	}
+	if w.useGlass(c) {
+		bg = bg.Alpha(0.82)
+	}
+	pane.Background(bg)
 }
 
 func (w *window) syncDefaultsDraft(d cloud.ServerDefaults) {
@@ -925,95 +978,7 @@ func (w *window) folder(k *kit, sub, label string) {
 
 func (w *window) overview(k *kit) {
 	if w.online {
-
-		adminID := w.adminUserID()
-		port := w.effectivePort()
-		syncScope := "127.0.0.1:" + port + " · 仅本机"
-		if base, err := remoteBase(strings.TrimSpace(w.Base)); err == nil && base != "" {
-			syncScope = "127.0.0.1:" + port + " · 外部 " + base
-		}
-		latestBackup := "暂无备份"
-		var latestTime time.Time
-		for _, b := range w.backups {
-			if b.ModifiedAt.After(latestTime) {
-				latestTime = b.ModifiedAt
-			}
-		}
-		if !latestTime.IsZero() {
-			latestBackup = latestTime.Format("2006-01-02 15:04:05")
-		}
-		ver := strings.TrimSpace(w.status.Version)
-		if ver == "" {
-			ver = cloud.ServerVersion
-		}
-		lastSync := "暂无同步"
-		if raw := strings.TrimSpace(w.status.LastSyncAt); raw != "" {
-			if ts, err := time.Parse(time.RFC3339, raw); err == nil {
-				lastSync = ts.Local().Format("2006-01-02 15:04:05")
-			} else {
-				lastSync = raw
-			}
-		}
-		k.group("运行状态", func() {
-			k.stateRow("私人云正在运行", fmt.Sprintf("v%s · %d 位用户 · %d 台设备", ver, len(w.users), w.status.Devices), func() {
-				k.confirm("restart", "重启", w.busy, w.restartService)
-				k.confirm("stop", "停止服务", w.busy, func() {
-					w.do("服务已停止", func() error { return stop(w.dir) })
-				})
-			})
-			k.stateRow("同步地址", syncScope, nil)
-			k.stateRow("数据目录", w.dir, nil)
-			k.stateRow("数据与备份", fmt.Sprintf("%d 份备份 · %s · 修订 %d", w.status.Backups, formatBytes(w.usageBytes.dataBytes+w.usageBytes.backupBytes), w.status.Revision), nil)
-			k.stateRow("最近同步", lastSync, nil)
-			k.stateRow("最近备份", latestBackup, nil)
-			if w.freeBytesOK {
-				freeText := formatBytes(int64(w.freeBytes))
-				if w.freeBytes < lowDiskSpaceBytes {
-					k.warnRow("磁盘可用空间", fmt.Sprintf("剩余 %s（低于 100 MB，请及时清理）", freeText), nil)
-				} else {
-					k.stateRow("磁盘可用空间", freeText, nil)
-				}
-			}
-			if w.daemonMemOK {
-				k.stateRow("后台内存", fmt.Sprintf("工作集 %s · 私有 %s", formatBytes(int64(w.daemonWS)), formatBytes(int64(w.daemonPriv))), nil)
-			}
-			if w.recentErrors > 0 || w.recentWarns > 0 {
-				k.warnRow("近期日志提醒", fmt.Sprintf("最近日志中有 %d 条错误、%d 条警告", w.recentErrors, w.recentWarns), func() {
-					if k.action("jump-logs", "查看日志", iconTerminal, false, false).Clicked() {
-						w.selectPage(pageLogs)
-					}
-				})
-			}
-		})
-		k.group("常用操作", func() {
-			k.row("本机播放器", "生成 5 分钟一次性凭证，客户端预览确认后再合并", func() {
-				if k.primaryAction("pair-local-player", "一键连接", nil, w.busy || adminID == "").Clicked() {
-					w.connectPlayer(adminID)
-				}
-			})
-			k.row("添加手机或其他电脑", "在新设备扫码或粘贴完整链接", func() {
-				w.inviteAction(k, "invite-overview", adminID, "扫码或复制链接")
-			})
-			if w.selected == adminID && adminID != "" && w.code != nil {
-				k.block(func() { w.invitation(k) })
-			}
-		})
-		k.group("网页管理", func() {
-			if w.status.AdminAddr == webAddr {
-				k.stateRow("本机地址", webAddr, func() {
-					if k.action("open", "打开网页管理", nil, w.busy, false).Clicked() {
-						w.perform(w.adminPageTask(mygo.Shell.OpenExternal))
-					}
-				})
-			} else {
-				k.plainRow(rowSpec{label: "本机访问", value: "未开启", desc: "停止服务后设置网页管理密码即可开启"}, nil)
-			}
-		})
-		if w.settingsConflict() {
-			k.group("启动设置提醒", func() {
-				k.warnRow("设置已变化", "启动设置已在其他窗口更改或无法读取。停止服务后可重新核对。", nil)
-			})
-		}
+		w.onlineOverview(k)
 		return
 	}
 	if w.settingsConflict() {
@@ -1100,6 +1065,9 @@ func (w *window) serviceOptions(k *kit) {
 				w.setupErr = ""
 			}
 		})
+		if n := len([]rune(w.password)); n > 0 && n < 12 {
+			k.warnRow("密码较短", "建议至少 12 位，仍可继续使用。", nil)
+		}
 	})
 	w.remoteCheck(k)
 }
@@ -1158,139 +1126,13 @@ func managed(ok bool, e error) error {
 	return e
 }
 
+// people covers the stopped service; peoplePane draws the running one.
 func (w *window) people(k *kit) {
-	if !w.online {
-		k.group("", func() {
-			k.detailRow("服务未运行", "启动服务后，可连接其他设备或邀请家人与朋友注册。", nil)
-		})
-		return
-	}
-	if w.space.ID != "" {
-		w.spaceView(k)
-		return
-	}
-	if w.selected != "" && w.code == nil {
-		for _, u := range w.users {
-			if u.ID == w.selected {
-				w.memberDetails(k, u)
-				return
-			}
-		}
-	}
-	adminID := w.adminUserID()
-	hasBase := strings.TrimSpace(w.Base) != ""
-	if !w.inviteInit {
-		w.inviteInit = true
-		if w.defaultsOK {
-			if w.defaults.DefaultDeviceLimit <= 0 {
-				w.inviteUnlimited = true
-				w.inviteLimit = 2
-			} else {
-				w.inviteUnlimited = false
-				w.inviteLimit = w.defaults.DefaultDeviceLimit
-			}
-			if w.defaults.DefaultAllowPassword {
-				w.inviteMode = 0
-			} else {
-				w.inviteMode = 1
-			}
-		} else {
-			w.inviteLimit = 2
-			w.inviteUnlimited = false
-			w.inviteMode = 0
-		}
-	}
-
-	totalDevices := 0
-	for _, u := range w.users {
-		totalDevices += u.DeviceCount
-	}
-	k.group(fmt.Sprintf("家庭成员 · 共 %d 位，%d 台已授权设备", len(w.users), totalDevices), func() {
-		if len(w.users) == 0 {
-			k.detailRow("暂无成员记录", "可在下方生成一次性邀请，或点击右上角刷新同步最新状态。", nil)
-			return
-		}
-		for _, u := range w.users {
-			u := u
-			summary, warn := memberListSummary(u)
-			k.memberRow(u.ID, userDisplayName(u), u.Admin, summary, warn, func() { w.openMember(u) })
-		}
-	})
-	defaultLimitHint := "默认最多授权 2 台设备"
-	if w.defaultsOK {
-		if w.defaults.DefaultDeviceLimit <= 0 {
-			defaultLimitHint = "默认不限设备数量"
-		} else {
-			defaultLimitHint = fmt.Sprintf("默认最多授权 %d 台设备", w.defaults.DefaultDeviceLimit)
-		}
-	}
-	k.foot("新成员加入须经管理员邀请或同意，" + defaultLimitHint + "。")
-
-	k.group("邀请新成员", func() {
-		k.row("成员名称", "", func() {
-			k.input("invite-name", "成员名称", "例如：小明（选填）", &w.inviteName, 212, false)
-		})
-		k.row("设备上限", "", func() {
-			k.stepper("invite-limit", &w.inviteLimit, 1, 1000, &w.inviteUnlimited, w.busy)
-		})
-		k.row("邀请方式", "", func() {
-			k.pick("invite-mode", "邀请方式", &w.inviteMode, w.busy, "可设密码", "仅配对")
-		})
-		desc := "生成 5 分钟有效的二维码、6 位配对码与一次性邀请链接"
-		if !hasBase {
-			desc = "当前仅配置本机地址；如需跨设备加入，请先在「外网与部署」配置外部 HTTPS 地址"
-		}
-		k.detailRow("一次性成员邀请", desc, func() {
-			if !hasBase && k.action("setup-remote", "配置外网", iconExternal, w.busy, false).Clicked() {
-				w.openHelpShortcut()
-			}
-			if k.primaryAction("invite-member", "生成邀请", iconPlus, w.busy).Clicked() {
-				limit := w.inviteLimit
-				if w.inviteUnlimited {
-					limit = 0
-				} else if limit < 1 {
-					limit = 1
-				}
-				allowPwd := w.inviteMode == 0
-				w.pairMember(cloud.MemberInviteOptions{
-					Nickname:      strings.TrimSpace(w.inviteName),
-					DeviceLimit:   &limit,
-					AllowPassword: &allowPwd,
-				})
-			}
-		})
-	})
-
-	if w.code != nil {
-		title := "新成员邀请"
-		if w.selected != "" {
-			title = "设备邀请"
-		}
-		k.group(title, func() {
-			k.block(func() { w.invitation(k) })
-		})
-	}
-
-	k.group("更多操作", func() {
-		k.row("连接我自己的其他设备", "生成当前管理员账号的一次性配对码与链接", func() {
-			w.inviteAction(k, "invite-own", adminID, "邀请新设备")
-		})
-		k.row("手动添加", "创建成员空间后，可点开成员为其添加设备", func() {
-			k.input("name", "新用户名称", "输入用户名", &w.name, 196, false)
-			if k.action("add", "创建", iconPlus, w.busy, false).Clicked() {
-				name := strings.TrimSpace(w.name)
-				if name == "" {
-					w.setNotice("请填写用户名称")
-					return
-				}
-				w.perform(func() (func(), error) {
-					_, ok, e := cloud.LocalCreateUser(w.dir, name)
-					return func() { w.name = ""; w.setNotice("已创建，请点开成员后选择「添加设备」") }, managed(ok, e)
-				})
-			}
-		})
+	k.group("", func() {
+		k.detailRow("服务未运行", "启动服务后，可连接其他设备或邀请家人与朋友注册。", nil)
 	})
 }
+
 func (w *window) inviteAction(k *kit, key, id, label string) {
 	hasBase := strings.TrimSpace(w.Base) != ""
 	if !hasBase {
@@ -1304,33 +1146,6 @@ func (w *window) inviteAction(k *kit, key, id, label string) {
 		w.pair(id)
 	}
 }
-func (w *window) invitation(k *kit) {
-	c := k.ctx()
-	ui.Row(c).Padding(12, 16).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(156, 156).Radius(14).Background(white).Center().Shrink(0).Padding(6).Children(func() {
-			ui.Image(c, w.code).Size(144, 144)
-		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-			if w.inviteMeta != "" {
-				ui.Text(c, w.inviteMeta).FontSize(13.5).FontWeight(600).TextColor(k.p.text).SingleLine()
-			}
-			if w.invite.Code != "" {
-				ui.Text(c, w.invite.Code).FontSize(26).FontWeight(700).TextColor(k.p.text)
-			}
-			ui.Text(c, "单次有效，截止 "+time.Unix(w.invite.Expires, 0).Format("15:04:05")).FontSize(12.5).TextColor(k.p.muted)
-			ui.Text(c, strings.SplitN(w.invite.Link, "#", 2)[0]).FontSize(12).TextColor(k.p.faint).SingleLine()
-			ui.Row(c).Gap(8).Margin(4, 0, 0, 0).Children(func() {
-				if w.invite.Code != "" && k.action("copy-code", "复制配对码", iconCopy, false, false).Clicked() {
-					w.copyWithNotice(w.invite.Code, "已复制 6 位配对码")
-				}
-				if k.action("copy", "复制邀请链接", iconCopy, false, false).Clicked() {
-					w.copyWithNotice(w.invite.Link, "已复制，请仅分享给受邀人")
-				}
-			})
-		})
-	})
-}
-
 func (w *window) inviteMemberTask(opts cloud.MemberInviteOptions) task {
 	return func() (func(), error) {
 		p, ok, e := cloud.LocalInviteMember(w.dir, opts)
@@ -1359,7 +1174,7 @@ func (w *window) inviteMemberTask(opts cloud.MemberInviteOptions) task {
 			meta = name + " · " + meta
 		}
 		return func() {
-			w.selected = ""
+			w.inviting = false
 			w.invite = p
 			w.code = code
 			w.inviteMeta = meta
@@ -1370,7 +1185,7 @@ func (w *window) inviteMemberTask(opts cloud.MemberInviteOptions) task {
 }
 
 func (w *window) pairMember(opts cloud.MemberInviteOptions) {
-	w.resetSelection()
+	w.closeInvite()
 	w.performSelection(w.inviteMemberTask(opts))
 }
 
@@ -1393,7 +1208,6 @@ func (w *window) scheduleInviteExpiry(p cloud.Pairing) {
 				w.code = nil
 				w.invite = cloud.Pairing{}
 				w.inviteMeta = ""
-				w.selected = ""
 				w.setNotice("邀请已过期，请重新生成")
 				if w.win != nil {
 					w.win.Invalidate()
@@ -1413,8 +1227,10 @@ func inviteBitmap(link string) (*ui.Bitmap, error) {
 	return ui.DecodeBitmap(code.PNG())
 }
 
+// pair issues a device invitation and keeps the page behind it as it was.
 func (w *window) pair(id string) {
-	w.resetSelection()
+	w.closeInvite()
+	w.confirm = ""
 	w.performSelection(func() (func(), error) {
 		var p cloud.Pairing
 		var ok bool
@@ -1437,7 +1253,6 @@ func (w *window) pair(id string) {
 			return nil, e
 		}
 		return func() {
-			w.selected = id
 			w.invite = p
 			w.code = code
 			w.inviteMeta = ""
@@ -1456,49 +1271,15 @@ func (w *window) backup(k *kit) {
 			w.settingsConflictView(k)
 		}
 	}
-	k.group("存储与自动备份", func() {
-		w.directory(k)
-		k.row("每 24 小时自动备份", "重启或下次启动时生效", func() {
-			k.toggle("backup-daily", "自动备份开关", &w.Daily, w.busy)
-		})
-		w.retentionRow(k, "backup-keep-page")
-		dirty := w.Daily != w.disk.cfg.Daily || w.backupKeep() != w.disk.cfg.backupKeep()
-		policyDesc := "保存后，自动备份设置在下次启动服务时生效。"
-		if w.firstRun {
-			policyDesc = "尚未生成启动配置文件，请在概览启动一次服务后再单独保存策略。"
-		}
-		k.detailRow("备份策略", policyDesc, func() {
-			if k.primaryAction("save-backup", "保存策略", nil, w.busy || !dirty || w.settingsConflict() || w.firstRun).Clicked() {
-				w.perform(w.saveBackupTask())
-			}
-		})
-
-		k.stateRow("备份占用空间", formatBytes(w.usageBytes.backupBytes), nil)
-		if w.online {
-			k.row("手动备份", fmt.Sprintf("立即生成完整快照并保留最近 %d 份", w.backupKeep()), func() {
-				if k.primaryAction("backup", "立即备份", nil, w.busy).Clicked() {
-					keep := w.backupKeep()
-					w.do("备份已完成", func() error {
-						_, ok, e := cloud.CallLocalBackup(w.dir, keep)
-						if err := managed(ok, e); err != nil {
-							return err
-						}
-						invalidateDiskUsageCache(w.dir)
-						return nil
-					})
-				}
-			})
-		}
-	})
-	k.group("最近快照", func() {
+	k.group("快照", func() {
 		if len(w.backups) == 0 {
-			k.detailRow("暂无备份记录", "服务运行时可点击上方「立即备份」生成完整快照。", nil)
+			k.detailRow("暂无备份记录", "服务运行时可点击下方「立即备份」生成完整快照。", nil)
 			return
 		}
 		for _, b := range w.backups {
-			label := b.ModifiedAt.Format("2006-01-02 15:04:05")
+			label := dayTime(b.ModifiedAt, "15:04:05", "2006-01-02 15:04:05")
 			size := formatBytes(b.SizeBytes)
-			k.stateRow(label, size, func() {
+			k.plainRow(rowSpec{label: label, desc: size}, func() {
 				if k.action("verify"+b.Path, "验证", nil, w.busy, false).Clicked() {
 					w.preview = cloud.BackupInfo{}
 					w.performSelection(func() (func(), error) {
@@ -1535,6 +1316,58 @@ func (w *window) backup(k *kit) {
 	if !w.online && w.preview.Path != "" {
 		k.foot("恢复会替换所有成员的数据，系统将先保存当前副本。")
 	}
+	k.group("自动备份", func() {
+		daily, keep := w.Daily, w.BackupKeep
+		k.row("每 24 小时自动备份", "", func() {
+			k.toggle("backup-daily", "自动备份开关", &w.Daily, w.busy)
+		})
+		w.retentionRow(k, "backup-keep-page")
+		if daily != w.Daily || keep != w.BackupKeep {
+			w.saveBackupChoice(daily, keep)
+		}
+		k.stateRow("备份占用空间", formatBytes(w.usageBytes.backupBytes), nil)
+		if w.firstRun {
+			k.detailRow("尚未生成启动配置文件", "备份设置在首次启动服务时写入。", nil)
+		}
+		if w.online {
+			k.row("手动备份", "", func() {
+				label := "立即备份"
+				if w.busy {
+					label = "处理中…"
+				}
+				if k.primaryAction("backup", label, nil, w.busy).Clicked() {
+					keep := w.backupKeep()
+					w.do("备份已完成", func() error {
+						_, ok, e := cloud.CallLocalBackup(w.dir, keep)
+						if err := managed(ok, e); err != nil {
+							return err
+						}
+						invalidateDiskUsageCache(w.dir)
+						return nil
+					})
+				}
+			})
+		}
+	})
+}
+
+// saveBackupChoice writes a backup preference as soon as it changes. Before
+// the first start, or with a settings conflict, it stays a draft in the window.
+func (w *window) saveBackupChoice(daily bool, keep int) {
+	if w.firstRun || w.settingsConflict() {
+		return
+	}
+	job := w.saveBackupTask()
+	w.perform(func() (func(), error) {
+		apply, err := job()
+		if err != nil {
+			return func() {
+				w.Daily, w.BackupKeep = daily, keep
+				w.setNotice(err.Error())
+			}, nil
+		}
+		return apply, nil
+	})
 }
 
 func (w *window) logsView(k *kit) {

@@ -8,6 +8,12 @@
 - 同步端口新增只读说明页 `GET /`，Tunnel 网关仅额外放行该请求；Nginx / Caddy 模板未改。
 - 验证：`go test`（`internal/privatecloud`、`cmd/cloudyd`、`cmd/cloudyd-ctl`、`scripts/server`）与 `go vet`，Windows x64 交叉编译；虚构数据起服务，Linux 无头 Chromium 桌面与手机、浅深色截图。`TestAccountConcurrentLoginAndRegisterFairness` 在改版前基线上即会随机失败。**未验证**：Windows 实机、`sync-ui-shots.ps1` 实跑、Safari / Firefox、手机真机、反向代理与公网。
 
+## 2026-12-24 Cloudy Server 管理窗口按 B 版样稿改版（分支 server-native，仅 Linux 离屏验证）
+
+- **范围**：只改 `internal/serverui`。成员页三栏、设备槽位、「⋯」菜单、邀请与重置码对话框、概览统计与待处理、备份开关即时保存；默认窗口 1040×700，600～959 宽导航收成图标栏（更宽时可手动收起、展开，选择记在 appearance.json），760 以下成员列表与详情轮换单栏，600 以下沿用顶部导航。网页管理密码长度改为只建议至少 12 位。
+- **验证**：`GOOS=windows` 下 `go vet`、`go test -c`、`go build` 通过；测试在 Linux 临时副本中以 Win32 替身运行通过；各页离屏渲染逐张查看。
+- **尚未验证**：未在 Windows 上运行测试或实机打开窗口（字体、DPI、焦点、托盘、对话框均未实测）；`scripts/server/sync-ui-shots.ps1` 未运行。
+
 ## 2026-12-23 Android 界面按终稿改版（分支 android-ui-final，仅本机编译与 JVM 测试）
 
 依据终稿设计包（29 张界面 + 3 张场景图）逐页改版。全程未改 Go 代码、业务表结构、同步协议、版本号、包名与 applicationId。**未实机验证、未在模拟器验证、未带 Go .so 运行**：本机无 KVM，所有结论只来自 Kotlin 编译、JVM 单测和 Robolectric 截图。

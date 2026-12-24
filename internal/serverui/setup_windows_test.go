@@ -75,11 +75,24 @@ func TestFirstSetupViews(t *testing.T) {
 			capture("occupied")
 			held.Close()
 			w.password = strings.Repeat("x", 257)
+			tt.Frame()
 			click("重新检查")
 			if !tt.HasText("最多 256 字节") || tt.HasText("xxxxxxxx") {
-				t.Fatal("missing validation or password leaked")
+				t.Fatal("missing validation or password leaked", tt.Texts())
+			}
+			w.password = "  "
+			tt.Frame()
+			click("重新检查")
+			if !tt.HasText("不能全为空格") {
+				t.Fatal("missing validation", tt.Texts())
+			}
+			w.password = "short"
+			tt.Frame()
+			if !tt.HasText("建议至少 12 位") || tt.HasText("short") {
+				t.Fatal("missing length suggestion or password leaked", tt.Texts())
 			}
 			w.password = ""
+			tt.Frame()
 			click("重新检查")
 			if !tt.HasText("首次配置 · 确认并启动") || tt.HasText("3 / 3") || tt.HasText("2 / 2") || !tt.HasText("确认启动服务") || !tt.HasText("127.0.0.1:"+port) || !tt.HasText("自动备份") || !tt.HasText("每 24 小时") || !tt.HasText("网页管理") || !tt.HasText("关闭") || w.busy {
 				t.Fatal(tt.Texts())

@@ -106,6 +106,7 @@ func (w *window) selectPage(i int) {
 	w.hasReturn = false
 	w.page = i
 	w.resetSelection()
+	w.autoOpened, w.memberQuery = false, ""
 	if i != pageLogs {
 		w.clearLogs()
 	} else if !w.logLoaded && !w.logLoading {
@@ -131,12 +132,15 @@ func (w *window) returnFromHelp() {
 	w.selectPage(target)
 }
 
+// Between the compact top navigation and this width, labels give way to icons.
+const railWidth = 60
+
 func sidebarWidth(winWidth float32) float32 {
 	if winWidth < 600 {
 		return 0
 	}
-	if winWidth < 760 {
-		return 196
+	if winWidth < 960 {
+		return railWidth
 	}
 	return 224
 }
@@ -148,6 +152,10 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 	winW, _ := c.Size()
 	k := w.newKit(c, p)
 	defer k.release()
+	if sidebarWidth(winW) == railWidth {
+		w.rail(k, p)
+		return
+	}
 	ui.Column(c.Key("server-nav")).Width(sidebarWidth(winW)).Shrink(0).MinHeight(0).Padding(20, 12, 16, 14).Gap(2).
 		Label("管理导航").
 		Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -212,6 +220,56 @@ func (w *window) sidebar(c *ui.Context, p palette) {
 						w.selectPage(i)
 					}
 				}
+			})
+		})
+}
+
+// rail is the sidebar reduced to its icons.
+func (w *window) rail(k *kit, p palette) {
+	c := k.ctx()
+	active := w.activePage()
+	ui.Column(c.Key("server-rail")).Width(railWidth).Shrink(0).MinHeight(0).Padding(14, 0).Gap(6).AlignItems(ui.Center).
+		Label("管理导航").
+		Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 16, W: 1, H: r.H - 32}, p.hairline, 0)
+		}).
+		Children(func() {
+			for _, i := range navigationOrder {
+				item := navItems[i]
+				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
+				selected := active == i
+				b := k.button(c.Key(item.label)).Size(36, 36).Shrink(0).Radius(10).Center().
+					Label(item.label).Selected(selected).Disabled(locked).Tooltip(item.label)
+				bg, fg := ui.Transparent, p.muted
+				if selected {
+					bg, fg = p.accent, white
+				} else if b.Hovered() && !locked {
+					bg, fg = p.hover, p.text
+				}
+				b.Background(k.tint(b, "nav", bg)).Children(func() {
+					ui.Icon(c, item.icon).Size(18, 18).TextColor(fg)
+					if i == pageApprovals && w.pendingApprovalCount() > 0 {
+						ui.Box(c).Absolute().Right(2).Top(2).Size(8, 8).Radius(999).Background(dangerColor).
+							Label(fmt.Sprintf("%d 项待审批", w.pendingApprovalCount()))
+					}
+				})
+				if locked {
+					b.Opacity(.48).Tooltip("请先在概览中完成首次配置")
+				}
+				if b.Clicked() && !locked {
+					w.selectPage(i)
+				}
+			}
+			ui.Box(c).Grow(1)
+			status, col := "已停止", p.faint
+			if w.online {
+				status, col = "运行中", p.ok
+			}
+			if w.busy {
+				status, col = "处理中…", p.warn
+			}
+			ui.Box(c).Size(36, 24).Shrink(0).Center().Tooltip("Cloudy Server " + status).Label(status).Children(func() {
+				ui.Box(c).Size(8, 8).Radius(999).Background(col)
 			})
 		})
 }

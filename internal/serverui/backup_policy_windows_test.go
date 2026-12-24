@@ -124,11 +124,12 @@ func TestBackupPolicyDisabledOnFirstRunAndSmallSnapshotSize(t *testing.T) {
 	if !tt.HasText("尚未生成启动配置文件") {
 		t.Fatalf("missing first-run backup policy guidance: %v", tt.Texts())
 	}
-	if err := tt.Click("保存策略"); err != nil {
+	// Switches apply at once, but there is no settings file to write yet.
+	if err := tt.Click("自动备份开关"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if w.busy {
-		t.Fatal("保存策略 should remain disabled during firstRun")
+	if w.busy || w.Daily || tt.HasText("保存策略") {
+		t.Fatal("first run must keep the backup choice as a draft")
 	}
 }

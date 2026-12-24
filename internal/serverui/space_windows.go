@@ -77,13 +77,12 @@ func (w *window) spaceView(k *kit) {
 	if w.usage.Limit > 0 {
 		limit = formatBytes(w.usage.Limit)
 	}
-	ui.Row(k.ctx()).AlignItems(ui.Center).Gap(8).Children(func() {
-		if k.toolAction("back", "返回用户", iconBack, w.busy).Clicked() {
+	ui.Row(k.ctx()).AlignItems(ui.Center).Children(func() {
+		if k.toolAction("back", "返回成员详情", iconBack, w.busy).Clicked() {
 			w.space = cloud.User{}
 			w.notice = ""
 			w.confirm = ""
 		}
-		ui.Text(k.ctx(), "返回成员详情").FontSize(12.5).TextColor(k.p.muted).SingleLine()
 	})
 	k.group("个人空间 · "+displayName, func() {
 		k.stateRow("当前用量", fmt.Sprintf("已用 %s · 上限 %s", formatBytes(w.usage.Used), limit), nil)

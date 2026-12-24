@@ -126,7 +126,7 @@ func TestAdminExistingSettingsRetry(t *testing.T) {
 			w.updateState(active)
 			tt.Frame()
 			tt.Advance(time.Second)
-			if tt.HasText("打开网页管理") || !tt.HasText("本机访问") || !tt.HasText("未开启") {
+			if tt.HasText("打开网页管理") || !tt.HasText("网页管理") || !tt.HasText("未开启") {
 				t.Fatal("stale admin button")
 			}
 			adminFrame(t, tt, theme+"-disabled")

@@ -125,25 +125,70 @@ func (w *window) approvalsView(k *kit) {
 		})
 		return
 	}
-	pending := w.pendingApprovals()
-	k.group(fmt.Sprintf("待处理 · %d 项", len(pending)), func() {
-		if len(pending) == 0 {
-			k.detailRow("暂无待处理审批请求", "成员申请添加新设备或提高设备上限时，将自动显示在这里。", nil)
-			return
+	if w.pendingApprovalCount() == 0 {
+		k.group("", func() {
+			k.stateRow("暂无待处理审批请求", "", nil)
+		})
+		return
+	}
+	ui.Box(k.ctx()).Height(16)
+	w.approvalRows(k)
+}
+
+// approvalRequestLine is the short wording under a requester's name.
+func approvalRequestLine(req cloud.ApprovalRequest) string {
+	if req.Kind == cloud.ApprovalKindQuotaIncrease {
+		limit := func(n int) string {
+			if n > 0 {
+				return fmt.Sprint(n)
+			}
+			return "不限"
 		}
-		for _, req := range pending {
-			req := req
-			k.detailRow(approvalTitle(req), approvalSubtitle(req), func() {
-				ui.Row(k.ctx()).Gap(10).AlignItems(ui.Center).Children(func() {
-					if k.action("reject-"+req.ID, "拒绝", nil, w.busy, true).Clicked() {
-						w.perform(w.resolveApprovalTask(req.ID, false))
-					}
-					if k.positiveAction("approve-"+req.ID, "允许", nil, w.busy).Clicked() {
-						w.perform(w.resolveApprovalTask(req.ID, true))
-					}
+		line := "设备上限 " + limit(req.DeviceLimit) + " → " + limit(req.RequestedLimit)
+		if reason := strings.TrimSpace(req.Reason); reason != "" {
+			line += " · " + reason
+		}
+		return line
+	}
+	name := strings.TrimSpace(req.DeviceName)
+	if name == "" {
+		name = "未命名设备"
+	}
+	line := "添加设备「" + name + "」"
+	if reason := strings.TrimSpace(req.Reason); reason != "" {
+		line += " · " + reason
+	}
+	return line
+}
+
+func (w *window) approvalRows(k *kit) {
+	c, p := k.ctx(), k.p
+	k.card(func() {
+		for i, req := range w.pendingApprovals() {
+			who := strings.TrimSpace(req.Nickname)
+			if who == "" {
+				who = strings.TrimSpace(req.UserName)
+			}
+			if who == "" {
+				who = "家庭成员"
+			}
+			ui.Row(c.Key("approval-"+req.ID)).Padding(10, 14).Gap(12).AlignItems(ui.Center).Draw(func(pt *ui.Painter, r ui.Rect) {
+				if i > 0 {
+					pt.Fill(ui.Rect{X: r.X + 14, Y: r.Y, W: r.W - 28, H: 1}, p.hairline, 0)
+				}
+			}).Children(func() {
+				avatar(c, who, 34, w.memberTone(req.Owner))
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Tooltip(approvalTitle(req) + "\n" + approvalSubtitle(req)).Children(func() {
+					ui.Text(c, who).FontSize(14).FontWeight(600).TextColor(p.text).SingleLine()
+					ui.Text(c, approvalRequestLine(req)).FontSize(12).TextColor(p.muted).LineHeight(1.4)
 				})
+				if k.action("reject-"+req.ID, "拒绝", nil, w.busy, true).Clicked() {
+					w.perform(w.resolveApprovalTask(req.ID, false))
+				}
+				if k.primaryAction("approve-"+req.ID, "允许", nil, w.busy).Clicked() {
+					w.perform(w.resolveApprovalTask(req.ID, true))
+				}
 			})
 		}
 	})
-	k.foot("审批通过后，新设备或新上限立即生效；过期或被拒绝的请求不会占用设备名额。")
 }

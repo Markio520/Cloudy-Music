@@ -432,18 +432,6 @@ func (k *kit) primaryAction(key, label string, icon *ui.SVG, disabled bool) ui.E
 	})
 }
 
-// positiveAction renders a solid emerald-green CTA capsule for approval grants.
-func (k *kit) positiveAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
-	return k.pill(key, label, icon, disabled, pillStyle{
-		bg:      k.p.ok,
-		hoverBg: k.p.ok.Mix(k.p.text, 0.12),
-		fg:      white,
-		hoverFg: white,
-		padX:    14,
-		weight:  600,
-	})
-}
-
 // softDangerAction renders a soft-tinted destructive trigger capsule.
 func (k *kit) softDangerAction(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	return k.pill(key, label, icon, disabled, pillStyle{
@@ -733,44 +721,51 @@ func (k *kit) stepper(key string, val *int, minVal, maxVal int, unlimited *bool,
 	return changed
 }
 
-func (k *kit) memberRow(id, name string, admin bool, summary string, warnSummary bool, run func()) {
+// iconButton is a borderless round button naming itself to assistive technology.
+func (k *kit) iconButton(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	c := k.ctx()
-	first := k.rows == 0
-	k.rows++
-	b := k.button(c.Key("member-"+id)).Label(name).Disabled(k.w.busy).
-		MinHeight(50).Padding(4, 16).Gap(10).AlignItems(ui.Center)
-	if k.w.busy {
+	b := k.button(c.Key(key)).Size(34, 34).Shrink(0).Radius(999).Center().Label(label).Disabled(disabled).Tooltip(label)
+	ink, bg := k.p.muted, ui.Transparent
+	if disabled {
 		b.Cursor(ui.CursorDefault)
+		ink = k.p.disabledFg
+	} else if b.Hovered() {
+		ink, bg = k.p.text, k.p.hover
 	}
-	bg := ui.Transparent
-	if b.Hovered() && !k.w.busy {
-		bg = k.p.hover
-	}
-	b.Background(k.tint(b, "row", bg)).Radius(14)
-	p := k.p
-	b.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if !first {
-			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
-		}
-	}).Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, name).Shrink(1).MinWidth(0).SingleLine().Tooltip(name).FontSize(14).FontWeight(600).TextColor(k.p.text)
-			if admin {
-				ui.Box(c).Padding(2, 8).Radius(999).Shrink(0).Background(k.p.accent.Alpha(0.14)).Children(func() {
-					ui.Text(c, "管理员").FontSize(11.5).FontWeight(600).TextColor(k.p.accent).SingleLine()
-				})
-			}
-		})
-		sumCol := k.p.muted
-		if warnSummary {
-			sumCol = k.p.warn
-		}
-		ui.Text(c, summary).SingleLine().Shrink(0).FontSize(13).TextColor(sumCol)
-		ui.Icon(c, iconNext).Size(14, 14).TextColor(k.p.muted)
+	b.Background(k.tint(b, "bg", bg)).Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(ink)
 	})
-	if b.Clicked() {
-		run()
-	}
+	return b
 }
 
-var iconNext = strokeIcon(`<path d="m9 18 6-6-6-6"/>`)
+func (k *kit) menuItem(key, label string, icon *ui.SVG, ink ui.Color) bool {
+	c := k.ctx()
+	b := k.button(c.Key(key)).Height(36).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).Label(label)
+	bg := ui.Transparent
+	if b.Hovered() {
+		bg = k.p.hover
+	}
+	b.Background(bg).Children(func() {
+		ui.Icon(c, icon).Size(16, 16).TextColor(ink)
+		ui.Text(c, label).FontSize(13.5).TextColor(ink).SingleLine()
+	})
+	return b.Clicked()
+}
+
+func (k *kit) badge(label string, ink, fill ui.Color) {
+	c := k.ctx()
+	ui.Box(c).Padding(2, 8).Radius(999).Shrink(0).Background(fill).Children(func() {
+		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(ink).SingleLine()
+	})
+}
+
+// section titles a block of the detail column, with a count or total at its end.
+func (k *kit) section(title, side string) {
+	c := k.ctx()
+	ui.Row(c).AlignItems(ui.End).Margin(22, 2, 9, 2).Children(func() {
+		ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(k.p.text).Grow(1)
+		if side != "" {
+			ui.Text(c, side).FontSize(12.5).TextColor(k.p.muted).SingleLine()
+		}
+	})
+}

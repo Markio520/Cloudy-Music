@@ -56,8 +56,9 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 		args = append(args, "-base", base)
 	}
 	if password != "" {
+		// Length is only recommended (12 or more); cloudyd refuses blank secrets.
 		if strings.TrimSpace(password) == "" || len(password) > 256 || strings.ContainsAny(password, "\r\n") {
-			return nil, errors.New("网页管理密码不能全是空白，最多 256 字节且不含换行")
+			return nil, errors.New("网页管理密码不能全为空格，最多 256 字节且不含换行")
 		}
 		args = append(args, "-admin-listen", webAddr, "-admin-password-stdin")
 	}

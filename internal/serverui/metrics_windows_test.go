@@ -160,7 +160,7 @@ func TestOverviewMetricsAndCompactNavStatusPill(t *testing.T) {
 		"v" + cloud.ServerVersion,
 		"127.0.0.1:19763 · 外部 https://music.example.org",
 		`D:\CloudyTest\Data`,
-		"2026-12-21 09:30:00",
+		"12-21 09:30",
 		"25.00 GB",
 		"工作集 18.50 MB · 私有 12.30 MB",
 		"最近日志中有 1 条错误、3 条警告",

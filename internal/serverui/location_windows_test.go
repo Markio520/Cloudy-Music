@@ -185,7 +185,7 @@ func TestMigrationRenderer(t *testing.T) {
 		}
 		w.code = code
 		tt.Frame()
-		if !tt.HasText("生成邀请") || !tt.HasText("复制邀请链接") {
+		if !tt.HasText("邀请已生成") || !tt.HasText("复制链接") {
 			t.Fatal(tt.Texts())
 		}
 		capture("registration")

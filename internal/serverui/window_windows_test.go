@@ -76,7 +76,7 @@ func TestNativeViews(t *testing.T) {
 		if e := tester.Click("应用上限"); e != nil || w.notice == "" {
 			t.Fatal("invalid quota accepted", e)
 		}
-		if e := tester.Click("返回用户"); e != nil || w.space.ID != "" {
+		if e := tester.Click("返回成员详情"); e != nil || w.space.ID != "" {
 			t.Fatal(e)
 		}
 	}
@@ -210,7 +210,7 @@ func TestMemberDetailView(t *testing.T) {
 		tt.SetScale(1.5)
 		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 		tt.Frame()
-		for _, want := range []string{"书房电脑", "未命名设备", "设备标识  a04b89c71f20", "设备标识  b3011db03569", "管理空间"} {
+		for _, want := range []string{"书房电脑", "未命名设备", "设备标识  a04b89c71f20", "设备标识  b3011db03569", "调整上限"} {
 			if !tt.HasText(want) {
 				t.Fatal(want, tt.Texts())
 			}
@@ -241,6 +241,8 @@ func TestMemberDetailView(t *testing.T) {
 		if err := tt.Click("取消"); err != nil {
 			t.Fatal(err)
 		}
+		tt.Frame()
+		tt.SetSize(700, 620)
 		tt.Frame()
 		if err := tt.Click("全部成员"); err != nil {
 			t.Fatal(err)

@@ -38,13 +38,17 @@ func TestMemberListNoRegularMemberLabel(t *testing.T) {
 		tt.Frame()
 
 		for _, want := range []string{
-			"Markio", "管理员", "markio · 3 / 不限",
-			"爸爸", "baba · 2 / 2 台",
-			"妈妈", "未设密码 · 1 / 2 台",
-			"访客", "已停用",
-			"邀请新成员", "可设密码", "仅配对", "生成邀请",
-			"连接我自己的其他设备", "手动添加",
+			"Markio", "管理员", "爸爸", "妈妈", "访客", "已停用", "离线", "邀请",
 		} {
+			if !tt.HasText(want) {
+				t.Fatalf("dark=%v missing %q in %v", dark, want, tt.Texts())
+			}
+		}
+		if err := tt.Click("邀请"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		for _, want := range []string{"邀请成员", "可设密码", "仅配对", "生成邀请", "连接我自己的其他设备", "手动添加"} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v missing %q in %v", dark, want, tt.Texts())
 			}
@@ -118,20 +122,54 @@ func TestMemberDetailDowngradeProtectionAndPasswordReset(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
+	// The reset code waits in its own dialog over the member.
+	for _, want := range []string{"密码重置码", "RST-739204", "复制重置码", "复制重置链接"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.passwordReset != nil {
+		t.Fatal("reset dialog did not close")
+	}
 	for _, want := range []string{
-		"爸爸", "baba · 已授权 2 / 2 台", "添加设备",
-		"设备授权", "设备数量上限", "2 台", "新设备审批", "管理员审批", "已授权设备", "自主管理",
+		"爸爸", "1 台在线 · baba", "添加设备", "2 / 2",
+		"权限", "设备数量上限", "2 台", "新设备审批", "管理员审批", "已授权设备", "自主管理",
 		"允许自行移除旧设备", "允许密码登录",
-		"新增设备须由管理员在「审批请求」中同意，适合防止账号外借。",
-		"客厅电脑", "Windows 11 · 在线 · 8f3c2a910000",
-		"爸爸的手机", "Android · 离线 · 4b19e7020000",
-		"空间与账号", "管理空间", "登录密码", "已设置", "重置密码",
-		"重置码  RST-739204", "复制重置码", "复制重置链接", "停用成员",
+		"客厅电脑", "Windows 11",
+		"爸爸的手机", "Android · 离线",
+		"存储", "3.60 MB / 不限", "调整上限",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %v", want, tt.Texts())
 		}
 	}
+	if tt.HasText("应用") {
+		t.Fatal("应用 must only appear for a changed device limit")
+	}
+	if err := tt.Click("更多操作"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range []string{"重置密码", "备份个人空间", "停用成员"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing menu item %q in %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("停用成员"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.busy || w.confirm != "disable"+baba.ID || !tt.HasText("确认停用成员") {
+		t.Fatal("disabling must ask first", w.confirm, tt.Texts())
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	for _, txt := range tt.Texts() {
 		if strings.Contains(txt, "普通成员") {
 			t.Fatalf("member detail must never render 普通成员 label, found %q", txt)
@@ -143,7 +181,7 @@ func TestMemberDetailDowngradeProtectionAndPasswordReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	wantWarn := "当前已授权 2 台，高于上限 1 台。现有设备已保留，系统将阻止新增授权，可在下方手动撤销。"
+	wantWarn := "当前已授权 2 台，高于上限 1 台。现有设备已保留，系统将阻止新增授权，可手动移除。"
 	if w.policyLimit != 1 || !tt.HasText(wantWarn) {
 		t.Fatalf("missing downgrade protection warning %q in %v", wantWarn, tt.Texts())
 	}
@@ -198,10 +236,8 @@ func TestApprovalsPageAndSidebarBadge(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"审批请求", "2", "待处理 · 2 项",
-		"小明 · 申请添加设备 · 小米 15 (Android)",
-		"爸爸 · 申请提高设备上限 · 2 台 → 3 台",
-		"新换了平板", "允许", "拒绝",
+		"审批请求", "小明", "添加设备「小米 15」",
+		"爸爸", "设备上限 2 → 3 · 新换了平板", "允许", "拒绝",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %v", want, tt.Texts())
@@ -211,7 +247,7 @@ func TestApprovalsPageAndSidebarBadge(t *testing.T) {
 	// Empty state
 	w.approvals = nil
 	tt.Frame()
-	if !tt.HasText("待处理 · 0 项") || !tt.HasText("暂无待处理审批请求") {
+	if !tt.HasText("暂无待处理审批请求") {
 		t.Fatalf("missing empty approvals state in %v", tt.Texts())
 	}
 }

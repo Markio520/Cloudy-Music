@@ -91,7 +91,10 @@ func TestSpaceQuotaDecimalAndNavigation(t *testing.T) {
 	if w.space.ID != "" || w.selected != u.ID {
 		t.Fatalf("first escape in spaceView should return to member details: space=%q selected=%q", w.space.ID, w.selected)
 	}
-	// Second Escape leaves member details back to member list.
+	// Second Escape leaves member details back to member list, where the
+	// list and the detail take turns.
+	tt.SetSize(700, 620)
+	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if w.selected != "" {
@@ -147,7 +150,7 @@ func TestMemberPolicyIsolationPickDisabledAndExpiredReset(t *testing.T) {
 	if w.policyLimit != 3 {
 		t.Fatalf("policyLimit = %d, want 3", w.policyLimit)
 	}
-	if !tt.HasText("alice · 已授权 0 / 2 台") {
+	if !tt.HasText("0 / 2") {
 		t.Fatalf("header subtitle should show saved u.DeviceLimit=2, got %v", tt.Texts())
 	}
 
@@ -281,13 +284,13 @@ func TestCompactNav2x4GridAndMidWidth(t *testing.T) {
 			t.Fatalf("clicked %q: activePage = %d, want %d", label, w.activePage(), i)
 		}
 	}
-	// Mid-width 640x520 uses 196px sidebar cleanly.
-	if sidebarWidth(640) != 196 || sidebarWidth(880) != 224 || sidebarWidth(510) != 0 {
+	// Mid-width 640x520 folds the sidebar into an icon rail.
+	if sidebarWidth(640) != 60 || sidebarWidth(880) != 60 || sidebarWidth(1040) != 224 || sidebarWidth(510) != 0 {
 		t.Fatalf("unexpected sidebarWidth breakpoints")
 	}
 	tt.SetSize(640, 520)
 	tt.Frame()
-	if !tt.HasText("Cloudy Server") {
+	if !tt.HasText("运行中") {
 		t.Fatalf("mid-width render failed: %v", tt.Texts())
 	}
 }
