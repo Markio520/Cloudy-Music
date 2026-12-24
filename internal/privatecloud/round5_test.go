@@ -296,10 +296,7 @@ func TestRound5AdminSecurityAndControls(t *testing.T) {
 	}
 
 	// Reset lockout for valid login check.
-	adm.mu.Lock()
-	adm.lockedTill = time.Time{}
-	adm.failures = 0
-	adm.mu.Unlock()
+	adm.limiter.reset()
 
 	res, err = noRedirect.PostForm(ts.URL+"/admin/login", map[string][]string{"password": {pass}})
 	if err != nil {

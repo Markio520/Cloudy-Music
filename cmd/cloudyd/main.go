@@ -186,6 +186,7 @@ type cliConfig struct {
 	adminStdin       bool
 	adminPassFile    string
 	adminPassHash    string
+	resetAdmin2FA    bool
 	memLimitMB       int
 	showVersion      bool
 }
@@ -285,7 +286,8 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	fs.StringVar(&cfg.adminKey, "admin-key", envString(getenv, "CLOUDYD_ADMIN_KEY", ""), "管理页 HTTPS 私钥 PEM 文件")
 	fs.BoolVar(&cfg.adminStdin, "admin-password-stdin", false, "从标准输入读取管理口令直到 EOF，最多 256 字节，不去掉换行")
 	fs.StringVar(&cfg.adminPassFile, "admin-password-file", envString(getenv, "CLOUDYD_ADMIN_PASSWORD_FILE", ""), "从 UTF-8 文件读取管理口令（自动去掉末尾换行）")
-	fs.StringVar(&cfg.adminPassHash, "admin-password-hash", "", "管理员口令 SHA-256 十六进制摘要")
+	fs.StringVar(&cfg.adminPassHash, "admin-password-hash", "", "管理员口令摘要（bcrypt-sha256$…；旧版 SHA-256 十六进制仍可用）")
+	fs.BoolVar(&cfg.resetAdmin2FA, "reset-admin-2fa", false, "在本机关闭管理页二次验证并删除全部信任设备后退出")
 	fs.IntVar(&cfg.memLimitMB, "mem-limit", defMemLimit, "Go 运行时软内存上限 (MiB)")
 	fs.BoolVar(&cfg.showVersion, "version", false, "显示版本与协议兼容范围后退出")
 	if err := fs.Parse(args); err != nil {
@@ -380,6 +382,13 @@ func run() error {
 
 	if cfg.revoke != "" && !validHex64(cfg.revoke) {
 		return errors.New("设备指纹格式无效（须为 64 位小写十六进制）")
+	}
+	if cfg.resetAdmin2FA {
+		if err := privatecloud.ResetAdminTwoFactor(cfg.dir); err != nil {
+			return err
+		}
+		fmt.Println("已关闭管理页二次验证，备用码与信任设备已清除")
+		return nil
 	}
 	if cfg.stopRunning {
 		ok, err := privatecloud.CallLocalShutdown(cfg.dir)

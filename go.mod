@@ -12,6 +12,7 @@ require (
 	github.com/egoist/mygo v0.7.1-0.20261027023711-da3657e7f86a
 	github.com/hajimehoshi/go-mp3 v0.3.4
 	github.com/mewkiz/flac v1.0.14
+	golang.org/x/crypto v0.57.0
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.48.0
 	golang.org/x/text v0.43.0

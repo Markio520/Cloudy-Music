@@ -375,7 +375,7 @@ func TestAdminLoopbackHostAndHelpers(t *testing.T) {
 	}
 	// Empty message on login omits empty alert paragraph.
 	w := httptest.NewRecorder()
-	(&adminServer{}).renderLogin(w, "")
+	(&adminServer{}).renderLogin(w, httptest.NewRequest("GET", "/admin", nil), "")
 	if strings.Contains(w.Body.String(), `role="alert"`) {
 		t.Fatal("renderLogin with empty message rendered empty alert")
 	}
@@ -730,7 +730,7 @@ func TestAdminWebLiquidGlassRefinements(t *testing.T) {
 
 	// 2. Login error message renders above the form.
 	w := httptest.NewRecorder()
-	(&adminServer{}).renderLogin(w, "管理员口令错误")
+	(&adminServer{}).renderLogin(w, httptest.NewRequest("GET", "/admin", nil), "管理员口令错误")
 	loginHTML := w.Body.String()
 	alertIdx := strings.Index(loginHTML, `role="alert"`)
 	formIdx := strings.Index(loginHTML, `<form method="post" action="/admin/login">`)

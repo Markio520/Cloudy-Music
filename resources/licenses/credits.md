@@ -25,6 +25,7 @@ Markio520 于 2026 年 12 月 16 日基于 [Cloudy 独立版](https://github.com
 
 ### Go
 
+- golang.org/x/crypto v0.57.0 (LICENSE)
 - golang.org/x/image v0.46.0 (LICENSE)
 - golang.org/x/net v0.59.0 (LICENSE)
 - golang.org/x/sys v0.48.0 (LICENSE)

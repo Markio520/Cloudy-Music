@@ -34,6 +34,7 @@ func main() {
 	status := flag.Bool("status", false, "查询运行中的 cloudyd 状态")
 	devices := flag.Bool("devices", false, "列出运行中的 cloudyd 已授权设备指纹")
 	revoke := flag.String("revoke", "", "撤销指定设备指纹授权")
+	reset2FA := flag.Bool("reset-admin-2fa", false, "关闭运行中 cloudyd 管理页的二次验证并删除信任设备")
 	stop := flag.Bool("stop", false, "优雅停止运行中的 cloudyd")
 	flag.Parse()
 
@@ -90,6 +91,12 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("已撤销设备授权")
+	case *reset2FA:
+		if _, err := postControl(addr, token, "/control/reset-admin-2fa", ""); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("已关闭管理页二次验证，备用码与信任设备已清除")
 	case *stop:
 		if _, err := postControl(addr, token, "/control/shutdown", ""); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -101,7 +108,7 @@ func main() {
 		}
 		fmt.Println("已发送优雅停止请求")
 	default:
-		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -stop")
+		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -reset-admin-2fa / -stop")
 		os.Exit(2)
 	}
 }

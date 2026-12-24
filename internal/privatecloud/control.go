@@ -213,6 +213,13 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(out)
+	case "/control/reset-admin-2fa":
+		if err := lc.srv.resetAdminTwoFactor(); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "无法重置二次验证"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	case "/control/backup":
 		var req struct {
 			Keep int `json:"keep"`

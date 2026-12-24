@@ -38,7 +38,7 @@ const (
 func safeAdminReturn(raw string) string {
 	raw = strings.TrimSpace(raw)
 	switch raw {
-	case "/admin", "/admin#users", "/admin#approvals", "/admin#defaults", "/admin#packages", "/admin#backups":
+	case "/admin", adminSecurityPath, "/admin#users", "/admin#approvals", "/admin#defaults", "/admin#packages", "/admin#backups":
 		return raw
 	}
 	for _, prefix := range []string{adminBackupPrefix, adminUsersPrefix} {
@@ -180,12 +180,15 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 		adminHeader, title, html.EscapeString(label), detail, html.EscapeString(ret), action, adminCSRF(adminSession{csrf: r.PostForm.Get("csrf")}), adminReturnHidden(ret), field, html.EscapeString(target), title)
 }
 
-func (a *adminServer) renderLogin(w http.ResponseWriter, msg string) {
+func (a *adminServer) renderLogin(w http.ResponseWriter, r *http.Request, msg string) {
+	v := a.loginView(r, msg)
 	fmt.Fprintf(w, `%s<main class="login-wrap"><section class="login glass-dialog"><div class="login-head"><div class="login-icon">%s</div><h1>登录私人云</h1><p class="login-sub">Cloudy Server · 私人云管理后台</p><span class="sec-pill">零脚本 · 仅限本地或 TLS 访问</span></div>`, adminHeader, adminBrandIcon(56, "lg"))
-	if msg != "" {
-		fmt.Fprintf(w, `<p role="alert">%s</p>`, html.EscapeString(msg))
+	if v.Message != "" {
+		fmt.Fprintf(w, `<p role="alert">%s</p>`, html.EscapeString(v.Message))
 	}
-	fmt.Fprint(w, `<form method="post" action="/admin/login"><label>管理口令<input type="password" name="password" placeholder="请输入管理口令" autocomplete="current-password" required autofocus></label><button class="primary full">登录</button></form><p class="login-foot">口令连续错误 5 次将自动锁定 60 秒</p></section></main></body></html>`)
+	fmt.Fprint(w, `<form method="post" action="/admin/login">`)
+	writeLoginFields(w, v)
+	fmt.Fprint(w, `<button class="primary full">登录</button></form><p class="login-foot">同一来访地址连续错误 5 次起锁定，越错越久</p></section></main></body></html>`)
 }
 
 func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
@@ -933,7 +936,7 @@ func (a *adminServer) userHistory(w http.ResponseWriter, r *http.Request, sess a
 	fmt.Fprint(w, `</section></main></body></html>`)
 }
 
-func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) {
+func (a *adminServer) renderDashboard(w http.ResponseWriter, r *http.Request, sess adminSession) {
 	csrf := adminCSRF(sess)
 	m := a.metrics()
 	approvals, approvalsErr := a.srv.ListApprovals(ApprovalStatusPending)
@@ -944,10 +947,13 @@ func (a *adminServer) renderDashboard(w http.ResponseWriter, sess adminSession) 
 		approvalNav = fmt.Sprintf("审批 (%d)", len(approvals))
 		approvalNavCls = ` class="nav-pending"`
 	}
-	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#approvals"%s>%s</a><a href="#defaults">默认策略</a><a href="#packages">音源</a><a href="#backups">备份</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`,
+	fmt.Fprintf(w, `%s<main class="dash-wrap"><header class="topbar glass-card"><div class="brand">%s<div class="brand-text"><strong>Cloudy Server</strong><span>私人云管理</span></div></div><nav class="seg-nav" aria-label="管理分区"><a href="#status">概览</a><a href="#users">用户</a><a href="#approvals"%s>%s</a><a href="#defaults">默认策略</a><a href="#packages">音源</a><a href="#backups">备份</a><a href="/admin/security">安全</a></nav><div class="topbar-actions"><a class="btn-link" href="/admin">刷新</a>`,
 		adminHeader, adminBrandIcon(32, "tb"), approvalNavCls, approvalNav)
 	adminButton(w, csrf, "logout", "", "", "退出", "")
 	fmt.Fprint(w, `</div></header>`)
+	if a.showPublicWarning(r) {
+		renderPublicWarning(w, csrf)
+	}
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
 		renderAdminFlash(w, *notice.(*string))
 	}

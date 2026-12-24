@@ -4,10 +4,8 @@ package privatecloud
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log"
@@ -28,27 +26,23 @@ type adminSession struct {
 }
 
 type adminServer struct {
-	srv      *Server
-	passHash []byte
-	httpSrv  *http.Server
-	started  time.Time
+	srv     *Server
+	httpSrv *http.Server
+	started time.Time
 
-	mu         sync.Mutex
-	sessions   map[string]adminSession
-	failures   int
-	lockedTill time.Time
-	addr       string
-	origins    http.CrossOriginProtection
-	workers    chan struct{}
+	mu        sync.Mutex
+	password  string // digest; see auth_password.go
+	sessions  map[string]adminSession
+	pending   pendingTOTP
+	limiter   *loginLimiter
+	store     *adminStore
+	verifiers chan struct{}
+	addr      string
+	origins   http.CrossOriginProtection
+	workers   chan struct{}
 }
 
-// HashAdminPassword derives the SHA-256 hex digest stored in AdminPasswordHash.
-func HashAdminPassword(pass string) string {
-	h := sha256.Sum256([]byte(pass))
-	return hex.EncodeToString(h[:])
-}
-
-func startAdmin(srv *Server, addr, passHashHex string, configs ...*tls.Config) (*adminServer, error) {
+func startAdmin(srv *Server, addr, passHash string, configs ...*tls.Config) (*adminServer, error) {
 	host, _, err := net.SplitHostPort(addr)
 	var cfg *tls.Config
 	if len(configs) > 0 {
@@ -60,9 +54,9 @@ func startAdmin(srv *Server, addr, passHashHex string, configs ...*tls.Config) (
 	if err != nil || cfg == nil && (host != "127.0.0.1" && host != "::1") {
 		return nil, errors.New("非本机管理页必须启用 HTTPS")
 	}
-	hashBytes, err := hex.DecodeString(strings.TrimSpace(passHashHex))
-	if err != nil || len(hashBytes) != sha256.Size || strings.EqualFold(strings.TrimSpace(passHashHex), HashAdminPassword("")) {
-		return nil, errors.New("无效的管理员密码摘要")
+	passHash = strings.TrimSpace(passHash)
+	if err := checkAdminDigest(passHash); err != nil {
+		return nil, err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -70,9 +64,10 @@ func startAdmin(srv *Server, addr, passHashHex string, configs ...*tls.Config) (
 	}
 	a := &adminServer{
 		srv: srv, addr: ln.Addr().String(), workers: make(chan struct{}, 2),
-		passHash: hashBytes,
-		started:  time.Now(),
-		sessions: make(map[string]adminSession),
+		password: passHash, limiter: newLoginLimiter(), store: &adminStore{dir: srv.dir},
+		verifiers: make(chan struct{}, 2),
+		started:   time.Now(),
+		sessions:  make(map[string]adminSession),
 	}
 	a.httpSrv = &http.Server{
 		Handler: a, ErrorLog: log.New(io.Discard, "", 0),
@@ -159,7 +154,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/admin" {
 			w.WriteHeader(401)
 		}
-		a.renderLogin(w, "")
+		a.renderLogin(w, r, "")
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/" {
@@ -203,7 +198,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A slow upload can outlive its session or overlap a logout.
 		if current, _, ok := a.currentSession(r); !ok || current != sid {
 			w.WriteHeader(http.StatusUnauthorized)
-			a.renderLogin(w, "会话已结束，请重新登录")
+			a.renderLogin(w, r, "会话已结束，请重新登录")
 			return
 		}
 		if !a.checkCSRF(r, sess) {
@@ -226,7 +221,11 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/admin/packages/upload":
 			a.handleUpload(w, r)
 		default:
-			a.action(w, r)
+			if strings.HasPrefix(r.URL.Path, adminSecurityPrefix) {
+				a.securityAction(w, r, sid, sess)
+			} else {
+				a.action(w, r)
+			}
 		}
 		return
 	}
@@ -242,77 +241,15 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.userHistory(w, r, sess)
 		return
 	}
+	if r.URL.Path == adminSecurityPath && r.Method == http.MethodGet {
+		a.renderSecurity(w, r, sess)
+		return
+	}
 	if r.Method != "GET" || r.URL.Path != "/admin" {
 		adminError(w, http.StatusNotFound, "找不到该页面。", "/admin")
 		return
 	}
-	a.renderDashboard(w, sess)
-}
-
-func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	if time.Now().Before(a.lockedTill) {
-		a.mu.Unlock()
-		w.WriteHeader(429)
-		a.renderLogin(w, "登录尝试过于频繁，请稍后再试")
-		return
-	}
-	a.mu.Unlock()
-
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil {
-		w.WriteHeader(400)
-		a.renderLogin(w, "请求无效")
-		return
-	}
-	pass := r.PostForm.Get("password")
-	sum := sha256.Sum256([]byte(pass))
-	ok := subtle.ConstantTimeCompare(sum[:], a.passHash) == 1
-
-	a.mu.Lock()
-	if time.Now().Before(a.lockedTill) {
-		a.mu.Unlock()
-		w.WriteHeader(429)
-		a.renderLogin(w, "登录尝试过于频繁，请稍后再试")
-		return
-	}
-	if !ok {
-		a.failures++
-		failures := a.failures
-		if a.failures >= 5 {
-			a.lockedTill = time.Now().Add(60 * time.Second)
-			a.failures = 0
-		}
-		a.mu.Unlock()
-		a.srv.logf("admin login failed (failures=%d)", failures)
-		w.WriteHeader(401)
-		a.renderLogin(w, "管理员口令错误")
-		return
-	}
-	a.failures = 0
-	a.lockedTill = time.Time{}
-	if len(a.sessions) >= 8 {
-		var oldest string
-		for k, v := range a.sessions {
-			if oldest == "" || v.expires.Before(a.sessions[oldest].expires) {
-				oldest = k
-			}
-		}
-		delete(a.sessions, oldest)
-	}
-	sid := ID()
-	csrf := ID()
-	a.sessions[sid] = adminSession{csrf: csrf, expires: time.Now().Add(30 * time.Minute)}
-	a.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{
-		Name:   "cloudy_admin",
-		Value:  sid,
-		Path:   "/",
-		Secure: r.TLS != nil, MaxAge: 1800,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	a.renderDashboard(w, r, sess)
 }
 
 func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {

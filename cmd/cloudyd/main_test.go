@@ -139,8 +139,8 @@ func TestAdminPasswordFile(t *testing.T) {
 		t.Fatalf("unexpected generated password when file provided")
 	}
 	want := privatecloud.HashAdminPassword("my-strong-secret-pass")
-	if hash != want {
-		t.Fatalf("hash mismatch: got %q want %q", hash, want)
+	if !privatecloud.VerifyAdminPassword(hash, "my-strong-secret-pass") {
+		t.Fatalf("hash does not match the file password: %q", hash)
 	}
 
 	// Empty/whitespace file is rejected.
@@ -220,5 +220,12 @@ func TestProtocolSummaryRoutesAndGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(emptyDir, "server.sqlite")); !os.IsNotExist(err) {
 		t.Fatal("offline -status unexpectedly created server.sqlite in empty dir")
+	}
+}
+
+func TestResetAdmin2FAFlag(t *testing.T) {
+	cfg, err := parseConfig([]string{"-dir", "d", "-reset-admin-2fa"}, func(string) string { return "" })
+	if err != nil || !cfg.resetAdmin2FA || cfg.dir != "d" {
+		t.Fatal(cfg, err)
 	}
 }
