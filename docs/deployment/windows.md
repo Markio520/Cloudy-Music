@@ -55,7 +55,44 @@
 1. 在 `Cloudy Server.exe` →「部署」页面填写你的外部 HTTPS 根地址（例如 `https://music.example.com`，不含路径、查询串或账号信息），保存并重启服务。
 2. 在同机部署 **Caddy** 或 **Nginx**（图形界面内置一键复制模板，仓库模板见 `scripts/server/reverse-proxy/Caddyfile.example` 与 `nginx.conf.example`），**仅将 14 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`，其中 `/v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery` 请求体上限为 4096 B）转发至 `127.0.0.1:19763`**。
 3. 若使用可信桥接组件分发（`/v1/bridge`，响应约 12 MB），反向代理读取超时应不低于 **120 秒**。
-4. **安全红线**：公网反向代理**绝不转发 `/healthz`、`/admin`、`/control`**，严禁将回环同步端口或 Web 管理端口（`19764`）直接映射到公网。详细核对项见 [Windows HTTPS 验收检查表](../../scripts/server/WINDOWS-HTTPS.md)。
+4. **入口边界**：同步端口的反向代理**不转发 `/healthz`、`/admin`、`/control`**，回环同步端口与本机控制通道不直接映射到公网。网页管理后台可以单独放到公网，见下节。详细核对项见 [Windows HTTPS 验收检查表](../../scripts/server/WINDOWS-HTTPS.md)。
+
+### 3.1 可选：让网页管理后台可从公网访问
+
+网页管理后台**可以放公网**。它由 `cloudyd.exe` 自己提供 HTTPS，不经过同步端口的反向代理。建议同时开启二次验证并使用强口令；这是建议，不是强制。
+
+> 图形管理器 `Cloudy Server.exe` 启动的网页管理固定只监听 `127.0.0.1:19764`。要对外开放，需按下面的步骤用命令行启动（先在图形界面停止服务，并关闭它的开机启动，避免下次登录时以回环方式启动）。
+
+1. **域名**：给管理后台准备一个域名（如 `admin.example.com`），DNS 记录指向本机公网 IP；路由器和云防火墙放行并转发 TCP `19764`。
+2. **证书**：准备受信任 CA 签发、SAN 包含该域名的证书链与私钥 PEM 文件（如 win-acme 的 PEM 导出）。证书只在启动时读取，**续期后须重启服务**。
+3. **口令文件**（UTF-8 无 BOM；建议至少 12 个字符，并限制文件访问权限）：
+   ```powershell
+   [IO.File]::WriteAllText('C:\CloudyData\admin.pass', (Read-Host '管理口令'))
+   icacls C:\CloudyData\admin.pass /inheritance:r /grant:r "$($env:USERNAME):(R,W)"
+   ```
+4. **防火墙**（管理员 PowerShell）：
+   ```powershell
+   New-NetFirewallRule -DisplayName 'Cloudy Server Admin' -Direction Inbound -Protocol TCP -LocalPort 19764 -Action Allow
+   ```
+5. **启动**（监听地址 `0.0.0.0:19764` 表示所有网卡；非回环地址缺少证书或私钥会拒绝启动）：
+   ```powershell
+   .\cloudyd.exe -dir C:\CloudyData -listen 127.0.0.1:19763 -base https://music.example.com -backup-interval 24h -backup-keep 7 -admin-listen 0.0.0.0:19764 -admin-cert C:\certs\fullchain.pem -admin-key C:\certs\privkey.pem -admin-password-file C:\CloudyData\admin.pass
+   ```
+   或用管理脚本后台运行：
+   ```powershell
+   .\manage-server.ps1 -Action start -DataDir C:\CloudyData -PublicBase https://music.example.com -AdminListen 0.0.0.0:19764 -AdminCert C:\certs\fullchain.pem -AdminKey C:\certs\privkey.pem -AdminPasswordFile C:\CloudyData\admin.pass
+   ```
+   需要开机启动时，计划任务的命令行长度放不下这些参数，改用系统环境变量（`cloudyd` 会读取）。在管理员 PowerShell 设置后，以原参数执行 `install-autostart` 并重启系统：
+   ```powershell
+   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_LISTEN', '0.0.0.0:19764', 'Machine')
+   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_CERT', 'C:\certs\fullchain.pem', 'Machine')
+   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_KEY', 'C:\certs\privkey.pem', 'Machine')
+   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_PASSWORD_FILE', 'C:\CloudyData\admin.pass', 'Machine')
+   ```
+6. **访问**：打开 `https://admin.example.com:19764/admin`，登录后在「安全」页绑定验证器并保存备用码。
+7. **验证器丢失**：在服务器本机执行 `.\cloudyd.exe -dir C:\CloudyData -reset-admin-2fa`（服务运行中或停止时都可以）。
+
+风险与保护范围见 [Web 管理后台说明](../server/web-admin.md#22-公网开放管理后台可选)。
 
 ---
 

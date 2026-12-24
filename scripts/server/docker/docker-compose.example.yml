@@ -15,8 +15,8 @@
 #   - Supports linux/amd64 and linux/arm64 (matches the locally built image).
 #   - Never run with privileged: true.
 #   - Sync traffic MUST terminate TLS at your reverse proxy before reaching 19763.
-#   - Optional web admin (19764) is disabled by default; NEVER expose it to the public internet
-#     and NEVER disable password authentication.
+#   - Optional web admin (19764) is disabled by default and bound to loopback below. It may be
+#     published with a trusted TLS certificate; enabling 2FA and a strong password is recommended.
 
 services:
   cloudy-server:
@@ -36,7 +36,7 @@ services:
       # Bind to host loopback by default when the reverse proxy runs on the same host.
       # For a separate LAN/NAS reverse proxy, restrict to your private VLAN/bridge IP.
       - "127.0.0.1:19763:19763"
-      # Optional: Web admin port (loopback ONLY; access via SSH tunnel, NEVER expose publicly).
+      # Optional: Web admin port (loopback by default; see docs/server/web-admin.md before publishing it).
       # - "127.0.0.1:19764:19764"
     volumes:
       - ./data:/data

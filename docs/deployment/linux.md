@@ -64,11 +64,13 @@ sudo chmod 0640 /etc/cloudy-server/cloudy-server.env
 | `CLOUDYD_BACKUP_KEEP` | `7` | 自动保留最近备份份数（`0` 表示不自动清理）。 |
 | `CLOUDYD_MEM_LIMIT` | `10` | Go 运行时软内存上限（MiB）。 |
 | `CLOUDYD_LOG_STDOUT` | `0` | 设为 `1` 将脱敏日志同时输出到 stderr，便于 `journald` 收集。 |
-| `CLOUDYD_ADMIN_LISTEN` | （空，关闭） | 可选 Web 管理页监听地址（建议仅填 `127.0.0.1:19764`，通过 SSH 隧道访问）。 |
+| `CLOUDYD_ADMIN_LISTEN` | （空，关闭） | 可选 Web 管理页监听地址（`127.0.0.1:19764` 配合 SSH 隧道；放公网时填 `0.0.0.0:19764` 并配置证书）。 |
 | `CLOUDYD_ADMIN_PASSWORD_FILE` | （空） | Web 管理口令文件路径（UTF-8，`chmod 600`，自动去掉末尾换行，避免口令出现在进程列表中）。 |
 | `CLOUDYD_ADMIN_CERT` / `CLOUDYD_ADMIN_KEY` | （空） | 非回环启用 Web 管理页时必需的 TLS 1.2+ 证书链与私钥 PEM 路径。 |
 
-> **安全提示**：若需启用 Web 管理页，请将口令写入 `/etc/cloudy-server/admin.pass`（`chown cloudy:cloudy`、`chmod 600`），在 `.env` 中配置 `CLOUDYD_ADMIN_LISTEN=127.0.0.1:19764` 与 `CLOUDYD_ADMIN_PASSWORD_FILE=/etc/cloudy-server/admin.pass`，并严禁通过公网反向代理暴露 `19764`。
+> **安全提示**：若需启用 Web 管理页，请将口令写入 `/etc/cloudy-server/admin.pass`（`chown cloudy:cloudy`、`chmod 600`），在 `.env` 中配置 `CLOUDYD_ADMIN_LISTEN=127.0.0.1:19764` 与 `CLOUDYD_ADMIN_PASSWORD_FILE=/etc/cloudy-server/admin.pass`。
+>
+> **放公网（可选）**：管理后台可以放公网。把域名解析到本机并放行 TCP `19764`，在 `.env` 中设置 `CLOUDYD_ADMIN_LISTEN=0.0.0.0:19764`、`CLOUDYD_ADMIN_CERT`、`CLOUDYD_ADMIN_KEY`（`cloudy` 用户可读的 PEM，续期后重启服务）和口令文件。建议开启二次验证并使用强口令，风险见 [Web 管理后台说明](../server/web-admin.md#22-公网开放管理后台可选)。验证器丢失时执行 `sudo -u cloudy cloudyd -dir /var/lib/cloudy-server -reset-admin-2fa`。
 
 ### 2.4 安装并启动 `systemd` 服务
 

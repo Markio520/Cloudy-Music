@@ -60,7 +60,7 @@ Quick start (systemd):
        sudo systemctl daemon-reload
        sudo systemctl enable --now cloudy-server
   5. Configure HTTPS reverse proxy (Caddy or Nginx) to forward POST /v1/* to 127.0.0.1:19763.
-     NEVER expose the web admin port (19764) publicly.
+     Before publishing the web admin port (19764), read docs/server/web-admin.md.
 "@
 
 Push-Location $repoRoot

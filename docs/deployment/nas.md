@@ -71,7 +71,7 @@ sudo chmod 0700 /你的路径/cloudy-server/data /你的路径/cloudy-server/bac
   - 反向代理在局域网**另一台设备**（如软路由/独立网关）上：将绑定前缀改为 NAS 的局域网内网 IP（如 `192.168.1.10:19763:19763`），**严禁**在公网路由器直接映射 `19763`。
   - 反向代理规则仅放行 14 个 `POST /v1/*` 业务接口（含 `/v1/account`、`/v1/account-recovery`，见 `scripts/server/reverse-proxy/`），**绝不转发 `/healthz`、`/admin`、`/control`**。
 - **可选 Web 管理端口（`19764`）**：
-  - 默认关闭；启用时**仅映射 `127.0.0.1:19764:19764`**，**绝不映射 `0.0.0.0:19764:19764`**，也**绝不挂到公网反向代理**，仅通过 SSH 隧道临时访问（详见第 7 节）。
+  - 默认关闭；默认做法是**仅映射 `127.0.0.1:19764:19764`** 并通过 SSH 隧道访问（详见第 7 节）。需要时也可以放公网：映射 `19764:19764`，使用域名的受信证书（容器内 `CLOUDYD_ADMIN_LISTEN=0.0.0.0:19764` 加证书、私钥、口令文件），建议开启二次验证与强口令，风险见 [Web 管理后台说明](../server/web-admin.md#22-公网开放管理后台可选)。
 
 ---
 
@@ -216,7 +216,7 @@ Web 管理页**默认关闭**。**切勿**在默认 Bridge 网络下将 `CLOUDYD
    sudo chmod 0444 /你的路径/cloudy-server/secrets/admin.crt
    ```
 2. **在 Compose 中取消注释以下三处配置并重建容器**：
-   - `ports` 仅增加宿主机回环映射：`- "127.0.0.1:19764:19764"`（**绝不**映射 `0.0.0.0` 或挂到公网反代）；
+   - `ports` 仅增加宿主机回环映射：`- "127.0.0.1:19764:19764"`（放公网的做法见第 4 节）；
    - `volumes` 只读挂载到 `/run/secrets/`：
      - `/你的路径/cloudy-server/secrets/admin.pass:/run/secrets/admin.pass:ro`
      - `/你的路径/cloudy-server/secrets/admin.crt:/run/secrets/admin.crt:ro`

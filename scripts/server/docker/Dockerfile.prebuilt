@@ -47,7 +47,7 @@ ENV TMPDIR=/tmp \
 
 VOLUME ["/data"]
 
-# Expose ONLY the sync port. Never expose the optional admin port (19764) publicly.
+# Expose only the sync port. The optional admin port (19764) is published explicitly; see docs/server/web-admin.md.
 EXPOSE 19763
 
 USER 10001:10001

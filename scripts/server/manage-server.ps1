@@ -12,6 +12,11 @@ param(
     [int]$BackupKeep = 7,
     [string]$BackupInterval = '12h',
     [int]$MemLimitMB = 10,
+    # 网页管理后台（可选）。监听非回环地址时 cloudyd 要求同时提供证书和私钥。
+    [string]$AdminListen = '',
+    [string]$AdminCert = '',
+    [string]$AdminKey = '',
+    [string]$AdminPasswordFile = '',
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -187,8 +192,16 @@ function Test-TcpReady([string]$Addr) {
     }
 }
 
+$adminArgs = @()
+if ($AdminListen -ne '') {
+    $adminArgs += @('-admin-listen', $AdminListen)
+    if ($AdminCert -ne '') { $adminArgs += @('-admin-cert', (Resolve-FullPathSafe $AdminCert)) }
+    if ($AdminKey -ne '') { $adminArgs += @('-admin-key', (Resolve-FullPathSafe $AdminKey)) }
+    if ($AdminPasswordFile -ne '') { $adminArgs += @('-admin-password-file', (Resolve-FullPathSafe $AdminPasswordFile)) }
+}
+
 if ($DryRun) {
-    Write-Host "[DryRun] Action=$Action ServerExe=$ServerExe CtlExe=$CtlExe DataDir=$DataDir Listen=$Listen PublicBase=$PublicBase MemLimitMB=$MemLimitMB"
+    Write-Host "[DryRun] Action=$Action ServerExe=$ServerExe CtlExe=$CtlExe DataDir=$DataDir Listen=$Listen PublicBase=$PublicBase MemLimitMB=$MemLimitMB AdminListen=$AdminListen"
     exit 0
 }
 
@@ -238,6 +251,7 @@ switch ($Action) {
         if ($PublicBase -ne '') {
             $argList += @('-base', $PublicBase)
         }
+        $argList += $adminArgs
         $argString = ($argList | ForEach-Object { Format-QuotedArg $_ }) -join ' '
 
         $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -326,7 +340,7 @@ switch ($Action) {
     'restart' {
         & $PSCommandPath -Action stop -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen
         Start-Sleep -Milliseconds 300
-        & $PSCommandPath -Action start -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen -PublicBase $PublicBase -BackupKeep $BackupKeep -BackupInterval $BackupInterval -MemLimitMB $MemLimitMB
+        & $PSCommandPath -Action start -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen -PublicBase $PublicBase -BackupKeep $BackupKeep -BackupInterval $BackupInterval -MemLimitMB $MemLimitMB -AdminListen $AdminListen -AdminCert $AdminCert -AdminKey $AdminKey -AdminPasswordFile $AdminPasswordFile
     }
     'status' {
         $resolvedData = Resolve-FullPathSafe $DataDir
@@ -406,6 +420,10 @@ switch ($Action) {
         & $ServerExe -dir $DataDir -restore $BackupFile
     }
     'install-autostart' {
+        # 计划任务的命令行最长 261 个字符，放不下管理页参数；改用环境变量。
+        if ($AdminListen -ne '') {
+            throw '开机启动请改用系统环境变量 CLOUDYD_ADMIN_LISTEN / CERT / KEY / PASSWORD_FILE，不要传 -Admin* 参数'
+        }
         $resolvedExe = Resolve-FullPathSafe $ServerExe
         $resolvedData = Resolve-FullPathSafe $DataDir
         $trArgs = @(

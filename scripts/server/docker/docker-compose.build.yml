@@ -27,7 +27,7 @@ services:
       - /tmp:size=64m,noexec,nosuid,nodev
     ports:
       - "127.0.0.1:19763:19763"
-      # Optional: Web admin port (loopback ONLY; NEVER expose publicly).
+      # Optional: Web admin port (loopback by default; see docs/server/web-admin.md before publishing it).
       # - "127.0.0.1:19764:19764"
     volumes:
       - "${CLOUDYD_HOST_DATA_DIR:-./build/temp/docker-data}:/data"

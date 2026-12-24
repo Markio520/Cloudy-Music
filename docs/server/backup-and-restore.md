@@ -95,7 +95,7 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 
 ## 5. 灾难恢复与版本回退清单
 
-1. **异地归档建议**：定期将校验通过的 `backup-*.sqlite`、分发目录 `packages/` 与 `bridge/` 以及程序版本清单加密备份至异机或离线介质。**严禁归档** `invite.txt`、`control.json`、`admin-secret.txt`、TLS 私钥与签名种子。
+1. **异地归档建议**：定期将校验通过的 `backup-*.sqlite`、分发目录 `packages/` 与 `bridge/` 以及程序版本清单加密备份至异机或离线介质。**严禁归档** `invite.txt`、`control.json`、`admin-secret.txt`、`admin-auth.json`（二次验证密钥）、`admin-password.bcrypt`、TLS 私钥与签名种子。
 2. **仅程序升级失败（无数据损坏）**：停服后直接换回上一版本的 `cloudyd` 与 `cloudyd-ctl` 二进制并启动，无需回退数据库。
 3. **数据损坏或误操作回退**：
    - 先停服并完整保全现场（含 `server.sqlite` 及可能存在的 `-wal`/`-shm`）；
