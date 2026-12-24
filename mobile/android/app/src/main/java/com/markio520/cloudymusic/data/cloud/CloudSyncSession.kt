@@ -30,6 +30,35 @@ internal data class LibraryCursors(val likes: Long, val playlists: Long) {
     }
 }
 
+internal const val LIKES = "likes"
+internal const val PLAYLISTS = "playlists"
+internal fun kindOf(list: String) = if (list == "likes") LIKES else PLAYLISTS
+
+/** What the cloud holds after its whole history, the way every device reads it. */
+internal class CloudLibrary {
+    /** Names by ID, without deleted playlists. */
+    val playlists = linkedMapOf<String, String>()
+    val deleted = mutableSetOf<String>()
+    private val content = hashMapOf<String, LinkedHashMap<Pair<String, String>, CloudSong>>()
+
+    fun songs(list: String): Collection<CloudSong> = content[list]?.values.orEmpty()
+
+    fun apply(change: CloudChange) {
+        val list = change.list
+        if (list in deleted || change.kind != "create" && list != "likes" && list !in playlists) return
+        when (change.kind) {
+            "create", "rename" -> if (list != "likes" && (change.name.isNotBlank() || list !in playlists)) playlists[list] = change.name
+            "delete" -> {
+                playlists.remove(list)
+                content.remove(list)
+                deleted += list
+            }
+            "add" -> change.song?.let { content.getOrPut(list) { linkedMapOf() }.putIfAbsent(it.source to it.key, it) }
+            "remove" -> change.song?.let { content[list]?.remove(it.source to it.key) }
+        }
+    }
+}
+
 internal class PreviewCounts {
     val favorites = mutableSetOf<Pair<String, String>>()
     val playlists = mutableSetOf<String>()
@@ -47,6 +76,8 @@ internal class PreviewCounts {
     }
 }
 
+private const val REJOIN = "cloud_rejoin"
+
 class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
     private val db = repo.db
     private val store = db.asKeyValueStore()
@@ -62,6 +93,27 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
     internal fun advance(initial: LibraryCursors, prefs: CloudSyncScopePrefs, after: Long) {
         db.putState("likes_cursor", (if (prefs.syncFavorites) maxOf(initial.likes, after) else initial.likes).toString())
         if (prefs.syncPlaylists) db.setSyncCursor(maxOf(initial.playlists, after))
+    }
+
+    /** Kept until the merge is saved, also for a kind that is not synced at the moment. */
+    internal fun requestRejoin() {
+        Coordinator.saveLocalBackup(filesDir, snapshot(), "pre_restart")
+        db.writableDatabase.transaction {
+            db.putState(REJOIN, "$LIKES $PLAYLISTS")
+            db.putState("cloud_optional", "{}")
+        }
+    }
+
+    internal fun rejoining(prefs: CloudSyncScopePrefs): Set<String> =
+        db.getState(REJOIN).split(' ').filterTo(linkedSetOf()) {
+            it == LIKES && prefs.syncFavorites || it == PLAYLISTS && prefs.syncPlaylists
+        }
+
+    internal fun finishRejoin(kinds: Set<String>, head: Long) {
+        val prior = cursors()
+        db.putState("likes_cursor", (if (LIKES in kinds) head else prior.likes).toString())
+        if (PLAYLISTS in kinds) db.setSyncCursor(head)
+        db.putState(REJOIN, (db.getState(REJOIN).split(' ') - kinds).joinToString(" "))
     }
 
     // Do not upload pending operations from a previously bound household member.
@@ -89,6 +141,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
             Coordinator.saveScopePrefs(store, CloudSyncScopePrefs())
             db.putState(Coordinator.KEY_CONFLICT_COPIES, "")
             db.putState("likes_cursor", "0")
+            db.putState(REJOIN, "")
             db.putState("cloud_optional", "{}")
             db.putState("cloud_profile_sent", "")
             db.putState("cloud_pre_merge", "")

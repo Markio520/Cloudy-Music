@@ -20,6 +20,7 @@ import com.markio520.cloudymusic.core.OrderRecord
 import com.markio520.cloudymusic.core.OrderSong
 import com.markio520.cloudymusic.core.OrderUpdate
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.cloud.CloudLibrary
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
 import com.markio520.cloudymusic.data.sameRecording
@@ -368,6 +369,210 @@ class CloudyDatabaseTest {
         assertEquals(listOf("local:ms:2", "local:ms:1"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
     }
 
+    /** A cloud that keeps the whole history and can be put back to an older backup. */
+    private class RestorableCloud {
+        val history = mutableListOf<CloudChange>()
+        private val orders = mutableListOf<OrderRecord>()
+        private var lost = 0L
+        var failAfter = Int.MAX_VALUE
+
+        fun goBack(size: Int) {
+            lost = history.size.toLong()
+            while (history.size > size) history.removeAt(history.lastIndex)
+            orders.clear()
+        }
+
+        val exchange: suspend (CloudDevice, Long, List<CloudChange>) -> CoreResult<ExchangeOutcome> = { _, after, changes ->
+            when {
+                failAfter-- <= 0 -> CoreResult(false, error = "网络中断", code = "network")
+                after > history.size || after in (history.size + 1)..lost ->
+                    CoreResult(false, error = "云端同步版本早于本机", code = "cursor_rollback")
+                else -> {
+                    changes.filter { new -> history.none { it.id == new.id } }.forEach(history::add)
+                    val page = history.drop(after.toInt()).take(3)
+                    CoreResult(true, ExchangeOutcome(after + page.size, page))
+                }
+            }
+        }
+        val exchangeOrder: suspend (CloudDevice, Long, List<OrderUpdate>) -> CoreResult<OrderExchange> = { _, after, updates ->
+            if (after > orders.size) CoreResult(false, error = "云端同步版本早于本机", code = "cursor_rollback")
+            else {
+                updates.forEach { orders += OrderRecord(it.list, it.songs) }
+                CoreResult(true, OrderExchange(true, orders.size.toLong(), orders.drop(after.toInt())))
+            }
+        }
+
+        fun playlist(name: String) = CloudLibrary().also { history.forEach(it::apply) }.let { cloud ->
+            cloud.playlists.filterValues { it == name }.keys.map { id -> cloud.songs(id).map { it.key } }
+        }
+        fun likes() = CloudLibrary().also { history.forEach(it::apply) }.songs("likes").map { it.key }.toSet()
+    }
+
+    private suspend fun CloudyRepository.sync(cloud: RestorableCloud, prefs: CloudSyncScopePrefs = CloudSyncScopePrefs()) =
+        syncLibrary(device, prefs, cloud.exchange, cloud.exchangeOrder) { _, _ -> true }
+
+    private fun remoteSong(key: String) = CloudSong("demo", key, key, "歌手", "", 0)
+    private fun CloudyRepository.songsOf(name: String) =
+        db.getPlaylists().single { it.name == name }.let { db.getPlaylistTracks(it.id) }.map { it.sourceKey }
+    private fun CloudyRepository.likedKeys() = db.getFavoriteTracks().map { it.sourceKey }.toSet()
+
+    @Test
+    fun startingOverMergesBothSidesAfterTheCloudWentBack() = runBlocking {
+        val repo = repository()
+        val cloud = RestorableCloud()
+        val kept = repo.createPlaylist("旧名")
+        repo.addTracksToPlaylist(kept.id, listOf(online("a"), online("b")))
+        repo.toggleFavorite(online("before"))
+        repo.toggleFavorite(online("undone"))
+        repo.toggleFavorite(online("undone"))
+        repo.toggleFavorite(online("undone"))
+        assertTrue(repo.sync(cloud).ok)
+        val backup = cloud.history.size
+
+        repo.toggleFavorite(online("after"))
+        repo.addTracksToPlaylist(kept.id, listOf(online("c")))
+        repo.reorderPlaylistTracks(kept.id, listOf("c", "a", "b").map { online(it).identityKey })
+        repo.renamePlaylist(kept.id, "新名")
+        val later = repo.createPlaylist("后建")
+        repo.addTracksToPlaylist(later.id, listOf(online("x"), online("y")))
+        assertTrue(repo.sync(cloud).ok)
+
+        cloud.goBack(backup)
+        cloud.history += CloudChange("r1", "add", "likes", song = remoteSong("cloud"))
+        cloud.history += CloudChange("r2", "create", "elsewhere", "云端新歌单")
+        cloud.history += CloudChange("r3", "add", "elsewhere", song = remoteSong("e"))
+        cloud.history += CloudChange("r4", "add", kept.id, song = remoteSong("d"))
+        // Removed here while the sync was stopped.
+        repo.toggleFavorite(online("before"))
+        assertEquals("cursor_rollback", repo.sync(cloud).code)
+        assertEquals("cursor_rollback", repo.sync(cloud).code)
+        val before = cloud.history.size
+
+        repo.cloud.requestRejoin()
+        assertTrue(repo.sync(cloud).ok)
+        assertEquals(setOf("undone", "after", "cloud"), repo.likedKeys())
+        assertEquals(listOf("c", "a", "b", "d"), repo.songsOf("新名"))
+        assertEquals(listOf("x", "y"), repo.songsOf("后建"))
+        assertEquals(listOf("e"), repo.songsOf("云端新歌单"))
+        assertEquals(repo.likedKeys(), cloud.likes())
+        assertEquals(listOf(setOf("a", "b", "c", "d")), cloud.playlist("新名").map { it.toSet() })
+        assertEquals(listOf(listOf("x", "y")), cloud.playlist("后建"))
+        // Only what the cloud was missing goes up.
+        assertEquals(mapOf("remove" to 1, "add" to 4, "create" to 1, "rename" to 1),
+            cloud.history.drop(before).groupingBy { it.kind }.eachCount())
+
+        val total = cloud.history.size
+        assertTrue(repo.sync(cloud).ok)
+        assertEquals(total, cloud.history.size)
+        assertTrue(repo.db.getPendingSyncOps().isEmpty())
+        repo.toggleFavorite(online("after"))
+        assertTrue(repo.sync(cloud).ok)
+        assertEquals(setOf("undone", "cloud"), cloud.likes())
+    }
+
+    @Test
+    fun startingOverGoesOnAfterALostConnection() = runBlocking {
+        val repo = repository()
+        val cloud = RestorableCloud()
+        assertTrue(repo.sync(cloud).ok)
+        val list = repo.createPlaylist("歌单")
+        repo.addTracksToPlaylist(list.id, List(8) { online("s$it") })
+        repo.toggleFavorite(online("liked"))
+        assertTrue(repo.sync(cloud).ok)
+        cloud.goBack(0)
+        repeat(5) { cloud.history += CloudChange("r$it", "add", "likes", song = remoteSong("r$it")) }
+        repo.cloud.requestRejoin()
+        var failures = 0
+        for (calls in 0..20) {
+            cloud.failAfter = calls
+            if (repo.sync(cloud).ok) break
+            failures++
+            assertEquals(8, repo.songsOf("歌单").size)
+            assertTrue("liked" in repo.likedKeys())
+        }
+        assertTrue(failures > 2)
+        assertEquals(List(8) { "s$it" }, repo.songsOf("歌单"))
+        assertEquals(listOf(8), cloud.playlist("歌单").map { it.size })
+        assertEquals(List(5) { "r$it" }.toSet() + "liked", cloud.likes())
+        assertEquals(cloud.likes(), repo.likedKeys())
+        assertEquals(cloud.history.size, cloud.history.distinctBy { Triple(it.kind, it.list, it.song?.key) }.size)
+    }
+
+    @Test
+    fun aPausedKindStartsOverWhenItIsTurnedOnAgain() = runBlocking {
+        val repo = repository()
+        val cloud = RestorableCloud()
+        val list = repo.createPlaylist("歌单")
+        repo.addTracksToPlaylist(list.id, listOf(online("a"), online("b")))
+        // Removed and added again: replaying this history must not take the song away.
+        repo.removeTracksFromPlaylist(list.id, listOf(online("a")))
+        assertTrue(repo.sync(cloud).ok)
+        val backup = cloud.history.size
+        repo.addTracksToPlaylist(list.id, listOf(online("a")))
+        repo.toggleFavorite(online("liked"))
+        assertTrue(repo.sync(cloud).ok)
+        cloud.goBack(backup)
+        cloud.history += CloudChange("r1", "add", list.id, song = remoteSong("cloud"))
+
+        val likesOnly = CloudSyncScopePrefs(syncPlaylists = false)
+        repo.cloud.requestRejoin()
+        assertTrue(repo.sync(cloud, likesOnly).ok)
+        assertEquals(setOf("liked"), cloud.likes())
+        assertEquals(listOf("b", "a"), repo.songsOf("歌单"))
+        assertEquals(listOf(listOf("b", "cloud")), cloud.playlist("歌单"))
+
+        assertTrue(repo.sync(cloud).ok)
+        assertEquals(setOf("a", "b", "cloud"), repo.songsOf("歌单").toSet())
+        assertEquals(listOf(setOf("a", "b", "cloud")), cloud.playlist("歌单").map { it.toSet() })
+        val total = cloud.history.size
+        assertTrue(repo.sync(cloud).ok)
+        assertEquals(total, cloud.history.size)
+    }
+
+    @Test
+    fun aPlaylistDeletedInTheCloudGoesUpAgainWithItsImportDetails() = runBlocking {
+        val repo = repository()
+        val cloud = RestorableCloud()
+        val plan = ImportPlan(listOf(online("a"), online("b")), 0, 0)
+        val list = repo.commitPlaylistImport("导入", plan) { record(it.id, 0).copy(items = plan.tracks.map(::item)) }
+        val dropped = repo.createPlaylist("本机删掉的")
+        assertTrue(repo.sync(cloud).ok)
+        val backup = cloud.history.size
+        repo.toggleFavorite(online("liked"))
+        assertTrue(repo.sync(cloud).ok)
+        cloud.goBack(backup)
+        cloud.history += CloudChange("r1", "delete", list.id)
+        repo.deletePlaylist(dropped.id)
+
+        repo.cloud.requestRejoin()
+        assertTrue(repo.sync(cloud).ok)
+        assertTrue(repo.sync(cloud).ok)
+        val now = repo.db.getPlaylists().single()
+        assertEquals("导入", now.name)
+        assertEquals(listOf("a", "b"), repo.songsOf("导入"))
+        assertEquals(setOf(now.id), repo.loadPlaylistImportRecords()!!.records.keys)
+        assertEquals(2, repo.loadPlaylistImportRecords()!!.records.getValue(now.id).items.size)
+        assertEquals(listOf(listOf("a", "b")), cloud.playlist("导入"))
+        assertTrue(cloud.playlist("本机删掉的").isEmpty())
+    }
+
+    @Test
+    fun aFailedMergeChangesNothing() = runBlocking {
+        val repo = repository()
+        val cloud = RestorableCloud()
+        repo.toggleFavorite(online("mine"))
+        cloud.history += CloudChange("r1", "add", "likes", song = remoteSong("cloud"))
+        repo.cloud.requestRejoin()
+        val waiting = repo.db.getPendingSyncOps()
+        failOnWrite(repo.db, 1, "sync_cursor")
+        assertTrue(runCatching { repo.sync(cloud) }.isFailure)
+        repo.db.writableDatabase.beforeWrite = null
+        assertEquals(setOf("mine"), repo.likedKeys())
+        assertEquals(waiting, repo.db.getPendingSyncOps())
+        assertTrue(repo.sync(cloud).ok)
+        assertEquals(setOf("mine", "cloud"), cloud.likes())
+    }
+
     /** Keeps one item of each kind like the server: an upload that does not know the newest one is skipped. */
     private class PlaybackCloud {
         private val items = linkedMapOf<String, Pair<Long, JSONObject>>()
@@ -545,9 +750,49 @@ class CloudyDatabaseTest {
 
         // A song added by hand stays when the import succeeds.
         repo.addTrackToPlaylist(playlist.id, track("manual"))
-        assertEquals(5, repo.reimportPlaylist(before, plan, next))
+        assertEquals(5, repo.reimportPlaylist(before, plan, next).total)
         assertEquals(listOf("new0", "new1", "new2", "new3", "manual"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
         assertEquals(next, repo.loadPlaylistImportRecords()!!.records[playlist.id])
+    }
+
+    @Test
+    fun reimportLeavesOutSongsTheUserRemoved() = runBlocking {
+        val repo = repository()
+        val file = ImportPlan(List(4) { track("s$it") }, 0, 0)
+        val waiting = TrackItem(identityKey = "import:w", title = "没有音频", artist = "歌手", sourceId = "import", sourceKey = "w")
+        val playlist = repo.commitPlaylistImport("歌单", file.copy(tracks = file.tracks + waiting)) {
+            record(it.id, 0).copy(items = file.tracks.map(::item) + ImportTrackRecord(id = "${it.id}:4:import:w",
+                rawTitle = "没有音频", rawArtist = "歌手", status = ImportTrackStatus.PENDING, matchedIdentityKey = ""))
+        }
+        suspend fun saved() = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
+        suspend fun keys() = repo.getPlaylistTracks(playlist.id).map { it.identityKey }
+        suspend fun again(tracks: List<TrackItem>) =
+            repo.reimportPlaylist(saved(), ImportPlan(tracks, 0, 0), saved().copy(items = tracks.map(::item)))
+        repo.savePlaylistImportRecord(saved().let { r -> r.copy(items = r.items.map { if (it.id == "s2") it.copy(locked = true) else it }) })
+        repo.removeTracksFromPlaylist(playlist.id, listOf(track("s1"), track("s2"), waiting))
+
+        // The removed songs are a plain match, a locked match and one whose audio only turned up now.
+        val found = track("found").copy(title = "没有音频", artist = "歌手")
+        assertEquals(3, again(file.tracks + found).skipped)
+        assertEquals(listOf("s0", "s3"), keys())
+
+        // Still left out after an import file without them, and the rest updates as before.
+        assertEquals(0, again(listOf(track("s0"), track("s5"))).skipped)
+        assertEquals(listOf("s0", "s5"), keys())
+        assertEquals(3, again(file.tracks + found + track("s5")).skipped)
+        assertEquals(setOf("s0", "s3", "s5"), keys().toSet())
+
+        // Added back by hand, the song belongs to the playlist again.
+        repo.addTrackToPlaylist(playlist.id, track("s1"))
+        assertEquals(2, again(file.tracks + found).skipped)
+        assertEquals(setOf("s0", "s1", "s3"), keys().toSet())
+    }
+
+    @Test
+    fun scannedFilesOfTwoPhonesHaveDifferentKeys() {
+        val tag = LocalAudioScanner.deviceTag("a1")
+        assertEquals(tag, LocalAudioScanner.deviceTag("a1"))
+        assertFalse(tag == LocalAudioScanner.deviceTag("b2"))
     }
 
     private fun item(t: TrackItem) = ImportTrackRecord(

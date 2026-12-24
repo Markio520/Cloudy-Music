@@ -406,7 +406,11 @@ class CloudSyncCoordinatorTest {
     fun syncHintsSayWhatTheUserCanDo() {
         fun hint(code: String) = CloudSyncCoordinator.buildRecoveryHint(code, "提示")
         assertTrue("管理员" in hint("storage_full"))
-        assertTrue("重新登录" in hint("cursor_rollback"))
+        assertTrue("重新开始同步" in hint("cursor_rollback"))
+        val stopped = CloudSyncCoordinator.recordSyncFailure(AutoSyncStatus(), "提示", "cursor_rollback")
+        assertTrue(AutoSyncStatus.fromJson(stopped.toJson()).needsRestart)
+        assertFalse(CloudSyncCoordinator.recordSyncFailure(stopped, "提示", "server_busy").needsRestart)
+        assertFalse(CloudSyncCoordinator.recordSyncSuccess(stopped).needsRestart)
         assertFalse("重新登录" in hint("server_busy"))
     }
 }

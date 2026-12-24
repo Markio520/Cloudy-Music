@@ -250,6 +250,7 @@ fun PrivateCloudScreen(
                         syncing = ui.isSyncing,
                         onUpdateScope = cloud::update,
                         onSyncNow = syncAction,
+                        onRestartSync = cloud::restartSync,
                         onOpenBackupRestore = cloud::openBackup,
                     )
                 }

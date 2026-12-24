@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.data.local
 
 import com.markio520.cloudymusic.data.LYRICS_LIMIT
 import com.markio520.cloudymusic.data.readDocumentText
+import android.annotation.SuppressLint
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Size
 import coil.decode.DataSource
 import coil.decode.ImageSource
@@ -74,6 +76,16 @@ object LocalAudioScanner {
         MessageDigest.getInstance("SHA-256").digest(uri.toByteArray(Charsets.UTF_8))
             .take(16).joinToString("") { "%02x".format(it) }
 
+    /**
+     * Keeps this phone's file numbers apart from those of other phones in the same cloud library.
+     * It survives a reinstall, as the numbers do; the system's own id never leaves the phone.
+     */
+    @SuppressLint("HardwareIds")
+    private fun deviceTag(context: Context): String =
+        deviceTag(Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty())
+
+    internal fun deviceTag(androidId: String): String = safKeyHash("cloudy-local:$androidId").take(12)
+
     private fun probeAudioFormat(context: Context, uri: Uri): Pair<String, Int> {
         val extractor = MediaExtractor()
         return try {
@@ -107,6 +119,7 @@ object LocalAudioScanner {
         } else android.Manifest.permission.READ_EXTERNAL_STORAGE
         check(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
         val tracks = mutableListOf<TrackItem>()
+        val device = deviceTag(context)
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
@@ -215,7 +228,7 @@ object LocalAudioScanner {
                         uri = contentUri.toString(),
                         coverUri = coverUri,
                         sourceId = "local",
-                        sourceKey = "ms:$id",
+                        sourceKey = "ms:$device:$id",
                         format = format,
                         bitrateKbps = if (bitrateCol >= 0) (c.getLong(bitrateCol) / 1000).toInt() else 0,
                         sampleRateHz = sampleRateHz,
@@ -269,7 +282,7 @@ object LocalAudioScanner {
             uri = uri.toString(),
             coverUri = artworkUri(uri),
             sourceId = "local",
-            sourceKey = "saf:$keyHash",
+            sourceKey = "saf:${deviceTag(context)}:$keyHash",
             format = if (codec == "UNKNOWN" && sampleRateHz == 0) inferFormat(displayName, mime) else codec,
             bitrateKbps = bitrateKbps,
             sampleRateHz = sampleRateHz,

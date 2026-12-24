@@ -277,7 +277,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 }
                 execSQL(
                     "UPDATE sync_pending_ops SET song_key=? WHERE song_source='local' AND song_key=?",
-                    arrayOf(new.removePrefix("local:"), old.removePrefix("local:")),
+                    arrayOf(tracks.first { it.identityKey == new }.sourceKey, old.removePrefix("local:")),
                 )
             }
             if (migrated.isNotEmpty()) {
@@ -693,6 +693,18 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.update("playlists", cv, "id = ?", arrayOf(id))
+    }
+
+    /** Call inside a transaction. The songs, their order and the import details go along. */
+    fun changePlaylistId(id: String, next: String) {
+        val record = loadImportRecords().records[id]
+        for ((table, column) in listOf("playlists" to "id", "playlist_tracks" to "playlist_id")) {
+            writableDatabase.update(table, ContentValues().apply { put(column, next) }, "$column = ?", arrayOf(id))
+        }
+        deletePlaylist(id)
+        // Row ids start with the playlist id.
+        val items = record?.items?.map { if (it.id.startsWith("$id:")) it.copy(id = next + it.id.removePrefix(id)) else it }
+        if (record != null) saveImportRecord(record.copy(playlistId = next, items = items.orEmpty()))
     }
 
     fun deletePlaylist(id: String) {

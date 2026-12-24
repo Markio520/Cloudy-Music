@@ -1036,17 +1036,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         failedCount = plan.missing,
                         items = mergedItems,
                     )
-                    val total = repo.reimportPlaylist(existingRecord, plan, rec)
+                    val done = repo.reimportPlaylist(existingRecord, plan, rec)
                     _ui.update {
                         it.copy(
                             playlistImportPreview = null,
                             importPlan = null,
                             pendingReimportPlaylistId = null,
-                            playlistImportRecords = it.playlistImportRecords + (reimportPlaylistId to rec),
+                            playlistImportRecords = it.playlistImportRecords + (reimportPlaylistId to done.record),
                         )
                     }
                     refreshLibrary()
-                    showMessage("已重新导入并合并歌单（保留手动添加与已锁定曲目），共 $total 首")
+                    val skipped = if (done.skipped > 0) "，移出过的 ${done.skipped} 首没有加回" else ""
+                    showMessage("已重新导入并合并歌单（保留手动添加与已锁定曲目），共 ${done.total} 首$skipped")
                     return@launch
                 }
 
@@ -1384,12 +1385,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshSourcePacks()
     }
 
-    fun syncNow() {
+    fun syncNow(restart: Boolean = false) {
         val device = _ui.value.cloudDevice ?: return
         if (_ui.value.isSyncing) return
         syncJob = viewModelScope.launch {
             _ui.update { it.copy(isSyncing = true) }
-            val res = repo.syncWithCloud()
+            val res = if (restart) repo.restartSync() else repo.syncWithCloud()
             if (_ui.value.cloudDevice != device) return@launch
             _ui.update { it.copy(isSyncing = false) }
             if (res.ok && res.data != null) {

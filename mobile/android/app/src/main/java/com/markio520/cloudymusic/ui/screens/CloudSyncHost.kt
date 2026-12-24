@@ -102,6 +102,8 @@ class CloudActions internal constructor(
         else runTask { preview = withContext(Dispatchers.IO) { session.preview(device) } }
     }
 
+    fun restartSync() = vm.syncNow(restart = true)
+
     private var automatic: Job? = null
 
     fun autoSync() {

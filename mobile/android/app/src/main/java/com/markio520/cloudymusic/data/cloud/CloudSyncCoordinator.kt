@@ -113,7 +113,10 @@ data class AutoSyncStatus(
     val nextRetryAtMs: Long = 0L,
     val lastError: String = "",
     val recoveryHint: String = "",
+    val errorCode: String = "",
 ) {
+    /** The cloud went back to an older backup, only starting over helps. */
+    val needsRestart: Boolean get() = errorCode == "cursor_rollback"
     val hasError: Boolean get() = lastError.isNotBlank() || consecutiveFailures > 0
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -123,6 +126,7 @@ data class AutoSyncStatus(
         put("nextRetryAtMs", nextRetryAtMs)
         put("lastError", lastError)
         put("recoveryHint", recoveryHint)
+        put("errorCode", errorCode)
     }
 
     companion object {
@@ -135,6 +139,7 @@ data class AutoSyncStatus(
                 nextRetryAtMs = obj.optLong("nextRetryAtMs", 0L),
                 lastError = obj.optString("lastError", ""),
                 recoveryHint = obj.optString("recoveryHint", ""),
+                errorCode = obj.optString("errorCode", ""),
             )
         }
     }
@@ -555,6 +560,7 @@ object CloudSyncCoordinator {
         nextRetryAtMs = 0L,
         lastError = "",
         recoveryHint = "",
+        errorCode = "",
     )
 
     fun recordSyncFailure(
@@ -570,6 +576,7 @@ object CloudSyncCoordinator {
             nextRetryAtMs = nowMs + backoff,
             lastError = errorMessage.trim().ifBlank { "同步失败" },
             recoveryHint = buildRecoveryHint(errorCode, errorMessage),
+            errorCode = errorCode,
         )
     }
 
@@ -579,7 +586,7 @@ object CloudSyncCoordinator {
             errorCode == "storage_full" ->
                 "请联系管理员调高容量，之后会自动补传。删除歌曲不会腾出空间。"
             errorCode == "cursor_rollback" ->
-                "云端可能恢复过旧备份。请退出私人云后重新登录，本机歌单会保留。"
+                "云端恢复过旧备份。点「重新开始同步」合并两边内容，不会删除歌曲和歌单。"
             errorCode == "server_busy" ->
                 "稍后会自动重试，也可手动点击立即同步。"
             "unauthorized" in lower || "401" in lower || "token" in lower || "revoked" in lower ->

@@ -406,6 +406,32 @@ internal fun ImportTrackRecord.placeholderKey(playlistId: String): String? =
 private fun importSlotSignature(title: String, artist: String): String =
     "${normalizeTrackKeyPart(title)}\u001f${normalizeTrackKeyPart(artist)}"
 
+/** The song this row put into the playlist: its match, or the placeholder while there is none. */
+internal fun ImportTrackRecord.songKey(playlistId: String): String? =
+    matchedIdentityKey?.ifBlank { null } ?: placeholderKey(playlistId)
+
+/** Imported rows whose song the user has since taken out of the playlist. [existingTrackKeys] includes hidden songs. */
+internal fun PlaylistImportRecord.removedItems(existingTrackKeys: Collection<String>): List<ImportTrackRecord> {
+    val here = existingTrackKeys.toHashSet()
+    return items.filter { item ->
+        val key = item.songKey(playlistId)
+        key != null && key !in here
+    }
+}
+
+/** Drops the songs of [removed] rows from a new import, unless the playlist still has them. */
+internal fun List<TrackItem>.withoutRemoved(
+    removed: List<ImportTrackRecord>,
+    playlistId: String,
+    existingTrackKeys: Collection<String>,
+): List<TrackItem> {
+    if (removed.isEmpty()) return this
+    val here = existingTrackKeys.toHashSet()
+    val keys = removed.mapNotNullTo(hashSetOf()) { it.songKey(playlistId) }
+    val slots = removed.mapTo(hashSetOf()) { importSlotSignature(it.rawTitle, it.rawArtist) }
+    return filter { it.identityKey in here || it.identityKey !in keys && importSlotSignature(it.title, it.artist) !in slots }
+}
+
 /**
  * 纯函数：重新导入歌单时合并曲目标识，严格保护：
  * 1. 用户后续手动加入的歌曲（不在旧导入记录中，或标记为 `manuallyAdded == true`）绝不被移除；
@@ -434,7 +460,7 @@ fun mergeReimportKeepingManual(
 
     val autoImportedKeys = importRecord.items
         .filter { !it.manuallyAdded && !it.locked }
-        .mapNotNullTo(hashSetOf()) { it.matchedIdentityKey?.ifBlank { null } ?: it.placeholderKey(importRecord.playlistId) }
+        .mapNotNullTo(hashSetOf()) { it.songKey(importRecord.playlistId) }
 
     // 现有歌单中所有非“未锁定自动导入”的曲目（含用户手动加入与已锁定项）均须保留
     val protectedManualKeys = existingTrackKeys.filter { key ->

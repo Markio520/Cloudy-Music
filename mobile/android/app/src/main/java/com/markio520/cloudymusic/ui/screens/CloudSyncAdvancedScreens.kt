@@ -86,10 +86,24 @@ fun CloudSyncScopeAndAutoSection(
     syncing: Boolean = false,
     onUpdateScope: (CloudSyncScopePrefs) -> Unit,
     onSyncNow: () -> Unit,
+    onRestartSync: () -> Unit,
     onOpenBackupRestore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
+    var confirmRestart by remember { mutableStateOf(false) }
+    if (confirmRestart) {
+        CloudyDialog(
+            title = "重新开始同步？",
+            subtitle = "合并本机和云端的歌曲与歌单，两边都不会删除。",
+            onDismissRequest = { confirmRestart = false },
+            confirmLabel = "重新开始",
+            onConfirm = {
+                confirmRestart = false
+                onRestartSync()
+            },
+        ) {}
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -143,7 +157,9 @@ fun CloudSyncScopeAndAutoSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (autoSyncStatus.nextRetryAtMs > 0L) {
+                        text = if (autoSyncStatus.needsRestart) {
+                            "自动同步已停止"
+                        } else if (autoSyncStatus.nextRetryAtMs > 0L) {
                             "下次自动重试：${formatSyncTimestamp(autoSyncStatus.nextRetryAtMs)}"
                         } else {
                             "等待网络恢复后重试"
@@ -152,10 +168,10 @@ fun CloudSyncScopeAndAutoSection(
                         color = c.inkSecondary,
                     )
                     CloudyPrimaryButton(
-                        label = if (syncing) "同步中…" else "立即重试",
+                        label = if (syncing) "同步中…" else if (autoSyncStatus.needsRestart) "重新开始同步" else "立即重试",
                         icon = Icons.Rounded.Sync,
                         enabled = !syncing,
-                        onClick = onSyncNow,
+                        onClick = { if (autoSyncStatus.needsRestart) confirmRestart = true else onSyncNow() },
                     )
                 }
             }
