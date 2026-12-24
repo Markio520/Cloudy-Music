@@ -2,6 +2,8 @@ package com.markio520.cloudymusic.ui.screens
 
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
@@ -40,8 +42,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,6 +107,7 @@ fun DailyRecommendScreen(
     dateMonth: Int = java.time.LocalDate.now().monthValue,
     dateDay: Int = java.time.LocalDate.now().dayOfMonth,
     onShufflePlay: (() -> Unit)? = null,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 104.dp,
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -126,8 +127,8 @@ fun DailyRecommendScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = 104.dp),
+                .statusBarsPadding().sideInsets(),
+            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = bottomContentPadding),
         ) {
             // Header (design 11): 64dp calendar card + 每日推荐 24 + meta; the note is folded under the title.
             item(key = "daily_header") {
@@ -303,7 +304,7 @@ fun RecommendationPrefsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .navigationBarsPadding(),
         ) {
             Row(
@@ -617,13 +618,9 @@ private fun PrefSwitchRow(
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(12.dp))
-        Switch(
+        CloudySwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = c.accentOnSolid,
-                checkedTrackColor = c.accent,
-            ),
         )
     }
 }

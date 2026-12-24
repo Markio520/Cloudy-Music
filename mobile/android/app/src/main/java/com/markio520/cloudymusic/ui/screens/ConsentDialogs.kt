@@ -1,19 +1,25 @@
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -21,6 +27,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -71,11 +78,14 @@ fun ConsentDialog(
         }
         val title = if (c.isDark) c.inkPrimary else Color(0xFF1D1A1C)
         val body = if (c.isDark) c.inkSecondary else Color(0xFF55505A)
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val stacked = consentButtonsStacked(maxWidth, LocalDensity.current.fontScale)
         Column(
             Modifier
-                .fillMaxWidth()
                 // Vertical room for the shadow: a dialog window clips whatever draws outside it.
-                .padding(horizontal = 32.dp, vertical = 72.dp)
+                .padding(horizontal = 32.dp, vertical = consentMargin(maxHeight))
+                .widthIn(max = 480.dp)
+                .fillMaxWidth()
                 .dialogEnter()
                 .glass(shape, style, LocalSheetBackdrop.current)
                 .clip(shape)
@@ -104,23 +114,39 @@ fun ConsentDialog(
             }
             Text(
                 text,
-                modifier = Modifier.padding(top = 12.dp),
+                // Long text scrolls; the buttons below always stay reachable.
+                modifier = Modifier.padding(top = 12.dp).weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 fontSize = 14.sp,
                 lineHeight = 23.sp,
                 color = body,
             )
             Spacer(Modifier.height(24.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (step == ConsentStep.WELCOME) {
-                    CloudySecondaryButton("不同意", onDisagree, Modifier.weight(1f))
-                    CloudyPrimaryButton("同意并继续", onAgree, Modifier.weight(1f))
-                } else {
-                    CloudySecondaryButton("退出", onExit, Modifier.weight(1f))
-                    CloudyPrimaryButton("返回查看", onReview, Modifier.weight(1f))
+            val welcome = step == ConsentStep.WELCOME
+            val secondary: @Composable (Modifier) -> Unit = { CloudySecondaryButton(if (welcome) "不同意" else "退出", if (welcome) onDisagree else onExit, it) }
+            val primary: @Composable (Modifier) -> Unit = { CloudyPrimaryButton(if (welcome) "同意并继续" else "返回查看", if (welcome) onAgree else onReview, it) }
+            if (stacked) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    primary(Modifier.fillMaxWidth())
+                    secondary(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    secondary(Modifier.weight(1f))
+                    primary(Modifier.weight(1f))
                 }
             }
         }
+        }
     }
+}
+
+/** Outer vertical margin of the card: roomy on a normal phone, small in landscape / split screen. */
+internal fun consentMargin(windowHeight: Dp): Dp = if (windowHeight < 560.dp) 20.dp else 72.dp
+
+/** Whether 「同意并继续」 (5 × 14sp + 32dp padding) no longer fits half of the card's button row. */
+internal fun consentButtonsStacked(windowWidth: Dp, fontScale: Float): Boolean {
+    val cardInner = minOf(windowWidth - 64.dp, 480.dp) - 48.dp
+    return (cardInner - 10.dp) / 2 < 70.dp * fontScale + 34.dp
 }
 
 /** `box-shadow: 0 20px 50px rgba(0,0,0,.2)`. */

@@ -28,7 +28,7 @@
             android:layout_height="48dp"
             android:contentDescription="@string/app_name"
             android:scaleType="centerCrop"
-            android:src="@drawable/ic_cloudy_brand_dark" />
+            android:src="@drawable/widget_cloudy_cover" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -45,7 +45,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Cloudy"
-                android:textColor="#F5F5F7"
+                android:textColor="@color/widget_ink"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
@@ -57,7 +57,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="轻触打开播放器"
-                android:textColor="#A3EBEBF5"
+                android:textColor="@color/widget_ink_secondary"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -70,7 +70,7 @@
             android:padding="5dp"
             android:scaleType="fitCenter"
             android:src="@android:drawable/ic_media_previous"
-            android:tint="#F5F5F7" />
+            android:tint="@color/widget_ink" />
 
         <ImageButton
             android:id="@+id/widget_btn_play_pause"
@@ -94,7 +94,7 @@
             android:padding="5dp"
             android:scaleType="fitCenter"
             android:src="@android:drawable/ic_media_next"
-            android:tint="#F5F5F7" />
+            android:tint="@color/widget_ink" />
     </LinearLayout>
     <ProgressBar
         android:id="@+id/widget_progress"

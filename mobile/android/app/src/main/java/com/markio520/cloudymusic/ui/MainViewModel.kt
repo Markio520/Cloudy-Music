@@ -191,6 +191,8 @@ data class MainUiState(
     val avatarStamp: Long = 0L,
     // Toast / Banner feedback
     val snackbarMessage: String? = null,
+    /** Shown as 「撤销」 next to [snackbarMessage]. */
+    val snackbarUndo: (() -> Unit)? = null,
 ) {
     val activeOverlay: AppOverlay get() = overlayStack.lastOrNull() ?: AppOverlay.NONE
 
@@ -527,8 +529,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAvatar() {
         viewModelScope.launch(preferences) {
+            val previous = runCatching { sceneStore.avatarFile.readBytes() }.getOrNull()
             sceneStore.clearAvatar()
             _ui.update { it.copy(avatarStamp = 0L) }
+            if (previous != null) showUndoable("已移除头像") {
+                viewModelScope.launch(preferences) {
+                    runCatching { sceneStore.saveAvatar { it.writeBytes(previous) } }
+                        .onSuccess { _ui.update { it.copy(avatarStamp = sceneStore.avatarFile.lastModified().coerceAtLeast(1L)) } }
+                        .onFailure { showMessage("未能恢复头像") }
+                }
+            }
         }
     }
 
@@ -566,11 +576,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSnackbar() {
-        _ui.update { it.copy(snackbarMessage = null) }
+        _ui.update { it.copy(snackbarMessage = null, snackbarUndo = null) }
     }
 
     fun showMessage(msg: String) {
-        _ui.update { it.copy(snackbarMessage = msg) }
+        _ui.update { it.copy(snackbarMessage = msg, snackbarUndo = null) }
+    }
+
+    private fun showUndoable(msg: String, undo: () -> Unit) {
+        _ui.update { it.copy(snackbarMessage = msg, snackbarUndo = undo) }
     }
 
     // --- Play mode: every switch says which mode is now on ---
@@ -792,7 +806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val liked = repo.toggleFavorite(track)
             refreshFavorites()
-            showMessage(if (liked) "已加入「我喜欢的音乐」" else "已取消红心收藏")
+            showMessage(if (liked) "已加入「我喜欢的音乐」" else "已取消喜欢")
         }
     }
 
@@ -858,13 +872,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createPlaylistWithTrack(name: String, track: TrackItem) {
-        if (name.isBlank()) return
+    fun createPlaylistWithTrack(name: String, track: TrackItem) = createPlaylistWithTracks(name, listOf(track))
+
+    fun createPlaylistWithTracks(name: String, tracks: List<TrackItem>, onAdded: () -> Unit = {}) {
+        if (name.isBlank() || tracks.isEmpty()) return
         viewModelScope.launch {
             try {
-                val plan = com.markio520.cloudymusic.model.ImportPlan(listOf(track), 0, 0)
+                val plan = com.markio520.cloudymusic.model.ImportPlan(tracks.distinctBy { it.identityKey }, 0, 0)
                 val playlist = repo.commitPlaylistImport(name.trim(), plan)
                 refreshLibrary()
+                onAdded()
                 showMessage("已新建并加入「${playlist.name}」")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { showMessage("未能新建歌单，请重试") }
@@ -1116,8 +1133,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSearchHistory() {
         viewModelScope.launch(preferences) {
+            val previous = repo.getSearchHistory()
             repo.clearSearchHistory()
             _ui.update { it.copy(searchHistory = emptyList()) }
+            if (previous.isNotEmpty()) showUndoable("已清空搜索记录") {
+                viewModelScope.launch(preferences) {
+                    // Oldest first; searches made since then stay on top.
+                    (repo.getSearchHistory() + previous).asReversed().forEach { repo.addSearchHistory(it) }
+                    _ui.update { it.copy(searchHistory = repo.getSearchHistory()) }
+                }
+            }
         }
     }
 
@@ -1742,7 +1767,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val changed = repo.setFavoriteBatch(tracks, liked)
             refreshLibrary()
-            showMessage(if (liked) "已收藏 $changed 首" else "已取消收藏 $changed 首")
+            showMessage(if (liked) "已喜欢 $changed 首" else "已取消喜欢 $changed 首")
         }
     }
 
@@ -1753,10 +1778,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         batchToggleFavorite(tracks, liked = !allFavorited)
     }
 
-    fun batchAddToPlaylist(playlistId: String, tracks: List<TrackItem>) {
+    fun batchAddToPlaylist(playlistId: String, tracks: List<TrackItem>, onAdded: () -> Unit = {}) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
             val (added, existing) = repo.addTracksToPlaylist(playlistId, tracks)
+            onAdded()
             refreshLibrary()
             val msg = if (existing > 0) "已添加 $added 首，跳过已存在 $existing 首" else "已添加 $added 首到歌单"
             showMessage(msg)
@@ -1766,9 +1792,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun batchRemoveFromPlaylist(playlistId: String, tracks: List<TrackItem>) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
+            val before = repo.getPlaylistTracks(playlistId).map { it.identityKey }
             repo.removeTracksFromPlaylist(playlistId, tracks)
             refreshLibrary()
-            showMessage("已从歌单移除 ${tracks.size} 首")
+            showUndoable("已从歌单移除 ${tracks.size} 首") { undoBatchRemove(playlistId, tracks, before) }
+        }
+    }
+
+    private fun undoBatchRemove(playlistId: String, tracks: List<TrackItem>, before: List<String>) {
+        viewModelScope.launch {
+            runCatching {
+                val current = repo.getPlaylistTracks(playlistId).map { it.identityKey }
+                repo.addTracksToPlaylist(playlistId, tracks)
+                // Adding to a deleted playlist does nothing, so confirm the songs are back.
+                val restored = repo.getPlaylistTracks(playlistId).map { it.identityKey }.toSet()
+                check(tracks.all { it.identityKey in restored })
+                repo.reorderPlaylistTracks(playlistId, com.markio520.cloudymusic.model.restoreRemovedOrder(current, before, tracks.map { it.identityKey }))
+            }.onSuccess {
+                refreshLibrary()
+                showMessage("已恢复 ${tracks.size} 首")
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                refreshLibrary()
+                showMessage("未能撤销移除，歌单可能已被删除")
+            }
         }
     }
 

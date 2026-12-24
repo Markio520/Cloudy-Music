@@ -3,6 +3,7 @@ package com.markio520.cloudymusic
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.markio520.cloudymusic.ui.MainUiState
+import com.markio520.cloudymusic.ui.components.LocalCoveredByPlayer
 import com.markio520.cloudymusic.ui.components.rememberSystemReduceMotion
 import com.markio520.cloudymusic.ui.components.navTransform
 import com.markio520.cloudymusic.ui.components.MotionPolicy
@@ -22,6 +23,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.model.playlistFileName
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
 import com.markio520.cloudymusic.ui.player.PlayerMoreBottomSheet
 import com.markio520.cloudymusic.ui.player.PlayerMoreSubPanel
@@ -259,7 +261,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CloudyRoot(viewModel: MainViewModel) {
     val ui by viewModel.ui.collectAsState()
-    val playback by viewModel.playbackState.collectAsState()
+    // The position ticks ~16×/s: the root only follows everything else, position readers take [playbackNow].
+    val playbackNow = viewModel.playbackState.collectAsState()
+    val playback by remember { androidx.compose.runtime.derivedStateOf { playbackNow.value.copy(positionMs = 0L) } }
     val sleepTimer by viewModel.sleepTimerState.collectAsState()
     val audioEffects by viewModel.audioEffectState.collectAsState()
     val downloadTasks by viewModel.downloadTasks.collectAsState()
@@ -288,6 +292,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     var showQrScanner by remember { mutableStateOf(false) }
     var trackToAddToPlaylist by remember { mutableStateOf<TrackItem?>(null) }
     var batchTracksToAdd by remember { mutableStateOf<List<TrackItem>?>(null) }
+    var batchAdded by remember { mutableStateOf({}) }
+    // Multi-select stays on until the songs really were added.
+    val requestBatchAdd: (List<TrackItem>, () -> Unit) -> Unit = { list, added ->
+        batchTracksToAdd = list
+        batchAdded = added
+    }
     var actionSheetTrack by remember { mutableStateOf<TrackItem?>(null) }
     var detailSheetTrack by remember { mutableStateOf<TrackItem?>(null) }
     var playerMorePanel by remember { mutableStateOf<PlayerMoreSubPanel?>(null) }
@@ -359,19 +369,23 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     }
 
     // Snackbar feedback observer
-    LaunchedEffect(ui.snackbarMessage) {
+    LaunchedEffect(ui.snackbarMessage, ui.snackbarUndo) {
         val msg = ui.snackbarMessage ?: return@LaunchedEffect
-        val undo = viewModel.music.canUndo.value && viewModel.music.feedbackMessage == msg
+        val undoAction = ui.snackbarUndo
+        val undo = undoAction != null || viewModel.music.canUndo.value && viewModel.music.feedbackMessage == msg
         val result = snackbarHostState.showSnackbar(
             msg, actionLabel = if (undo) "撤销" else null, duration = SnackbarDuration.Short,
         )
-        if (undo && result == androidx.compose.material3.SnackbarResult.ActionPerformed) viewModel.music.undoFeedback()
+        if (undo && result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+            if (undoAction != null) undoAction() else viewModel.music.undoFeedback()
+        }
         viewModel.clearSnackbar()
     }
     LaunchedEffect(playback.errorMessage) {
         val err = playback.errorMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(err)
-        viewModel.playback.clearError()
+        // The open player shows the same error in its own banner. The error itself stays until a retry
+        // works, the song changes or the banner is closed, so 重试 is still there later.
+        if (!viewModel.ui.value.isPlayerExpanded) snackbarHostState.showSnackbar(err)
     }
 
     // Scoped Storage audio permission launcher
@@ -553,10 +567,21 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             insetsController.isAppearanceLightNavigationBars = !darkSystemChrome
         }
 
-        val currentProgress = currentTrack?.let { cur ->
-            val dur = playback.durationMs.coerceAtLeast(cur.durationMs).coerceAtLeast(1L)
-            (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-        } ?: 0f
+        val currentProgress: () -> Float = remember {
+            {
+                val now = playbackNow.value
+                now.currentTrack?.let { cur ->
+                    val dur = now.durationMs.coerceAtLeast(cur.durationMs).coerceAtLeast(1L)
+                    (now.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                } ?: 0f
+            }
+        }
+        // Once the player has fully opened, animations underneath it stop.
+        var playerCovers by remember { mutableStateOf(false) }
+        LaunchedEffect(ui.isPlayerExpanded) {
+            if (ui.isPlayerExpanded) kotlinx.coroutines.delay(Motion.PLAYER.toLong())
+            playerCovers = ui.isPlayerExpanded
+        }
 
         val cloud = CloudSyncHost(viewModel, ui)
         val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -629,8 +654,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     )
         }
         // Folder / source browsers moved out of 音乐库 into 本地与扫描 / 音源管理.
+        val libraryListings = remember { mutableMapOf<String, com.markio520.cloudymusic.ui.screens.LibraryListing>() }
         val libraryBrowser: @Composable (MainUiState, LibraryBrowse) -> Unit = { ui, browse ->
             LibraryScreen(
+                listingCache = libraryListings,
                 ui = ui,
                 currentPlayingKey = currentTrack?.identityKey,
                 isPlaying = playback.isPlaying,
@@ -656,7 +683,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 onUpdateCategoryPrefs = viewModel::updateCategorySortFilter,
                 onAppendToQueue = viewModel::appendToQueue,
                 onBatchFavorite = viewModel::batchSmartToggleFavorite,
-                onBatchAddToPlaylist = { batchTracksToAdd = it },
+                onBatchAddToPlaylist = requestBatchAdd,
                 onBatchDownload = viewModel::downloadTracks,
                 onBatchRemoveFromLibrary = { list -> viewModel.removeTracksFromLibrary(list.map { it.identityKey }) },
                 onOpenTrackActions = { actionSheetTrack = it },
@@ -672,9 +699,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .background(c.background)
-                .backdropSource(screenBackdrop),
+                // Only the first-run consent card blurs the whole screen; stop recording it afterwards.
+                .then(if (ui.consentAccepted) Modifier else Modifier.backdropSource(screenBackdrop)),
         ) {
-          CompositionLocalProvider(LocalBackdrop provides null, LocalSheetBackdrop provides screenBackdrop, LocalSceneFallbackSink provides backdrop) {
+          CompositionLocalProvider(LocalBackdrop provides null, LocalSheetBackdrop provides screenBackdrop, LocalSceneFallbackSink provides backdrop, LocalCoveredByPlayer provides playerCovers) {
             // Pages: each slot keeps the ui snapshot it was last shown with, so a page leaving the screen
             // still renders its own content while it slides out. Sub-pages slide in from the right and
             // out to the right on back; tab switches cross-fade.
@@ -741,6 +769,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
 
                     MainTab.LIBRARY -> {
                         LibraryScreen(
+                            listingCache = libraryListings,
                             ui = ui,
                             currentPlayingKey = currentTrack?.identityKey,
                             isPlaying = playback.isPlaying,
@@ -767,7 +796,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onUpdateCategoryPrefs = viewModel::updateCategorySortFilter,
                             onAppendToQueue = viewModel::appendToQueue,
                             onBatchFavorite = viewModel::batchSmartToggleFavorite,
-                            onBatchAddToPlaylist = { batchTracksToAdd = it },
+                            onBatchAddToPlaylist = requestBatchAdd,
                             onBatchDownload = viewModel::downloadTracks,
                             onBatchRemoveFromLibrary = { list -> viewModel.removeTracksFromLibrary(list.map { it.identityKey }) },
                             onOpenTrackActions = { actionSheetTrack = it },
@@ -896,7 +925,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             exportRequest = Triple(name, full, filtered to selected)
                         },
                         onBatchFavorite = viewModel::batchSmartToggleFavorite,
-                        onBatchAddToPlaylist = { batchTracksToAdd = it },
+                        onBatchAddToPlaylist = requestBatchAdd,
                         onBatchDownload = viewModel::downloadTracks,
                         onBatchRemoveFromPlaylist = viewModel::batchRemoveFromPlaylist,
                         onOpenTrackActions = { actionSheetTrack = it },
@@ -1002,7 +1031,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onRescanAll = { viewModel.rescanManagedFolders(incremental = false) },
                         onIncrementalScan = { viewModel.rescanManagedFolders(incremental = true) },
                         trackCount = ui.localTracks.size,
-                        losslessCount = ui.localTracks.count { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" },
+                        losslessCount = remember(ui.localTracks) { ui.localTracks.count { it.qualityBadge == "SQ" || it.qualityBadge == "Hi-Res" } },
                         onOpenDuplicates = { viewModel.openOverlay(AppOverlay.DUPLICATES) },
                     )
                 }
@@ -1026,7 +1055,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onUndoClear = viewModel::undoClearRecentPlays,
                         onDismissUndo = viewModel::dismissRecentClearUndo,
                         onBatchPlayNext = viewModel::batchPlayNext,
-                        onBatchAddToPlaylist = { batchTracksToAdd = it },
+                        onBatchAddToPlaylist = requestBatchAdd,
                         onBatchRemove = { list -> viewModel.batchDeleteRecentPlays(list.map { it.identityKey }) },
                         onOpenTrackActions = { actionSheetTrack = it },
                     )
@@ -1055,15 +1084,17 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     }
                 }
 
-                AppOverlay.SMART_PLAYLISTS -> SmartHub(viewModel)
+                AppOverlay.SMART_PLAYLISTS -> SmartHub(viewModel, subPageBottomPadding)
                 AppOverlay.MUSIC_DETAIL -> MusicDetail(
                     viewModel, ui.musicPages.last(), currentTrack?.identityKey, playback.isPlaying,
                     onMore = { actionSheetTrack = it }, onAdd = { trackToAddToPlaylist = it },
-                    onAddAll = { batchTracksToAdd = it },
+                    onAddAll = { requestBatchAdd(it) {} },
+                    bottomContentPadding = subPageBottomPadding,
                 )
                 AppOverlay.DAILY -> DailyRoute(
                     viewModel, { actionSheetTrack = it }, { trackToAddToPlaylist = it },
                     { viewModel.openOverlay(AppOverlay.PREFERENCES) }, { showAddMusic = true },
+                    bottomContentPadding = subPageBottomPadding,
                 )
                 AppOverlay.STATS -> StatsRoute(viewModel, viewModel::openArtist, viewModel::openAlbum)
                 AppOverlay.PREFERENCES -> PreferencesRoute(viewModel)
@@ -1110,8 +1141,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 visible = isPrimaryPage,
                 enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it / 2 } + fadeIn(Motion.tween(Motion.MEDIUM)),
                 exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it / 2 } + fadeOut(Motion.tween(Motion.QUICK)),
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
             ) {
+                CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
                 CapsuleBottomBar(
                     selectedTab = ui.selectedTab,
                     currentTrack = currentTrack,
@@ -1127,6 +1159,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     },
                     onDiscBounds = { discBounds = it },
                 )
+                }
             }
             AnimatedVisibility(
                 visible = !isPrimaryPage && currentTrack != null && !keyboard && when (ui.activeOverlay) {
@@ -1138,7 +1171,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             },
                 enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it } + fadeIn(Motion.tween(Motion.MEDIUM)),
                 exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it } + fadeOut(Motion.tween(Motion.QUICK)),
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
             ) {
                 // Keeps showing the last track while it slides away (currentTrack may already be null).
                 val miniTrack = currentTrack ?: return@AnimatedVisibility
@@ -1149,6 +1182,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
+                    CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
                     FloatingMiniPlayer(
                         track = miniTrack,
                         isPlaying = playback.isPlaying,
@@ -1163,6 +1197,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             queueOpen = true
                         },
                     )
+                    }
                 }
             }
 
@@ -1172,6 +1207,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 modifier = Modifier.zIndex(1f)
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(bottom = if (isPrimaryPage) 94.dp else 82.dp, start = 24.dp, end = 24.dp),
             ) { data ->
                 if (data.visuals.actionLabel != null) {
@@ -1230,7 +1266,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             ) {
                 NowPlayingScreen(
                     dragState = playerDrag,
-                    playback = playback,
+                    playback = playbackNow.value,
                     isFavorite = currentTrack != null && currentTrack.identityKey in ui.favoriteKeys,
                     defaultStage = ui.stageStyle,
                     swipeToSkip = ui.swipeToSkip,
@@ -1248,6 +1284,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     lyricsPrefs = ui.lyricsPrefs,
                     onOpenMore = { panel -> playerMorePanel = panel },
                     onRetryPlayback = viewModel.playback::retryCurrent,
+                    onDismissError = viewModel.playback::clearError,
                     sceneSource = sceneSource,
                     sceneDynamic = ui.scene.dynamic,
                     isPrivateFm = ui.isPrivateFm &&
@@ -1290,6 +1327,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onSetLyricDisplayMode = viewModel::setLyricDisplayMode,
                     onRefetchLyrics = { viewModel.refetchTrackLyrics(currentTrack) },
                     onCopyLyricsFeedback = viewModel::showMessage,
+                    feedback = ui.snackbarMessage,
                     onToggleEqEnabled = viewModel.playback.audioEffects::setEnabled,
                     onSelectEqPreset = viewModel.playback.audioEffects::selectPreset,
                     onSetEqBand = viewModel.playback.audioEffects::setBandLevel,
@@ -1441,13 +1479,29 @@ private fun CloudyRoot(viewModel: MainViewModel) {
 
             // Batch Add-to-Playlist Picker Dialog
             batchTracksToAdd?.let { list ->
+                var creating by remember(list) { mutableStateOf(false) }
+                var name by remember(list) { mutableStateOf("") }
                 CloudyDialog(
-                    title = "批量添加到歌单（${list.size} 首）",
+                    title = if (creating) "新建歌单并加入（${list.size} 首）" else "批量添加到歌单（${list.size} 首）",
                     onDismissRequest = { batchTracksToAdd = null },
-                    confirmLabel = "关闭",
-                    onConfirm = { batchTracksToAdd = null },
+                    onSecondary = { creating = false },
+                    confirmLabel = if (creating) "新建并加入" else "关闭",
+                    confirmEnabled = !creating || name.isNotBlank(),
+                    dismissLabel = if (creating) "返回" else null,
+                    onConfirm = {
+                        if (creating) viewModel.createPlaylistWithTracks(name, list, batchAdded)
+                        batchTracksToAdd = null
+                    },
                 ) {
-                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (creating) {
+                        CloudyTextField(value = name, onValueChange = { name = it }, placeholder = "歌单名称")
+                    } else LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        item(key = "bpl_new") {
+                            Text(
+                                "+ 新建歌单并加入", color = c.accent,
+                                modifier = Modifier.fillMaxWidth().clickable { creating = true }.padding(14.dp),
+                            )
+                        }
                         items(ui.playlists, key = { "bpl_${it.id}" }) { pl ->
                             Text(
                                 "${pl.name}（${pl.trackCount} 首）",
@@ -1458,7 +1512,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(c.hoverVeil)
                                     .clickable {
-                                        viewModel.batchAddToPlaylist(pl.id, list)
+                                        viewModel.batchAddToPlaylist(pl.id, list, batchAdded)
                                         batchTracksToAdd = null
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),

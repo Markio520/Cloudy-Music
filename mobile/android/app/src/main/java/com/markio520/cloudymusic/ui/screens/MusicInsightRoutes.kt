@@ -38,6 +38,7 @@ fun DailyRoute(
     onAdd: (TrackItem) -> Unit,
     onPrefs: () -> Unit,
     onScan: () -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp,
 ) {
     val recommendations by vm.music.daily.collectAsState()
     val settings by vm.music.prefs.collectAsState()
@@ -65,6 +66,7 @@ fun DailyRoute(
         onReduceArtist = vm.music::reduceArtist,
         onOpenPrefs = onPrefs,
         onScanLibrary = onScan,
+        bottomContentPadding = bottomContentPadding,
     )
 }
 

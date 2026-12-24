@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.semantics.liveRegion
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import androidx.compose.ui.draw.drawBehind
@@ -40,7 +43,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -129,6 +131,8 @@ fun PlayerMoreBottomSheet(
     onSetLyricDisplayMode: (LyricDisplayMode) -> Unit,
     onRefetchLyrics: () -> Unit,
     onCopyLyricsFeedback: (String) -> Unit,
+    /** Result of the last action; repeated inside the lyrics panel, which covers the snackbar. */
+    feedback: String? = null,
     onToggleEqEnabled: (Boolean) -> Unit,
     onSelectEqPreset: (AudioEffectPreset) -> Unit,
     onSetEqBand: (Int, Int) -> Unit,
@@ -154,7 +158,14 @@ fun PlayerMoreBottomSheet(
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
 
-    CloudySheet(onDismiss = onDismiss) {
+    CloudySheet(
+        onDismiss = onDismiss,
+        onBack = {
+            val inSubPanel = panel != PlayerMoreSubPanel.MENU && initialPanel == PlayerMoreSubPanel.MENU
+            if (inSubPanel) panel = PlayerMoreSubPanel.MENU
+            inSubPanel
+        },
+    ) {
         val menu = panel == PlayerMoreSubPanel.MENU
         Column(
             modifier = Modifier
@@ -355,6 +366,14 @@ fun PlayerMoreBottomSheet(
                             }
                         },
                     )
+                    if (!feedback.isNullOrBlank()) {
+                        Text(
+                            feedback,
+                            fontSize = 12.5.sp,
+                            color = c.accent,
+                            modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                        )
+                    }
                     FloatingLyricsSection(
                         config = floatingLyrics,
                         hasOverlayPermission = hasOverlayPermission,
@@ -632,7 +651,7 @@ private fun SleepTimerPanelContent(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text("到时渐弱音量", fontSize = 14.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        Switch(checked = state.fadeOutEnabled, onCheckedChange = onToggleFade)
+        CloudySwitch(checked = state.fadeOutEnabled, onCheckedChange = onToggleFade)
     }
 }
 
@@ -688,7 +707,7 @@ private fun SpeedPanelContent(
                 Text(
                     text = "${preset}×",
                     fontSize = 12.5.sp,
-                    color = if (selected) Color.White else c.inkPrimary,
+                    color = if (selected) c.accentOnSolid else c.inkPrimary,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 )
             }
@@ -701,10 +720,11 @@ private fun SpeedPanelContent(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text("保持音调不变", fontSize = 14.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        Switch(checked = preservePitch, onCheckedChange = { onSetSpeed(speed, it) })
+        CloudySwitch(checked = preservePitch, onCheckedChange = { onSetSpeed(speed, it) })
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsManagePanelContent(
     track: TrackItem,
@@ -744,7 +764,7 @@ private fun LyricsManagePanelContent(
                     .clickable { onSetDisplayMode(mode) }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
-                Text(mode.label, fontSize = 12.5.sp, color = if (active) Color.White else c.inkPrimary)
+                Text(mode.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
             }
         }
     }
@@ -761,23 +781,23 @@ private fun LyricsManagePanelContent(
                     .clickable { onSetKaraokeStyle(style) }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
-                Text(style.label, fontSize = 12.5.sp, color = if (active) Color.White else c.inkPrimary)
+                Text(style.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
             }
         }
     }
 
     // Offset
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
+            modifier = Modifier.align(Alignment.CenterVertically),
             text = "时间偏移：${if (offsetMs >= 0) "+" else ""}${"%.1f".format(offsetMs / 1000.0)} 秒",
             fontSize = 13.5.sp,
             color = c.inkPrimary,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(onClick = { onAdjustOffset(-500L) }) { Text("提前0.5s", color = c.accent) }
             TextButton(onClick = { onResetOffset() }) { Text("重置", color = c.inkSecondary) }
             TextButton(onClick = { onAdjustOffset(500L) }) { Text("延后0.5s", color = c.accent) }
@@ -798,7 +818,7 @@ private fun LyricsManagePanelContent(
         valueRange = 0.8f..1.5f,
     )
 
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -885,7 +905,7 @@ private fun LyricChipRow(title: String, chips: List<Pair<String, Boolean>>, onCl
                         .clickable { onClick(label) }
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                 ) {
-                    Text(label, fontSize = 12.sp, color = if (active) Color.White else c.inkPrimary)
+                    Text(label, fontSize = 12.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
                 }
             }
         }
@@ -923,7 +943,7 @@ private fun EqualizerPanelContent(
         Text("启用音效", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onReset) { Text("恢复默认", color = c.accent) }
-            Switch(checked = state.enabled, onCheckedChange = onToggleEnabled)
+            CloudySwitch(checked = state.enabled, onCheckedChange = onToggleEnabled)
         }
     }
 
@@ -943,7 +963,7 @@ private fun EqualizerPanelContent(
                         .clickable(enabled = state.enabled) { onSelectPreset(preset) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    Text(preset.label, fontSize = 12.sp, color = if (active) Color.White else c.inkPrimary)
+                    Text(preset.label, fontSize = 12.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
                 }
             }
         }

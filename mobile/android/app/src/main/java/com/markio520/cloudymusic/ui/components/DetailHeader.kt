@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.core.animateFloatAsState
@@ -61,6 +64,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
+import com.markio520.cloudymusic.ui.theme.contrastRatio
 
 /*
  * Shared header pieces for the detail pages (designs 11 每日推荐, 15 歌单, 16 专辑, 17 歌手) and the
@@ -93,6 +97,9 @@ fun BlurredCoverBackdrop(
             .clipToBounds(),
     ) {
         if (coverUri.isNotBlank()) {
+            // Dark covers in the light theme (and the reverse) are shown fainter so the header text stays readable.
+            var average by remember(coverUri) { mutableStateOf<Color?>(null) }
+            val shownAlpha = average?.let { readableBackdropAlpha(it, c, alpha) } ?: 0f
             val request = remember(coverUri) {
                 ImageRequest.Builder(context).data(coverUri).size(32).allowHardware(false).build()
             }
@@ -100,12 +107,13 @@ fun BlurredCoverBackdrop(
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onSuccess = { average = averageColor(it.result.drawable) },
                 filterQuality = FilterQuality.High,
                 colorFilter = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.5f) }) },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        this.alpha = alpha
+                        this.alpha = shownAlpha
                         scaleX = 1.25f
                         scaleY = 1.25f
                     }
@@ -120,6 +128,35 @@ fun BlurredCoverBackdrop(
                 .background(Brush.verticalGradient(0.3f to Color.Transparent, 1f to c.background)),
         )
     }
+}
+
+/** Largest alpha up to [design] at which title (4.5:1) and secondary text (3:1) read on cover-over-page. */
+internal fun readableBackdropAlpha(cover: Color, c: com.markio520.cloudymusic.ui.theme.CloudyColors, design: Float): Float {
+    var alpha = design
+    while (alpha > 0.1f) {
+        val behind = cover.copy(alpha = alpha).compositeOver(c.background)
+        if (contrastRatio(c.inkPrimary.compositeOver(behind), behind) >= 4.5 &&
+            contrastRatio(c.inkSecondary.compositeOver(behind), behind) >= 3.0
+        ) return alpha
+        alpha -= 0.05f
+    }
+    return alpha.coerceAtLeast(0f)
+}
+
+private fun averageColor(drawable: android.graphics.drawable.Drawable): Color {
+    val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return Color.Gray
+    val pixels = IntArray(bitmap.width * bitmap.height)
+    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    if (pixels.isEmpty()) return Color.Gray
+    var r = 0L
+    var g = 0L
+    var b = 0L
+    for (p in pixels) {
+        r += (p shr 16) and 0xFF
+        g += (p shr 8) and 0xFF
+        b += p and 0xFF
+    }
+    return Color((r / pixels.size).toInt(), (g / pixels.size).toInt(), (b / pixels.size).toInt())
 }
 
 /** True once the list has scrolled past its first [headerItems] items (title moves into the top bar). */
@@ -159,7 +196,7 @@ fun DetailTopBar(
         modifier = modifier
             .fillMaxWidth()
             .drawBehind { if (t > 0f) drawRect(c.background.copy(alpha = c.background.alpha * t)) }
-            .statusBarsPadding()
+            .statusBarsPadding().sideInsets()
             .height(DetailTopBarHeight)
             .padding(horizontal = 8.dp),
     ) {

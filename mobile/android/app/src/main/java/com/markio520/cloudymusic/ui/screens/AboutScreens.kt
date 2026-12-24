@@ -67,6 +67,7 @@ import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.cssShadow
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +81,7 @@ const val WEBSITE_URL = "https://github.com/Markio520/Cloudy-Music"
 private fun AboutFrame(content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     Box(Modifier.fillMaxSize().background(CloudyTheme.colors.background)) {
         TopMistWash()
-        Box(Modifier.fillMaxSize().statusBarsPadding()) { content() }
+        Box(Modifier.fillMaxSize().statusBarsPadding().sideInsets()) { content() }
     }
 }
 

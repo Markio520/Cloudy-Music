@@ -102,6 +102,7 @@ import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.formatDuration
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.foundation.layout.WindowInsets
@@ -142,6 +143,7 @@ fun SmartPlaylistsHubScreen(
     onSaveCustomPlaylist: (CustomSmartPlaylist) -> Unit,
     onDeleteCustomPlaylist: (String) -> Unit,
     onSaveAsRegularPlaylist: (name: String, tracks: List<TrackItem>) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -152,6 +154,7 @@ fun SmartPlaylistsHubScreen(
     }
     var editingPlaylist by remember { mutableStateOf<CustomSmartPlaylist?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var deletingPlaylist by remember { mutableStateOf<CustomSmartPlaylist?>(null) }
 
     Box(
         modifier = modifier
@@ -163,8 +166,8 @@ fun SmartPlaylistsHubScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
+                .statusBarsPadding().sideInsets(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Top Bar
@@ -331,11 +334,25 @@ fun SmartPlaylistsHubScreen(
                         onSaveAsRegular = {
                             onSaveAsRegularPlaylist(custom.name, matchedTracks)
                         },
-                        onDelete = { onDeleteCustomPlaylist(custom.id) },
+                        onDelete = { deletingPlaylist = custom },
                     )
                 }
             }
         }
+    }
+
+    deletingPlaylist?.let { target ->
+        com.markio520.cloudymusic.ui.components.CloudyDialog(
+            title = "删除智能歌单「${target.name}」？",
+            subtitle = "歌曲仍保留在曲库中。",
+            onDismissRequest = { deletingPlaylist = null },
+            confirmLabel = "删除",
+            isDanger = true,
+            onConfirm = {
+                deletingPlaylist = null
+                onDeleteCustomPlaylist(target.id)
+            },
+        ) {}
     }
 
     if (showCreateDialog) {
@@ -888,6 +905,7 @@ fun SmartPlaylistDetailScreen(
     onAddToPlaylist: ((TrackItem) -> Unit)? = null,
     onMore: (TrackItem) -> Unit,
     onEditRules: (() -> Unit)? = null,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -904,8 +922,8 @@ fun SmartPlaylistDetailScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
+                .statusBarsPadding().sideInsets(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "top_bar") {
@@ -1087,6 +1105,7 @@ fun ArtistDetailScreen(
     onPlayNext: ((TrackItem) -> Unit)? = null,
     onAddToPlaylist: ((TrackItem) -> Unit)? = null,
     onMore: (TrackItem) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -1124,8 +1143,8 @@ fun ArtistDetailScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 110.dp),
+            modifier = Modifier.fillMaxSize().sideInsets(),
+            contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
             // Full-width photo header (design 17): representative cover, name 24, meta, 52dp play button.
             item(key = "artist_hero") {
@@ -1354,6 +1373,7 @@ fun AlbumDetailScreen(
     onPlayNext: ((TrackItem) -> Unit)? = null,
     onAddToPlaylist: ((TrackItem) -> Unit)? = null,
     onMore: (TrackItem) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 110.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -1383,8 +1403,8 @@ fun AlbumDetailScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = 110.dp),
+                .statusBarsPadding().sideInsets(),
+            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = bottomContentPadding),
         ) {
             // Header (design 16): cover 132, title 20, album artist in accent, year · count · length · quality.
             item(key = "album_hero") {

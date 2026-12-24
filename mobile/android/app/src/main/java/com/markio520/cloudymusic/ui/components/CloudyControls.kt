@@ -1,5 +1,14 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.runtime.rememberUpdatedState
@@ -91,6 +100,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
 import com.markio520.cloudymusic.ui.theme.CloudyColors
 import com.markio520.cloudymusic.ui.theme.buildCloudyColors
+import kotlinx.coroutines.launch
 
 /**
  * Menu as a [CloudySheet] of [CloudyMenuItem] rows; every former popover menu uses this.
@@ -173,20 +183,31 @@ fun CloudyMenuDivider() {
 fun CloudySheet(
     onDismiss: () -> Unit,
     canDismiss: () -> Boolean = { true },
+    /** When set, system back calls this first and closes the sheet only on false (e.g. a sub-panel returning to its menu). */
+    onBack: (() -> Boolean)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
     val dismissible by rememberUpdatedState(canDismiss)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || dismissible() },
+    )
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { it != SheetValue.Hidden || dismissible() },
-        ),
+        sheetState = sheetState,
         containerColor = c.surface.compositeOver(c.background),
         contentColor = c.inkPrimary,
         shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
+        properties = androidx.compose.material3.ModalBottomSheetProperties(shouldDismissOnBackPress = onBack == null),
     ) {
+        // The sheet reads the property above only once, so a sheet with sub-panels always handles back itself.
+        if (onBack != null) {
+            androidx.activity.compose.BackHandler {
+                if (!onBack()) scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -590,10 +611,12 @@ fun CloudySwitch(
             .height(26.dp)
             .clip(CircleShape)
             .background(trackColor)
-            .clickable(
+            .toggleable(
+                value = checked,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { onCheckedChange(!checked) },
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
             )
             .padding(2.dp),
         contentAlignment = Alignment.CenterStart,
@@ -620,7 +643,12 @@ fun CloudyScrubBar(
     modifier: Modifier = Modifier,
     activeColor: Color = Color.White.copy(alpha = 0.94f),
     inactiveColor: Color = Color.White.copy(alpha = 0.22f),
+    /** Spoken position, e.g. 「1:02 / 3:45」. */
+    stateText: String = "",
 ) {
+    // The gesture detectors live as long as the bar: always call the current song's callbacks.
+    val change by rememberUpdatedState(onValueChange)
+    val finished by rememberUpdatedState(onValueChangeFinished)
     var isDragging by remember { mutableStateOf(false) }
     val thumbRadius by animateDpAsState(
         targetValue = if (isDragging) 6.5.dp else 4.5.dp,
@@ -632,11 +660,21 @@ fun CloudyScrubBar(
     Canvas(
         modifier = modifier
             .height(26.dp)
+            .semantics {
+                contentDescription = "播放进度"
+                if (stateText.isNotEmpty()) stateDescription = stateText
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+                setProgress { target ->
+                    change(target.coerceIn(0f, 1f))
+                    finished()
+                    true
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onValueChange(frac)
-                    onValueChangeFinished()
+                    change(frac)
+                    finished()
                 }
             }
             .pointerInput(Unit) {
@@ -644,20 +682,20 @@ fun CloudyScrubBar(
                     onDragStart = { offset ->
                         isDragging = true
                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onValueChange(frac)
+                        change(frac)
                     },
                     onDragEnd = {
                         isDragging = false
-                        onValueChangeFinished()
+                        finished()
                     },
                     onDragCancel = {
                         isDragging = false
-                        onValueChangeFinished()
+                        finished()
                     },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onValueChange(frac)
+                    onHorizontalDrag = { pointer, _ ->
+                        pointer.consume()
+                        val frac = (pointer.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        change(frac)
                     },
                 )
             },

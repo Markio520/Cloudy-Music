@@ -65,6 +65,7 @@ import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.TopMistWash
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 
@@ -123,7 +124,7 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 36.dp),
         ) {

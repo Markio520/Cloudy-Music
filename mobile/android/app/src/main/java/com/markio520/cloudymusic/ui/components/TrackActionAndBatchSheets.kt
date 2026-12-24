@@ -145,6 +145,9 @@ fun TrackActionBottomSheet(
     }
 }
 
+/** Extra bottom room a list needs while [BatchActionBar] floats over it. */
+internal val BatchActionBarSpace = 124.dp
+
 /**
  * Reusable batch selection action bar (B01).
  */
@@ -170,7 +173,10 @@ fun BatchActionBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            // Floats over the list, so it needs its own opaque base and shadow.
+            .cssShadow(RoundedCornerShape(CloudyCorners.Pane), CloudyShadows.Glass)
             .clip(RoundedCornerShape(CloudyCorners.Pane))
+            .background(c.background)
             .background(c.surface)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -206,7 +212,7 @@ fun BatchActionBar(
             BatchPill("加队尾", enabled, onAppendToQueue)
             BatchPill("加歌单", enabled, onAddToPlaylist)
             if (onMoveToPlaylist != null) BatchPill("移动到歌单", enabled, onMoveToPlaylist)
-            BatchPill(if (allFavorited) "取消收藏" else "收藏", enabled, onFavorite)
+            BatchPill(if (allFavorited) "取消喜欢" else "喜欢", enabled, onFavorite)
             if (onDownload != null) BatchPill("下载", enabled, onDownload)
             if (onRemove != null) BatchPill(removeLabel, enabled, onRemove, danger = true)
         }

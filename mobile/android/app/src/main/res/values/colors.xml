@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window_background">#FFFFFF</color>
+    <!-- 桌面小组件：由系统按深浅色选取，切换主题时立即生效。 -->
+    <color name="widget_background">#F5FFFFFF</color>
+    <color name="widget_ink">#1D1D1F</color>
+    <color name="widget_ink_secondary">#993C3C43</color>
+    <color name="widget_accent">#E14249</color>
+    <drawable name="widget_cloudy_cover">@drawable/ic_cloudy_brand_light</drawable>
+</resources>

@@ -18,7 +18,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -48,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -134,6 +134,9 @@ enum class NavDirection { FORWARD, BACK, SWITCH }
 
 /** True when the system asks for reduced motion (animator duration scale 0). Provided at the app root. */
 val LocalReduceMotion = compositionLocalOf { false }
+
+/** True for the pages and bars underneath the fully opened player: nothing there is visible, so nothing animates. */
+val LocalCoveredByPlayer = compositionLocalOf { false }
 
 /** Reads the animator duration scale and follows changes while composed. */
 @Composable
@@ -287,8 +290,9 @@ fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = composed {
 fun rememberDiscRotation(playing: Boolean, key: Any? = null): androidx.compose.runtime.State<Float> {
     val reduce = LocalReduceMotion.current
     val angle = remember(key) { mutableFloatStateOf(0f) }
-    LaunchedEffect(playing, reduce, key) {
-        if (!playing || reduce) return@LaunchedEffect
+    val covered = LocalCoveredByPlayer.current
+    LaunchedEffect(playing, reduce, covered, key) {
+        if (!playing || reduce || covered) return@LaunchedEffect
         var last = withFrameNanos { it }
         while (isActive) {
             withFrameNanos { now ->
@@ -300,17 +304,22 @@ fun rememberDiscRotation(playing: Boolean, key: Any? = null): androidx.compose.r
     return angle
 }
 
-/** Smoothly follows a playback progress fraction; jumps (new track, seek back) settle quickly. */
+/**
+ * Smoothly follows a playback progress fraction; jumps (new track, seek back) settle quickly.
+ * Read the returned state while drawing: neither the ticks nor the frames recompose the caller.
+ */
 @Composable
-fun animatedProgress(progress: Float): Float {
-    val reduce = LocalReduceMotion.current
-    val target = progress.coerceIn(0f, 1f)
-    val value by animateFloatAsState(
-        targetValue = target,
-        animationSpec = if (reduce) snap() else tween(Motion.PLAYER, easing = androidx.compose.animation.core.LinearEasing),
-        label = "progress",
-    )
-    return value
+fun animatedProgress(progress: () -> Float): androidx.compose.runtime.State<Float> {
+    val still = LocalReduceMotion.current || LocalCoveredByPlayer.current
+    val latest by androidx.compose.runtime.rememberUpdatedState(progress)
+    val value = remember { Animatable(progress().coerceIn(0f, 1f)) }
+    LaunchedEffect(still) {
+        androidx.compose.runtime.snapshotFlow { latest().coerceIn(0f, 1f) }.collectLatest { target ->
+            if (still) value.snapTo(target)
+            else value.animateTo(target, tween(Motion.PLAYER, easing = androidx.compose.animation.core.LinearEasing))
+        }
+    }
+    return value.asState()
 }
 
 /** Scale + fade entrance used by dialogs (the dialog window itself only fades). */

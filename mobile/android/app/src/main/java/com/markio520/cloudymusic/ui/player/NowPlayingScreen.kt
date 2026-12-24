@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -116,12 +117,11 @@ import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.ui.components.CloudyScrubBar
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.AmbientPalette
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** White lyric ink on scenes: soft wide shadow plus a tight one (mock: 0 2 16 .45, 0 1 3 .3). */
@@ -166,6 +166,7 @@ fun NowPlayingScreen(
     lyricsPrefs: com.markio520.cloudymusic.model.LyricsUserPrefs = com.markio520.cloudymusic.model.LyricsUserPrefs(),
     onOpenMore: (PlayerMoreSubPanel) -> Unit = {},
     onRetryPlayback: () -> Unit = {},
+    onDismissError: () -> Unit = {},
     sceneSource: com.markio520.cloudymusic.data.scene.SceneSource? = null,
     sceneDynamic: Boolean = false,
     isPrivateFm: Boolean = false,
@@ -295,7 +296,7 @@ fun NowPlayingScreen(
             Box(Modifier.fillMaxSize().alpha(veilAlpha).background(FullLyricsVeil))
         }
 
-        val content = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        val content = Modifier.fillMaxSize().statusBarsPadding().sideInsets().navigationBarsPadding()
         val topBar: @Composable () -> Unit = {
             PlayerTopBar(
                 title = if (isPrivateFm) "私人 FM" else track.title,
@@ -310,6 +311,7 @@ fun NowPlayingScreen(
                     hint = playback.recoveryHint,
                     accent = c.accentBright,
                     onRetry = onRetryPlayback,
+                    onClose = onDismissError,
                 )
             }
         }
@@ -434,6 +436,7 @@ fun NowPlayingScreen(
         }
         val bottom: @Composable () -> Unit = {
             val displayPos = if (isScrubbing) (scrubPosition * effectiveDuration).toLong() else playback.positionMs
+            Box {
             PlayerBottomControls(
                 modifier = Modifier.alpha(chromeAlpha),
                 enabled = !controlsHidden,
@@ -468,6 +471,18 @@ fun NowPlayingScreen(
                 },
                 onNext = onNext,
             )
+            // Hidden controls: a tap where they were brings them back, like a tap on the stage.
+            if (controlsHidden) {
+                Box(
+                    Modifier.matchParentSize().clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = "显示播放控件",
+                        onClick = { controlsHidden = false },
+                    ),
+                )
+            }
+            }
         }
         if (short) {
             Row(content.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -538,14 +553,14 @@ private fun PlayerTopBar(
 }
 
 @Composable
-private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, onRetry: () -> Unit) {
+private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, onRetry: () -> Unit, onClose: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
             .clip(RoundedCornerShape(CloudyCorners.Small))
             .background(Color(0xCC2B1418))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 12.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -563,8 +578,11 @@ private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, o
             modifier = Modifier
                 .clip(CircleShape)
                 .clickable(onClick = onRetry)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
         )
+        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+            Icon(CloudyIcons.Close, "关闭提示", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(16.dp))
+        }
     }
 }
 
@@ -640,7 +658,7 @@ private fun PlayerBottomControls(
             Spacer(Modifier.weight(1f))
             BarIcon(
                 icon = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
-                description = if (isFavorite) "取消红心" else "红心收藏",
+                description = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) Color(0xFFFF6B72) else soft,
                 enabled = enabled,
                 onClick = onToggleFavorite,
@@ -665,16 +683,17 @@ private fun PlayerBottomControls(
             val timeStyle = MaterialTheme.typography.labelMedium.copy(
                 fontSize = 11.5.sp, fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified, color = Color.White.copy(alpha = 0.8f),
             )
-            Text(positionText, style = timeStyle, modifier = Modifier.width(30.dp), maxLines = 1, softWrap = false)
+            Text(positionText, style = timeStyle, modifier = Modifier.widthIn(min = 30.dp), maxLines = 1, softWrap = false)
             CloudyScrubBar(
                 value = fraction,
                 onValueChange = { if (enabled) onScrub(it) },
                 onValueChangeFinished = { if (enabled) onScrubFinished() },
                 inactiveColor = Color.White.copy(alpha = 0.3f),
                 activeColor = Color.White,
+                stateText = "$positionText / $durationText",
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
-            Text(durationText, style = timeStyle.copy(textAlign = TextAlign.End), modifier = Modifier.width(30.dp), maxLines = 1, softWrap = false)
+            Text(durationText, style = timeStyle.copy(textAlign = TextAlign.End), modifier = Modifier.widthIn(min = 30.dp), maxLines = 1, softWrap = false)
             Spacer(Modifier.width(10.dp))
             Box(
                 modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onTogglePlay),
@@ -861,17 +880,8 @@ private fun VinylStage(
     isPlaying: Boolean,
     onTap: () -> Unit,
 ) {
-    var angle by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        var lastNanos = System.nanoTime()
-        while (isActive && isPlaying) {
-            delay(16L)
-            val now = System.nanoTime()
-            val dtSec = (now - lastNanos) / 1_000_000_000f
-            lastNanos = now
-            angle = (angle + dtSec * 22f) % 360f
-        }
-    }
+    // Follows the display's frame clock and stays still when system animations are off.
+    val angle = com.markio520.cloudymusic.ui.components.rememberDiscRotation(isPlaying)
 
     val tonearmAngle by animateFloatAsState(
         targetValue = if (isPlaying) 22f else 0f,
@@ -896,7 +906,7 @@ private fun VinylStage(
                 Box(
                     modifier = Modifier
                         .size(diameter * .936f)
-                        .graphicsLayer { rotationZ = angle },
+                        .graphicsLayer { rotationZ = angle.value },
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {

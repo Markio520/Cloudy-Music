@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -53,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.HorizontalDivider
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.GroupCard
@@ -146,8 +152,9 @@ fun PrivateCloudScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .statusBarsPadding().sideInsets()
+                .navigationBarsPadding()
+                .imePadding(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -567,7 +574,7 @@ fun PrivateCloudScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CloudyTextField(value = nick, onValueChange = { nick = it }, placeholder = "昵称（可选）")
                 CloudyTextField(value = user, onValueChange = { user = it }, placeholder = "用户名")
-                CloudyTextField(value = pw, onValueChange = { pw = it }, placeholder = "个人密码（≥8位）", visualTransformation = PasswordVisualTransformation())
+                CloudyTextField(value = pw, onValueChange = { pw = it }, placeholder = "个人密码（≥8位）", visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeyboard())
             }
         }
     }
@@ -626,7 +633,7 @@ fun PrivateCloudScreen(
                 CloudyTextField(value = rBase, onValueChange = { rBase = it }, placeholder = "服务器地址")
                 CloudyTextField(value = rUser, onValueChange = { rUser = it }, placeholder = "用户名")
                 CloudyTextField(value = rCode, onValueChange = { rCode = it }, placeholder = "重置码（RST-XXXXXX）")
-                CloudyTextField(value = rNewPw, onValueChange = { rNewPw = it }, placeholder = "新密码（≥8位）", visualTransformation = PasswordVisualTransformation())
+                CloudyTextField(value = rNewPw, onValueChange = { rNewPw = it }, placeholder = "新密码（≥8位）", visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeyboard())
             }
         }
     }
@@ -662,11 +669,11 @@ fun PrivateCloudScreen(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hasPw) {
-                    CloudyTextField(value = curPw, onValueChange = { curPw = it }, placeholder = "当前密码", visualTransformation = PasswordVisualTransformation())
+                    CloudyTextField(value = curPw, onValueChange = { curPw = it }, placeholder = "当前密码", visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeyboard(ImeAction.Next))
                 } else {
                     CloudyTextField(value = user, onValueChange = { user = it }, placeholder = "用户名")
                 }
-                CloudyTextField(value = newPw, onValueChange = { newPw = it }, placeholder = "新密码（≥8位）", visualTransformation = PasswordVisualTransformation())
+                CloudyTextField(value = newPw, onValueChange = { newPw = it }, placeholder = "新密码（≥8位）", visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeyboard())
             }
         }
     }
@@ -718,6 +725,13 @@ fun PrivateCloudScreen(
         }
     }
 }
+
+/** Password keyboard: no suggestions, no learning. */
+internal fun passwordKeyboard(imeAction: ImeAction = ImeAction.Done) =
+    KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = imeAction)
+
+private fun loginKeyboard(keyboardType: KeyboardType, imeAction: ImeAction = ImeAction.Next) =
+    KeyboardOptions(autoCorrectEnabled = false, keyboardType = keyboardType, imeAction = imeAction)
 
 internal fun passwordError(user: String?, password: String): String? = when {
     user != null && user.isBlank() -> "请输入用户名"
@@ -782,11 +796,12 @@ private fun CloudForm(
  * switches the field to a plain one-line input so links keep working.
  */
 @Composable
-private fun PairCodeField(value: String, onValueChange: (String) -> Unit) {
+private fun PairCodeField(value: String, imeAction: ImeAction, onDone: () -> Unit, onValueChange: (String) -> Unit) {
     val c = CloudyTheme.colors
     val digitsOnly = value.all { it.isDigit() } && value.length <= 6
     if (!digitsOnly) {
-        CloudyTextField(value = value, onValueChange = onValueChange, placeholder = "粘贴邀请链接或 6 位码", leadingIcon = CloudyIcons.Link)
+        CloudyTextField(value = value, onValueChange = onValueChange, placeholder = "粘贴邀请链接或 6 位码", leadingIcon = CloudyIcons.Link,
+            keyboardOptions = loginKeyboard(KeyboardType.Uri, imeAction), keyboardActions = KeyboardActions(onDone = { onDone() }))
         return
     }
     var focused by remember { mutableStateOf(false) }
@@ -794,7 +809,7 @@ private fun PairCodeField(value: String, onValueChange: (String) -> Unit) {
         value = value,
         onValueChange = { input -> onValueChange(if (input.contains("://")) input.trim() else input.filter { it.isDigit() }.take(6)) },
         singleLine = true,
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+        keyboardOptions = loginKeyboard(KeyboardType.Number, imeAction),
         modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
         decorationBox = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -833,6 +848,7 @@ internal fun CloudPairingSection(
     onOpenReset: (server: String, user: String) -> Unit,
 ) {
     val c = CloudyTheme.colors
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var loginTab by remember { mutableIntStateOf(0) }
     var inviteInput by remember { mutableStateOf("") }
     var baseUrlInput by remember { mutableStateOf("") }
@@ -883,46 +899,57 @@ internal fun CloudPairingSection(
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (loginTab == 0) {
-                PairCodeField(value = inviteInput, onValueChange = { inviteInput = it })
                 val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
                 val isLink = inviteInput.contains("://")
+                val canPair = !isBusy && (isLink || (shortCode && serverUrl.isNotBlank()))
+                val pair = { onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim()) }
+                val submitPair = { keyboard?.hide(); if (canPair) pair() }
+                PairCodeField(value = inviteInput, imeAction = if (isLink) ImeAction.Done else ImeAction.Next, onDone = submitPair, onValueChange = { inviteInput = it })
                 if (!isLink) {
                     CloudyTextField(
                         value = baseUrlInput,
                         onValueChange = { baseUrlInput = it },
                         placeholder = "服务器地址，如 home.cloudy.local",
                         leadingIcon = CloudyIcons.Globe,
+                        keyboardOptions = loginKeyboard(KeyboardType.Uri, ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitPair() }),
                     )
                 }
                 CloudyPrimaryButton(
                     label = if (isBusy) "连接中…" else "确认配对",
-                    enabled = !isBusy && (isLink || (shortCode && serverUrl.isNotBlank())),
-                    onClick = { onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim()) },
+                    enabled = canPair,
+                    onClick = pair,
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
+                val canLogin = !isBusy && serverUrl.isNotBlank() && usernameInput.isNotBlank()
+                val login = { onLogin(serverUrl, usernameInput, passwordInput) }
                 CloudyTextField(
                     value = baseUrlInput,
                     onValueChange = { baseUrlInput = it },
                     placeholder = "服务器地址，如 home.cloudy.local",
                     leadingIcon = CloudyIcons.Globe,
+                    keyboardOptions = loginKeyboard(KeyboardType.Uri),
                 )
                 CloudyTextField(
                     value = usernameInput,
                     onValueChange = { usernameInput = it },
                     placeholder = "用户名",
                     leadingIcon = CloudyIcons.Mine,
+                    keyboardOptions = loginKeyboard(KeyboardType.Text),
                 )
                 CloudyTextField(
                     value = passwordInput,
                     onValueChange = { passwordInput = it },
                     placeholder = "个人密码（至少 8 位）",
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = passwordKeyboard(),
+                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); if (canLogin) login() }),
                 )
                 CloudyPrimaryButton(
                     label = if (isBusy) "登录中…" else "登录并授权此设备",
-                    enabled = !isBusy && serverUrl.isNotBlank() && usernameInput.isNotBlank(),
-                    onClick = { onLogin(serverUrl, usernameInput, passwordInput) },
+                    enabled = canLogin,
+                    onClick = login,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(

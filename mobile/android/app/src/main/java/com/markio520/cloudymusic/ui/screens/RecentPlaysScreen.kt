@@ -65,6 +65,7 @@ import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 
@@ -94,7 +95,8 @@ fun RecentPlaysScreen(
     onUndoClear: (() -> Unit)? = null,
     onDismissUndo: (() -> Unit)? = null,
     onBatchPlayNext: ((List<TrackItem>) -> Unit)? = null,
-    onBatchAddToPlaylist: ((List<TrackItem>) -> Unit)? = null,
+    /** Second argument: call once the songs were added (leaves multi-select). */
+    onBatchAddToPlaylist: ((List<TrackItem>, () -> Unit) -> Unit)? = null,
     onBatchRemove: ((List<TrackItem>) -> Unit)? = null,
     onOpenTrackActions: ((TrackItem) -> Unit)? = null,
 ) {
@@ -131,6 +133,11 @@ fun RecentPlaysScreen(
         }
     }
 
+    androidx.activity.compose.BackHandler(enabled = batchState.active) {
+        batchState = batchState.exit()
+        pruneNotice = null
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -141,7 +148,7 @@ fun RecentPlaysScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding().sideInsets(),
         ) {
             // 顶部栏
             Row(
@@ -432,8 +439,7 @@ fun RecentPlaysScreen(
                             label = "加入歌单",
                             enabled = hasSelected,
                             onClick = {
-                                onBatchAddToPlaylist(orderedSelected)
-                                batchState = batchState.exit()
+                                onBatchAddToPlaylist(orderedSelected) { batchState = batchState.exit() }
                             },
                         )
                     }

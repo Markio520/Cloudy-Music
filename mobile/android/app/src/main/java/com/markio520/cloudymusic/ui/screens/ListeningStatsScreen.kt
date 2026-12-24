@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import androidx.compose.foundation.Canvas
@@ -51,8 +52,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +87,7 @@ import com.markio520.cloudymusic.data.stats.TrackRankEntry
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import androidx.compose.foundation.layout.offset
@@ -190,7 +190,7 @@ internal fun ListeningStatsScreen(
             state = state.list,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -263,10 +263,9 @@ internal fun ListeningStatsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("记录听歌", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, modifier = Modifier.weight(1f))
-                        Switch(
+                        CloudySwitch(
                             checked = isRecordingEnabled,
                             onCheckedChange = onToggleRecording,
-                            colors = SwitchDefaults.colors(checkedTrackColor = c.accent),
                         )
                     }
                     HorizontalDivider(color = c.hairline)

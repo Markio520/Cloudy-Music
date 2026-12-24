@@ -111,7 +111,7 @@ fun SceneBackground(
             sink?.fallbackScene = fallback
             onDispose { if (sink != null && sink.fallbackScene === fallback) sink.fallbackScene = null }
         }
-        val motion = rememberKenBurns(dynamic && !LocalReduceMotion.current)
+        val motion = rememberKenBurns(dynamic && !LocalReduceMotion.current && !LocalCoveredByPlayer.current)
         val dim = dark && mode == SceneMode.HOME
         val sharpFilter = remember(dim) { if (dim) ColorFilter.colorMatrix(dimMatrix()) else null }
         val lightHome = !dark && mode == SceneMode.HOME
@@ -222,7 +222,8 @@ private fun blurRenderEffect(radiusPx: Float): androidx.compose.ui.graphics.Rend
             .asComposeRenderEffect()
     } else null
 
-private fun supportsRenderEffectBlur(context: Context): Boolean {
+/** Live blur (scenes and glass alike): API 31+, not on low-RAM devices. */
+internal fun supportsRenderEffectBlur(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     return am?.isLowRamDevice != true

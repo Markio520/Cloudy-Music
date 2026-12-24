@@ -68,6 +68,7 @@ import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import java.text.SimpleDateFormat
@@ -516,7 +517,7 @@ fun CloudBackupRestoreScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(
                 start = 18.dp,

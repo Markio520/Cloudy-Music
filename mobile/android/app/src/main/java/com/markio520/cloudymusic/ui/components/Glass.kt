@@ -1,6 +1,5 @@
 package com.markio520.cloudymusic.ui.components
 
-import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -37,6 +36,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -169,8 +169,6 @@ fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
         drawLayer(backdrop.layer)
     }
 
-internal val liveBlurSupported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
 /** A `.glass` recipe: tint, 0.5dp inner edge, outer shadows, backdrop blur radius and saturation. */
 @Stable
 data class GlassStyle(
@@ -215,7 +213,8 @@ fun glassPane(): GlassStyle = GlassStyles.pane(CloudyTheme.colors)
  */
 fun Modifier.glass(shape: Shape, style: GlassStyle, source: Backdrop? = null): Modifier = composed {
     val backdrop = source ?: LocalBackdrop.current
-    val live = backdrop != null && liveBlurSupported
+    val context = LocalContext.current
+    val live = backdrop != null && remember { supportsRenderEffectBlur(context) }
     val blurLayer = if (live) rememberGraphicsLayer() else null
     var screenPos by remember { mutableStateOf(Offset.Zero) }
     this

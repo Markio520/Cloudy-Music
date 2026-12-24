@@ -88,6 +88,7 @@ import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
@@ -217,7 +218,7 @@ fun DownloadsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .then(if (bottomContentPadding > 0.dp) Modifier.padding(bottom = bottomContentPadding) else Modifier.navigationBarsPadding()),
         ) {
             // Plain back + ⋯ settings, large title, segment (mock 21).

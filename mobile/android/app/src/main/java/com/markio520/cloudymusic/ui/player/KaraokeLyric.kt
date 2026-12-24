@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.Text
@@ -12,7 +13,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import com.markio520.cloudymusic.core.LyricLine
 
 /** One animated unit of a karaoke line: a CJK character, a Latin word, or a space. */
@@ -237,6 +243,15 @@ fun rememberSmoothLyricPosition(positionMs: Long, isPlaying: Boolean, speed: Flo
     return state
 }
 
+/** Lines a karaoke lyric may take before it is shrunk (same limit as plain lyrics). */
+private const val KARAOKE_MAX_LINES = 3
+
+/** Largest of a few text scales at which the lyric stays within [KARAOKE_MAX_LINES]; the smallest if none does. */
+internal fun karaokeFitScale(lineCount: (scale: Float) -> Int): Float {
+    val scales = floatArrayOf(1f, 0.9f, 0.8f, 0.7f, 0.6f)
+    return scales.firstOrNull { lineCount(it) <= KARAOKE_MAX_LINES } ?: scales.last()
+}
+
 /**
  * Per-character karaoke line: each unit pops in (scale + fade from [dimAlpha]) at its time.
  * Only the draw layer reads [position], so the frame-by-frame animation does not recompose.
@@ -256,21 +271,39 @@ fun KaraokeLine(
     val units = remember(line, nextStartMs) { KaraokeTiming.units(line, nextStartMs) }
     val seed = line.startMs
     val popStart = KaraokeTiming.popStartScale(intensity)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+    // Long lines shrink instead of pushing the next line off the screen.
+    val fit = remember(units, style, intensity, constraints.maxWidth) {
+        karaokeFitScale { scale ->
+            measurer.measure(
+                text = buildAnnotatedString {
+                    units.forEachIndexed { index, unit ->
+                        val factor = if (unit.isSpace) 1f else KaraokeTiming.sizeFactor(seed, index, intensity)
+                        withStyle(SpanStyle(fontSize = style.fontSize * (scale * factor))) { append(if (unit.isSpace) " " else unit.text) }
+                    }
+                },
+                style = style.copy(fontSize = style.fontSize * scale),
+                constraints = Constraints(maxWidth = constraints.maxWidth),
+            ).lineCount
+        }
+    }
     FlowRow(
-        modifier = modifier.graphicsLayer {
+        modifier = Modifier.graphicsLayer {
             alpha = if (fadeOutWhenSung) KaraokeTiming.lineAlpha(line, units, nextStartMs, position.value) else 1f
         },
     ) {
+        val fitted = if (fit == 1f) style else style.copy(fontSize = style.fontSize * fit, lineHeight = style.lineHeight * fit)
         units.forEachIndexed { index, unit ->
             if (unit.isSpace) {
-                Text(" ", style = style, modifier = Modifier.alignByBaseline())
+                Text(" ", style = fitted, modifier = Modifier.alignByBaseline())
                 return@forEachIndexed
             }
             val factor = KaraokeTiming.sizeFactor(seed, index, intensity)
             val tilt = KaraokeTiming.tiltDegrees(seed, index, intensity)
             Text(
                 text = unit.text,
-                style = style.copy(fontSize = style.fontSize * factor),
+                style = fitted.copy(fontSize = fitted.fontSize * factor),
                 softWrap = false,
                 modifier = Modifier
                     .alignByBaseline()
@@ -286,5 +319,6 @@ fun KaraokeLine(
                     },
             )
         }
+    }
     }
 }

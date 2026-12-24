@@ -3,6 +3,7 @@ package com.markio520.cloudymusic.overlay
 import android.annotation.SuppressLint
 import android.app.Service
 import android.app.AppOpsManager
+import android.text.TextUtils
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.map
@@ -225,19 +226,22 @@ class FloatingLyricsService : Service() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(28, 16, 28, 16)
+            val density = resources.displayMetrics.density
+            setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 24f
+                cornerRadius = 12 * density
                 setColor(Color.argb(170, 18, 18, 22))
             }
         }
         val pText = TextView(this).apply {
             gravity = Gravity.CENTER
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         val sText = TextView(this).apply {
             gravity = Gravity.CENTER
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         container.addView(pText)
         container.addView(sText)

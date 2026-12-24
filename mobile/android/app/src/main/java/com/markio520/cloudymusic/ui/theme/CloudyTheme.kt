@@ -80,15 +80,38 @@ data class CloudyColors(
     val tileViolet: Color,
 )
 
-fun inkOnAccent(accent: Color): Color {
+private fun lum(c: Color): Double {
     fun linear(channel: Float): Double {
         val x = channel.toDouble()
         return if (x <= 0.04045) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
     }
-    fun lum(c: Color): Double = 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue)
+    return 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue)
+}
+
+/** WCAG contrast ratio of two opaque colours, 1..21. */
+internal fun contrastRatio(a: Color, b: Color): Double {
+    val la = lum(a) + 0.05
+    val lb = lum(b) + 0.05
+    return maxOf(la, lb) / minOf(la, lb)
+}
+
+fun inkOnAccent(accent: Color): Color {
     val darkInk = Color(0xFF1F1E1D)
     val l = lum(accent) + 0.05
     return if (l / (lum(darkInk) + 0.05) > 1.05 / l) darkInk else Color.White
+}
+
+private fun pageBackground(isDark: Boolean, accent: Color): Color =
+    lerp(if (isDark) Color(0xFF141416) else Color(0xFFFFFFFF), accent, if (isDark) 0.036f else 0.028f)
+
+/** Darkens (light theme) or lightens (dark theme) a cover colour until text in it reads at 4.5:1 on the page. */
+internal fun readableCoverAccent(cover: Color, isDark: Boolean): Color {
+    val end = if (isDark) Color.White else Color.Black
+    for (step in 0..50) {
+        val candidate = lerp(cover, end, step / 50f)
+        if (contrastRatio(candidate, pageBackground(isDark, candidate)) >= 4.5) return candidate
+    }
+    return end
 }
 
 fun buildCloudyColors(
@@ -99,19 +122,18 @@ fun buildCloudyColors(
     coverAccentDark: Color? = null,
 ): CloudyColors {
     val accent = when {
-        accentPreset == AccentPreset.COVER && isDark && coverAccentDark != null -> coverAccentDark
-        accentPreset == AccentPreset.COVER && !isDark && coverAccentLight != null -> coverAccentLight
+        accentPreset == AccentPreset.COVER && isDark && coverAccentDark != null -> readableCoverAccent(coverAccentDark, isDark = true)
+        accentPreset == AccentPreset.COVER && !isDark && coverAccentLight != null -> readableCoverAccent(coverAccentLight, isDark = false)
         isDark -> Color(accentPreset.darkHex)
         else -> Color(accentPreset.lightHex)
     }
     val accentBright = when {
-        accentPreset == AccentPreset.COVER && coverAccentDark != null -> coverAccentDark
+        accentPreset == AccentPreset.COVER && coverAccentDark != null -> readableCoverAccent(coverAccentDark, isDark = true)
         else -> Color(accentPreset.darkHex)
     }
 
-    val baseBg = if (isDark) Color(0xFF141416) else Color(0xFFFFFFFF)
     val basePane = if (isDark) Color(0xFF222226) else Color(0xFFF5F5F7)
-    val bgBreath = lerp(baseBg, accent, if (isDark) 0.036f else 0.028f)
+    val bgBreath = pageBackground(isDark, accent)
     val paneBreath = lerp(basePane, accent, if (isDark) 0.055f else 0.040f)
 
     val cardBg: Color

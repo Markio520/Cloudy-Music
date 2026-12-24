@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -51,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import kotlin.math.roundToInt
@@ -257,10 +260,12 @@ fun <T> DesktopSegmentedControl(
         }
     }
     val density = LocalDensity.current
+    // 24dp normally; grows with large system fonts instead of cutting the labels.
+    var rowHeight by remember { mutableStateOf(0) }
     Box(
         modifier = modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
-            .height(30.dp)
+            .heightIn(min = 30.dp)
             .clip(CircleShape)
             .background(c.segTrack)
             .padding(3.dp),
@@ -270,14 +275,14 @@ fun <T> DesktopSegmentedControl(
                 Modifier
                     .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
                     .width(with(density) { indicatorW.value.toDp() })
-                    .height(24.dp)
+                    .height(with(density) { rowHeight.toDp() })
                     .then(if (!c.isDark) Modifier.cssShadow(CircleShape, CloudyShadows.SegCap) else Modifier)
                     .clip(CircleShape)
                     .background(c.segActive),
             )
         }
         Row(
-            modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
+            modifier = (if (fill) Modifier.fillMaxWidth() else Modifier).selectableGroup().onSizeChanged { rowHeight = it.height },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEach { (value, label) ->
@@ -285,12 +290,14 @@ fun <T> DesktopSegmentedControl(
                 Box(
                     modifier = Modifier
                         .then(if (fill) Modifier.weight(1f) else Modifier)
-                        .height(24.dp)
+                        .heightIn(min = 24.dp)
                         .onPlaced { slots[value] = it.positionInParent().x to it.size.width.toFloat() }
                         .clip(CircleShape)
-                        .clickable(
+                        .selectable(
+                            selected = active,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
+                            role = androidx.compose.ui.semantics.Role.Tab,
                             onClick = { onSelect(value) },
                         )
                         .padding(horizontal = if (icons[value] != null) 9.dp else 12.dp),
@@ -354,43 +361,39 @@ fun AnimatedEqBars(
     barCount: Int = 3,
     maxHeight: Dp = 13.dp,
 ) {
-    val infinite = rememberInfiniteTransition(label = "eqBars")
-    val h1 by infinite.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "eq1",
-    )
-    val h2 by infinite.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(tween(640), RepeatMode.Reverse),
-        label = "eq2",
-    )
-    val h3 by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(480), RepeatMode.Reverse),
-        label = "eq3",
-    )
-    val heights = listOf(h1, h2, h3, h1 * 0.85f, h2 * 0.8f)
-    Row(
-        modifier = modifier.height(maxHeight),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
+    // No animation while paused, covered by the full player, or with system animations off.
+    val moving = isPlaying && !LocalReduceMotion.current && !LocalCoveredByPlayer.current
+    val heights: List<androidx.compose.runtime.State<Float>> = if (moving) {
+        val infinite = rememberInfiniteTransition(label = "eqBars")
+        listOf(
+            infinite.animateFloat(0.28f, 1.0f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "eq1"),
+            infinite.animateFloat(0.92f, 0.30f, infiniteRepeatable(tween(640), RepeatMode.Reverse), label = "eq2"),
+            infinite.animateFloat(0.45f, 0.95f, infiniteRepeatable(tween(480), RepeatMode.Reverse), label = "eq3"),
+        )
+    } else emptyList()
+    val barWidth = 2.2.dp
+    val gap = 2.dp
+    // Heights are read while drawing only, so the row holding the bars does not recompose every frame.
+    androidx.compose.foundation.Canvas(modifier.width(barWidth * barCount + gap * (barCount - 1)).height(maxHeight)) {
         for (i in 0 until barCount) {
-            val frac = if (isPlaying) heights[i % heights.size] else 0.34f
-            Box(
-                modifier = Modifier
-                    .width(2.2.dp)
-                    .height(maxHeight * frac)
-                    .clip(CircleShape)
-                    .background(color),
+            val frac = when {
+                !isPlaying -> 0.34f
+                heights.isEmpty() -> EqStillHeights[i % EqStillHeights.size]
+                else -> heights[i % heights.size].value * if (i < heights.size) 1f else 0.85f
+            }
+            val h = size.height * frac
+            val w = barWidth.toPx()
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(i * (w + gap.toPx()), size.height - h),
+                size = androidx.compose.ui.geometry.Size(w, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 2f),
             )
         }
     }
 }
+
+private val EqStillHeights = floatArrayOf(0.55f, 0.9f, 0.7f, 0.45f)
 
 private val artGradientSeedsLight = listOf(
     listOf(Color(0xFFF7E2E5), Color(0xFFEBC3CA)),
@@ -435,11 +438,13 @@ fun CoverArt(
             .border(0.5.dp, c.hairline, shape),
         contentAlignment = Alignment.Center,
     ) {
-        if (coverUri.isNotBlank()) {
+        var failed by remember(coverUri) { mutableStateOf(false) }
+        if (coverUri.isNotBlank() && !failed) {
             AsyncImage(
                 model = coverUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onError = { failed = true },
                 modifier = Modifier.matchParentSize(),
             )
         } else {
@@ -754,7 +759,7 @@ fun CapsuleBottomBar(
     selectedTab: MainTab,
     currentTrack: TrackItem?,
     isPlaying: Boolean,
-    progress: Float,
+    progress: () -> Float,
     onSelectTab: (MainTab) -> Unit,
     onTogglePlay: () -> Unit,
     onOpenPlayer: () -> Unit,
@@ -768,7 +773,7 @@ fun CapsuleBottomBar(
     val hasCover = coverUri.isNotBlank() && !coverFailed
     // 20 s per turn while playing, holds while paused, still when system animations are off.
     val angle = rememberDiscRotation(isPlaying && hasCover, key = coverUri)
-    val ring = animatedProgress(progress)
+    val ringState = animatedProgress(progress)
 
     Row(
         modifier = modifier
@@ -795,6 +800,7 @@ fun CapsuleBottomBar(
                         val inset = stroke / 2f
                         val arcSize = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
                         drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke))
+                        val ring = ringState.value
                         if (currentTrack != null && ring > 0f) {
                             drawArc(
                                 c.accent, -90f, 360f * ring, false, Offset(inset, inset), arcSize,
@@ -862,10 +868,11 @@ private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
     Column(
         modifier = Modifier
             .weight(1f)
-            .clickable(
+            .selectable(
+                selected = active,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClickLabel = label,
+                role = androidx.compose.ui.semantics.Role.Tab,
                 onClick = onClick,
             )
             .padding(vertical = 6.dp),
@@ -880,6 +887,8 @@ private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
             lineHeight = 14.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             color = tint,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -891,7 +900,7 @@ private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
 fun FloatingMiniPlayer(
     track: TrackItem,
     isPlaying: Boolean,
-    progress: Float,
+    progress: () -> Float,
     onOpenPlayer: () -> Unit,
     onTogglePlay: () -> Unit,
     onOpenQueue: () -> Unit,
@@ -901,7 +910,7 @@ fun FloatingMiniPlayer(
 ) {
     val c = CloudyTheme.colors
     val angle = rememberDiscRotation(isPlaying)
-    val ring = animatedProgress(progress)
+    val ringState = animatedProgress(progress)
 
     // `.mini.glass` (design 10): 60dp capsule, 12dp from the sides; cover inside a 50dp progress ring.
     Row(
@@ -923,6 +932,7 @@ fun FloatingMiniPlayer(
                     val inset = stroke / 2f
                     val arc = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
                     drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
+                    val ring = ringState.value
                     if (ring > 0f) {
                         drawArc(c.accent, -90f, 360f * ring, false, Offset(inset, inset), arc, style = Stroke(stroke, cap = StrokeCap.Round))
                     }

@@ -3,6 +3,7 @@
 package com.markio520.cloudymusic.ui.screens
 
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import com.markio520.cloudymusic.ui.components.pressScale
@@ -156,10 +157,10 @@ fun DiscoverScreen(
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val heroGap = (maxHeight * HERO_TOP_FRACTION - statusTop - HEADER_HEIGHT).coerceAtLeast(24.dp)
         // 4 tiles + 3 × 13dp gaps inside 20dp side padding: 83dp on a 412dp-wide screen.
-        val tileSize = ((maxWidth - 40.dp - 39.dp) / 4).coerceAtLeast(56.dp)
+        val tileSize = ((maxWidth - 40.dp - 39.dp) / 4).coerceIn(56.dp, 110.dp)
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+            modifier = Modifier.fillMaxSize().statusBarsPadding().sideInsets(),
             contentPadding = PaddingValues(bottom = bottomContentPadding + 12.dp),
         ) {
             item(key = "home_header") {
@@ -186,6 +187,7 @@ fun DiscoverScreen(
                         name = profile?.nickname?.ifBlank { profile.username }.orEmpty(),
                         size = 32.dp,
                         onClick = onOpenMine,
+                        onClickLabel = "打开我的",
                         onScene = true,
                     )
                 }
@@ -464,12 +466,12 @@ private fun RecentRow(
             Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .clickable(onClickLabel = if (isFavorite) "取消红心" else "红心收藏", onClick = onToggleFavorite),
+                .clickable(onClickLabel = if (isFavorite) "取消喜欢" else "喜欢", onClick = onToggleFavorite),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
-                contentDescription = if (isFavorite) "已红心" else "红心",
+                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
                 tint = if (isFavorite) HeartRed else sub,
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )

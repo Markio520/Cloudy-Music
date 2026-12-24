@@ -57,6 +57,7 @@ import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.IconTile
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.ui.components.TopMistWash
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
@@ -169,7 +170,7 @@ fun MineScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding().sideInsets(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -424,6 +425,7 @@ fun UserAvatar(
     size: Dp,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    onClickLabel: String = "更换头像",
     /** Over a scene photo (home header) the translucent tint vanishes on bright skies: use a solid disc. */
     onScene: Boolean = false,
 ) {
@@ -434,7 +436,7 @@ fun UserAvatar(
             .clip(CircleShape)
             .background(if (onScene) c.accent else c.accentSoft)
             .combinedClickable(
-                onClickLabel = "更换头像",
+                onClickLabel = onClickLabel,
                 onClick = onClick,
                 onLongClickLabel = if (onLongClick != null) "移除头像" else null,
                 onLongClick = onLongClick,

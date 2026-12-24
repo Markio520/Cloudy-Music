@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
@@ -88,6 +89,15 @@ internal fun playlistTransferTargets(sourceId: String, playlists: List<PlaylistI
     return playlists.filter { it.id.isNotBlank() && it.id != sourceId }.distinctBy { it.id }
 }
 
+/** Songs offered by 「添加歌曲」 for the typed text; one row per song. */
+internal fun filterSongChoices(choices: List<TrackItem>, query: String): List<TrackItem> {
+    val q = query.trim()
+    return choices.asSequence()
+        .filter { q.isEmpty() || it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true) }
+        .distinctBy { it.identityKey }
+        .toList()
+}
+
 private data class PlaylistTransfer(val moving: Boolean, val songs: List<TrackItem>)
 
 @Composable
@@ -127,7 +137,8 @@ fun PlaylistDetailScreen(
     onAppendAllToQueue: ((List<TrackItem>) -> Unit)? = null,
     onRequestExportSheet: ((String, List<TrackItem>, List<TrackItem>, List<TrackItem>) -> Unit)? = null,
     onBatchFavorite: ((List<TrackItem>) -> Unit)? = null,
-    onBatchAddToPlaylist: ((List<TrackItem>) -> Unit)? = null,
+    /** Second argument: call once the songs were added (leaves multi-select). */
+    onBatchAddToPlaylist: ((List<TrackItem>, () -> Unit) -> Unit)? = null,
     onBatchDownload: ((List<TrackItem>) -> Unit)? = null,
     onBatchRemoveFromPlaylist: ((String, List<TrackItem>) -> Unit)? = null,
     onOpenTrackActions: ((TrackItem) -> Unit)? = null,
@@ -154,18 +165,26 @@ fun PlaylistDetailScreen(
     var descText by remember(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
     var adding by remember(playlist?.id) { mutableStateOf(false) }
     val copyable = remember(tracks) { tracks.filter { it.uri.isNotBlank() } }
+    // Back closes the inline filter, then (first of all) reorder mode or multi-select, before leaving the page.
+    androidx.activity.compose.BackHandler(enabled = showSearch) {
+        showSearch = false
+        filterQuery = ""
+    }
     androidx.activity.compose.BackHandler(enabled = reorderMode) { reorderMode = false }
+    androidx.activity.compose.BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
     if (adding) {
         CloudyDialog(title = "添加到「$title」", onDismissRequest = { adding = false },
-            confirmLabel = "关闭", onConfirm = { adding = false }) {
+            confirmLabel = "完成", dismissLabel = null, onConfirm = { adding = false }) {
+            var addQuery by remember { mutableStateOf("") }
+            val present = remember(tracks) { tracks.mapTo(hashSetOf()) { it.identityKey } }
+            val matches = remember(choices, addQuery) { filterSongChoices(choices, addQuery) }
             if (choices.isEmpty()) Text("曲库为空", color = c.inkSecondary)
+            else CloudyTextField(value = addQuery, onValueChange = { addQuery = it }, placeholder = "搜索曲库", leadingIcon = CloudyIcons.Search)
             LazyColumn(Modifier.weight(1f, fill = false)) {
-                itemsIndexed(choices) { _, song ->
-                    Text("${song.title} · ${song.artist}", color = c.inkPrimary,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            adding = false
-                            onAddSong(song)
-                        }.padding(14.dp))
+                itemsIndexed(matches, key = { _, song -> song.identityKey }) { _, song ->
+                    val added = song.identityKey in present
+                    Text("${song.title} · ${song.artist}" + if (added) " · 已添加" else "", color = if (added) c.inkMuted else c.inkPrimary,
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !added) { onAddSong(song) }.padding(14.dp))
                 }
             }
         }
@@ -174,6 +193,7 @@ fun PlaylistDetailScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember(title) { mutableStateOf(title) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var dedupCount by remember(playlist?.id) { mutableStateOf(0) }
 
     val visibleTracks = remember(tracks, filterQuery) {
         val q = filterQuery.trim()
@@ -185,6 +205,9 @@ fun PlaylistDetailScreen(
             }
         }
     }
+
+    // Keys follow the song, not its position, so reordering or removing does not rebuild every row below.
+    val rowKeys = remember(visibleTracks) { com.markio520.cloudymusic.ui.player.queueRowKeys(visibleTracks) }
 
     androidx.compose.runtime.LaunchedEffect(visibleTracks, batchState.active) {
         if (batchState.active) {
@@ -216,9 +239,12 @@ fun PlaylistDetailScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .imePadding(),
-            contentPadding = PaddingValues(top = DetailTopBarHeight, bottom = bottomContentPadding),
+            contentPadding = PaddingValues(
+                top = DetailTopBarHeight,
+                bottom = bottomContentPadding + if (batchState.active) com.markio520.cloudymusic.ui.components.BatchActionBarSpace else 0.dp,
+            ),
         ) {
             // Inline Search Field (when active)
             if (showSearch) {
@@ -282,9 +308,8 @@ fun PlaylistDetailScreen(
                             .padding(start = 20.dp, end = 20.dp, top = 12.dp)
                             .clip(CircleShape)
                             .background(c.accent.copy(alpha = 0.14f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
                             text = "已移除「${removeUndo.removedTrack.title}」",
@@ -294,20 +319,19 @@ fun PlaylistDetailScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "撤销",
-                                fontSize = CloudyType.Secondary,
-                                fontWeight = FontWeight.Bold,
-                                color = c.accent,
-                                modifier = Modifier.clickable(onClick = onUndoRemove).padding(horizontal = 6.dp),
-                            )
-                            Text(
-                                text = "关闭",
-                                fontSize = CloudyType.Secondary,
-                                color = c.inkMuted,
-                                modifier = Modifier.clickable(onClick = onDismissUndoRemove).padding(horizontal = 4.dp),
-                            )
+                        Text(
+                            text = "撤销",
+                            fontSize = CloudyType.Secondary,
+                            fontWeight = FontWeight.Bold,
+                            color = c.accent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onUndoRemove)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(onClick = onDismissUndoRemove, modifier = Modifier.size(40.dp)) {
+                            Icon(CloudyIcons.Close, contentDescription = "关闭", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -354,47 +378,6 @@ fun PlaylistDetailScreen(
                     }
                 }
             }
-            if (batchState.active && visibleTracks.isNotEmpty()) {
-                item(key = "pd_batch") {
-                    val selectedOrdered = batchState.orderedSelected(visibleTracks)
-                    Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
-                        com.markio520.cloudymusic.ui.components.BatchActionBar(
-                            selectedCount = selectedOrdered.size,
-                            totalVisibleCount = visibleTracks.size,
-                            onToggleSelectAll = { batchState = batchState.toggleSelectAll(visibleTracks) },
-                            onExit = { batchState = batchState.exit() },
-                            onPlayNext = {
-                                selectedOrdered.asReversed().forEach(onPlayNext)
-                                batchState = batchState.exit()
-                            },
-                            onAppendToQueue = {
-                                onAppendAllToQueue?.invoke(selectedOrdered)
-                                batchState = batchState.exit()
-                            },
-                            onAddToPlaylist = {
-                                onBatchAddToPlaylist?.invoke(selectedOrdered)
-                                batchState = batchState.exit()
-                            },
-                            onMoveToPlaylist = if (playlist != null && onMoveToPlaylist != null) {
-                                { transfer = PlaylistTransfer(moving = true, songs = selectedOrdered) }
-                            } else null,
-                            allFavorited = selectedOrdered.isNotEmpty() && selectedOrdered.all { it.identityKey in favoriteKeys },
-                            onFavorite = {
-                                onBatchFavorite?.invoke(selectedOrdered)
-                                batchState = batchState.exit()
-                            },
-                            onDownload = onBatchDownload?.let { cb ->
-                                { cb(selectedOrdered); batchState = batchState.exit() }
-                            },
-                            onRemove = if (playlist != null && onBatchRemoveFromPlaylist != null) {
-                                { onBatchRemoveFromPlaylist(playlist.id, selectedOrdered); batchState = batchState.exit() }
-                            } else null,
-                            removeLabel = "移出歌单",
-                        )
-                    }
-                }
-            }
-
             if (visibleTracks.isEmpty()) {
                 item(key = "pd_empty") {
                     EmptyStateView(
@@ -402,7 +385,7 @@ fun PlaylistDetailScreen(
                     )
                 }
             } else {
-                itemsIndexed(visibleTracks, key = { idx, t -> "pl_${idx}_${t.identityKey}" }) { idx, track ->
+                itemsIndexed(visibleTracks, key = { idx, _ -> rowKeys[idx] }) { idx, track ->
                     val checked = track.identityKey in batchState.selectedKeys
                     Row(
                         modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
@@ -459,6 +442,45 @@ fun PlaylistDetailScreen(
                     }
                 }
             }
+        }
+
+        if (batchState.active && visibleTracks.isNotEmpty()) {
+            val selectedOrdered = batchState.orderedSelected(visibleTracks)
+            com.markio520.cloudymusic.ui.components.BatchActionBar(
+                selectedCount = selectedOrdered.size,
+                totalVisibleCount = visibleTracks.size,
+                onToggleSelectAll = { batchState = batchState.toggleSelectAll(visibleTracks) },
+                onExit = { batchState = batchState.exit() },
+                onPlayNext = {
+                    selectedOrdered.asReversed().forEach(onPlayNext)
+                    batchState = batchState.exit()
+                },
+                onAppendToQueue = {
+                    onAppendAllToQueue?.invoke(selectedOrdered)
+                    batchState = batchState.exit()
+                },
+                onAddToPlaylist = { onBatchAddToPlaylist?.invoke(selectedOrdered) { batchState = batchState.exit() } },
+                onMoveToPlaylist = if (playlist != null && onMoveToPlaylist != null) {
+                    { transfer = PlaylistTransfer(moving = true, songs = selectedOrdered) }
+                } else null,
+                allFavorited = selectedOrdered.isNotEmpty() && selectedOrdered.all { it.identityKey in favoriteKeys },
+                onFavorite = {
+                    onBatchFavorite?.invoke(selectedOrdered)
+                    batchState = batchState.exit()
+                },
+                onDownload = onBatchDownload?.let { cb ->
+                    { cb(selectedOrdered); batchState = batchState.exit() }
+                },
+                onRemove = if (playlist != null && onBatchRemoveFromPlaylist != null) {
+                    { onBatchRemoveFromPlaylist(playlist.id, selectedOrdered); batchState = batchState.exit() }
+                } else null,
+                removeLabel = "移出歌单",
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .sideInsets()
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = bottomContentPadding - 8.dp),
+            )
         }
 
         DetailTopBar(
@@ -573,7 +595,8 @@ fun PlaylistDetailScreen(
                             icon = CloudyIcons.Trash,
                             onClick = {
                                 showMoreMenu = false
-                                onDeduplicatePlaylist(playlist.id)
+                                val repeats = com.markio520.cloudymusic.model.deduplicateTracks(tracks).removed.size
+                                if (repeats > 0) dedupCount = repeats else onExportedNotice("歌单内没有重复歌曲")
                             },
                         )
                     }
@@ -741,6 +764,20 @@ fun PlaylistDetailScreen(
                 placeholder = "输入歌单简介（可选）",
             )
         }
+    }
+
+    if (dedupCount > 0 && playlist != null && onDeduplicatePlaylist != null) {
+        CloudyDialog(
+            title = "清理 $dedupCount 首重复歌曲？",
+            subtitle = "每首只保留排在最前的一条。",
+            onDismissRequest = { dedupCount = 0 },
+            confirmLabel = "清理",
+            isDanger = true,
+            onConfirm = {
+                dedupCount = 0
+                onDeduplicatePlaylist(playlist.id)
+            },
+        ) {}
     }
 
     if (showDeleteConfirm && playlist != null && onDeletePlaylist != null) {

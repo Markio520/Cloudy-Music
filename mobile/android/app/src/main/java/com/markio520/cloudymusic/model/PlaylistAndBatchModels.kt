@@ -185,6 +185,19 @@ fun restoreRemovedTrackOrder(
     return result
 }
 
+/** Undo of a batch removal: puts [removed] back behind the song that preceded each of them in [before]. */
+fun restoreRemovedOrder(currentKeys: List<String>, before: List<String>, removed: Collection<String>): List<String> {
+    val result = currentKeys.toMutableList()
+    val present = result.toHashSet()
+    val missing = removed.toHashSet()
+    var previous: String? = null
+    for (key in before) {
+        if (key in missing && present.add(key)) result.add(previous?.let { result.indexOf(it) + 1 } ?: 0, key)
+        if (key in present) previous = key
+    }
+    return result
+}
+
 data class DeduplicateResult(
     val kept: List<TrackItem>,
     val removed: List<TrackItem>,

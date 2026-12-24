@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -15,6 +14,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.view.View
 import android.widget.RemoteViews
 import androidx.annotation.LayoutRes
 import coil.imageLoader
@@ -226,6 +226,9 @@ object CloudyWidgetUpdater {
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** 最近一张已加载的封面：同一首歌再次刷新时直接用，不先闪默认图标。 */
+    @Volatile private var lastCover: Pair<String, Bitmap>? = null
+
     private data class WidgetSpec(
         val providerClass: Class<out AppWidgetProvider>,
         @LayoutRes val layoutRes: Int,
@@ -298,10 +301,11 @@ object CloudyWidgetUpdater {
         val activeSpecs = activeSpecsFor(appCtx, manager, providerFilter = null)
         if (activeSpecs.isEmpty()) return
 
-        pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = null)
-
         val coverUri = state.currentTrack?.coverUri?.trim().orEmpty()
-        if (coverUri.isNotBlank()) {
+        val known = lastCover?.takeIf { it.first == coverUri }?.second
+        pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = known)
+
+        if (coverUri.isNotBlank() && known == null) {
             scope.launch {
                 val bitmap = loadScaledRoundedBitmap(appCtx, coverUri) ?: return@launch
                 withContext(Dispatchers.Main.immediate) {
@@ -339,12 +343,13 @@ object CloudyWidgetUpdater {
         val activeSpecs = activeSpecsFor(appCtx, manager, providerFilter)
         if (activeSpecs.isEmpty()) return
 
+        val coverUri = state.currentTrack?.coverUri?.trim().orEmpty()
+        val known = lastCover?.takeIf { it.first == coverUri }?.second
         withContext(Dispatchers.Main.immediate) {
-            pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = null)
+            pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = known)
         }
 
-        val coverUri = state.currentTrack?.coverUri?.trim().orEmpty()
-        if (coverUri.isNotBlank()) {
+        if (coverUri.isNotBlank() && known == null) {
             val bitmap = loadScaledRoundedBitmap(appCtx, coverUri) ?: return
             withContext(Dispatchers.Main.immediate) {
                 pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = bitmap)
@@ -399,17 +404,7 @@ object CloudyWidgetUpdater {
         coverBitmap: Bitmap?,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, spec.layoutRes)
-        val isDark = isNightMode(context)
-
-        // DayNight 语义配色（沿用 Cloudy 深浅色基调与经典红 #E14249）
-        val bgTint = if (isDark) 0xEB1C1C22.toInt() else 0xF5FFFFFF.toInt()
-        val inkPrimary = if (isDark) 0xFFF5F5F7.toInt() else 0xFF1D1D1F.toInt()
-        val inkSecondary = if (isDark) 0xA3EBEBF5.toInt() else 0x993C3C43.toInt()
-        val accentRed = if (isDark) 0xFFF0585B.toInt() else 0xFFE14249.toInt()
-
-        views.setInt(R.id.widget_bg_surface, "setColorFilter", bgTint)
-        views.setTextColor(R.id.widget_title, inkPrimary)
-        views.setTextColor(R.id.widget_subtitle, inkSecondary)
+        // 颜色都写在布局引用的 values / values-night 资源里，不在这里写死，否则切换深浅色后不会更新。
 
         val title = track?.title?.ifBlank { "未知曲目" } ?: "Cloudy"
         val subtitle = when {
@@ -420,12 +415,13 @@ object CloudyWidgetUpdater {
         views.setTextViewText(R.id.widget_title, title)
         views.setTextViewText(R.id.widget_subtitle, subtitle)
 
-        // 封面或默认 Cloudy 图标
-        if (coverBitmap != null) {
-            views.setImageViewBitmap(R.id.widget_cover, coverBitmap)
-        } else {
-            val brandIcon = if (isDark) R.drawable.ic_cloudy_brand_dark else R.drawable.ic_cloudy_brand_light
-            views.setImageViewResource(R.id.widget_cover, brandIcon)
+        // 封面或默认 Cloudy 图标（2×1 不放封面，把宽度留给歌名）
+        if (spec.hasPrevNext) {
+            if (coverBitmap != null) {
+                views.setImageViewBitmap(R.id.widget_cover, coverBitmap)
+            } else {
+                views.setImageViewResource(R.id.widget_cover, R.drawable.widget_cloudy_cover)
+            }
         }
 
         // 播放 / 暂停按钮（无曲目时直接绑定 Activity PendingIntent，规避 Android 10+ 后台 Receiver BAL 拦截）
@@ -444,8 +440,6 @@ object CloudyWidgetUpdater {
 
         // 上一首 / 下一首
         if (spec.hasPrevNext) {
-            views.setInt(R.id.widget_btn_prev, "setColorFilter", inkPrimary)
-            views.setInt(R.id.widget_btn_next, "setColorFilter", inkPrimary)
             views.setOnClickPendingIntent(
                 R.id.widget_btn_prev,
                 actionPendingIntent(context, spec.providerClass, ACTION_WIDGET_PREV, 102),
@@ -460,24 +454,21 @@ object CloudyWidgetUpdater {
         if (spec.hasFavoriteAndAlbum) {
             val albumLabel = track?.album?.ifBlank { "Cloudy" } ?: "Cloudy"
             views.setTextViewText(R.id.widget_album, albumLabel)
-            views.setTextColor(R.id.widget_album, accentRed)
 
-            views.setTextViewText(R.id.widget_btn_fav, if (isFavorite && track != null) "♥" else "♡")
-            views.setTextColor(R.id.widget_btn_fav, if (isFavorite && track != null) accentRed else inkSecondary)
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_fav,
-                actionPendingIntent(context, spec.providerClass, ACTION_WIDGET_TOGGLE_FAV, 104),
-            )
+            val liked = isFavorite && track != null
+            views.setViewVisibility(R.id.widget_btn_fav, if (liked) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_btn_fav_on, if (liked) View.VISIBLE else View.GONE)
+            for (id in intArrayOf(R.id.widget_btn_fav, R.id.widget_btn_fav_on)) {
+                views.setOnClickPendingIntent(
+                    id,
+                    actionPendingIntent(context, spec.providerClass, ACTION_WIDGET_TOGGLE_FAV, 104),
+                )
+            }
         }
 
         // 点击小组件主体进入播放页
         views.setOnClickPendingIntent(R.id.widget_root, openPlayerPendingIntent(context))
         return views
-    }
-
-    private fun isNightMode(context: Context): Boolean {
-        val mode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return mode == Configuration.UI_MODE_NIGHT_YES
     }
 
     private fun openPlayerPendingIntent(context: Context): PendingIntent {
@@ -524,7 +515,7 @@ object CloudyWidgetUpdater {
             } else {
                 raw
             }
-            roundCorners(scaled, COVER_RADIUS_PX)
+            roundCorners(scaled, COVER_RADIUS_PX).also { lastCover = uri to it }
         }.getOrNull()
 
     private fun roundCorners(source: Bitmap, radiusPx: Float): Bitmap {

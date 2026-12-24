@@ -96,6 +96,7 @@ import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.TrackRowSkeleton
+import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.foundation.layout.heightIn
@@ -160,7 +161,11 @@ fun SearchScreen(
     var showAllTracks by remember { mutableStateOf(false) }
 
     val q = ui.searchQuery.trim()
-    LaunchedEffect(q) { showAllTracks = false }
+    var showAllPlaylists by remember { mutableStateOf(false) }
+    LaunchedEffect(q) {
+        showAllTracks = false
+        showAllPlaylists = false
+    }
     val canSubmit = q.isNotEmpty() && !ui.isSearching
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
@@ -168,21 +173,26 @@ fun SearchScreen(
         onSearchSubmit()
     }
 
-    val enhanced = androidx.compose.runtime.key(q, discoveryContext, sortBy, qualityFilter, sourceFilter, ui.searchScope) {
-        androidx.compose.runtime.produceState<com.markio520.cloudymusic.data.discovery.EnhancedSearchResult?>(null) {
-            if (q.isNotEmpty() && ui.searchScope != SearchScope.REMOTE) {
-                kotlinx.coroutines.delay(150)
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    SmartDiscoveryEngine.searchEnhanced(
-                        query = q, context = discoveryContext, sortBy = sortBy,
-                        qualityFilter = qualityFilter, sourceFilter = sourceFilter,
-                    )
-                }
+    // The previous results stay on screen until the next ones are ready; null = nothing searched yet.
+    val enhanced by androidx.compose.runtime.produceState<com.markio520.cloudymusic.data.discovery.EnhancedSearchResult?>(
+        null, q, discoveryContext, sortBy, qualityFilter, sourceFilter, ui.searchScope,
+    ) {
+        if (q.isEmpty() || ui.searchScope == SearchScope.REMOTE) {
+            value = null
+        } else {
+            kotlinx.coroutines.delay(150)
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                SmartDiscoveryEngine.searchEnhanced(
+                    query = q, context = discoveryContext, sortBy = sortBy,
+                    qualityFilter = qualityFilter, sourceFilter = sourceFilter,
+                )
             }
-        }.value
+        }
     }
 
-    val browse = remember(ui.localTracks, discoveryContext) { searchBrowseStats(ui.localTracks, discoveryContext) }
+    val browse by androidx.compose.runtime.produceState<SearchBrowseStats?>(null, ui.localTracks, discoveryContext) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { searchBrowseStats(ui.localTracks, discoveryContext) }
+    }
     val enabledSourcesCount = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
     val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter != SearchQualityFilter.ALL || sourceFilter != SearchSourceFilter.ALL
 
@@ -196,7 +206,7 @@ fun SearchScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .statusBarsPadding().sideInsets()
                 .imePadding(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
@@ -371,12 +381,12 @@ fun SearchScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    BrowseCard("歌手", "${browse.artistCount} 位", browse.covers.getOrNull(0), Color(0xFF2E4A78), onBrowseArtists, Modifier.weight(1f))
-                                    BrowseCard("专辑", "${browse.albumCount} 张", browse.covers.getOrNull(1), Color(0xFF2F6C8F), onBrowseAlbums, Modifier.weight(1f))
+                                    BrowseCard("歌手", browse?.let { "${it.artistCount} 位" }.orEmpty(), browse?.covers?.getOrNull(0), Color(0xFF2E4A78), onBrowseArtists, Modifier.weight(1f))
+                                    BrowseCard("专辑", browse?.let { "${it.albumCount} 张" }.orEmpty(), browse?.covers?.getOrNull(1), Color(0xFF2F6C8F), onBrowseAlbums, Modifier.weight(1f))
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    BrowseCard("文件夹", "${browse.folderCount} 个", browse.covers.getOrNull(2), Color(0xFFB5523F), onBrowseFolders, Modifier.weight(1f))
-                                    BrowseCard("智能歌单", "${AutoSmartPlaylistType.entries.size} 个", browse.covers.getOrNull(3), Color(0xFF6A5ACD), onBrowseSmartPlaylists, Modifier.weight(1f))
+                                    BrowseCard("文件夹", browse?.let { "${it.folderCount} 个" }.orEmpty(), browse?.covers?.getOrNull(2), Color(0xFFB5523F), onBrowseFolders, Modifier.weight(1f))
+                                    BrowseCard("智能歌单", "${AutoSmartPlaylistType.entries.size} 个", browse?.covers?.getOrNull(3), Color(0xFF6A5ACD), onBrowseSmartPlaylists, Modifier.weight(1f))
                                 }
                             }
                         }
@@ -387,7 +397,8 @@ fun SearchScreen(
                 val localResults = enhanced
                 // Scope banner (design 14): what was searched and whether anything left the device.
                 item(key = "scope_banner") {
-                    val localCount = localResults?.let { it.tracks.size + it.artists.size + it.albums.size + it.playlists.size + it.folders.size } ?: 0
+                    val localCount = localResults?.let { it.tracks.size + it.artists.size + it.albums.size + it.playlists.size + it.folders.size }
+                        ?.let { "$it 个结果" } ?: "正在搜索"
                     Row(
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -410,8 +421,8 @@ fun SearchScreen(
                         )
                         Text(
                             text = when (ui.searchScope) {
-                                SearchScope.LOCAL -> "$localCount 个结果 · 不会向在线音源发送"
-                                SearchScope.ALL -> "$localCount 个结果"
+                                SearchScope.LOCAL -> "$localCount · 不会向在线音源发送"
+                                SearchScope.ALL -> localCount
                                 SearchScope.REMOTE -> "在线音源"
                             },
                             fontSize = CloudyType.Secondary,
@@ -512,7 +523,7 @@ fun SearchScreen(
                     if (localResults.tracks.isEmpty()) {
                         item(key = "search_tracks_empty") {
                             Text(
-                                text = "本地曲库未找到「$q」相关曲目",
+                                text = "本地曲库未找到「${localResults.query}」相关曲目",
                                 fontSize = CloudyType.Secondary,
                                 color = c.inkSecondary,
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -545,7 +556,7 @@ fun SearchScreen(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(localResults.albums.take(10), key = { "salb_${it.album.key}" }) { hit ->
+                                items(localResults.albums, key = { "salb_${it.album.key}" }) { hit ->
                                     val alb = hit.album
                                     AlbumGalleryCard(
                                         title = alb.title,
@@ -585,7 +596,7 @@ fun SearchScreen(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                items(otherArtists.take(10), key = { "sart_${it.artist.name}" }) { hit ->
+                                items(otherArtists, key = { "sart_${it.artist.name}" }) { hit ->
                                     Column(
                                         modifier = Modifier
                                             .width(72.dp)
@@ -610,9 +621,14 @@ fun SearchScreen(
                     // 歌单
                     if (localResults.playlists.isNotEmpty()) {
                         item(key = "search_playlists_header") {
-                            SearchSectionTitle("歌单", more = "${localResults.playlists.size} 个")
+                            val more = localResults.playlists.size > 6 && !showAllPlaylists
+                            SearchSectionTitle(
+                                text = "歌单",
+                                more = if (more) "全部 ${localResults.playlists.size}" else "${localResults.playlists.size} 个",
+                                onMore = if (more) ({ showAllPlaylists = true }) else null,
+                            )
                         }
-                        items(localResults.playlists.take(6), key = { "spl_${it.playlist.id}" }) { hit ->
+                        items(if (showAllPlaylists) localResults.playlists else localResults.playlists.take(6), key = { "spl_${it.playlist.id}" }) { hit ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -645,7 +661,7 @@ fun SearchScreen(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                items(localResults.folders.take(8), key = { "sfld_${it.folderPath}" }) { hit ->
+                                items(localResults.folders, key = { "sfld_${it.folderPath}" }) { hit ->
                                     Row(
                                         modifier = Modifier
                                             .clip(CircleShape)

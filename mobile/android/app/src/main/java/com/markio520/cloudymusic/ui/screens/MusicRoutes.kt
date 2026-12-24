@@ -16,7 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SmartHub(vm: MainViewModel) {
+fun SmartHub(vm: MainViewModel, bottomContentPadding: androidx.compose.ui.unit.Dp) {
     val context by vm.discovery.context.collectAsState()
     val custom by vm.discovery.custom.collectAsState()
     SmartPlaylistsHubScreen(
@@ -26,6 +26,7 @@ fun SmartHub(vm: MainViewModel) {
         onSaveCustomPlaylist = vm.discovery::save,
         onDeleteCustomPlaylist = vm.discovery::delete,
         onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
+        bottomContentPadding = bottomContentPadding,
     )
 }
 
@@ -33,6 +34,7 @@ fun SmartHub(vm: MainViewModel) {
 fun MusicDetail(
     vm: MainViewModel, page: MusicPage, current: String?, playing: Boolean,
     onMore: (TrackItem) -> Unit, onAdd: (TrackItem) -> Unit, onAddAll: (List<TrackItem>) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp,
 ) {
     val context by vm.discovery.context.collectAsState()
     val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.tapSong(list, list.indexOf(track)) }
@@ -49,6 +51,7 @@ fun MusicDetail(
                     ArtistDetailScreen(
                         it, current, playing, context.favoriteIds, vm::closeOverlay, playAll, shuffle, onAddAll,
                         play, vm::toggleFavorite, album, vm::playNext, onAdd, onMore,
+                        bottomContentPadding = bottomContentPadding,
                     )
                 } ?: MusicLoading()
             }
@@ -78,6 +81,7 @@ fun MusicDetail(
                         onDownloadAlbum = { vm.downloadTracks(it.allTracks) },
                         onPlayTrack = play, onToggleFavoriteTrack = vm::toggleFavorite,
                         onOpenRelatedAlbum = album, onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
+                        bottomContentPadding = bottomContentPadding,
                     )
                 } ?: MusicLoading()
             }
@@ -99,6 +103,7 @@ fun MusicDetail(
                         onShufflePlay = shuffle, onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
                         onPlayTrack = play, onToggleFavorite = vm::toggleFavorite,
                         onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
+                        bottomContentPadding = bottomContentPadding,
                     )
                 } ?: MusicLoading()
             }
