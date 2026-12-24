@@ -1094,7 +1094,7 @@ func (w *window) serviceOptions(k *kit) {
 		})
 		w.retentionRow(k, "backup-keep")
 		k.row("网页管理密码", "仅允许本机访问，密码仅本次运行有效", func() {
-			if k.input("pass", "网页管理密码", "留空关闭 · 至少 12 位", &w.password, 220, true) {
+			if k.input("pass", "网页管理密码", "留空关闭 · 建议至少 12 位", &w.password, 220, true) {
 				w.diag.local = ""
 				w.diag.localErr = false
 				w.setupErr = ""

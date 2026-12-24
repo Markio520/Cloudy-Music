@@ -56,8 +56,8 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 		args = append(args, "-base", base)
 	}
 	if password != "" {
-		if len([]rune(strings.TrimSpace(password))) < 12 || len(password) > 256 || strings.ContainsAny(password, "\r\n") {
-			return nil, errors.New("网页管理密码至少 12 个字符，最多 256 字节")
+		if strings.TrimSpace(password) == "" || len(password) > 256 || strings.ContainsAny(password, "\r\n") {
+			return nil, errors.New("网页管理密码不能全是空白，最多 256 字节且不含换行")
 		}
 		args = append(args, "-admin-listen", webAddr, "-admin-password-stdin")
 	}

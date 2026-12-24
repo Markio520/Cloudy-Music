@@ -74,9 +74,9 @@ func TestFirstSetupViews(t *testing.T) {
 			}
 			capture("occupied")
 			held.Close()
-			w.password = "short"
+			w.password = strings.Repeat("x", 257)
 			click("重新检查")
-			if !tt.HasText("12 个字符") || tt.HasText("short") {
+			if !tt.HasText("最多 256 字节") || tt.HasText("xxxxxxxx") {
 				t.Fatal("missing validation or password leaked")
 			}
 			w.password = ""
