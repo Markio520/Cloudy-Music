@@ -136,6 +136,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val PENDING_EXPORT = "pending-export.txt"
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
@@ -149,6 +151,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             CloudyRoot(viewModel = viewModel)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.playback.screenVisible = true
+    }
+
+    override fun onStop() {
+        viewModel.playback.screenVisible = false
+        super.onStop()
     }
 
     override fun onResume() {
@@ -174,7 +186,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (incoming.getBooleanExtra(com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING, false)) {
-            viewModel.openPlayer()
+            viewModel.openPlayerWhenRestored()
             return
         }
         val action = incoming.action ?: return
@@ -184,6 +196,7 @@ class MainActivity : ComponentActivity() {
             Sharing.ACTION_SHORTCUT_FAVORITES, Sharing.ACTION_SHORTCUT_RECENT,
             Sharing.ACTION_SHORTCUT_FM, Sharing.ACTION_SHORTCUT_PLAYLIST -> lifecycleScope.launch {
                 val ui = viewModel.ui.first { it.libraryReady }
+                viewModel.closePlayer()
                 when (action) {
                     Sharing.ACTION_SHORTCUT_RECENT -> viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
                     Sharing.ACTION_SHORTCUT_FAVORITES -> viewModel.openVirtualCollection(
@@ -257,13 +270,14 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val app = context.applicationContext as CloudyApp
     var audioPanel by rememberSaveable { mutableStateOf(false) }
     var canOverlay by remember { mutableStateOf(FloatingLyricsPermission.canDrawOverlays(context)) }
-    var lyrics by remember { mutableStateOf(FloatingLyricsConfig()) }
+    // null until read: saving an edit of the defaults would overwrite the user's settings.
+    var lyrics by remember { mutableStateOf<FloatingLyricsConfig?>(null) }
     val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         canOverlay = FloatingLyricsPermission.canDrawOverlays(context)
         viewModel.showMessage(if (canOverlay) "权限已授予，可开启悬浮歌词" else "未授予悬浮窗权限，播放不受影响")
     }
-    LaunchedEffect(ui.activeOverlay) {
-        if (ui.activeOverlay == AppOverlay.SETTINGS) {
+    LaunchedEffect(ui.activeOverlay, ui.isPlayerExpanded) {
+        if (ui.activeOverlay == AppOverlay.SETTINGS || ui.isPlayerExpanded) {
             canOverlay = FloatingLyricsPermission.canDrawOverlays(context)
             lyrics = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
         }
@@ -278,9 +292,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     var detailSheetTrack by remember { mutableStateOf<TrackItem?>(null) }
     var playerMorePanel by remember { mutableStateOf<PlayerMoreSubPanel?>(null) }
     var exportRequest by remember { mutableStateOf<Triple<String, List<TrackItem>, Pair<List<TrackItem>, List<TrackItem>>>?>(null) }
-    var pendingExportContent by remember { mutableStateOf<String?>(null) }
-    var pendingCoverPlaylistId by remember { mutableStateOf<String?>(null) }
-    var pendingLyricsTrack by remember { mutableStateOf<TrackItem?>(null) }
+    // The file picker can outlive this screen, so what it is for has to survive a restart.
+    var pendingExport by rememberSaveable { mutableStateOf(false) }
+    var pendingCoverPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingLyricsKey by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     val currentTrack = playback.currentTrack
@@ -451,8 +466,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val localLyricsPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        val target = pendingLyricsTrack
-        pendingLyricsTrack = null
+        val target = pendingLyricsKey
+        pendingLyricsKey = null
         if (uri != null && target != null) {
             viewModel.bindLocalLyricsFile(target, uri)
         }
@@ -461,10 +476,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val exportFileCreator = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
-        val content = pendingExportContent
-        pendingExportContent = null
-        if (uri != null && content != null) {
+        val export = java.io.File(context.cacheDir, PENDING_EXPORT)
+        val waiting = pendingExport
+        pendingExport = false
+        if (uri != null && waiting) {
             scope.launch {
+                val content = withContext(Dispatchers.IO) { runCatching { export.readText() }.getOrNull() }
+                    ?: return@launch viewModel.showMessage("导出失败：内容已丢失，请重新导出")
                 val res = com.markio520.cloudymusic.data.PlaylistExporter.writeExportToUri(context, uri, content)
                 viewModel.showMessage(if (res.isSuccess) "歌单文件已导出保存" else "导出失败：${res.exceptionOrNull()?.message ?: "无法写入"}")
             }
@@ -1262,7 +1280,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onSetSpeed = viewModel.playback::setPlaybackSpeed,
                     onResetSpeed = viewModel.playback::resetPlaybackSpeed,
                     onBindLocalLyrics = {
-                        pendingLyricsTrack = currentTrack
+                        pendingLyricsKey = currentTrack.identityKey
                         localLyricsPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                     },
                     onUnbindLocalLyrics = { viewModel.unbindLocalLyrics(currentTrack) },
@@ -1290,15 +1308,17 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         if (!Sharing.shareTrackInfo(context, currentTrack)) viewModel.showMessage("无法打开分享面板")
                     },
                     onSetKaraokeStyle = viewModel::setKaraokeStyle,
-                    floatingLyrics = lyrics,
+                    floatingLyrics = lyrics ?: FloatingLyricsConfig(),
                     hasOverlayPermission = canOverlay,
                     onRequestOverlayPermission = {
                         runCatching { overlayLauncher.launch(FloatingLyricsPermission.buildPermissionIntent(context).setFlags(0)) }
                             .onFailure { viewModel.showMessage("请在系统设置中允许显示在其他应用上层") }
                     },
                     onUpdateFloatingLyrics = { config ->
-                        lyrics = config
-                        viewModel.saveFloatingLyrics(config)
+                        lyrics?.let { shown ->
+                            lyrics = config
+                            viewModel.saveFloatingLyrics(shown, config)
+                        }
                     },
                 )
             }
@@ -1377,7 +1397,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             if (res.count == 0) {
                                 viewModel.showMessage("所选范围内没有可导出的有效歌曲")
                             } else {
-                                pendingExportContent = res.content
+                                val saved = withContext(Dispatchers.IO) {
+                                    runCatching { java.io.File(context.cacheDir, PENDING_EXPORT).writeText(res.content) }.isSuccess
+                                }
+                                if (!saved) return@launch viewModel.showMessage("导出失败：手机剩余空间不足")
+                                pendingExport = true
                                 val fileName = com.markio520.cloudymusic.data.PlaylistExporter.suggestedFileName(name, fmt)
                                 exportFileCreator.launch(fileName)
                             }

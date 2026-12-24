@@ -33,6 +33,7 @@ import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal fun validCloudAddress(value: String): Boolean = runCatching {
@@ -102,10 +106,21 @@ data class PendingLoginContext(
     val approvalMeta: PendingApprovalMeta? = null,
 )
 
+internal const val APPROVAL_FAILURES_BEFORE_NOTICE = 3
+
+/** 2.5 s between polls, doubling up to 30 s while the server cannot be reached. */
+internal fun approvalPollDelayMs(failures: Int): Long = (2500L shl failures.coerceIn(0, 4)).coerceAtMost(30_000L)
+
+/** Requests live ten minutes. A phone clock that is off must not end the wait early or stretch it. */
+internal fun approvalWaitMs(expiresSec: Long, nowMs: Long): Long =
+    (expiresSec * 1000L - nowMs).takeIf { it in 60_000L..600_000L } ?: 600_000L
+
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val overlayStack: List<AppOverlay> = emptyList(),
     val musicPages: List<MusicPage> = emptyList(),
+    /** Contents of list pages covered by a later list page, bottom first. */
+    val detailsBelow: List<Triple<PlaylistItem?, List<TrackItem>, VirtualCollection?>> = emptyList(),
     val libraryReady: Boolean = false,
     val favoriteTimes: Map<String, Long> = emptyMap(),
     val libraryQuery: String = "",
@@ -158,7 +173,7 @@ data class MainUiState(
     val submitted: Boolean = false,
     val playlistImportPreview: PlaylistImportPreview? = null,
     val pendingReimportPlaylistId: String? = null,
-    // Round 2 extended states (persisted in kv_state / filesDir, no SQLite schema changes)
+    // Round 2 extended states (persisted in the library database / filesDir)
     val recentEntries: List<Pair<TrackItem, Long>> = emptyList(),
     val recentClearUndo: com.markio520.cloudymusic.model.RecentClearUndo? = null,
     val playlistExtraMeta: Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = emptyMap(),
@@ -188,7 +203,7 @@ data class MainUiState(
     fun pop(): MainUiState {
         val previous = copy(overlayStack = overlayStack.dropLast(1))
         return when (activeOverlay) {
-            AppOverlay.PLAYLIST_DETAIL -> previous.clearDetail()
+            AppOverlay.PLAYLIST_DETAIL -> previous.restoreDetail()
             AppOverlay.MUSIC_DETAIL -> previous.copy(musicPages = musicPages.dropLast(1))
             else -> previous
         }
@@ -213,8 +228,29 @@ data class MainUiState(
 
     fun clearOverlays() = clearDetail().copy(overlayStack = emptyList(), musicPages = emptyList())
 
+    /** Shows a list page. A list already open further down the stack is kept for the way back. */
+    fun openDetail(playlist: PlaylistItem?, tracks: List<TrackItem>, collection: VirtualCollection?): MainUiState {
+        val covered = activeOverlay != AppOverlay.PLAYLIST_DETAIL && AppOverlay.PLAYLIST_DETAIL in overlayStack
+        return push(AppOverlay.PLAYLIST_DETAIL).copy(
+            activePlaylist = playlist,
+            activePlaylistTracks = tracks,
+            activeCollection = collection,
+            detailsBelow = if (covered) {
+                detailsBelow + Triple(activePlaylist, activePlaylistTracks, activeCollection)
+            } else detailsBelow,
+        )
+    }
+
+    private fun restoreDetail(): MainUiState {
+        val (playlist, tracks, collection) = detailsBelow.lastOrNull() ?: return clearDetail()
+        return copy(
+            activePlaylist = playlist, activePlaylistTracks = tracks, activeCollection = collection,
+            detailsBelow = detailsBelow.dropLast(1),
+        )
+    }
+
     private fun clearDetail() = copy(
-        activePlaylist = null, activePlaylistTracks = emptyList(), activeCollection = null,
+        activePlaylist = null, activePlaylistTracks = emptyList(), activeCollection = null, detailsBelow = emptyList(),
     )
 
     fun disconnected() = copy(
@@ -229,6 +265,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as CloudyApp
     private val repo = app.repository
     val playback = app.playback
+
+    // Every action below writes to the library. A full disk must end in a message, not a crash.
+    private val viewModelScope = (this as androidx.lifecycle.ViewModel).viewModelScope + CoroutineExceptionHandler { context, error ->
+        if (error !is android.database.sqlite.SQLiteException && error !is java.io.IOException) {
+            throw error
+        }
+        showMessage("操作没有完成，请检查手机剩余空间后重试")
+    }
     val downloadManager = app.downloadManager
 
     val playbackState: StateFlow<PlaybackUiState> = playback.state
@@ -252,18 +296,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var refreshJob: Job? = null
     private var reorderJob: Job? = null
+    private val libraryReads = Mutex()
+    @Volatile private var mediaStoreRead = false
     private val preferences = Dispatchers.IO.limitedParallelism(1)
+    private val settingsLoaded: Job
 
     init {
-        downloadManager.setOnLocalLibraryChangedListener { refreshLibrary() }
-        viewModelScope.launch { playback.recentUpdates.collect { refreshLibrary() } }
+        downloadManager.setOnLocalLibraryChangedListener {
+            mediaStoreRead = false
+            refreshLibrary()
+        }
+        viewModelScope.launch { playback.recentUpdates.collect { refreshRecents() } }
         viewModelScope.launch {
             playback.favoriteUpdates.collect { (key, liked) ->
                 _ui.update { st ->
                     val nextKeys = if (liked) st.favoriteKeys + key else st.favoriteKeys - key
                     st.copy(favoriteKeys = nextKeys)
                 }
-                refreshLibrary()
+                refreshFavorites()
             }
         }
         viewModelScope.launch {
@@ -292,12 +342,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(avatarStamp = stamp) }
             }
         }
-        val settingsLoaded = viewModelScope.launch {
+        settingsLoaded = viewModelScope.launch {
             withContext(preferences) {
                 val savedDevice = repo.loadSavedCloudDevice()
                 if (savedDevice == null) repo.takeCredentialError()?.let(::showMessage)
                 val extraMeta = repo.loadPlaylistExtraMeta()
                 val importRecords = repo.loadPlaylistImportRecords()
+                if (importRecords == null || importRecords.dropped) showMessage("部分导入明细无法读取，歌单和收藏不受影响")
                 val lyricsPrefs = repo.loadLyricsPrefs()
                 val scanCfg = com.markio520.cloudymusic.data.local.LibraryManager.loadScanConfig(repo.db)
                 val catKeys = listOf("albums", "songs", "artists", "folders", "sources")
@@ -317,7 +368,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cloudDevice = savedDevice,
                         lastSyncAt = repo.getLastSyncTimestamp(),
                         playlistExtraMeta = extraMeta,
-                        playlistImportRecords = importRecords,
+                        playlistImportRecords = importRecords?.records.orEmpty(),
                         lyricsPrefs = lyricsPrefs,
                         scanConfig = scanCfg,
                         categorySortFilter = catPrefs,
@@ -351,8 +402,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.selectTab(tab) }
     }
 
-    fun navigateBack() {
-        _ui.update { it.navigateBack() }
+    fun navigateBack() = goBack { it.navigateBack() }
+
+    private fun goBack(step: (MainUiState) -> MainUiState) {
+        val covered = _ui.value.detailsBelow.size
+        _ui.update(step)
+        // A list page that comes back may have changed while it was covered.
+        if (_ui.value.detailsBelow.size < covered && _ui.value.activeOverlay != AppOverlay.NONE) refreshLibrary()
     }
 
     fun openSearch() = selectTab(MainTab.SEARCH)
@@ -371,15 +427,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openArtist(name: String) = openMusicPage(MusicPage.Artist(name))
     fun openAlbum(name: String, artist: String) = openMusicPage(MusicPage.Album(name, artist))
 
-    fun closeOverlay() {
-        _ui.update { it.pop() }
-    }
+    fun closeOverlay() = goBack { it.pop() }
 
     fun openPlayer() {
         if (playbackState.value.currentTrack != null) {
             _ui.update { it.copy(isPlayerExpanded = true) }
         } else {
             selectTab(MainTab.LIBRARY)
+        }
+    }
+
+    /** From the widget the process may have just started: the saved queue has to be restored first. */
+    fun openPlayerWhenRestored() {
+        viewModelScope.launch {
+            playback.awaitRestored()
+            openPlayer()
         }
     }
 
@@ -478,10 +540,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(audioQuality = pref) }
     }
 
-    fun saveFloatingLyrics(config: com.markio520.cloudymusic.overlay.FloatingLyricsConfig) {
+    /** [config] is an edit of [shown]. Only the changed settings are written over the saved ones. */
+    fun saveFloatingLyrics(
+        shown: com.markio520.cloudymusic.overlay.FloatingLyricsConfig,
+        config: com.markio520.cloudymusic.overlay.FloatingLyricsConfig,
+    ) {
         viewModelScope.launch(preferences) {
             val current = com.markio520.cloudymusic.overlay.FloatingLyricsConfig.load(repo.db)
-            val next = config.copy(posY = current.posY)
+            val next = current.withEdit(shown, config)
             com.markio520.cloudymusic.overlay.FloatingLyricsConfig.save(repo.db, next)
             if (!com.markio520.cloudymusic.overlay.FloatingLyricsPermission.syncService(app, next)) {
                 showMessage("悬浮歌词未能启动，请检查系统权限")
@@ -521,7 +587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playPrivateFm() {
         val state = _ui.value
         if (state.isPrivateFm && playbackState.value.currentTrack != null) {
-            if (!playbackState.value.isPlaying) playback.togglePlayPause()
+            playback.resumePlayback()
             openPlayer()
             return
         }
@@ -530,53 +596,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Local Library ---
 
+    /** Reads the whole library. Playing a song or tapping a heart uses the two narrower reads below. */
     fun refreshLibrary() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             reorderJob?.join()
-            val local = withContext(Dispatchers.IO) { app.proAudio.applyTagOverrides(repo.getLocalTracks()) }
-            val favoriteTimes = withContext(Dispatchers.IO) { repo.db.favoriteTimes() }
-            val favs = withContext(Dispatchers.IO) { app.proAudio.applyTagOverrides(repo.getFavoriteTracks()) }
-            val recentWithTs = withContext(Dispatchers.IO) {
-                repo.getRecentTracksWithTimestamps().map { (track, time) ->
-                    app.proAudio.applyTagOverrides(listOf(track)).first() to time
+            libraryReads.withLock {
+                val local = withContext(Dispatchers.IO) {
+                    val read = app.proAudio.applyTagOverrides(repo.getLocalTracks())
+                    // Keep the same list when nothing changed: search and recommendations rebuild on a new one.
+                    _ui.value.localTracks.takeIf { it == read } ?: read
+                }
+                val rawPlaylists = repo.getPlaylists()
+                val extraMeta = _ui.value.playlistExtraMeta
+                val playlists = com.markio520.cloudymusic.model.sortPlaylistsWithPinned(rawPlaylists, extraMeta)
+                val conflicts = repo.getConflictNotices()
+                // The MediaStore details only change with a scan, which clears them.
+                val msExtra = _ui.value.mediaStoreExtra.takeIf { mediaStoreRead } ?: readMediaStoreExtra()
+                val activePl = _ui.value.activePlaylist
+                val updatedActivePl = activePl?.let { cur -> playlists.firstOrNull { it.id == cur.id } ?: cur }
+                val activePlTracks = if (updatedActivePl != null) playlistWithTags(updatedActivePl.id) else emptyList()
+                readFavorites()
+                readRecents()
+                _ui.update {
+                    val col = it.activeCollection
+                    it.copy(
+                        localTracks = local,
+                        libraryReady = true,
+                        mediaStoreExtra = msExtra,
+                        playlists = playlists,
+                        syncConflicts = conflicts,
+                        activePlaylist = if (it.activePlaylist == activePl) updatedActivePl else it.activePlaylist,
+                        activePlaylistTracks = if (it.activePlaylist == activePl) activePlTracks else it.activePlaylistTracks,
+                        activeCollection = if (col?.id == "virtual_local") {
+                            col.copy(tracks = local, subtitle = "${local.size} 首本地音频")
+                        } else col,
+                    )
                 }
             }
-            val recent = recentWithTs.take(60).map { it.first }
-            val rawPlaylists = repo.getPlaylists()
-            val extraMeta = _ui.value.playlistExtraMeta
-            val playlists = com.markio520.cloudymusic.model.sortPlaylistsWithPinned(rawPlaylists, extraMeta)
-            val conflicts = repo.getConflictNotices()
-            val msExtra = runCatching {
-                withContext(Dispatchers.IO) { com.markio520.cloudymusic.data.local.LibraryManager.queryMediaStoreExtraMetadata(app) }
-            }.getOrDefault(_ui.value.mediaStoreExtra)
-            val activePl = _ui.value.activePlaylist
-            val updatedActivePl = activePl?.let { cur -> playlists.firstOrNull { it.id == cur.id } ?: cur }
-            val activePlTracks = if (updatedActivePl != null) playlistWithTags(updatedActivePl.id) else emptyList()
-            val curCol = _ui.value.activeCollection
-            val updatedCol = when (curCol?.id) {
-                "virtual_likes" -> curCol.copy(tracks = favs, subtitle = "${favs.size} 首红心私藏")
-                "virtual_recent" -> curCol.copy(tracks = recent, subtitle = "${recent.size} 首聆听足迹")
-                "virtual_local" -> curCol.copy(tracks = local, subtitle = "${local.size} 首本地音频")
-                else -> curCol
-            }
-            _ui.update {
-                it.copy(
-                    localTracks = local,
-                    libraryReady = true,
-                    favoriteTimes = favoriteTimes,
-                    favoriteKeys = favoriteTimes.keys,
-                    favoriteTracks = favs,
-                    recentTracks = recent,
-                    recentEntries = recentWithTs,
-                    mediaStoreExtra = msExtra,
-                    playlists = playlists,
-                    syncConflicts = conflicts,
-                    activePlaylist = if (it.activePlaylist == activePl) updatedActivePl else it.activePlaylist,
-                    activePlaylistTracks = if (it.activePlaylist == activePl) activePlTracks else it.activePlaylistTracks,
-                    activeCollection = if (it.activeCollection == curCol) updatedCol else it.activeCollection,
-                )
-            }
+        }
+    }
+
+    private suspend fun readMediaStoreExtra() = runCatching {
+        withContext(Dispatchers.IO) { com.markio520.cloudymusic.data.local.LibraryManager.queryMediaStoreExtraMetadata(app) }
+    }.onSuccess { mediaStoreRead = true }.getOrDefault(_ui.value.mediaStoreExtra)
+
+    private fun refreshRecents() {
+        viewModelScope.launch { libraryReads.withLock { readRecents() } }
+    }
+
+    private fun refreshFavorites() {
+        viewModelScope.launch { libraryReads.withLock { readFavorites() } }
+    }
+
+    private suspend fun readRecents() {
+        val entries = withContext(Dispatchers.IO) {
+            val rows = repo.getRecentTracksWithTimestamps()
+            app.proAudio.applyTagOverrides(rows.map { it.first }).zip(rows.map { it.second })
+        }
+        val recent = entries.take(60).map { it.first }
+        _ui.update {
+            val col = it.activeCollection
+            it.copy(
+                recentTracks = recent,
+                recentEntries = entries,
+                activeCollection = if (col?.id == "virtual_recent") {
+                    col.copy(tracks = recent, subtitle = "${recent.size} 首聆听足迹")
+                } else col,
+            )
+        }
+    }
+
+    private suspend fun readFavorites() {
+        val times = withContext(Dispatchers.IO) { repo.db.favoriteTimes() }
+        val favs = withContext(Dispatchers.IO) { app.proAudio.applyTagOverrides(repo.getFavoriteTracks()) }
+        _ui.update {
+            val col = it.activeCollection
+            it.copy(
+                favoriteTimes = times,
+                favoriteKeys = times.keys,
+                favoriteTracks = favs,
+                activeCollection = if (col?.id == "virtual_likes") {
+                    col.copy(tracks = favs, subtitle = "${favs.size} 首红心私藏")
+                } else col,
+            )
         }
     }
 
@@ -589,6 +692,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     minDurationMs = cfg.minDurationSec * 1000L,
                     excludedFolders = cfg.excludedFolders,
                 )
+                mediaStoreRead = false
                 refreshLibrary()
                 showMessage("已扫描本地音乐，共 ${tracks.size} 首")
             } catch (e: CancellationException) {
@@ -613,8 +717,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importSafFolder(treeUri: Uri) {
         viewModelScope.launch {
             _ui.update { it.copy(isScanningLocal = true) }
-            val added = repo.importSafFolder(treeUri)
-            _ui.update { it.copy(isScanningLocal = false) }
+            val added = try {
+                repo.importSafFolder(treeUri)
+            } finally {
+                _ui.update { it.copy(isScanningLocal = false) }
+            }
             refreshLibrary()
             if (added.isNotEmpty()) {
                 showMessage("已从所选文件夹导入 ${added.size} 首本地音频")
@@ -684,7 +791,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavorite(track: TrackItem) {
         viewModelScope.launch {
             val liked = repo.toggleFavorite(track)
-            refreshLibrary()
+            refreshFavorites()
             showMessage(if (liked) "已加入「我喜欢的音乐」" else "已取消红心收藏")
         }
     }
@@ -708,6 +815,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deletePlaylist(id: String) {
         viewModelScope.launch {
             repo.deletePlaylist(id)
+            _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords - id) }
             if (_ui.value.activePlaylist?.id == id) {
                 _ui.update { it.clearOverlays() }
             }
@@ -723,13 +831,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openPlaylist(playlist: PlaylistItem) {
         viewModelScope.launch {
             val tracks = playlistWithTags(playlist.id)
-            _ui.update {
-                it.push(AppOverlay.PLAYLIST_DETAIL).copy(
-                    activePlaylist = playlist,
-                    activePlaylistTracks = tracks,
-                    activeCollection = null,
-                )
-            }
+            _ui.update { it.openDetail(playlist, tracks, null) }
         }
     }
 
@@ -741,10 +843,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         coverUri: String = tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(),
     ) {
         _ui.update {
-            it.push(AppOverlay.PLAYLIST_DETAIL).copy(
-                activePlaylist = null,
-                activePlaylistTracks = emptyList(),
-                activeCollection = VirtualCollection(
+            it.openDetail(
+                null,
+                emptyList(),
+                VirtualCollection(
                     id = id,
                     title = title,
                     subtitle = subtitle,
@@ -873,28 +975,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val existingRecord = reimportPlaylistId?.let { _ui.value.playlistImportRecords[it] }
                 if (reimportPlaylistId != null && existingRecord != null) {
-                    val existingTracks = repo.getPlaylistTracks(reimportPlaylistId)
-                    val existingKeys = existingTracks.map { it.identityKey }
-                    val mergedKeys = com.markio520.cloudymusic.model.mergeReimportKeepingManual(
-                        existingTrackKeys = existingKeys,
-                        importRecord = existingRecord,
-                        newPlanTracks = plan.tracks,
-                    )
-                    val mergedKeySet = mergedKeys.toHashSet()
-                    val existingKeySet = existingKeys.toHashSet()
-                    val newTracksByKey = plan.tracks.associateBy { it.identityKey }
-                    for (oldTrack in existingTracks) {
-                        if (oldTrack.identityKey !in mergedKeySet) {
-                            repo.removeTrackFromPlaylist(reimportPlaylistId, oldTrack)
-                        }
-                    }
-                    for (key in mergedKeys) {
-                        if (key !in existingKeySet) {
-                            newTracksByKey[key]?.let { repo.addTrackToPlaylist(reimportPlaylistId, it) }
-                        }
-                    }
-                    repo.reorderPlaylistTracks(reimportPlaylistId, mergedKeys)
-
                     val lockedBySig = existingRecord.items
                         .filter { it.locked && !it.matchedIdentityKey.isNullOrBlank() }
                         .associateBy { "${it.rawTitle.trim().lowercase()}\u001f${it.rawArtist.trim().lowercase()}" }
@@ -934,61 +1014,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         failedCount = plan.missing,
                         items = mergedItems,
                     )
-                    val updatedRecords = _ui.value.playlistImportRecords + (reimportPlaylistId to rec)
-                    withContext(preferences) { repo.savePlaylistImportRecords(updatedRecords) }
+                    val total = repo.reimportPlaylist(existingRecord, plan, rec)
                     _ui.update {
                         it.copy(
                             playlistImportPreview = null,
                             importPlan = null,
                             pendingReimportPlaylistId = null,
-                            playlistImportRecords = updatedRecords,
+                            playlistImportRecords = it.playlistImportRecords + (reimportPlaylistId to rec),
                         )
                     }
                     refreshLibrary()
-                    showMessage("已重新导入并合并歌单（保留手动添加与已锁定曲目），共 ${mergedKeys.size} 首")
+                    showMessage("已重新导入并合并歌单（保留手动添加与已锁定曲目），共 $total 首")
                     return@launch
                 }
 
-                val pl = repo.commitPlaylistImport(name.trim().ifBlank { "导入歌单" }, plan)
                 // Save import record for B03 import management
-                val importItems = plan.tracks.mapIndexed { idx, tr ->
-                    val status = if (tr.playable) {
-                        com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED
-                    } else {
-                        com.markio520.cloudymusic.model.ImportTrackStatus.PENDING
+                val buildRecord = { pl: PlaylistItem ->
+                    val importItems = plan.tracks.mapIndexed { idx, tr ->
+                        val status = if (tr.playable) {
+                            com.markio520.cloudymusic.model.ImportTrackStatus.MATCHED
+                        } else {
+                            com.markio520.cloudymusic.model.ImportTrackStatus.PENDING
+                        }
+                        com.markio520.cloudymusic.model.ImportTrackRecord(
+                            id = "${pl.id}:$idx:${tr.identityKey}",
+                            rawTitle = tr.title,
+                            rawArtist = tr.artist,
+                            rawAlbum = tr.album,
+                            durationMs = tr.durationMs,
+                            status = status,
+                            matchedIdentityKey = if (tr.playable) tr.identityKey else "",
+                            locked = false,
+                            manuallyAdded = false,
+                        )
                     }
-                    com.markio520.cloudymusic.model.ImportTrackRecord(
-                        id = "${pl.id}:$idx:${tr.identityKey}",
-                        rawTitle = tr.title,
-                        rawArtist = tr.artist,
-                        rawAlbum = tr.album,
-                        durationMs = tr.durationMs,
-                        status = status,
-                        matchedIdentityKey = if (tr.playable) tr.identityKey else "",
-                        locked = false,
-                        manuallyAdded = false,
+                    com.markio520.cloudymusic.model.PlaylistImportRecord(
+                        playlistId = pl.id,
+                        sourceName = preview?.name?.ifBlank { pl.name } ?: pl.name,
+                        format = preview?.format ?: "txt",
+                        importedAt = System.currentTimeMillis(),
+                        totalRawRows = plan.tracks.size + plan.duplicates + plan.missing,
+                        matchedCount = plan.tracks.count { it.playable },
+                        pendingCount = plan.pending,
+                        duplicateCount = plan.duplicates,
+                        failedCount = plan.missing,
+                        items = importItems,
                     )
                 }
-                val rec = com.markio520.cloudymusic.model.PlaylistImportRecord(
-                    playlistId = pl.id,
-                    sourceName = preview?.name?.ifBlank { pl.name } ?: pl.name,
-                    format = preview?.format ?: "txt",
-                    importedAt = System.currentTimeMillis(),
-                    totalRawRows = plan.tracks.size + plan.duplicates + plan.missing,
-                    matchedCount = plan.tracks.count { it.playable },
-                    pendingCount = plan.pending,
-                    duplicateCount = plan.duplicates,
-                    failedCount = plan.missing,
-                    items = importItems,
-                )
-                val updatedRecords = _ui.value.playlistImportRecords + (pl.id to rec)
-                withContext(preferences) { repo.savePlaylistImportRecords(updatedRecords) }
+                val pl = repo.commitPlaylistImport(name.trim().ifBlank { "导入歌单" }, plan, buildRecord)
                 _ui.update {
                     it.copy(
                         playlistImportPreview = null,
                         importPlan = null,
                         pendingReimportPlaylistId = null,
-                        playlistImportRecords = updatedRecords,
+                        playlistImportRecords = it.playlistImportRecords + (pl.id to buildRecord(pl)),
                     )
                 }
                 refreshLibrary()
@@ -996,7 +1075,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showMessage("生成失败，${plan.tracks.size} 首均未写入，请重试")
+                showMessage("生成失败，未做任何改动，请重试")
             } finally {
                 _ui.update { it.copy(importing = false) }
             }
@@ -1160,26 +1239,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ),
                         )
                     }
-                    startApprovalPolling(cleanBase, meta.pollToken)
+                    startApprovalPolling(cleanBase, meta)
                 }
                 else -> showMessage(res.error.ifBlank { "登录失败" })
             }
         }
     }
 
-    private fun startApprovalPolling(base: String, pollToken: String) {
+    private fun startApprovalPolling(base: String, meta: PendingApprovalMeta) {
         approvalPollJob?.cancel()
         approvalPollJob = viewModelScope.launch {
+            val giveUpAt = android.os.SystemClock.elapsedRealtime() + approvalWaitMs(meta.expires, System.currentTimeMillis())
+            var failures = 0
             while (isActive) {
-                delay(2500L)
-                val res = repo.pollPendingApproval(base, pollToken)
+                delay(approvalPollDelayMs(failures))
+                val res = repo.pollPendingApproval(base, meta.pollToken)
                 if (res.code == "credential_error") {
                     showMessage(res.error)
                     _ui.update { it.copy(pendingLoginContext = null) }
                     break
                 }
-                if (!res.ok) continue
-                val outcome = res.data ?: continue
+                val outcome = res.data.takeIf { res.ok }
+                if (outcome?.status != "approved" && android.os.SystemClock.elapsedRealtime() >= giveUpAt) {
+                    _ui.update { it.copy(pendingLoginContext = null) }
+                    showMessage("授权请求已过期，请重试")
+                    break
+                }
+                if (outcome == null) {
+                    if (++failures == APPROVAL_FAILURES_BEFORE_NOTICE) showMessage("暂时连不上服务器，仍在等待批准")
+                    continue
+                }
+                failures = 0
                 when (outcome.status) {
                     "approved" -> {
                         val dev = withContext(Dispatchers.IO) { repo.loadSavedCloudDevice() }
@@ -1445,20 +1535,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Round 2 Extended Operations (P01-P05, Q01-Q04, D01-D05, L01-L05, B01-B05, E01-E03, S01)
     // =========================================================================
 
-    fun refreshExtendedMetadata() {
-        viewModelScope.launch {
-            val recentWithTs = repo.getRecentTracksWithTimestamps()
-            val msExtra = runCatching {
-                com.markio520.cloudymusic.data.local.LibraryManager.queryMediaStoreExtraMetadata(app)
-            }.getOrDefault(com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap()))
-            _ui.update {
-                it.copy(
-                    recentEntries = recentWithTs,
-                    mediaStoreExtra = msExtra,
-                )
-            }
-        }
-    }
+    fun refreshExtendedMetadata() = refreshRecents()
 
     // --- Q01-Q04 Queue Operations ---
 
@@ -1634,6 +1711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val result = repo.rescanManagedFolders(incremental)
                 _ui.update { it.copy(scanConfig = result.config, mediaStoreExtra = result.extra) }
+                mediaStoreRead = true
                 refreshLibrary()
                 val stats = result.config.lastStats ?: return@launch
                 val warning = if (result.failedSources > 0) "，${result.failedSources} 个来源不可读，已保留原记录" else ""
@@ -1688,7 +1766,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun batchRemoveFromPlaylist(playlistId: String, tracks: List<TrackItem>) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            for (t in tracks) repo.removeTrackFromPlaylist(playlistId, t)
+            repo.removeTracksFromPlaylist(playlistId, tracks)
             refreshLibrary()
             showMessage("已从歌单移除 ${tracks.size} 首")
         }
@@ -1758,9 +1836,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("歌单内没有重复歌曲")
                 return@launch
             }
-            for (t in result.removed) {
-                repo.removeTrackFromPlaylist(playlistId, t)
-            }
+            repo.removeTracksFromPlaylist(playlistId, result.removed)
             refreshLibrary()
             showMessage("已清理 ${result.removed.size} 首重复歌曲")
         }
@@ -1811,9 +1887,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ) else it
             }
             val nextRec = rec.copy(items = nextItems).recalculateCounts()
-            val updated = _ui.value.playlistImportRecords + (playlistId to nextRec)
-            withContext(preferences) { repo.savePlaylistImportRecords(updated) }
-            _ui.update { it.copy(playlistImportRecords = updated) }
+            withContext(preferences) { repo.savePlaylistImportRecord(nextRec) }
+            _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords + (playlistId to nextRec)) }
             refreshLibrary()
             showMessage("已匹配并锁定「${replacement.title}」")
         }
@@ -1824,9 +1899,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val rec = _ui.value.playlistImportRecords[playlistId] ?: return@launch
             val nextItems = rec.items.map { if (it.id == itemId) it.copy(locked = !it.locked) else it }
             val nextRec = rec.copy(items = nextItems)
-            val updated = _ui.value.playlistImportRecords + (playlistId to nextRec)
-            repo.savePlaylistImportRecords(updated)
-            _ui.update { it.copy(playlistImportRecords = updated) }
+            repo.savePlaylistImportRecord(nextRec)
+            _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords + (playlistId to nextRec)) }
         }
     }
 
@@ -1854,9 +1928,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else item
             }
             val nextRec = rec.copy(items = nextItems).recalculateCounts()
-            val updated = _ui.value.playlistImportRecords + (playlistId to nextRec)
-            withContext(preferences) { repo.savePlaylistImportRecords(updated) }
-            _ui.update { it.copy(playlistImportRecords = updated) }
+            withContext(preferences) { repo.savePlaylistImportRecord(nextRec) }
+            _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords + (playlistId to nextRec)) }
             refreshLibrary()
             showMessage(if (matchedNow > 0) "重新匹配成功 $matchedNow 首" else "未找到新的可匹配本地歌曲")
         }
@@ -1885,20 +1958,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun batchPlayNext(tracks: List<TrackItem>) {
         if (tracks.isEmpty()) return
-        viewModelScope.launch {
-            var inserted = 0
-            for (track in tracks.asReversed()) {
-                if (track.playable) {
-                    playback.insert(track, false) {}
-                    inserted++
-                }
-            }
-            if (inserted > 0) {
-                showMessage("已将 $inserted 首歌曲加入下一首播放")
-            } else {
-                showMessage("所选歌曲均无法播放")
-            }
-        }
+        playback.insertAllNext(tracks, ::showMessage)
     }
 
     fun clearAllRecentPlays() {
@@ -1962,8 +2022,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistLyricsPrefs(_ui.value.lyricsPrefs.withKaraokeStyle(style))
     }
 
-    fun bindLocalLyricsFile(track: TrackItem, uri: Uri) {
+    fun bindLocalLyricsFile(identityKey: String, uri: Uri) {
         viewModelScope.launch {
+            // After the process was recreated this can arrive before the saved preferences are read.
+            settingsLoaded.join()
             val content = withContext(Dispatchers.IO) {
                 runCatching {
                     app.contentResolver.takePersistableUriPermission(
@@ -1979,8 +2041,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("歌词不可读或超过 2 MB")
                 return@launch
             }
-            repo.updateTrackLyrics(track.identityKey, content)
-            persistLyricsPrefs(_ui.value.lyricsPrefs.bindLocalLyrics(track.identityKey, uri.toString()))
+            repo.updateTrackLyrics(identityKey, content)
+            persistLyricsPrefs(_ui.value.lyricsPrefs.bindLocalLyrics(identityKey, uri.toString()))
             playback.reloadCurrentLyrics()
             refreshLibrary()
             showMessage("已绑定本地歌词并即时生效")

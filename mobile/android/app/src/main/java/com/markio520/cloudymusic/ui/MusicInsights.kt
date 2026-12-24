@@ -135,7 +135,8 @@ class MusicInsights(
                 }
             }
             launch {
-                vm.ui.map { Triple(it.localTracks, it.favoriteTracks, it.recentTracks) }
+                // Recent plays change with every song and must not rescore the library each time.
+                vm.ui.map { it.localTracks to it.favoriteTracks }
                     .distinctUntilChanged().collect { updateDaily() }
             }
             // Do not collect every 60 ms position update as a request to score the entire library.
@@ -203,7 +204,7 @@ class MusicInsights(
     fun playFm(onStarted: () -> Unit) {
         val state = vm.playbackState.value
         if (vm.ui.value.isPrivateFm && state.playSource == ListeningPlaySources.FM && state.currentTrack != null) {
-            if (!state.isPlaying) app.playback.togglePlayPause()
+            app.playback.resumePlayback()
             onStarted()
             return
         }
@@ -293,8 +294,11 @@ class MusicInsights(
     fun clearRecords(remove: ListeningLedgerStore.() -> Int) {
         scope.launch {
             try {
+                val damaged = app.listeningLedger.snapshot.value.readFailed
                 val count = withContext(writes) { app.listeningLedger.remove() }
-                vm.showMessage("已删除 $count 条听歌记录")
+                if (damaged && !app.listeningLedger.snapshot.value.readFailed) {
+                    vm.showMessage("已备份损坏的记录文件，可重新开启记录")
+                } else vm.showMessage("已删除 $count 条听歌记录")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
