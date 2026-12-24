@@ -300,8 +300,9 @@ func grantLogin(tx *sql.Tx, owner, lib, deviceName, platform string) (accountRep
 
 // loginAttempt names the rows of login_limits that an attempt counts towards:
 // "<name>@<address>" locks one address out of one name ("<name>#<address>" when
-// the address may be shared), "addr:" locks an address out of every name, and "name:" (or "none:" for a name without a password)
-// slows a name down for all addresses that are new to it.
+// the address may be shared), "addr:" locks an address out of every name, and
+// "name:" (or "none:" for a name without a password) slows a name down for all
+// addresses that are new to it.
 type loginAttempt struct {
 	name, key, folded string
 	vouched           bool // the address is one client's own, see clientAddr
