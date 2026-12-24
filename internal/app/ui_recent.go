@@ -33,7 +33,7 @@ func (a *app) recentPage(c *ui.Context) {
 				if pillButton(c.Key("play"), iconPlay, "播放全部", p.accent, p.onAccent).Clicked() {
 					a.playList(tracks, false)
 				}
-				if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
+				if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", a.chip(), p.text).Clicked() {
 					a.playList(tracks, true)
 				}
 				if len(r.played) == 0 {

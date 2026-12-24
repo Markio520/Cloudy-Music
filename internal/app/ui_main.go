@@ -792,7 +792,7 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(12).Children(func() {
 		markView(c, 96, a.pal.muted.Alpha(.5))
 		ui.Text(c, err).TextColor(a.pal.muted).FontSize(13)
-		if retry != nil && pillButton(c.Key("retry"), iconReload, "重试", a.pal.hover.Over(a.pal.bg), a.pal.text).Clicked() {
+		if retry != nil && pillButton(c.Key("retry"), iconReload, "重试", a.chip(), a.pal.text).Clicked() {
 			retry()
 		}
 	})

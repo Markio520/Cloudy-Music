@@ -78,7 +78,7 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 			}
 			if len(a.settings.LocalFolders) > 0 {
 				a.localFoldersButton(c, true)
-				if pillButton(c.Key("rescan"), iconReload, "重新扫描", p.hover.Over(p.bg), p.text).Clicked() {
+				if pillButton(c.Key("rescan"), iconReload, "重新扫描", a.chip(), p.text).Clicked() {
 					a.lib.manualScan = true
 					a.scanLibraryLater()
 				}

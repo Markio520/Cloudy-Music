@@ -144,7 +144,7 @@ func (a *app) downloadProgress(c *ui.Context) {
 		ui.Row(c).Gap(8).Margin(6, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconDownload).Size(13, 13).TextColor(dangerColor)
 			ui.Text(c, msg).FontSize(12).FontWeight(600).TextColor(dangerColor).SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(msg)
-			if pillButton(c.Key("download-retry-all"), iconReload, "全部重试", p.hover.Over(p.bg), p.text).Clicked() {
+			if pillButton(c.Key("download-retry-all"), iconReload, "全部重试", a.chip(), p.text).Clicked() {
 				if len(a.offline) > 0 {
 					a.retryOffline("")
 				}
@@ -166,7 +166,7 @@ func (a *app) downloadProgress(c *ui.Context) {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconDownload).Size(13, 13).TextColor(p.accent)
 			ui.Text(c, "正在下载 · "+tr.Name).FontSize(12).FontWeight(600).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			if pillButton(c.Key("download-cancel"), nil, "取消", p.hover.Over(p.bg), p.text).Clicked() {
+			if pillButton(c.Key("download-cancel"), nil, "取消", a.chip(), p.text).Clicked() {
 				cancel()
 			}
 		})
@@ -205,7 +205,7 @@ func (a *app) downloadsEmpty(c *ui.Context) {
 			if pillButton(c.Key("go-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
 				a.open(route{page: pageHome})
 			}
-			folderBtn := pillButton(c.Key("dl-folder"), iconFolder, "下载文件夹", p.hover.Over(p.bg), p.text)
+			folderBtn := pillButton(c.Key("dl-folder"), iconFolder, "下载文件夹", a.chip(), p.text)
 			if folderBtn.Clicked() {
 				a.menuBelow(folderBtn, false, [][]menuAction{{
 					{label: "打开文件夹", icon: iconFolder, do: a.openDownloadFolder},

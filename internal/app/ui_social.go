@@ -82,7 +82,7 @@ func (a *app) countPill(c *ui.Context, icon *ui.SVG, label string, n int, words 
 	if n > 0 {
 		name = fmt.Sprintf("%s，%d 首", label, n)
 	}
-	b := pillBase(c, p.hover.Over(p.bg), p.text).Gap(0).Label(name)
+	b := pillBase(c, a.chip(), p.text).Gap(0).Label(name)
 	k := b2f(words)
 	if a.motion == motionFull {
 		k = b.AnimateTo("words", k, headerMove)

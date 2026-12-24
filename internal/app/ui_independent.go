@@ -609,7 +609,7 @@ func (a *app) emptyCatalog(c *ui.Context) {
 				if pillButton(c.Key("folders"), iconFolder, "添加文件夹", p.accent, p.onAccent).Clicked() {
 					a.pickLibraryFolder()
 				}
-				b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, p.hover.Over(p.bg), p.text)
+				b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, a.chip(), p.text)
 				if b.Clicked() {
 					a.manageSources(b)
 				}
@@ -621,7 +621,7 @@ func (a *app) emptyCatalog(c *ui.Context) {
 						a.sources.listOpen = true
 					}
 				}
-				if pillButton(c.Key("folders"), iconFolder, "添加文件夹", p.hover.Over(p.bg), p.text).Clicked() {
+				if pillButton(c.Key("folders"), iconFolder, "添加文件夹", a.chip(), p.text).Clicked() {
 					a.pickLibraryFolder()
 				}
 			}

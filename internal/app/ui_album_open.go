@@ -145,7 +145,7 @@ func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []model.Track) {
 					if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 						a.playList(tracks, false)
 					}
-					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
+					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", a.chip(), p.text).Clicked() {
 						a.playList(tracks, true)
 					}
 

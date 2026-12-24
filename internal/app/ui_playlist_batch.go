@@ -200,7 +200,7 @@ func (a *app) batchEntry(c *ui.Context) {
 		return
 	}
 	p := a.pal
-	if pillButton(c.Key("batch-start"), iconCheck, "批量操作", p.hover.Over(p.bg), p.text).Clicked() {
+	if pillButton(c.Key("batch-start"), iconCheck, "批量操作", a.chip(), p.text).Clicked() {
 		switch a.route.page {
 		case pageDownloads:
 			a.startDownloadBatch()

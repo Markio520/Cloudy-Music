@@ -252,6 +252,29 @@ func pillIcon(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.Ele
 }
 
 // pillBase is the capsule of a pillButton, with nothing on it yet.
+// chipLight and chipDark fill a secondary button: glass over the page
+// rather than an opaque slab. pillBase gives them their edge and shadow.
+var (
+	chipLight = white.Alpha(0.56)
+	chipDark  = white.Alpha(0.11)
+)
+
+// chip is the fill of a secondary button in the appearance shown.
+func (a *app) chip() ui.Color {
+	if a.pal.dark {
+		return chipDark
+	}
+	return chipLight
+}
+
+// chipEdge is the lit edge of a chip.
+func chipEdge(fill ui.Color) ui.Color {
+	if fill == chipDark {
+		return white.Alpha(0.14)
+	}
+	return white.Alpha(0.8)
+}
+
 func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
 	b := actionBase(c).Height(36).PaddingX(18).Gap(8).Radius(999).AlignItems(ui.Center).TextColor(fg)
 	fill := bg
@@ -259,6 +282,9 @@ func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
 		fill = bg.Mix(fg, 0.10)
 	}
 	b.Background(animColorCtx(c, b, "bg", fill))
+	if bg == chipLight || bg == chipDark {
+		b.Border(1, chipEdge(bg)).Shadow(0, 4, 14, -6, ui.RGBA(0, 0, 0, 0.18))
+	}
 	if contextMotion(c) == motionFull {
 		pose := ui.Pose{}
 		if b.Pressed() {
@@ -680,7 +706,7 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 			ui.Text(c, "正在加载…").FontSize(12.5).TextColor(a.pal.muted)
 		case pg.err != "":
 			ui.Text(c, pg.err).FontSize(12.5).TextColor(a.pal.muted)
-			if pillButton(c.Key("retry"), iconReload, "重试", a.pal.hover.Over(a.pal.bg), a.pal.text).Height(30).PaddingX(14).Clicked() {
+			if pillButton(c.Key("retry"), iconReload, "重试", a.chip(), a.pal.text).Height(30).PaddingX(14).Clicked() {
 				next()
 			}
 		}
