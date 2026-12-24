@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui
 
+import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.data.acceptExternalUri
 import com.markio520.cloudymusic.data.LYRICS_LIMIT
 import com.markio520.cloudymusic.data.readDocumentText
@@ -504,6 +505,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showMessage(msg: String) {
         _ui.update { it.copy(snackbarMessage = msg) }
+    }
+
+    // --- Play mode: every switch says which mode is now on ---
+
+    fun cyclePlayMode() = setPlayMode(playbackState.value.playMode.next())
+
+    fun setPlayMode(mode: PlayMode) {
+        playback.setPlayMode(mode)
+        showMessage(mode.label)
     }
 
     // --- Private FM ---
