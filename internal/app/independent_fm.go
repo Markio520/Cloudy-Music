@@ -377,6 +377,24 @@ func (a *app) fmPage(c *ui.Context) {
 		ui.Column(c).Gap(16).Children(func() {
 			ui.Text(c.Key("fm-head"), "私人 FM").FontSize(30).FontWeight(700).LetterSpacing(-0.6)
 
+			// Nothing to play at all: the empty state, as every other page's.
+			if st := a.fm.core(); cur == nil && st.Status(a.sources.loading, a.catalog.listing.cancel != nil) == recommend.FMStatusEmpty {
+				_, h := c.Size()
+				ui.Column(c.Key("fm-none")).Height(max(320, h-260)).Children(func() {
+					a.emptyState(c, iconRadio, "还没有可播放的歌曲", "", func() {
+						if pillButton(c.Key("fm-folder"), iconFolder, "添加文件夹", p.accent, p.onAccent).Clicked() {
+							a.pickLibraryFolder()
+						}
+						if b := pillButton(c.Key("fm-import"), iconHeadset, "导入音源", a.chip(), p.text); b.Clicked() {
+							a.manageSources(b)
+							a.sources.listOpen = true
+							a.openImportChoice()
+						}
+					})
+				})
+				return
+			}
+
 			if cur == nil || a.fm.exhausted {
 				card := ui.Column(c.Key("fm-empty")).Padding(28, 24).Radius(20).Gap(10).Background(p.hover).Border(0.5, p.hairline)
 				card.Children(func() {
@@ -410,19 +428,6 @@ func (a *app) fmPage(c *ui.Context) {
 							}
 							if b := a.wordPill(c.Key("fm-sources"), iconHeadset, "管理音源", true); b.Clicked() {
 								a.manageSources(b)
-							}
-						})
-					default:
-						ui.Text(c, "还没有可播放的歌曲").FontSize(15).FontWeight(600)
-						ui.Text(c, "添加本地无损文件夹或导入音源后，私人 FM 会根据你的口味持续推荐").FontSize(13).TextColor(p.muted)
-						ui.Row(c).Gap(10).Margin(6, 0, 0, 0).Wrap().Children(func() {
-							if pillButton(c.Key("fm-folder"), iconFolder, "添加文件夹", p.accent, p.onAccent).Clicked() {
-								a.pickLibraryFolder()
-							}
-							if b := a.wordPill(c.Key("fm-import"), iconHeadset, "导入音源", true); b.Clicked() {
-								a.manageSources(b)
-								a.sources.listOpen = true
-								a.openImportChoice()
 							}
 						})
 					}
@@ -477,13 +482,14 @@ func (a *app) fmPage(c *ui.Context) {
 						if liked {
 							likeIcon, likeLabel = iconHeartFill, "取消喜欢"
 						}
-						if a.wordPill(c.Key("fm-like"), likeIcon, likeLabel, true).Clicked() {
+						ui.Spacer(c)
+						if pillIcon(c.Key("fm-like"), likeIcon, likeLabel, a.chip(), p.text).Clicked() {
 							a.toggleLike(cur)
 						}
-						if a.wordPill(c.Key("fm-dislike"), iconX, "不感兴趣", true).Clicked() {
+						if pillIcon(c.Key("fm-dislike"), iconX, "不感兴趣", a.chip(), p.text).Clicked() {
 							a.fmDislikeCurrent()
 						}
-						if len(cur.Artists) > 0 && a.wordPill(c.Key("fm-less-artist"), iconMinusCircle, "少听这位歌手", true).Clicked() {
+						if len(cur.Artists) > 0 && pillIcon(c.Key("fm-less-artist"), iconMinusCircle, "少听这位歌手", a.chip(), p.text).Clicked() {
 							a.fmLessArtistCurrent()
 						}
 					})
@@ -494,13 +500,13 @@ func (a *app) fmPage(c *ui.Context) {
 			upcoming := st.Upcoming(4)
 			if len(upcoming) > 0 {
 				ui.Text(c, "即将播放").FontSize(15).FontWeight(700).Margin(10, 0, 0, 0)
-				ui.Column(c.Key("fm-upcoming")).Gap(6).Children(func() {
+				ui.Column(c.Key("fm-upcoming")).Gap(2).Children(func() {
 					for i, tr := range upcoming {
 						t := tr
 						targetIdx := a.fm.index + 1 + i
 						row := actionBase(c.Key(fmt.Sprintf("fm-up-%d", i))).Height(54).Padding(0, 14).Gap(12).Radius(14).
 							AlignItems(ui.Center).Label(t.Name)
-						bg := p.hover.Alpha(0.45)
+						bg := ui.Transparent
 						if row.Hovered() {
 							bg = p.hover
 						}
