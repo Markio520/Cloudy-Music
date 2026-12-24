@@ -299,7 +299,7 @@ func (a *app) independentContent(c *ui.Context) {
 		title = "全局搜索 · " + r.query
 		tracks = a.filterCatalogBySource(a.catalogTracks(r.query), a.catalog.filter)
 		req = &a.catalog.searching
-		empty = "没有找到匹配的歌曲，试试其他歌名、歌手或专辑。"
+		empty = "没有找到匹配的歌曲"
 		if a.catalog.filter == "" && a.pl.CustomSources.Load() == nil {
 			switch {
 			case a.sources.loading:
@@ -315,14 +315,12 @@ func (a *app) independentContent(c *ui.Context) {
 	case pageDaily:
 		title = "每日推荐"
 		tracks = a.localRecommendations()
-		empty = "曲库里还没有可推荐的歌曲，添加本地文件夹或启用音源后会自动生成今日推荐。"
 	case pageFM:
 		a.fmPage(c)
 		return
 	case pageRecent:
 		title = "最近播放"
 		tracks = a.localRecent()
-		empty = "暂无播放记录，播放过的歌曲会自动记录在这里。"
 	case pageDownloads:
 		a.downloadsPage(c)
 		return
@@ -330,11 +328,9 @@ func (a *app) independentContent(c *ui.Context) {
 		if r.id == likedCollection {
 			title = "我喜欢的音乐"
 			tracks = a.localLikes()
-			empty = "暂无喜欢的歌曲，点击歌曲旁的红心即可收藏。"
 		} else if pl := a.localPlaylist(r.id); pl != nil {
 			title = pl.Name
 			tracks = pl.Tracks
-			empty = "这个歌单还没有歌曲，可以从曲库直接添加歌曲。"
 		} else {
 			a.centered(c, "歌单不可用", nil)
 			return
@@ -345,6 +341,13 @@ func (a *app) independentContent(c *ui.Context) {
 	}
 	if r.page == pageHome && len(tracks) == 0 {
 		a.emptyCatalog(c)
+		return
+	}
+	// Nothing to list, and nothing on its way or gone wrong to say so: the
+	// last row of a list may still be leaving.
+	settled := req == nil || req.cancel == nil && !req.failed
+	if len(tracks) == 0 && settled && !(r.page == pageSearch && a.catalog.filter != "") {
+		a.emptyList(c, r, title, empty)
 		return
 	}
 	a.toolRows(c, tracks, true, func(c *ui.Context) {
@@ -414,20 +417,8 @@ func (a *app) independentContent(c *ui.Context) {
 						}
 					}
 				case pageDaily:
-					if len(tracks) > 0 {
-						if a.wordPill(c.Key("open-fm"), iconRadio, "私人 FM", true).Clicked() {
-							a.open(route{page: pageFM})
-						}
-					} else {
-						if pillButton(c.Key("daily-folder"), iconFolder, "添加文件夹", p.accent, p.onAccent).Clicked() {
-							a.pickLibraryFolder()
-						}
-						if b := a.wordPill(c.Key("daily-sources"), iconHeadset, "管理音源", true); b.Clicked() {
-							a.manageSources(b)
-						}
-						if a.wordPill(c.Key("daily-home"), iconHome, "去音乐库", true).Clicked() {
-							a.open(route{page: pageHome})
-						}
+					if len(tracks) > 0 && a.wordPill(c.Key("open-fm"), iconRadio, "私人 FM", true).Clicked() {
+						a.open(route{page: pageFM})
 					}
 				case pageRecent:
 					if len(tracks) == 0 {

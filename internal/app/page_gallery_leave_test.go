@@ -254,6 +254,8 @@ func TestPageImageFadesOut(t *testing.T) {
 	}
 	full := redness()
 	a.choosePageImage("")
+	// The frame that starts the fade, with nothing else asking for one.
+	tt.Frame()
 	tt.Advance(backdropFade / 3)
 	tt.Frame()
 	if mid := redness(); mid <= 10 || mid >= full {

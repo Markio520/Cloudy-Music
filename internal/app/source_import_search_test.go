@@ -106,7 +106,7 @@ func TestSearchExplainsDisabledSources(t *testing.T) {
 	}
 	a.catalog.filter = "local"
 	settle(tt)
-	if !tt.HasText("没有找到匹配的歌曲，试试其他歌名、歌手或专辑。") {
+	if !tt.HasText("没有找到匹配的歌曲") {
 		t.Fatal(tt.Texts())
 	}
 }
