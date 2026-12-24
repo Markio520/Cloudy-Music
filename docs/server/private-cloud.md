@@ -77,7 +77,7 @@
 
 1. 在「设置 → 私人云与同步 → 使用方式」选择「创建服务器」，点击「创建并启动」。本机监听 127.0.0.1 的 19763 端口。数据保存在用户数据目录的 private-cloud 子目录。选择其他模式会停止本机服务。
 2. 点击「授权本机」可让这台电脑也参与同步。点击「生成配对码」会显示二维码，亦可复制链接。每次只有最新一份邀请有效，限使用一次，五分钟到期。不要分享邀请截图。回环地址只能在同一台电脑上使用。
-3. 另一台 Windows 客户端选择「连接服务器」，复制可信邀请，点击「粘贴邀请链接」。浏览器打开链接不会自动配置客户端。Android 相机扫码尚待完成。重启后自动同步开启且已确认绑定时会自动读取设备凭据，否则可手动「恢复上次连接」。设备凭据保存在当前用户数据目录的 cloud-device.json（Windows 下为受系统凭据保护的 cloud-device.protected），未接入系统密钥库，不要分享该文件。
+3. 另一台 Windows 客户端选择「连接服务器」，复制可信邀请，点击「粘贴邀请链接」。浏览器打开链接不会自动配置客户端，只会看到一页「复制地址到播放器粘贴」的说明（反向代理模板默认不转发根路径时为 404，见[邀请链接说明页](web-admin.md#5-邀请链接说明页)）。Android 相机扫码尚待完成。重启后自动同步开启且已确认绑定时会自动读取设备凭据，否则可手动「恢复上次连接」。设备凭据保存在当前用户数据目录的 cloud-device.json（Windows 下为受系统凭据保护的 cloud-device.protected），未接入系统密钥库，不要分享该文件。
 4. 点击「预览」获取云端收藏和歌单数量。「立即同步」先备份再合并；首次绑定确认后自动同步默认开启，之后修改收藏、歌单、导入或重导都会自动合并。两台设备都离线新增内容后，依次在甲、乙、甲各同步一次，以获取对方的改动。在主机上「刷新列表」后可单独撤销授权。设备列表显示令牌散列的前 12 位，不包含令牌本身。
 5. 在「分发音源包 → 打开目录」放入已签名的文件，文件名须为包 ID 加 .cloudysource。授权设备选择「共享音源 → 获取列表」可看到包 ID、版本、来源和所需权限，再逐个查看、核对指纹并安装；旧版服务端只返回包 ID 时自动回退到原列表。更新同样需重新选取，客户端拒绝无效签名和降级。停止云服务不删除已安装内容。包内解析接口必须指向真实、获授权的曲库，云服务不实现搜索或媒体中转。
 6. 可信桥接组件是独立于音源包的分发路径：管理员把签名清单与按摘要命名的可执行文件放入服务器数据目录的 bridge 子目录，已绑定的设备在「音源管理 → 本机辅助程序 → 安装与更新」获取列表、核对签名者指纹后确认下载安装，再明确确认启动。详见 [可信桥接组件分发](../sources/bridge-component.md)。
@@ -101,7 +101,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Cloudy Music Server'
 .\build\tools\cloudyd-ctl.exe -dir $dir -backup
 ~~~
 
-跨设备前须配置有可信证书的 HTTPS 反向代理。仅将 14 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`）转给本机回环服务，保留 POST 和 Authorization，按接口分级限制请求体上限（`login`/`register`/`account`/`account-recovery` 4 KiB 即 4096 B、`my-devices`/`pair`/`capabilities`/`packages`/`package-info`/`bridge` 1 KiB、`profile`/`extras` 1 MiB、`order`/`sync` 2 MiB），禁止记录授权头、请求体和邀请内容，**绝不转发 `/healthz`、`/admin`、`/control`**。使用路径前缀时在转发前去掉前缀。无界面程序通过 -base 指定外部 HTTPS 根地址，桌面内嵌服务通过启动进程的 CLOUDY_MUSIC_PUBLIC_BASE 指定。不要开放原始监听端口。尚未在公网或 ECS 演练。
+跨设备前须配置有可信证书的 HTTPS 反向代理。仅将 14 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`）转给本机回环服务，保留 POST 和 Authorization，按接口分级限制请求体上限（`login`/`register`/`account`/`account-recovery` 4 KiB 即 4096 B、`my-devices`/`pair`/`capabilities`/`packages`/`package-info`/`bridge` 1 KiB、`profile`/`extras` 1 MiB、`order`/`sync` 2 MiB），禁止记录授权头、请求体和邀请内容，**绝不转发 `/healthz`、`/admin`、`/control`**。根路径 `GET /` 只是可选的[邀请链接说明页](web-admin.md#5-邀请链接说明页)，默认模板不转发。使用路径前缀时在转发前去掉前缀。无界面程序通过 -base 指定外部 HTTPS 根地址，桌面内嵌服务通过启动进程的 CLOUDY_MUSIC_PUBLIC_BASE 指定。不要开放原始监听端口。尚未在公网或 ECS 演练。
 
 ## 同步范围与恢复
 

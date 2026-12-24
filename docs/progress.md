@@ -2,6 +2,12 @@
 
 快照日期 2026-12-23 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-24 服务端网页后台改版与邀请链接说明页（分支 server-web，仅本机）
+
+- 网页后台按设计稿 B 版重做：侧栏 / 底栏分页、成员「列表 + 详情」、弹窗与轻提示叠在原页面上；桌面侧栏可收起为图标栏（偏好 cookie）；仍为零脚本、原 CSP、原 CSRF 与同源检查。登录、限流逻辑未改。
+- 同步端口新增只读说明页 `GET /`，Tunnel 网关仅额外放行该请求；Nginx / Caddy 模板未改。
+- 验证：`go test`（`internal/privatecloud`、`cmd/cloudyd`、`cmd/cloudyd-ctl`、`scripts/server`）与 `go vet`，Windows x64 交叉编译；虚构数据起服务，Linux 无头 Chromium 桌面与手机、浅深色截图。`TestAccountConcurrentLoginAndRegisterFairness` 在改版前基线上即会随机失败。**未验证**：Windows 实机、`sync-ui-shots.ps1` 实跑、Safari / Firefox、手机真机、反向代理与公网。
+
 ## 2026-12-23 Android 界面按终稿改版（分支 android-ui-final，仅本机编译与 JVM 测试）
 
 依据终稿设计包（29 张界面 + 3 张场景图）逐页改版。全程未改 Go 代码、业务表结构、同步协议、版本号、包名与 applicationId。**未实机验证、未在模拟器验证、未带 Go .so 运行**：本机无 KVM，所有结论只来自 Kotlin 编译、JVM 单测和 Robolectric 截图。

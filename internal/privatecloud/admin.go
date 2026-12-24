@@ -210,6 +210,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/admin/backup", "/admin/space", "/admin/verify":
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(backupTimeout))
 		}
+		w = a.page(w, r)
 		switch r.URL.Path {
 		case "/admin/logout":
 			a.mu.Lock()
@@ -233,23 +234,11 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.status(w)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, adminBackupPrefix) && r.Method == http.MethodGet {
-		a.backupHistory(w, r, sess)
-		return
-	}
-	if strings.HasPrefix(r.URL.Path, adminUsersPrefix) && r.Method == http.MethodGet {
-		a.userHistory(w, r, sess)
-		return
-	}
-	if r.URL.Path == adminSecurityPath && r.Method == http.MethodGet {
-		a.renderSecurity(w, r, sess)
-		return
-	}
-	if r.Method != "GET" || r.URL.Path != "/admin" {
+	if r.Method != "GET" {
 		adminError(w, http.StatusNotFound, "找不到该页面。", "/admin")
 		return
 	}
-	a.renderDashboard(w, r, sess)
+	a.servePage(a.page(w, r), r, sess)
 }
 
 func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
@@ -257,18 +246,18 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 	ret := adminReturnFor(r, "/admin#packages")
 	file, _, err := r.FormFile("pack")
 	if err != nil {
-		adminError(w, 400, "缺少上传文件", ret)
+		a.actionError(w, r, 400, "缺少上传文件", ret)
 		return
 	}
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
 	if err != nil || len(raw) > sourcepack.MaxSize {
-		adminError(w, 400, "音源包超过 1 MiB", ret)
+		a.actionError(w, r, 400, "音源包超过 1 MiB", ret)
 		return
 	}
 	p, err := sourcepack.Parse(raw)
 	if err != nil {
-		adminError(w, 400, "签名或格式校验失败", ret)
+		a.actionError(w, r, 400, "签名或格式校验失败", ret)
 		return
 	}
 	target := filepath.Join(a.srv.PackageDir(), p.ID+".cloudysource")
@@ -284,7 +273,7 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		adminError(w, 500, "写入失败", ret)
+		a.actionError(w, r, 500, "写入失败", ret)
 		return
 	}
 	a.srv.invalidatePkgCache()

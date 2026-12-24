@@ -110,18 +110,18 @@ func TestAdminSnapshotHistory(t *testing.T) {
 			}
 			request("/backups/2", nil, 401, "")
 			request("/login", url.Values{"password": {pass}}, 303, "")
-			dashboard := request("", nil, 200, "")
-			if !strings.Contains(dashboard, `href="/admin/backups/2"`) || strings.Count(dashboard, `class="snapshot"`) != 10 {
+			dashboard := request("/backups", nil, 200, "")
+			if !strings.Contains(dashboard, `href="/admin/backups/2"`) || strings.Count(dashboard, `class="row snapshot"`) != 10 {
 				t.Fatal("older backups unreachable")
 			}
 			middle := request("/backups/2", nil, 200, "")
-			for _, want := range []string{`href="/admin/backups/1"`, `href="/admin/backups/3"`, `aria-label="备份分页"`, `name="viewport"`, `action="/admin/verify"`, `name="csrf"`, `class="snap-name"`, `<h1>备份快照</h1>`} {
+			for _, want := range []string{`href="/admin/backups/1"`, `href="/admin/backups/3"`, `aria-label="备份分页"`, `name="viewport"`, `action="/admin/verify"`, `name="csrf"`, `class="row snapshot"`, `<h1>备份</h1>`} {
 				if !strings.Contains(middle, want) {
 					t.Fatal("missing static markup", want)
 				}
 			}
 			last := request("/backups/3", nil, 200, "")
-			if strings.Count(last, `class="snapshot"`) != 1 || !strings.Contains(last, "backup-样本&amp;00.sqlite") || strings.Contains(last, "下一页") || strings.Contains(last, u.Name) {
+			if strings.Count(last, `class="row snapshot"`) != 1 || !strings.Contains(last, "backup-样本&amp;00.sqlite") || strings.Contains(last, "下一页") || strings.Contains(last, u.Name) {
 				t.Fatal("incorrect final page or unrelated user details")
 			}
 			for _, route := range []string{"/backups/0", "/backups/-1", "/backups/01", "/backups/4", "/backups/9223372036854775807", "/backups/%32", "/backups/2/extra"} {
@@ -137,7 +137,7 @@ func TestAdminSnapshotHistory(t *testing.T) {
 			form.Set("csrf", csrf)
 			request("/verify", form, 403, "https://invalid.example")
 			verified := request("/verify", form, 200, "")
-			if !strings.Contains(verified, "备份校验通过") || !strings.Contains(verified, `href="/admin/backups/3"`) {
+			if !strings.Contains(verified, "备份校验通过") || !strings.Contains(verified, `class="toast"`) || !strings.Contains(verified, "backup-样本&amp;00.sqlite") {
 				t.Fatal("oldest snapshot could not be verified")
 			}
 			// Corrupt an existing server snapshot on page 2 and verify it preserves page 2 return + safe POST retry.

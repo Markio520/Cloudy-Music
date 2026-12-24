@@ -5,6 +5,7 @@ package privatecloud
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,10 @@ func TestTunnelGateway(t *testing.T) {
 		{"GET", "/v1/sync", host, 0, 404}, {"POST", "/v1/sync", "other.example.org", 0, 404},
 		{"POST", "/v1/sync?", host, 0, 404}, {"POST", "/v1/sync?x=1", host, 0, 404},
 		{"POST", "/v1/%73ync", host, 0, 404}, {"POST", "/admin", host, 0, 404},
+		// GET / serves the invitation page and nothing else is opened with it.
+		{"GET", "/", host, 0, 204}, {"GET", "/", "other.example.org", 0, 404}, {"POST", "/", host, 0, 404},
+		{"HEAD", "/", host, 0, 404}, {"GET", "/?x=1", host, 0, 404}, {"GET", "/?", host, 0, 404},
+		{"GET", "//", host, 0, 404}, {"GET", "/%2F", host, 0, 404}, {"GET", "/admin", host, 0, 404}, {"GET", "/healthz", host, 0, 404},
 	} {
 		r := httptest.NewRequest(tt.method, tt.target, nil)
 		r.Host, r.ContentLength = tt.host, tt.size
@@ -66,6 +71,42 @@ func TestTunnelListener(t *testing.T) {
 		s.http.Handler.ServeHTTP(w, r)
 		if w.Code != want {
 			t.Errorf("%s: %d", host, w.Code)
+		}
+	}
+}
+
+// The sync port answers a browser with one static page; all else stays closed.
+func TestJoinPage(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tt := range []struct {
+		method, target string
+		want           int
+	}{
+		{"GET", "/", 200}, {"HEAD", "/", 401}, {"POST", "/", 401}, {"GET", "/?x=1", 401}, {"GET", "/?", 401},
+		{"GET", "/%2F", 401}, {"GET", "/admin", 401}, {"GET", "/v1/sync", 401}, {"GET", "/index.html", 401},
+	} {
+		r := httptest.NewRequest(tt.method, tt.target, nil)
+		w := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(w, r)
+		if w.Code != tt.want {
+			t.Errorf("%s %s got %d want %d", tt.method, tt.target, w.Code, tt.want)
+		}
+		if tt.want != 200 {
+			if w.Body.Len() != 0 {
+				t.Errorf("%s %s leaked a body", tt.method, tt.target)
+			}
+			continue
+		}
+		body, h := w.Body.String(), w.Header()
+		if h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "no-referrer" || !strings.HasPrefix(h.Get("Content-Security-Policy"), "default-src 'none'") {
+			t.Errorf("unsafe join page headers %v", h)
+		}
+		if !strings.Contains(body, "加入私人云") || strings.Contains(body, "<script") || strings.Contains(body, "<form") || strings.Contains(body, s.Library) {
+			t.Error("unexpected join page content")
 		}
 	}
 }

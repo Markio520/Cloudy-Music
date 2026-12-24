@@ -50,6 +50,8 @@ function Get-GroupDigest([string[]]$Paths) {
 $webFiles = @(
     'internal/privatecloud/adminweb.html',
     'internal/privatecloud/adminweb.go',
+    'internal/privatecloud/adminlayout.go',
+    'internal/privatecloud/adminpages.go',
     'internal/privatecloud/admin.go',
     'internal/privatecloud/admin_users.go',
     'internal/privatecloud/admin_backups.go',
@@ -321,8 +323,10 @@ try:
     snap('login-dark-360x800.png', 360, 800, 'dark')
     js(f'document.querySelector("input[name=password]").value={json.dumps(pw)};document.querySelector("form").submit();')
     time.sleep(0.8)
+    nav(f'{base}/admin/members')
     js("(() => { const f = [...document.querySelectorAll('form')].find(x => (x.getAttribute('action')||'').endsWith('/admin/users')); f.querySelector('input[name=name]').value='family-demo'; f.submit(); })()")
     time.sleep(0.8)
+    nav(f'{base}/admin/backups')
     js("(() => { const f = [...document.querySelectorAll('form')].find(x => (x.getAttribute('action')||'').endsWith('/admin/backup')); f.submit(); })()")
     time.sleep(0.9)
     nav(f'{base}/admin')
@@ -337,6 +341,7 @@ try:
         ('dashboard-dark-360x800.png', 360, 800, 'dark'),
     ]:
         snap(fn, w, h, th, True)
+    nav(f'{base}/admin/members')
     js("(() => { const f = [...document.querySelectorAll('form')].find(x => (x.getAttribute('action')||'').endsWith('/admin/invite')); if (f) f.submit(); })()")
     time.sleep(0.8)
     snap('invite-qr-light-1366x768.png', 1366, 768, 'light', False)

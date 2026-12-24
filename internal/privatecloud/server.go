@@ -427,6 +427,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleHealthz(w, r)
 		return
 	}
+	if isJoinPageRequest(r) {
+		serveJoinPage(w)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/v1/login" {
 		s.handleAccount(w, r, "")
 		return

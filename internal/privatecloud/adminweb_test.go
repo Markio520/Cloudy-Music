@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +121,7 @@ func TestAdminWebHTTPS(t *testing.T) {
 	if _, err = PairNamed(t.Context(), pair.Link, "<test-device>"); err != nil {
 		t.Fatal(err)
 	}
-	dash := request("", nil, 200, "")
+	dash := request("/members/"+users[1].ID, nil, 200, "")
 	if !strings.Contains(dash, "&lt;test-device&gt;") {
 		t.Fatal("escaped device label missing")
 	}
@@ -148,11 +149,14 @@ func TestAdminWebHTTPS(t *testing.T) {
 func TestSafeAdminReturn(t *testing.T) {
 	allowed := []string{
 		"/admin",
-		"/admin#users",
-		"/admin#approvals",
-		"/admin#defaults",
-		"/admin#packages",
-		"/admin#backups",
+		"/admin/members",
+		"/admin/members/admin",
+		"/admin/members/" + strings.Repeat("ab", 24),
+		"/admin/approvals",
+		"/admin/defaults",
+		"/admin/sources",
+		"/admin/backups",
+		"/admin/users/2",
 		"/admin/backups/1",
 		"/admin/backups/42",
 	}
@@ -175,11 +179,26 @@ func TestSafeAdminReturn(t *testing.T) {
 		"/admin/backups/2/extra",
 		"/admin/backups/../users",
 		"/admin/users",
+		"/admin/members/nobody",
+		"/admin/members/admin?x=1",
+		"/admin#users/x",
 		`/\evil.example`,
 	}
 	for _, in := range rejected {
 		if got := safeAdminReturn(in); got != "/admin" {
 			t.Fatalf("safeAdminReturn(%q) = %q, want /admin", in, got)
+		}
+	}
+}
+
+// Forms rendered before the sections had their own pages still land correctly.
+func TestAdminLegacyAnchors(t *testing.T) {
+	for in, want := range map[string]string{
+		"/admin#users": "/admin/members", "/admin#approvals": "/admin/approvals", "/admin#defaults": "/admin/defaults",
+		"/admin#packages": "/admin/sources", "/admin#backups": "/admin/backups",
+	} {
+		if got := safeAdminReturn(in); got != want {
+			t.Fatalf("safeAdminReturn(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -226,21 +245,30 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 		return string(b)
 	}
 
-	// Quota error preserves #users return and offers retry link.
-	quotaErr := post("/quota", url.Values{"csrf": {csrf}, "id": {"admin"}, "mb": {"-5"}, "return": {"/admin#users"}}, 400)
-	if !strings.Contains(quotaErr, `href="/admin#users">返回重试</a>`) || !strings.Contains(quotaErr, `href="/admin">返回管理页</a>`) {
-		t.Fatalf("quota error missing safe return/retry link: %s", quotaErr)
+	// Errors are reported over the page the form came from.
+	over := func(body, heading, message string) bool {
+		return strings.Contains(body, "<h1>"+heading+"</h1>") && strings.Contains(body, `role="alert"`) && strings.Contains(body, message)
+	}
+	quotaErr := post("/quota", url.Values{"csrf": {csrf}, "id": {"admin"}, "mb": {"-5"}, "return": {"/admin/members"}}, 400)
+	if !over(quotaErr, "成员", "请输入非负容量") {
+		t.Fatalf("quota error not shown over members: %s", quotaErr)
 	}
 
 	// Untrusted open-redirect/query return is clamped to /admin.
 	tampered := post("/quota", url.Values{"csrf": {csrf}, "id": {"admin"}, "mb": {"-5"}, "return": {"https://evil.example/?x=1"}}, 400)
-	if strings.Contains(tampered, "evil.example") || !strings.Contains(tampered, `href="/admin">返回重试</a>`) {
+	if strings.Contains(tampered, "evil.example") || !over(tampered, "概览", "请输入非负容量") {
 		t.Fatalf("tampered return not sanitized: %s", tampered)
 	}
 
+	// A failed CSRF check never renders the management page behind the error.
+	forged := post("/quota", url.Values{"csrf": {"forged"}, "id": {"admin"}, "mb": {"1"}, "return": {"/admin/members"}}, 403)
+	if strings.Contains(forged, csrf) || strings.Contains(forged, `class="side"`) || !strings.Contains(forged, `href="/admin/members">返回重试</a>`) {
+		t.Fatalf("unexpected CSRF failure page: %s", forged)
+	}
+
 	// Review for nonexistent package returns 404 HTML.
-	missingReview := post("/review", url.Values{"csrf": {csrf}, "action": {"packages/delete"}, "id": {"demo-pack"}, "return": {"/admin#packages"}}, 404)
-	if !strings.Contains(missingReview, "<h1>操作未完成</h1>") || !strings.Contains(missingReview, `href="/admin#packages">返回重试</a>`) {
+	missingReview := post("/review", url.Values{"csrf": {csrf}, "action": {"packages/delete"}, "id": {"demo-pack"}, "return": {"/admin/sources"}}, 404)
+	if !over(missingReview, "音源", "音源包不存在") {
 		t.Fatalf("missing package review did not return 404 HTML: %s", missingReview)
 	}
 
@@ -258,7 +286,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 	review := post("/review", url.Values{"csrf": {csrf}, "action": {"packages/delete"}, "id": {"demo-pack"}, "return": {"/admin#packages"}}, 200)
-	if !strings.Contains(review, `<a href="/admin#packages">取消</a>`) || !strings.Contains(review, `name="return" value="/admin#packages"`) {
+	if !strings.Contains(review, `<a class="btn" href="/admin/sources">取消</a>`) || !strings.Contains(review, `name="return" value="/admin/sources"`) {
 		t.Fatalf("review did not preserve #packages return: %s", review)
 	}
 
@@ -299,7 +327,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 	raw, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	uploadErr := string(raw)
-	if res.StatusCode != 400 || !strings.Contains(uploadErr, "<h1>操作未完成</h1>") || !strings.Contains(uploadErr, `href="/admin#packages">返回重试</a>`) {
+	if res.StatusCode != 400 || !over(uploadErr, "音源", "签名或格式校验失败") {
 		t.Fatalf("upload error not rendered via adminError: status=%d body=%s", res.StatusCode, uploadErr)
 	}
 
@@ -324,7 +352,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 	bigRaw, _ := io.ReadAll(bigRes.Body)
 	bigRes.Body.Close()
 	bigErr := string(bigRaw)
-	if bigRes.StatusCode != 400 || !strings.Contains(bigErr, "<h1>操作未完成</h1>") || !strings.Contains(bigErr, "音源包超过 1 MiB") || !strings.Contains(bigErr, `href="/admin#packages">返回重试</a>`) {
+	if bigRes.StatusCode != 400 || !strings.Contains(bigErr, "<h3>操作未完成</h3>") || !strings.Contains(bigErr, "音源包超过 1 MiB") || !strings.Contains(bigErr, `href="/admin/sources">返回重试</a>`) {
 		t.Fatalf("oversized multipart upload not rendered via adminError: status=%d body=%s", bigRes.StatusCode, bigErr)
 	}
 
@@ -342,7 +370,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 	}
 	oomRaw, _ := io.ReadAll(oomRes.Body)
 	oomRes.Body.Close()
-	if oomRes.StatusCode != 404 || !strings.Contains(string(oomRaw), "<h1>操作未完成</h1>") || !strings.Contains(string(oomRaw), `href="/admin#backups"`) {
+	if oomRes.StatusCode != 404 || !strings.Contains(string(oomRaw), "<h3>操作未完成</h3>") || !strings.Contains(string(oomRaw), `href="/admin/backups"`) {
 		t.Fatalf("out-of-range backup page not HTML 404: status=%d body=%s", oomRes.StatusCode, oomRaw)
 	}
 
@@ -443,22 +471,18 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"invite_mode":  {"password"},
 		"return":       {"/admin#users"},
 	}, 200)
-	for _, want := range []string{"<h1>邀请新成员</h1>", "小明", "设备上限 2 台", "可设登录密码", srv.Base + "#register-", "data:image/png;base64,", `href="/admin#users">返回用户列表</a>`} {
+	for _, want := range []string{"<bdi>邀请已生成</bdi>", "<bdi>小明</bdi> · 5 分钟内有效，仅一次", "当前地址仅限本机访问", srv.Base + "#register-", "data:image/png;base64,", `href="/admin/members">完成</a>`} {
 		if !strings.Contains(invHTML, want) {
 			t.Fatalf("invite-member missing %q in HTML: %s", want, invHTML)
 		}
 	}
-	// Verify 6-digit short code is rendered inside pair-code-box strong tag.
-	codeStart := strings.Index(invHTML, "短期邀请码 <strong>")
-	if codeStart < 0 {
-		t.Fatalf("invite-member missing short code box: %s", invHTML)
+	// The six-digit short code is shown in two groups of three.
+	_, codeHTML, ok := strings.Cut(invHTML, `<div class="code">`)
+	codeHTML, _, _ = strings.Cut(codeHTML, "</div>")
+	shortInviteCode := strings.NewReplacer("<i>", "", "</i>", "").Replace(codeHTML)
+	if !ok || len(shortInviteCode) != 6 {
+		t.Fatalf("expected 6-digit short code, got %q", codeHTML)
 	}
-	codeStr := invHTML[codeStart+len("短期邀请码 <strong>"):]
-	codeEnd := strings.Index(codeStr, "</strong>")
-	if codeEnd != 6 {
-		t.Fatalf("expected 6-digit short code, got %q", codeStr[:max(0, codeEnd)])
-	}
-	shortInviteCode := codeStr[:codeEnd]
 
 	// Redeem invite with first device, then set initial password so member has username + password.
 	pairRes, err := PairDetailed(t.Context(), srv.Base+"#"+shortInviteCode, "书房电脑", "Windows 11")
@@ -496,8 +520,8 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"allow_password":    {"1"},
 		"return":            {"/admin#users"},
 	}, 303)
-	if loc := polRes.Header.Get("Location"); loc != "/admin#users" {
-		t.Fatalf("user-policy redirect = %q, want /admin#users", loc)
+	if loc := polRes.Header.Get("Location"); loc != "/admin/members" {
+		t.Fatalf("user-policy redirect = %q, want /admin/members", loc)
 	}
 	pol, err := srv.UserPolicyOf(memberID)
 	if err != nil || pol.DeviceLimit != 1 || pol.ApprovalMode != ApprovalAdmin || !pol.AllowSelfRemove || !pol.AllowPassword {
@@ -507,7 +531,7 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 	if err != nil || len(devs) != 2 {
 		t.Fatalf("downgrade protection must preserve existing 2 devices, got %d err=%v", len(devs), err)
 	}
-	dash, _ := reqHTML(http.MethodGet, "", nil, 200)
+	dash, _ := reqHTML(http.MethodGet, "/members/"+memberID, nil, 200)
 	if strings.Contains(dash, "普通成员") {
 		t.Fatal("dashboard must NEVER render 普通成员 label")
 	}
@@ -515,15 +539,15 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		t.Fatal("dashboard must remain strictly zero-JS")
 	}
 	for _, want := range []string{
-		"已授权 2 / 1 台",
-		"当前已授权 2 台，高于上限 1 台。现有设备已保留，系统将阻止新增授权，可在下方手动撤销。",
+		`设备<span class="sub">2 / 1</span>`,
+		"当前已授权 2 台，高于上限 1 台。现有设备已保留，系统将阻止新增授权，可手动移除。",
 		"xiaoming",
 		"书房电脑",
 		"Windows 11",
 		"随身手机",
 		"Android",
-		`href="#approvals"`,
-		`href="#defaults"`,
+		`href="/admin/approvals"`,
+		`href="/admin/defaults"`,
 	} {
 		if !strings.Contains(dash, want) {
 			t.Fatalf("dashboard missing %q", want)
@@ -538,15 +562,15 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"default_allow_self_remove": {"1"},
 		"return":                    {"/admin#defaults"},
 	}, 303)
-	if loc := defRes.Header.Get("Location"); loc != "/admin#defaults" {
-		t.Fatalf("defaults redirect = %q, want /admin#defaults", loc)
+	if loc := defRes.Header.Get("Location"); loc != "/admin/defaults" {
+		t.Fatalf("defaults redirect = %q, want /admin/defaults", loc)
 	}
 	defs, err := srv.ServerDefaults()
 	if err != nil || defs.PublicRegistration || defs.DefaultDeviceLimit != 3 || defs.DefaultApprovalMode != ApprovalAdmin || !defs.DefaultAllowSelfRemove || defs.DefaultAllowPassword {
 		t.Fatalf("unexpected ServerDefaults: %+v err=%v", defs, err)
 	}
-	dashAfterDef, _ := reqHTML(http.MethodGet, "", nil, 200)
-	if !strings.Contains(dashAfterDef, "已保存新成员默认策略（不影响已有成员）") || !strings.Contains(dashAfterDef, "已关闭（仅管理员邀请）") {
+	dashAfterDef, _ := reqHTML(http.MethodGet, "/defaults", nil, 200)
+	if !strings.Contains(dashAfterDef, "已保存新成员默认策略（不影响已有成员）") || !strings.Contains(dashAfterDef, "关闭 · 仅邀请") {
 		t.Fatalf("defaults flash or static closed label missing")
 	}
 	// Tampering public_registration=1 must fail with 400 and leave public_registration false.
@@ -566,7 +590,7 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		t.Fatalf("RequestQuotaIncrease failed: %v", err)
 	}
 	dashPending, _ := reqHTML(http.MethodGet, "", nil, 200)
-	for _, want := range []string{"审批 (1)", "申请提高设备上限 · 1 台 → 3 台", "新买了一台平板"} {
+	for _, want := range []string{`<em aria-label="1 项待处理">1</em>`, "设备上限 1 → 3", "新买了一台平板"} {
 		if !strings.Contains(dashPending, want) {
 			t.Fatalf("pending quota approval missing %q", want)
 		}
@@ -576,8 +600,8 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"id":     {qReq.ID},
 		"return": {"/admin#approvals"},
 	}, 303)
-	if loc := appRes.Header.Get("Location"); loc != "/admin#approvals" {
-		t.Fatalf("approval approve redirect = %q, want /admin#approvals", loc)
+	if loc := appRes.Header.Get("Location"); loc != "/admin/approvals" {
+		t.Fatalf("approval approve redirect = %q, want /admin/approvals", loc)
 	}
 	if pol2, err := srv.UserPolicyOf(memberID); err != nil || pol2.DeviceLimit != 3 {
 		t.Fatalf("expected limit raised to 3 after quota approval, got %+v err=%v", pol2, err)
@@ -593,7 +617,7 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		t.Fatalf("expected *PendingApprovalError, got %T", err)
 	}
 	dashDevPending, _ := reqHTML(http.MethodGet, "", nil, 200)
-	if !strings.Contains(dashDevPending, "申请添加设备 · 客厅平板 (iPadOS)") {
+	if !strings.Contains(dashDevPending, "添加设备「客厅平板」 · iPadOS") {
 		t.Fatalf("pending device_auth approval missing in dashboard")
 	}
 	// Reject this device_auth request via /admin/approval/reject.
@@ -629,7 +653,7 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"id":     {memberID},
 		"return": {"/admin#users"},
 	}, 200)
-	for _, want := range []string{"<h1>重置登录密码</h1>", "小明", "RST-", srv.Base + "#reset-", "data:image/png;base64,", `href="/admin#users">返回用户列表</a>`} {
+	for _, want := range []string{"<bdi>重置密码</bdi>", "<bdi>小明</bdi> · 15 分钟内有效，仅一次", "RST-", srv.Base + "#reset-", "data:image/png;base64,", `href="/admin/members">完成</a>`} {
 		if !strings.Contains(rstHTML, want) {
 			t.Fatalf("reset-password missing %q: %s", want, rstHTML)
 		}
@@ -690,55 +714,35 @@ func TestAdminFormatUptimeAndResourcesHelpers(t *testing.T) {
 	}
 }
 
-func TestAdminWebLiquidGlassRefinements(t *testing.T) {
-	// 1. Static CSS token & performance safeguards.
+func TestAdminWebLayout(t *testing.T) {
+	// 1. Static CSS safeguards: both themes, phone tab bar, no script or remote asset.
 	for _, mustContain := range []string{
-		"width: min(420px, calc(100% - 28px))",
-		"--faint: rgba(60, 60, 67, 0.56)",
-		"--muted: rgba(60, 60, 67, 0.72)",
-		"--ok-text: #157a44",
-		"--warn-text: #9a5600",
-		"--danger-text: #c42b31",
-		"--indigo-text: #26307a",
-		"--indigo-text: #9aa4ff",
-		"--accent-fill: oklch(0.55 0.20 22)",
-		"prefers-reduced-transparency: reduce",
-		"body::before",
-		".status-dot::after",
-		"grid-template-columns: repeat(3, minmax(0, 1fr))",
-		"main.dash-wrap:has(#users:target)",
-		".brand-text h1",
-		"touch-action: manipulation",
-		"input[type=checkbox][role=switch]",
-		"textarea[readonly]",
+		"prefers-color-scheme:dark",
+		"@media(max-width:860px)",
+		".tabs{display:grid;grid-template-columns:repeat(6,1fr);position:fixed",
+		"touch-action:manipulation",
+		".veil.t:target",
 	} {
 		if !strings.Contains(adminHeader, mustContain) {
-			t.Errorf("adminweb.html missing expected rule/token %q", mustContain)
+			t.Errorf("adminweb.html missing expected rule %q", mustContain)
 		}
 	}
-	for _, mustNotContain := range []string{
-		"<script",
-		"background-attachment: fixed",
-		"main p > strong",
-		"font-weight: 500",
-		"普通成员",
-	} {
+	for _, mustNotContain := range []string{"<script", "@import", "url(http", "普通成员"} {
 		if strings.Contains(strings.ToLower(adminHeader), strings.ToLower(mustNotContain)) {
 			t.Errorf("adminweb.html must not contain %q", mustNotContain)
 		}
 	}
 
-	// 2. Login error message renders above the form.
+	// 2. A sign-in error is announced between the password field and the button.
 	w := httptest.NewRecorder()
-	(&adminServer{}).renderLogin(w, httptest.NewRequest("GET", "/admin", nil), "管理员口令错误")
+	(&adminServer{}).renderLogin(w, httptest.NewRequest("GET", "/admin", nil), errBadCredentials.Error())
 	loginHTML := w.Body.String()
 	alertIdx := strings.Index(loginHTML, `role="alert"`)
-	formIdx := strings.Index(loginHTML, `<form method="post" action="/admin/login">`)
-	if alertIdx < 0 || formIdx < 0 || alertIdx > formIdx {
-		t.Fatalf("login alert must appear before login form (alertIdx=%d, formIdx=%d)", alertIdx, formIdx)
+	if alertIdx < strings.Index(loginHTML, `type="password"`) || alertIdx > strings.Index(loginHTML, "<button") || !strings.Contains(loginHTML, "口令错误，连续 5 次起锁定，越错越久") {
+		t.Fatalf("login alert misplaced: %s", loginHTML)
 	}
 
-	// 3. Full dashboard integration checks for KPIs, switches, semantic buttons, pair-only badge, approvals, and dismissible flash.
+	// 3. Signed-in pages: stats, inline approvals, tags, quota bar, empty states, flash.
 	pass := ID()
 	srv, err := StartWithOptions(Options{
 		Dir:               t.TempDir(),
@@ -809,56 +813,148 @@ func TestAdminWebLiquidGlassRefinements(t *testing.T) {
 	}
 	defRes.Body.Close()
 
-	dashReq, _ := http.NewRequest(http.MethodGet, base, nil)
-	dashReq.AddCookie(cookie)
-	dashRes, err := client.Do(dashReq)
-	if err != nil || dashRes.StatusCode != 200 {
-		t.Fatalf("GET /admin failed: res=%v err=%v", dashRes, err)
+	page := func(path string, want int) string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, base+path, nil)
+		req.AddCookie(cookie)
+		res, err := client.Do(req)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("GET %s failed: res=%v err=%v", path, res, err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(raw)
+		if strings.Contains(body, "普通成员") || strings.Contains(strings.ToLower(body), "<script") {
+			t.Fatal("page violated forbidden text or zero-JS red line", path)
+		}
+		return body
 	}
-	raw, _ := io.ReadAll(dashRes.Body)
-	dashRes.Body.Close()
-	dash := string(raw)
+	expect := func(path string, wants ...string) string {
+		t.Helper()
+		body := page(path, 200)
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s missing expected markup %q", path, want)
+			}
+		}
+		return body
+	}
 
-	for _, want := range []string{
-		`id="flash-dismiss"`,
-		`for="flash-dismiss"`,
-		`class="nav-pending">审批 (1)</a>`,
-		`<div class="chip"><small>Go 堆</small>`,
-		`<div class="chip"><small>累计 CPU</small>`,
-		`<div class="chip"><small>可用磁盘</small>`,
-		`<a class="chip chip-warn" href="#approvals"><small>待审批</small><b>1 项</b></a>`,
-		`class="invite-card"`,
-		`<button class="primary">生成成员邀请</button>`,
-		`<button class="secondary">创建用户</button>`,
-		`pattern=".*\S.*"`,
-		`role="switch"`,
-		`inputmode="numeric"`,
-		`inputmode="decimal"`,
-		`step="any"`,
-		`<button class="ok">允许</button>`,
-		`<button class="danger">拒绝</button>`,
-		`<button class="btn-accent">邀请配对</button>`,
-		`<span class="badge">仅设备配对</span>`,
-		`<span class="badge badge-subtle">未设登录密码</span>`,
-		`未命名设备`,
-		`role="progressbar"`,
-		`class="user-meta-foot"`,
-		`管理员审批`,
-		`有效至 `,
-		`class="upload-bar"`,
-		`class="empty-state"`,
-	} {
-		if !strings.Contains(dash, want) {
-			t.Errorf("dashboard missing expected markup %q", want)
+	first := expect("", `id="flash-dismiss"`, `for="flash-dismiss"`, "已保存新成员默认策略", "<span>成员</span>", "<span>在线设备</span>", "<span>同步数据</span>", "<span>上次备份</span><b>—</b>",
+		"<h2>待处理 1</h2>", ">允许</button>", ">拒绝</button>", "设备上限 2 → 4", "新增书房播放器", "版本", "磁盘可用", "内存 · CPU 时间", `action="/admin/logout"`, `href="/admin/defaults"`, `href="/admin/security"`)
+	if strings.Contains(first, "开始使用") {
+		t.Error("onboarding shown although members exist")
+	}
+	if strings.Contains(page("", 200), `id="flash-dismiss"`) {
+		t.Error("flash must be shown once")
+	}
+	expect("/members", `<em class="tag">仅配对</em>`, `<em class="tag">管理员</em>`, `0 / 10 MB<div class="bar">`, `id="invite"`, `id="create"`,
+		`action="/admin/invite-member"`, `action="/admin/users"`, `pattern=".*\S.*"`, `action="/admin/search"`)
+	expect("/members/"+idleUser.ID, `role="progressbar"`, `role="switch"`, `inputmode="numeric"`, `inputmode="decimal"`, `step="any"`, "尚未添加设备", "未设密码", `id="quota"`)
+	members, err := srv.Users()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect("/members/"+members[1].ID, "未命名设备", "仅配对", `aria-label="移除 未命名设备"`)
+	expect("/approvals", "设备上限 2 → 4", `action="/admin/approval/approve"`)
+	expect("/sources", "还没有音源包", `id="upload"`, "请勿上传个人凭据")
+	expect("/backups", "暂无备份", "立即备份")
+	page("/members/"+strings.Repeat("0", 48), 404)
+	page("/members/nobody", 404)
+	page("/nothing", 404)
+
+	// Search narrows the desktop list without a query string.
+	searchReq, _ := http.NewRequest(http.MethodPost, base+"/search", strings.NewReader(url.Values{"csrf": {csrf}, "q": {"待启用"}}.Encode()))
+	searchReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	searchReq.AddCookie(cookie)
+	searchRes, err := client.Do(searchReq)
+	if err != nil || searchRes.StatusCode != 200 {
+		t.Fatalf("search failed: res=%v err=%v", searchRes, err)
+	}
+	found, _ := io.ReadAll(searchRes.Body)
+	searchRes.Body.Close()
+	if !strings.Contains(string(found), "待启用成员") || strings.Contains(string(found), "客厅音箱成员") {
+		t.Error("search did not narrow the member list")
+	}
+}
+
+func TestAdminSidebarCollapse(t *testing.T) {
+	pass := ID()
+	srv, err := StartWithOptions(Options{Dir: t.TempDir(), Addr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0", AdminPasswordHash: HashAdminPassword(pass)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	base := "http://" + srv.admin.addr
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var cookies []*http.Cookie
+	do := func(method, path string, form url.Values, extra ...*http.Cookie) (*http.Response, string) {
+		t.Helper()
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, err := http.NewRequest(method, base+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", base)
+		}
+		for _, c := range append(extra, cookies...) {
+			req.AddCookie(c)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		return res, string(raw)
+	}
+	res, _ := do("POST", "/admin/login", url.Values{"password": {pass}})
+	cookies = res.Cookies()
+	_, page := do("GET", "/admin/members/admin", nil)
+	m := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("no csrf token")
+	}
+	if strings.Contains(page, `class="side rail"`) || !strings.Contains(page, `aria-label="收起侧栏"`) ||
+		!strings.Contains(page, `name="return" value="/admin/members/admin"`) {
+		t.Fatalf("expanded sidebar should offer to collapse and return here: %s", page)
+	}
+
+	res, _ = do("POST", "/admin/sidebar", url.Values{"csrf": {"wrong"}, "rail": {"1"}})
+	if res.StatusCode != http.StatusForbidden || len(res.Cookies()) != 0 {
+		t.Fatalf("bad CSRF token: status %d, cookies %v", res.StatusCode, res.Cookies())
+	}
+
+	res, _ = do("POST", "/admin/sidebar", url.Values{"csrf": {m[1]}, "rail": {"1"}, "return": {"/admin/members/admin"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/admin/members/admin" || len(res.Cookies()) != 1 {
+		t.Fatalf("collapse: status %d location %q cookies %v", res.StatusCode, res.Header.Get("Location"), res.Cookies())
+	}
+	rail := res.Cookies()[0]
+	if rail.Name != adminRailCookie || rail.Value != "1" || rail.Path != "/admin" || rail.MaxAge <= 0 || !rail.HttpOnly || rail.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("unexpected preference cookie: %+v", rail)
+	}
+	for _, path := range []string{"/admin", "/admin/sources", "/admin/members/admin", "/admin/security"} {
+		_, page = do("GET", path, nil, rail)
+		if !strings.Contains(page, `class="side rail"`) || !strings.Contains(page, `aria-label="展开侧栏"`) {
+			t.Errorf("%s should render the collapsed rail", path)
 		}
 	}
-	if strings.Contains(dash, "普通成员") || strings.Contains(strings.ToLower(dash), "<script") {
-		t.Fatal("dashboard violated forbidden text or zero-JS red line")
+	// Pages redrawn in answer to a form keep the choice too.
+	_, page = do("POST", "/admin/review", url.Values{"csrf": {m[1]}, "action": {"bogus"}}, rail)
+	if !strings.Contains(page, `class="side rail"`) {
+		t.Error("form response should render the collapsed rail")
 	}
-	// Invite-member card must precede secondary local user creation form.
-	invIdx := strings.Index(dash, `action="/admin/invite-member"`)
-	createIdx := strings.Index(dash, `action="/admin/users"`)
-	if invIdx < 0 || createIdx < 0 || invIdx > createIdx {
-		t.Fatalf("invite-member form must appear before secondary create-user form (invIdx=%d, createIdx=%d)", invIdx, createIdx)
+
+	res, _ = do("POST", "/admin/sidebar", url.Values{"csrf": {m[1]}, "rail": {"0"}, "return": {"//evil.example/"}}, rail)
+	if res.Header.Get("Location") != "/admin" || len(res.Cookies()) != 1 || res.Cookies()[0].MaxAge >= 0 {
+		t.Fatalf("expand: location %q cookies %v", res.Header.Get("Location"), res.Cookies())
 	}
 }

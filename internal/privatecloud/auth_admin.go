@@ -266,7 +266,11 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		lock := a.limiter.done(key, false)
 		a.recordLogin(ip, false, "password")
 		a.srv.logf("admin login failed ip=%s lock=%s", ip, lock)
-		refuse(http.StatusUnauthorized, errBadCredentials.Error())
+		msg := errBadCredentials.Error()
+		if lock > 0 {
+			msg += "，已锁定 " + waitText(lock)
+		}
+		refuse(http.StatusUnauthorized, msg)
 		return
 	}
 	a.limiter.done(key, true)
@@ -421,7 +425,7 @@ func (a *adminServer) securityAction(w http.ResponseWriter, r *http.Request, sid
 		a.mu.Lock()
 		a.pending = p
 		a.mu.Unlock()
-		a.renderTOTPEnroll(w, sess, p.secret, "")
+		a.renderTOTPEnroll(w, sess.csrf, p.secret, "")
 	case "totp/confirm":
 		a.mu.Lock()
 		p := a.pending
@@ -433,7 +437,7 @@ func (a *adminServer) securityAction(w http.ResponseWriter, r *http.Request, sid
 		step, ok := matchTOTP(p.secret, normalizeCode(r.PostForm.Get("code")), time.Now(), 0)
 		if !ok {
 			w.WriteHeader(http.StatusBadRequest)
-			a.renderTOTPEnroll(w, sess, p.secret, "验证码不正确，请核对验证器与服务器时间后重试")
+			a.renderTOTPEnroll(w, sess.csrf, p.secret, "验证码不正确，请核对验证器与服务器时间后重试")
 			return
 		}
 		codes, salt, hashes := newBackupCodes()

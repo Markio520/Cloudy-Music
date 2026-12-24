@@ -356,8 +356,8 @@ func TestAdminWebPhase3Features(t *testing.T) {
 	}
 	loginHTML, _ := io.ReadAll(loginPageRes.Body)
 	loginPageRes.Body.Close()
-	if !strings.Contains(string(loginHTML), "width: min(420px, calc(100% - 28px))") {
-		t.Fatal("missing mobile 360px login card outer gutter CSS")
+	if !strings.Contains(string(loginHTML), ".solo .dlg{width:100%;max-width:400px}") {
+		t.Fatal("missing phone sign-in card CSS")
 	}
 
 	// Authenticate.
@@ -393,28 +393,26 @@ func TestAdminWebPhase3Features(t *testing.T) {
 		t.Fatalf("GET / Location=%q want /admin", loc)
 	}
 
-	// Dashboard shows page 1 (20 users), pagination link to page 2, package metadata, and -restore copy.
-	dash, _ := get("/admin", http.StatusOK)
-	for _, want := range []string{
-		"共 26 位用户 · 第 1 / 2 页",
-		`href="/admin/users/2"`,
-		"版本 2.3.4",
-		"1 个音源",
-		"命令行 -restore 参数",
-		"user-19",
-	} {
+	// Member list shows page 1 (20 users) with a link to page 2.
+	dash, _ := get("/admin/members", http.StatusOK)
+	for _, want := range []string{"共 26 位 · 第 1 / 2 页", `href="/admin/users/2"`, "user-19"} {
 		if !strings.Contains(dash, want) {
-			t.Errorf("dashboard missing %q", want)
+			t.Errorf("members page missing %q", want)
 		}
 	}
 	if strings.Contains(dash, "user-25") {
-		t.Error("dashboard page 1 should not include user-25")
+		t.Error("members page 1 should not include user-25")
+	}
+	sources, _ := get("/admin/sources", http.StatusOK)
+	backups, _ := get("/admin/backups", http.StatusOK)
+	if !strings.Contains(sources, "v2.3.4 · 1 个音源") || !strings.Contains(backups, "恢复需在服务器本机操作") {
+		t.Error("missing package metadata or restore guidance")
 	}
 
 	// Page 2 shows remaining users and back link.
 	page2, _ := get("/admin/users/2", http.StatusOK)
 	for _, want := range []string{
-		"共 26 位用户 · 第 2 / 2 页",
+		"共 26 位 · 第 2 / 2 页",
 		`href="/admin/users/1"`,
 		"user-25",
 	} {
