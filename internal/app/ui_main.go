@@ -89,12 +89,19 @@ func (a *app) view(c *ui.Context) {
 			}
 			sideGlass, mainGlass := a.settings.sidebarGlass(), a.settings.mainGlass()
 			sharedGlass := sideGlass && mainGlass
+			style := a.settings.gradientStyle()
 			// The listener's own picture takes the place of the cover's
 			// colors behind both (#222).
 			image := a.pageImageOn()
+			// 主页渐变: a gradient behind both panes, or neither, plain.
+			plain := !image && style == gradientOff
+			gradient := !image && style != "" && !plain
 			switch {
 			case image:
 				a.imagePageBackdrop(page)
+			case gradient:
+				a.gradientPageBackdrop(page)
+			case plain:
 			case mainGlass || sideGlass:
 				a.glassPageBackdrop(page)
 			}
@@ -104,6 +111,9 @@ func (a *app) view(c *ui.Context) {
 			case image:
 				// A heavier veil than the page's, which tells it apart.
 				side.Background(p.bg.Alpha(0.34))
+			case gradient:
+			case plain:
+				side.Background(a.sidebarColor())
 			case sideGlass:
 				if !sharedGlass {
 					side.Background(p.bg.Alpha(0.16))
@@ -127,7 +137,9 @@ func (a *app) view(c *ui.Context) {
 			// keeps what the page and its bars hold, their edges' fades.
 			main := ui.Box(c.Key("main")).Grow(1)
 			switch {
-			case image:
+			case image, gradient:
+			case plain:
+				main.Background(p.bg)
 			case mainGlass && !sharedGlass:
 				main.Background(p.bg.Alpha(0.16))
 			case !mainGlass:
@@ -694,12 +706,12 @@ func (a *app) topShade(el ui.Element) float32 {
 // back to.
 func (a *app) pageTop(c *ui.Context, foreground float32) {
 	top, _ := a.insets(c)
-	if a.settings.mainGlass() && !a.settings.TopVeil {
+	if a.pageBacked() && !a.settings.TopVeil {
 		// The scrolling list fades its own top via scrollEdgeFade when content
 		// scrolls under the strip, avoiding a pale colored band over the cover
 		// backdrop while preventing rows from bleeding behind the top controls.
 		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
-	} else if a.settings.mainGlass() || a.settings.barFloats() {
+	} else if a.pageBacked() || a.settings.barFloats() {
 		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 24).PassThrough()
 		edge.Material(glass.ScrollEdge{Background: a.pal.bg})
 		edge.Opacity(a.topShade(edge))
@@ -767,7 +779,7 @@ func (a *app) content(c *ui.Context, foreground float32) {
 		// and selection, just as when the settled playback view covers it.
 		return
 	}
-	if url := a.pageArt(); url != "" && !a.settings.mainGlass() {
+	if url := a.pageArt(); url != "" && !a.pageBacked() && a.settings.gradientStyle() == "" {
 		a.pageAura(page, url)
 	}
 	page.Children(func() {

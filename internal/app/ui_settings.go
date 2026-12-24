@@ -1260,6 +1260,7 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 				}
 			})
 		})
+		a.gradientRows(k)
 	})
 }
 

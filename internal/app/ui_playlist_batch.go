@@ -484,7 +484,11 @@ func (a *app) floatBar(c *ui.Context) ui.Element {
 	bar := ui.Row(c).Absolute().Left(glassBarSide).Right(glassBarSide).Bottom(playerBarHeight + 10).
 		Height(h).Gap(8).AlignItems(ui.Center)
 	if !a.settings.playerGlass() {
-		a.pane(bar, h/2, false)
+		if a.gradientShown() {
+			a.plainPane(bar.Radius(h/2), false)
+		} else {
+			a.pane(bar, h/2, false)
+		}
 		return bar.PaddingX(14)
 	}
 	// The player bar's own glass, shadow and insets: its edges, its first

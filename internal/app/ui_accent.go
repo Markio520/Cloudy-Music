@@ -97,6 +97,8 @@ type accentPick struct {
 	open  bool
 	dirty bool
 	color ui.Color
+	// gradient says it picks the color of 主页渐变, not the theme's.
+	gradient bool
 }
 
 // accentDialog picks a color of the listener's own: a color well as AppKit's,
@@ -110,12 +112,20 @@ func (a *app) accentDialog(c *ui.Context) {
 		w, _ := c.Size()
 		panel.Width(min(368, w-40)).TextColor(ink.text)
 		panel.Children(func() {
-			dialogHeader(c, ink, "自定义主题色", "", func() { d.open = false })
+			title := "自定义主题色"
+			if d.gradient {
+				title = "自定义渐变颜色"
+			}
+			dialogHeader(c, ink, title, "", func() { d.open = false })
 			ui.Column(c).PaddingX(28).Gap(12).Children(func() {
 				picker := ui.ColorPicker(c, &d.color)
 				if picker.Changed() {
 					d.color.A = 255
-					a.settings.Accent, a.settings.AccentCover = hexOf(d.color), false
+					if d.gradient {
+						a.settings.PageGradientColors = hexOf(d.color)
+					} else {
+						a.settings.Accent, a.settings.AccentCover = hexOf(d.color), false
+					}
 					d.dirty = true
 					a.redraw()
 				}

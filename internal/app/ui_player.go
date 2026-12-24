@@ -683,6 +683,10 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	}
 	if floats {
 		cover = 14
+	} else if a.gradientShown() {
+		// Docked over a gradient: a plain foot, none of its color in it.
+		ui.Box(c.Key("bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).Height(playerBarHeight).
+			Background(barBase(p.dark))
 	} else {
 		// Over the foot of the page: while content is under it, its edge
 		// frosts it, with a hairline along the top.

@@ -51,6 +51,10 @@ type barGlass struct {
 	sides [2]float32 // song and tool areas, including padding
 	veil  [2]float32
 	frost float32
+	// base, if not clear, is the neutral color the glass is made on: what
+	// shows through it keeps a trace of its lightness and none of its color,
+	// and nothing shows past it. The bars over 主页渐变 are.
+	base ui.Color
 }
 
 // paneGlass is the liquid glass of a pane of the scene, menus' or
@@ -72,6 +76,12 @@ func (a *app) barMaterial(dark bool) ui.Material {
 	if !a.settings.frosted(sceneBar) {
 		return a.floatGlass(dark)
 	}
+	if a.gradientShown() {
+		// Frosted: no bend, and more blur.
+		g := a.floatGlass(dark)
+		g.bend, g.frost = 0, floatGlassFrost*1.5
+		return g
+	}
 	if dark {
 		return glass.Glass{Tint: ui.RGBA(14, 14, 18, 0.62)}
 	}
@@ -88,9 +98,24 @@ func (a *app) barMaterial(dark bool) ui.Material {
 // name does not read through their own words, and take half of the
 // listener's clearness, which still moves them.
 func (a *app) floatGlass(dark bool) barGlass {
-	return barGlass{dark: dark, clear: a.settings.glassClear(a.pal.dark) * floatGlassClear, bend: float32(a.settings.GlassBend),
-		translucent: a.settings.GlobalGlass || a.settings.mainGlass(), frost: floatGlassFrost}
+	g := barGlass{dark: dark, clear: a.settings.glassClear(a.pal.dark) * floatGlassClear, bend: float32(a.settings.GlassBend),
+		translucent: a.settings.GlobalGlass || a.pageBacked(), frost: floatGlassFrost}
+	if a.gradientShown() {
+		g.translucent, g.base = false, barBase(dark)
+	}
+	return g
 }
+
+// barBase is the neutral color of the bars over 主页渐变.
+func barBase(dark bool) ui.Color {
+	if dark {
+		return ui.Hex("#1e1e21")
+	}
+	return ui.Hex("#f9f9fa")
+}
+
+// barBaseKeeps is how much of the lightness behind shows on the neutral base.
+const barBaseKeeps = 0.12
 
 // How the glass of the bar looks, whatever the listener chose.
 const (
@@ -123,6 +148,8 @@ var Sides vec2
 var Corner float
 var Surface float
 var Film float
+var Base vec4
+var Keeps float
 
 // edge returns the inward distance and outward normal of a rounded rectangle.
 func edge(pos, half vec2) vec3 {
@@ -268,6 +295,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		veil = mix(Veil.x, Veil.y, density)
 	}
 	c = mix(c, Ink.rgb, min(veil, 0.95))
+	if Base.a > 0.0 {
+		// Over a gradient: neutral, and opaque.
+		gray := dot(vec3(r.r, g.g, b.b), vec3(0.2126, 0.7152, 0.0722))
+		c = mix(Base.rgb, vec3(gray), Keeps)
+		alpha = 1.0
+	}
 	// The light, from the top left: the rim lit there and dimmer at the
 	// bottom right, a hairline inside it all round, a soft glow just inside
 	// the rim, brighter at the top and left and a little shade at the
@@ -311,6 +344,11 @@ func (g barGlass) tones() (thin, dense [4]float32) {
 // there it is the plugin's glass, which is drawn natively.
 func (g barGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 	if !p.Accelerated() {
+		if g.base.A > 0 {
+			p.Fill(box, g.base, radii[0])
+			p.Stroke(box, g.base.Mix(ui.RGB(128, 128, 128), 0.25), radii[0], 1)
+			return
+		}
 		alpha := float32(0.24)
 		if g.dark {
 			alpha = 0.32
@@ -364,6 +402,8 @@ func (g barGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 		"Light": light, "Sheen": sheen, "RimWide": barGlassRimWide,
 		"ToneThin": thin[:], "ToneDense": dense[:], "Ink": ink[:], "InkLum": inkLum, "Veil": veil[:], "Sides": g.sides[:],
 		"Corner": radii[0], "Surface": surface, "Film": film,
+		"Base":  []float32{float32(g.base.R) / 255, float32(g.base.G) / 255, float32(g.base.B) / 255, float32(g.base.A) / 255},
+		"Keeps": float32(barBaseKeeps),
 	}}
 
 	barGlassShader().Draw(p, box, options)

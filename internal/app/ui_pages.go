@@ -589,7 +589,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			a.albumGridLine(c, i-1, cols, groups, tracks)
 		})
 	}).Grow(1).Padding(top+pageGap, pagePad-12, listBottom+32, pagePad-12).ScrollbarInsets(top, 0, listBottom, 0)
-	if a.settings.mainGlass() && !a.settings.TopVeil && a.underTop {
+	if a.pageBacked() && !a.settings.TopVeil && a.underTop {
 		list.Effect(scrollEdgeFade{topClear: max(0, top-10), depth: 26, top: 1})
 	}
 	// Only while it glides (listFloats): kept always, the offset it wrote
