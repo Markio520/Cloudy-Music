@@ -125,7 +125,7 @@ func (w *window) deployment(k *kit) {
 			ui.Box(k.ctx()).Padding(0, 12, 12, 12).Children(func() {
 				k.codeBlock("proxy-template", w.proxyTemplate())
 			})
-			ui.Text(k.ctx(), "仅转发同步端口，切勿公开管理端口 19764 或本机控制通道。").
+			ui.Text(k.ctx(), "此代理只转发同步端口。本窗口启动的网页管理仅监听本机 19764；需公网访问时按部署文档用命令行启动，建议开启二次验证并使用强密码。").
 				FontSize(13).TextColor(k.p.text).Margin(0, 16, 14, 16)
 		})
 		k.disclosure("guide", "使用与升级说明", &w.guideOpen, func() {

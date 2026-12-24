@@ -1,6 +1,7 @@
 # 专项 E 候选，放入现有 http {}。尚未在 Nginx 上执行。
 # 专用虚拟主机，域名、证书位置与上游端口须先确认。保留已有站点的 default_server。
-# 仅转发同步端口 127.0.0.1:19763，严禁转发网页管理端口 19764、健康检查或本地控制通道。
+# 仅转发同步端口 127.0.0.1:19763，不转发网页管理端口 19764、健康检查或本地控制通道。
+# 网页管理如需放公网，由 cloudyd 在独立端口自带 HTTPS 提供（见部署文档），不经本站点。
 server {
     listen 443 ssl;
     http2 on;
@@ -21,8 +22,10 @@ server {
 
     # 同时校验原始目标与规范化路径，不接收查询、额外前缀或管理请求。
     if ($host != music-sync.example.com) { return 404; }
-    if ($request_uri !~ "^/v1/(login|register|account|account-recovery|my-devices|pair|capabilities|packages|package-info|bridge|profile|extras|order|sync)$") { return 404; }
-    if ($request_method != POST) { return 405; }
+    if ($request_uri !~ "^(/|/v1/(login|register|account|account-recovery|my-devices|pair|capabilities|packages|package-info|bridge|profile|extras|order|sync))$") { return 404; }
+    # 业务接口只接受 POST；唯一的 GET 是根路径的邀请链接说明页。
+    set $cloudy_request "$request_method $request_uri";
+    if ($cloudy_request !~ "^(POST /v1/.*|GET /)$") { return 405; }
 
     proxy_http_version 1.1;
     proxy_pass_request_headers off;
@@ -53,6 +56,9 @@ server {
     }
     location ~ ^/v1/(order|sync)$ {
         client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:19763;
+    }
+    location = / {
         proxy_pass http://127.0.0.1:19763;
     }
     location / { return 404; }

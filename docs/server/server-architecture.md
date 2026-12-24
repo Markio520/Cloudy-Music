@@ -92,4 +92,4 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
     - **1 KiB（1024 B）**：`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`
     - **1 MiB**：`/v1/profile`、`/v1/extras`
     - **2 MiB**：`/v1/order`、`/v1/sync`
-- **反向代理前置 TLS**：生产跨设备访问应由 Caddy / Nginx 等反向代理终结 TLS，且**仅转发上述 14 个 `POST /v1/*` 业务接口**（绝不转发 `/healthz`、`/admin`、`/control`）；Web 管理端口（如 `19764`）不经该反向代理；默认仅本机访问，也可由 `cloudyd` 直接提供 HTTPS 后放公网（见 [Web 管理后台说明](web-admin.md#22-公网开放管理后台可选)）。Docker/NAS 桥接模式下须启用容器内 TLS。
+- **反向代理前置 TLS**：生产跨设备访问应由 Caddy / Nginx 等反向代理终结 TLS，且**仅转发上述 14 个 `POST /v1/*` 业务接口**（绝不转发 `/healthz`、`/admin`、`/control`）；Web 管理端口（如 `19764`）不经该反向代理；默认仅本机访问，也可由 `cloudyd` 直接提供 HTTPS 后放公网（见 [Web 管理后台说明](web-admin.md#22-公网开放管理后台可选)）。Docker/NAS 桥接模式下须启用容器内 TLS。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。

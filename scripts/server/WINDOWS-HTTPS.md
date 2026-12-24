@@ -22,7 +22,7 @@
 - **新增代理**只在没有合适网关时评估。Nginx 需要核对 Windows 版本、主进程及 worker 的合计开销，Caddy 需要核对自动证书、管理端口和内存。候选模板只用于评审，在相同版本的隔离副本用 `nginx -t` 或 `caddy validate` 复核后另做端到端验证。注意配置检查也可能加载证书。不得直接覆盖现网站或用预演代理上线。
 - **本机预演**使用 `rehearsal/proxy.py`，Python 标准库与 OpenSSL 终止 TLS，只能监听 IPv4 回环。实际模板为 `python -I -S -B proxy.py <入口高端口> <后端高端口>`，工作目录里只有本次临时叶证书、私钥及隔离测试文件。无证书签发、续期、防公网滥用或进程守护能力。Go 夹具生成密钥和证书，设置测试根，运行 `cloudyd -dir <临时目录> -listen 127.0.0.1:<后端> -base https://127.0.0.1:<入口> -backup-interval 12h -backup-keep 7 -mem-limit 10`。配对启动加 `-invite`。详见 `scripts/acceptance/https_windows_test.go`。本机复验使用 `pwsh -NoProfile -File scripts/server/rehearsal/run.ps1 -OutputDir <新证据目录>`，需本地 C3/B4、Go 1.27.3 及 Python 3.11+，从 Music 工作树根目录执行。
 
-仅转发 POST 到同机 `127.0.0.1`。原样传递 Authorization 与 JSON 请求体，保留响应状态、能力头及 no-store。拒绝其他目标、查询参数及管理或媒体入口。禁记录请求头、正文、参数、响应正文与调试转储，核查上游各层日志。不要把 `control.json`、静态目录或客户端桥接端口映射到公网。同步网关也不转发管理路径；管理后台如需公网访问，按下文单独开放。
+仅转发 POST 到同机 `127.0.0.1`，唯一例外是根路径的 `GET /`（邀请链接说明页，不带查询串）。原样传递 Authorization 与 JSON 请求体，保留响应状态、能力头及 no-store。拒绝其他目标、查询参数及管理或媒体入口。禁记录请求头、正文、参数、响应正文与调试转储，核查上游各层日志。不要把 `control.json`、静态目录或客户端桥接端口映射到公网。同步网关也不转发管理路径；管理后台如需公网访问，按下文单独开放。
 
 | 路径 | D 请求体上限 | 备注 |
 |---|---:|---|

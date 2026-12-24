@@ -101,7 +101,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Cloudy Music Server'
 .\build\tools\cloudyd-ctl.exe -dir $dir -backup
 ~~~
 
-跨设备前须配置有可信证书的 HTTPS 反向代理。仅将 14 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`）转给本机回环服务，保留 POST 和 Authorization，按接口分级限制请求体上限（`login`/`register`/`account`/`account-recovery` 4 KiB 即 4096 B、`my-devices`/`pair`/`capabilities`/`packages`/`package-info`/`bridge` 1 KiB、`profile`/`extras` 1 MiB、`order`/`sync` 2 MiB），禁止记录授权头、请求体和邀请内容，**绝不转发 `/healthz`、`/admin`、`/control`**。根路径 `GET /` 只是可选的[邀请链接说明页](web-admin.md#5-邀请链接说明页)，默认模板不转发。使用路径前缀时在转发前去掉前缀。无界面程序通过 -base 指定外部 HTTPS 根地址，桌面内嵌服务通过启动进程的 CLOUDY_MUSIC_PUBLIC_BASE 指定。不要开放原始监听端口。尚未在公网或 ECS 演练。
+跨设备前须配置有可信证书的 HTTPS 反向代理。仅将 14 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`）转给本机回环服务，保留 POST 和 Authorization，按接口分级限制请求体上限（`login`/`register`/`account`/`account-recovery` 4 KiB 即 4096 B、`my-devices`/`pair`/`capabilities`/`packages`/`package-info`/`bridge` 1 KiB、`profile`/`extras` 1 MiB、`order`/`sync` 2 MiB），禁止记录授权头、请求体和邀请内容，**绝不转发 `/healthz`、`/admin`、`/control`**。根路径 `GET /` 只是可选的[邀请链接说明页](web-admin.md#5-邀请链接说明页)，默认模板不转发。使用路径前缀时在转发前去掉前缀。无界面程序通过 -base 指定外部 HTTPS 根地址，桌面内嵌服务通过启动进程的 CLOUDY_MUSIC_PUBLIC_BASE 指定。不要开放原始监听端口。尚未在公网或 ECS 演练。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
 
 ## 同步范围与恢复
 

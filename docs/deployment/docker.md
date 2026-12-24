@@ -108,7 +108,7 @@ docker compose ps
 docker compose logs -f cloudy-server
 ```
 
-确认日志中出现服务启动提示且 `docker compose ps` 状态变为 `healthy` 后，配置同机 HTTPS 反向代理（参见 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`），**仅转发 14 个 `POST /v1/*` 业务接口**（包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限）至 `127.0.0.1:19763`，**绝不转发 `/healthz`、`/admin`、`/control`**。
+确认日志中出现服务启动提示且 `docker compose ps` 状态变为 `healthy` 后，配置同机 HTTPS 反向代理（参见 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`），**仅转发 14 个 `POST /v1/*` 业务接口**（包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限）至 `127.0.0.1:19763`，**绝不转发 `/healthz`、`/admin`、`/control`**。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
 
 ---
 

@@ -1,5 +1,6 @@
 # 专项 E 备选。仅供已有网关评审，启用前确认自动证书行为与日志策略。
-# 仅转发同步端口 127.0.0.1:19763，严禁转发网页管理端口 19764、健康检查或本地控制通道。
+# 仅转发同步端口 127.0.0.1:19763，不转发网页管理端口 19764、健康检查或本地控制通道。
+# 网页管理如需放公网，由 cloudyd 在独立端口自带 HTTPS 提供（见部署文档），不经本站点。
 music-sync.example.com {
     @cloudy_4k {
         method POST
@@ -22,6 +23,21 @@ music-sync.example.com {
         expression `!{http.request.uri}.contains("?")`
     }
 
+    # 只放行根路径的 GET：浏览器打开邀请链接时显示静态说明页。
+    @cloudy_join {
+        method GET
+        path /
+        expression `{http.request.uri} == "/"`
+    }
+
+    handle @cloudy_join {
+        reverse_proxy 127.0.0.1:19763 {
+            header_up -Authorization
+            header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+        }
+    }
     handle @cloudy_4k {
         request_body {
             max_size 4096

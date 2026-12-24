@@ -196,6 +196,12 @@ func TestReverseProxyConfigsConsistentWithPrivateCloud(t *testing.T) {
 		text := string(raw)
 		assertNoForbiddenSubstrings(t, "Caddyfile.example", text)
 
+		// The only GET is the exact root, for the invitation explanation page.
+		join := "@cloudy_join {\n        method GET\n        path /\n        expression `{http.request.uri} == \"/\"`\n    }"
+		if !strings.Contains(strings.ReplaceAll(text, "\r\n", "\n"), join) || strings.Count(text, "method GET") != 1 {
+			t.Fatal("Caddyfile.example must allow exactly GET /")
+		}
+
 		for _, required := range []string{
 			"method POST",
 			"header_up -X-Forwarded-Authorization",
@@ -214,6 +220,9 @@ func TestReverseProxyConfigsConsistentWithPrivateCloud(t *testing.T) {
 		matcherRoutes := make(map[string][]string)
 		for _, mm := range matcherRe.FindAllStringSubmatch(text, -1) {
 			name, body := mm[1], mm[2]
+			if name == "cloudy_join" {
+				continue
+			}
 			if !strings.Contains(body, "method POST") {
 				t.Fatalf("Caddyfile.example matcher @%s missing method POST", name)
 			}
@@ -267,13 +276,15 @@ func TestReverseProxyConfigsConsistentWithPrivateCloud(t *testing.T) {
 			`proxy_set_header X-Cloudy-Control-Token "";`,
 			`proxy_set_header Cookie "";`,
 			"location / { return 404; }",
+			"location = / {",
+			`if ($cloudy_request !~ "^(POST /v1/.*|GET /)$") { return 405; }`,
 		} {
 			if !strings.Contains(text, required) {
 				t.Fatalf("nginx.conf.example missing %q", required)
 			}
 		}
 
-		guardRe := regexp.MustCompile(`if \(\$request_uri !~ "\^/v1/\(([^)]+)\)\$"\)`)
+		guardRe := regexp.MustCompile(`if \(\$request_uri !~ "\^\(/\|/v1/\(([^)]+)\)\)\$"\)`)
 		gm := guardRe.FindStringSubmatch(text)
 		if gm == nil {
 			t.Fatalf("nginx.conf.example missing $request_uri guard")

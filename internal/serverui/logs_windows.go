@@ -244,7 +244,8 @@ func reverseProxyCaddy(port, base string) string {
 	if port == "" {
 		port = "19763"
 	}
-	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
+	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，不转发网页管理端口 19764 与本机控制通道
+# 网页管理如需放公网，按部署文档用命令行启动，由 cloudyd 自带 HTTPS 提供
 %s {
     @cloudy_4k {
         method POST
@@ -267,6 +268,21 @@ func reverseProxyCaddy(port, base string) string {
         expression `+"`!{http.request.uri}.contains(\"?\")`"+`
     }
 
+    # 只放行根路径的 GET：浏览器打开邀请链接时显示静态说明页。
+    @cloudy_join {
+        method GET
+        path /
+        expression `+"`{http.request.uri} == \"/\"`"+`
+    }
+
+    handle @cloudy_join {
+        reverse_proxy 127.0.0.1:%s {
+            header_up -Authorization
+            header_up -X-Forwarded-Authorization
+            header_up -X-Cloudy-Control-Token
+            header_up -Cookie
+        }
+    }
     handle @cloudy_4k {
         request_body {
             max_size 4096
@@ -330,7 +346,7 @@ func reverseProxyCaddy(port, base string) string {
     handle {
         respond "Not Found" 404
     }
-}`, port, host, port, port, port, port)
+}`, port, host, port, port, port, port, port)
 }
 
 func reverseProxyNginx(port, base string) string {
@@ -345,7 +361,8 @@ func reverseProxyNginx(port, base string) string {
 	if port == "" {
 		port = "19763"
 	}
-	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，严禁转发网页管理端口 19764
+	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，不转发网页管理端口 19764 与本机控制通道
+# 网页管理如需放公网，按部署文档用命令行启动，由 cloudyd 自带 HTTPS 提供
 server {
     listen 443 ssl;
     http2 on;
@@ -363,8 +380,10 @@ server {
     client_max_body_size 1k;
 
     if ($host != %s) { return 404; }
-    if ($request_uri !~ "^/v1/(login|register|account|account-recovery|my-devices|pair|capabilities|packages|package-info|bridge|profile|extras|order|sync)$") { return 404; }
-    if ($request_method != POST) { return 405; }
+    if ($request_uri !~ "^(/|/v1/(login|register|account|account-recovery|my-devices|pair|capabilities|packages|package-info|bridge|profile|extras|order|sync))$") { return 404; }
+    # 业务接口只接受 POST；唯一的 GET 是根路径的邀请链接说明页。
+    set $cloudy_request "$request_method $request_uri";
+    if ($cloudy_request !~ "^(POST /v1/.*|GET /)$") { return 405; }
 
     proxy_http_version 1.1;
     proxy_pass_request_headers off;
@@ -397,6 +416,9 @@ server {
         client_max_body_size 2m;
         proxy_pass http://127.0.0.1:%s;
     }
+    location = / {
+        proxy_pass http://127.0.0.1:%s;
+    }
     location / { return 404; }
-}`, port, host, host, port, port, port, port, port)
+}`, port, host, host, port, port, port, port, port, port)
 }

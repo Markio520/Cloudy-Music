@@ -93,7 +93,7 @@ sudo systemctl status cloudy-server
 - **健康检查**：
   - 进程与控制通道：`sudo -u cloudy /usr/local/bin/cloudyd-ctl -dir /var/lib/cloudy-server -status`
   - HTTP 探针：`curl -fsS http://127.0.0.1:19763/healthz`（返回 `{"status":"ok","version":"1.1.0"}`）
-- **HTTPS 反向代理**：参考 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`，将公网 HTTPS 域名转发至 `127.0.0.1:19763`（**仅放行 14 个 `POST /v1/*` 业务接口**，包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限，绝不转发 `/healthz`、`/admin`、`/control`，读取超时 ≥ 120s）。
+- **HTTPS 反向代理**：参考 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`，将公网 HTTPS 域名转发至 `127.0.0.1:19763`（**仅放行 14 个 `POST /v1/*` 业务接口**，包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限，绝不转发 `/healthz`、`/admin`、`/control`，读取超时 ≥ 120s）。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
 
 ---
 

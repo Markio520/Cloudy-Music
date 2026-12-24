@@ -97,6 +97,16 @@ func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 		}
 	}
 
+	// The only GET either template lets through is the exact root.
+	if !strings.Contains(caddy, "@cloudy_join {") || strings.Count(caddy, "method GET") != 1 {
+		t.Fatalf("caddy template must allow exactly GET /:\n%s", caddy)
+	}
+	for _, want := range []string{"location = / {", `if ($cloudy_request !~ "^(POST /v1/.*|GET /)$") { return 405; }`} {
+		if !strings.Contains(nginx, want) {
+			t.Fatalf("nginx template missing %q:\n%s", want, nginx)
+		}
+	}
+
 	// Verify Caddy matchers cover exact 14 routes across 4 body size tiers.
 	wantBytes := map[string]int64{
 		"1k": 1024,
@@ -109,6 +119,12 @@ func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 	matcherRoutes := make(map[string][]string)
 	for _, mm := range matcherRe.FindAllStringSubmatch(caddy, -1) {
 		name, body := mm[1], mm[2]
+		if name == "cloudy_join" {
+			if !strings.Contains(body, "method GET") || !strings.Contains(body, `{http.request.uri} == "/"`) {
+				t.Fatalf("caddy join matcher must be exactly GET /:\n%s", body)
+			}
+			continue
+		}
 		if !strings.Contains(body, "method POST") {
 			t.Fatalf("caddy matcher @%s missing method POST", name)
 		}
@@ -171,7 +187,7 @@ func TestReverseProxyAllRoutesAndLimits(t *testing.T) {
 	}
 
 	// Verify Nginx request_uri guard regex contains exact 14 routes.
-	nginxGuardRe := regexp.MustCompile(`if \(\$request_uri !~ "\^/v1/\(([^)]+)\)\$"\)`)
+	nginxGuardRe := regexp.MustCompile(`if \(\$request_uri !~ "\^\(/\|/v1/\(([^)]+)\)\)\$"\)`)
 	gm := nginxGuardRe.FindStringSubmatch(nginx)
 	if gm == nil {
 		t.Fatalf("nginx template missing $request_uri guard:\n%s", nginx)
