@@ -21,6 +21,26 @@ func ResetAdminTwoFactor(dir string) error {
 	return (&adminStore{dir: dir}).reset()
 }
 
+// unlockAdminLogin forgets failed admin sign-ins. Passwords, the second factor,
+// trusted devices and sessions stay as they are.
+func (s *Server) unlockAdminLogin() error {
+	if s.admin == nil {
+		return errors.New("管理页未开启")
+	}
+	s.admin.limiter.reset()
+	s.logf("admin sign-in lock cleared from local console")
+	return nil
+}
+
+// UnlockAdminLogin clears the admin sign-in lock of the server running for dir.
+func UnlockAdminLogin(dir string) error {
+	ok, err := callLocalControl(dir, "/control/unlock-admin", nil, nil)
+	if err == nil && !ok {
+		err = errors.New("未发现正在运行的本机实例；登录锁定只在运行期间有效，启动后自动清除")
+	}
+	return err
+}
+
 func (s *Server) resetAdminTwoFactor() error {
 	a := s.admin
 	if a == nil {

@@ -55,7 +55,10 @@ func initializeUsers(db *sql.DB, dir string) error {
 	}
 	if existing > 0 {
 		pre := filepath.Join(dir, "pre-users-"+ID()[:12]+".sqlite")
-		if _, err := db.Exec("VACUUM INTO ?", pre); err != nil {
+		if err := vacuumInto(db, pre); err != nil {
+			return err
+		}
+		if err := useRollbackJournal(pre); err != nil {
 			return err
 		}
 		if _, err := VerifyBackup(pre); err != nil {
@@ -337,7 +340,7 @@ func (s *Server) redeem(token, name, platform string) (PairResult, error) {
 			return PairResult{}, err
 		}
 		if until > now && failures >= 5 {
-			return PairResult{}, ErrUnauthorized
+			return PairResult{}, &PairLockedError{Seconds: int(until - now)}
 		}
 		if until <= now {
 			if _, err = tx.Exec("UPDATE attempts SET until_at=?,failures=0", now+300); err != nil {

@@ -57,7 +57,9 @@ $webFiles = @(
     'internal/privatecloud/admin_backups.go',
     'internal/privatecloud/family_auth.go',
     'internal/privatecloud/account.go',
-    'internal/privatecloud/account_server.go'
+    'internal/privatecloud/account_server.go',
+    'internal/privatecloud/auth_pages.go',
+    'internal/privatecloud/auth_admin.go'
 )
 $managerFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'internal\serverui') -Filter '*.go' -File |
     Where-Object { $_.Name -notlike '*_test.go' } |
@@ -341,6 +343,9 @@ try:
         ('dashboard-dark-360x800.png', 360, 800, 'dark'),
     ]:
         snap(fn, w, h, th, True)
+    nav(f'{base}/admin/security')
+    snap('security-light-1366x768.png', 1366, 768, 'light', True)
+    snap('security-dark-360x800.png', 360, 800, 'dark', True)
     nav(f'{base}/admin/members')
     js("(() => { const f = [...document.querySelectorAll('form')].find(x => (x.getAttribute('action')||'').endsWith('/admin/invite')); if (f) f.submit(); })()")
     time.sleep(0.8)
@@ -365,7 +370,7 @@ finally:
                 Remove-Item -LiteralPath $webTempRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
-        Write-Output 'Updated web-admin screenshots (14 images, stale images cleaned).'
+        Write-Output 'Updated web-admin screenshots (16 images, stale images cleaned).'
     }
 
     $manifest = [ordered]@{

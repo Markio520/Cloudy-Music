@@ -75,7 +75,7 @@
 
 - 所有本地收藏与歌单操作先写入本地 SQLite，再追加到 `Replica.Pending` 与 `Replica.PendingOrders` 待发队列。
 - 网络恢复后，客户端按批次（每批最多 100 条变更、请求体上限 2 MiB）向 `/v1/sync` 推送待发变更并拉取 `seq > After` 的远端变更；服务端对 `(owner, id)` 执行幂等去重（`ON CONFLICT(owner,id) DO NOTHING`），确保断网重传不会产生重复记录。
-- 若服务端版本落后于本机已确认游标（例如服务端误恢复旧快照），客户端触发 `ErrCursorRollback`（“云端同步版本早于本机，已保留原数据”），立即停止同步并保留本地原数据，避免静默回滚或覆盖。
+- 若服务端版本落后于本机已确认游标（例如服务端恢复了旧快照），服务端返回 `409`，客户端触发 `ErrCursorRollback`（“云端同步版本早于本机，已保留原数据”），立即停止同步并保留本地原数据，避免静默回滚或覆盖。旧快照恢复后又写入了新记录的情况同样能识别，见[备份与恢复](backup-and-restore.md#33-恢复后设备的同步进度)。
 
 ---
 
@@ -100,7 +100,7 @@
 | 错误类型 | 典型 HTTP 状态码 / 错误 | 客户端处理策略 |
 | --- | --- | --- |
 | **永久性鉴权/权限错误** | `401 Unauthorized`（设备已被撤销或成员已被禁用）、`403 Forbidden` | 立即停止自动重试，提示用户重新配对或联系管理员；绝不清空本地曲库。 |
-| **配额已满** | `507 Insufficient Storage`（触发 `cloudy_user_quota`） | 停止继续写入同步并提示空间不足；保留本地改动，允许只读拉取或等待管理员调高配额。 |
-| **协议或数据状态异常** | `400 Bad Request`（`ErrInvalidChange`）、`ErrCursorRollback`、`ErrScopeDamaged`、`ErrReconfirmRequired` | 暂停受影响同步流程并给出明确中文提示，保留现场与本地数据，等待人工确认或处理。 |
+| **配额已满** | `507 Insufficient Storage`（触发 `cloudy_user_quota`） | 停止上传，继续收取其他设备的更新，提示空间不足；本机改动保留在待发队列，管理员调高配额后自动补传。删除歌曲不会腾出空间。 |
+| **协议或数据状态异常** | `400 Bad Request`（`ErrInvalidChange`）、`409`（`ErrCursorRollback`）、`ErrScopeDamaged`、`ErrReconfirmRequired` | 暂停受影响同步流程并给出明确中文提示，保留现场与本地数据，等待人工确认或处理。 |
 | **旧版服务端能力缺失** | `404 Not Found`（服务端未实现 `/v1/order`、`/v1/extras`、`/v1/profile` 或 `/v1/package-info`） | 客户端按能力协商头（`X-Cloudy-Capabilities`）平滑降级，仅同步服务端支持的核心范围，不中断基础收藏与歌单同步。 |
 | **瞬时网络/服务繁忙错误** | 连接超时、DNS 失败、`429 Too Many Requests`、`503 Service Unavailable`（并发信号量满） | 保留待发队列（`Pending` / `PendingOrders`），等待下次定时同步或用户手动重试，离线体验不受影响。 |

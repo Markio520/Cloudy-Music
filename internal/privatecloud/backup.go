@@ -7,18 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // BackupInfo summarizes a verified SQLite snapshot before restore or retention pruning.
 type BackupInfo struct {
 	SchemaVersion int
 	Users         int
+	CurrentUsers  int  // members in the database a restore would replace
+	StaleDevices  bool // set by a restore when some devices may be ahead of it
 	Path          string
 	Library       string
 	Revision      int64
@@ -49,6 +55,73 @@ func sqliteReadOnlyDSN(path string) string {
 	}
 }
 
+// snapshotDSN additionally marks a file without a log file as immutable. SQLite
+// would otherwise create -wal and -shm files next to a snapshot in WAL mode,
+// which fails in a read-only location and leaves litter in a writable one. A
+// database in use always has a -wal file, so it is still read with locking.
+func snapshotDSN(path string) string {
+	dsn := sqliteReadOnlyDSN(path)
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return dsn
+		}
+	}
+	return dsn + "&immutable=1"
+}
+
+// createPrivateFile makes sure path exists and only its owner can access it.
+// VACUUM INTO accepts an empty destination and keeps its mode.
+func createPrivateFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err == nil && info.Mode().Perm()&0077 != 0 {
+		err = f.Chmod(0600)
+	}
+	return errors.Join(err, f.Close())
+}
+
+func vacuumInto(db *sql.DB, path string) error {
+	if err := createPrivateFile(path); err != nil {
+		return err
+	}
+	_, err := db.Exec("VACUUM INTO ?", path)
+	return err
+}
+
+// useRollbackJournal makes a snapshot a single self-contained file.
+func useRollbackJournal(path string) error {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(1)
+	var mode string
+	err = db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode)
+	if err == nil && mode != "delete" {
+		err = errors.New("无法切换备份的日志模式")
+	}
+	return errors.Join(err, db.Close())
+}
+
+// removeStaleTemps deletes snapshots that a killed process left half written.
+// The caller holds the directory lock.
+func removeStaleTemps(dir string) {
+	for _, pattern := range []string{".backup-*.sqlite.tmp", "space-*.sqlite.tmp", "pre-restore-*.sqlite.partial", ".restore-*.sqlite"} {
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			names, _ := fs.Glob(os.DirFS(dir), pattern+suffix)
+			for _, name := range names {
+				name = filepath.Join(dir, name)
+				if info, err := os.Lstat(name); err == nil && info.Mode().IsRegular() {
+					_ = os.Remove(name)
+				}
+			}
+		}
+	}
+}
+
 // VerifyBackup opens a snapshot read-only, runs SQLite integrity_check, and
 // reads library identity and revision metadata without mutating the file.
 func VerifyBackup(path string) (BackupInfo, error) {
@@ -59,7 +132,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return BackupInfo{}, errors.New("备份不是有效的普通文件或文件为空")
 	}
-	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(path))
+	db, err := sql.Open("sqlite", snapshotDSN(path))
 	if err != nil {
 		return BackupInfo{}, err
 	}
@@ -69,6 +142,13 @@ func VerifyBackup(path string) (BackupInfo, error) {
 
 	var integrity string
 	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
+		var dbErr *sqlite.Error
+		if errors.As(err, &dbErr) {
+			switch dbErr.Code() & 0xff {
+			case sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM:
+				return BackupInfo{}, fmt.Errorf("无法打开备份，请检查文件和所在目录的权限: %w", err)
+			}
+		}
 		return BackupInfo{}, fmt.Errorf("备份完整性校验失败: %w", err)
 	}
 	if !strings.EqualFold(integrity, "ok") {
@@ -356,7 +436,7 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 				return backupStateFingerprint{}, cErr
 			}
 		} else {
-			if _, vacErr := s.db.Exec("VACUUM INTO ?", tmp); vacErr != nil {
+			if vacErr := vacuumInto(s.db, tmp); vacErr != nil {
 				return backupStateFingerprint{}, fmt.Errorf("热备份忙且一致快照失败 (busy=%d log=%d checkpointed=%d): %w", busy, logFrames, checkpointed, vacErr)
 			}
 		}
@@ -365,6 +445,10 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 	}()
 	if snapErr != nil {
 		return "", snapErr
+	}
+	if err := useRollbackJournal(tmp); err != nil {
+		s.releaseMemNow()
+		return "", fmt.Errorf("备份完整性校验失败: %w", err)
 	}
 	if err := verifyBackupSnapshot(tmp, expected); err != nil {
 		s.releaseMemNow()
@@ -392,7 +476,7 @@ func verifyBackupSnapshot(path string, expected backupStateFingerprint) error {
 	if info.Size() == 0 {
 		return errors.New("备份文件为空")
 	}
-	vdb, err := sql.Open("sqlite", sqliteReadOnlyDSN(path))
+	vdb, err := sql.Open("sqlite", snapshotDSN(path))
 	if err != nil {
 		return fmt.Errorf("打开备份快照校验失败: %w", err)
 	}
@@ -473,7 +557,7 @@ func pruneBackups(dir string, keep int, newest string) error {
 			remaining--
 			continue
 		}
-		_ = os.Remove(item.Path)
+		cleanupSnapshot(item.Path)
 	}
 	return nil
 }
@@ -519,9 +603,15 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 		if curErr != nil {
 			return info, fmt.Errorf("当前库无法校验，已保留原库，请在独立空目录恢复: %w", curErr)
 		}
+		info.CurrentUsers = cur.Users
 		if cur.Library != info.Library {
 			return info, fmt.Errorf("曲库标识不匹配：当前 %s，备份 %s", cur.Library[:min(12, len(cur.Library))], info.Library[:min(12, len(info.Library))])
 		}
+	}
+	// The administrator's personal export has the same library id as the whole
+	// server, but contains nobody else.
+	if info.SchemaVersion == 0 && info.CurrentUsers > 1 {
+		return info, fmt.Errorf("当前服务器有 %d 位成员，而该备份只含一位用户的数据，请恢复到新的空目录", info.CurrentUsers)
 	}
 	if !confirm {
 		return info, nil
@@ -535,7 +625,7 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 		if err != nil {
 			return info, fmt.Errorf("无法打开当前库以生成恢复前备份: %w", err)
 		}
-		_, vacErr := db.Exec("VACUUM INTO ?", tmp)
+		vacErr := vacuumInto(db, tmp)
 		if vacErr == nil {
 			// A pinned reader or full volume can leave committed changes
 			// (including revocations) only in the WAL. Never unlink it.
@@ -550,6 +640,9 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 		if e := errors.Join(vacErr, db.Close()); e != nil {
 			return info, fmt.Errorf("恢复前备份失败，已中止恢复: %w", e)
 		}
+		if err := useRollbackJournal(tmp); err != nil {
+			return info, fmt.Errorf("恢复前备份失败，已中止恢复: %w", err)
+		}
 		if _, err := VerifyBackup(tmp); err != nil {
 			return info, fmt.Errorf("恢复前备份校验失败，已中止恢复: %w", err)
 		}
@@ -561,7 +654,7 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 	defer cleanupSnapshot(stage)
 	// A restore must preserve the original snapshot byte-for-byte. Never
 	// switch its journal mode or run the live database startup pragmas here.
-	srcDB, err := sql.Open("sqlite", sqliteReadOnlyDSN(backupPath))
+	srcDB, err := sql.Open("sqlite", snapshotDSN(backupPath))
 	if err != nil {
 		return info, err
 	}
@@ -570,13 +663,24 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 		_ = srcDB.Close()
 		return info, err
 	}
-	_, vacErr := srcDB.Exec("VACUUM INTO ?", stage)
+	vacErr := vacuumInto(srcDB, stage)
 	if e := errors.Join(vacErr, srcDB.Close()); e != nil {
 		return info, e
 	}
 	if err := filterRestoredAccess(stage, pre, info.SchemaVersion); err != nil {
 		return info, err
 	}
+	guard, err := guardRestoredSync(dir, stage, pre, info.SchemaVersion)
+	if err != nil {
+		return info, fmt.Errorf("无法核对设备的同步进度，已中止恢复: %w", err)
+	}
+	restored := false
+	defer func() {
+		if !restored {
+			_ = os.Remove(guard.path)
+		}
+	}()
+	info.StaleDevices = len(guard.Windows) > 0
 	staged, err := VerifyBackup(stage)
 	if err != nil {
 		return info, err
@@ -594,6 +698,7 @@ func restoreServerBackup(dir, backupPath string, confirm bool, publish func(stri
 	if err := publish(stage, livePath); err != nil {
 		return info, err
 	}
+	restored = true
 	debug.FreeOSMemory()
 	return info, nil
 }

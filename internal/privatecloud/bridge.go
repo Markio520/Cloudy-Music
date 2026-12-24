@@ -101,6 +101,11 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request, hash string) {
 		w.WriteHeader(400)
 		return
 	}
+	release, ok := s.acquireFiles(w, r, query.SHA256 != "")
+	if !ok {
+		return
+	}
+	defer release()
 	dir := s.BridgeDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		w.WriteHeader(500)

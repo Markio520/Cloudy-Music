@@ -40,6 +40,12 @@
 
 - **导出独立 ZIP**：在 `Cloudy Server.exe` 的部署界面可将当前经 `SHA256SUMS.txt` 校验通过的 6 个白名单文件（`Cloudy Server.exe`、`cloudyd.exe`、`cloudyd-ctl.exe`、`README.txt`、`LICENSE`、`SHA256SUMS.txt`）一键打包导出为独立 ZIP，方便拷贝到另一台长期开机的 Windows 主机上离线运行。
 - **开机自启与托盘驻留**：`Cloudy Server.exe` 支持最小化至 Windows 系统托盘后台运行；若需开机自动启动，可在图形界面开启对应选项或使用 Windows 任务计划程序在登录时以低权限账号启动，避免使用管理员权限常驻。
+- **先限制数据目录的权限**：C 盘根目录下新建的目录，默认允许本机其他账号读写，而数据目录里有数据库、备份和管理令牌。使用 `C:\CloudyData` 这类位置时，在首次启动前执行：
+  ```powershell
+  New-Item -ItemType Directory -Force C:\CloudyData | Out-Null
+  icacls C:\CloudyData /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+  ```
+  三项依次是运行服务的账号、系统账号和管理员组。`manage-server.ps1` 新建目录时会自动这样设置；已有的目录需手动执行一次，并在末尾加 `/T`。
 - **纯命令行无头运行**：若在 Windows 服务器上以无头方式运行，可参考 [Windows HTTPS 部署与回滚手册](../../scripts/server/DEPLOY-AND-ROLLBACK.md) 与 `scripts/server/manage-server.ps1`：
   ```powershell
   .\manage-server.ps1 -Action preflight -Listen 127.0.0.1:19763 -DataDir C:\CloudyData
@@ -82,15 +88,13 @@
    ```powershell
    .\manage-server.ps1 -Action start -DataDir C:\CloudyData -PublicBase https://music.example.com -AdminListen 0.0.0.0:19764 -AdminCert C:\certs\fullchain.pem -AdminKey C:\certs\privkey.pem -AdminPasswordFile C:\CloudyData\admin.pass
    ```
-   需要开机启动时，计划任务的命令行长度放不下这些参数，改用系统环境变量（`cloudyd` 会读取）。在管理员 PowerShell 设置后，以原参数执行 `install-autostart` 并重启系统：
+   需要开机启动时，在管理员 PowerShell 用同样的参数注册计划任务。任务以当前账号、普通权限运行，不需要登录，也不保存密码：
    ```powershell
-   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_LISTEN', '0.0.0.0:19764', 'Machine')
-   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_CERT', 'C:\certs\fullchain.pem', 'Machine')
-   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_KEY', 'C:\certs\privkey.pem', 'Machine')
-   [Environment]::SetEnvironmentVariable('CLOUDYD_ADMIN_PASSWORD_FILE', 'C:\CloudyData\admin.pass', 'Machine')
+   .\manage-server.ps1 -Action install-autostart -DataDir C:\CloudyData -PublicBase https://music.example.com -AdminListen 0.0.0.0:19764 -AdminCert C:\certs\fullchain.pem -AdminKey C:\certs\privkey.pem -AdminPasswordFile C:\CloudyData\admin.pass
    ```
+   旧版文档让用户设置过系统级的 `CLOUDYD_ADMIN_*` 环境变量，请删除：它们会影响这台机器上所有方式启动的 `cloudyd`。更新前注册过计划任务的，也请重新执行一次上面的命令。
 6. **访问**：打开 `https://admin.example.com:19764/admin`，登录后在「安全」页绑定验证器并保存备用码。
-7. **验证器丢失**：在服务器本机执行 `.\cloudyd.exe -dir C:\CloudyData -reset-admin-2fa`（服务运行中或停止时都可以）。
+7. **验证器丢失**：在服务器本机执行 `.\cloudyd.exe -dir C:\CloudyData -reset-admin-2fa`（服务运行中或停止时都可以）。只是输错太多被锁定时，执行 `.\cloudyd.exe -dir C:\CloudyData -unlock-admin`，不会关闭二次验证。
 
 风险与保护范围见 [Web 管理后台说明](../server/web-admin.md#22-公网开放管理后台可选)。
 

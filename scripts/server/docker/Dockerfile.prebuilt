@@ -8,12 +8,14 @@
 #
 # Build local image:
 #   docker build -f Dockerfile.prebuilt -t cloudy-server:local .
-# Optional cross-arch build:
-#   docker build -f Dockerfile.prebuilt --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+# Build for another architecture (e.g. an ARM64 NAS from an x86_64 computer; needs BuildKit
+# and QEMU emulation, see docs/deployment/docker.md):
+#   docker buildx build --platform linux/arm64 --load -f Dockerfile.prebuilt -t cloudy-server:local .
 
 FROM alpine:3.21 AS extract
 
-ARG TARGETARCH=amd64
+# Set by BuildKit from --platform. No default: a wrong one would silently mix architectures.
+ARG TARGETARCH
 
 WORKDIR /pkg
 COPY cloudy-server-linux-${TARGETARCH}.tar.gz /pkg/bundle.tar.gz
@@ -36,6 +38,9 @@ RUN apk add --no-cache ca-certificates tzdata && \
 COPY --from=extract /pkg/cloudyd /usr/local/bin/cloudyd
 COPY --from=extract /pkg/cloudyd-ctl /usr/local/bin/cloudyd-ctl
 COPY --from=extract /pkg/LICENSE /usr/share/licenses/cloudy-server/LICENSE
+
+# Fails the build when the archive does not match the image architecture.
+RUN cloudyd -version
 
 ENV TMPDIR=/tmp \
     CLOUDYD_DIR=/data \

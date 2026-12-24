@@ -308,3 +308,25 @@ func TestDiagnosticSummaryIncludesServerVersionAndDefaultPort(t *testing.T) {
 		t.Fatalf("diagnosticSummary missing fallback default port 19763:\n%s", summary)
 	}
 }
+
+func TestReverseProxyUsesPublicAddress(t *testing.T) {
+	nginx := reverseProxyNginx("19763", "https://Music.Example.com:8443/")
+	for _, want := range []string{"listen 8443 ssl;", "server_name music.example.com;", "if ($host != music.example.com)", "proxy_pass http://127.0.0.1:19763;"} {
+		if !strings.Contains(nginx, want) {
+			t.Errorf("nginx template misses %q", want)
+		}
+	}
+	if caddy := reverseProxyCaddy("19763", "https://Music.Example.com:8443"); !strings.Contains(caddy, "\nmusic.example.com:8443 {") {
+		t.Error("caddy template ignores the public port")
+	}
+	if strings.Contains(nginx, "%!") {
+		t.Error("format arguments")
+	}
+}
+
+func TestDaemonEnvironmentHasNoServerSettings(t *testing.T) {
+	got := daemonEnv([]string{"PATH=x", "CLOUDYD_ADMIN_LISTEN=0.0.0.0:19764", "cloudyd_base=y", "CLOUDY_SERVER_TEST=1"})
+	if strings.Join(got, "|") != "PATH=x|CLOUDY_SERVER_TEST=1" {
+		t.Fatal(got)
+	}
+}

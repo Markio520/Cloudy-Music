@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"strings"
 )
 
 const profileSchema = `CREATE TABLE IF NOT EXISTS profiles(owner TEXT PRIMARY KEY,data BLOB NOT NULL)`
@@ -51,16 +50,7 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request, hash stri
 	}
 	out, err := s.accessProfile(hash, req.Save)
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrUnauthorized):
-			w.WriteHeader(401)
-		case errors.Is(err, ErrProfileConflict):
-			w.WriteHeader(409)
-		case strings.Contains(err.Error(), "cloudy_user_quota"):
-			w.WriteHeader(http.StatusInsufficientStorage)
-		default:
-			w.WriteHeader(500)
-		}
+		s.failSync(w, r, err)
 		return
 	}
 	json.NewEncoder(w).Encode(out)

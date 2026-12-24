@@ -148,6 +148,11 @@ func (s *Server) packageInfos(w http.ResponseWriter, r *http.Request, hash strin
 		w.WriteHeader(400)
 		return
 	}
+	release, ok := s.acquireFiles(w, r, false)
+	if !ok {
+		return
+	}
+	defer release()
 	infos, err := s.listValidPackageInfos()
 	if err != nil {
 		w.WriteHeader(500)
@@ -180,6 +185,11 @@ func (s *Server) packages(w http.ResponseWriter, r *http.Request, hash string) {
 		w.WriteHeader(400)
 		return
 	}
+	release, ok := s.acquireFiles(w, r, query.ID != "")
+	if !ok {
+		return
+	}
+	defer release()
 	if query.ID != "" {
 		if strings.Contains(query.ID, "..") || strings.ContainsAny(query.ID, `/\`) {
 			w.WriteHeader(400)

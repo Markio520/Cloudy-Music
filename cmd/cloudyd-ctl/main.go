@@ -30,13 +30,20 @@ func init() {
 func main() {
 	dir := flag.String("dir", "", "正在运行的 cloudyd 数据目录")
 	backup := flag.Bool("backup", false, "请求运行中的 cloudyd 执行进程内热备份")
-	backupKeep := flag.Int("backup-keep", 7, "保留最近备份数量（0 表示不自动清理）")
+	backupKeep := flag.Int("backup-keep", 0, "保留最近备份数量（0 表示不自动清理；不填则按运行中服务器的设置）")
 	status := flag.Bool("status", false, "查询运行中的 cloudyd 状态")
 	devices := flag.Bool("devices", false, "列出运行中的 cloudyd 已授权设备指纹")
 	revoke := flag.String("revoke", "", "撤销指定设备指纹授权")
 	reset2FA := flag.Bool("reset-admin-2fa", false, "关闭运行中 cloudyd 管理页的二次验证并删除信任设备")
+	unlock := flag.Bool("unlock-admin", false, "清除运行中 cloudyd 管理页的登录锁定，不改动口令和二次验证")
 	stop := flag.Bool("stop", false, "优雅停止运行中的 cloudyd")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "无法识别的参数 %q；开关参数请写成 -名称=false\n", flag.Arg(0))
+		os.Exit(2)
+	}
+	keepSet := false
+	flag.Visit(func(f *flag.Flag) { keepSet = keepSet || f.Name == "backup-keep" })
 
 	if *dir == "" {
 		fmt.Fprintln(os.Stderr, "请指定 -dir")
@@ -59,7 +66,10 @@ func main() {
 
 	switch {
 	case *backup:
-		body := `{"keep":` + strconv.Itoa(*backupKeep) + `}`
+		body := "{}"
+		if keepSet {
+			body = `{"keep":` + strconv.Itoa(*backupKeep) + `}`
+		}
 		resp, err := postControl(addr, token, "/control/backup", body)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -97,6 +107,12 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("已关闭管理页二次验证，备用码与信任设备已清除")
+	case *unlock:
+		if _, err := postControl(addr, token, "/control/unlock-admin", ""); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("已清除管理页登录锁定")
 	case *stop:
 		if _, err := postControl(addr, token, "/control/shutdown", ""); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -108,7 +124,7 @@ func main() {
 		}
 		fmt.Println("已发送优雅停止请求")
 	default:
-		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -reset-admin-2fa / -stop")
+		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -reset-admin-2fa / -unlock-admin / -stop")
 		os.Exit(2)
 	}
 }

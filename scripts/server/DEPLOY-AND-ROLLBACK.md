@@ -83,11 +83,15 @@ if ($LASTEXITCODE) { throw '恢复预览失败' }
 用播放器仓库的发布工具生成与暂存（签名种子只保存在仓库外受保护目录，禁止提交或随包分发）：
 
 ```powershell
+# 数据目录与第 1 节相同；密钥目录改成仓库外、仅自己可读的目录。
+$dir = 'C:\CloudyData'
+$keyDir = ''   # 必填，例如 'D:\CloudyKeys'
+if (!$dir -or !$keyDir -or !(Test-Path -LiteralPath $keyDir)) { throw '请先填写数据目录和已存在的密钥目录' }
 # 仅首次生成。已有密钥时跳过此行。
-go run ./cmd/bridgepack keygen "$env:KEY_DIR\bridge.seed"
-go run ./cmd/bridgepack sign "$env:KEY_DIR\bridge.seed" "$env:KEY_DIR\manifest.json" "$env:KEY_DIR\bridge.cloudybridge"
-go run ./cmd/bridgepack verify "$env:KEY_DIR\bridge.cloudybridge"
-go run ./cmd/bridgepack stage "$env:KEY_DIR\bridge.cloudybridge" .\cloudy-sources-bridge.exe "$env:DataDir\bridge"
+go run ./cmd/bridgepack keygen "$keyDir\bridge.seed"
+go run ./cmd/bridgepack sign "$keyDir\bridge.seed" "$keyDir\manifest.json" "$keyDir\bridge.cloudybridge"
+go run ./cmd/bridgepack verify "$keyDir\bridge.cloudybridge"
+go run ./cmd/bridgepack stage "$keyDir\bridge.cloudybridge" .\cloudy-sources-bridge.exe "$dir\bridge"
 ```
 
 客户端以构建时内置的公钥（`-ldflags "-X github.com/Markio520/Cloudy-Music/internal/app.bridgeTrustedKey=<base64 公钥>"`）验证清单签名，再核对大小、SHA-256、架构、协议与最低客户端版本；未内置公钥的构建拒绝一切组件分发。更新失败保留已安装版本，可回滚到上一版；组件下载安装后不会自动运行，仍需用户在确认框中明确启动。桥接组件停用或缺失不影响本地文件、直连 HTTP 音源与独立私人曲库。

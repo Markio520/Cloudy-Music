@@ -173,6 +173,10 @@ var (
 	// ErrUnsupported marks an endpoint a newer client knows but an older
 	// server does not serve; callers fall back to the older protocol.
 	ErrUnsupported = errors.New("服务器版本过旧，不支持此功能")
+	// ErrCursorRollback marks a server whose history no longer contains this
+	// device's sync position, usually after an older backup was restored.
+	ErrCursorRollback = errors.New("云端同步版本早于本机，已保留原数据")
+	ErrStorageFull    = errors.New("私人云容量已满，请联系管理员调整容量")
 )
 
 var client = &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 8 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -210,7 +214,9 @@ func (d Device) postStatus(ctx context.Context, path string, body, out any) (int
 		case 400:
 			return res.StatusCode, fmt.Errorf("%w: 请检查本地记录", ErrInvalidChange)
 		case http.StatusInsufficientStorage:
-			return res.StatusCode, errors.New("私人云容量已满，请联系管理员调整容量")
+			return res.StatusCode, ErrStorageFull
+		case http.StatusConflict:
+			return res.StatusCode, ErrCursorRollback
 		case 401, 403:
 			return res.StatusCode, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
 		default:

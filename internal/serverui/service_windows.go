@@ -118,6 +118,7 @@ func (v settingsVersion) launch(dir, exe string, cfg settings, password string, 
 		}
 	}
 	cmd := exec.Command(exe, args...)
+	cmd.Env = daemonEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	var stdin io.WriteCloser
 	if password != "" {
@@ -244,4 +245,16 @@ func setStartup(exe, dir string, enabled bool) error {
 		return k.SetStringValue(runName, startupCommand(exe, dir))
 	}
 	return k.DeleteValue(runName)
+}
+
+// daemonEnv drops CLOUDYD_* variables. The manager passes every setting as an
+// argument; inherited ones would change the server behind its back.
+func daemonEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, v := range env {
+		if !strings.HasPrefix(strings.ToUpper(v), "CLOUDYD_") {
+			out = append(out, v)
+		}
+	}
+	return out
 }

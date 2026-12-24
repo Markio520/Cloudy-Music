@@ -4,6 +4,8 @@
 # 网页管理如需放公网，由 cloudyd 在独立端口自带 HTTPS 提供（见部署文档），不经本站点。
 server {
     listen 443 ssl;
+    # http2 on 需要 Nginx 1.25.1 或更高版本。Debian 12、Ubuntu 24.04 自带的版本较旧，
+    # 请删除下一行，并在上一行的 ssl 后面加上 http2（写在同一行）
     http2 on;
     server_name music-sync.example.com;
 
@@ -13,7 +15,8 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
 
     access_log off;
-    error_log logs/cloudy-error.log crit;
+    # 错误日志沿用 Nginx 全局设置。需要单独记录时写绝对路径，例如
+    # error_log /var/log/nginx/cloudy-error.log crit;（Windows 可写 logs/cloudy-error.log）
     gzip off;
     client_header_timeout 10s;
     client_body_timeout 15s;

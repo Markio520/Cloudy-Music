@@ -57,7 +57,7 @@ services:
       CLOUDYD_DIR: /data
       CLOUDYD_LISTEN: 0.0.0.0:19763
       CLOUDYD_ALLOW_NON_LOOPBACK: "1"
-      CLOUDYD_BASE: "${CLOUDYD_BASE:-https://music.example.com}"
+      CLOUDYD_BASE: "${CLOUDYD_BASE:?set CLOUDYD_BASE to your public https:// address}"
       CLOUDYD_TUNNEL: "${CLOUDYD_TUNNEL:-0}"
       CLOUDYD_LOG_STDOUT: "${CLOUDYD_LOG_STDOUT:-1}"
       CLOUDYD_BACKUP_INTERVAL: "${CLOUDYD_BACKUP_INTERVAL:-24h}"

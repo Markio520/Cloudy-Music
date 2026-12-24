@@ -212,6 +212,25 @@ func (e *DeviceLimitError) Error() string {
 
 func (e *DeviceLimitError) Unwrap() error { return ErrDeviceLimitReached }
 
+// ErrServerBusy means that too many sign-ins are being checked right now. It is
+// a kind of ErrAccountBusy, but nobody was locked out.
+var ErrServerBusy error = serverBusyError{}
+
+type serverBusyError struct{}
+
+func (serverBusyError) Error() string { return "服务器正忙，请稍后重试" }
+func (serverBusyError) Unwrap() error { return ErrAccountBusy }
+
+// PairLockedError reports that six-digit codes are suspended after too many
+// wrong entries. Invitation links and QR codes keep working.
+type PairLockedError struct{ Seconds int }
+
+func (e *PairLockedError) Error() string {
+	return fmt.Sprintf("配对码输错次数过多，请改用邀请链接或二维码，或在 %d 分钟后重试", max(1, (e.Seconds+59)/60))
+}
+
+func (e *PairLockedError) Unwrap() error { return ErrUnauthorized }
+
 // PendingApprovalError is returned when the server requires approval before issuing a device token.
 type PendingApprovalError struct {
 	ApprovalID   string
@@ -343,6 +362,7 @@ func parseStructuredCloudError(status int, body []byte) error {
 		Current int    `json:"current"`
 		Limit   int    `json:"limit"`
 		User    string `json:"user"`
+		Seconds int    `json:"seconds"`
 	}
 	if json.Unmarshal(body, &e) == nil && e.Code != "" {
 		switch e.Code {
@@ -362,6 +382,10 @@ func parseStructuredCloudError(status int, body []byte) error {
 			return ErrAccountDenied
 		case "busy":
 			return ErrAccountBusy
+		case "server_busy":
+			return ErrServerBusy
+		case "pair_locked":
+			return &PairLockedError{Seconds: e.Seconds}
 		}
 		if e.Error != "" {
 			return errors.New(e.Error)

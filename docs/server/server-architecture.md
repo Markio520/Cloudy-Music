@@ -54,8 +54,10 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 
 ### 4.3 并发信号量与内存回收
 
-- 服务端内置两类工作信号量：`syncSem`（默认 4，控制 `/v1/sync`、`/v1/order`、`/v1/extras`、`/v1/profile` 并发）与 `pkgSem`（默认 1，控制 `/v1/packages`、`/v1/package-info`、`/v1/bridge` 并发），超限时返回 `503`。
-- 同步或备份结束后通过 `PRAGMA shrink_memory` 与 `debug.FreeOSMemory()` 及时归还空闲内存，适配低内存 Windows 主机与轻量容器。
+- 服务端内置三类工作信号量：`syncSem`（默认 4，控制 `/v1/sync`、`/v1/order`、`/v1/extras`、`/v1/profile` 并发）、`pkgSem`（默认 1，控制音源包与桥接组件的下载）和 `listSem`（1，控制这三个接口的列表请求）。等待超过 5 秒返回 `503` 与 `Retry-After`。
+- 同步类接口先核对设备授权、收完请求体，再占用工作名额，因此未授权请求和传得很慢的请求不会挡住其他设备。
+- 同步类接口返回 `500` 时记录脱敏原因（接口、数据库错误文字，不含歌单内容），同一接口每分钟最多一条。同步进度与服务端历史不符时返回 `409`。
+- 同步或备份结束后在后台通过 `PRAGMA shrink_memory` 与 `debug.FreeOSMemory()` 及时归还空闲内存，适配低内存 Windows 主机与轻量容器。
 
 ---
 
@@ -64,7 +66,7 @@ Cloudy Server 是**始终可选、独立部署**的轻量同步服务端，严�
 ### 5.1 本地控制通道（`control.json`）
 
 - 当 `EnableLocalControl` 启用时（守护进程默认开启，一次性 CLI 命令关闭），`cloudyd` 监听 `127.0.0.1:0` 随机回环端口，并将 `{"addr","token","pid"}` 以 `0600` 权限原子写入 `<DataDir>/control.json`。
-- 所有管理请求须为 `POST` 且携带请求头 `X-Cloudy-Control-Token`，支持 `/control/status`、`/control/backup`、`/control/devices`、`/control/revoke`、`/control/shutdown` 及多用户/配额/个人空间备份接口。
+- 所有管理请求须为 `POST` 且携带请求头 `X-Cloudy-Control-Token`，支持 `/control/status`、`/control/unlock-admin`、`/control/backup`、`/control/devices`、`/control/revoke`、`/control/shutdown` 及多用户/配额/个人空间备份接口。
 - 进程退出时仅在 `control.json` 中的 `pid` 与 `token` 仍属于本实例时才清理该文件。
 
 ### 5.2 健康检查（`GET /healthz`）

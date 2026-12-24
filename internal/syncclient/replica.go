@@ -26,7 +26,7 @@ const (
 
 var (
 	// ErrCursorRollback indicates the server's sync cursor is behind the local replica's confirmed revision.
-	ErrCursorRollback = errors.New("云端同步版本早于本机，已保留原数据")
+	ErrCursorRollback = cloud.ErrCursorRollback
 	// ErrScopeDamaged indicates the persisted local sync scope or playlist mapping is corrupted.
 	ErrScopeDamaged = errors.New("本地同步范围记录损坏，已停止同步")
 	// ErrReconfirmRequired indicates the user must reconfirm sync scope before syncing after a backup restore.
@@ -52,7 +52,15 @@ type Replica struct {
 	// State separates snapshots that know about confirmed creates from the
 	// one-time audited state left by older versions.
 	State int `json:"state,omitempty"`
+
+	// songs speeds up duplicate checks while a long history is replayed.
+	songs map[string]map[songKey]bool
+	// quotaFull is set when the server refused this round's uploads for lack of
+	// space. Pending work is kept and only remote changes are merged.
+	quotaFull bool
 }
+
+type songKey struct{ Source, Key string }
 
 // BlockedChange records a local operation quarantined from sync.
 type BlockedChange struct {
@@ -270,6 +278,22 @@ func (l *SharedList) BindNumericRows(tracks []model.Track, remote map[string]boo
 	return ambiguous
 }
 
+// hasSong reports whether list l contains s.
+func (r *Replica) hasSong(id string, l *SharedList, s cloud.Song) bool {
+	if r.songs == nil {
+		return SongIndex(l.Songs, s) >= 0
+	}
+	set := r.songs[id]
+	if set == nil {
+		set = make(map[songKey]bool, len(l.Songs))
+		for _, have := range l.Songs {
+			set[songKey{have.Source, have.Key}] = true
+		}
+		r.songs[id] = set
+	}
+	return set[songKey{s.Source, s.Key}]
+}
+
 // Apply folds one confirmed cloud change into the replica projection.
 func (r *Replica) Apply(c cloud.Change) {
 	l := r.Lists[c.List]
@@ -294,12 +318,19 @@ func (r *Replica) Apply(c cloud.Change) {
 		l.Deleted = true
 		l.Songs = nil
 	case "add":
-		if SongIndex(l.Songs, c.Song) < 0 {
+		if !r.hasSong(c.List, l, c.Song) {
 			l.Songs = append(l.Songs, c.Song)
+			if r.songs != nil {
+				r.songs[c.List][songKey{c.Song.Source, c.Song.Key}] = true
+			}
 		}
 	case "remove":
-		if i := SongIndex(l.Songs, c.Song); i >= 0 {
+		if r.hasSong(c.List, l, c.Song) {
+			i := SongIndex(l.Songs, c.Song)
 			l.Songs = slices.Delete(l.Songs, i, i+1)
+			if r.songs != nil {
+				delete(r.songs[c.List], songKey{c.Song.Source, c.Song.Key})
+			}
 		}
 	}
 }
@@ -902,9 +933,8 @@ func AuditReplica(parent context.Context, db *sql.DB, d cloud.Device) error {
 	if !r.NeedsAudit() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	history := Replica{Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
+	ctx := parent // each request has its own timeout
+	history := Replica{songs: map[string]map[songKey]bool{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
 	for history.Revision < r.Revision {
 		out, err := d.Exchange(ctx, cloud.Batch{After: history.Revision})
 		if err != nil {
@@ -1066,8 +1096,9 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
+	// No limit for the whole run: a first sync may need hundreds of requests.
+	// Each request has its own timeout and every page must make progress.
+	ctx := parent
 
 	d := plan.Device
 	if plan.SwitchLib {
@@ -1085,15 +1116,26 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 		return err
 	}
 	defer r.HoldPaused()()
+	r.songs = make(map[string]map[songKey]bool)
+	defer func() { r.songs = nil }()
 	cursor := r.StartCursor()
 	awaiting := make(map[string]bool, len(r.Pending))
 	for _, op := range r.Pending {
 		awaiting[op.ID] = true
 	}
+	r.quotaFull = false
 	for {
-		n := min(100, len(r.Pending))
+		uploads := r.Pending
+		if r.quotaFull {
+			uploads = nil
+		}
+		n := min(100, len(uploads))
 		before := cursor.Changes
-		out, err := d.Exchange(ctx, cloud.Batch{After: cursor.Changes, Changes: r.Pending[:n]})
+		out, err := d.Exchange(ctx, cloud.Batch{After: cursor.Changes, Changes: uploads[:n]})
+		if n > 0 && errors.Is(err, cloud.ErrStorageFull) {
+			r.quotaFull = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -1106,28 +1148,40 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 			delete(awaiting, op.ID)
 		}
 		r.Pending = r.Pending[n:]
+		left := len(uploads) - n
 		cursor.Changes = out.After
 		if out.After == before && len(out.Changes) == 0 {
-			if len(r.Pending) == 0 {
+			if left == 0 {
 				break
 			}
 			return errors.New("同步没有进展，请稍后重试")
 		}
-		if len(r.Pending) == 0 && len(out.Changes) < 100 {
+		if left == 0 && len(out.Changes) < 100 {
 			break
 		}
 	}
-	if len(awaiting) > 0 {
+	if r.quotaFull {
+		// Operations another device already confirmed need no second upload.
+		r.Pending = slices.DeleteFunc(r.Pending, func(op cloud.Change) bool { return !awaiting[op.ID] })
+	} else if len(awaiting) > 0 {
 		return errors.New("云端尚未确认本地更改")
 	}
 	for {
-		n := min(64, len(r.PendingOrders))
+		uploads := r.PendingOrders
+		if r.quotaFull {
+			uploads = nil
+		}
+		n := min(64, len(uploads))
 		before := cursor.Orders
 		var batch []cloud.OrderUpdate
 		if n > 0 {
-			batch = r.PendingOrders[:n]
+			batch = uploads[:n]
 		}
 		orderOut, supported, err := d.ExchangeOrder(ctx, cloud.OrderBatch{After: cursor.Orders, Updates: batch})
+		if n > 0 && errors.Is(err, cloud.ErrStorageFull) {
+			r.quotaFull = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -1145,14 +1199,15 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 			}
 		}
 		r.PendingOrders = r.PendingOrders[n:]
+		left := len(uploads) - n
 		cursor.Orders = orderOut.After
 		if orderOut.After == before && len(orderOut.Records) == 0 {
-			if len(r.PendingOrders) == 0 {
+			if left == 0 {
 				break
 			}
 			return errors.New("顺序同步没有进展，请稍后重试")
 		}
-		if len(r.PendingOrders) == 0 && len(orderOut.Records) < 100 {
+		if left == 0 && len(orderOut.Records) < 100 {
 			break
 		}
 		if n == 0 && orderOut.After <= before {
@@ -1295,6 +1350,23 @@ func PendingSyncCount(db *sql.DB, hooks StoreHooks) int {
 	return len(r.Pending) + len(r.PendingOrders)
 }
 
+// withPending returns the lists as they look with this device's own pending
+// changes, leaving the confirmed lists untouched.
+func (r *Replica) withPending() map[string]*SharedList {
+	p := Replica{Lists: make(map[string]*SharedList, len(r.Lists))}
+	for id, l := range r.Lists {
+		cp := *l
+		cp.Songs = slices.Clone(l.Songs)
+		p.Lists[id] = &cp
+	}
+	for _, op := range r.Pending {
+		if p.Lists[op.List] != nil {
+			p.Apply(op)
+		}
+	}
+	return p.Lists
+}
+
 // CommitPlan runs Phase 3 of library sync (atomic SQLite merge and cursor advance).
 func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) ([]model.Playlist, error) {
 	r := plan.Replica
@@ -1339,9 +1411,17 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 		blockedHere[b.List] = append(blockedHere[b.List], b)
 	}
 
+	views := r.Lists
+	if r.quotaFull {
+		views = r.withPending()
+	}
 	for id, l := range r.Lists {
 		if !r.ScopeChoice().Allows(id == "likes") {
 			continue
+		}
+		wanted := views[id]
+		if !l.Deleted && wanted.Deleted {
+			continue // deleted here, not yet accepted by the server
 		}
 		if l.Deleted {
 			if pl := curByLocal[l.Local]; pl != nil {
@@ -1377,7 +1457,7 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 				return nil, err
 			}
 		} else if !blockedRename[id] {
-			targetName := l.Name
+			targetName := wanted.Name
 			if concurrentEdits {
 				if cur, prep := curByLocal[l.Local], prepByLocal[l.Local]; cur != nil && prep != nil && cur.Name != prep.Name {
 					targetName = cur.Name
@@ -1404,11 +1484,11 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 				slices.Reverse(localOrder)
 			}
 		}
-		view := l
-		if plan.OrderUnavailable {
+		view := wanted
+		if plan.OrderUnavailable || r.quotaFull {
 			for _, u := range r.PendingOrders {
 				if u.List == id {
-					projected := *l
+					projected := *view
 					ReorderSharedList(&projected, u.Songs)
 					view = &projected
 				}
@@ -1492,6 +1572,9 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 		return nil, err
 	}
 	defer r.HoldPaused()()
+	if waiting := len(r.Pending) + len(r.PendingOrders); r.quotaFull && waiting > 0 {
+		return updated, &SyncBlockedError{Count: waiting, Reason: "私人云容量已满，其他设备的更新已正常收取。删除歌曲不会腾出空间，请联系管理员调高容量"}
+	}
 	if len(r.Blocked) > 0 {
 		return updated, &SyncBlockedError{Count: len(r.Blocked), Reason: r.Blocked[0].Reason}
 	}

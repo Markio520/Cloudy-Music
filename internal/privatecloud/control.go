@@ -220,17 +220,29 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	case "/control/unlock-admin":
+		if err := lc.srv.unlockAdminLogin(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	case "/control/backup":
 		var req struct {
-			Keep int `json:"keep"`
+			Keep *int `json:"keep"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); req.Keep < 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		keep := lc.srv.backupKeep // the running server's own setting
+		err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		if req.Keep != nil {
+			keep = *req.Keep
+		}
+		if keep < 0 || (err != nil && !errors.Is(err, io.EOF)) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(backupTimeout))
 		lc.srv.releaseMemNow()
-		path, err := lc.srv.BackupWithRetention(req.Keep)
+		path, err := lc.srv.BackupWithRetention(keep)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -395,6 +407,7 @@ func callLocalControl(dir, endpoint string, body, out any) (bool, error) {
 }
 
 // CallLocalBackup asks a running cloudyd instance for dir to perform an in-process backup.
+// A negative keep leaves the retention to the running server's own setting.
 // Returns (path, true, err) if handled by a running server, or ("", false, nil) if offline.
 func CallLocalBackup(dir string, keep int) (string, bool, error) {
 	// Lightweight stack-buffered path without encoding/json or bufio to minimize
@@ -415,7 +428,10 @@ func CallLocalBackup(dir string, keep int) (string, bool, error) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(backupTimeout))
 
-	body := `{"keep":` + strconv.Itoa(keep) + `}`
+	body := "{}"
+	if keep >= 0 {
+		body = `{"keep":` + strconv.Itoa(keep) + `}`
+	}
 	req := "POST /control/backup HTTP/1.0\r\nHost: " + addr +
 		"\r\nConnection: close\r\nContent-Type: application/json\r\nX-Cloudy-Control-Token: " + token +
 		"\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body

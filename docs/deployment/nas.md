@@ -82,16 +82,17 @@ sudo chmod 0700 /你的路径/cloudy-server/data /你的路径/cloudy-server/bac
 1. **普通用户 / NAS 独立部署（推荐，无需源码与 Go 环境）**：
    - 从交付包取出对应架构的 `Linux/cloudy-server-linux-<arch>.tar.gz` 与 `Docker/Dockerfile.prebuilt`，放到同一目录后执行：
      ```bash
-     # amd64 机型：
-     docker build -f Dockerfile.prebuilt -t cloudy-server:local .
-     # arm64 机型：
-     docker build -f Dockerfile.prebuilt --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+     # 直接在 NAS 上构建（自动识别 amd64 / arm64）：
+     DOCKER_BUILDKIT=1 docker build -f Dockerfile.prebuilt -t cloudy-server:local .
+     # 在 x86_64 电脑上给 ARM64 的 NAS 构建：
+     docker buildx build --platform linux/arm64 --load -f Dockerfile.prebuilt -t cloudy-server:local .
      ```
+     跨架构构建的条件和核对方法见 [Docker 部署指南](docker.md#2-获取或构建本地镜像两种方式)。
    - **离线导入方式（无需在 NAS 上执行构建）**：在另一台已安装 Docker 的电脑/Linux 机上按目标架构构建后导出 `docker save -o cloudy-server-local.tar cloudy-server:local`，拷贝到 NAS 后执行 `docker load -i cloudy-server-local.tar`（或在群晖 Container Manager → 映像 → 新增 → 从文件添加 / 威联通 Container Station → 映像 → 导入）。
 2. **开发者源码构建**：
    - 在仓库根目录执行：
      ```bash
-     docker build -f scripts/server/docker/Dockerfile -t cloudy-server:local .
+     DOCKER_BUILDKIT=1 docker build -f scripts/server/docker/Dockerfile -t cloudy-server:local .
      # 或一键构建并启动：
      docker compose --project-directory . -f scripts/server/docker/docker-compose.build.yml up -d --build
      ```
@@ -286,12 +287,13 @@ Web 管理页**默认关闭**。**切勿**在默认 Bridge 网络下将 `CLOUDYD
 ## 10. 重启与升级
 
 1. **升级前备份并校验**：执行第 9.1 节的在线热备份与校验命令。
-2. **获取新版镜像**：按第 5 节用新版 `cloudy-server-linux-<arch>.tar.gz` 重新构建 `cloudy-server:local`，或导入新版 `.tar` 镜像。
+2. **获取新版镜像**：先执行 `docker tag cloudy-server:local cloudy-server:rollback` 给旧版留一个回退标签，再按第 5 节用新版 `cloudy-server-linux-<arch>.tar.gz` 重新构建 `cloudy-server:local`，或导入新版 `.tar` 镜像。
 3. **平滑重建容器**：
    - Docker Compose：`docker compose up -d`
    - 群晖 Container Manager / 威联通 Container Station：在项目/应用中点击重新构建或重新部署容器。
    - 只要 `/data` 映射路径不变，曲库、成员、设备授权与共享音源包均会完整保留。
 4. **重启后复核**：检查容器健康状态及 `docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -status`。
+5. **回退**：新版有问题时执行 `docker tag cloudy-server:rollback cloudy-server:local`，再按第 3 步重建容器（命令行用 `docker compose up -d --force-recreate`）。数据本身需要回退时按第 9.2 节恢复备份。
 
 ---
 
@@ -306,5 +308,6 @@ Web 管理页**默认关闭**。**切勿**在默认 Bridge 网络下将 `CLOUDYD
 | 容器启动退出，提示“非回环监听必须显式指定 HTTPS 外部地址” | 未填写 `CLOUDYD_BASE`，或填成了 `http://` / 带路径的地址 | 将 `CLOUDYD_BASE` 改为纯粹的 `https://域名`（无末尾斜杠、无子路径）。 |
 | 启用 `CLOUDYD_TUNNEL=1` 后容器健康检查一直 unhealthy | Tunnel 模式下 `/healthz` 按设计返回 `404` | 将 Compose 中的 `healthcheck.test` 切换为 `["CMD", "/usr/local/bin/cloudyd-ctl", "-dir", "/data", "-status"]`。 |
 | 客户端提示连接失败或证书错误 | 反向代理未正确转发 `/v1/*` 到 `19763`，或 HTTPS 证书无效/过期 | 先在 NAS 本机执行 `curl http://127.0.0.1:19763/healthz` 确认容器正常，再核对反向代理目标与超时（≥ 120s）。 |
+| 登录管理页时提示尝试过于频繁 | 来访地址被合并成同一个网关地址，或本人连续输错 | 执行 `docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -unlock-admin` 清除锁定；核对方法见 [Docker 部署指南](docker.md#4-容器内安全启用-web-管理页重要避免桥接回环陷阱)。 |
 | 6 位配对码提示无效 | 超过 5 分钟有效期、已被使用，或连续输错 5 次触发 5 分钟全局冷却 | 重新生成一次配对邀请；冷却期间可直接使用高熵一次性配对链接。 |
 | 同步提示空间不足（`507`） | 管理员为该成员设置了存储配额且已用满 | 登录 Web 管理页调高该成员容量上限（或设为 `0` 不限制）；调低配额不会删除已有数据。 |

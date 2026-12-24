@@ -46,7 +46,8 @@ load_cloudy_env_file
 CLOUDYD_BIN="${CLOUDYD_BIN:-/usr/local/bin/cloudyd}"
 CLOUDYD_CTL_BIN="${CLOUDYD_CTL_BIN:-/usr/local/bin/cloudyd-ctl}"
 DATA_DIR="${CLOUDYD_DIR:-/var/lib/cloudy-server}"
-BACKUP_KEEP="${CLOUDYD_BACKUP_KEEP:-7}"
+# Empty means: use the running server's own retention setting.
+BACKUP_KEEP="${CLOUDYD_BACKUP_KEEP:-}"
 LISTEN_ADDR="${CLOUDYD_LISTEN:-127.0.0.1:19763}"
 
 usage() {
@@ -67,8 +68,27 @@ Environment overrides:
   CLOUDYD_CTL_BIN      Path to cloudyd-ctl binary (default: /usr/local/bin/cloudyd-ctl)
   CLOUDYD_DIR          Data directory (default: /var/lib/cloudy-server)
   CLOUDYD_LISTEN       Sync listen address for preflight check (default: 127.0.0.1:19763)
-  CLOUDYD_BACKUP_KEEP  Retention count for backup command (default: 7)
+  CLOUDYD_BACKUP_KEEP  Retention count for backup command (default: the server's own setting)
 EOF
+}
+
+# The data directory is private to the service account. Without access every
+# check below would wrongly conclude that the server is stopped.
+require_data_dir() {
+  if [ -d "${DATA_DIR}" ] && [ -r "${DATA_DIR}" ] && [ -x "${DATA_DIR}" ]; then
+    return 0
+  fi
+  if [ -e "${DATA_DIR}" ] || ! [ -x "$(dirname "${DATA_DIR}")" ]; then
+    echo "ERROR: no permission to read ${DATA_DIR}; run as the service account, e.g. sudo -u cloudy $0 ${cmd}" >&2
+    exit 1
+  fi
+}
+
+# control_pid_alive tells a crash leftover from a server that does not answer.
+control_pid_alive() {
+  local pid
+  pid="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "${DATA_DIR}/control.json" 2>/dev/null || true)"
+  [ -z "${pid}" ] || [ -d "/proc/${pid}" ] || kill -0 "${pid}" 2>/dev/null
 }
 
 is_running() {
@@ -121,6 +141,7 @@ cmd_preflight() {
 }
 
 cmd_status() {
+  require_data_dir
   if is_running; then
     echo "State: running"
     "${CLOUDYD_CTL_BIN}" -dir "${DATA_DIR}" -status
@@ -133,14 +154,22 @@ cmd_status() {
 }
 
 cmd_backup() {
+  require_data_dir
+  local keep_args=()
+  if [ -n "${BACKUP_KEEP}" ]; then
+    keep_args=(-backup-keep "${BACKUP_KEEP}")
+  fi
   if is_running; then
-    "${CLOUDYD_CTL_BIN}" -dir "${DATA_DIR}" -backup -backup-keep "${BACKUP_KEEP}"
+    "${CLOUDYD_CTL_BIN}" -dir "${DATA_DIR}" -backup ${keep_args[@]+"${keep_args[@]}"}
   else
     if [ -f "${DATA_DIR}/control.json" ]; then
-      echo "ERROR: control.json exists in ${DATA_DIR} but cloudyd-ctl failed; verify no cloudyd process is running before offline backup." >&2
-      exit 1
+      if control_pid_alive; then
+        echo "ERROR: control.json in ${DATA_DIR} names a live process, but cloudyd-ctl got no answer. Check it with: systemctl status cloudy-server" >&2
+        exit 1
+      fi
+      echo "INFO: ignoring control.json left behind by a crash (its process is gone)." >&2
     fi
-    "${CLOUDYD_BIN}" -dir "${DATA_DIR}" -backup -backup-keep "${BACKUP_KEEP}"
+    "${CLOUDYD_BIN}" -dir "${DATA_DIR}" -backup ${keep_args[@]+"${keep_args[@]}"}
   fi
 }
 
@@ -163,6 +192,7 @@ cmd_restore_preview() {
 }
 
 cmd_upgrade_check() {
+  require_data_dir
   echo "=== Cloudy Server Upgrade Check ==="
   local bin_dir
   bin_dir="$(dirname "${CLOUDYD_BIN}")"

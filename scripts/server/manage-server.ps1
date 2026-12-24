@@ -20,6 +20,7 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+$scriptParams = $PSBoundParameters
 $taskName = 'CloudyMusicPrivateServer'
 $pidMetaFile = Join-Path $DataDir 'cloudyd.pid.json'
 $legacyPidFile = Join-Path $DataDir 'cloudyd.pid'
@@ -172,6 +173,28 @@ function Get-VerifiedManagedProcess {
     return $live
 }
 
+# 通过本机管理通道确认数据目录上正在运行的实例，不论它由谁启动。
+# 只有持有正确令牌的服务端才会应答，因此残留的 control.json 不会被误认。
+function Get-ControlledServerPid([string]$ResolvedDataDir) {
+    $ctrlPath = Join-Path $ResolvedDataDir 'control.json'
+    if (!(Test-Path -LiteralPath $ctrlPath)) { return 0 }
+    try {
+        $desc = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $st = Invoke-LocalControl -ResolvedDataDir $ResolvedDataDir -Endpoint '/control/status' -TimeoutSec 10
+        if ($null -ne $st -and [int]$desc.pid -gt 0) { return [int]$desc.pid }
+    } catch {}
+    return 0
+}
+
+# C 盘根目录下的新目录默认允许其他本机账号读写，而数据目录含有管理令牌。
+function New-ProtectedDirectory([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { return }
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    & icacls.exe $Path /inheritance:r /grant:r "${user}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning "未能收紧数据目录权限，请手动检查: $Path" }
+}
+
 function Test-TcpReady([string]$Addr) {
     if ($Addr -notmatch '^(127\.0\.0\.1|\[::1\]):(\d+)$') { return $false }
     $hostAddr = $Matches[1].Trim('[', ']')
@@ -198,6 +221,19 @@ if ($AdminListen -ne '') {
     if ($AdminCert -ne '') { $adminArgs += @('-admin-cert', (Resolve-FullPathSafe $AdminCert)) }
     if ($AdminKey -ne '') { $adminArgs += @('-admin-key', (Resolve-FullPathSafe $AdminKey)) }
     if ($AdminPasswordFile -ne '') { $adminArgs += @('-admin-password-file', (Resolve-FullPathSafe $AdminPasswordFile)) }
+}
+
+function Get-ServerArguments {
+    $list = @(
+        '-dir', (Resolve-FullPathSafe $DataDir),
+        '-listen', $Listen,
+        '-backup-keep', "$BackupKeep",
+        '-backup-interval', $BackupInterval,
+        '-mem-limit', "$MemLimitMB"
+    )
+    if ($PublicBase -ne '') { $list += @('-base', $PublicBase) }
+    $list += $adminArgs
+    return (($list | ForEach-Object { Format-QuotedArg $_ }) -join ' ')
 }
 
 if ($DryRun) {
@@ -233,7 +269,7 @@ switch ($Action) {
         if (!(Test-LoopbackListen $Listen)) { throw "仅允许回环监听地址: $Listen" }
         $resolvedExe = Resolve-FullPathSafe $ServerExe
         $resolvedData = Resolve-FullPathSafe $DataDir
-        New-Item -ItemType Directory -Force -Path $resolvedData | Out-Null
+        New-ProtectedDirectory $resolvedData
 
         $existing = Get-VerifiedManagedProcess
         if ($null -ne $existing) {
@@ -241,18 +277,11 @@ switch ($Action) {
             exit 0
         }
 
-        $argList = @(
-            '-dir', $resolvedData,
-            '-listen', $Listen,
-            '-backup-keep', "$BackupKeep",
-            '-backup-interval', $BackupInterval,
-            '-mem-limit', "$MemLimitMB"
-        )
-        if ($PublicBase -ne '') {
-            $argList += @('-base', $PublicBase)
+        $otherPid = Get-ControlledServerPid $resolvedData
+        if ($otherPid -gt 0) {
+            throw "该数据目录上已有实例在运行 (PID=$otherPid)，不是由本脚本启动。请先执行 -Action stop"
         }
-        $argList += $adminArgs
-        $argString = ($argList | ForEach-Object { Format-QuotedArg $_ }) -join ' '
+        $argString = Get-ServerArguments
 
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $resolvedExe
@@ -269,7 +298,10 @@ switch ($Action) {
             if ($proc.HasExited) {
                 throw "cloudyd 启动后提前退出 (ExitCode=$($proc.ExitCode))"
             }
-            if ((Test-TcpReady $Listen) -and (Test-Path -LiteralPath $ctrlPath)) {
+            # 端口和 control.json 可能属于另一个实例，进程号一致才算启动成功。
+            $ctrlPid = 0
+            try { $ctrlPid = [int](Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).pid } catch {}
+            if ($ctrlPid -eq $proc.Id -and (Test-TcpReady $Listen)) {
                 $ready = $true
                 break
             }
@@ -287,6 +319,18 @@ switch ($Action) {
             startTimeUnixMs = if ($ident) { $ident.StartTimeUnixMs } else { 0L }
             dataDir         = $resolvedData
             listen          = $Listen
+            # restart 未指定的参数沿用这些值。只记录口令文件的路径，不记录口令。
+            settings        = [ordered]@{
+                Listen            = $Listen
+                PublicBase        = $PublicBase
+                BackupKeep        = $BackupKeep
+                BackupInterval    = $BackupInterval
+                MemLimitMB        = $MemLimitMB
+                AdminListen       = $AdminListen
+                AdminCert         = $(if ($AdminCert) { Resolve-FullPathSafe $AdminCert } else { '' })
+                AdminKey          = $(if ($AdminKey) { Resolve-FullPathSafe $AdminKey } else { '' })
+                AdminPasswordFile = $(if ($AdminPasswordFile) { Resolve-FullPathSafe $AdminPasswordFile } else { '' })
+            }
         }
         $metaJson = ($meta | ConvertTo-Json -Compress) + "`n"
         [System.IO.File]::WriteAllText($pidMetaFile, $metaJson, [System.Text.UTF8Encoding]::new($false))
@@ -305,7 +349,18 @@ switch ($Action) {
                 Remove-Item -LiteralPath $pidMetaFile -Force -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
             }
-            Write-Host "cloudyd 未运行"
+            # 由开机任务、图形管理器或命令行启动的实例没有 PID 记录。
+            $otherPid = Get-ControlledServerPid $resolvedData
+            if ($otherPid -eq 0) {
+                Write-Host "cloudyd 未运行"
+                exit 0
+            }
+            $other = Get-Process -Id $otherPid -ErrorAction SilentlyContinue
+            Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/shutdown' -TimeoutSec 5 | Out-Null
+            if ($null -ne $other -and -not $other.WaitForExit(30000)) {
+                throw "已发送停止请求，但 cloudyd (PID=$otherPid) 仍未退出"
+            }
+            Write-Host "cloudyd 已停止 (PID=$otherPid，不是由本脚本启动)"
             exit 0
         }
 
@@ -338,9 +393,27 @@ switch ($Action) {
         Write-Host "cloudyd 已停止"
     }
     'restart' {
-        & $PSCommandPath -Action stop -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen
+        $names = @('Listen', 'PublicBase', 'BackupKeep', 'BackupInterval', 'MemLimitMB', 'AdminListen', 'AdminCert', 'AdminKey', 'AdminPasswordFile')
+        $saved = $null
+        if ($null -ne (Get-VerifiedManagedProcess)) {
+            $saved = (Read-PidMeta).settings
+        }
+        $given = @($names | Where-Object { $scriptParams.ContainsKey($_) })
+        if ($null -eq $saved -and $given.Count -eq 0 -and
+            ($null -ne (Get-VerifiedManagedProcess) -or (Get-ControlledServerPid (Resolve-FullPathSafe $DataDir)) -gt 0)) {
+            throw '无法得知正在运行的实例使用的启动参数，直接重启会丢失外部地址和网页管理设置。请带上完整参数再执行 restart'
+        }
+        $next = @{ ServerExe = $ServerExe; CtlExe = $CtlExe; DataDir = $DataDir }
+        foreach ($name in $names) {
+            if ($null -ne $saved -and $given -notcontains $name -and $null -ne $saved.$name) {
+                $next[$name] = $saved.$name
+            } else {
+                $next[$name] = Get-Variable -Name $name -ValueOnly
+            }
+        }
+        & $PSCommandPath -Action stop -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir
         Start-Sleep -Milliseconds 300
-        & $PSCommandPath -Action start -ServerExe $ServerExe -CtlExe $CtlExe -DataDir $DataDir -Listen $Listen -PublicBase $PublicBase -BackupKeep $BackupKeep -BackupInterval $BackupInterval -MemLimitMB $MemLimitMB -AdminListen $AdminListen -AdminCert $AdminCert -AdminKey $AdminKey -AdminPasswordFile $AdminPasswordFile
+        & $PSCommandPath -Action start @next
     }
     'status' {
         $resolvedData = Resolve-FullPathSafe $DataDir
@@ -362,6 +435,10 @@ switch ($Action) {
                     Write-Warning ("本机管理通道查询状态失败: {0}" -f $_.Exception.Message)
                 }
             }
+        } elseif (($otherPid = Get-ControlledServerPid $resolvedData) -gt 0) {
+            Write-Host "运行中 PID=$otherPid（不是由本脚本启动）"
+            $st = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/status' -TimeoutSec 10
+            Write-Host ("library={0} devices={1} backups={2}" -f $st.library, $st.devices, $st.backups)
         } elseif ((Test-Path -LiteralPath $pidMetaFile) -or (Test-Path -LiteralPath $legacyPidFile)) {
             Write-Host "未运行（PID 记录已失效或进程身份不匹配）"
             if (Test-Path -LiteralPath (Join-Path $resolvedData 'server.sqlite')) {
@@ -376,6 +453,13 @@ switch ($Action) {
     }
     'backup' {
         $resolvedData = Resolve-FullPathSafe $DataDir
+        # 未指定 -BackupKeep 时按服务端自己的保留份数清理。
+        $keepArgs = @()
+        $body = '{}'
+        if ($scriptParams.ContainsKey('BackupKeep')) {
+            $keepArgs = @('-backup-keep', "$BackupKeep")
+            $body = (@{ keep = $BackupKeep } | ConvertTo-Json -Compress)
+        }
         $live = Get-VerifiedManagedProcess
         $ctrlPath = Join-Path $resolvedData 'control.json'
         $serverRunning = ($null -ne $live)
@@ -389,7 +473,6 @@ switch ($Action) {
         }
         if ($serverRunning) {
             # Online hot backup MUST NOT fall back to spawning a second cloudyd.exe while the server is alive.
-            $body = (@{ keep = $BackupKeep } | ConvertTo-Json -Compress)
             try {
                 $resp = Invoke-LocalControl -ResolvedDataDir $resolvedData -Endpoint '/control/backup' -JsonBody $body -TimeoutSec 45
                 if ($null -ne $resp -and $resp.path) {
@@ -398,7 +481,7 @@ switch ($Action) {
                 }
             } catch {
                 if (Test-Path -LiteralPath $CtlExe) {
-                    $outPath = & $CtlExe -dir $resolvedData -backup -backup-keep $BackupKeep
+                    $outPath = & $CtlExe -dir $resolvedData -backup @keepArgs
                     if ($LASTEXITCODE -eq 0 -and $outPath) {
                         Write-Output $outPath
                         exit 0
@@ -409,7 +492,7 @@ switch ($Action) {
             throw "在线热备份未返回有效快照路径（服务运行中，已拒绝拉起第二个 cloudyd.exe 实例）"
         }
         # Server is confirmed offline: safe to run standalone offline SQLite backup.
-        & $ServerExe -dir $resolvedData -backup -backup-keep $BackupKeep
+        & $ServerExe -dir $resolvedData -backup @keepArgs
     }
     'verify' {
         if ($BackupFile -eq '') { throw '请通过 -BackupFile 指定待校验的 .sqlite 备份路径' }
@@ -420,40 +503,25 @@ switch ($Action) {
         & $ServerExe -dir $DataDir -restore $BackupFile
     }
     'install-autostart' {
-        # 计划任务的命令行最长 261 个字符，放不下管理页参数；改用环境变量。
-        if ($AdminListen -ne '') {
-            throw '开机启动请改用系统环境变量 CLOUDYD_ADMIN_LISTEN / CERT / KEY / PASSWORD_FILE，不要传 -Admin* 参数'
-        }
+        if (!(Test-Path -LiteralPath $ServerExe)) { throw "未找到 cloudyd.exe: $ServerExe" }
         $resolvedExe = Resolve-FullPathSafe $ServerExe
-        $resolvedData = Resolve-FullPathSafe $DataDir
-        $trArgs = @(
-            '-dir', $resolvedData,
-            '-listen', $Listen,
-            '-backup-keep', "$BackupKeep",
-            '-backup-interval', $BackupInterval,
-            '-mem-limit', "$MemLimitMB"
-        )
-        if ($PublicBase -ne '') {
-            $trArgs += @('-base', $PublicBase)
+        New-ProtectedDirectory (Resolve-FullPathSafe $DataDir)
+        # 以当前账号、不需登录也不保存密码的方式 (S4U) 在开机时运行，权限为普通用户。
+        # schtasks.exe 建的任务要等有人登录，并且会在 72 小时后被结束。
+        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $task = @{
+            TaskName  = $taskName
+            Action    = New-ScheduledTaskAction -Execute $resolvedExe -Argument (Get-ServerArguments) -WorkingDirectory (Split-Path -Parent $resolvedExe)
+            Trigger   = New-ScheduledTaskTrigger -AtStartup
+            Principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+            Settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1)
         }
-        $cmdLine = (Format-QuotedArg $resolvedExe) + ' ' + (($trArgs | ForEach-Object { Format-QuotedArg $_ }) -join ' ')
-        $schArgs = @('/Create', '/TN', $taskName, '/TR', $cmdLine, '/SC', 'ONSTART', '/RL', 'LIMITED', '/F')
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = 'schtasks.exe'
-        $psi.Arguments = ($schArgs | ForEach-Object { Format-QuotedArg $_ }) -join ' '
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        if ($null -eq $proc) { throw "启动 schtasks.exe 失败" }
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        $stdout = $proc.StandardOutput.ReadToEnd()
-        $proc.WaitForExit()
-        $stderr = $errTask.GetAwaiter().GetResult()
-        if ($stdout) { Write-Host $stdout.TrimEnd() }
-        if ($proc.ExitCode -ne 0) {
-            throw ("注册开机启动任务失败 (ExitCode={0}): {1}" -f $proc.ExitCode, $stderr.Trim())
+        try {
+            Register-ScheduledTask @task -Force | Out-Null
+        } catch {
+            throw ("注册开机启动任务失败，请在管理员 PowerShell 中执行: {0}" -f $_.Exception.Message)
         }
+        Write-Host "已注册开机启动任务 $taskName（账号 $user，无需登录）。现在启动可执行: Start-ScheduledTask -TaskName $taskName"
     }
     'uninstall-autostart' {
         schtasks /Delete /TN $taskName /F | Out-Host

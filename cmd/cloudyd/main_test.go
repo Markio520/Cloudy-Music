@@ -229,3 +229,35 @@ func TestResetAdmin2FAFlag(t *testing.T) {
 		t.Fatal(cfg, err)
 	}
 }
+
+// "-confirm false" must not run a restore, and retention is only sent to a
+// running server when it was really given.
+func TestParseConfigStrayWordsAndRetention(t *testing.T) {
+	none := func(string) string { return "" }
+	for _, args := range [][]string{
+		{"-restore", "x.sqlite", "-confirm", "false"},
+		{"-allow-non-loopback", "false", "-listen", "127.0.0.1:1"},
+		{"backup"},
+	} {
+		if _, err := parseConfig(args, none); err == nil {
+			t.Error("accepted", args)
+		}
+	}
+	if cfg, err := parseConfig([]string{"-restore", "x.sqlite", "-confirm=false"}, none); err != nil || cfg.confirm {
+		t.Error("explicit false", err)
+	}
+	if cfg, err := parseConfig([]string{"-backup"}, none); err != nil || cfg.backupKeepSet || cfg.backupKeep != 7 {
+		t.Error("default retention", err, cfg.backupKeep)
+	}
+	if cfg, err := parseConfig([]string{"-backup", "-backup-keep", "7"}, none); err != nil || !cfg.backupKeepSet {
+		t.Error("flag", err)
+	}
+	if cfg, err := parseConfig([]string{"-backup"}, func(k string) string {
+		if k == "CLOUDYD_BACKUP_KEEP" {
+			return "9"
+		}
+		return ""
+	}); err != nil || !cfg.backupKeepSet || cfg.backupKeep != 9 {
+		t.Error("environment", err)
+	}
+}

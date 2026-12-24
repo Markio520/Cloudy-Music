@@ -46,7 +46,7 @@ const (
 	recentLogins = 10
 )
 
-var loginViaLabels = map[string]string{"password": "口令", "totp": "口令 + 验证码", "backup": "口令 + 备用码", "trusted": "口令（信任设备）", "security": "安全设置验证"}
+var loginViaLabels = map[string]string{"password": "口令", "totp": "口令 + 验证码", "backup": "口令 + 备用码", "trusted": "口令（信任设备）", "security": "安全设置验证", "code": "口令正确，验证码错误"}
 
 func (a *adminServer) securityPage(r *http.Request, csrf string) (adminView, *adminViewError) {
 	v, err := a.securityData(r)

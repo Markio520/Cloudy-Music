@@ -12,10 +12,11 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 
 - **命令行在线热备份**（推荐，通过本地控制通道请求运行中的 `cloudyd` 进程内执行，绝不打开第二个 SQLite 连接）：
   ```bash
-  cloudyd-ctl -dir <DataDir> -backup -backup-keep 7
+  cloudyd-ctl -dir <DataDir> -backup
   ```
+  不加 `-backup-keep` 时按运行中服务器自己的保留份数清理；加上则以命令中的数字为准。
   > 注：直接执行 `cloudyd -dir <DataDir> -backup` 也会优先探测并路由至本地控制通道（含快速低内存路径 `tryFastLocalBackup`）；仅当服务未运行时才执行离线备份。
-- **后台定时热备份**：通过启动参数 `-backup-interval 24h`（或环境变量 `CLOUDYD_BACKUP_INTERVAL=24h`）开启，`0` 表示关闭；保留份数由 `-backup-keep`（默认 `7`，`0` 表示不自动清理旧快照）控制。
+- **后台定时热备份**：通过启动参数 `-backup-interval 24h`（或环境变量 `CLOUDYD_BACKUP_INTERVAL=24h`）开启，`0` 表示关闭；保留份数由 `-backup-keep`（默认 `7`，`0` 表示不自动清理旧快照）控制。间隔从最近一份备份的时间算起，重启不会重新计时；启动时已经超过间隔的，约一分钟后补做一次；失败后最多 10 分钟重试。
 - **桌面端 / Web 管理页**：在 Windows `Cloudy Server.exe` 界面或 Web 管理页（`POST /admin/backup`）一键触发。
 
 ### 1.2 一致性快照与发布流程
@@ -24,7 +25,7 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 2. 尝试执行 `PRAGMA wal_checkpoint(TRUNCATE)`：
    - 若 WAL 完全刷盘（`busy == 0` 且所有帧均已回写），以 32 KiB 缓冲流式复制 `server.sqlite` 至隐藏临时文件 `.<name>.tmp`；
    - 若存在外部只读连接导致 WAL 忙，则自动回退为 `VACUUM INTO ?`，确保快照完整包含最新已提交的 WAL 事务。
-3. 在同一连接上将临时快照 `ATTACH` 为 `bak_verify`，执行 `PRAGMA bak_verify.quick_check`、`verifySpaceSchema` 与 `readStateFingerprint` 逐项比对，确认快照与在线库完全一致。
+3. 把临时快照转成不依赖 `-wal` 附属文件的单一文件，再在同一连接上将它 `ATTACH` 为 `bak_verify`，执行 `PRAGMA bak_verify.quick_check`、`verifySpaceSchema` 与 `readStateFingerprint` 逐项比对，确认快照与在线库完全一致。
 4. 对临时文件执行 `fsync` 落盘后再原子重命名（`os.Rename`）发布为正式 `backup-*.sqlite`。
 5. **保留策略边界（`pruneBackups`）**：仅在新快照校验通过并原子发布后才按修改时间清理超出 `keep` 的最旧快照；即使发生时钟回拨或时间戳相同，也**绝不会**误删刚刚生成的新快照。
 
@@ -32,7 +33,7 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 
 ## 2. 深度备份校验（`VerifyBackup`）
 
-无论通过命令行 `cloudyd -verify-backup <backup.sqlite>`、Web 管理页（`POST /admin/verify`）还是恢复前的强制预检，服务端都会以只读 URI（`?mode=ro`，安全转义 `#`/`?`/`%`）打开快照，执行四层校验而不修改原文件：
+无论通过命令行 `cloudyd -verify-backup <backup.sqlite>`、Web 管理页（`POST /admin/verify`）还是恢复前的强制预检，服务端都会以只读 URI（`?mode=ro`，安全转义 `#`/`?`/`%`）打开快照，执行四层校验而不修改原文件，也不在旁边生成附属文件，因此只读介质上的备份可以直接校验和恢复：
 
 1. **物理结构校验**：验证文件为非空普通文件，执行 `PRAGMA integrity_check`（必须返回 `ok`）。
 2. **表结构与约束校验**：
@@ -53,7 +54,8 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
    ```bash
    cloudyd -dir <DataDir> -restore <backup.sqlite>
    ```
-   输出快照完整性、曲库标识、修订号、设备数与变更数（`PREVIEW integrity=ok library=...`）。若目标目录已有 `server.sqlite`，会校验两者曲库标识是否一致，并拒绝从当前库自身或其硬/软链接恢复。
+   输出快照完整性、曲库标识、修订号、设备数与变更数（`PREVIEW integrity=ok library=...`）。若目标目录已有 `server.sqlite`，会校验两者曲库标识是否一致，并拒绝从当前库自身或其硬/软链接恢复。还会显示“当前几人、恢复后几人”；当前服务器有多位成员时，拒绝用单人备份（`space-*.sqlite`）覆盖。
+   开关参数不接受空格后的值：`-confirm false` 会报错退出，不会执行恢复。
 2. **确认执行替换**：
    ```bash
    cloudyd -dir <DataDir> -restore <backup.sqlite> -confirm
@@ -62,7 +64,7 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
    - 获取 `.server.lock` 目录排他锁；
    - 若目标目录已有 `server.sqlite`，先对其执行 `VACUUM INTO` 与 `wal_checkpoint(TRUNCATE)` 并通过 `VerifyBackup` 校验，生成恢复前保护快照 **`pre-restore-YYYYMMDD-HHMMSS-<6位ID>.sqlite`**（若保护快照失败或存在未关闭的 `-wal`/`-shm`/`-journal` 附属文件，立即中止并保留原库）；
    - 以只读方式从源快照 `VACUUM INTO` 至临时暂存文件 `.restore-<id>.sqlite`（**原备份文件逐字节保持不变**）；
-   - 执行权限交集过滤（见 3.2 节）；
+   - 执行权限交集过滤（见 3.2 节），并核对设备的同步进度（见 3.3 节）；
    - 对暂存库再次运行 `VerifyBackup` 并核对元数据未漂移；
    - `fsync` 并原子替换 `server.sqlite`。
 
@@ -76,6 +78,17 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 - **保留最新账号密码与登录限流**：将暂存库中的 `accounts` 与 `login_limits` 替换为当前库中匹配用户的最新密码验证器与限流记录，避免密码回滚与暴力破解计数清零。
 
 > 若恢复到**全新空目录**（灾难重建，无 `pre-restore` 库），则仅清空 `invite` 表，保留快照中的用户、账号与设备记录。
+
+### 3.3 恢复后设备的同步进度
+
+恢复旧备份后，云端记录变短，新写入的记录会重新使用旧的序号。恢复时服务端会比较备份与当前库，记下被重复使用的序号范围（数据目录中的 `restore-guard-*.json`，请勿删除）：
+
+- 在备份之后同步过的设备会停止同步，并提示“云端同步版本早于本机，已保留原数据”。本机收藏和歌单都不受影响，也不会被静默漏掉改动。其他设备照常同步。
+- 恢复后还没有写入新内容时，再恢复到 `pre-restore-*.sqlite` 可以撤销这次恢复，所有设备照常同步。
+- 歌单顺序和播放状态的版本号会抬高，设备会重新读取恢复后的内容。
+- 恢复到空目录时没有当前库可以比较，只能保护备份中已有的设备：它们若领先备份不超过 10000 条改动，会得到同样的提示。
+
+客户端目前没有“重新开始同步”的入口，撤销授权后重新配对也仍会沿用原来的进度。被停止的设备要恢复同步，可以撤销这次恢复，或保留好本机歌单后在全新的本机数据目录中重新配对。因此恢复前请先确认能接受这些设备停止同步。
 
 ---
 
@@ -100,4 +113,4 @@ Cloudy Server 支持在**不中断同步服务**的前提下创建一致的 SQLi
 3. **数据损坏或误操作回退**：
    - 先停服并完整保全现场（含 `server.sqlite` 及可能存在的 `-wal`/`-shm`）；
    - 使用备份副本（保留归档原件）执行 `-restore` 预览与 `-restore -confirm` 恢复；
-   - 若恢复后云端版本早于客户端游标，客户端会触发 `ErrCursorRollback` 并停止同步以保护本地数据，需按现场评估后再决定是否重新绑定或导出合并。
+   - 若恢复后云端版本早于客户端游标，客户端会触发 `ErrCursorRollback` 并停止同步以保护本地数据，处理方法见 3.3 节。

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -63,16 +62,7 @@ func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string
 	}
 	out, err := s.exchangeOrder(hash, in)
 	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "cloudy_user_quota"):
-			w.WriteHeader(http.StatusInsufficientStorage)
-		case errors.Is(err, ErrUnauthorized):
-			w.WriteHeader(401)
-		case errors.Is(err, ErrInvalidChange):
-			w.WriteHeader(400)
-		default:
-			w.WriteHeader(500)
-		}
+		s.failSync(w, r, err)
 		return
 	}
 	json.NewEncoder(w).Encode(out)
@@ -101,7 +91,7 @@ func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
 			return OrderBatch{}, err
 		}
 		if head < in.After {
-			return OrderBatch{}, errors.New("服务器排序记录早于本地版本")
+			return OrderBatch{}, ErrCursorRollback
 		}
 		now := time.Now().Unix()
 		for _, u := range in.Updates {
@@ -180,16 +170,7 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request, hash strin
 	}
 	out, err := s.exchangeExtras(hash, in)
 	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "cloudy_user_quota"):
-			w.WriteHeader(http.StatusInsufficientStorage)
-		case errors.Is(err, ErrUnauthorized):
-			w.WriteHeader(401)
-		case errors.Is(err, ErrInvalidChange):
-			w.WriteHeader(400)
-		default:
-			w.WriteHeader(500)
-		}
+		s.failSync(w, r, err)
 		return
 	}
 	json.NewEncoder(w).Encode(out)
@@ -216,7 +197,7 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 			return ExtrasBatch{}, err
 		}
 		if head < in.After {
-			return ExtrasBatch{}, errors.New("服务器附加状态版本早于本地版本")
+			return ExtrasBatch{}, ErrCursorRollback
 		}
 		now := time.Now().Unix()
 		for _, item := range in.Items {

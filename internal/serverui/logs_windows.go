@@ -234,13 +234,29 @@ func (w *window) diagnosticSummary() string {
 	return b.String()
 }
 
-func reverseProxyCaddy(port, base string) string {
-	host := "music.example.com"
+// proxyEntry returns the domain and public port of the external address. Nginx
+// compares domains in lower case.
+func proxyEntry(base string) (host, port string) {
+	host, port = "music.example.com", "443"
 	base = strings.TrimSpace(base)
-	port = strings.TrimSpace(port)
-	if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
-		host = u
+	if !strings.Contains(base, "://") {
+		base = "https://" + base
 	}
+	if parsed, err := url.Parse(base); err == nil && parsed.Hostname() != "" {
+		host = strings.ToLower(parsed.Hostname())
+		if parsed.Port() != "" {
+			port = parsed.Port()
+		}
+	}
+	return host, port
+}
+
+func reverseProxyCaddy(port, base string) string {
+	host, public := proxyEntry(base)
+	if public != "443" {
+		host += ":" + public
+	}
+	port = strings.TrimSpace(port)
 	if port == "" {
 		port = "19763"
 	}
@@ -350,21 +366,16 @@ func reverseProxyCaddy(port, base string) string {
 }
 
 func reverseProxyNginx(port, base string) string {
-	host := "music.example.com"
-	base = strings.TrimSpace(base)
+	host, public := proxyEntry(base)
 	port = strings.TrimSpace(port)
-	if parsed, err := url.Parse(base); err == nil && parsed.Hostname() != "" {
-		host = parsed.Hostname()
-	} else if u := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(base, "/"), "https://"), "http://"); u != "" {
-		host = u
-	}
 	if port == "" {
 		port = "19763"
 	}
 	return fmt.Sprintf(`# 仅转发同步端口 127.0.0.1:%s，不转发网页管理端口 19764 与本机控制通道
 # 网页管理如需放公网，按部署文档用命令行启动，由 cloudyd 自带 HTTPS 提供
 server {
-    listen 443 ssl;
+    listen %s ssl;
+    # http2 on 需要 Nginx 1.25.1 或更高版本；更旧的版本请删除下一行，并在上一行的 ssl 后加 http2
     http2 on;
     server_name %s;
 
@@ -420,5 +431,5 @@ server {
         proxy_pass http://127.0.0.1:%s;
     }
     location / { return 404; }
-}`, port, host, host, port, port, port, port, port, port)
+}`, port, public, host, host, port, port, port, port, port, port)
 }

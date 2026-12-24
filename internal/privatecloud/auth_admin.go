@@ -152,64 +152,112 @@ type loginResult struct {
 }
 
 // authenticate applies the second factor and trusted-device rules after the
-// password matched. All state changes are atomic, so one code works once.
+// password matched. Codes are consumed atomically, so one code works once.
+// Without a trusted cookie the code is checked before any further password
+// hashing: the extra time would reveal that the password was right.
 func (a *adminServer) authenticate(r *http.Request, ip, pass string) (loginResult, error) {
 	res := loginResult{via: "password"}
-	cookie, code := trustToken(r), r.PostForm.Get("code")
-	trust := parseFormBool(r.PostForm.Get("trust"))
-
-	// A password changed since trust was granted revokes every trusted device.
+	cookie, now := trustToken(r), time.Now()
 	st, err := a.store.state()
-	if err != nil {
+	if err != nil || st.TOTPSecret == "" {
 		return res, err
 	}
-	changed := len(st.Trusted) > 0 && !VerifyAdminPassword(st.PasswordRef, pass)
-	ref := ""
-	if trust && st.TOTPSecret != "" {
-		ref = HashAdminPassword(pass)
-	}
-	if st.TOTPSecret == "" && !changed {
-		return res, nil
-	}
-	rejected := false
-	err = a.store.update(func(st *adminAuthState) error {
-		now := time.Now()
-		if changed {
+	// A password changed since trust was granted revokes every trusted device.
+	ref := st.PasswordRef
+	revoke := func(st *adminAuthState) {
+		if st.PasswordRef == ref {
 			st.Trusted, st.PasswordRef = nil, ""
 		}
-		st.pruneTrusted(now)
-		if st.TOTPSecret == "" {
-			return nil
-		}
-		if i := st.findTrusted(cookie, now); i >= 0 {
-			st.Trusted[i].Used, st.Trusted[i].IP = now.Unix(), ip
-			res.via = "trusted"
-			return nil
-		}
-		via, ok := consumeSecondFactor(st, code, now)
-		if !ok {
-			rejected = true // still persist a password-change revocation
-			return nil
-		}
-		res.via = via
-		if trust && ref != "" {
-			res.trustToken = hex.EncodeToString(randomBytes(32))
-			st.Trusted = append(st.Trusted, trustedDevice{
-				ID: hex.EncodeToString(randomBytes(8)), Token: tokenHash(res.trustToken),
-				Label: userAgentLabel(r.UserAgent()), IP: ip,
-				Created: now.Unix(), Used: now.Unix(), Expires: now.Add(trustedLifetime).Unix(),
+	}
+	if st.findTrusted(cookie, now) >= 0 {
+		if VerifyAdminPassword(ref, pass) {
+			err = a.store.update(func(st *adminAuthState) error {
+				st.pruneTrusted(now)
+				i := st.findTrusted(cookie, now)
+				if i < 0 {
+					return errBadCredentials
+				}
+				st.Trusted[i].Used, st.Trusted[i].IP = now.Unix(), ip
+				return nil
 			})
-			if n := len(st.Trusted) - maxTrustedDevices; n > 0 {
-				st.Trusted = st.Trusted[n:]
-			}
-			st.PasswordRef = ref
+			res.via = "trusted"
+			return res, err
 		}
+		if err = a.store.update(func(st *adminAuthState) error { revoke(st); return nil }); err != nil {
+			return res, err
+		}
+	}
+	res.via = "code"
+	err = a.store.update(func(st *adminAuthState) error {
+		if st.TOTPSecret == "" {
+			res.via = "password"
+			return nil
+		}
+		via, ok := consumeSecondFactor(st, r.PostForm.Get("code"), now)
+		if !ok {
+			return errBadCredentials
+		}
+		res.via, ref = via, st.PasswordRef
 		return nil
 	})
-	if err == nil && rejected {
-		err = errBadCredentials
+	if err != nil || res.via == "password" {
+		return res, err
 	}
+	changed := ref != "" && !VerifyAdminPassword(ref, pass)
+	trust := parseFormBool(r.PostForm.Get("trust"))
+	if !changed && !trust {
+		return res, nil
+	}
+	newRef := ""
+	if trust {
+		newRef = HashAdminPassword(pass)
+	}
+	err = a.store.update(func(st *adminAuthState) error {
+		if changed {
+			revoke(st)
+		}
+		st.pruneTrusted(now)
+		if !trust || st.TOTPSecret == "" {
+			return nil
+		}
+		res.trustToken = hex.EncodeToString(randomBytes(32))
+		st.Trusted = append(st.Trusted, trustedDevice{
+			ID: hex.EncodeToString(randomBytes(8)), Token: tokenHash(res.trustToken),
+			Label: userAgentLabel(r.UserAgent()), IP: ip,
+			Created: now.Unix(), Used: now.Unix(), Expires: now.Add(trustedLifetime).Unix(),
+		})
+		if n := len(st.Trusted) - maxTrustedDevices; n > 0 {
+			st.Trusted = st.Trusted[n:]
+		}
+		st.PasswordRef = newRef
+		return nil
+	})
 	return res, err
+}
+
+// limiterKey gives a trusted browser its own failure count, so strangers behind
+// the same address (a proxy or container gateway) cannot lock it out.
+func (a *adminServer) limiterKey(r *http.Request) (ip, key string) {
+	ip, key = loginAddr(r.RemoteAddr)
+	if token := trustToken(r); token != "" {
+		if st, err := a.store.state(); err == nil {
+			if i := st.findTrusted(token, time.Now()); i >= 0 {
+				key = "trusted:" + st.Trusted[i].ID
+			}
+		}
+	}
+	return ip, key
+}
+
+// endOtherSessions signs out every browser except the one using sid.
+func (a *adminServer) endOtherSessions(sid string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k := range a.sessions {
+		if k != sid {
+			delete(a.sessions, k)
+		}
+	}
 }
 
 func (a *adminServer) recordLogin(ip string, ok bool, via string) {
@@ -219,7 +267,7 @@ func (a *adminServer) recordLogin(ip string, ok bool, via string) {
 }
 
 func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip, key := loginAddr(r.RemoteAddr)
+	ip, key := a.limiterKey(r)
 	refuse := func(status int, msg string) {
 		w.WriteHeader(status)
 		a.renderLogin(w, r, msg)
@@ -264,7 +312,11 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lock := a.limiter.done(key, false)
-		a.recordLogin(ip, false, "password")
+		via := "password"
+		if res.via == "code" {
+			via = "code"
+		}
+		a.recordLogin(ip, false, via)
 		a.srv.logf("admin login failed ip=%s lock=%s", ip, lock)
 		msg := errBadCredentials.Error()
 		if lock > 0 {
@@ -360,7 +412,7 @@ func (a *adminServer) securityData(r *http.Request) (securityView, error) {
 // with withCode, a current second factor) must be presented again, under the
 // same per-address limits as signing in.
 func (a *adminServer) reauthorize(w http.ResponseWriter, r *http.Request, withCode bool) bool {
-	ip, key := loginAddr(r.RemoteAddr)
+	ip, key := a.limiterKey(r)
 	wait, ok := a.limiter.begin(key)
 	if !ok {
 		setRetryAfter(w, wait)
@@ -411,7 +463,16 @@ func (a *adminServer) securityAction(w http.ResponseWriter, r *http.Request, sid
 		}
 		adminSuccess(w, r, message, back)
 	}
-	save := func(message string, fn func(*adminAuthState) error) { saveThen(adminSecurityPath, message, fn) }
+	// Loosening or revoking access also signs out all other browsers.
+	revoke := func(message string, fn func(*adminAuthState) error) {
+		saveThen(adminSecurityPath, message, func(st *adminAuthState) error {
+			if err := fn(st); err != nil {
+				return err
+			}
+			a.endOtherSessions(sid)
+			return nil
+		})
+	}
 	switch strings.TrimPrefix(r.URL.Path, adminSecurityPrefix) {
 	case "totp/begin":
 		if st.TOTPSecret != "" {
@@ -452,12 +513,8 @@ func (a *adminServer) securityAction(w http.ResponseWriter, r *http.Request, sid
 		}
 		a.mu.Lock()
 		a.pending = pendingTOTP{}
-		for k := range a.sessions {
-			if k != sid {
-				delete(a.sessions, k)
-			}
-		}
 		a.mu.Unlock()
+		a.endOtherSessions(sid)
 		a.srv.logf("admin second factor enabled")
 		a.renderBackupCodes(w, codes)
 	case "totp/disable":
@@ -469,18 +526,18 @@ func (a *adminServer) securityAction(w http.ResponseWriter, r *http.Request, sid
 			return
 		}
 		a.srv.logf("admin second factor disabled")
-		save("已关闭二次验证，所有信任设备已失效", func(st *adminAuthState) error {
+		revoke("已关闭二次验证，所有信任设备已失效", func(st *adminAuthState) error {
 			st.disableSecondFactor()
 			return nil
 		})
 	case "trusted/delete":
 		id := r.PostForm.Get("id")
-		save("已删除信任设备", func(st *adminAuthState) error {
+		revoke("已删除信任设备", func(st *adminAuthState) error {
 			st.Trusted = slices.DeleteFunc(st.Trusted, func(d trustedDevice) bool { return d.ID == id })
 			return nil
 		})
 	case "trusted/clear":
-		save("已删除全部信任设备", func(st *adminAuthState) error {
+		revoke("已删除全部信任设备", func(st *adminAuthState) error {
 			st.Trusted, st.PasswordRef = nil, ""
 			return nil
 		})

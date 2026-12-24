@@ -36,12 +36,14 @@
 如果你下载的是 Cloudy Server 交付包，只需将对应 CPU 架构的 Linux 压缩包（`Linux/cloudy-server-linux-amd64.tar.gz` 或 `Linux/cloudy-server-linux-arm64.tar.gz`）与 `Docker/Dockerfile.prebuilt` 放在同一目录即可本地构建镜像：
 
 ```bash
-# x86_64 (amd64) 主机：
-docker build -f Dockerfile.prebuilt -t cloudy-server:local .
+# 构建机与运行的机器架构相同（自动识别 amd64 / arm64）：
+DOCKER_BUILDKIT=1 docker build -f Dockerfile.prebuilt -t cloudy-server:local .
 
-# ARM64 主机：
-docker build -f Dockerfile.prebuilt --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+# 在 x86_64 电脑上给 ARM64 的 NAS 构建（反过来用 linux/amd64）：
+docker buildx build --platform linux/arm64 --load -f Dockerfile.prebuilt -t cloudy-server:local .
 ```
+
+跨架构构建需要 QEMU 模拟：Docker Desktop 自带，Linux 可安装 `qemu-user-static`。不要只传 `--build-arg TARGETARCH`，那样基础系统和服务程序的架构会不一致。构建最后会运行一次 `cloudyd -version`，架构不符会直接失败；导出前可再用 `docker image inspect -f '{{.Architecture}}' cloudy-server:local` 核对。
 
 **跨机离线导入（适合不想在 NAS 上执行构建的场景）**：
 在另一台已安装 Docker 的 Linux 主机上按目标架构构建后导出镜像包，再拷贝至目标机器导入：
@@ -59,11 +61,11 @@ docker load -i cloudy-server-local.tar
 在仓库根目录直接通过 `scripts/server/docker/Dockerfile` 构建（内置 `golang:1.27.5-alpine` 多阶段交叉编译，BuildKit 会自动读取同目录下的 `Dockerfile.dockerignore`，排除 `.git/`、`build/`、`docs/`、`mobile/`、`*Cloudy-Sources*` 以及本地数据库、密钥与凭据）：
 
 ```bash
-# 从仓库根目录构建 amd64 镜像：
-docker build -f scripts/server/docker/Dockerfile -t cloudy-server:local .
+# 从仓库根目录构建与本机架构相同的镜像：
+DOCKER_BUILDKIT=1 docker build -f scripts/server/docker/Dockerfile -t cloudy-server:local .
 
 # 或显式指定 arm64：
-docker build -f scripts/server/docker/Dockerfile --build-arg TARGETARCH=arm64 -t cloudy-server:local .
+docker buildx build --platform linux/arm64 --load -f scripts/server/docker/Dockerfile -t cloudy-server:local .
 
 # 或直接使用开发者 Compose 模板一键构建并启动：
 docker compose --project-directory . -f scripts/server/docker/docker-compose.build.yml up -d --build
@@ -88,11 +90,10 @@ sudo chown 10001:10001 ./backups
 sudo chmod 700 ./backups
 ```
 
-复制模板 `scripts/server/docker/.env.example` 为 `.env`，并复制 `scripts/server/docker/docker-compose.example.yml` 为 `docker-compose.yml`。在 `.env` 中将 `CLOUDYD_BASE` 修改为你实际的外部 HTTPS 根地址（**必填**，因为容器内启用了 `CLOUDYD_ALLOW_NON_LOOPBACK=1`，服务端要求必须提供不含路径与查询串的 `https://` 根地址才会启动）：
+复制模板 `scripts/server/docker/.env.example` 为 `.env`，并复制 `scripts/server/docker/docker-compose.example.yml` 为 `docker-compose.yml`。在 `.env` 中将 `CLOUDYD_BASE` 修改为你实际的外部 HTTPS 根地址（**必填**，因为容器内启用了 `CLOUDYD_ALLOW_NON_LOOPBACK=1`，服务端要求必须提供不含路径与查询串的 `https://` 根地址才会启动；没有填写时 Compose 会报错，不会启动容器）：
 
 ```dotenv
 CLOUDYD_BASE=https://music.example.com
-CLOUDYD_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 CLOUDYD_BACKUP_INTERVAL=24h
 CLOUDYD_BACKUP_KEEP=7
 CLOUDYD_MEM_LIMIT=10
@@ -154,7 +155,7 @@ Web 管理页**默认关闭**。如果需要在容器内启用 Web 管理页，�
        - ./secrets/admin.crt:/run/secrets/admin.crt:ro
        - ./secrets/admin.key:/run/secrets/admin.key:ro
      ```
-   - `environment`（或在 `.env` 中）设置：
+   - `environment` 中取消这四行的注释（只写在 `.env` 里不会传进容器）：
      ```yaml
      CLOUDYD_ADMIN_LISTEN: "0.0.0.0:19764"
      CLOUDYD_ADMIN_PASSWORD_FILE: "/run/secrets/admin.pass"
@@ -170,6 +171,8 @@ Web 管理页**默认关闭**。如果需要在容器内启用 Web 管理页，�
    ssh -L 19764:127.0.0.1:19764 你的用户名@宿主机IP
    ```
    随后在电脑浏览器打开 **`https://127.0.0.1:19764/admin`**（注意是 `https://`；首次使用自签证书时在浏览器中核对指纹后继续访问）。
+
+> **放公网前先核对登录记录里的地址**：登录失败按来访 IP 锁定。部分环境（如 Docker Desktop、IPv6 映射、某些 NAS）会把所有访客变成同一个网关地址，陌生人连续输错就会把你一起锁在外面。请从两个不同的外网地址各登录失败一次，看「安全」页登录记录的 IP 是否不同。相同时不建议直接放公网，或先在常用浏览器勾选「信任此设备」（信任的浏览器单独计数）。被锁时在宿主机执行 `docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -unlock-admin`。
 
 ### 4.2 备选方案：`network_mode: host`（仅当明确需要宿主机网络栈时）
 
@@ -213,7 +216,10 @@ docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup /data/backup-XXX
    SNAP=$(docker exec cloudy-server /usr/local/bin/cloudyd-ctl -dir /data -backup -backup-keep 7)
    docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup "$SNAP"
    ```
-2. **重新构建或导入新版 `cloudy-server:local` 镜像**（参见第 2 节）。
+2. **给当前镜像留一个回退标签，再重新构建或导入新版**（参见第 2 节）。新版会占用 `cloudy-server:local` 这个标签，不先留标签就无法回退：
+   ```bash
+   docker tag cloudy-server:local cloudy-server:rollback
+   ```
 3. **重建容器**（Docker 会发送 `SIGTERM` 触发 `cloudyd` 在 `stop_grace_period: 15s` 内优雅退出并释放 `.server.lock`）：
    ```bash
    docker compose up -d
@@ -226,7 +232,11 @@ docker exec cloudy-server /usr/local/bin/cloudyd -verify-backup /data/backup-XXX
 
 ### 6.2 版本回退与数据恢复
 
-- **仅回退镜像版本**：将 `docker-compose.yml` 中的 `image` 切回已保留的旧版标签，执行 `docker compose up -d` 即可。
+- **仅回退镜像版本**：用升级前留下的标签恢复旧镜像，再重建容器：
+  ```bash
+  docker tag cloudy-server:rollback cloudy-server:local
+  docker compose up -d --force-recreate
+  ```
 - **恢复数据库快照**：先停止运行中的容器，再用一次性临时容器执行只读预览与确认恢复：
   ```bash
   docker compose stop cloudy-server

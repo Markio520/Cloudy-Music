@@ -3,6 +3,7 @@
 package privatecloud
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -22,7 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // Options configures a Private Cloud server instance.
@@ -61,7 +62,8 @@ type Server struct {
 	backupKeep     int
 
 	syncSem     chan struct{}
-	pkgSem      chan struct{}
+	pkgSem      chan struct{} // component and package downloads
+	listSem     chan struct{} // small lists, never queued behind a download
 	backupMu    sync.Mutex
 	backupWg    sync.WaitGroup
 	dbRW        sync.RWMutex
@@ -75,10 +77,16 @@ type Server struct {
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
 	lastFree     atomic.Int64
+	faults       faultLog
+	guard        *restoreGuard
 	lastSyncUnix atomic.Int64
 }
 
 func openServerDB(path string) (*sql.DB, error) {
+	// SQLite creates its log files with the mode of the main file.
+	if err := createPrivateFile(path); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
@@ -158,6 +166,8 @@ func StartWithOptions(opts Options) (*Server, error) {
 			lock.Close()
 		}
 	}()
+	// The lock proves that no other instance is still writing these files.
+	removeStaleTemps(opts.Dir)
 	db, err := openServerDB(filepath.Join(opts.Dir, "server.sqlite"))
 	if err != nil {
 		_ = ln.Close()
@@ -179,6 +189,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		backupKeep:  opts.BackupKeep,
 		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
 		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
+		listSem:     make(chan struct{}, 1),
 		pkgCache:    make(map[string]pkgMeta),
 		bridgeCache: make(map[string]bridgeManifestMeta),
 		stopCh:      make(chan struct{}),
@@ -210,6 +221,9 @@ END;`)
 	}
 	if err == nil {
 		err = db.QueryRow("SELECT id FROM library").Scan(&s.Library)
+	}
+	if err == nil {
+		s.guard, err = loadRestoreGuard(db, opts.Dir)
 	}
 	if err != nil {
 		_ = ln.Close()
@@ -287,27 +301,50 @@ func (s *Server) releaseMemNow() {
 	s.lastFree.Store(time.Now().UnixMilli())
 }
 
+// maybeReleaseMem runs in the background so the response it follows is not
+// held back by a collection.
 func (s *Server) maybeReleaseMem() {
 	now := time.Now().UnixMilli()
 	prev := s.lastFree.Load()
 	if now-prev < 250 || !s.lastFree.CompareAndSwap(prev, now) {
 		return
 	}
-	s.releaseMemNow()
+	go s.releaseMemNow()
+}
+
+const (
+	backupStartDelay = time.Minute
+	backupRetryDelay = 10 * time.Minute
+)
+
+// nextBackupDelay counts from the newest snapshot rather than from startup, so
+// a machine that is switched off every day still gets its scheduled backups.
+func (s *Server) nextBackupDelay(interval time.Duration) time.Duration {
+	overdue := min(interval/10, backupStartDelay)
+	list, err := ListBackups(s.dir)
+	if err != nil || len(list) == 0 {
+		return overdue
+	}
+	// A snapshot dated in the future (clock change) must not stall the schedule.
+	return min(max(interval-time.Since(list[0].ModifiedAt), overdue), interval)
 }
 
 func (s *Server) backupLoop(interval time.Duration) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
+	wait := s.nextBackupDelay(interval)
 	for {
+		t := time.NewTimer(wait)
 		select {
 		case <-s.stopCh:
+			t.Stop()
 			return
 		case <-t.C:
-			if _, err := s.BackupWithRetention(s.backupKeep); err != nil {
-				s.logf("scheduled backup failed: %v", err)
-			}
 		}
+		if _, err := s.BackupWithRetention(s.backupKeep); err != nil {
+			s.logf("scheduled backup failed: %v", err)
+			wait = min(interval, backupRetryDelay)
+			continue
+		}
+		wait = s.nextBackupDelay(interval)
 	}
 }
 
@@ -394,12 +431,130 @@ func (s *Server) Backup() (string, error) {
 	return s.BackupWithRetention(s.backupKeep)
 }
 
+// workerWait bounds how long a request queues for a worker before it gets a
+// 503. It stays well below the 15 second client and server timeouts.
+const workerWait = 5 * time.Second
+
 func acquireSem(ctx context.Context, sem chan struct{}) bool {
 	select {
 	case sem <- struct{}{}:
 		return true
+	default:
+	}
+	t := time.NewTimer(workerWait)
+	defer t.Stop()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-t.C:
 	case <-ctx.Done():
+	}
+	return false
+}
+
+// acquireFiles takes the worker for a list or a download. The two are separate
+// so that one slow download cannot hold up everyone else's lists.
+func (s *Server) acquireFiles(w http.ResponseWriter, r *http.Request, download bool) (release func(), ok bool) {
+	sem := s.listSem
+	if download {
+		sem = s.pkgSem
+	}
+	if !acquireSem(r.Context(), sem) {
+		writeBusy(w)
+		return nil, false
+	}
+	return func() {
+		<-sem
+		s.maybeReleaseMem()
+	}, true
+}
+
+func writeBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+// admitSync checks the device and reads the whole body before taking a worker,
+// so neither unknown tokens nor slow uploads can occupy one. The caller must
+// release s.syncSem when it returns true.
+func (s *Server) admitSync(w http.ResponseWriter, r *http.Request, hash string, limit int64) bool {
+	var owner string
+	s.dbRW.RLock()
+	err := s.db.QueryRowContext(r.Context(), deviceOwnerSQL, hash).Scan(&owner)
+	s.dbRW.RUnlock()
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		w.WriteHeader(401)
 		return false
+	case err != nil:
+		s.fail(w, r, err)
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		w.WriteHeader(400)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if !acquireSem(r.Context(), s.syncSem) {
+		writeBusy(w)
+		return false
+	}
+	return true
+}
+
+func (s *Server) releaseSync() {
+	<-s.syncSem
+	s.maybeReleaseMem()
+}
+
+// faultLog limits repeated 500 records so a broken disk cannot flood the log.
+type faultLog struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (f *faultLog) allow(key string, now time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if now.Sub(f.last[key]) < time.Minute {
+		return false
+	}
+	if f.last == nil {
+		f.last = make(map[string]time.Time)
+	}
+	f.last[key] = now
+	return true
+}
+
+// fail answers 500 and records why. Only SQLite's own text is logged: other
+// errors may quote playlist or song data.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	w.WriteHeader(http.StatusInternalServerError)
+	if r.Context().Err() != nil || !s.faults.allow(r.URL.Path, time.Now()) {
+		return
+	}
+	reason := "internal error"
+	var dbErr *sqlite.Error
+	if errors.As(err, &dbErr) {
+		reason = dbErr.Error()
+	}
+	s.logf("request failed path=%s status=500 reason=%s", r.URL.Path, reason)
+}
+
+// failSync maps an exchange error to the status shared by all sync endpoints.
+func (s *Server) failSync(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case strings.Contains(err.Error(), "cloudy_user_quota"):
+		w.WriteHeader(http.StatusInsufficientStorage)
+	case errors.Is(err, ErrUnauthorized):
+		w.WriteHeader(401)
+	case errors.Is(err, ErrInvalidChange):
+		w.WriteHeader(400)
+	case errors.Is(err, ErrCursorRollback), errors.Is(err, ErrProfileConflict):
+		w.WriteHeader(http.StatusConflict)
+	default:
+		s.fail(w, r, err)
 	}
 }
 
@@ -472,7 +627,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res, err := s.redeem(token, strings.TrimSpace(req.DeviceName), strings.TrimSpace(req.Platform))
 		var pendingErr *PendingApprovalError
 		var limitErr *DeviceLimitError
+		var lockedErr *PairLockedError
 		switch {
+		case errors.As(err, &lockedErr):
+			writePairLocked(w, lockedErr)
+			return
 		case errors.As(err, &pendingErr):
 			writePendingApproval(w, pendingErr)
 			return
@@ -500,82 +659,42 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleCapabilities(w, r, hash)
 		return
 	case "/v1/packages":
-		if !acquireSem(r.Context(), s.pkgSem) {
-			w.WriteHeader(503)
-			return
-		}
-		defer func() {
-			<-s.pkgSem
-			s.maybeReleaseMem()
-		}()
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		s.packages(w, r, hash)
 		return
 	case "/v1/package-info":
-		if !acquireSem(r.Context(), s.pkgSem) {
-			w.WriteHeader(503)
-			return
-		}
-		defer func() {
-			<-s.pkgSem
-			s.maybeReleaseMem()
-		}()
 		s.packageInfos(w, r, hash)
 		return
 	case "/v1/bridge":
-		if !acquireSem(r.Context(), s.pkgSem) {
-			w.WriteHeader(503)
-			return
-		}
-		defer func() {
-			<-s.pkgSem
-			s.maybeReleaseMem()
-		}()
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		s.bridge(w, r, hash)
 		return
 	case "/v1/profile":
-		if !acquireSem(r.Context(), s.syncSem) {
-			w.WriteHeader(503)
+		if !s.admitSync(w, r, hash, 1<<20) {
 			return
 		}
-		defer func() {
-			<-s.syncSem
-			s.maybeReleaseMem()
-		}()
+		defer s.releaseSync()
 		s.handleProfile(w, r, hash)
 		return
 	case "/v1/order":
-		if !acquireSem(r.Context(), s.syncSem) {
-			w.WriteHeader(503)
+		if !s.admitSync(w, r, hash, 2<<20) {
 			return
 		}
-		defer func() {
-			<-s.syncSem
-			s.maybeReleaseMem()
-		}()
+		defer s.releaseSync()
 		s.handleOrder(w, r, hash)
 		return
 	case "/v1/extras":
-		if !acquireSem(r.Context(), s.syncSem) {
-			w.WriteHeader(503)
+		if !s.admitSync(w, r, hash, 1<<20) {
 			return
 		}
-		defer func() {
-			<-s.syncSem
-			s.maybeReleaseMem()
-		}()
+		defer s.releaseSync()
 		s.handleExtras(w, r, hash)
 		return
 	case "/v1/sync":
-		if !acquireSem(r.Context(), s.syncSem) {
-			w.WriteHeader(503)
+		if !s.admitSync(w, r, hash, 2<<20) {
 			return
 		}
-		defer func() {
-			<-s.syncSem
-			s.maybeReleaseMem()
-		}()
+		defer s.releaseSync()
 	default:
 		w.WriteHeader(404)
 		return
@@ -590,16 +709,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.exchange(hash, b)
 	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "cloudy_user_quota"):
-			w.WriteHeader(http.StatusInsufficientStorage)
-		case errors.Is(err, ErrUnauthorized):
-			w.WriteHeader(401)
-		case errors.Is(err, ErrInvalidChange):
-			w.WriteHeader(400)
-		default:
-			w.WriteHeader(500)
-		}
+		s.failSync(w, r, err)
 		return
 	}
 	json.NewEncoder(w).Encode(out)
@@ -622,8 +732,11 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 			return Batch{}, err
 		}
 		var head int64
-		if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes WHERE owner=?", owner).Scan(&head); err != nil || head < b.After {
-			return Batch{}, errors.New("服务器记录早于本地同步版本")
+		if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM changes WHERE owner=?", owner).Scan(&head); err != nil {
+			return Batch{}, err
+		}
+		if head < b.After || !s.guard.allows(owner, hash, b.After) {
+			return Batch{}, ErrCursorRollback
 		}
 		for _, op := range b.Changes {
 			if err := op.Validate(); err != nil {
@@ -659,6 +772,12 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 			out.Changes = append(out.Changes, op)
 		}
 		if err = rows.Err(); err != nil {
+			return Batch{}, err
+		}
+		if err = rows.Close(); err != nil {
+			return Batch{}, err
+		}
+		if err = s.guard.issue(owner, hash, out.After); err != nil {
 			return Batch{}, err
 		}
 		if err = tx.Commit(); err != nil {

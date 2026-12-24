@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,30 +37,51 @@ type accountState struct {
 	approvedTokens map[string]approvedDeviceGrant
 	seenMu         sync.Mutex
 	lastSeen       map[string]int64
-	loginSem       chan struct{}
-	registerSem    chan struct{}
+	loginSem       *accountSlot
+	registerSem    *accountSlot
 }
 
 func newAccountState() accountState {
 	return accountState{
-		loginSem:    make(chan struct{}, 1),
-		registerSem: make(chan struct{}, 1),
+		loginSem:    newAccountSlot(),
+		registerSem: newAccountSlot(),
 	}
 }
 
-func acquireAccountSlot(r *http.Request, sem chan struct{}, wait time.Duration) bool {
-	if sem == nil {
-		return true
-	}
+// One password derivation takes most of a second on a slow CPU, so the wait
+// covers several of them. The queue is short because anyone can join it.
+const (
+	accountSlotWait  = 5 * time.Second
+	accountSlotQueue = 8
+	// Once strangers have failed too often, every attempt is delayed instead of
+	// refused. At one attempt at a time this still allows at most 30 a minute.
+	accountFloodDelay = 2 * time.Second
+)
+
+// accountSlot admits one password derivation at a time.
+type accountSlot struct {
+	slot    chan struct{}
+	waiting atomic.Int32
+}
+
+func newAccountSlot() *accountSlot { return &accountSlot{slot: make(chan struct{}, 1)} }
+
+func (a *accountSlot) release() { <-a.slot }
+
+func (a *accountSlot) acquire(r *http.Request) bool {
 	select {
-	case sem <- struct{}{}:
+	case a.slot <- struct{}{}:
 		return true
 	default:
 	}
-	timer := time.NewTimer(wait)
+	defer a.waiting.Add(-1)
+	if a.waiting.Add(1) > accountSlotQueue {
+		return false
+	}
+	timer := time.NewTimer(accountSlotWait)
 	defer timer.Stop()
 	select {
-	case sem <- struct{}{}:
+	case a.slot <- struct{}{}:
 		return true
 	case <-timer.C:
 		return false
@@ -117,15 +139,11 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 	if registration != "" {
 		sem = s.accounts.registerSem
 	}
-	if !acquireAccountSlot(r, sem, 500*time.Millisecond) {
-		w.WriteHeader(429)
+	if !sem.acquire(r) {
+		writeAccountBusy(w)
 		return
 	}
-	defer func() {
-		if sem != nil {
-			<-sem
-		}
-	}()
+	defer sem.release()
 	var reply accountReply
 	var err error
 	if registration != "" {
@@ -183,12 +201,16 @@ func (s *Server) registerAccount(req accountRequest, grant string) (accountReply
 		return accountReply{}, err
 	}
 	defer tx.Rollback()
-	a.invitations.Lock()
-	expiry = a.pending[grant]
-	a.invitations.Unlock()
-	if expiry <= time.Now().Unix() {
+	giveBack, ok := s.claimMemberInvite(grant)
+	if !ok {
 		return accountReply{}, ErrAccountDenied
 	}
+	joined := false
+	defer func() {
+		if !joined {
+			giveBack()
+		}
+	}()
 	var defAllowPwd int
 	var defLimit int
 	var defMode string
@@ -243,9 +265,7 @@ func (s *Server) registerAccount(req accountRequest, grant string) (accountReply
 		return accountReply{}, err
 	}
 	reply, err := grantLogin(tx, owner, lib, req.DeviceName, req.Platform)
-	if err == nil {
-		s.consumeMemberInvite(grant)
-	}
+	joined = err == nil
 	return reply, err
 }
 
@@ -272,6 +292,7 @@ func (s *Server) verifyAccountPassword(loginName, password string) (owner, lib, 
 	now := time.Now().Unix()
 	var salt string
 	var verifier []byte
+	var blocked, flooded int
 	err = func() error {
 		s.dbRW.RLock()
 		defer s.dbRW.RUnlock()
@@ -283,8 +304,7 @@ func (s *Server) verifyAccountPassword(loginName, password string) (owner, lib, 
 			return err
 		}
 		bucket = digest(folded)
-		var blocked int
-		if err := s.db.QueryRow("SELECT count(*) FROM login_limits WHERE (bucket=? AND failures>=5) OR (bucket='all' AND failures>=30)", bucket).Scan(&blocked); err != nil {
+		if err := s.db.QueryRow("SELECT count(CASE WHEN bucket=? AND failures>=5 THEN 1 END), count(CASE WHEN bucket='all' AND failures>=30 THEN 1 END) FROM login_limits", bucket).Scan(&blocked, &flooded); err != nil {
 			return err
 		}
 		if blocked != 0 {
@@ -304,6 +324,9 @@ WHERE u.disabled=0 AND (up.username=?1 OR (up.username IS NULL AND u.name=?1))`,
 	}()
 	if err != nil {
 		return "", "", "", err
+	}
+	if flooded != 0 {
+		time.Sleep(accountFloodDelay)
 	}
 	test, err := passwordVerifier(password, salt)
 	if err != nil {

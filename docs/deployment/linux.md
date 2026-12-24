@@ -15,6 +15,7 @@
 - `cloudy-server.service`：加固版 `systemd` 服务单元模板
 - `cloudy-server.env.example`：环境变量配置模板（默认回环监听）
 - `manage-server.sh`：预检、状态查询、在线热备份、校验、恢复预览与升级检查脚本
+- `Caddyfile.example`、`nginx.conf.example`：HTTPS 反向代理模板
 - `README-LINUX.txt`、`LICENSE`、`SHA256SUMS.txt`
 
 ---
@@ -70,7 +71,7 @@ sudo chmod 0640 /etc/cloudy-server/cloudy-server.env
 
 > **安全提示**：若需启用 Web 管理页，请将口令写入 `/etc/cloudy-server/admin.pass`（`chown cloudy:cloudy`、`chmod 600`），在 `.env` 中配置 `CLOUDYD_ADMIN_LISTEN=127.0.0.1:19764` 与 `CLOUDYD_ADMIN_PASSWORD_FILE=/etc/cloudy-server/admin.pass`。
 >
-> **放公网（可选）**：管理后台可以放公网。把域名解析到本机并放行 TCP `19764`，在 `.env` 中设置 `CLOUDYD_ADMIN_LISTEN=0.0.0.0:19764`、`CLOUDYD_ADMIN_CERT`、`CLOUDYD_ADMIN_KEY`（`cloudy` 用户可读的 PEM，续期后重启服务）和口令文件。建议开启二次验证并使用强口令，风险见 [Web 管理后台说明](../server/web-admin.md#22-公网开放管理后台可选)。验证器丢失时执行 `sudo -u cloudy cloudyd -dir /var/lib/cloudy-server -reset-admin-2fa`。
+> **放公网（可选）**：管理后台可以放公网。把域名解析到本机并放行 TCP `19764`，在 `.env` 中设置 `CLOUDYD_ADMIN_LISTEN=0.0.0.0:19764`、`CLOUDYD_ADMIN_CERT`、`CLOUDYD_ADMIN_KEY`（`cloudy` 用户可读的 PEM，续期后重启服务）和口令文件。建议开启二次验证并使用强口令，风险见 [Web 管理后台说明](../server/web-admin.md#22-公网开放管理后台可选)。验证器丢失时执行 `sudo -u cloudy cloudyd -dir /var/lib/cloudy-server -reset-admin-2fa`；只是登录被锁定时改用 `-unlock-admin`。
 
 ### 2.4 安装并启动 `systemd` 服务
 
@@ -93,19 +94,38 @@ sudo systemctl status cloudy-server
 - **健康检查**：
   - 进程与控制通道：`sudo -u cloudy /usr/local/bin/cloudyd-ctl -dir /var/lib/cloudy-server -status`
   - HTTP 探针：`curl -fsS http://127.0.0.1:19763/healthz`（返回 `{"status":"ok","version":"1.1.0"}`）
-- **HTTPS 反向代理**：参考 `scripts/server/reverse-proxy/Caddyfile.example` 或 `nginx.conf.example`，将公网 HTTPS 域名转发至 `127.0.0.1:19763`（**仅放行 14 个 `POST /v1/*` 业务接口**，包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限，绝不转发 `/healthz`、`/admin`、`/control`，读取超时 ≥ 120s）。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
+- **HTTPS 反向代理**：参考随包附带的 `Caddyfile.example` 或 `nginx.conf.example`（仓库位置 `scripts/server/reverse-proxy/`），将公网 HTTPS 域名转发至 `127.0.0.1:19763`（**仅放行 14 个 `POST /v1/*` 业务接口**，包含 `/v1/account`、`/v1/account-recovery` 4096 B 上限，绝不转发 `/healthz`、`/admin`、`/control`，读取超时 ≥ 120s）。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
+
+  Nginx 模板里的 `http2 on;` 需要 1.25.1 或更高版本；Debian 12、Ubuntu 24.04 自带的版本较旧，按模板内注释改成旧写法。
+
+### 2.6 首次配对
+
+`systemd` 单元不带 `-invite`。先在 `cloudy-server.env` 中设好 `CLOUDYD_BASE`，再停服并临时在前台启动一次：
+
+```bash
+sudo systemctl stop cloudy-server
+sudo -u cloudy cloudyd -dir /var/lib/cloudy-server -base https://music.example.com -invite
+```
+
+保持它运行，在另一个终端读取链接，粘贴到 Cloudy Music 的「设置 → 私人云与同步」。链接五分钟内有效，只能用一次：
+
+```bash
+sudo -u cloudy cat /var/lib/cloudy-server/invite.txt
+```
+
+配对完成后按 `Ctrl+C`（`invite.txt` 会自动删除），再执行 `sudo systemctl start cloudy-server`。之后可在已配对的设备或网页管理后台添加更多设备。
 
 ---
 
 ## 3. 使用 `manage-server.sh` 进行日常运维
 
-`cloudy-server-manage`（即 `manage-server.sh`）启动时会自动安全读取 `/etc/cloudy-server/cloudy-server.env` 中的 `CLOUDYD_*` 键值（不执行任意 shell 代码，可通过 `CLOUDYD_ENV_FILE` 指定其他路径，且命令行显式传入的环境变量优先级更高）；服务在线时自动通过 `cloudyd-ctl` 与运行中实例通信，不会打开第二个 SQLite 连接：
+`cloudy-server-manage`（即 `manage-server.sh`）启动时会自动安全读取 `/etc/cloudy-server/cloudy-server.env` 中的 `CLOUDYD_*` 键值（不执行任意 shell 代码，可通过 `CLOUDYD_ENV_FILE` 指定其他路径，且命令行显式传入的环境变量优先级更高）；服务在线时自动通过 `cloudyd-ctl` 与运行中实例通信，不会打开第二个 SQLite 连接。数据目录只有服务账号能读，请始终加 `sudo -u cloudy`，否则脚本会报权限不足并退出：
 
 ```bash
 # 查看运行状态（在线走 cloudyd-ctl，离线读库）
 sudo -u cloudy /usr/local/bin/cloudy-server-manage status
 
-# 执行一次在线热备份（按 CLOUDYD_BACKUP_KEEP 清理旧快照）
+# 执行一次在线热备份（按服务端设置的保留份数清理旧快照，可用 CLOUDYD_BACKUP_KEEP 指定）
 sudo -u cloudy /usr/local/bin/cloudy-server-manage backup
 
 # 校验指定备份文件完整性

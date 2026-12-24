@@ -49,7 +49,7 @@ func init() {
 // before flag.Parse() allocates flag tables, keeping short-lived CLI memory minimal.
 func tryFastLocalBackup() {
 	var dir string
-	keep := 7
+	keep, explicit := -1, false
 	isBackup := false
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
@@ -76,19 +76,19 @@ func tryFastLocalBackup() {
 			if err != nil || v < 0 {
 				return
 			}
-			keep = v
+			keep, explicit = v, true
 		case strings.HasPrefix(a, "-backup-keep="):
 			v, err := strconv.Atoi(strings.TrimPrefix(a, "-backup-keep="))
 			if err != nil || v < 0 {
 				return
 			}
-			keep = v
+			keep, explicit = v, true
 		case strings.HasPrefix(a, "--backup-keep="):
 			v, err := strconv.Atoi(strings.TrimPrefix(a, "--backup-keep="))
 			if err != nil || v < 0 {
 				return
 			}
-			keep = v
+			keep, explicit = v, true
 		default:
 			// Other flags present (e.g. -restore, -verify-backup, -invite); use full flag.Parse().
 			return
@@ -96,6 +96,13 @@ func tryFastLocalBackup() {
 	}
 	if !isBackup || dir == "" {
 		return
+	}
+	if env := strings.TrimSpace(os.Getenv("CLOUDYD_BACKUP_KEEP")); !explicit && env != "" {
+		v, err := strconv.Atoi(env)
+		if err != nil || v < 0 {
+			return // reported by the full parser
+		}
+		keep = v
 	}
 	path, ok, err := privatecloud.CallLocalBackup(dir, keep)
 	if !ok {
@@ -170,6 +177,7 @@ type cliConfig struct {
 	invite           bool
 	backup           bool
 	backupKeep       int
+	backupKeepSet    bool // by flag or environment
 	backupInterval   time.Duration
 	verifyBackup     string
 	restore          string
@@ -187,6 +195,7 @@ type cliConfig struct {
 	adminPassFile    string
 	adminPassHash    string
 	resetAdmin2FA    bool
+	unlockAdmin      bool
 	memLimitMB       int
 	showVersion      bool
 }
@@ -288,11 +297,19 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	fs.StringVar(&cfg.adminPassFile, "admin-password-file", envString(getenv, "CLOUDYD_ADMIN_PASSWORD_FILE", ""), "从 UTF-8 文件读取管理口令（自动去掉末尾换行）")
 	fs.StringVar(&cfg.adminPassHash, "admin-password-hash", "", "管理员口令摘要（bcrypt-sha256$…；旧版 SHA-256 十六进制仍可用）")
 	fs.BoolVar(&cfg.resetAdmin2FA, "reset-admin-2fa", false, "在本机关闭管理页二次验证并删除全部信任设备后退出")
+	fs.BoolVar(&cfg.unlockAdmin, "unlock-admin", false, "清除运行中服务器管理页的登录锁定后退出，不改动口令和二次验证")
 	fs.IntVar(&cfg.memLimitMB, "mem-limit", defMemLimit, "Go 运行时软内存上限 (MiB)")
 	fs.BoolVar(&cfg.showVersion, "version", false, "显示版本与协议兼容范围后退出")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
+	// "-confirm false" would otherwise count as -confirm, and every option
+	// behind the stray word would be ignored.
+	if fs.NArg() > 0 {
+		return cfg, fmt.Errorf("无法识别的参数 %q；开关参数请写成 -名称=false", fs.Arg(0))
+	}
+	cfg.backupKeepSet = strings.TrimSpace(getenv("CLOUDYD_BACKUP_KEEP")) != ""
+	fs.Visit(func(f *flag.Flag) { cfg.backupKeepSet = cfg.backupKeepSet || f.Name == "backup-keep" })
 	return cfg, nil
 }
 
@@ -373,10 +390,14 @@ func run() error {
 		if !cfg.confirm {
 			fmt.Printf("PREVIEW integrity=%s library=%s revision=%d devices=%d changes=%d (加 -confirm 执行恢复)\n",
 				info.Integrity, info.Library, info.Revision, info.Devices, info.Changes)
+			fmt.Printf("成员数：当前 %d，恢复后 %d\n", info.CurrentUsers, info.Users)
 			return nil
 		}
 		fmt.Printf("RESTORED library=%s revision=%d devices=%d changes=%d\n",
 			info.Library, info.Revision, info.Devices, info.Changes)
+		if info.StaleDevices {
+			fmt.Println("在该备份之后同步过的设备会停止同步并提示“云端同步版本早于本机”，本机歌单不受影响，处理方法见备份恢复说明")
+		}
 		return nil
 	}
 
@@ -388,6 +409,13 @@ func run() error {
 			return err
 		}
 		fmt.Println("已关闭管理页二次验证，备用码与信任设备已清除")
+		return nil
+	}
+	if cfg.unlockAdmin {
+		if err := privatecloud.UnlockAdminLogin(cfg.dir); err != nil {
+			return err
+		}
+		fmt.Println("已清除管理页登录锁定")
 		return nil
 	}
 	if cfg.stopRunning {
@@ -415,7 +443,11 @@ func run() error {
 	}
 	switch {
 	case cfg.backup:
-		if path, ok, err := privatecloud.CallLocalBackup(cfg.dir, cfg.backupKeep); ok {
+		keep := cfg.backupKeep
+		if !cfg.backupKeepSet {
+			keep = -1
+		}
+		if path, ok, err := privatecloud.CallLocalBackup(cfg.dir, keep); ok {
 			if err != nil {
 				return err
 			}

@@ -88,6 +88,7 @@ func (l *rotatingLogger) rotateLocked() {
 		_ = l.file.Close()
 		l.file = nil
 	}
+	var err error
 	for i := l.keep; i >= 1; i-- {
 		src := l.path
 		if i > 1 {
@@ -95,9 +96,15 @@ func (l *rotatingLogger) rotateLocked() {
 		}
 		dst := fmt.Sprintf("%s.%d", l.path, i)
 		_ = os.Remove(dst)
-		_ = os.Rename(src, dst)
+		err = os.Rename(src, dst)
 	}
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	// The last rename moved the current log. If that failed (on Windows another
+	// program may hold the file), keep appending instead of truncating it.
+	mode := os.O_TRUNC
+	if err != nil {
+		mode = os.O_APPEND
+	}
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|mode, 0600)
 	if err == nil {
 		l.file = f
 		l.size = 0

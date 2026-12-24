@@ -1600,7 +1600,7 @@ func (a *app) submitAccountPassword() {
 			if mode == passwordModeSetup {
 				a.say("cloud", "已设置登录密码")
 			} else {
-				a.say("cloud", "登录密码已更新")
+				a.say("cloud", "登录密码已更新，已登录的设备不受影响，请核对设备列表")
 			}
 			a.redraw()
 		})

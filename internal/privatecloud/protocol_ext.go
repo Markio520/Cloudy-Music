@@ -469,9 +469,9 @@ func (d Device) postOptional(ctx context.Context, path string, body, out any) (b
 			if path == "profile" {
 				return true, res.Header, ErrProfileConflict
 			}
-			return true, res.Header, errors.New("同步版本冲突")
+			return true, res.Header, ErrCursorRollback
 		case http.StatusInsufficientStorage:
-			return true, res.Header, errors.New("私人云容量已满，请联系管理员调整容量")
+			return true, res.Header, ErrStorageFull
 		case 401, 403:
 			return true, res.Header, fmt.Errorf("%w: 请重新配对或检查设备授权", ErrUnauthorized)
 		default:

@@ -22,7 +22,8 @@ COPY internal ./internal
 COPY LICENSE ./LICENSE
 
 ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# Set by BuildKit from --platform. No default: a wrong one would silently mix architectures.
+ARG TARGETARCH
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/cloudyd ./cmd/cloudyd && \
@@ -42,6 +43,9 @@ RUN apk add --no-cache ca-certificates tzdata && \
 COPY --from=builder /out/cloudyd /usr/local/bin/cloudyd
 COPY --from=builder /out/cloudyd-ctl /usr/local/bin/cloudyd-ctl
 COPY --from=builder /src/LICENSE /usr/share/licenses/cloudy-server/LICENSE
+
+# Fails the build when the binary does not match the image architecture.
+RUN cloudyd -version
 
 ENV TMPDIR=/tmp \
     CLOUDYD_DIR=/data \

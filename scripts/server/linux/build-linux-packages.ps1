@@ -38,6 +38,8 @@ Included files:
   - cloudy-server.service      Hardened systemd service unit
   - cloudy-server.env.example  Environment configuration template (loopback defaults)
   - manage-server.sh           Preflight, status, backup, verify, restore-preview & upgrade-check helper
+  - Caddyfile.example          HTTPS reverse proxy template for Caddy
+  - nginx.conf.example         HTTPS reverse proxy template for Nginx
   - LICENSE                    GNU AGPL v3 license
   - SHA256SUMS.txt             SHA-256 manifest of all package files
 
@@ -59,8 +61,16 @@ Quick start (systemd):
        sudo cp cloudy-server.service /etc/systemd/system/cloudy-server.service
        sudo systemctl daemon-reload
        sudo systemctl enable --now cloudy-server
-  5. Configure HTTPS reverse proxy (Caddy or Nginx) to forward POST /v1/* to 127.0.0.1:19763.
+  5. Configure an HTTPS reverse proxy with Caddyfile.example or nginx.conf.example. Besides the
+     POST /v1/* interfaces it must forward GET / (exactly the root path), which explains
+     invitation links opened in a browser. Set CLOUDYD_BASE to the public https:// address.
      Before publishing the web admin port (19764), read docs/server/web-admin.md.
+  6. Pair the first device. Stop the service, then create a link that works once for 5 minutes:
+       sudo systemctl stop cloudy-server
+       sudo -u cloudy cloudyd -dir /var/lib/cloudy-server -base https://YOUR-DOMAIN -invite
+     Keep it running, and in a second terminal read the link and paste it into Cloudy Music:
+       sudo -u cloudy cat /var/lib/cloudy-server/invite.txt
+     After pairing press Ctrl+C and run: sudo systemctl start cloudy-server
 "@
 
 Push-Location $repoRoot
@@ -84,6 +94,9 @@ try {
         Copy-UnixTextFile (Join-Path $PSScriptRoot 'cloudy-server.service') (Join-Path $pkgDir 'cloudy-server.service')
         Copy-UnixTextFile (Join-Path $PSScriptRoot 'cloudy-server.env.example') (Join-Path $pkgDir 'cloudy-server.env.example')
         Copy-UnixTextFile (Join-Path $PSScriptRoot 'manage-server.sh') (Join-Path $pkgDir 'manage-server.sh')
+        foreach ($proxy in @('Caddyfile.example', 'nginx.conf.example')) {
+            Copy-UnixTextFile (Join-Path $PSScriptRoot "..\reverse-proxy\$proxy") (Join-Path $pkgDir $proxy)
+        }
         Copy-UnixTextFile (Join-Path $repoRoot 'LICENSE') (Join-Path $pkgDir 'LICENSE')
         Write-UnixTextFile -Path (Join-Path $pkgDir 'README-LINUX.txt') -Text $readmeContent
 

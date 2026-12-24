@@ -28,6 +28,10 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
+// librarySyncTimeout bounds a whole library sync. A first sync may need
+// hundreds of requests; each of those has its own short timeout.
+const librarySyncTimeout = 10 * time.Minute
+
 var autoSyncPollInterval = 30 * time.Second
 
 type privateCloudState struct {
@@ -462,7 +466,8 @@ func (a *app) cloudJob(job func(context.Context, *privateCloudState) error, onFa
 				}
 				if s.device.Token == "" || s.pendingBind {
 					s.lastError = friendlyCloudError(err)
-					if errors.Is(err, cloud.ErrUnauthorized) {
+					var locked *cloud.PairLockedError
+					if errors.Is(err, cloud.ErrUnauthorized) && !errors.As(err, &locked) {
 						s.lastError = "配对码或邀请已失效，请在原设备上重新生成。"
 					}
 				}
@@ -1003,7 +1008,7 @@ func (a *app) startSyncChoice(dir string, switchLib bool, choice *libraryScope) 
 	if s.cancel != nil {
 		s.cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), librarySyncTimeout)
 	s.cancel = cancel
 	s.busy, s.syncing = true, true
 	gen := s.gen
@@ -1067,7 +1072,7 @@ func (a *app) startAutoSync(dir string, autoPoll bool) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), librarySyncTimeout)
 	s.cancel = cancel
 	s.busy, s.syncing = true, true
 	gen := s.gen
