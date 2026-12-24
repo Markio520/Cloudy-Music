@@ -1,71 +1,45 @@
 package com.markio520.cloudymusic.ui.player
 
-import com.markio520.cloudymusic.ui.components.CloudyTextField
-import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import androidx.compose.ui.draw.drawBehind
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,13 +47,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
@@ -105,12 +77,10 @@ import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.playback.SleepTimerManager
 import com.markio520.cloudymusic.playback.SleepTimerMode
 import com.markio520.cloudymusic.playback.SleepTimerState
-import com.markio520.cloudymusic.ui.components.formatDuration
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -523,7 +493,7 @@ private fun SystemVolumeRow() {
     ) {
         Icon(CloudyIcons.Wave, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(12.dp))
-        com.markio520.cloudymusic.ui.components.CloudyScrubBar(
+        CloudySlider(
             value = if (dragging) dragFraction else level.toFloat() / max,
             onValueChange = { frac ->
                 dragging = true
@@ -531,8 +501,6 @@ private fun SystemVolumeRow() {
                 apply(frac)
             },
             onValueChangeFinished = { dragging = false },
-            activeColor = c.inkPrimary,
-            inactiveColor = c.inkPrimary.copy(alpha = 0.08f),
             modifier = Modifier.weight(1f),
         )
     }
@@ -693,14 +661,13 @@ private fun SpeedPanelContent(
         TextButton(onClick = onReset) { Text("恢复正常速度 (1.0×)", color = c.accent) }
     }
 
-    Slider(
+    CloudySlider(
         value = speed,
         onValueChange = { raw ->
             val snapped = (raw * 20f).roundToInt() / 20f
             onSetSpeed(snapped.coerceIn(0.5f, 2.0f), preservePitch)
         },
         valueRange = 0.5f..2.0f,
-        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
     )
 
     Row(
@@ -825,11 +792,10 @@ private fun LyricsManagePanelContent(
     ) {
         Text("歌词字号 (${(prefs.fontScale * 100).roundToInt()}%)", fontSize = 13.5.sp, color = c.inkPrimary)
     }
-    Slider(
+    CloudySlider(
         value = prefs.fontScale,
         onValueChange = { onSetFontScale(it.coerceIn(0.8f, 1.5f)) },
         valueRange = 0.8f..1.5f,
-        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
     )
 
     Row(
@@ -989,13 +955,12 @@ private fun EqualizerPanelContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(band.freqLabel, fontSize = 11.5.sp, color = c.inkSecondary, modifier = Modifier.width(56.dp))
-                    Slider(
+                    CloudySlider(
                         value = band.levelMb.toFloat(),
                         onValueChange = { onSetBand(band.index, it.roundToInt()) },
                         valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
                         enabled = state.enabled,
-                        modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                     )
                     Text(
                         text = "${band.levelMb / 100}dB",
@@ -1016,13 +981,12 @@ private fun EqualizerPanelContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("低音增强", fontSize = 13.sp, color = c.inkPrimary, modifier = Modifier.width(68.dp))
-            Slider(
+            CloudySlider(
                 value = state.bassBoostStrength.toFloat(),
                 onValueChange = { onSetBassBoost(it.roundToInt()) },
                 valueRange = 0f..1000f,
                 enabled = state.enabled,
-                modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
             Text("${state.bassBoostStrength / 10}%", fontSize = 11.5.sp, color = c.inkMuted, modifier = Modifier.width(40.dp))
         }
@@ -1034,13 +998,12 @@ private fun EqualizerPanelContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("声道平衡", fontSize = 13.sp, color = c.inkPrimary, modifier = Modifier.width(68.dp))
-            Slider(
+            CloudySlider(
                 value = state.channelBalance,
                 onValueChange = onSetBalance,
                 valueRange = -1f..1f,
                 enabled = state.enabled,
-                modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
             val label = when {
                 state.channelBalance < -0.05f -> "左"
@@ -1049,329 +1012,5 @@ private fun EqualizerPanelContent(
             }
             Text(label, fontSize = 11.5.sp, color = c.inkMuted, modifier = Modifier.width(30.dp))
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun EnhancedQueueSheet(
-    playback: PlaybackUiState,
-    onDismiss: () -> Unit,
-    onSelectIndex: (Int) -> Unit,
-    onRemoveIndex: (Int) -> Unit,
-    onMoveItem: (Int, Int) -> Unit,
-    onRemoveBatch: (Set<String>) -> Unit,
-    onClearAll: () -> Unit,
-    onClearOthers: () -> Unit,
-    onClearPlayed: () -> Unit,
-    onUndoClear: () -> Unit,
-    onSaveAsPlaylist: (String) -> Unit,
-) {
-    val c = CloudyTheme.colors
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var batchMode by remember { mutableStateOf(false) }
-    var reorderMode by remember { mutableStateOf(false) }
-    var selectedKeys by remember { mutableStateOf(setOf<String>()) }
-    var confirmClearAction by remember { mutableStateOf<String?>(null) } // "all" | "others" | "played"
-    var showSaveDialog by remember { mutableStateOf(false) }
-    var saveName by remember { mutableStateOf("当前队列") }
-
-    val indexedQueue = remember(playback.queue, query) {
-        val q = query.trim()
-        playback.queue.mapIndexedNotNull { idx, item ->
-            if (q.isEmpty() || item.title.contains(q, true) || item.artist.contains(q, true)) {
-                idx to item
-            } else null
-        }
-    }
-
-    CloudySheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp),
-        ) {
-            // Header: title + count + total duration + actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "播放队列 (${playback.queue.size})",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = "总时长 ${formatDuration(playback.queueTotalDurationMs)} · ${playback.playMode.label}",
-                        fontSize = 12.sp,
-                        color = c.inkMuted,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (playback.currentIndex in playback.queue.indices && query.isBlank()) {
-                        IconButton(onClick = {
-                            scope.launch { listState.animateScrollToItem(playback.currentIndex) }
-                        }) {
-                            Icon(Icons.Rounded.MyLocation, contentDescription = "定位当前播放", tint = c.accent, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    IconButton(onClick = {
-                        reorderMode = !reorderMode
-                        if (reorderMode) {
-                            batchMode = false
-                            query = ""
-                        }
-                    }) {
-                        Icon(
-                            Icons.Rounded.SwapVert,
-                            contentDescription = "调整队列顺序",
-                            tint = if (reorderMode) c.accent else c.inkSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    IconButton(onClick = {
-                        batchMode = !batchMode
-                        if (batchMode) reorderMode = false else selectedKeys = emptySet()
-                    }) {
-                        Icon(
-                            Icons.Rounded.CheckBox,
-                            contentDescription = "批量管理队列",
-                            tint = if (batchMode) c.accent else c.inkSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Quick action strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (playback.canUndoQueueClear) {
-                    QueueChip("撤销清空", highlight = true) { onUndoClear() }
-                }
-                if (playback.queue.isNotEmpty()) {
-                    QueueChip("存为歌单") { showSaveDialog = true }
-                    if (playback.queue.size > 1) {
-                        QueueChip("清除当前以外") { confirmClearAction = "others" }
-                    }
-                    if (playback.currentIndex > 0) {
-                        QueueChip("清除已播放") { confirmClearAction = "played" }
-                    }
-                    QueueChip("停止并清空队列") { confirmClearAction = "all" }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Queue search box
-            if (playback.queue.isNotEmpty() && !reorderMode) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(c.hoverVeil)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(CloudyIcons.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) Text("搜索队列", fontSize = 12.5.sp, color = c.inkMuted)
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.inkPrimary),
-                            cursorBrush = SolidColor(c.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
-                            Icon(CloudyIcons.Close, contentDescription = "清除", tint = c.inkMuted, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-
-            if (batchMode && selectedKeys.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(CloudyCorners.Small))
-                        .background(c.accent.copy(alpha = 0.12f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("已选 ${selectedKeys.size} 首", fontSize = 13.sp, color = c.accent, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = {
-                        onRemoveBatch(selectedKeys)
-                        selectedKeys = emptySet()
-                        batchMode = false
-                    }) {
-                        Text("批量移除", color = c.accent)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-
-            if (indexedQueue.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 36.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (playback.queue.isEmpty()) "播放队列为空" else "未找到匹配曲目",
-                        fontSize = 13.5.sp,
-                        color = c.inkMuted,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    itemsIndexed(indexedQueue, key = { _, pair -> "${pair.first}:${pair.second.identityKey}" }) { _, (realIdx, item) ->
-                        val active = realIdx == playback.currentIndex
-                        val checked = item.identityKey in selectedKeys
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(CloudyCorners.Small))
-                                .clickable {
-                                    if (batchMode) {
-                                        selectedKeys = if (checked) selectedKeys - item.identityKey else selectedKeys + item.identityKey
-                                    } else if (!reorderMode) {
-                                        onSelectIndex(realIdx)
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (batchMode) {
-                                Icon(
-                                    imageVector = if (checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                                    contentDescription = null,
-                                    tint = if (checked) c.accent else c.inkMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) c.accent else c.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = item.artist,
-                                    fontSize = 12.sp,
-                                    color = c.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (reorderMode) {
-                                IconButton(
-                                    onClick = { if (realIdx > 0) onMoveItem(realIdx, realIdx - 1) },
-                                    enabled = realIdx > 0,
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "上移", tint = c.inkPrimary, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = { if (realIdx < playback.queue.lastIndex) onMoveItem(realIdx, realIdx + 1) },
-                                    enabled = realIdx < playback.queue.lastIndex,
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "下移", tint = c.inkPrimary, modifier = Modifier.size(18.dp))
-                                }
-                            } else if (!batchMode) {
-                                IconButton(onClick = { onRemoveIndex(realIdx) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(CloudyIcons.Close, contentDescription = "从队列移除", tint = c.inkMuted, modifier = Modifier.size(17.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    confirmClearAction?.let { action ->
-        val (title, msg) = when (action) {
-            "all" -> "停止并清空队列" to "可以撤销。"
-            "others" -> "清除当前以外的歌曲" to "将移除 ${playback.queue.size - 1} 首。"
-            else -> "清除已播放歌曲" to "将移除 ${playback.currentIndex} 首。"
-        }
-        CloudyDialog(
-            title = title,
-            subtitle = msg,
-            onDismissRequest = { confirmClearAction = null },
-            confirmLabel = "确认",
-            onConfirm = {
-                when (action) {
-                    "all" -> onClearAll()
-                    "others" -> onClearOthers()
-                    "played" -> onClearPlayed()
-                }
-                confirmClearAction = null
-            },
-        ) {}
-    }
-
-    if (showSaveDialog) {
-        CloudyDialog(
-            title = "将队列保存为歌单",
-            onDismissRequest = { showSaveDialog = false },
-            confirmLabel = "保存",
-            onConfirm = {
-                onSaveAsPlaylist(saveName)
-                showSaveDialog = false
-            },
-        ) {
-            CloudyTextField(value = saveName, onValueChange = { saveName = it }, placeholder = "歌单名称")
-        }
-    }
-}
-
-@Composable
-private fun QueueChip(label: String, highlight: Boolean = false, onClick: () -> Unit) {
-    val c = CloudyTheme.colors
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (highlight) c.accent.copy(alpha = 0.14f) else c.hoverVeil)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (highlight) c.accent else c.inkPrimary,
-        )
     }
 }

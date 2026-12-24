@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
 import com.markio520.cloudymusic.ui.components.CloudySheet
+import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,8 +44,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -249,18 +248,13 @@ fun ProAudioControlSheet(
                         color = c.accent,
                     )
                 }
-                Slider(
+                CloudySlider(
                     value = selectedDeviceProfile.preampDb,
                     onValueChange = { value ->
                         val snapped = (value * 2f).roundToInt() / 2f
                         onUpdateDeviceProfile(selectedDeviceProfile.copy(preampDb = snapped))
                     },
                     valueRange = -12f..12f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = c.accent,
-                        activeTrackColor = c.accent,
-                        inactiveTrackColor = c.segTrack,
-                    ),
                 )
 
                 Spacer(Modifier.height(6.dp))
@@ -311,7 +305,7 @@ fun ProAudioControlSheet(
                         color = c.accent,
                     )
                 }
-                Slider(
+                CloudySlider(
                     value = crossfadeSec,
                     onValueChange = { sec ->
                         val ms = (sec.roundToInt() * 1000).coerceIn(0, AdvancedPlaybackConfig.MAX_CROSSFADE_MS)
@@ -319,11 +313,6 @@ fun ProAudioControlSheet(
                     },
                     valueRange = 0f..12f,
                     steps = 11,
-                    colors = SliderDefaults.colors(
-                        thumbColor = c.accent,
-                        activeTrackColor = c.accent,
-                        inactiveTrackColor = c.segTrack,
-                    ),
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = c.hairline)
