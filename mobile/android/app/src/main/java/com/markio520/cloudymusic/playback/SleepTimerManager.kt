@@ -157,6 +157,13 @@ class SleepTimerManager(
         return false
     }
 
+    /** True while the song now playing is the last one before the timer stops playback. */
+    val stopsAfterThisTrack: Boolean
+        get() = _state.value.let {
+            it.active && it.remainingTracks == 1 &&
+                (it.mode == SleepTimerMode.AFTER_CURRENT_TRACK || it.mode == SleepTimerMode.AFTER_N_TRACKS)
+        }
+
     fun isFadingOut(): Boolean = fadingOut
 
     fun release() {

@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
@@ -31,6 +32,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.MainActivity
+import com.markio520.cloudymusic.model.TrackItem
 import java.io.IOException
 import java.io.InterruptedIOException
 import kotlin.random.Random
@@ -109,6 +111,10 @@ class CloudyPlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         player.setShuffleOrder(QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(0)))
+        // 「播完当前停止」 has to stop inside this song. Pausing after the change lets the next one be heard.
+        serviceScope.launch {
+            playback.sleepTimerState.collect { player.pauseAtEndOfMediaItems = playback.sleepTimer.stopsAfterThisTrack }
+        }
 
         audioBridge = PlaybackAudioBridge(app, serviceScope, player, balanceProcessor).also { it.start() }
         playback.audioEffects.attachToAudioSession(player.audioSessionId)
@@ -198,7 +204,9 @@ class CloudyPlaybackService : MediaLibraryService() {
                     }
                     val track = CloudyAutoBrowseTree.resolveTrackItem(repository, mediaId)
                     if (track != null) {
-                        LibraryResult.ofItem(CloudyAutoBrowseTree.playableItem(track), null)
+                        LibraryResult.ofItem(
+                            CloudyAutoBrowseTree.playableItem(track).buildUpon().setMediaId(mediaId).build(), null,
+                        )
                     } else {
                         LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "未找到曲目"))
                     }
@@ -251,18 +259,68 @@ class CloudyPlaybackService : MediaLibraryService() {
                         } else item.mediaId
                         key?.let { CloudyAutoBrowseTree.resolveTrackItem(repository, it) }?.takeIf { it.playable }
                     }
-                    val tracks = app.proAudio.applyTagOverrides(requested)
-                    if (tracks.isNotEmpty()) {
-                        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-                            playback.prepareExternalQueue(tracks)
-                        }
+                    externalQueue(requested).toMutableList()
+                }
+            }
+
+            override fun onSetMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                if (controller.uid == applicationInfo.uid && mediaItems.all { it.localConfiguration != null }) {
+                    return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+                }
+                return serviceScope.future(Dispatchers.IO) {
+                    val item = mediaItems.singleOrNull()
+                    val selection = if (item == null) {
+                        CloudyAutoBrowseTree.Selection(
+                            mediaItems.mapNotNull { CloudyAutoBrowseTree.resolveTrackItem(repository, it.mediaId) }
+                                .filter { it.playable },
+                            startIndex.coerceAtLeast(0),
+                        )
+                    } else {
+                        CloudyAutoBrowseTree.selection(repository, item.mediaId, item.requestMetadata.searchQuery.orEmpty())
                     }
-                    tracks.mapTo(ArrayList()) { track ->
-                        val resolved = if (track.uri.isNotBlank()) Uri.parse(track.uri)
-                            else Uri.fromParts(STREAM_SCHEME, track.identityKey, null)
-                        CloudyAutoBrowseTree.playableItem(track).buildUpon()
-                            .setMediaId(track.identityKey).setUri(resolved).build()
+                    // A failed request leaves the queue on the phone as it is.
+                    if (selection.tracks.isEmpty()) throw UnsupportedOperationException("没有找到匹配的歌曲")
+                    MediaSession.MediaItemsWithStartPosition(
+                        externalQueue(selection.tracks),
+                        selection.index.coerceAtMost(selection.tracks.lastIndex),
+                        startPositionMs,
+                    )
+                }
+            }
+
+            /** Headset play key or the system media card after the process was gone. */
+            override fun onPlaybackResumption(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = serviceScope.future(Dispatchers.Main.immediate) {
+                // Connecting restores the saved queue, position, play mode and speed into this player.
+                playback.awaitRestored()
+                if (player.mediaItemCount == 0) throw UnsupportedOperationException("没有可继续播放的歌曲")
+                MediaSession.MediaItemsWithStartPosition(
+                    List(player.mediaItemCount, player::getMediaItemAt),
+                    player.currentMediaItemIndex,
+                    player.currentPosition.coerceAtLeast(0L),
+                )
+            }
+
+            private suspend fun externalQueue(requested: List<TrackItem>): List<MediaItem> {
+                val tracks = app.proAudio.applyTagOverrides(requested)
+                if (tracks.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                        playback.prepareExternalQueue(tracks)
                     }
+                }
+                return tracks.map { track ->
+                    val resolved = if (track.uri.isNotBlank()) Uri.parse(track.uri)
+                        else Uri.fromParts(STREAM_SCHEME, track.identityKey, null)
+                    CloudyAutoBrowseTree.playableItem(track).buildUpon()
+                        .setMediaId(track.identityKey).setUri(resolved).build()
                 }
             }
         }
@@ -286,6 +344,9 @@ class CloudyPlaybackService : MediaLibraryService() {
                 // Auto may be the first client after a process restart. Connect only
                 // after a real selection, so browsing alone never starts a queue.
                 if (mediaItem != null) playback.connect()
+                // Online songs also need Wi-Fi kept awake once the screen is off.
+                val scheme = mediaItem?.localConfiguration?.uri?.scheme
+                player.setWakeMode(if (isOnlineScheme(scheme)) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
                 refreshFavoriteAndWidget(playback, player)
             }
 
@@ -408,15 +469,28 @@ class CloudyPlaybackService : MediaLibraryService() {
     }
 }
 
+/** Wakes the service for a media key only when there is a queue to continue and consent was given. */
+@UnstableApi
+class CloudyMediaButtonReceiver : MediaButtonReceiver() {
+    override fun shouldStartForegroundService(intent: Intent): Boolean = canResume()
+
+    companion object {
+        /** Set when the process starts. A foreground start without anything to play would be a crash. */
+        internal var canResume: () -> Boolean = { false }
+    }
+}
+
+internal fun isOnlineScheme(scheme: String?): Boolean = scheme == STREAM_SCHEME || scheme == "http" || scheme == "https"
+
 @UnstableApi
 private class QueueShuffleOrder(private val order: ShuffleOrder) : ShuffleOrder by order {
     override fun cloneAndInsert(insertionIndex: Int, insertionCount: Int): ShuffleOrder {
-        if (insertionCount != 1 || insertionIndex <= 0 || insertionIndex >= order.length) {
+        if (insertionCount < 1 || insertionIndex <= 0 || insertionIndex >= order.length) {
             return QueueShuffleOrder(order.cloneAndInsert(insertionIndex, insertionCount))
         }
         var item = order.firstIndex
         val previous = IntArray(order.length) { item.also { item = order.getNextIndex(it) } }
-        val shuffled = insertNext(previous, insertionIndex)
+        val shuffled = insertNext(previous, insertionIndex, insertionCount)
         return QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(shuffled, Random.nextLong()))
     }
 

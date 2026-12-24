@@ -48,6 +48,25 @@ data class FloatingLyricsConfig(
     val hideWhenPaused: Boolean = true,
     val posY: Int = 180,
 ) {
+    /** Applies the settings that differ between [shown] and [edited]; everything else stays as saved here. */
+    internal fun withEdit(shown: FloatingLyricsConfig, edited: FloatingLyricsConfig) = FloatingLyricsConfig(
+        enabled = if (edited.enabled != shown.enabled) edited.enabled else enabled,
+        locked = if (edited.locked != shown.locked) edited.locked else locked,
+        alpha = if (edited.alpha != shown.alpha) edited.alpha else alpha,
+        fontSizeSp = if (edited.fontSizeSp != shown.fontSizeSp) edited.fontSizeSp else fontSizeSp,
+        textColorHex = if (edited.textColorHex != shown.textColorHex) edited.textColorHex else textColorHex,
+        twoLines = if (edited.twoLines != shown.twoLines) edited.twoLines else twoLines,
+        showTranslation = if (edited.showTranslation != shown.showTranslation) edited.showTranslation else showTranslation,
+        hideWhenPaused = if (edited.hideWhenPaused != shown.hideWhenPaused) edited.hideWhenPaused else hideWhenPaused,
+        posY = posY,
+    )
+
+    /**
+     * The system swallows touches that pass through a click-through window more opaque than
+     * [maximumObscuring], so a locked window has to stay at or below it.
+     */
+    internal fun windowAlpha(maximumObscuring: Float): Float = if (locked) minOf(alpha, maximumObscuring) else alpha
+
     fun toJson(): String = JSONObject().apply {
         put("enabled", enabled)
         put("locked", locked)
@@ -189,6 +208,7 @@ class FloatingLyricsService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        (application as CloudyApp).playback.overlayVisible = true
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         getSystemService(AppOpsManager::class.java).startWatchingMode(
             AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, permissionsChanged,
@@ -240,6 +260,7 @@ class FloatingLyricsService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = clampY(config.posY)
+            alpha = windowAlpha()
         }
 
         var initialY = 0
@@ -280,11 +301,17 @@ class FloatingLyricsService : Service() {
         }
     }
 
+    private fun windowAlpha(): Float = config.windowAlpha(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(android.hardware.input.InputManager::class.java).maximumObscuringOpacityForTouch
+        } else 1f,
+    )
+
     private fun applyConfigToView() {
         val view = overlayView ?: return
         val params = layoutParams ?: return
         val parsedColor = runCatching { Color.parseColor(config.textColorHex) }.getOrDefault(Color.WHITE)
-        view.alpha = config.alpha
+        params.alpha = windowAlpha()
         primaryText?.apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, config.fontSizeSp)
             setTextColor(parsedColor)
@@ -311,6 +338,7 @@ class FloatingLyricsService : Service() {
     }
 
     override fun onDestroy() {
+        (application as CloudyApp).playback.overlayVisible = false
         getSystemService(AppOpsManager::class.java).stopWatchingMode(permissionsChanged)
         overlayView?.let { v -> runCatching { windowManager?.removeView(v) } }
         overlayView = null

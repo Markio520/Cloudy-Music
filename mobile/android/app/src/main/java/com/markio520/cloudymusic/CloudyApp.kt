@@ -15,6 +15,7 @@ import com.markio520.cloudymusic.data.download.DownloadManager
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.data.local.asKeyValueStore
 import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
+import com.markio520.cloudymusic.playback.CloudyMediaButtonReceiver
 import com.markio520.cloudymusic.playback.PlaybackController
 import java.io.File
 
@@ -73,6 +74,9 @@ class CloudyApp : Application(), ImageLoaderFactory {
         repository = CloudyRepository(this)
         playback = PlaybackController(this, repository)
         playback.connectAllowed = { consent.isAccepted }
+        CloudyMediaButtonReceiver.canResume = {
+            consent.isAccepted && runCatching { repository.hasResumableQueue() }.getOrDefault(false)
+        }
         downloadManager = DownloadManager(this, repository, startGate = consent::whenAccepted)
     }
 }

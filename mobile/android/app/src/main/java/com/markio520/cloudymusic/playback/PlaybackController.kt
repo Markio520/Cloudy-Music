@@ -3,6 +3,10 @@ package com.markio520.cloudymusic.playback
 import android.content.ComponentName
 import android.content.Context
 import android.database.sqlite.SQLiteException
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import java.io.File
 import androidx.media3.common.MediaItem
@@ -71,6 +75,13 @@ internal data class QueueUndoSnapshot(
     val positionMs: Long,
 )
 
+internal data class QueueInsertResult(
+    val queue: List<TrackItem>,
+    val currentIndex: Int,
+    val removedIndices: List<Int>,
+    val inserted: List<TrackItem>,
+)
+
 internal data class QueueReorderResult(
     val queue: List<TrackItem>,
     val currentIndex: Int,
@@ -117,6 +128,12 @@ class PlaybackController(
     private var lastClearedSnapshot: QueueUndoSnapshot? = null
     private var pendingShuffle: Pair<List<String>, IntArray>? = null
     private var longAudioResumedKey: String? = null
+    private var networkWait: ConnectivityManager.NetworkCallback? = null
+    private var savedQueue: List<TrackItem>? = null // Only touched on [writes].
+
+    /** Set by the activity and the floating lyrics: how fine the position updates need to be. */
+    var screenVisible = false
+    var overlayVisible = false
 
     private val listenTracker = EffectiveListenTracker(
         clockMs = { android.os.SystemClock.elapsedRealtime() },
@@ -144,6 +161,7 @@ class PlaybackController(
         scope = scope,
         onPausePlayback = {
             fadeJob?.cancel()
+            stopWaitingForNetwork()
             controller?.pause()
         },
         onSetVolume = { vol ->
@@ -202,6 +220,12 @@ class PlaybackController(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             val ctrl = controller ?: return
             val track = current(ctrl) ?: return
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                // The service stopped the player on the last allowed song, before the next one started.
+                listenTracker.onTrackCompleted()
+                saveLongAudioProgressForCurrent()
+                sleepTimer.onTrackCompleted()
+            }
             if (playWhenReady && ctrl.playbackState == Player.STATE_BUFFERING &&
                 track.usesRemoteStream() && streamJob?.isActive != true
             ) {
@@ -259,7 +283,7 @@ class PlaybackController(
             } else {
                 streamJob?.cancel()
                 val (msg, hint) = classifyPlaybackError(track, error.errorCode, error.message)
-                handleUnrecoverableTrackFailure(ctrl, track, msg, hint)
+                handleUnrecoverableTrackFailure(ctrl, track, msg, hint, error.errorCode in networkErrors)
             }
         }
     }
@@ -417,6 +441,11 @@ class PlaybackController(
         runCatching { ready.await() }.getOrNull()
     }
 
+    /** The saved queue is part of connecting, so [state] is final once this returns. */
+    internal suspend fun awaitRestored() {
+        awaitConnected()
+    }
+
     private fun withConnectedController(action: (MediaController) -> Unit) {
         val ctrl = controller
         if (ctrl != null && ctrl.isConnected) {
@@ -500,6 +529,7 @@ class PlaybackController(
             return
         }
         fadeJob?.cancel()
+        stopWaitingForNetwork()
         _state.update { it.copy(errorMessage = null, recoveryHint = null) }
         if (ctrl.playbackState == Player.STATE_IDLE) {
             if (ctrl.playerError != null || retried) {
@@ -536,6 +566,7 @@ class PlaybackController(
 
     private fun pauseWithOptionalFade(ctrl: MediaController) {
         fadeJob?.cancel()
+        stopWaitingForNetwork()
         if (_state.value.fadeOnPlayPause && ctrl.isPlaying && !sleepTimer.isFadingOut()) {
             val startVol = ctrl.volume.coerceIn(0.05f, 1.0f)
             fadeJob = scope.launch {
@@ -681,6 +712,7 @@ class PlaybackController(
                         track = track,
                         message = "未能获取《${track.title}》的播放地址",
                         recoveryHint = "请检查音源配置或网络连接后重试",
+                        networkError = true,
                     )
                 } else {
                     _state.update { it.copy(isBuffering = ctrl.playbackState == Player.STATE_BUFFERING) }
@@ -702,9 +734,19 @@ class PlaybackController(
         track: TrackItem,
         message: String,
         recoveryHint: String,
+        networkError: Boolean,
     ) {
         if (lastHandledFailureTrackKey == track.identityKey) return
         lastHandledFailureTrackKey = track.identityKey
+        if (track.usesRemoteStream() && isOffline(networkError)) {
+            // Every online song would fail the same way. Stay on this one, keep the position and
+            // continue when the network is back.
+            ctrl.pause()
+            ctrl.stop()
+            fail("网络已断开，停在《${track.title}》", "网络恢复后会自动继续播放")
+            waitForNetwork()
+            return
+        }
         consecutiveFailureCount++
         val queueSize = _state.value.queue.size
         if (shouldAutoSkipAfterFailure(consecutiveFailureCount, queueSize, ctrl.hasNextMediaItem(), ctrl.repeatMode)) {
@@ -729,7 +771,42 @@ class PlaybackController(
         }
     }
 
+    /** A network that is up but does not reach the internet only counts when loading failed on it. */
+    private fun isOffline(networkError: Boolean): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        return countsAsOffline(
+            connected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+            validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
+            networkError = networkError,
+        )
+    }
+
+    private fun waitForNetwork() {
+        stopWaitingForNetwork()
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val failedOn = cm.activeNetwork
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private val self = this
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val usable = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || network != failedOn)
+                if (usable) scope.launch { if (networkWait === self) retryCurrent() }
+            }
+        }
+        networkWait = callback
+        runCatching { cm.registerDefaultNetworkCallback(callback) }.onFailure { networkWait = null }
+    }
+
+    private fun stopWaitingForNetwork() {
+        val callback = networkWait ?: return
+        networkWait = null
+        runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
+    }
+
     fun retryCurrent() = select { ctrl ->
+        stopWaitingForNetwork()
         val track = current(ctrl) ?: return@select
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
@@ -757,14 +834,33 @@ class PlaybackController(
     }
 
     fun togglePlayPause() = select { ctrl ->
-        if (ctrl.playWhenReady && ctrl.playerError == null) {
-            pauseWithOptionalFade(ctrl)
-        } else {
+        when (playTap(ctrl)) {
+            PlayTap.PAUSE -> pauseWithOptionalFade(ctrl)
+            PlayTap.WAIT -> Unit
+            PlayTap.START -> {
+                consecutiveFailureCount = 0
+                lastHandledFailureTrackKey = null
+                start(ctrl, withFade = true)
+            }
+        }
+    }
+
+    /** Starts playback when it is not running. Never pauses. */
+    fun resumePlayback() = select { ctrl ->
+        if (playTap(ctrl) == PlayTap.START) {
             consecutiveFailureCount = 0
             lastHandledFailureTrackKey = null
             start(ctrl, withFade = true)
         }
     }
+
+    private fun playTap(ctrl: MediaController): PlayTap = playTapAction(
+        playWhenReady = ctrl.playWhenReady,
+        failed = ctrl.playerError != null,
+        playbackState = ctrl.playbackState,
+        suppressed = ctrl.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+        inCall = context.getSystemService(AudioManager::class.java)?.mode.let { it != null && it != AudioManager.MODE_NORMAL },
+    )
 
     fun seekTo(positionMs: Long) {
         val duration = controller?.duration?.takeIf { it > 0L }
@@ -1044,6 +1140,32 @@ class PlaybackController(
             if (now || old.isEmpty()) playIndex(ctrl, target)
             else notice("已安排下一首播放")
             persistSnapshot()
+        }
+    }
+
+    /** Schedules all [tracks] right after the current song, in the given order, as one queue change. */
+    fun insertAllNext(tracks: List<TrackItem>, notice: (String) -> Unit) {
+        val playable = tracks.filter { it.playable }
+        if (playable.isEmpty()) return notice("所选歌曲均无法播放")
+        select { ctrl ->
+            val old = _state.value.queue
+            val result = old.insertAllNext(if (old.isEmpty()) -1 else ctrl.currentMediaItemIndex, playable)
+            if (result.inserted.isEmpty()) return@select notice("当前正在播放此曲")
+            lastClearedSnapshot = null
+            persistOnlineTracks(result.inserted)
+            _state.update {
+                it.copy(
+                    queue = result.queue,
+                    currentIndex = result.currentIndex.coerceAtLeast(0),
+                    queueTotalDurationMs = result.queue.totalDurationMs(),
+                    canUndoQueueClear = false,
+                )
+            }
+            result.removedIndices.asReversed().forEach(ctrl::removeMediaItem)
+            ctrl.addMediaItems(result.currentIndex + 1, result.inserted.map(::buildMediaItem))
+            if (old.isEmpty()) playIndex(ctrl, 0)
+            persistSnapshot()
+            notice("已将 ${result.inserted.size} 首歌曲加入下一首播放")
         }
     }
 
@@ -1457,7 +1579,7 @@ class PlaybackController(
                         com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, snapshot)
                     }
                 }
-                delay(60L)
+                delay(progressIntervalMs(screenVisible, overlayVisible))
             }
         }
     }
@@ -1496,16 +1618,20 @@ class PlaybackController(
     private fun persistSnapshot() {
         val st = _state.value
         scope.launch(writes + storageErrors) {
+            // Position saves run every few seconds. Write the queue only when it differs.
+            val changed = savedQueue?.let { it !== st.queue && !it.sameQueue(st.queue) } ?: true
             repository.savePlaybackSnapshot(
-                queueKeys = st.queue.map { it.identityKey },
+                queueKeys = if (changed) st.queue.map { it.identityKey } else null,
                 index = st.currentIndex.coerceAtLeast(0),
                 positionMs = st.positionMs,
                 mode = st.playMode,
             )
+            savedQueue = st.queue
         }
     }
 
     fun release() {
+        stopWaitingForNetwork()
         if (controller != null) {
             saveLongAudioProgressForCurrent()
             persistSnapshot()
@@ -1542,6 +1668,13 @@ class PlaybackController(
         private const val KEY_PRESERVE_PITCH = "playback_preserve_pitch"
         private const val KEY_FADE_ON_PLAY_PAUSE = "fade_on_play_pause"
 
+        /** Failures that may come from the connection. IO_UNSPECIFIED includes a stream URL that could not be resolved. */
+        private val networkErrors = setOf(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+
         val retryableErrors = setOf(
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
@@ -1552,6 +1685,35 @@ class PlaybackController(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         )
     }
+}
+
+internal enum class PlayTap { START, PAUSE, WAIT }
+
+/**
+ * What one tap on play/pause does. While another app briefly holds the audio the button shows 「播放」:
+ * take the audio back, except during a call, where playback goes on by itself afterwards.
+ */
+internal fun playTapAction(
+    playWhenReady: Boolean,
+    failed: Boolean,
+    playbackState: Int,
+    suppressed: Boolean,
+    inCall: Boolean,
+): PlayTap = when {
+    !playWhenReady || failed || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE -> PlayTap.START
+    suppressed -> if (inCall) PlayTap.WAIT else PlayTap.START
+    else -> PlayTap.PAUSE
+}
+
+/** Offline: stop on this song. Otherwise the song itself is at fault and is skipped. */
+internal fun countsAsOffline(connected: Boolean, validated: Boolean, networkError: Boolean): Boolean =
+    !connected || (networkError && !validated)
+
+/** Word-by-word lyrics need smooth updates only while someone can see them. */
+internal fun progressIntervalMs(screenVisible: Boolean, overlayVisible: Boolean): Long = when {
+    screenVisible -> 60L
+    overlayVisible -> 250L
+    else -> 1_000L
 }
 
 internal fun playerFlagsForPlayMode(mode: PlayMode): Pair<Boolean, Int> = when (mode) {
@@ -1645,6 +1807,18 @@ internal fun List<TrackItem>.insertNext(current: Int, track: TrackItem): List<Tr
         val item = if (from < 0) track else removeAt(from)
         add(target.coerceIn(0, size), item)
     }
+}
+
+internal fun List<TrackItem>.insertAllNext(current: Int, tracks: List<TrackItem>): QueueInsertResult {
+    val playing = getOrNull(current)?.identityKey
+    val inserted = tracks.distinctBy { it.identityKey }.filter { it.identityKey != playing }
+    val moving = inserted.mapTo(HashSet()) { it.identityKey }
+    val removed = indices.filter { it != current && moving.remove(this[it].identityKey) }
+    val gone = removed.toHashSet()
+    val index = current - removed.count { it < current }
+    val queue = filterIndexedTo(ArrayList(size + inserted.size)) { i, _ -> i !in gone }
+    queue.addAll(index + 1, inserted)
+    return QueueInsertResult(queue, index, removed, inserted)
 }
 
 internal fun List<TrackItem>.appendUnique(additions: List<TrackItem>): List<TrackItem> {

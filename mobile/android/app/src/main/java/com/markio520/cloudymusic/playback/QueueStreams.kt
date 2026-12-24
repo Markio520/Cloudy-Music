@@ -56,14 +56,14 @@ internal class QueueStreams(
 internal fun List<TrackItem>.sameQueue(other: List<TrackItem>): Boolean =
     this === other || size == other.size && indices.all { this[it].identityKey == other[it].identityKey }
 
-// Keep the relative shuffled order, placing a single "play next" insertion behind
+// Keep the relative shuffled order, placing "play next" insertions in order behind
 // the previous item in the unshuffled queue.
-internal fun insertNext(shuffled: IntArray, index: Int): IntArray {
-    val result = IntArray(shuffled.size + 1)
+internal fun insertNext(shuffled: IntArray, index: Int, count: Int = 1): IntArray {
+    val result = IntArray(shuffled.size + count)
     var at = 0
     for (old in shuffled) {
-        result[at++] = if (old < index) old else old + 1
-        if (old == index - 1) result[at++] = index
+        result[at++] = if (old < index) old else old + count
+        if (old == index - 1) repeat(count) { result[at++] = index + it }
     }
     return result
 }

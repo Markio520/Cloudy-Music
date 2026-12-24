@@ -169,6 +169,7 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
                 val pending = goAsync()
                 CloudyWidgetUpdater.scope.launch {
                     try {
+                        app.playback.awaitRestored()
                         val track = app.playback.state.value.currentTrack ?: return@launch
                         val liked = app.repository.toggleFavorite(track)
                         withContext(Dispatchers.Main.immediate) {

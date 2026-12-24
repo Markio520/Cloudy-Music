@@ -23,6 +23,8 @@ object CloudyAutoBrowseTree {
     const val PREFIX_ARTIST = "cloudy_auto_ar:"
     const val PREFIX_ALBUM = "cloudy_auto_al:"
     const val PREFIX_TRACK = "cloudy_auto_tr:"
+    private const val PREFIX_LISTED = "cloudy_auto_in:"
+    private const val LIST_LIMIT = 200
 
     fun buildRootItem(): MediaItem = browsableItem(
         id = ROOT_ID,
@@ -40,9 +42,6 @@ object CloudyAutoBrowseTree {
                 browsableItem(NODE_ARTISTS, "歌手", MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS),
                 browsableItem(NODE_ALBUMS, "专辑", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
             )
-            parentId == NODE_LOCAL -> repo.db.getAllLocalTracks().take(200).map { playableItem(it) }
-            parentId == NODE_FAVORITES -> repo.db.getFavoriteTracks().filter { it.playable }.take(200).map { playableItem(it) }
-            parentId == NODE_RECENT -> repo.db.getRecentTracks(100).filter { it.playable }.map { playableItem(it) }
             parentId == NODE_PLAYLISTS -> repo.db.getPlaylists().map { pl ->
                 browsableItem(
                     id = "$PREFIX_PLAYLIST${pl.id}",
@@ -81,29 +80,56 @@ object CloudyAutoBrowseTree {
                         )
                     }
             }
-            parentId.startsWith(PREFIX_PLAYLIST) -> {
-                val plId = parentId.removePrefix(PREFIX_PLAYLIST)
-                repo.db.getPlaylistTracks(plId).filter { it.playable }.take(200).map { playableItem(it) }
+            else -> listTracks(repo, parentId).take(LIST_LIMIT).map { track ->
+                playableItem(track).buildUpon().setMediaId(listedId(parentId, track.identityKey)).build()
             }
-            parentId.startsWith(PREFIX_ARTIST) -> {
-                val artist = parentId.removePrefix(PREFIX_ARTIST)
-                repo.db.getAllLocalTracks()
-                    .filter { it.artist.ifBlank { "未知歌手" }.equals(artist, ignoreCase = true) }
-                    .take(200)
-                    .map { playableItem(it) }
-            }
-            parentId.startsWith(PREFIX_ALBUM) -> {
-                val album = parentId.removePrefix(PREFIX_ALBUM)
-                repo.db.getAllLocalTracks()
-                    .filter { it.album.ifBlank { "未知专辑" }.equals(album, ignoreCase = true) }
-                    .take(200)
-                    .map { playableItem(it) }
-            }
-            else -> emptyList()
         }
     }
 
-    fun searchTracks(repo: CloudyRepository, query: String): List<MediaItem> {
+    private fun listTracks(repo: CloudyRepository, parentId: String): List<TrackItem> = when {
+        parentId == NODE_LOCAL -> repo.db.getAllLocalTracks()
+        parentId == NODE_FAVORITES -> repo.db.getFavoriteTracks().filter { it.playable }
+        parentId == NODE_RECENT -> repo.db.getRecentTracks(100).filter { it.playable }
+        parentId.startsWith(PREFIX_PLAYLIST) ->
+            repo.db.getPlaylistTracks(parentId.removePrefix(PREFIX_PLAYLIST)).filter { it.playable }
+        parentId.startsWith(PREFIX_ARTIST) -> {
+            val artist = parentId.removePrefix(PREFIX_ARTIST)
+            repo.db.getAllLocalTracks().filter { it.artist.ifBlank { "未知歌手" }.equals(artist, ignoreCase = true) }
+        }
+        parentId.startsWith(PREFIX_ALBUM) -> {
+            val album = parentId.removePrefix(PREFIX_ALBUM)
+            repo.db.getAllLocalTracks().filter { it.album.ifBlank { "未知专辑" }.equals(album, ignoreCase = true) }
+        }
+        else -> emptyList()
+    }
+
+    /** Song IDs carry the list they were shown in, so a tap can play on through that list. */
+    internal fun listedId(parentId: String, identityKey: String) = "$PREFIX_LISTED${parentId.length}:$parentId$identityKey"
+
+    /** The list and song key of an ID made by [listedId], or a null list for a plain song ID. */
+    internal fun parseTrackId(mediaId: String): Pair<String?, String> {
+        val rest = mediaId.removePrefix(PREFIX_LISTED)
+        val length = rest.substringBefore(':', "").toIntOrNull()
+        val body = rest.substringAfter(':')
+        if (rest === mediaId || length == null || length !in 0..body.length) return null to mediaId.removePrefix(PREFIX_TRACK)
+        return body.take(length) to body.drop(length)
+    }
+
+    class Selection(val tracks: List<TrackItem>, val index: Int)
+
+    /** The queue for one tapped song or one voice request. Empty when nothing matches. */
+    fun selection(repo: CloudyRepository, mediaId: String, query: String): Selection {
+        if (query.isNotBlank()) return Selection(searchLibrary(repo, query), 0)
+        val (parent, key) = parseTrackId(mediaId)
+        val list = parent?.let { listTracks(repo, it) }.orEmpty()
+        val index = list.indexOfFirst { it.identityKey == key }
+        if (index >= 0) return Selection(list, index)
+        return Selection(listOfNotNull(repo.db.getTrack(key)?.takeIf { it.playable }), 0)
+    }
+
+    fun searchTracks(repo: CloudyRepository, query: String): List<MediaItem> = searchLibrary(repo, query).map { playableItem(it) }
+
+    private fun searchLibrary(repo: CloudyRepository, query: String): List<TrackItem> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         return repo.db.getAllLocalTracks()
@@ -113,12 +139,10 @@ object CloudyAutoBrowseTree {
                     t.album.contains(q, ignoreCase = true)
             }
             .take(50)
-            .map { playableItem(it) }
     }
 
     fun resolveTrackItem(repo: CloudyRepository, mediaId: String): TrackItem? {
-        val key = mediaId.removePrefix(PREFIX_TRACK)
-        return repo.db.getTrack(key)
+        return repo.db.getTrack(parseTrackId(mediaId).second)
     }
 
     private fun browsableItem(
