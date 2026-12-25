@@ -463,7 +463,7 @@ func (d Device) postOptional(ctx context.Context, path string, body, out any) (b
 	req.Header.Set("Content-Type", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		return false, nil, errors.New("无法连接私人云")
+		return false, nil, connectError(d.Base, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 404 {

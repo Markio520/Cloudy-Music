@@ -217,6 +217,8 @@ data class ResolvedStream(
     val durationMs: Long,
     val sourceName: String,
     val downloadable: Boolean,
+    /** Which source gave the address, "" for a downloaded file. */
+    val sourceId: String = "",
 )
 
 /** Another way to read a line whose title and artists cannot be told apart for sure. */

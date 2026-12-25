@@ -1,0 +1,86 @@
+package com.markio520.cloudymusic.ui.theme
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Typeface
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import java.io.File
+import java.io.InputStream
+
+/** 界面动画: everything, without the decorative motion, or none. */
+enum class MotionLevel(val label: String) { FULL("完整"), CALM("精简"), OFF("关闭") }
+
+val fontScaleChoices: List<Pair<Float, String>> = listOf(0.9f to "90%", 1f to "100%", 1.15f to "115%", 1.3f to "130%")
+
+private const val MAX_FONT_BYTES = 40L * 1024 * 1024
+
+/**
+ * Looks of this device that have to be known before the first frame (and before the database is open).
+ * A change takes effect when the activity is recreated.
+ */
+class UiPrefs(private val context: Context) {
+    private val prefs = context.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE)
+
+    var motion: MotionLevel
+        get() = MotionLevel.entries.firstOrNull { it.name == prefs.getString("motion", null) } ?: MotionLevel.FULL
+        set(value) = prefs.edit().putString("motion", value.name).apply()
+
+    /** On top of the system's font size. */
+    var fontScale: Float
+        get() = prefs.getFloat("font_scale", 1f)
+        set(value) = prefs.edit().putFloat("font_scale", value).apply()
+
+    /** File name of the imported font, "" for the system's. */
+    val fontName: String get() = if (fontFile.isFile) prefs.getString("font_name", "").orEmpty() else ""
+
+    private val fontFile get() = File(context.filesDir, "fonts/ui_font")
+
+    fun fontFamily(): FontFamily? =
+        if (fontName.isEmpty()) null else runCatching { FontFamily(Font(fontFile)) }.getOrNull()
+
+    /** Copies a TrueType or OpenType file and uses it from now on. False, and nothing changes, when it is not one. */
+    fun importFont(name: String, source: InputStream): Boolean {
+        fontFile.parentFile?.mkdirs()
+        val part = File(fontFile.path + ".part")
+        val ok = runCatching {
+            part.outputStream().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_FONT_BYTES)
+                    out.write(buffer, 0, read)
+                }
+            }
+            isFontFile(part)
+        }.getOrDefault(false)
+        if (!ok || !part.renameTo(fontFile)) {
+            part.delete()
+            return false
+        }
+        prefs.edit().putString("font_name", name.ifBlank { "自定义字体" }).apply()
+        return true
+    }
+
+    fun useSystemFont() {
+        fontFile.delete()
+        prefs.edit().remove("font_name").apply()
+    }
+}
+
+/** The first four bytes of TrueType, OpenType and collection files, and then Android has to accept it. */
+private fun isFontFile(file: File): Boolean {
+    val head = ByteArray(4)
+    if (file.inputStream().use { it.read(head) } != 4) return false
+    val tag = head.joinToString("") { "%02x".format(it) }
+    if (tag !in setOf("00010000", "4f54544f", "74746366", "74727565")) return false
+    return runCatching { Typeface.Builder(file).build() != null }.getOrDefault(false)
+}
+
+/** The context an activity is attached to, with the chosen text size on top of the system's. */
+fun Context.withFontScale(scale: Float): Context = if (scale == 1f) this else createConfigurationContext(
+    Configuration().also { it.fontScale = resources.configuration.fontScale * scale },
+)

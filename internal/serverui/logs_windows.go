@@ -209,6 +209,7 @@ func (w *window) diagnosticSummary() string {
 	} else {
 		fmt.Fprintf(&b, "外部入口: 仅本机\n")
 	}
+	fmt.Fprintf(&b, "局域网访问: %v\n", w.LAN)
 	keep := w.backupKeep()
 	fmt.Fprintf(&b, "自动备份: %v · 保留 %d 份\n", w.Daily, keep)
 	fmt.Fprintf(&b, "开机启动: %v\n", w.autorun)

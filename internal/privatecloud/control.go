@@ -41,6 +41,8 @@ type LocalStatus struct {
 	Version    string `json:"version,omitempty"`
 	LastSyncAt string `json:"last_sync_at,omitempty"`
 	// The automatic backup this process runs with; empty from older servers.
+	// The address LAN devices use; empty when off or without a usable adapter.
+	LANAddr        string `json:"lan_addr,omitempty"`
 	BackupInterval string `json:"backup_interval,omitempty"`
 	BackupKeep     int    `json:"backup_keep,omitempty"`
 }
@@ -298,6 +300,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Version:    ServerVersion,
 			LastSyncAt: lastSyncAt,
 
+			LANAddr:        lc.srv.LANAddress(),
 			BackupInterval: lc.srv.backupEvery.String(),
 			BackupKeep:     lc.srv.backupKeep,
 		})

@@ -9,10 +9,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -120,14 +122,17 @@ fun buildCloudyColors(
     material: SurfaceMaterial = SurfaceMaterial.LIQUID,
     coverAccentLight: Color? = null,
     coverAccentDark: Color? = null,
+    customAccent: Color? = null,
 ): CloudyColors {
     val accent = when {
+        accentPreset == AccentPreset.CUSTOM && customAccent != null -> readableCoverAccent(customAccent, isDark)
         accentPreset == AccentPreset.COVER && isDark && coverAccentDark != null -> readableCoverAccent(coverAccentDark, isDark = true)
         accentPreset == AccentPreset.COVER && !isDark && coverAccentLight != null -> readableCoverAccent(coverAccentLight, isDark = false)
         isDark -> Color(accentPreset.darkHex)
         else -> Color(accentPreset.lightHex)
     }
     val accentBright = when {
+        accentPreset == AccentPreset.CUSTOM && customAccent != null -> readableCoverAccent(customAccent, isDark = true)
         accentPreset == AccentPreset.COVER && coverAccentDark != null -> readableCoverAccent(coverAccentDark, isDark = true)
         else -> Color(accentPreset.darkHex)
     }
@@ -302,6 +307,9 @@ fun CloudyMusicTheme(
     material: SurfaceMaterial = SurfaceMaterial.LIQUID,
     coverAccentLight: Color? = null,
     coverAccentDark: Color? = null,
+    customAccent: Color? = null,
+    /** The imported font, null for the system's. */
+    fontFamily: FontFamily? = null,
     content: @Composable () -> Unit,
 ) {
     val useDark = when (preference) {
@@ -315,6 +323,7 @@ fun CloudyMusicTheme(
         material = material,
         coverAccentLight = coverAccentLight,
         coverAccentDark = coverAccentDark,
+        customAccent = customAccent,
     )
     val m3Scheme = if (useDark) {
         darkColorScheme(
@@ -345,14 +354,26 @@ fun CloudyMusicTheme(
     }
 
     CompositionLocalProvider(LocalCloudyColors provides colors) {
-        MaterialTheme(colorScheme = m3Scheme, typography = CloudyTypography) {
+        val typography = remember(fontFamily) { if (fontFamily == null) CloudyTypography else CloudyTypography.withFont(fontFamily) }
+        MaterialTheme(colorScheme = m3Scheme, typography = typography) {
             // Mocks use CSS `line-height: normal` unless a size says otherwise; M3's default body style
             // would give every bare `Text(fontSize = …)` a 21sp line and push small captions apart.
-            CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified)) {
+            CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified, fontFamily = fontFamily)) {
                 content()
             }
         }
     }
+}
+
+private fun Typography.withFont(family: FontFamily): Typography {
+    fun TextStyle.inFamily() = copy(fontFamily = family)
+    return Typography(
+        displayLarge = displayLarge.inFamily(), displayMedium = displayMedium.inFamily(), displaySmall = displaySmall.inFamily(),
+        headlineLarge = headlineLarge.inFamily(), headlineMedium = headlineMedium.inFamily(), headlineSmall = headlineSmall.inFamily(),
+        titleLarge = titleLarge.inFamily(), titleMedium = titleMedium.inFamily(), titleSmall = titleSmall.inFamily(),
+        bodyLarge = bodyLarge.inFamily(), bodyMedium = bodyMedium.inFamily(), bodySmall = bodySmall.inFamily(),
+        labelLarge = labelLarge.inFamily(), labelMedium = labelMedium.inFamily(), labelSmall = labelSmall.inFamily(),
+    )
 }
 
 object CloudyTheme {

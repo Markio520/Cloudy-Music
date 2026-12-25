@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui
 
+import com.markio520.cloudymusic.model.tapInserts
+import com.markio520.cloudymusic.model.TapSongMode
 import com.markio520.cloudymusic.data.diagnosticsText
 import com.markio520.cloudymusic.data.DiagnosticFacts
 import com.markio520.cloudymusic.BuildConfig
@@ -33,6 +35,7 @@ import com.markio520.cloudymusic.core.DevicePairingInvite
 import com.markio520.cloudymusic.core.PairOutcome
 import com.markio520.cloudymusic.core.PendingApprovalMeta
 import com.markio520.cloudymusic.core.PlaylistImportPreview
+import com.markio520.cloudymusic.ui.screens.pastedImportError
 import com.markio520.cloudymusic.core.SourcePackPreview
 import com.markio520.cloudymusic.data.SyncSummary
 import com.markio520.cloudymusic.data.local.asKeyValueStore
@@ -93,6 +96,8 @@ enum class AppOverlay(
     SEARCH(miniPlayer = true),
     PLAYLIST_DETAIL(miniPlayer = true),
     SETTINGS,
+    LYRICS_SETTINGS,
+    DESKTOP_LYRICS_SETTINGS,
     PRIVATE_CLOUD,
     SOURCES,
     DOWNLOADS(miniPlayer = true),
@@ -170,11 +175,13 @@ data class MainUiState(
     val isPrivateFm: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val accentPreset: AccentPreset = AccentPreset.CLASSIC_RED,
+    val accentCustom: Long = AccentPreset.CUSTOM.swatchHex,
     val surfaceMaterial: SurfaceMaterial = SurfaceMaterial.LIQUID,
     val stageStyle: PlayerStageStyle = PlayerStageStyle.SCENE,
     val audioQuality: AudioQualityPreference = AudioQualityPreference.LOSSLESS_FIRST,
+    val sourceFailover: Boolean = true,
     val swipeToSkip: Boolean = true,
-    val tapSongInserts: Boolean = false,
+    val tapSongMode: TapSongMode = TapSongMode.BY_CONTEXT,
     val isPlayerExpanded: Boolean = false,
     val isScanningLocal: Boolean = false,
     val scanProgress: com.markio520.cloudymusic.data.local.ScanProgress? = null,
@@ -442,12 +449,12 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 _ui.update {
                     it.copy(
                         themePreference = repo.getThemePreference().also(app.startTheme::save),
-                        accentPreset = repo.getAccentPreset(),
+                        accentPreset = repo.getAccentPreset(), accentCustom = repo.getCustomAccent(), sourceFailover = repo.getSourceFailover(),
                         surfaceMaterial = repo.getSurfaceMaterial(),
                         stageStyle = repo.getPlayerStageStyle(),
                         audioQuality = repo.getAudioQualityPreference(),
                         swipeToSkip = repo.getSwipeToSkip(),
-                        tapSongInserts = repo.getTapSongInserts(),
+                        tapSongMode = repo.getTapSongMode(),
                         searchHistory = repo.getSearchHistory(),
                         cloudDevice = savedDevice,
                         lastSyncAt = repo.getLastSyncTimestamp(),
@@ -574,6 +581,22 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         _ui.update { it.copy(accentPreset = preset) }
     }
 
+    fun setCustomAccent(argb: Long) {
+        viewModelScope.launch(preferences) {
+            repo.setCustomAccent(argb)
+            repo.setAccentPreset(AccentPreset.CUSTOM)
+        }
+        _ui.update { it.copy(accentPreset = AccentPreset.CUSTOM, accentCustom = argb) }
+    }
+
+    fun setSourceFailover(on: Boolean) {
+        viewModelScope.launch {
+            withContext(preferences) { repo.setSourceFailover(on) }
+            playback.invalidateResolvedStreams()
+        }
+        _ui.update { it.copy(sourceFailover = on) }
+    }
+
     fun setSurfaceMaterial(material: SurfaceMaterial) {
         viewModelScope.launch(preferences) { repo.setSurfaceMaterial(material) }
         _ui.update { it.copy(surfaceMaterial = material) }
@@ -681,9 +704,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         _ui.update { it.copy(swipeToSkip = enabled) }
     }
 
-    fun setTapSongInserts(enabled: Boolean) {
-        viewModelScope.launch(preferences) { repo.setTapSongInserts(enabled) }
-        _ui.update { it.copy(tapSongInserts = enabled) }
+    fun setTapSongMode(mode: TapSongMode) {
+        viewModelScope.launch(preferences) { repo.setTapSongMode(mode) }
+        _ui.update { it.copy(tapSongMode = mode) }
     }
 
     fun clearSnackbar() {
@@ -859,12 +882,18 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     /**
-     * A tap on one song row. 「单击歌曲时 · 插播」 plays just that song now and keeps the queue;
-     * 「替换列表」 (default) runs [replace], which normally makes the list the new queue.
+     * A tap on one song row, see [tapInserts]. Inserting plays just that song now and keeps the queue;
+     * otherwise [replace] runs, which normally makes the list the new queue. [keepsQueue] marks search results
+     * and 最近播放.
      */
-    fun tapSong(tracks: List<TrackItem>, index: Int, replace: () -> Unit = { playRow(tracks, index) }) {
+    fun tapSong(
+        tracks: List<TrackItem>,
+        index: Int,
+        keepsQueue: Boolean = false,
+        replace: () -> Unit = { playRow(tracks, index) },
+    ) {
         val track = tracks.getOrNull(index) ?: return
-        if (!_ui.value.tapSongInserts) return replace()
+        if (!tapInserts(_ui.value.tapSongMode, keepsQueue)) return replace()
         if (!track.playable) return showMessage(track.notPlayableReason)
         playNow(track)
     }
@@ -1152,6 +1181,18 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             _ui.update { it.copy(playlistImportPreview = preview, importPlan = plan) }
         } else {
             showMessage(res.error.ifBlank { "无法解析歌单内容" })
+        }
+    }
+
+    /** Share text or a song list the user pasted. */
+    fun previewPlaylistText(text: String) = startImportTask(ImportTask.READING) {
+        val res = repo.previewPlaylistText(text)
+        val preview = res.data
+        if (res.ok && preview != null && preview.entries.isNotEmpty()) {
+            val plan = repo.planImport(preview)
+            _ui.update { it.copy(playlistImportPreview = preview, importPlan = plan) }
+        } else {
+            showMessage(pastedImportError(text, res.error))
         }
     }
 
@@ -1495,7 +1536,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         viewModelScope.launch(preferences) {
             _ui.update {
                 it.copy(
-                    themePreference = repo.getThemePreference().also(app.startTheme::save), accentPreset = repo.getAccentPreset(),
+                    themePreference = repo.getThemePreference().also(app.startTheme::save), accentPreset = repo.getAccentPreset(), accentCustom = repo.getCustomAccent(), sourceFailover = repo.getSourceFailover(),
                     surfaceMaterial = repo.getSurfaceMaterial(), stageStyle = repo.getPlayerStageStyle(),
                     audioQuality = repo.getAudioQualityPreference(), swipeToSkip = repo.getSwipeToSkip(),
                     lyricsPrefs = repo.loadLyricsPrefs(),
@@ -2230,6 +2271,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 return@launch
             }
             repo.updateTrackLyrics(identityKey, content)
+            withContext(Dispatchers.IO) { repo.setPickedLyrics(identityKey, "") }
             persistLyricsPrefs(_ui.value.lyricsPrefs.bindLocalLyrics(identityKey, uri.toString()))
             playback.reloadCurrentLyrics()
             refreshLibrary()
@@ -2240,6 +2282,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun unbindLocalLyrics(track: TrackItem) {
         viewModelScope.launch {
             repo.updateTrackLyrics(track.identityKey, "")
+            withContext(Dispatchers.IO) { repo.setPickedLyrics(track.identityKey, "") }
             persistLyricsPrefs(_ui.value.lyricsPrefs.unbindLocalLyrics(track.identityKey))
             playback.reloadCurrentLyrics()
             refreshLibrary()
@@ -2256,12 +2299,56 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             val lrc = repo.fetchDeclarativeLyrics(track).orEmpty()
             if (lrc.isNotBlank()) {
                 repo.updateTrackLyrics(track.identityKey, lrc)
+                withContext(Dispatchers.IO) { repo.setPickedLyrics(track.identityKey, "") }
                 playback.reloadCurrentLyrics()
                 refreshLibrary()
                 showMessage("已重新获取并保存歌词")
             } else {
                 showMessage("未从已启用音源找到可用歌词")
             }
+        }
+    }
+
+    fun updateLyricsPrefs(change: (com.markio520.cloudymusic.model.LyricsUserPrefs) -> com.markio520.cloudymusic.model.LyricsUserPrefs) {
+        persistLyricsPrefs(change(_ui.value.lyricsPrefs))
+    }
+
+    suspend fun lyricVersions(track: TrackItem, query: String): List<com.markio520.cloudymusic.data.LyricVersion> =
+        com.markio520.cloudymusic.data.findLyricVersions(app, repo, track, audioFileOf(track), query)
+
+    suspend fun pickedLyrics(identityKey: String): String = withContext(Dispatchers.IO) { repo.pickedLyrics(identityKey) }
+
+    /** Shows [text] for [track] from now on; blank goes back to what the song itself has. */
+    fun pickLyrics(track: TrackItem, text: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.setPickedLyrics(track.identityKey, text) }
+            if (playback.state.value.currentTrack?.identityKey != track.identityKey) return@launch
+            if (text.isBlank()) playback.restoreCurrentLyrics() else playback.reloadCurrentLyrics()
+            showMessage(if (text.isBlank()) "已恢复默认歌词" else "已换用这个歌词版本")
+        }
+    }
+
+    /** The file on this phone that holds [track]: its own, or the downloaded one. Null when there is none. */
+    suspend fun audioFileOf(track: TrackItem): String? = downloadManager.downloadedFile(track.identityKey)
+        ?: track.uri.takeIf { com.markio520.cloudymusic.system.SystemShareAndShortcuts.canShareAudioFile(track) }
+
+    fun shareAudioFile(track: TrackItem) {
+        viewModelScope.launch {
+            val file = audioFileOf(track)
+            val shared = file != null &&
+                com.markio520.cloudymusic.system.SystemShareAndShortcuts.shareAudioFile(app, track.copy(uri = file)).isSuccess
+            if (!shared) showMessage("无法分享这首歌的文件")
+        }
+    }
+
+    fun setRingtone(track: TrackItem, kind: com.markio520.cloudymusic.system.RingtoneKind) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
+        viewModelScope.launch {
+            val file = audioFileOf(track)
+            val done = file != null && withContext(Dispatchers.IO) {
+                com.markio520.cloudymusic.system.Ringtones.set(app, file, track.title, track.artist, kind)
+            }.isSuccess
+            showMessage(if (done) "已设为${kind.label}" else "设置${kind.label}失败")
         }
     }
 

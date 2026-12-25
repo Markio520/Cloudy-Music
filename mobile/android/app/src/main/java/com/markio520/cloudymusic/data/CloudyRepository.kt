@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.data
 
+import com.markio520.cloudymusic.model.TapSongMode
 import com.markio520.cloudymusic.core.CheckedChange
 import com.markio520.cloudymusic.data.local.BlockedSync
 import java.io.IOException
@@ -46,6 +47,7 @@ import com.markio520.cloudymusic.core.SourcePackPreview
 import com.markio520.cloudymusic.core.SourcePackSpec
 import com.markio520.cloudymusic.data.local.CloudyDatabase
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
+import com.markio520.cloudymusic.data.local.storagePlace
 import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.ManagedScanResult
 import com.markio520.cloudymusic.data.local.FileResult
@@ -187,6 +189,11 @@ class CloudyRepository(private val context: Context) {
 
     fun setThemePreference(pref: ThemePreference) = db.putState("theme_pref", pref.name)
 
+    /** ARGB of the picked 主题色, used while the preset is CUSTOM. */
+    fun getCustomAccent(): Long = db.getState("accent_custom", "").toLongOrNull() ?: AccentPreset.CUSTOM.swatchHex
+
+    fun setCustomAccent(argb: Long) = db.putState("accent_custom", argb.toString())
+
     fun getAccentPreset(): AccentPreset =
         AccentPreset.fromStorage(db.getState("accent_preset", AccentPreset.CLASSIC_RED.name))
 
@@ -202,6 +209,11 @@ class CloudyRepository(private val context: Context) {
 
     fun setPlayerStageStyle(style: PlayerStageStyle) = db.putState("stage_style", style.name)
 
+    /** 无法播放时换源: ask the other sources when the song's own cannot give a playable address. */
+    fun getSourceFailover(): Boolean = db.getState("source_failover", "true") == "true"
+
+    fun setSourceFailover(on: Boolean) = db.putState("source_failover", on.toString())
+
     fun getAudioQualityPreference(): AudioQualityPreference =
         AudioQualityPreference.fromStorage(db.getState("audio_quality", AudioQualityPreference.LOSSLESS_FIRST.name))
 
@@ -211,10 +223,9 @@ class CloudyRepository(private val context: Context) {
 
     fun setSwipeToSkip(enabled: Boolean) = db.putState("swipe_to_skip", enabled.toString())
 
-    /** 设置「单击歌曲时」: true = 插播 (play now, keep queue); false = 替换列表 (default). */
-    fun getTapSongInserts(): Boolean = db.getState("tap_song_inserts", "false") == "true"
+    fun getTapSongMode(): TapSongMode = TapSongMode.fromStorage(db.getState("tap_song_mode", TapSongMode.BY_CONTEXT.name))
 
-    fun setTapSongInserts(enabled: Boolean) = db.putState("tap_song_inserts", enabled.toString())
+    fun setTapSongMode(mode: TapSongMode) = db.putState("tap_song_mode", mode.name)
 
     fun getSearchHistory(): List<String> =
         db.getState("search_history", "")
@@ -292,11 +303,17 @@ class CloudyRepository(private val context: Context) {
             db.replaceMediaStoreTracks(media.ready + media.pending.mapNotNull { it.known }, incremental = true)
         }
         val bound = loadLyricsPrefs().boundLocalLyricsUri
+        // A file of a chosen folder can be in the system library too. It is one song: the one the library
+        // has already, else that of the system library.
+        val folderPlaces = partsByUri.keys.mapTo(hashSetOf(), ::storagePlace).apply { remove("") }
+        val systemPlaces = media?.places?.values.orEmpty().filterTo(hashSetOf()) { it !in folderPlaces }
         val scanned = linkedMapOf<String, SourceListing>()
         for (folder in folders) {
             if (!folder.enabled || !folder.permissionValid) continue
             list("scan_saf:" + LocalAudioScanner.safKeyHash(folder.uri)) {
-                LocalAudioScanner.listSafFolder(context, Uri.parse(folder.uri), config, it, partsByUri)
+                LocalAudioScanner.listSafFolder(
+                    context, Uri.parse(folder.uri), config, it, partsByUri, systemPlaces = systemPlaces,
+                )
             }?.let { scanned[folder.uri] = it }
         }
 
@@ -325,7 +342,12 @@ class CloudyRepository(private val context: Context) {
             }
             finished += source.pending.size
         }
-        if (media != null) songs[media] = media.withSidecars(songs.getValue(media), scanned.values, before)
+        if (media != null) {
+            val known = before.mapTo(hashSetOf()) { it.identityKey }
+            val inFolders = scanned.values.flatMapTo(HashSet(folderPlaces)) { it.sheetPlaces }
+            songs[media] = media.withSidecars(songs.getValue(media), scanned.values, before)
+                .apply { removeAll { it.identityKey !in known && media.places[it.identityKey] in inFolders } }
+        }
 
         val extra = LibraryManager.queryMediaStoreExtraMetadata(context)
         var left = emptySet<String>()
@@ -368,7 +390,7 @@ class CloudyRepository(private val context: Context) {
                     val checked = folders.firstOrNull { it.uri == folder.uri } ?: return@map folder
                     folder.copy(
                         permissionValid = checked.permissionValid,
-                        trackCount = scanned[folder.uri]?.let { songs.getValue(it).size } ?: folder.trackCount,
+                        trackCount = scanned[folder.uri]?.let { songs.getValue(it).size + it.leftToSystem } ?: folder.trackCount,
                     )
                 }
                 LibraryManager.saveScanFolders(db, merged)
@@ -429,6 +451,11 @@ class CloudyRepository(private val context: Context) {
         libraryLock.withLock { db.upsertTracks(tracks) }
     }
     suspend fun updateTrackLyrics(identityKey: String, lyricsText: String) = withContext(Dispatchers.IO) { db.updateTrackLyrics(identityKey, lyricsText) }
+
+    /** The lyrics version chosen by hand for a song, "" when none. Kept apart so that scans do not replace it. */
+    fun pickedLyrics(identityKey: String): String = db.getState("lyric_pick:$identityKey", "")
+
+    fun setPickedLyrics(identityKey: String, lyricsText: String) = db.putState("lyric_pick:$identityKey", lyricsText)
 
     fun loadPlaylistExtraMeta(): Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = db.getPlaylists().associate {
         it.id to com.markio520.cloudymusic.model.PlaylistExtraMeta(it.id, it.description, it.customCoverUri, it.pinnedAt > 0L, it.pinnedAt)
@@ -669,6 +696,9 @@ class CloudyRepository(private val context: Context) {
 
     suspend fun previewPlaylistFile(bytes: ByteArray, fileName: String, name: String): CoreResult<PlaylistImportPreview> =
         CloudyCore.parsePlaylistFile(bytes, fileName, name)
+
+    suspend fun previewPlaylistText(text: String): CoreResult<PlaylistImportPreview> =
+        CloudyCore.parsePlaylistImport(text)
 
     /** Songs an imported line can stand for, and for each of [entries] which of them do. */
     private suspend fun matchLibrary(entries: List<PlaylistImportEntry>): Pair<List<TrackItem>, List<PlaylistMatch>> = withContext(Dispatchers.IO) {
@@ -1569,10 +1599,15 @@ class CloudyRepository(private val context: Context) {
         CloudyCore.searchSources(query, enabledSources())
     }
 
-    suspend fun resolveDeclarativeTrack(track: TrackItem): ResolvedStream? = withContext(Dispatchers.IO) {
+    /** [exclude] are sources whose address for this song did not play. */
+    suspend fun resolveDeclarativeTrack(track: TrackItem, exclude: Set<String> = emptySet()): ResolvedStream? = withContext(Dispatchers.IO) {
         if (track.rawSourceJson.isBlank()) return@withContext null
-        val quality = if (getAudioQualityPreference() == AudioQualityPreference.LOSSLESS_FIRST) "lossless" else "high"
-        CloudyCore.resolveSourceStream(track.rawSourceJson, enabledSources(), quality).data
+        val quality = when (getAudioQualityPreference()) {
+            AudioQualityPreference.HIRES_FIRST -> "hires"
+            AudioQualityPreference.LOSSLESS_FIRST -> "lossless"
+            else -> "high"
+        }
+        CloudyCore.resolveSourceStream(track.rawSourceJson, enabledSources(), quality, getSourceFailover(), exclude).data
     }
 
     /** Null when the source cannot answer now, a stream that is not downloadable when it refuses. */

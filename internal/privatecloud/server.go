@@ -45,6 +45,11 @@ type Options struct {
 	LogStdout          bool
 	AllowNonLoopback   bool
 	EnableLocalControl bool
+	// LAN serves HTTPS with the server's own certificate to the local network
+	// on the sync port. LANAdapter names the adapter whose address goes into
+	// invitations; empty picks the one with a default route.
+	LAN        bool
+	LANAdapter string
 	// TrustedProxies lists the addresses or CIDR ranges, separated by commas,
 	// whose X-Forwarded-For is believed. Empty trusts nobody.
 	TrustedProxies string
@@ -65,6 +70,7 @@ type Server struct {
 	backupKeep     int
 	backupEvery    time.Duration
 	proxies        trustedProxies
+	lan            lanState
 
 	syncSem     chan struct{}
 	pkgSem      chan struct{} // component and package downloads
@@ -148,13 +154,26 @@ func StartWithOptions(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", opts.Addr)
+	network, listen := "tcp", opts.Addr
+	if opts.LAN {
+		if opts.Tunnel {
+			return nil, errors.New("局域网访问不能与 Tunnel 同时开启")
+		}
+		_, port, _ := net.SplitHostPort(opts.Addr)
+		network, listen = "tcp4", net.JoinHostPort(lanListenHost, port)
+	}
+	ln, err := net.Listen(network, listen)
 	if err != nil {
 		return nil, err
 	}
 	base := opts.Base
 	if base == "" {
-		base = "http://" + ln.Addr().String()
+		local := ln.Addr().String()
+		if opts.LAN {
+			_, port, _ := net.SplitHostPort(local)
+			local = net.JoinHostPort("127.0.0.1", port)
+		}
+		base = "http://" + local
 	}
 	base = strings.TrimRight(base, "/")
 	if !validBase(base) {
@@ -268,12 +287,32 @@ END;`)
 		}
 		s.control = lc
 	}
+	var lanCert tls.Certificate
+	if opts.LAN {
+		s.lan.on, s.lan.adapter = true, opts.LANAdapter
+		if lanCert, err = loadLANIdentity(opts.Dir); err != nil {
+			if s.control != nil {
+				s.control.Close()
+			}
+			if s.admin != nil {
+				s.admin.Close()
+			}
+			_ = ln.Close()
+			_ = db.Close()
+			s.logger.Close()
+			return nil, err
+		}
+	}
 	var handler http.Handler = s
 	if opts.Tunnel {
 		handler = tunnelGateway(gatewayHost, s)
 	}
 	s.http = &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
-	go s.http.Serve(ln)
+	served := ln
+	if opts.LAN {
+		served = s.startLAN(ln, lanCert)
+	}
+	go s.http.Serve(served)
 	if opts.BackupInterval > 0 {
 		s.backupWg.Add(1)
 		go func() {
@@ -402,6 +441,9 @@ func (s *Server) Close() {
 		}
 		if s.admin != nil {
 			s.admin.Close()
+		}
+		if s.lan.discovery != nil {
+			_ = s.lan.discovery.Close()
 		}
 		if s.http != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

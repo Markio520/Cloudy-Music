@@ -28,6 +28,7 @@ import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.screens.AddEntry
 import com.markio520.cloudymusic.ui.screens.DownloadsPages
 import com.markio520.cloudymusic.ui.screens.DownloadsTab
+import com.markio520.cloudymusic.ui.screens.pastedImportError
 import com.markio520.cloudymusic.ui.screens.HomeLibrary
 import com.markio520.cloudymusic.ui.screens.ListAction
 import com.markio520.cloudymusic.ui.screens.addEntry
@@ -51,6 +52,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryListsTest {
+    @Test
+    fun sortingTurnsAroundAndCountsPlays() {
+        fun t(id: String) = TrackItem(id, id, "歌手")
+        val saved = listOf(t("b"), t("a"), t("c"))
+        fun ids(list: List<TrackItem>) = list.map { it.identityKey }
+        assertEquals(listOf("c", "a", "b"), ids(saved.sortedForView(ListSort.SAVED, descending = true)))
+        assertEquals(listOf("c", "b", "a"), ids(saved.sortedForView(ListSort.TITLE, descending = true)))
+        // Ties keep the saved order either way.
+        val counts = mapOf("c" to 3)
+        assertEquals(listOf("c", "b", "a"), ids(saved.sortedForView(ListSort.PLAY_COUNT, true, counts)))
+        assertEquals(listOf("b", "a", "c"), ids(saved.sortedForView(ListSort.PLAY_COUNT, false, counts)))
+    }
+
+    @Test
+    fun songsWithoutAYearStayLast() {
+        val songs = listOf("x", "old", "new").map { TrackItem(it, it, "歌手") }
+        val years = mapOf("old" to 1999, "new" to 2024)
+        fun sorted(ascending: Boolean) = LibraryManager.sortAndFilterTracks(
+            songs, CategorySortFilterPrefs(LibrarySortField.YEAR, ascending), trackYears = years,
+        ).map { it.identityKey }
+        assertEquals(listOf("old", "new", "x"), sorted(true))
+        assertEquals(listOf("new", "old", "x"), sorted(false))
+    }
+
+    @Test
+    fun aLinkAloneIsExplained() {
+        assertTrue(pastedImportError("分享歌单 https://music.example/playlist?id=1", "").contains("只认出了链接"))
+        assertEquals("没有可导入的曲目", pastedImportError("说明文字", "没有可导入的曲目"))
+    }
+
     private fun song(key: String, title: String = key, artist: String = "歌手", format: String = "") =
         TrackItem(key, title, artist, format = format, addedAt = 0L)
 

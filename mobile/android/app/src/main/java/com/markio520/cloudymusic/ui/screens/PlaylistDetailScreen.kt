@@ -10,6 +10,10 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import com.markio520.cloudymusic.model.ListSort
 import com.markio520.cloudymusic.model.sortedForView
+import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
+import com.markio520.cloudymusic.ui.components.SwipeSongRow
+import com.markio520.cloudymusic.data.stats.TrackPlayStats
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.imePadding
@@ -37,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -162,6 +167,8 @@ fun PlaylistDetailScreen(
     playlists: List<PlaylistItem> = emptyList(),
     onMergePlaylist: ((String, String) -> Unit)? = null,
     onMoveToPlaylist: ((String, String, List<TrackItem>) -> Unit)? = null,
+    /** Counted plays by song, read only while the list is sorted by them. */
+    playStats: StateFlow<Map<String, TrackPlayStats>>? = null,
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -194,10 +201,15 @@ fun PlaylistDetailScreen(
     var dedupCount by remember(playlist?.id) { mutableStateOf(0) }
 
     var sort by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(ListSort.SAVED) }
+    var descending by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(false) }
     var choosingSort by rememberSaveable { mutableStateOf(false) }
-    val visibleTracks = remember(tracks, filterQuery, sort) {
+    val playCounts = if (sort != ListSort.PLAY_COUNT || playStats == null) emptyMap() else {
+        val stats by playStats.collectAsState()
+        remember(stats) { stats.mapValues { it.value.effectivePlayCount } }
+    }
+    val visibleTracks = remember(tracks, filterQuery, sort, descending, playCounts) {
         val q = filterQuery.trim()
-        val sorted = tracks.sortedForView(sort)
+        val sorted = tracks.sortedForView(sort, descending, playCounts)
         if (q.isEmpty()) sorted else {
             sorted.filter {
                 it.title.contains(q, ignoreCase = true) ||
@@ -218,6 +230,7 @@ fun PlaylistDetailScreen(
 
     val listState = rememberLazyListState()
     val orderRows = remember(visibleTracks) { rowKeys.zip(visibleTracks) }
+    val swipes = com.markio520.cloudymusic.ui.components.rememberSwipeReveal(listState)
     val reorder = rememberReorderState(orderRows, listState, key = { it.first }) { from, to -> onMoveTrack?.invoke(from, to) }
     val collapsed = rememberCollapsedTitle(listState, headerItems = if (showSearch) 2 else 1, thresholdPx = 120)
     val headerCovers = remember(tracks) { tracks.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4) }
@@ -432,22 +445,32 @@ fun PlaylistDetailScreen(
                                 if (batchState.active) batchState = batchState.toggle(track.identityKey)
                                 else onPlayRow(visibleTracks, idx)
                             }
-                            TrackRow(
-                                track = track,
-                                isPlaying = track.identityKey == currentPlayingKey,
-                                isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                            SwipeSongRow(
+                                key = rowKeys[idx],
+                                reveal = swipes,
                                 isFavorite = track.identityKey in favoriteKeys,
-                                onClick = onRowClick,
-                                onToggleFavorite = { onToggleFavorite(track) },
                                 onPlayNext = { onPlayNext(track) },
                                 onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                onRemove = if (playlist != null && onRemoveFromPlaylist != null) {
-                                    { onRemoveFromPlaylist(playlist.id, track) }
-                                } else null,
-                                onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
-                                contentPadding = rowPadding,
-                                onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(visibleTracks, track.identityKey) }) else null,
-                            )
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                enabled = !batchState.active,
+                            ) {
+                                TrackRow(
+                                    track = track,
+                                    isPlaying = track.identityKey == currentPlayingKey,
+                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                    isFavorite = track.identityKey in favoriteKeys,
+                                    onClick = onRowClick,
+                                    onToggleFavorite = { onToggleFavorite(track) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                    onRemove = if (playlist != null && onRemoveFromPlaylist != null) {
+                                        { onRemoveFromPlaylist(playlist.id, track) }
+                                    } else null,
+                                    onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
+                                    contentPadding = rowPadding,
+                                    onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(visibleTracks, track.identityKey) }) else null,
+                                )
+                            }
                         }
                     }
                 }
@@ -525,13 +548,14 @@ fun PlaylistDetailScreen(
                                 showSearch = false
                                 batchState = batchState.exit()
                                 sort = ListSort.SAVED
+                                descending = false
                                 reorderMode = !reorderMode
                             },
                         )
                     }
                     if (tracks.size >= 2 && !reorderMode) {
                         CloudyMenuItem(
-                            label = "排序：${sort.label}",
+                            label = "排序：${sort.label}" + if (descending) " · 倒序" else "",
                             icon = CloudyIcons.Sort,
                             onClick = {
                                 showMoreMenu = false
@@ -539,7 +563,7 @@ fun PlaylistDetailScreen(
                             },
                         )
                     }
-                    if (sort != ListSort.SAVED && filterQuery.isBlank() && onSaveOrder != null) {
+                    if ((sort != ListSort.SAVED || descending) && filterQuery.isBlank() && onSaveOrder != null) {
                         CloudyMenuItem(
                             label = "按此顺序保存",
                             icon = CloudyIcons.Check,
@@ -547,6 +571,7 @@ fun PlaylistDetailScreen(
                                 showMoreMenu = false
                                 onSaveOrder(visibleTracks)
                                 sort = ListSort.SAVED
+                                descending = false
                             },
                         )
                     }
@@ -829,12 +854,13 @@ fun PlaylistDetailScreen(
     }
 
     if (choosingSort) {
-        CloudyDialog(title = "排序", onDismissRequest = { choosingSort = false }, confirmLabel = "关闭", dismissLabel = null, onConfirm = { choosingSort = false }) {
+        CloudyDialog(title = "排序", onDismissRequest = { choosingSort = false }, confirmLabel = "完成", dismissLabel = null, onConfirm = { choosingSort = false }) {
             ListSort.entries.forEach { option ->
                 Row(
                     Modifier.fillMaxWidth().selectable(sort == option, role = androidx.compose.ui.semantics.Role.RadioButton) {
+                        // Picking by plays is asking for the most played.
+                        if (sort != option) descending = option == ListSort.PLAY_COUNT
                         sort = option
-                        choosingSort = false
                     }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -842,6 +868,13 @@ fun PlaylistDetailScreen(
                     if (sort == option) Icon(CloudyIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
                 }
             }
+            DesktopSegmentedControl(
+                items = listOf(false to "正序", true to "倒序"),
+                selected = descending,
+                onSelect = { descending = it },
+                fill = true,
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
     if (adding) {

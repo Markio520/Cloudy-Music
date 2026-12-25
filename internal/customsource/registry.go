@@ -3,6 +3,7 @@ package customsource
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,6 +157,12 @@ func (m *Manager) WithOptions(cfg Config) (*Manager, error) {
 	}
 	out.sources, out.limits, out.health = m.sources, m.limits, m.book()
 	return out, nil
+}
+
+// Drop leaves the named sources out of m. Only for a manager of its own, as
+// WithOptions returns it.
+func (m *Manager) Drop(ids []string) {
+	m.sources = slices.DeleteFunc(slices.Clone(m.sources), func(s Source) bool { return slices.Contains(ids, s.ID()) })
 }
 
 // SourceStatus is one source as the listener's list shows it.

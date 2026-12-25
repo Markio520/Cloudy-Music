@@ -119,6 +119,7 @@ enum class LibrarySortField(val label: String) {
     RECENT_PLAYED("最近播放时间"),
     ALBUM_TRACK_ORDER("专辑曲目顺序"),
     PLAY_COUNT("播放次数"),
+    YEAR("年份"),
     ;
 
     companion object {
@@ -181,6 +182,8 @@ data class MediaStoreExtraMetadata(
     val folderPaths: Map<String, String>,
     val fileSizes: Map<String, Long>,
     val trackNumbers: Map<String, Int>,
+    /** Only the system media library says when a song came out. */
+    val years: Map<String, Int> = emptyMap(),
 )
 
 /**
@@ -446,6 +449,7 @@ object LibraryManager {
         val folderPaths = mutableMapOf<String, String>()
         val fileSizes = mutableMapOf<String, Long>()
         val trackNumbers = mutableMapOf<String, Int>()
+        val years = mutableMapOf<String, Int>()
 
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -457,6 +461,7 @@ object LibraryManager {
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.YEAR,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -476,6 +481,7 @@ object LibraryManager {
                 val idCol = c.getColumnIndex(MediaStore.Audio.Media._ID)
                 val sizeCol = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
                 val trackCol = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
+                val yearCol = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
                 val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else {
@@ -496,6 +502,10 @@ object LibraryManager {
                         val parsedTrack = if (rawTrack >= 1000) rawTrack % 1000 else rawTrack
                         if (parsedTrack > 0) trackNumbers[key] = parsedTrack
                     }
+                    if (yearCol >= 0) {
+                        val year = c.getInt(yearCol)
+                        if (year > 0) years[key] = year
+                    }
                     if (pathCol >= 0) {
                         val rawPath = c.getString(pathCol).orEmpty()
                         val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -513,6 +523,7 @@ object LibraryManager {
             folderPaths = folderPaths,
             fileSizes = fileSizes,
             trackNumbers = trackNumbers,
+            years = years,
         )
     }
 
@@ -832,6 +843,7 @@ object LibraryManager {
         trackFileSizes: Map<String, Long> = emptyMap(),
         trackNumbers: Map<String, Int> = emptyMap(),
         playCounts: Map<String, Int> = emptyMap(),
+        trackYears: Map<String, Int> = emptyMap(),
     ): List<TrackItem> {
         val filtered = tracks.filter { track ->
             val qualityOk = when (prefs.qualityFilter) {
@@ -848,6 +860,10 @@ object LibraryManager {
         fun cmpText(a: String, b: String): Int = names.compare(a, b)
 
         val comparator = Comparator<TrackItem> { a, b ->
+            // Songs without a year stay at the end in either direction.
+            if (prefs.sortField == LibrarySortField.YEAR && (a.identityKey in trackYears) != (b.identityKey in trackYears)) {
+                return@Comparator if (a.identityKey in trackYears) -1 else 1
+            }
             val primary = when (prefs.sortField) {
                 LibrarySortField.TITLE -> cmpText(a.title, b.title)
                 LibrarySortField.ARTIST -> {
@@ -863,6 +879,7 @@ object LibraryManager {
                     }
                 }
                 LibrarySortField.PLAY_COUNT -> (playCounts[a.identityKey] ?: 0).compareTo(playCounts[b.identityKey] ?: 0)
+                LibrarySortField.YEAR -> (trackYears[a.identityKey] ?: 0).compareTo(trackYears[b.identityKey] ?: 0)
                 LibrarySortField.ADDED_AT -> a.addedAt.compareTo(b.addedAt)
                 LibrarySortField.FILE_SIZE -> {
                     val s1 = trackFileSizes[a.identityKey] ?: 0L

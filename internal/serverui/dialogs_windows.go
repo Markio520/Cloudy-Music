@@ -59,22 +59,27 @@ func (w *window) invitation(k *kit) {
 		note(w.inviteMeta)
 	}
 	note("单次有效，截止 " + time.Unix(w.invite.Expires, 0).Format("15:04:05"))
-	if w.invite.Code != "" {
+	if w.invite.Code != "" && !cloud.Pinned(w.invite.Link) {
 		code := w.invite.Code
 		if len(code) == 6 {
 			code = code[:3] + " " + code[3:]
 		}
 		ui.Text(c, code).FontSize(30).FontWeight(700).TextColor(p.text).SingleLine()
 	}
-	ui.Box(c).Size(164, 164).Radius(14).Background(white).Center().Shrink(0).Children(func() {
-		ui.Image(c, w.code).Size(150, 150).Label("邀请二维码")
-	})
-	ui.Text(c, strings.SplitN(w.invite.Link, "#", 2)[0]).FontSize(12).TextColor(p.muted).SingleLine()
+	// A QR code is for another device, which cannot use this computer's own address.
+	if localLink(w.invite.Link) {
+		note("当前地址仅限本机访问")
+	} else {
+		ui.Box(c).Size(164, 164).Radius(14).Background(white).Center().Shrink(0).Children(func() {
+			ui.Image(c, w.code).Size(150, 150).Label("邀请二维码")
+		})
+	}
+	ui.Text(c, cloud.DisplayBase(strings.SplitN(w.invite.Link, "#", 2)[0])).FontSize(12).TextColor(p.muted).SingleLine()
 	ui.Row(c).Gap(8).Margin(8, 0, 0, 0).Wrap().Justify(ui.Center).Children(func() {
 		if k.action("copy", "复制链接", iconCopy, false, false).Clicked() {
 			w.copyWithNotice(w.invite.Link, "已复制，请仅分享给受邀人")
 		}
-		if w.invite.Code != "" && k.action("copy-code", "复制配对码", iconCopy, false, false).Clicked() {
+		if w.invite.Code != "" && !cloud.Pinned(w.invite.Link) && k.action("copy-code", "复制配对码", iconCopy, false, false).Clicked() {
 			w.copyWithNotice(w.invite.Code, "已复制 6 位配对码")
 		}
 		if k.primaryAction("invite-done", "完成", nil, false).Clicked() {
@@ -149,7 +154,7 @@ func (w *window) openInviteForm() {
 
 func (w *window) inviteForm(k *kit) {
 	c := k.ctx()
-	hasBase := strings.TrimSpace(w.Base) != ""
+	hasBase := w.reachable()
 	enter := false
 	ui.Column(c).AlignSelf(ui.Stretch).Margin(6, 0, 0, 0).Children(func() {
 		k.card(func() {
@@ -166,7 +171,7 @@ func (w *window) inviteForm(k *kit) {
 			})
 		})
 		if !hasBase {
-			k.footWarn("当前仅配置本机地址；如需跨设备加入，请先配置外部 HTTPS 地址。")
+			k.footWarn("当前仅本机可用；如需跨设备加入，请开启局域网访问或配置外部 HTTPS 地址。")
 		}
 		ui.Row(c).Gap(8).Margin(12, 0, 0, 0).Justify(ui.End).Wrap().Children(func() {
 			if !hasBase && k.action("setup-remote", "配置外网", iconExternal, w.busy, false).Clicked() {

@@ -85,10 +85,14 @@ func TestAdminWebHTTPS(t *testing.T) {
 	a.mu.Unlock()
 	form := url.Values{"csrf": {csrf}, "name": {"<fake>"}}
 	request("/register-invite", form, 403, "https://example.invalid")
+	// Only an address other devices can use gets a QR code.
+	local := srv.Base
+	srv.Base = "https://music.example.com"
 	reg := request("/register-invite", form, 200, "")
 	if !strings.Contains(reg, srv.Base+"#register-") || !strings.Contains(reg, "data:image/png;base64,") {
 		t.Fatal("missing registration link or QR")
 	}
+	srv.Base = local
 	request("/users", form, 403, "https://example.invalid")
 	request("/users", form, 303, "")
 	users, err := srv.Users()
@@ -111,8 +115,8 @@ func TestAdminWebHTTPS(t *testing.T) {
 	request("/invite", form, 400, "")
 	request("/enable", form, 303, "")
 	invite := request("/invite", form, 200, "")
-	if !strings.Contains(invite, "data:image/png;base64,") || !strings.Contains(invite, srv.Base+"#") {
-		t.Fatal("missing QR or pairing link")
+	if strings.Contains(invite, "data:image/png") || !strings.Contains(invite, srv.Base+"#") {
+		t.Fatal("expected a pairing link without a QR code for a loopback address")
 	}
 	pair, err := srv.InviteUser(users[1].ID)
 	if err != nil {
@@ -471,10 +475,13 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"invite_mode":  {"password"},
 		"return":       {"/admin#users"},
 	}, 200)
-	for _, want := range []string{"<bdi>邀请已生成</bdi>", "<bdi>小明</bdi> · 5 分钟内有效，仅一次", "当前地址仅限本机访问", srv.Base + "#register-", "data:image/png;base64,", `href="/admin/members">完成</a>`} {
+	for _, want := range []string{"<bdi>邀请已生成</bdi>", "<bdi>小明</bdi> · 5 分钟内有效，仅一次", "当前地址仅限本机访问", srv.Base + "#register-", `href="/admin/members">完成</a>`} {
 		if !strings.Contains(invHTML, want) {
 			t.Fatalf("invite-member missing %q in HTML: %s", want, invHTML)
 		}
+	}
+	if strings.Contains(invHTML, "data:image/png") {
+		t.Fatal("a QR code was drawn for this computer's own address")
 	}
 	// The six-digit short code is shown in two groups of three.
 	_, codeHTML, ok := strings.Cut(invHTML, `<div class="code">`)
@@ -653,7 +660,7 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		"id":     {memberID},
 		"return": {"/admin#users"},
 	}, 200)
-	for _, want := range []string{"<bdi>重置密码</bdi>", "<bdi>小明</bdi> · 15 分钟内有效，仅一次", "RST-", srv.Base + "#reset-", "data:image/png;base64,", `href="/admin/members">完成</a>`} {
+	for _, want := range []string{"<bdi>重置密码</bdi>", "<bdi>小明</bdi> · 15 分钟内有效，仅一次", "RST-", srv.Base + "#reset-", `href="/admin/members">完成</a>`} {
 		if !strings.Contains(rstHTML, want) {
 			t.Fatalf("reset-password missing %q: %s", want, rstHTML)
 		}

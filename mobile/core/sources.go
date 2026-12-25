@@ -97,6 +97,7 @@ func handleSourcePreviewBytes(raw []byte) (any, error) {
 type sourceSet struct {
 	key            [sha256.Size]byte
 	lossless, high *customsource.Manager
+	cfg, highCfg   customsource.Config
 }
 
 func (s *sourceSet) manager(quality string) *customsource.Manager {
@@ -104,6 +105,26 @@ func (s *sourceSet) manager(quality string) *customsource.Manager {
 		return s.high
 	}
 	return s.lossless
+}
+
+// playback is the manager for one playback address: without the sources that
+// gave an address which did not play, and without failover where the listener
+// switched it off.
+func (s *sourceSet) playback(quality string, noFailover bool, exclude []string) (*customsource.Manager, error) {
+	if !noFailover && len(exclude) == 0 {
+		return s.manager(quality), nil
+	}
+	cfg := s.cfg
+	if quality == "high" {
+		cfg = s.highCfg
+	}
+	cfg.DisableFailover = noFailover
+	m, err := s.manager(quality).WithOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	m.Drop(exclude)
+	return m, nil
 }
 
 // sourceSetCache keeps the last few selections, so that cooldowns outlive one
@@ -183,13 +204,14 @@ func newSourceSet(packs []packSpec) (*sourceSet, error) {
 		return nil, err
 	}
 	// The same as the desktop's high quality mode.
+	losslessCfg := cfg
 	cfg.PreferHiRes, cfg.PreferLossy = false, true
 	cfg.MinKbps, cfg.MinAACKbps = 320, 256
 	high, err := lossless.WithOptions(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &sourceSet{lossless: lossless, high: high}, nil
+	return &sourceSet{lossless: lossless, high: high, cfg: losslessCfg, highCfg: cfg}, nil
 }
 
 // sourceTrack is a song as the device keeps it: Track and the other sources
@@ -272,6 +294,7 @@ func streamReply(r customsource.Result) map[string]any {
 		"size":         r.Size,
 		"durationMs":   r.DurationMS,
 		"sourceName":   r.SourceName,
+		"sourceId":     r.SourceID,
 		"downloadable": r.Downloadable,
 	}
 }
@@ -281,8 +304,19 @@ func handleSourceResolve(ctx context.Context, raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var opts struct {
+		NoFailover bool     `json:"noFailover"`
+		Exclude    []string `json:"exclude"`
+	}
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return nil, errors.New("歌曲或音源参数解析失败")
+	}
+	manager, err := set.playback(track.Quality, opts.NoFailover, opts.Exclude)
+	if err != nil {
+		return nil, err
+	}
 	var r customsource.Result
-	if err := set.manager(track.Quality).Try(ctx, track, accept(&r)); err != nil {
+	if err := manager.Try(ctx, track, accept(&r)); err != nil {
 		return nil, sourceError(err)
 	}
 	return streamReply(r), nil
@@ -316,7 +350,13 @@ func handleSourceLyrics(ctx context.Context, raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{"lrc": set.lossless.Lyrics(ctx, track)}, nil
+	lrc := set.lossless.Lyrics(ctx, track)
+	if lrc == "" {
+		// Sources may send them with the search result instead; a search
+		// keeps those only where the package allows lyrics.
+		lrc = track.Lyrics
+	}
+	return map[string]string{"lrc": lrc}, nil
 }
 
 func handleSourceStatus(raw []byte) (any, error) {

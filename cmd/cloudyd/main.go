@@ -172,6 +172,8 @@ type cliConfig struct {
 	dir              string
 	addr             string
 	tunnel           bool
+	lan              bool
+	lanAdapter       string
 	allowNonLoopback bool
 	trustedProxies   string
 	base             string
@@ -251,6 +253,10 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	if err != nil {
 		return cfg, err
 	}
+	defLAN, err := envBool(getenv, "CLOUDYD_LAN", false)
+	if err != nil {
+		return cfg, err
+	}
 	defAllowNonLoopback, err := envBool(getenv, "CLOUDYD_ALLOW_NON_LOOPBACK", false)
 	if err != nil {
 		return cfg, err
@@ -276,6 +282,8 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	fs.StringVar(&cfg.dir, "dir", envString(getenv, "CLOUDYD_DIR", ""), "专用数据目录")
 	fs.StringVar(&cfg.addr, "listen", envString(getenv, "CLOUDYD_LISTEN", "127.0.0.1:19763"), "监听地址（默认仅回环）")
 	fs.BoolVar(&cfg.tunnel, "tunnel", defTunnel, "直连本机 Tunnel，严格限制 HTTPS 域名、路径和请求大小")
+	fs.BoolVar(&cfg.lan, "lan", defLAN, "局域网访问：同步端口以自签证书接受局域网的 HTTPS 连接")
+	fs.StringVar(&cfg.lanAdapter, "lan-interface", envString(getenv, "CLOUDYD_LAN_INTERFACE", ""), "邀请中使用哪块网卡的地址（默认取有默认网关的物理网卡）")
 	fs.BoolVar(&cfg.allowNonLoopback, "allow-non-loopback", defAllowNonLoopback, "允许监听非回环地址（需配合显式 HTTPS -base）")
 	fs.StringVar(&cfg.trustedProxies, "trusted-proxies", envString(getenv, "CLOUDYD_TRUSTED_PROXIES", ""), "可信代理的地址或 CIDR，多个用逗号分隔；只采信它们转发的 X-Forwarded-For（默认都不信任）")
 	fs.StringVar(&cfg.base, "base", envString(getenv, "CLOUDYD_BASE", ""), "外部 HTTPS 地址")
@@ -492,6 +500,7 @@ func run() error {
 		cfg.addr = "127.0.0.1:0"
 		cfg.allowNonLoopback = false
 		cfg.tunnel = false
+		cfg.lan = false
 		cfg.trustedProxies = ""
 		cfg.base = ""
 		cfg.adminListen = ""
@@ -521,6 +530,8 @@ func run() error {
 		Addr:               cfg.addr,
 		Base:               cfg.base,
 		Tunnel:             cfg.tunnel,
+		LAN:                cfg.lan,
+		LANAdapter:         cfg.lanAdapter,
 		AllowNonLoopback:   cfg.allowNonLoopback,
 		TrustedProxies:     cfg.trustedProxies,
 		BackupKeep:         cfg.backupKeep,

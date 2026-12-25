@@ -4,6 +4,7 @@ package privatecloud
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -25,7 +26,10 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 		who = `<bdi>` + html.EscapeString(who) + `</bdi> · `
 	}
 	fmt.Fprintf(&b, `<p class="sub">%s%d 分钟内有效，仅一次</p>`, who, minutes)
+	base, _, _ := strings.Cut(link, "#")
 	switch {
+	case Pinned(link) && len(code) == 6:
+		// A typed address carries no fingerprint, so only the link works.
 	case len(code) == 6:
 		// Spaced for reading; copying still yields the six digits.
 		fmt.Fprintf(&b, `<div class="code">%s<i>%s</i></div>`, html.EscapeString(code[:3]), html.EscapeString(code[3:]))
@@ -35,13 +39,15 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 	if hint != "" {
 		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(hint))
 	}
-	fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(a.srv.Base))
-	if image, e := qr.Encode(link, qr.M); e == nil {
-		fmt.Fprintf(&b, `<div class="qr"><img alt="%s" src="data:image/png;base64,%s"></div>`, html.EscapeString(qrAlt), base64.StdEncoding.EncodeToString(image.PNG()))
-	}
-	fmt.Fprintf(&b, `<div class="link">%s<span>%s</span></div>`, adminIcon("link"), html.EscapeString(link))
-	if isLoopbackBase(a.srv.Base) {
-		fmt.Fprintf(&b, `<div class="note">%s当前地址仅限本机访问</div>`, adminIcon("warn"))
+	if link != "" {
+		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(DisplayBase(base)))
+		// A QR code is for another device, which cannot use this computer's own address.
+		if isLoopbackBase(base) {
+			fmt.Fprintf(&b, `<div class="note">%s当前地址仅限本机访问</div>`, adminIcon("warn"))
+		} else if image, e := qr.Encode(link, qr.M); e == nil {
+			fmt.Fprintf(&b, `<div class="qr"><img alt="%s" src="data:image/png;base64,%s"></div>`, html.EscapeString(qrAlt), base64.StdEncoding.EncodeToString(image.PNG()))
+		}
+		fmt.Fprintf(&b, `<div class="link">%s<span>%s</span></div>`, adminIcon("link"), html.EscapeString(link))
 	}
 	fmt.Fprintf(&b, `<div class="acts"><a class="btn p" href="%s">完成</a></div>`, html.EscapeString(ret))
 	a.respond(w, csrf, ret, 200, adminDialog("", title, ret, b.String()))
@@ -93,7 +99,11 @@ func (a *adminServer) userInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		a.forgetSubmit(r)
-		a.actionError(w, r, 400, "邀请未生成，请核对用户状态并稍后重试。", ret)
+		msg := "邀请未生成，请核对用户状态并稍后重试。"
+		if errors.Is(err, ErrNoLANAddress) {
+			msg = ErrNoLANAddress.Error()
+		}
+		a.actionError(w, r, 400, msg, ret)
 		return
 	}
 	// Never store the invitation in dashboard state, redirects or logs.

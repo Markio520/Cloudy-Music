@@ -1047,7 +1047,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 
 	// Profile Header Card
 	k.group("", func() {
-		k.block("我的账号 "+nickname+" "+s.device.Base, func() {
+		k.block("我的账号 "+nickname+" "+cloud.DisplayBase(s.device.Base), func() {
 			warn := a.warnInk()
 			ok := a.okInk()
 			avBg, avFg := a.pal.accent.Alpha(0.16), a.pal.accent
@@ -1079,7 +1079,7 @@ func (a *app) settingsMyAccountPage(k *settingsKit) {
 					})
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(7, 7).Radius(999).Shrink(0).Background(ok)
-						baseStatus := s.device.Base + " · " + syncState
+						baseStatus := cloud.DisplayBase(s.device.Base) + " · " + syncState
 						ui.Text(c, baseStatus).FontSize(12.5).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(baseStatus)
 					})
 				})
@@ -1325,7 +1325,7 @@ func (a *app) settingsMyDevicesSubpage(k *settingsKit, dir string) {
 
 		if !isFull {
 			if isLoopbackBase(s.device.Base) {
-				k.rowOf(settingRow{label: "添加新设备", desc: "当前连接的是本机回环地址，无法跨设备扫码；请先配置局域网或公网访问地址。", detail: true}, func() {})
+				k.rowOf(settingRow{label: "添加新设备", desc: "当前连接的是本机地址；请在 Cloudy Server 开启局域网访问后生成邀请。", detail: true}, func() {})
 			} else {
 				k.addRow("add-new-device", "添加新设备…", func() {
 					a.startInviteDevice()
@@ -1410,7 +1410,7 @@ func (a *app) firstJoinSetupDialog(c *ui.Context) {
 		clearErr := func() { p.err = "" }
 		submit := func() { a.submitFirstJoinPassword() }
 		panel.Children(func() {
-			dialogHeader(c, ink, "设置登录账号", "已连接 "+s.device.Base+" · 可暂时跳过", func() {
+			dialogHeader(c, ink, "设置登录账号", "已连接 "+cloud.DisplayBase(s.device.Base)+" · 可暂时跳过", func() {
 				if !p.busy {
 					open, left = false, true
 				}

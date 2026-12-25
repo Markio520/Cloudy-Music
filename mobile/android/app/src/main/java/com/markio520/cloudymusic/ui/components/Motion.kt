@@ -77,12 +77,12 @@ object Motion {
     /** Leaving elements: speed up out of view. */
     val Accelerate: Easing = FastOutLinearInEasing
 
-    /** Emphasized decelerate (M3) for the player expanding out of the disc. */
+    /** Emphasized decelerate (M3) for the player expanding out of the mini player. */
     val Emphasized: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
     const val PRESS_SCALE = 0.96f
 
-    /** Bottom-bar disc: one turn every 20 s while playing. */
+    /** Mini player cover: one turn every 20 s while playing. */
     const val DISC_DEGREES_PER_SECOND = 18f
 
     const val STAGGER_STEP_MS = 35
@@ -134,6 +134,13 @@ enum class NavDirection { FORWARD, BACK, SWITCH }
 
 /** True when the system asks for reduced motion (animator duration scale 0). Provided at the app root. */
 val LocalReduceMotion = compositionLocalOf { false }
+
+/** 界面动画「精简」: decorative motion that only runs for its looks stands still; transitions stay. */
+val LocalCalmMotion = compositionLocalOf { false }
+
+/** Whether decorative motion stands still. */
+@Composable
+fun stillDecor(): Boolean = LocalReduceMotion.current || LocalCalmMotion.current
 
 /** True for the pages and bars underneath the fully opened player: nothing there is visible, so nothing animates. */
 val LocalCoveredByPlayer = compositionLocalOf { false }
@@ -267,7 +274,7 @@ fun rememberStaggerGate(): StaggerGate {
  * same screen shown again after a tab switch) appear as-is.
  */
 fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = composed {
-    val reduce = LocalReduceMotion.current
+    val reduce = stillDecor()
     val delayMs = remember { gate.delayFor(index, reduce) }
     if (delayMs == null) return@composed this
     val progress = remember { Animatable(0f) }
@@ -288,7 +295,7 @@ fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = composed {
  */
 @Composable
 fun rememberDiscRotation(playing: Boolean, key: Any? = null): androidx.compose.runtime.State<Float> {
-    val reduce = LocalReduceMotion.current
+    val reduce = stillDecor()
     val angle = remember(key) { mutableFloatStateOf(0f) }
     val covered = LocalCoveredByPlayer.current
     LaunchedEffect(playing, reduce, covered, key) {

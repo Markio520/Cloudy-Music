@@ -283,7 +283,11 @@ func (s *Server) issueInvite(tx *sql.Tx, id string, short bool, issuer string) (
 		return Pairing{}, err
 	}
 	secret := ID()
-	p := Pairing{Link: s.Base + "#" + secret, Expires: now.Add(5 * time.Minute).Unix()}
+	base, err := s.linkBase()
+	if err != nil {
+		return Pairing{}, err
+	}
+	p := Pairing{Link: base + "#" + secret, Expires: now.Add(5 * time.Minute).Unix()}
 	var code any
 	if short {
 		for range 16 {

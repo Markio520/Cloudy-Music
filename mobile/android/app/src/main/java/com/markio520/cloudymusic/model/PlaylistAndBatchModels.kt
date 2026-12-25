@@ -259,18 +259,25 @@ internal fun arrangePlaylists(playlists: List<PlaylistItem>, sort: PlaylistSort,
 }
 
 /** How the songs of one list are shown. Only the order as saved can be changed by hand. */
-enum class ListSort(val label: String) { SAVED("默认顺序"), TITLE("歌名"), ARTIST("歌手"), ALBUM("专辑"), DURATION("时长") }
+enum class ListSort(val label: String) { SAVED("默认顺序"), TITLE("歌名"), ARTIST("歌手"), ALBUM("专辑"), DURATION("时长"), PLAY_COUNT("播放次数") }
 
-internal fun List<TrackItem>.sortedForView(sort: ListSort): List<TrackItem> {
+/** [descending] turns the chosen order around; songs that tie keep the order they are saved in. */
+internal fun List<TrackItem>.sortedForView(
+    sort: ListSort,
+    descending: Boolean = false,
+    playCounts: Map<String, Int> = emptyMap(),
+): List<TrackItem> {
     val names = LibraryManager.nameOrder()
-    val text: (TrackItem) -> String = when (sort) {
-        ListSort.SAVED -> return this
-        ListSort.DURATION -> return sortedBy { it.durationMs }
-        ListSort.TITLE -> { track -> track.title }
-        ListSort.ARTIST -> { track -> track.artist }
-        ListSort.ALBUM -> { track -> track.album }
+    fun byName(text: (TrackItem) -> String) = compareBy(names, text).thenBy(names) { it.title }
+    val order: Comparator<TrackItem> = when (sort) {
+        ListSort.SAVED -> return if (descending) asReversed().toList() else this
+        ListSort.DURATION -> compareBy { it.durationMs }
+        ListSort.PLAY_COUNT -> compareBy { playCounts[it.identityKey] ?: 0 }
+        ListSort.TITLE -> byName { it.title }
+        ListSort.ARTIST -> byName { it.artist }
+        ListSort.ALBUM -> byName { it.album }
     }
-    return sortedWith(compareBy(names, text).thenBy(names) { it.title })
+    return sortedWith(if (descending) order.reversed() else order)
 }
 
 // ============================================================================
@@ -577,6 +584,13 @@ data class LyricsUserPrefs(
     val karaokeStyle: KaraokeStyle = KaraokeStyle.LARGE,
     /** Lyric lists: centred instead of left aligned. */
     val centered: Boolean = false,
+    /** Player page: the line sung lights whole at once, not word by word. */
+    val wholeLine: Boolean = false,
+    /** Lyric list: the lines not being sung are blurred (Android 12+). */
+    val blurOthers: Boolean = false,
+    /** Leaves out the lines naming who made the song, on the player page and the floating lyrics. */
+    val hideCredits: Boolean = false,
+    val color: LyricColor = LyricColor.WHITE,
 ) {
     fun offsetFor(identityKey: String): Long = trackOffsetsMs[identityKey] ?: 0L
 
@@ -621,6 +635,10 @@ data class LyricsUserPrefs(
         put("displayMode", displayMode.name)
         put("karaokeStyle", karaokeStyle.name)
         put("centered", centered)
+        put("wholeLine", wholeLine)
+        put("blurOthers", blurOthers)
+        put("hideCredits", hideCredits)
+        put("color", color.name)
         put("trackOffsetsMs", JSONObject().apply {
             trackOffsetsMs.forEach { (k, v) -> if (k.isNotBlank() && v != 0L) put(k, v) }
         })
@@ -674,6 +692,10 @@ data class LyricsUserPrefs(
                     boundLocalLyricsUri = bound,
                     karaokeStyle = karaokeStyle,
                     centered = obj.optBoolean("centered"),
+                    wholeLine = obj.optBoolean("wholeLine"),
+                    blurOthers = obj.optBoolean("blurOthers"),
+                    hideCredits = obj.optBoolean("hideCredits"),
+                    color = LyricColor.fromStorage(obj.optString("color", "")),
                 )
             }.getOrDefault(LyricsUserPrefs())
         }

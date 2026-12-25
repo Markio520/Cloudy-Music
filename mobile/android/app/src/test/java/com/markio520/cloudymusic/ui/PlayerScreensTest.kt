@@ -1,6 +1,12 @@
 package com.markio520.cloudymusic.ui
 
 import android.app.Application
+import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
@@ -104,23 +110,79 @@ class PlayerScreensTest {
     }
 
     @Test
-    fun bottomBarWithASongPaused() {
+    fun theMiniPlayerAboveTheBarPlaysSkipsAndOpensTheQueue() {
+        val done = mutableListOf<String>()
         compose.setContent {
             CloudyMusicTheme(ThemePreference.LIGHT) {
                 Box(Modifier.fillMaxSize()) {
-                    CapsuleBottomBar(
-                        selectedTab = MainTab.entries.first(),
-                        currentTrack = tracks[0],
-                        isPlaying = false,
-                        isActive = false,
-                        progress = { 0.3f },
-                        onSelectTab = {}, onAddMusic = {}, onTogglePlay = {}, onOpenPlayer = {},
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
+                    Column(Modifier.align(Alignment.BottomCenter)) {
+                        FloatingMiniPlayer(
+                            tracks[0], false, { 0.3f }, { done += "open" }, { done += "toggle" }, { done += "next" },
+                            { done += "queue" }, bottomGap = 6.dp,
+                        )
+                        CapsuleBottomBar(MainTab.HOME, { done += it.name })
+                    }
                 }
             }
         }
         screen.settle()
         screen.shot("play-bottom-bar")
+        compose.onNodeWithContentDescription("播放").performClick()
+        compose.onNodeWithContentDescription("下一首").performClick()
+        compose.onNodeWithContentDescription("队列").performClick()
+        compose.onNodeWithText("晴天").performClick()
+        compose.onNodeWithText("音乐库").performClick()
+        assertEquals(listOf("toggle", "next", "queue", "open", "LIBRARY"), done)
+    }
+
+    @Test
+    fun theQueueHeaderShowsAndChangesThePlayMode() {
+        var state by mutableStateOf(playback.copy(queueUndo = null))
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                EnhancedQueueSheet(state, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, {}, {}, { state = state.copy(playMode = state.playMode.next()) })
+            }
+        }
+        screen.settle()
+        compose.onNodeWithContentDescription("播放模式：顺序播放").performClick()
+        screen.settle()
+        compose.onNodeWithContentDescription("播放模式：列表循环").performClick()
+        compose.onNodeWithContentDescription("播放模式：单曲循环").assertExists()
+        screen.shot("play-queue-mode", ShadowDialog.getLatestDialog().window!!.decorView)
+        compose.onNodeWithContentDescription("播放模式：单曲循环").performClick()
+        compose.onNodeWithText("随机").assertExists()
+    }
+
+    @Test
+    fun theTitleAndTheArtistOpenTheSongMenu() {
+        val opened = mutableListOf<String>()
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.DARK) {
+                NowPlayingScreen(
+                    playback = playback, position = { 61_000L }, isFavorite = false,
+                    defaultStage = PlayerStageStyle.entries.first(), swipeToSkip = true,
+                    ambient = CoverPaletteExtractor.fallbackFor("shot"),
+                    onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                    onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {},
+                    onToggleFavorite = {}, onAddToPlaylist = {},
+                    onOpenAlbum = { opened += "专辑 ${it.album}" },
+                    onOpenArtist = { opened += "歌手 ${it.artist}" },
+                    onShowDetails = { opened += "信息 ${it.title}" },
+                )
+            }
+        }
+        screen.settle()
+        compose.onNodeWithText("歌曲信息").assertDoesNotExist()
+        compose.onNodeWithText("晴天").performClick()
+        screen.settle()
+        screen.shot("play-song-menu", ShadowDialog.getLatestDialog().window!!.decorView)
+        compose.onNodeWithText("歌手：歌手0").performClick()
+        screen.settle()
+        compose.onNodeWithText("歌手0").performClick()
+        compose.onNodeWithText("专辑：专辑").performClick()
+        screen.settle()
+        compose.onNodeWithText("晴天").performClick()
+        compose.onNodeWithText("歌曲信息").performClick()
+        assertEquals(listOf("歌手 歌手0", "专辑 专辑", "信息 晴天"), opened)
     }
 }

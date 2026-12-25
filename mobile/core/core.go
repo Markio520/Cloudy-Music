@@ -386,7 +386,7 @@ func handleCloudPair(ctx context.Context, raw []byte) (any, error) {
 	}
 	res, err := privatecloud.PairDetailed(ctx, strings.TrimSpace(req.Invite), strings.TrimSpace(req.DeviceName), platform)
 	if err != nil {
-		return nil, err
+		return nil, connectAdvice(req.Invite, err)
 	}
 	return map[string]any{
 		"base":           res.Base,
@@ -417,7 +417,7 @@ func handleCloudLogin(ctx context.Context, raw []byte) (any, error) {
 	}
 	dev, err := privatecloud.LoginDetailed(ctx, req.Base, req.Username, req.Password, req.DeviceName, platform)
 	if err != nil {
-		return nil, err
+		return nil, connectAdvice(req.Base, err)
 	}
 	return deviceDTO{Base: dev.Base, Token: dev.Token, Library: dev.Library}, nil
 }

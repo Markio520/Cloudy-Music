@@ -142,4 +142,24 @@ class QueueStreamsTest {
         assertNull(SavedShuffle.decode(emptyList(), ""))
         assertEquals("", SavedShuffle.encode(emptyList(), intArrayOf()))
     }
+
+    @Test
+    fun aSourceWhoseAddressDidNotPlayIsLeftOutOfTheNextRequest() = runTest {
+        var skipped = emptySet<String>()
+        lateinit var streams: QueueStreams
+        streams = QueueStreams(this) {
+            skipped = streams.skippedSources(it.identityKey)
+            listOf("a", "b").firstOrNull { id -> id !in skipped }?.let { id -> stream("https://example.invalid/$id").copy(sourceId = id) }
+        }
+        assertFalse("nothing was asked yet", streams.skipSource(track.identityKey))
+        assertEquals("a", streams.get(track)?.sourceId)
+        assertTrue(streams.skipSource(track.identityKey))
+        assertEquals("b", streams.get(track)?.sourceId)
+        assertTrue(streams.skipSource(track.identityKey))
+        assertNull(streams.get(track))
+        assertEquals(setOf("a", "b"), skipped)
+        assertFalse(streams.skipSource(track.identityKey))
+        streams.forgetSkippedSources(track.identityKey)
+        assertEquals("a", streams.get(track)?.sourceId)
+    }
 }

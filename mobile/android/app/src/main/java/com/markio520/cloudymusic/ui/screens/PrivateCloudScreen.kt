@@ -226,7 +226,7 @@ fun PrivateCloudScreen(
                                         }
                                     }
                                 }
-                                Text(ui.cloudDevice.base, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                                Text(displayBase(ui.cloudDevice.base), style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -810,6 +810,9 @@ private fun CloudForm(
 }
 
 /** The pairing link or 6-digit code in copied text, which may be a whole message. Empty without one. */
+/** A LAN server's address carries its certificate fingerprint, which means nothing to a reader. */
+internal fun displayBase(base: String): String = base.substringBefore("/pin/")
+
 internal fun pairingInvite(text: String): String =
     Regex("https?://[^\\s#]+#[0-9A-Za-z-]+").find(text)?.value
         ?: Regex("(?<![0-9])[0-9]{6}(?![0-9])").find(text)?.value.orEmpty()

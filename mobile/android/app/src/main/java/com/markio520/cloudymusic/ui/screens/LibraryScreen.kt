@@ -100,6 +100,7 @@ import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.PlayAllBar
 import com.markio520.cloudymusic.ui.components.SortLabel
+import com.markio520.cloudymusic.ui.components.SwipeSongRow
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.TrackRowSkeleton
@@ -117,7 +118,7 @@ enum class LibraryBrowse(val title: String, val segment: String) {
     SOURCES("按来源浏览", "sources"),
 }
 
-private val librarySegments = listOf("songs" to "歌曲", "albums" to "专辑", "artists" to "歌手", "playlists" to "歌单")
+private val librarySegments = listOf("songs" to "歌曲", "albums" to "专辑", "artists" to "歌手", "playlists" to "歌单", "folders" to "文件夹")
 
 private const val UNKNOWN_ARTIST = "未知歌手"
 
@@ -220,7 +221,7 @@ internal fun LibraryScreen(
     onCreatePlaylist: (String) -> Unit = {},
     onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (String) -> Unit = {},
-    onImportPlaylistFile: () -> Unit = {},
+    onImportPlaylist: () -> Unit = {},
     onPinPlaylist: ((com.markio520.cloudymusic.model.PlaylistItem) -> Unit)? = null,
     onSortPlaylists: (com.markio520.cloudymusic.model.PlaylistSort) -> Unit = {},
     onMovePlaylist: (Int, Int) -> Unit = { _, _ -> },
@@ -297,6 +298,7 @@ internal fun LibraryScreen(
     }
     BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
     val listState = rememberLazyListState()
+    val swipes = com.markio520.cloudymusic.ui.components.rememberSwipeReveal(listState)
     var orderingPlaylists by remember(segTab) { mutableStateOf(false) }
     val playlistOrder = rememberReorderState(ui.playlists, listState, key = { "pl_${it.id}" }, onMove = onMovePlaylist)
     BackHandler(enabled = orderingPlaylists) { orderingPlaylists = false }
@@ -391,9 +393,9 @@ internal fun LibraryScreen(
                                     showPlaylistAddMenu = false
                                     playlistEdit.creating = true
                                 })
-                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "导入歌单文件…", icon = Icons.Rounded.FolderOpen, onClick = {
+                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "导入歌单…", icon = Icons.Rounded.FolderOpen, onClick = {
                                     showPlaylistAddMenu = false
-                                    onImportPlaylistFile()
+                                    onImportPlaylist()
                                 })
                             }
                         }
@@ -444,13 +446,18 @@ internal fun LibraryScreen(
                 // Toolbar for the active segment: play-all / count + sort label + multi-select or view toggle.
                 item(key = "lib_toolbar_$segTab") {
                     when (segTab) {
-                        "songs", "folders" -> {
-                            val listForPlay = if (segTab == "folders") currentFolderTracks else sortedTracks
+                        // The top of the folders is only folders; inside one, 播放全部 takes its subfolders too.
+                        "songs", "folders" -> if (segTab == "songs" || currentFolderPath.isNotBlank() || currentFolderTracks.isNotEmpty()) {
+                            val listForPlay = if (segTab == "songs") sortedTracks else {
+                                folderRoot?.let { root -> com.markio520.cloudymusic.data.local.LibraryManager.findFolder(root, currentFolderPath) }
+                                    ?.let(com.markio520.cloudymusic.data.local.LibraryManager::collectAllTracks).orEmpty()
+                            }
                             PlayAllBar(
-                                count = if (segTab == "folders") null else sortedTracks.size,
+                                count = null,
                                 onPlayAll = { if (listForPlay.isNotEmpty()) onPlayTracks(listForPlay, 0) },
                                 enabled = listForPlay.isNotEmpty(),
                                 height = 56.dp,
+                                onShuffle = { onPlayTracks(sortedTracks.shuffled(), 0) }.takeIf { segTab == "songs" },
                             ) {
                                 SortLabel(text = librarySortLabel(segTab, prefs, false), onClick = { showSortFilterSheet = true })
                                 if (activeBatchTracks.isNotEmpty()) {
@@ -603,26 +610,37 @@ internal fun LibraryScreen(
                                     )
                                 }
                                 Box(Modifier.weight(1f)) {
-                                    TrackRow(
-                                        track = track,
-                                        isPlaying = track.identityKey == currentPlayingKey,
-                                        isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                    SwipeSongRow(
+                                        key = track.identityKey,
+                                        reveal = swipes,
                                         isFavorite = track.identityKey in ui.favoriteKeys,
-                                        onClick = {
-                                            if (batchState.active) batchState = batchState.toggle(track.identityKey)
-                                            else onTapTrack(sortedTracks, idx)
-                                        },
-                                        onToggleFavorite = { onToggleFavorite(track) },
                                         onPlayNext = { onPlayNext(track) },
                                         onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                        onMoreClick = { onOpenTrackActions(track) },
-                                        onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
-                                        contentPadding = when {
-                                            batchState.active -> PaddingValues(start = 4.dp, end = 6.dp)
-                                            letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth)
-                                            else -> com.markio520.cloudymusic.ui.components.TrackRowPadding
-                                        },
-                                    )
+                                        onToggleFavorite = { onToggleFavorite(track) },
+                                        enabled = !batchState.active,
+                                        endInset = if (letters.isNotEmpty()) LetterBarWidth else 0.dp,
+                                    ) {
+                                        TrackRow(
+                                            track = track,
+                                            isPlaying = track.identityKey == currentPlayingKey,
+                                            isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                            isFavorite = track.identityKey in ui.favoriteKeys,
+                                            onClick = {
+                                                if (batchState.active) batchState = batchState.toggle(track.identityKey)
+                                                else onTapTrack(sortedTracks, idx)
+                                            },
+                                            onToggleFavorite = { onToggleFavorite(track) },
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                            onMoreClick = { onOpenTrackActions(track) },
+                                            onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
+                                            contentPadding = when {
+                                                batchState.active -> PaddingValues(start = 4.dp, end = 6.dp)
+                                                letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth)
+                                                else -> com.markio520.cloudymusic.ui.components.TrackRowPadding
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -667,19 +685,7 @@ internal fun LibraryScreen(
                                             Text(currentFolderPath, fontSize = CloudyType.Control, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text("共 ${allInFolder.size} 首歌曲", fontSize = CloudyType.Small, color = c.inkSecondary)
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (allInFolder.isNotEmpty()) {
-                                                Text(
-                                                    text = "播放全部",
-                                                    fontSize = CloudyType.Secondary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = c.accent,
-                                                    modifier = Modifier
-                                                        .clip(CircleShape)
-                                                        .clickable { onPlayTracks(allInFolder, 0) }
-                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                )
-                                            }
+                                        Row {
                                             Text(
                                                 text = "返回上级",
                                                 fontSize = CloudyType.Secondary,
@@ -696,31 +702,21 @@ internal fun LibraryScreen(
                                 }
                             }
                         }
-                        items(currentSubFolders, key = { "folder_${it.path}" }) { folder ->
-                            GlassCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 5.dp),
-                                cornerRadius = CloudyCorners.Card,
-                                padding = 13.dp,
+                        itemsIndexed(currentSubFolders, key = { _, it -> "folder_${it.path}" }) { row, folder ->
+                            LibraryListRow(
+                                modifier = Modifier.staggerIn(staggerGate, row),
+                                title = folder.name,
+                                subtitle = "${folder.trackCount} 首",
                                 onClick = { currentFolderPath = folder.path },
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(c.accentSoft),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(folder.name, style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${folder.trackCount} 首歌曲", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                                    }
-                                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(CloudyCorners.Small))
+                                        .background(c.hoverVeil),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(CloudyIcons.Folder, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(22.dp))
                                 }
                             }
                         }
@@ -737,21 +733,31 @@ internal fun LibraryScreen(
                                     )
                                 }
                                 Box(Modifier.weight(1f)) {
-                                    TrackRow(
-                                        track = track,
-                                        isPlaying = track.identityKey == currentPlayingKey,
-                                        isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                    SwipeSongRow(
+                                        key = track.identityKey,
+                                        reveal = swipes,
                                         isFavorite = track.identityKey in ui.favoriteKeys,
-                                        onClick = {
-                                            if (batchState.active) batchState = batchState.toggle(track.identityKey)
-                                            else onTapTrack(currentFolderTracks, idx)
-                                        },
-                                        onToggleFavorite = { onToggleFavorite(track) },
                                         onPlayNext = { onPlayNext(track) },
                                         onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                        onMoreClick = { onOpenTrackActions(track) },
-                                        onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
-                                    )
+                                        onToggleFavorite = { onToggleFavorite(track) },
+                                        enabled = !batchState.active,
+                                    ) {
+                                        TrackRow(
+                                            track = track,
+                                            isPlaying = track.identityKey == currentPlayingKey,
+                                            isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                            isFavorite = track.identityKey in ui.favoriteKeys,
+                                            onClick = {
+                                                if (batchState.active) batchState = batchState.toggle(track.identityKey)
+                                                else onTapTrack(currentFolderTracks, idx)
+                                            },
+                                            onToggleFavorite = { onToggleFavorite(track) },
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                            onMoreClick = { onOpenTrackActions(track) },
+                                            onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -923,6 +929,12 @@ internal fun LibraryScreen(
                                 }
                             }
                         }
+                        DesktopSegmentedControl(
+                            items = listOf(true to "正序", false to "倒序"),
+                            selected = prefs.ascending,
+                            onSelect = { onUpdateCategoryPrefs(categoryKey, prefs.copy(ascending = it)) },
+                            fill = true,
+                        )
                         Text("音质筛选", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             LibraryQualityFilter.entries.forEach { qf ->
@@ -1045,6 +1057,7 @@ internal fun buildLibraryListing(
         trackFileSizes = extra.fileSizes,
         trackNumbers = extra.trackNumbers,
         playCounts = playCounts,
+        trackYears = extra.years,
     )
     return when (segment) {
         "folders" -> LibraryListing(

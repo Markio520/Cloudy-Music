@@ -605,7 +605,7 @@ func (w *window) memberHeader(k *kit, u cloud.User) {
 				w.menuOpen = false
 				w.performSelection(w.issuePasswordResetTask(u.ID))
 			}
-			if !u.Disabled && strings.TrimSpace(w.Base) == "" && k.menuItem("pair-local", "本机配对", iconDevice, p.text) {
+			if !u.Disabled && !w.reachable() && k.menuItem("pair-local", "本机配对", iconDevice, p.text) {
 				w.menuOpen = false
 				w.pair(u.ID)
 			}
@@ -724,7 +724,7 @@ func (w *window) revokeDevice(u cloud.User, id string) {
 func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width float32) {
 	c, p := k.ctx(), k.p
 	addable := !u.Disabled
-	remote := strings.TrimSpace(w.Base) != ""
+	remote := w.reachable()
 	add := func() {
 		if remote {
 			w.pair(u.ID)

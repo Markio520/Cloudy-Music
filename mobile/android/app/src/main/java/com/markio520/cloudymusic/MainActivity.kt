@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic
 
+import com.markio520.cloudymusic.ui.screens.WidgetPickerSheet
+import com.markio520.cloudymusic.ui.screens.SleepTimerSheet
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.markio520.cloudymusic.ui.screens.UpdateProgressDialog
@@ -13,6 +15,14 @@ import com.markio520.cloudymusic.ui.components.navTransform
 import com.markio520.cloudymusic.ui.components.MotionPolicy
 import com.markio520.cloudymusic.ui.components.Motion
 import com.markio520.cloudymusic.ui.components.LocalReduceMotion
+import com.markio520.cloudymusic.ui.components.LocalCalmMotion
+import com.markio520.cloudymusic.ui.theme.UiPrefs
+import com.markio520.cloudymusic.ui.theme.MotionLevel
+import com.markio520.cloudymusic.ui.theme.withFontScale
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.compositionContext
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.AnimatedContent
 import android.content.Intent
@@ -33,6 +43,7 @@ import com.markio520.cloudymusic.ui.components.PlaylistExportBottomSheet
 import com.markio520.cloudymusic.ui.components.TrackActionBottomSheet
 import com.markio520.cloudymusic.ui.screens.DownloadsScreen
 import com.markio520.cloudymusic.ui.screens.PlaylistImportManageScreen
+import com.markio520.cloudymusic.ui.screens.PlaylistImportSheet
 import com.markio520.cloudymusic.ui.screens.RecentPlaysScreen
 import com.markio520.cloudymusic.ui.screens.ScanManageScreen
 import com.markio520.cloudymusic.ui.screens.TrackDetailSheet
@@ -101,6 +112,7 @@ import com.markio520.cloudymusic.ui.ImportTask
 import com.markio520.cloudymusic.ui.MusicPage
 import com.markio520.cloudymusic.ui.screens.*
 import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
+import com.markio520.cloudymusic.system.OutputSwitcher
 import com.markio520.cloudymusic.overlay.FloatingLyricsPermission
 import com.markio520.cloudymusic.system.SystemShareAndShortcuts as Sharing
 import kotlinx.coroutines.flow.first
@@ -141,11 +153,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * 界面动画「关闭」: the windows of this activity compose with a motion scale of 0, as under the system's
+ * 「移除动画」, so that animations without their own check end at once too.
+ */
+@OptIn(androidx.compose.ui.InternalComposeUiApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun ComponentActivity.stopAnimations() {
+    val still = object : MotionDurationScale {
+        override val scaleFactor get() = 0f
+    }
+    window.decorView.compositionContext = window.decorView.createLifecycleAwareWindowRecomposer(still, lifecycle)
+}
+
 private const val PENDING_EXPORT = "pending-export.txt"
+private const val PENDING_LYRICS = "pending_lyrics.lrc"
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+
+    // Before anything is drawn, so sheets and dialogs get the text size too.
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.withFontScale(UiPrefs(newBase).fontScale))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,6 +186,7 @@ class MainActivity : ComponentActivity() {
             java.io.File(cacheDir, PENDING_EXPORT).delete()
         }
         viewModel.external.onLaunch(intent)
+        if (UiPrefs(this).motion == MotionLevel.OFF) stopAnimations()
         setContent {
             CloudyRoot(viewModel = viewModel)
         }
@@ -199,6 +230,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val ledger by viewModel.music.ledger.collectAsState()
     val app = context.applicationContext as CloudyApp
     var audioPanel by rememberSaveable { mutableStateOf(false) }
+    // 设置 → 定时关闭 / 桌面小组件
+    var settingsSheet by rememberSaveable { mutableStateOf<String?>(null) }
     var diagnostics by rememberSaveable { mutableStateOf<String?>(null) }
     var canOverlay by remember { mutableStateOf(FloatingLyricsPermission.canDrawOverlays(context)) }
     // null until read: saving an edit of the defaults would overwrite the user's settings.
@@ -208,7 +241,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         viewModel.showMessage(if (canOverlay) "权限已授予，可开启悬浮歌词" else "未授予悬浮窗权限，播放不受影响")
     }
     LaunchedEffect(ui.activeOverlay, ui.isPlayerExpanded) {
-        if (ui.activeOverlay == AppOverlay.SETTINGS || ui.isPlayerExpanded) {
+        if (ui.activeOverlay == AppOverlay.SETTINGS || ui.activeOverlay == AppOverlay.DESKTOP_LYRICS_SETTINGS || ui.isPlayerExpanded) {
             canOverlay = FloatingLyricsPermission.canDrawOverlays(context)
             lyrics = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
         }
@@ -396,6 +429,24 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
     }
 
+    // The lyrics to save wait in a file: the system picker may outlive this process.
+    val lyricsExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                            java.io.File(context.cacheDir, PENDING_LYRICS).inputStream().use { it.copyTo(out) }
+                        }
+                    }.isSuccess
+                }
+                viewModel.showMessage(if (saved) "歌词已导出" else "导出歌词失败")
+            }
+        }
+    }
+
     val exportFileCreator = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
@@ -443,6 +494,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val sourcePackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readDocument(uri, SOURCE_LIMIT, viewModel::previewSourceContent)
     }
+    var showPlaylistImport by rememberSaveable { mutableStateOf(false) }
+    var playlistImportText by rememberSaveable { mutableStateOf("") }
     val playlistImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) {
             viewModel.setPendingReimportPlaylist(null)
@@ -467,19 +520,26 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
     }
 
-    val reduceMotion = rememberSystemReduceMotion()
-    // Where the player expands from: the bottom-bar disc or the mini player cover, whichever was tapped.
+    val uiPrefs = remember { UiPrefs(context) }
+    val motion = remember { uiPrefs.motion }
+    val fontFamily = remember { uiPrefs.fontFamily() }
+    val reduceMotion = rememberSystemReduceMotion() || motion == MotionLevel.OFF
+    // Where the player expands from: the mini player cover.
     var playerOrigin by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var discBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var miniCoverBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val playerDrag = remember { com.markio520.cloudymusic.ui.player.PlayerDragState() }
-    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalMessageHosts provides messages) {
+    CompositionLocalProvider(
+        LocalReduceMotion provides reduceMotion, LocalCalmMotion provides (motion == MotionLevel.CALM),
+        LocalMessageHosts provides messages,
+    ) {
     CloudyMusicTheme(
         preference = ui.themePreference,
         accentPreset = ui.accentPreset,
         material = ui.surfaceMaterial,
         coverAccentLight = currentTrack?.let { ambient.accentLight },
         coverAccentDark = currentTrack?.let { ambient.accentDark },
+        customAccent = androidx.compose.ui.graphics.Color(ui.accentCustom),
+        fontFamily = fontFamily,
     ) {
         val c = CloudyTheme.colors
         val barLook = systemBarLook(
@@ -508,7 +568,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         val isPrimaryPage = ui.activeOverlay == AppOverlay.NONE
         val navigationPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val primaryBottomPadding = 100.dp + navigationPadding
+        // The bottom bar, and the mini player above it while there is a song.
+        val primaryBottomPadding = (if (currentTrack != null) 166.dp else 100.dp) + navigationPadding
         val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val showsMiniPlayer: (AppOverlay) -> Boolean = { it.miniPlayer && currentTrack != null && !keyboard }
         val bottomPaddingOf: (AppOverlay) -> androidx.compose.ui.unit.Dp = {
@@ -553,7 +614,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onQueryChange = viewModel::updateSearchQuery,
                         onSelectScope = viewModel::setSearchScope,
                         onSearchSubmit = viewModel::executeRemoteSearch,
-                        onPlayNow = viewModel::playNow,
+                        onTapResult = { list, i -> viewModel.tapSong(list, i, keepsQueue = true) },
                         onClearHistory = viewModel::clearSearchHistory,
                         onRemoveHistory = viewModel::removeSearchHistory,
                         onPlayTracks = viewModel::playTracks,
@@ -572,6 +633,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onPlayNext = viewModel::playNext,
                         onRequestAddToPlaylist = { trackToAddToPlaylist = it },
                         onOpenTrackActions = { actionSheetTrack = it },
+                        onBatchPlayNext = viewModel::batchPlayNext,
+                        onAppendToQueue = viewModel::appendToQueue,
+                        onBatchFavorite = viewModel::batchSmartToggleFavorite,
+                        onBatchAddToPlaylist = requestBatchAdd,
+                        onBatchDownload = viewModel::downloadTracks,
                         onBrowseArtists = { browseLibrary("artists") },
                         onBrowseAlbums = { browseLibrary("albums") },
                         onBrowseFolders = { viewModel.openOverlay(AppOverlay.LIBRARY_FOLDERS) },
@@ -592,7 +658,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 onAddMusic = { showAddMusic = true },
                 onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
                 onPlayTracks = viewModel::playTracks,
-                onTapTrack = { t, i -> viewModel.tapSong(t, i) { viewModel.playTracks(t, i) } },
+                onTapTrack = { t, i -> viewModel.tapSong(t, i) },
                 onOpenAlbum = { viewModel.openAlbum(it.name, it.artist) },
                 onOpenArtistCollection = { artist, _ -> viewModel.openArtist(artist) },
                 onOpenSourceCollection = { sourceName, tracks ->
@@ -690,7 +756,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                                 viewModel.refreshExtendedMetadata()
                                 viewModel.openOverlay(AppOverlay.RECENT_PLAYS)
                             },
-                            onPlayRecent = { t, i -> viewModel.tapSong(t, i) { viewModel.playTracks(t, i) } },
+                            onPlayRecent = { t, i -> viewModel.tapSong(t, i, keepsQueue = true) },
                             onToggleFavorite = viewModel::toggleFavorite,
                             onOpenTrackActions = { actionSheetTrack = it },
                             onAddMusic = { showAddMusic = true },
@@ -711,7 +777,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onAddMusic = { showAddMusic = true },
                             onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
                             onPlayTracks = viewModel::playTracks,
-                            onTapTrack = { t, i -> viewModel.tapSong(t, i) { viewModel.playTracks(t, i) } },
+                            onTapTrack = { t, i -> viewModel.tapSong(t, i) },
                             onOpenAlbum = { viewModel.openAlbum(it.name, it.artist) },
                             onOpenArtistCollection = { artist, _ -> viewModel.openArtist(artist) },
                             onOpenSourceCollection = { sourceName, tracks ->
@@ -739,9 +805,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onCreatePlaylist = viewModel::createPlaylist,
                             onRenamePlaylist = viewModel::renamePlaylist,
                             onDeletePlaylist = viewModel::deletePlaylist,
-                            onImportPlaylistFile = {
+                            onImportPlaylist = {
                                 viewModel.setPendingReimportPlaylist(null)
-                                playlistImportPicker.launch(arrayOf("*/*"))
+                                showPlaylistImport = true
                             },
                             onPinPlaylist = pinPlaylist,
                             onSortPlaylists = viewModel::setPlaylistSort,
@@ -869,6 +935,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onBatchDownload = viewModel::downloadTracks,
                         onBatchRemoveFromPlaylist = viewModel::batchRemoveFromPlaylist,
                         onOpenTrackActions = { actionSheetTrack = it },
+                        playStats = viewModel.music.stats,
                     )
                 }
 
@@ -888,11 +955,50 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onOpenScenePicker = viewModel::openScenePicker,
                         onSelectStageStyle = viewModel::setStageStyle,
                         onToggleSwipeToSkip = viewModel::setSwipeToSkip,
-                        onSetTapSongInserts = viewModel::setTapSongInserts,
+                        onSetTapSongMode = viewModel::setTapSongMode,
                         fadeOnPlayPause = playback.fadeOnPlayPause,
                         onSetFadeOnPlayPause = viewModel.playback::setFadeOnPlayPause,
                         onExportDiagnostics = { diagnostics = viewModel.diagnostics() },
                         onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
+                        sleepSummary = sleepTimer.summaryText.takeIf { sleepTimer.active },
+                        onOpenSleepTimer = { settingsSheet = "sleep" },
+                        desktopLyricsOn = lyrics?.enabled == true,
+                        onOpenDesktopLyrics = { viewModel.openOverlay(AppOverlay.DESKTOP_LYRICS_SETTINGS) },
+                        onAddWidget = { settingsSheet = "widget" },
+                        onPickAccent = viewModel::setCustomAccent,
+                        onSetAudioQuality = viewModel::setAudioQualityPreference,
+                        onSetSourceFailover = viewModel::setSourceFailover,
+                        onOpenLyricsSettings = { viewModel.openOverlay(AppOverlay.LYRICS_SETTINGS) },
+                        onMessage = viewModel::showMessage,
+                    )
+                }
+
+                AppOverlay.LYRICS_SETTINGS -> {
+                    LyricsSettingsScreen(
+                        prefs = ui.lyricsPrefs,
+                        onBack = viewModel::closeOverlay,
+                        onSetDisplayMode = viewModel::setLyricDisplayMode,
+                        onSetFontScale = viewModel::setLyricFontScale,
+                        onSetCentered = viewModel::setLyricsCentered,
+                        onSetKaraokeStyle = viewModel::setKaraokeStyle,
+                    )
+                }
+
+                AppOverlay.DESKTOP_LYRICS_SETTINGS -> {
+                    DesktopLyricsScreen(
+                        config = lyrics ?: FloatingLyricsConfig(),
+                        hasOverlayPermission = canOverlay,
+                        onUpdate = { config ->
+                            lyrics?.let { shown ->
+                                lyrics = config
+                                viewModel.saveFloatingLyrics(shown, config)
+                            }
+                        },
+                        onRequestPermission = {
+                            runCatching { overlayLauncher.launch(FloatingLyricsPermission.buildPermissionIntent(context).setFlags(0)) }
+                                .onFailure { viewModel.showMessage("请在系统设置中允许显示在其他应用上层") }
+                        },
+                        onBack = viewModel::closeOverlay,
                     )
                 }
 
@@ -947,8 +1053,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onBack = viewModel::closeOverlay,
                         onPickDownloadFolder = { downloadDirPicker.launch(null) },
                         onPlayDownloadedTrack = { task ->
-                            val found = ui.localTracks.firstOrNull { it.uri == task.targetUri || it.identityKey == task.trackIdentityKey }
-                            if (found != null) viewModel.playNow(found)
+                            // The queue of a tap is the finished downloads, in the order shown.
+                            val found = downloadTasks.filter { it.status == DownloadStatus.COMPLETED }.mapNotNull { done ->
+                                ui.localTracks.firstOrNull { it.uri == done.targetUri || it.identityKey == done.trackIdentityKey }
+                                    ?.let { done.id to it }
+                            }
+                            val index = found.indexOfFirst { it.first == task.id }
+                            if (index >= 0) viewModel.tapSong(found.map { it.second }, index)
                             else viewModel.showMessage("未能定位已下载文件，请先扫描本地曲库")
                         },
                         bottomContentPadding = subPageBottomPadding,
@@ -990,7 +1101,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         isPlaying = playback.isPlaying,
                         bottomContentPadding = subPageBottomPadding,
                         onBack = viewModel::closeOverlay,
-                        onPlayTrack = { t, i -> viewModel.tapSong(t, i) { viewModel.playTracks(t, i) } },
+                        onPlayTrack = { t, i -> viewModel.tapSong(t, i, keepsQueue = true) },
                         onPlayNext = viewModel::playNext,
                         onToggleFavorite = viewModel::toggleFavorite,
                         onAddToPlaylist = { trackToAddToPlaylist = it },
@@ -1025,7 +1136,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             suggest = viewModel::importCandidates,
                             onReimport = {
                                 viewModel.setPendingReimportPlaylist(pl.id)
-                                playlistImportPicker.launch(arrayOf("*/*"))
+                                showPlaylistImport = true
                             },
                         )
                     } else {
@@ -1079,12 +1190,21 @@ private fun CloudyRoot(viewModel: MainViewModel) {
           }
           CompositionLocalProvider(LocalInstalledSources provides installedSources, LocalBackdrop provides backdrop, LocalSheetBackdrop provides screenBackdrop) {
 
-            LaunchedEffect(currentTrack != null, isPrimaryPage) {
-                val hints = context.getSharedPreferences("hints", android.content.Context.MODE_PRIVATE)
-                if (currentTrack != null && isPrimaryPage && !hints.getBoolean("capsule", false)) {
-                    viewModel.showMessage("点封面播放，播放中点它展开播放页，长按暂停")
-                    hints.edit().putBoolean("capsule", true).apply()
-                }
+            val miniPlayer: @Composable (TrackItem, androidx.compose.ui.unit.Dp) -> Unit = { track, bottomGap ->
+                FloatingMiniPlayer(
+                    track = track,
+                    isPlaying = playback.isPlaying,
+                    progress = currentProgress,
+                    onOpenPlayer = {
+                        playerOrigin = miniCoverBounds
+                        viewModel.openPlayer()
+                    },
+                    onCoverBounds = { miniCoverBounds = it },
+                    onTogglePlay = viewModel.playback::togglePlayPause,
+                    onNext = viewModel.playback::skipToNext,
+                    onOpenQueue = { queueOpen = true },
+                    bottomGap = bottomGap,
+                )
             }
             AnimatedVisibility(
                 visible = isPrimaryPage && !keyboard,
@@ -1093,21 +1213,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
             ) {
                 CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
-                CapsuleBottomBar(
-                    selectedTab = ui.selectedTab,
-                    currentTrack = currentTrack,
-                    isPlaying = playback.isPlaying,
-                    isActive = playback.isActive,
-                    progress = currentProgress,
-                    onSelectTab = viewModel::selectTab,
-                    onAddMusic = { showAddMusic = true },
-                    onTogglePlay = viewModel.playback::togglePlayPause,
-                    onOpenPlayer = {
-                        playerOrigin = discBounds
-                        viewModel.openPlayer()
-                    },
-                    onDiscBounds = { discBounds = it },
-                )
+                    Column {
+                        currentTrack?.let { miniPlayer(it, 6.dp) }
+                        CapsuleBottomBar(selectedTab = ui.selectedTab, onSelectTab = viewModel::selectTab)
+                    }
                 }
             }
             AnimatedVisibility(
@@ -1125,22 +1234,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
-                    CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
-                    FloatingMiniPlayer(
-                        track = miniTrack,
-                        isPlaying = playback.isPlaying,
-                        progress = currentProgress,
-                        onOpenPlayer = {
-                            playerOrigin = miniCoverBounds
-                            viewModel.openPlayer()
-                        },
-                        onCoverBounds = { miniCoverBounds = it },
-                        onTogglePlay = viewModel.playback::togglePlayPause,
-                        onOpenQueue = {
-                            queueOpen = true
-                        },
-                    )
-                    }
+                    CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) { miniPlayer(miniTrack, 14.dp) }
                 }
             }
 
@@ -1151,7 +1245,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(bottom = if (isPrimaryPage) 94.dp else 82.dp, start = 24.dp, end = 24.dp),
+                    .padding(bottom = if (!isPrimaryPage) 82.dp else if (currentTrack != null) 160.dp else 94.dp, start = 24.dp, end = 24.dp),
             )
 
             if (queueOpen) EnhancedQueueSheet(
@@ -1169,10 +1263,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 onClearPlayed = viewModel::clearPlayedQueueTracks,
                 onUndo = viewModel::undoLastQueueChange,
                 onSaveAsPlaylist = viewModel::saveQueueAsPlaylist,
+                onCyclePlayMode = viewModel::cyclePlayMode,
             )
 
             // Full-Screen Immersive `onDark` Now Playing Overlay
-            // Expands out of the disc / mini player; drag down (or back) shrinks it back into it.
+            // Expands out of the mini player; drag down (or back) shrinks it back into it.
             var lyricOffsetBar by remember(ui.isPlayerExpanded) { mutableStateOf(false) }
             com.markio520.cloudymusic.ui.player.PlayerExpandHost(
                 visible = ui.isPlayerExpanded && currentTrack != null,
@@ -1192,6 +1287,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         viewModel.closePlayer()
                         viewModel.openArtist(it.artist)
                     },
+                    onShowDetails = { detailSheetTrack = it },
                     onLyricMessage = viewModel::showMessage,
                     offsetBar = lyricOffsetBar,
                     onAdjustOffset = { delta -> currentTrack?.let { viewModel.adjustTrackLyricOffset(it.identityKey, delta) } },
@@ -1269,6 +1365,41 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         if (!Sharing.shareTrackInfo(context, currentTrack)) viewModel.showMessage("无法打开分享面板")
                     },
                     onSetKaraokeStyle = viewModel::setKaraokeStyle,
+                    onOpenArtist = {
+                        viewModel.closePlayer()
+                        viewModel.openArtist(it.artist)
+                    },
+                    onOpenAlbum = {
+                        viewModel.closePlayer()
+                        viewModel.openAlbum(it.album, it.artist)
+                    },
+                    onShowDetails = { detailSheetTrack = it },
+                    onShareAudio = viewModel::shareAudioFile,
+                    onSetRingtone = { kind -> viewModel.setRingtone(currentTrack, kind) },
+                    onOpenOutputSwitcher = if (OutputSwitcher.supported) {
+                        { if (!OutputSwitcher.show(context)) viewModel.showMessage("系统没有打开面板，请在通知栏的播放卡片里切换") }
+                    } else null,
+                    onUpdateLyricsPrefs = viewModel::updateLyricsPrefs,
+                    onExportLyrics = {
+                        val text = com.markio520.cloudymusic.model.lyricsToLrc(
+                            playback.lyrics, playback.lyricsPlain, ui.lyricsPrefs.offsetFor(currentTrack.identityKey),
+                            currentTrack.title, currentTrack.artist,
+                        )
+                        val name = listOf(currentTrack.artist, currentTrack.title).filter { it.isNotBlank() }
+                            .joinToString(" - ").replace(Regex("[\\\\/:*?\"<>|]+"), "_").take(80).ifBlank { "lyrics" }
+                        playerMorePanel = null
+                        scope.launch {
+                            val ready = withContext(Dispatchers.IO) {
+                                runCatching { java.io.File(context.cacheDir, PENDING_LYRICS).writeText(text) }.isSuccess
+                            }
+                            if (!ready || runCatching { lyricsExporter.launch("$name.lrc") }.isFailure) {
+                                viewModel.showMessage("无法导出歌词")
+                            }
+                        }
+                    },
+                    loadLyricVersions = { query -> viewModel.lyricVersions(currentTrack, query) },
+                    loadPickedLyrics = { viewModel.pickedLyrics(currentTrack.identityKey) },
+                    onPickLyrics = { viewModel.pickLyrics(currentTrack, it) },
                     floatingLyrics = lyrics ?: FloatingLyricsConfig(),
                     hasOverlayPermission = canOverlay,
                     onRequestOverlayPermission = {
@@ -1300,6 +1431,23 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             }
 
             if (audioPanel) ProAudioPanel { audioPanel = false }
+
+            when (settingsSheet) {
+                "sleep" -> SleepTimerSheet(
+                    state = sleepTimer,
+                    onDismiss = { settingsSheet = null },
+                    onStartMinutes = viewModel.playback::startSleepTimerMinutes,
+                    onStartAfterCurrent = viewModel.playback::startSleepTimerAfterCurrentTrack,
+                    onStartAfterTracks = viewModel.playback::startSleepTimerAfterTracks,
+                    onToggleFade = viewModel.playback::setSleepTimerFadeOut,
+                    onExtend = viewModel.playback::extendSleepTimer,
+                    onCancel = viewModel.playback::cancelSleepTimer,
+                )
+                "widget" -> WidgetPickerSheet(
+                    onDismiss = { settingsSheet = null },
+                    onUnsupported = { viewModel.showMessage("当前桌面不支持，请长按桌面添加小组件") },
+                )
+            }
 
             // Unified Track Action Sheet (Q01 + D01 + L04 + L05)
             actionSheetTrack?.let { tr ->
@@ -1466,11 +1614,32 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 onAudio = { safAudioPicker.launch(arrayOf("audio/*")) },
                 onPlaylist = {
                     viewModel.setPendingReimportPlaylist(null)
-                    playlistImportPicker.launch(arrayOf("*/*"))
+                    showPlaylistImport = true
                 },
                 onCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
             )
         }
+
+        if (showPlaylistImport) {
+            // The text stays until it has turned into a preview, so a failed try loses nothing.
+            PlaylistImportSheet(
+                text = playlistImportText,
+                onTextChange = { playlistImportText = it },
+                onMatch = {
+                    showPlaylistImport = false
+                    viewModel.previewPlaylistText(it)
+                },
+                onPickFile = {
+                    showPlaylistImport = false
+                    playlistImportPicker.launch(arrayOf("*/*"))
+                },
+                onDismiss = {
+                    showPlaylistImport = false
+                    viewModel.setPendingReimportPlaylist(null)
+                },
+            )
+        }
+        LaunchedEffect(ui.playlistImportPreview != null) { if (ui.playlistImportPreview != null) playlistImportText = "" }
 
         // Only a file that takes a while to read gets a dialog, so a small one does not flash past.
         if (ui.importTask == ImportTask.READING) {

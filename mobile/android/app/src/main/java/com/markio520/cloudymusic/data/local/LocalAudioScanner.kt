@@ -223,6 +223,7 @@ object LocalAudioScanner {
         val ready = mutableListOf<TrackItem>()
         val pending = mutableListOf<PendingFile>()
         val names = hashMapOf<String, String>()
+        val places = hashMapOf<String, String>()
         val device = deviceTag(context)
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -245,6 +246,7 @@ object LocalAudioScanner {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+            projection.add(MediaStore.MediaColumns.VOLUME_NAME)
         } else {
             projection.add(MediaStore.Audio.Media.DATA)
         }
@@ -276,6 +278,9 @@ object LocalAudioScanner {
             } else -1
             val dataCol = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            } else -1
+            val volumeCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
             } else -1
 
             val bitrateCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -330,6 +335,14 @@ object LocalAudioScanner {
                         unsupported = earlier?.unsupported ?: false,
                 )
                 names[track.identityKey] = sidecarName(folderPath, displayName)
+                val volume = if (volumeCol >= 0) c.getString(volumeCol).orEmpty() else ""
+                when {
+                    dataCol >= 0 -> filePlace(c.getString(dataCol).orEmpty())
+                    volume.isEmpty() || folderPath.isEmpty() -> ""
+                    else -> storagePlace(
+                        if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "primary" else volume, folderPath + displayName,
+                    )
+                }.takeIf { it.isNotEmpty() }?.let { places[track.identityKey] = it }
                 if (cached != null) ready += track else pending += PendingFile(track) {
                     readOr(track) {
                         probe(context, contentUri)?.let { FileResult.Songs(listOf(track.with(it, displayName, mime))) } ?: FileResult.Broken
@@ -338,7 +351,7 @@ object LocalAudioScanner {
             }
         }
         check(hasAudioPermission(context))
-        SourceListing(ready, pending, short, excluded, names = names)
+        SourceListing(ready, pending, short, excluded, names = names, places = places)
     }
 
     /** Null for an empty or broken file. */
@@ -420,7 +433,8 @@ object LocalAudioScanner {
 
     /**
      * Lists a chosen folder with everything below it. Lyrics (`.lrc`) and CUE sheets belong to the audio
-     * file of the same name next to them.
+     * file of the same name next to them. Files at a place in [systemPlaces] are left to the system library,
+     * except those a CUE sheet may split.
      */
     internal suspend fun listSafFolder(
         context: Context,
@@ -429,6 +443,7 @@ object LocalAudioScanner {
         index: ScanIndex = ScanIndex(),
         known: Map<String, List<TrackItem>> = emptyMap(),
         maxDepth: Int = 8,
+        systemPlaces: Set<String> = emptySet(),
     ): SourceListing = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val root = treeUri.toString()
@@ -439,6 +454,8 @@ object LocalAudioScanner {
         val sidecars = hashMapOf<String, Sidecar>()
         var short = 0
         var excluded = 0
+        val sheetPlaces = hashSetOf<String>()
+        var leftToSystem = 0
         class Document(val uri: Uri, val name: String, val modifiedMs: Long)
 
         fun text(doc: Document): String = runCatching {
@@ -502,6 +519,12 @@ object LocalAudioScanner {
                 }
                 val lrc = lyrics[doc.name.substringBeforeLast('.').lowercase()]
                 val sheet = sheetFor(doc)
+                val place = storagePlace(key)
+                if (sheet != null) sheetPlaces += place
+                else if (place in systemPlaces) {
+                    leftToSystem++
+                    continue
+                }
                 val stamps = listOfNotNull(doc, lrc, sheet, cover).map { it.modifiedMs }
                 val changed = if (stamps.any { it == 0L }) 0L else stamps.max()
                 val before = known[key].orEmpty()
@@ -533,6 +556,9 @@ object LocalAudioScanner {
         }
 
         walk(rootDocId, LibraryManager.normalizeFolderPath(rootDocId), 0)
-        SourceListing(ready, pending, short, excluded, filteredUris, sidecars)
+        SourceListing(
+            ready, pending, short, excluded, filteredUris, sidecars,
+            sheetPlaces = sheetPlaces, leftToSystem = leftToSystem,
+        )
     }
 }

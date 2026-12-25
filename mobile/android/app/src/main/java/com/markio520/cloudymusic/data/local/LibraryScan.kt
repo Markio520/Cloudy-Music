@@ -29,6 +29,12 @@ internal class SourceListing(
     val sidecars: Map<String, Sidecar> = emptyMap(),
     /** The same name for the songs of the system library, by identity. */
     val names: Map<String, String> = emptyMap(),
+    /** Where the songs of the system library lie, by identity, see [storagePlace]. */
+    val places: Map<String, String> = emptyMap(),
+    /** Files of a folder that a CUE sheet may split into songs, see [storagePlace]. */
+    val sheetPlaces: Set<String> = emptySet(),
+    /** Files of a folder that were left to the system library. */
+    val leftToSystem: Int = 0,
 )
 
 /** [known] is what can be shown before the file was read, null when that is not enough for a song. */
@@ -241,4 +247,29 @@ internal fun documentPath(uri: String): String {
     val id = uri.substringBefore('#').substringAfter("/document/", "")
     val path = runCatching { java.net.URLDecoder.decode(id.replace("+", "%2B"), "UTF-8") }.getOrDefault("").substringAfter(':', "")
     return if ('.' in path.substringAfterLast('/')) musicPath(path) else ""
+}
+
+/**
+ * Where a file lies in the phone's storage, `primary:Music/a.flac` or `1234-abcd:Music/a.flac`. The system
+ * library and a chosen folder give the same file different addresses; this is what they share.
+ */
+internal fun storagePlace(volume: String, path: String): String = "${volume.lowercase()}:${path.trimStart('/')}"
+
+/** The [storagePlace] a document of the phone's storage names in its address, empty for other documents. */
+internal fun storagePlace(uri: String): String {
+    if (!uri.startsWith("content://com.android.externalstorage.documents/")) return ""
+    val id = uri.substringBefore('#').substringAfter("/document/", "")
+    val decoded = runCatching { java.net.URLDecoder.decode(id.replace("+", "%2B"), "UTF-8") }.getOrDefault("")
+    if (':' !in decoded) return ""
+    val volume = decoded.substringBefore(':')
+    val path = decoded.substringAfter(':')
+    // "home" is how the picker names the Documents folder.
+    return if (volume == "home") storagePlace("primary", "Documents/$path") else storagePlace(volume, path)
+}
+
+/** The [storagePlace] of a file system path, as the system library gives it before Android 10. */
+internal fun filePlace(file: String): String {
+    val match = Regex("^/storage/(emulated/\\d+|[^/]+)/(.+)$").find(file) ?: return ""
+    val (volume, path) = match.destructured
+    return storagePlace(if (volume.startsWith("emulated/")) "primary" else volume, path)
 }

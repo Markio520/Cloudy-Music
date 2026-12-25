@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Network (Optional: Private Cloud sync & Declarative Sources) -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -20,6 +21,9 @@
 
     <!-- N05: Desktop floating lyrics overlay (declared only; never requested by default) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- 设为铃声: only the user can grant it, in system settings, asked when first used -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
     <!-- Scoped Storage local audio access (Android 13+ & Android 9-12) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
@@ -55,10 +59,6 @@
             android:launchMode="singleTop"
             android:configChanges="screenSize|screenLayout|smallestScreenSize|orientation|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- S01: Open audio files from file manager -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -104,11 +104,84 @@
                 <data android:mimeType="application/json" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
+        </activity>
+
+        <!-- The launcher entry, one alias per icon choosable in 设置 (system/AppIcons.kt); one is enabled. -->
+        <activity-alias
+            android:name=".LauncherGradient"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
             <!-- N03: App launcher shortcuts -->
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherGradientDark"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_gradient_dark"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- N03: App launcher shortcuts -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherSolid"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_solid"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- N03: App launcher shortcuts -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherSolidDark"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_solid_dark"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- N03: App launcher shortcuts -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherCat"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_cat"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- N03: App launcher shortcuts -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
 
         <!-- S02: Desktop Widgets (Small 2x1 / Medium 4x1 / Large 4x2) -->
         <receiver

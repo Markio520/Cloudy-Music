@@ -23,6 +23,9 @@ internal class QueueStreams(
     private val requests = LinkedHashMap<String, Deferred<ResolvedStream?>>(8, 0.75f, true)
     private val localFiles = HashMap<String, String>()
     private val brokenFiles = HashMap<String, String>()
+    /** The source that gave the last address of a song, and those whose address did not play. */
+    private val usedSources = HashMap<String, String>()
+    private val skippedSources = HashMap<String, Set<String>>()
 
     suspend fun get(track: TrackItem): ResolvedStream? {
         if (track.rawSourceJson.isBlank()) return null
@@ -31,7 +34,9 @@ internal class QueueStreams(
                 if (requests.size >= 8) requests.remove(requests.keys.first())
                 scope.async {
                     try {
-                        localFile(track) ?: resolve(track)?.takeIf { it.url.isNotBlank() }
+                        localFile(track) ?: resolve(track)?.takeIf { it.url.isNotBlank() }?.also {
+                            synchronized(requests) { usedSources[track.identityKey] = it.sourceId }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -82,6 +87,21 @@ internal class QueueStreams(
     /** The file a song that was already requested plays from, null when it streams. */
     fun localFileOf(key: String): String? = synchronized(requests) { localFiles[key] }
 
+    fun skippedSources(key: String): Set<String> = synchronized(requests) { skippedSources[key].orEmpty() }
+
+    /** The address did not play: the next request leaves its source out. False when no source is known. */
+    fun skipSource(key: String): Boolean = synchronized(requests) {
+        val source = usedSources.remove(key)?.takeIf { it.isNotBlank() } ?: return false
+        skippedSources[key] = skippedSources[key].orEmpty() + source
+        requests.remove(key)
+        true
+    }
+
+    fun forgetSkippedSources(key: String) = synchronized(requests) {
+        if (skippedSources.remove(key) != null) requests.remove(key)
+        Unit
+    }
+
     fun invalidate(key: String) {
         synchronized(requests) { requests.remove(key) }
     }
@@ -92,6 +112,8 @@ internal class QueueStreams(
             requests.clear()
             localFiles.clear()
             brokenFiles.clear()
+            usedSources.clear()
+            skippedSources.clear()
         }
     }
 }

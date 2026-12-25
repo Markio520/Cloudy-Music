@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -54,6 +55,13 @@ func validBase(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#\\") {
 		return false
+	}
+	if strings.HasPrefix(u.Path, pinPrefix) {
+		// A fingerprint replaces public certificate checks, so it is only
+		// accepted for an address on the local network.
+		_, rest, ok := cutPin(u.Path)
+		ip, err := netip.ParseAddr(u.Hostname())
+		return ok && rest == "" && u.Scheme == "https" && err == nil && lanAddr(ip)
 	}
 	return u.Scheme == "https" || u.Scheme == "http" && netproxy.Loopback(u.Hostname())
 }
@@ -232,7 +240,7 @@ var (
 	ErrStorageFull    = errors.New("私人云容量已满，请联系管理员调整容量")
 )
 
-var client = &http.Client{Transport: &http.Transport{Proxy: netproxy.Proxy, TLSHandshakeTimeout: 8 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var client = &http.Client{Transport: newTransport(), Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (d Device) post(ctx context.Context, path string, body, out any) error {
 	_, err := d.postStatus(ctx, path, body, out)
@@ -262,7 +270,7 @@ func (d Device) postStatus(ctx context.Context, path string, body, out any) (int
 	req.Header.Set("Content-Type", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, errors.New("无法连接私人云")
+		return 0, connectError(d.Base, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {

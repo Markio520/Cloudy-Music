@@ -225,6 +225,7 @@ data class PortableSourceRef(
 data class PersonalBackupPreferences(
     val appearance: String = "SYSTEM",
     val accentPreset: String = "CLASSIC_RED",
+    val accentCustom: Long = 0L,
     val surfaceMaterial: String = "LIQUID",
     val stageStyle: String = "SCENE",
     val audioQuality: String = "LOSSLESS_FIRST",
@@ -236,6 +237,7 @@ data class PersonalBackupPreferences(
     fun toJson(): JSONObject = JSONObject().apply {
         put("appearance", appearance)
         put("accentPreset", accentPreset)
+        put("accentCustom", accentCustom)
         put("surfaceMaterial", surfaceMaterial)
         put("stageStyle", stageStyle)
         put("audioQuality", audioQuality)
@@ -276,6 +278,7 @@ data class PersonalBackupPreferences(
             return PersonalBackupPreferences(
                 appearance = obj.optString("appearance", "SYSTEM"),
                 accentPreset = obj.optString("accentPreset", "CLASSIC_RED"),
+                accentCustom = obj.optLong("accentCustom"),
                 surfaceMaterial = obj.optString("surfaceMaterial", "LIQUID"),
                 stageStyle = obj.optString("stageStyle", "SCENE"),
                 audioQuality = obj.optString("audioQuality", "LOSSLESS_FIRST"),

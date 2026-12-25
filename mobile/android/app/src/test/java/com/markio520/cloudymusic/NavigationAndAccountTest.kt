@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
+import com.markio520.cloudymusic.ui.screens.displayBase
 import com.markio520.cloudymusic.ui.screens.pairingInvite
 import com.markio520.cloudymusic.ui.outliveForm
 import com.markio520.cloudymusic.ui.PendingLoginContext
@@ -111,6 +112,9 @@ class NavigationAndAccountTest {
         assertEquals("https://cloud.invalid/x#abcdef", pairingInvite("打开 https://cloud.invalid/x#abcdef 加入"))
         assertEquals("https://cloud.invalid#register-0a1b", pairingInvite(" https://cloud.invalid#register-0a1b\n"))
         assertEquals("http://127.0.0.1:8080#123456", pairingInvite("http://127.0.0.1:8080#123456"))
+        val lan = "https://192.168.1.5:19763/pin/${"a_-9".repeat(10)}abc#${"0f".repeat(24)}"
+        assertEquals(lan, pairingInvite(lan))
+        assertEquals("https://192.168.1.5:19763", displayBase(lan.substringBefore('#')))
         assertEquals("", pairingInvite("电话 13800138000"))
         assertEquals("", pairingInvite("https://cloud.invalid/"))
     }

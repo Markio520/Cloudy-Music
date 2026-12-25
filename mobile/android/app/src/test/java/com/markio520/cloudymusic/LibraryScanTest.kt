@@ -14,6 +14,8 @@ import com.markio520.cloudymusic.data.local.artworkSide
 import com.markio520.cloudymusic.data.local.canDecode
 import com.markio520.cloudymusic.data.local.isFolderCover
 import com.markio520.cloudymusic.data.local.documentPath
+import com.markio520.cloudymusic.data.local.filePlace
+import com.markio520.cloudymusic.data.local.storagePlace
 import com.markio520.cloudymusic.data.local.musicPath
 import com.markio520.cloudymusic.data.local.parseCue
 import com.markio520.cloudymusic.data.local.readFiles
@@ -218,5 +220,18 @@ class LibraryScanTest {
             "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2F%E5%91%A8%E6%9D%B0%E4%BC%A6%2FA+B.flac"))
         assertEquals("", documentPath("content://com.android.providers.media.documents/document/audio%3A42"))
         assertEquals("", documentPath("https://example.invalid/a.mp3"))
+    }
+
+    @Test
+    fun bothWaysToAFileNameTheSamePlace() {
+        val inMusic = "primary:Music/周杰伦/A+B.flac"
+        assertEquals(inMusic, storagePlace(
+            "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2F%E5%91%A8%E6%9D%B0%E4%BC%A6%2FA+B.flac"))
+        assertEquals(inMusic, filePlace("/storage/emulated/0/Music/周杰伦/A+B.flac"))
+        assertEquals("1234-abcd:a.mp3", filePlace("/storage/1234-ABCD/a.mp3"))
+        assertEquals("primary:Documents/a.mp3", storagePlace(
+            "content://com.android.externalstorage.documents/document/home%3Aa.mp3"))
+        assertEquals("", storagePlace("content://com.android.providers.media.documents/document/audio%3A42"))
+        assertEquals("", filePlace("/data/a.mp3"))
     }
 }

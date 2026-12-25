@@ -146,6 +146,7 @@ func (w *window) unsavedSettings() bool {
 	draft, disk := w.settings, w.disk.cfg
 	return strings.TrimSpace(draft.Port) != disk.Port || strings.TrimSpace(draft.Base) != disk.Base ||
 		strings.TrimSpace(draft.TrustedProxies) != strings.TrimSpace(disk.TrustedProxies) ||
+		draft.LAN != disk.LAN || draft.LANInterface != disk.LANInterface ||
 		draft.Daily != disk.Daily || draft.backupKeep() != disk.backupKeep()
 }
 
@@ -206,7 +207,13 @@ func (w *window) saveSettingsTask(cfg settings, message string) task {
 		if trimmedProxies != "" {
 			known["TrustedProxies"] = trimmedProxies
 		}
-		managedKeys := []string{"Port", "Base", "Daily", "BackupKeep", "TrustedProxies"}
+		if cfg.LAN {
+			known["LAN"] = true
+		}
+		if cfg.LANInterface != "" {
+			known["LANInterface"] = cfg.LANInterface
+		}
+		managedKeys := []string{"Port", "Base", "Daily", "BackupKeep", "TrustedProxies", "LAN", "LANInterface"}
 		for key := range fields {
 			for _, name := range managedKeys {
 				if strings.EqualFold(key, name) {

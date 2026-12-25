@@ -815,7 +815,7 @@ func (a *app) cloudButton(k *settingsKit, key, label, desc, action string, fn fu
 
 func (a *app) cloudIdentityRows(k *settingsKit) {
 	s := &a.privateCloud
-	k.stateRow("服务器", s.device.Base, func() {})
+	k.stateRow("服务器", cloud.DisplayBase(s.device.Base), func() {})
 	if s.identity.UserName != "" {
 		k.stateRow("当前用户", s.identity.UserName, func() {})
 	}
@@ -1092,7 +1092,7 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 		if s.lastError != "" {
 			statusText = s.lastError
 		}
-		k.rowOf(settingRow{label: s.device.Base, desc: statusText, keep: true, tip: detail, warn: s.lastError != ""}, func() {
+		k.rowOf(settingRow{label: cloud.DisplayBase(s.device.Base), desc: statusText, keep: true, tip: detail, warn: s.lastError != ""}, func() {
 			if s.rolledBack {
 				a.restartSyncButton(k, dir)
 				return

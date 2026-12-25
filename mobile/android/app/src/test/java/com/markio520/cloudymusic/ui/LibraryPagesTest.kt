@@ -10,7 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -108,8 +110,13 @@ class LibraryPagesTest {
     }
 
     @Composable
-    private fun Library(ui: MainUiState, playing: String?) = LibraryScreen(
-        ui, playing, playing != null, 0.dp, {}, {}, {}, { _, _ -> }, onOpenAlbum = {}, onOpenArtistCollection = { _, _ -> },
+    private fun Library(
+        ui: MainUiState,
+        playing: String?,
+        onPlay: (List<TrackItem>, Int) -> Unit = { _, _ -> },
+        onTap: (List<TrackItem>, Int) -> Unit = { _, _ -> },
+    ) = LibraryScreen(
+        ui, playing, playing != null, 0.dp, {}, {}, {}, onPlay, onTapTrack = onTap, onOpenAlbum = {}, onOpenArtistCollection = { _, _ -> },
         onOpenSourceCollection = { _, _ -> }, onToggleFavorite = {}, onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {},
     )
 
@@ -148,12 +155,66 @@ class LibraryPagesTest {
     }
 
     @Test
+    fun theSongsPageShufflesTheWholeLibraryInOneTap() {
+        val played = mutableListOf<List<TrackItem>>()
+        val many = (0 until 20).map { song("s$it", "歌 $it", "歌手") }
+        show { Library(MainUiState(libraryReady = true, localTracks = many), null, onPlay = { list, i -> assertEquals(0, i); played += list }) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("歌 0").fetchSemanticsNodes().isNotEmpty() }
+        screen.shot("曲库-随机")
+        compose.onNodeWithContentDescription("随机播放").performClick()
+        compose.onNodeWithContentDescription("随机播放").performClick()
+        assertEquals(2, played.size)
+        played.forEach { assertEquals(many.map(TrackItem::identityKey).toSet(), it.map(TrackItem::identityKey).toSet()) }
+        assertTrue("两次顺序应不同", played[0] != played[1])
+    }
+
+    @Test
+    fun foldersAreASegmentOfTheLibrary() {
+        val tracks = listOf(
+            song("1", "晴天", "周杰伦").copy(uri = "file:///storage/emulated/0/Music/a.flac"),
+            song("2", "稻香", "周杰伦").copy(uri = "file:///storage/emulated/0/Download/b.flac"),
+        )
+        var tapped = ""
+        show { Library(MainUiState(libraryReady = true, localTracks = tracks), null, onTap = { list, i -> tapped = list[i].title }) }
+        compose.onNodeWithText("文件夹").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("1 首").fetchSemanticsNodes().isNotEmpty() }
+        screen.shot("曲库-文件夹")
+        // Down to the folder that holds the song.
+        repeat(6) {
+            if (compose.onAllNodesWithText("晴天").fetchSemanticsNodes().isNotEmpty()) return@repeat
+            val next = listOf("Music", "0", "emulated", "storage").first { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(next).performClick()
+            screen.settle()
+        }
+        screen.shot("曲库-文件夹内")
+        compose.onNodeWithText("晴天").performClick()
+        assertEquals("晴天", tapped)
+    }
+
+    @Test
+    fun aSearchResultTapHandsOverTheResultsAndTheRow() {
+        var tapped: Pair<List<String>, Int>? = null
+        val library = listOf(song("a", "晴天", "周杰伦"), song("b", "晴天 (Live)", "周杰伦"))
+        show {
+            SearchScreen(
+                MainUiState(libraryReady = true, localTracks = library, searchQuery = "晴天", searchScope = SearchScope.LOCAL, submitted = true),
+                null, false, 0.dp, {}, {}, {}, {}, {}, {}, { list, i -> tapped = list.map { it.title } to i }, { _, _ -> }, {}, {}, {}, {},
+                discoveryContext = DiscoveryContext(library),
+            )
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("晴天 (Live)").fetchSemanticsNodes().isNotEmpty() }
+        screen.shot("搜索-结果")
+        compose.onAllNodesWithText("晴天 (Live)").onLast().performClick() // the first is the suggestion chip
+        assertEquals(listOf("晴天", "晴天 (Live)") to 1, tapped)
+    }
+
+    @Test
     fun searchingOnlineWithoutASourceSaysSo() {
         var sources = false
         show {
             SearchScreen(
                 MainUiState(libraryReady = true, sourcesReady = true, searchQuery = "晴天", searchScope = SearchScope.REMOTE, submitted = true),
-                null, false, 0.dp, {}, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {},
+                null, false, 0.dp, {}, {}, {}, {}, {}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, {},
                 discoveryContext = DiscoveryContext(songs), onOpenSources = { sources = true },
             )
         }

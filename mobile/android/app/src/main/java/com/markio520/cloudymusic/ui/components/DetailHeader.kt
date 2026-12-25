@@ -357,6 +357,8 @@ fun PlayAllBar(
     label: String = "播放全部",
     height: Dp = 44.dp,
     enabled: Boolean = true,
+    /** A round 随机播放 button after play-all. */
+    onShuffle: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val c = CloudyTheme.colors
@@ -399,6 +401,20 @@ fun PlayAllBar(
                     maxLines = 1,
                     modifier = Modifier.padding(start = 10.dp, end = 6.dp),
                 )
+            }
+        }
+        if (onShuffle != null) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 10.dp)
+                    .size(36.dp)
+                    .pressScale(enabled)
+                    .clip(CircleShape)
+                    .background(c.hoverVeil)
+                    .clickable(enabled = enabled, onClick = onShuffle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(CloudyIcons.Shuffle, contentDescription = "随机播放", tint = if (enabled) c.inkPrimary else c.inkMuted, modifier = Modifier.size(17.dp))
             }
         }
         Spacer(Modifier.weight(1f))

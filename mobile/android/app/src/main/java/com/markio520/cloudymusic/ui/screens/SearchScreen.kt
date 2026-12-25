@@ -2,6 +2,14 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.markio520.cloudymusic.model.BatchSelectionState
+import com.markio520.cloudymusic.ui.components.BatchActionBar
+import com.markio520.cloudymusic.ui.components.BatchActionBarSpace
+import com.markio520.cloudymusic.ui.components.SwipeSongRow
+import com.markio520.cloudymusic.ui.components.rememberSwipeReveal
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.pressScale
 import com.markio520.cloudymusic.ui.components.heartBounce
@@ -119,7 +127,8 @@ fun SearchScreen(
     onSearchSubmit: () -> Unit,
     onClearHistory: () -> Unit,
     onRemoveHistory: (String) -> Unit,
-    onPlayNow: (TrackItem) -> Unit,
+    /** Tap on a result row: the results of that section and the row. */
+    onTapResult: (List<TrackItem>, Int) -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
@@ -139,6 +148,12 @@ fun SearchScreen(
     onOpenSources: () -> Unit = {},
     /** A result was opened or played, so the words that found it are worth keeping. */
     onResultUsed: () -> Unit = {},
+    onBatchPlayNext: (List<TrackItem>) -> Unit = {},
+    onAppendToQueue: (List<TrackItem>) -> Unit = {},
+    onBatchFavorite: (List<TrackItem>) -> Unit = {},
+    /** Second argument: call once the songs were added (leaves multi-select). */
+    onBatchAddToPlaylist: (List<TrackItem>, () -> Unit) -> Unit = { _, _ -> },
+    onBatchDownload: (List<TrackItem>) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val focusRequester = remember { FocusRequester() }
@@ -187,6 +202,26 @@ fun SearchScreen(
     val enabledSourcesCount = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
     val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter != SearchQualityFilter.ALL || sourceFilter != SearchSourceFilter.ALL
 
+    // Multi-select covers every song found, local and online, in the order shown.
+    var batch by remember { mutableStateOf(BatchSelectionState()) }
+    val selectable = remember(enhanced, ui.remoteSearchResults, ui.searchScope, q) {
+        if (q.isEmpty()) emptyList() else {
+            val local = if (ui.searchScope == SearchScope.REMOTE) emptyList() else enhanced?.tracks.orEmpty().map { it.track }
+            val remote = if (ui.searchScope == SearchScope.LOCAL) emptyList() else ui.remoteSearchResults
+            (local + remote).distinctBy { it.identityKey }
+        }
+    }
+    LaunchedEffect(q, ui.searchScope) { batch = batch.exit() }
+    LaunchedEffect(selectable) { if (batch.active) batch = batch.pruneToVisible(selectable).state }
+    BackHandler(enabled = batch.active) { batch = batch.exit() }
+    val enterBatch = {
+        keyboard?.hide()
+        onResultUsed()
+        batch = batch.enter()
+    }
+    val listState = rememberLazyListState()
+    val swipes = rememberSwipeReveal(listState)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -195,12 +230,38 @@ fun SearchScreen(
         TopMistWash()
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets()
                 .imePadding(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding),
+            contentPadding = PaddingValues(bottom = bottomContentPadding + if (batch.active) BatchActionBarSpace else 0.dp),
         ) {
+            if (batch.active) {
+                item(key = "batch_title") { SearchSectionTitle("选择歌曲") }
+                items(selectable, key = { "pick_${it.identityKey}" }) { track ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = track.identityKey in batch.selectedKeys,
+                            onCheckedChange = { batch = batch.toggle(track.identityKey) },
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                        Box(Modifier.weight(1f)) {
+                            TrackRow(
+                                track = track,
+                                isPlaying = track.identityKey == currentPlayingKey,
+                                isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                isFavorite = track.identityKey in ui.favoriteKeys,
+                                onClick = { batch = batch.toggle(track.identityKey) },
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onLongClick = { batch = batch.selectRange(selectable, track.identityKey) },
+                                contentPadding = PaddingValues(start = 4.dp, end = 6.dp),
+                            )
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
             // Sticky header: page title (tab only) + 40dp plain search capsule with the funnel inside
             // (designs 13 / 14). Painted with the page backdrop so it has no visible edge.
             stickyHeader(key = "search_field") {
@@ -510,6 +571,7 @@ fun SearchScreen(
                             text = "歌曲",
                             more = if (localResults.tracks.size > 3 && !showAllTracks) "全部 ${localResults.tracks.size}" else null,
                             onMore = { showAllTracks = true },
+                            onSelect = enterBatch.takeIf { localResults.tracks.isNotEmpty() },
                         )
                     }
                     if (localResults.tracks.isEmpty()) {
@@ -524,17 +586,28 @@ fun SearchScreen(
                     } else {
                         val shown = if (showAllTracks) localResults.tracks else localResults.tracks.take(3)
                         items(shown, key = { h -> "search_loc_${h.track.identityKey}" }) { hit ->
-                            HighlightedSearchTrackRow(
-                                hit = hit,
-                                isPlaying = hit.track.identityKey == currentPlayingKey,
-                                isActuallyPlaying = hit.track.identityKey == currentPlayingKey && isPlaying,
+                            SwipeSongRow(
+                                key = hit.track.identityKey,
+                                reveal = swipes,
                                 isFavorite = hit.track.identityKey in ui.favoriteKeys,
-                                // Always joins the queue: finding one song must not throw away what is lined up.
-                                onClick = { onResultUsed(); onPlayNow(hit.track) },
+                                onPlayNext = { onPlayNext(hit.track) },
+                                onAddToPlaylist = { onRequestAddToPlaylist(hit.track) },
                                 onToggleFavorite = { onToggleFavorite(hit.track) },
-                                onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
-                                    ?: { onPlayNext(hit.track) },
-                            )
+                            ) {
+                                HighlightedSearchTrackRow(
+                                    hit = hit,
+                                    isPlaying = hit.track.identityKey == currentPlayingKey,
+                                    isActuallyPlaying = hit.track.identityKey == currentPlayingKey && isPlaying,
+                                    isFavorite = hit.track.identityKey in ui.favoriteKeys,
+                                    onClick = {
+                                        onResultUsed()
+                                        onTapResult(localResults.tracks.map { it.track }, localResults.tracks.indexOf(hit))
+                                    },
+                                    onToggleFavorite = { onToggleFavorite(hit.track) },
+                                    onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
+                                        ?: { onPlayNext(hit.track) },
+                                )
+                            }
                         }
                     }
 
@@ -704,6 +777,7 @@ fun SearchScreen(
                                 else -> "在线音源"
                             },
                             more = if (ui.remoteSearchResults.isNotEmpty() && !ui.isSearching) "${ui.remoteSearchResults.size} 首" else null,
+                            onSelect = enterBatch.takeIf { ui.remoteSearchResults.isNotEmpty() && !ui.isSearching },
                         )
                     }
 
@@ -724,22 +798,55 @@ fun SearchScreen(
                             }
                         }
                     } else if (ui.remoteSearchResults.isNotEmpty()) {
-                        itemsIndexed(ui.remoteSearchResults, key = { _, t -> "search_rem_${t.identityKey}" }) { _, track ->
-                            TrackRow(
-                                track = track,
-                                isPlaying = track.identityKey == currentPlayingKey,
-                                isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                        itemsIndexed(ui.remoteSearchResults, key = { _, t -> "search_rem_${t.identityKey}" }) { index, track ->
+                            SwipeSongRow(
+                                key = track.identityKey,
+                                reveal = swipes,
                                 isFavorite = track.identityKey in ui.favoriteKeys,
-                                onClick = { onPlayNow(track) },
-                                onToggleFavorite = { onToggleFavorite(track) },
                                 onPlayNext = { onPlayNext(track) },
                                 onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
-                            )
+                                onToggleFavorite = { onToggleFavorite(track) },
+                            ) {
+                                TrackRow(
+                                    track = track,
+                                    isPlaying = track.identityKey == currentPlayingKey,
+                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                    isFavorite = track.identityKey in ui.favoriteKeys,
+                                    onClick = { onTapResult(ui.remoteSearchResults, index) },
+                                    onToggleFavorite = { onToggleFavorite(track) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                    onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+        if (batch.active) {
+            val picked = batch.orderedSelected(selectable)
+            fun done(action: (List<TrackItem>) -> Unit) {
+                action(picked)
+                batch = batch.exit()
+            }
+            BatchActionBar(
+                selectedCount = picked.size,
+                totalVisibleCount = selectable.size,
+                onToggleSelectAll = { batch = batch.toggleSelectAll(selectable) },
+                onInvert = { batch = batch.invert(selectable) },
+                onExit = { batch = batch.exit() },
+                onPlayNext = { done(onBatchPlayNext) },
+                onAppendToQueue = { done(onAppendToQueue) },
+                onAddToPlaylist = { onBatchAddToPlaylist(picked) { batch = batch.exit() } },
+                onFavorite = { done(onBatchFavorite) },
+                onDownload = { done(onBatchDownload) },
+                allFavorited = picked.isNotEmpty() && picked.all { it.identityKey in ui.favoriteKeys },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .sideInsets()
+                    .padding(start = 12.dp, end = 12.dp, bottom = (bottomContentPadding - 8.dp).coerceAtLeast(8.dp)),
+            )
         }
     }
 }
@@ -790,7 +897,7 @@ private fun BrowseCard(title: String, count: String, coverUri: String?, tint: Co
 }
 
 @Composable
-private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -> Unit)? = null) {
+private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -> Unit)? = null, onSelect: (() -> Unit)? = null) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier
@@ -818,6 +925,9 @@ private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -
                     Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(16.dp))
                 }
             }
+        }
+        if (onSelect != null) {
+            BarIconButton(icon = CloudyIcons.Select, contentDescription = "多选", tint = c.inkSecondary, iconSize = 20.dp, onClick = onSelect)
         }
     }
 }

@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 /**
  * Pure geometry / thresholds of the now-playing open, close and drag-dismiss (unit-tested).
  *
- * The player expands out of its source (the bottom-bar disc or the mini player cover): at progress 0
+ * The player expands out of its source (the mini player cover): at progress 0
  * it is uniformly scaled to the source width and placed on the source, clipped to the source height
  * with the source's corner radius; at 1 it fills the screen.
  */
@@ -115,7 +115,7 @@ private class MorphShape(private val heightPx: Float, private val radiusPx: Floa
 
 /**
  * Hosts the full-screen player: opens by expanding from [source] (bounds in root coordinates of the
- * disc / mini-player cover that was tapped), closes by shrinking back into it from wherever the drag
+ * mini-player cover that was tapped), closes by shrinking back into it from wherever the drag
  * left it. A predictive back gesture pulls the player down with the finger; completing it closes.
  */
 @Composable

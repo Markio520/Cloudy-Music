@@ -21,6 +21,8 @@ type fakeSource struct {
 	searches, resolves atomic.Int64
 	down               atomic.Bool
 	mayDownload        atomic.Bool
+	// lyrics comes with the search result when set.
+	lyrics string
 }
 
 func newFakeSource(t *testing.T) *fakeSource {
@@ -36,6 +38,7 @@ func newFakeSource(t *testing.T) *fakeSource {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"tracks": []map[string]any{{
 			"id": 101, "title": "夜曲", "artists": []string{"周杰伦"}, "durationMs": 226000, "downloadable": s.mayDownload.Load(),
+			"lyrics": s.lyrics,
 		}}})
 	})
 	mux.HandleFunc("/resolve", func(w http.ResponseWriter, _ *http.Request) {
@@ -214,4 +217,58 @@ func TestFailingSourcesAreLeftAlone(t *testing.T) {
 		t.Error("still cooling after a reset")
 	}
 	searchSong(t, pack)
+}
+
+func TestASourceWhoseAddressDidNotPlayCanBeLeftOut(t *testing.T) {
+	first, second := newFakeSource(t), newFakeSource(t)
+	_, a := signedPack(t, "pack-f", first.child("one", "search", "resolve"))
+	_, b := signedPack(t, "pack-g", second.child("one", "search", "resolve"))
+	song := searchSong(t, a, b)
+	req := map[string]any{"track": song, "packs": []packSpec{a, b}}
+
+	env := mustInvoke(t, "source.resolve", req)
+	if !env.OK || !strings.Contains(string(env.Data), `"sourceId":"pack-pack-f.one"`) {
+		t.Fatalf("%+v %s", env, env.Data)
+	}
+	req["exclude"] = []string{"pack-pack-f.one"}
+	env = mustInvoke(t, "source.resolve", req)
+	if !env.OK || !strings.Contains(string(env.Data), second.URL) || !strings.Contains(string(env.Data), `"sourceId":"pack-pack-g.one"`) {
+		t.Fatalf("%+v %s", env, env.Data)
+	}
+	req["exclude"] = []string{"pack-pack-f.one", "pack-pack-g.one"}
+	if env = mustInvoke(t, "source.resolve", req); env.OK {
+		t.Errorf("every source is left out: %s", env.Data)
+	}
+
+	// Without failover only the song's own source is asked.
+	delete(req, "exclude")
+	req["noFailover"] = true
+	first.down.Store(true)
+	second.resolves.Store(0)
+	if env = mustInvoke(t, "source.resolve", req); env.OK || second.resolves.Load() != 0 {
+		t.Errorf("went to another source: %+v, asked %d times", env, second.resolves.Load())
+	}
+}
+
+func TestLyricsThatCameWithTheSearchResult(t *testing.T) {
+	const lrc = "[00:01.00]一群嗜血的蚂蚁"
+	ask := func(t *testing.T, pack string, permissions ...string) string {
+		t.Helper()
+		src := newFakeSource(t)
+		src.lyrics = lrc
+		_, spec := signedPack(t, pack, src.child("one", permissions...))
+		req := map[string]any{"track": searchSong(t, spec), "packs": []packSpec{spec}}
+		env := mustInvoke(t, "source.lyrics", req)
+		var out struct{ Lrc string }
+		if !env.OK || json.Unmarshal(env.Data, &out) != nil {
+			t.Fatalf("%+v", env)
+		}
+		return out.Lrc
+	}
+	if got := ask(t, "lyrics-pack", "search", "resolve", "lyrics"); got != lrc {
+		t.Errorf("lyrics of a source that may give them: %q", got)
+	}
+	if got := ask(t, "no-lyrics-pack", "search", "resolve"); got != "" {
+		t.Errorf("the package does not allow lyrics: %q", got)
+	}
 }

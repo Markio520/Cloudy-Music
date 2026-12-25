@@ -80,6 +80,8 @@ type window struct {
 	memberDevices                   []cloud.AccountDevice
 	memberQuery, opening            string
 	autoOpened, menuOpen, inviting  bool
+	adapters                        []cloud.LANAdapter
+	adaptersAt                      time.Time
 	policyUserID                    string
 	policyLimit                     int
 	policyUnlimited                 bool
@@ -1128,7 +1130,7 @@ func (w *window) serviceOptions(k *kit) {
 				k.okRow("端口检查", w.diag.local, nil)
 			}
 		}
-		k.row("外部 HTTPS 地址", "跨设备访问需配置 HTTPS 反向代理，留空仅限本机", func() {
+		k.row("外部 HTTPS 地址", "跨网络访问需配置 HTTPS 反向代理，可留空", func() {
 			if k.input("base", "外部 HTTPS 根地址", "留空仅限本机", &w.Base, 240, false) {
 				w.diag.remote = ""
 				w.diag.remoteErr = false
@@ -1225,7 +1227,7 @@ func (w *window) people(k *kit) {
 }
 
 func (w *window) inviteAction(k *kit, key, id, label string) {
-	hasBase := strings.TrimSpace(w.Base) != ""
+	hasBase := w.reachable()
 	if !hasBase {
 		label = "查看连接方式"
 	}

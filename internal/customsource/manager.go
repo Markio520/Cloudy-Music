@@ -540,6 +540,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 		epoch := m.beginHealth(f.src.ID())
 		r, err := m.resolve(attempt, f.src, q)
 		m.applyQuality(&r, f.src.Name())
+		r.SourceID = f.src.ID()
 		if err == nil && r.Preview {
 			err = errors.New("preview unavailable")
 		}

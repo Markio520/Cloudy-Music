@@ -26,7 +26,13 @@ class ShellRulesTest {
     fun settingsSearchFindsTheRowItself() {
         assertEquals(setOf(SettingsRow.SCENE), SettingsRow.matching("换场景"))
         assertEquals(setOf(SettingsRow.AUDIO), SettingsRow.matching("replaygain"))
-        assertEquals(setOf(SettingsRow.THEME, SettingsRow.ACCENT, SettingsRow.MATERIAL, SettingsRow.SCENE), SettingsRow.matching("外观"))
+        assertEquals(
+            setOf(
+                SettingsRow.THEME, SettingsRow.ACCENT, SettingsRow.MATERIAL, SettingsRow.SCENE,
+                SettingsRow.ANIMATION, SettingsRow.FONT_SIZE, SettingsRow.FONT, SettingsRow.ICON,
+            ),
+            SettingsRow.matching("外观"),
+        )
         assertEquals(SettingsRow.entries.toSet(), SettingsRow.matching("  "))
         assertTrue(SettingsRow.matching("不存在的设置").isEmpty())
         SettingsRow.entries.forEach { row -> row.words.forEach { assertTrue(row in SettingsRow.matching(it)) } }

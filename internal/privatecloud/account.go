@@ -279,7 +279,7 @@ func ResetBase(link string) (base, token string, ok bool) {
 
 func accountBase(base string) bool {
 	u, e := url.Parse(base)
-	return e == nil && validBase(base) && u.Path == "" && !u.ForceQuery
+	return e == nil && validBase(base) && (u.Path == "" || Pinned(base)) && !u.ForceQuery
 }
 
 // Register accepts only a dedicated account invitation. Pairing links can
@@ -326,7 +326,7 @@ func (d Device) postRaw(ctx context.Context, path string, body any) (int, []byte
 	req.Header.Set("Content-Type", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, nil, errors.New("无法连接私人云")
+		return 0, nil, connectError(d.Base, err)
 	}
 	defer res.Body.Close()
 	b, err := readReply(res.Body)
@@ -490,7 +490,7 @@ func (d Device) InviteDevice(ctx context.Context) (Pairing, error) {
 		return Pairing{}, errors.New("配对响应无效")
 	}
 	// Only ever share the address that this client verified.
-	p.Link = d.Base + "#" + token
+	p.Link = CurrentBase(d.Base) + "#" + token
 	return p, nil
 }
 

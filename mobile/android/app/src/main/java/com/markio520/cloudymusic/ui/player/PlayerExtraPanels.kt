@@ -1,0 +1,214 @@
+package com.markio520.cloudymusic.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.markio520.cloudymusic.data.LyricVersion
+import com.markio520.cloudymusic.model.LyricColor
+import com.markio520.cloudymusic.system.RingtoneKind
+import com.markio520.cloudymusic.system.Ringtones
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.theme.CloudyTheme
+
+/** One of 歌手 / 专辑 / 歌曲信息 under the song in ⋯. */
+@Composable
+internal fun SongChip(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .background(c.hoverVeil)
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun SwitchLine(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
+        CloudySwitch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+internal fun LyricColorLine(selected: LyricColor, onSelect: (LyricColor) -> Unit) {
+    val c = CloudyTheme.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("当前行颜色", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
+        LyricColor.entries.forEach { color ->
+            Box(
+                Modifier.size(44.dp).clip(CircleShape)
+                    .selectable(selected = color == selected, role = Role.RadioButton) { onSelect(color) }
+                    .semantics { contentDescription = "歌词颜色：${color.label}" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(34.dp)
+                        .border(2.dp, if (color == selected) c.accent else Color.Transparent, CircleShape)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(Color(color.argb))
+                        .border(0.5.dp, c.inkMuted, CircleShape),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LinkLine(title: String, subtitle: String = "", checked: Boolean = false, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (checked) c.accent else c.inkPrimary,
+            )
+            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.sp, color = c.inkSecondary, maxLines = 2)
+        }
+        if (checked) {
+            Icon(CloudyIcons.Check, contentDescription = "正在使用", tint = c.accent, modifier = Modifier.size(18.dp))
+        } else {
+            Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** 设为铃声: asks for 「修改系统设置」 first, then offers 来电 / 闹钟. */
+@Composable
+internal fun RingtonePanelContent(onBack: () -> Unit, onSet: (RingtoneKind) -> Unit) {
+    val context = LocalContext.current
+    val c = CloudyTheme.colors
+    var allowed by remember { mutableStateOf(Ringtones.canWrite(context)) }
+    var refused by remember { mutableStateOf(false) }
+    // The user grants it on a system page: look again on the way back.
+    LifecycleResumeEffect(context) {
+        allowed = Ringtones.canWrite(context)
+        onPauseOrDispose {}
+    }
+    SubPanelHeader("设为铃声", onBack = onBack)
+    if (allowed) {
+        Text("整首歌会复制一份到系统的铃声文件夹，再设为默认铃声。", fontSize = 12.5.sp, color = c.inkSecondary)
+        RingtoneKind.entries.forEach { kind -> LinkLine("设为${kind.label}") { onSet(kind) } }
+    } else {
+        Text("需要先在系统页面里允许 Cloudy「修改系统设置」，回来后即可设置。", fontSize = 12.5.sp, color = c.inkSecondary)
+        TextButton(onClick = {
+            refused = runCatching { context.startActivity(Ringtones.permissionIntent(context)) }.isFailure
+        }) { Text("去授权", color = c.accent) }
+        if (refused) Text("打不开授权页，请到系统设置的应用权限里开启。", fontSize = 12.5.sp, color = c.accent)
+    }
+}
+
+/** 换一个版本: what the file and the enabled sources have, searchable by hand. */
+@Composable
+internal fun LyricVersionsPanelContent(
+    defaultQuery: String,
+    load: suspend (String) -> List<LyricVersion>,
+    loadPicked: suspend () -> String,
+    onPick: (String) -> Unit,
+    onChooseFile: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    var query by remember(defaultQuery) { mutableStateOf(defaultQuery) }
+    var asked by remember(defaultQuery) { mutableStateOf(defaultQuery to 0) }
+    var found by remember(defaultQuery) { mutableStateOf<List<LyricVersion>?>(null) }
+    var picked by remember(defaultQuery) { mutableStateOf("") }
+    LaunchedEffect(asked) {
+        found = null
+        picked = loadPicked()
+        found = load(asked.first)
+    }
+    SubPanelHeader("换一个歌词版本", onBack = onBack)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("歌名 歌手") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = { asked = query to asked.second + 1 }) { Text("搜索", color = c.accent) }
+    }
+    val versions = found
+    when {
+        versions == null -> Text("正在查找…", fontSize = 13.sp, color = c.inkSecondary)
+        versions.isEmpty() -> Text(
+            "没有找到歌词。在线版本来自已启用的音源，没有音源时只能用文件里的歌词。",
+            fontSize = 13.sp, color = c.inkSecondary,
+        )
+        else -> Column {
+            versions.forEach { version ->
+                val tags = listOfNotNull("逐字".takeIf { version.byWord }, "翻译".takeIf { version.translated })
+                LinkLine(
+                    title = version.title,
+                    subtitle = (listOf(version.detail) + tags).filter { it.isNotBlank() }.joinToString(" · "),
+                    checked = picked == version.text,
+                ) {
+                    picked = version.text
+                    onPick(version.text)
+                }
+            }
+        }
+    }
+    if (picked.isNotBlank()) {
+        LinkLine("恢复默认歌词") {
+            picked = ""
+            onPick("")
+        }
+    }
+    LinkLine("从手机里选歌词文件", onClick = onChooseFile)
+}

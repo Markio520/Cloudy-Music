@@ -25,6 +25,9 @@ type settings struct {
 	BackupKeep int `json:"BackupKeep,omitempty"`
 	// Trusted reverse-proxy IPs/CIDRs whose X-Forwarded-For is honored for login rate limits.
 	TrustedProxies string `json:"TrustedProxies,omitempty"`
+	// LAN access on the sync port; LANInterface empty picks the adapter.
+	LAN          bool   `json:"LAN,omitempty"`
+	LANInterface string `json:"LANInterface,omitempty"`
 }
 
 func (cfg settings) backupKeep() int {
@@ -57,6 +60,12 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 			return nil, e
 		}
 		args = append(args, "-base", base)
+	}
+	if cfg.LAN {
+		args = append(args, "-lan")
+		if cfg.LANInterface != "" {
+			args = append(args, "-lan-interface", cfg.LANInterface)
+		}
 	}
 	if password != "" {
 		// Length is only recommended (12 or more); cloudyd refuses blank secrets.

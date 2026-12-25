@@ -132,10 +132,10 @@ class PlaybackController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val writes = Dispatchers.IO.limitedParallelism(1)
-    private val streams = QueueStreams(
+    private val streams: QueueStreams = QueueStreams(
         CoroutineScope(scope.coroutineContext + Dispatchers.IO),
         downloaded = { it.localFileUri() ?: downloadedFile(it.identityKey) },
-        resolve = repository::resolveDeclarativeTrack,
+        resolve = { repository.resolveDeclarativeTrack(it, skippedSources(it.identityKey)) },
     )
     private val storageErrors = CoroutineExceptionHandler { _, error ->
         if (error !is SQLiteException) throw error
@@ -150,6 +150,8 @@ class PlaybackController(
     private var tickerJob: Job? = null
     private var fadeJob: Job? = null
     private var lastSavedAt = 0L
+    private fun skippedSources(key: String): Set<String> = streams.skippedSources(key)
+
     private var retried = false
     private var recorded = false
     private var consecutiveFailureCount = 0
@@ -342,6 +344,10 @@ class PlaybackController(
                 retried = true
                 streams.invalidate(track.identityKey)
                 resolveCurrent(ctrl, track, retry = true)
+            } else if (track.usesRemoteStream() && otherSourceMayHelp(error.errorCode) && streams.skipSource(track.identityKey)) {
+                // Each round leaves one more source out, so this ends.
+                // With no other source to go to, the listener is told what went wrong with this one.
+                resolveCurrent(ctrl, track, retry = true, failure = classifyPlaybackError(track, error.errorCode, error.message))
             } else {
                 streamJob?.cancel()
                 val (msg, hint) = classifyPlaybackError(track, error.errorCode, error.message)
@@ -349,6 +355,11 @@ class PlaybackController(
             }
         }
     }
+
+    /** 无法播放时换源: an address that fails while the device is online, or audio it cannot decode. */
+    private fun otherSourceMayHelp(errorCode: Int): Boolean =
+        (errorCode in retryableErrors || errorCode in decodingErrors) && repository.getSourceFailover() &&
+            (errorCode !in networkErrors || repository.network.now().online)
 
     private val sessionListener = object : MediaController.Listener {
         override fun onDisconnected(controller: MediaController) {
@@ -744,6 +755,8 @@ class PlaybackController(
         retried = false
         lastHandledFailureTrackKey = null
         if (!reconnecting && previousTrack?.identityKey != track.identityKey) stopWaitingForNetwork()
+        // A source left out for a song gets another chance the next time it is played.
+        previousTrack?.identityKey?.takeIf { it != track.identityKey }?.let(streams::forgetSkippedSources)
         recorded = reconnecting && ctrl.isPlaying
         if (!reconnecting) {
             longAudioResumedKey = null
@@ -783,7 +796,12 @@ class PlaybackController(
         if (previousTrack?.identityKey != track.identityKey) dropFinished(previousTrack?.identityKey)
     }
 
-    private fun resolveCurrent(ctrl: MediaController, track: TrackItem, retry: Boolean = false) {
+    private fun resolveCurrent(
+        ctrl: MediaController,
+        track: TrackItem,
+        retry: Boolean = false,
+        failure: Pair<String, String>? = null,
+    ) {
         streamJob?.cancel()
         _state.update { it.copy(isBuffering = true) }
         streamJob = scope.launch {
@@ -798,8 +816,8 @@ class PlaybackController(
                     handleUnrecoverableTrackFailure(
                         ctrl = ctrl,
                         track = track,
-                        message = "未能获取《${track.title}》的播放地址",
-                        recoveryHint = "请检查音源配置或网络连接后重试",
+                        message = failure?.first ?: "未能获取《${track.title}》的播放地址",
+                        recoveryHint = failure?.second ?: "请检查音源配置或网络连接后重试",
                         networkError = true,
                     )
                 } else {
@@ -1712,6 +1730,13 @@ class PlaybackController(
         }
     }
 
+    /** Drops what is shown and reads the song's lyrics again from the start, as when it began to play. */
+    fun restoreCurrentLyrics() {
+        val track = _state.value.currentTrack ?: return
+        _state.update { it.copy(lyrics = emptyList()) }
+        loadLyricsFor(track)
+    }
+
     fun reloadCurrentLyrics() {
         val track = _state.value.currentTrack ?: return
         loadLyricsFor(track, preferDb = true)
@@ -1723,6 +1748,9 @@ class PlaybackController(
             val key = track.identityKey
             val (raw, dbLyrics) = withContext(Dispatchers.IO) {
                 val fromDb = if (preferDb) repository.db.getTrack(key)?.lyricsText.orEmpty() else ""
+                // A version chosen by hand wins until the choice is undone.
+                val picked = repository.pickedLyrics(key)
+                if (picked.isNotBlank()) return@withContext picked to ""
                 val resolved = (if (preferDb) fromDb else track.lyricsText.ifBlank {
                     repository.db.getTrack(key)?.lyricsText.orEmpty()
                 }).ifBlank {
@@ -1879,6 +1907,12 @@ class PlaybackController(
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+
+        private val decodingErrors = setOf(
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
         )
 
         val retryableErrors = setOf(

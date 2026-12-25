@@ -68,6 +68,7 @@ data class FloatingLyricsConfig(
     val showTranslation: Boolean = true,
     val hideWhenPaused: Boolean = true,
     val posY: Int = 180,
+    val style: FloatingStyle = FloatingStyle.DARK,
 ) {
     /** Applies the settings that differ between [shown] and [edited]; everything else stays as saved here. */
     internal fun withEdit(shown: FloatingLyricsConfig, edited: FloatingLyricsConfig) = FloatingLyricsConfig(
@@ -80,7 +81,16 @@ data class FloatingLyricsConfig(
         showTranslation = if (edited.showTranslation != shown.showTranslation) edited.showTranslation else showTranslation,
         hideWhenPaused = if (edited.hideWhenPaused != shown.hideWhenPaused) edited.hideWhenPaused else hideWhenPaused,
         posY = posY,
+        style = if (edited.style != shown.style) edited.style else style,
     )
+
+    /** The chosen colour, dark enough to read where the capsule is light. */
+    internal fun shownTextColor(): Int {
+        val chosen = runCatching { Color.parseColor(textColorHex) }.getOrDefault(Color.WHITE)
+        if (style != FloatingStyle.LIGHT) return chosen
+        if (chosen == Color.WHITE) return Color.rgb(29, 29, 31)
+        return Color.rgb(Color.red(chosen) * 2 / 5, Color.green(chosen) * 2 / 5, Color.blue(chosen) * 2 / 5)
+    }
 
     /**
      * The system swallows touches that pass through a click-through window more opaque than
@@ -98,6 +108,7 @@ data class FloatingLyricsConfig(
         put("showTranslation", showTranslation)
         put("hideWhenPaused", hideWhenPaused)
         put("posY", posY)
+        put("style", style.name)
     }.toString()
 
     companion object {
@@ -117,6 +128,7 @@ data class FloatingLyricsConfig(
                     showTranslation = o.optBoolean("showTranslation", true),
                     hideWhenPaused = o.optBoolean("hideWhenPaused", true),
                     posY = o.optInt("posY", 180),
+                    style = FloatingStyle.entries.firstOrNull { it.name == o.optString("style") } ?: FloatingStyle.DARK,
                 )
             }.getOrDefault(FloatingLyricsConfig())
         }
@@ -127,6 +139,13 @@ data class FloatingLyricsConfig(
             db.putState(KV_KEY, config.toJson())
         }
     }
+}
+
+/** 桌面歌词样式. [capsule] is the ARGB behind the text; without one the text carries its own shadow. */
+enum class FloatingStyle(val label: String, val capsule: Long) {
+    DARK("深色胶囊", 0xAA121216),
+    LIGHT("浅色胶囊", 0xE6FFFFFF),
+    OUTLINE("无底描边", 0x00000000),
 }
 
 object FloatingLyricsPermission {
@@ -314,7 +333,12 @@ class FloatingLyricsService : Service() {
             showUnlockNotice()
             val view = overlayView ?: return@launch
             val prefs = app.repository.lyricsPrefs.onSubscription { emit(withContext(Dispatchers.IO) { app.repository.loadLyricsPrefs() }) }
-            combine(app.playback.state, prefs) { st, lyricsPrefs ->
+            combine(app.playback.state, prefs) { playing, lyricsPrefs ->
+                val st = if (lyricsPrefs.hideCredits) {
+                    playing.copy(lyrics = com.markio520.cloudymusic.model.withoutCredits(playing.lyrics))
+                } else {
+                    playing
+                }
                 val offset = lyricsPrefs.offsetFor(st.currentTrack?.identityKey.orEmpty())
                 floatingLine(st, config, offset) to effectiveLyricPositionMs(st.positionMs, offset)
             }.distinctUntilChangedBy { it.first }.collect { (line, position) ->
@@ -409,10 +433,7 @@ class FloatingLyricsService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(Color.argb(170, 18, 18, 22))
-            }
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat() }
         }
         val lineWidth = resources.displayMetrics.run { minOf(widthPixels, heightPixels) } - dp(28 + 24)
         val pText = LineView(this, lineWidth)
@@ -483,7 +504,21 @@ class FloatingLyricsService : Service() {
     private fun applyConfigToView() {
         val view = overlayView ?: return
         val params = layoutParams ?: return
-        val parsedColor = runCatching { Color.parseColor(config.textColorHex) }.getOrDefault(Color.WHITE)
+        val parsedColor = config.shownTextColor()
+        (view.background as? GradientDrawable)?.setColor(config.style.capsule.toInt())
+        listOfNotNull(primaryText, secondaryText).forEach {
+            if (config.style == FloatingStyle.OUTLINE) it.setShadowLayer(dp(3).toFloat(), 0f, 0f, Color.BLACK)
+            else it.setShadowLayer(0f, 0f, 0f, 0)
+        }
+        // The buttons are white line art: on a light or missing capsule they need their own colour or backing.
+        controls?.let { row ->
+            val tint = if (config.style == FloatingStyle.LIGHT) Color.rgb(29, 29, 31) else Color.WHITE
+            for (i in 0 until row.childCount) (row.getChildAt(i) as ImageView).setColorFilter(tint)
+            row.background = if (config.style != FloatingStyle.OUTLINE) null else GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(FloatingStyle.DARK.capsule.toInt())
+            }
+        }
         params.alpha = windowAlpha()
         primaryText?.apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, config.fontSizeSp)

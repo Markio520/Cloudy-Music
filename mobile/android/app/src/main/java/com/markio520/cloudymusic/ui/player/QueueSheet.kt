@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.ui.semantics.contentDescription
+import com.markio520.cloudymusic.model.PlayMode
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -135,6 +138,34 @@ internal fun shouldRemoveOnSwipe(offset: Float, width: Float, velocity: Float, f
     else -> -offset >= width * 0.4f
 }
 
+/** The play order in the queue header; a tap goes to the next one, like the button of the player. */
+@Composable
+private fun PlayModeChip(mode: PlayMode, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .heightIn(min = 32.dp)
+            .clip(CircleShape)
+            .background(c.hoverVeil)
+            .clickable(onClickLabel = "切换播放模式", onClick = onClick)
+            .padding(horizontal = 10.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "播放模式：${mode.label}" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(playModeIcon(mode), contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            when (mode) {
+                PlayMode.SEQUENTIAL -> "顺序"
+                PlayMode.SHUFFLE -> "随机"
+                else -> mode.label
+            },
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
+        )
+    }
+}
+
 @Composable
 fun EnhancedQueueSheet(
     playback: PlaybackUiState,
@@ -148,6 +179,7 @@ fun EnhancedQueueSheet(
     onClearPlayed: () -> Unit,
     onUndo: () -> Unit,
     onSaveAsPlaylist: (String) -> Unit,
+    onCyclePlayMode: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = queueInitialIndex(playback.currentIndex))
@@ -192,14 +224,31 @@ fun EnhancedQueueSheet(
             inside
         },
     ) {
+        // With large type the buttons take their own line, so the title is not squeezed.
+        val largeType = LocalDensity.current.fontScale > 1.15f
+        val headerButtons: @Composable () -> Unit = {
+            if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
+                PlayModeChip(playback.playMode, onCyclePlayMode)
+                Text(
+                    "停止并清空",
+                    modifier = Modifier.padding(start = 8.dp).heightIn(min = 32.dp).clip(CircleShape).background(c.hoverVeil)
+                        .clickable { confirmClearAction = "all" }.padding(horizontal = 10.dp).wrapContentHeight(),
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 24.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
-            Spacer(Modifier.width(8.dp))
-            Text(queueSummary(playback.queue.size, playback.queueTotalDurationMs), fontSize = 13.sp, color = c.inkMuted, maxLines = 1)
-            Spacer(Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
+                Text(
+                    queueSummary(playback.queue.size, playback.queueTotalDurationMs),
+                    fontSize = 12.sp, color = c.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!largeType) headerButtons()
             if (mode != QueueMode.LIST) {
                 TextButton(onClick = toList) { Text("完成", color = c.accent) }
             } else if (playback.queue.isNotEmpty()) {
@@ -207,6 +256,10 @@ fun EnhancedQueueSheet(
                     Icon(Icons.Rounded.MoreHoriz, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
                 }
             }
+        }
+
+        if (largeType) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 24.dp, bottom = 4.dp), Arrangement.End) { headerButtons() }
         }
 
         if (searching && playback.queue.isNotEmpty()) {

@@ -1002,7 +1002,12 @@ object CloudyCore {
         trackJson: String,
         packs: List<SourcePackSpec>,
         quality: String = "lossless",
-    ): CoreResult<ResolvedStream> = resolveSource("source.resolve", trackJson, packs, quality)
+        failover: Boolean = true,
+        exclude: Set<String> = emptySet(),
+    ): CoreResult<ResolvedStream> = resolveSource("source.resolve", trackJson, packs, quality) {
+        if (!failover) put("noFailover", true)
+        if (exclude.isNotEmpty()) put("exclude", JSONArray(exclude.toList()))
+    }
 
     /**
      * An address to save [trackJson] from, always the recording itself. Codes:
@@ -1020,10 +1025,12 @@ object CloudyCore {
         trackJson: String,
         packs: List<SourcePackSpec>,
         quality: String,
+        options: JSONObject.() -> Unit = {},
     ): CoreResult<ResolvedStream> {
         val req: JSONObject.() -> Unit = {
             put("track", JSONObject(trackJson).put("quality", quality))
             put("packs", packsJson(packs))
+            options()
         }
         return call(method, req) { data ->
             ResolvedStream(
@@ -1033,6 +1040,7 @@ object CloudyCore {
                 durationMs = data.optLong("durationMs"),
                 sourceName = data.optString("sourceName"),
                 downloadable = data.optBoolean("downloadable"),
+                sourceId = data.optString("sourceId"),
             )
         }
     }

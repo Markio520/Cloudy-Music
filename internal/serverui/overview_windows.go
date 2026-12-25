@@ -70,6 +70,13 @@ func (w *window) onlineOverview(k *kit) {
 	if base, err := remoteBase(strings.TrimSpace(w.Base)); err == nil && base != "" {
 		syncScope = "127.0.0.1:" + port + " · 外部 " + base
 	}
+	if w.LAN {
+		if w.status.LANAddr != "" {
+			syncScope = "127.0.0.1:" + port + " · 局域网 " + w.status.LANAddr
+		} else {
+			syncScope = "127.0.0.1:" + port + " · 局域网无可用地址"
+		}
+	}
 	ver := strings.TrimSpace(w.status.Version)
 	if ver == "" {
 		ver = cloud.ServerVersion

@@ -396,6 +396,10 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 		v := *opts.AllowPassword
 		allowPwdCopy = &v
 	}
+	base, err := s.linkBase()
+	if err != nil {
+		return Pairing{}, err
+	}
 	a := &s.accounts
 	var code, codeHash string
 	if withShortCode {
@@ -442,7 +446,7 @@ func (s *Server) inviteMemberInternal(opts MemberInviteOptions, withShortCode bo
 		AllowPairSkip: withShortCode,
 		CodeHash:      codeHash,
 	}
-	p := Pairing{Link: s.Base + "#register-" + token, Code: code, Expires: expires}
+	p := Pairing{Link: base + "#register-" + token, Code: code, Expires: expires}
 	if codeHash != "" {
 		a.pendingCode[codeHash] = tokenHash
 	}
@@ -774,11 +778,16 @@ func (s *Server) IssuePasswordReset(userID string) (PasswordReset, error) {
 		TokenHash: digest(token),
 		Expires:   expires,
 	}
+	// Without a LAN address the code still works on a device that knows the server.
+	link := ""
+	if base, err := s.linkBase(); err == nil {
+		link = base + "#reset-" + token
+	}
 	return PasswordReset{
 		UserID:   userID,
 		UserName: name,
 		Code:     code,
-		Link:     s.Base + "#reset-" + token,
+		Link:     link,
 		Expires:  expires,
 	}, nil
 }

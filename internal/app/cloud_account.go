@@ -151,7 +151,7 @@ func (a *app) cloudConnectionForm(k *settingsKit, dir string) {
 				selectMethod(inviteLink)
 			}
 		})
-		k.stateRow("服务器地址", s.pairBase, func() {})
+		k.stateRow("服务器地址", cloud.DisplayBase(s.pairBase), func() {})
 		a.accountField(k, "用户名", "最多 48 个字符", &f.user, false, submit)
 		a.accountField(k, "密码", "至少 8 个字符", &f.password, true, submit)
 		a.accountField(k, "确认密码", "再次输入密码", &f.repeat, true, submit)
@@ -301,7 +301,7 @@ func (a *app) startInviteDevice() {
 		return
 	}
 	if isLoopbackBase(s.device.Base) {
-		a.say("cloud", "当前为本机回环地址，无法跨设备扫码连接，请先配置局域网或公网地址")
+		a.say("cloud", "当前为本机地址，无法跨设备扫码；请在 Cloudy Server 开启局域网访问后生成邀请")
 		return
 	}
 	s.own.pairing = cloud.Pairing{}
@@ -351,9 +351,13 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 						ui.Box(c).Size(side, side).Radius(14).Background(white).Shrink(0).Label("设备配对二维码").Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
 					}
 					ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
-						ui.Text(c, "六位配对码").FontSize(13).TextColor(ink.muted)
-						ui.Text(c, p.Code).FontSize(25).FontWeight(700)
-						ui.Text(c, s.device.Base).FontSize(13).SingleLine().Tooltip(s.device.Base)
+						// A typed address carries no fingerprint, so only the link works.
+						if !cloud.Pinned(p.Link) {
+							ui.Text(c, "六位配对码").FontSize(13).TextColor(ink.muted)
+							ui.Text(c, p.Code).FontSize(25).FontWeight(700)
+						}
+						host := cloud.DisplayBase(s.device.Base)
+						ui.Text(c, host).FontSize(13).SingleLine().Tooltip(host)
 						ui.Text(c, "单次使用，有效至 "+time.Unix(p.Expires, 0).Local().Format("15:04:05")).FontSize(12).TextColor(ink.muted)
 					})
 				})

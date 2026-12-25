@@ -13,13 +13,12 @@ import (
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
-	"github.com/Markio520/Cloudy-Music/internal/netproxy"
 )
 
 // bridgeDownloadClient has a longer timeout than the sync client: a component
 // executable is several megabytes even on a slow uplink.
 var bridgeDownloadClient = &http.Client{
-	Transport: &http.Transport{Proxy: netproxy.Proxy, TLSHandshakeTimeout: 8 * time.Second},
+	Transport: newTransport(),
 	Timeout:   2 * time.Minute, // as long as the server goes on sending
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -84,7 +83,7 @@ func (d Device) bridgeBinary(ctx context.Context, query []byte) ([]byte, error) 
 	req.Header.Set("Content-Type", "application/json")
 	res, err := bridgeDownloadClient.Do(req)
 	if err != nil {
-		return nil, errors.New("无法连接私人云")
+		return nil, connectError(d.Base, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {

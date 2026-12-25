@@ -107,7 +107,7 @@ fun SceneBackground(
             sink?.fallbackScene = fallback
             onDispose { if (sink != null && sink.fallbackScene === fallback) sink.fallbackScene = null }
         }
-        val motion = rememberKenBurns(dynamic && !LocalReduceMotion.current && !LocalCoveredByPlayer.current)
+        val motion = rememberKenBurns(dynamic && !stillDecor() && !LocalCoveredByPlayer.current)
         val dim = dark && mode == SceneMode.HOME
         val sharpFilter = remember(dim) { if (dim) ColorFilter.colorMatrix(dimMatrix()) else null }
         val lightHome = !dark && mode == SceneMode.HOME

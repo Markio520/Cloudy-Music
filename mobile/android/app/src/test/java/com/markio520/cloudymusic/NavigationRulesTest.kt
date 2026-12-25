@@ -1,8 +1,6 @@
 package com.markio520.cloudymusic.playback
 
 import androidx.media3.exoplayer.source.ShuffleOrder
-import com.markio520.cloudymusic.ui.components.DiscAction
-import com.markio520.cloudymusic.ui.components.discActions
 import com.markio520.cloudymusic.ui.player.stageSwipeSkips
 import kotlin.random.Random
 import org.junit.Assert.assertArrayEquals
@@ -12,15 +10,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The disc, 「上一首」 and shuffle. */
+/** 「上一首」 and shuffle. */
 class NavigationRulesTest {
-
-    @Test
-    fun theDiscDoesWhatItShows() {
-        assertEquals(DiscAction.ADD_MUSIC to null, discActions(hasTrack = false, active = false))
-        assertEquals("暂停时单击播放、长按展开", DiscAction.PLAY to DiscAction.EXPAND, discActions(hasTrack = true, active = false))
-        assertEquals("播放和加载中单击展开、长按暂停", DiscAction.EXPAND to DiscAction.PAUSE, discActions(hasTrack = true, active = true))
-    }
 
     @Test
     fun buttonsRestartTheSongButASwipeGoesBack() {

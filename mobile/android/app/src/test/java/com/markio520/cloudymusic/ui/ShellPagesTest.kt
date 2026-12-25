@@ -63,7 +63,7 @@ class ShellPagesTest {
     private fun Settings() = CloudyMusicTheme(ThemePreference.LIGHT) {
         SettingsScreen(
             ui = MainUiState(), onBack = {}, onSelectTheme = {}, onSelectAccent = {}, onSelectMaterial = {},
-            onOpenScenePicker = { opened = "场景" }, onSelectStageStyle = {}, onToggleSwipeToSkip = {}, onSetTapSongInserts = {},
+            onOpenScenePicker = { opened = "场景" }, onSelectStageStyle = {}, onToggleSwipeToSkip = {}, onSetTapSongMode = { opened = "点歌 $it" },
             fadeOnPlayPause = true, onSetFadeOnPlayPause = { opened = "淡入淡出 $it" }, onOpenPrivateCloud = {},
             onExportDiagnostics = { opened = "诊断" },
         )
@@ -142,8 +142,8 @@ class ShellPagesTest {
             CloudyMusicTheme(ThemePreference.LIGHT) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     Box(Modifier.fillMaxSize().background(CloudyTheme.colors.background)) {
-                        if (bar) CapsuleBottomBar(MainTab.HOME, track, false, false, { 0.3f }, {}, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
-                        else FloatingMiniPlayer(track, false, { 0.3f }, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
+                        if (bar) CapsuleBottomBar(MainTab.HOME, {}, Modifier.align(Alignment.BottomCenter))
+                        else FloatingMiniPlayer(track, false, { 0.3f }, {}, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
                     }
                 }
             }

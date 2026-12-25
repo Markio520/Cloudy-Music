@@ -87,7 +87,7 @@ Web 管理后台内置了多层强制安全约束，无法通过配置绕过：
 3. 启动时加上 `-admin-listen 0.0.0.0:19764 -admin-cert <证书链> -admin-key <私钥> -admin-password-file <口令文件>`（或对应的 `CLOUDYD_ADMIN_*` 环境变量）。
 4. 打开 `https://<域名>:19764/admin`，在「安全」页开启二次验证。
 
-Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#31-可选让网页管理后台可从公网访问)。
+Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#41-可选让网页管理后台可从公网访问)。
 
 ### 2.3 仅限本机或隧道访问的部署方式
 

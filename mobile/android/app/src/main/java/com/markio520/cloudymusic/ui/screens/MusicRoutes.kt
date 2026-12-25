@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,7 +39,9 @@ fun MusicDetail(
     bottomContentPadding: androidx.compose.ui.unit.Dp,
 ) {
     val context by vm.discovery.context.collectAsState()
-    val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.tapSong(list, list.indexOf(track)) }
+    // The 最近播放 list keeps the queue like the other places showing recent plays.
+    val recent = (page as? MusicPage.Auto)?.type == AutoSmartPlaylistType.RECENT_PLAYED
+    val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.tapSong(list, list.indexOf(track), keepsQueue = recent) }
     val shuffle: (List<TrackItem>) -> Unit = { vm.playTracks(it.shuffled(), 0) }
     val playAll: (List<TrackItem>) -> Unit = { vm.playTracks(it, 0) }
     val album: (AlbumDetailModel) -> Unit = { vm.openAlbum(it.title, it.albumArtist) }

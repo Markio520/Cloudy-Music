@@ -2,8 +2,12 @@ package main
 
 import (
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"strings"
+
+	"golang.org/x/image/draw"
 
 	"github.com/Markio520/Cloudy-Music/internal/cloudmark"
 )
@@ -23,18 +27,62 @@ func androidIcons() {
 	saveXML("drawable/ic_launcher_background.xml", vectorXML(108, tilePath(l, 108, adaptive)))
 	saveXML("drawable/ic_launcher_foreground.xml", vectorXML(108, markPath(l.Mark, adaptive)))
 	saveXML("drawable/ic_launcher_monochrome.xml", vectorXML(108, markPath([]string{"#000000"}, adaptive)))
-	saveXML("mipmap-anydpi-v26/ic_launcher.xml", `<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
-</adaptive-icon>
-`)
+	saveXML("mipmap-anydpi-v26/ic_launcher.xml", adaptiveXML("@drawable/ic_launcher_background", "@drawable/ic_launcher_foreground"))
+
+	// The other icons 设置 offers, the same as the desktop's. The monochrome layer is shared.
+	for name, l := range map[string]cloudmark.Look{"gradient_dark": cloudmark.GradientDark, "solid": cloudmark.Solid, "solid_dark": cloudmark.SolidDark} {
+		saveXML("drawable/ic_launcher_"+name+"_background.xml", vectorXML(108, tilePath(l, 108, adaptive)))
+		saveXML("drawable/ic_launcher_"+name+"_foreground.xml", vectorXML(108, markPath(l.Mark, adaptive)))
+		saveXML("mipmap-anydpi-v26/ic_launcher_"+name+".xml", adaptiveXML("@drawable/ic_launcher_"+name+"_background", "@drawable/ic_launcher_"+name+"_foreground"))
+	}
+	androidCat()
 
 	bleed := 96 / cloudmark.TileW
 	art := cloudmark.Place{Scale: bleed, OffX: -cloudmark.TileX * bleed, OffY: -cloudmark.TileX * bleed}
 	for name, l := range map[string]cloudmark.Look{"light": cloudmark.Gradient, "dark": cloudmark.GradientDark} {
 		saveXML("drawable/ic_cloudy_brand_"+name+".xml", vectorXML(96, tilePath(l, 96, art)+markPath(l.Mark, art)))
 	}
+}
+
+func adaptiveXML(background, foreground string) string {
+	return fmt.Sprintf(`<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="%s" />
+    <foreground android:drawable="%s" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+</adaptive-icon>
+`, background, foreground)
+}
+
+// androidCat places the cat's picture, a rounded tile with a margin, so that the tile covers the 72 of 108
+// every launcher shows; its own colour fills the rest.
+func androidCat() {
+	f, err := os.Open("internal/app/brand/icon-cat.png")
+	must(err)
+	defer f.Close()
+	src, err := png.Decode(f)
+	must(err)
+	// The opaque part of the picture.
+	b := src.Bounds()
+	tile := image.Rectangle{Min: b.Max, Max: b.Min}
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if _, _, _, a := src.At(x, y).RGBA(); a > 0x8000 {
+				tile = image.Rectangle{Min: image.Pt(min(tile.Min.X, x), min(tile.Min.Y, y)), Max: image.Pt(max(tile.Max.X, x+1), max(tile.Max.Y, y+1))}
+			}
+		}
+	}
+	const size, shown = 432, 288
+	out := image.NewNRGBA(image.Rect(0, 0, size, size))
+	draw.CatmullRom.Scale(out, image.Rect((size-shown)/2, (size-shown)/2, (size+shown)/2, (size+shown)/2), src, tile, draw.Over, nil)
+	w, err := os.Create(androidRes + "drawable-nodpi/ic_launcher_cat_foreground.png")
+	must(err)
+	defer w.Close()
+	must(png.Encode(w, out))
+	// The tile's colour above the cat, where nothing is drawn on it.
+	r, g, bl, _ := src.At(tile.Min.X+tile.Dx()/5, tile.Min.Y+tile.Dy()/6).RGBA()
+	saveXML("drawable/ic_launcher_cat_background.xml", vectorXML(108,
+		fmt.Sprintf("    <path android:pathData=\"M0,0h108v108h-108z\" android:fillColor=\"#%02x%02x%02x\" />\n", r>>8, g>>8, bl>>8)))
+	saveXML("mipmap-anydpi-v26/ic_launcher_cat.xml", adaptiveXML("@drawable/ic_launcher_cat_background", "@drawable/ic_launcher_cat_foreground"))
 }
 
 func saveXML(name, body string) {

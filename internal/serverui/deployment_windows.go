@@ -62,8 +62,9 @@ func (w *window) deployment(k *kit) {
 		trimmedBase := strings.TrimSpace(w.Base)
 		base, action := trimmedBase, "修改"
 		if base == "" {
-			base, action = "仅本机", "配置"
+			base, action = "未配置", "配置"
 		}
+		w.lanRows(k)
 		k.stateRow("外部 HTTPS 地址", base, func() {
 			if trimmedBase != "" && k.action("copy-remote-addr", "复制", iconCopy, w.busy, false).Clicked() {
 				w.copyWithNotice(trimmedBase, "已复制外部同步地址")
@@ -195,7 +196,7 @@ func (w *window) deployment(k *kit) {
 		})
 		k.disclosure("guide", "使用与升级说明", &w.guideOpen, func() {
 			k.detailRow("本机使用", "在概览选择数据目录，外部地址留空。关闭窗口后服务继续运行。", nil)
-			k.detailRow("跨设备访问", "配置 HTTPS 反向代理，填写外部地址，再检查 HTTPS 证书。", nil)
+			k.detailRow("跨设备访问", "同一网络开启局域网访问后扫码；跨网络配置 HTTPS 反向代理并填写外部地址。", nil)
 			k.detailRow("邀请与配对", "自己的设备用设备邀请，其他成员用注册邀请。凭证限 5 分钟内使用一次。", nil)
 			k.detailRow("备份与升级", "备份并验证后停止服务，另存数据目录。备份含账号验证数据，请限制访问。", nil)
 		})

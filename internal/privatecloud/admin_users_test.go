@@ -120,7 +120,7 @@ func TestAdminUserDetails(t *testing.T) {
 			form := url.Values{"id": {u.ID}, "csrf": {csrf}}
 			request("/invite", url.Values{"id": {u.ID}}, 403)
 			page := request("/invite", form, 200)
-			if !strings.Contains(page, "<bdi>"+html.EscapeString(u.Name)+"</bdi> · 5 分钟内有效") || strings.Contains(page, u.Name) || !strings.Contains(page, "当前地址仅限本机访问") || !strings.Contains(page, "data:image/png") {
+			if !strings.Contains(page, "<bdi>"+html.EscapeString(u.Name)+"</bdi> · 5 分钟内有效") || strings.Contains(page, u.Name) || !strings.Contains(page, "当前地址仅限本机访问") || strings.Contains(page, "data:image/png") {
 				t.Error("pairing page must identify the intended recipient and loopback limitation")
 			}
 			_, after, ok := strings.Cut(page, `<div class="link">`)

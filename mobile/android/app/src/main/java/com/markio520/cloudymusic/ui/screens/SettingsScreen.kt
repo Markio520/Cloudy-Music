@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.model.TapSongMode
 import com.markio520.cloudymusic.playback.wasKilledWhilePlaying
 import androidx.compose.ui.platform.LocalContext
 import android.provider.Settings
@@ -54,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.data.download.formatByteSize
 import com.markio520.cloudymusic.model.AccentPreset
+import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
@@ -81,13 +83,24 @@ internal enum class SettingsRow(val group: String, vararg val words: String) {
     ACCENT("外观", "主题色", "颜色"),
     MATERIAL("外观", "材质", "纯色", "磨砂", "玻璃"),
     SCENE("外观", "场景", "换场景", "背景", "壁纸"),
-    TAP("播放", "单击歌曲", "插播", "替换列表"),
+    ANIMATION("外观", "界面动画", "动效", "精简"),
+    FONT_SIZE("外观", "字号", "字体大小", "缩放"),
+    FONT("外观", "字体", "导入"),
+    ICON("外观", "应用图标"),
+    TAP("播放", "单击歌曲", "按场景", "插播", "替换列表"),
     STAGE("播放", "播放页默认舞台", "黑胶", "歌词"),
     SWIPE("播放", "左右滑动切歌"),
     FADE("播放", "播放暂停淡入淡出", "渐变"),
     AUDIO("播放", "音效", "高级音频", "ReplayGain", "响度", "交叉渐变", "无缝", "均衡器"),
     /** Offered only once the system has ended the app while it was playing. */
     BATTERY("播放", "后台耗电限制", "电池", "后台"),
+    QUALITY("播放", "在线音质", "无损", "高品质", "Hi-Res"),
+    FAILOVER("播放", "无法播放时换源", "换源", "音源"),
+    ISLAND("播放", "悬浮岛", "超级岛", "灵动", "通知"),
+    LYRICS("歌词", "翻译", "逐字", "居中"),
+    DESKTOP_LYRICS("歌词", "桌面歌词", "悬浮歌词"),
+    SLEEP("播放", "定时关闭", "睡眠定时"),
+    WIDGET("播放", "桌面小组件", "添加"),
     CACHE("存储", "缓存", "清除"),
     ABOUT("关于", "许可", "版本", "更新", "AGPL", "开源"),
     DIAGNOSTICS("导出诊断", "反馈", "日志", "问题"),
@@ -116,7 +129,7 @@ fun SettingsScreen(
     onOpenScenePicker: () -> Unit,
     onSelectStageStyle: (PlayerStageStyle) -> Unit,
     onToggleSwipeToSkip: (Boolean) -> Unit,
-    onSetTapSongInserts: (Boolean) -> Unit,
+    onSetTapSongMode: (TapSongMode) -> Unit,
     fadeOnPlayPause: Boolean,
     onSetFadeOnPlayPause: (Boolean) -> Unit,
     onOpenPrivateCloud: () -> Unit,
@@ -125,10 +138,24 @@ fun SettingsScreen(
     onExportDiagnostics: () -> Unit = {},
     cacheBytes: Long? = null,
     onOpenStorage: () -> Unit = {},
+    /** What the running sleep timer says, null when none runs. */
+    sleepSummary: String? = null,
+    onOpenSleepTimer: () -> Unit = {},
+    desktopLyricsOn: Boolean = false,
+    onOpenDesktopLyrics: () -> Unit = {},
+    onAddWidget: () -> Unit = {},
+    onPickAccent: (Long) -> Unit = {},
+    onSetAudioQuality: (AudioQualityPreference) -> Unit = {},
+    onSetSourceFailover: (Boolean) -> Unit = {},
+    onOpenLyricsSettings: () -> Unit = {},
+    onMessage: (String) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showStageMenu by rememberSaveable { mutableStateOf(false) }
+    var showQualityMenu by rememberSaveable { mutableStateOf(false) }
+    var showAccentPicker by rememberSaveable { mutableStateOf(false) }
+    var showIslandHelp by rememberSaveable { mutableStateOf(false) }
 
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
@@ -214,7 +241,12 @@ fun SettingsScreen(
                             },
                         )
                         if (SettingsRow.ACCENT in shown) {
-                            AccentSwatchRow(selected = ui.accentPreset, onSelect = onSelectAccent, divider = SettingsRow.THEME in shown)
+                            AccentSwatchRow(
+                                selected = ui.accentPreset,
+                                custom = Color(ui.accentCustom),
+                                onSelect = { if (it == AccentPreset.CUSTOM) showAccentPicker = true else onSelectAccent(it) },
+                                divider = SettingsRow.THEME in shown,
+                            )
                         }
                         if (SettingsRow.MATERIAL in shown) ChoiceRow(
                             title = "材质",
@@ -241,8 +273,16 @@ fun SettingsScreen(
                 }
             }
 
+            // 外观 → 界面
+            if (listOf(SettingsRow.ANIMATION, SettingsRow.FONT_SIZE, SettingsRow.FONT, SettingsRow.ICON).any { it in shown }) {
+                item(key = "interface") {
+                    GroupHeader("界面")
+                    GroupCard { InterfaceRows(shown, onMessage) }
+                }
+            }
+
             // 播放
-            if (listOf(SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO, SettingsRow.BATTERY).any { it in shown }) {
+            if (listOf(SettingsRow.QUALITY, SettingsRow.FAILOVER, SettingsRow.ISLAND, SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO, SettingsRow.BATTERY).any { it in shown }) {
                 item(key = "playback") {
                     GroupHeader("播放")
                     GroupCard {
@@ -250,9 +290,9 @@ fun SettingsScreen(
                             title = "单击歌曲时",
                             choices = {
                                 DesktopSegmentedControl(
-                                    items = listOf(true to "插播", false to "替换列表"),
-                                    selected = ui.tapSongInserts,
-                                    onSelect = onSetTapSongInserts,
+                                    items = TapSongMode.entries.map { it to it.label },
+                                    selected = ui.tapSongMode,
+                                    onSelect = onSetTapSongMode,
                                 )
                             },
                         )
@@ -294,6 +334,38 @@ fun SettingsScreen(
                         if (SettingsRow.AUDIO in shown) {
                             GroupRow(title = "音效", value = "调节…", onClick = onOpenProAudio, divider = SettingsRow.TAP in shown)
                         }
+                        val soundBefore = listOf(SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO)
+                            .any { it in shown }
+                        if (SettingsRow.QUALITY in shown) Box {
+                            GroupRow(
+                                title = "在线音质",
+                                value = ui.audioQuality.label,
+                                divider = soundBefore,
+                                onClick = { showQualityMenu = true },
+                            )
+                            CloudyMenuSheet(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
+                                (AudioQualityPreference.entries - AudioQualityPreference.STANDARD).forEach { pref ->
+                                    CloudyMenuItem(pref.label, CloudyIcons.Check, selected = ui.audioQuality == pref, onClick = {
+                                        showQualityMenu = false
+                                        onSetAudioQuality(pref)
+                                    })
+                                }
+                            }
+                        }
+                        if (SettingsRow.FAILOVER in shown) {
+                            SwitchRow(
+                                "无法播放时换源", ui.sourceFailover,
+                                divider = soundBefore || SettingsRow.QUALITY in shown, onSetSourceFailover,
+                            )
+                        }
+                        if (SettingsRow.ISLAND in shown) {
+                            GroupRow(
+                                title = "悬浮岛",
+                                value = "检查",
+                                divider = soundBefore || SettingsRow.QUALITY in shown || SettingsRow.FAILOVER in shown,
+                                onClick = { showIslandHelp = true },
+                            )
+                        }
                         if (SettingsRow.BATTERY in shown) {
                             GroupRow(
                                 title = "后台耗电限制",
@@ -303,6 +375,37 @@ fun SettingsScreen(
                                 },
                                 divider = SettingsRow.TAP in shown,
                             )
+                        }
+                    }
+                }
+            }
+
+            // 歌词
+            if (listOf(SettingsRow.LYRICS, SettingsRow.DESKTOP_LYRICS).any { it in shown }) {
+                item(key = "lyrics") {
+                    GroupHeader("歌词")
+                    GroupCard {
+                        if (SettingsRow.LYRICS in shown) GroupRow(title = "播放页歌词", onClick = onOpenLyricsSettings)
+                        if (SettingsRow.DESKTOP_LYRICS in shown) GroupRow(
+                            title = "桌面歌词",
+                            value = if (desktopLyricsOn) "开启" else "关闭",
+                            onClick = onOpenDesktopLyrics,
+                            divider = SettingsRow.LYRICS in shown,
+                        )
+                    }
+                }
+            }
+
+            // 快捷：播放页和桌面上的东西，在设置里也进得去
+            if (listOf(SettingsRow.SLEEP, SettingsRow.WIDGET).any { it in shown }) {
+                item(key = "shortcuts") {
+                    Spacer(Modifier.height(24.dp))
+                    GroupCard {
+                        if (SettingsRow.SLEEP in shown) {
+                            GroupRow(title = "定时关闭", value = sleepSummary ?: "关闭", onClick = onOpenSleepTimer)
+                        }
+                        if (SettingsRow.WIDGET in shown) {
+                            GroupRow(title = "桌面小组件", value = "添加", onClick = onAddWidget, divider = SettingsRow.SLEEP in shown)
                         }
                     }
                 }
@@ -335,6 +438,12 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+    if (showAccentPicker) {
+        CustomAccentSheet(initial = ui.accentCustom, onPick = onPickAccent, onDismiss = { showAccentPicker = false })
+    }
+    if (showIslandHelp) {
+        IslandHelpSheet(onDismiss = { showIslandHelp = false }, onUnavailable = { onMessage("无法打开系统设置") })
     }
 }
 
@@ -379,7 +488,7 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
  * (28dp) spread across; the selected one gets a 2dp page-colour gap and a 2dp ring outside its bounds.
  */
 @Composable
-private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> Unit, divider: Boolean) {
+private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (AccentPreset) -> Unit, divider: Boolean) {
     val c = CloudyTheme.colors
     val line = c.hairline
     Column(
@@ -404,10 +513,14 @@ private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> 
             AccentPreset.entries.forEach { preset ->
                 val active = preset == selected
                 val swatch = Color(preset.swatchHex)
-                val ring = if (preset == AccentPreset.COVER) c.accent else swatch
+                val ring = when (preset) {
+                    AccentPreset.COVER -> c.accent
+                    AccentPreset.CUSTOM -> custom
+                    else -> swatch
+                }
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(24.dp)
                         .drawBehind {
                             if (active) {
                                 // box-shadow: 0 0 0 2px var(--bg2), 0 0 0 4px <colour>
@@ -422,12 +535,15 @@ private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> 
                         }
                         .clickable(role = Role.RadioButton) { onSelect(preset) }
                         .background(
-                            if (preset == AccentPreset.COVER) {
-                                Brush.sweepGradient(
+                            when {
+                                preset == AccentPreset.COVER -> Brush.sweepGradient(
                                     listOf(Color(0xFFF2B48A), Color(0xFF2E6F86), Color(0xFF24365C), Color(0xFFE2559B), Color(0xFFF2B48A)),
                                 )
-                            } else {
-                                SolidColor(swatch)
+                                // A rainbow until a colour is picked, then that colour.
+                                preset == AccentPreset.CUSTOM && !active -> Brush.sweepGradient(
+                                    listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                                )
+                                else -> SolidColor(ring)
                             },
                         ),
                 )
@@ -454,8 +570,8 @@ private fun SwitchRow(
 
 /** A row with a choice at its end. With large type the choice takes its own line, so the title is not squeezed. */
 @Composable
-private fun ChoiceRow(title: String, divider: Boolean = false, choices: @Composable () -> Unit) {
-    if (LocalDensity.current.fontScale <= 1.3f) {
+internal fun ChoiceRow(title: String, divider: Boolean = false, choices: @Composable () -> Unit) {
+    if (LocalDensity.current.fontScale <= 1.15f) {
         GroupRow(title = title, divider = divider, trailing = choices)
     } else {
         Column {

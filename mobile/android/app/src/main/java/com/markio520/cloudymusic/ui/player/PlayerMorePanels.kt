@@ -56,6 +56,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.markio520.cloudymusic.data.LyricVersion
+import com.markio520.cloudymusic.system.RingtoneKind
+import com.markio520.cloudymusic.system.Ringtones
+import com.markio520.cloudymusic.system.SystemShareAndShortcuts
+import com.markio520.cloudymusic.ui.components.supportsRenderEffectBlur
+import com.markio520.cloudymusic.ui.icons.rounded.Person
 import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.KaraokeStyle
 import com.markio520.cloudymusic.model.LyricDisplayMode
@@ -84,6 +90,8 @@ enum class PlayerMoreSubPanel {
     LYRICS,
     STAGE_STYLE,
     QUALITY,
+    RINGTONE,
+    LYRIC_VERSIONS,
 }
 
 fun playModeIcon(mode: PlayMode): ImageVector = when (mode) {
@@ -137,8 +145,25 @@ fun PlayerMoreBottomSheet(
     hasOverlayPermission: Boolean = false,
     onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
+    /** 歌手 / 专辑 / 歌曲信息 under the song. */
+    onOpenArtist: (TrackItem) -> Unit = {},
+    onOpenAlbum: (TrackItem) -> Unit = {},
+    onShowDetails: (TrackItem) -> Unit = {},
+    onShareAudio: (TrackItem) -> Unit = {},
+    onSetRingtone: (RingtoneKind) -> Unit = {},
+    /** Null where the system gives no way to open its output panel. */
+    onOpenOutputSwitcher: (() -> Unit)? = null,
+    onUpdateLyricsPrefs: ((LyricsUserPrefs) -> LyricsUserPrefs) -> Unit = {},
+    onExportLyrics: () -> Unit = {},
+    loadLyricVersions: suspend (String) -> List<LyricVersion> = { emptyList() },
+    loadPickedLyrics: suspend () -> String = { "" },
+    onPickLyrics: (String) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // A whole file that is this song: not an online stream, and not one track cut out of an album file.
+    val hasAudioFile = track.startMs == 0L && track.endMs == 0L &&
+        (isDownloaded || SystemShareAndShortcuts.canShareAudioFile(track))
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
 
@@ -146,7 +171,9 @@ fun PlayerMoreBottomSheet(
         onDismiss = onDismiss,
         onBack = {
             val inSubPanel = panel != PlayerMoreSubPanel.MENU && initialPanel == PlayerMoreSubPanel.MENU
-            if (inSubPanel) panel = PlayerMoreSubPanel.MENU
+            if (inSubPanel) {
+                panel = if (panel == PlayerMoreSubPanel.LYRIC_VERSIONS) PlayerMoreSubPanel.LYRICS else PlayerMoreSubPanel.MENU
+            }
             inSubPanel
         },
     ) {
@@ -200,7 +227,23 @@ fun PlayerMoreBottomSheet(
                         }
                     }
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        fun go(open: (TrackItem) -> Unit) {
+                            onDismiss()
+                            open(track)
+                        }
+                        if (track.artist.isNotBlank()) {
+                            SongChip(Icons.Rounded.Person, "歌手", Modifier.weight(1f)) { go(onOpenArtist) }
+                        }
+                        if (track.album.isNotBlank()) {
+                            SongChip(CloudyIcons.Disc, "专辑", Modifier.weight(1f)) { go(onOpenAlbum) }
+                        }
+                        SongChip(CloudyIcons.Info, "歌曲信息", Modifier.weight(1f)) { go(onShowDetails) }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         QuickTile(
@@ -243,9 +286,25 @@ fun PlayerMoreBottomSheet(
                         MenuValueRow(
                             divider = true,
                             title = "歌词",
-                            value = if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
+                            value = if (lyricsPrefs.wholeLine) "整行亮起"
+                            else if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
                             else "逐字动效 · ${lyricsPrefs.karaokeStyle.label}",
                         ) { panel = PlayerMoreSubPanel.LYRICS }
+                        if (onOpenOutputSwitcher != null) {
+                            MenuValueRow("输出设备", "", divider = true) {
+                                onDismiss()
+                                onOpenOutputSwitcher()
+                            }
+                        }
+                        if (hasAudioFile) {
+                            if (Ringtones.supported) {
+                                MenuValueRow("设为铃声", "", divider = true) { panel = PlayerMoreSubPanel.RINGTONE }
+                            }
+                            MenuValueRow("分享音频文件", "", divider = true) {
+                                onDismiss()
+                                onShareAudio(track)
+                            }
+                        }
                     }
                 }
 
@@ -265,7 +324,7 @@ fun PlayerMoreBottomSheet(
 
                 PlayerMoreSubPanel.QUALITY -> {
                     SubPanelHeader("音质", onBack = { panel = PlayerMoreSubPanel.MENU })
-                    listOf(AudioQualityPreference.LOSSLESS_FIRST, AudioQualityPreference.HIGH_QUALITY).forEach { pref ->
+                    (AudioQualityPreference.entries - AudioQualityPreference.STANDARD).forEach { pref ->
                         ChoiceRow(title = pref.label, subtitle = "", selected = audioQuality == pref) {
                             onSelectAudioQuality(pref)
                             panel = PlayerMoreSubPanel.MENU
@@ -327,6 +386,30 @@ fun PlayerMoreBottomSheet(
                     )
                 }
 
+                PlayerMoreSubPanel.RINGTONE -> {
+                    RingtonePanelContent(
+                        onBack = { panel = PlayerMoreSubPanel.MENU },
+                        onSet = { kind ->
+                            onDismiss()
+                            onSetRingtone(kind)
+                        },
+                    )
+                }
+
+                PlayerMoreSubPanel.LYRIC_VERSIONS -> {
+                    LyricVersionsPanelContent(
+                        defaultQuery = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" "),
+                        load = loadLyricVersions,
+                        loadPicked = loadPickedLyrics,
+                        onPick = onPickLyrics,
+                        onChooseFile = {
+                            onDismiss()
+                            onBindLocalLyrics()
+                        },
+                        onBack = { panel = PlayerMoreSubPanel.LYRICS },
+                    )
+                }
+
                 PlayerMoreSubPanel.LYRICS -> {
                     LyricsManagePanelContent(
                         track = track,
@@ -347,6 +430,10 @@ fun PlayerMoreBottomSheet(
                         onSetDisplayMode = onSetLyricDisplayMode,
                         onSetKaraokeStyle = onSetKaraokeStyle,
                         onRefetch = onRefetchLyrics,
+                        onUpdatePrefs = onUpdateLyricsPrefs,
+                        canBlur = remember { supportsRenderEffectBlur(context) },
+                        onPickVersion = { panel = PlayerMoreSubPanel.LYRIC_VERSIONS },
+                        onExport = onExportLyrics,
                         onCopy = {
                             val text = formatLyricsForCopy(playback.lyrics, lyricsPrefs.displayMode)
                             if (text.isBlank()) {
@@ -497,7 +584,7 @@ private fun SystemVolumeRow() {
 }
 
 @Composable
-private fun SubPanelHeader(title: String, onBack: () -> Unit) {
+internal fun SubPanelHeader(title: String, onBack: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -510,7 +597,7 @@ private fun SubPanelHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SleepTimerPanelContent(
+internal fun SleepTimerPanelContent(
     state: SleepTimerState,
     onBack: () -> Unit,
     onStartMinutes: (Int, Boolean) -> Unit,
@@ -715,6 +802,10 @@ private fun LyricsManagePanelContent(
     onSetKaraokeStyle: (KaraokeStyle) -> Unit,
     onRefetch: () -> Unit,
     onCopy: () -> Unit,
+    onUpdatePrefs: ((LyricsUserPrefs) -> LyricsUserPrefs) -> Unit,
+    canBlur: Boolean,
+    onPickVersion: () -> Unit,
+    onExport: () -> Unit,
 ) {
     val c = CloudyTheme.colors
     val offsetMs = prefs.offsetFor(track.identityKey)
@@ -744,7 +835,17 @@ private fun LyricsManagePanelContent(
         }
     }
 
-    // 逐字动效: 关闭 / 小 / 中 / 大
+    SwitchLine("整行亮起", prefs.wholeLine) { on -> onUpdatePrefs { it.copy(wholeLine = on) } }
+    if (canBlur) {
+        SwitchLine("模糊其余歌词", prefs.blurOthers) { on -> onUpdatePrefs { it.copy(blurOthers = on) } }
+    } else {
+        Text("模糊其余歌词需要 Android 12 以上，这台手机不支持。", fontSize = 12.5.sp, color = c.inkSecondary)
+    }
+    SwitchLine("隐藏作词作曲等制作信息", prefs.hideCredits) { on -> onUpdatePrefs { it.copy(hideCredits = on) } }
+    LyricColorLine(prefs.color) { color -> onUpdatePrefs { it.copy(color = color) } }
+
+    // 逐字动效: 关闭 / 小 / 中 / 大. 整行亮起 overrides it.
+    if (!prefs.wholeLine) {
     Text("逐字动效", fontSize = 13.sp, color = c.inkSecondary)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KaraokeStyle.entries.forEach { style ->
@@ -759,6 +860,8 @@ private fun LyricsManagePanelContent(
                 Text(style.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
             }
         }
+    }
+
     }
 
     Text("对齐", fontSize = 13.sp, color = c.inkSecondary)
@@ -800,6 +903,8 @@ private fun LyricsManagePanelContent(
         valueRange = 0.8f..1.5f,
     )
 
+    LinkLine("换一个版本…", onClick = onPickVersion)
+
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -809,6 +914,9 @@ private fun LyricsManagePanelContent(
             TextButton(onClick = onUnbindLocal) { Text("解除绑定", color = c.inkSecondary) }
         }
         TextButton(onClick = onRefetch) { Text("重新匹配", color = c.accent) }
+        if (playback.lyrics.isNotEmpty()) {
+            TextButton(onClick = onExport) { Text("导出为 .lrc", color = c.accent) }
+        }
         TextButton(onClick = onCopy) {
             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = c.inkPrimary)
             Spacer(Modifier.width(4.dp))
@@ -819,7 +927,7 @@ private fun LyricsManagePanelContent(
 
 /** 桌面悬浮歌词 (moved here from 设置): one switch, then compact chip rows once it is on. */
 @Composable
-private fun FloatingLyricsSection(
+internal fun FloatingLyricsSection(
     config: FloatingLyricsConfig,
     hasOverlayPermission: Boolean,
     onUpdate: (FloatingLyricsConfig) -> Unit,

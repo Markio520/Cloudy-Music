@@ -267,7 +267,7 @@ internal fun wordProgress(word: LyricWord, positionMs: Long): Float =
 
 /** 流光 with the animation off: the words light up one after the other. Only the drawing reads [position]. */
 @Composable
-internal fun SweptLine(line: LyricLine, position: State<Long>, style: TextStyle, accent: Color) {
+internal fun SweptLine(line: LyricLine, position: State<Long>, style: TextStyle, accent: Color, lit: Color = Color.White) {
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
     val ends = remember(line) { line.words.runningFold(0) { end, word -> end + word.text.length }.drop(1) }
     Text(
@@ -282,7 +282,7 @@ internal fun SweptLine(line: LyricLine, position: State<Long>, style: TextStyle,
                 val sung = wordProgress(word, position.value)
                 if (sung <= 0f || word.text.isEmpty()) return@forEachIndexed
                 clipPath(shown.getPathForRange(ends[i] - word.text.length, ends[i])) {
-                    drawText(shown, color = lerp(accent, Color.White, sung))
+                    drawText(shown, color = lerp(accent, lit, sung))
                 }
             }
         },

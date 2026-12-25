@@ -209,6 +209,7 @@ fun SourcesScreen(
                                 trailing = {
                                     DesktopSegmentedControl(
                                         items = listOf(
+                                            AudioQualityPreference.HIRES_FIRST to "Hi-Res",
                                             AudioQualityPreference.LOSSLESS_FIRST to "无损优先",
                                             AudioQualityPreference.HIGH_QUALITY to "高品质",
                                         ),

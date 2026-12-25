@@ -356,7 +356,7 @@ fun AnimatedEqBars(
     maxHeight: Dp = 13.dp,
 ) {
     // No animation while paused, covered by the full player, or with system animations off.
-    val moving = isPlaying && !LocalReduceMotion.current && !LocalCoveredByPlayer.current
+    val moving = isPlaying && !stillDecor() && !LocalCoveredByPlayer.current
     val heights: List<androidx.compose.runtime.State<Float>> = if (moving) {
         val infinite = rememberInfiniteTransition(label = "eqBars")
         listOf(
@@ -747,62 +747,16 @@ fun IndexedTrackRow(
     }
 }
 
-internal enum class DiscAction(val label: String) {
-    ADD_MUSIC("添加音乐"),
-    PLAY("播放"),
-    PAUSE("暂停"),
-    EXPAND("展开播放页"),
-}
-
 /**
- * Tap and long press of the disc: a tap does what the disc shows (＋, ▶ or the turning cover), a long press the
- * other thing. [active] includes loading, so a second tap while a song loads does not stop it again.
+ * Bottom navigation of the four main pages: a floating glass capsule with 首页 / 音乐库 / 搜索 / 我的.
+ * [FloatingMiniPlayer] floats above it while there is a song.
  */
-internal fun discActions(hasTrack: Boolean, active: Boolean): Pair<DiscAction, DiscAction?> = when {
-    !hasTrack -> DiscAction.ADD_MUSIC to null
-    active -> DiscAction.EXPAND to DiscAction.PAUSE
-    else -> DiscAction.PLAY to DiscAction.EXPAND
-}
-
-/**
- * Final-design bottom navigation (10-迷你播放与导航): a floating glass capsule with five slots —
- * 首页 / 音乐库 / [now-playing disc + progress ring] / 搜索 / 我的.
- * The disc does what it shows, see [discActions]; when paused it dims and shows ▶; with no track it
- * becomes an "添加音乐" button.
- */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CapsuleBottomBar(
     selectedTab: MainTab,
-    currentTrack: TrackItem?,
-    isPlaying: Boolean,
-    /** Playing or loading: a tap on play has already been taken. */
-    isActive: Boolean,
-    progress: () -> Float,
     onSelectTab: (MainTab) -> Unit,
-    onAddMusic: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Bounds of the disc in root coordinates; the player expands out of it. */
-    onDiscBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
-    val c = CloudyTheme.colors
-    val coverUri = currentTrack?.coverUri.orEmpty()
-    var coverFailed by remember(coverUri) { mutableStateOf(false) }
-    val hasCover = coverUri.isNotBlank() && !coverFailed
-    // 20 s per turn while playing, holds while paused, still when system animations are off.
-    val angle = rememberDiscRotation(isPlaying && hasCover, key = coverUri)
-    val ringState = animatedProgress(progress)
-    val (tap, longPress) = discActions(currentTrack != null, isActive)
-    val run = { action: DiscAction ->
-        when (action) {
-            DiscAction.ADD_MUSIC -> onAddMusic()
-            DiscAction.PLAY, DiscAction.PAUSE -> onTogglePlay()
-            DiscAction.EXPAND -> onOpenPlayer()
-        }
-    }
-
     Row(
         modifier = modifier
             .navigationBarsPadding()
@@ -816,74 +770,6 @@ fun CapsuleBottomBar(
     ) {
         BottomBarItem(CloudyIcons.Home, "首页", selectedTab == MainTab.HOME) { onSelectTab(MainTab.HOME) }
         BottomBarItem(CloudyIcons.Library, "音乐库", selectedTab == MainTab.LIBRARY) { onSelectTab(MainTab.LIBRARY) }
-
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .onGloballyPositioned { onDiscBounds(it.boundsInRoot()) }
-                    .pressScale(currentTrack != null)
-                    .drawBehind {
-                        val stroke = 2.5.dp.toPx()
-                        val inset = stroke / 2f
-                        val arcSize = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
-                        drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke))
-                        val ring = ringState.value
-                        if (currentTrack != null && ring > 0f) {
-                            drawArc(
-                                c.accent, -90f, 360f * ring, false, Offset(inset, inset), arcSize,
-                                style = Stroke(stroke, cap = StrokeCap.Round),
-                            )
-                        }
-                    }
-                    .padding(5.dp)
-                    .clip(CircleShape)
-                    .background(if (currentTrack == null) c.accentSoft else Color(0xFF1A1B22))
-                    .combinedClickable(
-                        role = androidx.compose.ui.semantics.Role.Button,
-                        onClickLabel = tap.label,
-                        onClick = { run(tap) },
-                        onLongClickLabel = longPress?.label,
-                        onLongClick = longPress?.let { { run(it) } },
-                    )
-                    .semantics {
-                        contentDescription = if (currentTrack == null) "添加音乐"
-                        else "${currentTrack.title}，${if (isActive) "播放中" else "已暂停"}"
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    currentTrack == null -> Icon(
-                        CloudyIcons.Add,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    hasCover -> AsyncImage(
-                        model = coverUri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        onError = { coverFailed = true },
-                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = angle.value },
-                    )
-                    else -> Icon(
-                        Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.8f),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                if (currentTrack != null && !isActive) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(CloudyIcons.Play, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
-
         BottomBarItem(CloudyIcons.Search, "搜索", selectedTab == MainTab.SEARCH) { onSelectTab(MainTab.SEARCH) }
         BottomBarItem(CloudyIcons.Mine, "我的", selectedTab == MainTab.MINE) { onSelectTab(MainTab.MINE) }
     }
@@ -926,9 +812,7 @@ private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
     }
 }
 
-/**
- * Desktop-origin floating mini player capsule used on sub-pages (e.g. Playlist Detail).
- */
+/** The mini player: above the bottom bar on the main pages, on its own at the foot of sub-pages. */
 @Composable
 fun FloatingMiniPlayer(
     track: TrackItem,
@@ -936,8 +820,11 @@ fun FloatingMiniPlayer(
     progress: () -> Float,
     onOpenPlayer: () -> Unit,
     onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Gap below the capsule. */
+    bottomGap: Dp = 14.dp,
     /** Bounds of the cover in root coordinates; the player expands out of it. */
     onCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
@@ -949,7 +836,7 @@ fun FloatingMiniPlayer(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = bottomGap)
             .heightIn(min = 60.dp)
             .glass(CircleShape, glassPane())
             .clip(CircleShape)
@@ -1006,6 +893,14 @@ fun FloatingMiniPlayer(
             Icon(
                 imageVector = if (isPlaying) CloudyIcons.Pause else CloudyIcons.Play,
                 contentDescription = if (isPlaying) "暂停" else "播放",
+                tint = c.inkPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
+            Icon(
+                imageVector = CloudyIcons.Next,
+                contentDescription = "下一首",
                 tint = c.inkPrimary,
                 modifier = Modifier.size(20.dp),
             )

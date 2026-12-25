@@ -138,6 +138,28 @@ data class SyncConflictNotice(
     val createdAt: Long,
 )
 
+/** 设置「单击歌曲时」. */
+enum class TapSongMode(val label: String) {
+    BY_CONTEXT("按场景"),
+    INSERT("插播"),
+    REPLACE("替换列表"),
+    ;
+
+    companion object {
+        fun fromStorage(value: String): TapSongMode = entries.firstOrNull { it.name == value } ?: BY_CONTEXT
+    }
+}
+
+/**
+ * Whether a tap on a song row only inserts it (play now, keep the queue). By context that is so in search results
+ * and 最近播放 ([keepsQueue]); in playlists, albums, artists and song lists the list becomes the queue.
+ */
+fun tapInserts(mode: TapSongMode, keepsQueue: Boolean): Boolean = when (mode) {
+    TapSongMode.BY_CONTEXT -> keepsQueue
+    TapSongMode.INSERT -> true
+    TapSongMode.REPLACE -> false
+}
+
 enum class PlayMode(val label: String, val description: String) {
     SEQUENTIAL("顺序播放", "播放至最后一首后停止"),
     REPEAT_ALL("列表循环", "播完后自动从第一首继续"),
@@ -206,6 +228,8 @@ enum class AccentPreset(
     VIOLET("violet", "紫罗兰", 0xFF7C5CD6, 0xFF6A4BC2, 0xFF967AE6),
     ROSE("rose", "玫瑰", 0xFFD6608E, 0xFFC24877, 0xFFE676A1),
     COVER("cover", "封面取色", 0xFFE14249, 0xFFE14249, 0xFFF0585B),
+    /** The colour the listener picked; the hexes are only the default before one is picked. */
+    CUSTOM("custom", "自定义", 0xFFE14249, 0xFFE14249, 0xFFF0585B),
     ;
 
     companion object {
@@ -228,6 +252,7 @@ enum class SurfaceMaterial(val label: String) {
 }
 
 enum class AudioQualityPreference(val label: String) {
+    HIRES_FIRST("Hi-Res 优先"),
     LOSSLESS_FIRST("无损优先"),
     HIGH_QUALITY("高品质"),
     STANDARD("标准省流"),
@@ -236,6 +261,7 @@ enum class AudioQualityPreference(val label: String) {
     companion object {
         fun fromStorage(raw: String): AudioQualityPreference = when (raw.uppercase()) {
             HIGH_QUALITY.name, STANDARD.name -> HIGH_QUALITY
+            HIRES_FIRST.name -> HIRES_FIRST
             else -> LOSSLESS_FIRST
         }
     }

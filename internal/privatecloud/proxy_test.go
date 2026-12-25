@@ -36,7 +36,7 @@ func TestSyncFollowsTheProxyOfTheNetwork(t *testing.T) {
 		_, _ = w.Write([]byte(`{"After":7}`))
 	}))
 	defer srv.Close()
-	tr := client.Transport.(*http.Transport)
+	tr := client.Transport.(pinRouter).public.(*http.Transport)
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	defer func() { tr.CloseIdleConnections(); tr.TLSClientConfig = nil }()
 	p := proxytest.Start(t, srv.Listener.Addr().String())

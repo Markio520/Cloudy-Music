@@ -270,6 +270,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         PersonalBackupPreferences(
             appearance = repo.getThemePreference().name,
             accentPreset = repo.getAccentPreset().name,
+            accentCustom = repo.getCustomAccent(),
             surfaceMaterial = repo.getSurfaceMaterial().name,
             stageStyle = repo.getPlayerStageStyle().name,
             audioQuality = repo.getAudioQualityPreference().name,
@@ -289,6 +290,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
                 if (selected.restorePreferences) with(target.preferences) {
                     repo.setThemePreference(ThemePreference.valueOf(appearance.uppercase()))
                     repo.setAccentPreset(AccentPreset.fromStorage(accentPreset))
+                    if (accentCustom != 0L) repo.setCustomAccent(accentCustom)
                     repo.setSurfaceMaterial(SurfaceMaterial.fromStorage(surfaceMaterial))
                     repo.setPlayerStageStyle(PlayerStageStyle.fromStorage(stageStyle))
                     repo.setAudioQualityPreference(AudioQualityPreference.fromStorage(audioQuality))
