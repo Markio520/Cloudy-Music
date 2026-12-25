@@ -230,22 +230,26 @@ func TestLogContinuesAfterFailedRotation(t *testing.T) {
 	}
 	defer l.Close()
 	l.Printf("%s", strings.Repeat("a", 60))
-	logs := filepath.Join(dir, "logs")
-	if err = os.Rename(logs, logs+"-away"); err != nil {
-		t.Fatal(err)
-	}
+	// Point rotation target into a not-yet-created subdirectory so rotateLocked
+	// closes the active file and fails to reopen across both Unix and Windows
+	// (Windows refuses to rename a directory while a file inside it is open).
+	nextDir := filepath.Join(dir, "logs-next")
+	target := filepath.Join(nextDir, "cloudyd.log")
+	l.mu.Lock()
+	l.path = target
+	l.mu.Unlock()
 	l.Printf("lost")
-	if err = os.Rename(logs+"-away", logs); err != nil {
+	if err = os.MkdirAll(nextDir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	l.Printf("back again")
-	raw, err := os.ReadFile(filepath.Join(logs, "cloudyd.log"))
+	raw, err := os.ReadFile(target)
 	if err != nil || !strings.Contains(string(raw), "back again") {
 		t.Fatal(string(raw), err)
 	}
 	l.Close()
 	l.Printf("after close")
-	if raw, _ = os.ReadFile(filepath.Join(logs, "cloudyd.log")); strings.Contains(string(raw), "after close") {
+	if raw, _ = os.ReadFile(target); strings.Contains(string(raw), "after close") {
 		t.Fatal("written after close")
 	}
 }

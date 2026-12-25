@@ -167,33 +167,42 @@ func (g *loginGate) enter(ctx context.Context, name, key string) error {
 
 // familiarAddrs remembers where members have recently synced or signed in from,
 // so that strangers attacking a name do not slow down its owner. Memory only.
+type familiarEntry struct {
+	at  time.Time
+	seq uint64
+}
+
 type familiarAddrs struct {
 	mu   sync.Mutex
-	seen map[string]time.Time
+	seq  uint64
+	seen map[string]familiarEntry
 }
 
 func (f *familiarAddrs) add(owner, key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.seen == nil {
-		f.seen = make(map[string]time.Time)
+		f.seen = make(map[string]familiarEntry)
 	}
 	id := owner + " " + key
 	if _, ok := f.seen[id]; !ok && len(f.seen) >= familiarAddrMax {
 		var oldest string
-		for k, at := range f.seen {
-			if oldest == "" || at.Before(f.seen[oldest]) {
+		var oldEntry familiarEntry
+		for k, e := range f.seen {
+			if oldest == "" || e.at.Before(oldEntry.at) || (e.at.Equal(oldEntry.at) && e.seq < oldEntry.seq) {
 				oldest = k
+				oldEntry = e
 			}
 		}
 		delete(f.seen, oldest)
 	}
-	f.seen[id] = time.Now()
+	f.seq++
+	f.seen[id] = familiarEntry{at: time.Now(), seq: f.seq}
 }
 
 func (f *familiarAddrs) has(owner, key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	at, ok := f.seen[owner+" "+key]
-	return ok && time.Since(at) < familiarAddrAge
+	e, ok := f.seen[owner+" "+key]
+	return ok && time.Since(e.at) < familiarAddrAge
 }
