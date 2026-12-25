@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.data.local
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.sqlite.transaction
@@ -23,9 +24,6 @@ import org.json.JSONObject
 internal fun alternateKey(source: String, key: String, identity: String) =
     source.ifBlank { "local" } to key.ifBlank { identity }
 
-/** `kv_state` key prefix of songs whose track row is gone while favorites or playlists still hold them. */
-private const val HIDDEN_TRACK = "hidden_track:"
-
 private fun hiddenRecord(t: TrackItem): String = JSONObject().apply {
     put("sourceId", t.sourceId)
     put("sourceKey", t.sourceKey)
@@ -33,6 +31,8 @@ private fun hiddenRecord(t: TrackItem): String = JSONObject().apply {
     put("artist", t.artist)
     put("album", t.album)
     put("durationMs", t.durationMs)
+    put("originSource", t.originSource)
+    put("originKey", t.originKey)
     if (t.identityKey.startsWith("local:dl:")) {
         put("uri", t.uri)
         put("coverUri", t.coverUri)
@@ -60,11 +60,23 @@ private fun parseHiddenRecord(identityKey: String, record: String): TrackItem = 
         sampleRateHz = optInt("sampleRateHz"),
         lyricsText = optString("lyricsText"),
         addedAt = optLong("addedAt", System.currentTimeMillis()),
+        originSource = optString("originSource"),
+        originKey = optString("originKey"),
     )
 }
 
 private fun isExistingFile(uri: String): Boolean = uri.startsWith("file:") &&
     runCatching { File(java.net.URI(uri)).isFile }.getOrDefault(false)
+
+/** A change that cannot be uploaded, with the reason to show. [kind] is that of the change, or "order". */
+data class BlockedSync(
+    val kind: String,
+    val list: String,
+    val source: String,
+    val key: String,
+    val title: String,
+    val reason: String,
+)
 
 /**
  * Offline-first SQLite library database for Cloudy Music Android.
@@ -74,6 +86,9 @@ private fun isExistingFile(uri: String): Boolean = uri.startsWith("file:") &&
  */
 class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    /** Lets a media button find out without the database whether there is something to resume. */
+    private val resumable by lazy { File(context.filesDir, "resumable_queue") }
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
@@ -82,146 +97,24 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE tracks (
-                identity_key TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                artist TEXT NOT NULL,
-                album TEXT NOT NULL DEFAULT '',
-                duration_ms INTEGER NOT NULL DEFAULT 0,
-                uri TEXT NOT NULL DEFAULT '',
-                cover_uri TEXT NOT NULL DEFAULT '',
-                source_id TEXT NOT NULL DEFAULT 'local',
-                source_key TEXT NOT NULL DEFAULT '',
-                format TEXT NOT NULL DEFAULT '',
-                bitrate_kbps INTEGER NOT NULL DEFAULT 0,
-                sample_rate_hz INTEGER NOT NULL DEFAULT 0,
-                lyrics_text TEXT NOT NULL DEFAULT '',
-                raw_source_json TEXT NOT NULL DEFAULT '',
-                added_at INTEGER NOT NULL DEFAULT 0
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE favorites (
-                identity_key TEXT PRIMARY KEY,
-                liked_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE playlists (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE playlist_tracks (
-                playlist_id TEXT NOT NULL,
-                identity_key TEXT NOT NULL,
-                position INTEGER NOT NULL,
-                added_at INTEGER NOT NULL,
-                PRIMARY KEY (playlist_id, identity_key)
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE recent_plays (
-                identity_key TEXT PRIMARY KEY,
-                played_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE sync_pending_ops (
-                op_id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                list_id TEXT NOT NULL,
-                name TEXT NOT NULL DEFAULT '',
-                song_source TEXT NOT NULL DEFAULT '',
-                song_key TEXT NOT NULL DEFAULT '',
-                song_title TEXT NOT NULL DEFAULT '',
-                song_artist TEXT NOT NULL DEFAULT '',
-                song_album TEXT NOT NULL DEFAULT '',
-                song_duration INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE sync_conflicts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                summary TEXT NOT NULL,
-                detail TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE source_packs (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                version TEXT NOT NULL,
-                origin TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                subscription TEXT NOT NULL DEFAULT '',
-                sources_json TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                installed_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE kv_state (
-                k TEXT PRIMARY KEY,
-                v TEXT NOT NULL
-            )
-            """.trimIndent(),
-        )
-        createImportTables(db)
-    }
+    override fun onCreate(db: SQLiteDatabase) = createTables(db)
 
+    /** The lists stay. The queue, playlist pins and covers, and source packs start over: they are stored differently now. */
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Structure only, so opening the library stays quick and cannot trip over an oversized
-        // legacy record. Its content is moved by loadImportRecords().
-        if (oldVersion < 2) createImportTables(db)
+        for ((table, columns) in ADDED_COLUMNS) for (column in columns) db.execSQL("ALTER TABLE $table ADD COLUMN $column")
+        db.execSQL("UPDATE favorites SET position = -liked_at")
+        db.execSQL("DROP TABLE source_packs")
+        createTables(db)
+        db.execSQL(
+            "INSERT INTO hidden_tracks(identity_key, record) SELECT substr(k, 14), v FROM kv_state WHERE k GLOB 'hidden_track:*'",
+        )
+        db.execSQL(
+            "DELETE FROM kv_state WHERE k GLOB 'hidden_track:*'" +
+                " OR k IN ('last_queue', 'playlist_extra_meta_v1', 'playlist_import_records_v1')",
+        )
     }
 
-    /** v2: import details, one row per song, and an index for looking up a song's playlists. */
-    private fun createImportTables(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE playlist_imports (
-                playlist_id TEXT PRIMARY KEY,
-                summary_json TEXT NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE playlist_import_items (
-                playlist_id TEXT NOT NULL,
-                position INTEGER NOT NULL,
-                item_json TEXT NOT NULL,
-                PRIMARY KEY (playlist_id, position)
-            )
-            """.trimIndent(),
-        )
-        db.execSQL("CREATE INDEX idx_playlist_tracks_identity ON playlist_tracks(identity_key)")
-    }
+    private fun createTables(db: SQLiteDatabase) = SCHEMA.split(";\n").filter { it.isNotBlank() }.forEach(db::execSQL)
 
     // --- Tracks ---
 
@@ -242,52 +135,13 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     /** [rescan] is false for files the user picked: those say nothing about other songs. */
     fun importSafTracks(tracks: List<TrackItem>, rescan: Boolean = false) {
         if (tracks.isEmpty()) return
-        val byUri = tracks.associateBy { it.uri }
         writableDatabase.transaction {
-            restoreHiddenDownloads(byUri.keys, rescan)
-            // Upgrade only a verified URI match. The previous 32-bit hash may
-            // collide with another document selected in this very batch.
-            val migrated = mutableMapOf<String, String>()
-            rawQuery(
-                "SELECT identity_key,uri FROM tracks WHERE identity_key GLOB 'local:saf:*' AND length(identity_key)<=18",
-                null,
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val track = byUri[c.getString(1)] ?: continue
-                    migrated[c.getString(0)] = track.identityKey
-                }
-            }
-            for ((old, new) in migrated) {
-                if (old == new) continue
-                val targetExists = rawQuery("SELECT 1 FROM tracks WHERE identity_key = ? LIMIT 1", arrayOf(new))
-                    .use { it.moveToFirst() }
-                if (targetExists) {
-                    // Target primary key already exists: merge auxiliary references without
-                    // triggering SQLiteConstraintException and rolling back the batch.
-                    for (table in listOf("favorites", "playlist_tracks", "recent_plays")) {
-                        execSQL("UPDATE OR IGNORE $table SET identity_key=? WHERE identity_key=?", arrayOf(new, old))
-                        delete(table, "identity_key = ?", arrayOf(old))
-                    }
-                    delete("tracks", "identity_key = ?", arrayOf(old))
-                } else {
-                    for (table in listOf("tracks", "favorites", "playlist_tracks", "recent_plays")) {
-                        execSQL("UPDATE OR IGNORE $table SET identity_key=? WHERE identity_key=?", arrayOf(new, old))
-                        delete(table, "identity_key = ?", arrayOf(old))
-                    }
-                }
-                execSQL(
-                    "UPDATE sync_pending_ops SET song_key=? WHERE song_source='local' AND song_key=?",
-                    arrayOf(tracks.first { it.identityKey == new }.sourceKey, old.removePrefix("local:")),
-                )
-            }
-            if (migrated.isNotEmpty()) {
-                val queue = getState("last_queue")
-                if (queue.isNotEmpty()) putState("last_queue", queue.lines().joinToString("\n") { migrated[it] ?: it })
-            }
+            restoreHiddenDownloads(tracks.mapTo(hashSetOf()) { it.uri }, rescan)
             // A scan of the download folder finds files that are already in the library as downloads.
             val downloaded = if (rescan) downloadedUris() else emptySet()
             mergeTracks(tracks.filterNot { it.uri in downloaded })
         }
+        updateResumable()
     }
 
     private fun SQLiteDatabase.downloadedUris(): Set<String> = buildSet {
@@ -348,6 +202,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             // favorite links; joins hide them until the recording is available.
             hideTracks(stale)
         }
+        updateResumable()
     }
 
     /**
@@ -365,52 +220,73 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     " OR identity_key IN (SELECT identity_key FROM playlist_tracks))",
                 arrayOf(key),
             ).firstOrNull()
-            if (track != null && (track.uri.isNotBlank() || getState(HIDDEN_TRACK + key).isEmpty())) {
-                putState(HIDDEN_TRACK + key, hiddenRecord(track))
+            if (track != null && (track.uri.isNotBlank() || hiddenTrack(key) == null)) {
+                val cv = ContentValues().apply {
+                    put("identity_key", key)
+                    put("record", hiddenRecord(track))
+                }
+                insertWithOnConflict("hidden_tracks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
             removed += delete("tracks", "identity_key = ?", arrayOf(key))
         }
+        // Nothing refers to these any more. A download has to be found again by its file.
+        delete(
+            "hidden_tracks",
+            "identity_key NOT GLOB 'local:dl:*' AND identity_key NOT IN (SELECT identity_key FROM favorites)" +
+                " AND identity_key NOT IN (SELECT identity_key FROM playlist_tracks)",
+            null,
+        )
         return removed
     }
 
     private fun SQLiteDatabase.restoreHiddenDownloads(uris: Set<String>, rescan: Boolean) {
-        val gone = hiddenRecords("local:dl:").filter { it.uri in uris || (rescan && isExistingFile(it.uri)) }
+        val gone = hiddenRecords("local:dl:*").filter { it.uri in uris || (rescan && isExistingFile(it.uri)) }
         if (gone.isNotEmpty()) mergeTracks(gone)
     }
 
-    private fun hiddenRecords(prefix: String): List<TrackItem> {
-        val keys = mutableListOf<String>()
-        readableDatabase.rawQuery("SELECT k FROM kv_state WHERE k GLOB ?", arrayOf("$HIDDEN_TRACK$prefix*"))
-            .use { while (it.moveToNext()) keys += it.getString(0) }
-        return keys.mapNotNull { k -> runCatching { parseHiddenRecord(k.removePrefix(HIDDEN_TRACK), getState(k)) }.getOrNull() }
+    private fun hiddenRecords(glob: String): List<TrackItem> = buildList {
+        readableDatabase.rawQuery("SELECT identity_key, record FROM hidden_tracks WHERE identity_key GLOB ?", arrayOf(glob)).use { c ->
+            while (c.moveToNext()) runCatching { parseHiddenRecord(c.getString(0), c.getString(1)) }.getOrNull()?.let(::add)
+        }
     }
 
     /** Songs in the favorites or playlists that have no track row at the moment. */
     private fun hiddenTracks(): Map<String, TrackItem> {
-        val missing = mutableListOf<String>()
+        val out = linkedMapOf<String, TrackItem>()
         readableDatabase.rawQuery(
-            "SELECT identity_key FROM (SELECT identity_key FROM favorites UNION SELECT identity_key FROM playlist_tracks)" +
-                " WHERE identity_key NOT IN (SELECT identity_key FROM tracks)",
+            """
+            SELECT m.identity_key AS identity_key, h.record AS record
+            FROM (SELECT identity_key FROM favorites UNION SELECT identity_key FROM playlist_tracks) m
+            LEFT JOIN hidden_tracks h ON h.identity_key = m.identity_key
+            WHERE m.identity_key NOT IN (SELECT identity_key FROM tracks)
+            """.trimIndent(),
             null,
-        ).use { while (it.moveToNext()) missing += it.getString(0) }
-        if (missing.isEmpty()) return emptyMap()
-        val records = hiddenRecords("").associateBy { it.identityKey }
-        return missing.mapNotNull { key ->
-            // Hidden by an earlier version: scanned files carry their key inside the identity.
-            records[key] ?: key.takeIf { it.startsWith("local:ms:") || it.startsWith("local:saf:") }
-                ?.let { TrackItem(identityKey = it, title = it, artist = "", sourceKey = it.removePrefix("local:")) }
-        }.associateBy { it.identityKey }
+        ).use { c ->
+            while (c.moveToNext()) {
+                val key = c.getString(0)
+                val track = c.getString(1)?.let { runCatching { parseHiddenRecord(key, it) }.getOrNull() }
+                    // Without a record: scanned files carry their key inside the identity.
+                    ?: key.takeIf { it.startsWith("local:ms:") || it.startsWith("local:saf:") }
+                        ?.let { TrackItem(identityKey = it, title = it, artist = "", sourceKey = it.removePrefix("local:")) }
+                if (track != null) out[key] = track
+            }
+        }
+        return out
     }
 
     private fun SQLiteDatabase.mergeTracks(tracks: List<TrackItem>) {
         if (tracks.isEmpty()) return
-        for (t in tracks) {
+        val linked = linkedSongs()
+        for (track in tracks) {
+            // The file belongs to the other row, see [linkedSongs].
+            val t = if (track.identityKey in linked) track.copy(uri = "") else track
             if (supportsUpsert) {
                 execSQL(
                     UPSERT_TRACK,
                     arrayOf(t.identityKey, t.title, t.artist, t.album, t.durationMs, t.uri, t.coverUri,
                         t.sourceId, t.sourceKey, t.format, t.bitrateKbps, t.sampleRateHz, t.lyricsText,
-                        t.rawSourceJson, t.addedAt),
+                        t.rawSourceJson, t.addedAt, t.scanRoot, t.startMs, t.endMs, if (t.unsupported) 1 else 0,
+                        t.originSource, t.originKey),
                 )
             } else {
                 val cv = ContentValues().apply {
@@ -428,6 +304,14 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("sample_rate_hz", t.sampleRateHz)
                     if (t.lyricsText.isNotBlank()) put("lyrics_text", t.lyricsText)
                     if (t.rawSourceJson.isNotBlank()) put("raw_source_json", t.rawSourceJson)
+                    if (t.scanRoot.isNotBlank()) put("scan_root", t.scanRoot)
+                    put("start_ms", t.startMs)
+                    put("end_ms", t.endMs)
+                    put("unsupported", if (t.unsupported) 1 else 0)
+                    if (t.originKey.isNotBlank()) {
+                        put("origin_source", t.originSource)
+                        put("origin_key", t.originKey)
+                    }
                 }
                 if (update("tracks", cv, "identity_key = ?", arrayOf(t.identityKey)) == 0) {
                     cv.put("added_at", t.addedAt)
@@ -435,10 +319,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 }
             }
         }
-        execSQL(
-            "DELETE FROM kv_state WHERE k GLOB '$HIDDEN_TRACK*'" +
-                " AND substr(k, ${HIDDEN_TRACK.length + 1}) IN (SELECT identity_key FROM tracks WHERE uri != '')",
-        )
+        execSQL("DELETE FROM hidden_tracks WHERE identity_key IN (SELECT identity_key FROM tracks WHERE uri != '')")
     }
 
     fun getAllLocalTracks(): List<TrackItem> = queryTracks(
@@ -456,27 +337,73 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         arrayOf(identityKey),
     ).firstOrNull()
 
+    /** Songs by key, in the order of [keys]. A repeated key comes back as often, an unknown one is left out. */
+    fun getTracks(keys: List<String>): List<TrackItem> {
+        val found = hashMapOf<String, TrackItem>()
+        for (part in keys.distinct().chunked(QUERY_KEYS)) {
+            queryTracks("SELECT * FROM tracks WHERE identity_key IN (${part.joinToString { "?" }})", part.toTypedArray())
+                .associateByTo(found) { it.identityKey }
+        }
+        return keys.mapNotNull { found[it] }
+    }
+
+    /**
+     * Hides the songs of one scanned folder that are not in [keep]. Call with the found songs after a complete
+     * scan, without [keep] when the folder is taken off the list. Favorites and playlists keep their entries.
+     */
+    fun removeScannedTracks(scanRoot: String, keep: Set<String> = emptySet()): Int {
+        val gone = mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT identity_key FROM tracks WHERE scan_root = ?", arrayOf(scanRoot))
+            .use { c -> while (c.moveToNext()) c.getString(0).let { if (it !in keep) gone += it } }
+        return removeTracks(gone)
+    }
+
+    /**
+     * Songs of other devices that play a file of this phone: their key to the key of the file's own row.
+     * Both rows keep their identity, only the file is shared.
+     */
+    fun linkedSongs(): Map<String, String> = buildMap {
+        readableDatabase.rawQuery("SELECT identity_key, local_key FROM track_links", null)
+            .use { c -> while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+    }
+
+    fun linkSong(identityKey: String, localKey: String) {
+        val cv = ContentValues().apply {
+            put("identity_key", identityKey)
+            put("local_key", localKey)
+        }
+        writableDatabase.insertWithOnConflict("track_links", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
     // Resolve the application's alternate local/import identities once per
     // sync instead of scanning tracks for every incoming add or remove.
     fun alternateTrackKeys(): Map<Pair<String, String>, String> = buildMap {
         readableDatabase.rawQuery(
-            "SELECT source_id,source_key,identity_key FROM tracks WHERE identity_key GLOB 'local:*' OR identity_key GLOB 'import:*'",
+            "SELECT source_id, source_key, identity_key, origin_source, origin_key FROM tracks" +
+                " WHERE identity_key GLOB 'local:*' OR identity_key GLOB 'import:*'",
             null,
         ).use { c ->
             while (c.moveToNext()) {
                 val identity = c.getString(2)
                 put(alternateKey(c.getString(0), c.getString(1), identity), identity)
+                if (c.getString(4).isNotEmpty()) put(c.getString(3) to c.getString(4), identity)
             }
         }
         for (track in hiddenTracks().values) {
             val key = alternateKey(track.sourceId, track.sourceKey, track.identityKey)
             if (key !in this) put(key, track.identityKey)
+            val origin = track.originSource to track.originKey
+            if (track.originKey.isNotEmpty() && origin !in this) put(origin, track.identityKey)
         }
+        // What this phone uploaded itself is certain, everything above is derived.
+        readableDatabase.rawQuery("SELECT source, song_key, identity_key FROM cloud_keys", null)
+            .use { c -> while (c.moveToNext()) put(c.getString(0) to c.getString(1), c.getString(2)) }
     }
 
     /** The song as remembered when its track row went away. It has no file until it is found again. */
-    fun hiddenTrack(identityKey: String): TrackItem? = getState(HIDDEN_TRACK + identityKey).takeIf { it.isNotEmpty() }
-        ?.let { runCatching { parseHiddenRecord(identityKey, it).copy(uri = "") }.getOrNull() }
+    fun hiddenTrack(identityKey: String): TrackItem? = readableDatabase.rawQuery(
+        "SELECT record FROM hidden_tracks WHERE identity_key = ?", arrayOf(identityKey),
+    ).use { c -> if (c.moveToFirst()) runCatching { parseHiddenRecord(identityKey, c.getString(0)).copy(uri = "") }.getOrNull() else null }
 
     fun updateTrackLyrics(identityKey: String, lyricsText: String) {
         val cv = ContentValues().apply { put("lyrics_text", lyricsText) }
@@ -484,47 +411,64 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     private fun queryTracks(sql: String, args: Array<String>): List<TrackItem> =
-        queryTracksOn(readableDatabase, sql, args)
+        withLinkedFiles(queryTracksOn(readableDatabase, sql, args))
 
-    private fun queryTracksOn(db: SQLiteDatabase, sql: String, args: Array<String>): List<TrackItem> {
-        val out = mutableListOf<TrackItem>()
-        db.rawQuery(sql, args).use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    TrackItem(
-                        identityKey = c.getString(0),
-                        title = c.getString(1),
-                        artist = c.getString(2),
-                        album = c.getString(3),
-                        durationMs = c.getLong(4),
-                        uri = c.getString(5),
-                        coverUri = c.getString(6),
-                        sourceId = c.getString(7),
-                        sourceKey = c.getString(8),
-                        format = c.getString(9),
-                        bitrateKbps = c.getInt(10),
-                        sampleRateHz = c.getInt(11),
-                        lyricsText = c.getString(12),
-                        rawSourceJson = c.getString(13),
-                        addedAt = c.getLong(14),
-                    ),
-                )
-            }
+    /** Fills in the file of songs that play a recording of this phone. */
+    private fun withLinkedFiles(tracks: List<TrackItem>): List<TrackItem> {
+        if (tracks.all { it.playable }) return tracks
+        val links = linkedSongs()
+        val wanted = tracks.mapNotNull { if (it.playable) null else links[it.identityKey] }
+        if (wanted.isEmpty()) return tracks
+        val files = getTracks(wanted).associateBy { it.identityKey }
+        return tracks.map { t ->
+            val file = (if (t.playable) null else files[links[t.identityKey]]) ?: return@map t
+            t.copy(
+                uri = file.uri, coverUri = t.coverUri.ifBlank { file.coverUri }, format = file.format,
+                bitrateKbps = file.bitrateKbps, sampleRateHz = file.sampleRateHz, lyricsText = t.lyricsText.ifBlank { file.lyricsText },
+                startMs = file.startMs, endMs = file.endMs, unsupported = file.unsupported,
+            )
         }
-        return out
     }
+
+    private fun queryTracksOn(db: SQLiteDatabase, sql: String, args: Array<String>): List<TrackItem> =
+        db.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(readTrack(c)) } }
+
+    /** Reads the columns of `SELECT * FROM tracks`. */
+    private fun readTrack(c: Cursor) = TrackItem(
+        identityKey = c.getString(0),
+        title = c.getString(1),
+        artist = c.getString(2),
+        album = c.getString(3),
+        durationMs = c.getLong(4),
+        uri = c.getString(5),
+        coverUri = c.getString(6),
+        sourceId = c.getString(7),
+        sourceKey = c.getString(8),
+        format = c.getString(9),
+        bitrateKbps = c.getInt(10),
+        sampleRateHz = c.getInt(11),
+        lyricsText = c.getString(12),
+        rawSourceJson = c.getString(13),
+        addedAt = c.getLong(14),
+        scanRoot = c.getString(15),
+        startMs = c.getLong(16),
+        endMs = c.getLong(17),
+        unsupported = c.getInt(18) != 0,
+        originSource = c.getString(19),
+        originKey = c.getString(20),
+    )
 
     // --- Favorites ---
 
     fun favoriteTimes(): Map<String, Long> = buildMap {
         readableDatabase.rawQuery(
-            "SELECT f.identity_key, f.liked_at FROM favorites f JOIN tracks t USING(identity_key) ORDER BY liked_at DESC", null,
+            "SELECT f.identity_key, f.liked_at FROM favorites f JOIN tracks t USING(identity_key) ORDER BY f.position", null,
         ).use { c -> while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
     }
 
     fun getFavoriteKeys(): Set<String> {
         val out = linkedSetOf<String>()
-        readableDatabase.rawQuery("SELECT f.identity_key FROM favorites f JOIN tracks t USING(identity_key) ORDER BY liked_at DESC", null).use { c ->
+        readableDatabase.rawQuery("SELECT f.identity_key FROM favorites f JOIN tracks t USING(identity_key) ORDER BY f.position", null).use { c ->
             while (c.moveToNext()) out.add(c.getString(0))
         }
         return out
@@ -534,7 +478,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         """
         SELECT t.* FROM tracks t
         INNER JOIN favorites f ON t.identity_key = f.identity_key
-        ORDER BY f.liked_at DESC
+        ORDER BY f.position
         """.trimIndent(),
         emptyArray(),
     )
@@ -545,10 +489,36 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             val cv = ContentValues().apply {
                 put("identity_key", identityKey)
                 put("liked_at", System.currentTimeMillis())
+                put("position", db.rawQuery("SELECT COALESCE(MIN(position), 0) - 1 AS top FROM favorites", null)
+                    .use { it.moveToFirst(); it.getLong(0) })
             }
             db.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         } else {
             db.delete("favorites", "identity_key = ?", arrayOf(identityKey))
+        }
+    }
+
+    /** The favorites from top to bottom, including songs that are not in the library at the moment. */
+    private fun favoriteOrder(): List<String> = readableDatabase.rawQuery("SELECT identity_key FROM favorites ORDER BY position", null)
+        .use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+
+    fun getFavoriteLinkTracks(): List<TrackItem> {
+        val visible = getFavoriteTracks().associateBy { it.identityKey }
+        val hidden = hiddenTracks()
+        return favoriteOrder().mapNotNull { visible[it] ?: hidden[it] }
+    }
+
+    /** Arranges the favorites. [pendingId] marks an order of the user that still has to reach the cloud. */
+    fun reorderFavorites(orderedKeys: List<String>, pendingId: String? = null) {
+        if (orderedKeys.isEmpty()) return
+        writableDatabase.transaction {
+            val linked = favoriteOrder()
+            val listed = orderedKeys.toHashSet()
+            restoreRemovedOrder(orderedKeys, linked, linked.filterNot { it in listed }).forEachIndexed { index, key ->
+                val cv = ContentValues().apply { put("position", index) }
+                update("favorites", cv, "identity_key = ?", arrayOf(key))
+            }
+            if (pendingId != null) putState("pending_order:likes", pendingId)
         }
     }
 
@@ -559,7 +529,13 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("identity_key", identityKey)
             put("played_at", System.currentTimeMillis())
         }
-        writableDatabase.insertWithOnConflict("recent_plays", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.transaction {
+            insertWithOnConflict("recent_plays", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            execSQL(
+                "DELETE FROM recent_plays WHERE identity_key IN" +
+                    " (SELECT identity_key FROM recent_plays ORDER BY played_at DESC LIMIT -1 OFFSET $RECENT_KEPT)",
+            )
+        }
     }
 
     fun getRecentTracks(limit: Int = 60): List<TrackItem> = queryTracks(
@@ -574,39 +550,26 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     /** Read after every song, so without lyrics. The player loads those by key. */
     fun getRecentTracksWithTimestamps(limit: Int = 500): List<Pair<TrackItem, Long>> {
-        val out = mutableListOf<Pair<TrackItem, Long>>()
+        val times = mutableListOf<Long>()
         val sql = """
             SELECT t.identity_key, t.title, t.artist, t.album, t.duration_ms, t.uri, t.cover_uri,
                    t.source_id, t.source_key, t.format, t.bitrate_kbps, t.sample_rate_hz,
-                   '' AS lyrics_text, t.raw_source_json, t.added_at, r.played_at
+                   '' AS lyrics_text, t.raw_source_json, t.added_at, t.scan_root, t.start_ms, t.end_ms,
+                   t.unsupported, t.origin_source, t.origin_key, r.played_at
             FROM tracks t
             INNER JOIN recent_plays r ON t.identity_key = r.identity_key
             ORDER BY r.played_at DESC
             LIMIT ?
         """.trimIndent()
-        readableDatabase.rawQuery(sql, arrayOf(limit.toString())).use { c ->
-            while (c.moveToNext()) {
-                val track = TrackItem(
-                    identityKey = c.getString(0),
-                    title = c.getString(1),
-                    artist = c.getString(2),
-                    album = c.getString(3),
-                    durationMs = c.getLong(4),
-                    uri = c.getString(5),
-                    coverUri = c.getString(6),
-                    sourceId = c.getString(7),
-                    sourceKey = c.getString(8),
-                    format = c.getString(9),
-                    bitrateKbps = c.getInt(10),
-                    sampleRateHz = c.getInt(11),
-                    lyricsText = c.getString(12),
-                    rawSourceJson = c.getString(13),
-                    addedAt = c.getLong(14),
-                )
-                out.add(track to c.getLong(15))
+        val tracks = readableDatabase.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(readTrack(c))
+                    times += c.getLong(21)
+                }
             }
         }
-        return out
+        return withLinkedFiles(tracks).zip(times)
     }
 
     fun deleteRecentPlay(identityKey: String) {
@@ -637,6 +600,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         if (identityKeys.isEmpty()) return 0
         var removed = 0
         writableDatabase.transaction { removed = hideTracks(identityKeys) }
+        updateResumable()
         return removed
     }
 
@@ -655,7 +619,8 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                    (SELECT t.cover_uri FROM playlist_tracks pt
                     INNER JOIN tracks t ON t.identity_key = pt.identity_key
                     WHERE pt.playlist_id = p.id AND t.cover_uri != ''
-                    ORDER BY pt.position ASC LIMIT 1) AS cover
+                    ORDER BY pt.position ASC LIMIT 1) AS cover,
+                   p.description, p.cover_uri, p.pinned_at
             FROM playlists p
             ORDER BY p.updated_at DESC
         """.trimIndent()
@@ -668,7 +633,10 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         createdAt = c.getLong(2),
                         updatedAt = c.getLong(3),
                         trackCount = c.getInt(4),
-                        coverUri = c.getString(5) ?: "",
+                        coverUri = c.getString(7).ifBlank { c.getString(5).orEmpty() },
+                        description = c.getString(6),
+                        customCoverUri = c.getString(7),
+                        pinnedAt = c.getLong(8),
                     ),
                 )
             }
@@ -679,12 +647,23 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     fun upsertPlaylist(id: String, name: String) {
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
-            put("id", id)
             put("name", name)
-            put("created_at", now)
             put("updated_at", now)
         }
-        check(writableDatabase.insertWithOnConflict("playlists", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+        if (writableDatabase.update("playlists", cv, "id = ?", arrayOf(id)) > 0) return
+        cv.put("id", id)
+        cv.put("created_at", now)
+        writableDatabase.insertOrThrow("playlists", null, cv)
+    }
+
+    /** Description, own cover and pin. They stay on this phone and go with the playlist row. */
+    fun updatePlaylistDetails(id: String, description: String, customCoverUri: String, pinnedAt: Long) {
+        val cv = ContentValues().apply {
+            put("description", description)
+            put("cover_uri", customCoverUri)
+            put("pinned_at", pinnedAt)
+        }
+        writableDatabase.update("playlists", cv, "id = ?", arrayOf(id))
     }
 
     fun renamePlaylist(id: String, newName: String) {
@@ -695,16 +674,18 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         writableDatabase.update("playlists", cv, "id = ?", arrayOf(id))
     }
 
-    /** Call inside a transaction. The songs, their order and the import details go along. */
-    fun changePlaylistId(id: String, next: String) {
-        val record = loadImportRecords().records[id]
-        for ((table, column) in listOf("playlists" to "id", "playlist_tracks" to "playlist_id")) {
-            writableDatabase.update(table, ContentValues().apply { put(column, next) }, "$column = ?", arrayOf(id))
+    /** Everything that belongs to the playlist goes along: songs, order, import details and waiting uploads. */
+    fun changePlaylistId(id: String, next: String) = writableDatabase.transaction {
+        val record = loadImportRecord(id)
+        for ((table, column) in PLAYLIST_ID_COLUMNS) {
+            update(table, ContentValues().apply { put(column, next) }, "$column = ?", arrayOf(id))
         }
-        deletePlaylist(id)
+        pendingOrders()[id]?.let { putState("pending_order:$next", it) }
+        delete("kv_state", "k = ?", arrayOf("pending_order:$id"))
         // Row ids start with the playlist id.
-        val items = record?.items?.map { if (it.id.startsWith("$id:")) it.copy(id = next + it.id.removePrefix(id)) else it }
-        if (record != null) saveImportRecord(record.copy(playlistId = next, items = items.orEmpty()))
+        if (record != null) saveImportRecord(record.copy(playlistId = next, items = record.items.map {
+            if (it.id.startsWith("$id:")) it.copy(id = next + it.id.removePrefix(id)) else it
+        }))
     }
 
     fun deletePlaylist(id: String) {
@@ -716,6 +697,7 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.delete("kv_state", "k = ?", arrayOf("pending_order:$id"))
             db.delete("playlist_imports", "playlist_id = ?", arrayOf(id))
             db.delete("playlist_import_items", "playlist_id = ?", arrayOf(id))
+            db.delete("sync_blocked", "list_id = ?", arrayOf(id))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -845,7 +827,9 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     // --- Sync Pending Ops & Conflicts ---
 
-    fun enqueueSyncOp(op: CloudChange) {
+    /** [identityKey] is the song here. It is remembered, so that the same change is recognized when it comes back. */
+    fun enqueueSyncOp(op: CloudChange, identityKey: String? = null) {
+        op.song?.let { if (identityKey != null) rememberCloudKey(it.source, it.key, identityKey) }
         val cv = ContentValues().apply {
             put("op_id", op.id)
             put("kind", op.kind)
@@ -860,6 +844,46 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("created_at", System.currentTimeMillis())
         }
         check(writableDatabase.insertWithOnConflict("sync_pending_ops", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+    }
+
+    fun rememberCloudKey(source: String, key: String, identityKey: String) {
+        val cv = ContentValues().apply {
+            put("source", source)
+            put("song_key", key)
+            put("identity_key", identityKey)
+        }
+        writableDatabase.insertWithOnConflict("cloud_keys", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** Sets a change aside that the cloud would refuse, so that the others get through. */
+    fun blockSync(op: BlockedSync) {
+        val cv = ContentValues().apply {
+            put("kind", op.kind)
+            put("list_id", op.list)
+            put("song_source", op.source)
+            put("song_key", op.key)
+            put("title", op.title)
+            put("reason", op.reason)
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("sync_blocked", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getBlockedSync(): List<BlockedSync> = readableDatabase.rawQuery(
+        "SELECT kind, list_id, song_source, song_key, title, reason FROM sync_blocked ORDER BY created_at, rowid", null,
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                add(BlockedSync(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5)))
+            }
+        }
+    }
+
+    /** Call when the user has undone or changed what could not be synced. */
+    fun unblockSync(kind: String, list: String, source: String = "", key: String = "") {
+        writableDatabase.delete(
+            "sync_blocked", "kind = ? AND list_id = ? AND song_source = ? AND song_key = ?", arrayOf(kind, list, source, key),
+        )
     }
 
     fun getPendingSyncOps(): List<CloudChange> {
@@ -942,6 +966,8 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("sources_json", pack.sourcesJson)
             put("enabled", if (pack.enabled) 1 else 0)
             put("installed_at", pack.installedAt)
+            put("document", pack.document)
+            put("children_json", pack.childrenJson)
         }
         writableDatabase.insertWithOnConflict("source_packs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -961,6 +987,8 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         sourcesJson = c.getString(6),
                         enabled = c.getInt(7) != 0,
                         installedAt = c.getLong(8),
+                        document = c.getString(9),
+                        childrenJson = c.getString(10),
                     ),
                 )
             }
@@ -981,18 +1009,23 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     // A row beyond the ~2 MB cursor window cannot be read whole, so long values come back in pieces.
     fun getState(key: String, default: String = ""): String {
-        val db = readableDatabase
-        val length = db.rawQuery(
+        readableDatabase.rawQuery(
             "SELECT length(v) AS n, CASE WHEN length(v) <= $STATE_CHUNK THEN v END AS v FROM kv_state WHERE k = ? LIMIT 1",
             arrayOf(key),
         ).use { c ->
             if (!c.moveToFirst()) return default
             c.getString(1)?.let { return it }
-            c.getInt(0)
         }
-        return buildString(length) {
+        return readLongState(key, default)
+    }
+
+    private fun readLongState(key: String, default: String): String = writableDatabase.transaction(exclusive = false) {
+        // One transaction, so that a write in between cannot mix two values.
+        val length = rawQuery("SELECT length(v) AS n FROM kv_state WHERE k = ?", arrayOf(key))
+            .use { if (it.moveToFirst()) it.getInt(0) else return@transaction default }
+        buildString(length) {
             for (start in 1..length step STATE_CHUNK) {
-                db.rawQuery("SELECT substr(v, $start, $STATE_CHUNK) AS part FROM kv_state WHERE k = ?", arrayOf(key))
+                rawQuery("SELECT substr(v, $start, $STATE_CHUNK) AS part FROM kv_state WHERE k = ?", arrayOf(key))
                     .use { if (it.moveToFirst()) append(it.getString(0)) }
             }
         }
@@ -1010,11 +1043,45 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     fun setSyncCursor(cursor: Long) = putState("sync_cursor", cursor.toString())
 
     /** Pass null for [queueKeys] when only the position moved: the saved queue is left untouched. */
-    fun savePlaybackSnapshot(queueKeys: List<String>?, index: Int, positionMs: Long, mode: PlayMode) = writableDatabase.transaction {
-        if (queueKeys != null) putState("last_queue", queueKeys.joinToString("\n"))
-        putState("last_index", index.toString())
-        putState("last_pos_ms", positionMs.toString())
-        putState("last_play_mode", mode.name)
+    fun savePlaybackSnapshot(queueKeys: List<String>?, index: Int, positionMs: Long, mode: PlayMode) {
+        writableDatabase.transaction {
+            if (queueKeys != null) saveQueue(queueKeys)
+            putState("last_index", index.toString())
+            putState("last_pos_ms", positionMs.toString())
+            putState("last_play_mode", mode.name)
+        }
+        if (queueKeys != null) updateResumable()
+    }
+
+    /** Rewrites only what follows the first difference. */
+    private fun SQLiteDatabase.saveQueue(keys: List<String>) {
+        val saved = queueKeys()
+        val same = saved.zip(keys).takeWhile { (a, b) -> a == b }.size
+        if (same < saved.size) delete("play_queue", "position >= ?", arrayOf(same.toString()))
+        for (index in same until keys.size) {
+            val cv = ContentValues().apply {
+                put("position", index)
+                put("identity_key", keys[index])
+            }
+            insertOrThrow("play_queue", null, cv)
+        }
+    }
+
+    fun queueKeys(): List<String> = readableDatabase.rawQuery("SELECT identity_key FROM play_queue ORDER BY position", null)
+        .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+
+    /** Whether a saved queue has at least one song that can still be played. Never opens the database. */
+    fun hasResumableQueue(): Boolean = resumable.exists()
+
+    /** Call after songs lost or got back their file. */
+    fun updateResumable() {
+        val playable = readableDatabase.rawQuery(
+            "SELECT 1 AS found FROM play_queue q JOIN tracks t USING(identity_key) LEFT JOIN track_links l USING(identity_key)" +
+                " WHERE t.uri != '' OR t.raw_source_json != ''" +
+                " OR l.local_key IN (SELECT identity_key FROM tracks WHERE uri != '') LIMIT 1",
+            null,
+        ).use { it.moveToFirst() }
+        runCatching { if (playable) resumable.createNewFile() else resumable.delete() }
     }
 
     // --- Playlist import details ---
@@ -1038,9 +1105,9 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
-    /** Moves a v1 record into the tables first. Unreadable data is dropped; playlists are never touched. */
+    /** Unreadable rows are dropped; playlists are never touched. */
     fun loadImportRecords(): ImportRecords {
-        var dropped = !migrateLegacyImports()
+        var dropped = false
         val items = hashMapOf<String, MutableList<ImportTrackRecord>>()
         readableDatabase.rawQuery(
             "SELECT playlist_id,item_json FROM playlist_import_items ORDER BY playlist_id,position", null,
@@ -1063,35 +1130,178 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return ImportRecords(records, dropped)
     }
 
-    private fun migrateLegacyImports(): Boolean {
-        val key = PlaylistImportRecord.KV_KEY
-        val records = try {
-            val raw = getState(key)
-            if (raw.isEmpty()) return true
-            PlaylistImportRecord.mapFromJson(raw).also { if (it.isEmpty() && raw.trim() != "[]") error("unreadable") }
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: IllegalStateException) {
-            null
-        }
-        writableDatabase.transaction {
-            // Records of playlists deleted under v1 were never cleaned up. Leave them behind.
-            records?.values?.filter { playlistExists(it.playlistId) }?.forEach(::saveImportRecord)
-            delete("kv_state", "k = ?", arrayOf(key))
-        }
-        return records != null
-    }
+    private fun loadImportRecord(id: String): PlaylistImportRecord? = readableDatabase.rawQuery(
+        "SELECT 1 AS found FROM playlist_imports WHERE playlist_id = ?", arrayOf(id),
+    ).use { it.moveToFirst() }.let { if (it) loadImportRecords().records[id] else null }
 
     class ImportRecords(val records: Map<String, PlaylistImportRecord>, val dropped: Boolean)
 
     companion object {
         private const val DB_NAME = "cloudy_music_library.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val STATE_CHUNK = 256 * 1024
+        private const val QUERY_KEYS = 500
+        private const val RECENT_KEPT = 1000
+
+        private val PLAYLIST_ID_COLUMNS = listOf(
+            "playlists" to "id", "playlist_tracks" to "playlist_id", "playlist_imports" to "playlist_id",
+            "playlist_import_items" to "playlist_id", "sync_pending_ops" to "list_id", "sync_blocked" to "list_id",
+        )
+
+        // New columns go to the end of both this list and the table, reads rely on the same order.
+        private val ADDED_COLUMNS = listOf(
+            "tracks" to listOf(
+                "scan_root TEXT NOT NULL DEFAULT ''",
+                "start_ms INTEGER NOT NULL DEFAULT 0",
+                "end_ms INTEGER NOT NULL DEFAULT 0",
+                "unsupported INTEGER NOT NULL DEFAULT 0",
+                "origin_source TEXT NOT NULL DEFAULT ''",
+                "origin_key TEXT NOT NULL DEFAULT ''",
+            ),
+            "favorites" to listOf("position INTEGER NOT NULL DEFAULT 0"),
+            "playlists" to listOf(
+                "description TEXT NOT NULL DEFAULT ''",
+                "cover_uri TEXT NOT NULL DEFAULT ''",
+                "pinned_at INTEGER NOT NULL DEFAULT 0",
+            ),
+        )
+
+        private val SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks (
+    identity_key TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    uri TEXT NOT NULL DEFAULT '',
+    cover_uri TEXT NOT NULL DEFAULT '',
+    source_id TEXT NOT NULL DEFAULT 'local',
+    source_key TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL DEFAULT '',
+    bitrate_kbps INTEGER NOT NULL DEFAULT 0,
+    sample_rate_hz INTEGER NOT NULL DEFAULT 0,
+    lyrics_text TEXT NOT NULL DEFAULT '',
+    raw_source_json TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL DEFAULT 0,
+    scan_root TEXT NOT NULL DEFAULT '',
+    start_ms INTEGER NOT NULL DEFAULT 0,
+    end_ms INTEGER NOT NULL DEFAULT 0,
+    unsupported INTEGER NOT NULL DEFAULT 0,
+    origin_source TEXT NOT NULL DEFAULT '',
+    origin_key TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS hidden_tracks (
+    identity_key TEXT PRIMARY KEY,
+    record TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS track_links (
+    identity_key TEXT PRIMARY KEY,
+    local_key TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS favorites (
+    identity_key TEXT PRIMARY KEY,
+    liked_at INTEGER NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS playlists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    cover_uri TEXT NOT NULL DEFAULT '',
+    pinned_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+    playlist_id TEXT NOT NULL,
+    identity_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, identity_key)
+);
+CREATE TABLE IF NOT EXISTS playlist_imports (
+    playlist_id TEXT PRIMARY KEY,
+    summary_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlist_import_items (
+    playlist_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    item_json TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position)
+);
+CREATE TABLE IF NOT EXISTS recent_plays (
+    identity_key TEXT PRIMARY KEY,
+    played_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS play_queue (
+    position INTEGER PRIMARY KEY,
+    identity_key TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_pending_ops (
+    op_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    list_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    song_source TEXT NOT NULL DEFAULT '',
+    song_key TEXT NOT NULL DEFAULT '',
+    song_title TEXT NOT NULL DEFAULT '',
+    song_artist TEXT NOT NULL DEFAULT '',
+    song_album TEXT NOT NULL DEFAULT '',
+    song_duration INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_blocked (
+    kind TEXT NOT NULL,
+    list_id TEXT NOT NULL,
+    song_source TEXT NOT NULL,
+    song_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, list_id, song_source, song_key)
+);
+CREATE TABLE IF NOT EXISTS cloud_keys (
+    source TEXT NOT NULL,
+    song_key TEXT NOT NULL,
+    identity_key TEXT NOT NULL,
+    PRIMARY KEY (source, song_key)
+);
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    summary TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_packs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    subscription TEXT NOT NULL DEFAULT '',
+    sources_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    installed_at INTEGER NOT NULL,
+    document TEXT NOT NULL DEFAULT '',
+    children_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS kv_state (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source_id, added_at);
+CREATE INDEX IF NOT EXISTS idx_tracks_scan_root ON tracks(scan_root);
+CREATE INDEX IF NOT EXISTS idx_favorites_position ON favorites(position);
+CREATE INDEX IF NOT EXISTS idx_recent_plays_time ON recent_plays(played_at);
+CREATE INDEX IF NOT EXISTS idx_playlist_tracks_identity ON playlist_tracks(identity_key);
+CREATE INDEX IF NOT EXISTS idx_playlist_tracks_position ON playlist_tracks(playlist_id, position);
+CREATE INDEX IF NOT EXISTS idx_cloud_keys_identity ON cloud_keys(identity_key);
+"""
         private const val UPSERT_TRACK = """
             INSERT INTO tracks (identity_key,title,artist,album,duration_ms,uri,cover_uri,source_id,source_key,
-                format,bitrate_kbps,sample_rate_hz,lyrics_text,raw_source_json,added_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                format,bitrate_kbps,sample_rate_hz,lyrics_text,raw_source_json,added_at,
+                scan_root,start_ms,end_ms,unsupported,origin_source,origin_key)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(identity_key) DO UPDATE SET
                 title=excluded.title, artist=excluded.artist, album=excluded.album, duration_ms=excluded.duration_ms,
                 source_id=excluded.source_id, source_key=excluded.source_key, format=excluded.format,
@@ -1099,7 +1309,11 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 uri=CASE WHEN trim(excluded.uri)='' THEN tracks.uri ELSE excluded.uri END,
                 cover_uri=CASE WHEN trim(excluded.cover_uri)='' THEN tracks.cover_uri ELSE excluded.cover_uri END,
                 lyrics_text=CASE WHEN trim(excluded.lyrics_text)='' THEN tracks.lyrics_text ELSE excluded.lyrics_text END,
-                raw_source_json=CASE WHEN trim(excluded.raw_source_json)='' THEN tracks.raw_source_json ELSE excluded.raw_source_json END
+                raw_source_json=CASE WHEN trim(excluded.raw_source_json)='' THEN tracks.raw_source_json ELSE excluded.raw_source_json END,
+                scan_root=CASE WHEN excluded.scan_root='' THEN tracks.scan_root ELSE excluded.scan_root END,
+                start_ms=excluded.start_ms, end_ms=excluded.end_ms, unsupported=excluded.unsupported,
+                origin_source=CASE WHEN excluded.origin_key='' THEN tracks.origin_source ELSE excluded.origin_source END,
+                origin_key=CASE WHEN excluded.origin_key='' THEN tracks.origin_key ELSE excluded.origin_key END
         """
     }
 }

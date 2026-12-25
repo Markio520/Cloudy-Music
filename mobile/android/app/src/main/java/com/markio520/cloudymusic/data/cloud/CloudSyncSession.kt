@@ -233,7 +233,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
 
     suspend fun restoreConflict(record: ConflictCopyRecord) {
         val keys = JSONObject(record.localSnapshotJson).getJSONArray("keys")
-        val tracks = List(keys.length()) { db.getTrack(keys.getString(it)) }.filterNotNull()
+        val tracks = db.getTracks(List(keys.length()) { keys.getString(it) })
         val name = record.title.take(100) + " · 恢复副本"
         if (tracks.isEmpty()) repo.createPlaylist(name)
         else repo.commitPlaylistImport(name, ImportPlan(tracks, 0, 0))

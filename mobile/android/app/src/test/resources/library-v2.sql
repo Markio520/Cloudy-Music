@@ -70,4 +70,22 @@ CREATE TABLE kv_state (
     k TEXT PRIMARY KEY,
     v TEXT NOT NULL
 );
-PRAGMA user_version = 1;
+CREATE TABLE playlist_imports (
+    playlist_id TEXT PRIMARY KEY,
+    summary_json TEXT NOT NULL
+);
+CREATE TABLE playlist_import_items (
+    playlist_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    item_json TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position)
+);
+CREATE INDEX idx_playlist_tracks_identity ON playlist_tracks(identity_key);
+INSERT INTO tracks(identity_key,title,artist) VALUES('k0','歌','歌手'),('k1','歌二','歌手');
+INSERT INTO favorites VALUES('k0',5),('k1',6);
+INSERT INTO recent_plays VALUES('k1',7);
+INSERT INTO playlists VALUES('p1','歌单一',1,1),('p2','歌单二',1,1);
+INSERT INTO playlist_tracks VALUES('p1','k0',0,1),('p1','k1',1,1),('p2','k1',0,1),('p2','local:ms:9',1,1);
+INSERT INTO source_packs VALUES('pack','音源','1','https://example.invalid','00','','[]',1,1);
+INSERT INTO kv_state VALUES('last_queue','k0'),('hidden_track:local:ms:9','{"sourceId":"local","sourceKey":"ms:9","title":"藏起来的歌","artist":"歌手"}');
+PRAGMA user_version = 2;

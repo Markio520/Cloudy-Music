@@ -2,7 +2,6 @@ package com.markio520.cloudymusic.data.local
 
 import android.content.Context
 import android.content.ContextWrapper
-import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import com.markio520.cloudymusic.core.CloudChange
@@ -77,72 +76,144 @@ class CloudyDatabaseTest {
         },
     )
 
-    /** A library as version 1 left it: two playlists, a favorite and the given import record row. */
-    private fun oldLibrary(importRecord: String) {
-        val db = SQLiteDatabase(context.getDatabasePath("cloudy_music_library.db"))
-        checkNotNull(javaClass.getResource("/library-v1.sql")).readText().split(";\n").filter { it.isNotBlank() }.forEach(db::execSQL)
-        db.execSQL("INSERT INTO tracks(identity_key,title,artist) VALUES('k0','歌','歌手'),('k1','歌二','歌手')")
-        db.execSQL("INSERT INTO favorites VALUES('k0',5)")
-        db.execSQL("INSERT INTO recent_plays VALUES('k1',7)")
-        db.execSQL("INSERT INTO playlists VALUES('p1','歌单一',1,1),('p2','歌单二',1,1)")
-        db.execSQL("INSERT INTO playlist_tracks VALUES('p1','k0',0,1),('p1','k1',1,1),('p2','k1',0,1)")
-        db.execSQL("INSERT INTO kv_state VALUES(?,?)", arrayOf(PlaylistImportRecord.KV_KEY, importRecord))
-        db.close()
-    }
+    @Test
+    fun aLibraryOfThePreviousVersionOpensAndKeepsItsLists() {
+        val old = SQLiteDatabase(context.getDatabasePath("cloudy_music_library.db"))
+        checkNotNull(javaClass.getResource("/library-v2.sql")).readText().split(";\n").filter { it.isNotBlank() }.forEach(old::execSQL)
+        old.close()
 
-    private fun assertLibraryKept(db: CloudyDatabase) {
+        val db = open()
         assertEquals(setOf("歌单一" to 2, "歌单二" to 1), db.getPlaylists().map { it.name to it.trackCount }.toSet())
         assertEquals(listOf("k0", "k1"), db.getPlaylistTracks("p1").map { it.identityKey })
-        assertEquals(setOf("k0"), db.getFavoriteKeys())
+        assertEquals(listOf("k1", "k0"), db.getFavoriteTracks().map { it.identityKey })
         assertEquals(listOf("k1"), db.getRecentTracks().map { it.identityKey })
-    }
-
-    @Test
-    fun oversizedImportRecordOfAnOldLibraryIsMovedWithoutLosingAnything() {
-        val old = mapOf("p1" to record("p1", 12_000), "gone" to record("gone", 2))
-        val json = PlaylistImportRecord.mapToJson(old)
-        assertTrue(json.length > 2 * 1024 * 1024)
-        oldLibrary(json)
-
-        val db = open()
-        // The way version 1 read it, on every start.
-        val direct = runCatching {
-            db.readableDatabase.rawQuery("SELECT v FROM kv_state WHERE k = ?", arrayOf(PlaylistImportRecord.KV_KEY))
-                .use { it.moveToFirst(); it.getString(0) }
-        }
-        assertTrue(direct.exceptionOrNull() is SQLiteBlobTooBigException)
-
-        val loaded = db.loadImportRecords()
-        assertFalse(loaded.dropped)
-        assertEquals(mapOf("p1" to old.getValue("p1")), loaded.records)
-        assertLibraryKept(db)
-        assertEquals("", db.getState(PlaylistImportRecord.KV_KEY))
-        db.close()
-
-        val again = open()
-        assertEquals(loaded.records, again.loadImportRecords().records)
-        assertLibraryKept(again)
-    }
-
-    @Test
-    fun unreadableImportRecordIsDroppedAndTheLibraryStays() {
-        oldLibrary("[{\"playlistId\":\"p1\",\"items\":[{")
-        val db = open()
-        val loaded = db.loadImportRecords()
-        assertTrue(loaded.dropped)
-        assertTrue(loaded.records.isEmpty())
-        assertLibraryKept(db)
-        assertFalse(db.loadImportRecords().dropped)
+        assertEquals("藏起来的歌", db.hiddenTrack("local:ms:9")?.title)
+        assertTrue(db.getSourcePacks().isEmpty())
+        // Reads by position have to match for a new and an upgraded table.
+        db.upsertTracks(listOf(track("new").copy(scanRoot = "root", startMs = 1, endMs = 2, unsupported = true, originSource = "s", originKey = "k")))
+        assertEquals(track("new").copy(scanRoot = "root", startMs = 1, endMs = 2, unsupported = true, originSource = "s", originKey = "k",
+            addedAt = db.getTrack("new")!!.addedAt), db.getTrack("new"))
+        db.setFavorite("new", true)
+        assertEquals("new", db.getFavoriteTracks().first().identityKey)
     }
 
     @Test
     fun aFailedReadNeverThrowsIntoStartup() {
-        oldLibrary("[]")
         val repo = repository()
         assertEquals(emptyMap<String, PlaylistImportRecord>(), repo.loadPlaylistImportRecords()?.records)
         repo.db.writableDatabase.execSQL("DROP TABLE playlist_imports")
         assertNull(repo.loadPlaylistImportRecords())
-        assertLibraryKept(repo.db)
+    }
+
+    @Test
+    fun aPlaylistTakesEverythingAlongWhenItsIdChanges() = runBlocking {
+        val repo = repository()
+        val playlist = repo.createPlaylist("歌单")
+        repo.addTracksToPlaylist(playlist.id, listOf(track("a"), track("b")))
+        repo.reorderPlaylistTracks(playlist.id, listOf("b", "a"))
+        repo.savePlaylistImportRecord(record(playlist.id, 2))
+        repo.db.updatePlaylistDetails(playlist.id, "简介", "content://cover", 5L)
+        repo.db.blockSync(BlockedSync("add", playlist.id, "s", "k?", "歌", "原因"))
+        // Saving the name again must not reset the rest of the row.
+        repo.db.upsertPlaylist(playlist.id, "改名")
+        repo.db.changePlaylistId(playlist.id, "next")
+
+        val moved = repo.getPlaylists().single()
+        assertEquals(listOf("next", "改名", "简介", "content://cover", "content://cover"),
+            listOf(moved.id, moved.name, moved.description, moved.customCoverUri, moved.coverUri))
+        assertEquals(5L, moved.pinnedAt)
+        assertEquals(playlist.createdAt / 60_000, moved.createdAt / 60_000)
+        assertEquals(listOf("b", "a"), repo.getPlaylistTracks("next").map { it.identityKey })
+        assertEquals(listOf("next:0", "next:1"), repo.loadPlaylistImportRecords()!!.records.getValue("next").items.map { it.id })
+        for (table in listOf("playlists", "playlist_tracks", "playlist_imports", "playlist_import_items", "sync_pending_ops", "sync_blocked", "kv_state")) {
+            assertTrue(table, repo.db.writableDatabase.run("SELECT * FROM $table").none { playlist.id in it.toString() })
+        }
+        repo.deletePlaylist("next")
+        assertTrue(repo.db.getBlockedSync().isEmpty())
+    }
+
+    @Test
+    fun favoritesKeepTheirArrangementAndNewOnesGoOnTop() = runBlocking {
+        val repo = repository()
+        for (id in listOf("a", "b", "c")) repo.toggleFavorite(track(id))
+        assertEquals(listOf("c", "b", "a"), repo.getFavoriteTracks().map { it.identityKey })
+        repo.removeTracksFromLibrary(listOf("b"))
+        repo.db.reorderFavorites(listOf("a", "c"), "op")
+        repo.toggleFavorite(track("d"))
+        repo.db.upsertTracks(listOf(track("b")))
+        assertEquals("d", repo.getFavoriteTracks().first().identityKey)
+        assertEquals(listOf("a", "c"), repo.getFavoriteTracks().map { it.identityKey }.filter { it in setOf("a", "c") })
+        assertEquals(mapOf("likes" to "op"), repo.db.pendingOrders())
+    }
+
+    @Test
+    fun theSavedQueueComesBackInOrderAndTheResumeMarkFollowsIt() = runBlocking {
+        val repo = repository()
+        val songs = List(1200) { track("$it") }
+        repo.db.upsertTracks(songs)
+        val keys = (songs.map { it.identityKey } + "gone" + "3").toMutableList()
+        keys.add(700, "gone")
+        repo.savePlaybackSnapshot(keys, 1100, 9L, PlayMode.SHUFFLE)
+        val db = repo.db.writableDatabase
+        var from = db.statements.size
+        val snapshot = repo.loadPlaybackSnapshot()!!
+        assertTrue("应成批读取", db.statements.size - from < 10)
+        assertEquals(keys - setOf("gone"), snapshot.queue.map { it.identityKey })
+        assertEquals("1099", snapshot.queue[snapshot.index].identityKey)
+        assertEquals(9L, snapshot.positionMs)
+
+        // Only what follows the first change is written again.
+        from = db.statements.size
+        repo.savePlaybackSnapshot(keys.dropLast(1), 0, 0L, PlayMode.SHUFFLE)
+        assertTrue(db.statements.drop(from).none { it.startsWith("INSERT INTO play_queue") })
+        from = db.statements.size
+        assertTrue(repo.hasResumableQueue())
+        assertEquals("读标记不查库", from, db.statements.size)
+        repo.savePlaybackSnapshot(emptyList(), 0, 0L, PlayMode.SHUFFLE)
+        assertFalse(repo.hasResumableQueue())
+    }
+
+    @Test
+    fun songsOfAScannedFolderLeaveWithTheirFiles() = runBlocking {
+        val repo = repository()
+        fun file(id: String, root: String) = track("local:saf:$id").copy(scanRoot = root)
+        repo.db.upsertTracks(listOf(file("1", "A"), file("2", "A"), file("3", "B")))
+        repo.toggleFavorite(file("2", "A"))
+        assertEquals(1, repo.db.removeScannedTracks("A", keep = setOf("local:saf:1")))
+        assertEquals(setOf("local:saf:1", "local:saf:3"), repo.db.getAllTracks().map { it.identityKey }.toSet())
+        assertEquals(1, repo.db.removeScannedTracks("A"))
+        // The favorite waits for its file, the other song leaves nothing behind.
+        assertEquals("歌local:saf:2", repo.db.hiddenTrack("local:saf:2")?.title)
+        assertNull(repo.db.hiddenTrack("local:saf:1"))
+    }
+
+    @Test
+    fun listsAreReadThroughAnIndex() {
+        val db = open().writableDatabase
+        for (sql in listOf(
+            "SELECT * FROM tracks WHERE source_id = 'local' ORDER BY added_at DESC",
+            "SELECT * FROM recent_plays ORDER BY played_at DESC LIMIT 60",
+            "SELECT * FROM favorites ORDER BY position",
+            "SELECT * FROM playlist_tracks WHERE playlist_id = 'p' ORDER BY position",
+        )) db.queryPlan(sql).let { plan -> assertTrue(plan, "USING INDEX idx_" in plan && "TEMP B-TREE" !in plan) }
+    }
+
+    @Test
+    fun aSongOfAnotherDeviceBorrowsTheFileButStaysItself() = runBlocking {
+        val repo = repository()
+        val foreign = TrackItem(identityKey = "src:11:device-file:h", title = "歌1", artist = "歌手", sourceId = "device-file", sourceKey = "h")
+        repo.db.upsertTracks(listOf(foreign, scanned(1)))
+        repo.db.linkSong(foreign.identityKey, "local:ms:1")
+        val seen = repo.db.getTrack(foreign.identityKey)!!
+        assertEquals(scanned(1).uri, seen.uri)
+        assertEquals("device-file", seen.sourceId)
+        // Saving what is shown does not turn it into a second local file.
+        repo.toggleFavorite(seen)
+        repo.removeTracksFromLibrary(listOf("local:ms:1"))
+        assertFalse(repo.db.getTrack(foreign.identityKey)!!.playable)
+        repo.db.replaceMediaStoreTracks(listOf(scanned(1)))
+        assertTrue(repo.db.getTrack(foreign.identityKey)!!.playable)
+        assertEquals(listOf("local:ms:1"), repo.db.getAllLocalTracks().map { it.identityKey })
     }
 
     @Test
@@ -228,7 +299,7 @@ class CloudyDatabaseTest {
             repo.toggleFavorite(songs[2])
             repo.removeTracksFromLibrary(songs.map { it.identityKey })
             // Songs hidden by the previous version have no record.
-            if (!recorded) repo.db.writableDatabase.execSQL("DELETE FROM kv_state WHERE k GLOB 'hidden_track:*'")
+            if (!recorded) repo.db.writableDatabase.execSQL("DELETE FROM hidden_tracks")
 
             repo.receive("remove", "likes", CloudSong("local", "ms:1", "歌1", "歌手", "", 0))
             repo.receive("remove", playlist.id, CloudSong("local", "ms:2", "歌2", "歌手", "", 0))
@@ -688,8 +759,7 @@ class CloudyDatabaseTest {
             repo.db.putState("cloud_optional", JSONObject().put("after", 0L).toString())
             repo.db.putState("cloud_bound_at", "1")
             repo.db.upsertTracks(listOf(online("mine")))
-            repo.db.putState("last_queue", "src:4:demo:mine")
-            repo.db.putState("last_pos_ms", "5000")
+            repo.savePlaybackSnapshot(listOf("src:4:demo:mine"), 0, 5000L, PlayMode.SEQUENTIAL)
             repo.recordRecentPlay("src:4:demo:mine")
             val theirs = CloudSyncCoordinator.cloudSongToJson(CloudSyncCoordinator.sanitizeSongForCloud(online("theirs")))
             val at = System.currentTimeMillis() / 1000 + if (newerThere) 60 else -60
@@ -822,7 +892,7 @@ class CloudyDatabaseTest {
         repo.savePlaybackSnapshot(listOf("a", "b"), 0, 0L, PlayMode.SEQUENTIAL)
         val from = repo.db.writableDatabase.statements.size
         repo.savePlaybackSnapshot(null, 1, 42_000L, PlayMode.REPEAT_ALL)
-        assertTrue(repo.db.writableDatabase.statements.drop(from).none { "last_queue" in it })
+        assertTrue(repo.db.writableDatabase.statements.drop(from).none { "play_queue" in it })
         val snapshot = repo.loadPlaybackSnapshot()!!
         assertEquals(listOf("a", "b"), snapshot.queue.map { it.identityKey })
         assertEquals(1, snapshot.index)

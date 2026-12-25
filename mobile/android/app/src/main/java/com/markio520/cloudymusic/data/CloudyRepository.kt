@@ -322,17 +322,12 @@ class CloudyRepository(private val context: Context) {
     suspend fun removeTracksFromLibrary(identityKeys: Collection<String>): Int = withContext(Dispatchers.IO) { db.removeTracks(identityKeys) }
     suspend fun updateTrackLyrics(identityKey: String, lyricsText: String) = withContext(Dispatchers.IO) { db.updateTrackLyrics(identityKey, lyricsText) }
 
-    fun loadPlaylistExtraMeta(): Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> =
-        com.markio520.cloudymusic.model.PlaylistExtraMeta.mapFromJson(
-            db.getState(com.markio520.cloudymusic.model.PlaylistExtraMeta.KV_KEY, ""),
-        )
-
-    fun savePlaylistExtraMeta(map: Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta>) {
-        db.putState(
-            com.markio520.cloudymusic.model.PlaylistExtraMeta.KV_KEY,
-            com.markio520.cloudymusic.model.PlaylistExtraMeta.mapToJson(map),
-        )
+    fun loadPlaylistExtraMeta(): Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = db.getPlaylists().associate {
+        it.id to com.markio520.cloudymusic.model.PlaylistExtraMeta(it.id, it.description, it.customCoverUri, it.pinnedAt > 0L, it.pinnedAt)
     }
+
+    fun savePlaylistExtraMeta(meta: com.markio520.cloudymusic.model.PlaylistExtraMeta) =
+        db.updatePlaylistDetails(meta.playlistId, meta.description, meta.customCoverUri, if (meta.pinned) meta.pinnedAt else 0L)
 
     /** Import details are optional: a failed read reports null and never keeps the app from starting. */
     fun loadPlaylistImportRecords(): CloudyDatabase.ImportRecords? = try {
@@ -657,24 +652,16 @@ class CloudyRepository(private val context: Context) {
 
     /** Whether a saved queue has at least one song that can still be played. */
     fun hasResumableQueue(): Boolean =
-        db.getState("last_queue").lineSequence().any { it.isNotBlank() && db.getTrack(it)?.playable == true }
+        db.hasResumableQueue()
 
     suspend fun loadPlaybackSnapshot(): PlaybackSnapshot? = withContext(Dispatchers.IO) {
-        val raw = db.getState("last_queue", "")
-        if (raw.isBlank()) return@withContext null
-        val keys = raw.lines().filter { it.isNotBlank() }
-        val savedIndex = (db.getState("last_index", "0").toIntOrNull() ?: 0).coerceAtLeast(0)
-        val tracks = mutableListOf<TrackItem>()
-        var idx = 0
-        var pos = 0L
-        keys.forEachIndexed { i, key ->
-            val track = db.getTrack(key) ?: return@forEachIndexed
-            if (i < savedIndex) idx++
-            if (i == savedIndex) pos = db.getState("last_pos_ms", "0").toLongOrNull() ?: 0L
-            tracks.add(track)
-        }
+        val keys = db.queueKeys()
+        val tracks = db.getTracks(keys)
         if (tracks.isEmpty()) return@withContext null
-        idx = idx.coerceAtMost(tracks.lastIndex)
+        val known = tracks.mapTo(hashSetOf()) { it.identityKey }
+        val savedIndex = (db.getState("last_index", "0").toIntOrNull() ?: 0).coerceAtLeast(0)
+        val idx = keys.take(savedIndex).count { it in known }.coerceAtMost(tracks.lastIndex)
+        val pos = if (keys.getOrNull(savedIndex) in known) db.getState("last_pos_ms", "0").toLongOrNull() ?: 0L else 0L
         val mode = runCatching { PlayMode.valueOf(db.getState("last_play_mode", PlayMode.SEQUENTIAL.name)) }
             .getOrDefault(PlayMode.SEQUENTIAL)
         PlaybackSnapshot(tracks, idx, pos, mode)

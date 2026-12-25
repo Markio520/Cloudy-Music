@@ -24,6 +24,16 @@ data class TrackItem(
     val lyricsText: String = "",
     val rawSourceJson: String = "",
     val addedAt: Long = System.currentTimeMillis(),
+    /** The chosen folder a scan found this file in. */
+    val scanRoot: String = "",
+    /** One track of a CUE sheet: the part of the file it covers. [endMs] 0 means to the end. */
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    /** This phone has no decoder for the file. */
+    val unsupported: Boolean = false,
+    /** A download keeps the identity of the online song it was made from, other devices know it by that. */
+    val originSource: String = "",
+    val originKey: String = "",
 ) {
     val playable: Boolean get() = uri.isNotBlank() || rawSourceJson.isNotBlank()
     val isLocal: Boolean get() = sourceId == "local"
@@ -77,6 +87,11 @@ data class PlaylistItem(
     val coverUri: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val description: String = "",
+    /** The cover the user picked. [coverUri] already prefers it. */
+    val customCoverUri: String = "",
+    /** 0 when the playlist is not pinned. */
+    val pinnedAt: Long = 0L,
 )
 
 data class AlbumSummary(
@@ -97,6 +112,10 @@ data class InstalledSourcePack(
     val sourcesJson: String,
     val enabled: Boolean,
     val installedAt: Long = System.currentTimeMillis(),
+    /** The signed document as imported. */
+    val document: String = "",
+    /** `[{"id":…,"name":…,"enabled":…}]`: the switches of the single sources, in priority order. */
+    val childrenJson: String = "[]",
 )
 
 data class SyncConflictNotice(

@@ -1843,7 +1843,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else if (pinned == false) 0L else current.pinnedAt,
             )
             val updated = _ui.value.playlistExtraMeta + (playlistId to next)
-            repo.savePlaylistExtraMeta(updated)
+            repo.savePlaylistExtraMeta(next)
             _ui.update {
                 it.copy(
                     playlistExtraMeta = updated,

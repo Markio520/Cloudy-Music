@@ -109,26 +109,22 @@ class PlaylistBatchAndLyricsTest {
     }
 
     // ========================================================================
-    // B02: 歌单扩展元数据序列化、移除撤销邻近恢复、去重、置顶排序
+    // B02: 移除撤销邻近恢复、去重、置顶排序
     // ========================================================================
 
     @Test
-    fun playlistExtraMetaJsonRoundTripAndPinnedSort() {
+    fun pinnedPlaylistsComeFirst() {
         val metaMap = mapOf(
             "pl-2" to PlaylistExtraMeta("pl-2", description = "通勤精选", pinned = true, pinnedAt = 1000L),
             "pl-3" to PlaylistExtraMeta("pl-3", description = "深夜歌单", customCoverUri = "content://cover/3", pinned = true, pinnedAt = 2000L),
         )
-        val encoded = PlaylistExtraMeta.mapToJson(metaMap)
-        val decoded = PlaylistExtraMeta.mapFromJson(encoded)
-        assertEquals(metaMap, decoded)
-
         val playlists = listOf(
             PlaylistItem(id = "pl-1", name = "普通A"),
             PlaylistItem(id = "pl-2", name = "置顶较早"),
             PlaylistItem(id = "pl-3", name = "置顶最新"),
             PlaylistItem(id = "pl-4", name = "普通B"),
         )
-        val sorted = sortPlaylistsWithPinned(playlists, decoded)
+        val sorted = sortPlaylistsWithPinned(playlists, metaMap)
         assertEquals(listOf("pl-3", "pl-2", "pl-1", "pl-4"), sorted.map { it.id })
     }
 

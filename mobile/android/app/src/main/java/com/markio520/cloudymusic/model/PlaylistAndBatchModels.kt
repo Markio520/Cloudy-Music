@@ -83,59 +83,14 @@ data class BatchPruneResult(
 // B02: 歌单高级元数据、移除撤销邻近恢复、歌单去重与置顶排序
 // ============================================================================
 
-/**
- * 歌单扩展元数据，以 JSON 序列化存入 `kv_state`，不改动 `playlists` 表结构以兼容私人云同步。
- */
+/** 歌单的简介、自选封面和置顶，存在 `playlists` 表的同一行，随歌单一起改 ID 和删除，不上传。 */
 data class PlaylistExtraMeta(
     val playlistId: String,
     val description: String = "",
     val customCoverUri: String = "",
     val pinned: Boolean = false,
     val pinnedAt: Long = 0L,
-) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("playlistId", playlistId)
-        put("description", description)
-        put("customCoverUri", customCoverUri)
-        put("pinned", pinned)
-        put("pinnedAt", pinnedAt)
-    }
-
-    fun toJsonString(): String = toJson().toString()
-
-    companion object {
-        const val KV_KEY = "playlist_extra_meta_v1"
-
-        fun fromJson(obj: JSONObject): PlaylistExtraMeta = PlaylistExtraMeta(
-            playlistId = obj.optString("playlistId", ""),
-            description = obj.optString("description", ""),
-            customCoverUri = obj.optString("customCoverUri", ""),
-            pinned = obj.optBoolean("pinned", false),
-            pinnedAt = obj.optLong("pinnedAt", 0L),
-        )
-
-        fun mapToJson(metaMap: Map<String, PlaylistExtraMeta>): String {
-            val arr = JSONArray()
-            metaMap.values
-                .filter { it.playlistId.isNotBlank() }
-                .forEach { arr.put(it.toJson()) }
-            return arr.toString()
-        }
-
-        fun mapFromJson(raw: String): Map<String, PlaylistExtraMeta> {
-            if (raw.isBlank()) return emptyMap()
-            return runCatching {
-                val arr = JSONArray(raw)
-                buildMap {
-                    for (i in 0 until arr.length()) {
-                        val meta = fromJson(arr.getJSONObject(i))
-                        if (meta.playlistId.isNotBlank()) put(meta.playlistId, meta)
-                    }
-                }
-            }.getOrDefault(emptyMap())
-        }
-    }
-}
+)
 
 /**
  * 歌单移除单曲撤销快照：记录原索引及前后邻近曲目标识，以便撤销时精确恢复原位而非追加末尾。
@@ -357,8 +312,6 @@ data class PlaylistImportRecord(
     }
 
     companion object {
-        const val KV_KEY = "playlist_import_records_v1"
-
         fun fromJson(obj: JSONObject): PlaylistImportRecord {
             val arr = obj.optJSONArray("items") ?: JSONArray()
             val items = List(arr.length()) { i -> ImportTrackRecord.fromJson(arr.getJSONObject(i)) }
@@ -374,27 +327,6 @@ data class PlaylistImportRecord(
                 failedCount = obj.optInt("failedCount", items.count { it.status == ImportTrackStatus.FAILED }),
                 items = items,
             )
-        }
-
-        fun mapToJson(records: Map<String, PlaylistImportRecord>): String {
-            val arr = JSONArray()
-            records.values
-                .filter { it.playlistId.isNotBlank() }
-                .forEach { arr.put(it.toJson()) }
-            return arr.toString()
-        }
-
-        fun mapFromJson(raw: String): Map<String, PlaylistImportRecord> {
-            if (raw.isBlank()) return emptyMap()
-            return runCatching {
-                val arr = JSONArray(raw)
-                buildMap {
-                    for (i in 0 until arr.length()) {
-                        val rec = fromJson(arr.getJSONObject(i))
-                        if (rec.playlistId.isNotBlank()) put(rec.playlistId, rec)
-                    }
-                }
-            }.getOrDefault(emptyMap())
         }
     }
 }
