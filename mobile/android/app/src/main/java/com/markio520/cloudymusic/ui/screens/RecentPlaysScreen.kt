@@ -63,6 +63,7 @@ import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /**
  * B05 最近播放管理页：

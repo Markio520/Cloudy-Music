@@ -18,8 +18,6 @@ class CloudyRepositoryTest {
         assertTrue(runCatching { bytes.inputStream().readDocumentText(bytes.size - 1) }.isFailure)
         val track = TrackItem("local:ms:4", "Sample", "Test", sourceKey = "file:///private/music.wav")
         assertEquals("local:ms:4", CloudSyncCoordinator.sanitizeSongForCloud(track).key)
-        assertEquals("' =2+2", PlaylistExporter.escapeCsv(" =2+2"))
-        assertEquals("normal", PlaylistExporter.escapeCsv("normal"))
     }
 
     @Test

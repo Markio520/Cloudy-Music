@@ -239,7 +239,12 @@ class CloudyDatabaseTest {
         val db = open()
         val text = "歌'?\n".repeat(700_000)
         db.putState("long", text)
+        val from = db.writableDatabase.statements.size
         assertEquals(text, db.getState("long"))
+        // All pieces come from one transaction: a write in between cannot mix two values.
+        val reads = db.writableDatabase.statements.drop(from).drop(1)
+        assertEquals("BEGIN" to "COMMIT", reads.first() to reads.last())
+        assertTrue(reads.count { "substr" in it } > 1)
         assertEquals("x", db.getState("missing", "x"))
         db.putState("empty", "")
         assertEquals("", db.getState("empty", "x"))

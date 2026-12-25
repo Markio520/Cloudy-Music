@@ -184,6 +184,8 @@ func dispatch(ctx context.Context, method string, raw []byte) (any, error) {
 		return handleTextDecode(raw)
 	case "track.read_tags":
 		return handleReadTags(raw)
+	case "track.write_tags":
+		return handleWriteTags(raw)
 
 	case "cloud.new_id":
 		return map[string]string{"id": privatecloud.ID()}, nil

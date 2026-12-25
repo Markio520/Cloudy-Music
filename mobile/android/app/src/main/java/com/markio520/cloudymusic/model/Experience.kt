@@ -1,9 +1,11 @@
 package com.markio520.cloudymusic.model
 
+import com.markio520.cloudymusic.core.LibrarySong
 import com.markio520.cloudymusic.core.CloudSong
 import com.markio520.cloudymusic.core.ImportManifest
 import com.markio520.cloudymusic.core.PlaylistImportEntry
 import com.markio520.cloudymusic.core.PlaylistImportPreview
+import com.markio520.cloudymusic.core.PlaylistMatch
 
 internal fun playlistFileName(displayName: String): String =
     displayName.substringBeforeLast('.').trim()
@@ -44,17 +46,16 @@ internal fun foldTitle(raw: String): String = buildString {
     }
 }
 
-private fun List<TrackItem>.byArtist(artists: List<String>) =
-    filter { track -> artists.isEmpty() || artists.any { track.artist.contains(it, true) } }
+/** This row as the line of a file, to look for it again. */
+internal fun ImportTrackRecord.toEntry() = PlaylistImportEntry(
+    0, rawTitle, artists().filter { it != UNKNOWN_ARTIST }, rawAlbum, durationMs, rawSourceId, rawSourceKey, path = rawPath,
+)
 
-internal fun List<TrackItem>.playableByTitle(): Map<String, List<TrackItem>> = filter { it.playable }.groupBy { foldTitle(it.title) }
+internal fun TrackItem.toLibrarySong(path: String) = LibrarySong(sourceId, sourceKey, title, artist, album, durationMs, path)
 
-/** The song a pending import row stands for. Unlike [planImport] the user asked for a match, so several candidates give the first. */
-internal fun ImportTrackRecord.findMatch(playableByTitle: Map<String, List<TrackItem>>): TrackItem? {
-    val artists = rawArtist.takeUnless { it == UNKNOWN_ARTIST }.orEmpty().split(ARTIST_JOINER).filter { it.isNotBlank() }
-    val candidates = playableByTitle[foldTitle(rawTitle)].orEmpty().byArtist(artists)
-    return candidates.firstOrNull { rawAlbum.isNotBlank() && it.album.equals(rawAlbum, true) } ?: candidates.firstOrNull()
-}
+/** The one song a line certainly stands for; anything less is up to the user. */
+internal fun PlaylistMatch.certain(library: List<TrackItem>): TrackItem? =
+    if (status == "matched") tracks.firstOrNull()?.let(library::getOrNull) else null
 
 /** Identifies the same line in two imports of one playlist: its source key, or title, artists and album. */
 internal fun importRowKey(title: String, artists: List<String>, album: String, sourceId: String, sourceKey: String): List<String> =
@@ -78,6 +79,7 @@ internal fun PlaylistImportEntry.placeholder(): TrackItem {
     )
 }
 
+/** This row as the other devices know it. */
 private fun ImportTrackRecord.entry(): PlaylistImportEntry =
     origin ?: PlaylistImportEntry(0, rawTitle, artists(), rawAlbum, durationMs, rawSourceId, rawSourceKey)
 
@@ -117,7 +119,7 @@ internal fun ImportManifest.record(
             val byKey = if (!first || e.sourceKey.isBlank()) null else
                 take { song -> cloudSong(song).let { it.source == e.sourceId && it.key == e.sourceKey } }
             val song = if (!first) null else byKey ?: take { it.identityKey == placeholder.identityKey }
-                ?: take { foldTitle(it.title) == foldTitle(e.title) && listOf(it).byArtist(e.artists).isNotEmpty() }
+                ?: take { foldTitle(it.title) == foldTitle(e.title) && (e.artists.isEmpty() || e.artists.any { name -> it.artist.contains(name, true) }) }
             val row = ImportTrackRecord(
                 id = newImportRowId(),
                 rawTitle = e.title.trim(), rawArtist = e.artists.joinToString(ARTIST_JOINER), rawAlbum = e.album,
@@ -142,19 +144,15 @@ internal fun ImportManifest.record(
     ).recalculateCounts()
 }
 
-internal fun PlaylistImportPreview.planImport(library: List<TrackItem>): ImportPlan {
-    val available = library.playableByTitle()
-    val seen = mutableSetOf<List<String>>()
+/** [matches] has the shared core's answer for each entry, with places in [library]. */
+internal fun PlaylistImportPreview.planImport(library: List<TrackItem>, matches: List<PlaylistMatch>): ImportPlan {
+    val repeated = repeatedPositions.flatMapTo(hashSetOf()) { it.drop(1) }
     val songs = linkedMapOf<String, TrackItem>()
-    val rows = entries.map { entry ->
+    val rows = entries.mapIndexed { i, entry ->
         val title = entry.title.trim()
-        if (title.isBlank()) return@map ImportRow(entry, ImportTrackStatus.FAILED)
-        val key = importRowKey(title, entry.artists, entry.album, entry.sourceId, entry.sourceKey)
-        if (!seen.add(key)) return@map ImportRow(entry, ImportTrackStatus.DUPLICATE)
-        val candidates = available[foldTitle(title)].orEmpty().byArtist(entry.artists)
-        val track = candidates.firstOrNull { entry.album.isNotBlank() && it.album.equals(entry.album,true) }
-            ?: candidates.singleOrNull()
-            ?: entry.placeholder()
+        if (title.isBlank()) return@mapIndexed ImportRow(entry, ImportTrackStatus.FAILED)
+        if (entry.pos in repeated) return@mapIndexed ImportRow(entry, ImportTrackStatus.DUPLICATE)
+        val track = matches.getOrNull(i)?.certain(library) ?: entry.placeholder()
         when {
             songs.putIfAbsent(track.identityKey, track) != null -> ImportRow(entry, ImportTrackStatus.DUPLICATE)
             track.playable -> ImportRow(entry, ImportTrackStatus.MATCHED, track)
@@ -212,6 +210,7 @@ internal fun ImportPlan.importRecord(
             matchedIdentityKey = row.track?.identityKey?.takeIf { row.status == ImportTrackStatus.MATCHED },
             rawSourceId = entry.sourceId,
             rawSourceKey = entry.sourceKey,
+            rawPath = entry.path,
             placeholderKey = row.track?.identityKey?.takeIf { row.status == ImportTrackStatus.PENDING },
         )
         kept[i] ?: fresh

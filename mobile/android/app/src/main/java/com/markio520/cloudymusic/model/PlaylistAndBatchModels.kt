@@ -304,6 +304,8 @@ data class ImportTrackRecord(
     val origin: PlaylistImportEntry? = null,
     val rawSourceId: String = "",
     val rawSourceKey: String = "",
+    /** The file named by an M3U line. */
+    val rawPath: String = "",
     /** The stand-in song this row put into the playlist while nothing matched. */
     val placeholderKey: String? = null,
 ) {
@@ -323,6 +325,7 @@ data class ImportTrackRecord(
         put("manuallyAdded", manuallyAdded)
         put("rawSourceId", rawSourceId)
         put("rawSourceKey", rawSourceKey)
+        if (rawPath.isNotBlank()) put("rawPath", rawPath)
         if (!placeholderKey.isNullOrBlank()) put("placeholderKey", placeholderKey)
     }
 
@@ -346,6 +349,7 @@ data class ImportTrackRecord(
             },
             rawSourceId = obj.optString("rawSourceId", ""),
             rawSourceKey = obj.optString("rawSourceKey", ""),
+            rawPath = obj.optString("rawPath"),
             placeholderKey = obj.optString("placeholderKey", "").ifBlank { null },
         )
     }

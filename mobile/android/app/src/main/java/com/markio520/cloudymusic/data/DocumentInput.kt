@@ -13,7 +13,9 @@ internal const val PLAYLIST_LIMIT = 16 * 1024 * 1024
 internal const val LYRICS_LIMIT = 2 * 1024 * 1024
 internal const val SOURCE_LIMIT = 1024 * 1024
 
-internal fun InputStream.readDocumentText(limit: Int): String {
+internal fun InputStream.readDocumentText(limit: Int): String = decodeText(readDocument(limit))
+
+internal fun InputStream.readDocument(limit: Int): ByteArray {
     val output = ByteArrayOutputStream()
     val chunk = ByteArray(8192)
     while (true) {
@@ -22,7 +24,7 @@ internal fun InputStream.readDocumentText(limit: Int): String {
         require(count > 0 && output.size() + count <= limit)
         output.write(chunk, 0, count)
     }
-    return decodeText(output.toByteArray())
+    return output.toByteArray()
 }
 
 /** Same rule as the desktop version: byte order mark, then strict UTF-8, else GB18030. */

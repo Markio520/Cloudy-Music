@@ -36,7 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,10 +91,11 @@ fun PlaylistImportManageScreen(
     isMatching: Boolean,
     onStopMatching: () -> Unit,
     onReimport: () -> Unit,
-    onSearchCandidates: ((query: String) -> List<TrackItem>)? = null,
+    /** Songs a row may stand for, the most similar first. */
+    suggest: suspend (ImportTrackRecord) -> List<TrackItem>,
 ) {
     val c = CloudyTheme.colors
-    var selectedFilter by remember(record?.playlistId) { mutableStateOf<ImportTrackStatus?>(null) }
+    var selectedFilter by rememberSaveable(record?.playlistId) { mutableStateOf<ImportTrackStatus?>(null) }
     var editingItem by remember { mutableStateOf<ImportTrackRecord?>(null) }
     val trackByKey = remember(libraryTracks) { libraryTracks.associateBy { it.identityKey } }
 
@@ -258,7 +261,7 @@ fun PlaylistImportManageScreen(
         ManualMatchCandidateDialog(
             item = currentEditing,
             libraryTracks = libraryTracks,
-            onSearchCandidates = onSearchCandidates,
+            suggest = suggest,
             onDismiss = { editingItem = null },
             onSelectCandidate = { candidate ->
                 editingItem = null
@@ -548,28 +551,21 @@ private fun ImportRecordItemRow(
 private fun ManualMatchCandidateDialog(
     item: ImportTrackRecord,
     libraryTracks: List<TrackItem>,
-    onSearchCandidates: ((query: String) -> List<TrackItem>)?,
+    suggest: suspend (ImportTrackRecord) -> List<TrackItem>,
     onDismiss: () -> Unit,
     onSelectCandidate: (TrackItem) -> Unit,
 ) {
     val c = CloudyTheme.colors
-    var query by remember(item.id) { mutableStateOf(item.rawTitle) }
-    val candidates = remember(query, libraryTracks, onSearchCandidates) {
+    var query by rememberSaveable(item.id) { mutableStateOf(item.rawTitle) }
+    val suggested by produceState(emptyList<TrackItem>(), item.id) { value = suggest(item) }
+    val candidates = remember(query, libraryTracks, suggested) {
         val q = query.trim()
-        if (onSearchCandidates != null) {
-            onSearchCandidates(q)
-        } else {
-            val playable = libraryTracks.filter { it.playable }
-            if (q.isBlank()) {
-                playable.take(40)
-            } else {
-                playable.filter {
-                    it.title.contains(q, ignoreCase = true) ||
-                        it.artist.contains(q, ignoreCase = true) ||
-                        it.album.contains(q, ignoreCase = true)
-                }.take(40)
-            }
-        }
+        val similar = if (q == item.rawTitle.trim()) suggested else emptyList()
+        (similar.asSequence() + libraryTracks.asSequence().filter { it.playable }.filter {
+            q.isBlank() || it.title.contains(q, ignoreCase = true) ||
+                it.artist.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true)
+        }).distinctBy { it.identityKey }.take(40).toList()
     }
 
     CloudyDialog(

@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,12 +109,12 @@ fun ScanManageScreen(
 ) {
     val c = CloudyTheme.colors
     var pendingRemoveFolder by remember { mutableStateOf<ScanFolderEntry?>(null) }
-    var showAddExcludedDialog by remember { mutableStateOf(false) }
-    var excludedInput by remember { mutableStateOf("") }
-    var excludedPicks by remember { mutableStateOf(emptySet<String>()) }
-    var showCustomDurationDialog by remember { mutableStateOf(false) }
-    var customDurationInput by remember { mutableStateOf(config.minDurationSec.toString()) }
-    var showExcluded by remember { mutableStateOf(false) }
+    var showAddExcludedDialog by rememberSaveable { mutableStateOf(false) }
+    var excludedInput by rememberSaveable { mutableStateOf("") }
+    var excludedPicks by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    var showCustomDurationDialog by rememberSaveable { mutableStateOf(false) }
+    var customDurationInput by rememberSaveable { mutableStateOf(config.minDurationSec.toString()) }
+    var showExcluded by rememberSaveable { mutableStateOf(false) }
 
     Box(
         modifier = Modifier

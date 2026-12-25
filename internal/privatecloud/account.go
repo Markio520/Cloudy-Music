@@ -404,6 +404,9 @@ func requestAccount(ctx context.Context, d Device, path, name, password, deviceN
 		Nickname:   strings.TrimSpace(nickname),
 		Platform:   strings.TrimSpace(platform),
 	}
+	if !validBase(d.Base) {
+		return Device{}, ErrAddress
+	}
 	if !accountBase(d.Base) || !req.valid() {
 		return Device{}, errors.New("请核对服务器根地址、用户名、设备名和至少 8 个字符的密码")
 	}
@@ -603,6 +606,9 @@ func (d Device) RequestQuotaIncrease(ctx context.Context, requestedLimit int, re
 
 func callAccountRecovery(ctx context.Context, base string, req accountRecoveryRequest, out any) error {
 	d := Device{Base: strings.TrimRight(strings.TrimSpace(base), "/")}
+	if !validBase(d.Base) {
+		return ErrAddress
+	}
 	if !accountBase(d.Base) {
 		return errors.New("请核对服务器根地址")
 	}

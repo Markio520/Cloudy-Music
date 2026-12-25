@@ -43,6 +43,7 @@ import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.PlaylistSort
 import com.markio520.cloudymusic.model.arrangePlaylists
+import com.markio520.cloudymusic.model.playlistFileName
 import com.markio520.cloudymusic.model.extraMeta
 import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.model.SurfaceMaterial
@@ -1154,8 +1155,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         _ui.update { it.copy(pendingReimportPlaylistId = null) }
     }
 
-    fun previewPlaylistImport(input: String, name: String) = startImportTask(ImportTask.READING) {
-        val res = repo.previewPlaylistImport(input, name)
+    fun previewPlaylistFile(bytes: ByteArray, fileName: String) = startImportTask(ImportTask.READING) {
+        val res = repo.previewPlaylistFile(bytes, fileName, playlistFileName(fileName))
         val preview = res.data
         if (res.ok && preview != null) {
             val plan = repo.planImport(preview)
@@ -2108,10 +2109,20 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
+    suspend fun importCandidates(item: com.markio520.cloudymusic.model.ImportTrackRecord): List<TrackItem> = try {
+        repo.matchCandidates(item)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
     fun rematchPendingImportItems(playlistId: String) = startImportTask(ImportTask.MATCHING) {
         val rec = _ui.value.playlistImportRecords[playlistId] ?: return@startImportTask
-        val found = repo.matchPending(rec)
-        if (found.isEmpty()) return@startImportTask showMessage("未找到新的可匹配本地歌曲")
+        val (found, similar) = repo.matchPending(rec)
+        if (found.isEmpty()) return@startImportTask showMessage(
+            if (similar > 0) "$similar 条有相近的歌，请逐条选择" else "未找到新的可匹配本地歌曲",
+        )
         withContext(kotlinx.coroutines.NonCancellable) {
             // A row may have been locked or matched by hand while the search ran.
             val latest = _ui.value.playlistImportRecords[playlistId] ?: return@withContext
@@ -2127,7 +2138,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             repo.replaceImportedSongs(next, swaps)
             _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords + (playlistId to next)) }
             refreshPlaylists()
-            showMessage("重新匹配成功 ${swaps.size} 首")
+            showMessage("重新匹配成功 ${swaps.size} 首" + if (similar > 0) "，$similar 条有相近的歌，请逐条选择" else "")
         }
     }
 

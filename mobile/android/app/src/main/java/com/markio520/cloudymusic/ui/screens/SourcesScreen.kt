@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -84,9 +85,9 @@ fun SourcesScreen(
     onSelectAudioQuality: ((AudioQualityPreference) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
-    var showUrlDialog by remember { mutableStateOf(false) }
-    var urlInput by remember { mutableStateOf("https://") }
-    var deletePackTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showUrlDialog by rememberSaveable { mutableStateOf(false) }
+    var urlInput by rememberSaveable { mutableStateOf("https://") }
+    var deletePackTarget by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     var scopeMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(ui.sourcePacks) { onRefreshStatus() }

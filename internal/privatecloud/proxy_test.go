@@ -41,14 +41,14 @@ func TestSyncFollowsTheProxyOfTheNetwork(t *testing.T) {
 	defer func() { tr.CloseIdleConnections(); tr.TLSClientConfig = nil }()
 	p := proxytest.Start(t, srv.Listener.Addr().String())
 	d := Device{Base: "https://cloud.invalid", Token: ID()}
-	out, err := d.Exchange(t.Context(), Batch{})
+	out, err := d.Exchange(t.Context(), Batch{After: 7})
 	if err != nil || out.After != 7 || !slices.Equal(p.Seen(), []string{"CONNECT cloud.invalid:443"}) {
 		t.Fatalf("%+v, %v, proxy saw %v", out, err, p.Seen())
 	}
 	if err := netproxy.Set("", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exchange(t.Context(), Batch{}); err == nil || len(p.Seen()) != 1 {
+	if _, err := d.Exchange(t.Context(), Batch{After: 7}); err == nil || len(p.Seen()) != 1 {
 		t.Fatalf("still through the proxy: %v, %v", err, p.Seen())
 	}
 }

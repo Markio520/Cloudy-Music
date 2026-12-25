@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,13 +146,13 @@ fun SearchScreen(
         if (onBack != null) runCatching { focusRequester.requestFocus() }
     }
 
-    var sortBy by remember { mutableStateOf(SearchSortBy.RELEVANCE) }
-    var qualityFilter by remember { mutableStateOf(SearchQualityFilter.ALL) }
-    var sourceFilter by remember { mutableStateOf(SearchSourceFilter.ALL) }
-    var showAllTracks by remember { mutableStateOf(false) }
+    var sortBy by rememberSaveable { mutableStateOf(SearchSortBy.RELEVANCE) }
+    var qualityFilter by rememberSaveable { mutableStateOf(SearchQualityFilter.ALL) }
+    var sourceFilter by rememberSaveable { mutableStateOf(SearchSourceFilter.ALL) }
+    var showAllTracks by rememberSaveable { mutableStateOf(false) }
 
     val q = ui.searchQuery.trim()
-    var showAllPlaylists by remember { mutableStateOf(false) }
+    var showAllPlaylists by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(q) {
         showAllTracks = false
         showAllPlaylists = false
@@ -677,7 +678,7 @@ fun SearchScreen(
                 }
 
                 // Online Sources Section (ONLY when scope != LOCAL — never sends requests in LOCAL mode).
-                // Without enabled sources nothing is shown (mock 14 has no online block).
+                // Without enabled sources 全部 shows nothing (mock 14 has no online block), 在线音源 says why.
                 if (ui.searchScope == SearchScope.REMOTE && enabledSourcesCount == 0) {
                     item(key = "remote_no_source") {
                         Row(

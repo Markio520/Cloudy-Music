@@ -92,7 +92,7 @@ fun CloudSyncScopeAndAutoSection(
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
-    var confirmRestart by remember { mutableStateOf(false) }
+    var confirmRestart by rememberSaveable { mutableStateOf(false) }
     if (confirmRestart) {
         CloudyDialog(
             title = "重新开始同步？",

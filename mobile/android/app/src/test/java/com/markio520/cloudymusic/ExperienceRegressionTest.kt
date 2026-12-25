@@ -59,21 +59,37 @@ class ExperienceRegressionTest {
         assertTrue(unknown.albumsMatching(unknown).isEmpty())
     }
 
-    @Test fun importMatchingIgnoresWidthAndSpaces() {
+    @Test fun onlyACertainMatchIsTakenAndTheRestWaitsForTheUser() {
         val live = blue.copy(identityKey = "live", title = "晴天(Live)", artist = "周杰伦")
-        val row = PlaylistImportEntry(0, "晴天 （ＬＩＶＥ）", listOf("周杰伦"), "", 0, "", "")
-        assertEquals(listOf(live), PlaylistImportPreview("Mix", "csv", listOf(row), 1, 1, emptyList()).planImport(listOf(live)).tracks)
+        val source = file(line(1, "晴天 （ＬＩＶＥ）"), line(2, "晴天"))
+        val plan = source.planImport(listOf(live), listOf(PlaylistMatch("matched", listOf(0), 0), PlaylistMatch("pending", listOf(0), 0)))
+        assertEquals(live, plan.tracks[0])
+        assertEquals(listOf(ImportTrackStatus.MATCHED, ImportTrackStatus.PENDING), plan.rows.map { it.status })
+        // Without the core's answer nothing is guessed.
+        assertEquals(2, source.planImport(listOf(live), emptyList()).pending)
     }
 
     @Test fun pendingRowsMatchLikeANewImport() {
-        val song = blue.copy(identityKey = "s", title = "稻香", artist = "周杰伦、方文山", album = "魔杰座")
-        fun row(artist: String, album: String = "") = ImportTrackRecord("p:0:import:x", "稻香", artist, album, status = ImportTrackStatus.PENDING)
-        val library = listOf(song.copy(identityKey = "other", album = "精选"), song, song.copy(identityKey = "gone", uri = "")).playableByTitle()
-        assertEquals("other", row("未知艺术家").findMatch(library)?.identityKey)
-        assertEquals("s", row("周杰伦 / 方文山", "魔杰座").findMatch(library)?.identityKey)
-        assertNull(row("林俊杰").findMatch(library))
-        assertEquals("import:x", row("").copy(placeholderKey = "import:x").songKey)
-        assertNull(row("").songKey)
+        val lines = listOf(
+            PlaylistImportEntry(1, "稻香", listOf("周杰伦", "方文山"), "魔杰座", 200, "one", "7", path = "周杰伦/稻香.mp3"),
+            PlaylistImportEntry(2, "稻香", emptyList(), "", 0, "", ""),
+        )
+        val source = file(*lines.toTypedArray())
+        val record = source.planImport(emptyList(), emptyList()).importRecord("p", source, "Mix", 1L)
+        val read = checkNotNull(PlaylistImportRecord.fromJson(record.toJson()))
+        assertEquals(lines.map { it.copy(pos = 0) }, read.items.map { it.toEntry() })
+        assertEquals(emptyList<String>(), ImportTrackRecord("x", "稻香", UNKNOWN_ARTIST).toEntry().artists)
+        assertEquals("import:x", read.items[1].copy(placeholderKey = "import:x").songKey)
+        assertNull(read.items[1].copy(placeholderKey = null).songKey)
+    }
+
+    /** Stands in for the shared core, whose own tests cover the matching: the same title, and album if one is named. */
+    private fun PlaylistImportPreview.planImport(library: List<TrackItem>): ImportPlan {
+        val songs = library.filter { it.playable }
+        return planImport(songs, entries.map { e ->
+            val same = songs.indices.filter { foldTitle(songs[it].title) == foldTitle(e.title) && (e.album.isEmpty() || songs[it].album == e.album) }
+            PlaylistMatch(if (same.size == 1) "matched" else if (same.isEmpty()) "unmatched" else "pending", same, 0)
+        })
     }
 
     private fun line(pos: Int, title: String, artist: String = "周杰伦", album: String = "") =

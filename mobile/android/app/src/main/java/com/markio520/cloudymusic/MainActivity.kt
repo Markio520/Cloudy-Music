@@ -26,7 +26,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
-import com.markio520.cloudymusic.model.playlistFileName
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
 import com.markio520.cloudymusic.ui.player.PlayerMoreBottomSheet
@@ -89,6 +88,8 @@ import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.data.download.DownloadStatus
 import com.markio520.cloudymusic.data.PLAYLIST_LIMIT
 import com.markio520.cloudymusic.data.SOURCE_LIMIT
+import com.markio520.cloudymusic.data.displayName
+import com.markio520.cloudymusic.data.readDocument
 import com.markio520.cloudymusic.data.readDocumentText
 import com.markio520.cloudymusic.ui.AppOverlay
 import com.markio520.cloudymusic.ui.PlaylistExportRequest
@@ -411,12 +412,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val copyM3u8: (String, List<TrackItem>) -> Unit = { name, tracks ->
         scope.launch {
             val format = com.markio520.cloudymusic.data.ExportFormat.M3U8
-            val res = com.markio520.cloudymusic.data.PlaylistExporter.generateExport(name, format, tracks)
-            if (res.count == 0) return@launch viewModel.showMessage("没有可复制的歌曲")
+            if (tracks.isEmpty()) return@launch viewModel.showMessage("没有可复制的歌曲")
+            val export = com.markio520.cloudymusic.data.PlaylistExporter.export(context, name, format, tracks)
+            val res = export.data ?: return@launch viewModel.showMessage(export.error)
             if (com.markio520.cloudymusic.data.PlaylistExporter.fitsClipboard(res.content)) {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText(name, res.content))
-                viewModel.showMessage("已复制完整歌单中的 ${res.count} 首" + if (res.skipped > 0) "，跳过 ${res.skipped} 首" else "")
+                viewModel.showMessage("已复制完整歌单，共 ${res.count} 首")
             } else {
                 Sharing.sharePlaylistFile(context, name, res.content, format.extension, format.mimeType)
                     .onSuccess { viewModel.showMessage("歌单太长，改为分享文件") }
@@ -425,7 +427,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         }
     }
 
-    fun readDocument(uri: Uri, limit: Int = PLAYLIST_LIMIT, onRead: (String) -> Unit) {
+    fun readDocument(uri: Uri, limit: Int, onRead: (String) -> Unit) {
         scope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching { context.contentResolver.openInputStream(uri)?.use { it.readDocumentText(limit) } }.getOrNull()
@@ -441,16 +443,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             viewModel.setPendingReimportPlaylist(null)
             return@rememberLauncherForActivityResult
         }
-        readDocument(uri) { text ->
-            scope.launch {
-                val name = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                    }.getOrNull()
-                }
-                viewModel.previewPlaylistImport(text, playlistFileName(name.orEmpty()))
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readDocument(PLAYLIST_LIMIT) } }.getOrNull()
+                    ?.let { it to context.contentResolver.displayName(uri) }
             }
+            if (file == null || file.first.isEmpty()) viewModel.showMessage("文件为空、不可读或超出大小限制")
+            else viewModel.previewPlaylistFile(file.first, file.second)
         }
     }
 
@@ -1018,6 +1017,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             onRematchPending = { viewModel.rematchPendingImportItems(pl.id) },
                             isMatching = ui.importTask == ImportTask.MATCHING,
                             onStopMatching = viewModel::cancelImportTask,
+                            suggest = viewModel::importCandidates,
                             onReimport = {
                                 viewModel.setPendingReimportPlaylist(pl.id)
                                 playlistImportPicker.launch(arrayOf("*/*"))
@@ -1344,9 +1344,12 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             com.markio520.cloudymusic.data.ExportScope.SELECTED -> selected
                         }
                         scope.launch {
-                            val res = com.markio520.cloudymusic.data.PlaylistExporter.generateExport(name, fmt, targetTracks)
-                            if (res.count == 0) {
+                            val export = com.markio520.cloudymusic.data.PlaylistExporter.export(context, name, fmt, targetTracks)
+                            val res = export.data
+                            if (targetTracks.isEmpty()) {
                                 viewModel.showMessage("所选范围内没有可导出的有效歌曲")
+                            } else if (res == null) {
+                                viewModel.showMessage(export.error)
                             } else {
                                 val saved = withContext(Dispatchers.IO) {
                                     runCatching { java.io.File(context.cacheDir, PENDING_EXPORT).writeText(res.content) }.isSuccess
@@ -1366,11 +1369,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         }
                         scope.launch {
                             val fmt = com.markio520.cloudymusic.data.ExportFormat.CSV
-                            val export = withContext(Dispatchers.Default) {
-                                val safe = tracks.map { it.copy(uri = "", sourceKey = "", rawSourceJson = "") }
-                                com.markio520.cloudymusic.data.PlaylistExporter.generateExport(name, fmt, safe)
-                            }
-                            if (export.count == 0) viewModel.showMessage("没有可分享的歌曲")
+                            // Without the places of the files and the keys of the sources.
+                            val result = com.markio520.cloudymusic.data.PlaylistExporter.export(name, fmt, tracks.map { it.copy(sourceKey = "") })
+                            val export = result.data
+                            if (tracks.isEmpty()) viewModel.showMessage("没有可分享的歌曲")
+                            else if (export == null) viewModel.showMessage(result.error)
                             else Sharing.sharePlaylistFile(context, name, export.content, fmt.extension, fmt.mimeType)
                                 .onFailure { viewModel.showMessage("无法分享歌单文件") }
                         }

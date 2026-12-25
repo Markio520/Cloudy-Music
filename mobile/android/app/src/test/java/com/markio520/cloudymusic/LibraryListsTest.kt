@@ -198,7 +198,8 @@ class LibraryListsTest {
 
     @Test
     fun songsOfARemovedSourceSaySo() {
-        val pack = InstalledSourcePack("p", "包", "1", "", "", "", """[{"id":"one"},{"id":"two"}]""", true)
+        val pack = InstalledSourcePack("p", "包", "1", "", "", "", true,
+            childrenJson = """[{"id":"a","sourceId":"one"},{"id":"b","sourceId":"two"}]""")
         assertEquals(listOf("one", "two"), pack.sourceIds)
         val online = song("src:3:one:k").copy(sourceId = "one", rawSourceJson = "{}")
         assertFalse(online.sourceMissing(setOf("one")))

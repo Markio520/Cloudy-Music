@@ -1,6 +1,8 @@
 package com.markio520.cloudymusic.data.local
 
+import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.data.LYRICS_LIMIT
+import com.markio520.cloudymusic.data.displayName
 import com.markio520.cloudymusic.data.readDocumentText
 import android.annotation.SuppressLint
 import android.content.ContentUris
@@ -44,6 +46,7 @@ object LocalAudioScanner {
 
     private val albumArtUri: Uri by lazy { Uri.parse("content://media/external/audio/albumart") }
 
+    private const val MEDIA_URI = "content://media/"
     private const val ARTWORK_FRAGMENT = "cloudy-audio-cover"
 
     private const val FOLDER_COVER = "$ARTWORK_FRAGMENT:folder:"
@@ -84,6 +87,47 @@ object LocalAudioScanner {
                 } ?: cover?.let { picture -> context.contentResolver.openInputStream(picture)?.use { it.readBytes() } }
                     ?: throw java.io.IOException("音频没有嵌入封面")
                 SourceResult(ImageSource(Buffer().write(art), context), null, DataSource.DISK)
+            }
+        }
+    }
+
+    /**
+     * Lyrics inside the file of [track], read when it plays and nothing else has any. They are not saved: the
+     * file always has them, and a `.lrc` that turns up later has to win.
+     */
+    suspend fun embeddedLyrics(context: Context, track: TrackItem): String = withContext(Dispatchers.IO) {
+        // Those of an album file are for all of its songs.
+        if (track.uri.isBlank() || track.startMs > 0L || track.endMs > 0L) return@withContext ""
+        val uri = Uri.parse(track.uri)
+        val name = context.contentResolver.displayName(uri)
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { CloudyCore.readTrackTags(it.fd, name).data?.lyrics }.orEmpty()
+        } catch (e: java.io.IOException) {
+            ""
+        } catch (e: SecurityException) {
+            ""
+        }
+    }
+
+    /** Where the files of [tracks] lie below the music folder. Without those of songs that have no readable place. */
+    fun filePaths(context: Context, tracks: Collection<TrackItem>): Map<String, String> {
+        val media = hashMapOf<String, String>()
+        if (tracks.any { it.uri.startsWith(MEDIA_URI) }) runCatching {
+            val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.RELATIVE_PATH else MediaStore.Audio.Media.DATA
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media._ID, folder, MediaStore.Audio.Media.DISPLAY_NAME), null, null, null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val place = c.getString(1).orEmpty()
+                    media[c.getString(0)] = musicPath(if (folder == MediaStore.Audio.Media.DATA) place else place + c.getString(2).orEmpty())
+                }
+            }
+        }
+        return buildMap {
+            for (track in tracks) {
+                val path = if (track.uri.startsWith(MEDIA_URI)) media[track.uri.substringAfterLast('/')] else documentPath(track.uri)
+                if (!path.isNullOrBlank()) put(track.identityKey, path)
             }
         }
     }

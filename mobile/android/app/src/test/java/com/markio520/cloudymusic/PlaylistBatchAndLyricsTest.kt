@@ -2,6 +2,8 @@ package com.markio520.cloudymusic
 
 import com.markio520.cloudymusic.core.LyricLine
 import com.markio520.cloudymusic.data.ExportFormat
+import com.markio520.cloudymusic.core.CloudyCore
+import com.markio520.cloudymusic.core.CoreTransport
 import com.markio520.cloudymusic.data.PlaylistExporter
 import com.markio520.cloudymusic.model.BatchSelectionState
 import com.markio520.cloudymusic.model.ImportPlan
@@ -230,49 +232,43 @@ class PlaylistBatchAndLyricsTest {
     // B04: M3U8 / CSV / JSON 导出内容、转义与无 URI 跳过计数
     // ========================================================================
 
+    /** The text of the files is the shared core's; here: what it is given, and that a failure is not hidden. */
     @Test
-    fun playlistExporterGeneratesM3u8CsvAndJsonWithEscapingAndSkippedCount() = runBlocking {
-        val tracks = listOf(
-            track(
-                id = "k1",
-                title = "Hello, \"World\"",
-                artist = "A, B",
-                album = "Line1\nLine2",
-                durationMs = 215_000L,
-                uri = "content://media/1",
-            ),
-            track(
-                id = "k2",
-                title = "Pending Track",
-                artist = "Unknown",
-                album = "",
-                durationMs = 0L,
-                uri = "",
-            ),
-        )
+    fun exportsHandEverySongToTheCoreWithThePlaceOfItsFile() = runBlocking {
+        val asked = mutableListOf<JSONObject>()
+        var reply = """{"ok":true,"data":{"content":"x","mimeType":"text/csv","extension":"csv","count":2}}"""
+        val before = CloudyCore.transport
+        CloudyCore.transport = object : CoreTransport {
+            override fun invoke(callId: Long, method: String, payload: ByteArray): ByteArray {
+                asked += JSONObject(String(payload)).put("method", method)
+                return reply.toByteArray()
+            }
+            override fun cancel(callId: Long) = Unit
+        }
+        try {
+            val tracks = listOf(
+                track(id = "k1", title = "Hello, \"World\"", artist = "A, B", album = "Line1\nLine2", durationMs = 215_000L, uri = "content://media/1"),
+                track(id = "k2", title = "Pending Track", artist = "Unknown", album = "", durationMs = 0L, uri = ""),
+            )
+            val result = PlaylistExporter.export("My List", ExportFormat.CSV, tracks, mapOf("k1" to "周杰伦/a.flac"))
+            assertEquals(2, result.data?.count)
+            val request = asked.single()
+            assertEquals("csv", request.getString("format"))
+            assertFalse(request.toString().contains("content:"))
+            val songs = request.getJSONArray("tracks")
+            assertEquals(2, songs.length())
+            assertEquals("Hello, \"World\"", songs.getJSONObject(0).getString("title"))
+            assertEquals("Line1\nLine2", songs.getJSONObject(0).getString("album"))
+            assertEquals(215_000L, songs.getJSONObject(0).getLong("durationMs"))
+            assertTrue(songs.getJSONObject(0).toString().contains("a.flac"))
 
-        // 没有文件地址的曲目只写标题，不丢；本机地址不写进文件
-        val m3u = PlaylistExporter.generateExport("My List", ExportFormat.M3U8, tracks, useNativeCore = false)
-        assertEquals(2, m3u.count)
-        assertEquals("m3u8", m3u.extension)
-        assertTrue(m3u.content.startsWith("#EXTM3U\n"))
-        assertTrue(m3u.content.contains("#EXTINF:215,A, B - Hello, \"World\"\n"))
-        assertFalse(m3u.content.contains("content://"))
-        assertTrue(m3u.content.contains("Pending Track"))
-
-        // CSV 严格按 RFC 4180 转义逗号、双引号和换行
-        val csv = PlaylistExporter.generateExport("My List", ExportFormat.CSV, tracks, useNativeCore = false)
-        assertEquals(2, csv.count)
-        assertTrue(csv.content.startsWith("title,artist,album,duration_ms,uri,source_id,source_key\n"))
-        assertTrue(csv.content.contains("\"Hello, \"\"World\"\"\",\"A, B\",\"Line1\nLine2\",215000,content://media/1"))
-
-        // JSON 合法可解析
-        val jsonRes = PlaylistExporter.generateExport("My List", ExportFormat.JSON, tracks, useNativeCore = false)
-        assertEquals(2, jsonRes.count)
-        val parsed = JSONObject(jsonRes.content)
-        assertEquals("My List", parsed.getString("name"))
-        assertEquals(2, parsed.getJSONArray("tracks").length())
-        assertEquals("Hello, \"World\"", parsed.getJSONArray("tracks").getJSONObject(0).getString("title"))
+            reply = """{"ok":false,"error":"没有歌曲"}"""
+            val failed = PlaylistExporter.export("My List", ExportFormat.JSON, tracks)
+            assertEquals(null, failed.data)
+            assertEquals("没有歌曲", failed.error)
+        } finally {
+            CloudyCore.transport = before
+        }
     }
 
     // ========================================================================

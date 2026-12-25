@@ -11,10 +11,9 @@ import com.markio520.cloudymusic.data.acceptExternalUri
 import com.markio520.cloudymusic.data.displayName
 import com.markio520.cloudymusic.data.externalKind
 import com.markio520.cloudymusic.data.externalUris
-import com.markio520.cloudymusic.data.readDocumentText
+import com.markio520.cloudymusic.data.readDocument
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.model.playlistFileName
 import com.markio520.cloudymusic.system.SystemShareAndShortcuts as Sharing
 import com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING
 import kotlinx.coroutines.CoroutineScope
@@ -100,12 +99,12 @@ class ExternalOpener(
     }
 
     private suspend fun openPlaylist(file: Incoming) {
-        val text = withContext(Dispatchers.IO) {
-            runCatching { app.contentResolver.openInputStream(file.uri)?.use { it.readDocumentText(PLAYLIST_LIMIT) } }.getOrNull()
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching { app.contentResolver.openInputStream(file.uri)?.use { it.readDocument(PLAYLIST_LIMIT) } }.getOrNull()
         }
-        if (text.isNullOrBlank()) return vm.showMessage("无法读取歌单，请检查文件权限和大小（上限 16 MB）")
+        if (bytes == null || bytes.isEmpty()) return vm.showMessage("无法读取歌单，请检查文件权限和大小（上限 16 MB）")
         vm.setPendingReimportPlaylist(null)
-        vm.previewPlaylistImport(text, playlistFileName(file.name))
+        vm.previewPlaylistFile(bytes, file.name)
     }
 
     private suspend fun openAudio(files: List<Incoming>) {

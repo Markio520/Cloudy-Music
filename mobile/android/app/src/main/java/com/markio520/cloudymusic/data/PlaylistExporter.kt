@@ -3,14 +3,14 @@ package com.markio520.cloudymusic.data
 import android.content.Context
 import android.net.Uri
 import com.markio520.cloudymusic.core.CloudyCore
+import com.markio520.cloudymusic.core.CoreResult
 import com.markio520.cloudymusic.core.ExportTrackPayload
 import com.markio520.cloudymusic.core.PlaylistExportResult
+import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 enum class ExportFormat(
     val id: String,
@@ -29,61 +29,32 @@ enum class ExportScope(val label: String) {
     SELECTED("所选歌曲"),
 }
 
-/**
- * 歌单真实文件导出器：
- * - 优先委托 Go 共享核心 [CloudyCore.exportPlaylist]；
- * - 在 JVM 单测或原生库不可用时，提供完全一致的纯 Kotlin 回退生成逻辑；
- * - 通过 Android SAF [android.content.ContentResolver.openOutputStream] 写出真实文件。
- */
+/** Playlist files. Their text is made by the shared core, the same as on the desktop. */
 object PlaylistExporter {
 
     /** The clipboard passes everything through one small system buffer; a larger text ends the app. */
     fun fitsClipboard(text: String): Boolean = text.toByteArray().size <= 200 * 1024
 
-    suspend fun generateExport(
-        name: String,
-        format: ExportFormat,
-        tracks: List<TrackItem>,
-        useNativeCore: Boolean = true,
-    ): PlaylistExportResult = withContext(Dispatchers.Default) {
-        if (useNativeCore) {
-            val payload = tracks.map { t ->
+    /** With the places of the files, for other players and for importing it again. */
+    suspend fun export(context: Context, name: String, format: ExportFormat, tracks: List<TrackItem>): CoreResult<PlaylistExportResult> =
+        withContext(Dispatchers.IO) { export(name, format, tracks, LocalAudioScanner.filePaths(context, tracks)) }
+
+    suspend fun export(name: String, format: ExportFormat, tracks: List<TrackItem>, paths: Map<String, String> = emptyMap()): CoreResult<PlaylistExportResult> =
+        CloudyCore.exportPlaylist(
+            name = name,
+            format = format.id,
+            tracks = tracks.map { t ->
                 ExportTrackPayload(
                     title = t.title,
                     artist = t.artist,
                     album = t.album,
                     durationMs = t.durationMs,
-                    path = t.uri,
+                    path = paths[t.identityKey].orEmpty(),
                     sourceId = t.sourceId,
                     sourceKey = t.sourceKey,
                 )
-            }
-            val coreResult = runCatching {
-                CloudyCore.exportPlaylist(
-                    name = name,
-                    format = format.id,
-                    tracks = payload,
-                )
-            }.getOrNull()
-            if (coreResult != null && coreResult.ok && coreResult.data != null) {
-                return@withContext coreResult.data!!
-            }
-        }
-        generateFallback(name = name, format = format, tracks = tracks)
-    }
-
-    fun generateFallback(
-        name: String,
-        format: ExportFormat,
-        tracks: List<TrackItem>,
-    ): PlaylistExportResult {
-        val cleanName = name.trim().ifBlank { "Cloudy歌单" }
-        return when (format) {
-            ExportFormat.M3U8 -> buildM3u8(cleanName, tracks)
-            ExportFormat.CSV -> buildCsv(tracks)
-            ExportFormat.JSON -> buildJson(cleanName, tracks)
-        }
-    }
+            },
+        )
 
     fun suggestedFileName(playlistName: String, format: ExportFormat): String {
         val sanitized = playlistName
@@ -110,94 +81,4 @@ object PlaylistExporter {
             }
         }
     }
-
-    private fun buildM3u8(name: String, tracks: List<TrackItem>): PlaylistExportResult {
-        val sb = StringBuilder()
-        sb.append("#EXTM3U\n")
-        sb.append("#PLAYLIST:").append(sanitizeSingleLine(name)).append('\n')
-        for (track in tracks) {
-            val durationSec = if (track.durationMs > 0L) track.durationMs / 1000L else -1L
-            val title = sanitizeSingleLine(track.title.ifBlank { "未知曲目" })
-            val artist = sanitizeSingleLine(track.artist)
-            val display = if (artist.isNotBlank()) "$artist - $title" else title
-            sb.append("#EXTINF:").append(durationSec).append(',').append(display).append('\n')
-            // Addresses inside this phone mean nothing to another player.
-            val path = sanitizeSingleLine(track.uri).takeUnless { it.startsWith("content:") || it.startsWith("file:") }
-            if (!path.isNullOrBlank()) sb.append(path).append('\n')
-        }
-        return PlaylistExportResult(
-            content = sb.toString(),
-            mimeType = ExportFormat.M3U8.mimeType,
-            extension = ExportFormat.M3U8.extension,
-            count = tracks.size,
-        )
-    }
-
-    private fun buildCsv(tracks: List<TrackItem>): PlaylistExportResult {
-        val sb = StringBuilder()
-        sb.append("title,artist,album,duration_ms,uri,source_id,source_key\n")
-        for (track in tracks) {
-            sb.append(escapeCsv(track.title)).append(',')
-            sb.append(escapeCsv(track.artist)).append(',')
-            sb.append(escapeCsv(track.album)).append(',')
-            sb.append(track.durationMs).append(',')
-            sb.append(escapeCsv(track.uri)).append(',')
-            sb.append(escapeCsv(track.sourceId)).append(',')
-            sb.append(escapeCsv(track.sourceKey)).append('\n')
-        }
-        return PlaylistExportResult(
-            content = sb.toString(),
-            mimeType = ExportFormat.CSV.mimeType,
-            extension = ExportFormat.CSV.extension,
-            count = tracks.size,
-        )
-    }
-
-    private fun buildJson(name: String, tracks: List<TrackItem>): PlaylistExportResult {
-        val arr = JSONArray()
-        for (track in tracks) {
-            arr.put(
-                JSONObject().apply {
-                    put("title", track.title)
-                    put("artist", track.artist)
-                    put("album", track.album)
-                    put("durationMs", track.durationMs)
-                    put("uri", track.uri)
-                    put("sourceId", track.sourceId)
-                    put("sourceKey", track.sourceKey)
-                },
-            )
-        }
-        val root = JSONObject().apply {
-            put("name", name)
-            put("format", "cloudy-playlist-v1")
-            put("count", tracks.size)
-            put("tracks", arr)
-        }
-        return PlaylistExportResult(
-            content = root.toString(2),
-            mimeType = ExportFormat.JSON.mimeType,
-            extension = ExportFormat.JSON.extension,
-            count = tracks.size,
-        )
-    }
-
-    private fun csvText(raw: String): String =
-        if (raw.trimStart().firstOrNull() in listOf('=', '+', '-', '@')) "'$raw" else raw
-
-    internal fun escapeCsv(raw: String): String {
-        val value = csvText(raw)
-        val needsQuote = value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
-        if (!needsQuote) return value
-        return buildString(value.length + 2) {
-            append('"')
-            for (ch in value) {
-                if (ch == '"') append("\"\"") else append(ch)
-            }
-            append('"')
-        }
-    }
-
-    private fun sanitizeSingleLine(raw: String): String =
-        raw.replace('\r', ' ').replace('\n', ' ').trim()
 }

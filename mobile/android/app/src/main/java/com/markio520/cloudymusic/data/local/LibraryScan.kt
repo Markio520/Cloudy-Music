@@ -229,3 +229,16 @@ internal val FOLDER_COVER_NAMES = listOf("cover", "folder", "front")
 internal fun isFolderCover(fileName: String): Boolean =
     fileName.substringBeforeLast('.').lowercase() in FOLDER_COVER_NAMES &&
         fileName.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp")
+
+/** A path below the music folder, as other phones and players have it too. */
+internal fun musicPath(path: String): String = path
+    .replace(Regex("^/storage/(emulated/\\d+|[^/]+)/"), "")
+    .trimStart('/')
+    .replace(Regex("^Music/", RegexOption.IGNORE_CASE), "")
+
+/** The path in the address of a picked document, `…/document/primary%3AMusic%2F歌.flac`; empty when it has only a number. */
+internal fun documentPath(uri: String): String {
+    val id = uri.substringBefore('#').substringAfter("/document/", "")
+    val path = runCatching { java.net.URLDecoder.decode(id.replace("+", "%2B"), "UTF-8") }.getOrDefault("").substringAfter(':', "")
+    return if ('.' in path.substringAfterLast('/')) musicPath(path) else ""
+}

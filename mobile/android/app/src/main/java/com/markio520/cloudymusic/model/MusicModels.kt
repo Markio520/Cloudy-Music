@@ -126,7 +126,7 @@ data class InstalledSourcePack(
 ) {
     /** Ids of the single sources, as songs carry them in [TrackItem.sourceId]. */
     val sourceIds: List<String> by lazy {
-        runCatching { org.json.JSONArray(childrenJson).let { list -> List(list.length()) { list.getJSONObject(it).getString("sourceId") } } }
+        runCatching { org.json.JSONArray(childrenJson).let { list -> List(list.length()) { list.getJSONObject(it).optString("sourceId") } } }
             .getOrDefault(emptyList())
     }
 }

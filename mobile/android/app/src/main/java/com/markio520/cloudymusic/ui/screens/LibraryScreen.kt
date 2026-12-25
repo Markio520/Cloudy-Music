@@ -69,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -244,7 +245,7 @@ internal fun LibraryScreen(
     val playlistEdit = rememberPlaylistEditState()
     var showPlaylistAddMenu by remember { mutableStateOf(false) }
     var currentFolderPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var showSortFilterSheet by remember { mutableStateOf(false) }
+    var showSortFilterSheet by rememberSaveable { mutableStateOf(false) }
     var albumGrid by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var batchState by remember { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
     var pendingLibraryRemoval by remember { mutableStateOf<List<TrackItem>?>(null) }
@@ -301,7 +302,7 @@ internal fun LibraryScreen(
     BackHandler(enabled = orderingPlaylists) { orderingPlaylists = false }
     val scope = rememberCoroutineScope()
     val searchField = remember { FocusRequester() }
-    var showSearch by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
     val searching = showSearch || ui.libraryQuery.isNotEmpty()
     fun closeSearch() {
         showSearch = false

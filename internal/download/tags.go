@@ -32,6 +32,12 @@ type Tags struct {
 // Only the tags are read into memory: the audio, some 50 MB of a lossless
 // song, is copied from the file as it is, a piece at a time.
 func WriteTags(path string, t Tags) error {
+	return WriteTagsAs(path, filepath.Ext(path), t)
+}
+
+// WriteTagsAs is WriteTags for a file whose name does not say its format,
+// which ext does: ".mp3" or ".flac".
+func WriteTagsAs(path, ext string, t Tags) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -41,7 +47,7 @@ func WriteTags(path string, t Tags) error {
 	if err != nil {
 		return err
 	}
-	ext := strings.ToLower(filepath.Ext(path))
+	ext = strings.ToLower(ext)
 	if ext != ".mp3" && ext != ".flac" {
 		return errors.New("download: not an MP3 or a FLAC")
 	}

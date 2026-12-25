@@ -1255,12 +1255,18 @@ class DownloadManager(
         )
 
         // Fetch lyrics & cache cover locally so offline playback has lyrics and artwork.
-        val lyricsText = runCatching {
-            repository.fetchDeclarativeLyrics(workingTask.toMinimalTrack()).orEmpty()
-        }.getOrDefault("")
+        val lyricsText = repository.fetchDeclarativeLyrics(workingTask.toMinimalTrack()).orEmpty()
 
         val wanted = currentCoroutineContext().job
         val cachedCoverUri = cacheCoverForOffline(workingTask.id, workingTask.coverUri) { wanted.isActive }
+
+        // For other players, and for this one after a reinstall. Without it the song is still complete.
+        if (detectedExt == "mp3" || detectedExt == "flac") {
+            CloudyCore.writeTrackTags(
+                partFile.path, detectedExt, workingTask.title, workingTask.artist, workingTask.album, lyricsText,
+                coverPath = cachedCoverUri.takeIf { it.startsWith("file:") }?.let { Uri.parse(it).path }.orEmpty(),
+            )
+        }
 
         // Copying a large file takes seconds, so nothing is locked meanwhile. Whether the download is
         // still wanted is decided once more below, together with its library entry and final state.
@@ -1359,8 +1365,8 @@ class DownloadManager(
 
         // Cross-check with Go shared core when available.
         val b64 = java.util.Base64.getEncoder().encodeToString(header.copyOf(minOf(32, header.size)))
-        val coreRes = runCatching { CloudyCore.validateAudioHeader(b64) }.getOrNull()
-        if (coreRes != null && coreRes.ok && coreRes.data != null) {
+        val coreRes = CloudyCore.validateAudioHeader(b64)
+        if (coreRes.ok && coreRes.data != null) {
             val data = coreRes.data!!
             if (!data.valid) {
                 return LocalHeaderValidation(

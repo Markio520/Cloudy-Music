@@ -188,7 +188,7 @@ class CloudServerInteropTest {
         val a = phone("a")
         val b = phone("b")
         val rows = List(3) { PlaylistImportEntry(it + 1, "歌$it", listOf("甲"), "专辑", 1000L, "", "") }
-        val plan = PlaylistImportPreview("歌单", "txt", rows, 0, 0, emptyList()).planImport(emptyList())
+        val plan = PlaylistImportPreview("歌单", "txt", rows, 0, 0, emptyList()).planImport(emptyList(), emptyList())
         val playlist = a.repo.commitPlaylistImport("歌单", plan) { plan.importRecord(it.id, null, "歌单", 1L) }
         suspend fun Phone.imports() = repo.syncImports(device, CloudSyncScopePrefs()) { _, _ -> true }
         for (p in listOf(a, b)) {

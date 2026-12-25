@@ -13,6 +13,8 @@ import com.markio520.cloudymusic.data.local.ScanStart
 import com.markio520.cloudymusic.data.local.artworkSide
 import com.markio520.cloudymusic.data.local.canDecode
 import com.markio520.cloudymusic.data.local.isFolderCover
+import com.markio520.cloudymusic.data.local.documentPath
+import com.markio520.cloudymusic.data.local.musicPath
 import com.markio520.cloudymusic.data.local.parseCue
 import com.markio520.cloudymusic.data.local.readFiles
 import com.markio520.cloudymusic.data.local.scanMessage
@@ -205,5 +207,16 @@ class LibraryScanTest {
         val held = listOf("content://p/tree/music", "content://p/tree/old", "content://p/document/lyrics", "content://p/document/song")
         val used = setOf("content://p/tree/music", "content://p/tree/old/document/a.flac", "content://p/document/song")
         assertEquals(listOf("content://p/document/lyrics"), unusedGrants(held, used))
+    }
+
+    @Test
+    fun filesAreNamedByTheirPlaceBelowTheMusicFolder() {
+        assertEquals("周杰伦/晴天.flac", musicPath("Music/周杰伦/晴天.flac"))
+        assertEquals("Download/a.mp3", musicPath("/storage/emulated/0/Download/a.mp3"))
+        assertEquals("a.mp3", musicPath("/storage/1234-ABCD/Music/a.mp3"))
+        assertEquals("周杰伦/A+B.flac", documentPath(
+            "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2F%E5%91%A8%E6%9D%B0%E4%BC%A6%2FA+B.flac"))
+        assertEquals("", documentPath("content://com.android.providers.media.documents/document/audio%3A42"))
+        assertEquals("", documentPath("https://example.invalid/a.mp3"))
     }
 }

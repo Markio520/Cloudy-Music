@@ -223,6 +223,20 @@ object CloudyCore {
         return call("track.identity", req) { it.optString("identityKey", "") }
     }
 
+    /** Writes the song's details into an MP3 or FLAC file of this app at [path], in place of those it has. */
+    suspend fun writeTrackTags(path: String, extension: String, title: String, artist: String, album: String, lyrics: String, coverPath: String): CoreResult<Unit> {
+        val req: JSONObject.() -> Unit = {
+            put("path", path)
+            put("extension", extension)
+            put("title", title)
+            put("artist", artist)
+            put("album", album)
+            put("lyrics", lyrics)
+            put("coverPath", coverPath)
+        }
+        return call("track.write_tags", req) { }
+    }
+
     private fun parseImportEntries(rows: JSONArray?): List<PlaylistImportEntry> = rows.mapObjects { e ->
         PlaylistImportEntry(
             pos = e.optInt("pos"),

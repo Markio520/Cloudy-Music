@@ -126,7 +126,9 @@ data class DevicePairingInvite(
     val link: String,
     val code: String,
     val expires: Long,
-)
+) {
+    override fun toString() = "PairOutcome(***, expires=$expires)"
+}
 
 data class ApprovalPollOutcome(
     val status: String,

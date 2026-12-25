@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,15 +119,15 @@ fun PrivateCloudScreen(
     val conflictCopies = cloud.conflicts
     val syncAction = if (cloud.confirmed) onSyncNow else cloud::sync
     val c = CloudyTheme.colors
-    var resetPrefill by remember { mutableStateOf("" to "") } // server + user typed in the login form
+    var resetPrefill by rememberSaveable { mutableStateOf("" to "") } // server + user typed in the login form
 
-    var showResetDialog by remember { mutableStateOf(false) }
-    var showNicknameDialog by remember { mutableStateOf(false) }
-    var showPasswordDialog by remember { mutableStateOf(false) }
-    var showQuotaDialog by remember { mutableStateOf(false) }
-    var showLogoutConfirm by remember { mutableStateOf(false) }
-    var confirmRemoveHash by remember { mutableStateOf<String?>(null) }
-    var renameDeviceTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showResetDialog by rememberSaveable { mutableStateOf(false) }
+    var showNicknameDialog by rememberSaveable { mutableStateOf(false) }
+    var showPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuotaDialog by rememberSaveable { mutableStateOf(false) }
+    var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
+    var confirmRemoveHash by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameDeviceTarget by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     var discardCopy by remember { mutableStateOf<ConflictCopyRecord?>(null) }
     discardCopy?.let { record ->
         CloudyDialog(
@@ -558,8 +559,8 @@ fun PrivateCloudScreen(
                 }
             }
         } else if (pending.limitMeta != null) {
-            var reqLimit by remember { mutableStateOf("${(pending.limitMeta.limit + 1).coerceAtLeast(3)}") }
-            var reqReason by remember { mutableStateOf("新增 Android 手机") }
+            var reqLimit by rememberSaveable { mutableStateOf("${(pending.limitMeta.limit + 1).coerceAtLeast(3)}") }
+            var reqReason by rememberSaveable { mutableStateOf("新增 Android 手机") }
             CloudForm(
                 title = "已达设备数量上限",
                 subtitle = "当前已授权 ${pending.limitMeta.current} / ${pending.limitMeta.limit} 台设备",
@@ -577,9 +578,9 @@ fun PrivateCloudScreen(
     }
 
     ui.firstJoinPrompt?.let { first ->
-        var user by remember { mutableStateOf(first.username) }
+        var user by rememberSaveable { mutableStateOf(first.username) }
         var pw by remember { mutableStateOf("") }
-        var nick by remember { mutableStateOf(first.nickname) }
+        var nick by rememberSaveable { mutableStateOf(first.nickname) }
         CloudForm(
             title = "欢迎加入私人云",
             onDismissRequest = onDismissFirstJoin,
@@ -631,8 +632,8 @@ fun PrivateCloudScreen(
     }
 
     if (showResetDialog) {
-        var rBase by remember { mutableStateOf(resetPrefill.first) }
-        var rUser by remember { mutableStateOf(resetPrefill.second) }
+        var rBase by rememberSaveable { mutableStateOf(resetPrefill.first) }
+        var rUser by rememberSaveable { mutableStateOf(resetPrefill.second) }
         var rCode by remember { mutableStateOf("") }
         var rNewPw by remember { mutableStateOf("") }
         CloudForm(
@@ -656,7 +657,7 @@ fun PrivateCloudScreen(
     }
 
     if (showNicknameDialog) {
-        var nick by remember { mutableStateOf(ui.accountProfile?.nickname.orEmpty()) }
+        var nick by rememberSaveable { mutableStateOf(ui.accountProfile?.nickname.orEmpty()) }
         CloudForm(
             title = "修改昵称",
             onDismissRequest = { showNicknameDialog = false },
@@ -671,7 +672,7 @@ fun PrivateCloudScreen(
     if (showPasswordDialog) {
         val hasPw = ui.accountProfile?.hasPassword == true
         var curPw by remember { mutableStateOf("") }
-        var user by remember { mutableStateOf(ui.accountProfile?.username.orEmpty()) }
+        var user by rememberSaveable { mutableStateOf(ui.accountProfile?.username.orEmpty()) }
         var newPw by remember { mutableStateOf("") }
         CloudForm(
             title = if (hasPw) "修改个人密码" else "补设个人密码",
@@ -696,8 +697,8 @@ fun PrivateCloudScreen(
     }
 
     if (showQuotaDialog) {
-        var targetLimit by remember { mutableStateOf("${((ui.accountProfile?.deviceLimit ?: 2) + 1)}") }
-        var reason by remember { mutableStateOf("") }
+        var targetLimit by rememberSaveable { mutableStateOf("${((ui.accountProfile?.deviceLimit ?: 2) + 1)}") }
+        var reason by rememberSaveable { mutableStateOf("") }
         CloudForm(
             title = "申请增加设备上限",
             onDismissRequest = { showQuotaDialog = false },
@@ -730,7 +731,7 @@ fun PrivateCloudScreen(
     }
 
     renameDeviceTarget?.let { (hash, oldName) ->
-        var devName by remember { mutableStateOf(oldName) }
+        var devName by rememberSaveable { mutableStateOf(oldName) }
         CloudForm(
             title = "重命名设备",
             onDismissRequest = { renameDeviceTarget = null },
@@ -871,10 +872,10 @@ internal fun CloudPairingSection(
 ) {
     val c = CloudyTheme.colors
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    var loginTab by remember { mutableIntStateOf(0) }
+    var loginTab by rememberSaveable { mutableIntStateOf(0) }
     var inviteInput by remember { mutableStateOf("") }
-    var baseUrlInput by remember { mutableStateOf("") }
-    var usernameInput by remember { mutableStateOf("") }
+    var baseUrlInput by rememberSaveable { mutableStateOf("") }
+    var usernameInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(

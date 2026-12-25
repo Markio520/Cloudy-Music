@@ -24,6 +24,7 @@ import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.core.LyricLine
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.data.audio.ProAudioManager
 import com.markio520.cloudymusic.data.stats.EffectiveListenTracker
 import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
@@ -1609,7 +1610,7 @@ class PlaybackController(
                     repository.db.getTrack(key)?.lyricsText.orEmpty()
                 }).ifBlank {
                     if (preferDb) return@withContext "" to fromDb
-                    if (track.rawSourceJson.isBlank()) return@withContext "" to fromDb
+                    if (track.rawSourceJson.isBlank()) return@withContext LocalAudioScanner.embeddedLyrics(context, track) to fromDb
                     val lyrics = repository.fetchDeclarativeLyrics(track).orEmpty()
                     if (lyrics.isNotBlank()) {
                         withContext(writes) { repository.db.updateTrackLyrics(key, lyrics) }

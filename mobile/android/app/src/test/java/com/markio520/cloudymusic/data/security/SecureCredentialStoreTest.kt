@@ -1,6 +1,10 @@
 package com.markio520.cloudymusic.data.security
 
+import com.markio520.cloudymusic.core.ApprovalPollOutcome
 import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.core.PairOutcome
+import com.markio520.cloudymusic.core.PendingApprovalMeta
+import com.markio520.cloudymusic.ui.PendingLoginContext
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
 import java.security.ProviderException
@@ -110,6 +114,18 @@ class SecureCredentialStoreTest {
             assertEquals("先重试一次，仍不行才换密钥", replaced, keys.deleted)
             assertEquals(next, store.loadDevice().getOrThrow())
         }
+    }
+
+    @Test
+    fun secretsAreNotPrinted() {
+        val approval = PendingApprovalMeta("id", "admin", "SECRET", 1, 1, 2)
+        listOf(
+            CloudDevice("https://cloud.invalid", "SECRET", "library"),
+            approval,
+            ApprovalPollOutcome("approved", token = "SECRET"),
+            PairOutcome("https://cloud.invalid/#SECRET", "SECRET", 1),
+            PendingLoginContext("https://cloud.invalid", "me", "SECRET", approvalMeta = approval),
+        ).forEach { assertFalse("$it", "SECRET" in "$it") }
     }
 
     private companion object {

@@ -1,14 +1,20 @@
 package com.markio520.cloudymusic.data
 
+import com.markio520.cloudymusic.core.CheckedChange
+import com.markio520.cloudymusic.data.local.BlockedSync
+import java.io.IOException
+import com.markio520.cloudymusic.core.PlaylistMatch
+import com.markio520.cloudymusic.core.PlaylistImportEntry
 import android.content.Context
 import com.markio520.cloudymusic.data.cloud.*
 import com.markio520.cloudymusic.data.local.asKeyValueStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
-import com.markio520.cloudymusic.model.findMatch
+import com.markio520.cloudymusic.model.certain
 import com.markio520.cloudymusic.model.normalizeTrackKeyPart
+import com.markio520.cloudymusic.model.toEntry
+import com.markio520.cloudymusic.model.toLibrarySong
 import com.markio520.cloudymusic.model.manifest
-import com.markio520.cloudymusic.model.playableByTitle
 import com.markio520.cloudymusic.model.planImport
 import com.markio520.cloudymusic.model.record
 import com.markio520.cloudymusic.model.removedItems
@@ -654,25 +660,36 @@ class CloudyRepository(private val context: Context) {
 
     // --- Playlist Import (via Go shared core) ---
 
-    suspend fun previewPlaylistImport(input: String, name: String): CoreResult<PlaylistImportPreview> =
-        CloudyCore.parsePlaylistImport(input, name)
+    suspend fun previewPlaylistFile(bytes: ByteArray, fileName: String, name: String): CoreResult<PlaylistImportPreview> =
+        CloudyCore.parsePlaylistFile(bytes, fileName, name)
 
-    internal suspend fun planImport(preview: PlaylistImportPreview) = withContext(Dispatchers.IO) {
-        preview.planImport(db.getAllTracks())
+    /** Songs an imported line can stand for, and for each of [entries] which of them do. */
+    private suspend fun matchLibrary(entries: List<PlaylistImportEntry>): Pair<List<TrackItem>, List<PlaylistMatch>> = withContext(Dispatchers.IO) {
+        val library = db.getAllTracks().filter { it.playable }
+        val paths = LocalAudioScanner.filePaths(context, library)
+        val result = CloudyCore.matchPlaylist(entries, library.map { it.toLibrarySong(paths[it.identityKey].orEmpty()) })
+        library to (result.data?.takeIf { result.ok } ?: throw IOException(result.error))
     }
 
-    /** Library songs for the pending rows of [record], by row id. */
-    internal suspend fun matchPending(record: com.markio520.cloudymusic.model.PlaylistImportRecord): Map<String, TrackItem> =
-        withContext(Dispatchers.IO) {
-            val byTitle = db.getAllLocalTracks().playableByTitle()
-            buildMap {
-                for (item in record.items) {
-                    ensureActive()
-                    if (item.status != com.markio520.cloudymusic.model.ImportTrackStatus.PENDING || item.locked) continue
-                    item.findMatch(byTitle)?.let { put(item.id, it) }
-                }
-            }
-        }
+    internal suspend fun planImport(preview: PlaylistImportPreview): ImportPlan {
+        val (library, matches) = matchLibrary(preview.entries)
+        return preview.planImport(library, matches)
+    }
+
+    /** The certain songs for the pending rows of [record] by row id, and how many other rows have similar songs. */
+    internal suspend fun matchPending(record: com.markio520.cloudymusic.model.PlaylistImportRecord): Pair<Map<String, TrackItem>, Int> {
+        val rows = record.items.filter { it.status == com.markio520.cloudymusic.model.ImportTrackStatus.PENDING && !it.locked }
+        if (rows.isEmpty()) return emptyMap<String, TrackItem>() to 0
+        val (library, matches) = matchLibrary(rows.map { it.toEntry() })
+        val found = rows.zip(matches).mapNotNull { (row, match) -> match.certain(library)?.let { row.id to it } }.toMap()
+        return found to matches.count { it.status == "pending" }
+    }
+
+    /** Songs [row] may stand for, the most similar first. */
+    internal suspend fun matchCandidates(row: com.markio520.cloudymusic.model.ImportTrackRecord): List<TrackItem> {
+        val (library, matches) = matchLibrary(listOf(row.toEntry()))
+        return matches.firstOrNull()?.tracks.orEmpty().mapNotNull(library::getOrNull)
+    }
 
     internal suspend fun commitPlaylistImport(
         name: String,
