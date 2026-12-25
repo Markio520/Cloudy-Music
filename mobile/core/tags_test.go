@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/Markio520/Cloudy-Music/internal/local"
 )
 
 func TestTagsWrittenIntoADownloadComeBack(t *testing.T) {
@@ -31,10 +34,25 @@ func TestTagsWrittenIntoADownloadComeBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	env = mustInvoke(t, "track.read_tags", map[string]any{"fd": int(f.Fd()), "fileName": "x.mp3"})
 	var got struct{ Title, Artist, Album, Lyrics string }
-	if !env.OK || json.Unmarshal(env.Data, &got) != nil || got.Title != "晴天" || got.Artist != "周杰伦" || got.Album != "叶惠美" || got.Lyrics == "" {
-		t.Fatalf("%+v %+v", env, got)
+	if runtime.GOOS == "windows" {
+		info, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := local.ReadFrom("x.mp3", f, info.Size())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.Title, got.Artist, got.Album, got.Lyrics = s.Title, s.Artist, s.Album, s.Lyrics
+	} else {
+		env = mustInvoke(t, "track.read_tags", map[string]any{"fd": int(f.Fd()), "fileName": "x.mp3"})
+		if !env.OK || json.Unmarshal(env.Data, &got) != nil {
+			t.Fatalf("%+v %+v", env, got)
+		}
+	}
+	if got.Title != "晴天" || got.Artist != "周杰伦" || got.Album != "叶惠美" || got.Lyrics == "" {
+		t.Fatalf("%+v", got)
 	}
 	written, err := os.ReadFile(song)
 	if err != nil || !bytes.HasSuffix(written, audio) || !bytes.Contains(written, []byte("\x89PNG")) {

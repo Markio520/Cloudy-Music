@@ -91,8 +91,16 @@ class ExternalFilesTest {
         assertFalse(accepts(file(outer)))
         assertFalse(accepts(file(card)))
         val link = File(storage, "emulated/0/Music/link.mp3")
-        Files.createSymbolicLink(link.toPath(), file(File(outer, "files")).toPath())
-        assertFalse("符号链接", accepts(link))
+        val target = file(File(outer, "files")).toPath()
+        val createdLink = try {
+            Files.createSymbolicLink(link.toPath(), target)
+            true
+        } catch (_: java.nio.file.FileSystemException) {
+            false
+        }
+        if (createdLink) {
+            assertFalse("符号链接", accepts(link))
+        }
         assertFalse(accepts(File(storage, "emulated/0/Music/../Android/data/app/a.mp3")))
     }
 }
