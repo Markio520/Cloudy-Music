@@ -93,41 +93,42 @@ fun MusicDetail(
                 val custom = (page as? MusicPage.Custom)?.let { open -> saved.firstOrNull { it.id == open.id } }
                 if (auto == null && custom == null) {
                     if (loaded) LaunchedEffect(Unit) { vm.closeOverlay() }
-                    return@key MusicLoading()
-                }
-                var editing by rememberSaveable { mutableStateOf(false) }
-                val tracks by produceState<List<TrackItem>?>(null, context, custom) {
-                    value = withContext(Dispatchers.Default) {
-                        if (auto != null) SmartDiscoveryEngine.resolveAutoSmartPlaylist(auto, context, Int.MAX_VALUE)
-                        else SmartDiscoveryEngine.evaluateCustomSmartPlaylist(requireNotNull(custom), context)
+                    MusicLoading()
+                } else {
+                    var editing by rememberSaveable { mutableStateOf(false) }
+                    val tracks by produceState<List<TrackItem>?>(null, context, custom) {
+                        value = withContext(Dispatchers.Default) {
+                            if (auto != null) SmartDiscoveryEngine.resolveAutoSmartPlaylist(auto, context, Int.MAX_VALUE)
+                            else SmartDiscoveryEngine.evaluateCustomSmartPlaylist(requireNotNull(custom), context)
+                        }
                     }
-                }
-                tracks?.let {
-                    SmartPlaylistDetailScreen(
-                        title = auto?.title ?: custom!!.name,
-                        subtitle = auto?.subtitle ?: "动态匹配 · " + custom!!.matchMode.label,
-                        tracks = it, currentTrackId = current, isActuallyPlaying = playing,
-                        favoriteIds = context.favoriteIds, onBack = vm::closeOverlay, onPlayAll = playAll,
-                        onShufflePlay = shuffle, onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
-                        onPlayTrack = play, onToggleFavorite = vm::toggleFavorite,
-                        onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
-                        onEditRules = if (custom != null) ({ editing = true }) else null,
-                        bottomContentPadding = bottomContentPadding,
+                    tracks?.let {
+                        SmartPlaylistDetailScreen(
+                            title = auto?.title ?: custom!!.name,
+                            subtitle = auto?.subtitle ?: "动态匹配 · " + custom!!.matchMode.label,
+                            tracks = it, currentTrackId = current, isActuallyPlaying = playing,
+                            favoriteIds = context.favoriteIds, onBack = vm::closeOverlay, onPlayAll = playAll,
+                            onShufflePlay = shuffle, onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
+                            onPlayTrack = play, onToggleFavorite = vm::toggleFavorite,
+                            onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
+                            onEditRules = if (custom != null) ({ editing = true }) else null,
+                            bottomContentPadding = bottomContentPadding,
+                        )
+                    } ?: MusicLoading()
+                    if (editing && custom != null) CustomSmartPlaylistEditorDialog(
+                        initial = custom,
+                        context = context,
+                        onDismiss = { editing = false },
+                        onConfirm = {
+                            vm.discovery.save(it)
+                            editing = false
+                        },
+                        onSaveAsRegularPlaylist = { name, list ->
+                            vm.saveTracksAsPlaylist(name, list)
+                            editing = false
+                        },
                     )
-                } ?: MusicLoading()
-                if (editing && custom != null) CustomSmartPlaylistEditorDialog(
-                    initial = custom,
-                    context = context,
-                    onDismiss = { editing = false },
-                    onConfirm = {
-                        vm.discovery.save(it)
-                        editing = false
-                    },
-                    onSaveAsRegularPlaylist = { name, list ->
-                        vm.saveTracksAsPlaylist(name, list)
-                        editing = false
-                    },
-                )
+                }
             }
         }
     }
