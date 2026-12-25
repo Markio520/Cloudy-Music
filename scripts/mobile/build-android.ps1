@@ -1,6 +1,6 @@
 ﻿param(
     [string]$AndroidEnvRoot = "D:\AndroidEnv",
-    [string]$GoExe = "D:\Cloudy\build\go\bin\go.exe",
+    [string]$GoExe = "D:\AndroidEnv\go\bin\go.exe",
     [string]$GradleBin = "D:\AndroidEnv\gradle-dist\gradle-8.11.1\bin\gradle.bat",
     [switch]$SkipTests,
     # 正式包：只含 arm64，需要签名密钥和更新公钥（环境变量或 mobile/android/release.properties，见 docs/mobile/android.md）

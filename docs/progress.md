@@ -2,6 +2,14 @@
 
 快照日期 2026-12-25 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-25 合入安卓完整补丁并重新构建（本地提交 b6dfda0，未推送）
+
+- **合入**：`git am` 干净合入补丁（127 个文件），本地提交 b6dfda0。
+- **验证（Windows）**：gofmt、`go vet`、`mygo vet` 通过；`internal/privatecloud`、`internal/serverui`、`internal/customsource`、`cmd/cloudyd`、`cmd/cloudyd-ctl`、`cmd/cloudy-server` 单测通过。安卓脚本含 `mobile/core`、`mobile/client` 测试，及 `:cloudycore`、`:app` JVM 单测，通过。`internal/app` 全量未跑。
+- **构建**：Windows 候选包 `build/windows-candidate-20261225-v3/`（基线 b6dfda0，通过载荷与安装器校验，未签名）；安卓调试包 `build/mobile/android/deliverables/20261225-195100-996/`，SHA-256 `93f5e377…8b2a9e`；正式包 `…/20261225-195740-543/`（只含 arm64，已用发布密钥签名）。核心库已重编并通过 16 KB 对齐检查。
+- **模拟器**：CloudyPreview（Android 35）冷启动后覆盖安装调试包并打开主界面；未逐项走验证步骤。
+- **尚未验证**：Windows 实机局域网访问（防火墙、网卡）、安卓真机与扫码、验证步骤文档里的各项手测。
+
 ## 2026-12-25 局域网直连（基线 21602ca，补丁交付，未推送）
 
 - **范围**：电脑端与服务端新增“局域网访问”开关（默认关）；同步端口以持久保存的自签证书提供 HTTPS；邀请链接带证书指纹，手机与桌面客户端按指纹固定校验；电脑地址变化后广播查找并凭指纹认回；网卡选择；仅专用网络的防火墙规则；手机端分开提示本机地址、http、证书不符与连不上；本机地址的邀请不再显示二维码。
