@@ -4,6 +4,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
@@ -48,7 +49,25 @@ func (a *app) noteLocalFiles() {
 			mi.AddByName(it.Track.ID, it.Track.Name, trackFirstArtist(it.Track), it.Track.Duration, it.Path)
 		}
 	}
+	for _, items := range [][]download.Item{a.lib.items, a.dl.items} {
+		for _, it := range items {
+			mi.AddSong(it.Track.Name, it.Track.ArtistNames(), it.Track.Duration, it.Path)
+		}
+	}
 	a.localFiles.Store(&localIndex{index: mi})
+}
+
+// fileOfOtherDevice is the file here of a song that another device keeps as a
+// file of its own. The song itself stays the other device's.
+func (a *app) fileOfOtherDevice(t model.Track) string {
+	if t.LocalPath != "" || t.SourceID != "device-file" && t.SourceID != "local" {
+		return ""
+	}
+	idx, _ := a.localFiles.Load().(*localIndex)
+	if idx == nil {
+		return ""
+	}
+	return idx.index.LookupSong(t.Name, t.ArtistNames(), t.Duration)
 }
 
 // localFileFor is the file the song t plays from, or "" for the network: a

@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,24 +11,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PushPin
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.automirrored.rounded.PlaylistPlay
+import com.markio520.cloudymusic.ui.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -45,11 +39,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.model.PlaylistItem
+import com.markio520.cloudymusic.model.PlaylistSort
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
+import com.markio520.cloudymusic.ui.components.ReorderHandle
+import com.markio520.cloudymusic.ui.components.ReorderState
+import com.markio520.cloudymusic.ui.components.reorderRow
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
@@ -78,7 +76,27 @@ fun LazyListScope.libraryPlaylistItems(
     onOpenFavorites: () -> Unit,
     onOpenPlaylist: (PlaylistItem) -> Unit,
     onPinPlaylist: ((PlaylistItem) -> Unit)?,
+    sort: PlaylistSort,
+    onSort: (PlaylistSort) -> Unit,
+    /** Set while the order is being changed; its items are [playlists]. */
+    reorder: ReorderState<PlaylistItem>?,
+    onReorder: (Boolean) -> Unit,
 ) {
+    if (reorder != null) {
+        item(key = "pl_order_header") {
+            PlaylistGroupHeader("调整顺序") {
+                Text(
+                    "完成",
+                    Modifier.clip(CircleShape).clickable { onReorder(false) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = CloudyTheme.colors.accent,
+                    fontSize = CloudyType.Action,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        items(reorder.items, key = { "pl_${it.id}" }) { pl -> PlaylistOrderRow(pl, reorder, reorderRow(reorder, "pl_${pl.id}")) }
+        return
+    }
     val created = playlists.filterNot { it.id in importedIds }
     val imported = playlists.filter { it.id in importedIds }
     item(key = "pl_favorites") {
@@ -92,7 +110,11 @@ fun LazyListScope.libraryPlaylistItems(
         )
     }
     item(key = "pl_created_header") {
-        PlaylistGroupHeader("我创建的 · ${created.size}", onAdd = { edit.creating = true })
+        PlaylistGroupHeader("我创建的 · ${created.size}") {
+            if (playlists.size > 1) PlaylistSortButton(sort, onSort, onReorder)
+            // Small + (owner request): replaces the former 「新建歌单…」 row.
+            HeaderButton(CloudyIcons.Add, "新建歌单") { edit.creating = true }
+        }
     }
     items(created, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
     // 导入的: only when there is something to show; importing itself lives in the header + menu.
@@ -103,7 +125,7 @@ fun LazyListScope.libraryPlaylistItems(
 }
 
 @Composable
-private fun PlaylistGroupHeader(text: String, onAdd: (() -> Unit)? = null) {
+private fun PlaylistGroupHeader(text: String, actions: @Composable () -> Unit = {}) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 20.dp, bottom = 8.dp),
@@ -116,18 +138,49 @@ private fun PlaylistGroupHeader(text: String, onAdd: (() -> Unit)? = null) {
             fontWeight = FontWeight.SemiBold,
             color = c.inkSecondary,
         )
-        if (onAdd != null) {
-            // Small + (owner request): replaces the former 「新建歌单…」 row.
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable(onClickLabel = "新建歌单", onClick = onAdd),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(CloudyIcons.Add, contentDescription = "新建歌单", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
+    }
+}
+
+@Composable
+private fun HeaderButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.size(28.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = CloudyTheme.colors.inkSecondary, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun PlaylistSortButton(sort: PlaylistSort, onSort: (PlaylistSort) -> Unit, onReorder: (Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        HeaderButton(CloudyIcons.Sort, "歌单排序，当前${sort.label}") { open = true }
+        CloudyMenuSheet(expanded = open, onDismissRequest = { open = false }) {
+            PlaylistSort.entries.forEach { choice ->
+                CloudyMenuItem(label = choice.label, icon = CloudyIcons.Sort, selected = choice == sort, onClick = {
+                    open = false
+                    onSort(choice)
+                })
             }
+            CloudyMenuItem(label = "调整顺序", icon = CloudyIcons.Edit, onClick = {
+                open = false
+                onSort(PlaylistSort.MANUAL)
+                onReorder(true)
+            })
         }
+    }
+}
+
+@Composable
+private fun PlaylistOrderRow(pl: PlaylistItem, reorder: ReorderState<PlaylistItem>, modifier: Modifier) {
+    val c = CloudyTheme.colors
+    Row(modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        CoverArt(coverUri = pl.coverUri, size = 48.dp, cornerRadius = CloudyCorners.Small, seed = pl.id)
+        Spacer(Modifier.width(12.dp))
+        Text(pl.name, Modifier.weight(1f), fontSize = CloudyType.Body, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        ReorderHandle(reorder, "pl_${pl.id}")
     }
 }
 
@@ -144,7 +197,7 @@ private fun PlaylistEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -180,7 +233,7 @@ private fun PlaylistRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .clickable { onOpenPlaylist(pl) }
             .padding(start = 20.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

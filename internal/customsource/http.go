@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Markio520/Cloudy-Music/internal/netproxy"
 )
 
 type httpSource struct {
@@ -28,6 +30,7 @@ var sourceTransport = newSourceTransport()
 
 func newSourceTransport() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = netproxy.ProxyOrEnvironment
 	tr.ResponseHeaderTimeout = 10 * time.Second
 	tr.MaxResponseHeaderBytes = 64 << 10
 	return tr

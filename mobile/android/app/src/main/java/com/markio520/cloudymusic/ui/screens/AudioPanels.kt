@@ -53,9 +53,9 @@ fun ProAudioPanel(onDismiss: () -> Unit) {
 }
 
 @Composable
-fun SmartDuplicates(tracks: List<TrackItem>, onBack: () -> Unit, onRemove: (List<TrackItem>) -> Unit) {
+fun SmartDuplicates(tracks: List<TrackItem>, onBack: () -> Unit, onPreview: (TrackItem) -> Unit, onRemove: (List<TrackItem>) -> Unit) {
     val groups by produceState<List<SmartDuplicateGroup>>(emptyList(), tracks) {
         value = withContext(Dispatchers.Default) { SmartDuplicateAnalyzer.analyze(tracks) }
     }
-    SmartDuplicateManagerScreen(groups, onBack) { _, _, removed -> onRemove(removed) }
+    SmartDuplicateManagerScreen(groups, onBack, { _, _, removed -> onRemove(removed) }, onRemove, onPreview)
 }

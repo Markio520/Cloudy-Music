@@ -90,7 +90,7 @@ class BluetoothHeadsetMonitor(
                 context,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             registered = true
         }.onFailure {
@@ -103,7 +103,7 @@ class BluetoothHeadsetMonitor(
                     context,
                     receiver,
                     fallback,
-                    ContextCompat.RECEIVER_EXPORTED,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
                 registered = true
             }

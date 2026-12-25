@@ -1,6 +1,7 @@
 package sourcepack
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -23,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/netproxy"
 )
 
 const MaxSize = 1 << 20
@@ -306,7 +308,14 @@ func importDialContext(lookup func(context.Context, string, string) ([]netip.Add
 				continue
 			}
 			allowed = true
-			conn, e := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+			target := net.JoinHostPort(ip.String(), port)
+			var conn net.Conn
+			var e error
+			if proxy := netproxy.For(host); proxy != nil {
+				conn, e = dialThrough(ctx, dialer, proxy.Host, target)
+			} else {
+				conn, e = dialer.DialContext(ctx, "tcp", target)
+			}
 			if e == nil {
 				return conn, nil
 			}
@@ -317,6 +326,33 @@ func importDialContext(lookup func(context.Context, string, string) ([]netip.Add
 		}
 		return nil, errBlockedImportAddr
 	}
+}
+
+// dialThrough opens a tunnel to target. The proxy gets the address that was
+// checked, not the name, which it might resolve to something in its network.
+func dialThrough(ctx context.Context, dialer net.Dialer, proxy, target string) (net.Conn, error) {
+	conn, err := dialer.DialContext(ctx, "tcp", proxy)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: http.Header{}}
+	if err = req.Write(conn); err == nil {
+		// The server says nothing before the TLS handshake, so no byte of it is left in the buffer.
+		var res *http.Response
+		if res, err = http.ReadResponse(bufio.NewReader(io.LimitReader(conn, 64<<10)), req); err == nil && res.StatusCode != http.StatusOK {
+			err = fmt.Errorf("代理拒绝连接 HTTP %d", res.StatusCode)
+		}
+	}
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, conn.SetDeadline(time.Time{})
 }
 
 func newImportClient(lookup func(context.Context, string, string) ([]netip.Addr, error)) *http.Client {

@@ -37,6 +37,9 @@ enum class ExportScope(val label: String) {
  */
 object PlaylistExporter {
 
+    /** The clipboard passes everything through one small system buffer; a larger text ends the app. */
+    fun fitsClipboard(text: String): Boolean = text.toByteArray().size <= 200 * 1024
+
     suspend fun generateExport(
         name: String,
         format: ExportFormat,

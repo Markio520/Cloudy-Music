@@ -215,10 +215,10 @@ class CloudyCoreTest {
             assertEquals("source.search", method)
             val pack = JSONObject(payload).getJSONArray("packs").getJSONObject(0)
             assertEquals("SIGNED", pack.getString("raw"))
-            assertEquals("b", pack.getJSONArray("disabled").getString(0))
+            assertEquals("b", pack.getJSONArray("children").getString(0))
             """{"ok":true,"data":{"tracks":[{"sourceId":"s","key":"1","title":"歌","artists":["甲"],"candidates":[{"sourceId":"t","key":"2"}]}]}}"""
         }
-        val track = CloudyCore.searchSources("歌", listOf(SourcePackSpec("SIGNED", setOf("b")))).data!!.single()
+        val track = CloudyCore.searchSources("歌", listOf(SourcePackSpec("SIGNED", listOf("b")))).data!!.single()
         assertEquals("t", JSONObject(track.rawJson).getJSONArray("candidates").getJSONObject(0).getString("sourceId"))
     }
 

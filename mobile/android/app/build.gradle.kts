@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -44,6 +46,44 @@ val bundleDocs = tasks.register<BundleDocsTask>("bundleDocs") {
     targets.set(bundledDocs.values.toList())
 }
 
+// Interface tests run on the JVM against Robolectric's Android 15 image (test only, never packaged).
+// ROBOLECTRIC_DEPS points at a directory that already holds the jar; otherwise Gradle fetches it once.
+val robolectricImage: Configuration by configurations.creating
+val localRobolectric: String? = providers.environmentVariable("ROBOLECTRIC_DEPS").orNull
+val robolectricSdk = tasks.register<Sync>("robolectricSdk") {
+    from(robolectricImage)
+    into(layout.buildDirectory.dir("robolectric-sdk"))
+}
+val robolectricDir: Provider<Directory> =
+    if (localRobolectric != null) provider { layout.projectDirectory.dir(localRobolectric) }
+    else layout.buildDirectory.dir("robolectric-sdk")
+
+// What only the owner has. Each value comes from the environment or from mobile/android/release.properties
+// (ignored by git); nothing here is ever generated or committed.
+val releaseFile = rootDir.resolve("release.properties")
+val releaseProperties = Properties().apply { if (releaseFile.isFile) releaseFile.inputStream().use(::load) }
+fun releaseSetting(name: String): String =
+    (providers.environmentVariable(name).orNull ?: releaseProperties.getProperty(name)).orEmpty().trim()
+
+val signingNames = listOf("CLOUDY_KEYSTORE", "CLOUDY_KEYSTORE_PASSWORD", "CLOUDY_KEY_ALIAS", "CLOUDY_KEY_PASSWORD")
+// Ed25519 public key (base64, 32 raw bytes) for update-android.json.sig; empty = updates open the release page.
+val updateKeyName = "CLOUDY_UPDATE_PUBLIC_KEY"
+val canSign = signingNames.all { releaseSetting(it).isNotEmpty() }
+
+/** Stops a release package before any work when something it needs is missing. */
+val checkReleaseSettings = tasks.register("checkReleaseSettings") {
+    val missing = (signingNames + updateKeyName).filter { releaseSetting(it).isEmpty() }
+    val keystore = releaseSetting("CLOUDY_KEYSTORE")
+    val file = releaseFile.path
+    doLast {
+        if (missing.isNotEmpty()) {
+            throw GradleException("正式包缺少：${missing.joinToString("、")}。请设为环境变量，或写进 $file（不入库）。")
+        }
+        if (!File(keystore).isFile) throw GradleException("找不到签名密钥文件：$keystore（要写绝对路径）")
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseSettings) }
+
 android {
     namespace = "com.markio520.cloudymusic"
     compileSdk = 35
@@ -55,22 +95,24 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Ed25519 public key (base64, 32 raw bytes) for update-android.json.sig. Empty until the release key
-        // exists: manifests are then treated as unverified and never installed in-app (decisions 22–23).
-        buildConfigField(
-            "String",
-            "UPDATE_PUBLIC_KEY",
-            "\"${providers.gradleProperty("cloudy.updatePublicKey").getOrElse("")}\"",
-        )
+        buildConfigField("String", "UPDATE_PUBLIC_KEY", "\"${releaseSetting(updateKeyName)}\"")
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    if (canSign) {
+        signingConfigs.create("release") {
+            storeFile = File(releaseSetting("CLOUDY_KEYSTORE"))
+            storePassword = releaseSetting("CLOUDY_KEYSTORE_PASSWORD")
+            keyAlias = releaseSetting("CLOUDY_KEY_ALIAS")
+            keyPassword = releaseSetting("CLOUDY_KEY_PASSWORD")
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
+            ndk { abiFilters += "arm64-v8a" }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -78,6 +120,8 @@ android {
         }
         debug {
             isDebuggable = true
+            // x86_64 is only for the emulator.
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
     }
 
@@ -91,6 +135,17 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all {
+            it.maxHeapSize = "1536m"
+            it.systemProperty("robolectric.graphicsMode", "NATIVE")
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", robolectricDir.get().asFile.path)
+            it.systemProperty("cloudy.shots", providers.environmentVariable("CLOUDY_SHOTS").getOrElse(""))
+            if (localRobolectric == null) it.dependsOn(robolectricSdk)
+        }
     }
     packaging {
         resources {
@@ -115,7 +170,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.foundation:foundation")
 
@@ -151,4 +205,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20240303")
+    testImplementation(composeBom)
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    robolectricImage("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") { isTransitive = false }
 }

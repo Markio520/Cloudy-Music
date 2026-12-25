@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
@@ -153,5 +154,38 @@ func TestExplicitMark(t *testing.T) {
 	}
 	if !(&model.Album{Mark: 1056768}).Explicit() {
 		t.Error("album mark")
+	}
+}
+
+// A song another device has as a file plays from the same song in the local
+// music here, and only when there is no doubt which one it is.
+func TestFileOfOtherDevicePlaysFromLocalMusic(t *testing.T) {
+	a := newTestApp()
+	path := filepath.Join(t.TempDir(), "晴天.flac")
+	song := model.Track{SourceID: "local", SourceKey: "ms:9:12", Name: "晴天", Artists: []model.Artist{{Name: "周杰伦/杨瑞代"}}, Duration: 269000}
+	file := func(path string, ms int64) download.Item {
+		return download.Item{Track: model.Track{Name: "晴天", Artists: []model.Artist{{Name: "周杰伦"}, {Name: "杨瑞代"}}, Duration: ms}, Path: path}
+	}
+	a.noteLocalFiles()
+	if !a.trackSourceMissing(song) || a.playbackFile(song) != "" {
+		t.Fatal("found without a file")
+	}
+	a.lib.items = []download.Item{file(path, 269400), file(path+".live.flac", 301000)}
+	a.noteLocalFiles()
+	if got := a.playbackFile(song); got != path || a.trackSourceMissing(song) {
+		t.Fatalf("plays from %q", got)
+	}
+	if s := shareSong(song); s.Source != "local" || s.Key != "ms:9:12" {
+		t.Fatalf("the song changed its identity: %+v", s)
+	}
+	other := song
+	other.SourceID = "demo"
+	if a.playbackFile(other) != "" {
+		t.Fatal("an online song was replaced")
+	}
+	a.lib.items = append(a.lib.items, file(path+".copy.flac", 268800))
+	a.noteLocalFiles()
+	if got := a.playbackFile(song); got != "" {
+		t.Fatalf("guessed %q of two", got)
 	}
 }

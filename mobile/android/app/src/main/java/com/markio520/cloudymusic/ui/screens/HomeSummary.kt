@@ -3,6 +3,9 @@ package com.markio520.cloudymusic.ui.screens
 import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
 import com.markio520.cloudymusic.model.TrackItem
 import java.time.LocalDate
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** Pure text / count helpers behind the 首页 (01/02); kept free of Compose so they can be unit-tested. */
 
@@ -57,3 +60,31 @@ fun tileCountLabel(count: Int): String = if (count > 0) "$count 首" else "暂�
 /** 「北纬三十度 · 落日飞行」 under a 最近播放 row; album dropped when blank. */
 fun artistAlbumLine(track: TrackItem): String =
     listOf(track.artist, track.album).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** What 首页 shows of the whole library. Worked out once per library and day, away from the screen. */
+data class HomeLibrary(
+    val recentAdded: List<TrackItem> = emptyList(),
+    val lossless: Int = 0,
+    val anyCover: String = "",
+    val recentCover: String = "",
+    val losslessCover: String = "",
+)
+
+fun homeLibrary(library: List<TrackItem>, nowMs: Long): HomeLibrary {
+    val recent = recentlyAddedTracks(library, nowMs)
+    val withCover = library.filter { it.coverUri.isNotBlank() }
+    return HomeLibrary(
+        recentAdded = recent,
+        lossless = library.count { SmartDiscoveryEngine.isLosslessTrack(it) },
+        anyCover = withCover.firstOrNull()?.coverUri.orEmpty(),
+        recentCover = (recent.firstOrNull { it.coverUri.isNotBlank() } ?: withCover.maxByOrNull { it.addedAt })?.coverUri.orEmpty(),
+        losslessCover = withCover.firstOrNull { it.isLossless }?.coverUri.orEmpty(),
+    )
+}
+
+/** Follows [libraries] and the calendar; hearts, plays and other changes on the page do not get here. */
+internal fun homeLibraryFlow(
+    libraries: Flow<List<TrackItem>>,
+    day: Flow<LocalDate>,
+    work: (List<TrackItem>) -> HomeLibrary = { homeLibrary(it, System.currentTimeMillis()) },
+): Flow<HomeLibrary> = combine(libraries.distinctUntilChanged { a, b -> a === b }, day.distinctUntilChanged()) { library, _ -> work(library) }

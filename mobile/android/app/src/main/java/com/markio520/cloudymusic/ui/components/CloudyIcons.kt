@@ -10,7 +10,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Line icons drawn in the final design (24 viewport, 1.8 stroke, round caps) that have no
- * close equivalent in material-icons-extended, e.g. the 音乐库 "three bars and a slash".
+ * close equivalent among the Material ones in `ui/icons`, e.g. the 音乐库 "three bars and a slash".
  */
 object CloudyIcons {
     val Home: ImageVector by lazy {
@@ -104,7 +104,13 @@ object CloudyIcons {
         fillIcon("MoreV", "M12 4a1.6 1.6 0 1 0 0 3.2A1.6 1.6 0 0 0 12 4zM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM12 16.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z")
     }
     val Edit: ImageVector by lazy { strokeIcon("Edit", "M4 20h4L19.5 8.5l-4-4L4 16zM13.5 6.5l4 4") }
+    val Locate: ImageVector by lazy { strokeIcon("Locate", "M12 6.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M12 3v3.5M12 17.5V21M3 12h3.5M17.5 12H21") }
     val Grid: ImageVector by lazy { strokeIcon("Grid", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z") }
+
+    val Picture: ImageVector by lazy {
+        strokeIcon("Picture", "M5.5 4.5h13a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2zM3.5 16.5l5-5 4.5 4.5 2.5-2.5 5 4.5M15.5 8.7v.1")
+    }
+    val Torch: ImageVector by lazy { strokeIcon("Torch", "M7 3.5h10v3l-2.5 4v10h-5v-10L7 6.5zM7 6.5h10M12 13v2") }
 
     private fun strokeIcon(name: String, path: String): ImageVector =
         ImageVector.Builder(name = "Cloudy.$name", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

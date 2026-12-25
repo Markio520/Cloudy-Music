@@ -32,22 +32,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FilterAlt
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.outlined.Schedule
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.Cloud
+import com.markio520.cloudymusic.ui.icons.rounded.Folder
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.ui.components.mistHeaderBackground
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Search
+import com.markio520.cloudymusic.ui.icons.rounded.PhoneAndroid
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -100,11 +92,8 @@ import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SwapVert
+import com.markio520.cloudymusic.ui.icons.rounded.GraphicEq
+import com.markio520.cloudymusic.ui.icons.rounded.SwapVert
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -131,8 +120,6 @@ fun SearchScreen(
     onRemoveHistory: (String) -> Unit,
     onPlayNow: (TrackItem) -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
-    /** Tap on a single song row (honours 设置「单击歌曲时」). */
-    onTapTrack: (List<TrackItem>, Int) -> Unit = onPlayTracks,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
     onPlayNext: (TrackItem) -> Unit,
@@ -148,6 +135,9 @@ fun SearchScreen(
     onBrowseAlbums: () -> Unit = {},
     onBrowseFolders: () -> Unit = {},
     onBrowseSmartPlaylists: () -> Unit = {},
+    onOpenSources: () -> Unit = {},
+    /** A result was opened or played, so the words that found it are worth keeping. */
+    onResultUsed: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val focusRequester = remember { FocusRequester() }
@@ -244,7 +234,7 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .heightIn(min = 40.dp)
                             .clip(CircleShape)
                             .background(c.segTrack)
                             .padding(start = 14.dp, end = 4.dp),
@@ -345,7 +335,7 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(44.dp)
+                                .heightIn(min = 44.dp)
                                 .clickable {
                                     onQueryChange(term)
                                     if (ui.searchScope != SearchScope.LOCAL) submit()
@@ -473,6 +463,7 @@ fun SearchScreen(
                                     .background(c.surface)
                                     .border(0.5.dp, c.hairline, RoundedCornerShape(CloudyCorners.Pane))
                                     .clickable {
+                                        onResultUsed()
                                         if (bestArtist != null) onOpenArtist(bestArtist.artist.name)
                                         else if (onOpenAlbumDetail != null) onOpenAlbumDetail(bestAlbum!!.album.title, bestAlbum.album.albumArtist)
                                     }
@@ -503,7 +494,7 @@ fun SearchScreen(
                                         .size(40.dp)
                                         .clip(CircleShape)
                                         .background(c.accent)
-                                        .clickable(enabled = tracksOf.isNotEmpty()) { onPlayTracks(tracksOf, 0) },
+                                        .clickable(enabled = tracksOf.isNotEmpty()) { onResultUsed(); onPlayTracks(tracksOf, 0) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(CloudyIcons.Play, contentDescription = "播放", tint = c.accentOnSolid, modifier = Modifier.size(22.dp))
@@ -530,17 +521,15 @@ fun SearchScreen(
                             )
                         }
                     } else {
-                        val hitTracks = localResults.tracks.map { it.track }
                         val shown = if (showAllTracks) localResults.tracks else localResults.tracks.take(3)
-                        itemsIndexed(shown, key = { _, h -> "search_loc_${h.track.identityKey}" }) { idx, hit ->
+                        items(shown, key = { h -> "search_loc_${h.track.identityKey}" }) { hit ->
                             HighlightedSearchTrackRow(
                                 hit = hit,
                                 isPlaying = hit.track.identityKey == currentPlayingKey,
                                 isActuallyPlaying = hit.track.identityKey == currentPlayingKey && isPlaying,
                                 isFavorite = hit.track.identityKey in ui.favoriteKeys,
-                                onClick = {
-                                    if (hitTracks.size > 1) onTapTrack(hitTracks, idx) else onPlayNow(hit.track)
-                                },
+                                // Always joins the queue: finding one song must not throw away what is lined up.
+                                onClick = { onResultUsed(); onPlayNow(hit.track) },
                                 onToggleFavorite = { onToggleFavorite(hit.track) },
                                 onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
                                     ?: { onPlayNext(hit.track) },
@@ -566,6 +555,7 @@ fun SearchScreen(
                                         },
                                         coverUri = alb.coverUri,
                                         onClick = {
+                                            onResultUsed()
                                             if (onOpenAlbumDetail != null) {
                                                 onOpenAlbumDetail(alb.title, alb.albumArtist)
                                             } else {
@@ -600,7 +590,7 @@ fun SearchScreen(
                                     Column(
                                         modifier = Modifier
                                             .width(72.dp)
-                                            .clickable { onOpenArtist(hit.artist.name) },
+                                            .clickable { onResultUsed(); onOpenArtist(hit.artist.name) },
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         CoverArt(coverUri = hit.artist.coverUri, size = 64.dp, cornerRadius = 32.dp, seed = hit.artist.name)
@@ -632,8 +622,8 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(64.dp)
-                                    .clickable { onOpenPlaylist(hit.playlist) }
+                                    .heightIn(min = 64.dp)
+                                    .clickable { onResultUsed(); onOpenPlaylist(hit.playlist) }
                                     .padding(horizontal = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -666,7 +656,7 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(c.segTrack)
-                                            .clickable { onOpenFolder(hit.folderPath) }
+                                            .clickable { onResultUsed(); onOpenFolder(hit.folderPath) }
                                             .padding(horizontal = 12.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -688,6 +678,20 @@ fun SearchScreen(
 
                 // Online Sources Section (ONLY when scope != LOCAL — never sends requests in LOCAL mode).
                 // Without enabled sources nothing is shown (mock 14 has no online block).
+                if (ui.searchScope == SearchScope.REMOTE && enabledSourcesCount == 0) {
+                    item(key = "remote_no_source") {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 20.dp, end = 12.dp, top = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("没有启用的音源", fontSize = CloudyType.Body, color = c.inkSecondary, modifier = Modifier.weight(1f))
+                            Text(
+                                "去添加", fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold, color = c.accent,
+                                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenSources).padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
                 if (ui.searchScope != SearchScope.LOCAL && enabledSourcesCount > 0) {
                     item(key = "remote_header") {
                         SearchSectionTitle(
@@ -743,7 +747,7 @@ fun SearchScreen(
 private data class SearchBrowseStats(val artistCount: Int, val albumCount: Int, val folderCount: Int, val covers: List<String>)
 
 private fun searchBrowseStats(tracks: List<TrackItem>, context: DiscoveryContext): SearchBrowseStats {
-    val artists = tracks.map { it.artist.trim() }.filter { it.isNotEmpty() }.distinct().size
+    val artists = tracks.flatMapTo(hashSetOf()) { SmartDiscoveryEngine.splitArtists(it.artist) }.size
     val albums = tracks.albumsMatching(tracks).size
     val folders = context.tracks.map { context.folderOf(it) }.filter { it.isNotBlank() }.distinct().size
     val covers = tracks.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4)

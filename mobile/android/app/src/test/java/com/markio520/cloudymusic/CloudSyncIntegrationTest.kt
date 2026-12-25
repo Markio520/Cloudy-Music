@@ -2,6 +2,8 @@ package com.markio520.cloudymusic
 
 import com.markio520.cloudymusic.core.*
 import com.markio520.cloudymusic.data.cloud.*
+import com.markio520.cloudymusic.model.LyricDisplayMode
+import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.TrackItem
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,6 +51,25 @@ class CloudSyncIntegrationTest {
         assertEquals(listOf(src.copy(enabled = false)), mergeProfile(remote, CloudProfile(
             sources = listOf(src.copy(enabled = false, children = emptyList())),
         )).sources)
+    }
+
+    @Test fun lookAndLyricsComeBackFromTheCloudAsTheyWere() {
+        for (surface in SurfaceMaterial.entries) for (mode in LyricDisplayMode.entries) {
+            val mine = PersonalBackupPreferences(surfaceMaterial = surface.name, lyricDisplayMode = mode.name,
+                lyricTrans = mode == LyricDisplayMode.BILINGUAL || mode == LyricDisplayMode.TRANSLATION)
+            val other = mine.copy(appearance = "DARK", surfaceMaterial = "SOLID", lyricDisplayMode = "", lyricTrans = false)
+            assertEquals(mine, other.withCloud(mine.toCloudProfilePreferences()))
+        }
+        // What only a computer has stays as it was there.
+        val computer = CloudProfilePreferences("light", "lite", globalGlass = true, lyricBlur = false)
+        val merged = mergeProfile(CloudProfile(3, computer), CloudProfile(preferences = PersonalBackupPreferences().toCloudProfilePreferences()))
+        assertEquals("lite", merged.preferences?.motion)
+        assertTrue(merged.preferences!!.globalGlass)
+        assertFalse(merged.preferences!!.lyricBlur)
+        // Its own switches of single sources travel too.
+        val pack = CloudProfileSource("signed", "a".repeat(64), true, listOf(CloudProfileChild("x", true), CloudProfileChild("y", true)))
+        val off = pack.copy(children = listOf(CloudProfileChild("x", true), CloudProfileChild("y", false)))
+        assertEquals(listOf(off), mergeProfile(CloudProfile(sources = listOf(pack)), CloudProfile(sources = listOf(off))).sources)
     }
 
     @Test fun localIdCollisionsNeverAutoplayOrMatchUnplayableRows() {

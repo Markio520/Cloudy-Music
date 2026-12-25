@@ -321,7 +321,7 @@ class DownloadManagerTest {
     // --- 4. Task State Persistence & Restart Recovery ---
 
     @Test
-    fun `tasks serialize and deserialize cleanly and recover downloading tasks as paused on restart`() {
+    fun `tasks serialize and deserialize cleanly and downloading tasks go on after a restart`() {
         val original = listOf(
             DownloadTask(
                 id = "task-downloading",
@@ -375,7 +375,8 @@ class DownloadManagerTest {
         assertEquals(false, decoded[2].resumable)
 
         val restored = DownloadStateCodec.restoreTasksAfterRestart(decoded)
-        assertEquals(DownloadStatus.PAUSED, restored[0].status)
+        assertEquals(DownloadStatus.QUEUED, restored[0].status)
+        assertEquals("", restored[0].resolvedUrl)
         assertEquals(0L, restored[0].speedBytesPerSec)
         assertEquals(1024 * 1024L, restored[0].downloadedBytes)
         assertEquals(DownloadStatus.COMPLETED, restored[1].status)

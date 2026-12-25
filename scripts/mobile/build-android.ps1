@@ -2,7 +2,10 @@
     [string]$AndroidEnvRoot = "D:\AndroidEnv",
     [string]$GoExe = "D:\Cloudy\build\go\bin\go.exe",
     [string]$GradleBin = "D:\AndroidEnv\gradle-dist\gradle-8.11.1\bin\gradle.bat",
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    # 正式包：只含 arm64，需要签名密钥和更新公钥（环境变量或 mobile/android/release.properties，见 docs/mobile/android.md）
+    [switch]$Release,
+    [int]$MaxReleaseMB = 40
 )
 
 # Android 15 设备可能用 16 KB 内存页，64 位库的各段必须按 16 KB 对齐才能加载。
@@ -87,8 +90,9 @@ try {
     Pop-Location
 }
 
-Write-Host "=== [3/4] Gradle AAR + Debug APK + Unit Tests ===" -ForegroundColor Cyan
-$gradleTasks = @(":cloudycore:assembleRelease", ":app:assembleDebug")
+Write-Host "=== [3/4] Gradle AAR + $(if ($Release) { "Release" } else { "Debug" }) APK + Unit Tests ===" -ForegroundColor Cyan
+$variant = if ($Release) { "release" } else { "debug" }
+$gradleTasks = @(":cloudycore:assembleRelease", ":app:assemble$(if ($Release) { "Release" } else { "Debug" })")
 if (-not $SkipTests) {
     $gradleTasks = @(":cloudycore:testDebugUnitTest", ":app:testDebugUnitTest") + $gradleTasks
 }
@@ -98,7 +102,7 @@ if ($LASTEXITCODE -ne 0) { throw "Gradle 构建失败" }
 Write-Host "=== [4/4] Archive Deliverables & SHA256SUMS ===" -ForegroundColor Cyan
 $gradleOut = Join-Path $outRoot "gradle-out"
 $aarSrc = Join-Path $gradleOut "cloudycore\outputs\aar\cloudycore-release.aar"
-$apkSrc = Join-Path $gradleOut "app\outputs\apk\debug\app-debug.apk"
+$apkSrc = Join-Path $gradleOut "app\outputs\apk\$variant\app-$variant.apk"
 if (-not (Test-Path $aarSrc)) { throw "未生成 AAR: $aarSrc" }
 if (-not (Test-Path $apkSrc)) { throw "未生成 APK: $apkSrc" }
 
@@ -112,7 +116,22 @@ try {
 }
 
 $aarDst = Join-Path $deliverDir "cloudycore-arm64-v8a.aar"
-$apkDst = Join-Path $deliverDir "CloudyMusic-android-debug.apk"
+$apkDst = Join-Path $deliverDir "CloudyMusic-android-$variant.apk"
+if ($Release) {
+    # 只有 arm64、不超过大小上限、签名有效，三样都过才归档；mapping.txt 用来还原崩溃日志，每个版本都要留。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($apkSrc)
+    try { $abis = @($zip.Entries | Where-Object { $_.FullName -like "lib/*/*" } | ForEach-Object { $_.FullName.Split("/")[1] } | Sort-Object -Unique) }
+    finally { $zip.Dispose() }
+    if (($abis -join ",") -ne "arm64-v8a") { throw "正式包应只含 arm64-v8a，实际为：$($abis -join ',')" }
+    $sizeMB = (Get-Item -LiteralPath $apkSrc).Length / 1MB
+    if ($sizeMB -gt $MaxReleaseMB) { throw ("正式包 {0:N1} MB，超过上限 {1} MB" -f $sizeMB, $MaxReleaseMB) }
+    $apksigner = Get-ChildItem (Join-Path $env:ANDROID_HOME "build-tools") -Recurse -Filter "apksigner.bat" | Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $apksigner) { throw "未找到 apksigner，无法核对签名" }
+    & $apksigner.FullName verify --print-certs $apkSrc
+    if ($LASTEXITCODE -ne 0) { throw "正式包签名无效" }
+    Copy-Item -Force (Join-Path $gradleOut "app\outputs\mapping\release\mapping.txt") (Join-Path $deliverDir "mapping.txt")
+}
 Copy-Item -Force $aarSrc $aarDst
 Copy-Item -Force $apkSrc $apkDst
 

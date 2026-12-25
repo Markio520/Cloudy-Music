@@ -13,12 +13,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Markio520/Cloudy-Music/internal/netproxy"
 )
 
 type Song struct {
@@ -54,8 +55,7 @@ func validBase(raw string) bool {
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#\\") {
 		return false
 	}
-	ip, _ := netip.ParseAddr(u.Hostname())
-	return u.Scheme == "https" || u.Scheme == "http" && ip.IsLoopback()
+	return u.Scheme == "https" || u.Scheme == "http" && netproxy.Loopback(u.Hostname())
 }
 
 // Check both Windows and Unix paths on every host. Opaque catalogue keys
@@ -219,7 +219,9 @@ func replayChange(c Change) (Change, bool) {
 
 // 授权与数据错误分开报告，客户端可据此显示不同的提示并决定是否重试。
 var (
-	ErrUnauthorized  = errors.New("授权已失效或配对已过期")
+	ErrUnauthorized = errors.New("授权已失效或配对已过期")
+	// ErrAddress marks a server address that is not HTTPS or this device itself.
+	ErrAddress       = errors.New("请使用 https:// 开头的完整服务器地址")
 	ErrInvalidChange = errors.New("同步内容不合法")
 	// ErrUnsupported marks an endpoint a newer client knows but an older
 	// server does not serve; callers fall back to the older protocol.
@@ -230,7 +232,7 @@ var (
 	ErrStorageFull    = errors.New("私人云容量已满，请联系管理员调整容量")
 )
 
-var client = &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 8 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var client = &http.Client{Transport: &http.Transport{Proxy: netproxy.Proxy, TLSHandshakeTimeout: 8 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (d Device) post(ctx context.Context, path string, body, out any) error {
 	_, err := d.postStatus(ctx, path, body, out)
@@ -240,7 +242,10 @@ func (d Device) post(ctx context.Context, path string, body, out any) error {
 // postStatus is post but also returns the HTTP status for callers that need
 // to tell an old server (404 on a new endpoint) from other failures.
 func (d Device) postStatus(ctx context.Context, path string, body, out any) (int, error) {
-	if !validBase(d.Base) || (!validID(d.Token) && !(path == "pair" && shortCode(d.Token)) && !(path == "login" && d.Token == "")) {
+	if !validBase(d.Base) {
+		return 0, ErrAddress
+	}
+	if !validID(d.Token) && !(path == "pair" && shortCode(d.Token)) && !(path == "login" && d.Token == "") {
 		return 0, errors.New("无效的配对信息")
 	}
 	data, err := json.Marshal(body)

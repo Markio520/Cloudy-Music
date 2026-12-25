@@ -21,6 +21,8 @@ var (
 type Layout struct {
 	ID, Fingerprint string
 	Children        []Switch
+	// Off turns off every source of the package, also those Children leaves out.
+	Off bool
 }
 type Switch struct {
 	ID      string
@@ -88,6 +90,9 @@ func (s Store) restoreLayout(layout []Layout, add *Preview) error {
 		for _, c := range entries[i].Sources {
 			if !slices.Contains(r.Order, c.ID) {
 				r.Order = append(r.Order, c.ID)
+			}
+			if item.Off {
+				r.set(c.ID, false)
 			}
 		}
 		ordered = append(ordered, r)

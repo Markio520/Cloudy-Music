@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -224,26 +225,78 @@ func ClearPlaylistImportSyncNotice(db *sql.DB) {
 	_, _ = db.Exec(`DELETE FROM playlist_import_sync_state WHERE k=?`, PlaylistImportNoticeKey)
 }
 
+// PlaylistImportCursor is what a device keeps between two manifest exchanges.
+// It is only valid for Library and while the local manifests hash to LocalHash.
+type PlaylistImportCursor struct {
+	Init      bool
+	Library   string
+	After     int64
+	LocalHash string
+	Early     []string // manifests read before their playlists arrived
+}
+
+// PlaylistImportSnapshot is the local side of one manifest exchange.
+type PlaylistImportSnapshot struct {
+	Local     cloud.PlaylistImportExtra
+	LocalHash string
+	Cursor    PlaylistImportCursor
+}
+
 // PlaylistImportSyncOutcome holds the network-only exchange result for
 // imported playlist manifests.
 type PlaylistImportSyncOutcome struct {
-	AuthErr   error
-	Remote    cloud.PlaylistImportExtra
-	Notice    string
-	Attempted bool
+	AuthErr      error
+	Remote       cloud.PlaylistImportExtra
+	Notice       string
+	Attempted    bool
+	NoChange     bool
+	NextAfter    int64
+	UpdateCursor bool
+	LocalHash    string   // the local manifests this exchange compared
+	Early        []string // manifests of playlists not known here yet
+}
+
+// PlaylistImportExtraHash identifies the content of all manifests together.
+func PlaylistImportExtraHash(v cloud.PlaylistImportExtra) string {
+	v.UpdatedAt = 0
+	if v.Lists == nil {
+		v.Lists = map[string]cloud.PlaylistImportList{}
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // PlaylistImportSyncNetwork performs the network-only manifest exchange
-// (pull, revision merge, optional push) without touching SQLite.
-func PlaylistImportSyncNetwork(parent context.Context, d cloud.Device, r *Replica, local cloud.PlaylistImportExtra) PlaylistImportSyncOutcome {
+// (pull, revision merge, optional push) without touching a database.
+func PlaylistImportSyncNetwork(parent context.Context, d cloud.Device, r *Replica, snap PlaylistImportSnapshot) PlaylistImportSyncOutcome {
 	out := PlaylistImportSyncOutcome{Remote: cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}}
 	if r == nil || !r.ScopeChoice().Allows(false) || d.Token == "" {
 		return out
 	}
+	local := snap.Local
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	out.Attempted = true
-	batch, supported, err := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: 0})
+	out.Attempted, out.LocalHash = true, snap.LocalHash
+
+	// Reuse incremental cursor when initialized for the same library and local manifest is unchanged.
+	// A manifest that came before its playlist is read again once the playlist is here.
+	arrived := func(id string) bool { return r.Lists[id] != nil }
+	incremental := snap.Cursor.Init && snap.Cursor.Library == d.Library && snap.LocalHash == snap.Cursor.LocalHash &&
+		!slices.ContainsFunc(snap.Cursor.Early, arrived)
+	after := int64(0)
+	if incremental {
+		after = snap.Cursor.After
+	}
+	batch, supported, err := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: after})
+	if errors.Is(err, cloud.ErrCursorRollback) {
+		// The server was put back from a backup: read it from the start.
+		incremental = false
+		batch, supported, err = d.ExchangeExtras(ctx, cloud.ExtrasBatch{})
+	}
 	if errors.Is(err, cloud.ErrUnauthorized) {
 		out.AuthErr = err
 		return out
@@ -254,11 +307,16 @@ func PlaylistImportSyncNetwork(parent context.Context, d cloud.Device, r *Replic
 		}
 		return out
 	}
+	dec := PlaylistImportExtraFromItems(batch.Items)
+	if incremental && dec == nil {
+		out.NoChange, out.NextAfter, out.UpdateCursor = true, batch.After, true
+		return out
+	}
 	remoteRaw := cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}
-	if dec := PlaylistImportExtraFromItems(batch.Items); dec != nil {
+	if dec != nil {
 		remoteRaw = *dec
 	}
-	remote := PlaylistImportExtraForReplica(remoteRaw, r)
+	out.Remote = PlaylistImportExtraForReplica(remoteRaw, r)
 	merged, conflicts := PlaylistImportExtraMerge(local, remoteRaw)
 	for id := range remoteRaw.Lists {
 		if l := r.Lists[id]; l != nil && l.Deleted {
@@ -268,34 +326,43 @@ func PlaylistImportSyncNetwork(parent context.Context, d cloud.Device, r *Replic
 	if len(conflicts) > 0 {
 		out.Notice = PlaylistImportConflictNotice(conflicts)
 	}
+	finalAfter, cloudHas := batch.After, remoteRaw
 	if !PlaylistImportExtraSame(merged, remoteRaw) {
 		merged.UpdatedAt = time.Now().Unix()
 		payload, perr := cloud.EncodePlaylistImportExtra(merged)
-		if perr == nil && len(payload) <= PlaylistImportPayloadLimit &&
-			cloud.ValidateExtra(cloud.ExtraItem{Kind: PlaylistImportExtraKind, Payload: payload}) == nil {
-			batch2, ok2, err2 := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: batch.After, Items: []cloud.ExtraItem{{
-				Kind: PlaylistImportExtraKind, UpdatedAt: merged.UpdatedAt, Payload: payload,
-				Clear: len(remoteRaw.Lists) > 0 && len(merged.Lists) == 0,
-			}}})
-			if errors.Is(err2, cloud.ErrUnauthorized) {
-				out.AuthErr = err2
-				return out
-			}
-			if err2 == nil && ok2 {
-				if dec := PlaylistImportExtraFromItems(batch2.Items); dec != nil {
-					remote = PlaylistImportExtraForReplica(*dec, r)
-				} else {
-					remote = PlaylistImportExtraForReplica(merged, r)
-				}
-			} else {
-				out.Notice = PlaylistImportExchangeNotice(ok2, err2)
-			}
-		} else if perr == nil && len(payload) > PlaylistImportPayloadLimit {
+		if perr == nil && len(payload) > PlaylistImportPayloadLimit {
 			out.Notice = PlaylistImportNoticeOversize
-		} else {
+			return out
+		}
+		if perr != nil || cloud.ValidateExtra(cloud.ExtraItem{Kind: PlaylistImportExtraKind, Payload: payload}) != nil {
 			out.Notice = PlaylistImportNoticeEncodeFailed
+			return out
+		}
+		batch2, ok2, err2 := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: batch.After, Items: []cloud.ExtraItem{{
+			Kind: PlaylistImportExtraKind, UpdatedAt: merged.UpdatedAt, Payload: payload,
+			Clear: len(remoteRaw.Lists) > 0 && len(merged.Lists) == 0,
+		}}})
+		if errors.Is(err2, cloud.ErrUnauthorized) {
+			out.AuthErr = err2
+			return out
+		}
+		if err2 != nil || !ok2 {
+			out.Notice = PlaylistImportExchangeNotice(ok2, err2)
+			return out
+		}
+		finalAfter = batch2.After
+		// Another device may have been first: then this is its content, not ours.
+		cloudHas = merged
+		if dec2 := PlaylistImportExtraFromItems(batch2.Items); dec2 != nil {
+			cloudHas = *dec2
+		}
+		out.Remote = PlaylistImportExtraForReplica(cloudHas, r)
+	}
+	for id := range cloudHas.Lists {
+		if !arrived(id) {
+			out.Early = append(out.Early, id)
 		}
 	}
-	out.Remote = remote
+	out.NextAfter, out.UpdateCursor = finalAfter, true
 	return out
 }

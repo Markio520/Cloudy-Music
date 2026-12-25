@@ -3,8 +3,8 @@ package com.markio520.cloudymusic
 import com.markio520.cloudymusic.core.CloudProgressExtra
 import com.markio520.cloudymusic.core.CloudQueueExtra
 import com.markio520.cloudymusic.core.CloudSong
-import com.markio520.cloudymusic.data.cloud.AutoSyncScheduler
 import com.markio520.cloudymusic.data.cloud.AutoSyncStatus
+import com.markio520.cloudymusic.data.cloud.BackupList
 import com.markio520.cloudymusic.data.cloud.BackupRestoreScope
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
@@ -15,10 +15,6 @@ import com.markio520.cloudymusic.model.InstalledSourcePack
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
 import java.nio.file.Files
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,7 +22,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class CloudSyncCoordinatorTest {
 
     private class InMemoryKvStore : KeyValueStore {
@@ -147,40 +142,23 @@ class CloudSyncCoordinatorTest {
     }
 
     @Test
-    fun autoSyncScheduler_coalescesCommitsAndRespectsWifiOnly() = runTest {
-        var syncRuns = 0
-        var now = 100_000L
-        val scheduler = AutoSyncScheduler(
-            debounceMs = 1_000L,
-            clock = { now },
-            onTriggerSync = {
-                syncRuns += 1
-                true
-            },
-        )
-        scheduler.scopePrefs = CloudSyncScopePrefs(autoSyncEnabled = true, wifiOnlySync = true)
+    fun aNetworkThatIsBackEndsTheWaitButNotForWhatNeedsTheUser() {
+        val waiting = AutoSyncStatus(consecutiveFailures = 9, nextRetryAtMs = 2_000_000L, errorCode = "error")
+        val back = CloudSyncCoordinator.afterReconnect(waiting, nowMs = 100_000L)
+        assertEquals(103_000L, back.nextRetryAtMs)
+        // The next failure starts from a short wait again.
+        assertEquals(110_000L, CloudSyncCoordinator.recordSyncFailure(back, "断开", "error", 100_000L).nextRetryAtMs)
 
-        // Cellular network must not trigger sync when wifiOnlySync is enabled.
-        scheduler.scheduleDebouncedCommit(this, isWifi = false, pendingDelta = 2)
-        advanceTimeBy(2_000L)
-        advanceUntilIdle()
-        assertEquals(0, syncRuns)
-        assertEquals(2, scheduler.status.pendingCount)
-
-        // Multiple rapid edits on Wi-Fi coalesce into a single sync call.
-        scheduler.scheduleDebouncedCommit(this, isWifi = true, pendingDelta = 1)
-        scheduler.scheduleDebouncedCommit(this, isWifi = true, pendingDelta = 1)
-        advanceTimeBy(1_500L)
-        advanceUntilIdle()
-        assertEquals(1, syncRuns)
-        assertEquals(0, scheduler.status.pendingCount)
-
-        // Foreground recovery triggers when pending work exists.
-        scheduler.status = scheduler.status.copy(pendingCount = 1)
-        now += 5_000L
-        scheduler.onAppForeground(this, isWifi = true)
-        advanceUntilIdle()
-        assertEquals(2, syncRuns)
+        for (code in listOf("unauthorized", "credential_error", "cursor_rollback", "unsupported")) {
+            val stopped = waiting.copy(errorCode = code)
+            assertTrue(code, stopped.isStopped)
+            assertEquals(stopped, CloudSyncCoordinator.afterReconnect(stopped, 100_000L))
+        }
+        // Full storage keeps its slow retry.
+        val full = waiting.copy(errorCode = "storage_full")
+        assertFalse(full.isStopped)
+        assertEquals(full, CloudSyncCoordinator.afterReconnect(full, 100_000L))
+        assertEquals(AutoSyncStatus(), CloudSyncCoordinator.afterReconnect(AutoSyncStatus(), 100_000L))
     }
 
     // =========================================================================
@@ -309,8 +287,8 @@ class CloudSyncCoordinatorTest {
                 origin = "https://example.com/source.json?token=should_not_leak",
                 fingerprint = "sha256:abcdef1234567890",
                 subscription = "https://example.com/sub?password=secret",
-                sourcesJson = """[{"cookie":"SESSION=xyz"}]""",
                 enabled = true,
+                childrenJson = """[{"id":"child","enabled":true,"cookie":"SESSION=xyz"}]""",
             ),
         )
         val snapshot = CloudSyncCoordinator.createBackupSnapshot(
@@ -318,8 +296,9 @@ class CloudSyncCoordinatorTest {
             syncScope = CloudSyncScopePrefs(syncFavorites = true, syncHistory = false),
             installedSources = sources,
             deviceName = "Pixel 9",
-            favoritesCount = 25,
-            playlistsCount = 4,
+            library = listOf(BackupList("likes", "我喜欢的音乐", songs = listOf(
+                CloudSong("local", "a", "Back / In Black", "AC/DC", "file://not a path", 1000L),
+            ))),
             nowMs = 1_700_000_200_000L,
         )
 

@@ -231,6 +231,10 @@ func dispatch(ctx context.Context, method string, raw []byte) (any, error) {
 		return handleCloudExchangeOrder(ctx, raw)
 	case "cloud.exchange_extras":
 		return handleCloudExchangeExtras(ctx, raw)
+	case "net.set_proxy":
+		return handleSetProxy(raw)
+	case "cloud.sync_imports":
+		return handleCloudSyncImports(ctx, raw)
 	case "cloud.load_profile":
 		return handleCloudLoadProfile(ctx, raw)
 	case "cloud.save_profile":
@@ -655,6 +659,7 @@ func handleCloudExchangeExtras(ctx context.Context, raw []byte) (any, error) {
 		"progress":    res.Progress,
 		"queue":       res.Queue,
 		"lyricOffset": res.LyricOffset,
+		"origin":      res.Origin,
 	}, nil
 }
 

@@ -1,5 +1,16 @@
 package com.markio520.cloudymusic
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import com.markio520.cloudymusic.ui.screens.pairingInvite
+import com.markio520.cloudymusic.ui.outliveForm
+import com.markio520.cloudymusic.ui.PendingLoginContext
 import com.markio520.cloudymusic.core.CloudDevice
 import com.markio520.cloudymusic.core.PairOutcome
 import com.markio520.cloudymusic.model.PlaylistItem
@@ -8,7 +19,6 @@ import com.markio520.cloudymusic.ui.MainTab
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.MusicPage
 import com.markio520.cloudymusic.ui.screens.passwordError
-import com.markio520.cloudymusic.ui.validCloudAddress
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -80,13 +90,44 @@ class NavigationAndAccountTest {
     }
 
     @Test fun validateCredentialsBeforeSubmittingTheForm() {
-        assertFalse(validCloudAddress("https://"))
-        assertFalse(validCloudAddress("https://user@cloud.invalid"))
-        assertFalse(validCloudAddress("http://cloud.invalid"))
-        assertTrue(validCloudAddress("https://cloud.invalid/cloud"))
-        assertTrue(validCloudAddress("http://127.0.0.1:8080"))
         assertNotNull(passwordError(" ", "12345678"))
         assertNotNull(passwordError("user", "1234567"))
         assertNull(passwordError("user", "12345678"))
+    }
+
+    @Test fun loginSecretsAreNotPrinted() {
+        val secret = "s3cret-value"
+        val limit = PendingLoginContext("https://cloud.invalid", "user", secret)
+        val state = MainUiState(cloudDevice = CloudDevice("https://cloud.invalid", secret, "lib"), pendingLoginContext = limit)
+        for (printed in listOf(
+            state, com.markio520.cloudymusic.core.CoreResult(true, PairOutcome(CloudDevice("https://cloud.invalid", secret, "lib"))),
+            com.markio520.cloudymusic.core.PendingApprovalMeta("a", "device", secret, 1, 1, 2),
+            com.markio520.cloudymusic.core.ApprovalPollOutcome("approved", token = secret),
+        )) assertFalse(printed.toString(), printed.toString().contains(secret))
+    }
+
+    @Test fun pairingCodeOrLinkIsFoundInCopiedText() {
+        assertEquals("482913", pairingInvite("我的配对码是 482913，5 分钟内有效"))
+        assertEquals("https://cloud.invalid/x#abcdef", pairingInvite("打开 https://cloud.invalid/x#abcdef 加入"))
+        assertEquals("https://cloud.invalid#register-0a1b", pairingInvite(" https://cloud.invalid#register-0a1b\n"))
+        assertEquals("http://127.0.0.1:8080#123456", pairingInvite("http://127.0.0.1:8080#123456"))
+        assertEquals("", pairingInvite("电话 13800138000"))
+        assertEquals("", pairingInvite("https://cloud.invalid/"))
+    }
+
+    @Test fun aRequestEndsAlsoWhenItsFormIsClosed() = runBlocking {
+        val page = CoroutineScope(Job() + Dispatchers.Unconfined)
+        val answer = CompletableDeferred<String>()
+        val late = mutableListOf<String>()
+        val form = launch(Dispatchers.Unconfined) { page.outliveForm(late::add) { answer.await() } }
+        form.cancelAndJoin()
+        answer.complete("密码已修改")
+        page.coroutineContext[Job]!!.children.forEach { it.join() }
+        assertEquals(listOf("密码已修改"), late)
+
+        // With the form still open only the form shows the result.
+        assertEquals("ok", page.outliveForm(late::add) { "ok" })
+        assertEquals(1, late.size)
+        page.cancel()
     }
 }

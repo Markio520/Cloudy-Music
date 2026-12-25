@@ -20,6 +20,15 @@ type ExtrasSyncResult struct {
 	Queue       *cloud.QueueExtra
 	LyricOffset *cloud.LyricOffsetExtra
 	Supported   bool
+	// Origin says by kind where an item comes from.
+	Origin map[string]ExtraOrigin
+}
+
+// ExtraOrigin is how many seconds ago the server took an item and whether
+// this device had sent it.
+type ExtraOrigin struct {
+	Age int64 `json:"age"`
+	Own bool  `json:"own"`
 }
 
 // ExchangeExtras exchanges opt-in playback extras with the server without
@@ -35,11 +44,12 @@ func ExchangeExtrasSince(ctx context.Context, d cloud.Device, after int64, items
 	if err != nil || !ok {
 		return ExtrasSyncResult{After: after, Supported: ok}, err
 	}
-	res := ExtrasSyncResult{After: out.After, Supported: true}
+	res := ExtrasSyncResult{After: out.After, Supported: true, Origin: make(map[string]ExtraOrigin, len(out.Items))}
 	for _, it := range out.Items {
 		if cursor, active := cursors[it.Kind]; active && it.Version <= cursor {
 			continue
 		}
+		res.Origin[it.Kind] = ExtraOrigin{Age: it.Age, Own: it.Own}
 		switch it.Kind {
 		case "history":
 			var h cloud.HistoryExtra

@@ -12,6 +12,8 @@ import android.provider.OpenableColumns
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
 import java.net.URLDecoder
+import com.markio520.cloudymusic.data.discovery.SearchNormalizer
+import java.text.CollationKey
 import java.text.Collator
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +54,9 @@ data class ScanResultStats(
     val skippedShort: Int = 0,
     val skippedExcluded: Int = 0,
     val invalidPermissionCount: Int = 0,
+    val removed: Int = 0,
+    val skippedBroken: Int = 0,
+    val unsupported: Int = 0,
 )
 
 data class ScanConfig(
@@ -68,7 +73,16 @@ data class ScanFilterResult(
     val filteredUris: Set<String> = emptySet(),
 )
 
-data class ManagedScanResult(val config: ScanConfig, val extra: MediaStoreExtraMetadata, val failedSources: Int)
+data class ManagedScanResult(
+    val config: ScanConfig,
+    val extra: MediaStoreExtraMetadata,
+    /** Folders the user still allows but that could not be read, for example on a card that was taken out. */
+    val unreadableFolders: Int = 0,
+    val noAudioPermission: Boolean = false,
+    val mediaFailed: Boolean = false,
+    /** Songs that were in the library before and are not any more. */
+    val removedKeys: Set<String> = emptySet(),
+)
 
 internal class ScanIndex(
     private val previous: Map<String, TrackItem> = emptyMap(),
@@ -104,6 +118,7 @@ enum class LibrarySortField(val label: String) {
     DURATION("播放时长"),
     RECENT_PLAYED("最近播放时间"),
     ALBUM_TRACK_ORDER("专辑曲目顺序"),
+    PLAY_COUNT("播放次数"),
     ;
 
     companion object {
@@ -199,10 +214,39 @@ object LibraryManager {
     const val KEY_LAST_SCAN_STATS = "scan_last_stats_json"
     private const val KEY_SORT_FILTER_PREFIX = "library_sort_filter:"
 
+    /** Stands for songs of the system library whose folder is unknown. */
+    private const val MEDIA_LIBRARY_FOLDER = "本机媒体库"
     private const val DUPLICATE_DURATION_TOLERANCE_MS = 3_000L
 
-    private fun chineseCollator(): Collator =
+    private val chinese: Collator =
         Collator.getInstance(Locale.CHINA).apply { strength = Collator.PRIMARY }
+
+    /** First character of each pinyin initial, for characters missing from the search table. */
+    private const val INITIAL_STARTS = "阿八擦搭蛾发噶哈击喀垃妈拿哦啪期然撒塌挖昔压匝"
+    private const val INITIALS = "ABCDEFGHJKLMNOPQRSTWXYZ"
+
+    /** The letter a name is filed under: A–Z by pinyin or spelling, # for digits and everything else. */
+    fun nameLetter(name: String): Char {
+        val first = name.trim().firstOrNull { it.isLetterOrDigit() } ?: return '#'
+        val letter = SearchNormalizer.charToPinyinInitial(first)?.uppercaseChar()
+            ?: INITIALS.getOrNull(INITIAL_STARTS.indexOfLast { synchronized(chinese) { chinese.compare(it.toString(), first.toString()) } <= 0 })
+        return letter?.takeIf { it in 'A'..'Z' } ?: '#'
+    }
+
+    /** One order for all names: by letter, Chinese and Latin together, # last. For one sort at a time. */
+    fun nameOrder(): Comparator<String> {
+        class Key(val letter: Int, val text: CollationKey)
+        val keys = hashMapOf<String, Key>()
+        fun key(name: String) = keys.getOrPut(name) {
+            val letter = nameLetter(name)
+            Key(if (letter == '#') Int.MAX_VALUE else letter.code, synchronized(chinese) { chinese.getCollationKey(name.trim()) })
+        }
+        return Comparator { a, b ->
+            val x = key(a)
+            val y = key(b)
+            if (x.letter != y.letter) x.letter.compareTo(y.letter) else x.text.compareTo(y.text)
+        }
+    }
 
     // -------------------------------------------------------------------------
     // L01: Folder Tree Browsing
@@ -280,7 +324,7 @@ object LibraryManager {
                 return normalizeFolderPath(withoutVolume)
             }
             if (uri.contains("content://media/", ignoreCase = true)) {
-                return "本机媒体库"
+                return MEDIA_LIBRARY_FOLDER
             }
         }
 
@@ -322,12 +366,12 @@ object LibraryManager {
             current.directTracks.add(track)
         }
 
-        val collator = chineseCollator()
+        val names = nameOrder()
 
         fun freeze(node: MutableFolder): FolderNode {
             val frozenSubs = node.subFolders.values
                 .map { freeze(it) }
-                .sortedWith { a, b -> collator.compare(a.name, b.name) }
+                .sortedWith { a, b -> names.compare(a.name, b.name) }
             val totalCount = node.directTracks.size + frozenSubs.sumOf { it.trackCount }
             return FolderNode(
                 path = node.path,
@@ -340,6 +384,15 @@ object LibraryManager {
         }
 
         return freeze(root)
+    }
+
+    /** Folders with songs, for picking what to leave out of scans: path and number of songs in it. */
+    fun folderChoices(tracks: List<TrackItem>, folderPathMap: Map<String, String>): List<Pair<String, Int>> = buildList {
+        fun add(node: FolderNode) {
+            if (node.path.isNotEmpty() && node.path != MEDIA_LIBRARY_FOLDER) add(node.path to node.trackCount)
+            node.subFolders.forEach(::add)
+        }
+        add(buildFolderTree(tracks, folderPathMap))
     }
 
     fun findFolder(root: FolderNode, path: String): FolderNode? {
@@ -535,6 +588,9 @@ object LibraryManager {
         put("skippedShort", stats.skippedShort)
         put("skippedExcluded", stats.skippedExcluded)
         put("invalidPermissionCount", stats.invalidPermissionCount)
+        put("removed", stats.removed)
+        put("skippedBroken", stats.skippedBroken)
+        put("unsupported", stats.unsupported)
     }.toString()
 
     fun decodeScanStats(raw: String): ScanResultStats? {
@@ -549,6 +605,9 @@ object LibraryManager {
                 skippedShort = obj.optInt("skippedShort", 0),
                 skippedExcluded = obj.optInt("skippedExcluded", 0),
                 invalidPermissionCount = obj.optInt("invalidPermissionCount", 0),
+                removed = obj.optInt("removed", 0),
+                skippedBroken = obj.optInt("skippedBroken", 0),
+                unsupported = obj.optInt("unsupported", 0),
             )
         }.getOrNull()
     }
@@ -772,6 +831,7 @@ object LibraryManager {
         recentPlayTimes: Map<String, Long> = emptyMap(),
         trackFileSizes: Map<String, Long> = emptyMap(),
         trackNumbers: Map<String, Int> = emptyMap(),
+        playCounts: Map<String, Int> = emptyMap(),
     ): List<TrackItem> {
         val filtered = tracks.filter { track ->
             val qualityOk = when (prefs.qualityFilter) {
@@ -782,10 +842,10 @@ object LibraryManager {
             qualityOk && matchesFormatFilter(track, prefs.formatFilter)
         }
 
-        val collator = chineseCollator()
+        val names = nameOrder()
         val direction = if (prefs.ascending) 1 else -1
 
-        fun cmpText(a: String, b: String): Int = collator.compare(a.trim(), b.trim())
+        fun cmpText(a: String, b: String): Int = names.compare(a, b)
 
         val comparator = Comparator<TrackItem> { a, b ->
             val primary = when (prefs.sortField) {
@@ -802,6 +862,7 @@ object LibraryManager {
                         if (n1 != n2) n1.compareTo(n2) else cmpText(a.title, b.title)
                     }
                 }
+                LibrarySortField.PLAY_COUNT -> (playCounts[a.identityKey] ?: 0).compareTo(playCounts[b.identityKey] ?: 0)
                 LibrarySortField.ADDED_AT -> a.addedAt.compareTo(b.addedAt)
                 LibrarySortField.FILE_SIZE -> {
                     val s1 = trackFileSizes[a.identityKey] ?: 0L

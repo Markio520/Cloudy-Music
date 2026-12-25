@@ -1,6 +1,37 @@
 package com.markio520.cloudymusic.ui.screens
 
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import android.content.Context
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.FocusMeteringAction
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Observer
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.DecodeHintType
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.markio520.cloudymusic.ui.isPairingInvite
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -24,8 +55,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,12 +80,12 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import java.nio.ByteBuffer
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 
 /**
  * Offline CameraX + ZXing QR Code scanner for Private Cloud pairing links.
- * Requires zero Google Play Services dependencies.
+ * Requires zero Google Play Services dependencies. Only a pairing link ends the scan; a picture of the code
+ * (e.g. sent in a chat) can be picked instead, with the system picker and no storage permission.
  */
 @Composable
 fun QrScannerScreen(
@@ -66,8 +95,27 @@ fun QrScannerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember(context) { PreviewView(context) }
-    val scanned = rememberUpdatedState(onScanned)
+    val scanned by rememberUpdatedState(onScanned)
+    val gate = remember { PairingScanGate() }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var torch by remember { mutableStateOf(false) }
+    // Counted, so the same wording shown again gets its full time.
+    var hint by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    val showHint: (String) -> Unit = { hint = ((hint?.first ?: 0) + 1) to it }
+    LaunchedEffect(hint) {
+        if (hint != null) {
+            delay(PairingScanGate.REPEAT_MS)
+            hint = null
+        }
+    }
+    val onText: (String) -> Unit = { text ->
+        when (gate.offer(text, SystemClock.elapsedRealtime())) {
+            PairingScanGate.Verdict.ACCEPT -> scanned(text)
+            PairingScanGate.Verdict.REJECT -> showHint("这不是配对码")
+            PairingScanGate.Verdict.IGNORE -> Unit
+        }
+    }
 
     DisposableEffect(previewView, lifecycleOwner) {
         val executor = Executors.newSingleThreadExecutor()
@@ -76,7 +124,8 @@ fun QrScannerScreen(
         var cameraProvider: ProcessCameraProvider? = null
         var analyzer: ImageAnalysis? = null
         var disposed = false
-        val delivered = AtomicBoolean(false)
+        // A camera that is taken or blocked by policy fails after binding.
+        val stateObserver = Observer<CameraState> { state -> cameraError = state.error?.let { cameraErrorText(it.code) } }
         providerFuture.addListener({
             if (disposed) return@addListener
             val provider = runCatching { providerFuture.get() }.getOrNull() ?: run {
@@ -100,31 +149,36 @@ fun QrScannerScreen(
             analyzer = analysis
             analysis.setAnalyzer(executor) { image ->
                 try {
-                    if (delivered.get()) return@setAnalyzer
                     val plane = image.planes[0]
                     val text = decodePairingFrame(reader, plane.buffer, plane.rowStride, image.width, image.height)
-                    if (!text.isNullOrBlank() && delivered.compareAndSet(false, true)) {
-                        main.execute { if (!disposed) scanned.value(text) }
-                    }
+                    if (!text.isNullOrBlank()) main.execute { if (!disposed) onText(text) }
                 } finally {
                     image.close()
                 }
             }
             runCatching {
                 provider.unbindAll()
-                val camera = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-                // A camera that is taken or blocked by policy fails after binding.
-                camera.cameraInfo.cameraState.observe(lifecycleOwner) { state ->
-                    if (!disposed) cameraError = state.error?.let { cameraErrorText(it.code) }
+                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis).also {
+                    it.cameraInfo.cameraState.observe(lifecycleOwner, stateObserver)
+                    camera = it
                 }
             }.onFailure { cameraError = "没有可用的后置相机" }
         }, main)
         onDispose {
             disposed = true
-            delivered.set(true)
             analyzer?.clearAnalyzer()
+            // The state belongs to the camera and the owner is the activity: both outlive this page.
+            camera?.cameraInfo?.cameraState?.removeObserver(stateObserver)
             cameraProvider?.unbindAll()
             executor.shutdown()
+        }
+    }
+
+    val scope = rememberCoroutineScope()
+    val picturePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val text = withContext(Dispatchers.Default) { decodeQrPicture(context, uri) }
+            if (text != null && isPairingInvite(text)) scanned(text) else showHint("图片里没有配对码")
         }
     }
 
@@ -134,6 +188,24 @@ fun QrScannerScreen(
             .background(Color.Black),
     ) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(camera) {
+                    val cam = camera ?: return@pointerInput
+                    detectTransformGestures { _, _, zoom, _ ->
+                        val state = cam.cameraInfo.zoomState.value ?: return@detectTransformGestures
+                        cam.cameraControl.setZoomRatio((state.zoomRatio * zoom).coerceIn(state.minZoomRatio, state.maxZoomRatio))
+                    }
+                }
+                .pointerInput(camera) {
+                    val cam = camera ?: return@pointerInput
+                    detectTapGestures { at ->
+                        val point = previewView.meteringPointFactory.createPoint(at.x, at.y)
+                        cam.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+                    }
+                },
+        )
 
         // Minimalist Viewfinder Overlay
         Column(
@@ -154,27 +226,78 @@ fun QrScannerScreen(
                 Text("扫描私人云二维码", style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             Spacer(Modifier.weight(1f))
-            cameraError?.let { reason ->
+            val reason = cameraError
+            if (reason != null) {
                 Text(reason, style = MaterialTheme.typography.titleMedium, color = Color.White)
                 Spacer(Modifier.height(12.dp))
                 // The pairing code field is on the page below.
                 TextButton(onClick = onClose) { Text("输入配对码") }
-                Spacer(Modifier.weight(1f))
-                return@Column
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(240.dp)
+                        .border(2.dp, Color(0xFF4DA3FF), RoundedCornerShape(24.dp)),
+                )
             }
-            Box(
-                modifier = Modifier
-                    .size(240.dp)
-                    .border(2.dp, Color(0xFF4DA3FF), RoundedCornerShape(24.dp)),
-            )
             Spacer(Modifier.height(18.dp))
+            val message = hint?.second
             Text(
-                text = "扫描配对二维码",
+                text = message ?: if (reason == null) "扫描配对二维码" else "",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.85f),
+                fontWeight = if (message != null) FontWeight.SemiBold else null,
+                color = Color.White.copy(alpha = if (message != null) 1f else 0.85f),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
             Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (reason == null && camera?.cameraInfo?.hasFlashUnit() == true) {
+                    ScannerButton(CloudyIcons.Torch, if (torch) "关闭手电筒" else "打开手电筒", active = torch) {
+                        torch = !torch
+                        camera?.cameraControl?.enableTorch(torch)
+                    }
+                } else {
+                    Spacer(Modifier.size(48.dp))
+                }
+                ScannerButton(CloudyIcons.Picture, "从相册选择") {
+                    picturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun ScannerButton(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).background(if (active) Color.White else Color.White.copy(alpha = 0.16f), CircleShape),
+    ) {
+        Icon(icon, contentDescription = label, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** What to do with each text the camera reads; the camera reads the same code many times a second. */
+internal class PairingScanGate {
+    enum class Verdict { ACCEPT, REJECT, IGNORE }
+
+    private var accepted = false
+    private var last: String? = null
+    private var lastAt = 0L
+
+    fun offer(text: String, nowMs: Long): Verdict {
+        if (accepted) return Verdict.IGNORE
+        if (isPairingInvite(text)) {
+            accepted = true
+            return Verdict.ACCEPT
+        }
+        if (text == last && nowMs - lastAt < REPEAT_MS) return Verdict.IGNORE
+        last = text
+        lastAt = nowMs
+        return Verdict.REJECT
+    }
+
+    companion object {
+        const val REPEAT_MS = 3000L
     }
 }
 
@@ -183,6 +306,11 @@ internal fun cameraErrorText(code: Int): String = when (code) {
     CameraState.ERROR_CAMERA_DISABLED, CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "相机已被系统停用"
     else -> "无法打开相机"
 }
+
+private val QrOnly = mapOf(
+    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+    DecodeHintType.CHARACTER_SET to "UTF-8",
+)
 
 internal fun decodePairingFrame(
     reader: MultiFormatReader,
@@ -199,5 +327,32 @@ internal fun decodePairingFrame(
     plane.duplicate().get(bytes)
     val source = PlanarYUVLuminanceSource(bytes, rowStride, height, 0, 0, width, height, false)
     val bitmap = BinaryBitmap(HybridBinarizer(source))
-    return runCatching { reader.decode(bitmap).text }.getOrNull()
+    return runCatching { reader.decode(bitmap, QrOnly).text }.getOrNull()
+}
+
+private const val PICTURE_SIDE = 2000
+
+private fun decodeQrPicture(context: Context, uri: Uri): String? = runCatching {
+    val source = ImageDecoder.createSource(context.contentResolver, uri)
+    val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val longest = maxOf(info.size.width, info.size.height)
+        if (longest > PICTURE_SIDE) {
+            val scale = PICTURE_SIDE.toFloat() / longest
+            decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+        }
+    }
+    val pixels = IntArray(bitmap.width * bitmap.height)
+    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    decodeQrPixels(pixels, bitmap.width, bitmap.height)
+}.getOrNull()
+
+/** Tries both thresholds and light-on-dark codes; ZXing finds a QR code at any rotation by itself. */
+internal fun decodeQrPixels(pixels: IntArray, width: Int, height: Int): String? {
+    val source = RGBLuminanceSource(width, height, pixels)
+    val hints = QrOnly + (DecodeHintType.TRY_HARDER to true)
+    for (light in listOf(source, source.invert())) for (binarizer in listOf(HybridBinarizer(light), GlobalHistogramBinarizer(light))) {
+        runCatching { MultiFormatReader().decode(BinaryBitmap(binarizer), hints).text }.getOrNull()?.let { return it }
+    }
+    return null
 }

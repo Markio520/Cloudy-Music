@@ -3,7 +3,6 @@ package com.markio520.cloudymusic.ui.screens
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,11 +22,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.ViewInAr
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.Album
+import com.markio520.cloudymusic.ui.icons.rounded.Lyrics
+import com.markio520.cloudymusic.ui.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +53,6 @@ import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.ui.MainUiState
-import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
@@ -66,8 +65,34 @@ import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.sideInsets
+import com.markio520.cloudymusic.ui.player.sceneLabel
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
+
+/** Every row of 设置 with the words the search field finds it by; the group title always counts too. */
+internal enum class SettingsRow(val group: String, vararg val words: String) {
+    CLOUD("账号", "私人云", "配对", "设备", "授权", "登录", "同步"),
+    THEME("外观", "浅色", "深色", "系统"),
+    ACCENT("外观", "主题色", "颜色"),
+    MATERIAL("外观", "材质", "纯色", "磨砂", "玻璃"),
+    SCENE("外观", "场景", "换场景", "背景", "壁纸"),
+    TAP("播放", "单击歌曲", "插播", "替换列表"),
+    STAGE("播放", "播放页默认舞台", "黑胶", "歌词"),
+    SWIPE("播放", "左右滑动切歌"),
+    FADE("播放", "播放暂停淡入淡出", "渐变"),
+    AUDIO("播放", "音效", "高级音频", "ReplayGain", "响度", "交叉渐变", "无缝", "均衡器"),
+    CACHE("存储", "缓存", "清除"),
+    ABOUT("关于", "许可", "版本", "更新", "AGPL", "开源"),
+    DIAGNOSTICS("导出诊断", "反馈", "日志", "问题"),
+    ;
+
+    companion object {
+        fun matching(query: String): Set<SettingsRow> {
+            val q = query.trim()
+            return entries.filter { row -> (row.words.asList() + row.group).any { it.contains(q, ignoreCase = true) } }.toSet()
+        }
+    }
+}
 
 /**
  * 设置 (mock 25/26): large title under a plain back chevron, search field, then grouped cards
@@ -81,38 +106,27 @@ fun SettingsScreen(
     onSelectTheme: (ThemePreference) -> Unit,
     onSelectAccent: (AccentPreset) -> Unit,
     onSelectMaterial: (SurfaceMaterial) -> Unit,
+    onOpenScenePicker: () -> Unit,
     onSelectStageStyle: (PlayerStageStyle) -> Unit,
     onToggleSwipeToSkip: (Boolean) -> Unit,
     onSetTapSongInserts: (Boolean) -> Unit,
+    fadeOnPlayPause: Boolean,
+    onSetFadeOnPlayPause: (Boolean) -> Unit,
     onOpenPrivateCloud: () -> Unit,
     onOpenProAudio: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
+    onExportDiagnostics: () -> Unit = {},
     cacheBytes: Long? = null,
-    onClearCache: () -> Unit = {},
+    onOpenStorage: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    var searchQuery by remember { mutableStateOf("") }
-    var showStageMenu by remember { mutableStateOf(false) }
-    var confirmClearCache by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showStageMenu by rememberSaveable { mutableStateOf(false) }
 
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
 
-    val query = searchQuery.trim().lowercase()
-    fun matches(vararg keywords: String): Boolean {
-        if (query.isEmpty()) return true
-        return keywords.any { it.lowercase().contains(query) }
-    }
-
-    val showAccount = matches("账号", "私人云", "配对", "设备", "授权", "登录")
-    val showAppearance = matches("外观", "浅色", "深色", "系统", "主题色", "材质", "纯色", "磨砂", "玻璃", "场景", "换场景", "背景")
-    val showPlayback = matches(
-        "播放", "单击歌曲", "插播", "替换列表", "舞台", "滑动切歌", "音效", "高级音频", "ReplayGain", "交叉渐变", "无缝", "均衡器",
-    )
-    val showStorage = matches("存储", "缓存", "清除")
-    val showAbout = matches("关于", "许可", "版本", "AGPL", "开源")
-
-    val anyMatched = showAccount || showAppearance || showPlayback || showStorage || showAbout
+    val shown = remember(searchQuery) { SettingsRow.matching(searchQuery) }
 
     Box(
         modifier = Modifier
@@ -140,7 +154,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (!anyMatched) {
+            if (shown.isEmpty()) {
                 item {
                     Text(
                         text = "未找到与「${searchQuery.trim()}」相关的设置项",
@@ -152,7 +166,7 @@ fun SettingsScreen(
             }
 
             // 账号
-            if (showAccount) {
+            if (SettingsRow.CLOUD in shown) {
                 item(key = "account") {
                     GroupHeader("账号")
                     GroupCard {
@@ -170,11 +184,11 @@ fun SettingsScreen(
             }
 
             // 外观
-            if (showAppearance) {
+            if (listOf(SettingsRow.THEME, SettingsRow.ACCENT, SettingsRow.MATERIAL, SettingsRow.SCENE).any { it in shown }) {
                 item(key = "appearance") {
                     GroupHeader("外观")
                     GroupCard {
-                        GroupRow(
+                        if (SettingsRow.THEME in shown) GroupRow(
                             title = "外观",
                             trailing = {
                                 DesktopSegmentedControl(
@@ -188,10 +202,12 @@ fun SettingsScreen(
                                 )
                             },
                         )
-                        AccentSwatchRow(selected = ui.accentPreset, onSelect = onSelectAccent)
-                        GroupRow(
+                        if (SettingsRow.ACCENT in shown) {
+                            AccentSwatchRow(selected = ui.accentPreset, onSelect = onSelectAccent, divider = SettingsRow.THEME in shown)
+                        }
+                        if (SettingsRow.MATERIAL in shown) GroupRow(
                             title = "材质",
-                            divider = true,
+                            divider = SettingsRow.THEME in shown || SettingsRow.ACCENT in shown,
                             trailing = {
                                 DesktopSegmentedControl(
                                     items = listOf(
@@ -204,16 +220,22 @@ fun SettingsScreen(
                                 )
                             },
                         )
+                        if (SettingsRow.SCENE in shown) GroupRow(
+                            title = "场景",
+                            value = sceneLabel(ui.scene),
+                            divider = SettingsRow.MATERIAL in shown,
+                            onClick = onOpenScenePicker,
+                        )
                     }
                 }
             }
 
             // 播放
-            if (showPlayback) {
+            if (listOf(SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO).any { it in shown }) {
                 item(key = "playback") {
                     GroupHeader("播放")
                     GroupCard {
-                        GroupRow(
+                        if (SettingsRow.TAP in shown) GroupRow(
                             title = "单击歌曲时",
                             trailing = {
                                 DesktopSegmentedControl(
@@ -223,11 +245,11 @@ fun SettingsScreen(
                                 )
                             },
                         )
-                        Box {
+                        if (SettingsRow.STAGE in shown) Box {
                             GroupRow(
                                 title = "播放页默认舞台",
                                 value = ui.stageStyle.label,
-                                divider = true,
+                                divider = SettingsRow.TAP in shown,
                                 chevron = false,
                                 onClick = { showStageMenu = true },
                                 trailing = {
@@ -252,51 +274,46 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        SwitchRow("左右滑动切歌", null, ui.swipeToSkip, onCheckedChange = onToggleSwipeToSkip)
-                        GroupRow(title = "音效", value = "调节…", onClick = onOpenProAudio, divider = true)
+                        if (SettingsRow.SWIPE in shown) {
+                            SwitchRow("左右滑动切歌", ui.swipeToSkip, divider = SettingsRow.TAP in shown, onToggleSwipeToSkip)
+                        }
+                        if (SettingsRow.FADE in shown) {
+                            SwitchRow("播放暂停淡入淡出", fadeOnPlayPause, divider = SettingsRow.TAP in shown, onSetFadeOnPlayPause)
+                        }
+                        if (SettingsRow.AUDIO in shown) {
+                            GroupRow(title = "音效", value = "调节…", onClick = onOpenProAudio, divider = SettingsRow.TAP in shown)
+                        }
                     }
                 }
             }
 
             // 存储
-            if (showStorage) {
+            if (SettingsRow.CACHE in shown) {
                 item(key = "storage") {
                     GroupHeader("存储")
                     GroupCard {
                         GroupRow(
                             title = "缓存",
-                            value = if (cacheBytes != null) "已用 ${formatByteSize(cacheBytes)} · 清除" else "清除",
-                            chevron = false,
-                            onClick = { confirmClearCache = true },
+                            value = if (cacheBytes != null) "已用 ${formatByteSize(cacheBytes)}" else null,
+                            onClick = onOpenStorage,
                         )
                     }
                 }
             }
 
-            // 关于：设置末尾单独一张卡（无分组标题，mock a1 margin-top 24）
-            if (showAbout) {
+            // 关于和诊断：设置末尾单独一张卡（无分组标题，mock a1 margin-top 24）
+            if (SettingsRow.ABOUT in shown || SettingsRow.DIAGNOSTICS in shown) {
                 item(key = "about") {
                     Spacer(Modifier.height(24.dp))
                     GroupCard {
-                        GroupRow(title = "关于", onClick = onOpenAbout)
+                        if (SettingsRow.ABOUT in shown) GroupRow(title = "关于", onClick = onOpenAbout)
+                        if (SettingsRow.DIAGNOSTICS in shown) {
+                            GroupRow(title = "导出诊断", onClick = onExportDiagnostics, divider = SettingsRow.ABOUT in shown)
+                        }
                     }
                 }
             }
         }
-    }
-
-    if (confirmClearCache) {
-        CloudyDialog(
-            title = "清除缓存？",
-            subtitle = "已下载的音乐不受影响。",
-            onDismissRequest = { confirmClearCache = false },
-            confirmLabel = "清除",
-            isDanger = true,
-            onConfirm = {
-                confirmClearCache = false
-                onClearCache()
-            },
-        ) {}
     }
 }
 
@@ -307,7 +324,7 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(c.hoverVeil.copy(alpha = if (c.isDark) 0.08f else 0.055f))
             .padding(start = 14.dp, end = 6.dp),
@@ -341,13 +358,14 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
  * (28dp) spread across; the selected one gets a 2dp page-colour gap and a 2dp ring outside its bounds.
  */
 @Composable
-private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> Unit) {
+private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> Unit, divider: Boolean) {
     val c = CloudyTheme.colors
     val line = c.hairline
     Column(
         Modifier
             .fillMaxWidth()
             .drawBehind {
+                if (!divider) return@drawBehind
                 val y = 0.25.dp.toPx()
                 drawLine(line, Offset(16.dp.toPx(), y), Offset(size.width, y), strokeWidth = 0.5.dp.toPx())
             }
@@ -400,15 +418,13 @@ private fun AccentSwatchRow(selected: AccentPreset, onSelect: (AccentPreset) -> 
 @Composable
 private fun SwitchRow(
     title: String,
-    subtitle: String?,
     checked: Boolean,
-    first: Boolean = false,
+    divider: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     GroupRow(
         title = title,
-        subtitle = subtitle,
-        divider = !first,
+        divider = divider,
         onClick = { onCheckedChange(!checked) },
         chevron = false,
         trailing = { CloudySwitch(checked = checked, onCheckedChange = onCheckedChange) },

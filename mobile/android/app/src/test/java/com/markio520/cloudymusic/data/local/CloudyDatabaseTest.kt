@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import com.markio520.cloudymusic.core.CheckedChange
 import com.markio520.cloudymusic.core.CloudChange
 import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.core.CloudExtraOrigin
 import com.markio520.cloudymusic.core.CloudExtraUploadItem
 import com.markio520.cloudymusic.core.CloudExtrasOutcome
 import com.markio520.cloudymusic.core.CloudHistoryExtra
@@ -28,6 +30,8 @@ import com.markio520.cloudymusic.model.ImportPlan
 import com.markio520.cloudymusic.model.ImportTrackRecord
 import com.markio520.cloudymusic.model.ImportTrackStatus
 import com.markio520.cloudymusic.model.PlayMode
+import com.markio520.cloudymusic.model.importRecord
+import com.markio520.cloudymusic.model.matchedTo
 import com.markio520.cloudymusic.model.PlaylistImportRecord
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.CloudyAutoBrowseTree
@@ -371,7 +375,7 @@ class CloudyDatabaseTest {
 
         var sent = emptyList<OrderUpdate>()
         val result = repo.syncLibrary(device, CloudSyncScopePrefs(), { _, after, _ -> CoreResult(true, ExchangeOutcome(after, emptyList())) },
-            { _, after, updates -> if (updates.isNotEmpty()) sent = updates; CoreResult(true, OrderExchange(true, after, emptyList())) }) { _, _ -> true }
+            { _, after, updates -> if (updates.isNotEmpty()) sent = updates; CoreResult(true, OrderExchange(true, after, emptyList())) }, check = ::allFine) { _, _ -> true }
         assertTrue(result.ok)
         assertEquals(expected.map { OrderSong("local", "ms:$it") }, sent.single().songs)
         repo.db.upsertTracks(songs)
@@ -389,6 +393,33 @@ class CloudyDatabaseTest {
         repo.reimportPlaylist(before, plan, before.copy(items = plan.tracks.map(::item)))
         repo.db.upsertTracks(old.tracks)
         assertEquals(listOf("local:ms:0", "local:ms:5"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
+    }
+
+    private suspend fun allFine(ops: List<CloudChange>) = CoreResult(true, ops.map { CheckedChange(it) })
+    @Test
+    fun newImportMatchesTakeThePlaceOfTheirPlaceholders() = runBlocking {
+        val repo = repository()
+        val pending = List(2) { TrackItem("import:$it", "缺$it", "歌手", sourceId = "import", sourceKey = "imp-$it") }
+        val plan = ImportPlan(listOf(pending[0], scanned(1), pending[1]), 0, 0)
+        val playlist = repo.commitPlaylistImport("歌单", plan) { plan.importRecord(it.id, null, it.name, 1L) }
+        val before = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
+        val next = before.copy(items = before.items.map { if (it.rawTitle == "缺0") it.matchedTo(scanned(7)) else it })
+        repo.replaceImportedSongs(next, listOf("import:0" to scanned(7)))
+        assertEquals(listOf("local:ms:7", "local:ms:1", "import:1"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
+        assertEquals(next, repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id))
+    }
+
+    @Test
+    fun aSongTakenOutOfAnImportedPlaylistStaysOutOnReimport() = runBlocking {
+        val repo = repository()
+        val plan = ImportPlan(List(3) { scanned(it) }, 0, 0)
+        val playlist = repo.commitPlaylistImport("歌单", plan) { plan.importRecord(it.id, null, it.name, 1L) }
+        val before = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
+        repo.removeTrackFromPlaylist(playlist.id, scanned(1))
+        val done = repo.reimportPlaylist(before, plan, plan.importRecord(playlist.id, null, "歌单", 2L, before))
+        assertEquals(1, done.skipped)
+        assertEquals(listOf("local:ms:0", "local:ms:2"), repo.getPlaylistTracks(playlist.id).map { it.identityKey })
+        assertEquals(3, done.record.items.size)
     }
 
     private val device = CloudDevice(base = "https://cloud.invalid", token = "t", library = "l")
@@ -422,10 +453,11 @@ class CloudyDatabaseTest {
             else CoreResult(true, OrderExchange(true, after + updates.size, updates.map { OrderRecord(it.list, it.songs) }))
         }
 
-        val refused = repo.syncLibrary(device, prefs, exchange, exchangeOrder) { _, _ -> true }
+        val refused = repo.syncLibrary(device, prefs, exchange, exchangeOrder, check = ::allFine) { _, _ -> true }
         assertFalse(refused.ok)
         assertEquals("storage_full", refused.code)
-        assertEquals(2, refused.data?.pulled)
+        // The edit of this phone that came back is not something received.
+        assertEquals(1, refused.data?.pulled)
         assertEquals(setOf("别的设备加的歌"), repo.db.getFavoriteTracks().map { it.title }.toSet())
         assertEquals(waiting.drop(1).map { it.id }, repo.db.getPendingSyncOps().map { it.id })
         assertEquals(setOf(playlist.id), repo.db.pendingOrders().keys)
@@ -433,7 +465,7 @@ class CloudyDatabaseTest {
         assertEquals(listOf(0), orders)
 
         full = false
-        val done = repo.syncLibrary(device, prefs, exchange, exchangeOrder) { _, _ -> true }
+        val done = repo.syncLibrary(device, prefs, exchange, exchangeOrder, check = ::allFine) { _, _ -> true }
         assertTrue(done.ok)
         assertTrue(repo.db.getPendingSyncOps().isEmpty())
         assertTrue(repo.db.pendingOrders().isEmpty())
@@ -480,7 +512,7 @@ class CloudyDatabaseTest {
     }
 
     private suspend fun CloudyRepository.sync(cloud: RestorableCloud, prefs: CloudSyncScopePrefs = CloudSyncScopePrefs()) =
-        syncLibrary(device, prefs, cloud.exchange, cloud.exchangeOrder) { _, _ -> true }
+        syncLibrary(device, prefs, cloud.exchange, cloud.exchangeOrder, check = ::allFine) { _, _ -> true }
 
     private fun remoteSong(key: String) = CloudSong("demo", key, key, "歌手", "", 0)
     private fun CloudyRepository.songsOf(name: String) =
@@ -646,20 +678,34 @@ class CloudyDatabaseTest {
 
     /** Keeps one item of each kind like the server: an upload that does not know the newest one is skipped. */
     private class PlaybackCloud {
+        /** What the server had seen before it was put back from a backup. */
+        var lost = 0L
+
+        fun goBack() = JSONObject(items.mapValues { it.value.second }).toString().let { saved ->
+            { lost = version; items.clear(); version = 0L; JSONObject(saved).let { o -> o.keys().forEach { put(it, o.getJSONObject(it)) } } }
+        }
+
         private val items = linkedMapOf<String, Pair<Long, JSONObject>>()
         var version = 0L
 
-        fun put(kind: String, payload: JSONObject) { items[kind] = ++version to payload }
+        /** When the server took each item and whether this phone had sent it. */
+        private val origins = hashMapOf<String, Pair<Long, Boolean>>()
+
+        fun put(kind: String, payload: JSONObject, own: Boolean = false, ageSeconds: Long = 0) {
+            items[kind] = ++version to payload
+            origins[kind] = System.currentTimeMillis() - ageSeconds * 1000 to own
+        }
         fun payload(kind: String) = items.getValue(kind).second
         fun offsets() = payload("lyric_offset").getJSONObject("offsets").let { o -> o.keys().asSequence().associateWith { o.getInt(it) } }
 
         fun exchange(after: Long, uploads: List<CloudExtraUploadItem>): CoreResult<CloudExtrasOutcome> {
+            if (after > version && after <= lost) return CoreResult(false, error = "云端同步版本早于本机", code = "cursor_rollback")
             for (item in uploads) {
                 val payload = JSONObject(item.payloadJson)
                 val old = items[item.kind]
                 val empty = item.kind == "lyric_offset" && payload.getJSONObject("offsets").length() == 0
                 if (old != null && (after < old.first || empty && !item.clear)) continue
-                put(item.kind, payload)
+                put(item.kind, payload, own = true)
             }
             fun news(kind: String) = items[kind]?.takeIf { it.first > after }?.second
             fun song(o: JSONObject) = CloudSong(o.getString("source"), o.getString("key"), o.optString("title"),
@@ -673,12 +719,13 @@ class CloudyDatabaseTest {
                     CloudProgressExtra(song(it.getJSONObject("song")), it.getLong("positionMs"), it.getLong("updatedAt"), it.optString("deviceName"))
                 },
                 lyricOffset = if (news("lyric_offset") == null) null else CloudLyricOffsetExtra(offsets(), 0L),
+                origin = origins.mapValues { (_, o) -> CloudExtraOrigin((System.currentTimeMillis() - o.first) / 1000, o.second) },
             ))
         }
     }
 
     private suspend fun CloudyRepository.syncPlayback(server: PlaybackCloud, prefs: CloudSyncScopePrefs) =
-        cloud.syncPlayback(this, device, prefs, connected = { true }) { after, items -> server.exchange(after, items) }
+        cloud.syncPlayback(this, device, prefs, connected = { true }, check = ::allFine) { after, items -> server.exchange(after, items) }
 
     private fun offsets(vararg pairs: Pair<String, Int>) = JSONObject().put("updatedAt", 1L)
         .put("offsets", JSONObject(pairs.associate { "demo\u0000${it.first}" to it.second }))
@@ -737,6 +784,38 @@ class CloudyDatabaseTest {
     }
 
     @Test
+    fun aCloudPutBackFromABackupGetsWhatItLost() = runBlocking {
+        val repo = repository()
+        val server = PlaybackCloud()
+        val prefs = CloudSyncScopePrefs(syncLyricOffsets = true, syncHistory = true)
+        fun adjust(key: String, by: Long) = repo.saveLyricsPrefs(repo.loadLyricsPrefs().adjustOffset("src:4:demo:$key", by))
+        repo.db.upsertTracks(listOf(online("a"), online("b"), online("c")))
+        adjust("a", 100)
+        adjust("c", 300)
+        repo.syncPlayback(server, prefs)
+        val backup = server.goBack()
+        // Reset, changed, added after the backup. One of the songs is not on this phone.
+        adjust("c", -300)
+        adjust("a", 100)
+        adjust("b", 500)
+        repo.db.putState("cloud_bound_at", "1")
+        repo.recordRecentPlay("src:4:demo:b")
+        repo.syncPlayback(server, prefs)
+        server.put("lyric_offset", offsets("a" to 200, "b" to 500, "elsewhere" to 700))
+        repo.syncPlayback(server, prefs)
+
+        backup()
+        repo.syncPlayback(server, prefs)
+        assertEquals(200L, repo.loadLyricsPrefs().offsetFor("src:4:demo:a"))
+        assertEquals(mapOf("a" to 200, "b" to 500, "elsewhere" to 700),
+            server.offsets().mapKeys { it.key.substringAfter('\u0000') } - "c")
+        assertEquals("b", server.payload("history").getJSONArray("songs").getJSONObject(0).getString("key"))
+        val version = server.version
+        repo.syncPlayback(server, prefs)
+        assertEquals("没有改动时不应再上传", version, server.version)
+    }
+
+    @Test
     fun anUpdatedAppReadsTheCloudOffsetsBeforeSendingItsOwn() = runBlocking {
         val repo = repository()
         val server = PlaybackCloud()
@@ -762,8 +841,11 @@ class CloudyDatabaseTest {
             repo.savePlaybackSnapshot(listOf("src:4:demo:mine"), 0, 5000L, PlayMode.SEQUENTIAL)
             repo.recordRecentPlay("src:4:demo:mine")
             val theirs = CloudSyncCoordinator.cloudSongToJson(CloudSyncCoordinator.sanitizeSongForCloud(online("theirs")))
-            val at = System.currentTimeMillis() / 1000 + if (newerThere) 60 else -60
-            server.put("progress", JSONObject().put("song", theirs).put("positionMs", 1L).put("updatedAt", at).put("deviceName", "PC"))
+            // The other device's clock is wrong by hours, only the server's count matters.
+            repo.db.putState("cloud_local_playback_at", (System.currentTimeMillis() - 30_000).toString())
+            val age = if (newerThere) 0L else 60L
+            val at = if (newerThere) 1L else System.currentTimeMillis() / 1000 + 9999
+            server.put("progress", JSONObject().put("song", theirs).put("positionMs", 1L).put("updatedAt", at).put("deviceName", "PC"), ageSeconds = age)
             server.put("history", JSONObject().put("songs", JSONArray().put(theirs)).put("updatedAt", at))
 
             repo.syncPlayback(server, prefs)
@@ -970,7 +1052,8 @@ class CloudyDatabaseTest {
         repo.addTracksToPlaylist(playlist.id, listOf(manual))
         val before = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
         val found = scanned(9).copy(title = "稻香")
-        repo.reimportPlaylist(before, ImportPlan(listOf(found), 0, 0), before)
+        val plan = ImportPlan(listOf(found), 0, 0)
+        repo.reimportPlaylist(before, plan, plan.importRecord(playlist.id, null, "", 1L, before))
         assertEquals(setOf("local:ms:9", "local:ms:7"), repo.getPlaylistTracks(playlist.id).map { it.identityKey }.toSet())
     }
 

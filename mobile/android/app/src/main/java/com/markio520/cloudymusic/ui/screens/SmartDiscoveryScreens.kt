@@ -29,33 +29,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.HourglassEmpty
-import androidx.compose.material.icons.rounded.LibraryAdd
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.SaveAlt
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.StarOutline
-import androidx.compose.material.icons.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Verified
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.automirrored.rounded.TrendingUp
+import com.markio520.cloudymusic.ui.icons.rounded.Album
+import com.markio520.cloudymusic.ui.icons.rounded.AutoAwesome
+import com.markio520.cloudymusic.ui.icons.rounded.Folder
+import com.markio520.cloudymusic.ui.icons.rounded.GraphicEq
+import com.markio520.cloudymusic.ui.icons.rounded.History
+import com.markio520.cloudymusic.ui.icons.rounded.HourglassEmpty
+import com.markio520.cloudymusic.ui.icons.rounded.LibraryAdd
+import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
+import com.markio520.cloudymusic.ui.icons.rounded.Repeat
+import com.markio520.cloudymusic.ui.icons.rounded.SaveAlt
+import com.markio520.cloudymusic.ui.icons.rounded.StarOutline
+import com.markio520.cloudymusic.ui.icons.rounded.Tune
+import com.markio520.cloudymusic.ui.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -108,8 +96,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Person
+import com.markio520.cloudymusic.ui.icons.rounded.Person
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -534,7 +521,7 @@ private fun CustomSmartPlaylistRowCard(
 }
 
 @Composable
-private fun CustomSmartPlaylistEditorDialog(
+internal fun CustomSmartPlaylistEditorDialog(
     initial: CustomSmartPlaylist?,
     context: DiscoveryContext,
     onDismiss: () -> Unit,
@@ -1060,12 +1047,7 @@ fun SmartPlaylistDetailScreen(
                         isPlaying = playing,
                         isActuallyPlaying = playing && isActuallyPlaying,
                         isFavorite = track.identityKey in favoriteIds,
-                        reorderMode = false,
-                        canMoveUp = false,
-                        canMoveDown = false,
                         onClick = { onPlayTrack(track, tracks) },
-                        onMoveUp = {},
-                        onMoveDown = {},
                         onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onMoreClick = { onMore(track) },
@@ -1510,12 +1492,7 @@ fun AlbumDetailScreen(
                             isPlaying = playing,
                             isActuallyPlaying = playing && isActuallyPlaying,
                             isFavorite = track.identityKey in favoriteIds,
-                            reorderMode = false,
-                            canMoveUp = false,
-                            canMoveDown = false,
                             onClick = { onPlayTrack(track, allTracks) },
-                            onMoveUp = {},
-                            onMoveDown = {},
                             onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
                             onToggleFavorite = { onToggleFavoriteTrack(track) },
                             onMoreClick = { onMore(track) },
@@ -1598,7 +1575,7 @@ private fun PrimaryActionPill(
     }
     Row(
         modifier = modifier
-            .height(40.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(bgBrush)
             .clickable(enabled = enabled, onClick = onClick)
@@ -1633,7 +1610,7 @@ private fun SecondaryActionPill(
     val c = CloudyTheme.colors
     Row(
         modifier = modifier
-            .height(40.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(c.surface)
             .border(1.dp, c.hairline, CircleShape)

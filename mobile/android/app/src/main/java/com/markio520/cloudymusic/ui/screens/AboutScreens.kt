@@ -1,6 +1,5 @@
 package com.markio520.cloudymusic.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,16 +37,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import com.markio520.cloudymusic.ui.components.CloudyBrandIcon
 import androidx.compose.ui.unit.sp
-import com.markio520.cloudymusic.R
 import com.markio520.cloudymusic.data.docs.BundledDoc
 import com.markio520.cloudymusic.data.docs.BundledDocs
 import com.markio520.cloudymusic.data.docs.Changelog
@@ -54,6 +54,7 @@ import com.markio520.cloudymusic.data.docs.ChangelogEntry
 import com.markio520.cloudymusic.data.docs.DocBlock
 import com.markio520.cloudymusic.data.docs.DocText
 import com.markio520.cloudymusic.data.update.UpdateCheckResult
+import com.markio520.cloudymusic.data.update.UpdateInstallProgress
 import com.markio520.cloudymusic.data.update.UpdateRules
 import com.markio520.cloudymusic.ui.UpdateUiState
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -116,14 +117,12 @@ fun AboutScreen(
                 Modifier.fillMaxWidth().padding(top = 36.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val iconShape = RoundedCornerShape(21.dp)
-                Image(
-                    painter = painterResource(R.mipmap.ic_launcher),
-                    contentDescription = null,
+                CloudyBrandIcon(
+                    size = 84.dp,
+                    cornerRadius = 21.dp,
                     modifier = Modifier
-                        .size(84.dp)
-                        .cssShadow(iconShape, CssShadow(Color.Black.copy(alpha = 0.14f), 8.dp, 24.dp))
-                        .clip(iconShape),
+                        .clearAndSetSemantics {}
+                        .cssShadow(RoundedCornerShape(21.dp), CssShadow(Color.Black.copy(alpha = 0.14f), 8.dp, 24.dp)),
                 )
                 Text(
                     "Cloudy",
@@ -176,7 +175,7 @@ private fun UpdateRow(state: UpdateUiState, onClick: () -> Unit) {
         UpdateUiState.Idle -> null
         UpdateUiState.Checking -> "检查中…"
         UpdateUiState.UpToDate -> "已是最新版本"
-        UpdateUiState.Failed -> "检查失败，点按重试"
+        is UpdateUiState.Failed -> state.step.label
         is UpdateUiState.Available -> "发现新版本 ${state.result.manifest.versionName}"
     }
     GroupRow(
@@ -198,8 +197,8 @@ private fun UpdateRow(state: UpdateUiState, onClick: () -> Unit) {
 }
 
 /**
- * 发现新版本 (preview b2): size line (「增量更新 X MB（完整包 Y MB）」 when a patch matches this install),
- * release-note bullets, 以后再说 / 立即更新.
+ * 发现新版本 (preview b2): size of the whole package, release-note bullets, 以后再说 / 立即更新. Without a
+ * verified signature nothing is installed here, so the button only says it leads to the download page.
  */
 @Composable
 fun UpdateAvailableDialog(
@@ -209,12 +208,11 @@ fun UpdateAvailableDialog(
 ) {
     val c = CloudyTheme.colors
     val m = result.manifest
-    val full = UpdateRules.formatMb(m.size)
     CloudyDialog(
         title = "发现新版本 ${m.versionName}",
-        subtitle = result.delta?.let { "增量更新 ${UpdateRules.formatMb(it.size)}（完整包 $full）" } ?: "完整包 $full",
+        subtitle = "完整包 ${UpdateRules.formatMb(m.size)}",
         onDismissRequest = onLater,
-        confirmLabel = "立即更新",
+        confirmLabel = if (result.verified) "立即更新" else "前往下载",
         onConfirm = onUpdate,
         dismissLabel = "以后再说",
     ) {
@@ -223,6 +221,42 @@ fun UpdateAvailableDialog(
                 m.notes.forEach { note ->
                     Text("· $note", fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkPrimary)
                 }
+            }
+        }
+    }
+}
+
+/** 正在更新 (preview b3): download, check and hand-over; can be cancelled until the system installer asks. */
+@Composable
+fun UpdateProgressDialog(progress: UpdateInstallProgress, onClose: () -> Unit) {
+    val c = CloudyTheme.colors
+    val failed = progress as? UpdateInstallProgress.Failed
+    val text = when (progress) {
+        is UpdateInstallProgress.Downloading -> "${UpdateRules.formatMb(progress.bytes)} / ${UpdateRules.formatMb(progress.total)}"
+        UpdateInstallProgress.Verifying -> "正在校验安装包…"
+        UpdateInstallProgress.HandedToInstaller -> "请在系统安装窗口里确认"
+        is UpdateInstallProgress.Failed -> progress.reason
+    }
+    CloudyDialog(
+        title = if (failed == null) "正在更新" else "更新没有完成",
+        subtitle = text,
+        onDismissRequest = onClose,
+        canDismiss = { failed != null },
+        confirmLabel = if (failed == null) "取消" else "关闭",
+        dismissLabel = null,
+        onConfirm = onClose,
+    ) {
+        if (failed == null) {
+            val done = (progress as? UpdateInstallProgress.Downloading)?.let { it.bytes.toFloat() / it.total } ?: 1f
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(c.hoverVeil)
+                    .progressSemantics(done),
+            ) {
+                Box(Modifier.fillMaxWidth(done).height(4.dp).clip(CircleShape).background(c.accent))
             }
         }
     }
@@ -384,17 +418,21 @@ private fun DocTable(table: DocBlock.Table, modifier: Modifier = Modifier) {
     }
 }
 
-/** 更新日志: bundled changelog, with the fetched update's notes on top when one was found. */
+/** 更新日志: bundled changelog, with the notes of a found update on top when its signature was verified. */
 @Composable
 fun ChangelogRoute(updateState: UpdateUiState, onBack: () -> Unit) {
     val text = rememberDoc(BundledDoc.CHANGELOG)
     val bundled = remember(text) { text?.let(Changelog::parse).orEmpty() }
-    val fetched = (updateState as? UpdateUiState.Available)?.result?.manifest
-    val entries = remember(bundled, fetched) {
-        if (fetched == null || bundled.any { it.version == fetched.versionName }) bundled
-        else listOf(ChangelogEntry(fetched.versionName, fetched.notes)) + bundled
-    }
+    val fetched = (updateState as? UpdateUiState.Available)?.result
+    val entries = remember(bundled, fetched) { withUpdateNotes(bundled, fetched) }
     ChangelogScreen(entries, onBack)
+}
+
+/** Only the release key's owner may add text to the changelog. */
+fun withUpdateNotes(bundled: List<ChangelogEntry>, found: UpdateCheckResult.Available?): List<ChangelogEntry> {
+    val update = found?.takeIf { it.verified }?.manifest ?: return bundled
+    if (bundled.any { it.version == update.versionName }) return bundled
+    return listOf(ChangelogEntry(update.versionName, update.notes)) + bundled
 }
 
 @Composable

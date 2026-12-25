@@ -3,22 +3,16 @@ package com.markio520.cloudymusic.data.download
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import android.util.Base64
-import coil.Coil
-import coil.annotation.ExperimentalCoilApi
-import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.core.ResolvedStream
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.NetworkState
 import com.markio520.cloudymusic.model.TrackItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -28,11 +22,15 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -312,9 +310,13 @@ internal fun buildDownloadTask(
 class DownloadManager(
     private val context: Context,
     private val repository: CloudyRepository,
+    private val covers: CoverCache,
     onLocalLibraryChanged: (() -> Unit)? = null,
     /** Defers restoring / resuming downloads and the network callback until first-run consent is given. */
     startGate: (start: () -> Unit) -> Unit = { it() },
+    /** Replaced in tests, which have neither a network service nor the shared core. */
+    private val resolver: (suspend (TrackItem, DownloadQuality) -> ResolvedStream?)? = null,
+    private val online: (() -> Boolean)? = null,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -324,34 +326,25 @@ class DownloadManager(
     private val networkLosses = NetworkLosses()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
-    private val pausedByUserIds = ConcurrentHashMap.newKeySet<String>()
-    private val cancelledByUserIds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var localLibraryChangedListener: (() -> Unit)? = onLocalLibraryChanged
 
-    @Volatile
-    private var mobileDataAllowedOnce: Boolean = false
+    private val allowedOnce = MutableStateFlow(false)
+    private var mobileDataAllowedOnce: Boolean by allowedOnce::value
 
-    @Volatile
-    private var networkCallbackRegistered: Boolean = false
+    /** Whether waiting downloads could run now, as of the last look. */
+    private val _networkUsable = MutableStateFlow(true)
+    internal val networkUsable: StateFlow<Boolean> = _networkUsable.asStateFlow()
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onLost(network: Network) {
-            networkLosses.onLost()
-            val interrupted = activeConnections.values.toList()
-            scope.launch { interrupted.forEach { runCatching { it.disconnect() } } }
-        }
-
-        override fun onAvailable(network: Network) {
-            networkLosses.onAvailable(network)
+    private fun onNetwork(now: NetworkState) {
+        if (online?.invoke() ?: now.online) {
+            networkLosses.onAvailable(now.network)
             scheduleDownloads()
-        }
-
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                scheduleDownloads()
-            }
+        } else {
+            networkLosses.onLost()
+            _networkUsable.value = false
+            activeConnections.values.forEach { runCatching { it.disconnect() } }
         }
     }
 
@@ -360,9 +353,6 @@ class DownloadManager(
 
     private val downloadTmpDir: File
         get() = File(appContext.cacheDir, CacheDirectoryPolicy.DOWNLOAD_TMP_DIR).apply { mkdirs() }
-
-    private val coverCacheDir: File
-        get() = File(appContext.cacheDir, CacheDirectoryPolicy.COVER_CACHE_DIR)
 
     private val playbackCacheDir: File
         get() = File(appContext.cacheDir, CacheDirectoryPolicy.PLAYBACK_TMP_DIR)
@@ -379,6 +369,8 @@ class DownloadManager(
     private val _settings = MutableStateFlow(DownloadSettings())
     val settings: StateFlow<DownloadSettings> = _settings.asStateFlow()
 
+    internal val meteredAllowed: Flow<Boolean> = combine(_settings, allowedOnce) { settings, once -> !settings.wifiOnly || once }
+
     private val _downloadedTrackKeys = MutableStateFlow<Set<String>>(emptySet())
     val downloadedTrackKeys: StateFlow<Set<String>> = _downloadedTrackKeys.asStateFlow()
 
@@ -387,7 +379,7 @@ class DownloadManager(
     private var missingIds: Set<String> = emptySet()
     private var fileCheck: Job? = null
 
-    private val _cacheStats = MutableStateFlow(CacheStats(maxCacheMb = _settings.value.maxCacheMb))
+    private val _cacheStats = MutableStateFlow(CacheStats(maxCacheMb = covers.limitMb))
     val cacheStats: StateFlow<CacheStats> = _cacheStats.asStateFlow()
 
     private val _mobileDataPrompt = MutableStateFlow(MobileDataPromptState())
@@ -398,17 +390,17 @@ class DownloadManager(
     }
 
     private fun start() {
-        registerNetworkCallback()
+        scope.launch { repository.network.state.collect(::onNetwork) }
         scope.launch {
             val loadedSettings = loadSettings()
             _settings.value = loadedSettings
-            _cacheStats.value = _cacheStats.value.copy(maxCacheMb = loadedSettings.maxCacheMb)
             val restored = loadAndRestoreTasks()
             stateMutex.withLock {
                 _tasks.value = restored
                 refreshDownloadedKeys(restored)
             }
             restoredState.complete(Unit)
+            runCatching { deleteOrphanCovers() }
             checkDownloadedFiles()
             scanCacheStats()
             if (restored.any { it.status == DownloadStatus.QUEUED }) {
@@ -417,14 +409,17 @@ class DownloadManager(
         }
     }
 
-    private fun registerNetworkCallback() {
-        runCatching {
-            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            if (cm != null && !networkCallbackRegistered) {
-                cm.registerDefaultNetworkCallback(networkCallback)
-                networkCallbackRegistered = true
-            }
-        }
+    internal suspend fun awaitRestored() = restoredState.await()
+
+    /** Files of finished downloads are gone: the keys that played them, and the online song by library key. */
+    var onFilesDeleted: ((Set<String>, Map<String, TrackItem>) -> Unit)? = null
+
+    private fun filesDeleted(tasks: List<DownloadTask>) {
+        if (tasks.isEmpty()) return
+        onFilesDeleted?.invoke(
+            tasks.flatMapTo(hashSetOf()) { listOf("local:dl:${it.id}", it.trackIdentityKey) },
+            tasks.associate { "local:dl:${it.id}" to it.toMinimalTrack() },
+        )
     }
 
     fun setOnLocalLibraryChangedListener(listener: (() -> Unit)?) {
@@ -455,10 +450,13 @@ class DownloadManager(
             val missing = _tasks.value
                 .filter { it.status == DownloadStatus.COMPLETED && !isTargetAccessible(it) }
                 .mapTo(HashSet()) { it.id }
-            stateMutex.withLock {
+            val lost = stateMutex.withLock {
+                val newly = missing - missingIds
                 missingIds = missing
                 refreshDownloadedKeys(_tasks.value)
+                _tasks.value.filter { it.id in newly }
             }
+            filesDeleted(lost)
         }
     }
 
@@ -583,7 +581,7 @@ class DownloadManager(
     }
 
     private suspend fun resolveForDownload(track: TrackItem, quality: DownloadQuality): ResolvedStream? =
-        repository.resolveForDownload(track, quality.coreQuality)
+        if (resolver != null) resolver.invoke(track, quality) else repository.resolveForDownload(track, quality.coreQuality)
 
     // --- D02: Task Lifecycle & Controls ---
 
@@ -599,14 +597,15 @@ class DownloadManager(
     fun retryTask(taskId: String) = retryTasks(listOf(taskId))
     fun cancelTask(taskId: String) = cancelTasks(listOf(taskId))
 
+    /**
+     * Pausing and cancelling change the list right away. A running job is told to stop and cleans up
+     * after itself: until it has ended, [reserveDownloadJobs] does not start the same task again.
+     */
     fun pauseTasks(taskIds: Collection<String>) {
         if (taskIds.isEmpty()) return
         val idSet = taskIds.toSet()
         control {
-            idSet.forEach { id ->
-                pausedByUserIds.add(id)
-                disconnectAndCancel(id)
-            }
+            idSet.forEach(::stopJob)
             stateMutex.withLock {
                 val now = System.currentTimeMillis()
                 val updated = _tasks.value.map { task ->
@@ -618,7 +617,6 @@ class DownloadManager(
                 }
                 updateTasksLocked(updated, persist = true)
             }
-            pausedByUserIds.removeAll(idSet)
             refreshMobileDataPromptLocked()
             scheduleDownloads()
         }
@@ -628,10 +626,6 @@ class DownloadManager(
         if (taskIds.isEmpty()) return
         val idSet = taskIds.toSet()
         control {
-            idSet.forEach { id ->
-                pausedByUserIds.remove(id)
-                cancelledByUserIds.remove(id)
-            }
             stateMutex.withLock {
                 val now = System.currentTimeMillis()
                 val updated = _tasks.value.map { task ->
@@ -651,10 +645,6 @@ class DownloadManager(
         if (taskIds.isEmpty()) return
         val idSet = taskIds.toSet()
         control {
-            idSet.forEach { id ->
-                pausedByUserIds.remove(id)
-                cancelledByUserIds.remove(id)
-            }
             stateMutex.withLock {
                 val now = System.currentTimeMillis()
                 val updated = _tasks.value.map { task ->
@@ -674,27 +664,30 @@ class DownloadManager(
         if (taskIds.isEmpty()) return
         val idSet = taskIds.toSet()
         control {
-            idSet.forEach { id ->
-                cancelledByUserIds.add(id)
-                pausedByUserIds.remove(id)
-                disconnectAndCancel(id)
-                deletePartFile(id)
-            }
+            idSet.forEach(::stopJob)
             stateMutex.withLock {
-                val updated = _tasks.value.filterNot { it.id in idSet }
-                updateTasksLocked(updated, persist = true)
+                val (gone, kept) = _tasks.value.partition { it.id in idSet }
+                updateTasksLocked(kept, persist = true)
+                // The library song of a finished download still uses its saved cover and lyrics.
+                gone.filter { it.status != DownloadStatus.COMPLETED }.forEach { deleteLeftovers(it.id) }
             }
-            cancelledByUserIds.removeAll(idSet)
             refreshMobileDataPromptLocked()
             scheduleDownloads()
         }
     }
 
-    private suspend fun disconnectAndCancel(taskId: String) {
-        val job = activeJobs[taskId]
-        job?.cancel()
-        activeConnections.remove(taskId)?.let { runCatching { it.disconnect() } }
-        job?.join()
+    /** Does not wait: the job may be inside a request that takes seconds to give up. */
+    private fun stopJob(taskId: String) {
+        activeJobs[taskId]?.cancel()
+        activeConnections.remove(taskId)?.let { conn ->
+            // Closing a TLS connection can wait for the reader.
+            scope.launch { runCatching { conn.disconnect() } }
+        }
+    }
+
+    private fun deleteLeftovers(taskId: String) {
+        deletePartFile(taskId)
+        deletePrivateSidecars(taskId)
     }
 
     fun pauseAllActive() {
@@ -720,7 +713,7 @@ class DownloadManager(
 
     fun cancelAllActive() {
         val ids = _tasks.value
-            .filter { it.isActive }
+            .filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
             .map { it.id }
         cancelTasks(ids)
     }
@@ -740,12 +733,7 @@ class DownloadManager(
             val targets = stateMutex.withLock {
                 _tasks.value.filter { it.id in idSet }
             }
-            idSet.forEach { id ->
-                cancelledByUserIds.add(id)
-                pausedByUserIds.remove(id)
-                disconnectAndCancel(id)
-                deletePartFile(id)
-            }
+            idSet.forEach(::stopJob)
             val removedTaskIds = HashSet<String>()
             val failedDeleteErrors = HashMap<String, String>()
             val libraryKeysToRemove = mutableListOf<String>()
@@ -760,7 +748,7 @@ class DownloadManager(
                         failedDeleteErrors[task.id] = deleteError
                     }
                 } else {
-                    deletePrivateSidecars(task.id)
+                    deleteLeftovers(task.id)
                     removedTaskIds.add(task.id)
                     if (task.status == DownloadStatus.COMPLETED) {
                         libraryKeysToRemove.add("local:dl:${task.id}")
@@ -788,10 +776,10 @@ class DownloadManager(
                 }
                 updateTasksLocked(updated, persist = true)
             }
+            filesDeleted(targets.filter { it.status == DownloadStatus.COMPLETED && it.id in removedTaskIds })
             if (libraryKeysToRemove.isNotEmpty()) {
                 localLibraryChangedListener?.invoke()
             }
-            cancelledByUserIds.removeAll(idSet)
             refreshMobileDataPromptLocked()
             scheduleDownloads()
         }
@@ -865,33 +853,14 @@ class DownloadManager(
         _mobileDataPrompt.value = _mobileDataPrompt.value.copy(visible = false)
     }
 
-    fun isOnWifi(): Boolean {
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-    }
+    fun isOnWifi(): Boolean = repository.network.now().wifi
 
-    fun isOnMeteredMobileNetwork(): Boolean {
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
-            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
-
-    fun hasNetworkConnection(): Boolean {
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
+    fun hasNetworkConnection(): Boolean = online?.invoke() ?: repository.network.now().online
 
     // --- D05: Cache Management (Strictly Isolated from User Downloads & Local Music) ---
 
     suspend fun scanCacheStats(): CacheStats = withContext(Dispatchers.IO) {
-        val coverBytes = CacheDirectoryPolicy.calculateDirectorySize(coverCacheDir)
+        val coverBytes = covers.size
         val playbackBytes = CacheDirectoryPolicy.calculateDirectorySize(playbackCacheDir)
         val tmpBytes = CacheDirectoryPolicy.calculateDirectorySize(downloadTmpDir)
         val combinedTemp = playbackBytes + tmpBytes
@@ -899,34 +868,23 @@ class DownloadManager(
             coverCacheBytes = coverBytes,
             playbackTempCacheBytes = combinedTemp,
             totalCacheBytes = coverBytes + combinedTemp,
-            maxCacheMb = _settings.value.maxCacheMb,
+            maxCacheMb = covers.limitMb,
+            offlineCoverBytes = CacheDirectoryPolicy.calculateDirectorySize(downloadedCoversDir),
+            backgroundBytes = CacheDirectoryPolicy.calculateDirectorySize(File(appContext.filesDir, "scenes/user")),
         )
         _cacheStats.value = stats
         stats
     }
 
     fun setMaxCacheMb(mb: Int) {
-        val clamped = mb.coerceIn(128, 4096)
-        _settings.value = _settings.value.copy(maxCacheMb = clamped)
-        _cacheStats.value = _cacheStats.value.copy(maxCacheMb = clamped)
         scope.launch {
-            repository.db.putState(KEY_MAX_CACHE_MB, clamped.toString())
-            runCatching { (appContext as? CloudyApp)?.refreshImageLoader() }
-        }
-    }
-
-    @OptIn(ExperimentalCoilApi::class)
-    private fun clearCoilImageCache() {
-        runCatching {
-            val loader = Coil.imageLoader(appContext)
-            loader.memoryCache?.clear()
-            loader.diskCache?.clear()
+            covers.setLimitMb(mb)
+            scanCacheStats()
         }
     }
 
     suspend fun clearCoverCache(): CacheStats = withContext(Dispatchers.IO) {
-        clearCoilImageCache()
-        CacheDirectoryPolicy.clearDirContentsSafely(coverCacheDir, appContext.cacheDir)
+        covers.clear()
         scanCacheStats()
     }
 
@@ -947,8 +905,7 @@ class DownloadManager(
         val protectedParts = _tasks.value
             .filter { it.isActive }
             .mapTo(HashSet()) { "${it.id}.part" }
-        clearCoilImageCache()
-        CacheDirectoryPolicy.clearDirContentsSafely(coverCacheDir, appContext.cacheDir)
+        covers.clear()
         CacheDirectoryPolicy.clearDirContentsSafely(playbackCacheDir, appContext.cacheDir)
         CacheDirectoryPolicy.clearDirContentsSafely(
             targetDir = downloadTmpDir,
@@ -959,13 +916,6 @@ class DownloadManager(
     }
 
     fun close() {
-        if (networkCallbackRegistered) {
-            runCatching {
-                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                cm?.unregisterNetworkCallback(networkCallback)
-            }
-            networkCallbackRegistered = false
-        }
         activeConnections.values.forEach { conn -> runCatching { conn.disconnect() } }
         activeConnections.clear()
         activeJobs.values.forEach { it.cancel() }
@@ -985,11 +935,11 @@ class DownloadManager(
                 _mobileDataPrompt.value = MobileDataPromptState()
                 return@control
             }
-            if (!hasNetworkConnection()) return@control
-            if (_settings.value.wifiOnly && !isOnWifi() && !mobileDataAllowedOnce) {
-                refreshMobileDataPromptLocked()
-                return@control
-            }
+            val online = hasNetworkConnection()
+            val blocked = online && _settings.value.wifiOnly && !isOnWifi() && !mobileDataAllowedOnce
+            _networkUsable.value = online && !blocked
+            if (blocked) refreshMobileDataPromptLocked()
+            if (!_networkUsable.value) return@control
             _mobileDataPrompt.value = MobileDataPromptState()
             reserveDownloadJobs(scope, activeJobs, queued, ::scheduleDownloads, ::executeDownload)
         }
@@ -1003,11 +953,16 @@ class DownloadManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) return
+            // A connection closed by pause or cancel ends in an ordinary read error.
+            currentCoroutineContext().ensureActive()
             if (e is IOException && (networkLosses.get() != generation || !hasNetworkConnection())) {
                 requeueInterrupted(taskId, part)
             } else {
                 markTaskFailed(taskId, "下载失败，请检查来源和可用存储后重试")
+            }
+        } finally {
+            withContext(NonCancellable) {
+                stateMutex.withLock { if (_tasks.value.none { it.id == taskId }) deleteLeftovers(taskId) }
             }
         }
     }
@@ -1020,8 +975,6 @@ class DownloadManager(
     }
 
     private suspend fun transfer(taskId: String, generation: Long) {
-
-        if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) return
 
         if (!hasNetworkConnection()) {
             // Keep QUEUED during brief network outages; NetworkCallback will resume scheduling.
@@ -1096,9 +1049,7 @@ class DownloadManager(
                 }
             }
             activeConnections[taskId] = connection
-            if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
-                throw CancellationException("Download interrupted by user")
-            }
+            currentCoroutineContext().ensureActive()
             connection.connect()
 
             val responseCode = connection.responseCode
@@ -1173,16 +1124,10 @@ class DownloadManager(
             var lastEmitBytes = downloaded
             val buffer = ByteArray(16 * 1024)
 
-            if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
-                throw CancellationException("Download interrupted by user")
-            }
-
             connection.inputStream.use { input ->
                 FileOutputStream(partFile, appendMode).use { output ->
                     while (true) {
-                        if (!scope.isActive || pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
-                            throw CancellationException("Download interrupted by user")
-                        }
+                        currentCoroutineContext().ensureActive()
                         if (_settings.value.wifiOnly && !isOnWifi() && !mobileDataAllowedOnce) {
                             updateSingleTask(taskId, persist = true) {
                                 it.copy(
@@ -1224,10 +1169,7 @@ class DownloadManager(
                 }
             }
 
-            // Secondary check before validation & persistence to avoid orphan files on late pause/cancel.
-            if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
-                throw CancellationException("Download interrupted by user")
-            }
+            currentCoroutineContext().ensureActive()
 
             // [AUD-05] Truncation / premature EOF check: if server reported totalBytes > 0,
             // refuse to mark COMPLETED unless the received .part length matches exactly.
@@ -1256,7 +1198,7 @@ class DownloadManager(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            if (cancelledByUserIds.contains(taskId) || pausedByUserIds.contains(taskId)) return
+            currentCoroutineContext().ensureActive()
             if (receiving && e is IOException && (generation != networkLosses.get() || !hasNetworkConnection())) {
                 requeueInterrupted(taskId, partFile)
             } else {
@@ -1317,16 +1259,13 @@ class DownloadManager(
             repository.fetchDeclarativeLyrics(workingTask.toMinimalTrack()).orEmpty()
         }.getOrDefault("")
 
-        val cachedCoverUri = cacheCoverForOffline(workingTask.id, workingTask.coverUri)
+        val wanted = currentCoroutineContext().job
+        val cachedCoverUri = cacheCoverForOffline(workingTask.id, workingTask.coverUri) { wanted.isActive }
 
-        // Secondary check right before writing final file.
-        if (pausedByUserIds.contains(taskId) || cancelledByUserIds.contains(taskId)) {
-            throw CancellationException("Download interrupted by user")
-        }
-
-        // Serialize publication, library registration and terminal state with stop/delete.
-        controlMutex.withLock {
-            currentCoroutineContext().ensureActive()
+        // Copying a large file takes seconds, so nothing is locked meanwhile. Whether the download is
+        // still wanted is decided once more below, together with its library entry and final state.
+        wanted.ensureActive()
+        withContext(NonCancellable) {
             val saved = persistValidatedFile(
                 taskId = workingTask.id,
                 partFile = partFile,
@@ -1359,20 +1298,14 @@ class DownloadManager(
                 coverUri = cachedCoverUri.ifBlank { workingTask.coverUri },
                 sourceId = "local",
                 sourceKey = namespacedSourceKey,
+                originSource = workingTask.sourceId,
+                originKey = workingTask.sourceKey,
                 format = finalFormat,
                 lyricsText = lyricsText,
                 rawSourceJson = "",
                 addedAt = now,
             )
-            try {
-                repository.db.upsertTracks(listOf(localTrack))
-            } catch (e: Exception) {
-                deleteDownloadedTarget(workingTask.copy(targetUri = saved.uri, localFileName = saved.fileName, lyricsSaved = saved.lyricsSaved, lyricsUri = saved.lyricsUri))
-                deletePrivateSidecars(taskId)
-                throw e
-            }
-
-            updateSingleTask(taskId, persist = true) {
+            val finish: (DownloadTask) -> DownloadTask = {
                 it.copy(
                     status = DownloadStatus.COMPLETED,
                     coverUri = cachedCoverUri.ifBlank { it.coverUri },
@@ -1390,6 +1323,17 @@ class DownloadManager(
                     completedAt = now,
                     updatedAt = now,
                 )
+            }
+            try {
+                stateMutex.withLock {
+                    wanted.ensureActive()
+                    repository.db.upsertTracks(listOf(localTrack))
+                    updateTasksLocked(_tasks.value.map { if (it.id == taskId) finish(it) else it }, persist = true)
+                }
+            } catch (e: Exception) {
+                deleteDownloadedTarget(workingTask.copy(targetUri = saved.uri, localFileName = saved.fileName, lyricsSaved = saved.lyricsSaved, lyricsUri = saved.lyricsUri))
+                deletePrivateSidecars(taskId)
+                throw e
             }
             partFile.delete()
         }
@@ -1414,7 +1358,7 @@ class DownloadManager(
         if (!localResult.valid) return localResult
 
         // Cross-check with Go shared core when available.
-        val b64 = Base64.encodeToString(header.copyOf(minOf(32, header.size)), Base64.NO_WRAP)
+        val b64 = java.util.Base64.getEncoder().encodeToString(header.copyOf(minOf(32, header.size)))
         val coreRes = runCatching { CloudyCore.validateAudioHeader(b64) }.getOrNull()
         if (coreRes != null && coreRes.ok && coreRes.data != null) {
             val data = coreRes.data!!
@@ -1520,6 +1464,7 @@ class DownloadManager(
 
         val createdUri = DocumentsContract.createDocument(resolver, parentDocUri, mimeType, finalName)
             ?: return null
+        val savedName = displayName(createdUri) ?: finalName
         try {
             resolver.openOutputStream(createdUri, "w")?.use { out ->
                 FileInputStream(partFile).use { input ->
@@ -1533,10 +1478,10 @@ class DownloadManager(
         }
 
         var lyricsUri = ""
-        val lrcName = replaceExtension(finalName, "lrc")
+        val lrcName = replaceExtension(savedName, "lrc")
         if (lyricsText.isNotBlank() && existingNames.none { it.equals(lrcName, ignoreCase = true) }) {
             val sidecar = runCatching {
-                DocumentsContract.createDocument(resolver, parentDocUri, "text/plain", lrcName)
+                createSidecar(parentDocUri, lrcName)
             }.getOrNull()
             if (sidecar != null) {
                 runCatching {
@@ -1550,13 +1495,27 @@ class DownloadManager(
 
         return SavedFileResult(
             uri = createdUri.toString(),
-            fileName = finalName,
-            displayPath = "${_settings.value.downloadDirLabel}/$finalName",
+            fileName = savedName,
+            displayPath = "${_settings.value.downloadDirLabel}/$savedName",
             fileSizeBytes = partFile.length(),
             lyricsSaved = lyricsUri.isNotBlank(),
             lyricsUri = lyricsUri,
         )
     }
+
+    /** A type the system knows makes it append its own extension, `text/plain` gives `.lrc.txt`. */
+    private fun createSidecar(parentDocUri: Uri, name: String): Uri? {
+        val resolver = appContext.contentResolver
+        val created = DocumentsContract.createDocument(resolver, parentDocUri, "application/octet-stream", name) ?: return null
+        if (DownloadFileNameHelper.keepsExtension(name, displayName(created))) return created
+        return runCatching { DocumentsContract.renameDocument(resolver, created, name) }.getOrNull() ?: created
+    }
+
+    private fun displayName(document: Uri): String? = runCatching {
+        appContext.contentResolver
+            .query(document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
 
     private fun listSafChildNames(treeUri: Uri, parentDocId: String): Set<String> {
         val names = HashSet<String>()
@@ -1642,7 +1601,7 @@ class DownloadManager(
         )
     }
 
-    private fun cacheCoverForOffline(taskId: String, coverUri: String): String {
+    private fun cacheCoverForOffline(taskId: String, coverUri: String, isWanted: () -> Boolean): String {
         val trimmed = coverUri.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
             return trimmed
@@ -1655,7 +1614,11 @@ class DownloadManager(
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "CloudyMusic-Android/1.0")
             }
+            // Pause and cancel close it like the download itself.
+            activeConnections[taskId] = conn
+            var tmpFile: File? = null
             try {
+                if (!isWanted()) return@runCatching trimmed
                 conn.connect()
                 if (conn.responseCode !in 200..299) return@runCatching trimmed
                 val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
@@ -1665,7 +1628,7 @@ class DownloadManager(
                     else -> "jpg"
                 }
                 val outFile = File(downloadedCoversDir, "$taskId.$ext")
-                val tmpFile = File(downloadedCoversDir, "$taskId.$ext.tmp")
+                tmpFile = File(downloadedCoversDir, "$taskId.$ext.tmp")
                 var total = 0L
                 val maxCoverBytes = 5L * 1024L * 1024L
                 conn.inputStream.use { input ->
@@ -1675,28 +1638,30 @@ class DownloadManager(
                             val n = input.read(buf)
                             if (n == -1) break
                             total += n
-                            if (total > maxCoverBytes) {
-                                tmpFile.delete()
-                                return@runCatching trimmed
-                            }
+                            if (total > maxCoverBytes) return@runCatching trimmed
                             output.write(buf, 0, n)
                         }
                         output.flush()
                     }
                 }
-                if (total < 128L) {
-                    tmpFile.delete()
-                    return@runCatching trimmed
-                }
-                if (!tmpFile.renameTo(outFile)) {
-                    tmpFile.copyTo(outFile, overwrite = true)
-                    tmpFile.delete()
-                }
+                if (total < 128L) return@runCatching trimmed
+                if (!tmpFile.renameTo(outFile)) tmpFile.copyTo(outFile, overwrite = true)
                 Uri.fromFile(outFile).toString()
             } finally {
+                tmpFile?.delete()
+                activeConnections.remove(taskId, conn)
                 runCatching { conn.disconnect() }
             }
         }.getOrDefault(trimmed)
+    }
+
+    /** Pictures of downloads that neither a song nor a task knows any more. */
+    private fun deleteOrphanCovers() {
+        val files = downloadedCoversDir.listFiles().orEmpty()
+        if (files.isEmpty()) return
+        val used = repository.db.coverUris().mapNotNullTo(hashSetOf()) { it.substringAfterLast('/', "").ifEmpty { null } }
+        orphanCovers(files.map { it.name }, used, _tasks.value.mapTo(hashSetOf()) { it.id })
+            .forEach { File(downloadedCoversDir, it).delete() }
     }
 
     private fun deletePrivateSidecars(taskId: String) {
@@ -1896,6 +1861,8 @@ class DownloadManager(
         transform: (DownloadTask) -> DownloadTask,
     ) {
         stateMutex.withLock {
+            // A paused or cancelled download no longer writes its state.
+            currentCoroutineContext().ensureActive()
             val updated = _tasks.value.map { task ->
                 if (task.id == taskId) transform(task) else task
             }
@@ -1922,7 +1889,7 @@ class DownloadManager(
         val shouldPrompt = queuedCount > 0 &&
             _settings.value.wifiOnly &&
             !isOnWifi() &&
-            isOnMeteredMobileNetwork() &&
+            hasNetworkConnection() &&
             !mobileDataAllowedOnce
         _mobileDataPrompt.value = MobileDataPromptState(
             visible = shouldPrompt,
@@ -1938,14 +1905,11 @@ class DownloadManager(
         val treeUri = repository.db.getState(KEY_DOWNLOAD_TREE_URI, "")
         val dirLabel = repository.db.getState(KEY_DOWNLOAD_DIR_LABEL, DEFAULT_DIR_LABEL)
             .ifBlank { DEFAULT_DIR_LABEL }
-        val maxCacheMb = (repository.db.getState(KEY_MAX_CACHE_MB, "512").toIntOrNull() ?: 512)
-            .coerceIn(128, 4096)
         return DownloadSettings(
             wifiOnly = wifiOnly,
             quality = quality,
             downloadTreeUri = treeUri,
             downloadDirLabel = dirLabel,
-            maxCacheMb = maxCacheMb,
         )
     }
 
@@ -2015,9 +1979,8 @@ class DownloadManager(
         private const val KEY_TASKS_JSON = "downloads_tasks_json"
         private const val KEY_WIFI_ONLY = "downloads_wifi_only"
         private const val KEY_DOWNLOAD_QUALITY = "downloads_quality"
-        private const val KEY_DOWNLOAD_TREE_URI = "downloads_tree_uri"
+        internal const val KEY_DOWNLOAD_TREE_URI = "downloads_tree_uri"
         private const val KEY_DOWNLOAD_DIR_LABEL = "downloads_dir_label"
-        private const val KEY_MAX_CACHE_MB = "downloads_max_cache_mb"
         private const val DEFAULT_DIR_LABEL = "系统音乐目录 / Cloudy"
     }
 }

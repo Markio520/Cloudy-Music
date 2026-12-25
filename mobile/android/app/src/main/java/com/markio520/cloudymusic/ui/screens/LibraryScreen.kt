@@ -2,11 +2,34 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.rememberReorderState
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
@@ -35,17 +58,9 @@ import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.model.albumsMatching
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ViewList
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.FilterAlt
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Person
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.FolderOpen
+import com.markio520.cloudymusic.ui.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,7 +79,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.local.CategorySortFilterPrefs
+import com.markio520.cloudymusic.data.discovery.SearchNormalizer
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
+import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.LibraryQualityFilter
+import com.markio520.cloudymusic.data.stats.TrackPlayStats
 import com.markio520.cloudymusic.data.local.LibrarySortField
 import com.markio520.cloudymusic.model.AlbumSummary
 import com.markio520.cloudymusic.model.librarySource
@@ -109,9 +128,16 @@ internal data class LibraryArtist(val name: String, val tracks: List<TrackItem>,
  * list is by name (design 06 「按名称」); otherwise it keeps the order of [tracks].
  */
 internal fun libraryArtists(tracks: List<TrackItem>, byName: Boolean, ascending: Boolean = true): List<LibraryArtist> {
-    val groups = tracks.groupBy { it.artist.ifBlank { UNKNOWN_ARTIST } }.map { (name, list) ->
+    // A song by several artists shows up under each of them, as on the artist page.
+    class Group(val name: String, val tracks: MutableList<TrackItem> = mutableListOf())
+    val byArtist = linkedMapOf<String, Group>()
+    for (track in tracks) for (name in SmartDiscoveryEngine.splitArtists(track.artist)) {
+        byArtist.getOrPut(SearchNormalizer.normalize(name)) { Group(name) }.tracks += track
+    }
+    val groups = byArtist.values.map { group ->
+        val list = group.tracks
         LibraryArtist(
-            name = name,
+            name = group.name,
             tracks = list,
             albumCount = list.map { it.album.trim() }.filter { it.isNotEmpty() && it != "未知专辑" }.distinct().size,
             avatarUri = list.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(),
@@ -120,8 +146,33 @@ internal fun libraryArtists(tracks: List<TrackItem>, byName: Boolean, ascending:
     if (!byName) return groups
     // Unknown artist always sinks to the end (design 06).
     val (unknown, known) = groups.partition { it.name == UNKNOWN_ARTIST }
-    val sorted = if (ascending) known.sortedBy { it.name.lowercase() } else known.sortedByDescending { it.name.lowercase() }
-    return sorted + unknown
+    return known.sortedByName(ascending) { it.name } + unknown
+}
+
+private fun <T> List<T>.sortedByName(ascending: Boolean, name: (T) -> String): List<T> {
+    val order = compareBy(LibraryManager.nameOrder(), name)
+    return sortedWith(if (ascending) order else order.reversed())
+}
+
+/** Formats the library really has, most frequent first. */
+internal fun libraryFormats(tracks: List<TrackItem>): List<String> =
+    tracks.groupingBy { it.format.trim().uppercase() }.eachCount()
+        .filterKeys { it.isNotEmpty() && it != "UNKNOWN" }
+        .entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).map { it.key }
+
+internal const val LETTER_BAR_MIN = 50
+
+/** Letters with the position of their first song; empty when the order or the length has no use for them. */
+internal fun letterSections(tracks: List<TrackItem>, field: LibrarySortField): List<Pair<Char, Int>> {
+    if (tracks.size <= LETTER_BAR_MIN) return emptyList()
+    val name: (TrackItem) -> String = when (field) {
+        LibrarySortField.TITLE -> { track -> track.title }
+        LibrarySortField.ARTIST -> { track -> track.artist }
+        else -> return emptyList()
+    }
+    val first = linkedMapOf<Char, Int>()
+    tracks.forEachIndexed { index, track -> first.putIfAbsent(LibraryManager.nameLetter(name(track)), index) }
+    return first.toList()
 }
 
 /** Sort label next to the count line (designs 03 / 05 / 06). */
@@ -170,11 +221,15 @@ internal fun LibraryScreen(
     onDeletePlaylist: (String) -> Unit = {},
     onImportPlaylistFile: () -> Unit = {},
     onPinPlaylist: ((com.markio520.cloudymusic.model.PlaylistItem) -> Unit)? = null,
+    onSortPlaylists: (com.markio520.cloudymusic.model.PlaylistSort) -> Unit = {},
+    onMovePlaylist: (Int, Int) -> Unit = { _, _ -> },
     /** Segment to switch to once (e.g. 搜索 → 浏览曲库 → 歌手); cleared through [onSegmentRequestHandled]. */
     requestedSegment: String? = null,
     onSegmentRequestHandled: () -> Unit = {},
     /** Last computed list per segment, kept by the caller so a tab switch shows it (and its scroll position) at once. */
     listingCache: MutableMap<String, LibraryListing> = remember { mutableMapOf() },
+    /** Counted plays by song, read only while the list is sorted by them. */
+    playStats: StateFlow<Map<String, TrackPlayStats>>? = null,
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -201,12 +256,16 @@ internal fun LibraryScreen(
     val q = ui.libraryQuery.trim()
     // Only the visible segment is computed, off the main thread. Play history matters to one sort order only.
     val recentForSort = if (prefs.sortField == LibrarySortField.RECENT_PLAYED) ui.recentEntries else emptyList()
+    val playCounts = if (prefs.sortField != LibrarySortField.PLAY_COUNT || playStats == null) emptyMap() else {
+        val stats by playStats.collectAsState()
+        remember(stats) { stats.mapValues { it.value.effectivePlayCount } }
+    }
     var listing by remember(segTab) { mutableStateOf(listingCache[segTab]) }
-    androidx.compose.runtime.LaunchedEffect(segTab, ui.localTracks, storedPrefs, recentForSort, ui.mediaStoreExtra, q) {
+    androidx.compose.runtime.LaunchedEffect(segTab, ui.localTracks, storedPrefs, recentForSort, ui.mediaStoreExtra, q, playCounts) {
         if (segTab == "playlists") return@LaunchedEffect
         listing?.let { if (it.query != q) kotlinx.coroutines.delay(150) }
         val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            buildLibraryListing(segTab, ui.localTracks, q, storedPrefs, recentForSort, ui.mediaStoreExtra)
+            buildLibraryListing(segTab, ui.localTracks, q, storedPrefs, recentForSort, ui.mediaStoreExtra, playCounts)
         }
         listing = next
         listingCache[segTab] = next
@@ -236,6 +295,26 @@ internal fun LibraryScreen(
         currentFolderPath = com.markio520.cloudymusic.data.local.LibraryManager.getParentFolderPath(currentFolderPath)
     }
     BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
+    val listState = rememberLazyListState()
+    var orderingPlaylists by remember(segTab) { mutableStateOf(false) }
+    val playlistOrder = rememberReorderState(ui.playlists, listState, key = { "pl_${it.id}" }, onMove = onMovePlaylist)
+    BackHandler(enabled = orderingPlaylists) { orderingPlaylists = false }
+    val scope = rememberCoroutineScope()
+    val searchField = remember { FocusRequester() }
+    var showSearch by remember { mutableStateOf(false) }
+    val searching = showSearch || ui.libraryQuery.isNotEmpty()
+    fun closeSearch() {
+        showSearch = false
+        onQueryChange("")
+    }
+    BackHandler(enabled = searching && segTab != "playlists") { closeSearch() }
+    // Everything above the first song: page header, search field, toolbar, filter chip.
+    val rowsAbove = 2 + (if (searching) 1 else 0) + (if (filtersActive) 1 else 0)
+    val letters = if (segTab == "songs" && !batchState.active) listing?.letters.orEmpty() else emptyList()
+    val playingRow = remember(sortedTracks, currentPlayingKey, segTab) {
+        if (segTab == "songs") sortedTracks.indexOfFirst { it.identityKey == currentPlayingKey } else -1
+    }
+    fun headerHeight() = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "lib_header" }?.size ?: 0
 
     Box(
         modifier = Modifier
@@ -245,6 +324,7 @@ internal fun LibraryScreen(
         TopMistWash()
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets(),
@@ -278,6 +358,17 @@ internal fun LibraryScreen(
                             modifier = Modifier.weight(1f).then(if (browse == null) Modifier.align(Alignment.Bottom) else Modifier),
                         )
                         if (segTab != "playlists" && ui.localTracks.isNotEmpty()) {
+                            BarIconButton(
+                                icon = CloudyIcons.Search,
+                                contentDescription = if (searching) "关闭筛选" else "在曲库内筛选",
+                                tint = if (searching) c.accent else c.inkPrimary,
+                                onClick = {
+                                    if (searching) closeSearch() else {
+                                        showSearch = true
+                                        scope.launch { listState.scrollToItem(0) }
+                                    }
+                                },
+                            )
                             BarIconButton(
                                 icon = CloudyIcons.Funnel,
                                 contentDescription = "排序与筛选",
@@ -333,8 +424,22 @@ internal fun LibraryScreen(
                     onOpenFavorites = onOpenFavorites,
                     onOpenPlaylist = onOpenPlaylist,
                     onPinPlaylist = onPinPlaylist,
+                    sort = ui.playlistSort,
+                    onSort = onSortPlaylists,
+                    reorder = playlistOrder.takeIf { orderingPlaylists },
+                    onReorder = { orderingPlaylists = it },
                 )
             } else if (ui.localTracks.isNotEmpty()) {
+                if (searching) item(key = "lib_search") {
+                    CloudyTextField(
+                        value = ui.libraryQuery,
+                        onValueChange = onQueryChange,
+                        placeholder = "筛选歌曲、歌手或专辑",
+                        leadingIcon = CloudyIcons.Search,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp).focusRequester(searchField),
+                    )
+                    LaunchedEffect(Unit) { if (ui.libraryQuery.isEmpty()) runCatching { searchField.requestFocus() } }
+                }
                 // Toolbar for the active segment: play-all / count + sort label + multi-select or view toggle.
                 item(key = "lib_toolbar_$segTab") {
                     when (segTab) {
@@ -363,7 +468,7 @@ internal fun LibraryScreen(
                         else -> Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(56.dp)
+                                .heightIn(min = 56.dp)
                                 .padding(start = 20.dp, end = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -510,7 +615,12 @@ internal fun LibraryScreen(
                                         onPlayNext = { onPlayNext(track) },
                                         onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                         onMoreClick = { onOpenTrackActions(track) },
-                                        contentPadding = if (batchState.active) PaddingValues(start = 4.dp, end = 6.dp) else com.markio520.cloudymusic.ui.components.TrackRowPadding,
+                                        onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
+                                        contentPadding = when {
+                                            batchState.active -> PaddingValues(start = 4.dp, end = 6.dp)
+                                            letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth)
+                                            else -> com.markio520.cloudymusic.ui.components.TrackRowPadding
+                                        },
                                     )
                                 }
                             }
@@ -639,6 +749,7 @@ internal fun LibraryScreen(
                                         onPlayNext = { onPlayNext(track) },
                                         onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                         onMoreClick = { onOpenTrackActions(track) },
+                                        onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
                                     )
                                 }
                             }
@@ -678,12 +789,50 @@ internal fun LibraryScreen(
             }
         }
 
+        if (letters.isNotEmpty()) {
+            LetterBar(
+                letters = letters.map { it.first },
+                onLetter = { index ->
+                    scope.launch { listState.scrollToItem(rowsAbove + letters[index].second, -headerHeight()) }
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .statusBarsPadding()
+                    .sideInsets()
+                    .padding(top = 120.dp, bottom = bottomContentPadding),
+            )
+        }
+        val playingHidden by remember(playingRow, rowsAbove) {
+            derivedStateOf {
+                playingRow >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == rowsAbove + playingRow }
+            }
+        }
+        if (playingHidden && !batchState.active) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .sideInsets()
+                    .padding(end = LetterBarWidth + 4.dp, bottom = bottomContentPadding)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, CircleShape)
+                    .clickable(role = Role.Button) {
+                        scope.launch { listState.scrollToItem(rowsAbove + playingRow, -headerHeight() * 2) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(CloudyIcons.Locate, contentDescription = "定位正在播放", tint = c.accent, modifier = Modifier.size(22.dp))
+            }
+        }
+
         if (batchState.active) {
             val selectedOrdered = batchState.orderedSelected(activeBatchTracks)
             com.markio520.cloudymusic.ui.components.BatchActionBar(
                 selectedCount = selectedOrdered.size,
                 totalVisibleCount = activeBatchTracks.size,
                 onToggleSelectAll = { batchState = batchState.toggleSelectAll(activeBatchTracks) },
+                onInvert = { batchState = batchState.invert(activeBatchTracks) },
                 onExit = { batchState = batchState.exit() },
                 onPlayNext = {
                     onBatchPlayNext(selectedOrdered)
@@ -744,14 +893,10 @@ internal fun LibraryScreen(
                 dismissLabel = null,
                 onConfirm = { showSortFilterSheet = false },
             ) {
+                    // The chosen format stays on offer even if its last song is gone.
+                    val formats = remember(ui.localTracks) { libraryFormats(ui.localTracks) }
+                        .let { found -> listOf("" to "全部") + (found + prefs.formatFilter.uppercase()).filter { it.isNotEmpty() }.distinct().map { it to it } }
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Text filter for the library lists (global search stays on the 搜索 tab).
-                        CloudyTextField(
-                            value = ui.libraryQuery,
-                            onValueChange = onQueryChange,
-                            placeholder = "筛选歌曲、歌手或专辑",
-                            leadingIcon = Icons.Outlined.FilterAlt,
-                        )
                         Text("排序方式", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
                         LibrarySortField.entries.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -800,7 +945,7 @@ internal fun LibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf("" to "全部", "FLAC" to "FLAC", "WAV" to "WAV", "MP3" to "MP3", "M4A" to "M4A").forEach { (fmt, lbl) ->
+                            formats.forEach { (fmt, lbl) ->
                                 val active = prefs.formatFilter.equals(fmt, ignoreCase = true)
                                 Box(
                                     modifier = Modifier
@@ -819,6 +964,49 @@ internal fun LibraryScreen(
     }
 }
 
+private val LetterBarWidth = 24.dp
+
+/** Letters along the right edge: tap or drag to jump. */
+@Composable
+private fun LetterBar(letters: List<Char>, onLetter: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    var active by remember { mutableStateOf(-1) }
+    val jump by rememberUpdatedState(onLetter)
+    Column(
+        modifier
+            .width(LetterBarWidth)
+            .pointerInput(letters) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    fun at(y: Float) {
+                        val index = (y / size.height * letters.size).toInt().coerceIn(letters.indices)
+                        if (index != active) { active = index; jump(index) }
+                    }
+                    at(down.position.y)
+                    down.consume()
+                    drag(down.id) { change -> at(change.position.y); change.consume() }
+                    active = -1
+                }
+            }
+            .semantics {
+                contentDescription = "按首字母跳转"
+                customActions = letters.mapIndexed { index, letter -> CustomAccessibilityAction("跳到 $letter") { jump(index); true } }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        letters.forEachIndexed { index, letter ->
+            Text(
+                letter.toString(),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (index == active) c.accent else c.inkMuted,
+                modifier = Modifier.padding(vertical = 1.dp).clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
 /** What one 音乐库 segment shows; only the parts that segment needs are filled in. */
 internal class LibraryListing(
     val query: String,
@@ -827,6 +1015,7 @@ internal class LibraryListing(
     val albums: List<AlbumSummary> = emptyList(),
     val artists: List<LibraryArtist> = emptyList(),
     val sources: List<Map.Entry<String, List<TrackItem>>> = emptyList(),
+    val letters: List<Pair<Char, Int>> = emptyList(),
 )
 
 internal fun libraryArtistsByName(stored: CategorySortFilterPrefs?): Boolean =
@@ -840,6 +1029,7 @@ internal fun buildLibraryListing(
     stored: CategorySortFilterPrefs?,
     recentEntries: List<Pair<TrackItem, Long>>,
     extra: com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata,
+    playCounts: Map<String, Int> = emptyMap(),
 ): LibraryListing {
     val prefs = stored ?: CategorySortFilterPrefs()
     val matching = if (query.isEmpty()) localTracks else localTracks.filter {
@@ -853,6 +1043,7 @@ internal fun buildLibraryListing(
         recentPlayTimes = recentEntries.associate { (track, ts) -> track.identityKey to ts },
         trackFileSizes = extra.fileSizes,
         trackNumbers = extra.trackNumbers,
+        playCounts = playCounts,
     )
     return when (segment) {
         "folders" -> LibraryListing(
@@ -863,7 +1054,7 @@ internal fun buildLibraryListing(
             query, tracks,
             albums = localTracks.albumsMatching(tracks).let { list ->
                 if (prefs.sortField == LibrarySortField.TITLE || prefs.sortField == LibrarySortField.ALBUM) {
-                    if (prefs.ascending) list.sortedBy { it.name.lowercase() } else list.sortedByDescending { it.name.lowercase() }
+                    list.sortedByName(prefs.ascending) { it.name }
                 } else list
             },
         )
@@ -872,7 +1063,7 @@ internal fun buildLibraryListing(
             artists = libraryArtists(tracks, libraryArtistsByName(stored), ascending = stored == null || prefs.ascending),
         )
         "sources" -> LibraryListing(query, tracks, sources = tracks.groupBy { it.librarySource() }.entries.toList())
-        else -> LibraryListing(query, tracks)
+        else -> LibraryListing(query, tracks, letters = letterSections(tracks, prefs.sortField))
     }
 }
 
@@ -890,7 +1081,7 @@ internal fun LibraryListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .clickable(onClick = onClick)
             .padding(start = 20.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -931,28 +1122,6 @@ internal fun ArtistAvatar(name: String, coverUri: String, size: Dp) {
                 fontWeight = FontWeight.SemiBold,
                 color = c.inkSecondary,
             )
-        }
-    }
-}
-
-/** Entry row used by 本地与扫描 / 音源管理 to open the folder / source browsers moved out of 音乐库. */
-@Composable
-fun LibraryBrowseEntry(title: String, subtitle: String, onClick: () -> Unit) {
-    val c = CloudyTheme.colors
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = CloudyCorners.Pane,
-        padding = 14.dp,
-        onClick = onClick,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, color = c.inkPrimary)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-            }
-            Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
         }
     }
 }

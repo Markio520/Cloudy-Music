@@ -102,7 +102,8 @@ class MusicInsights(
     val ledger = _ledger.asStateFlow()
     private val _prefs = MutableStateFlow(RecommendationPreferences())
     val prefs = _prefs.asStateFlow()
-    private var ready = false
+    private val loaded = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val ready get() = loaded.isCompleted
     private var batch = 0
     private var dailyJob: Job? = null
     private var expiryJob: Job? = null
@@ -125,7 +126,7 @@ class MusicInsights(
             _stats.value = withContext(Dispatchers.Default) {
                 ListeningLedgerStore.buildTrackPlayStatsMap(store.getAllEvents())
             }
-            ready = true
+            loaded.complete(Unit)
             launch {
                 store.snapshot.collectLatest { snapshot ->
                     _ledger.value = snapshot
@@ -147,7 +148,7 @@ class MusicInsights(
                     val next = pickFm(queue, index)
                     if (next.isEmpty()) return@collectLatest
                     if (index >= 20 || next.any { track -> queue.any { it.identityKey == track.identityKey } }) {
-                        app.playback.clearPlayedTracks {}
+                        app.playback.clearPlayedTracks(undoable = false) {}
                     }
                     app.playback.appendToQueue(next) {}
                 }
@@ -208,9 +209,10 @@ class MusicInsights(
             onStarted()
             return
         }
-        if (!ready) return vm.showMessage("正在读取推荐偏好，请稍后重试")
         fmJob?.cancel()
         fmJob = scope.launch {
+            // From the launcher shortcut this runs before the saved preferences are read.
+            loaded.await()
             val tracks = pickFm(emptyList(), 0)
             if (tracks.isEmpty()) {
                 vm.showMessage("没有可推荐的歌曲，请添加音乐或调整推荐偏好")
@@ -242,7 +244,7 @@ class MusicInsights(
         if (vm.ui.value.isPrivateFm && state.playSource == ListeningPlaySources.FM) {
             val blocked = state.queue.filter { RecommendationEngine.isTrackExcluded(it, updated) }
                 .mapTo(hashSetOf()) { it.identityKey }
-            if (blocked.isNotEmpty()) app.playback.removeQueueItems(blocked) {}
+            if (blocked.isNotEmpty()) app.playback.removeQueueItems(blocked)
         }
         vm.showMessage(label)
     }

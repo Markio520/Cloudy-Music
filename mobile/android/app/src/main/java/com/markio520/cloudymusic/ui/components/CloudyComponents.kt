@@ -34,17 +34,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.Album
+import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -481,7 +473,21 @@ internal fun recommendationLabel(reason: String): String? = when {
  * Badge shown in song lists: only Hi-Res / SQ (and 待匹配 for unmatched imports). Plain MP3 320 (HQ),
  * format names and LOCAL are not tagged (design 03).
  */
-fun TrackItem.listBadge(): String? = qualityBadge.takeIf { it == "Hi-Res" || it == "SQ" || it == "待匹配" }
+fun TrackItem.listBadge(installedSources: Set<String>? = null): String? =
+    if (sourceMissing(installedSources)) "音源已移除" else qualityBadge.takeIf { it == "Hi-Res" || it == "SQ" || it == "待匹配" }
+
+/** Ids of all installed sources; null while they are not known. */
+val LocalInstalledSources = androidx.compose.runtime.staticCompositionLocalOf<Set<String>?> { null }
+
+/** A light tint behind the row of the playing song. */
+private fun Modifier.playingTint(playing: Boolean, accent: Color): Modifier =
+    if (playing) background(accent.copy(alpha = 0.07f)) else this
+
+private fun TrackItem.rowSubtitle(withAlbum: Boolean): String = buildList {
+    if (unsupported) add("这台手机放不了")
+    if (artist.isNotBlank()) add(artist)
+    if (withAlbum && album.isNotBlank()) add(album)
+}.joinToString(" · ")
 
 /** Default row padding: content starts at 20dp like the page, icons end 6dp from the edge. */
 val TrackRowPadding = PaddingValues(start = 20.dp, end = 6.dp)
@@ -529,6 +535,7 @@ private fun TrackSubtitle(text: String, accentTail: String? = null) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: TrackItem,
@@ -543,16 +550,25 @@ fun TrackRow(
     onMoreClick: (() -> Unit)? = null,
     recommendationReason: String = "",
     contentPadding: PaddingValues = TrackRowPadding,
+    /** In place of the menu, for example to select a range. */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var showActionSheet by remember { mutableStateOf(false) }
+    val hasMenu = onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null
+    val openMenu = { if (onMoreClick != null) onMoreClick() else showActionSheet = true }
     val reasonLabel = recommendationReason.takeIf { it.isNotBlank() }?.let { recommendationLabel(it) ?: it }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .clickable(onClick = onClick)
+            .playingTint(isPlaying, c.accent)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = if (onLongClick != null) "选到这里" else if (hasMenu) "更多操作" else null,
+                onLongClick = onLongClick ?: openMenu.takeIf { hasMenu },
+            )
             .padding(contentPadding)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -573,15 +589,9 @@ fun TrackRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            TrackTitle(track.title, isPlaying, track.listBadge())
+            TrackTitle(track.title, isPlaying, track.listBadge(LocalInstalledSources.current))
             TrackSubtitle(
-                text = if (reasonLabel != null) track.artist else buildString {
-                    append(track.artist)
-                    if (track.album.isNotBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(track.album)
-                    }
-                },
+                text = track.rowSubtitle(withAlbum = reasonLabel == null),
                 accentTail = reasonLabel,
             )
         }
@@ -593,9 +603,9 @@ fun TrackRow(
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )
         }
-        if (onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null) {
+        if (hasMenu) {
             IconButton(
-                onClick = { if (onMoreClick != null) onMoreClick() else showActionSheet = true },
+                onClick = openMenu,
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
@@ -635,6 +645,7 @@ internal fun formatShortDuration(ms: Long): String {
  * Numbered song row (design 16 专辑详情: number column instead of a cover, duration on the right) with
  * an optional cover + artist line for other lists, and a reorder mode with move up / down buttons.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IndexedTrackRow(
     index: Int,
@@ -642,12 +653,9 @@ fun IndexedTrackRow(
     isPlaying: Boolean,
     isActuallyPlaying: Boolean,
     isFavorite: Boolean = false,
-    reorderMode: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
     onPlayNext: (() -> Unit)? = null,
     onToggleFavorite: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
@@ -656,15 +664,24 @@ fun IndexedTrackRow(
     showCover: Boolean = false,
     showArtist: Boolean = false,
     contentPadding: PaddingValues = TrackRowPadding,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var showActionSheet by remember { mutableStateOf(false) }
+    val hasMenu = onMoreClick != null || onPlayNext != null || onToggleFavorite != null || onAddToPlaylist != null || onRemove != null
+    val openMenu = { if (onMoreClick != null) onMoreClick() else showActionSheet = true }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .clickable(enabled = !reorderMode, onClick = onClick)
+            .playingTint(isPlaying, c.accent)
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClickLabel = if (onLongClick != null) "选到这里" else if (hasMenu) "更多操作" else null,
+                onLongClick = onLongClick ?: openMenu.takeIf { hasMenu },
+            )
             .padding(contentPadding)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -690,45 +707,26 @@ fun IndexedTrackRow(
             Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            TrackTitle(track.title, isPlaying, track.listBadge())
-            if (showArtist) TrackSubtitle(track.artist)
+            TrackTitle(track.title, isPlaying, track.listBadge(LocalInstalledSources.current))
+            if (showArtist || track.unsupported) TrackSubtitle(if (showArtist) track.rowSubtitle(withAlbum = false) else "这台手机放不了")
         }
-        if (reorderMode) {
-            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(40.dp)) {
+        Text(
+            text = if (track.playable) formatShortDuration(track.durationMs) else "—",
+            fontSize = CloudyType.Secondary,
+            color = c.inkMuted,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+        if (hasMenu) {
+            IconButton(
+                onClick = openMenu,
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "上移",
-                    tint = if (canMoveUp) c.inkPrimary else c.inkMuted.copy(alpha = 0.3f),
+                    imageVector = CloudyIcons.MoreV,
+                    contentDescription = "更多",
+                    tint = c.inkMuted,
                     modifier = Modifier.size(20.dp),
                 )
-            }
-            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(40.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "下移",
-                    tint = if (canMoveDown) c.inkPrimary else c.inkMuted.copy(alpha = 0.3f),
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        } else {
-            Text(
-                text = if (track.playable) formatShortDuration(track.durationMs) else "—",
-                fontSize = CloudyType.Secondary,
-                color = c.inkMuted,
-                modifier = Modifier.padding(start = 8.dp),
-            )
-            if (onMoreClick != null || onPlayNext != null || onToggleFavorite != null || onAddToPlaylist != null || onRemove != null) {
-                IconButton(
-                    onClick = { if (onMoreClick != null) onMoreClick() else showActionSheet = true },
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = CloudyIcons.MoreV,
-                        contentDescription = "更多",
-                        tint = c.inkMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             }
         }
     }
@@ -780,7 +778,7 @@ fun CapsuleBottomBar(
             .navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             // `.nav.glass`: blurred backdrop + tint, 0.5dp inner edge, 0 18 44 -12 shadow.
             .glass(CircleShape, glassPane())
             .padding(horizontal = 6.dp),
@@ -917,7 +915,7 @@ fun FloatingMiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-            .height(60.dp)
+            .heightIn(min = 60.dp)
             .glass(CircleShape, glassPane())
             .clip(CircleShape)
             .clickable(onClick = onOpenPlayer)

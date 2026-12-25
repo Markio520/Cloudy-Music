@@ -24,6 +24,7 @@ type MatchCandidate struct {
 type MatchIndex struct {
 	ids    map[int64]string
 	byName map[string][]MatchCandidate
+	songs  map[string][]MatchCandidate
 }
 
 // NewMatchIndex constructs an empty MatchIndex. When preferLocal is true,
@@ -79,6 +80,52 @@ func (idx *MatchIndex) Lookup(id int64, title, firstArtist string, durationMS in
 		}
 	}
 	return ""
+}
+
+// AddSong records a file under its title and all of its artists, for LookupSong.
+func (idx *MatchIndex) AddSong(title, artists string, durationMS int64, path string) {
+	key := songKey(title, artists)
+	if key == "" || durationMS <= 0 || path == "" {
+		return
+	}
+	for _, c := range idx.songs[key] {
+		if c.Path == path {
+			return
+		}
+	}
+	if idx.songs == nil {
+		idx.songs = map[string][]MatchCandidate{}
+	}
+	idx.songs[key] = append(idx.songs[key], MatchCandidate{Path: path, DurationMS: durationMS})
+}
+
+// LookupSong finds the file here of a song another device has as a file of its
+// own. With more than one that could be it, it returns "" rather than guess.
+func (idx *MatchIndex) LookupSong(title, artists string, durationMS int64) string {
+	if idx == nil || durationMS <= 0 {
+		return ""
+	}
+	found := ""
+	for _, c := range idx.songs[songKey(title, artists)] {
+		if max(c.DurationMS-durationMS, durationMS-c.DurationMS) > MatchSlackMS {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = c.Path
+	}
+	return found
+}
+
+// songKey leaves out what separates artists: devices write it differently.
+func songKey(title, artists string) string {
+	return MatchKey(title, strings.Map(func(r rune) rune {
+		if strings.ContainsRune("/、,;&，；＆", r) {
+			return -1
+		}
+		return r
+	}, artists))
 }
 
 // MatchKey builds a normalized lookup key from a song's title and first artist:

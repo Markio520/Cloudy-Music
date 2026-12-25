@@ -35,7 +35,7 @@ data class TrackItem(
     val originSource: String = "",
     val originKey: String = "",
 ) {
-    val playable: Boolean get() = uri.isNotBlank() || rawSourceJson.isNotBlank()
+    val playable: Boolean get() = !unsupported && (uri.isNotBlank() || rawSourceJson.isNotBlank())
     val isLocal: Boolean get() = sourceId == "local"
 
     // Unknown sample rate means that format may be a filename hint only.
@@ -59,6 +59,14 @@ data class TrackItem(
                 else -> "STD"
             }
         }
+
+    /** What a tap on a song says that cannot be played. */
+    val notPlayableReason: String
+        get() = if (unsupported) "这台手机放不了这个格式" else "待匹配，请添加对应音频后重新导入歌单"
+
+    /** An online song whose source is no longer installed. It comes back with the source. */
+    fun sourceMissing(installed: Set<String>?): Boolean =
+        installed != null && uri.isBlank() && rawSourceJson.isNotBlank() && sourceId !in installed
 
     fun toCloudSong(): CloudSong = CloudSong(
         source = sourceId.ifBlank { "local" },
@@ -109,14 +117,19 @@ data class InstalledSourcePack(
     val origin: String,
     val fingerprint: String,
     val subscription: String,
-    val sourcesJson: String,
     val enabled: Boolean,
     val installedAt: Long = System.currentTimeMillis(),
     /** The signed document as imported. */
     val document: String = "",
-    /** `[{"id":…,"name":…,"enabled":…}]`: the switches of the single sources, in priority order. */
+    /** `[{"id":…,"sourceId":…,"name":…,"origin":…,"enabled":…}]`: the single sources in priority order. */
     val childrenJson: String = "[]",
-)
+) {
+    /** Ids of the single sources, as songs carry them in [TrackItem.sourceId]. */
+    val sourceIds: List<String> by lazy {
+        runCatching { org.json.JSONArray(childrenJson).let { list -> List(list.length()) { list.getJSONObject(it).getString("sourceId") } } }
+            .getOrDefault(emptyList())
+    }
+}
 
 data class SyncConflictNotice(
     val id: Long,

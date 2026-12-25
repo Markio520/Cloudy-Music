@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.data
 
 import com.markio520.cloudymusic.core.OrderSong
+import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.model.TrackItem
 import org.junit.Assert.assertEquals
@@ -16,7 +17,7 @@ class CloudyRepositoryTest {
         assertEquals("测试", bytes.inputStream().readDocumentText(bytes.size))
         assertTrue(runCatching { bytes.inputStream().readDocumentText(bytes.size - 1) }.isFailure)
         val track = TrackItem("local:ms:4", "Sample", "Test", sourceKey = "file:///private/music.wav")
-        assertEquals("local:ms:4", track.orderSong().key)
+        assertEquals("local:ms:4", CloudSyncCoordinator.sanitizeSongForCloud(track).key)
         assertEquals("' =2+2", PlaylistExporter.escapeCsv(" =2+2"))
         assertEquals("normal", PlaylistExporter.escapeCsv("normal"))
     }
@@ -27,7 +28,7 @@ class CloudyRepositoryTest {
         val song = pending.toCloudSong()
         assertEquals(song.source to song.key, com.markio520.cloudymusic.data.local.alternateKey(
             pending.sourceId, pending.sourceKey, pending.identityKey))
-        assertEquals(song.key, pending.orderSong().key)
+        assertEquals(song.key, CloudSyncCoordinator.sanitizeSongForCloud(pending).key)
     }
 
     @Test

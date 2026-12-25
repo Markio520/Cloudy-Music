@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,28 +25,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Wifi
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.CheckCircle
+import com.markio520.cloudymusic.ui.icons.rounded.CleaningServices
+import com.markio520.cloudymusic.ui.icons.rounded.CloudDownload
+import com.markio520.cloudymusic.ui.icons.rounded.FolderOpen
+import com.markio520.cloudymusic.ui.icons.rounded.Image
+import com.markio520.cloudymusic.ui.icons.rounded.Storage
+import com.markio520.cloudymusic.ui.icons.rounded.Wifi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,7 +56,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.download.CacheStats
 import com.markio520.cloudymusic.data.download.DownloadManager
 import com.markio520.cloudymusic.data.download.DownloadQuality
@@ -78,7 +65,6 @@ import com.markio520.cloudymusic.data.download.DownloadTask
 import com.markio520.cloudymusic.data.download.MobileDataPromptState
 import com.markio520.cloudymusic.data.download.formatByteSize
 import com.markio520.cloudymusic.data.download.formatTransferSpeed
-import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
@@ -97,12 +83,40 @@ import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import androidx.compose.ui.graphics.Brush
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.listSaver
 import kotlinx.coroutines.launch
 
-private enum class DownloadsTab(val label: String) {
-    ACTIVE("正在下载"),
-    COMPLETED("已完成"),
-    CACHE("缓存管理"),
+internal enum class DownloadsTab { ACTIVE, COMPLETED, CACHE }
+
+/** The list page last shown and, on top of it, the cache page. */
+internal data class DownloadsPages(
+    val list: DownloadsTab = DownloadsTab.ACTIVE,
+    val cache: Boolean = false,
+    private val fromList: Boolean = false,
+) {
+    val current get() = if (cache) DownloadsTab.CACHE else list
+    fun openCache() = copy(cache = true, fromList = true)
+
+    /** What back shows; null leaves the page. */
+    fun back(): DownloadsPages? = if (cache && fromList) DownloadsPages(list) else null
+
+    companion object {
+        val Saver = listSaver<DownloadsPages, Any>(
+            save = { listOf(it.list.name, it.cache, it.fromList) },
+            restore = { DownloadsPages(DownloadsTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean) },
+        )
+    }
+}
+
+/** The one action for the whole list, next to its summary. */
+internal enum class ListAction(val label: String) { PAUSE("全部暂停"), RESUME("全部继续"), RETRY("全部重试") }
+
+internal fun listAction(statuses: List<DownloadStatus>): ListAction? = when {
+    statuses.any { it == DownloadStatus.DOWNLOADING || it == DownloadStatus.QUEUED } -> ListAction.PAUSE
+    statuses.count { it == DownloadStatus.FAILED } > 1 -> ListAction.RETRY
+    statuses.any { it == DownloadStatus.PAUSED } -> ListAction.RESUME
+    else -> null
 }
 
 private enum class CacheClearTarget(val title: String, val detail: String) {
@@ -121,6 +135,9 @@ fun DownloadsScreen(
     onPickDownloadFolder: () -> Unit,
     onPlayDownloadedTrack: (DownloadTask) -> Unit,
     bottomContentPadding: Dp = 0.dp,
+    /** Shown above the running downloads (「下载通知 · 开启」). */
+    notice: @Composable () -> Unit = {},
+    startWithCache: Boolean = false,
 ) {
     val tasks by downloadManager.tasks.collectAsState()
     val settings by downloadManager.settings.collectAsState()
@@ -159,6 +176,8 @@ fun DownloadsScreen(
         onClearPlaybackTempCache = { scope.launch { downloadManager.clearPlaybackTempCache() } },
         onClearAllCache = { scope.launch { downloadManager.clearAllCache() } },
         bottomContentPadding = bottomContentPadding,
+        notice = notice,
+        startWithCache = startWithCache,
     )
 }
 
@@ -191,14 +210,20 @@ fun DownloadsScreen(
     onClearAllCache: () -> Unit,
     /** Space reserved for the floating mini player (mock 21); 0 = just the navigation bar. */
     bottomContentPadding: Dp = 0.dp,
+    notice: @Composable () -> Unit = {},
+    /** Opened for the cache tools, from 设置. Back then leaves the page. */
+    startWithCache: Boolean = false,
 ) {
     val c = CloudyTheme.colors
-    var currentTab by remember { mutableStateOf(DownloadsTab.ACTIVE) }
+    var pages by rememberSaveable(stateSaver = DownloadsPages.Saver) { mutableStateOf(DownloadsPages(cache = startWithCache)) }
+    val currentTab = pages.current
+    val goBack = { pages.back()?.let { pages = it } ?: onBack() }
+    BackHandler(enabled = pages.back() != null) { goBack() }
 
-    var showSettingsDialog by remember { mutableStateOf(false) }
-    var pendingDeleteTask by remember { mutableStateOf<DownloadTask?>(null) }
-    var pendingDeleteFileConfirmTask by remember { mutableStateOf<DownloadTask?>(null) }
-    var pendingCacheClear by remember { mutableStateOf<CacheClearTarget?>(null) }
+    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var deleteTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteFileTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCacheClear by rememberSaveable { mutableStateOf<CacheClearTarget?>(null) }
 
     // Mock 21: failed tasks stay in the 下载中 list (red line, tap to retry); no separate tab.
     val activeTasks = remember(tasks) { tasks.filter { it.isActive || it.status == DownloadStatus.FAILED } }
@@ -222,16 +247,16 @@ fun DownloadsScreen(
                 .then(if (bottomContentPadding > 0.dp) Modifier.padding(bottom = bottomContentPadding) else Modifier.navigationBarsPadding()),
         ) {
             // Plain back + ⋯ settings, large title, segment (mock 21).
-            PageTopBar(onBack = onBack) {
+            PageTopBar(onBack = goBack) {
                 PlainIconButton(icon = CloudyIcons.More, contentDescription = "下载设置", onClick = { showSettingsDialog = true })
             }
             PageTitle(if (currentTab == DownloadsTab.CACHE) "缓存" else "下载")
 
-            DownloadsSegmentBar(
+            if (currentTab != DownloadsTab.CACHE) DownloadsSegmentBar(
                 selected = currentTab,
                 activeCount = activeTasks.size,
                 completedCount = completedTasks.size,
-                onSelect = { currentTab = it },
+                onSelect = { pages = DownloadsPages(it) },
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
             )
 
@@ -244,6 +269,8 @@ fun DownloadsScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
             }
+
+            if (currentTab == DownloadsTab.ACTIVE && activeTasks.isNotEmpty()) notice()
 
             // Main content
             when (currentTab) {
@@ -265,7 +292,7 @@ fun DownloadsScreen(
                     CompletedDownloadsContent(
                         tasks = completedTasks,
                         onPlayTrack = onPlayDownloadedTrack,
-                        onRequestDelete = { task -> pendingDeleteTask = task },
+                        onRequestDelete = { task -> deleteTaskId = task.id },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -276,7 +303,6 @@ fun DownloadsScreen(
                         onSetMaxCacheMb = onSetMaxCacheMb,
                         onRequestClear = { pendingCacheClear = it },
                         onOpenSettings = { showSettingsDialog = true },
-                        onPickDownloadFolder = onPickDownloadFolder,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -287,7 +313,7 @@ fun DownloadsScreen(
                 StorageStrip(
                     downloadedBytes = completedTasks.sumOf { it.totalBytes.coerceAtLeast(0L) },
                     cacheBytes = cacheStats.totalCacheBytes,
-                    onManage = { currentTab = DownloadsTab.CACHE },
+                    onManage = { pages = pages.openCache() },
                 )
             }
 
@@ -307,14 +333,14 @@ fun DownloadsScreen(
         )
     }
 
-    pendingDeleteTask?.let { task ->
+    tasks.firstOrNull { it.id == deleteTaskId }?.let { task ->
         CloudyDialog(
             title = "删除已下载曲目",
             subtitle = "${task.title} · ${task.artist}",
-            onDismissRequest = { pendingDeleteTask = null },
+            onDismissRequest = { deleteTaskId = null },
             confirmLabel = "仅删记录",
             onConfirm = {
-                pendingDeleteTask = null
+                deleteTaskId = null
                 onDeleteRecordOnly(task.id)
             },
         ) {
@@ -323,23 +349,23 @@ fun DownloadsScreen(
                 icon = CloudyIcons.Trash,
                 isDanger = true,
                 onClick = {
-                    pendingDeleteTask = null
-                    pendingDeleteFileConfirmTask = task
+                    deleteTaskId = null
+                    deleteFileTaskId = task.id
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 
-    pendingDeleteFileConfirmTask?.let { task ->
+    tasks.firstOrNull { it.id == deleteFileTaskId }?.let { task ->
         CloudyDialog(
             title = "确认永久删除本地文件？",
             subtitle = "删除后无法撤销。",
-            onDismissRequest = { pendingDeleteFileConfirmTask = null },
+            onDismissRequest = { deleteFileTaskId = null },
             confirmLabel = "确认删除文件",
             isDanger = true,
             onConfirm = {
-                pendingDeleteFileConfirmTask = null
+                deleteFileTaskId = null
                 onDeleteRecordAndFile(task.id)
             },
         ) {}
@@ -502,8 +528,7 @@ private fun ActiveDownloadsContent(
         return
     }
 
-    val hasRunningOrQueued = tasks.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
-    val hasPaused = tasks.any { it.status == DownloadStatus.PAUSED }
+    val action = listAction(tasks.map { it.status })
 
     val remaining = tasks.sumOf { (it.totalBytes - it.downloadedBytes).coerceAtLeast(0L) }
     LazyColumn(
@@ -512,7 +537,7 @@ private fun ActiveDownloadsContent(
     ) {
         item {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 20.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -527,11 +552,14 @@ private fun ActiveDownloadsContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (hasRunningOrQueued) {
-                        CloudySecondaryButton(label = "全部暂停", onClick = onPauseAll)
-                    } else if (hasPaused) {
-                        CloudySecondaryButton(label = "全部继续", onClick = onResumeAll)
-                    }
+                    if (action != null) CloudySecondaryButton(
+                        label = action.label,
+                        onClick = when (action) {
+                            ListAction.PAUSE -> onPauseAll
+                            ListAction.RESUME -> onResumeAll
+                            ListAction.RETRY -> ({ tasks.filter { it.status == DownloadStatus.FAILED }.forEach { onRetryTask(it.id) } })
+                        },
+                    )
                 }
         }
 
@@ -725,7 +753,6 @@ private fun CacheManagementContent(
     onSetMaxCacheMb: (Int) -> Unit,
     onRequestClear: (CacheClearTarget) -> Unit,
     onOpenSettings: () -> Unit,
-    onPickDownloadFolder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -841,7 +868,7 @@ private fun CacheManagementContent(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .heightIn(min = 34.dp)
                                 .clip(CircleShape)
                                 .background(if (active) c.accentSoft else c.hoverVeil)
                                 .border(
@@ -898,6 +925,15 @@ private fun CacheManagementContent(
             }
         }
 
+        // The user's own pictures: shown so the numbers add up, not offered for clearing.
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+                StorageLine("离线封面", stats.offlineCoverBytes)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
+                StorageLine("背景图", stats.backgroundBytes)
+            }
+        }
+
         // Quick download storage entry
         item {
             GlassCard(
@@ -927,12 +963,19 @@ private fun CacheManagementContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onPickDownloadFolder, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Tune, contentDescription = "调整设置", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
-                    }
+                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StorageLine(label: String, bytes: Long) {
+    val c = CloudyTheme.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), fontSize = CloudyType.Value, color = c.inkPrimary)
+        Text(formatByteSize(bytes), fontSize = CloudyType.Secondary, color = c.inkSecondary)
     }
 }
 

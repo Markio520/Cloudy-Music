@@ -17,11 +17,11 @@ import (
 // not part of this library, and packages cannot carry scripts.
 
 // packSpec is an installed package as the device keeps it: the signed bytes,
-// verified again here, and the children the listener turned off. Nothing the
-// device could edit decides what a source may do.
+// verified again here, and the children that are on, in the listener's order.
+// Nothing the device could edit decides what a source may do.
 type packSpec struct {
 	Raw      string   `json:"raw"`
-	Disabled []string `json:"disabled,omitempty"`
+	Children []string `json:"children"`
 }
 
 type sourceChildDTO struct {
@@ -164,10 +164,11 @@ func newSourceSet(packs []packSpec) (*sourceSet, error) {
 			refused = err
 			continue
 		}
-		for _, child := range p.Sources {
-			if !slices.Contains(pack.Disabled, child.ID) {
-				child.Source.Enabled = true
-				cfg.Sources = append(cfg.Sources, child.Source)
+		for _, id := range pack.Children {
+			if i := slices.IndexFunc(p.Sources, func(c sourcepack.Child) bool { return c.ID == id }); i >= 0 {
+				source := p.Sources[i].Source
+				source.Enabled = true
+				cfg.Sources = append(cfg.Sources, source)
 			}
 		}
 	}

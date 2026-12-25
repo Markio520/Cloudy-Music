@@ -241,17 +241,13 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 				}
 			}
 			head++
-			updatedAt := item.UpdatedAt
-			if updatedAt <= 0 {
-				updatedAt = now
-			}
 			if _, err := tx.Exec(`INSERT INTO extras(owner,kind,version,updated_at,device_hash,data) VALUES(?,?,?,?,?,?)
 			ON CONFLICT(owner,kind) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at, device_hash=excluded.device_hash, data=excluded.data`,
-				owner, item.Kind, head, updatedAt, hash, []byte(item.Payload)); err != nil {
+				owner, item.Kind, head, now, hash, []byte(item.Payload)); err != nil {
 				return ExtrasBatch{}, err
 			}
 		}
-		rows, err := tx.Query("SELECT kind,version,updated_at,data FROM extras WHERE owner=? AND version>? ORDER BY version", owner, in.After)
+		rows, err := tx.Query("SELECT kind,version,updated_at,device_hash,data FROM extras WHERE owner=? AND version>? ORDER BY version", owner, in.After)
 		if err != nil {
 			return ExtrasBatch{}, err
 		}
@@ -260,9 +256,11 @@ func (s *Server) exchangeExtras(hash string, in ExtrasBatch) (ExtrasBatch, error
 		for rows.Next() {
 			var item ExtraItem
 			var raw []byte
-			if err := rows.Scan(&item.Kind, &item.Version, &item.UpdatedAt, &raw); err != nil {
+			var from string
+			if err := rows.Scan(&item.Kind, &item.Version, &item.UpdatedAt, &from, &raw); err != nil {
 				return ExtrasBatch{}, err
 			}
+			item.Age, item.Own = max(0, now-item.UpdatedAt), from == hash
 			item.Payload = json.RawMessage(raw)
 			if item.Version > out.After {
 				out.After = item.Version

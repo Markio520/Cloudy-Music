@@ -27,10 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -96,7 +92,8 @@ fun BlurredCoverBackdrop(
             .height(height + statusTop)
             .clipToBounds(),
     ) {
-        if (coverUri.isNotBlank()) {
+        var failed by remember(coverUri) { mutableStateOf(false) }
+        if (coverUri.isNotBlank() && !failed) {
             // Dark covers in the light theme (and the reverse) are shown fainter so the header text stays readable.
             var average by remember(coverUri) { mutableStateOf<Color?>(null) }
             val shownAlpha = average?.let { readableBackdropAlpha(it, c, alpha) } ?: 0f
@@ -108,6 +105,7 @@ fun BlurredCoverBackdrop(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onSuccess = { average = averageColor(it.result.drawable) },
+                onError = { failed = true },
                 filterQuality = FilterQuality.High,
                 colorFilter = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.5f) }) },
                 modifier = Modifier

@@ -1,0 +1,209 @@
+package com.markio520.cloudymusic
+
+import com.markio520.cloudymusic.data.decodeText
+import com.markio520.cloudymusic.data.local.FileResult
+import com.markio520.cloudymusic.data.local.ManagedScanResult
+import com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata
+import com.markio520.cloudymusic.data.local.PendingFile
+import com.markio520.cloudymusic.data.local.ScanConfig
+import com.markio520.cloudymusic.data.local.ScanProgress
+import com.markio520.cloudymusic.data.local.ScanQueue
+import com.markio520.cloudymusic.data.local.ScanResultStats
+import com.markio520.cloudymusic.data.local.ScanStart
+import com.markio520.cloudymusic.data.local.artworkSide
+import com.markio520.cloudymusic.data.local.canDecode
+import com.markio520.cloudymusic.data.local.isFolderCover
+import com.markio520.cloudymusic.data.local.parseCue
+import com.markio520.cloudymusic.data.local.readFiles
+import com.markio520.cloudymusic.data.local.scanMessage
+import com.markio520.cloudymusic.data.local.scanStart
+import com.markio520.cloudymusic.data.local.sidecarName
+import com.markio520.cloudymusic.data.local.splitBy
+import com.markio520.cloudymusic.data.local.unplayableContainer
+import com.markio520.cloudymusic.data.unusedGrants
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.ui.screens.scanButtonLabel
+import java.nio.charset.Charset
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LibraryScanTest {
+    private fun song(n: Int) = TrackItem("local:ms:$n", "歌$n", "歌手")
+
+    @Test
+    fun filesAreReadByFourAtATimeAndHandedOverInGroups() = runBlocking {
+        val active = AtomicInteger()
+        val most = AtomicInteger()
+        val files = (1..120).map { n ->
+            PendingFile(null) {
+                most.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+                delay(2)
+                active.decrementAndGet()
+                FileResult.Songs(listOf(song(n)))
+            }
+        }
+        val groups = mutableListOf<Pair<Int, Int>>()
+        val keys = hashSetOf<String>()
+        readFiles(files) { results, done ->
+            groups += results.size to done
+            results.forEach { keys += (it as FileResult.Songs).tracks.single().identityKey }
+        }
+        assertEquals(listOf(50 to 50, 50 to 100, 20 to 120), groups)
+        assertEquals(120, keys.size)
+        assertTrue("${most.get()} readers", most.get() in 2..4)
+    }
+
+    @Test
+    fun cancellingAScanKeepsTheGroupsAlreadySaved() = runBlocking {
+        val hang = CompletableDeferred<Unit>()
+        val files = (1..80).map { n ->
+            PendingFile(null) { if (n > 60) hang.await(); FileResult.Songs(listOf(song(n))) }
+        }
+        val saved = mutableListOf<FileResult>()
+        val first = CompletableDeferred<Unit>()
+        val job = launch(Dispatchers.Default) {
+            readFiles(files) { results, _ -> saved += results; first.complete(Unit) }
+        }
+        withTimeout(5_000) { first.await() }
+        job.cancel()
+        withTimeout(1_000) { job.join() }
+        assertEquals(50, saved.size)
+    }
+
+    @Test
+    fun scansRunOneAfterAnotherAndChangedRulesGiveOneScan() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + kotlinx.coroutines.Job())
+        val runs = mutableListOf<Boolean>()
+        val active = AtomicInteger()
+        val queue = ScanQueue(scope, settleMs = 60) { incremental ->
+            assertEquals(1, active.incrementAndGet())
+            runs += incremental
+            delay(40)
+            active.decrementAndGet()
+        }
+        repeat(3) { queue.requestSoon(); delay(10) }
+        withTimeout(5_000) { while (runs.isEmpty()) delay(5) }
+        // Asked for three times while one is running: one more, and it is the complete one.
+        queue.request(true); queue.request(false); queue.request(true)
+        withTimeout(5_000) { while (queue.isRunning) delay(5) }
+        assertEquals(listOf(true, false), runs)
+        queue.request(true)
+        delay(5)
+        queue.stop()
+        assertFalse(queue.isRunning)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    @Test
+    fun everyScanButtonAsksForThePermissionOnce() {
+        assertEquals(ScanStart.EVERYTHING, scanStart(granted = true, justDenied = false, hasFolders = false))
+        assertEquals(ScanStart.ASK, scanStart(granted = false, justDenied = false, hasFolders = true))
+        assertEquals(ScanStart.FOLDERS_ONLY, scanStart(granted = false, justDenied = true, hasFolders = true))
+        assertEquals(ScanStart.NOTHING, scanStart(granted = false, justDenied = true, hasFolders = false))
+    }
+
+    @Test
+    fun theResultSaysWhatWasRemovedSkippedAndNotAllowed() {
+        val stats = ScanResultStats(1L, totalFound = 9, added = 2, removed = 1, skippedBroken = 3, unsupported = 1, invalidPermissionCount = 1)
+        val none = MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap())
+        assertEquals(
+            "扫描完成，共 9 首，新增 2 首，移除 1 首已删除的，跳过 3 个损坏文件，1 首这台手机放不了，1 个文件夹需重新授权，没有音频权限，只扫描了选过的文件夹",
+            scanMessage(ManagedScanResult(ScanConfig(lastStats = stats), none, noAudioPermission = true)),
+        )
+        assertEquals("扫描中 1200/5000", scanButtonLabel(true, ScanProgress(1200, 5000)))
+        assertEquals("扫描中…", scanButtonLabel(true, null))
+        assertEquals("扫描新歌曲", scanButtonLabel(false, null))
+    }
+
+    @Test
+    fun onlyFormatsWithoutADecoderAreMarked() {
+        val phone = setOf("audio/mpeg", "audio/flac", "audio/mp4a-latm", "audio/raw")
+        assertTrue(canDecode("audio/mpeg", phone))
+        assertTrue(canDecode("AUDIO/FLAC", phone))
+        assertTrue(canDecode("audio/raw", emptySet()))
+        // Nothing is claimed about a file the phone could not name.
+        assertTrue(canDecode("", phone))
+        assertFalse(canDecode("audio/alac", phone))
+        assertTrue(canDecode("audio/alac", phone + "audio/alac"))
+
+        assertEquals("APE", unplayableContainer("MAC \u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000".toByteArray(Charsets.ISO_8859_1)))
+        assertEquals("DSF", unplayableContainer("DSD xxxxxxxx".toByteArray()))
+        assertEquals("DFF", unplayableContainer("FRM8xxxxxxxx".toByteArray()))
+        assertNull(unplayableContainer("not music at".toByteArray()))
+        assertNull(unplayableContainer(ByteArray(0)))
+        assertFalse(song(1).copy(uri = "content://media/1", unsupported = true).playable)
+    }
+
+    @Test
+    fun cueSheetsSplitAnAlbumFile() {
+        val sheet = """
+            PERFORMER "白鸟乐队"
+            TITLE "现场"
+            FILE "live.flac" WAVE
+              TRACK 01 AUDIO
+                TITLE "开场"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "晴天"
+                PERFORMER "周南"
+                INDEX 00 03:58:00
+                INDEX 01 04:00:75
+        """.trimIndent().replace("04:00:75", "04:00:15")
+        val parts = parseCue(sheet).getValue("live.flac")
+        assertEquals(listOf("开场", "晴天"), parts.map { it.title })
+        assertEquals(listOf("白鸟乐队", "周南"), parts.map { it.artist })
+        assertEquals(240_200L, parts[0].endMs)
+
+        val album = TrackItem("local:saf:ab", "live", "未知歌手", durationMs = 600_000, uri = "content://live", sourceKey = "saf:ab")
+        val songs = album.splitBy(parts)
+        assertEquals(listOf("local:saf:ab#1", "local:saf:ab#2"), songs.map { it.identityKey })
+        assertEquals(listOf(240_200L, 359_800L), songs.map { it.durationMs })
+        assertEquals(listOf(0L to 240_200L, 240_200L to 0L), songs.map { it.startMs to it.endMs })
+        assertTrue(songs.all { it.uri == album.uri && it.album == "现场" })
+        assertTrue(parseCue("TRACK 01 AUDIO\nTITLE \"没有时间\"").isEmpty())
+    }
+
+    @Test
+    fun lyricsBelongToTheSongOfTheSameNameInTheSameFolder() {
+        assertEquals(sidecarName("Music/专辑/", "晴天.FLAC"), sidecarName("Music/专辑", "晴天.lrc"))
+        assertFalse(sidecarName("Music/甲", "晴天.flac") == sidecarName("Music/乙", "晴天.lrc"))
+    }
+
+    @Test
+    fun textFilesAreReadInTheEncodingTheyWereSavedIn() {
+        val text = "[00:01.00]晴天，故事的小黄花"
+        assertEquals(text, decodeText(text.toByteArray()))
+        assertEquals(text, decodeText(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + text.toByteArray()))
+        assertEquals(text, decodeText(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toByteArray(Charsets.UTF_16LE)))
+        assertEquals(text, decodeText(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + text.toByteArray(Charsets.UTF_16BE)))
+        assertEquals(text, decodeText(text.toByteArray(Charset.forName("GB18030"))))
+        assertEquals("", decodeText(ByteArray(0)))
+    }
+
+    @Test
+    fun coversAreReadInTheSizeThatIsShown() {
+        assertEquals(listOf(128, 128, 320, 768, 768), listOf(42, 128, 129, 900, null).map(::artworkSide))
+        assertTrue(isFolderCover("Cover.JPG"))
+        assertTrue(isFolderCover("folder.png"))
+        assertFalse(isFolderCover("cover.txt"))
+        assertFalse(isFolderCover("live cover.jpg"))
+    }
+
+    @Test
+    fun permissionsNothingRefersToAreGivenBack() {
+        val held = listOf("content://p/tree/music", "content://p/tree/old", "content://p/document/lyrics", "content://p/document/song")
+        val used = setOf("content://p/tree/music", "content://p/tree/old/document/a.flac", "content://p/document/song")
+        assertEquals(listOf("content://p/document/lyrics"), unusedGrants(held, used))
+    }
+}

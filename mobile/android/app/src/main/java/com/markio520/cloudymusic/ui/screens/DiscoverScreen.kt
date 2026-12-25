@@ -2,6 +2,7 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
@@ -36,10 +37,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,12 +84,12 @@ private val HeartRed = Color(0xFFFF5A64)
  * four entry tiles (我喜欢 / 私人 FM / 最近添加 / 无损音乐) and three 最近播放 rows.
  *
  * Old home sections moved out (decisions.md item 1): 常听歌手 / 专辑 → 音乐库 歌手 / 专辑 segments,
- * 智能歌单 → 音乐库 歌单 segment, FM feedback → FM player (不喜欢, long-press 少推这位歌手),
- * 远端续播 → the slim row above 最近播放 (only when a remote position exists).
+ * 智能歌单 → 音乐库 歌单 segment, FM feedback → FM player (不喜欢, long-press 少推这位歌手).
  */
 @Composable
 fun DiscoverScreen(
     ui: MainUiState,
+    home: HomeLibrary,
     currentPlayingKey: String?,
     isPlaying: Boolean,
     bottomContentPadding: Dp,
@@ -130,21 +127,17 @@ fun DiscoverScreen(
             if (next.hour != value.hour || next.toLocalDate() != value.toLocalDate()) value = next
         }
     }
-    val nowMs = remember(now.toLocalDate()) { System.currentTimeMillis() }
 
     val library = ui.localTracks
     val dailyTracks = remember(recommendedTracks) { recommendedTracks.map { it.track } }
-    val recentAdded = remember(library, nowMs) { recentlyAddedTracks(library, nowMs) }
-    val counts = remember(library, ui.favoriteTracks.size, nowMs) { homeTileCounts(library, ui.favoriteTracks.size, nowMs) }
+    val recentAdded = home.recentAdded
+    val counts = HomeTileCounts(ui.favoriteTracks.size, recentAdded.size, home.lossless)
     val recentPlays = remember(ui.recentTracks) { ui.recentTracks.take(3) }
-    val covers = remember(library, dailyTracks, recentAdded) {
-        val withCover = library.filter { it.coverUri.isNotBlank() }
-        Triple(
-            (dailyTracks.lastOrNull { it.coverUri.isNotBlank() } ?: withCover.firstOrNull())?.coverUri.orEmpty(),
-            (recentAdded.firstOrNull { it.coverUri.isNotBlank() } ?: withCover.maxByOrNull { it.addedAt })?.coverUri.orEmpty(),
-            withCover.firstOrNull { it.isLossless }?.coverUri.orEmpty(),
-        )
-    }
+    val covers = Triple(
+        dailyTracks.lastOrNull { it.coverUri.isNotBlank() }?.coverUri ?: home.anyCover,
+        home.recentCover,
+        home.losslessCover,
+    )
     val libraryEmpty = library.isEmpty()
     val scanningEmpty = libraryEmpty && (ui.isScanningLocal || !ui.libraryReady)
     val longPressScene = Modifier.pointerInput(onOpenScenePicker) {
@@ -155,7 +148,8 @@ fun DiscoverScreen(
         SceneBackground(source = sceneSource, mode = SceneMode.HOME, dark = c.isDark, dynamic = sceneDynamic)
 
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val heroGap = (maxHeight * HERO_TOP_FRACTION - statusTop - HEADER_HEIGHT).coerceAtLeast(24.dp)
+        // With nothing to recommend yet the picture steps back so 导入 is on the first screen.
+        val heroGap = (maxHeight * (if (libraryEmpty) 0.2f else HERO_TOP_FRACTION) - statusTop - HEADER_HEIGHT).coerceAtLeast(24.dp)
         // 4 tiles + 3 × 13dp gaps inside 20dp side padding: 83dp on a 412dp-wide screen.
         val tileSize = ((maxWidth - 40.dp - 39.dp) / 4).coerceIn(56.dp, 110.dp)
 
@@ -441,7 +435,7 @@ private fun RecentRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClickLabel = "更多操作", onLongClick = onLongClick)
             .padding(start = 16.dp, end = 6.dp),

@@ -263,7 +263,7 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 	if preview.ID != "cloudy-demo-http" || len(preview.Sources) != 1 {
 		t.Fatalf("unexpected preview: %+v", preview)
 	}
-	packs := []packSpec{{Raw: preview.Raw}}
+	packs := []packSpec{{Raw: preview.Raw, Children: []string{preview.Sources[0].ID}}}
 
 	// Search declarative source
 	searchEnv := mustInvoke(t, "source.search", map[string]any{

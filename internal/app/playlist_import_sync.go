@@ -2,10 +2,7 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -253,16 +250,7 @@ type playlistImportSnapshot struct {
 }
 
 func playlistImportExtraHash(v cloud.PlaylistImportExtra) string {
-	v.UpdatedAt = 0
-	if v.Lists == nil {
-		v.Lists = map[string]cloud.PlaylistImportList{}
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return syncclient.PlaylistImportExtraHash(v)
 }
 
 func readPlaylistImportCursor(db *sql.DB) playlistImportCursorState {
@@ -345,105 +333,16 @@ func playlistImportSyncNetwork(parent context.Context, plan *syncPlan, local clo
 }
 
 func playlistImportSyncNetworkWithCursor(parent context.Context, plan *syncPlan, snap playlistImportSnapshot) playlistImportSyncOutcome {
-	out := playlistImportSyncOutcome{remote: cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}}
-	if plan == nil || plan.r == nil || !plan.r.scope().allows(false) || plan.device.Token == "" {
-		return out
+	if plan == nil {
+		return playlistImportSyncOutcome{}
 	}
-	d := plan.device
-	r := (*syncclient.Replica)(plan.r)
-	local := snap.local
-
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	out.attempted, out.localHash = true, snap.localHash
-
-	// Reuse incremental cursor when initialized for the same library and local manifest is unchanged.
-	// A manifest that came before its playlist is read again once the playlist is here.
-	arrived := func(id string) bool { return r.Lists[id] != nil }
-	incremental := snap.cursor.init && snap.cursor.library == d.Library && snap.localHash == snap.cursor.localHash &&
-		!slices.ContainsFunc(snap.cursor.early, arrived)
-	after := int64(0)
-	if incremental {
-		after = snap.cursor.after
-	}
-	batch, supported, err := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: after})
-	if errors.Is(err, cloud.ErrUnauthorized) {
-		out.authErr = err
-		return out
-	}
-	if err != nil || !supported {
-		if len(local.Lists) > 0 {
-			out.notice = playlistImportExchangeNotice(supported, err)
-		}
-		return out
-	}
-	dec := playlistImportExtraFromItems(batch.Items)
-	if incremental && dec == nil {
-		out.noChange = true
-		out.nextAfter = batch.After
-		out.updateCursor = true
-		return out
-	}
-	remoteRaw := cloud.PlaylistImportExtra{Lists: map[string]cloud.PlaylistImportList{}}
-	if dec != nil {
-		remoteRaw = *dec
-	}
-	remote := playlistImportExtraForReplica(remoteRaw, plan.r)
-	merged, conflicts := playlistImportExtraMerge(local, remoteRaw)
-	for id := range remoteRaw.Lists {
-		if l := r.Lists[id]; l != nil && l.Deleted {
-			delete(merged.Lists, id)
-		}
-	}
-	if len(conflicts) > 0 {
-		out.notice = playlistImportSyncConflictNotice(conflicts)
-	}
-	finalAfter, cloudHas := batch.After, remoteRaw
-	if !playlistImportExtraSame(merged, remoteRaw) {
-		merged.UpdatedAt = time.Now().Unix()
-		payload, perr := cloud.EncodePlaylistImportExtra(merged)
-		if perr == nil && len(payload) <= playlistImportSyncPayloadLimit &&
-			cloud.ValidateExtra(cloud.ExtraItem{Kind: playlistImportExtraKind, Payload: payload}) == nil {
-			batch2, ok2, err2 := d.ExchangeExtras(ctx, cloud.ExtrasBatch{After: batch.After, Items: []cloud.ExtraItem{{
-				Kind: playlistImportExtraKind, UpdatedAt: merged.UpdatedAt, Payload: payload,
-				Clear: len(remoteRaw.Lists) > 0 && len(merged.Lists) == 0,
-			}}})
-			if errors.Is(err2, cloud.ErrUnauthorized) {
-				out.authErr = err2
-				return out
-			}
-			if err2 == nil && ok2 {
-				finalAfter = batch2.After
-				// Another device may have been first: then this is its content, not ours.
-				cloudHas = merged
-				if dec2 := playlistImportExtraFromItems(batch2.Items); dec2 != nil {
-					cloudHas = *dec2
-				}
-				remote = playlistImportExtraForReplica(cloudHas, plan.r)
-			} else {
-				out.notice = playlistImportExchangeNotice(ok2, err2)
-				out.remote = remote
-				return out
-			}
-		} else if perr == nil && len(payload) > playlistImportSyncPayloadLimit {
-			out.notice = playlistImportSyncNoticeOversize
-			out.remote = remote
-			return out
-		} else {
-			out.notice = playlistImportSyncNoticeEncodeFailed
-			out.remote = remote
-			return out
-		}
-	}
-	for id := range cloudHas.Lists {
-		if !arrived(id) {
-			out.early = append(out.early, id)
-		}
-	}
-	out.remote = remote
-	out.nextAfter = finalAfter
-	out.updateCursor = true
-	return out
+	cur := snap.cursor
+	out := syncclient.PlaylistImportSyncNetwork(parent, plan.device, (*syncclient.Replica)(plan.r), syncclient.PlaylistImportSnapshot{
+		Local: snap.local, LocalHash: snap.localHash,
+		Cursor: syncclient.PlaylistImportCursor{Init: cur.init, Library: cur.library, After: cur.after, LocalHash: cur.localHash, Early: cur.early},
+	})
+	return playlistImportSyncOutcome{authErr: out.AuthErr, remote: out.Remote, notice: out.Notice, attempted: out.Attempted,
+		noChange: out.NoChange, nextAfter: out.NextAfter, updateCursor: out.UpdateCursor, localHash: out.LocalHash, early: out.Early}
 }
 
 // playlistImportSyncCommit 在写入协程里落地：先写/清提示，再应用远端清单。

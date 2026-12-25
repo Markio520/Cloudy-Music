@@ -16,7 +16,7 @@ object UpdateEndpoints {
     const val RELEASES_PAGE = "https://github.com/Markio520/Cloudy-Music/releases/latest"
     const val SUPPORTED_SCHEMA = 1
 
-    /** Patch formats the installer is meant to apply once it exists (decisions 21–23). */
+    /** Patch formats a manifest may name; the installer still takes the whole package (decisions 21–23). */
     val SUPPORTED_DELTA_ALGORITHMS = setOf("bsdiff")
 }
 

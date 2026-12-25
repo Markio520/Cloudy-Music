@@ -11,7 +11,7 @@
 //   - internal/app/tray: the C alone, black and white for the notification
 //     area as the taskbar is light or dark, and black as the menu bar's
 //     template on macOS;
-//   - website/public: icon.png and favicon.png.
+//   - mobile/android: the launcher icon and the in-app art, as vectors (android.go).
 //
 // Every size is the same drawing scaled: the small ones too (24 px looks
 // like 36 px, as the owner asked).
@@ -108,11 +108,8 @@ func glyph(size int, pad float64, c color.NRGBA) *image.NRGBA {
 }
 
 func main() {
-	big := icon(cloudmark.Gradient, 1024, cloudmark.OnGrid(1024, 944), false)
-	save("resources/icon.png", big)
+	save("resources/icon.png", icon(cloudmark.Gradient, 1024, cloudmark.OnGrid(1024, 944), false))
 	save("resources/icon-dev.png", icon(cloudmark.Test, 1024, cloudmark.OnGrid(1024, 944), false))
-	save("website/public/icon.png", big)
-	save("website/public/favicon.png", icon(cloudmark.Gradient, 128, cloudmark.OnGrid(128, 128), false))
 	bleed := 1024 / cloudmark.TileW
 	save("icon/AppIcon.icon/Assets/cloudy.png", icon(cloudmark.Gradient, 1024, cloudmark.Place{Scale: bleed, OffX: -cloudmark.TileX * bleed, OffY: -cloudmark.TileX * bleed}, true))
 
@@ -129,4 +126,5 @@ func main() {
 	save("internal/app/tray/tray-dark.png", glyph(64, 3, white))
 	save("internal/app/tray/tray-template.png", glyph(36, 2, color.NRGBA{0, 0, 0, 255}))
 
+	androidIcons()
 }

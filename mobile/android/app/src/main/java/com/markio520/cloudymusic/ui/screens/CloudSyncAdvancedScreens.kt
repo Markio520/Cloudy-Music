@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,17 +24,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WarningAmber
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.Backup
+import com.markio520.cloudymusic.ui.icons.rounded.CloudDone
+import com.markio520.cloudymusic.ui.icons.rounded.CloudSync
+import com.markio520.cloudymusic.ui.icons.rounded.History
+import com.markio520.cloudymusic.ui.icons.rounded.Restore
+import com.markio520.cloudymusic.ui.icons.rounded.Sync
+import com.markio520.cloudymusic.ui.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,10 +41,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -131,7 +132,7 @@ fun CloudSyncScopeAndAutoSection(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "同步暂未完成（连续失败 ${autoSyncStatus.consecutiveFailures} 次）",
+                        text = if (autoSyncStatus.isStopped) "同步已停止" else "同步暂未完成（连续失败 ${autoSyncStatus.consecutiveFailures} 次）",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = c.danger,
@@ -157,8 +158,8 @@ fun CloudSyncScopeAndAutoSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (autoSyncStatus.needsRestart) {
-                            "自动同步已停止"
+                        text = if (autoSyncStatus.isStopped) {
+                            "处理后会继续自动同步"
                         } else if (autoSyncStatus.nextRetryAtMs > 0L) {
                             "下次自动重试：${formatSyncTimestamp(autoSyncStatus.nextRetryAtMs)}"
                         } else {
@@ -276,7 +277,7 @@ fun CloudSyncScopeAndAutoSection(
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
             SyncToggleRow(
-                title = "歌单内曲目排序",
+                title = "曲目排序",
                 checked = scopePrefs.syncPlaylistOrder,
                 onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylistOrder = it)) },
             )
@@ -379,6 +380,39 @@ fun CloudSyncScopeAndAutoSection(
     }
 }
 
+/** Songs and playlists the cloud cannot take. Everything else goes on syncing. */
+@Composable
+internal fun BlockedSyncCard(items: List<Pair<String, String>>) {
+    val c = CloudyTheme.colors
+    var open by rememberSaveable { mutableStateOf(false) }
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 0.dp) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "收起" else "查看原因", role = Role.Button) { open = !open }
+                .semantics { stateDescription = if (open) "已展开" else "已收起" }.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("${items.size} 项无法同步", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+            Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.rotate(if (open) 90f else 0f))
+        }
+        if (open) {
+            for ((title, reason) in items.take(MAX_BLOCKED_SHOWN)) {
+                Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge, color = c.inkPrimary)
+                    Text(reason, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                }
+            }
+            if (items.size > MAX_BLOCKED_SHOWN) {
+                Text("另有 ${items.size - MAX_BLOCKED_SHOWN} 项", Modifier.padding(start = 16.dp, bottom = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
+            }
+        }
+    }
+}
+
+private const val MAX_BLOCKED_SHOWN = 50
+
 // =============================================================================
 // C02: First-Connect Merge Preview Dialog
 // =============================================================================
@@ -408,7 +442,6 @@ fun FirstConnectMergePreviewDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 400.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -520,7 +553,7 @@ fun CloudBackupRestoreScreen(
     bottomContentPadding: Dp = 32.dp,
 ) {
     val c = CloudyTheme.colors
-    var cloudScope by remember { mutableStateOf(BackupRestoreScope(restoreSyncScope = false)) }
+    var cloudScope by remember { mutableStateOf(BackupRestoreScope(restoreSyncScope = false, restoreLibrary = false)) }
     var localScope by remember(selectedBackupEntry) { mutableStateOf(BackupRestoreScope()) }
 
     Box(
@@ -790,15 +823,24 @@ fun CloudBackupRestoreScreen(
             dismissLabel = "取消",
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "备份概况：收藏 ${selectedBackupPreview.favoritesCount} 首 · 歌单 ${selectedBackupPreview.playlistsCount} 个 · 可移植音源 ${selectedBackupPreview.portableSources.size} 个",
+                    text = listOfNotNull(
+                        selectedBackupPreview.library?.let { "收藏 ${selectedBackupPreview.favoritesCount} 首 · 歌单 ${selectedBackupPreview.playlistsCount} 个" },
+                        "可移植音源 ${selectedBackupPreview.portableSources.size} 个",
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.inkSecondary,
                 )
                 HorizontalDivider(color = c.hairline)
+                if (selectedBackupPreview.library != null) SyncToggleRow(
+                    title = "收藏与歌单",
+                    subtitle = "补回缺少的，现有的保留",
+                    checked = localScope.restoreLibrary,
+                    onCheckedChange = { localScope = localScope.copy(restoreLibrary = it) },
+                )
                 SyncToggleRow(
                     title = "外观与播放偏好",
                     subtitle = "主题：${selectedBackupPreview.preferences.appearance} · 材质：${selectedBackupPreview.preferences.surfaceMaterial}",

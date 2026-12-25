@@ -22,11 +22,19 @@ func TestRestoreLayoutPreservesDisable(t *testing.T) {
 	check(t, s.SetChild(p.ID, a, true))
 	before, err := os.ReadFile(s.path())
 	check(t, err)
-	layout := []Layout{{p.ID, "different", []Switch{{b, true}, {a, false}}}}
+	layout := []Layout{{p.ID, "different", []Switch{{b, true}, {a, false}}, false}}
 	if s.RestoreLayout(layout) == nil {
 		t.Fatal("publisher mismatch")
 	}
 	layout[0].Fingerprint = p.Fingerprint
+	// A phone turns off a whole package without naming its sources.
+	other := Store{t.TempDir()}
+	check(t, other.Install(p, p.Fingerprint))
+	check(t, other.SetChild(p.ID, a, true))
+	check(t, other.RestoreLayout([]Layout{{ID: p.ID, Fingerprint: p.Fingerprint, Off: true}}))
+	if off, err := other.List(); err != nil || len(off) != 1 || off[0].Enabled {
+		t.Fatalf("still on: %+v %v", off, err)
+	}
 	check(t, s.RestoreLayout(layout))
 	backups, _ := filepath.Glob(filepath.Join(s.Dir, ".before-restore-*"))
 	if len(backups) != 1 {
@@ -55,7 +63,7 @@ func TestRestoreMissingAtomic(t *testing.T) {
 	check(t, store.SetChild(other.ID, "extra", true))
 	before, err := os.ReadFile(store.path())
 	check(t, err)
-	layout := []Layout{{p.ID, "wrong", []Switch{{"extra", true}, {"main", true}}}, {other.ID, other.Fingerprint, []Switch{{"main", true}, {"extra", false}}}}
+	layout := []Layout{{p.ID, "wrong", []Switch{{"extra", true}, {"main", true}}, false}, {other.ID, other.Fingerprint, []Switch{{"main", true}, {"extra", false}}, false}}
 	if store.RestoreMissing(layout, p) == nil {
 		t.Fatal("wrong publisher accepted")
 	}
@@ -93,7 +101,7 @@ func TestRestoreBackupRotationAndSaveFailureCleanup(t *testing.T) {
 	p := v2Preview(t, key, twoSources)
 	s := Store{t.TempDir()}
 	check(t, s.Install(p, p.Fingerprint))
-	layout := []Layout{{p.ID, p.Fingerprint, []Switch{{p.Sources[1].ID, false}, {p.Sources[0].ID, false}}}}
+	layout := []Layout{{p.ID, p.Fingerprint, []Switch{{p.Sources[1].ID, false}, {p.Sources[0].ID, false}}, false}}
 
 	// Plant a legacy old backup that should be pruned first once cap is exceeded.
 	legacyBackup := filepath.Join(s.Dir, ".before-restore-legacy.json")

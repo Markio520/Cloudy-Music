@@ -48,7 +48,22 @@ data class DiscoveryContext(
 ) {
     // A new library snapshot (including copy()) gets its own index. No global
     // references to tracks, results or queries survive the snapshot.
-    internal val searchIndex by lazy { SmartDiscoveryEngine.SearchIndex(this) }
+    private var index = lazy { SmartDiscoveryEngine.SearchIndex(this) }
+    internal val searchIndex get() = index.value
+
+    /** Play counts and hearts change all the time but are not in the index, so it moves on to the next snapshot. */
+    internal fun keepingIndexOf(previous: DiscoveryContext): DiscoveryContext {
+        if (tracks !== previous.tracks || playlists.map { it.name } != previous.playlists.map { it.name }) return this
+        val same = tracks.all {
+            val now = statsOf(it)
+            val before = previous.statsOf(it)
+            now.folderPath == before.folderPath && now.albumArtist == before.albumArtist &&
+                now.discNumber == before.discNumber && now.trackNumber == before.trackNumber && now.year == before.year
+        }
+        if (same) index = previous.index
+        return this
+    }
+
     private val emptyStats = TrackListeningStats()
 
     fun statsOf(track: TrackItem): TrackListeningStats =
@@ -955,7 +970,7 @@ object SmartDiscoveryEngine {
     private val unknownAlbumMarkers = setOf("", "未知专辑", "unknown album", "unknown")
 
     private val artistSplitRegex = Regex(
-        pattern = """\s*(?:/|、|&|,|，|×|;|\bfeat(?:\.|\b)|\bft(?:\.|\b)|\bfeaturing\b|\bwith\b)\s*""",
+        pattern = """\s*(?:(?<!\bAC)/|/(?!DC\b)|、|(?<=\s)&(?=\s)|(?<=[^\x00-\x7F])&|&(?=[^\x00-\x7F])|,|，|×|;|\bfeat(?:\.|\b)|\bft(?:\.|\b)|\bfeaturing\b|\bwith\b)\s*""",
         option = RegexOption.IGNORE_CASE,
     )
 
@@ -1359,8 +1374,17 @@ object SmartDiscoveryEngine {
 
     // ==================== I03: Artist Aggregation ====================
 
+    /** Names that contain a separator themselves. */
+    private val wholeArtistNames = setOf(
+        "ac/dc", "simon & garfunkel", "earth, wind & fire", "tyler, the creator", "hall & oates",
+        "daryl hall & john oates", "mumford & sons", "crosby, stills & nash", "crosby, stills, nash & young",
+        "emerson, lake & palmer", "blood, sweat & tears", "peter, paul & mary", "peter, paul and mary",
+        "above & beyond", "florence + the machine",
+    )
+
     fun splitArtists(rawArtist: String): List<String> {
         if (rawArtist.isBlank()) return listOf("未知歌手")
+        if (rawArtist.trim().lowercase() in wholeArtistNames) return listOf(rawArtist.trim())
         val parts = artistSplitRegex.split(rawArtist)
             .map { it.trim().trim('(', ')', '（', '）') }
             .filter { it.isNotEmpty() }

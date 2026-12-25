@@ -306,7 +306,10 @@ func LoginDetailed(ctx context.Context, base, name, password, deviceName, platfo
 func (d Device) postRaw(ctx context.Context, path string, body any) (int, []byte, error) {
 	allowUnauth := (path == "login" || path == "account-recovery") && d.Token == ""
 	allowShortPair := path == "pair" && (shortCode(d.Token) || strings.HasPrefix(d.Token, "register-") && validID(strings.TrimPrefix(d.Token, "register-")))
-	if !validBase(d.Base) || (!validID(d.Token) && !allowShortPair && !allowUnauth) {
+	if !validBase(d.Base) {
+		return 0, nil, ErrAddress
+	}
+	if !validID(d.Token) && !allowShortPair && !allowUnauth {
 		return 0, nil, errors.New("无效的配对信息")
 	}
 	data, err := json.Marshal(body)

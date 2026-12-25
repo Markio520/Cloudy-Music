@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.markio520.cloudymusic.data.discovery.*
@@ -22,7 +23,7 @@ fun SmartHub(vm: MainViewModel, bottomContentPadding: androidx.compose.ui.unit.D
     SmartPlaylistsHubScreen(
         context, custom, vm::closeOverlay,
         onOpenAutoPlaylist = { vm.openMusicPage(MusicPage.Auto(it)) },
-        onOpenCustomPlaylist = { vm.openMusicPage(MusicPage.Custom(it)) },
+        onOpenCustomPlaylist = { vm.openMusicPage(MusicPage.Custom(it.id)) },
         onSaveCustomPlaylist = vm.discovery::save,
         onDeleteCustomPlaylist = vm.discovery::delete,
         onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
@@ -87,8 +88,15 @@ fun MusicDetail(
             }
             is MusicPage.Auto, is MusicPage.Custom -> {
                 val auto = (page as? MusicPage.Auto)?.type
-                val custom = (page as? MusicPage.Custom)?.playlist
-                val tracks by produceState<List<TrackItem>?>(null, context) {
+                val saved by vm.discovery.custom.collectAsState()
+                val loaded by vm.discovery.loaded.collectAsState()
+                val custom = (page as? MusicPage.Custom)?.let { open -> saved.firstOrNull { it.id == open.id } }
+                if (auto == null && custom == null) {
+                    if (loaded) LaunchedEffect(Unit) { vm.closeOverlay() }
+                    return@key MusicLoading()
+                }
+                var editing by rememberSaveable { mutableStateOf(false) }
+                val tracks by produceState<List<TrackItem>?>(null, context, custom) {
                     value = withContext(Dispatchers.Default) {
                         if (auto != null) SmartDiscoveryEngine.resolveAutoSmartPlaylist(auto, context, Int.MAX_VALUE)
                         else SmartDiscoveryEngine.evaluateCustomSmartPlaylist(requireNotNull(custom), context)
@@ -103,9 +111,23 @@ fun MusicDetail(
                         onShufflePlay = shuffle, onSaveAsRegularPlaylist = vm::saveTracksAsPlaylist,
                         onPlayTrack = play, onToggleFavorite = vm::toggleFavorite,
                         onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
+                        onEditRules = if (custom != null) ({ editing = true }) else null,
                         bottomContentPadding = bottomContentPadding,
                     )
                 } ?: MusicLoading()
+                if (editing && custom != null) CustomSmartPlaylistEditorDialog(
+                    initial = custom,
+                    context = context,
+                    onDismiss = { editing = false },
+                    onConfirm = {
+                        vm.discovery.save(it)
+                        editing = false
+                    },
+                    onSaveAsRegularPlaylist = { name, list ->
+                        vm.saveTracksAsPlaylist(name, list)
+                        editing = false
+                    },
+                )
             }
         }
     }

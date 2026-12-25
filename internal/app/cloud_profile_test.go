@@ -41,6 +41,51 @@ func TestPortablePreferences(t *testing.T) {
 		t.Fatal("invalid restore")
 	}
 }
+
+// What a phone chose comes back to it as it was, after a computer took it over
+// and saved its own settings, for every look and every kind of lyrics.
+func TestPhonePreferencesSurviveAComputer(t *testing.T) {
+	srv, phone := round2Cloud(t)
+	computer := round2bPair(t, srv)
+	dir := t.TempDir()
+	s := defaultSettings()
+	s.path = filepath.Join(dir, "settings.json")
+	for _, mode := range []string{"original", "translation", "bilingual", "roman"} {
+		for _, glass := range [][2]bool{{false, false}, {false, true}, {true, true}} {
+			for _, blur := range []bool{false, true} {
+				p, err := phone.LoadProfile(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.Preferences = &cloud.Preferences{Appearance: "dark", LiquidGlass: glass[0], GlassPanels: glass[1],
+					LyricTrans: mode == "translation" || mode == "bilingual", LyricDisplayMode: mode, LyricBlur: blur, SidebarGlass: true}
+				want := *p.Preferences
+				if _, err := phone.SaveProfile(t.Context(), p); err != nil {
+					t.Fatal(err)
+				}
+				p, err = computer.LoadProfile(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := restorePreferences(&s, dir, p.Preferences); err != nil {
+					t.Fatal(err)
+				}
+				p.Preferences = preferencesFor(s, p.Preferences)
+				if _, err := computer.SaveProfile(t.Context(), p); err != nil {
+					t.Fatal(err)
+				}
+				p, err = phone.LoadProfile(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if *p.Preferences != want {
+					t.Fatalf("got %+v, want %+v", *p.Preferences, want)
+				}
+			}
+		}
+	}
+}
+
 func TestProfileFrame(t *testing.T) {
 	dir := os.Getenv("NM_FRAMES")
 	if dir == "" {

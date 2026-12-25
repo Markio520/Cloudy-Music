@@ -4,11 +4,16 @@ import android.content.Context
 import com.markio520.cloudymusic.data.cloud.*
 import com.markio520.cloudymusic.data.local.asKeyValueStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import com.markio520.cloudymusic.model.findMatch
 import com.markio520.cloudymusic.model.normalizeTrackKeyPart
+import com.markio520.cloudymusic.model.manifest
+import com.markio520.cloudymusic.model.playableByTitle
 import com.markio520.cloudymusic.model.planImport
+import com.markio520.cloudymusic.model.record
 import com.markio520.cloudymusic.model.removedItems
+import com.markio520.cloudymusic.model.rowsOfRemoved
 import com.markio520.cloudymusic.model.songKey
-import com.markio520.cloudymusic.model.withoutRemoved
 import com.markio520.cloudymusic.model.ImportPlan
 import android.net.Uri
 import android.os.Build
@@ -17,10 +22,13 @@ import com.markio520.cloudymusic.core.ApprovalPollOutcome
 import com.markio520.cloudymusic.core.ApprovalRequestInfo
 import com.markio520.cloudymusic.core.CloudChange
 import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.core.CloudProfileChild
 import com.markio520.cloudymusic.core.CloudSong
 import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.core.CoreResult
 import com.markio520.cloudymusic.core.ExchangeOutcome
+import com.markio520.cloudymusic.core.ImportManifest
+import com.markio520.cloudymusic.core.ImportsOutcome
 import com.markio520.cloudymusic.core.OrderExchange
 import com.markio520.cloudymusic.core.OrderSong
 import com.markio520.cloudymusic.core.OrderUpdate
@@ -34,7 +42,10 @@ import com.markio520.cloudymusic.data.local.CloudyDatabase
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.ManagedScanResult
-import com.markio520.cloudymusic.data.local.ScanFilterResult
+import com.markio520.cloudymusic.data.local.FileResult
+import com.markio520.cloudymusic.data.local.ScanProgress
+import com.markio520.cloudymusic.data.local.SourceListing
+import com.markio520.cloudymusic.data.local.readFiles
 import com.markio520.cloudymusic.data.local.ScanIndex
 import com.markio520.cloudymusic.data.local.ScanResultStats
 import com.markio520.cloudymusic.data.local.changedScanRows
@@ -53,6 +64,10 @@ import com.markio520.cloudymusic.model.TrackItem
 import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -68,6 +83,23 @@ internal const val STORAGE_FULL_MESSAGE = "私人云空间已满，其他设备�
 internal fun pageStalled(cursor: Long, after: Long, records: Int): Boolean =
     after < cursor || (records > 0 && after == cursor)
 
+internal const val IMPORTS_CURSOR = "cloud_imports_cursor"
+internal const val IMPORTS_NOTICE = "cloud_imports_notice"
+private const val MAX_NAME_BYTES = 1024
+private val syncRandom = java.security.SecureRandom()
+
+/** IDs of changes and playlists: 24 random bytes in hex, as the cloud expects them. */
+internal fun newSyncId(): String = ByteArray(24).also(syncRandom::nextBytes).joinToString("") { "%02x".format(it) }
+
+/** The cloud takes at most 1024 bytes for the name of a playlist. */
+internal fun playlistName(raw: String): String {
+    val clean = raw.trim()
+    var end = minOf(clean.length, MAX_NAME_BYTES)
+    if (end < clean.length && clean[end].isLowSurrogate()) end--
+    while (clean.substring(0, end).toByteArray().size > MAX_NAME_BYTES) end = clean.offsetByCodePoints(end, -1)
+    return clean.substring(0, end).trimEnd()
+}
+
 /** Every phone numbers its own files, so the same local key can be another song on another phone. */
 internal fun sameRecording(a: CloudSong, b: CloudSong): Boolean =
     a.source != "local" || a.title.isBlank() || b.title.isBlank() ||
@@ -75,11 +107,14 @@ internal fun sameRecording(a: CloudSong, b: CloudSong): Boolean =
         // The title may have been edited since the song was uploaded.
         (a.duration > 0L && a.duration == b.duration)
 
-internal fun TrackItem.orderSong(): OrderSong =
-    CloudSyncCoordinator.sanitizeSongForCloud(this).let { OrderSong(it.source, it.key) }
+internal fun CloudSong.orderSong() = OrderSong(source, key)
 
-internal fun mergePlaylistOrder(tracks: List<TrackItem>, remote: List<OrderSong>): List<String> {
-    val local = tracks.groupBy { it.orderSong() }
+internal fun mergePlaylistOrder(
+    tracks: List<TrackItem>,
+    remote: List<OrderSong>,
+    cloudSong: (TrackItem) -> CloudSong = CloudSyncCoordinator::sanitizeSongForCloud,
+): List<String> {
+    val local = tracks.groupBy { cloudSong(it).orderSong() }
     val ordered = linkedSetOf<String>()
     for (song in remote) local[song]?.forEach { ordered.add(it.identityKey) }
     for (track in tracks) ordered.add(track.identityKey)
@@ -98,6 +133,8 @@ data class SyncSummary(
     val pulled: Int,
     val conflicts: Int,
     val cursor: Long,
+    /** Other devices changed the rows of imported playlists. */
+    val importsChanged: Boolean = false,
 )
 
 /**
@@ -111,12 +148,25 @@ data class SyncSummary(
 class CloudyRepository(private val context: Context) {
 
     val db = CloudyDatabase(context)
+    val network = NetworkMonitor(context)
     private val creds = SecureCredentialStore(context)
     private val credentialError = AtomicReference<String?>(null)
     private val syncLock = Mutex()
     val cloud = CloudSyncSession(this, context.filesDir)
     private val libraryLock = Mutex()
     private val reorderLock = Mutex()
+
+    /** The core opens its own connections and sees neither the proxy of the network nor that it changed. */
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    fun passNetworkToCore() = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Default) {
+        // Sources that failed for want of a connection are asked again on the next one.
+        launch {
+            network.state.map { if (it.online) it.network else null }.distinctUntilChanged().drop(1)
+                .collect { if (it != null) CloudyCore.resetSourceStatus() }
+        }
+        network.state.map { it.proxy to it.proxyBypass }.distinctUntilChanged()
+            .collect { (proxy, bypass) -> CloudyCore.setProxy(proxy, bypass) }
+    }
 
     fun defaultDeviceName(): String {
         val model = Build.MODEL?.trim().orEmpty()
@@ -185,27 +235,6 @@ class CloudyRepository(private val context: Context) {
 
     // --- Local Library ---
 
-    suspend fun scanLocalMusic(
-        minDurationMs: Long? = null,
-        excludedFolders: Set<String>? = null,
-    ): List<TrackItem> = withContext(Dispatchers.IO) {
-        val scanCfg = com.markio520.cloudymusic.data.local.LibraryManager.loadScanConfig(db)
-        val effectiveMinMs = minDurationMs ?: (scanCfg.minDurationSec.coerceAtLeast(0) * 1000L)
-        val effectiveExcluded = excludedFolders ?: scanCfg.excludedFolders
-        // Files unchanged since the last scan keep their probed format. 「完整重扫」 still reads everything.
-        val started = System.currentTimeMillis()
-        val since = db.getState("scan_mediastore").toLongOrNull() ?: 0L
-        val scanned = LocalAudioScanner.scanMediaStore(
-            context = context,
-            minDurationMs = effectiveMinMs,
-            excludedFolders = effectiveExcluded,
-            index = ScanIndex(db.getAllLocalTracks().associateBy { it.uri }, since),
-        )
-        db.replaceMediaStoreTracks(scanned.accepted, incremental = true)
-        db.putState("scan_mediastore", started.toString())
-        db.getAllLocalTracks()
-    }
-
     suspend fun importSafAudio(uris: List<Uri>): List<TrackItem> = withContext(Dispatchers.IO) {
         val imported = mutableListOf<TrackItem>()
         for (uri in uris) {
@@ -221,95 +250,162 @@ class CloudyRepository(private val context: Context) {
         imported
     }
 
-    suspend fun importSafFolder(treeUri: Uri): List<TrackItem> = withContext(Dispatchers.IO) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                treeUri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }
-        val result = try {
-            LocalAudioScanner.importSafFolder(context, treeUri, LibraryManager.loadScanConfig(db))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return@withContext emptyList()
-        }
-        db.importSafTracks(result.accepted)
-        result.accepted
-    }
-
-    suspend fun rescanManagedFolders(incremental: Boolean): ManagedScanResult = withContext(Dispatchers.IO) {
+    /**
+     * Reads the system library and all chosen folders. Known songs are there at once, files that have to
+     * be opened follow in groups. [onProgress] comes after each group was saved, first with 0.
+     */
+    suspend fun rescanManagedFolders(
+        incremental: Boolean,
+        onProgress: (ScanProgress) -> Unit = {},
+    ): ManagedScanResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
         val config = LibraryManager.loadScanConfig(db)
         val folders = LibraryManager.refreshFolderPermissions(context, config.folders)
-        val previous = if (incremental) db.getAllLocalTracks().associateBy { it.uri } else emptyMap()
-        val scans = linkedMapOf<String, ScanFilterResult>()
-        var failed = folders.count { it.enabled && !it.permissionValid }
+        val before = db.getAllLocalTracks()
+        val byUri = before.associateBy { it.uri }
+        val partsByUri = before.filter { it.identityKey.startsWith("local:saf:") }.groupBy { it.uri }
+        val sources = linkedMapOf<String, SourceListing>()
 
         // Each source has its own last successful scan. A revoked or unmounted
         // source must not advance its watermark or purge any of its records.
-        suspend fun scan(key: String, read: suspend (ScanIndex) -> ScanFilterResult): ScanFilterResult? {
+        suspend fun list(key: String, read: suspend (ScanIndex) -> SourceListing): SourceListing? {
             val since = if (incremental) db.getState(key).toLongOrNull() ?: 0L else 0L
             return try {
-                read(ScanIndex(previous, since)).also { scans[key] = it }
+                read(ScanIndex(if (incremental) byUri else emptyMap(), since)).also { sources[key] = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                failed++
                 null
             }
         }
-        val updated = folders.associate { folder ->
-            val result = if (folder.enabled && folder.permissionValid) {
-                scan("scan_saf:" + LocalAudioScanner.safKeyHash(folder.uri)) {
-                    LocalAudioScanner.importSafFolder(context, Uri.parse(folder.uri), config, it)
+        val allowed = LocalAudioScanner.hasAudioPermission(context)
+        val media = if (!allowed) null else list("scan_mediastore") {
+            LocalAudioScanner.listMediaStore(context, config.minDurationSec * 1000L, config.excludedFolders, it, byUri)
+        }
+        if (media != null) libraryLock.withLock {
+            db.replaceMediaStoreTracks(media.ready + media.pending.mapNotNull { it.known }, incremental = true)
+        }
+        val bound = loadLyricsPrefs().boundLocalLyricsUri
+        val scanned = linkedMapOf<String, SourceListing>()
+        for (folder in folders) {
+            if (!folder.enabled || !folder.permissionValid) continue
+            list("scan_saf:" + LocalAudioScanner.safKeyHash(folder.uri)) {
+                LocalAudioScanner.listSafFolder(context, Uri.parse(folder.uri), config, it, partsByUri)
+            }?.let { scanned[folder.uri] = it }
+        }
+
+        val pending = sources.values.sumOf { it.pending.size }
+        onProgress(ScanProgress(0, pending))
+        val songs = sources.values.associateWithTo(LinkedHashMap()) { it.ready.toMutableList() }
+        val filtered = sources.values.flatMapTo(hashSetOf()) { it.filteredUris }
+        var finished = 0
+        var short = sources.values.sumOf { it.skippedShort }
+        var broken = 0
+        for ((source, found) in songs) {
+            readFiles(source.pending) { results, done ->
+                val read = results.flatMap { (it as? FileResult.Songs)?.tracks.orEmpty() }
+                    .map { if (it.identityKey in bound) it.copy(lyricsText = "") else it }
+                found += read
+                results.forEach {
+                    if (it is FileResult.TooShort) { short++; filtered += it.uri }
+                    if (it === FileResult.Broken) broken++
                 }
-            } else null
-            folder.uri to folder.copy(trackCount = result?.accepted?.size ?: folder.trackCount)
+                libraryLock.withLock {
+                    // Rows the library left out on purpose, such as downloads, are not brought back here.
+                    if (source === media) db.upsertTracks(read.filter { db.getTrack(it.identityKey)?.uri == it.uri })
+                    else db.importSafTracks(read, rescan = true)
+                }
+                onProgress(ScanProgress(finished + done, pending))
+            }
+            finished += source.pending.size
         }
-        val media = scan("scan_mediastore") {
-            LocalAudioScanner.scanMediaStore(context, config.minDurationSec * 1000L, config.excludedFolders, it)
-        }
+        if (media != null) songs[media] = media.withSidecars(songs.getValue(media), scanned.values, before)
+
         val extra = LibraryManager.queryMediaStoreExtraMetadata(context)
+        var left = emptySet<String>()
         val saved = libraryLock.withLock {
             db.writableDatabase.transaction {
-                val before = db.getAllLocalTracks().associateBy { it.identityKey }
-                val saf = scans.values.filterNot { it === media }
-                val candidates = saf.flatMap { it.accepted }.distinctBy { it.identityKey }
-                db.importSafTracks(if (incremental) changedScanRows(candidates, before) else candidates, rescan = true)
-                val ignored = saf.flatMapTo(hashSetOf()) { it.filteredUris }
+                val now = db.getAllLocalTracks().associateBy { it.identityKey }
+                val candidates = scanned.values.flatMap { songs.getValue(it) }.distinctBy { it.identityKey }
+                db.importSafTracks(changedScanRows(candidates, now), rescan = true)
                 // Only hide a filtered tree document. Its file and the user's
                 // playlist/favorite links survive if the rule is later removed.
-                for (track in before.values) {
-                    if (track.identityKey.startsWith("local:saf:") && track.uri in ignored) {
+                for (track in now.values) {
+                    if (track.identityKey.startsWith("local:saf:") && track.uri in filtered) {
                         delete("tracks", "identity_key = ? AND uri = ?", arrayOf(track.identityKey, track.uri))
                     }
                 }
-                if (media != null) db.replaceMediaStoreTracks(media.accepted, incremental = incremental)
+                // A folder that was read to the end no longer has the files that did not turn up.
+                val gone = scanned.entries.sumOf { (root, source) ->
+                    db.removeScannedTracks(root, songs.getValue(source).mapTo(hashSetOf()) { it.identityKey })
+                }
+                if (media != null) db.replaceMediaStoreTracks(songs.getValue(media), incremental = true)
                 val after = db.getAllLocalTracks().associateBy { it.identityKey }
-                val found = scans.values.asSequence().flatMap { it.accepted.asSequence() }
+                val old = before.associateBy { it.identityKey }
+                val found = songs.values.asSequence().flatten()
                     .filter { after[it.identityKey]?.uri == it.uri }.map { it.identityKey }.toSet()
                 val stats = ScanResultStats(
                     scannedAt = started,
                     totalFound = found.size,
-                    added = found.count { it !in before },
-                    updated = found.count { it in before && before[it] != after[it] },
-                    skippedShort = scans.values.sumOf { it.skippedShort },
-                    skippedExcluded = scans.values.sumOf { it.skippedExcluded },
+                    added = found.count { it !in old },
+                    updated = found.count { it in old && old[it] != after[it] },
+                    skippedShort = short,
+                    skippedExcluded = sources.values.sumOf { it.skippedExcluded },
                     invalidPermissionCount = folders.count { !it.permissionValid },
+                    removed = gone + (if (media == null) 0 else old.keys.count { it.startsWith("local:ms:") && it !in after }),
+                    skippedBroken = broken,
+                    unsupported = found.count { after.getValue(it).unsupported },
                 )
+                left = old.keys - after.keys
                 val latest = LibraryManager.loadScanConfig(db)
                 val merged = latest.folders.map { folder ->
-                    updated[folder.uri]?.copy(enabled = folder.enabled) ?: folder
+                    val checked = folders.firstOrNull { it.uri == folder.uri } ?: return@map folder
+                    folder.copy(
+                        permissionValid = checked.permissionValid,
+                        trackCount = scanned[folder.uri]?.let { songs.getValue(it).size } ?: folder.trackCount,
+                    )
                 }
                 LibraryManager.saveScanFolders(db, merged)
                 LibraryManager.saveLastScanStats(db, stats)
-                scans.keys.forEach { db.putState(it, started.toString()) }
+                sources.keys.forEach { db.putState(it, started.toString()) }
                 latest.copy(folders = merged, lastStats = stats)
             }
         }
-        ManagedScanResult(saved, extra, failed)
+        ManagedScanResult(
+            saved, extra,
+            unreadableFolders = folders.count { it.enabled && it.permissionValid && it.uri !in scanned },
+            noAudioPermission = !allowed,
+            mediaFailed = allowed && media == null,
+            removedKeys = left,
+        )
+    }
+
+    /**
+     * Songs of the system library take the `.lrc` next to them when it lies in a chosen folder: the audio
+     * permission does not cover lyrics files. Lyrics the user bound stay.
+     */
+    private fun SourceListing.withSidecars(tracks: List<TrackItem>, folders: Collection<SourceListing>, before: List<TrackItem>): MutableList<TrackItem> {
+        val old = before.associateBy { it.identityKey }
+        val bound = loadLyricsPrefs().boundLocalLyricsUri
+        val since = db.getState("scan_mediastore").toLongOrNull() ?: 0L
+        return tracks.mapTo(mutableListOf()) { track ->
+            val name = names[track.identityKey]
+            val lyrics = folders.firstNotNullOfOrNull { it.sidecars[name] } ?: return@mapTo track
+            val current = old[track.identityKey]?.lyricsText.orEmpty()
+            val fresh = current.isBlank() || lyrics.modifiedMs == 0L || lyrics.modifiedMs >= since - 1000L
+            if (!fresh || track.identityKey in bound) track else track.copy(lyricsText = lyrics.read())
+        }
+    }
+
+    /** Takes a chosen folder off the list, together with its songs. The files stay. */
+    suspend fun removeScanFolder(uri: String): Pair<List<com.markio520.cloudymusic.data.local.ScanFolderEntry>, Set<String>> = withContext(Dispatchers.IO) {
+        val removed = libraryLock.withLock {
+            val songs = db.getAllLocalTracks().filter { it.scanRoot == uri }.mapTo(hashSetOf()) { it.identityKey }
+            db.removeScannedTracks(uri)
+            songs
+        }
+        db.putState("scan_saf:" + LocalAudioScanner.safKeyHash(uri), "")
+        LibraryManager.removeScanFolder(db.asKeyValueStore(), uri) to removed
     }
 
     suspend fun getLocalTracks(): List<TrackItem> = withContext(Dispatchers.IO) { db.getAllLocalTracks() }
@@ -322,6 +418,10 @@ class CloudyRepository(private val context: Context) {
     suspend fun clearRecentPlays() = withContext(Dispatchers.IO) { db.clearRecentPlays() }
     suspend fun restoreRecentPlays(items: List<Pair<TrackItem, Long>>) = withContext(Dispatchers.IO) { db.restoreRecentPlays(items) }
     suspend fun removeTracksFromLibrary(identityKeys: Collection<String>): Int = withContext(Dispatchers.IO) { db.removeTracks(identityKeys) }
+
+    suspend fun restoreToLibrary(tracks: List<TrackItem>) = withContext(Dispatchers.IO) {
+        libraryLock.withLock { db.upsertTracks(tracks) }
+    }
     suspend fun updateTrackLyrics(identityKey: String, lyricsText: String) = withContext(Dispatchers.IO) { db.updateTrackLyrics(identityKey, lyricsText) }
 
     fun loadPlaylistExtraMeta(): Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = db.getPlaylists().associate {
@@ -333,7 +433,9 @@ class CloudyRepository(private val context: Context) {
 
     /** Import details are optional: a failed read reports null and never keeps the app from starting. */
     fun loadPlaylistImportRecords(): CloudyDatabase.ImportRecords? = try {
-        db.loadImportRecords()
+        db.loadImportRecords().let { read ->
+            CloudyDatabase.ImportRecords(read.records.mapValues { it.value.withUniqueIds() }, read.dropped)
+        }
     } catch (_: android.database.sqlite.SQLiteException) {
         null
     }
@@ -351,13 +453,10 @@ class CloudyRepository(private val context: Context) {
 
     suspend fun duplicatePlaylist(sourceId: String, newName: String): PlaylistItem = withContext(Dispatchers.IO) {
         val tracks = db.getPlaylistTracks(sourceId)
-        val id = generateSyncId()
-        val createOp = generateSyncId()
-        val trackOps = tracks.map { generateSyncId() }
         libraryLock.withLock {
             db.writableDatabase.transaction {
-                val created = newPlaylist(newName, id, createOp)
-                created.copy(trackCount = insertSongs(created.id, tracks, trackOps))
+                val created = newPlaylist(newName)
+                created.copy(trackCount = insertSongs(created.id, tracks))
             }
         }
     }
@@ -367,27 +466,18 @@ class CloudyRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             if (sourceId == targetId) return@withContext null
             val selected = move?.mapTo(linkedSetOf()) { it.identityKey }
-            val pending = (selected ?: db.getPlaylistTracks(sourceId).map { it.identityKey }).associateWith {
-                generateSyncId() to if (selected != null) generateSyncId() else null
-            }
+            val keys = selected ?: db.getPlaylistTracks(sourceId).mapTo(linkedSetOf()) { it.identityKey }
             libraryLock.withLock {
                 db.writableDatabase.transaction {
                     if (!db.playlistExists(sourceId) || !db.playlistExists(targetId)) return@transaction null
                     val source = db.getPlaylistTracks(sourceId).associateBy { it.identityKey }
-                    if (!source.keys.containsAll(pending.keys) || (selected == null && source.size != pending.size)) {
+                    if (!source.keys.containsAll(keys) || (selected == null && source.size != keys.size)) {
                         return@transaction null
                     }
-                    val added = insertSongs(targetId, pending.keys.map(source::getValue), pending.values.map { it.first })
-                    for ((key, ops) in pending) {
-                        val track = source.getValue(key)
-                        ops.second?.let { op ->
-                            check(targetId in db.playlistsContaining(key))
-                            db.removeTrackFromPlaylist(sourceId, key)
-                            db.enqueueSyncOp(CloudChange(
-                                id = op, kind = "remove", list = sourceId,
-                                song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-                            ))
-                        }
+                    val added = insertSongs(targetId, keys.map(source::getValue))
+                    if (selected != null) {
+                        for (key in keys) check(db.isLinked(targetId, key))
+                        removeSongs(sourceId, keys.map(source::getValue))
                     }
                     added
                 }
@@ -396,10 +486,9 @@ class CloudyRepository(private val context: Context) {
 
     suspend fun addTracksToPlaylist(playlistId: String, tracks: List<TrackItem>): Pair<Int, Int> = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext 0 to 0
-        val trackOps = tracks.map { generateSyncId() }
         libraryLock.withLock {
             db.writableDatabase.transaction {
-                val added = insertSongs(playlistId, tracks, trackOps)
+                val added = insertSongs(playlistId, tracks)
                 added to tracks.size - added
             }
         }
@@ -407,26 +496,15 @@ class CloudyRepository(private val context: Context) {
 
     suspend fun setFavoriteBatch(tracks: List<TrackItem>, liked: Boolean): Int = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext 0
-        val opIds = tracks.map { generateSyncId() }
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 val current = db.getFavoriteKeys()
                 var changed = 0
-                tracks.forEachIndexed { idx, track ->
+                for (track in tracks) {
                     val already = track.identityKey in current
-                    if (already == liked) return@forEachIndexed
+                    if (already == liked) continue
                     db.upsertTracks(listOf(track))
-                    db.setFavorite(track.identityKey, liked)
-                    if (!track.isLocal || track.sourceKey.isNotBlank()) {
-                        db.enqueueSyncOp(
-                            CloudChange(
-                                id = opIds[idx],
-                                kind = if (liked) "add" else "remove",
-                                list = "likes",
-                                song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-                            ),
-                        )
-                    }
+                    setLiked(track, liked)
                     changed++
                 }
                 changed
@@ -443,95 +521,92 @@ class CloudyRepository(private val context: Context) {
     }
 
     suspend fun toggleFavorite(track: TrackItem): Boolean = withContext(Dispatchers.IO) {
-        val opId = generateSyncId()
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 // Read before the track row exists: a kept link to a removed song shows as not liked.
                 val isLiked = track.identityKey in db.getFavoriteKeys()
                 db.upsertTracks(listOf(track))
                 val nextLiked = !isLiked
-                db.setFavorite(track.identityKey, nextLiked)
-                if (!track.isLocal || track.sourceKey.isNotBlank()) {
-                    db.enqueueSyncOp(
-                        CloudChange(
-                            id = opId,
-                            kind = if (nextLiked) "add" else "remove",
-                            list = "likes",
-                            song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-                        ),
-                    )
-                }
+                setLiked(track, nextLiked)
                 nextLiked
             }
         }
     }
 
+    private fun setLiked(track: TrackItem, liked: Boolean) {
+        db.setFavorite(track.identityKey, liked)
+        if (!track.isLocal || track.sourceKey.isNotBlank()) queueSong(if (liked) "add" else "remove", "likes", track)
+    }
+
+    /** The song as the cloud knows it. */
+    internal fun cloudSong(track: TrackItem): CloudSong {
+        val song = CloudSyncCoordinator.sanitizeSongForCloud(track)
+        return if (song.key.startsWith("meta:")) song.copy(key = db.inventedCloudKey(track.identityKey) ?: song.key) else song
+    }
+
+    /** Leaves an edit of the user for the next sync. Call inside the transaction of that edit. */
+    private fun queueSong(kind: String, list: String, track: TrackItem) {
+        val song = cloudSong(track)
+        if (kind == "remove") {
+            // An online song and its download are one song in the cloud.
+            for (key in db.downloadsOf(song.source, song.key) + fallbackKey(song)) {
+                if (key == track.identityKey) continue
+                if (list == "likes") db.setFavorite(key, false) else db.removeTrackFromPlaylist(list, key)
+            }
+            // It never got there.
+            if (db.unblockSync("add", list, song.source, song.key)) return
+        }
+        db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = kind, list = list, song = song), track.identityKey)
+    }
+
     suspend fun createPlaylist(name: String): PlaylistItem = withContext(Dispatchers.IO) {
-        val id = generateSyncId()
-        val op = generateSyncId()
         libraryLock.withLock {
-            db.writableDatabase.transaction { newPlaylist(name, id, op) }
+            db.writableDatabase.transaction { newPlaylist(name) }
         }
     }
 
-    private fun newPlaylist(name: String, id: String, op: String): PlaylistItem {
-        val clean = name.trim().ifBlank { "新建歌单" }
+    private fun newPlaylist(name: String, id: String = newSyncId()): PlaylistItem {
+        val clean = playlistName(name).ifBlank { "新建歌单" }
         db.upsertPlaylist(id, clean)
-        db.enqueueSyncOp(CloudChange(id = op, kind = "create", list = id, name = clean))
+        db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "create", list = id, name = clean))
         return PlaylistItem(id = id, name = clean)
     }
 
     suspend fun renamePlaylist(id: String, newName: String) = withContext(Dispatchers.IO) {
-        val clean = newName.trim()
+        val clean = playlistName(newName)
         if (clean.isEmpty()) return@withContext
-        val opId = generateSyncId()
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 db.renamePlaylist(id, clean)
-                db.enqueueSyncOp(CloudChange(id = opId, kind = "rename", list = id, name = clean))
+                db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "rename", list = id, name = clean))
             }
         }
     }
 
     suspend fun deletePlaylist(id: String) = withContext(Dispatchers.IO) {
-        val opId = generateSyncId()
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 db.deletePlaylist(id)
-                db.enqueueSyncOp(CloudChange(id = opId, kind = "delete", list = id))
+                db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "delete", list = id))
             }
         }
     }
 
     suspend fun addTrackToPlaylist(playlistId: String, track: TrackItem) = withContext(Dispatchers.IO) {
-        val op = generateSyncId()
         libraryLock.withLock {
-            db.writableDatabase.transaction { insertSong(playlistId, track, op) }
+            db.writableDatabase.transaction { insertSongs(playlistId, listOf(track)) > 0 }
         }
     }
 
-    private fun insertSong(playlistId: String, track: TrackItem, op: String): Boolean =
-        insertSongs(playlistId, listOf(track), listOf(op)) > 0
-
     /** Call inside a transaction. Returns how many songs became visible in the playlist. */
-    private fun insertSongs(playlistId: String, tracks: List<TrackItem>, ops: List<String>): Int {
+    private fun insertSongs(playlistId: String, tracks: List<TrackItem>): Int {
         val linked = db.playlistKeys(playlistId)
         val (known, fresh) = tracks.distinctBy { it.identityKey }.partition { it.identityKey in linked }
         // Linked but removed from the library: bring the recording back at its old position.
         val hidden = known.filter { db.getTrack(it.identityKey) == null }
         db.upsertTracks(fresh + hidden)
         val added = db.addTracksToPlaylist(playlistId, fresh.map { it.identityKey })
-        fresh.forEachIndexed { index, track ->
-            if (track.identityKey !in added) return@forEachIndexed
-            db.enqueueSyncOp(
-                CloudChange(
-                    id = ops[index],
-                    kind = "add",
-                    list = playlistId,
-                    song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-                ),
-            )
-        }
+        for (track in fresh) if (track.identityKey in added) queueSong("add", playlistId, track)
         return added.size + hidden.size
     }
 
@@ -540,23 +615,15 @@ class CloudyRepository(private val context: Context) {
 
     /** All or nothing: a failure leaves the whole playlist as it was. */
     suspend fun removeTracksFromPlaylist(playlistId: String, tracks: List<TrackItem>) = withContext(Dispatchers.IO) {
-        val ops = tracks.map { generateSyncId() }
         libraryLock.withLock {
-            db.writableDatabase.transaction { removeSongs(playlistId, tracks, ops) }
+            db.writableDatabase.transaction { removeSongs(playlistId, tracks) }
         }
     }
 
-    private fun removeSongs(playlistId: String, tracks: List<TrackItem>, ops: List<String>) {
-        tracks.forEachIndexed { index, track ->
+    private fun removeSongs(playlistId: String, tracks: List<TrackItem>) {
+        for (track in tracks) {
             db.removeTrackFromPlaylist(playlistId, track.identityKey)
-            db.enqueueSyncOp(
-                CloudChange(
-                    id = ops[index],
-                    kind = "remove",
-                    list = playlistId,
-                    song = CloudSyncCoordinator.sanitizeSongForCloud(track),
-                ),
-            )
+            queueSong("remove", playlistId, track)
         }
     }
 
@@ -564,8 +631,25 @@ class CloudyRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             // Persist the edit with an idempotency key. The next sync publishes
             // the latest order after playlist creates/adds reach the server.
-            db.reorderPlaylistTracks(playlistId, orderedKeys, generateSyncId())
+            db.reorderPlaylistTracks(playlistId, orderedKeys, newSyncId())
         }
+    }
+
+    /** Arranges the favorites from top to bottom. */
+    suspend fun reorderFavorites(orderedKeys: List<String>) = reorderLock.withLock {
+        withContext(Dispatchers.IO) { db.reorderFavorites(orderedKeys, newSyncId()) }
+    }
+
+    fun savePlaylistArrangement(sort: com.markio520.cloudymusic.model.PlaylistSort, order: List<String>) {
+        db.putState("playlist_sort", sort.name)
+        db.putState("playlist_order", JSONArray(order).toString())
+    }
+
+    fun loadPlaylistArrangement(): Pair<com.markio520.cloudymusic.model.PlaylistSort, List<String>> {
+        val sort = com.markio520.cloudymusic.model.PlaylistSort.entries.firstOrNull { it.name == db.getState("playlist_sort") }
+            ?: com.markio520.cloudymusic.model.PlaylistSort.RECENT
+        val order = runCatching { JSONArray(db.getState("playlist_order", "[]")).let { list -> List(list.length()) { list.getString(it) } } }
+        return sort to order.getOrDefault(emptyList())
     }
 
     // --- Playlist Import (via Go shared core) ---
@@ -577,19 +661,29 @@ class CloudyRepository(private val context: Context) {
         preview.planImport(db.getAllTracks())
     }
 
+    /** Library songs for the pending rows of [record], by row id. */
+    internal suspend fun matchPending(record: com.markio520.cloudymusic.model.PlaylistImportRecord): Map<String, TrackItem> =
+        withContext(Dispatchers.IO) {
+            val byTitle = db.getAllLocalTracks().playableByTitle()
+            buildMap {
+                for (item in record.items) {
+                    ensureActive()
+                    if (item.status != com.markio520.cloudymusic.model.ImportTrackStatus.PENDING || item.locked) continue
+                    item.findMatch(byTitle)?.let { put(item.id, it) }
+                }
+            }
+        }
+
     internal suspend fun commitPlaylistImport(
         name: String,
         plan: ImportPlan,
         record: ((PlaylistItem) -> com.markio520.cloudymusic.model.PlaylistImportRecord)? = null,
     ) = withContext(Dispatchers.IO) {
         require(plan.tracks.isNotEmpty())
-        val id = generateSyncId()
-        val op = generateSyncId()
-        val ops = plan.tracks.map { generateSyncId() }
         libraryLock.withLock {
             db.writableDatabase.transaction {
-                val playlist = newPlaylist(name, id, op)
-                check(insertSongs(playlist.id, plan.tracks, ops) == plan.tracks.size)
+                val playlist = newPlaylist(name)
+                check(insertSongs(playlist.id, plan.tracks) == plan.tracks.size)
                 val count = db.getPlaylistTracks(playlist.id).size
                 check(count == plan.tracks.size)
                 record?.let { db.saveImportRecord(it(playlist)) }
@@ -615,34 +709,61 @@ class CloudyRepository(private val context: Context) {
         record: com.markio520.cloudymusic.model.PlaylistImportRecord,
     ): ReimportResult = withContext(Dispatchers.IO) {
         val id = previous.playlistId
-        val addOps = plan.tracks.map { generateSyncId() }
-        val orderOp = generateSyncId()
         libraryLock.withLock {
             val existing = db.getPlaylistLinks(id)
             val here = existing.map { it.identityKey }
             val gone = previous.removedItems(here)
-            val wanted = plan.tracks.withoutRemoved(gone, id, here)
+            // Rows of removed songs stay, so that later imports skip them too.
+            val skipped = record.rowsOfRemoved(gone, here)
             val next = if (gone.isEmpty()) record else {
-                // Rows of removed songs stay, so that later imports skip them too.
-                val skipped = (plan.tracks - wanted.toSet()).mapTo(hashSetOf()) { it.identityKey }
-                record.copy(items = record.items.filterNot { it in gone || it.songKey(id) in skipped } + gone).recalculateCounts()
+                val dropped = (skipped + gone).mapTo(hashSetOf()) { it.id }
+                record.copy(items = record.items.filterNot { it.id in dropped } + gone).recalculateCounts()
             }
             val merged = com.markio520.cloudymusic.model.mergeReimportKeepingManual(
                 existingTrackKeys = here,
                 importRecord = previous.copy(items = previous.items - gone.toSet()),
-                newPlanTracks = wanted,
+                next = next.items - gone.toSet(),
             )
             val keep = merged.toHashSet()
             val removed = existing.filterNot { it.identityKey in keep }
-            val removeOps = removed.map { generateSyncId() }
             db.writableDatabase.transaction {
                 check(db.playlistExists(id))
-                removeSongs(id, removed, removeOps)
-                insertSongs(id, plan.tracks.filter { it.identityKey in keep }, addOps)
-                db.reorderPlaylistTracks(id, merged, orderOp)
+                removeSongs(id, removed)
+                insertSongs(id, plan.tracks.filter { it.identityKey in keep })
+                db.reorderPlaylistTracks(id, merged, newSyncId())
                 db.saveImportRecord(next)
             }
-            ReimportResult(merged.size, plan.tracks.size - wanted.size, next)
+            ReimportResult(merged.size, skipped.mapTo(hashSetOf()) { it.songKey }.size, next)
+        }
+    }
+
+    /**
+     * Puts new matches in the place of the songs they replace and saves [record], all in one transaction.
+     * [swaps] pairs the old song or placeholder, if there was one, with the new song.
+     */
+    internal suspend fun replaceImportedSongs(
+        record: com.markio520.cloudymusic.model.PlaylistImportRecord,
+        swaps: List<Pair<String?, TrackItem>>,
+    ) = withContext(Dispatchers.IO) {
+        val id = record.playlistId
+        libraryLock.withLock {
+            db.writableDatabase.transaction {
+                check(db.playlistExists(id))
+                // Links also cover songs that are hidden from the library.
+                val before = db.getPlaylistLinks(id)
+                val inUse = record.items.mapNotNullTo(hashSetOf()) { it.songKey }
+                val replaced = swaps.mapNotNullTo(hashSetOf()) { it.first } - inUse
+                val old = before.filter { it.identityKey in replaced }
+                removeSongs(id, old)
+                insertSongs(id, swaps.map { it.second })
+                val byOld = swaps.mapNotNull { (key, song) -> key?.let { it to song.identityKey } }.toMap()
+                val order = before.mapNotNullTo(linkedSetOf()) { row ->
+                    byOld[row.identityKey]?.takeIf { row.identityKey in replaced } ?: row.identityKey.takeIf { it !in replaced }
+                }
+                swaps.mapTo(order) { it.second.identityKey }
+                db.reorderPlaylistTracks(id, order.toList(), newSyncId())
+                db.saveImportRecord(record)
+            }
         }
     }
 
@@ -696,10 +817,12 @@ class CloudyRepository(private val context: Context) {
         db.putState("last_sync_at", "0")
     }
 
-    private fun <T> saveLogin(device: CloudDevice, response: CoreResult<T>): CoreResult<T> {
+    private suspend fun <T> saveLogin(device: CloudDevice, response: CoreResult<T>): CoreResult<T> {
         // Invalidate the previous consent before storing a new credential.
         resetSyncCursors()
         if (creds.saveDevice(device).isFailure) {
+            // Give back the place this login took among the member's devices.
+            CloudyCore.logout(device)
             return CoreResult(false, error = "本机无法安全保存登录信息，请重新连接", code = "credential_error")
         }
         return response
@@ -803,14 +926,17 @@ class CloudyRepository(private val context: Context) {
             }
             val res = try {
                 if (restart) cloud.requestRejoin()
-                val library = syncLibrary(dev, prefs)
-                if (library.ok && stillConnected(dev, prefs)) {
-                    cloud.syncOptional(dev, prefs)
-                } else if (library.code == STORAGE_FULL && stillConnected(dev, prefs)) {
-                    // The library result already tells the user what to do.
+                var library = syncLibrary(dev, prefs)
+                library.data?.takeIf { prefs.syncPlaylists && library.code != STORAGE_FULL && stillConnected(dev, prefs) }?.let {
+                    if (syncImports(dev, prefs)) library = library.copy(data = it.copy(importsChanged = true))
+                }
+                // With data the songs themselves are done, only something after them went wrong.
+                if (library.data != null && stillConnected(dev, prefs)) {
                     try {
-                        cloud.syncOptional(dev, prefs, upload = false)
-                    } catch (_: CloudSyncFailure) {
+                        cloud.syncOptional(dev, prefs, upload = library.code != STORAGE_FULL)
+                    } catch (e: CloudSyncFailure) {
+                        // The library result already tells the user what to do.
+                        if (library.ok) throw e
                     }
                 }
                 library
@@ -835,11 +961,52 @@ class CloudyRepository(private val context: Context) {
     internal fun stillConnected(dev: CloudDevice, prefs: CloudSyncScopePrefs): Boolean =
         creds.loadDevice().getOrNull() == dev && CloudSyncCoordinator.loadScopePrefs(db) == prefs
 
+    /**
+     * The original rows of imported playlists. The songs are done by then, so a failure here only waits for
+     * the next sync. Returns whether something changed on this phone.
+     */
+    internal suspend fun syncImports(
+        dev: CloudDevice,
+        prefs: CloudSyncScopePrefs,
+        exchange: suspend (CloudDevice, List<String>, Map<String, ImportManifest>, String) -> CoreResult<ImportsOutcome> =
+            CloudyCore::syncImports,
+        stillConnected: (CloudDevice, CloudSyncScopePrefs) -> Boolean = this::stillConnected,
+    ): Boolean {
+        val sent = db.loadImportRecords().records
+        val result = exchange(dev, db.getPlaylists().map { it.id }, sent.mapValues { it.value.manifest() }, db.getState(IMPORTS_CURSOR))
+        val got = result.data?.takeIf { result.ok } ?: return false
+        libraryLock.withLock {
+            if (!stillConnected(dev, prefs)) return false
+            db.writableDatabase.transaction {
+                val playlists = db.getPlaylists().associateBy { it.id }
+                val now = db.loadImportRecords().records
+                for ((id, revision) in got.revisions) {
+                    val record = now[id] ?: continue
+                    db.saveImportRecord(record.copy(syncRev = revision.first, syncHash = revision.second))
+                }
+                var waiting = false
+                for ((id, manifest) in got.lists) {
+                    val playlist = playlists[id] ?: continue
+                    // Changed during the request: compare again next time.
+                    if (now[id] != sent[id]) {
+                        waiting = true
+                        continue
+                    }
+                    db.saveImportRecord(manifest.record(playlist, now[id], db.getPlaylistLinks(id), ::cloudSong))
+                }
+                if (!waiting && got.cursorJson.isNotEmpty()) db.putState(IMPORTS_CURSOR, got.cursorJson)
+                db.putState(IMPORTS_NOTICE, got.notice)
+            }
+        }
+        return got.lists.isNotEmpty()
+    }
+
     internal suspend fun syncLibrary(
         dev: CloudDevice,
         prefs: CloudSyncScopePrefs,
         exchange: suspend (CloudDevice, Long, List<CloudChange>) -> CoreResult<ExchangeOutcome> = CloudyCore::exchange,
         exchangeOrder: suspend (CloudDevice, Long, List<OrderUpdate>) -> CoreResult<OrderExchange> = CloudyCore::exchangeOrder,
+        check: suspend (List<CloudChange>) -> CoreResult<List<CheckedChange>> = CloudyCore::checkChanges,
         stillConnected: (CloudDevice, CloudSyncScopePrefs) -> Boolean = this::stillConnected,
     ): CoreResult<SyncSummary> {
         val rejoining = cloud.rejoining(prefs)
@@ -848,16 +1015,19 @@ class CloudyRepository(private val context: Context) {
             if (!joined.ok) return CoreResult(false, error = joined.error, code = joined.code)
         }
         val include = cloud.pendingForMember()
-        val pending = db.getPendingSyncOps().filter { include(it.id) && prefs.includesList(it.list) }
+        val checked = checkPending(db.getPendingSyncOps().filter { include(it.id) && prefs.includesList(it.list) }, check)
+        if (!checked.ok) return CoreResult(false, error = checked.error, code = checked.code)
+        val pending = checked.data.orEmpty()
         val copied = hashSetOf<String>()
         val cursors = cloud.cursors()
         var cursor = cursors.start(prefs)
-        var pushed = 0
         var pulled = 0
         var conflicts = 0
-        val pendingListTargets = pending.map { it.list }.toSet() + db.pendingOrders().filterValues(include).keys
-        val pendingIds = pending.mapTo(hashSetOf()) { it.id }
+        val editedLists = pending.map { it.list }.toSet() + db.pendingOrders().filterValues(include).keys
         val alternateKeys by lazy { db.alternateTrackKeys() }
+        val sent = linkedSetOf<String>()
+        // Edits of this phone the cloud has already shown in its history.
+        val confirmed = hashSetOf<String>()
         var pages = 0
         // The cloud refused uploads for lack of space. Keep receiving, local edits stay queued.
         var storageFull = false
@@ -865,7 +1035,9 @@ class CloudyRepository(private val context: Context) {
         while (more) {
             if (!stillConnected(dev, prefs)) return CoreResult(false, error = "连接或范围已变更，请重新同步")
             if (++pages > MAX_SYNC_PAGES) return CoreResult(false, error = "本次同步内容较多，请再次同步以继续")
-            val toSend = if (storageFull) emptyList() else pending.subList(pushed, minOf(pushed + 100, pending.size))
+            val toSend = if (storageFull) emptyList() else {
+                pending.asSequence().filter { it.id !in sent && it.id !in confirmed }.take(100).toList()
+            }
             val res = exchange(dev, cursor, toSend)
             if (res.code == STORAGE_FULL && toSend.isNotEmpty()) {
                 storageFull = true
@@ -876,97 +1048,177 @@ class CloudyRepository(private val context: Context) {
             if (pageStalled(cursor, batch.after, batch.changes.size)) {
                 return CoreResult(false, error = "云端同步进度异常，请稍后重试")
             }
+            toSend.mapTo(sent) { it.id }
             libraryLock.withLock {
                 if (!stillConnected(dev, prefs)) return CoreResult(false, error = "连接或范围已变更，请重新同步")
                 db.writableDatabase.transaction {
-                    // Re-query latest pending ops right before applying remote changes so local
-                    // edits made during the network call are not silently overwritten.
-                    val latestPending = db.getPendingSyncOps().filter { include(it.id) }
-                    val sentIds = toSend.mapTo(hashSetOf()) { it.id }
-                    val unsentPending = latestPending.filter { it.id !in sentIds }
-                    val unsentByList = unsentPending.groupBy { it.list }
-                    val knownLocalIds = pendingIds + latestPending.map { it.id }
-                    val affectedLists = pendingListTargets + unsentByList.keys
-
+                    // Read again: the user may have edited something during the request. These edits are
+                    // already done here and come later in the cloud's history than anything seen before
+                    // them, so until the cloud shows them they win over changes to the same thing.
+                    val open = OpenEdits(db.getPendingSyncOps().filter { include(it.id) })
+                    val shown = mutableListOf<String>()
                     for ((index, ch) in batch.changes.withIndex()) {
+                        if (open.confirm(ch.id)) {
+                            shown += ch.id
+                            continue
+                        }
                         if (!prefs.includesList(ch.list) || cursor + index + 1L <= cursors.forList(ch.list)) continue
-                        val isRemote = ch.id !in knownLocalIds
-                        val unsentForList = unsentByList[ch.list].orEmpty()
-                        if (isRemote && ch.list != "likes" && ch.list in affectedLists &&
-                            ch.kind in setOf("delete", "rename", "remove") && copied.add(ch.list)) {
-                            cloud.saveConflict(ch.list, ch.kind)
+                        val mine = open.against(ch)
+                        if (mine != null) {
+                            if (mine.disagrees(ch)) {
+                                conflicts++
+                                noteKeptEdit(mine, ch)
+                            }
+                            continue
                         }
-                        if (isRemote && unsentForList.isNotEmpty()) {
-                            val hasLocalDelete = unsentForList.any { it.kind == "delete" }
-                            if (hasLocalDelete && ch.kind != "delete") {
+                        if (ch.list != "likes" && ch.kind in setOf("delete", "rename", "remove") &&
+                            (ch.list in editedLists || open.edits(ch.list))) {
+                            if (copied.add(ch.list)) cloud.saveConflict(ch.list, ch.kind)
+                            if (ch.kind != "remove") {
                                 conflicts++
                                 db.addConflictNotice(
-                                    summary = "歌单同步冲突已保留本地删除",
-                                    detail = "同步期间本机已删除歌单 ${ch.name.ifBlank { ch.list.take(8) }}，已跳过远端变更。",
+                                    summary = "歌单同步修订冲突已自动合并",
+                                    detail = "其他设备修改了歌单 ${ch.name.ifBlank { ch.list.take(8) }}，已保留最新远端修订。",
                                 )
-                                continue
                             }
-                            if (ch.kind == "rename" && unsentForList.any { it.kind == "rename" }) {
-                                conflicts++
-                                db.addConflictNotice(
-                                    summary = "歌单重命名冲突已保留本地修订",
-                                    detail = "同步期间本机修改了歌单 ${ch.name.ifBlank { ch.list.take(8) }} 的名称，已保留本机最新名称。",
-                                )
-                                continue
-                            }
-                            if (ch.kind == "add" || ch.kind == "remove") {
-                                val song = ch.song
-                                if (song != null) {
-                                    val hasLocalSongEdit = unsentForList.any { op ->
-                                        val edited = op.song
-                                        (op.kind == "add" || op.kind == "remove") && edited != null &&
-                                            edited.source == song.source && edited.key == song.key &&
-                                            sameRecording(edited, song)
-                                    }
-                                    if (hasLocalSongEdit) {
-                                        conflicts++
-                                        db.addConflictNotice(
-                                            summary = "曲目同步冲突已保留本地修订",
-                                            detail = "同步期间本机已编辑《${song.title.ifBlank { song.key }}》，已保留本机操作。",
-                                        )
-                                        continue
-                                    }
-                                }
-                            }
-                        }
-
-                        if (isRemote && ch.list in affectedLists && (ch.kind == "rename" || ch.kind == "delete")) {
-                            conflicts++
-                            db.addConflictNotice(
-                                summary = "歌单同步修订冲突已自动合并",
-                                detail = "其他设备修改了歌单 ${ch.name.ifBlank { ch.list.take(8) }}，已保留最新远端修订。",
-                            )
                         }
                         applyRemoteChange(ch) { source, key -> alternateKeys[source to key] }
                         pulled++
                     }
-                    // An upload whose reply was lost may come back here and needs no second one.
-                    db.clearPendingSyncOps(toSend.map { it.id } + if (storageFull) batch.changes.map { it.id } else emptyList())
+                    confirmed += shown
+                    more = batch.changes.isNotEmpty() ||
+                        !storageFull && pending.any { it.id !in sent && it.id !in confirmed }
+                    // What the cloud took without showing it was already in its history before.
+                    db.clearPendingSyncOps(if (more) shown else (shown + sent))
                     cloud.advance(cursors, prefs, batch.after)
                 }
             }
-            pushed += toSend.size
             cursor = batch.after
-            more = (!storageFull && pushed < pending.size) || batch.changes.isNotEmpty()
+        }
+        if (pulled > 0) db.linkForeignSongs()
+
+        val summary = SyncSummary(sent.size, pulled, conflicts, cursor)
+        val orders = syncOrders(dev, prefs, include, storageFull, copied, exchangeOrder, stillConnected)
+        val total = summary.copy(conflicts = conflicts + (orders.data ?: 0))
+        return when {
+            orders.code == STORAGE_FULL || storageFull -> CoreResult(false, data = total, error = STORAGE_FULL_MESSAGE, code = STORAGE_FULL)
+            !orders.ok -> CoreResult(false, data = total, error = orders.error, code = orders.code)
+            else -> CoreResult(true, data = total)
+        }
+    }
+
+    /** Edits made here that the cloud has not shown yet. Between two edits of the same thing the later one counts. */
+    private class OpenEdits(ops: List<CloudChange>) {
+        private val byId = ops.associateByTo(linkedMapOf()) { it.id }
+        private val byTarget = ops.groupByTo(hashMapOf(), ::target)
+        private val listed = ops.groupingBy { it.list }.eachCountTo(hashMapOf())
+
+        private fun target(op: CloudChange): List<String> = when (op.kind) {
+            "add", "remove" -> listOf(op.list, op.song?.source.orEmpty(), op.song?.key.orEmpty())
+            "delete" -> listOf(op.list, "delete")
+            else -> listOf(op.list, "name")
         }
 
-        var orderCursor = db.getState("order_cursor").toLongOrNull() ?: 0L
-        val pendingOrders = db.pendingOrders().filterValues(include).entries.toList()
+        fun confirm(id: String): Boolean {
+            val op = byId.remove(id) ?: return false
+            byTarget[target(op)]?.remove(op)
+            listed.merge(op.list, -1, Int::plus)
+            return true
+        }
+
+        fun edits(list: String) = (listed[list] ?: 0) > 0
+
+        /** The edit that makes [ch] obsolete. */
+        fun against(ch: CloudChange): CloudChange? = when (ch.kind) {
+            // A deleted playlist never comes back.
+            "delete" -> null
+            else -> byTarget[listOf(ch.list, "delete")]?.lastOrNull()
+                ?: byTarget[target(ch)]?.lastOrNull { op ->
+                    val mine = op.song
+                    val theirs = ch.song
+                    mine == null || theirs == null || sameRecording(mine, theirs)
+                }
+        }
+    }
+
+    private fun CloudChange.disagrees(other: CloudChange) = when (kind) {
+        "add", "remove" -> kind != other.kind
+        "delete" -> true
+        else -> name != other.name
+    }
+
+    private fun noteKeptEdit(mine: CloudChange, theirs: CloudChange) = when (mine.kind) {
+        "delete" -> db.addConflictNotice(
+            summary = "歌单同步冲突已保留本地删除",
+            detail = "同步期间本机已删除歌单 ${theirs.name.ifBlank { theirs.list.take(8) }}，已跳过远端变更。",
+        )
+        "add", "remove" -> db.addConflictNotice(
+            summary = "曲目同步冲突已保留本地修订",
+            detail = "同步期间本机已编辑《${theirs.song?.title.orEmpty().ifBlank { theirs.song?.key.orEmpty() }}》，已保留本机操作。",
+        )
+        else -> db.addConflictNotice(
+            summary = "歌单重命名冲突已保留本地修订",
+            detail = "同步期间本机修改了歌单 ${theirs.name.ifBlank { theirs.list.take(8) }} 的名称，已保留本机最新名称。",
+        )
+    }
+
+    /** Sets aside what the cloud would refuse, as one refused change fails the whole upload, and returns the rest. */
+    private suspend fun checkPending(
+        ops: List<CloudChange>,
+        check: suspend (List<CloudChange>) -> CoreResult<List<CheckedChange>>,
+    ): CoreResult<List<CloudChange>> {
+        val fine = mutableListOf<CloudChange>()
+        for (part in ops.chunked(500)) {
+            val res = check(part.map { it.copy(name = playlistName(it.name)) })
+            val results = res.data
+            if (!res.ok || results?.size != part.size) return CoreResult(false, error = res.error.ifBlank { "无法检查本机改动" }, code = res.code)
+            db.writableDatabase.transaction {
+                for (result in results) {
+                    val op = result.change
+                    if (result.reason.isEmpty()) {
+                        fine += op
+                        continue
+                    }
+                    val source = op.song?.source.orEmpty()
+                    val key = op.song?.key.orEmpty()
+                    // The cloud cannot have such a song, so there is nothing to remove from it.
+                    if (op.kind == "remove") db.unblockSync("add", op.list, source, key)
+                    else db.blockSync(BlockedSync(op.kind, op.list, source, key, op.song?.title ?: op.name, result.reason))
+                    db.clearPendingSyncOps(listOf(op.id))
+                }
+            }
+        }
+        return CoreResult(true, data = fine)
+    }
+
+    /** The songs of a list in the order the cloud keeps: playlists from the top, favorites from the oldest. */
+    private fun cloudOrder(list: String): List<TrackItem> =
+        if (list == "likes") db.getFavoriteLinkTracks().reversed() else db.getPlaylistLinks(list)
+
+    /** Returns how many orders of this phone gave way to another device's. */
+    private suspend fun syncOrders(
+        dev: CloudDevice,
+        prefs: CloudSyncScopePrefs,
+        include: (String) -> Boolean,
+        full: Boolean,
+        copied: MutableSet<String>,
+        exchangeOrder: suspend (CloudDevice, Long, List<OrderUpdate>) -> CoreResult<OrderExchange>,
+        stillConnected: (CloudDevice, CloudSyncScopePrefs) -> Boolean,
+    ): CoreResult<Int> {
+        var conflicts = 0
+        var storageFull = full
+        var cursor = db.getState("order_cursor").toLongOrNull() ?: 0L
+        val pending = db.pendingOrders().filter { (list, id) -> include(id) && prefs.includesList(list) }.entries.toList()
         var sent = 0
-        pages = 0
-        more = prefs.syncPlaylistOrder && prefs.syncPlaylists
+        var pages = 0
+        var more = prefs.syncPlaylistOrder && (prefs.syncPlaylists || prefs.syncFavorites)
         while (more) {
             if (!stillConnected(dev, prefs)) return CoreResult(false, error = "连接或范围已变更，请重新同步")
             if (++pages > MAX_SYNC_PAGES) return CoreResult(false, error = "歌单排序较多，请再次同步以继续")
-            val updates = (if (storageFull) emptyList() else pendingOrders.subList(sent, minOf(sent + 64, pendingOrders.size))).map { (list, id) ->
-                OrderUpdate(id, list, db.getPlaylistLinks(list).map { it.orderSong() }.distinct())
+            val updates = (if (storageFull) emptyList() else pending.subList(sent, minOf(sent + 64, pending.size))).map { (list, id) ->
+                OrderUpdate(id, list, cloudOrder(list).map { cloudSong(it).orderSong() }.distinct())
             }
-            val res = exchangeOrder(dev, orderCursor, updates)
+            val res = exchangeOrder(dev, cursor, updates)
             if (res.code == STORAGE_FULL && updates.isNotEmpty()) {
                 storageFull = true
                 continue
@@ -974,39 +1226,45 @@ class CloudyRepository(private val context: Context) {
             val batch = res.data
             if (!res.ok || batch == null) return CoreResult(false, error = res.error, code = res.code)
             if (!batch.supported) {
-                if (pendingOrders.isNotEmpty()) return CoreResult(false, error = "当前服务端暂不支持同步排序，已保留本机调整")
+                if (pending.isNotEmpty()) return CoreResult(false, error = "当前服务端暂不支持同步排序，已保留本机调整")
                 break
             }
-            if (pageStalled(orderCursor, batch.after, batch.records.size)) {
+            // The core sends as many as fit in one request.
+            val taken = updates.take(batch.used ?: updates.size)
+            if (pageStalled(cursor, batch.after, batch.records.size) || updates.isNotEmpty() && taken.isEmpty()) {
                 return CoreResult(false, error = "歌单排序同步进度异常，请稍后重试")
             }
             if (!stillConnected(dev, prefs)) return CoreResult(false, error = "连接或范围已变更，请重新同步")
             db.writableDatabase.transaction {
-                updates.forEach { db.acknowledgeOrder(it.list, it.id) }
+                val blocked = batch.blocked.associate { it.id to it.reason }
+                for (update in taken) {
+                    val reason = blocked[update.id]
+                    if (reason == null) db.unblockSync("order", update.list)
+                    else db.blockSync(BlockedSync("order", update.list, "", "", "", reason))
+                    db.acknowledgeOrder(update.list, update.id)
+                }
                 for (rec in batch.records) {
                     // Preserve edits made during the request and unsent local orders.
-                    if (rec.list == "likes" || db.getState("pending_order:${rec.list}").isNotEmpty()) continue
-                    val tracks = db.getPlaylistLinks(rec.list)
-                    val keys = mergePlaylistOrder(tracks, rec.songs)
+                    if (!prefs.includesList(rec.list) || db.getState("pending_order:${rec.list}").isNotEmpty()) continue
+                    val tracks = cloudOrder(rec.list)
+                    val keys = mergePlaylistOrder(tracks, rec.songs, ::cloudSong)
                     if (keys != tracks.map { it.identityKey }) {
-                        if (updates.any { it.list == rec.list } && copied.add(rec.list)) {
+                        if (taken.any { it.list == rec.list } && rec.list != "likes" && copied.add(rec.list)) {
                             cloud.saveConflict(rec.list, "order")
                             conflicts++
                         }
-                        db.reorderPlaylistTracks(rec.list, keys)
+                        if (rec.list == "likes") db.reorderFavorites(keys.reversed()) else db.reorderPlaylistTracks(rec.list, keys)
                     }
                 }
                 db.putState("order_cursor", batch.after.toString())
             }
-            sent += updates.size
-            orderCursor = batch.after
+            sent += taken.size
+            cursor = batch.after
             // Replies may be truncated by byte size before reaching 100 records.
-            more = (!storageFull && sent < pendingOrders.size) || batch.records.isNotEmpty()
+            more = (!storageFull && sent < pending.size) || batch.records.isNotEmpty()
         }
-
-        val summary = SyncSummary(pushed, pulled, conflicts, cursor)
-        return if (storageFull) CoreResult(false, data = summary, error = STORAGE_FULL_MESSAGE, code = STORAGE_FULL)
-            else CoreResult(true, data = summary)
+        return if (storageFull && !full) CoreResult(false, data = conflicts, error = STORAGE_FULL_MESSAGE, code = STORAGE_FULL)
+            else CoreResult(true, data = conflicts)
     }
 
     /**
@@ -1043,8 +1301,9 @@ class CloudyRepository(private val context: Context) {
                 val alternate = db.alternateTrackKeys()
                 if (LIKES in kinds) {
                     mergeSongs("likes", remote.songs("likes"), removals, alternate) {
-                        (db.getFavoriteKeys() + db.getFavoriteLinks()).mapNotNull { db.getTrack(it) ?: db.hiddenTrack(it) }.reversed()
+                        db.getFavoriteLinkTracks().reversed()
                     }
+                    db.getFavoriteLinkTracks().map { it.identityKey }.let { if (it.size > 1) db.reorderFavorites(it, newSyncId()) }
                 }
                 if (PLAYLISTS in kinds) {
                     val here = db.getPlaylists().reversed()
@@ -1059,17 +1318,17 @@ class CloudyRepository(private val context: Context) {
                         val cloudName = remote.playlists[id]
                         if (id in remote.deleted) {
                             // Deleted there but still here: it goes up again as a new playlist.
-                            id = randomSyncId()
+                            id = newSyncId()
                             db.changePlaylistId(playlist.id, id)
                         }
                         if (cloudName == null) {
-                            db.enqueueSyncOp(CloudChange(id = randomSyncId(), kind = "create", list = id, name = playlist.name))
+                            db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "create", list = id, name = playlist.name))
                         } else if (cloudName != playlist.name) {
-                            db.enqueueSyncOp(CloudChange(id = randomSyncId(), kind = "rename", list = id, name = playlist.name))
+                            db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "rename", list = id, name = playlist.name))
                         }
                         val order = db.getPlaylistLinks(id).map { it.identityKey }
                         mergeSongs(id, remote.songs(id), removals, alternate) { db.getPlaylistLinks(id) }
-                        if (order.size > 1) db.reorderPlaylistTracks(id, order, randomSyncId())
+                        if (order.size > 1) db.reorderPlaylistTracks(id, order, newSyncId())
                     }
                     db.putState("order_cursor", "0")
                 }
@@ -1094,12 +1353,12 @@ class CloudyRepository(private val context: Context) {
         for (op in gone) {
             // Added again after the removal: the song is here, so that removal is over.
             val song = op.song
-            if (song == null || op.identitiesOf(song, find).any { it in keys }) db.clearPendingSyncOps(listOf(op.id))
+            if (song == null || identitiesOf(song, find).any { it in keys }) db.clearPendingSyncOps(listOf(op.id))
         }
         val shared = hashSetOf<String>()
         for (song in remote) {
             val change = CloudChange(id = "", kind = "add", list = list, song = song)
-            val known = change.identitiesOf(song, find).filter { it in keys }
+            val known = identitiesOf(song, find).filter { it in keys }
             when {
                 known.isNotEmpty() -> shared += known
                 gone.mapNotNull { it.song }.any { it.source == song.source && it.key == song.key && sameRecording(it, song) } -> Unit
@@ -1108,16 +1367,14 @@ class CloudyRepository(private val context: Context) {
         }
         for (track in here) {
             if (track.identityKey in shared || list == "likes" && track.isLocal && track.sourceKey.isBlank()) continue
-            db.enqueueSyncOp(
-                CloudChange(id = randomSyncId(), kind = "add", list = list, song = CloudSyncCoordinator.sanitizeSongForCloud(track)),
-            )
+            queueSong("add", list, track)
         }
     }
 
-    private fun CloudChange.fallbackKey(s: CloudSong) = "src:${s.source.toByteArray().size}:${s.source}:${s.key}"
+    private fun fallbackKey(s: CloudSong) = "src:${s.source.toByteArray().size}:${s.source}:${s.key}"
 
     /** Every identity [s] may have on this device, best first, without those that are a different recording here. */
-    private fun CloudChange.identitiesOf(s: CloudSong, alternateKey: (String, String) -> String?): List<String> = listOfNotNull(
+    private fun identitiesOf(s: CloudSong, alternateKey: (String, String) -> String?): List<String> = listOfNotNull(
         alternateKey(s.source, s.key),
         fallbackKey(s),
         // Two other phones may both use this key.
@@ -1128,8 +1385,60 @@ class CloudyRepository(private val context: Context) {
     private fun holds(identityKey: String, s: CloudSong): Boolean {
         if (s.source != "local") return true
         val track = db.getTrack(identityKey) ?: db.hiddenTrack(identityKey) ?: return true
-        return sameRecording(CloudSyncCoordinator.sanitizeSongForCloud(track), s)
+        return sameRecording(cloudSong(track), s)
     }
+
+    /** Favorites and every playlist, the songs as the cloud knows them. */
+    internal fun backupLibrary(): List<BackupList> {
+        val likes = BackupList(LIKES, "我喜欢的音乐", songs = db.getFavoriteTracks().map(::cloudSong))
+        return listOf(likes) + db.getPlaylists().map { p ->
+            BackupList(p.id, p.name, p.description, p.pinnedAt, db.getPlaylistLinks(p.id).map(::cloudSong))
+        }
+    }
+
+    /**
+     * Adds what [lists] have and this phone has not. Nothing here is removed or renamed. Songs already in
+     * a list keep their order, the others follow in the order of the backup. With [sameIds] a missing
+     * playlist gets its old ID back; a cloud that saw it deleted would not take that ID again.
+     * Call inside a transaction.
+     */
+    internal fun mergeBackup(lists: List<BackupList>, sameIds: Boolean) {
+        val alternate = db.alternateTrackKeys()
+        fun track(s: CloudSong): TrackItem? {
+            val keys = identitiesOf(s) { source, key -> alternate[source to key] }
+            return keys.firstNotNullOfOrNull { db.getTrack(it) ?: db.hiddenTrack(it) }
+                ?: (keys.firstOrNull { it != alternate[s.source to s.key] })?.let { foreignTrack(it, s) }
+        }
+        for (list in lists) {
+            val tracks = list.songs.mapNotNull(::track).distinctBy { it.identityKey }
+            if (list.id == LIKES) {
+                val before = db.getFavoriteTracks().map { it.identityKey }
+                val added = tracks.filterNot { db.isLinked(LIKES, it.identityKey) }
+                db.upsertTracks(added.filter { db.getTrack(it.identityKey) == null && db.hiddenTrack(it.identityKey) == null })
+                added.forEach { setLiked(it, true) }
+                if (added.isNotEmpty()) db.reorderFavorites(before + added.map { it.identityKey }, newSyncId())
+                continue
+            }
+            val here = db.getPlaylists()
+            val target = here.firstOrNull { it.id == list.id } ?: here.firstOrNull { it.name == list.name }
+                ?: newPlaylist(list.name, if (sameIds) list.id else newSyncId()).also {
+                    db.updatePlaylistDetails(it.id, list.description, "", list.pinnedAt)
+                }
+            val before = db.playlistOrder(target.id)
+            if (insertSongs(target.id, tracks) == 0) continue
+            db.reorderPlaylistTracks(target.id, before + tracks.map { it.identityKey }.filterNot(before::contains), newSyncId())
+        }
+    }
+
+    private fun foreignTrack(identityKey: String, s: CloudSong) = TrackItem(
+        identityKey = identityKey,
+        title = s.title.ifBlank { s.key },
+        artist = s.artist.ifBlank { "未知艺术家" },
+        album = s.album,
+        durationMs = s.duration,
+        sourceId = s.source,
+        sourceKey = s.key,
+    )
 
     internal fun applyRemoteChange(ch: CloudChange, alternateKey: (String, String) -> String?) {
         when (ch.kind) {
@@ -1142,23 +1451,13 @@ class CloudyRepository(private val context: Context) {
                     // Safely skip remote add for a playlist that has already been deleted locally.
                     return
                 }
-                val idKey = ch.identitiesOf(s, alternateKey).firstOrNull() ?: return
-                if (db.getTrack(idKey) == null) {
-                    // Already in the list and only hidden from the library: leave it hidden.
-                    if (idKey in (if (ch.list == "likes") db.getFavoriteLinks() else db.playlistKeys(ch.list))) return
-                    db.upsertTracks(
-                        listOf(
-                            db.hiddenTrack(idKey) ?: TrackItem(
-                                identityKey = idKey,
-                                title = s.title.ifBlank { s.key },
-                                artist = s.artist.ifBlank { "未知艺术家" },
-                                album = s.album,
-                                durationMs = s.duration,
-                                sourceId = s.source,
-                                sourceKey = s.key,
-                            ),
-                        ),
-                    )
+                val keys = identitiesOf(s, alternateKey)
+                // Also when the song is only hidden from the library: leave it hidden.
+                if (keys.any { db.isLinked(ch.list, it) }) return
+                val known = keys.firstNotNullOfOrNull { db.getTrack(it) ?: db.hiddenTrack(it) }
+                val idKey = known?.identityKey ?: keys.firstOrNull { it != alternateKey(s.source, s.key) } ?: return
+                if (known == null || db.getTrack(idKey) == null) {
+                    db.upsertTracks(listOf(known ?: foreignTrack(idKey, s)))
                 }
                 if (ch.list == "likes") {
                     db.setFavorite(idKey, true)
@@ -1169,7 +1468,7 @@ class CloudyRepository(private val context: Context) {
             "remove" -> {
                 val s = ch.song ?: return
                 // Earlier versions may have added the same song a second time under the fallback key.
-                for (idKey in ch.identitiesOf(s, alternateKey)) {
+                for (idKey in identitiesOf(s, alternateKey)) {
                     if (ch.list == "likes") db.setFavorite(idKey, false) else db.removeTrackFromPlaylist(ch.list, idKey)
                 }
             }
@@ -1193,7 +1492,6 @@ class CloudyRepository(private val context: Context) {
             origin = preview.origin,
             fingerprint = preview.fingerprint,
             subscription = preview.subscription,
-            sourcesJson = "[]",
             enabled = true,
             document = preview.document,
             childrenJson = JSONArray().apply {
@@ -1208,16 +1506,29 @@ class CloudyRepository(private val context: Context) {
         pack
     }
 
+    /**
+     * What the pack with this [id] has a switch for: the sources that are off, and the order. Sources of
+     * the pack that [children] does not name stay as they are, at the end.
+     */
+    internal fun setSourceChildren(id: String, children: List<CloudProfileChild>) {
+        val pack = db.getSourcePacks().firstOrNull { it.id == id } ?: return
+        val rows = JSONArray(pack.childrenJson)
+        val byId = (0 until rows.length()).map(rows::getJSONObject).associateBy { it.getString("id") }
+        val named = children.distinctBy { it.id }.mapNotNull { c -> byId[c.id]?.put("enabled", c.enabled) }
+        db.upsertSourcePack(pack.copy(childrenJson = JSONArray(named + (byId.values - named.toSet())).toString()))
+    }
+
     suspend fun getSourcePacks(): List<InstalledSourcePack> = withContext(Dispatchers.IO) { db.getSourcePacks() }
     suspend fun setSourcePackEnabled(id: String, enabled: Boolean) = withContext(Dispatchers.IO) { db.setSourcePackEnabled(id, enabled) }
     suspend fun deleteSourcePack(id: String) = withContext(Dispatchers.IO) { db.deleteSourcePack(id) }
 
     /** What every call to a source takes. The core checks the signature of each package again. */
     private fun enabledSources(): List<SourcePackSpec> = db.getSourcePacks().filter { it.enabled }.map { pack ->
-        val children = JSONArray(pack.childrenJson)
-        val disabled = (0 until children.length()).map(children::getJSONObject)
-            .filterNot { it.optBoolean("enabled", true) }.mapTo(hashSetOf()) { it.getString("id") }
-        SourcePackSpec(pack.document, disabled)
+        SourcePackSpec(pack.document, enabledChildren(pack).map { it.getString("id") })
+    }
+
+    private fun enabledChildren(pack: InstalledSourcePack): List<JSONObject> = JSONArray(pack.childrenJson).let { children ->
+        List(children.length()) { children.getJSONObject(it) }.filter { it.getBoolean("enabled") }
     }
 
     /** Ids of the enabled packages none of whose sources can be asked now, after failing again and again. */
@@ -1226,9 +1537,7 @@ class CloudyRepository(private val context: Context) {
             .filter { it.retryAt > System.currentTimeMillis() }.mapTo(hashSetOf()) { it.id }
         if (waiting.isEmpty()) return@withContext emptySet()
         db.getSourcePacks().filter { it.enabled }.filter { pack ->
-            val children = JSONArray(pack.childrenJson)
-            (0 until children.length()).map(children::getJSONObject)
-                .filter { it.optBoolean("enabled", true) }.all { it.getString("sourceId") in waiting }
+            enabledChildren(pack).let { all -> all.isNotEmpty() && all.all { it.getString("sourceId") in waiting } }
         }.mapTo(hashSetOf()) { it.id }
     }
 
@@ -1253,14 +1562,4 @@ class CloudyRepository(private val context: Context) {
         if (track.rawSourceJson.isBlank()) return@withContext null
         CloudyCore.fetchSourceLyrics(track.rawSourceJson, enabledSources()).data
     }
-
-    private suspend fun generateSyncId(): String {
-        val res = CloudyCore.newCloudId()
-        if (res.ok && !res.data.isNullOrBlank()) return res.data!!
-        return randomSyncId()
-    }
-
-    /** For use inside a transaction, which must not suspend. */
-    private fun randomSyncId(): String =
-        (UUID.randomUUID().toString() + UUID.randomUUID().toString()).replace("-", "").take(48).lowercase()
 }

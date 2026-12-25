@@ -24,14 +24,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.FindReplace
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.UploadFile
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.FindReplace
+import com.markio520.cloudymusic.ui.icons.rounded.Lock
+import com.markio520.cloudymusic.ui.icons.rounded.LockOpen
+import com.markio520.cloudymusic.ui.icons.rounded.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +86,8 @@ fun PlaylistImportManageScreen(
     onReplaceMatch: (recordItemId: String, candidate: TrackItem) -> Unit,
     onToggleLock: (recordItemId: String) -> Unit,
     onRematchPending: () -> Unit,
+    isMatching: Boolean,
+    onStopMatching: () -> Unit,
     onReimport: () -> Unit,
     onSearchCandidates: ((query: String) -> List<TrackItem>)? = null,
 ) {
@@ -184,6 +183,8 @@ fun PlaylistImportManageScreen(
                                 selectedFilter = if (selectedFilter == status) null else status
                             },
                             onRematchPending = onRematchPending,
+                            isMatching = isMatching,
+                            onStopMatching = onStopMatching,
                         )
                     }
 
@@ -235,7 +236,7 @@ fun PlaylistImportManageScreen(
                     } else {
                         items(
                             items = filteredItems,
-                            key = { it.id.ifBlank { "${it.rawTitle}:${it.rawArtist}" } },
+                            key = { it.id },
                         ) { item ->
                             val matchedTrack = item.matchedIdentityKey?.let { trackByKey[it] }
                             ImportRecordItemRow(
@@ -273,6 +274,8 @@ private fun ImportSummaryCard(
     selectedFilter: ImportTrackStatus?,
     onSelectFilter: (ImportTrackStatus) -> Unit,
     onRematchPending: () -> Unit,
+    isMatching: Boolean,
+    onStopMatching: () -> Unit,
 ) {
     val c = CloudyTheme.colors
     val timeText = remember(record.importedAt) {
@@ -359,10 +362,10 @@ private fun ImportSummaryCard(
         ) {
             Spacer(Modifier.weight(1f))
             CloudyPrimaryButton(
-                label = "一键重配",
-                icon = CloudyIcons.Refresh,
-                enabled = record.pendingCount > 0,
-                onClick = onRematchPending,
+                label = if (isMatching) "停止匹配" else "一键重配",
+                icon = if (isMatching) CloudyIcons.Close else CloudyIcons.Refresh,
+                enabled = isMatching || record.pendingCount > 0,
+                onClick = if (isMatching) onStopMatching else onRematchPending,
             )
         }
     }

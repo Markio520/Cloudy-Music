@@ -24,18 +24,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.Search
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.automirrored.rounded.QueueMusic
+import com.markio520.cloudymusic.ui.icons.rounded.CheckBox
+import com.markio520.cloudymusic.ui.icons.rounded.CheckBoxOutlineBlank
+import com.markio520.cloudymusic.ui.icons.rounded.Checklist
+import com.markio520.cloudymusic.ui.icons.rounded.History
+import com.markio520.cloudymusic.ui.icons.rounded.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -210,6 +205,16 @@ fun RecentPlaysScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { batchState = batchState.toggleSelectAll(visibleTracks) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    if (batchState.count in 1 until visibleTracks.size) Text(
+                        text = "反选",
+                        fontSize = CloudyType.Secondary,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.accent,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { batchState = batchState.invert(visibleTracks) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }

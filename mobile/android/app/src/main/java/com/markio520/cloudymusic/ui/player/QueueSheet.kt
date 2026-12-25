@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,39 +13,38 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.Undo
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.CheckBox
+import com.markio520.cloudymusic.ui.icons.rounded.CheckBoxOutlineBlank
+import com.markio520.cloudymusic.ui.icons.rounded.DoneAll
+import com.markio520.cloudymusic.ui.icons.rounded.FilterList
+import com.markio520.cloudymusic.ui.icons.rounded.MoreHoriz
+import com.markio520.cloudymusic.ui.icons.rounded.SwapVert
+import com.markio520.cloudymusic.ui.icons.rounded.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,7 +56,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,10 +75,38 @@ import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.ReorderHandle
+import com.markio520.cloudymusic.ui.components.rememberReorderState
+import com.markio520.cloudymusic.ui.components.reorderRow
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
-private enum class QueueMode { LIST, REORDER, BATCH }
+internal enum class QueueMode { LIST, REORDER, BATCH }
+
+/** What system back does in the sheet: leave searching, selecting or sorting first, then close. */
+internal enum class QueueBack { TO_LIST, CLOSE }
+
+internal fun queueBack(mode: QueueMode, searching: Boolean): QueueBack =
+    if (mode != QueueMode.LIST || searching) QueueBack.TO_LIST else QueueBack.CLOSE
+
+/** One line of the sheet: its place in the queue and a [key] that stays with the song. */
+private data class QueueRow(val key: String, val index: Int, val track: TrackItem)
+
+/** 「32 首 · 2 小时 5 分」, without the length when no song says how long it is. */
+internal fun queueSummary(count: Int, totalMs: Long): String {
+    val minutes = totalMs / 60_000L
+    val length = when {
+        minutes <= 0L -> return "$count 首"
+        minutes < 60L -> "$minutes 分钟"
+        minutes % 60L == 0L -> "${minutes / 60L} 小时"
+        else -> "${minutes / 60L} 小时 ${minutes % 60L} 分"
+    }
+    return "$count 首 · $length"
+}
+
+/** How long the sheet offers 撤销 right after a change; the ⋯ menu keeps it until the next one. */
+private const val UNDO_STRIP_MS = 6_000L
 
 /** Where the list starts on open: the current song, with the one before it still visible. */
 internal fun queueInitialIndex(currentIndex: Int): Int = (currentIndex - 1).coerceAtLeast(0)
@@ -112,48 +142,66 @@ fun EnhancedQueueSheet(
     onSelectIndex: (Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
-    onRemoveBatch: (Set<String>) -> Unit,
+    onRemoveRows: (Set<Int>) -> Unit,
     onClearAll: () -> Unit,
     onClearOthers: () -> Unit,
     onClearPlayed: () -> Unit,
-    onUndoClear: () -> Unit,
+    onUndo: () -> Unit,
     onSaveAsPlaylist: (String) -> Unit,
 ) {
     val c = CloudyTheme.colors
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = queueInitialIndex(playback.currentIndex))
-    var mode by remember { mutableStateOf(QueueMode.LIST) }
-    var searching by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var mode by rememberSaveable { mutableStateOf(QueueMode.LIST) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
-    var selectedKeys by remember { mutableStateOf(setOf<String>()) }
+    var selectedKeys by remember { mutableStateOf(setOf<String>()) } // Row keys: a repeated song is selected row by row.
     var confirmClearAction by remember { mutableStateOf<String?>(null) } // "all" | "others" | "played"
-    var showSaveDialog by remember { mutableStateOf(false) }
-    var saveName by remember { mutableStateOf("当前队列") }
+    var showSaveDialog by rememberSaveable { mutableStateOf(false) }
+    var saveName by rememberSaveable { mutableStateOf("当前队列") }
 
-    val rowKeys = remember(playback.queue) { queueRowKeys(playback.queue) }
-    val indexedQueue = remember(playback.queue, query) {
+    val rows = remember(playback.queue, query) {
         val q = query.trim()
-        playback.queue.mapIndexedNotNull { idx, item ->
-            if (q.isEmpty() || item.title.contains(q, true) || item.artist.contains(q, true)) {
-                idx to item
-            } else null
+        val keys = queueRowKeys(playback.queue)
+        playback.queue.mapIndexedNotNull { i, item ->
+            QueueRow(keys[i], i, item).takeIf { q.isEmpty() || item.title.contains(q, true) || item.artist.contains(q, true) }
         }
     }
+    val reorder = rememberReorderState(rows, listState, key = { it.key }) { from, to -> onMoveItem(rows[from].index, rows[to].index) }
+    val seenUndo = remember { playback.queueUndo?.id }
+    var undoShown by remember { mutableStateOf(false) }
+    LaunchedEffect(playback.queueUndo?.id) {
+        undoShown = playback.queueUndo != null && playback.queueUndo.id != seenUndo
+        if (undoShown) {
+            delay(UNDO_STRIP_MS)
+            undoShown = false
+        }
+    }
+    val toList = {
+        mode = QueueMode.LIST
+        selectedKeys = emptySet()
+        searching = false
+        query = ""
+    }
 
-    CloudySheet(onDismiss = onDismiss) {
+    CloudySheet(
+        onDismiss = onDismiss,
+        onBack = {
+            val inside = queueBack(mode, searching) == QueueBack.TO_LIST
+            if (inside) toList()
+            inside
+        },
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp).padding(start = 24.dp, end = 16.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 24.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
             Spacer(Modifier.width(8.dp))
-            Text("${playback.queue.size}", fontSize = 14.sp, color = c.inkMuted)
+            Text(queueSummary(playback.queue.size, playback.queueTotalDurationMs), fontSize = 13.sp, color = c.inkMuted, maxLines = 1)
             Spacer(Modifier.weight(1f))
             if (mode != QueueMode.LIST) {
-                TextButton(onClick = {
-                    mode = QueueMode.LIST
-                    selectedKeys = emptySet()
-                }) { Text("完成", color = c.accent) }
+                TextButton(onClick = toList) { Text("完成", color = c.accent) }
             } else if (playback.queue.isNotEmpty()) {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.MoreHoriz, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
@@ -166,7 +214,7 @@ fun EnhancedQueueSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 4.dp)
-                    .height(38.dp)
+                    .heightIn(min = 38.dp)
                     .clip(CircleShape)
                     .background(c.hoverVeil)
                     .padding(horizontal = 12.dp),
@@ -207,9 +255,8 @@ fun EnhancedQueueSheet(
                 TextButton(
                     enabled = selectedKeys.isNotEmpty(),
                     onClick = {
-                        onRemoveBatch(selectedKeys)
-                        selectedKeys = emptySet()
-                        mode = QueueMode.LIST
+                        onRemoveRows(rows.filter { it.key in selectedKeys }.mapTo(HashSet()) { it.index })
+                        toList()
                     },
                 ) {
                     Text("批量移除", color = if (selectedKeys.isEmpty()) c.inkMuted else c.accent)
@@ -217,7 +264,7 @@ fun EnhancedQueueSheet(
             }
         }
 
-        if (indexedQueue.isEmpty()) {
+        if (rows.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -227,8 +274,8 @@ fun EnhancedQueueSheet(
                     fontSize = 13.5.sp,
                     color = c.inkMuted,
                 )
-                if (playback.queue.isEmpty() && playback.canUndoQueueClear) {
-                    TextButton(onClick = onUndoClear) { Text("撤销清空", color = c.accent) }
+                if (playback.queue.isEmpty() && playback.queueUndo != null) {
+                    TextButton(onClick = onUndo) { Text("撤销清空", color = c.accent) }
                 }
             }
         } else {
@@ -237,23 +284,27 @@ fun EnhancedQueueSheet(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                itemsIndexed(indexedQueue, key = { _, pair -> rowKeys[pair.first] }) { _, (realIdx, item) ->
+                items(reorder.items, key = { it.key }) { (key, realIdx, item) ->
                     val active = realIdx == playback.currentIndex
-                    val checked = item.identityKey in selectedKeys
-                    SwipeToRemoveRow(enabled = mode == QueueMode.LIST, onRemove = { onRemoveIndex(realIdx) }) {
+                    val checked = key in selectedKeys
+                    SwipeToRemoveRow(
+                        enabled = mode == QueueMode.LIST,
+                        onRemove = { onRemoveIndex(realIdx) },
+                        modifier = reorderRow(reorder, key, enabled = mode == QueueMode.REORDER),
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(58.dp)
+                                .heightIn(min = 58.dp)
                                 .clickable {
                                     when (mode) {
                                         QueueMode.BATCH -> selectedKeys =
-                                            if (checked) selectedKeys - item.identityKey else selectedKeys + item.identityKey
+                                            if (checked) selectedKeys - key else selectedKeys + key
                                         QueueMode.LIST -> onSelectIndex(realIdx)
                                         QueueMode.REORDER -> Unit
                                     }
                                 }
-                                .padding(horizontal = 24.dp),
+                                .padding(start = 24.dp, end = if (mode == QueueMode.REORDER) 14.dp else 24.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (mode == QueueMode.BATCH) {
@@ -283,26 +334,35 @@ fun EnhancedQueueSheet(
                                 )
                             }
                             if (mode == QueueMode.REORDER) {
-                                IconButton(
-                                    onClick = { onMoveItem(realIdx, realIdx - 1) },
-                                    enabled = realIdx > 0,
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "上移", tint = c.inkPrimary, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = { onMoveItem(realIdx, realIdx + 1) },
-                                    enabled = realIdx < playback.queue.lastIndex,
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "下移", tint = c.inkPrimary, modifier = Modifier.size(18.dp))
-                                }
+                                ReorderHandle(reorder, key)
                             } else if (active) {
                                 AnimatedEqBars(isPlaying = playback.isPlaying, color = c.accent)
                             }
                         }
                     }
                 }
+            }
+        }
+
+        AnimatedVisibility(undoShown && playback.queue.isNotEmpty() && playback.queueUndo != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 18.dp, bottom = 10.dp)
+                    .clip(CircleShape)
+                    .background(c.hoverVeil)
+                    .padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = playback.queueUndo?.label.orEmpty(),
+                    fontSize = 13.sp,
+                    color = c.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                TextButton(onClick = onUndo) { Text("撤销", color = c.accent) }
             }
         }
     }
@@ -321,8 +381,8 @@ fun EnhancedQueueSheet(
         CloudyMenuItem("批量管理", Icons.Rounded.CheckBox, pick { mode = QueueMode.BATCH })
         CloudyMenuItem("存为歌单…", CloudyIcons.PlaylistAdd, pick { showSaveDialog = true })
         CloudyMenuDivider()
-        if (playback.canUndoQueueClear) {
-            CloudyMenuItem("撤销清空", Icons.Rounded.Undo, pick(onUndoClear))
+        if (playback.queueUndo != null) {
+            CloudyMenuItem("撤销上次改动", Icons.Rounded.Undo, pick(onUndo))
         }
         if (playback.currentIndex > 0) {
             CloudyMenuItem("清除已播放…", Icons.Rounded.DoneAll, pick { confirmClearAction = "played" })
@@ -336,8 +396,8 @@ fun EnhancedQueueSheet(
     confirmClearAction?.let { action ->
         val (title, msg) = when (action) {
             "all" -> "停止并清空队列" to "可以撤销。"
-            "others" -> "清除当前以外的歌曲" to "将移除 ${playback.queue.size - 1} 首。"
-            else -> "清除已播放歌曲" to "将移除 ${playback.currentIndex} 首。"
+            "others" -> "清除当前以外的歌曲" to "将移除 ${playback.queue.size - 1} 首，可以撤销。"
+            else -> "清除已播放歌曲" to "将移除 ${playback.currentIndex} 首，可以撤销。"
         }
         CloudyDialog(
             title = title,
@@ -347,9 +407,7 @@ fun EnhancedQueueSheet(
             onConfirm = {
                 when (action) {
                     "all" -> {
-                        mode = QueueMode.LIST
-                        searching = false
-                        query = ""
+                        toList()
                         onClearAll()
                     }
                     "others" -> onClearOthers()
@@ -377,7 +435,7 @@ fun EnhancedQueueSheet(
 
 /** Swipe left to remove; the red strip with the bin grows from the right edge as the row moves. */
 @Composable
-private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val c = CloudyTheme.colors
     val density = LocalDensity.current
     val fling = with(density) { 800.dp.toPx() }
@@ -386,9 +444,8 @@ private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, content: @C
     var width by remember { mutableIntStateOf(0) }
     val drag = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-width.toFloat(), 0f) }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(58.dp)
             .clipToBounds()
             .onSizeChanged { width = it.width }
             .semantics {
@@ -413,9 +470,8 @@ private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, content: @C
         if (offset < 0f) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(with(density) { -offset.toDp() })
-                    .fillMaxHeight()
+                    .matchParentSize()
+                    .padding(start = with(density) { (width + offset).coerceAtLeast(0f).toDp() })
                     .clipToBounds()
                     .background(c.danger),
                 contentAlignment = Alignment.Center,

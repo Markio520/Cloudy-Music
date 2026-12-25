@@ -1,16 +1,17 @@
 package com.markio520.cloudymusic
 
 import android.app.Application
-import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
-import coil.disk.DiskCache
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.MovedLibrary
 import com.markio520.cloudymusic.data.audio.ProAudioManager
 import com.markio520.cloudymusic.data.consent.ConsentGate
 import com.markio520.cloudymusic.data.consent.SharedPrefsConsentStorage
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.download.CacheDirectoryPolicy
+import com.markio520.cloudymusic.data.download.CoverCache
+import com.markio520.cloudymusic.data.download.DownloadBackground
 import com.markio520.cloudymusic.data.download.DownloadManager
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.data.local.asKeyValueStore
@@ -18,31 +19,19 @@ import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
 import com.markio520.cloudymusic.playback.CloudyMediaButtonReceiver
 import com.markio520.cloudymusic.playback.PlaybackController
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 
 class CloudyApp : Application(), ImageLoaderFactory {
 
-    override fun newImageLoader(): ImageLoader {
-        val maxCacheMb = when {
-            ::downloadManager.isInitialized -> downloadManager.settings.value.maxCacheMb
-            ::repository.isInitialized -> (repository.db.getState("downloads_max_cache_mb", "512").toIntOrNull() ?: 512)
-                .coerceIn(128, 4096)
-            else -> 512
-        }
-        val maxCacheBytes = maxCacheMb.toLong() * 1024L * 1024L
-        return ImageLoader.Builder(this)
-            .components { add(LocalAudioScanner.ArtworkFetcherFactory()) }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(File(cacheDir, CacheDirectoryPolicy.COVER_CACHE_DIR))
-                    .maxSizeBytes(maxCacheBytes)
-                    .build()
-            }
-            .build()
+    val coverCache: CoverCache by lazy {
+        CoverCache(File(cacheDir, CacheDirectoryPolicy.COVER_CACHE_DIR), getSharedPreferences("cover_cache", MODE_PRIVATE))
     }
 
-    fun refreshImageLoader() {
-        Coil.setImageLoader(newImageLoader())
-    }
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .components { add(LocalAudioScanner.ArtworkFetcherFactory()) }
+        .diskCache { coverCache.disk }
+        .build()
 
     lateinit var repository: CloudyRepository
         private set
@@ -51,6 +40,9 @@ class CloudyApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var downloadManager: DownloadManager
+        private set
+
+    lateinit var downloadBackground: DownloadBackground
         private set
 
     val listeningLedger: ListeningLedgerStore by lazy {
@@ -68,15 +60,21 @@ class CloudyApp : Application(), ImageLoaderFactory {
     lateinit var consent: ConsentGate
         private set
 
+    val startTheme by lazy { com.markio520.cloudymusic.ui.theme.StartTheme(this) }
+
     override fun onCreate() {
         super.onCreate()
+        MovedLibrary.check(this)
         consent = ConsentGate(SharedPrefsConsentStorage(this))
         repository = CloudyRepository(this)
+        repository.passNetworkToCore()
         playback = PlaybackController(this, repository)
         playback.connectAllowed = { consent.isAccepted }
         CloudyMediaButtonReceiver.canResume = {
             consent.isAccepted && runCatching { repository.hasResumableQueue() }.getOrDefault(false)
         }
-        downloadManager = DownloadManager(this, repository, startGate = consent::whenAccepted)
+        downloadManager = DownloadManager(this, repository, coverCache, startGate = consent::whenAccepted)
+        downloadManager.onFilesDeleted = playback::onLocalFilesDeleted
+        downloadBackground = DownloadBackground(this, downloadManager).apply { attach(CoroutineScope(Dispatchers.Default)) }
     }
 }

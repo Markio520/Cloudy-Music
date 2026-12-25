@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.model
 
+import com.markio520.cloudymusic.core.PlaylistImportEntry
+import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.core.LyricLine
 import java.time.Instant
 import java.time.ZoneId
@@ -21,6 +23,8 @@ import org.json.JSONObject
 data class BatchSelectionState(
     val active: Boolean = false,
     val selectedKeys: Set<String> = emptySet(),
+    /** Where a range starts: the row tapped last. */
+    val anchor: String? = null,
 ) {
     val count: Int get() = selectedKeys.size
     val isEmpty: Boolean get() = selectedKeys.isEmpty()
@@ -37,8 +41,21 @@ data class BatchSelectionState(
     fun toggle(identityKey: String): BatchSelectionState {
         if (identityKey.isBlank()) return this
         val next = if (identityKey in selectedKeys) selectedKeys - identityKey else selectedKeys + identityKey
-        return copy(active = true, selectedKeys = next)
+        return copy(active = true, selectedKeys = next, anchor = identityKey)
     }
+
+    /** Selects everything between the row tapped last and [identityKey], both included. */
+    fun selectRange(visibleTracks: List<TrackItem>, identityKey: String): BatchSelectionState {
+        val to = visibleTracks.indexOfFirst { it.identityKey == identityKey }
+        if (to < 0) return this
+        val from = visibleTracks.indexOfFirst { it.identityKey == anchor }.takeIf { it >= 0 } ?: to
+        val range = visibleTracks.subList(minOf(from, to), maxOf(from, to) + 1)
+        return copy(active = true, selectedKeys = selectedKeys + range.map { it.identityKey }, anchor = identityKey)
+    }
+
+    /** What was not selected is, and the other way round. */
+    fun invert(visibleTracks: List<TrackItem>): BatchSelectionState =
+        copy(active = true, selectedKeys = visibleTracks.map { it.identityKey }.filterTo(linkedSetOf()) { it !in selectedKeys })
 
     fun selectAll(visibleTracks: List<TrackItem>): BatchSelectionState {
         val visibleKeys = visibleTracks.mapTo(linkedSetOf()) { it.identityKey }
@@ -224,6 +241,38 @@ fun sortPlaylistsWithPinned(
     return pinned.map { it.first } + unpinned
 }
 
+fun PlaylistItem.extraMeta() = PlaylistExtraMeta(id, description, customCoverUri, pinnedAt > 0L, pinnedAt)
+
+enum class PlaylistSort(val label: String) { RECENT("最近更新"), NAME("名称"), MANUAL("手动") }
+
+/** Pinned playlists first, the rest by [sort]. In manual order new playlists come before those with a place. */
+internal fun arrangePlaylists(playlists: List<PlaylistItem>, sort: PlaylistSort, order: List<String>): List<PlaylistItem> {
+    val sorted = when (sort) {
+        PlaylistSort.RECENT -> playlists.sortedByDescending { it.updatedAt }
+        PlaylistSort.NAME -> playlists.sortedWith(compareBy(LibraryManager.nameOrder()) { it.name })
+        PlaylistSort.MANUAL -> {
+            val place = order.withIndex().associate { (index, id) -> id to index }
+            playlists.sortedByDescending { it.updatedAt }.sortedBy { place[it.id] ?: -1 }
+        }
+    }
+    return sortPlaylistsWithPinned(sorted, playlists.associate { it.id to it.extraMeta() })
+}
+
+/** How the songs of one list are shown. Only the order as saved can be changed by hand. */
+enum class ListSort(val label: String) { SAVED("默认顺序"), TITLE("歌名"), ARTIST("歌手"), ALBUM("专辑"), DURATION("时长") }
+
+internal fun List<TrackItem>.sortedForView(sort: ListSort): List<TrackItem> {
+    val names = LibraryManager.nameOrder()
+    val text: (TrackItem) -> String = when (sort) {
+        ListSort.SAVED -> return this
+        ListSort.DURATION -> return sortedBy { it.durationMs }
+        ListSort.TITLE -> { track -> track.title }
+        ListSort.ARTIST -> { track -> track.artist }
+        ListSort.ALBUM -> { track -> track.album }
+    }
+    return sortedWith(compareBy(names, text).thenBy(names) { it.title })
+}
+
 // ============================================================================
 // B03: 歌单导入管理与重新导入保护模型
 // ============================================================================
@@ -251,8 +300,18 @@ data class ImportTrackRecord(
     val matchedIdentityKey: String? = null,
     val locked: Boolean = false,
     val manuallyAdded: Boolean = false,
+    /** The row as another device sent it, when the fields above do not say it exactly. */
+    val origin: PlaylistImportEntry? = null,
+    val rawSourceId: String = "",
+    val rawSourceKey: String = "",
+    /** The stand-in song this row put into the playlist while nothing matched. */
+    val placeholderKey: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
+        origin?.let {
+            put("origin", JSONObject().put("title", it.title).put("artists", JSONArray(it.artists)).put("album", it.album)
+                .put("durationMs", it.durationMs).put("sourceId", it.sourceId).put("sourceKey", it.sourceKey))
+        }
         put("id", id)
         put("rawTitle", rawTitle)
         put("rawArtist", rawArtist)
@@ -262,6 +321,9 @@ data class ImportTrackRecord(
         if (!matchedIdentityKey.isNullOrBlank()) put("matchedIdentityKey", matchedIdentityKey)
         put("locked", locked)
         put("manuallyAdded", manuallyAdded)
+        put("rawSourceId", rawSourceId)
+        put("rawSourceKey", rawSourceKey)
+        if (!placeholderKey.isNullOrBlank()) put("placeholderKey", placeholderKey)
     }
 
     companion object {
@@ -275,6 +337,16 @@ data class ImportTrackRecord(
             matchedIdentityKey = obj.optString("matchedIdentityKey", "").ifBlank { null },
             locked = obj.optBoolean("locked", false),
             manuallyAdded = obj.optBoolean("manuallyAdded", false),
+            origin = obj.optJSONObject("origin")?.let { o ->
+                val artists = o.optJSONArray("artists") ?: JSONArray()
+                PlaylistImportEntry(
+                    0, o.optString("title"), List(artists.length()) { artists.optString(it) }, o.optString("album"),
+                    o.optLong("durationMs"), o.optString("sourceId"), o.optString("sourceKey"),
+                )
+            },
+            rawSourceId = obj.optString("rawSourceId", ""),
+            rawSourceKey = obj.optString("rawSourceKey", ""),
+            placeholderKey = obj.optString("placeholderKey", "").ifBlank { null },
         )
     }
 }
@@ -290,6 +362,12 @@ data class PlaylistImportRecord(
     val duplicateCount: Int,
     val failedCount: Int,
     val items: List<ImportTrackRecord>,
+    /** Which service and list it came from, when another device knows. */
+    val platform: String = "",
+    val originId: String = "",
+    /** Revision and hash of the rows as last exchanged with the cloud. */
+    val syncRev: Long = 0L,
+    val syncHash: String = "",
 ) {
     fun recalculateCounts(): PlaylistImportRecord = copy(
         matchedCount = items.count { it.status == ImportTrackStatus.MATCHED },
@@ -297,6 +375,20 @@ data class PlaylistImportRecord(
         duplicateCount = items.count { it.status == ImportTrackStatus.DUPLICATE },
         failedCount = items.count { it.status == ImportTrackStatus.FAILED },
     )
+
+    /**
+     * Rows are listed and edited by id, so a repeated or missing one gets a new id. Records of the first
+     * versions named the placeholder of a waiting row only in its id, `playlist:row:song`.
+     */
+    fun withUniqueIds(): PlaylistImportRecord {
+        val seen = hashSetOf<String>()
+        return copy(items = items.map { item ->
+            val named = item.id.takeIf { item.songKey == null && it.startsWith("$playlistId:") }
+                ?.removePrefix("$playlistId:")?.substringAfter(':', "")?.ifBlank { null }
+            val row = if (named == null) item else item.copy(placeholderKey = named)
+            if (row.id.isNotBlank() && seen.add(row.id)) row else row.copy(id = newImportRowId())
+        })
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("playlistId", playlistId)
@@ -308,6 +400,10 @@ data class PlaylistImportRecord(
         put("pendingCount", pendingCount)
         put("duplicateCount", duplicateCount)
         put("failedCount", failedCount)
+        put("platform", platform)
+        put("originId", originId)
+        put("syncRev", syncRev)
+        put("syncHash", syncHash)
         put("items", JSONArray().apply { items.forEach { put(it.toJson()) } })
     }
 
@@ -326,109 +422,59 @@ data class PlaylistImportRecord(
                 duplicateCount = obj.optInt("duplicateCount", items.count { it.status == ImportTrackStatus.DUPLICATE }),
                 failedCount = obj.optInt("failedCount", items.count { it.status == ImportTrackStatus.FAILED }),
                 items = items,
+                platform = obj.optString("platform"),
+                originId = obj.optString("originId"),
+                syncRev = obj.optLong("syncRev"),
+                syncHash = obj.optString("syncHash"),
             )
         }
     }
 }
 
-/** Pending rows have no match yet. Their placeholder song is named in the row id: `playlist:row:song`. */
-internal fun ImportTrackRecord.placeholderKey(playlistId: String): String? =
-    if (id.startsWith("$playlistId:")) id.removePrefix("$playlistId:").substringAfter(':', "").ifBlank { null } else null
-
-private fun importSlotSignature(title: String, artist: String): String =
-    "${normalizeTrackKeyPart(title)}\u001f${normalizeTrackKeyPart(artist)}"
+internal fun newImportRowId(): String = java.util.UUID.randomUUID().toString()
 
 /** The song this row put into the playlist: its match, or the placeholder while there is none. */
-internal fun ImportTrackRecord.songKey(playlistId: String): String? =
-    matchedIdentityKey?.ifBlank { null } ?: placeholderKey(playlistId)
+internal val ImportTrackRecord.songKey: String?
+    get() = matchedIdentityKey?.ifBlank { null } ?: placeholderKey?.ifBlank { null }
+
+internal fun ImportTrackRecord.matchedTo(song: TrackItem, locked: Boolean = this.locked): ImportTrackRecord =
+    copy(status = ImportTrackStatus.MATCHED, matchedIdentityKey = song.identityKey, placeholderKey = null, locked = locked)
 
 /** Imported rows whose song the user has since taken out of the playlist. [existingTrackKeys] includes hidden songs. */
 internal fun PlaylistImportRecord.removedItems(existingTrackKeys: Collection<String>): List<ImportTrackRecord> {
     val here = existingTrackKeys.toHashSet()
-    return items.filter { item ->
-        val key = item.songKey(playlistId)
-        key != null && key !in here
-    }
+    return items.filter { item -> item.songKey.let { it != null && it !in here } }
 }
 
-/** Drops the songs of [removed] rows from a new import, unless the playlist still has them. */
-internal fun List<TrackItem>.withoutRemoved(
+/** Rows of a new import that stand for [removed] rows, unless the playlist still has their song. */
+internal fun PlaylistImportRecord.rowsOfRemoved(
     removed: List<ImportTrackRecord>,
-    playlistId: String,
     existingTrackKeys: Collection<String>,
-): List<TrackItem> {
-    if (removed.isEmpty()) return this
+): List<ImportTrackRecord> {
+    if (removed.isEmpty()) return emptyList()
     val here = existingTrackKeys.toHashSet()
-    val keys = removed.mapNotNullTo(hashSetOf()) { it.songKey(playlistId) }
-    val slots = removed.mapTo(hashSetOf()) { importSlotSignature(it.rawTitle, it.rawArtist) }
-    return filter { it.identityKey in here || it.identityKey !in keys && importSlotSignature(it.title, it.artist) !in slots }
+    val keys = removed.mapNotNullTo(hashSetOf()) { it.songKey }
+    val rows = removed.mapTo(hashSetOf()) { it.rowKey() }
+    return items.filter { item -> item.songKey.let { it != null && it !in here && (it in keys || item.rowKey() in rows) } }
 }
 
 /**
- * 纯函数：重新导入歌单时合并曲目标识，严格保护：
+ * 纯函数：重新导入歌单时合并曲目标识。[next] 是新文件的导入明细，锁定的行已保留原匹配。
  * 1. 用户后续手动加入的歌曲（不在旧导入记录中，或标记为 `manuallyAdded == true`）绝不被移除；
  * 2. 已锁定（`locked == true`）的匹配项绝不被新导入结果覆盖或删除；
- * 3. 未锁定的旧导入项可被 [newPlanTracks] 的新匹配结果更新，新歌单中的新增曲目也会纳入。
+ * 3. 未锁定的旧导入项按 [next] 更新，新文件中的新增曲目也会纳入。
  */
 fun mergeReimportKeepingManual(
     existingTrackKeys: List<String>,
     importRecord: PlaylistImportRecord,
-    newPlanTracks: List<TrackItem>,
+    next: List<ImportTrackRecord>,
 ): List<String> {
-    val lockedItems = importRecord.items.filter { it.locked && !it.matchedIdentityKey.isNullOrBlank() }
-    val lockedKeySet = lockedItems.mapNotNullTo(linkedSetOf()) { it.matchedIdentityKey }
-    val lockedByTitleArtist = mutableMapOf<String, String>()
-    val lockedByTitleOnly = mutableMapOf<String, String>()
-    for (item in lockedItems) {
-        val key = item.matchedIdentityKey ?: continue
-        val titleNorm = normalizeTrackKeyPart(item.rawTitle)
-        if (titleNorm.isNotBlank()) {
-            lockedByTitleArtist.putIfAbsent(importSlotSignature(item.rawTitle, item.rawArtist), key)
-            if (item.rawArtist.isBlank()) {
-                lockedByTitleOnly.putIfAbsent(titleNorm, key)
-            }
-        }
-    }
-
-    val autoImportedKeys = importRecord.items
-        .filter { !it.manuallyAdded && !it.locked }
-        .mapNotNullTo(hashSetOf()) { it.songKey(importRecord.playlistId) }
-
-    // 现有歌单中所有非“未锁定自动导入”的曲目（含用户手动加入与已锁定项）均须保留
-    val protectedManualKeys = existingTrackKeys.filter { key ->
-        key !in autoImportedKeys && key !in lockedKeySet
-    }
-    val explicitlyManualKeys = importRecord.items
-        .filter { it.manuallyAdded && !it.matchedIdentityKey.isNullOrBlank() }
-        .mapNotNull { it.matchedIdentityKey }
-
-    val merged = linkedSetOf<String>()
-
-    // 先处理新导入计划：若对应槽位已锁定，则保持原锁定曲目标识而不被覆盖
-    for (track in newPlanTracks) {
-        val sig = importSlotSignature(track.title, track.artist)
-        val titleNorm = normalizeTrackKeyPart(track.title)
-        val lockedReplacement = lockedByTitleArtist[sig] ?: lockedByTitleOnly[titleNorm]
-        if (lockedReplacement != null) {
-            merged.add(lockedReplacement)
-        } else {
-            merged.add(track.identityKey)
-        }
-    }
-
-    // 兜底保留所有已锁定项（即使本次新导入文件里不包含它们）
-    for (lockedKey in lockedKeySet) {
-        merged.add(lockedKey)
-    }
-
-    // 保留所有用户手动加入的曲目
-    for (manualKey in protectedManualKeys) {
-        merged.add(manualKey)
-    }
-    for (manualKey in explicitlyManualKeys) {
-        if (manualKey in existingTrackKeys) merged.add(manualKey)
-    }
-
+    val replaced = importRecord.items.filter { !it.manuallyAdded && !it.locked }.mapNotNullTo(hashSetOf()) { it.songKey }
+    replaced -= importRecord.items.filter { it.manuallyAdded }.mapNotNullTo(hashSetOf()) { it.songKey }
+    val lockedKeys = importRecord.items.filter { it.locked }.mapNotNullTo(linkedSetOf()) { it.songKey }
+    val merged = next.mapNotNullTo(linkedSetOf()) { it.songKey }
+    merged += lockedKeys
+    merged += existingTrackKeys.filter { it !in replaced }
     return merged.toList()
 }
 

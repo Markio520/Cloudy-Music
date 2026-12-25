@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,20 +26,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AddLink
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WarningAmber
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.automirrored.rounded.Logout
+import com.markio520.cloudymusic.ui.icons.rounded.AddLink
+import com.markio520.cloudymusic.ui.icons.rounded.CloudDone
+import com.markio520.cloudymusic.ui.icons.rounded.Devices
+import com.markio520.cloudymusic.ui.icons.rounded.Key
+import com.markio520.cloudymusic.ui.icons.rounded.Restore
+import com.markio520.cloudymusic.ui.icons.rounded.Sync
+import com.markio520.cloudymusic.ui.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +71,7 @@ import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.IconTile
 import com.markio520.cloudymusic.ui.components.PlainIconButton
+import com.markio520.cloudymusic.data.cloud.ConflictCopyRecord
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -86,7 +83,6 @@ import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
-import com.markio520.cloudymusic.ui.validCloudAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -131,6 +127,19 @@ fun PrivateCloudScreen(
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var confirmRemoveHash by remember { mutableStateOf<String?>(null) }
     var renameDeviceTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var discardCopy by remember { mutableStateOf<ConflictCopyRecord?>(null) }
+    discardCopy?.let { record ->
+        CloudyDialog(
+            title = "不再保留「${record.title}」？",
+            subtitle = "这份副本会从本机删除，歌单不受影响。",
+            onDismissRequest = { discardCopy = null },
+            confirmLabel = "不再保留",
+            onConfirm = {
+                discardCopy = null
+                cloud.discardCopy(record)
+            },
+        ) {}
+    }
 
     LaunchedEffect(ui.cloudDevice) {
         showResetDialog = false
@@ -160,7 +169,7 @@ fun PrivateCloudScreen(
         ) {
             item(key = "head") {
                 Column {
-                    Row(Modifier.fillMaxWidth().height(52.dp).offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
                         PlainIconButton(icon = CloudyIcons.Back, contentDescription = "返回", onClick = onBack)
                     }
                     if (ui.cloudDevice != null) {
@@ -270,6 +279,10 @@ fun PrivateCloudScreen(
                     }
                 }
 
+                if (cloud.blocked.isNotEmpty()) {
+                    item(key = "blocked") { BlockedSyncCard(cloud.blocked) }
+                }
+
                 // C05: Sync Conflict Copies (recoverable without data loss)
                 if (conflictCopies.isNotEmpty()) {
                     item(key = "conflict_copies_card") {
@@ -315,11 +328,14 @@ fun PrivateCloudScreen(
                                         )
                                     }
                                     Spacer(Modifier.height(8.dp))
-                                    CloudySecondaryButton(
-                                        label = if (record.resolved) "再次恢复副本" else "恢复为新歌单副本",
-                                        icon = Icons.Rounded.Restore,
-                                        onClick = { cloud.restoreCopy(record) },
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        CloudySecondaryButton(
+                                            label = if (record.resolved) "再次恢复" else "恢复为新歌单",
+                                            icon = Icons.Rounded.Restore,
+                                            onClick = { cloud.restoreCopy(record) },
+                                        )
+                                        CloudySecondaryButton(label = "不再保留", onClick = { discardCopy = record })
+                                    }
                                 }
                             }
                         }
@@ -624,7 +640,7 @@ fun PrivateCloudScreen(
             onDismissRequest = { showResetDialog = false },
             confirmLabel = "确认重置",
             validation = when {
-                !validCloudAddress(rBase) -> "请输入完整的私人云地址"
+                rBase.isBlank() -> "请输入服务器地址"
                 !rCode.trim().matches(Regex("(?i)(RST-)?[0-9]{6}")) -> "请输入管理员提供的重置码"
                 else -> passwordError(rUser, rNewPw)
             },
@@ -792,6 +808,11 @@ private fun CloudForm(
     }
 }
 
+/** The pairing link or 6-digit code in copied text, which may be a whole message. Empty without one. */
+internal fun pairingInvite(text: String): String =
+    Regex("https?://[^\\s#]+#[0-9A-Za-z-]+").find(text)?.value
+        ?: Regex("(?<![0-9])[0-9]{6}(?![0-9])").find(text)?.value.orEmpty()
+
 /**
  * 6-digit pairing code drawn as six 52dp boxes (mock 24). A pasted invite link (contains "://")
  * switches the field to a plain one-line input so links keep working.
@@ -820,7 +841,7 @@ private fun PairCodeField(value: String, imeAction: ImeAction, onDone: () -> Uni
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(52.dp)
+                            .heightIn(min = 52.dp)
                             .clip(shape)
                             .background(c.surface)
                             .border(if (active) 1.5.dp else 0.5.dp, if (active) c.accent else c.hairline, shape),
@@ -906,6 +927,22 @@ internal fun CloudPairingSection(
                 val pair = { onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim()) }
                 val submitPair = { keyboard?.hide(); if (canPair) pair() }
                 PairCodeField(value = inviteInput, imeAction = if (isLink) ImeAction.Done else ImeAction.Next, onDone = submitPair, onValueChange = { inviteInput = it })
+                val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
+                var nothingToPaste by remember { mutableStateOf(false) }
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Text(
+                        text = if (nothingToPaste) "剪贴板里没有配对码或链接" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.danger,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CloudySecondaryButton(label = "粘贴", onClick = {
+                        val copied = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+                        val invite = pairingInvite(copied?.toString().orEmpty())
+                        nothingToPaste = invite.isEmpty()
+                        if (invite.isNotEmpty()) inviteInput = invite
+                    })
+                }
                 if (!isLink) {
                     CloudyTextField(
                         value = baseUrlInput,

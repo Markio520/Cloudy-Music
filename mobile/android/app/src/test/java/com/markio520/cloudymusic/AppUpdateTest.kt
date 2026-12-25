@@ -1,5 +1,18 @@
 package com.markio520.cloudymusic
 
+import com.markio520.cloudymusic.data.update.ApkFacts
+import com.markio520.cloudymusic.data.update.UpdateInstallException
+import com.markio520.cloudymusic.data.update.UpdateInstallProgress
+import com.markio520.cloudymusic.data.update.UpdateManifest
+import com.markio520.cloudymusic.data.update.apkProblem
+import com.markio520.cloudymusic.data.update.downloadUpdate
+import com.markio520.cloudymusic.ui.screens.withUpdateNotes
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import com.markio520.cloudymusic.data.docs.ChangelogEntry
 import com.markio520.cloudymusic.data.update.Ed25519
 import com.markio520.cloudymusic.data.update.HttpResponse
 import com.markio520.cloudymusic.data.update.InstalledApp
@@ -289,5 +302,85 @@ class AppUpdateTest {
         assertNull(UpdateChecker.decodeKey(""))
         assertNull(UpdateChecker.decodeKey("abc"))
         assertNull(UpdateChecker.decodeKey(Base64.getEncoder().encodeToString(ByteArray(31))))
+    }
+
+    @Test
+    fun failuresSayWhetherNetworkOrSignature() {
+        val key = TestKey()
+        val bytes = manifestJson().toByteArray()
+        fun step(responses: Map<String, () -> HttpResponse>) =
+            (checker(FakeHttp(responses), key = key.publicBase64).check() as UpdateCheckResult.Failed).step
+        assertEquals(UpdateCheckResult.FailedStep.NETWORK, step(mapOf(UpdateEndpoints.MANIFEST_URL to { throw IOException() })))
+        assertEquals(UpdateCheckResult.FailedStep.NETWORK, step(mapOf(UpdateEndpoints.MANIFEST_URL to { HttpResponse(503) })))
+        assertEquals(UpdateCheckResult.FailedStep.SIGNATURE, step(mapOf(UpdateEndpoints.MANIFEST_URL to { HttpResponse(200, bytes) })))
+        assertEquals(
+            UpdateCheckResult.FailedStep.MANIFEST,
+            step(mapOf(UpdateEndpoints.MANIFEST_URL to { HttpResponse(200, "{}".toByteArray()) }, UpdateEndpoints.SIGNATURE_URL to { HttpResponse(200, key.sigFile("{}".toByteArray())) })),
+        )
+    }
+
+    @Test
+    fun unverifiedNotesStayOutOfTheChangelog() {
+        val bundled = listOf(ChangelogEntry("1.0.0", listOf("首个版本")))
+        val manifest = UpdateManifestParser.parse(manifestJson().toByteArray())
+        assertEquals(bundled, withUpdateNotes(bundled, UpdateCheckResult.Available(manifest, verified = false, delta = null)))
+        val merged = withUpdateNotes(bundled, UpdateCheckResult.Available(manifest, verified = true, delta = null))
+        assertEquals(listOf("1.0.2", "1.0.0"), merged.map { it.version })
+        assertEquals(merged, withUpdateNotes(merged, UpdateCheckResult.Available(manifest, verified = true, delta = null)))
+    }
+
+    // ---- installing ----
+
+    private val apk = ByteArray(200_000) { (it % 251).toByte() }
+
+    private fun manifestFor(bytes: ByteArray, sha: String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }) =
+        UpdateManifestParser.parse(manifestJson().toByteArray()).copy(size = bytes.size.toLong(), sha256 = sha)
+
+    private fun withTarget(block: suspend (File) -> Unit) {
+        val dir = Files.createTempDirectory("update").toFile()
+        try {
+            runBlocking { block(File(dir, "updates/update.apk")) }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wholePackageIsKeptWhenSizeAndDigestMatch() = withTarget { target ->
+        val seen = mutableListOf<UpdateInstallProgress>()
+        downloadUpdate(manifestFor(apk), target, { apk.inputStream() }) { seen += it }
+        assertArrayEquals(apk, target.readBytes())
+        assertEquals(UpdateInstallProgress.Downloading(apk.size.toLong(), apk.size.toLong()), seen[seen.size - 2])
+        assertEquals(UpdateInstallProgress.Verifying, seen.last())
+    }
+
+    @Test
+    fun brokenDownloadsLeaveNothingBehind() = withTarget { target ->
+        suspend fun reason(manifest: UpdateManifest, body: ByteArray): String? {
+            val error = runCatching { downloadUpdate(manifest, target, { body.inputStream() }) {} }.exceptionOrNull()
+            assertFalse(target.exists())
+            return (error as UpdateInstallException).message
+        }
+        assertEquals("安装包校验没有通过", reason(manifestFor(apk, sha = hex('0')), apk))
+        assertEquals("下载的安装包不完整", reason(manifestFor(apk), apk.copyOf(1000)))
+        assertEquals("下载的安装包大小不对", reason(manifestFor(apk), apk + 1))
+        assertTrue(runCatching { downloadUpdate(manifestFor(apk), target, { throw IOException("断网") }) {} }.exceptionOrNull() is IOException)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun onlyTheDescribedPackageOfThisAppIsInstalled() {
+        val manifest = manifestFor(apk)
+        val here = ApkFacts("com.markio520.cloudymusic", 1, setOf(hex('d')))
+        val good = here.copy(versionCode = 2)
+        assertNull(apkProblem(good, manifest, here))
+        assertEquals("安装包无法读取", apkProblem(null, manifest, here))
+        assertEquals("安装包不属于本应用", apkProblem(good.copy(applicationId = "com.example"), manifest, here))
+        assertEquals("安装包版本不对", apkProblem(good.copy(versionCode = 3), manifest, here))
+        assertEquals("安装包版本不对", apkProblem(good, manifest, here.copy(versionCode = 2)))
+        assertEquals("安装包签名与本应用不一致", apkProblem(good.copy(signingCertSha256 = setOf(hex('e'))), manifest, here))
+        // Even a certificate the manifest names must be the one this install carries.
+        assertEquals("安装包签名与本应用不一致", apkProblem(good, manifest, here.copy(signingCertSha256 = setOf(hex('e')))))
+        assertEquals("安装包签名与本应用不一致", apkProblem(good.copy(signingCertSha256 = setOf(hex('d'), hex('e'))), manifest, here))
     }
 }

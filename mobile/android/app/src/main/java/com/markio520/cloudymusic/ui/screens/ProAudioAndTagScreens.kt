@@ -27,19 +27,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.BluetoothAudio
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.Tune
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.BluetoothAudio
+import com.markio520.cloudymusic.ui.icons.rounded.CheckCircle
+import com.markio520.cloudymusic.ui.icons.rounded.Headphones
+import com.markio520.cloudymusic.ui.icons.rounded.LibraryMusic
+import com.markio520.cloudymusic.ui.icons.rounded.RadioButtonUnchecked
+import com.markio520.cloudymusic.ui.icons.rounded.Speaker
+import com.markio520.cloudymusic.ui.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -355,12 +350,16 @@ fun SmartDuplicateManagerScreen(
         keepTrack: TrackItem,
         removeTracks: List<TrackItem>,
     ) -> Unit,
+    onRemoveCopies: (List<TrackItem>) -> Unit,
+    onPreview: (TrackItem) -> Unit,
 ) {
     val c = CloudyTheme.colors
     var selectedCategory by remember { mutableStateOf<DuplicateCategory?>(null) }
     val selectedKeepMap = remember { mutableStateMapOf<String, String>() }
     var pendingConfirm by remember { mutableStateOf<Triple<SmartDuplicateGroup, TrackItem, List<TrackItem>>?>(null) }
 
+    val copies = remember(groups) { SmartDuplicateAnalyzer.redundantCopies(groups) }
+    var confirmCopies by remember { mutableStateOf(false) }
     val filteredGroups = remember(groups, selectedCategory) {
         if (selectedCategory == null) groups else groups.filter { it.category == selectedCategory }
     }
@@ -460,6 +459,13 @@ fun SmartDuplicateManagerScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (copies.isNotEmpty() && selectedCategory in setOf(null, DuplicateCategory.EXACT_FILE)) item(key = "copies") {
+                        CloudyPrimaryButton(
+                            label = "完全相同的全部按推荐处理（移出 ${copies.size} 项）",
+                            onClick = { confirmCopies = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     items(filteredGroups, key = { it.id }) { group ->
                         val suggestedKeep = remember(group) {
                             SmartDuplicateAnalyzer.suggestBestTrackToKeep(group) ?: group.tracks.first()
@@ -472,6 +478,7 @@ fun SmartDuplicateManagerScreen(
                             suggestedKeepKey = suggestedKeep.identityKey,
                             selectedKeepKey = chosenKeep.identityKey,
                             onSelectKeep = { key -> selectedKeepMap[group.id] = key },
+                            onPreview = onPreview,
                             onRequestKeepAndRemove = {
                                 val toRemove = group.tracks.filterNot { it.identityKey == chosenKeep.identityKey }
                                 if (toRemove.isNotEmpty()) {
@@ -483,6 +490,20 @@ fun SmartDuplicateManagerScreen(
                 }
             }
         }
+    }
+
+    if (confirmCopies) {
+        CloudyDialog(
+            title = "移出 ${copies.size} 项重复？",
+            subtitle = "每组保留推荐的一项，手机里的文件不会被删除。",
+            onDismissRequest = { confirmCopies = false },
+            confirmLabel = "移出",
+            isDanger = true,
+            onConfirm = {
+                confirmCopies = false
+                onRemoveCopies(copies)
+            },
+        ) {}
     }
 
     // Manual confirmation dialog before removing redundant entries from library list
@@ -531,6 +552,7 @@ private fun DuplicateGroupCard(
     suggestedKeepKey: String,
     selectedKeepKey: String,
     onSelectKeep: (String) -> Unit,
+    onPreview: (TrackItem) -> Unit,
     onRequestKeepAndRemove: () -> Unit,
 ) {
     val c = CloudyTheme.colors
@@ -592,12 +614,22 @@ private fun DuplicateGroupCard(
                         modifier = Modifier.size(19.dp),
                     )
                     Spacer(Modifier.width(9.dp))
-                    CoverArt(
-                        coverUri = track.coverUri,
-                        size = 40.dp,
-                        cornerRadius = 10.dp,
-                        seed = track.title + track.artist,
-                    )
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClickLabel = "试听", role = androidx.compose.ui.semantics.Role.Button) { onPreview(track) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CoverArt(
+                            coverUri = track.coverUri,
+                            size = 40.dp,
+                            cornerRadius = 10.dp,
+                            seed = track.title + track.artist,
+                        )
+                        Box(Modifier.size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                            Icon(CloudyIcons.Play, contentDescription = "试听「${track.title}」", tint = Color.White, modifier = Modifier.size(11.dp))
+                        }
+                    }
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

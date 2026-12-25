@@ -794,28 +794,14 @@ data class AdvancedPlaybackConfig(
     val albumGaplessEnabled: Boolean = true,
     val longAudioResumeEnabled: Boolean = true,
     val longAudioThresholdSec: Int = 900,
-    val bluetoothPolicy: String = "pause_manual_resume",
 ) {
     fun sanitized(): AdvancedPlaybackConfig = copy(
         crossfadeDurationMs = crossfadeDurationMs.coerceIn(0, MAX_CROSSFADE_MS),
         longAudioThresholdSec = longAudioThresholdSec.coerceIn(60, 7200),
-        bluetoothPolicy = if (bluetoothPolicy in VALID_BLUETOOTH_POLICIES) {
-            bluetoothPolicy
-        } else {
-            POLICY_PAUSE_MANUAL_RESUME
-        },
     )
 
     companion object {
         const val MAX_CROSSFADE_MS = 12_000
-        const val POLICY_PAUSE_MANUAL_RESUME = "pause_manual_resume"
-        const val POLICY_PAUSE_AUTO_RESUME = "pause_auto_resume"
-        const val POLICY_KEEP_PLAYING = "keep_playing"
-        val VALID_BLUETOOTH_POLICIES = setOf(
-            POLICY_PAUSE_MANUAL_RESUME,
-            POLICY_PAUSE_AUTO_RESUME,
-            POLICY_KEEP_PLAYING,
-        )
     }
 }
 
@@ -1150,6 +1136,13 @@ object SmartDuplicateAnalyzer {
     fun suggestBestTrackToKeep(group: SmartDuplicateGroup): TrackItem? =
         orderBestFirst(group.tracks).firstOrNull()
 
+    /** Entries that can go without a look at each group: only identical files, keeping the suggested one. */
+    fun redundantCopies(groups: List<SmartDuplicateGroup>): List<TrackItem> {
+        val exact = groups.filter { it.category == DuplicateCategory.EXACT_FILE }
+        val kept = exact.mapNotNullTo(hashSetOf()) { suggestBestTrackToKeep(it)?.identityKey }
+        return exact.flatMap { it.tracks }.distinctBy { it.identityKey }.filter { it.identityKey !in kept }
+    }
+
     private fun orderBestFirst(tracks: List<TrackItem>): List<TrackItem> =
         tracks.sortedWith(
             compareByDescending<TrackItem> { qualityRank(it) }
@@ -1393,10 +1386,6 @@ class ProAudioManager(private val store: KeyValueStore) {
                 albumGaplessEnabled = obj.optBoolean("albumGaplessEnabled", true),
                 longAudioResumeEnabled = obj.optBoolean("longAudioResumeEnabled", true),
                 longAudioThresholdSec = obj.optInt("longAudioThresholdSec", 900),
-                bluetoothPolicy = obj.optString(
-                    "bluetoothPolicy",
-                    AdvancedPlaybackConfig.POLICY_PAUSE_MANUAL_RESUME,
-                ),
             ).sanitized()
         }.getOrDefault(AdvancedPlaybackConfig())
     }
@@ -1407,7 +1396,6 @@ class ProAudioManager(private val store: KeyValueStore) {
             put("albumGaplessEnabled", config.albumGaplessEnabled)
             put("longAudioResumeEnabled", config.longAudioResumeEnabled)
             put("longAudioThresholdSec", config.longAudioThresholdSec)
-            put("bluetoothPolicy", config.bluetoothPolicy)
         }
         store.put(KEY_PLAYBACK_CONFIG, obj.toString())
     }

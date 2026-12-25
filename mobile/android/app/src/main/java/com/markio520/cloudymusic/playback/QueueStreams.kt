@@ -7,6 +7,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal const val STREAM_SCHEME = "cloudy-stream"
 
@@ -38,7 +40,13 @@ internal class QueueStreams(
                 }
             }
         }
-        val stream = request.await()
+        val stream = try {
+            request.await()
+        } catch (e: CancellationException) {
+            // The request was dropped, or this caller was: only the second one goes on as a cancellation.
+            currentCoroutineContext().ensureActive()
+            null
+        }
         if (stream == null) {
             synchronized(requests) { requests.remove(track.identityKey, request) }
         }
@@ -65,6 +73,15 @@ internal class QueueStreams(
         true
     }
 
+    /** The file was deleted: the next request goes online, without waiting for it to fail. */
+    fun forgetLocalFile(key: String) = synchronized(requests) {
+        if (localFiles.remove(key) != null) requests.remove(key)
+        Unit
+    }
+
+    /** The file a song that was already requested plays from, null when it streams. */
+    fun localFileOf(key: String): String? = synchronized(requests) { localFiles[key] }
+
     fun invalidate(key: String) {
         synchronized(requests) { requests.remove(key) }
     }
@@ -73,6 +90,7 @@ internal class QueueStreams(
         synchronized(requests) {
             if (cancel) requests.values.forEach { it.cancel() }
             requests.clear()
+            localFiles.clear()
             brokenFiles.clear()
         }
     }

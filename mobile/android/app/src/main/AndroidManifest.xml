@@ -9,7 +9,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Downloads continue in the background: a user-initiated job (Android 14+) or a foreground service (9-13) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- In-app update: hands a verified package to the system installer, which asks the user itself -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- N05: Desktop floating lyrics overlay (declared only; never requested by default) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -29,8 +36,8 @@
     <application
         android:name=".CloudyApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
@@ -61,7 +68,8 @@
                 <data android:scheme="file" />
                 <data android:mimeType="audio/*" />
             </intent-filter>
-            <!-- S01: Open compatible playlist files -->
+            <!-- S01: Open playlist files. File managers and chat apps often send them as plain text or as an unnamed
+                 binary; the file name and first bytes decide what it is (data/ExternalFiles.kt). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -72,17 +80,29 @@
                 <data android:mimeType="text/csv" />
                 <data android:mimeType="text/comma-separated-values" />
                 <data android:mimeType="application/json" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
-            <!-- S01: Receive shared audio files -->
+            <!-- S01: Receive shared audio and playlist files (no text/plain: it would list Cloudy for every shared text) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/comma-separated-values" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/comma-separated-values" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <!-- N03: App launcher shortcuts -->
             <meta-data
@@ -153,7 +173,9 @@
             </intent-filter>
         </service>
 
-        <!-- Headset play key and system media card after the process was ended -->
+        <!-- Headset play key and system media card after the process was ended. Exported without a permission on
+             purpose: the system delivers media keys from outside the app and Media3 requires it. The only thing a
+             caller can cause is what the key itself does, and nothing starts before consent or without a queue. -->
         <receiver
             android:name=".playback.CloudyMediaButtonReceiver"
             android:exported="true">
@@ -161,6 +183,18 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".data.download.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".data.download.DownloadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".data.download.DownloadActionReceiver"
+            android:exported="false" />
 
         <!-- N05: Permission-gated desktop floating lyrics overlay -->
         <service

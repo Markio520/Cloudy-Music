@@ -137,6 +137,10 @@ object CloudyCore {
         it.optString("version", "1.0.0")
     }
 
+    /** The HTTP proxy of the current network as host:port, empty for none. */
+    suspend fun setProxy(address: String, bypass: List<String>): CoreResult<Boolean> =
+        call("net.set_proxy", { put("proxy", address).put("bypass", JSONArray(bypass)) }) { true }
+
     /** The text of a file, whether it is UTF-8, UTF-16 or GBK. */
     suspend fun decodeText(bytes: ByteArray): CoreResult<String> =
         call("text.decode", { put("base64", bytes.toBase64()) }) { it.optString("text") }
@@ -219,6 +223,23 @@ object CloudyCore {
         return call("track.identity", req) { it.optString("identityKey", "") }
     }
 
+    private fun parseImportEntries(rows: JSONArray?): List<PlaylistImportEntry> = rows.mapObjects { e ->
+        PlaylistImportEntry(
+            pos = e.optInt("pos"),
+            title = e.optString("title"),
+            artists = e.optJSONArray("artists").strings(),
+            album = e.optString("album"),
+            durationMs = e.optLong("durationMs"),
+            sourceId = e.optString("sourceId"),
+            sourceKey = e.optString("sourceKey"),
+            path = e.optString("path"),
+            raw = e.optString("raw"),
+            alternates = e.optJSONArray("alternates").mapObjects {
+                TitleReading(it.optString("title"), it.optJSONArray("artists").strings())
+            },
+        )
+    }
+
     suspend fun parsePlaylistImport(input: String, name: String = ""): CoreResult<PlaylistImportPreview> {
         val req: JSONObject.() -> Unit = {
             put("input", input)
@@ -238,22 +259,7 @@ object CloudyCore {
     }
 
     private fun parsePlaylistReply(data: JSONObject, name: String): PlaylistImportPreview {
-        val entries = data.optJSONArray("entries").mapObjects { e ->
-            PlaylistImportEntry(
-                pos = e.optInt("pos"),
-                title = e.optString("title"),
-                artists = e.optJSONArray("artists").strings(),
-                album = e.optString("album"),
-                durationMs = e.optLong("durationMs"),
-                sourceId = e.optString("sourceId"),
-                sourceKey = e.optString("sourceKey"),
-                path = e.optString("path"),
-                raw = e.optString("raw"),
-                alternates = e.optJSONArray("alternates").mapObjects {
-                    TitleReading(it.optString("title"), it.optJSONArray("artists").strings())
-                },
-            )
-        }
+        val entries = parseImportEntries(data.optJSONArray("entries"))
         val repeated = data.optJSONArray("duplicates").mapObjects { d ->
             val at = d.optJSONArray("positions") ?: JSONArray()
             List(at.length()) { at.getInt(it) }
@@ -321,8 +327,6 @@ object CloudyCore {
 
     private fun <T> JSONArray?.mapObjects(read: (JSONObject) -> T): List<T> =
         if (this == null) emptyList() else List(length()) { read(getJSONObject(it)) }
-
-    suspend fun newCloudId(): CoreResult<String> = call("cloud.new_id") { it.optString("id", "") }
 
     /** [count] new ids at once, for changes that belong together. */
     suspend fun newCloudIds(count: Int): CoreResult<List<String>> =
@@ -733,6 +737,11 @@ object CloudyCore {
             progress = progress,
             queue = queue,
             lyricOffset = lyricOffset,
+            origin = data.optJSONObject("origin")?.let { o ->
+                o.keys().asSequence().associateWith { kind ->
+                    o.getJSONObject(kind).let { CloudExtraOrigin(it.optLong("age"), it.optBoolean("own")) }
+                }
+            }.orEmpty(),
         )
     }
 
@@ -806,6 +815,46 @@ object CloudyCore {
             }
         }
         return call("cloud.exchange_extras", req) { parseExtrasOutcome(it, after) }
+    }
+
+    suspend fun syncImports(
+        device: CloudDevice,
+        playlists: List<String>,
+        lists: Map<String, ImportManifest>,
+        cursorJson: String,
+    ): CoreResult<ImportsOutcome> {
+        val req: JSONObject.() -> Unit = {
+            put("device", device.toJson())
+            put("playlists", JSONArray(playlists))
+            put("lists", JSONObject().apply {
+                for ((id, li) in lists) put(id, JSONObject().put("kind", li.kind).put("platform", li.platform)
+                    .put("originId", li.originId).put("rev", li.rev).put("hash", li.hash)
+                    .put("entries", JSONArray().apply {
+                        for (e in li.entries) put(JSONObject().put("pos", e.pos).put("title", e.title)
+                            .put("artists", JSONArray(e.artists)).put("album", e.album).put("durationMs", e.durationMs)
+                            .put("sourceId", e.sourceId).put("sourceKey", e.sourceKey))
+                    }))
+            })
+            if (cursorJson.isNotEmpty()) put("cursor", JSONObject(cursorJson))
+        }
+        return call("cloud.sync_imports", req) { data ->
+            val revisions = data.getJSONObject("revisions")
+            val newer = data.getJSONObject("lists")
+            ImportsOutcome(
+                lists = newer.keys().asSequence().associateWith { id ->
+                    val li = newer.getJSONObject(id)
+                    ImportManifest(
+                        li.optString("kind"), li.optString("platform"), li.optString("originId"),
+                        li.optLong("rev"), li.optString("hash"), parseImportEntries(li.optJSONArray("entries")),
+                    )
+                },
+                revisions = revisions.keys().asSequence().associateWith { id ->
+                    revisions.getJSONObject(id).let { it.getLong("rev") to it.getString("hash") }
+                },
+                notice = data.optString("notice"),
+                cursorJson = data.optJSONObject("cursor")?.toString().orEmpty(),
+            )
+        }
     }
 
     suspend fun loadProfile(device: CloudDevice): CoreResult<CloudProfileOutcome> {
@@ -906,7 +955,7 @@ object CloudyCore {
         call("source.preview_bytes", { put("content", content) }, ::parseSourcePreview)
 
     private fun packsJson(packs: List<SourcePackSpec>) = JSONArray().apply {
-        for (p in packs) put(JSONObject().put("raw", p.document).put("disabled", JSONArray(p.disabledChildren.sorted())))
+        for (p in packs) put(JSONObject().put("raw", p.document).put("children", JSONArray(p.children)))
     }
 
     suspend fun searchSources(query: String, packs: List<SourcePackSpec>): CoreResult<List<RemoteTrack>> {

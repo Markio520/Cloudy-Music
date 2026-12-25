@@ -214,6 +214,7 @@ abstract class SQLiteOpenHelper(
 
     abstract fun onCreate(db: SQLiteDatabase)
     abstract fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int)
+    open fun onOpen(db: SQLiteDatabase) {}
     open fun onConfigure(db: SQLiteDatabase) = Unit
 
     open val writableDatabase: SQLiteDatabase
@@ -231,6 +232,7 @@ abstract class SQLiteOpenHelper(
                 }
             }
             db = opened
+            onOpen(opened)
         }
 
     open val readableDatabase: SQLiteDatabase get() = writableDatabase

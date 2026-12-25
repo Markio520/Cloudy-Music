@@ -313,6 +313,9 @@ func (a *app) checkedOriginFile(tr model.Track) string {
 // stream it. A song pinned to a source plays only audio that came from it.
 // It runs on the player's goroutine.
 func (a *app) playbackFile(t model.Track) string {
+	if path := a.fileOfOtherDevice(t); path != "" {
+		return path
+	}
 	x := a.dl.origins.known()
 	o := x.find(t)
 	if o == nil || t.PinnedSource != "" && t.PinnedSource != o.From {

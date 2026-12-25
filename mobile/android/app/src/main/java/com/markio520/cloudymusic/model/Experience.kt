@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.model
 
+import com.markio520.cloudymusic.core.CloudSong
+import com.markio520.cloudymusic.core.ImportManifest
+import com.markio520.cloudymusic.core.PlaylistImportEntry
 import com.markio520.cloudymusic.core.PlaylistImportPreview
 
 internal fun playlistFileName(displayName: String): String =
@@ -7,7 +10,25 @@ internal fun playlistFileName(displayName: String): String =
         .takeUnless { it.isBlank() || ':' in it || '/' in it || '\\' in it || it.all(Char::isDigit) }
         ?: "导入歌单"
 
-data class ImportPlan(val tracks: List<TrackItem>, val duplicates: Int, val missing: Int) {
+/** One line of the imported file and what became of it. [track] is the song or placeholder it stands for. */
+data class ImportRow(val entry: PlaylistImportEntry, val status: ImportTrackStatus, val track: TrackItem? = null)
+
+/** [rows] follow the file line by line; [tracks] are the distinct songs that go into the playlist. */
+data class ImportPlan(
+    val tracks: List<TrackItem>,
+    val duplicates: Int,
+    val missing: Int,
+    val rows: List<ImportRow> = tracks.mapIndexed { i, track ->
+        ImportRow(
+            PlaylistImportEntry(
+                i + 1, track.title, listOf(track.artist).filter { it.isNotBlank() && it != UNKNOWN_ARTIST },
+                track.album, track.durationMs, track.sourceId, track.sourceKey,
+            ),
+            if (track.playable) ImportTrackStatus.MATCHED else ImportTrackStatus.PENDING,
+            track,
+        )
+    },
+) {
     val pending get() = tracks.count { !it.playable }
 }
 
@@ -35,37 +56,183 @@ internal fun ImportTrackRecord.findMatch(playableByTitle: Map<String, List<Track
     return candidates.firstOrNull { rawAlbum.isNotBlank() && it.album.equals(rawAlbum, true) } ?: candidates.firstOrNull()
 }
 
+/** Identifies the same line in two imports of one playlist: its source key, or title, artists and album. */
+internal fun importRowKey(title: String, artists: List<String>, album: String, sourceId: String, sourceKey: String): List<String> =
+    if (sourceId.isNotBlank() && sourceKey.isNotBlank()) listOf(sourceId, sourceKey)
+    else listOf(foldTitle(title), artists.joinToString(ARTIST_JOINER) { foldTitle(it) }, foldTitle(album))
+
+internal fun ImportTrackRecord.rowKey(): List<String> =
+    importRowKey(rawTitle, artists(), rawAlbum, rawSourceId, rawSourceKey)
+
+private fun ImportTrackRecord.artists() = rawArtist.split(ARTIST_JOINER).filter { it.isNotBlank() }
+
+/** Stands for the row in a playlist until it has a song. */
+internal fun PlaylistImportEntry.placeholder(): TrackItem {
+    val key = importRowKey(title, artists, album, sourceId, sourceKey)
+    val stableId = java.util.UUID.nameUUIDFromBytes(key.joinToString("\u001f").toByteArray())
+    return TrackItem(
+        identityKey = "import:$stableId",
+        title = title.trim(), artist = artists.joinToString(ARTIST_JOINER).ifBlank { UNKNOWN_ARTIST },
+        album = album, durationMs = durationMs, sourceId = sourceId.ifBlank { "import" },
+        sourceKey = sourceKey.ifBlank { "imp-$stableId" },
+    )
+}
+
+private fun ImportTrackRecord.entry(): PlaylistImportEntry =
+    origin ?: PlaylistImportEntry(0, rawTitle, artists(), rawAlbum, durationMs, rawSourceId, rawSourceKey)
+
+/** The rows for the other devices. A line without a title is only of use here. */
+internal fun PlaylistImportRecord.manifest() = ImportManifest(
+    format, platform, originId, syncRev, syncHash,
+    items.filter { it.rawTitle.isNotBlank() }.mapIndexed { i, item -> item.entry().copy(pos = i + 1) },
+)
+
+/**
+ * The record after a newer list of rows came from another device. Which songs are in the playlist is not
+ * decided here, [songs] is what it has. What the user did with a row on this phone stays with the row,
+ * and rows that were matched by hand stay as long as their song does.
+ */
+internal fun ImportManifest.record(
+    playlist: PlaylistItem,
+    old: PlaylistImportRecord?,
+    songs: List<TrackItem>,
+    cloudSong: (TrackItem) -> CloudSong,
+): PlaylistImportRecord {
+    val rows = entries.map { it.copy(pos = 0, path = "", raw = "", alternates = emptyList()) }
+    val before = old?.items.orEmpty().mapTo(mutableListOf()) { it.entry() to it }
+    val free = songs.toMutableList()
+    fun take(match: (TrackItem) -> Boolean): TrackItem? = free.firstOrNull(match)?.also { free.remove(it) }
+    for ((_, item) in before) item.songKey?.let { key -> take { it.identityKey == key } }
+    val kept = rows.map { e -> before.indexOfFirst { it.first == e }.takeIf { it >= 0 }?.let { before.removeAt(it).second } }
+    val left = before.map { it.second }.filter { item ->
+        (item.locked || item.manuallyAdded) && songs.any { it.identityKey == item.songKey }
+    }
+    // Songs of rows that are gone can stand for the new ones.
+    for ((_, item) in before) if (item !in left) songs.firstOrNull { it.identityKey == item.songKey }?.let(free::add)
+    val seen = hashSetOf<List<String>>()
+    val items = rows.mapIndexed { i, e ->
+        val first = seen.add(importRowKey(e.title, e.artists, e.album, e.sourceId, e.sourceKey))
+        kept[i] ?: run {
+            val placeholder = e.placeholder()
+            val byKey = if (!first || e.sourceKey.isBlank()) null else
+                take { song -> cloudSong(song).let { it.source == e.sourceId && it.key == e.sourceKey } }
+            val song = if (!first) null else byKey ?: take { it.identityKey == placeholder.identityKey }
+                ?: take { foldTitle(it.title) == foldTitle(e.title) && listOf(it).byArtist(e.artists).isNotEmpty() }
+            val row = ImportTrackRecord(
+                id = newImportRowId(),
+                rawTitle = e.title.trim(), rawArtist = e.artists.joinToString(ARTIST_JOINER), rawAlbum = e.album,
+                durationMs = e.durationMs, rawSourceId = e.sourceId, rawSourceKey = e.sourceKey,
+                status = when {
+                    !first -> ImportTrackStatus.DUPLICATE
+                    song?.playable == true -> ImportTrackStatus.MATCHED
+                    else -> ImportTrackStatus.PENDING
+                },
+                matchedIdentityKey = song?.takeIf { it.playable }?.identityKey,
+                placeholderKey = song?.takeIf { !it.playable }?.identityKey,
+            )
+            // Sent back as it came, or the devices would never agree on one content.
+            if (row.entry() == e) row else row.copy(origin = e)
+        }
+    } + left
+    return PlaylistImportRecord(
+        playlistId = playlist.id, sourceName = old?.sourceName ?: playlist.name, format = kind,
+        importedAt = old?.importedAt ?: System.currentTimeMillis(), totalRawRows = items.size,
+        matchedCount = 0, pendingCount = 0, duplicateCount = 0, failedCount = 0, items = items,
+        platform = platform, originId = originId, syncRev = rev, syncHash = hash,
+    ).recalculateCounts()
+}
+
 internal fun PlaylistImportPreview.planImport(library: List<TrackItem>): ImportPlan {
     val available = library.playableByTitle()
     val seen = mutableSetOf<List<String>>()
     val songs = linkedMapOf<String, TrackItem>()
-    var missing = 0
-    for (entry in entries) {
+    val rows = entries.map { entry ->
         val title = entry.title.trim()
-        if (title.isBlank()) { missing++; continue }
-        val key = if (entry.sourceId.isNotBlank() && entry.sourceKey.isNotBlank())
-            listOf(entry.sourceId, entry.sourceKey)
-        else listOf(title.lowercase(),entry.artists.joinToString().lowercase(),entry.album.lowercase())
-        if (!seen.add(key)) continue
+        if (title.isBlank()) return@map ImportRow(entry, ImportTrackStatus.FAILED)
+        val key = importRowKey(title, entry.artists, entry.album, entry.sourceId, entry.sourceKey)
+        if (!seen.add(key)) return@map ImportRow(entry, ImportTrackStatus.DUPLICATE)
         val candidates = available[foldTitle(title)].orEmpty().byArtist(entry.artists)
-        val stableId = java.util.UUID.nameUUIDFromBytes(key.joinToString("\u001f").toByteArray())
         val track = candidates.firstOrNull { entry.album.isNotBlank() && it.album.equals(entry.album,true) }
             ?: candidates.singleOrNull()
-            ?: TrackItem(
-                identityKey = "import:$stableId",
-                title = title, artist = entry.artists.joinToString(ARTIST_JOINER).ifBlank { UNKNOWN_ARTIST },
-                album = entry.album, sourceId = entry.sourceId.ifBlank { "import" },
-                sourceKey = entry.sourceKey.ifBlank { "imp-$stableId" },
-            )
-        songs.putIfAbsent(track.identityKey, track)
+            ?: entry.placeholder()
+        when {
+            songs.putIfAbsent(track.identityKey, track) != null -> ImportRow(entry, ImportTrackStatus.DUPLICATE)
+            track.playable -> ImportRow(entry, ImportTrackStatus.MATCHED, track)
+            else -> ImportRow(entry, ImportTrackStatus.PENDING, track)
+        }
     }
-    return ImportPlan(songs.values.toList(), entries.size - missing - songs.size, missing)
+    return ImportPlan(
+        songs.values.toList(),
+        rows.count { it.status == ImportTrackStatus.DUPLICATE },
+        rows.count { it.status == ImportTrackStatus.FAILED },
+        rows,
+    )
+}
+
+/**
+ * The import details of [plan]. Rows locked by the user in [previous] keep their match: each one is used
+ * once, by the same line of the new file. Locked rows the new file no longer has stay as well.
+ */
+internal fun ImportPlan.importRecord(
+    playlistId: String,
+    preview: PlaylistImportPreview?,
+    sourceName: String,
+    now: Long,
+    previous: PlaylistImportRecord? = null,
+): PlaylistImportRecord {
+    val locked = previous?.items.orEmpty().filter { it.locked && !it.matchedIdentityKey.isNullOrBlank() }
+    val exact = locked.groupByTo(hashMapOf()) { it.rowKey() }
+    val kept = arrayOfNulls<ImportTrackRecord>(rows.size)
+    rows.forEachIndexed { i, row ->
+        val entry = row.entry
+        if (row.track != null) {
+            kept[i] = exact[importRowKey(entry.title, entry.artists, entry.album, entry.sourceId, entry.sourceKey)]?.removeFirstOrNull()
+        }
+    }
+    // The other file may lack the album or the source, the song is then known by title and artists.
+    val byName = exact.values.flatten().groupByTo(hashMapOf()) { importRowKey(it.rawTitle, it.artists(), "", "", "") }
+    rows.forEachIndexed { i, row ->
+        val entry = row.entry
+        if (row.track == null || kept[i] != null) return@forEachIndexed
+        val candidates = byName[importRowKey(entry.title, entry.artists, "", "", "")] ?: return@forEachIndexed
+        kept[i] = candidates.firstOrNull {
+            (it.rawAlbum.isBlank() || entry.album.isBlank() || foldTitle(it.rawAlbum) == foldTitle(entry.album)) &&
+                (it.rawSourceKey.isBlank() || entry.sourceKey.isBlank())
+        }?.also(candidates::remove)
+    }
+    val items = rows.mapIndexed { i, row ->
+        val entry = row.entry
+        val fresh = ImportTrackRecord(
+            id = newImportRowId(),
+            rawTitle = entry.title.trim(),
+            rawArtist = entry.artists.joinToString(ARTIST_JOINER),
+            rawAlbum = entry.album,
+            durationMs = entry.durationMs,
+            status = row.status,
+            matchedIdentityKey = row.track?.identityKey?.takeIf { row.status == ImportTrackStatus.MATCHED },
+            rawSourceId = entry.sourceId,
+            rawSourceKey = entry.sourceKey,
+            placeholderKey = row.track?.identityKey?.takeIf { row.status == ImportTrackStatus.PENDING },
+        )
+        kept[i] ?: fresh
+    }
+    val used = kept.mapNotNullTo(hashSetOf()) { it?.id }
+    return PlaylistImportRecord(
+        playlistId = playlistId,
+        sourceName = preview?.name.orEmpty().ifBlank { sourceName },
+        format = preview?.format ?: previous?.format ?: "txt",
+        importedAt = now,
+        totalRawRows = rows.size,
+        matchedCount = 0, pendingCount = 0, duplicateCount = 0, failedCount = 0,
+        items = items + locked.filter { it.id !in used },
+        syncRev = previous?.syncRev ?: 0L,
+        syncHash = previous?.syncHash.orEmpty(),
+    ).recalculateCounts()
 }
 
 // Local album art can carry the MediaStore album id. Never group unknown albums together.
 private fun TrackItem.albumGroup(): String? {
     if (album.isBlank() || album == "未知专辑") return null
-    if (coverUri.startsWith("content://media/") && coverUri.contains("/albumart/")) return coverUri
     val mediaId = coverUri.substringAfter("#cloudy-audio-cover:", "").toLongOrNull()
     if (mediaId != null && mediaId > 0 && coverUri.startsWith("content://media/")) return "media:$mediaId"
     return listOf(album.trim(), artist.trim()).joinToString("\u001f").lowercase()

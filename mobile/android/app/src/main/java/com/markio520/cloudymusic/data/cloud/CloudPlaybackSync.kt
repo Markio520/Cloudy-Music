@@ -5,6 +5,7 @@ import com.markio520.cloudymusic.core.*
 import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.data.STORAGE_FULL
 import com.markio520.cloudymusic.data.STORAGE_FULL_MESSAGE
+import com.markio520.cloudymusic.data.newSyncId
 import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.TrackItem
 import java.security.MessageDigest
@@ -21,7 +22,9 @@ private fun CloudExtraUploadItem.signature(): String {
 
 private const val OFFSETS = "offsets"
 private const val OFFSETS_ELSEWHERE = "offsetsElsewhere"
+private const val OFFSETS_RESEND = "offsetsResend"
 private const val MAX_OFFSETS = 2000
+private val PLAYBACK_KINDS = listOf("history", "progress", "queue")
 
 private fun JSONObject.offsets(name: String): Map<String, Long>? = optJSONObject(name)?.let { map ->
     map.keys().asSequence().associateWith { map.optLong(it) }
@@ -50,12 +53,15 @@ internal suspend fun CloudSyncSession.syncPlayback(
     prefs: CloudSyncScopePrefs,
     upload: Boolean = true,
     connected: () -> Boolean = { repo.stillConnected(device, prefs) },
+    check: suspend (List<CloudChange>) -> CoreResult<List<CheckedChange>> = CloudyCore::checkChanges,
     exchange: suspend (Long, List<CloudExtraUploadItem>) -> CoreResult<CloudExtrasOutcome> = { after, items ->
         CloudyCore.exchangeExtras(device, after, items)
     },
 ) {
     // The cloud skips an upload that was made without knowing its newest content. After reading that, try once more.
-    if (exchangePlayback(repo, prefs, upload, connected, exchange)) exchangePlayback(repo, prefs, upload, connected, exchange)
+    if (exchangePlayback(repo, prefs, upload, connected, check, exchange)) {
+        exchangePlayback(repo, prefs, upload, connected, check, exchange)
+    }
 }
 
 /** Returns whether something from this phone still has to be sent. */
@@ -64,33 +70,44 @@ private suspend fun CloudSyncSession.exchangePlayback(
     prefs: CloudSyncScopePrefs,
     upload: Boolean,
     connected: () -> Boolean,
+    check: suspend (List<CloudChange>) -> CoreResult<List<CheckedChange>>,
     exchange: suspend (Long, List<CloudExtraUploadItem>) -> CoreResult<CloudExtrasOutcome>,
 ): Boolean {
     val db = repo.db
     val version = JSONObject(db.getState("cloud_optional", "{}"))
     val now = System.currentTimeMillis() / 1000
     // Earlier versions did not keep the cloud's offsets: read them once more before sending any.
-    val rereading = prefs.syncLyricOffsets && version.optLong("after") > 0 && !version.has(OFFSETS)
+    var rereading = prefs.syncLyricOffsets && version.optLong("after") > 0 && !version.has(OFFSETS)
     val after = if (rereading) 0L else version.optLong("after")
     val boundAt = db.getState("cloud_bound_at").toLongOrNull() ?: 0L
     val uploads = mutableListOf<CloudExtraUploadItem>()
     val recent = db.getRecentTracksWithTimestamps(100).filter { it.second >= boundAt }
+    val playback = if (prefs.syncProgress || prefs.syncQueue) repo.loadPlaybackSnapshot() else null
+    // One song the cloud refuses would fail the whole request: leave it out.
+    val listed = (if (prefs.syncHistory) recent.map { it.first } else emptyList()) + playback?.queue.orEmpty()
+    val checks = check(listed.map(repo::cloudSong).distinctBy { it.portableId() }.map {
+        CloudChange(id = newSyncId(), kind = "add", list = LIKES, song = it)
+    }).checked()
+    val fine = checks.filter { it.reason.isEmpty() }.mapNotNull { it.change.song }.associateBy { it.portableId() }
+    fun songOf(track: TrackItem): CloudSong? = fine[repo.cloudSong(track).portableId()]
     if (prefs.syncHistory && recent.isNotEmpty()) {
         val songs = JSONArray()
-        for ((track, _) in recent) songs.put(Coordinator.cloudSongToJson(Coordinator.sanitizeSongForCloud(track)))
+        for ((track, _) in recent) songOf(track)?.let { songs.put(Coordinator.cloudSongToJson(it)) }
         val data = JSONObject().put("songs", songs).put("updatedAt", now)
         uploads += CloudExtraUploadItem("history", now, data.toString())
     }
-    val playback = if (prefs.syncProgress || prefs.syncQueue) repo.loadPlaybackSnapshot() else null
     if (playback != null && db.getState("cloud_local_playback_at").toLongOrNull()?.let { it >= boundAt } == true) {
-        val current = playback.queue[playback.index]
-        if (prefs.syncProgress) {
+        val current = songOf(playback.queue[playback.index])
+        if (prefs.syncProgress && current != null) {
             uploads += Coordinator.buildProgressExtraItem(current, playback.positionMs, repo.defaultDeviceName(), now)
         }
         if (prefs.syncQueue) {
-            val start = (playback.index - 249).coerceIn(0, (playback.queue.size - 500).coerceAtLeast(0))
-            uploads += Coordinator.buildQueueExtraItem(
-                playback.queue.drop(start).take(500), playback.index - start, playback.positionMs, now,
+            val before = playback.queue.take(playback.index).mapNotNull(::songOf)
+            val songs = before + playback.queue.drop(playback.index).mapNotNull(::songOf)
+            val start = (before.size - 249).coerceIn(0, (songs.size - 500).coerceAtLeast(0))
+            val part = songs.drop(start).take(500)
+            if (part.isNotEmpty()) uploads += Coordinator.buildQueueExtraItem(
+                part, (before.size - start).coerceAtMost(part.lastIndex), playback.positionMs, now,
             )
         }
     }
@@ -107,13 +124,13 @@ private suspend fun CloudSyncSession.exchangePlayback(
     fun offsetsHere(prefs: LyricsUserPrefs): Map<String, Long> {
         val mine = buildMap {
             for ((key, value) in prefs.trackOffsetsMs) {
-                db.getTrack(key)?.let { put(Coordinator.sanitizeSongForCloud(it).portableId(), value) }
+                db.getTrack(key)?.let { put(repo.cloudSong(it).portableId(), value) }
             }
         }
         return mine + base.orEmpty().filterKeys { it !in mine && (elsewhere?.has(it) == true || trackKey(it) == null) }
     }
     val offsets = if (prefs.syncLyricOffsets) offsetsHere(repo.loadLyricsPrefs()) else emptyMap()
-    if (prefs.syncLyricOffsets && base != null && offsets != base && offsets.size <= MAX_OFFSETS) {
+    if (prefs.syncLyricOffsets && base != null && (offsets != base || version.has(OFFSETS_RESEND)) && offsets.size <= MAX_OFFSETS) {
         val data = JSONObject().put("offsets", JSONObject(offsets)).put("updatedAt", now)
         uploads += CloudExtraUploadItem("lyric_offset", now, data.toString(), clear = offsets.isEmpty())
     }
@@ -126,27 +143,33 @@ private suspend fun CloudSyncSession.exchangePlayback(
         changed = emptyList()
         result = exchange(after, changed)
     }
+    // The cloud was put back from a backup and is behind what this phone saw. Read it from the start:
+    // what is here stays, what only the cloud has is added, and this phone's data goes up again.
+    val putBack = result.code == "cursor_rollback" && after > 0
+    if (putBack) {
+        if (!connected()) return false
+        rereading = true
+        changed = emptyList()
+        result = exchange(0L, changed)
+        PLAYBACK_KINDS.forEach(version::remove)
+    }
     val response = result.checked()
     if (!response.supported) throw CloudSyncFailure("当前服务器不支持扩展同步")
     if (!connected()) return false
     val local by lazy { db.getAllTracks().filter(TrackItem::playable) }
-    val active = playback?.queue?.get(playback.index)?.let(Coordinator::sanitizeSongForCloud)
-    val progress = response.progress?.takeIf {
-        prefs.syncProgress && !(it.deviceName == repo.defaultDeviceName() && it.song == active &&
-            it.positionMs == playback?.positionMs)
-    }
-    val queue = response.queue?.takeIf {
-        prefs.syncQueue && !(it.songs.getOrNull(it.index) == active && it.positionMs == playback?.positionMs)
-    }
-    // Not our own content coming back: the cloud kept another device's. Send ours again, unless that is newer.
+    val received = System.currentTimeMillis()
+    fun foreign(kind: String) = response.origin[kind]?.own != true
+    // Ages come from the server's clock alone, so a wrong clock on either device does not matter.
+    fun takenAt(kind: String) = received - (response.origin[kind]?.ageSeconds ?: 0L) * 1000
+    val progress = response.progress?.takeIf { prefs.syncProgress && foreign("progress") }?.copy(updatedAt = takenAt("progress"))
+    val queue = response.queue?.takeIf { prefs.syncQueue && foreign("queue") }?.copy(updatedAt = takenAt("queue"))
+    // The cloud kept what another device had sent. Send ours again, unless that is newer.
     val playedAt = db.getState("cloud_local_playback_at").toLongOrNull() ?: 0L
-    fun olderThanHere(at: Long) = (if (at > 9_999_999_999L) at else at * 1000) < playedAt
     val refused = buildSet {
         for (item in changed) when (item.kind) {
-            "history" -> if (response.history != null && response.history?.songs?.map { it.portableId() } !=
-                recent.map { Coordinator.sanitizeSongForCloud(it.first).portableId() }) add(item.kind)
-            "progress" -> if (progress != null && olderThanHere(progress.updatedAt)) add(item.kind)
-            "queue" -> if (queue != null && olderThanHere(queue.updatedAt)) add(item.kind)
+            "history" -> if (response.history != null && foreign(item.kind)) add(item.kind)
+            "progress" -> if (progress != null && takenAt(item.kind) < playedAt) add(item.kind)
+            "queue" -> if (queue != null && takenAt(item.kind) < playedAt) add(item.kind)
         }
     }
     if (!rereading && (progress != null || queue != null)) continuation.value = Coordinator.resolveRemoteContinuation(progress, queue, local)
@@ -156,10 +179,10 @@ private suspend fun CloudSyncSession.exchangePlayback(
         if (prefs.syncLyricOffsets) {
             val cloud = response.lyricOffset?.offsets?.filterValues { it != 0 }
                 ?.mapValues { it.value.toLong().coerceIn(LyricsUserPrefs.MIN_OFFSET_MS, LyricsUserPrefs.MAX_OFFSET_MS) }
-                ?: if (changed.any { it.kind == "lyric_offset" }) offsets else base.orEmpty()
+                ?: if (putBack) emptyMap() else if (changed.any { it.kind == "lyric_offset" }) offsets else base.orEmpty()
             val current = repo.loadLyricsPrefs()
             val before = offsetsHere(current)
-            val merged = mergeLyricOffsets(base, before, cloud)
+            val merged = if (putBack) cloud + before else mergeLyricOffsets(base, before, cloud)
             val next = current.trackOffsetsMs.toMutableMap()
             for (id in before.keys + merged.keys) {
                 val key = trackKey(id) ?: continue
@@ -167,8 +190,10 @@ private suspend fun CloudSyncSession.exchangePlayback(
                 if (value == null) next.remove(key) else next[key] = value
             }
             if (next != current.trackOffsetsMs) repo.saveLyricsPrefs(current.copy(trackOffsetsMs = next))
-            version.put(OFFSETS, JSONObject(cloud))
-            version.put(OFFSETS_ELSEWHERE, JSONObject(cloud.filterKeys { trackKey(it) == null }))
+            val known = if (putBack) merged else cloud
+            version.put(OFFSETS, JSONObject(known))
+            version.put(OFFSETS_ELSEWHERE, JSONObject(known.filterKeys { trackKey(it) == null }))
+            if (putBack) version.put(OFFSETS_RESEND, true) else if (changed.any { it.kind == "lyric_offset" }) version.remove(OFFSETS_RESEND)
             waiting = merged != cloud && merged.size <= MAX_OFFSETS
         }
         changed.filter { it.kind !in refused && it.kind != "lyric_offset" }.forEach { version.put(it.kind, it.signature()) }

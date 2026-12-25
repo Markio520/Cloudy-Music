@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -104,7 +105,7 @@ fun AddMusicSheet(
 private fun AddMusicRow(title: String, detail: String, icon: ImageVector, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
-        Modifier.fillMaxWidth().height(60.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {

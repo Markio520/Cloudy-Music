@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +13,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/netproxy/proxytest"
 )
 
 func manifest(origin string) Manifest {
@@ -268,5 +271,26 @@ func TestFetchImportSSRFProtection(t *testing.T) {
 		if err != nil || string(data) != `{"ok":true}` {
 			t.Fatalf("loopback FetchImport(%q) = %q, %v", raw, string(data), err)
 		}
+	}
+}
+
+func TestImportThroughTheProxyKeepsTheAddressCheck(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	p := proxytest.Start(t, srv.Listener.Addr().String())
+	resolved := "8.8.8.8"
+	client := newImportClient(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(resolved)}, nil
+	})
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	data, err := fetchImportWithClient(t.Context(), "https://packs.example/pack.json", client)
+	if err != nil || string(data) != `{"ok":true}` || !slices.Equal(p.Seen(), []string{"CONNECT 8.8.8.8:443"}) {
+		t.Fatalf("%q, %v, proxy saw %v", data, err, p.Seen())
+	}
+	resolved = "10.0.0.1"
+	if _, err = fetchImportWithClient(t.Context(), "https://packs.example/pack.json", client); !errors.Is(err, errBlockedImportAddr) || len(p.Seen()) != 1 {
+		t.Fatalf("a private address went to the proxy: %v, %v", err, p.Seen())
 	}
 }

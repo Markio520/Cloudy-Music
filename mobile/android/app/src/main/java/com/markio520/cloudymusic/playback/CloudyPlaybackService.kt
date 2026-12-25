@@ -342,10 +342,8 @@ class CloudyPlaybackService : MediaLibraryService() {
                     }
                 }
                 return tracks.map { track ->
-                    val resolved = if (track.uri.isNotBlank()) Uri.parse(track.uri)
-                        else Uri.fromParts(STREAM_SCHEME, track.identityKey, null)
                     CloudyAutoBrowseTree.playableItem(track).buildUpon()
-                        .setMediaId(track.identityKey).setUri(resolved).build()
+                        .setMediaId(track.identityKey).setUri(track.playbackUri()).build()
                 }
             }
         }

@@ -201,7 +201,6 @@ data class DownloadSettings(
     val quality: DownloadQuality = DownloadQuality.LOSSLESS_FIRST,
     val downloadTreeUri: String = "",
     val downloadDirLabel: String = "系统音乐目录 / Cloudy",
-    val maxCacheMb: Int = 512,
 )
 
 data class CacheStats(
@@ -209,6 +208,9 @@ data class CacheStats(
     val playbackTempCacheBytes: Long = 0L,
     val totalCacheBytes: Long = 0L,
     val maxCacheMb: Int = 512,
+    /** Not cache and not in the total: pictures of downloaded songs and backgrounds the user chose. */
+    val offlineCoverBytes: Long = 0L,
+    val backgroundBytes: Long = 0L,
 ) {
     val maxCacheBytes: Long
         get() = maxCacheMb.coerceAtLeast(1).toLong() * 1024L * 1024L
@@ -372,7 +374,7 @@ object DownloadFileNameHelper {
             .replace(MULTI_SPACE, " ")
             .trim()
             .trim('.')
-        return cleaned.take(80)
+        return cleaned
     }
 
     fun normalizeExtension(ext: String): String {
@@ -389,27 +391,56 @@ object DownloadFileNameHelper {
         val safeTitle = sanitizeSegment(title).ifBlank { "未知曲目" }
         val safeArtist = sanitizeSegment(artist)
         val safeExt = normalizeExtension(ext)
-        val base = if (safeArtist.isNotBlank()) "$safeArtist - $safeTitle" else safeTitle
-        return "${base.take(120)}.$safeExt"
+        val room = stemBytes(".$safeExt", RESERVED_NUMBER)
+        val fittedTitle = fitBytes(safeTitle, room)
+        // A long list of artists gives way first, so the title stays complete.
+        val fittedArtist = fitBytes(safeArtist, room - fittedTitle.utf8Size() - ARTIST_SEPARATOR.length)
+        return (if (fittedArtist.isNotBlank()) "$fittedArtist$ARTIST_SEPARATOR$fittedTitle" else fittedTitle) + ".$safeExt"
     }
+
+    /** Whether a created document still ends like the requested [wanted] name. */
+    fun keepsExtension(wanted: String, actual: String?): Boolean =
+        actual == null || actual.endsWith(wanted.substring(wanted.lastIndexOf('.')), ignoreCase = true)
+
+    /** Bytes left for the name itself. The lyrics file next to the song has to fit as well. */
+    private fun stemBytes(ext: String, number: String): Int =
+        MAX_NAME_BYTES - number.length - maxOf(ext.utf8Size(), ".lrc".length)
+
+    /** Cuts between complete characters as seen by the reader, a combined emoji is never split. */
+    private fun fitBytes(text: String, maxBytes: Int): String {
+        if (text.utf8Size() <= maxBytes) return text
+        val kept = StringBuilder()
+        var size = 0
+        for (character in COMPLETE_CHARACTER.findAll(text)) {
+            size += character.value.utf8Size()
+            if (size > maxBytes) break
+            kept.append(character.value)
+        }
+        return kept.toString().trimEnd(' ', '.')
+    }
+
+    private fun String.utf8Size() = toByteArray(Charsets.UTF_8).size
+
+    private const val ARTIST_SEPARATOR = " - "
+    private const val RESERVED_NUMBER = " (9999)"
+    private const val MAX_NAME_BYTES = 255
+    private val COMPLETE_CHARACTER = Regex("\\X", RegexOption.DOT_MATCHES_ALL)
 
     fun resolveConflictName(desiredFileName: String, existingNames: Set<String>): String {
         val normalizedExisting = existingNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
-        if (desiredFileName.lowercase(Locale.ROOT) !in normalizedExisting) {
-            return desiredFileName
-        }
         val dotIdx = desiredFileName.lastIndexOf('.')
         val stem = if (dotIdx > 0) desiredFileName.substring(0, dotIdx) else desiredFileName
         val ext = if (dotIdx > 0) desiredFileName.substring(dotIdx) else ""
-        var index = 1
+        fun numbered(number: String) = fitBytes(stem, stemBytes(ext, number)) + number + ext
+        var index = 0
         while (index < 10_000) {
-            val candidate = "$stem ($index)$ext"
+            val candidate = numbered(if (index == 0) "" else " ($index)")
             if (candidate.lowercase(Locale.ROOT) !in normalizedExisting) {
                 return candidate
             }
             index++
         }
-        return "$stem (${System.currentTimeMillis()})$ext"
+        return numbered(" (${System.currentTimeMillis()})")
     }
 
     fun mimeTypeForExtension(ext: String): String = when (normalizeExtension(ext)) {
@@ -449,13 +480,14 @@ object DownloadStateCodec {
     }
 
     /**
-     * After app process restart, any task previously marked DOWNLOADING is downgraded to PAUSED
-     * with speed reset to 0 so users or the scheduler can resume cleanly.
+     * A download that was running when the process ended waits in the queue again and continues
+     * from its saved part. Only the user pauses downloads.
      */
     fun restoreTasksAfterRestart(tasks: List<DownloadTask>): List<DownloadTask> = tasks.map { task ->
         when (task.status) {
             DownloadStatus.DOWNLOADING -> task.copy(
-                status = DownloadStatus.PAUSED,
+                status = DownloadStatus.QUEUED,
+                resolvedUrl = "",
                 speedBytesPerSec = 0L,
             )
             DownloadStatus.QUEUED, DownloadStatus.PAUSED -> task.copy(
@@ -547,3 +579,7 @@ fun formatTransferSpeed(bytesPerSec: Long): String {
     if (bytesPerSec <= 0L) return ""
     return "${formatByteSize(bytesPerSec)}/s"
 }
+
+/** Files are named after their task. [used] are the file names songs refer to. */
+internal fun orphanCovers(names: List<String>, used: Set<String>, taskIds: Set<String>): List<String> =
+    names.filter { it !in used && it.substringBefore('.') !in taskIds }

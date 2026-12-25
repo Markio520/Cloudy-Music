@@ -21,6 +21,10 @@ type Profile struct {
 type Preferences struct {
 	Appearance, Motion                                                                    string
 	LiquidGlass, GlobalGlass, SidebarGlass, MainGlass, GlassPanels, LyricTrans, LyricBlur bool
+
+	// LyricDisplayMode is original, translation, bilingual or roman. LyricTrans
+	// stays in step with it: on for translation and bilingual.
+	LyricDisplayMode string `json:",omitempty"`
 }
 
 // Sources and children are listed in priority order. The client must match
@@ -49,6 +53,11 @@ func (p Profile) Validate() error {
 	if prefs := p.Preferences; prefs != nil {
 		switch prefs.Appearance {
 		case "", "light", "dark", "system":
+		default:
+			return errProfileInvalid
+		}
+		switch prefs.LyricDisplayMode {
+		case "", "original", "translation", "bilingual", "roman":
 		default:
 			return errProfileInvalid
 		}

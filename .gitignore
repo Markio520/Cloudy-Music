@@ -25,3 +25,6 @@ Thumbs.db
 /cloud-device.json
 .env*
 !.env.example
+*.jks
+*.keystore
+/mobile/android/release.properties

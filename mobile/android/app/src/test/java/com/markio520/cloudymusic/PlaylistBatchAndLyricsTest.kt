@@ -4,7 +4,9 @@ import com.markio520.cloudymusic.core.LyricLine
 import com.markio520.cloudymusic.data.ExportFormat
 import com.markio520.cloudymusic.data.PlaylistExporter
 import com.markio520.cloudymusic.model.BatchSelectionState
+import com.markio520.cloudymusic.model.ImportPlan
 import com.markio520.cloudymusic.model.ImportTrackRecord
+import com.markio520.cloudymusic.model.importRecord
 import com.markio520.cloudymusic.model.ImportTrackStatus
 import com.markio520.cloudymusic.model.LyricDisplayMode
 import com.markio520.cloudymusic.model.LyricsUserPrefs
@@ -209,7 +211,10 @@ class PlaylistBatchAndLyricsTest {
             track("local:new-c", title = "花海", artist = "周杰伦"),
         )
 
-        val merged = mergeReimportKeepingManual(existing, record, newPlan)
+        val merged = mergeReimportKeepingManual(
+            existing, record,
+            ImportPlan(newPlan, 0, 0).importRecord("pl-import", null, "fav.m3u8", 1L, record).items,
+        )
         assertTrue("锁定项必须保留", "local:locked-a" in merged)
         assertFalse("锁定项不应被新匹配覆盖", "local:other-a" in merged)
         assertTrue("未锁定待匹配项应更新为新匹配", "local:resolved-b" in merged)
@@ -218,9 +223,7 @@ class PlaylistBatchAndLyricsTest {
         assertTrue("手动加入曲目必须保留", "local:manual-1" in merged)
 
         // 验证导入记录 JSON 序列化往返
-        val json = PlaylistImportRecord.mapToJson(mapOf(record.playlistId to record))
-        val parsed = PlaylistImportRecord.mapFromJson(json)
-        assertEquals(record, parsed[record.playlistId])
+        assertEquals(record, PlaylistImportRecord.fromJson(record.toJson()))
     }
 
     // ========================================================================

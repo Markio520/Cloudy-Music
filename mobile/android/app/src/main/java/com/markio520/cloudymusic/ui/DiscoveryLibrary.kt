@@ -11,18 +11,22 @@ sealed interface MusicPage {
     data class Artist(val name: String) : MusicPage
     data class Album(val name: String, val artist: String) : MusicPage
     data class Auto(val type: AutoSmartPlaylistType) : MusicPage
-    data class Custom(val playlist: CustomSmartPlaylist) : MusicPage
+    data class Custom(val id: String) : MusicPage
 }
 
 class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel, private val scope: CoroutineScope) {
     private val storage = Dispatchers.IO.limitedParallelism(1)
     private val lists = MutableStateFlow<List<CustomSmartPlaylist>>(emptyList())
     val custom = lists.asStateFlow()
+    private val _loaded = MutableStateFlow(false)
+    /** False until the saved lists are read; a list missing after that is really gone. */
+    val loaded = _loaded.asStateFlow()
     private val key = "custom_smart_playlists_v1"
 
     init {
         scope.launch(storage) {
             lists.value = SmartDiscoveryEngine.deserializeCustomSmartPlaylists(app.repository.db.getState(key))
+            _loaded.value = true
         }
     }
 
@@ -66,5 +70,5 @@ class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel
             )
         }
         DiscoveryContext(ui.localTracks, ui.favoriteKeys, byId, downloads, ui.playlists, daily = daily.map { it.track })
-    }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(5000), DiscoveryContext(emptyList()))
+    }.runningReduce { previous, next -> next.keepingIndexOf(previous) }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(5000), DiscoveryContext(emptyList()))
 }

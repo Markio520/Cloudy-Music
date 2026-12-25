@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -42,26 +43,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -72,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -84,11 +76,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import androidx.compose.ui.graphics.lerp
@@ -98,8 +88,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
-import com.markio520.cloudymusic.ui.theme.CloudyColors
-import com.markio520.cloudymusic.ui.theme.buildCloudyColors
+import com.markio520.cloudymusic.ui.theme.applySheetBars
 import kotlinx.coroutines.launch
 
 /**
@@ -139,7 +128,7 @@ fun CloudyMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -175,16 +164,17 @@ fun CloudyMenuDivider() {
 /**
  * The one presentation every popup in the app uses (it is the play queue's): docked to the bottom
  * edge, full width, 26dp top corners, M3 drag handle, scrim, slide and swipe-to-dismiss, content up
- * to 580dp. The fill is the queue's card colour made opaque, so the page does not show through.
- * [canDismiss] returning false keeps the sheet up (e.g. while a form is being submitted).
+ * to 580dp above the keyboard and the navigation bar. The fill is the queue's card colour made opaque,
+ * so the page does not show through. [canDismiss] returning false keeps the sheet up (e.g. while a form is
+ * being submitted), whichever way the user tries to close it. Short messages float above the topmost sheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CloudySheet(
     onDismiss: () -> Unit,
     canDismiss: () -> Boolean = { true },
-    /** When set, system back calls this first and closes the sheet only on false (e.g. a sub-panel returning to its menu). */
-    onBack: (() -> Boolean)? = null,
+    /** System back asks this first and closes the sheet only on false (e.g. a sub-panel returning to its menu). */
+    onBack: () -> Boolean = { false },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
@@ -200,20 +190,28 @@ fun CloudySheet(
         containerColor = c.surface.compositeOver(c.background),
         contentColor = c.inkPrimary,
         shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
-        properties = androidx.compose.material3.ModalBottomSheetProperties(shouldDismissOnBackPress = onBack == null),
+        dragHandle = {
+            Box {
+                BottomSheetDefaults.DragHandle()
+                SheetMessages()
+            }
+        },
+        // Material's own back handling closes without asking confirmValueChange, so back is always handled here.
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
-        // The sheet reads the property above only once, so a sheet with sub-panels always handles back itself.
-        if (onBack != null) {
-            androidx.activity.compose.BackHandler {
-                if (!onBack()) scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
+        BackHandler {
+            if (dismissible() && !onBack()) {
+                scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
             }
         }
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.applySheetBars(c.isDark) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 580.dp)
                 .navigationBarsPadding()
-                .imePadding(),
+                .imePadding()
+                .heightIn(max = 580.dp),
             content = content,
         )
     }
@@ -299,7 +297,7 @@ fun SheetActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -371,11 +369,12 @@ fun CloudyDialog(
     isDanger: Boolean = false,
     dismissLabel: String? = "取消",
     canDismiss: () -> Boolean = { true },
+    onBack: () -> Boolean = { false },
     onSecondary: () -> Unit = onDismissRequest,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
-    CloudySheet(onDismiss = onDismissRequest, canDismiss = canDismiss) {
+    CloudySheet(onDismiss = onDismissRequest, canDismiss = canDismiss, onBack = onBack) {
         Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 20.dp)) {
             Text(
                 text = title,
@@ -454,7 +453,7 @@ fun CloudyTextField(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(CloudyCorners.Card))
             .background(if (c.isDark) Color(0x0DFFFFFF) else Color(0xB8FFFFFF))
             .border(if (focused) 1.dp else 0.5.dp, borderColor, RoundedCornerShape(CloudyCorners.Card))
@@ -522,7 +521,7 @@ fun CloudyPrimaryButton(
     Row(
         modifier = modifier
             .pressScale(enabled)
-            .height(if (compact) 32.dp else 36.dp)
+            .heightIn(min = if (compact) 32.dp else 36.dp)
             .clip(CircleShape)
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
@@ -562,7 +561,7 @@ fun CloudySecondaryButton(
     Row(
         modifier = modifier
             .pressScale(enabled)
-            .height(36.dp)
+            .heightIn(min = 36.dp)
             .clip(CircleShape)
             .background(if (isDanger) c.dangerSoft else if (c.isDark) Color(0x14FFFFFF) else Color(0x0E000000))
             .clickable(enabled = enabled, onClick = onClick)

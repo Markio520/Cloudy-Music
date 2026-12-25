@@ -78,7 +78,11 @@ func signedPack(t *testing.T, id string, children ...sourcepack.Child) (sourcePr
 	if !env.OK || json.Unmarshal(env.Data, &preview) != nil {
 		t.Fatalf("%+v", env)
 	}
-	return preview, packSpec{Raw: preview.Raw}
+	spec := packSpec{Raw: preview.Raw}
+	for _, c := range preview.Sources {
+		spec.Children = append(spec.Children, c.ID)
+	}
+	return preview, spec
 }
 
 func searchSong(t *testing.T, packs ...packSpec) map[string]any {
@@ -110,7 +114,7 @@ func TestSignedLimitsHoldOnTheDevice(t *testing.T) {
 		t.Errorf("the package does not allow downloads: %+v", env)
 	}
 
-	changed := packSpec{Raw: strings.Replace(pack.Raw, "resolve", "reso1ve", 1)}
+	changed := packSpec{Raw: strings.Replace(pack.Raw, "resolve", "reso1ve", 1), Children: pack.Children}
 	if changed.Raw == pack.Raw {
 		// The manifest is encoded inside the package: change one of its letters.
 		i := len(pack.Raw) / 2
@@ -119,7 +123,7 @@ func TestSignedLimitsHoldOnTheDevice(t *testing.T) {
 	if env := mustInvoke(t, "source.search", map[string]any{"query": "夜曲", "packs": []packSpec{changed}}); env.OK {
 		t.Error("a changed package still runs")
 	}
-	off := packSpec{Raw: pack.Raw, Disabled: []string{"one"}}
+	off := packSpec{Raw: pack.Raw}
 	if env := mustInvoke(t, "source.search", map[string]any{"query": "夜曲", "packs": []packSpec{off}}); env.Code != "no_sources" {
 		t.Errorf("every child is off: %+v", env)
 	}

@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.system
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -38,13 +39,18 @@ object SystemShareAndShortcuts {
             if (track.album.isNotBlank()) append("\n专辑：").append(track.album)
             append("\n来自 Cloudy")
         }
+        return shareText(context, track.title, text)
+    }
+
+    /** False when nothing on the phone can take it. */
+    fun shareText(context: Context, subject: String, text: String): Boolean {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, track.title)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, text)
         }
         return runCatching {
-            context.startActivity(Intent.createChooser(intent, "分享歌曲信息").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(Intent.createChooser(intent, subject).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         }.getOrDefault(false)
     }
@@ -81,6 +87,7 @@ object SystemShareAndShortcuts {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "audio/*"
                 putExtra(Intent.EXTRA_STREAM, shareUri)
+                clipData = ClipData.newRawUri(track.title, shareUri)
                 putExtra(Intent.EXTRA_SUBJECT, track.title)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -114,6 +121,7 @@ object SystemShareAndShortcuts {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(playlistName, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "$playlistName.$extension")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

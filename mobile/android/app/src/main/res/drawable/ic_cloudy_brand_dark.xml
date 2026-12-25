@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 icon/android.go 按 internal/cloudmark 生成，不手改：go run ./icon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path android:pathData="M0,0h96v96h-96z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0.000"
+                android:startY="0.000"
+                android:endX="52.800"
+                android:endY="96.000"
+                android:startColor="#1d2252"
+                android:endColor="#3a2a5c" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M80.527,44.936C79.013,29.873 66.724,18.173 51.604,17.402C36.484,16.630 23.068,27.017 20.028,41.849C16.989,56.680 25.237,71.508 39.442,76.746C53.646,81.984 69.547,76.062 76.864,62.809L42.894,62.809C39.082,62.809 35.665,60.457 34.305,56.896C32.945,53.335 33.924,49.305 36.766,46.764C38.490,45.224 39.744,43.227 40.381,41.004C42.342,34.150 49.053,29.788 56.113,30.778C63.173,31.767 68.425,37.807 68.426,44.936L80.527,44.936Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="19.404"
+                android:startY="17.362"
+                android:endX="53.106"
+                android:endY="78.638"
+                android:startColor="#8c96ff"
+                android:endColor="#ffb0c0" />
+        </aapt:attr>
+    </path>
+</vector>

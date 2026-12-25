@@ -71,6 +71,18 @@
    - `cloudycore-arm64-v8a.aar`
    - `SHA256SUMS.txt`
 
+正式包加 `-Release`：开启代码压缩和资源裁剪，只含 arm64，归档时核对架构、签名和大小上限，并一起留下还原崩溃日志用的 `mapping.txt`。签名密钥和更新公钥不入库，写进 `mobile/android/release.properties`（已忽略）或设成同名环境变量，缺任何一项都会在开始时停下并说明缺什么：
+
+```properties
+CLOUDY_KEYSTORE=D:/密钥/cloudy-release.jks
+CLOUDY_KEYSTORE_PASSWORD=
+CLOUDY_KEY_ALIAS=
+CLOUDY_KEY_PASSWORD=
+CLOUDY_UPDATE_PUBLIC_KEY=
+```
+
+桌面图标、启动图标和关于页图标由 `go run ./icon` 从正式标志生成，不要手改 `res/` 里的图标文件。界面测试在本机用 Robolectric 的 Android 15 镜像跑，离线时用环境变量 `ROBOLECTRIC_DEPS` 指向已有镜像的目录。
+
 ## 4. 真机安装与 L2/L3 验收清单
 
 ```powershell

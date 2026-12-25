@@ -6,6 +6,10 @@ import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import com.markio520.cloudymusic.model.ListSort
+import com.markio520.cloudymusic.model.sortedForView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.imePadding
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,16 +29,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
+import com.markio520.cloudymusic.ui.icons.automirrored.rounded.Sort
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,13 +40,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,16 +60,15 @@ import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.IndexedTrackRow
-import com.markio520.cloudymusic.ui.components.TopMistWash
-import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.VirtualCollection
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Shuffle
+import com.markio520.cloudymusic.ui.icons.outlined.CheckBox
 import com.markio520.cloudymusic.ui.components.BarIconButton
 import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
+import com.markio520.cloudymusic.ui.components.ReorderHandle
+import com.markio520.cloudymusic.ui.components.rememberReorderState
+import com.markio520.cloudymusic.ui.components.reorderRow
 import com.markio520.cloudymusic.ui.components.CoverMosaic
 import com.markio520.cloudymusic.ui.components.DetailHeader
 import com.markio520.cloudymusic.ui.components.DetailTopBar
@@ -87,6 +83,21 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 internal fun playlistTransferTargets(sourceId: String, playlists: List<PlaylistItem>): List<PlaylistItem> {
     if (sourceId.isBlank() || playlists.none { it.id == sourceId }) return emptyList()
     return playlists.filter { it.id.isNotBlank() && it.id != sourceId }.distinctBy { it.id }
+}
+
+/** 「添加歌曲」 belongs to every playlist of the user: as a row while it is empty, else in the action bar. */
+internal enum class AddEntry { NONE, ROW, BAR }
+
+internal fun addEntry(isEditable: Boolean, songs: Int, reordering: Boolean): AddEntry = when {
+    !isEditable || reordering -> AddEntry.NONE
+    songs == 0 -> AddEntry.ROW
+    else -> AddEntry.BAR
+}
+
+/** The picked songs in the order they were picked, without those the playlist already has. */
+internal fun songsToAdd(choices: List<TrackItem>, picked: Collection<String>, present: Set<String>): List<TrackItem> {
+    val byKey = choices.associateBy { it.identityKey }
+    return picked.distinct().filter { it !in present }.mapNotNull(byKey::get)
 }
 
 /** Songs offered by 「添加歌曲」 for the typed text; one row per song. */
@@ -112,7 +123,8 @@ fun PlaylistDetailScreen(
     bottomContentPadding: Dp,
     onBack: () -> Unit,
     choices: List<TrackItem>,
-    onAddSong: (TrackItem) -> Unit,
+    /** Adds songs in the given order; runs the second argument once they are in. */
+    onAddSongs: (List<TrackItem>, () -> Unit) -> Unit,
     onPlayRow: (List<TrackItem>, Int) -> Unit,
     onPlayTracks: (List<TrackItem>, Int) -> Unit,
     onToggleFavorite: (TrackItem) -> Unit,
@@ -124,6 +136,7 @@ fun PlaylistDetailScreen(
     onRenamePlaylist: ((String, String) -> Unit)?,
     onDeletePlaylist: ((String) -> Unit)?,
     onExportedNotice: (String) -> Unit,
+    onCopyM3u8: (String, List<TrackItem>) -> Unit,
     playlistMeta: com.markio520.cloudymusic.model.PlaylistExtraMeta? = null,
     hasImportRecord: Boolean = false,
     removeUndo: com.markio520.cloudymusic.model.PlaylistRemoveUndo? = null,
@@ -132,6 +145,9 @@ fun PlaylistDetailScreen(
     onTogglePinPlaylist: ((String, Boolean) -> Unit)? = null,
     onEditDescription: ((String, String) -> Unit)? = null,
     onPickCustomCover: ((String) -> Unit)? = null,
+    onResetCover: ((String) -> Unit)? = null,
+    /** Makes the given order the saved one; null when the order of the list is not the user's. */
+    onSaveOrder: ((List<TrackItem>) -> Unit)? = null,
     onDuplicatePlaylist: ((String, String) -> Unit)? = null,
     onDeduplicatePlaylist: ((String) -> Unit)? = null,
     onOpenImportManage: (() -> Unit)? = null,
@@ -149,7 +165,6 @@ fun PlaylistDetailScreen(
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
-    val clipboard = LocalClipboardManager.current
     val isEditable = playlist != null
     val title = playlist?.name ?: collection?.title ?: "歌单详情"
     val coverUri = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
@@ -157,15 +172,14 @@ fun PlaylistDetailScreen(
         ?: collection?.coverUri.orEmpty()
     val subtitle = collection?.subtitle ?: "${tracks.size} 首"
 
-    var showSearch by remember { mutableStateOf(false) }
-    var filterQuery by remember { mutableStateOf("") }
-    var reorderMode by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var filterQuery by rememberSaveable { mutableStateOf("") }
+    var reorderMode by rememberSaveable { mutableStateOf(false) }
     var batchState by remember(playlist?.id, collection?.id) { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
     var transfer by remember(playlist?.id, tracks, filterQuery) { mutableStateOf<PlaylistTransfer?>(null) }
-    var showDescDialog by remember { mutableStateOf(false) }
-    var descText by remember(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
-    var adding by remember(playlist?.id) { mutableStateOf(false) }
-    val copyable = remember(tracks) { tracks.filter { it.uri.isNotBlank() } }
+    var showDescDialog by rememberSaveable { mutableStateOf(false) }
+    var descText by rememberSaveable(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
+    var adding by rememberSaveable(playlist?.id) { mutableStateOf(false) }
     // Back closes the inline filter, then (first of all) reorder mode or multi-select, before leaving the page.
     androidx.activity.compose.BackHandler(enabled = showSearch) {
         showSearch = false
@@ -173,33 +187,19 @@ fun PlaylistDetailScreen(
     }
     androidx.activity.compose.BackHandler(enabled = reorderMode) { reorderMode = false }
     androidx.activity.compose.BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
-    if (adding) {
-        CloudyDialog(title = "添加到「$title」", onDismissRequest = { adding = false },
-            confirmLabel = "完成", dismissLabel = null, onConfirm = { adding = false }) {
-            var addQuery by remember { mutableStateOf("") }
-            val present = remember(tracks) { tracks.mapTo(hashSetOf()) { it.identityKey } }
-            val matches = remember(choices, addQuery) { filterSongChoices(choices, addQuery) }
-            if (choices.isEmpty()) Text("曲库为空", color = c.inkSecondary)
-            else CloudyTextField(value = addQuery, onValueChange = { addQuery = it }, placeholder = "搜索曲库", leadingIcon = CloudyIcons.Search)
-            LazyColumn(Modifier.weight(1f, fill = false)) {
-                itemsIndexed(matches, key = { _, song -> song.identityKey }) { _, song ->
-                    val added = song.identityKey in present
-                    Text("${song.title} · ${song.artist}" + if (added) " · 已添加" else "", color = if (added) c.inkMuted else c.inkPrimary,
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = !added) { onAddSong(song) }.padding(14.dp))
-                }
-            }
-        }
-    }
-    var showMoreMenu by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var renameText by remember(title) { mutableStateOf(title) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showMoreMenu by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    var renameText by rememberSaveable(title) { mutableStateOf(title) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     var dedupCount by remember(playlist?.id) { mutableStateOf(0) }
 
-    val visibleTracks = remember(tracks, filterQuery) {
+    var sort by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(ListSort.SAVED) }
+    var choosingSort by rememberSaveable { mutableStateOf(false) }
+    val visibleTracks = remember(tracks, filterQuery, sort) {
         val q = filterQuery.trim()
-        if (q.isEmpty()) tracks else {
-            tracks.filter {
+        val sorted = tracks.sortedForView(sort)
+        if (q.isEmpty()) sorted else {
+            sorted.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     it.artist.contains(q, ignoreCase = true) ||
                     it.album.contains(q, ignoreCase = true)
@@ -217,6 +217,8 @@ fun PlaylistDetailScreen(
     }
 
     val listState = rememberLazyListState()
+    val orderRows = remember(visibleTracks) { rowKeys.zip(visibleTracks) }
+    val reorder = rememberReorderState(orderRows, listState, key = { it.first }) { from, to -> onMoveTrack?.invoke(from, to) }
     val collapsed = rememberCollapsedTitle(listState, headerItems = if (showSearch) 2 else 1, thresholdPx = 120)
     val headerCovers = remember(tracks) { tracks.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4) }
     val totalLength = remember(tracks) { tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
@@ -227,7 +229,7 @@ fun PlaylistDetailScreen(
             if (playlistMeta?.pinned == true) append(" · 已置顶")
         }
     } else subtitle
-    val canReorder = tracks.size >= 2 && isEditable && onMoveTrack != null
+    val canReorder = tracks.size >= 2 && onMoveTrack != null && (isEditable || onSaveOrder != null)
 
     Box(
         modifier = Modifier
@@ -254,7 +256,7 @@ fun PlaylistDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 6.dp)
-                            .height(40.dp)
+                            .heightIn(min = 40.dp)
                             .clip(CircleShape)
                             .background(c.segTrack)
                             .padding(start = 14.dp, end = 6.dp),
@@ -338,7 +340,8 @@ fun PlaylistDetailScreen(
                 }
             }
 
-            if (tracks.isEmpty() && isEditable) item(key = "pd_add") {
+            val addEntry = addEntry(isEditable, tracks.size, reorderMode)
+            if (addEntry == AddEntry.ROW) item(key = "pd_add") {
                 Text("添加歌曲", color = c.accent, fontSize = CloudyType.Body, modifier = Modifier.fillMaxWidth()
                     .clickable { adding = true }.padding(horizontal = 20.dp, vertical = 18.dp))
             }
@@ -362,6 +365,14 @@ fun PlaylistDetailScreen(
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     } else {
+                        if (addEntry == AddEntry.BAR) {
+                            BarIconButton(
+                                icon = CloudyIcons.Add,
+                                contentDescription = "添加歌曲",
+                                tint = c.inkSecondary,
+                                onClick = { adding = true },
+                            )
+                        }
                         BarIconButton(
                             icon = CloudyIcons.Shuffle,
                             contentDescription = "随机播放",
@@ -386,7 +397,23 @@ fun PlaylistDetailScreen(
                     )
                 }
             } else {
-                itemsIndexed(visibleTracks, key = { idx, _ -> rowKeys[idx] }) { idx, track ->
+                if (reorderMode && filterQuery.isBlank()) itemsIndexed(reorder.items, key = { _, row -> row.first }) { idx, (key, track) ->
+                    Row(reorderRow(reorder, key), verticalAlignment = Alignment.CenterVertically) {
+                        IndexedTrackRow(
+                            index = idx,
+                            track = track,
+                            isPlaying = track.identityKey == currentPlayingKey,
+                            isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                            isFavorite = track.identityKey in favoriteKeys,
+                            enabled = false,
+                            onClick = {},
+                            showCover = true,
+                            showArtist = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReorderHandle(reorder, key, Modifier.padding(end = 8.dp))
+                    }
+                } else itemsIndexed(visibleTracks, key = { idx, _ -> rowKeys[idx] }) { idx, track ->
                     val checked = track.identityKey in batchState.selectedKeys
                     Row(
                         modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
@@ -405,40 +432,22 @@ fun PlaylistDetailScreen(
                                 if (batchState.active) batchState = batchState.toggle(track.identityKey)
                                 else onPlayRow(visibleTracks, idx)
                             }
-                            if (reorderMode && filterQuery.isBlank()) {
-                                IndexedTrackRow(
-                                    index = idx,
-                                    track = track,
-                                    isPlaying = track.identityKey == currentPlayingKey,
-                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
-                                    isFavorite = track.identityKey in favoriteKeys,
-                                    reorderMode = true,
-                                    canMoveUp = idx > 0,
-                                    canMoveDown = idx < visibleTracks.lastIndex,
-                                    onClick = onRowClick,
-                                    onMoveUp = { onMoveTrack?.invoke(idx, idx - 1) },
-                                    onMoveDown = { onMoveTrack?.invoke(idx, idx + 1) },
-                                    showCover = true,
-                                    showArtist = true,
-                                    contentPadding = rowPadding,
-                                )
-                            } else {
-                                TrackRow(
-                                    track = track,
-                                    isPlaying = track.identityKey == currentPlayingKey,
-                                    isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
-                                    isFavorite = track.identityKey in favoriteKeys,
-                                    onClick = onRowClick,
-                                    onToggleFavorite = { onToggleFavorite(track) },
-                                    onPlayNext = { onPlayNext(track) },
-                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                    onRemove = if (playlist != null && onRemoveFromPlaylist != null) {
-                                        { onRemoveFromPlaylist(playlist.id, track) }
-                                    } else null,
-                                    onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
-                                    contentPadding = rowPadding,
-                                )
-                            }
+                            TrackRow(
+                                track = track,
+                                isPlaying = track.identityKey == currentPlayingKey,
+                                isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
+                                isFavorite = track.identityKey in favoriteKeys,
+                                onClick = onRowClick,
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onPlayNext = { onPlayNext(track) },
+                                onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                onRemove = if (playlist != null && onRemoveFromPlaylist != null) {
+                                    { onRemoveFromPlaylist(playlist.id, track) }
+                                } else null,
+                                onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
+                                contentPadding = rowPadding,
+                                onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(visibleTracks, track.identityKey) }) else null,
+                            )
                         }
                     }
                 }
@@ -451,6 +460,7 @@ fun PlaylistDetailScreen(
                 selectedCount = selectedOrdered.size,
                 totalVisibleCount = visibleTracks.size,
                 onToggleSelectAll = { batchState = batchState.toggleSelectAll(visibleTracks) },
+                onInvert = { batchState = batchState.invert(visibleTracks) },
                 onExit = { batchState = batchState.exit() },
                 onPlayNext = {
                     onBatchPlayNext(selectedOrdered)
@@ -514,7 +524,29 @@ fun PlaylistDetailScreen(
                                 filterQuery = ""
                                 showSearch = false
                                 batchState = batchState.exit()
+                                sort = ListSort.SAVED
                                 reorderMode = !reorderMode
+                            },
+                        )
+                    }
+                    if (tracks.size >= 2 && !reorderMode) {
+                        CloudyMenuItem(
+                            label = "排序：${sort.label}",
+                            icon = CloudyIcons.Sort,
+                            onClick = {
+                                showMoreMenu = false
+                                choosingSort = true
+                            },
+                        )
+                    }
+                    if (sort != ListSort.SAVED && filterQuery.isBlank() && onSaveOrder != null) {
+                        CloudyMenuItem(
+                            label = "按此顺序保存",
+                            icon = CloudyIcons.Check,
+                            onClick = {
+                                showMoreMenu = false
+                                onSaveOrder(visibleTracks)
+                                sort = ListSort.SAVED
                             },
                         )
                     }
@@ -567,6 +599,16 @@ fun PlaylistDetailScreen(
                             onClick = {
                                 showMoreMenu = false
                                 onPickCustomCover(playlist.id)
+                            },
+                        )
+                    }
+                    if (playlist != null && onResetCover != null && playlistMeta?.customCoverUri.orEmpty().isNotBlank()) {
+                        CloudyMenuItem(
+                            label = "恢复默认封面",
+                            icon = CloudyIcons.Refresh,
+                            onClick = {
+                                showMoreMenu = false
+                                onResetCover(playlist.id)
                             },
                         )
                     }
@@ -638,20 +680,11 @@ fun PlaylistDetailScreen(
                     }
                     CloudyMenuItem(
                         label = "复制完整歌单为 M3U8 文本",
-                        enabled = copyable.isNotEmpty(),
+                        enabled = tracks.isNotEmpty(),
                         icon = Icons.Rounded.ContentCopy,
                         onClick = {
                             showMoreMenu = false
-                            val m3u = buildString {
-                                appendLine("#EXTM3U")
-                                appendLine("#PLAYLIST:$title")
-                                copyable.forEach { t ->
-                                    appendLine("#EXTINF:${t.durationMs / 1000L},${t.artist} - ${t.title}")
-                                    appendLine(t.uri)
-                                }
-                            }
-                            clipboard.setText(AnnotatedString(m3u))
-                            onExportedNotice("已复制完整歌单中的 ${copyable.size} 首，跳过 ${tracks.size - copyable.size} 首无可用地址的歌曲")
+                            onCopyM3u8(title, tracks)
                         },
                     )
                     if (isEditable && onDeletePlaylist != null) {
@@ -793,5 +826,99 @@ fun PlaylistDetailScreen(
                 onDeletePlaylist(playlist.id)
             },
         ) {}
+    }
+
+    if (choosingSort) {
+        CloudyDialog(title = "排序", onDismissRequest = { choosingSort = false }, confirmLabel = "关闭", dismissLabel = null, onConfirm = { choosingSort = false }) {
+            ListSort.entries.forEach { option ->
+                Row(
+                    Modifier.fillMaxWidth().selectable(sort == option, role = androidx.compose.ui.semantics.Role.RadioButton) {
+                        sort = option
+                        choosingSort = false
+                    }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(option.label, Modifier.weight(1f), fontSize = CloudyType.Body, color = if (sort == option) c.accent else c.inkPrimary)
+                    if (sort == option) Icon(CloudyIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+    if (adding) {
+        AddSongsPage(
+            title = "添加到「$title」",
+            choices = choices,
+            present = remember(tracks) { tracks.mapTo(hashSetOf()) { it.identityKey } },
+            bottomContentPadding = bottomContentPadding,
+            onAdd = { songs -> onAddSongs(songs) { adding = false } },
+            onClose = { adding = false },
+        )
+    }
+}
+
+/** Full page to pick several library songs at once; everything picked is added in one go. */
+@Composable
+private fun AddSongsPage(
+    title: String,
+    choices: List<TrackItem>,
+    present: Set<String>,
+    bottomContentPadding: Dp,
+    onAdd: (List<TrackItem>) -> Unit,
+    onClose: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val matches = remember(choices, query) { filterSongChoices(choices, query) }
+    val songs = remember(choices, picked, present) { songsToAdd(choices, picked, present) }
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            // Keeps taps away from the playlist below.
+            .clickable(interactionSource = null, indication = null) {}
+            .statusBarsPadding()
+            .sideInsets()
+            .imePadding(),
+    ) {
+        Row(Modifier.fillMaxWidth().height(DetailTopBarHeight).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(CloudyIcons.Close, contentDescription = "取消", tint = c.inkPrimary) }
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            androidx.compose.material3.TextButton(onClick = { onAdd(songs) }, enabled = songs.isNotEmpty()) {
+                Text(if (songs.isEmpty()) "添加" else "添加 ${songs.size}", fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold,
+                    color = if (songs.isEmpty()) c.inkMuted else c.accent)
+            }
+        }
+        CloudyTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = "搜索曲库",
+            leadingIcon = CloudyIcons.Search,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+        )
+        if (matches.isEmpty()) EmptyStateView(title = if (choices.isEmpty()) "曲库为空" else "未找到匹配曲目")
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = bottomContentPadding)) {
+            itemsIndexed(matches, key = { _, song -> song.identityKey }) { _, song ->
+                val added = song.identityKey in present
+                val checked = added || song.identityKey in picked
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .toggleable(checked, enabled = !added, role = androidx.compose.ui.semantics.Role.Checkbox) {
+                            picked = if (it) picked + song.identityKey else picked - song.identityKey
+                        }
+                        .padding(start = 10.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null, enabled = !added, modifier = Modifier.padding(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(song.title, fontSize = CloudyType.Body, color = if (added) c.inkMuted else c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(song.artist, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (added) Text("已添加", fontSize = CloudyType.Secondary, color = c.inkMuted)
+                }
+            }
+        }
     }
 }

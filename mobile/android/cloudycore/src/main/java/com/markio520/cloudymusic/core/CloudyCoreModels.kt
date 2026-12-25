@@ -25,7 +25,9 @@ data class PendingApprovalMeta(
     val expires: Long,
     val current: Int,
     val limit: Int,
-)
+) {
+    override fun toString() = "PendingApprovalMeta($approvalId, $approvalMode, pollToken=***, expires=$expires)"
+}
 
 data class LyricWord(
     val text: String,
@@ -61,7 +63,9 @@ data class CloudDevice(
     val base: String,
     val token: String,
     val library: String,
-)
+) {
+    override fun toString() = "CloudDevice(base=$base, token=***, library=$library)"
+}
 
 data class PairOutcome(
     val device: CloudDevice,
@@ -130,7 +134,9 @@ data class ApprovalPollOutcome(
     val expires: Long = 0L,
     val token: String = "",
     val library: String = "",
-)
+) {
+    override fun toString() = "ApprovalPollOutcome($status, $approvalMode, expires=$expires, token=***, library=$library)"
+}
 
 data class CloudSong(
     val source: String,
@@ -177,8 +183,11 @@ data class SourcePackPreview(
     val children: List<SourcePackChild>,
 )
 
-/** An installed, enabled package as calls take it; the core verifies [document] again. */
-data class SourcePackSpec(val document: String, val disabledChildren: Set<String> = emptySet())
+/**
+ * An installed, enabled package as calls take it: the core verifies [document] again and uses the sources in
+ * [children], by [SourcePackChild.id], the first one first.
+ */
+data class SourcePackSpec(val document: String, val children: List<String>)
 
 /** [retryAt] is Unix milliseconds, 0 for a source that is available. */
 data class SourceStatus(val id: String, val name: String, val retryAt: Long)
@@ -222,6 +231,26 @@ data class PlaylistImportEntry(
     val path: String = "",
     val raw: String = "",
     val alternates: List<TitleReading> = emptyList(),
+)
+
+/** The original rows of one imported playlist, as every device keeps them. */
+data class ImportManifest(
+    val kind: String,
+    val platform: String,
+    val originId: String,
+    val rev: Long,
+    val hash: String,
+    val entries: List<PlaylistImportEntry>,
+)
+
+data class ImportsOutcome(
+    /** Those of the cloud that are newer than on this phone. */
+    val lists: Map<String, ImportManifest>,
+    /** Revision and hash of what this phone sent. */
+    val revisions: Map<String, Pair<Long, String>>,
+    val notice: String,
+    /** Given back unchanged with the next call. */
+    val cursorJson: String,
 )
 
 data class PlaylistImportPreview(

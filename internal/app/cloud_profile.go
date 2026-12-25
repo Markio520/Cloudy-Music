@@ -12,7 +12,28 @@ import (
 )
 
 func portablePreferences(s settings) *cloud.Preferences {
-	return &cloud.Preferences{Appearance: s.Appearance, Motion: s.Motion, LiquidGlass: s.LiquidGlass, GlobalGlass: s.GlobalGlass, SidebarGlass: s.SidebarGlass, MainGlass: s.MainGlass, GlassPanels: s.GlassPanels, LyricTrans: s.LyricTrans, LyricBlur: s.LyricBlur}
+	return &cloud.Preferences{Appearance: s.Appearance, Motion: s.Motion, LiquidGlass: s.LiquidGlass, GlobalGlass: s.GlobalGlass, SidebarGlass: s.SidebarGlass, MainGlass: s.MainGlass, GlassPanels: s.GlassPanels, LyricTrans: s.LyricTrans, LyricBlur: s.LyricBlur, LyricDisplayMode: lyricDisplayMode(s)}
+}
+
+func lyricDisplayMode(s settings) string {
+	switch {
+	case s.LyricTrans:
+		return "bilingual"
+	case s.LyricRoman:
+		return "roman"
+	}
+	return "original"
+}
+
+// preferencesFor is what this device saves over prior. Showing only the
+// translation exists on phones alone: here it looks the same as bilingual, so
+// saving from here must not turn it into that.
+func preferencesFor(s settings, prior *cloud.Preferences) *cloud.Preferences {
+	p := portablePreferences(s)
+	if prior != nil && prior.LyricDisplayMode == "translation" && p.LyricDisplayMode == "bilingual" {
+		p.LyricDisplayMode = prior.LyricDisplayMode
+	}
+	return p
 }
 func portablePacks(entries []sourcepack.Entry) []cloud.ProfileSource {
 	return syncclient.PortablePacks(entries)
@@ -34,6 +55,9 @@ func restorePreferences(s *settings, dir string, p *cloud.Preferences) error {
 	next.Appearance, next.Motion = p.Appearance, p.Motion
 	next.LiquidGlass, next.GlobalGlass, next.SidebarGlass, next.MainGlass, next.GlassPanels = p.LiquidGlass, p.GlobalGlass, p.SidebarGlass, p.MainGlass, p.GlassPanels
 	next.LyricTrans, next.LyricBlur = p.LyricTrans, p.LyricBlur
+	if p.LyricDisplayMode != "" {
+		next.LyricRoman = p.LyricDisplayMode == "roman"
+	}
 	if err = next.saveNow(); err != nil {
 		return err
 	}
@@ -75,7 +99,7 @@ func (a *app) profileSettings(k *settingsKit, dir string) {
 	}
 	k.stateRow("云端版本", fmt.Sprintf("%d · %d 个音源包", p.Version, len(p.Sources)), func() {})
 	k.row("外观和歌词", "保存本机主题、玻璃、动效、歌词翻译与模糊设置，将替换云端对应项", func() {
-		k.confirmSafe("save-prefs", "保存到云端", s.busy, func() { p.Preferences = portablePreferences(a.settings); save(p) })
+		k.confirmSafe("save-prefs", "保存到云端", s.busy, func() { p.Preferences = preferencesFor(a.settings, p.Preferences); save(p) })
 	})
 	if prefs := p.Preferences; prefs != nil {
 		theme := map[string]string{"dark": "深色", "light": "浅色"}[prefs.Appearance]

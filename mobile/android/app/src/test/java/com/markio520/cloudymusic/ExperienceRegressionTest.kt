@@ -72,7 +72,66 @@ class ExperienceRegressionTest {
         assertEquals("other", row("未知艺术家").findMatch(library)?.identityKey)
         assertEquals("s", row("周杰伦 / 方文山", "魔杰座").findMatch(library)?.identityKey)
         assertNull(row("林俊杰").findMatch(library))
-        assertEquals("import:x", row("").placeholderKey("p"))
-        assertNull(row("").placeholderKey("q"))
+        assertEquals("import:x", row("").copy(placeholderKey = "import:x").songKey)
+        assertNull(row("").songKey)
+    }
+
+    private fun line(pos: Int, title: String, artist: String = "周杰伦", album: String = "") =
+        PlaylistImportEntry(pos, title, listOf(artist).filter { it.isNotEmpty() }, album, 0, "", "")
+    private fun file(vararg lines: PlaylistImportEntry) = PlaylistImportPreview("Mix", "csv", lines.toList(), 0, 0, emptyList())
+
+    @Test fun lockingOneOfTwoAlbumVersionsKeepsBothRowsOnReimport() {
+        val first = blue.copy(identityKey = "a", title = "稻香", artist = "周杰伦", album = "魔杰座")
+        val second = first.copy(identityKey = "b", album = "演唱会")
+        val again = file(line(1, "稻香", album = "魔杰座"), line(2, "稻香", album = "演唱会"))
+        val plan = again.planImport(listOf(first, second))
+        val before = plan.importRecord("p", again, "Mix", 1L)
+        assertEquals(listOf("a", "b"), before.items.map { it.matchedIdentityKey })
+        val locked = before.copy(items = before.items.mapIndexed { i, row -> if (i == 0) row.copy(locked = true) else row })
+
+        val after = plan.importRecord("p", again, "Mix", 2L, locked)
+        assertEquals(2, after.items.size)
+        assertEquals(2, after.items.map { it.id }.toSet().size)
+        assertEquals(listOf(true, false), after.items.map { it.locked })
+        assertEquals(listOf("a", "b"), after.items.map { it.matchedIdentityKey })
+        assertEquals(listOf("a", "b"), mergeReimportKeepingManual(listOf("a", "b"), locked, after.items))
+    }
+
+    @Test fun aLockedMatchSurvivesEvenWhenTheLibraryWritesTheTitleDifferently() {
+        val live = blue.copy(identityKey = "live", title = "晴天(Live)", artist = "周杰伦")
+        val source = file(line(1, "晴天 （ＬＩＶＥ）"), line(2, "没有的歌"))
+        val before = source.planImport(listOf(live)).importRecord("p", source, "Mix", 1L)
+        assertEquals("晴天 （ＬＩＶＥ）", before.items[0].rawTitle)
+        val chosen = blue.copy(identityKey = "chosen", title = "别的写法")
+        val locked = before.copy(items = before.items.map { it.matchedTo(chosen, locked = true) })
+
+        val after = source.planImport(listOf(live)).importRecord("p", source, "Mix", 2L, locked)
+        assertEquals(locked.items, after.items)
+        // The file dropped a line: its locked row stays.
+        val shorter = file(line(1, "晴天 （ＬＩＶＥ）"))
+        assertEquals(locked.items, shorter.planImport(listOf(live)).importRecord("p", shorter, "Mix", 3L, locked).items)
+    }
+
+    @Test fun duplicateAndFailedLinesAreListedAndTheCountsStayAfterARematch() {
+        val source = file(line(1, "Blue", "Fixture"), line(2, "Blue", "Fixture"), line(3, ""), line(4, "Amber", "Fixture"))
+        val record = source.planImport(listOf(blue)).importRecord("p", source, "Mix", 1L)
+        assertEquals(listOf(ImportTrackStatus.MATCHED, ImportTrackStatus.DUPLICATE, ImportTrackStatus.FAILED, ImportTrackStatus.PENDING),
+            record.items.map { it.status })
+        assertEquals(4, record.totalRawRows)
+        val again = record.copy(items = record.items.map { if (it.status == ImportTrackStatus.PENDING) it.matchedTo(amber) else it })
+            .recalculateCounts()
+        assertEquals(listOf(2, 0, 1, 1), listOf(again.matchedCount, again.pendingCount, again.duplicateCount, again.failedCount))
+        assertEquals(listOf("blue", null, null, "amber"), again.items.map { it.songKey })
+    }
+
+    @Test fun repeatedRowIdsGetNewOnesWhenRead() {
+        val source = file(line(1, "Blue"), line(2, "Amber"), line(3, "Green"))
+        val good = source.planImport(emptyList()).importRecord("p", source, "Mix", 1L)
+        assertSame(good, good.withUniqueIds())
+        val broken = good.copy(items = good.items.mapIndexed { i, row -> row.copy(id = if (i == 2) "" else "same") })
+        val fixed = broken.withUniqueIds()
+        assertEquals("same", fixed.items[0].id)
+        assertEquals(3, fixed.items.map { it.id }.toSet().size)
+        assertEquals(good.items.map { it.rawTitle }, fixed.items.map { it.rawTitle })
     }
 }

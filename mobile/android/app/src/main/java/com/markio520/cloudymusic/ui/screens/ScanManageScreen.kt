@@ -13,21 +13,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.ToggleOff
-import androidx.compose.material.icons.rounded.ToggleOn
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.Key
+import com.markio520.cloudymusic.ui.icons.rounded.ToggleOff
+import com.markio520.cloudymusic.ui.icons.rounded.ToggleOn
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,7 +43,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.ScanConfig
+import com.markio520.cloudymusic.data.local.ScanProgress
 import com.markio520.cloudymusic.data.local.ScanFolderEntry
 import com.markio520.cloudymusic.data.local.ScanResultStats
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -90,11 +93,15 @@ fun ScanManageScreen(
     onToggleFolderEnabled: (ScanFolderEntry, Boolean) -> Unit,
     onRemoveScanFolder: (ScanFolderEntry) -> Unit,
     onReauthorizeFolder: (ScanFolderEntry) -> Unit,
-    onAddExcludedFolder: (String) -> Unit,
+    onAddExcludedFolders: (List<String>) -> Unit,
     onRemoveExcludedFolder: (String) -> Unit,
     onChangeMinDurationSec: (Int) -> Unit,
     onRescanAll: () -> Unit,
     onIncrementalScan: () -> Unit,
+    onStopScan: () -> Unit,
+    progress: ScanProgress? = null,
+    /** Folders with songs and how many: the choices for 排除的文件夹. */
+    folderChoices: List<Pair<String, Int>> = emptyList(),
     trackCount: Int = 0,
     losslessCount: Int = 0,
     onOpenDuplicates: (() -> Unit)? = null,
@@ -103,6 +110,7 @@ fun ScanManageScreen(
     var pendingRemoveFolder by remember { mutableStateOf<ScanFolderEntry?>(null) }
     var showAddExcludedDialog by remember { mutableStateOf(false) }
     var excludedInput by remember { mutableStateOf("") }
+    var excludedPicks by remember { mutableStateOf(emptySet<String>()) }
     var showCustomDurationDialog by remember { mutableStateOf(false) }
     var customDurationInput by remember { mutableStateOf(config.minDurationSec.toString()) }
     var showExcluded by remember { mutableStateOf(false) }
@@ -156,21 +164,21 @@ fun ScanManageScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             CloudyPrimaryButton(
-                                label = if (isScanning) "扫描中…" else "扫描新歌曲",
+                                label = scanButtonLabel(isScanning, progress),
                                 icon = CloudyIcons.Refresh,
                                 enabled = !isScanning,
                                 onClick = onIncrementalScan,
                                 compact = true,
                             )
                             Text(
-                                text = "完整重新扫描",
+                                text = if (isScanning) "停止" else "完整重新扫描",
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable(enabled = !isScanning, onClick = onRescanAll)
+                                    .clickable(role = Role.Button, onClick = if (isScanning) onStopScan else onRescanAll)
                                     .padding(vertical = 8.dp),
                                 fontSize = CloudyType.Control,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isScanning) c.inkMuted else c.accent,
+                                color = c.accent,
                             )
                         }
                     }
@@ -200,7 +208,7 @@ fun ScanManageScreen(
                         divider = config.folders.isNotEmpty(),
                     )
                 }
-                GroupNote("移除文件夹只会更新曲库，不会删除手机里的文件。")
+                GroupNote("移除文件夹只更新曲库，手机里的文件还在。")
             }
 
             // Filters
@@ -256,6 +264,7 @@ fun ScanManageScreen(
                                         .clip(CircleShape)
                                         .clickable {
                                             excludedInput = ""
+                                            excludedPicks = emptySet()
                                             showAddExcludedDialog = true
                                         }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -278,7 +287,7 @@ fun ScanManageScreen(
     pendingRemoveFolder?.let { folder ->
         CloudyDialog(
             title = "移除「${folder.displayName}」？",
-            subtitle = "手机里的文件不会被删除。",
+            subtitle = "其中的歌会移出曲库，手机里的文件还在。",
             onDismissRequest = { pendingRemoveFolder = null },
             confirmLabel = "移除",
             isDanger = true,
@@ -295,17 +304,38 @@ fun ScanManageScreen(
             title = "添加排除目录",
             onDismissRequest = { showAddExcludedDialog = false },
             confirmLabel = "添加",
-            confirmEnabled = excludedInput.trim().isNotEmpty(),
+            confirmEnabled = excludedInput.isNotBlank() || excludedPicks.isNotEmpty(),
             onConfirm = {
-                onAddExcludedFolder(excludedInput.trim())
+                // Typed text narrows the list; it is a rule of its own only when nothing was picked.
+                onAddExcludedFolders(excludedPicks.toList().ifEmpty { listOf(excludedInput.trim()) })
                 showAddExcludedDialog = false
             },
         ) {
             CloudyTextField(
                 value = excludedInput,
                 onValueChange = { excludedInput = it },
-                placeholder = "例如：Recordings 或 Music/Voice",
+                placeholder = "文件夹名称或路径",
             )
+            val choices = remember(folderChoices, excludedInput, config.excludedFolders) {
+                folderChoices.filter { (path, _) ->
+                    path.contains(excludedInput.trim(), ignoreCase = true) && !LibraryManager.isFolderExcluded(path, config.excludedFolders)
+                }
+            }
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                items(choices, key = { it.first }) { (path, count) ->
+                    val picked = path in excludedPicks
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .toggleable(picked, role = Role.Checkbox) { excludedPicks = if (it) excludedPicks + path else excludedPicks - path }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = picked, onCheckedChange = null, modifier = Modifier.padding(10.dp))
+                        Text(path, Modifier.weight(1f), fontSize = CloudyType.Body, color = c.inkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("$count 首", fontSize = CloudyType.Secondary, color = c.inkMuted)
+                    }
+                }
+            }
         }
     }
 
@@ -330,6 +360,12 @@ fun ScanManageScreen(
             )
         }
     }
+}
+
+internal fun scanButtonLabel(isScanning: Boolean, progress: ScanProgress?): String = when {
+    !isScanning -> "扫描新歌曲"
+    progress == null || progress.total == 0 -> "扫描中…"
+    else -> "扫描中 ${progress.done}/${progress.total}"
 }
 
 /** "上次扫描 今天 09:12 · 新增 12 首". */

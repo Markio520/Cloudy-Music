@@ -104,6 +104,11 @@ type ExtraItem struct {
 	UpdatedAt int64           `json:"updatedAt"`
 	Clear     bool            `json:"clear,omitempty"`
 	Payload   json.RawMessage `json:"payload"`
+	// Age and Own are set in replies only: how many seconds ago the server
+	// took this item, and whether this very device had sent it. Devices compare
+	// ages instead of their clocks, which may be wrong.
+	Age int64 `json:"age,omitempty"`
+	Own bool  `json:"own,omitempty"`
 }
 
 type ExtrasBatch struct {

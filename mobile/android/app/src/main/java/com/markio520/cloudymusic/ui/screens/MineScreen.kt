@@ -396,7 +396,7 @@ private fun WeekMiniBars(dailyMs: List<Long>) {
     val days = if (dailyMs.size >= 7) dailyMs.takeLast(7) else List(7 - dailyMs.size) { 0L } + dailyMs
     val max = days.maxOrNull()?.takeIf { it > 0L } ?: 1L
     Row(
-        modifier = Modifier.height(36.dp),
+        modifier = Modifier.heightIn(min = 36.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {

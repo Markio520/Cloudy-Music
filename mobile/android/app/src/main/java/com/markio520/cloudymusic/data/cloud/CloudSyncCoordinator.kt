@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.data.cloud
 
 import com.markio520.cloudymusic.core.CloudExtraUploadItem
 import com.markio520.cloudymusic.core.CloudProfile
+import com.markio520.cloudymusic.core.CloudProfileChild
 import com.markio520.cloudymusic.core.CloudProfilePreferences
 import com.markio520.cloudymusic.core.CloudProfileSource
 import com.markio520.cloudymusic.core.CloudProgressExtra
@@ -11,14 +12,11 @@ import com.markio520.cloudymusic.data.local.CloudyDatabase
 import com.markio520.cloudymusic.data.local.KeyValueStore
 import com.markio520.cloudymusic.data.local.asKeyValueStore
 import com.markio520.cloudymusic.model.InstalledSourcePack
+import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -103,7 +101,7 @@ data class FirstConnectPreview(
 }
 
 // =============================================================================
-// C03: Auto Sync Status, Exponential Backoff & Coalescing Trigger
+// C03: Auto Sync Status, Exponential Backoff
 // =============================================================================
 
 data class AutoSyncStatus(
@@ -117,6 +115,8 @@ data class AutoSyncStatus(
 ) {
     /** The cloud went back to an older backup, only starting over helps. */
     val needsRestart: Boolean get() = errorCode == "cursor_rollback"
+    /** Trying again changes nothing, the user has to do something first. */
+    val isStopped: Boolean get() = errorCode in USER_ACTION_CODES
     val hasError: Boolean get() = lastError.isNotBlank() || consecutiveFailures > 0
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -130,6 +130,10 @@ data class AutoSyncStatus(
     }
 
     companion object {
+        private val USER_ACTION_CODES = setOf(
+            "cursor_rollback", "unauthorized", "credential_error", "account_denied", "account_unsupported", "unsupported", "preview_required",
+        )
+
         fun fromJson(obj: JSONObject?): AutoSyncStatus {
             if (obj == null) return AutoSyncStatus()
             return AutoSyncStatus(
@@ -142,100 +146,6 @@ data class AutoSyncStatus(
                 errorCode = obj.optString("errorCode", ""),
             )
         }
-    }
-}
-
-/**
- * Coordinates debounced coalescing sync commits and foreground/network recovery triggers.
- */
-class AutoSyncScheduler(
-    private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
-    private val clock: () -> Long = { System.currentTimeMillis() },
-    private val onTriggerSync: suspend () -> Boolean,
-) {
-    @Volatile
-    var scopePrefs: CloudSyncScopePrefs = CloudSyncScopePrefs()
-
-    @Volatile
-    var status: AutoSyncStatus = AutoSyncStatus()
-
-    private var debounceJob: Job? = null
-    private var syncJob: Job? = null
-
-    fun shouldAllowAutoSync(isWifi: Boolean): Boolean {
-        if (!scopePrefs.autoSyncEnabled) return false
-        if (scopePrefs.wifiOnlySync && !isWifi) return false
-        return true
-    }
-
-    fun scheduleDebouncedCommit(
-        scope: CoroutineScope,
-        isWifi: Boolean = true,
-        pendingDelta: Int = 1,
-    ) {
-        if (pendingDelta > 0) {
-            status = status.copy(pendingCount = (status.pendingCount + pendingDelta).coerceAtLeast(0))
-        }
-        if (!shouldAllowAutoSync(isWifi)) return
-        debounceJob?.cancel()
-        debounceJob = scope.launch {
-            if (debounceMs > 0L) {
-                delay(debounceMs)
-            }
-            triggerInternal(isWifi)
-        }
-    }
-
-    fun onNetworkAvailable(scope: CoroutineScope, isWifi: Boolean) {
-        if (!shouldAllowAutoSync(isWifi)) return
-        val now = clock()
-        val hasPendingWork = status.pendingCount > 0 || status.consecutiveFailures > 0
-        if (!hasPendingWork) return
-        if (status.nextRetryAtMs > now) return
-        launchImmediate(scope, isWifi)
-    }
-
-    fun onAppForeground(scope: CoroutineScope, isWifi: Boolean) {
-        if (!shouldAllowAutoSync(isWifi)) return
-        val now = clock()
-        val shouldRecover = status.pendingCount > 0 ||
-            (status.consecutiveFailures > 0 && now >= status.nextRetryAtMs)
-        if (!shouldRecover) return
-        launchImmediate(scope, isWifi)
-    }
-
-    private fun launchImmediate(scope: CoroutineScope, isWifi: Boolean) {
-        debounceJob?.cancel()
-        if (syncJob?.isActive == true) return
-        syncJob = scope.launch {
-            triggerInternal(isWifi)
-        }
-    }
-
-    private suspend fun triggerInternal(isWifi: Boolean) {
-        if (!shouldAllowAutoSync(isWifi)) return
-        val ok = runCatching { onTriggerSync() }.getOrDefault(false)
-        val now = clock()
-        status = if (ok) {
-            CloudSyncCoordinator.recordSyncSuccess(status, now)
-        } else {
-            CloudSyncCoordinator.recordSyncFailure(
-                status = status,
-                errorMessage = status.lastError.ifBlank { "自动同步未能完成" },
-                nowMs = now,
-            )
-        }
-    }
-
-    fun cancel() {
-        debounceJob?.cancel()
-        syncJob?.cancel()
-        debounceJob = null
-        syncJob = null
-    }
-
-    companion object {
-        const val DEFAULT_DEBOUNCE_MS = 2_500L
     }
 }
 
@@ -309,6 +219,7 @@ data class PortableSourceRef(
     val id: String,
     val fingerprint: String,
     val enabled: Boolean,
+    val children: List<CloudProfileChild> = emptyList(),
 )
 
 data class PersonalBackupPreferences(
@@ -319,7 +230,6 @@ data class PersonalBackupPreferences(
     val audioQuality: String = "LOSSLESS_FIRST",
     val swipeToSkip: Boolean = true,
     val lyricTrans: Boolean = true,
-    val lyricBlur: Boolean = false,
     val fadeOnPlayPause: Boolean = true,
     val lyricDisplayMode: String = "",
 ) {
@@ -331,7 +241,6 @@ data class PersonalBackupPreferences(
         put("audioQuality", audioQuality)
         put("swipeToSkip", swipeToSkip)
         put("lyricTrans", lyricTrans)
-        put("lyricBlur", lyricBlur)
         put("fadeOnPlayPause", fadeOnPlayPause)
         put("lyricDisplayMode", lyricDisplayMode)
     }
@@ -339,9 +248,26 @@ data class PersonalBackupPreferences(
     fun toCloudProfilePreferences(): CloudProfilePreferences = CloudProfilePreferences(
         appearance = appearance.lowercase(Locale.ROOT).takeIf { it in setOf("system", "light", "dark") } ?: "system",
         motion = "",
-        liquidGlass = surfaceMaterial.equals("LIQUID", ignoreCase = true),
+        liquidGlass = surfaceMaterial == SurfaceMaterial.LIQUID.name,
+        glassPanels = surfaceMaterial != SurfaceMaterial.SOLID.name,
         lyricTrans = lyricTrans,
-        lyricBlur = lyricBlur,
+        lyricDisplayMode = lyricDisplayMode.lowercase(Locale.ROOT),
+        // What a phone does not have starts as on a new computer.
+        sidebarGlass = true,
+        mainGlass = true,
+        lyricBlur = true,
+    )
+
+    /** These settings with those the cloud has too taken from there. */
+    internal fun withCloud(cloud: CloudProfilePreferences) = copy(
+        appearance = cloud.appearance.uppercase(Locale.ROOT).ifBlank { appearance },
+        surfaceMaterial = when {
+            cloud.liquidGlass -> SurfaceMaterial.LIQUID
+            cloud.glassPanels -> SurfaceMaterial.FROSTED
+            else -> SurfaceMaterial.SOLID
+        }.name,
+        lyricTrans = cloud.lyricTrans,
+        lyricDisplayMode = cloud.lyricDisplayMode.uppercase(Locale.ROOT),
     )
 
     companion object {
@@ -355,9 +281,35 @@ data class PersonalBackupPreferences(
                 audioQuality = obj.optString("audioQuality", "LOSSLESS_FIRST"),
                 swipeToSkip = obj.optBoolean("swipeToSkip", true),
                 lyricTrans = obj.optBoolean("lyricTrans", true),
-                lyricBlur = obj.optBoolean("lyricBlur", false),
                 fadeOnPlayPause = obj.optBoolean("fadeOnPlayPause", true),
                 lyricDisplayMode = obj.optString("lyricDisplayMode", ""),
+            )
+        }
+    }
+}
+
+/** Favorites ([LIKES]) or one playlist, the songs in their order as the cloud knows them. */
+data class BackupList(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val pinnedAt: Long = 0L,
+    val songs: List<CloudSong> = emptyList(),
+) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("description", description)
+        .put("pinnedAt", pinnedAt).put("songs", JSONArray(songs.map(CloudSyncCoordinator::cloudSongToJson)))
+
+    companion object {
+        fun fromJson(obj: JSONObject): BackupList {
+            val songs = obj.getJSONArray("songs")
+            return BackupList(
+                obj.getString("id"), obj.getString("name"), obj.optString("description"), obj.optLong("pinnedAt"),
+                List(songs.length()) { i ->
+                    songs.getJSONObject(i).let {
+                        CloudSong(it.getString("source"), it.getString("key"), it.optString("title"), it.optString("artist"),
+                            it.optString("album"), it.optLong("duration"))
+                    }
+                },
             )
         }
     }
@@ -370,9 +322,12 @@ data class PersonalBackupSnapshot(
     val preferences: PersonalBackupPreferences = PersonalBackupPreferences(),
     val syncScope: CloudSyncScopePrefs = CloudSyncScopePrefs(),
     val portableSources: List<PortableSourceRef> = emptyList(),
-    val favoritesCount: Int = 0,
-    val playlistsCount: Int = 0,
-)
+    /** Null in snapshots of the settings alone. */
+    val library: List<BackupList>? = null,
+) {
+    val favoritesCount get() = library?.firstOrNull { it.id == LIKES }?.songs.orEmpty().size
+    val playlistsCount get() = library.orEmpty().count { it.id != LIKES }
+}
 
 data class BackupCleanValidation(
     val isClean: Boolean,
@@ -392,8 +347,9 @@ data class BackupRestoreScope(
     val restorePreferences: Boolean = true,
     val restoreSyncScope: Boolean = true,
     val restoreSources: Boolean = true,
+    val restoreLibrary: Boolean = true,
 ) {
-    fun hasAnySelected(): Boolean = restorePreferences || restoreSyncScope || restoreSources
+    fun hasAnySelected(): Boolean = restorePreferences || restoreSyncScope || restoreSources || restoreLibrary
 }
 
 data class RestoreResult(
@@ -419,7 +375,10 @@ object CloudSyncCoordinator {
     private const val CONFLICTS_DIR_NAME = "conflicts"
     private const val BACKOFF_BASE_MS = 5_000L
     private const val BACKOFF_MAX_MS = 30L * 60L * 1_000L
+    private const val RECONNECT_DELAY_MS = 3_000L
     private const val DURATION_MATCH_TOLERANCE_MS = 3_000L
+
+    private val libraryNameKeys = setOf("name", "description", "title", "artist", "album")
 
     private val forbiddenBackupKeyTokens = listOf(
         "token",
@@ -580,6 +539,12 @@ object CloudSyncCoordinator {
         )
     }
 
+    /** The network is back: what failed for lack of it need not wait any longer. */
+    fun afterReconnect(status: AutoSyncStatus, nowMs: Long = System.currentTimeMillis()): AutoSyncStatus =
+        if (status.consecutiveFailures == 0 || status.isStopped || status.errorCode == "storage_full" ||
+            status.nextRetryAtMs <= nowMs + RECONNECT_DELAY_MS) status
+        else status.copy(consecutiveFailures = 1, nextRetryAtMs = nowMs + RECONNECT_DELAY_MS)
+
     fun buildRecoveryHint(errorCode: String, errorMessage: String): String {
         val lower = "${errorCode.lowercase(Locale.ROOT)} ${errorMessage.lowercase(Locale.ROOT)}"
         return when {
@@ -589,7 +554,9 @@ object CloudSyncCoordinator {
                 "云端恢复过旧备份。点「重新开始同步」合并两边内容，不会删除歌曲和歌单。"
             errorCode == "server_busy" ->
                 "稍后会自动重试，也可手动点击立即同步。"
-            "unauthorized" in lower || "401" in lower || "token" in lower || "revoked" in lower ->
+            errorCode == "unsupported" || errorCode == "account_unsupported" ->
+                "私人云和本机版本不匹配，请更新后重试。"
+            errorCode == "credential_error" || errorCode == "account_denied" || "unauthorized" in lower || "401" in lower || "token" in lower || "revoked" in lower ->
                 "设备授权已失效，请重新登录私人云或在设备管理中确认授权。"
             "device_limit" in lower ->
                 "已达到成员设备上限，请移除闲置设备或申请提高设备配额。"
@@ -610,6 +577,11 @@ object CloudSyncCoordinator {
         val safeArtist = clean(track.artist)
         val safeAlbum = clean(track.album)
         val safeDuration = track.durationMs.coerceAtLeast(0L)
+
+        // A download is still the online song everywhere else.
+        if (track.originSource.isNotBlank() && track.originKey.isNotBlank()) {
+            return CloudSong(track.originSource, track.originKey, safeTitle, safeArtist, safeAlbum, safeDuration)
+        }
 
         val rawSource = track.sourceId.trim()
         val safeSource = if (rawSource.isBlank() || containsPathOrUrlOrCredential(rawSource)) {
@@ -727,14 +699,13 @@ object CloudSyncCoordinator {
     }
 
     fun buildProgressExtraItem(
-        track: TrackItem,
+        song: CloudSong,
         positionMs: Long,
         deviceName: String,
         updatedAtMs: Long = System.currentTimeMillis(),
     ): CloudExtraUploadItem {
-        val cleanSong = sanitizeSongForCloud(track)
         val payload = JSONObject().apply {
-            put("song", cloudSongToJson(cleanSong))
+            put("song", cloudSongToJson(song))
             put("positionMs", positionMs.coerceAtLeast(0L))
             put("updatedAt", updatedAtMs)
             put("deviceName", stripCredentials(deviceName).trim())
@@ -747,15 +718,13 @@ object CloudSyncCoordinator {
     }
 
     fun buildQueueExtraItem(
-        tracks: List<TrackItem>,
+        songs: List<CloudSong>,
         index: Int,
         positionMs: Long,
         updatedAtMs: Long = System.currentTimeMillis(),
     ): CloudExtraUploadItem {
         val arr = JSONArray()
-        for (track in tracks) {
-            arr.put(cloudSongToJson(sanitizeSongForCloud(track)))
-        }
+        songs.forEach { arr.put(cloudSongToJson(it)) }
         val payload = JSONObject().apply {
             put("songs", arr)
             put("index", index.coerceAtLeast(0))
@@ -888,8 +857,7 @@ object CloudSyncCoordinator {
         syncScope: CloudSyncScopePrefs,
         installedSources: List<InstalledSourcePack> = emptyList(),
         deviceName: String = "",
-        favoritesCount: Int = 0,
-        playlistsCount: Int = 0,
+        library: List<BackupList>? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): PersonalBackupSnapshot {
         // Only retain signed portable source ID + fingerprint + enabled state.
@@ -902,6 +870,7 @@ object CloudSyncCoordinator {
                     id = pack.id.trim(),
                     fingerprint = pack.fingerprint.trim(),
                     enabled = pack.enabled,
+                    children = childrenOf(JSONArray(pack.childrenJson)),
                 )
             }
             .distinctBy { it.id }
@@ -913,10 +882,12 @@ object CloudSyncCoordinator {
             preferences = preferences,
             syncScope = syncScope,
             portableSources = portableSources,
-            favoritesCount = favoritesCount.coerceAtLeast(0),
-            playlistsCount = playlistsCount.coerceAtLeast(0),
+            library = library,
         )
     }
+
+    private fun childrenOf(rows: JSONArray?): List<CloudProfileChild> = if (rows == null) emptyList() else
+        List(rows.length()) { i -> rows.getJSONObject(i).let { CloudProfileChild(it.getString("id"), it.optBoolean("enabled", true)) } }
 
     fun toCloudProfile(snapshot: PersonalBackupSnapshot, version: Long = 0L): CloudProfile =
         CloudProfile(
@@ -932,6 +903,7 @@ object CloudSyncCoordinator {
                         id = ref.id,
                         fingerprint = ref.fingerprint,
                         enabled = ref.enabled,
+                        children = ref.children,
                     )
                 }
             } else {
@@ -952,13 +924,15 @@ object CloudSyncCoordinator {
                         put("id", src.id)
                         put("fingerprint", src.fingerprint)
                         put("enabled", src.enabled)
+                        put("children", JSONArray().apply {
+                            for (c in src.children) put(JSONObject().put("id", c.id).put("enabled", c.enabled))
+                        })
                     })
                 }
             })
-            put("favoritesCount", snapshot.favoritesCount)
-            put("playlistsCount", snapshot.playlistsCount)
+            snapshot.library?.let { put("library", JSONArray(it.map(BackupList::toJson))) }
         }
-        return obj.toString(2)
+        return obj.toString()
     }
 
     fun parseBackupSnapshot(json: String): PersonalBackupSnapshot {
@@ -972,6 +946,7 @@ object CloudSyncCoordinator {
                 id = s.optString("id", ""),
                 fingerprint = s.optString("fingerprint", ""),
                 enabled = s.optBoolean("enabled", false),
+                children = childrenOf(s.optJSONArray("children")),
             )
         }.filter { it.id.isNotBlank() && it.fingerprint.isNotBlank() }
 
@@ -982,8 +957,7 @@ object CloudSyncCoordinator {
             preferences = PersonalBackupPreferences.fromJson(obj.optJSONObject("preferences")),
             syncScope = CloudSyncScopePrefs.fromJson(obj.optJSONObject("syncScope")),
             portableSources = sources,
-            favoritesCount = obj.optInt("favoritesCount", 0),
-            playlistsCount = obj.optInt("playlistsCount", 0),
+            library = obj.optJSONArray("library")?.let { lists -> List(lists.length()) { BackupList.fromJson(lists.getJSONObject(it)) } },
         )
     }
 
@@ -1007,6 +981,8 @@ object CloudSyncCoordinator {
                         if (forbiddenBackupKeyTokens.any { normalizedKey.contains(it) }) {
                             violations.add("包含敏感字段名: $path.$key")
                         }
+                        // Names of songs and playlists may look like anything, for example "AC/DC".
+                        if (path.startsWith("$.library[") && key in libraryNameKeys) continue
                         inspectValue("$path.$key", value.opt(key))
                     }
                 }

@@ -22,7 +22,7 @@ type profilePackReview struct {
 func profileLayout(p *cloud.Profile) []sourcepack.Layout {
 	out := make([]sourcepack.Layout, 0, len(p.Sources))
 	for _, src := range p.Sources {
-		item := sourcepack.Layout{ID: src.ID, Fingerprint: src.Fingerprint}
+		item := sourcepack.Layout{ID: src.ID, Fingerprint: src.Fingerprint, Off: !src.Enabled}
 		for _, c := range src.Children {
 			item.Children = append(item.Children, sourcepack.Switch{ID: c.ID, Enabled: src.Enabled && c.Enabled})
 		}

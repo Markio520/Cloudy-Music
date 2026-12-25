@@ -18,22 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Share
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.rounded.ContentCopy
+import com.markio520.cloudymusic.ui.icons.rounded.DownloadDone
+import com.markio520.cloudymusic.ui.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,7 +41,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.ExportFormat
 import com.markio520.cloudymusic.data.ExportScope
 import com.markio520.cloudymusic.model.TrackItem
@@ -84,6 +71,8 @@ fun TrackActionBottomSheet(
     onOpenArtist: ((String) -> Unit)? = null,
     onOpenAlbum: ((String, String) -> Unit)? = null,
     onShareInfo: ((TrackItem) -> Unit)? = null,
+    /** For songs whose source is gone. */
+    onFindElsewhere: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     val canOpenArtist = onOpenArtist != null && track.artist.isNotBlank()
@@ -106,6 +95,7 @@ fun TrackActionBottomSheet(
                 .verticalScroll(rememberScrollState()),
         ) {
             SheetGroupDivider(first = true)
+            if (onFindElsewhere != null) SheetActionRow(CloudyIcons.Search, "搜索其他来源…", onClick = { onDismiss(); onFindElsewhere() })
             SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onPlayNext(); onDismiss() })
             SheetActionRow(CloudyIcons.QueueEnd, "加入播放队列末尾", onClick = { onAppendToQueue(); onDismiss() })
 
@@ -167,6 +157,7 @@ fun BatchActionBar(
     modifier: Modifier = Modifier,
     onMoveToPlaylist: (() -> Unit)? = null,
     allFavorited: Boolean = false,
+    onInvert: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     val allSelected = totalVisibleCount > 0 && selectedCount >= totalVisibleCount
@@ -194,7 +185,10 @@ fun BatchActionBar(
                     color = c.inkPrimary,
                 )
                 TextButton(onClick = onToggleSelectAll, enabled = totalVisibleCount > 0) {
-                    Text(if (allSelected) "取消全选" else "全选当前结果", color = c.accent, fontSize = CloudyType.Secondary)
+                    Text(if (allSelected) "取消全选" else "全选", color = c.accent, fontSize = CloudyType.Secondary)
+                }
+                if (onInvert != null && !allSelected && selectedCount > 0) TextButton(onClick = onInvert) {
+                    Text("反选", color = c.accent, fontSize = CloudyType.Secondary)
                 }
             }
             IconButton(onClick = onExit, modifier = Modifier.size(32.dp)) {

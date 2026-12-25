@@ -2,7 +2,6 @@ package com.markio520.cloudymusic.ui.player
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.ui.semantics.liveRegion
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import androidx.compose.ui.draw.drawBehind
@@ -27,19 +26,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
+import com.markio520.cloudymusic.ui.icons.Icons
+import com.markio520.cloudymusic.ui.icons.automirrored.rounded.TrendingFlat
+import com.markio520.cloudymusic.ui.icons.rounded.ContentCopy
+import com.markio520.cloudymusic.ui.icons.rounded.DownloadDone
+import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
+import com.markio520.cloudymusic.ui.icons.rounded.RepeatOne
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -132,7 +124,6 @@ fun PlayerMoreBottomSheet(
     onRefetchLyrics: () -> Unit,
     onCopyLyricsFeedback: (String) -> Unit,
     /** Result of the last action; repeated inside the lyrics panel, which covers the snackbar. */
-    feedback: String? = null,
     onToggleEqEnabled: (Boolean) -> Unit,
     onSelectEqPreset: (AudioEffectPreset) -> Unit,
     onSetEqBand: (Int, Int) -> Unit,
@@ -366,14 +357,6 @@ fun PlayerMoreBottomSheet(
                             }
                         },
                     )
-                    if (!feedback.isNullOrBlank()) {
-                        Text(
-                            feedback,
-                            fontSize = 12.5.sp,
-                            color = c.accent,
-                            modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-                        )
-                    }
                     FloatingLyricsSection(
                         config = floatingLyrics,
                         hasOverlayPermission = hasOverlayPermission,
