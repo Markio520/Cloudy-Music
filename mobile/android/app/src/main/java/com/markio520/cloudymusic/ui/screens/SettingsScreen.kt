@@ -1,5 +1,9 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.playback.wasKilledWhilePlaying
+import androidx.compose.ui.platform.LocalContext
+import android.provider.Settings
+import android.content.Intent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
@@ -82,6 +86,8 @@ internal enum class SettingsRow(val group: String, vararg val words: String) {
     SWIPE("播放", "左右滑动切歌"),
     FADE("播放", "播放暂停淡入淡出", "渐变"),
     AUDIO("播放", "音效", "高级音频", "ReplayGain", "响度", "交叉渐变", "无缝", "均衡器"),
+    /** Offered only once the system has ended the app while it was playing. */
+    BATTERY("播放", "后台耗电限制", "电池", "后台"),
     CACHE("存储", "缓存", "清除"),
     ABOUT("关于", "许可", "版本", "更新", "AGPL", "开源"),
     DIAGNOSTICS("导出诊断", "反馈", "日志", "问题"),
@@ -127,7 +133,11 @@ fun SettingsScreen(
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
 
-    val shown = remember(searchQuery) { SettingsRow.matching(searchQuery) }
+    val context = LocalContext.current
+    val killed = remember { wasKilledWhilePlaying(context) }
+    val shown = remember(searchQuery) {
+        SettingsRow.matching(searchQuery).let { if (killed) it else it - SettingsRow.BATTERY }
+    }
 
     Box(
         modifier = Modifier
@@ -232,7 +242,7 @@ fun SettingsScreen(
             }
 
             // 播放
-            if (listOf(SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO).any { it in shown }) {
+            if (listOf(SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO, SettingsRow.BATTERY).any { it in shown }) {
                 item(key = "playback") {
                     GroupHeader("播放")
                     GroupCard {
@@ -283,6 +293,16 @@ fun SettingsScreen(
                         }
                         if (SettingsRow.AUDIO in shown) {
                             GroupRow(title = "音效", value = "调节…", onClick = onOpenProAudio, divider = SettingsRow.TAP in shown)
+                        }
+                        if (SettingsRow.BATTERY in shown) {
+                            GroupRow(
+                                title = "后台耗电限制",
+                                value = "系统设置",
+                                onClick = {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                                },
+                                divider = SettingsRow.TAP in shown,
+                            )
                         }
                     }
                 }

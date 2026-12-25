@@ -5,9 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import android.media.AudioManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -38,6 +35,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
@@ -162,7 +161,7 @@ class PlaybackController(
     private var leavingKey: String? = null // No longer in the library: leaves the queue once it has finished playing.
     private var pendingShuffle: Pair<List<String>, IntArray>? = null
     private var longAudioResumedKey: String? = null
-    private var networkWait: ConnectivityManager.NetworkCallback? = null
+    private var networkWait: Job? = null
     private var networkWaitExpiry: Job? = null
     private var networkWaitSince: Long? = null // Kept across retries until playback runs or the user acts.
     private var probeJob: Job? = null
@@ -828,16 +827,16 @@ class PlaybackController(
         if (lastHandledFailureTrackKey == track.identityKey) return
         lastHandledFailureTrackKey = track.identityKey
         if (track.usesRemoteStream()) {
-            val network = networkState()
-            if (countsAsOffline(network.connected, network.validated, networkError, reachable = false)) {
-                if (!network.connected) return stopForNetwork(ctrl, track)
+            val network = repository.network.now()
+            if (countsAsOffline(network.online, network.validated, networkError, reachable = false)) {
+                if (!network.online) return stopForNetwork(ctrl, track)
                 // Phones without access to the system's check address always report 「unverified」.
                 // Only a connection attempt tells a broken song from a missing network.
                 _state.update { it.copy(isBuffering = true) }
                 probeJob = scope.launch {
                     val reachable = internetReachable()
                     if (current(ctrl)?.identityKey != track.identityKey || lastHandledFailureTrackKey != track.identityKey) return@launch
-                    if (countsAsOffline(network.connected, network.validated, networkError, reachable)) stopForNetwork(ctrl, track)
+                    if (countsAsOffline(network.online, network.validated, networkError, reachable)) stopForNetwork(ctrl, track)
                     else giveUpOn(ctrl, message, recoveryHint)
                 }
                 return
@@ -889,17 +888,6 @@ class PlaybackController(
         }
     }
 
-    private class NetworkState(val connected: Boolean, val validated: Boolean)
-
-    private fun networkState(): NetworkState {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkState(connected = true, validated = true)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        return NetworkState(
-            connected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
-            validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
-        )
-    }
-
     /** Tries the hosts of the enabled sources, all at once. The private cloud may sit in the local network and proves nothing. */
     private suspend fun internetReachable(): Boolean = withContext(Dispatchers.IO) {
         val hosts = sourceHosts(repository.db.getSourcePacks().filter { it.enabled }.map { it.childrenJson })
@@ -912,33 +900,28 @@ class PlaybackController(
         unregisterNetworkWait()
         val now = SystemClock.elapsedRealtime()
         val since = networkWaitSince ?: now.also { networkWaitSince = it }
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        val failedOn = cm.activeNetwork
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            private val self = this
-
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val usable = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || network != failedOn)
-                if (usable) scope.launch { if (networkWait === self) onNetworkBack(since) }
-            }
+        val failedOn = repository.network.now().network
+        // Started only once it is stored: a usable network ends the wait at once.
+        val wait = scope.launch(start = CoroutineStart.LAZY) {
+            repository.network.state.first { it.online && (it.validated || it.network != failedOn) }
+            onNetworkBack(since)
         }
-        networkWait = callback
-        runCatching { cm.registerDefaultNetworkCallback(callback) }.onFailure { networkWait = null }
+        networkWait = wait
         _state.update { it.copy(waitingForNetwork = networkWait != null) }
         networkWaitExpiry = scope.launch {
             delay((since + NETWORK_WAIT_LIMIT_MS - now).coerceAtLeast(0L))
-            if (networkWait === callback) cancelNetworkWait()
+            if (networkWait === wait) cancelNetworkWait()
         }
+        wait.start()
     }
 
     private fun unregisterNetworkWait() {
         networkWaitExpiry?.cancel()
         networkWaitExpiry = null
-        val callback = networkWait ?: return
+        val wait = networkWait ?: return
         networkWait = null
         _state.update { it.copy(waitingForNetwork = false) }
-        runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
+        wait.cancel()
     }
 
     private fun stopWaitingForNetwork() {

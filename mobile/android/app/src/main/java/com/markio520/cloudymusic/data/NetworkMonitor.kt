@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 /** The network apps use by default. [proxy] is its HTTP proxy as host:port, empty without one. */
 data class NetworkState(
     val online: Boolean = false,
+    /** The system reached its check address over it. Some phones can never do that. */
+    val validated: Boolean = false,
     /** Wi-Fi or a cable. */
     val wifi: Boolean = false,
     /** Which network it is, to notice a change from one to another. */
@@ -49,6 +51,7 @@ private class ConnectivityReader(private val context: Context) {
         val proxy = cm.getLinkProperties(network)?.httpProxy?.takeIf { it.port > 0 }
         return NetworkState(
             online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
             wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
             network = network?.networkHandle ?: 0L,
             // For a PAC file the system gives the address of its own local proxy.
