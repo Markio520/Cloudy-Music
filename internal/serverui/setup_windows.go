@@ -88,6 +88,7 @@ func (w *window) setupFailure(err error, clearedPassword bool) {
 func (w *window) checkStartOptions() bool {
 	w.Port = strings.TrimSpace(w.Port)
 	w.Base = strings.TrimSpace(w.Base)
+	w.TrustedProxies = strings.TrimSpace(w.TrustedProxies)
 	_, err := w.settings.arguments(w.dir, w.password)
 	if err == nil {
 		_, err = checkPorts(w.Port, w.password != "")
@@ -196,6 +197,9 @@ func (w *window) setupView(k *kit) {
 		k.group(title, func() {
 			k.stateRow("数据目录", w.dir, nil)
 			k.stateRow("同步地址", "127.0.0.1:"+w.effectivePort()+" · "+scope, nil)
+			if proxies := strings.TrimSpace(w.TrustedProxies); proxies != "" {
+				k.stateRow("可信代理", proxies, nil)
+			}
 			if w.password != "" {
 				k.plainRow(rowSpec{label: "网页管理", value: "仅本次运行 · " + webAddr, desc: "网页管理密码仅本次运行有效，重启服务后需重新填写"}, nil)
 			} else {

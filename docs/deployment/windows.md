@@ -60,7 +60,7 @@
 
 1. 在 `Cloudy Server.exe` →「部署」页面填写你的外部 HTTPS 根地址（例如 `https://music.example.com`，不含路径、查询串或账号信息），保存并重启服务。
 2. 在同机部署 **Caddy** 或 **Nginx**（图形界面内置一键复制模板，仓库模板见 `scripts/server/reverse-proxy/Caddyfile.example` 与 `nginx.conf.example`），**仅将 14 个客户端业务接口（`POST /v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery`、`/v1/my-devices`、`/v1/pair`、`/v1/capabilities`、`/v1/packages`、`/v1/package-info`、`/v1/bridge`、`/v1/profile`、`/v1/extras`、`/v1/order`、`/v1/sync`，其中 `/v1/login`、`/v1/register`、`/v1/account`、`/v1/account-recovery` 请求体上限为 4096 B）转发至 `127.0.0.1:19763`**。邀请链接说明页另需且仅需放行根路径的 `GET /`（不带查询串；仓库与管理器模板已包含）。
-   登录失败按来访地址计数，需要服务端信任这个代理，否则知道用户名的陌生人可以把该账号锁住 5 分钟。命令行启动时加 `-trusted-proxies 127.0.0.1`；用 `Cloudy Server.exe` 启动时，先停止服务并退出管理器，在数据目录的 `manager.json` 里加一项 `"TrustedProxies": "127.0.0.1"` 再启动。以前复制过 Nginx 模板的，请重新复制（新增了 `X-Forwarded-For` 一行）。详见[来访地址说明](../server/user-and-device.md#51-来访地址从哪里来)。
+   登录失败按来访地址计数，需要服务端信任这个代理，否则知道用户名的陌生人可以把该账号锁住 5 分钟。命令行启动时加 `-trusted-proxies 127.0.0.1`；用 `Cloudy Server.exe` 启动时，可在「外网与部署 → 可信代理」（或概览停止状态 / 首次配置「更多选项」）中填写 `127.0.0.1` 并保存/重启服务（对应 `manager.json` 中的 `TrustedProxies` 字段）。以前复制过 Nginx 模板的，请重新复制（新增了 `X-Forwarded-For` 一行）。详见[来访地址说明](../server/user-and-device.md#51-来访地址从哪里来)。
 3. 若使用可信桥接组件分发（`/v1/bridge`，响应约 12 MB），反向代理读取超时应不低于 **120 秒**。
 4. **入口边界**：同步端口的反向代理**不转发 `/healthz`、`/admin`、`/control`**，回环同步端口与本机控制通道不直接映射到公网。网页管理后台可以单独放到公网，见下节。详细核对项见 [Windows HTTPS 验收检查表](../../scripts/server/WINDOWS-HTTPS.md)。
 

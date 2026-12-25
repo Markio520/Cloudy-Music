@@ -70,6 +70,8 @@ type window struct {
 	selected                        string
 	editingBase                     bool
 	baseDraft                       string
+	editingProxies                  bool
+	proxiesDraft                    string
 	space                           cloud.User
 	usage                           cloud.SpaceUsage
 	limit                           string
@@ -576,6 +578,8 @@ func (w *window) resetSelection() {
 	w.confirm = ""
 	w.editingBase = false
 	w.baseDraft = ""
+	w.editingProxies = false
+	w.proxiesDraft = ""
 	w.code = nil
 	w.invite = cloud.Pairing{}
 	w.preview = cloud.BackupInfo{}
@@ -626,6 +630,8 @@ func (w *window) restartWith(cfg settings) {
 	}
 	w.editingBase = false
 	w.baseDraft = ""
+	w.editingProxies = false
+	w.proxiesDraft = ""
 	w.perform(func() (func(), error) {
 		if err := version.check(dir); err != nil {
 			return nil, err
@@ -673,7 +679,7 @@ func (w *window) view(c *ui.Context) {
 	inPeople := w.activePage() == pagePeople
 	overlay := w.code != nil || w.inviting || w.passwordReset != nil || w.menuOpen
 	canEscape := overlay || !w.busy && (nonSetupConfirm ||
-		w.editingBase ||
+		w.editingBase || w.editingProxies ||
 		(w.page == pageShare && w.packDraft != nil) ||
 		(inPeople && (w.space.ID != "" || single && w.selected != "")) ||
 		(w.activePage() == pageHelp && w.hasReturn))
@@ -692,6 +698,9 @@ func (w *window) view(c *ui.Context) {
 		case w.editingBase:
 			w.editingBase = false
 			w.baseDraft = ""
+		case w.editingProxies:
+			w.editingProxies = false
+			w.proxiesDraft = ""
 		case w.page == pageShare && w.packDraft != nil:
 			w.packDraft = nil
 		case inPeople && w.space.ID != "":
@@ -1126,6 +1135,16 @@ func (w *window) serviceOptions(k *kit) {
 				w.setupErr = ""
 			}
 		})
+		k.row("可信代理", "反向代理来源 IP 或 CIDR，逗号分隔，留空不信任转发头", func() {
+			if k.input("trusted-proxies-opt", "可信代理", "留空关闭 · 如 127.0.0.1", &w.TrustedProxies, 240, false) {
+				w.setupErr = ""
+			}
+		})
+		if rawProxies := strings.TrimSpace(w.TrustedProxies); rawProxies != "" {
+			if err := cloud.ValidateTrustedProxies(rawProxies); err != nil {
+				k.warnRow("可信代理格式有误", err.Error(), nil)
+			}
+		}
 		k.row("每 24 小时自动备份", "在后台定期生成并校验数据库快照", func() {
 			k.toggle("daily", "自动备份开关", &w.Daily, w.busy)
 		})

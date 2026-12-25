@@ -33,6 +33,13 @@ type trustedProxies struct {
 	ignored, missing sync.Once // one log line each
 }
 
+// ValidateTrustedProxies checks a comma-separated list of trusted proxy IPs or
+// CIDRs using the same rules as the sync server.
+func ValidateTrustedProxies(text string) error {
+	_, err := parseTrustedProxies(text)
+	return err
+}
+
 func parseTrustedProxies(text string) ([]netip.Prefix, error) {
 	var nets []netip.Prefix
 	for field := range strings.SplitSeq(text, ",") {

@@ -145,12 +145,15 @@ func (w *window) unsavedSettings() bool {
 	}
 	draft, disk := w.settings, w.disk.cfg
 	return strings.TrimSpace(draft.Port) != disk.Port || strings.TrimSpace(draft.Base) != disk.Base ||
+		strings.TrimSpace(draft.TrustedProxies) != strings.TrimSpace(disk.TrustedProxies) ||
 		draft.Daily != disk.Daily || draft.backupKeep() != disk.backupKeep()
 }
 
 // saveSettings writes the settings the next start uses, however it comes about.
 func (w *window) saveSettings(cfg settings, message string) {
-	cfg.Port, cfg.Base = strings.TrimSpace(cfg.Port), strings.TrimSpace(cfg.Base)
+	cfg.Port = strings.TrimSpace(cfg.Port)
+	cfg.Base = strings.TrimSpace(cfg.Base)
+	cfg.TrustedProxies = strings.TrimSpace(cfg.TrustedProxies)
 	if _, err := cfg.arguments(w.dir, ""); err != nil {
 		w.setNotice(err.Error())
 		return
@@ -165,6 +168,7 @@ func (w *window) saveSettings(cfg settings, message string) {
 			apply()
 			w.settings = cfg
 			w.editingBase, w.baseDraft = false, ""
+			w.editingProxies, w.proxiesDraft = false, ""
 		}, nil
 	})
 }
@@ -198,8 +202,13 @@ func (w *window) saveSettingsTask(cfg settings, message string) task {
 		if cfg.BackupKeep == 0 {
 			delete(known, "BackupKeep")
 		}
+		trimmedProxies := strings.TrimSpace(cfg.TrustedProxies)
+		if trimmedProxies != "" {
+			known["TrustedProxies"] = trimmedProxies
+		}
+		managedKeys := []string{"Port", "Base", "Daily", "BackupKeep", "TrustedProxies"}
 		for key := range fields {
-			for name := range known {
+			for _, name := range managedKeys {
 				if strings.EqualFold(key, name) {
 					delete(fields, key)
 				}

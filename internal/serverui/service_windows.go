@@ -23,7 +23,7 @@ type settings struct {
 	Port, Base string
 	Daily      bool
 	BackupKeep int `json:"BackupKeep,omitempty"`
-	// Set by hand in manager.json, see docs/deployment/windows.md.
+	// Trusted reverse-proxy IPs/CIDRs whose X-Forwarded-For is honored for login rate limits.
 	TrustedProxies string `json:"TrustedProxies,omitempty"`
 }
 
@@ -71,8 +71,11 @@ func (cfg settings) arguments(dir, password string) ([]string, error) {
 	if cfg.BackupKeep > 0 {
 		args = append(args, "-backup-keep", fmt.Sprint(cfg.backupKeep()))
 	}
-	if cfg.TrustedProxies != "" {
-		args = append(args, "-trusted-proxies", cfg.TrustedProxies)
+	if rawProxies := strings.TrimSpace(cfg.TrustedProxies); rawProxies != "" {
+		if err := cloud.ValidateTrustedProxies(rawProxies); err != nil {
+			return nil, err
+		}
+		args = append(args, "-trusted-proxies", rawProxies)
 	}
 	return args, nil
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/serverbundle"
 	"github.com/egoist/mygo/ui"
 )
@@ -70,6 +71,9 @@ func (w *window) deployment(k *kit) {
 			if k.action("edit-remote", action, nil, w.busy || w.editingBase, false).Clicked() {
 				w.editingBase = true
 				w.baseDraft = trimmedBase
+				w.editingProxies = false
+				w.proxiesDraft = ""
+				w.confirm = ""
 			}
 		})
 		if w.editingBase {
@@ -106,6 +110,60 @@ func (w *window) deployment(k *kit) {
 					w.baseDraft = ""
 					w.diag.remote = ""
 					w.diag.remoteErr = false
+					w.setNotice("已应用，首次启动服务时保存")
+				}
+			})
+		}
+		trimmedProxies := strings.TrimSpace(w.TrustedProxies)
+		proxiesLabel, proxiesAction := trimmedProxies, "修改"
+		if proxiesLabel == "" {
+			proxiesLabel, proxiesAction = "未配置", "配置"
+		}
+		k.stateRow("可信代理", proxiesLabel, func() {
+			if k.action("edit-proxies", proxiesAction, nil, w.busy || w.editingProxies, false).Clicked() {
+				w.editingProxies = true
+				w.proxiesDraft = trimmedProxies
+				w.editingBase = false
+				w.baseDraft = ""
+				w.confirm = ""
+			}
+		})
+		if w.editingProxies {
+			k.row("代理来源地址", "仅填写本机反向代理 IP 或 CIDR（如 127.0.0.1），多个用逗号分隔，留空关闭", func() {
+				k.input("trusted-proxies", "可信代理", "127.0.0.1/32, ::1/128", &w.proxiesDraft, 230, false)
+			})
+			cleanProxies := strings.TrimSpace(w.proxiesDraft)
+			err := cloud.ValidateTrustedProxies(cleanProxies)
+			help := "下次启动服务时生效。仅在前端有反向代理时填写，用于按真实来访地址限流。"
+			if w.online {
+				help = "保存会暂时中断同步并关闭本次网页管理。"
+			}
+			if err != nil {
+				help = err.Error()
+			}
+			k.detailRow("确认修改", help, func() {
+				if w.confirm != "restart-proxies" && k.action("cancel-proxies", "取消", nil, w.busy, false).Clicked() {
+					w.editingProxies = false
+					w.proxiesDraft = ""
+					w.confirm = ""
+					return
+				}
+				if w.online {
+					k.confirm("restart-proxies", "保存并重启", w.busy || err != nil || w.settingsConflict(), func() {
+						cfg := w.settings
+						cfg.TrustedProxies = cleanProxies
+						w.restartWith(cfg)
+					})
+				} else if k.primaryAction("apply-proxies", "应用", nil, w.busy || err != nil || w.settingsConflict()).Clicked() {
+					if w.saved != (settingsVersion{}) {
+						cfg := w.disk.cfg
+						cfg.TrustedProxies = cleanProxies
+						w.applyTrustedProxies(cfg)
+						return
+					}
+					w.TrustedProxies = cleanProxies
+					w.editingProxies = false
+					w.proxiesDraft = ""
 					w.setNotice("已应用，首次启动服务时保存")
 				}
 			})
@@ -157,6 +215,22 @@ func (w *window) applyBase(cfg settings) {
 			w.Base = cfg.Base
 			w.editingBase, w.baseDraft = false, ""
 			w.diag.remote, w.diag.remoteErr = "", false
+		}, nil
+	})
+}
+
+// applyTrustedProxies saves TrustedProxies alone; other drafts in the window stay drafts.
+func (w *window) applyTrustedProxies(cfg settings) {
+	save := w.saveSettingsTask(cfg, "可信代理已保存，下次启动服务时生效")
+	w.perform(func() (func(), error) {
+		apply, err := save()
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			apply()
+			w.TrustedProxies = cfg.TrustedProxies
+			w.editingProxies, w.proxiesDraft = false, ""
 		}, nil
 	})
 }
