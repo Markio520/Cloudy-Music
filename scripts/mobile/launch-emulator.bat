@@ -7,7 +7,7 @@ set TEMP=D:\AndroidEnv\tmp
 set TMP=D:\AndroidEnv\tmp
 
 echo 正在启动 Cloudy Music 安卓模拟器（简体中文）...
-start "" "D:\AndroidEnv\sdk\emulator\emulator.exe" -avd CloudyPreview -port 5554 -no-snapshot-save -gpu auto -prop persist.sys.locale=zh-CN -prop persist.sys.language=zh -prop persist.sys.country=CN
+start "" "D:\AndroidEnv\sdk\emulator\emulator.exe" -avd CloudyPreview -port 5554 -no-snapshot -gpu auto -prop persist.sys.locale=zh-CN -prop persist.sys.language=zh -prop persist.sys.country=CN
 
 echo 等待模拟器开机完成后自动打开 Cloudy Music...
 "D:\AndroidEnv\sdk\platform-tools\adb.exe" -s emulator-5554 wait-for-device >nul 2>&1

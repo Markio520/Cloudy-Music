@@ -13,4 +13,4 @@ if (-not (Test-Path $emulator)) {
 }
 
 Write-Host "正在启动 CloudyPreview Android 35 模拟器窗口..." -ForegroundColor Cyan
-Start-Process -FilePath $emulator -ArgumentList "-avd", "CloudyPreview", "-no-snapshot-save", "-gpu", "auto"
+Start-Process -FilePath $emulator -ArgumentList "-avd", "CloudyPreview", "-no-snapshot", "-gpu", "auto"
