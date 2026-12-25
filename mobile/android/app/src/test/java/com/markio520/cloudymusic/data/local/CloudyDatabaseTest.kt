@@ -80,6 +80,19 @@ class CloudyDatabaseTest {
         },
     )
 
+    /** Its import details are not read any more, but the library itself has to open. */
+    @Test
+    fun aLibraryOfTheFirstVersionStillOpens() {
+        val old = SQLiteDatabase(context.getDatabasePath("cloudy_music_library.db"))
+        checkNotNull(javaClass.getResource("/library-v1.sql")).readText().split(";\n").filter { it.isNotBlank() }.forEach(old::execSQL)
+        old.close()
+
+        val db = open()
+        assertEquals(listOf("k0"), db.getPlaylistTracks("p1").map { it.identityKey })
+        assertEquals(listOf("k0"), db.getFavoriteTracks().map { it.identityKey })
+        assertTrue(db.loadImportRecords().records.isEmpty())
+    }
+
     @Test
     fun aLibraryOfThePreviousVersionOpensAndKeepsItsLists() {
         val old = SQLiteDatabase(context.getDatabasePath("cloudy_music_library.db"))
