@@ -29,7 +29,7 @@ class WidgetPreviewTest {
     fun everySizeHasAPreviewPicture() {
         draw("widget_preview_small", R.layout.widget_cloudy_small, 160, 60)
         draw("widget_preview_medium", R.layout.widget_cloudy_medium, 320, 72)
-        draw("widget_preview_large", R.layout.widget_cloudy_large, 320, 132)
+        draw("widget_preview_large", R.layout.widget_cloudy_large, 320, 146)
         listOf(R.xml.widget_cloudy_small_info, R.xml.widget_cloudy_medium_info, R.xml.widget_cloudy_large_info).forEach { info ->
             app.resources.getXml(info).use { xml ->
                 while (xml.eventType != XmlPullParser.START_TAG) xml.next()

@@ -3,6 +3,7 @@
     android:initialLayout="@layout/widget_cloudy_large"
     android:minWidth="250dp"
     android:minHeight="110dp"
+    android:previewImage="@drawable/widget_preview_large"
     android:previewLayout="@layout/widget_cloudy_large"
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="4"

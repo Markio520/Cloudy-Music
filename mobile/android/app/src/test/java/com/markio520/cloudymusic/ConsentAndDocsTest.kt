@@ -81,7 +81,7 @@ class ConsentAndDocsTest {
         assertEquals(DocBlock.Heading(1, "Cloudy Music 隐私政策"), blocks.first())
         val table = blocks.filterIsInstance<DocBlock.Table>().single()
         assertEquals(listOf("权限", "用途"), table.header)
-        assertEquals(5, table.rows.size)
+        assertEquals(6, table.rows.size)
         assertEquals(listOf("读取音频", "扫描并播放设备上的音乐"), table.rows.first())
         assertTrue(blocks.filterIsInstance<DocBlock.ListItem>().any { it.marker == "1." && it.text.contains("**没有开发者运营的账号系统或服务器**") })
         assertTrue(blocks.filterIsInstance<DocBlock.Heading>().any { it.level == 2 && it.text == "四、权限说明" })

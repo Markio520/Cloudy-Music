@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
@@ -188,9 +189,9 @@ fun SettingsScreen(
                 item(key = "appearance") {
                     GroupHeader("外观")
                     GroupCard {
-                        if (SettingsRow.THEME in shown) GroupRow(
+                        if (SettingsRow.THEME in shown) ChoiceRow(
                             title = "外观",
-                            trailing = {
+                            choices = {
                                 DesktopSegmentedControl(
                                     items = listOf(
                                         ThemePreference.LIGHT to "浅色",
@@ -205,10 +206,10 @@ fun SettingsScreen(
                         if (SettingsRow.ACCENT in shown) {
                             AccentSwatchRow(selected = ui.accentPreset, onSelect = onSelectAccent, divider = SettingsRow.THEME in shown)
                         }
-                        if (SettingsRow.MATERIAL in shown) GroupRow(
+                        if (SettingsRow.MATERIAL in shown) ChoiceRow(
                             title = "材质",
                             divider = SettingsRow.THEME in shown || SettingsRow.ACCENT in shown,
-                            trailing = {
+                            choices = {
                                 DesktopSegmentedControl(
                                     items = listOf(
                                         SurfaceMaterial.SOLID to "纯色",
@@ -235,9 +236,9 @@ fun SettingsScreen(
                 item(key = "playback") {
                     GroupHeader("播放")
                     GroupCard {
-                        if (SettingsRow.TAP in shown) GroupRow(
+                        if (SettingsRow.TAP in shown) ChoiceRow(
                             title = "单击歌曲时",
-                            trailing = {
+                            choices = {
                                 DesktopSegmentedControl(
                                     items = listOf(true to "插播", false to "替换列表"),
                                     selected = ui.tapSongInserts,
@@ -429,4 +430,17 @@ private fun SwitchRow(
         chevron = false,
         trailing = { CloudySwitch(checked = checked, onCheckedChange = onCheckedChange) },
     )
+}
+
+/** A row with a choice at its end. With large type the choice takes its own line, so the title is not squeezed. */
+@Composable
+private fun ChoiceRow(title: String, divider: Boolean = false, choices: @Composable () -> Unit) {
+    if (LocalDensity.current.fontScale <= 1.3f) {
+        GroupRow(title = title, divider = divider, trailing = choices)
+    } else {
+        Column {
+            GroupRow(title = title, divider = divider)
+            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), Alignment.CenterEnd) { choices() }
+        }
+    }
 }
