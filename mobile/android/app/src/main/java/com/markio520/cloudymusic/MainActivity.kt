@@ -1475,7 +1475,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                             )
                             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText(name, res.content))
-                            viewModel.showMessage("已复制完整歌单中的 ${res.count} 首，跳过 ${res.skipped} 首")
+                            viewModel.showMessage("已复制完整歌单，共 ${res.count} 首")
                         }
                     },
                 )

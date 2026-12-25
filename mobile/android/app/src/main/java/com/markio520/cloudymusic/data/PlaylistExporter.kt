@@ -44,16 +44,15 @@ object PlaylistExporter {
         useNativeCore: Boolean = true,
     ): PlaylistExportResult = withContext(Dispatchers.Default) {
         if (useNativeCore) {
-            fun field(value: String) = if (format == ExportFormat.CSV) csvText(value) else value
             val payload = tracks.map { t ->
                 ExportTrackPayload(
-                    title = field(t.title),
-                    artist = field(t.artist),
-                    album = field(t.album),
+                    title = t.title,
+                    artist = t.artist,
+                    album = t.album,
                     durationMs = t.durationMs,
-                    uri = field(t.uri),
-                    sourceId = field(t.sourceId),
-                    sourceKey = field(t.sourceKey),
+                    path = t.uri,
+                    sourceId = t.sourceId,
+                    sourceKey = t.sourceKey,
                 )
             }
             val coreResult = runCatching {
@@ -113,28 +112,21 @@ object PlaylistExporter {
         val sb = StringBuilder()
         sb.append("#EXTM3U\n")
         sb.append("#PLAYLIST:").append(sanitizeSingleLine(name)).append('\n')
-        var count = 0
-        var skipped = 0
         for (track in tracks) {
-            val uri = track.uri.trim()
-            if (uri.isBlank()) {
-                skipped++
-                continue
-            }
             val durationSec = if (track.durationMs > 0L) track.durationMs / 1000L else -1L
             val title = sanitizeSingleLine(track.title.ifBlank { "未知曲目" })
             val artist = sanitizeSingleLine(track.artist)
             val display = if (artist.isNotBlank()) "$artist - $title" else title
             sb.append("#EXTINF:").append(durationSec).append(',').append(display).append('\n')
-            sb.append(sanitizeSingleLine(uri)).append('\n')
-            count++
+            // Addresses inside this phone mean nothing to another player.
+            val path = sanitizeSingleLine(track.uri).takeUnless { it.startsWith("content:") || it.startsWith("file:") }
+            if (!path.isNullOrBlank()) sb.append(path).append('\n')
         }
         return PlaylistExportResult(
             content = sb.toString(),
             mimeType = ExportFormat.M3U8.mimeType,
             extension = ExportFormat.M3U8.extension,
-            count = count,
-            skipped = skipped,
+            count = tracks.size,
         )
     }
 
@@ -155,7 +147,6 @@ object PlaylistExporter {
             mimeType = ExportFormat.CSV.mimeType,
             extension = ExportFormat.CSV.extension,
             count = tracks.size,
-            skipped = 0,
         )
     }
 
@@ -185,7 +176,6 @@ object PlaylistExporter {
             mimeType = ExportFormat.JSON.mimeType,
             extension = ExportFormat.JSON.extension,
             count = tracks.size,
-            skipped = 0,
         )
     }
 

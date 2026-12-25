@@ -64,6 +64,8 @@ data class PlaybackUiState(
     val playbackSpeed: Float = 1.0f,
     val preservePitch: Boolean = true,
     val lyrics: List<LyricLine> = emptyList(),
+    /** [lyrics] have no times: text to read, nothing to highlight or seek to. */
+    val lyricsPlain: Boolean = false,
     val errorMessage: String? = null,
     val recoveryHint: String? = null,
     val canUndoQueueClear: Boolean = false,
@@ -1622,11 +1624,7 @@ class PlaybackController(
                 }
                 return@launch
             }
-            val res = if (raw.trimStart().startsWith("[") && raw.contains("(") && raw.contains(",0)")) {
-                CloudyCore.parseLyrics(yrc = raw)
-            } else {
-                CloudyCore.parseLyrics(lrc = raw)
-            }
+            val parsed = CloudyCore.parseLyrics(raw).data
             if (isActive && _state.value.currentTrack?.identityKey == key) {
                 _state.update { st ->
                     val updatedTrack = if (preferDb && dbLyrics.isNotBlank()) {
@@ -1634,7 +1632,7 @@ class PlaybackController(
                     } else {
                         st.currentTrack
                     }
-                    st.copy(currentTrack = updatedTrack, lyrics = res.data.orEmpty())
+                    st.copy(currentTrack = updatedTrack, lyrics = parsed?.lines.orEmpty(), lyricsPlain = parsed?.plain == true)
                 }
             }
         }

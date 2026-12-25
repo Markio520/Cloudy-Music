@@ -273,7 +273,7 @@ fun SourcesScreen(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("来源：${preview.origin}", style = MaterialTheme.typography.bodyMedium, color = c.inkPrimary)
                 Text("所需权限：${preview.permissions.joinToString("、")}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                Text("包含音源：${preview.sourceNames.joinToString("、")}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                Text("包含音源：${preview.children.joinToString("、") { it.name }}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     "签名指纹：${preview.fingerprint}",
                     style = MaterialTheme.typography.labelMedium,

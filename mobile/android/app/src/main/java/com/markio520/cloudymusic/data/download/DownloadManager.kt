@@ -39,7 +39,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -583,24 +582,8 @@ class DownloadManager(
         summary
     }
 
-    private suspend fun resolveForDownload(
-        track: TrackItem,
-        quality: DownloadQuality,
-    ): ResolvedStream? {
-        if (track.rawSourceJson.isBlank()) return null
-        val enabledPacks = repository.getSourcePacks().filter { it.enabled }
-        val combined = JSONArray()
-        for (pack in enabledPacks) {
-            runCatching {
-                val arr = JSONArray(pack.sourcesJson)
-                for (i in 0 until arr.length()) combined.put(arr.get(i))
-            }
-        }
-        val sourcesJson = combined.toString()
-        if (sourcesJson == "[]") return null
-        val res = CloudyCore.resolveDeclarativeStream(track.rawSourceJson, sourcesJson, quality.coreQuality)
-        return if (res.ok) res.data else null
-    }
+    private suspend fun resolveForDownload(track: TrackItem, quality: DownloadQuality): ResolvedStream? =
+        repository.resolveForDownload(track, quality.coreQuality)
 
     // --- D02: Task Lifecycle & Controls ---
 

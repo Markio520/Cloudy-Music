@@ -29,6 +29,7 @@ import com.markio520.cloudymusic.core.PlaylistImportPreview
 import com.markio520.cloudymusic.core.RemoteTrack
 import com.markio520.cloudymusic.core.ResolvedStream
 import com.markio520.cloudymusic.core.SourcePackPreview
+import com.markio520.cloudymusic.core.SourcePackSpec
 import com.markio520.cloudymusic.data.local.CloudyDatabase
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.data.local.LibraryManager
@@ -56,6 +57,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 
 private const val CREDENTIAL_READ_ERROR = "本机登录信息无法读取，请重新连接私人云"
 private const val CREDENTIAL_UNAVAILABLE = "本机凭据暂时不可用，请解锁设备后重试"
@@ -1186,13 +1188,21 @@ class CloudyRepository(private val context: Context) {
     suspend fun installSourcePack(preview: SourcePackPreview): InstalledSourcePack = withContext(Dispatchers.IO) {
         val pack = InstalledSourcePack(
             id = preview.id,
-            name = preview.sourceNames.firstOrNull() ?: preview.id,
+            name = preview.children.firstOrNull()?.name ?: preview.id,
             version = preview.version,
             origin = preview.origin,
             fingerprint = preview.fingerprint,
             subscription = preview.subscription,
-            sourcesJson = preview.sourcesJson,
+            sourcesJson = "[]",
             enabled = true,
+            document = preview.document,
+            childrenJson = JSONArray().apply {
+                for (child in preview.children) put(
+                    JSONObject().put("id", child.id).put("sourceId", child.sourceId).put("name", child.name)
+                        .put("origin", child.origin).put("permissions", JSONArray(child.permissions))
+                        .put("codecs", JSONArray(child.codecs)).put("enabled", true),
+                )
+            }.toString(),
         )
         db.upsertSourcePack(pack)
         pack
@@ -1202,39 +1212,34 @@ class CloudyRepository(private val context: Context) {
     suspend fun setSourcePackEnabled(id: String, enabled: Boolean) = withContext(Dispatchers.IO) { db.setSourcePackEnabled(id, enabled) }
     suspend fun deleteSourcePack(id: String) = withContext(Dispatchers.IO) { db.deleteSourcePack(id) }
 
-    private fun enabledSourcesJson(): String {
-        val enabledPacks = db.getSourcePacks().filter { it.enabled }
-        val combined = JSONArray()
-        for (p in enabledPacks) {
-            runCatching {
-                val arr = JSONArray(p.sourcesJson)
-                for (i in 0 until arr.length()) combined.put(arr.get(i))
-            }
-        }
-        return combined.toString()
+    /** What every call to a source takes. The core checks the signature of each package again. */
+    private fun enabledSources(): List<SourcePackSpec> = db.getSourcePacks().filter { it.enabled }.map { pack ->
+        val children = JSONArray(pack.childrenJson)
+        val disabled = (0 until children.length()).map(children::getJSONObject)
+            .filterNot { it.optBoolean("enabled", true) }.mapTo(hashSetOf()) { it.getString("id") }
+        SourcePackSpec(pack.document, disabled)
     }
 
     suspend fun searchDeclarativeSources(query: String): CoreResult<List<RemoteTrack>> = withContext(Dispatchers.IO) {
-        val sourcesJson = enabledSourcesJson()
-        if (sourcesJson == "[]") {
-            return@withContext CoreResult(false, error = "请先在设置中导入并启用音源")
-        }
-        CloudyCore.searchDeclarativeSources(query, sourcesJson)
+        CloudyCore.searchSources(query, enabledSources())
     }
 
     suspend fun resolveDeclarativeTrack(track: TrackItem): ResolvedStream? = withContext(Dispatchers.IO) {
-        val sourcesJson = enabledSourcesJson()
-        if (sourcesJson == "[]" || track.rawSourceJson.isBlank()) return@withContext null
+        if (track.rawSourceJson.isBlank()) return@withContext null
         val quality = if (getAudioQualityPreference() == AudioQualityPreference.LOSSLESS_FIRST) "lossless" else "high"
-        val res = CloudyCore.resolveDeclarativeStream(track.rawSourceJson, sourcesJson, quality)
-        if (res.ok) res.data else null
+        CloudyCore.resolveSourceStream(track.rawSourceJson, enabledSources(), quality).data
+    }
+
+    /** Null when the source cannot answer now, a stream that is not downloadable when it refuses. */
+    suspend fun resolveForDownload(track: TrackItem, quality: String): ResolvedStream? = withContext(Dispatchers.IO) {
+        if (track.rawSourceJson.isBlank()) return@withContext null
+        val res = CloudyCore.resolveSourceDownload(track.rawSourceJson, enabledSources(), quality)
+        if (res.code == "download_denied") ResolvedStream("", "", 0, 0, "", downloadable = false) else res.data
     }
 
     suspend fun fetchDeclarativeLyrics(track: TrackItem): String? = withContext(Dispatchers.IO) {
-        val sourcesJson = enabledSourcesJson()
-        if (sourcesJson == "[]" || track.rawSourceJson.isBlank()) return@withContext null
-        val res = CloudyCore.fetchDeclarativeLyrics(track.rawSourceJson, sourcesJson)
-        if (res.ok) res.data else null
+        if (track.rawSourceJson.isBlank()) return@withContext null
+        CloudyCore.fetchSourceLyrics(track.rawSourceJson, enabledSources()).data
     }
 
     private suspend fun generateSyncId(): String {

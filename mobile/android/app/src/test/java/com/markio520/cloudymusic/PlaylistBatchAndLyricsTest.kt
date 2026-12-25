@@ -248,20 +248,18 @@ class PlaylistBatchAndLyricsTest {
             ),
         )
 
-        // M3U8 跳过无 URI 曲目并正确计数
+        // 没有文件地址的曲目只写标题，不丢；本机地址不写进文件
         val m3u = PlaylistExporter.generateExport("My List", ExportFormat.M3U8, tracks, useNativeCore = false)
-        assertEquals(1, m3u.count)
-        assertEquals(1, m3u.skipped)
+        assertEquals(2, m3u.count)
         assertEquals("m3u8", m3u.extension)
         assertTrue(m3u.content.startsWith("#EXTM3U\n"))
         assertTrue(m3u.content.contains("#EXTINF:215,A, B - Hello, \"World\"\n"))
-        assertTrue(m3u.content.contains("content://media/1\n"))
-        assertFalse(m3u.content.contains("Pending Track"))
+        assertFalse(m3u.content.contains("content://"))
+        assertTrue(m3u.content.contains("Pending Track"))
 
         // CSV 严格按 RFC 4180 转义逗号、双引号和换行
         val csv = PlaylistExporter.generateExport("My List", ExportFormat.CSV, tracks, useNativeCore = false)
         assertEquals(2, csv.count)
-        assertEquals(0, csv.skipped)
         assertTrue(csv.content.startsWith("title,artist,album,duration_ms,uri,source_id,source_key\n"))
         assertTrue(csv.content.contains("\"Hello, \"\"World\"\"\",\"A, B\",\"Line1\nLine2\",215000,content://media/1"))
 
