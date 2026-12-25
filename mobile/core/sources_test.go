@@ -35,7 +35,7 @@ func newFakeSource(t *testing.T) *fakeSource {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"tracks": []map[string]any{{
-			"key": "k1", "title": "夜曲", "artists": []string{"周杰伦"}, "durationMs": 226000, "downloadable": s.mayDownload.Load(),
+			"id": 101, "title": "夜曲", "artists": []string{"周杰伦"}, "durationMs": 226000, "downloadable": s.mayDownload.Load(),
 		}}})
 	})
 	mux.HandleFunc("/resolve", func(w http.ResponseWriter, _ *http.Request) {
