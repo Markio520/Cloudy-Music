@@ -6,8 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -35,6 +37,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.MainActivity
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.overlay.FloatingLyricsService
+import com.markio520.cloudymusic.widget.CloudyWidgetUpdater
+import com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING
 import java.io.IOException
 import java.io.InterruptedIOException
 import kotlin.random.Random
@@ -47,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val RESTORE_WAIT_MS = 2_000L
@@ -55,14 +61,13 @@ private const val RESTORE_POLL_MS = 20L
 /**
  * Foreground Media3 MediaLibraryService powering background playback,
  * Android Auto browse/voice search, notification & lockscreen controls
- * (including favorite toggle), native audio effects binding, widget state
- * broadcasts, audio focus, and wired/Bluetooth headset disconnect handling.
+ * (including favorite toggle), native audio effects binding, widget updates
+ * and audio focus. ExoPlayer pauses when the headphones go away.
  */
 class CloudyPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var audioBridge: PlaybackAudioBridge? = null
-    private var headsetMonitor: BluetoothHeadsetMonitor? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -81,7 +86,6 @@ class CloudyPlaybackService : MediaLibraryService() {
                 playback.audioEffects.updateBalanceSupported(supported)
             },
         )
-        playback.audioEffects.bindChannelBalanceSink(balanceProcessor::setBalance)
 
         // ResolvingDataSource runs on Media3's loader thread, including during
         // pre-buffering. Never hand a placeholder URI to the network stack.
@@ -97,7 +101,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             spec.withUri(Uri.parse(url))
         }
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
+        fun renderers(processor: ChannelBalanceAudioProcessor) = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -106,28 +110,37 @@ class CloudyPlaybackService : MediaLibraryService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(balanceProcessor))
+                    .setAudioProcessors(arrayOf(processor))
                     .build()
             }
         }
 
-        val player = ExoPlayer.Builder(this, renderersFactory)
+        // The player and, during a crossfade, the one bringing the next song in: same files, same processing.
+        fun newPlayer(processor: ChannelBalanceAudioProcessor) = ExoPlayer.Builder(this, renderers(processor))
             .setMediaSourceFactory(DefaultMediaSourceFactory(source))
+
+        val player = newPlayer(balanceProcessor)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
-        player.setShuffleOrder(QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(0)))
+        player.setShuffleOrder(QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(0), playback::takeNextInsertion))
         // 「播完当前停止」 has to stop inside this song. Pausing after the change lets the next one be heard.
         serviceScope.launch {
             playback.sleepTimerState.collect { player.pauseAtEndOfMediaItems = playback.sleepTimer.stopsAfterThisTrack }
         }
 
-        audioBridge = PlaybackAudioBridge(app, serviceScope, player, balanceProcessor).also { it.start() }
+        serviceScope.launch { SleepTimerNotice(this@CloudyPlaybackService).follow(playback.sleepTimerState) }
+
+        audioBridge = PlaybackAudioBridge(app, serviceScope, player, balanceProcessor) { newPlayer(it).build() }.also {
+            it.start()
+            playback.audioEffects.bindChannelBalanceSink(it::setBalance)
+        }
         playback.audioEffects.attachToAudioSession(player.audioSessionId)
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_NOW_PLAYING, true)
         }
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -137,6 +150,14 @@ class CloudyPlaybackService : MediaLibraryService() {
         )
 
         val toggleFavoriteCommand = SessionCommand(CUSTOM_COMMAND_TOGGLE_FAVORITE, Bundle.EMPTY)
+
+        val headsetClicks = HeadsetClicks(serviceScope, ViewConfiguration.getDoubleTapTimeout().toLong()) { count ->
+            when (count) {
+                1 -> playback.togglePlayPause()
+                2 -> playback.skipToNext()
+                else -> playback.skipToPrevious(restart = false)
+            }
+        }
 
         val libraryCallback = object : MediaLibrarySession.Callback {
             override fun onConnect(
@@ -167,7 +188,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                         val toggled = playback.toggleCurrentFavoriteFromService(player.currentMediaItem)
                         if (toggled != null) {
                             updateNotificationCustomLayout(toggled.second)
-                            broadcastWidgetState(player, toggled.second)
+                            showInWidgets(player, toggled.second)
                         }
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -194,9 +215,8 @@ class CloudyPlaybackService : MediaLibraryService() {
                 params: LibraryParams?,
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
                 return serviceScope.future(Dispatchers.IO) {
-                    val all = CloudyAutoBrowseTree.getChildren(repository, parentId)
-                    val slice = paginateMediaItems(all, page, pageSize)
-                    LibraryResult.ofItemList(slice, params)
+                    val items = CloudyAutoBrowseTree.getChildren(repository, parentId, page, pageSize)
+                    LibraryResult.ofItemList(items.map { withSharedCover(it, browser) }, params)
                 }
             }
 
@@ -212,7 +232,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                     val track = CloudyAutoBrowseTree.resolveTrackItem(repository, mediaId)
                     if (track != null) {
                         LibraryResult.ofItem(
-                            CloudyAutoBrowseTree.playableItem(track).buildUpon().setMediaId(mediaId).build(), null,
+                            withSharedCover(CloudyAutoBrowseTree.playableItem(track).buildUpon().setMediaId(mediaId).build(), browser), null,
                         )
                     } else {
                         LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "未找到曲目"))
@@ -243,8 +263,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
                 return serviceScope.future(Dispatchers.IO) {
                     val all = CloudyAutoBrowseTree.searchTracks(repository, query)
-                    val slice = paginateMediaItems(all, page, pageSize)
-                    LibraryResult.ofItemList(slice, params)
+                    LibraryResult.ofItemList(pageOf(all, page, pageSize).map { withSharedCover(it, browser) }, params)
                 }
             }
 
@@ -311,6 +330,14 @@ class CloudyPlaybackService : MediaLibraryService() {
                 if (key?.action == KeyEvent.ACTION_DOWN &&
                     (key.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || key.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)
                 ) playback.cancelNetworkWait()
+                // Media3 takes the third click for a first one and pauses. Without a queue it still has to restore one.
+                if (key?.action == KeyEvent.ACTION_DOWN && player.mediaItemCount > 0 &&
+                    controllerInfo.controllerVersion == MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION &&
+                    (key.keyCode == KeyEvent.KEYCODE_HEADSETHOOK || key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                ) {
+                    if (key.repeatCount == 0) headsetClicks.click()
+                    return true
+                }
                 return super.onMediaButtonEvent(session, controllerInfo, intent)
             }
 
@@ -337,7 +364,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             private suspend fun externalQueue(requested: List<TrackItem>): List<MediaItem> {
                 val tracks = app.proAudio.applyTagOverrides(requested)
                 if (tracks.isNotEmpty()) {
-                    kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                    withContext(Dispatchers.Main.immediate) {
                         playback.prepareExternalQueue(tracks)
                     }
                 }
@@ -348,7 +375,18 @@ class CloudyPlaybackService : MediaLibraryService() {
             }
         }
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
+        // 「上一首」 from the notification, headsets and the car goes back the same way as in the app.
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun seekToPrevious() {
+                if (previousRestartsSong(currentPosition, restart = true)) seekTo(0L) else seekToPreviousMediaItem()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                val heard = playback.previouslyHeardIndex()
+                if (heard != null && heard < mediaItemCount) seekTo(heard, 0L) else super.seekToPreviousMediaItem()
+            }
+        }
+        mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
             .setSessionActivity(sessionActivity)
             .setBitmapLoader(CacheBitmapLoader(ArtworkBitmapLoader(this, serviceScope)))
             .build()
@@ -357,8 +395,11 @@ class CloudyPlaybackService : MediaLibraryService() {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
                 val order = playback.onServicePlaylistChanged(timeline) ?: return
-                player.setShuffleOrder(QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, Random.nextLong())))
+                player.setShuffleOrder(queueOrder(order))
             }
+
+            private fun queueOrder(order: IntArray) =
+                QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, Random.nextLong()), playback::takeNextInsertion)
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 playback.audioEffects.attachToAudioSession(audioSessionId)
@@ -371,6 +412,12 @@ class CloudyPlaybackService : MediaLibraryService() {
                 // Online songs also need Wi-Fi kept awake once the screen is off.
                 val scheme = mediaItem?.localConfiguration?.uri?.scheme
                 player.setWakeMode(if (isOnlineScheme(scheme)) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+                // The last song of a shuffled round: the round after it gets an order of its own.
+                if (player.shuffleModeEnabled && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    shuffleOrderOf(player.currentTimeline)?.second
+                        ?.let { nextRoundOrder(it, player.currentMediaItemIndex) }
+                        ?.let { player.setShuffleOrder(queueOrder(it)) }
+                }
                 refreshFavoriteAndWidget(playback, player)
             }
 
@@ -389,16 +436,6 @@ class CloudyPlaybackService : MediaLibraryService() {
             refreshFavoriteAndWidget(playback, player)
         }
 
-        headsetMonitor = BluetoothHeadsetMonitor(
-            context = this,
-            // Waiting for the network counts: it would otherwise go on through the speaker later.
-            isPlaying = { player.isPlaying || player.playWhenReady || playback.isWaitingForNetwork },
-            onForcePause = {
-                playback.cancelNetworkWait()
-                player.pause()
-            },
-        ).also { it.register() }
-
         refreshFavoriteAndWidget(playback, player)
     }
 
@@ -414,16 +451,10 @@ class CloudyPlaybackService : MediaLibraryService() {
         session.setCustomLayout(listOf(button))
     }
 
-    private fun paginateMediaItems(
-        items: List<MediaItem>,
-        page: Int,
-        pageSize: Int,
-    ): List<MediaItem> {
-        if (items.isEmpty()) return emptyList()
-        if (pageSize <= 0) return items
-        val start = (page.coerceAtLeast(0).toLong() * pageSize.toLong()).coerceAtMost(items.size.toLong()).toInt()
-        val end = (start.toLong() + pageSize.toLong()).coerceAtMost(items.size.toLong()).toInt()
-        return if (start < end) items.subList(start, end) else emptyList()
+    private fun withSharedCover(item: MediaItem, browser: MediaSession.ControllerInfo): MediaItem {
+        val cover = item.mediaMetadata.artworkUri ?: return item
+        val shared = ArtworkProvider.share(this, browser.packageName, CloudyAutoBrowseTree.parseTrackId(item.mediaId).second, cover)
+        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(shared).build()).build()
     }
 
     private fun refreshFavoriteAndWidget(playback: PlaybackController, player: Player) {
@@ -432,24 +463,35 @@ class CloudyPlaybackService : MediaLibraryService() {
             val isFav = if (mediaId.isNotBlank()) playback.isTrackFavorite(mediaId) else false
             if (mediaId != player.currentMediaItem?.mediaId.orEmpty()) return@launch
             updateNotificationCustomLayout(isFav)
-            broadcastWidgetState(player, isFav)
+            showInWidgets(player, isFav)
         }
     }
 
-    private fun broadcastWidgetState(player: Player, isFavorite: Boolean) {
+    private suspend fun showInWidgets(player: Player, isFavorite: Boolean) {
         val item = player.currentMediaItem
         val meta = item?.mediaMetadata
-        val intent = Intent(ACTION_PLAYBACK_STATE_CHANGED).apply {
-            setPackage(packageName)
-            putExtra(EXTRA_TRACK_ID, item?.mediaId.orEmpty())
-            putExtra(EXTRA_TITLE, meta?.title?.toString().orEmpty())
-            putExtra(EXTRA_ARTIST, meta?.artist?.toString().orEmpty())
-            putExtra(EXTRA_ALBUM, meta?.albumTitle?.toString().orEmpty())
-            putExtra(EXTRA_COVER_URI, meta?.artworkUri?.toString().orEmpty())
-            putExtra(EXTRA_IS_PLAYING, player.isPlaying)
-            putExtra(EXTRA_IS_FAVORITE, isFavorite)
+        val state = PlaybackUiState(
+            currentTrack = item?.let {
+                TrackItem(
+                    identityKey = it.mediaId,
+                    title = meta?.title?.toString().orEmpty(),
+                    artist = meta?.artist?.toString().orEmpty(),
+                    album = meta?.albumTitle?.toString().orEmpty(),
+                    coverUri = meta?.artworkUri?.toString().orEmpty(),
+                )
+            },
+            isPlaying = player.isPlaying,
+            positionMs = player.currentPosition,
+            durationMs = player.duration.coerceAtLeast(0L),
+        )
+        withContext(Dispatchers.IO) { CloudyWidgetUpdater.show(applicationContext, state, isFavorite) }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_EXTEND_SLEEP_TIMER) {
+            (application as? CloudyApp)?.playback?.extendSleepTimer()
         }
-        sendBroadcast(intent)
+        return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -473,8 +515,8 @@ class CloudyPlaybackService : MediaLibraryService() {
         val playback = (application as? CloudyApp)?.playback
         playback?.onFavoriteStateRefreshNeeded = null
         playback?.audioEffects?.release()
-        headsetMonitor?.unregister()
-        headsetMonitor = null
+        // Swiped away earlier, the lyrics window stayed for the music only.
+        if (playback?.screenVisible == false) stopService(Intent(this, FloatingLyricsService::class.java))
         serviceScope.cancel()
         mediaLibrarySession?.run {
             player.release()
@@ -486,15 +528,6 @@ class CloudyPlaybackService : MediaLibraryService() {
 
     companion object {
         const val CUSTOM_COMMAND_TOGGLE_FAVORITE = "com.markio520.cloudymusic.action.TOGGLE_FAVORITE"
-        const val ACTION_PLAYBACK_STATE_CHANGED = "com.markio520.cloudymusic.action.PLAYBACK_STATE_CHANGED"
-
-        const val EXTRA_TRACK_ID = "extra_track_id"
-        const val EXTRA_TITLE = "extra_title"
-        const val EXTRA_ARTIST = "extra_artist"
-        const val EXTRA_ALBUM = "extra_album"
-        const val EXTRA_COVER_URI = "extra_cover_uri"
-        const val EXTRA_IS_PLAYING = "extra_is_playing"
-        const val EXTRA_IS_FAVORITE = "extra_is_favorite"
     }
 }
 
@@ -511,20 +544,25 @@ class CloudyMediaButtonReceiver : MediaButtonReceiver() {
 
 internal fun isOnlineScheme(scheme: String?): Boolean = scheme == STREAM_SCHEME || scheme == "http" || scheme == "https"
 
+/** [followsCurrent] tells a 「下一首播放」 at the end of the list from songs added there, which are spread at random. */
 @UnstableApi
-private class QueueShuffleOrder(private val order: ShuffleOrder) : ShuffleOrder by order {
+internal class QueueShuffleOrder(
+    private val order: ShuffleOrder,
+    private val followsCurrent: (index: Int, count: Int) -> Boolean,
+) : ShuffleOrder by order {
     override fun cloneAndInsert(insertionIndex: Int, insertionCount: Int): ShuffleOrder {
-        if (insertionCount < 1 || insertionIndex <= 0 || insertionIndex >= order.length) {
-            return QueueShuffleOrder(order.cloneAndInsert(insertionIndex, insertionCount))
+        val next = followsCurrent(insertionIndex, insertionCount)
+        if (insertionCount < 1 || insertionIndex <= 0 || insertionIndex >= order.length && !next) {
+            return QueueShuffleOrder(order.cloneAndInsert(insertionIndex, insertionCount), followsCurrent)
         }
         var item = order.firstIndex
         val previous = IntArray(order.length) { item.also { item = order.getNextIndex(it) } }
         val shuffled = insertNext(previous, insertionIndex, insertionCount)
-        return QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(shuffled, Random.nextLong()))
+        return QueueShuffleOrder(ShuffleOrder.DefaultShuffleOrder(shuffled, Random.nextLong()), followsCurrent)
     }
 
     override fun cloneAndRemove(indexFrom: Int, indexToExclusive: Int) =
-        QueueShuffleOrder(order.cloneAndRemove(indexFrom, indexToExclusive))
+        QueueShuffleOrder(order.cloneAndRemove(indexFrom, indexToExclusive), followsCurrent)
 
-    override fun cloneAndClear() = QueueShuffleOrder(order.cloneAndClear())
+    override fun cloneAndClear() = QueueShuffleOrder(order.cloneAndClear(), followsCurrent)
 }

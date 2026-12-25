@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -14,6 +15,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.util.AtomicFile
 import android.view.View
 import android.widget.RemoteViews
 import androidx.annotation.LayoutRes
@@ -23,9 +25,9 @@ import coil.request.SuccessResult
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.MainActivity
 import com.markio520.cloudymusic.R
-import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.playback.CloudyPlaybackService
 import com.markio520.cloudymusic.playback.PlaybackUiState
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,24 +50,10 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        val app = context.applicationContext as? CloudyApp
-        if (app == null) {
-            CloudyWidgetUpdater.updateAllWidgets(context, PlaybackUiState(), isFavorite = false)
-            return
-        }
-        val state = app.playback.state.value
-        val trackKey = state.currentTrack?.identityKey
         val pending = goAsync()
-        val appCtx = context.applicationContext
-        val providerClass = this::class.java
         CloudyWidgetUpdater.scope.launch {
             try {
-                val liked = if (!trackKey.isNullOrBlank()) {
-                    runCatching { trackKey in app.repository.getFavoriteKeys() }.getOrDefault(false)
-                } else {
-                    false
-                }
-                CloudyWidgetUpdater.updateProviderWidgetsSuspend(appCtx, providerClass, state, isFavorite = liked)
+                CloudyWidgetUpdater.redraw(context.applicationContext)
             } finally {
                 pending.finish()
             }
@@ -78,43 +66,7 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
         if (action !in handledActions) return
 
         val app = context.applicationContext as? CloudyApp ?: return
-        val appCtx = context.applicationContext
         when (action) {
-            CloudyPlaybackService.ACTION_PLAYBACK_STATE_CHANGED -> {
-                val trackId = intent.getStringExtra(CloudyPlaybackService.EXTRA_TRACK_ID).orEmpty()
-                val title = intent.getStringExtra(CloudyPlaybackService.EXTRA_TITLE).orEmpty()
-                val artist = intent.getStringExtra(CloudyPlaybackService.EXTRA_ARTIST).orEmpty()
-                val album = intent.getStringExtra(CloudyPlaybackService.EXTRA_ALBUM).orEmpty()
-                val coverUri = intent.getStringExtra(CloudyPlaybackService.EXTRA_COVER_URI).orEmpty()
-                val isPlaying = intent.getBooleanExtra(CloudyPlaybackService.EXTRA_IS_PLAYING, false)
-                val isFavorite = intent.getBooleanExtra(CloudyPlaybackService.EXTRA_IS_FAVORITE, false)
-                val track = if (trackId.isNotBlank()) {
-                    TrackItem(
-                        identityKey = trackId,
-                        title = title,
-                        artist = artist,
-                        album = album,
-                        coverUri = coverUri,
-                    )
-                } else {
-                    null
-                }
-                val state = PlaybackUiState(currentTrack = track, isPlaying = isPlaying)
-                val providerClass = this::class.java
-                val pending = goAsync()
-                CloudyWidgetUpdater.scope.launch {
-                    try {
-                        CloudyWidgetUpdater.updateProviderWidgetsSuspend(
-                            context = appCtx,
-                            providerClass = providerClass,
-                            state = state,
-                            isFavorite = isFavorite,
-                        )
-                    } finally {
-                        pending.finish()
-                    }
-                }
-            }
             ACTION_WIDGET_PLAY_PAUSE -> {
                 val pending = goAsync()
                 CloudyWidgetUpdater.scope.launch {
@@ -128,7 +80,7 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
                         } else {
                             // Queue is empty even after restoring persisted snapshot:
                             // refresh widget to empty state where Play binds directly to Activity PendingIntent.
-                            CloudyWidgetUpdater.updateAllWidgetsSuspend(appCtx, PlaybackUiState(), isFavorite = false)
+                            CloudyWidgetUpdater.show(app, PlaybackUiState(), isFavorite = false)
                         }
                     } finally {
                         pending.finish()
@@ -175,11 +127,7 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
                         withContext(Dispatchers.Main.immediate) {
                             app.playback.notifyFavoriteChanged(track.identityKey, liked)
                         }
-                        CloudyWidgetUpdater.updateAllWidgetsSuspend(
-                            context = appCtx,
-                            state = app.playback.state.value,
-                            isFavorite = liked,
-                        )
+                        CloudyWidgetUpdater.show(app, app.playback.state.value, isFavorite = liked)
                     } finally {
                         pending.finish()
                     }
@@ -194,7 +142,6 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
             ACTION_WIDGET_NEXT,
             ACTION_WIDGET_PREV,
             ACTION_WIDGET_TOGGLE_FAV,
-            CloudyPlaybackService.ACTION_PLAYBACK_STATE_CHANGED,
         )
     }
 }
@@ -226,8 +173,48 @@ object CloudyWidgetUpdater {
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** 最近一张已加载的封面：同一首歌再次刷新时直接用，不先闪默认图标。 */
-    @Volatile private var lastCover: Pair<String, Bitmap>? = null
+    @Volatile private var updates: WidgetUpdates<Bitmap>? = null
+
+    private fun updates(context: Context): WidgetUpdates<Bitmap> = updates ?: synchronized(this) {
+        updates ?: create(context.applicationContext).also { updates = it }
+    }
+
+    private fun create(app: Context): WidgetUpdates<Bitmap> {
+        val folder = File(app.filesDir, "widget")
+        val stateFile = AtomicFile(File(folder, "state.json"))
+        val coverFile = File(folder, "cover.webp")
+        return WidgetUpdates(
+            scope = scope,
+            stored = {
+                val state = runCatching { WidgetState.fromJson(stateFile.readFully().decodeToString()) }.getOrDefault(WidgetState())
+                storedCoverUri = state.coverUri
+                state.copy(playing = false) to BitmapFactory.decodeFile(coverFile.path)
+            },
+            store = { state ->
+                // 换了封面，旧缩略图先删，重启后不会配错歌。
+                if (state.coverUri != storedCoverUri) coverFile.delete()
+                storedCoverUri = state.coverUri
+                folder.mkdirs()
+                runCatching {
+                    val out = stateFile.startWrite()
+                    out.write(state.toJson().toByteArray())
+                    stateFile.finishWrite(out)
+                }
+            },
+            load = { uri -> loadScaledRoundedBitmap(app, uri) },
+            storeCover = { bitmap ->
+                runCatching {
+                    folder.mkdirs()
+                    @Suppress("DEPRECATION") // 无损 WebP 的新常量要安卓 11
+                    coverFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.WEBP, 90, it) }
+                }
+            },
+            draw = { state, cover -> withContext(Dispatchers.Main.immediate) { push(app, state, cover) } },
+        )
+    }
+
+    /** 盘上缩略图对应的封面地址，进程刚起来时未知。 */
+    @Volatile private var storedCoverUri: String? = null
 
     private data class WidgetSpec(
         val providerClass: Class<out AppWidgetProvider>,
@@ -257,159 +244,87 @@ object CloudyWidgetUpdater {
         ),
     )
 
+    /** 画出当前歌曲。封面还没取到时先画其余内容，取到后自己补上。 */
+    internal suspend fun show(context: Context, state: PlaybackUiState, isFavorite: Boolean) {
+        val track = state.currentTrack
+        updates(context).update {
+            if (track == null) WidgetState() else WidgetState(
+                trackKey = track.identityKey,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                coverUri = track.coverUri.trim(),
+                playing = state.isPlaying,
+                favorite = isFavorite,
+                progress = widgetProgress(state.positionMs, state.durationMs),
+            )
+        }
+    }
+
+    /** 系统要求重画。进程刚起来还没有恢复队列时，画上次留下的内容。 */
+    internal suspend fun redraw(context: Context) {
+        pushed = null // A new widget has nothing yet, so progress alone would not do.
+        val live = (context.applicationContext as? CloudyApp)?.playback?.state?.value
+        updates(context).update { shown ->
+            if (live?.currentTrack?.identityKey != shown.trackKey) shown
+            else shown.copy(playing = live.isPlaying, progress = widgetProgress(live.positionMs, live.durationMs))
+        }
+    }
+
+    /** 播放中每几秒一次，拖动进度时一次。 */
     internal fun updateProgress(context: Context, state: PlaybackUiState) {
-        val manager = AppWidgetManager.getInstance(context)
-        for ((spec, ids) in activeSpecsFor(context, manager, null)) {
-            val views = RemoteViews(context.packageName, spec.layoutRes)
-            views.setProgressBar(R.id.widget_progress, 1000, widgetProgress(state), false)
-            manager.partiallyUpdateAppWidget(ids, views)
-        }
-    }
-
-    private fun widgetProgress(state: PlaybackUiState): Int {
-        if (state.durationMs <= 0L) return 0
-        return (state.positionMs.coerceIn(0L, state.durationMs).toDouble() / state.durationMs * 1000).toInt()
-    }
-
-    internal fun refreshWithFavoriteCheck(
-        context: Context,
-        app: CloudyApp,
-        state: PlaybackUiState,
-        trackKey: String?,
-    ) {
-        val appCtx = context.applicationContext
+        val key = state.currentTrack?.identityKey ?: return
+        val manager = AppWidgetManager.getInstance(context) ?: return
+        if (activeSpecs(context, manager).isEmpty()) return
         scope.launch {
-            val liked = if (!trackKey.isNullOrBlank()) {
-                runCatching { trackKey in app.repository.getFavoriteKeys() }.getOrDefault(false)
-            } else {
-                false
-            }
-            updateAllWidgets(appCtx, state, isFavorite = liked)
-        }
-    }
-
-    /**
-     * 更新全部已添加到桌面的 Cloudy 小组件（小 / 中 / 大）。
-     */
-    fun updateAllWidgets(
-        context: Context,
-        state: PlaybackUiState,
-        isFavorite: Boolean = false,
-    ) {
-        val appCtx = context.applicationContext
-        val manager = AppWidgetManager.getInstance(appCtx) ?: return
-        val activeSpecs = activeSpecsFor(appCtx, manager, providerFilter = null)
-        if (activeSpecs.isEmpty()) return
-
-        val coverUri = state.currentTrack?.coverUri?.trim().orEmpty()
-        val known = lastCover?.takeIf { it.first == coverUri }?.second
-        pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = known)
-
-        if (coverUri.isNotBlank() && known == null) {
-            scope.launch {
-                val bitmap = loadScaledRoundedBitmap(appCtx, coverUri) ?: return@launch
-                withContext(Dispatchers.Main.immediate) {
-                    pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = bitmap)
-                }
+            updates(context).update { shown ->
+                if (shown.trackKey == key) shown.copy(progress = widgetProgress(state.positionMs, state.durationMs)) else shown
             }
         }
     }
 
-    internal suspend fun updateAllWidgetsSuspend(
-        context: Context,
-        state: PlaybackUiState,
-        isFavorite: Boolean = false,
-    ) {
-        updateSpecsSuspend(context, providerFilter = null, state = state, isFavorite = isFavorite)
-    }
+    internal fun widgetProgress(positionMs: Long, durationMs: Long): Int =
+        if (durationMs <= 0L) 0 else (positionMs.coerceIn(0L, durationMs).toDouble() / durationMs * 1000).toInt()
 
-    internal suspend fun updateProviderWidgetsSuspend(
-        context: Context,
-        providerClass: Class<out AppWidgetProvider>,
-        state: PlaybackUiState,
-        isFavorite: Boolean = false,
-    ) {
-        updateSpecsSuspend(context, providerFilter = providerClass, state = state, isFavorite = isFavorite)
-    }
-
-    private suspend fun updateSpecsSuspend(
-        context: Context,
-        providerFilter: Class<out AppWidgetProvider>?,
-        state: PlaybackUiState,
-        isFavorite: Boolean,
-    ) {
-        val appCtx = context.applicationContext
-        val manager = AppWidgetManager.getInstance(appCtx) ?: return
-        val activeSpecs = activeSpecsFor(appCtx, manager, providerFilter)
-        if (activeSpecs.isEmpty()) return
-
-        val coverUri = state.currentTrack?.coverUri?.trim().orEmpty()
-        val known = lastCover?.takeIf { it.first == coverUri }?.second
-        withContext(Dispatchers.Main.immediate) {
-            pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = known)
-        }
-
-        if (coverUri.isNotBlank() && known == null) {
-            val bitmap = loadScaledRoundedBitmap(appCtx, coverUri) ?: return
-            withContext(Dispatchers.Main.immediate) {
-                pushWidgetViews(appCtx, manager, activeSpecs, state, isFavorite, coverBitmap = bitmap)
-            }
-        }
-    }
-
-    private fun activeSpecsFor(
-        context: Context,
-        manager: AppWidgetManager,
-        providerFilter: Class<out AppWidgetProvider>?,
-    ): List<Pair<WidgetSpec, IntArray>> =
+    private fun activeSpecs(context: Context, manager: AppWidgetManager): List<Pair<WidgetSpec, IntArray>> =
         specs.mapNotNull { spec ->
-            if (providerFilter != null && spec.providerClass != providerFilter) return@mapNotNull null
             val ids = manager.getAppWidgetIds(ComponentName(context, spec.providerClass))
             if (ids.isEmpty()) null else spec to ids
         }
 
-    private fun pushWidgetViews(
-        context: Context,
-        manager: AppWidgetManager,
-        activeSpecs: List<Pair<WidgetSpec, IntArray>>,
-        state: PlaybackUiState,
-        isFavorite: Boolean,
-        coverBitmap: Bitmap?,
-    ) {
-        val track = state.currentTrack
-        val isPlaying = state.isPlaying
-        for ((spec, ids) in activeSpecs) {
-            val views = buildRemoteViews(
-                context = context,
-                spec = spec,
-                track = track,
-                isPlaying = isPlaying,
-                isFavorite = isFavorite,
-                coverBitmap = coverBitmap,
-            )
-            val snapshot = (context.applicationContext as? CloudyApp)?.playback?.state?.value
-            if (snapshot?.currentTrack?.identityKey == track?.identityKey && snapshot != null) {
-                views.setProgressBar(R.id.widget_progress, 1000, widgetProgress(snapshot), false)
+    @Volatile private var pushed: Pair<WidgetState, Boolean>? = null
+
+    private fun push(context: Context, state: WidgetState, cover: Bitmap?) {
+        val manager = AppWidgetManager.getInstance(context) ?: return
+        val onlyProgress = pushed?.let { (before, hadCover) ->
+            before != state && before.copy(progress = state.progress) == state && hadCover == (cover != null)
+        } == true
+        for ((spec, ids) in activeSpecs(context, manager)) {
+            if (onlyProgress) {
+                val views = RemoteViews(context.packageName, spec.layoutRes)
+                views.setProgressBar(R.id.widget_progress, 1000, state.progress, false)
+                manager.partiallyUpdateAppWidget(ids, views)
+            } else {
+                manager.updateAppWidget(ids, buildRemoteViews(context, spec, state, cover))
             }
-            manager.updateAppWidget(ids, views)
         }
+        pushed = state to (cover != null)
     }
 
     private fun buildRemoteViews(
         context: Context,
         spec: WidgetSpec,
-        track: TrackItem?,
-        isPlaying: Boolean,
-        isFavorite: Boolean,
+        state: WidgetState,
         coverBitmap: Bitmap?,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, spec.layoutRes)
+        views.setProgressBar(R.id.widget_progress, 1000, state.progress, false)
         // 颜色都写在布局引用的 values / values-night 资源里，不在这里写死，否则切换深浅色后不会更新。
 
-        val title = track?.title?.ifBlank { "未知曲目" } ?: "Cloudy"
+        val title = if (state.hasTrack) state.title.ifBlank { "未知曲目" } else "Cloudy"
         val subtitle = when {
-            track == null -> if (spec.hasPrevNext) "轻触打开播放器" else "轻触打开"
-            track.artist.isNotBlank() -> track.artist
+            !state.hasTrack -> if (spec.hasPrevNext) "轻触打开播放器" else "轻触打开"
+            state.artist.isNotBlank() -> state.artist
             else -> "未知艺术家"
         }
         views.setTextViewText(R.id.widget_title, title)
@@ -427,11 +342,11 @@ object CloudyWidgetUpdater {
         // 播放 / 暂停按钮（无曲目时直接绑定 Activity PendingIntent，规避 Android 10+ 后台 Receiver BAL 拦截）
         views.setImageViewResource(
             R.id.widget_btn_play_pause,
-            if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            if (state.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
         )
         views.setOnClickPendingIntent(
             R.id.widget_btn_play_pause,
-            if (track == null) {
+            if (!state.hasTrack) {
                 openPlayerPendingIntent(context)
             } else {
                 actionPendingIntent(context, spec.providerClass, ACTION_WIDGET_PLAY_PAUSE, 101)
@@ -452,10 +367,10 @@ object CloudyWidgetUpdater {
 
         // 大尺寸：专辑 / 品牌标签与红心收藏
         if (spec.hasFavoriteAndAlbum) {
-            val albumLabel = track?.album?.ifBlank { "Cloudy" } ?: "Cloudy"
+            val albumLabel = state.album.ifBlank { "Cloudy" }
             views.setTextViewText(R.id.widget_album, albumLabel)
 
-            val liked = isFavorite && track != null
+            val liked = state.favorite && state.hasTrack
             views.setViewVisibility(R.id.widget_btn_fav, if (liked) View.GONE else View.VISIBLE)
             views.setViewVisibility(R.id.widget_btn_fav_on, if (liked) View.VISIBLE else View.GONE)
             for (id in intArrayOf(R.id.widget_btn_fav, R.id.widget_btn_fav_on)) {
@@ -502,7 +417,7 @@ object CloudyWidgetUpdater {
     }
 
     private suspend fun loadScaledRoundedBitmap(context: Context, uri: String): Bitmap? =
-        runCatching {
+        try {
             val request = ImageRequest.Builder(context)
                 .data(uri)
                 .size(MAX_COVER_PX, MAX_COVER_PX)
@@ -515,8 +430,12 @@ object CloudyWidgetUpdater {
             } else {
                 raw
             }
-            roundCorners(scaled, COVER_RADIUS_PX).also { lastCover = uri to it }
-        }.getOrNull()
+            roundCorners(scaled, COVER_RADIUS_PX)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     private fun roundCorners(source: Bitmap, radiusPx: Float): Bitmap {
         val size = minOf(source.width, source.height).coerceIn(1, MAX_COVER_PX)

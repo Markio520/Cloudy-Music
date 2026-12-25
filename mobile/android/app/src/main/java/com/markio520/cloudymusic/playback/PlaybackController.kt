@@ -12,6 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -39,6 +41,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,12 +56,15 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.random.Random
 
 data class PlaybackUiState(
     val currentTrack: TrackItem? = null,
     val queue: List<TrackItem> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
+    /** Playing or about to: also true while loading. False when a tap on play would start it. */
+    val isActive: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -69,6 +76,8 @@ data class PlaybackUiState(
     val lyricsPlain: Boolean = false,
     val errorMessage: String? = null,
     val recoveryHint: String? = null,
+    /** Stopped on a song because the network is gone. */
+    val waitingForNetwork: Boolean = false,
     /** The last queue change that can be taken back, null without one. */
     val queueUndo: QueueUndo? = null,
     val queueTotalDurationMs: Long = 0L,
@@ -156,8 +165,18 @@ class PlaybackController(
     private var networkWait: ConnectivityManager.NetworkCallback? = null
     private var networkWaitExpiry: Job? = null
     private var networkWaitSince: Long? = null // Kept across retries until playback runs or the user acts.
+    private var probeJob: Job? = null
     private var preparedOnly = false // Loaded after the network came back, but only the user may start it.
     private var savedQueue: List<TrackItem>? = null // Only touched on [writes].
+
+    private val history = PlayHistory()
+    private var goingBackTo: String? = null
+    private var globalSpeed = 1f
+    private var longAudioSpeed = 1f
+
+    // Insertions meant to follow the current song, as the player will see them: at the end of the list
+    // they look the same as songs added to the end of the queue.
+    private val nextInsertions = ArrayDeque<Pair<Int, Int>>()
 
     /** Set by the activity and the floating lyrics: how fine the position updates need to be. */
     var screenVisible = false
@@ -212,6 +231,8 @@ class PlaybackController(
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             val ctrl = controller ?: return
+            val active = ctrl.runsOrLoads()
+            if (_state.value.isActive != active) _state.update { it.copy(isActive = active) }
             if (events.containsAny(
                     Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_POSITION_DISCONTINUITY,
@@ -281,7 +302,10 @@ class PlaybackController(
                 )
             }
             if (playbackState == Player.STATE_READY && ctrl != null) {
-                current(ctrl)?.let { track -> maybeRestoreLongAudioResume(ctrl, track) }
+                current(ctrl)?.let { track ->
+                    useSpeedOf(ctrl, duration ?: track.durationMs)
+                    maybeRestoreLongAudioResume(ctrl, track)
+                }
             }
             if (playbackState == Player.STATE_ENDED) {
                 listenTracker.onTrackCompleted()
@@ -353,6 +377,7 @@ class PlaybackController(
                 restore(ctrl)
                 check(ctrl.isConnected)
                 controller = ctrl
+                nextInsertions.clear()
                 ctrl.addListener(playerListener)
                 if (ctrl.mediaItemCount > 0) {
                     transition(ctrl, reconnecting = true)
@@ -378,6 +403,8 @@ class PlaybackController(
             loadPersistedPrefs() to (listeningLedgerProvider()?.isRecordingEnabled ?: true)
         }
         setListeningRecording(recordingEnabled)
+        globalSpeed = prefs.speed
+        longAudioSpeed = prefs.longAudioSpeed
         if (ctrl.mediaItemCount == 0) {
             val snap = repository.loadPlaybackSnapshot()
             val shuffle = if (snap?.playMode == PlayMode.SHUFFLE) withContext(Dispatchers.IO) {
@@ -391,6 +418,7 @@ class PlaybackController(
                     if (restored.isNotEmpty()) {
                         val index = snap.queue.take(snap.index).count { it.playable }.coerceAtMost(restored.lastIndex)
                         val position = if (snap.queue[snap.index].playable) snap.positionMs.coerceAtLeast(0L) else 0L
+                        val speed = speedFor(restored[index].durationMs)
                         _state.value = PlaybackUiState(
                             queue = restored,
                             currentIndex = index,
@@ -398,7 +426,7 @@ class PlaybackController(
                             positionMs = position,
                             durationMs = restored[index].durationMs,
                             playMode = snap.playMode,
-                            playbackSpeed = prefs.speed,
+                            playbackSpeed = speed,
                             preservePitch = prefs.preservePitch,
                             queueTotalDurationMs = restored.totalDurationMs(),
                             fadeOnPlayPause = prefs.fadeOnPlayPause,
@@ -408,7 +436,7 @@ class PlaybackController(
                         pendingShuffle = shuffle
                         ctrl.setMediaItems(restored.map(::buildMediaItem), index, position)
                         applyPlayMode(ctrl, snap.playMode)
-                        applyPlaybackParameters(ctrl, prefs.speed, prefs.preservePitch)
+                        applyPlaybackParameters(ctrl, speed, prefs.preservePitch)
                         return
                     }
                 }
@@ -454,9 +482,15 @@ class PlaybackController(
         )
     }
 
+    /** True when the next tap on play/pause pauses. */
+    private fun Player.runsOrLoads(): Boolean = playWhenReady && playerError == null &&
+        (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) &&
+        playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
     private data class PersistedPrefs(
         val playMode: PlayMode,
         val speed: Float,
+        val longAudioSpeed: Float,
         val preservePitch: Boolean,
         val fadeOnPlayPause: Boolean,
     )
@@ -464,9 +498,10 @@ class PlaybackController(
     private fun loadPersistedPrefs(): PersistedPrefs {
         val mode = PlayMode.fromStorage(repository.db.getState("last_play_mode", PlayMode.SEQUENTIAL.name))
         val speed = clampPlaybackSpeed(repository.db.getState(KEY_PLAYBACK_SPEED, "1.0").toFloatOrNull() ?: 1.0f)
+        val longSpeed = clampPlaybackSpeed(repository.db.getState(KEY_LONG_AUDIO_SPEED, "1.0").toFloatOrNull() ?: 1.0f)
         val preservePitch = repository.db.getState(KEY_PRESERVE_PITCH, "true") != "false"
         val fade = repository.db.getState(KEY_FADE_ON_PLAY_PAUSE, "true") != "false"
-        return PersistedPrefs(mode, speed, preservePitch, fade)
+        return PersistedPrefs(mode, speed, longSpeed, preservePitch, fade)
     }
 
     internal fun isFading(): Boolean = fadeJob?.isActive == true
@@ -650,6 +685,22 @@ class PlaybackController(
         return streams.get(track)?.url
     }
 
+    /** The file behind a queue item, null when it streams. Waits for the address when that is still being looked up. */
+    internal suspend fun localFileOf(item: MediaItem): Uri? {
+        val uri = item.localConfiguration?.uri ?: return null
+        if (uri.scheme == "file" || uri.scheme == "content") return uri
+        if (uri.scheme != STREAM_SCHEME) return null
+        streamUrl(item.mediaId) ?: return null
+        return streams.localFileOf(item.mediaId)?.let(Uri::parse)
+    }
+
+    /** Like [localFileOf], for a song whose address has been looked up. */
+    internal fun hasLocalFile(item: MediaItem): Boolean = when (item.localConfiguration?.uri?.scheme) {
+        "file", "content" -> true
+        STREAM_SCHEME -> streams.localFileOf(item.mediaId) != null
+        else -> false
+    }
+
     // A quality or source setting change applies to future loads, leaving ongoing reads intact.
     fun invalidateResolvedStreams() = streams.clear()
 
@@ -684,6 +735,10 @@ class PlaybackController(
         if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
             saveLongAudioProgress(previousTrack, previousState.positionMs, previousState.durationMs)
         }
+        if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
+            if (recorded && goingBackTo != track.identityKey) history.push(previousTrack.identityKey)
+            goingBackTo = null
+        }
         streamJob?.cancel()
         lyricJob?.cancel()
         retried = false
@@ -705,6 +760,7 @@ class PlaybackController(
                 currentTrack = track,
                 currentIndex = ctrl.currentMediaItemIndex,
                 isPlaying = ctrl.isPlaying,
+                isActive = ctrl.runsOrLoads(),
                 isBuffering = isBuffering,
                 positionMs = ctrl.currentPosition.coerceAtLeast(0L),
                 durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: track.durationMs,
@@ -717,6 +773,7 @@ class PlaybackController(
             resolveCurrent(ctrl, track)
         }
         loadLyricsFor(track)
+        useSpeedOf(ctrl, _state.value.durationMs)
         if (!reconnecting) {
             maybeRestoreLongAudioResume(ctrl, track)
         }
@@ -769,15 +826,37 @@ class PlaybackController(
     ) {
         if (lastHandledFailureTrackKey == track.identityKey) return
         lastHandledFailureTrackKey = track.identityKey
-        if (track.usesRemoteStream() && isOffline(networkError)) {
-            // Every online song would fail the same way. Stay on this one, keep the position and
-            // continue when the network is back.
-            ctrl.pause()
-            ctrl.stop()
-            fail("网络已断开，停在《${track.title}》", "网络恢复后自动继续，在后台时需点一下播放")
-            waitForNetwork()
-            return
+        if (track.usesRemoteStream()) {
+            val network = networkState()
+            if (countsAsOffline(network.connected, network.validated, networkError, reachable = false)) {
+                if (!network.connected) return stopForNetwork(ctrl, track)
+                // Phones without access to the system's check address always report 「unverified」.
+                // Only a connection attempt tells a broken song from a missing network.
+                _state.update { it.copy(isBuffering = true) }
+                probeJob = scope.launch {
+                    val reachable = internetReachable()
+                    if (current(ctrl)?.identityKey != track.identityKey || lastHandledFailureTrackKey != track.identityKey) return@launch
+                    if (countsAsOffline(network.connected, network.validated, networkError, reachable)) stopForNetwork(ctrl, track)
+                    else giveUpOn(ctrl, message, recoveryHint)
+                }
+                return
+            }
         }
+        giveUpOn(ctrl, message, recoveryHint)
+    }
+
+    /**
+     * Every online song would fail the same way. Stays on this one, keeps the position and continues when the
+     * network is back.
+     */
+    private fun stopForNetwork(ctrl: MediaController, track: TrackItem) {
+        ctrl.pause()
+        ctrl.stop()
+        fail("网络已断开，停在《${track.title}》", "网络恢复后自动继续，在后台时需点一下播放")
+        waitForNetwork()
+    }
+
+    private fun giveUpOn(ctrl: MediaController, message: String, recoveryHint: String) {
         if (preparedOnly) {
             // Nothing was playing: do not move on to another song by itself.
             preparedOnly = false
@@ -809,15 +888,23 @@ class PlaybackController(
         }
     }
 
-    /** A network that is up but does not reach the internet only counts when loading failed on it. */
-    private fun isOffline(networkError: Boolean): Boolean {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+    private class NetworkState(val connected: Boolean, val validated: Boolean)
+
+    private fun networkState(): NetworkState {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkState(connected = true, validated = true)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        return countsAsOffline(
+        return NetworkState(
             connected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
             validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
-            networkError = networkError,
         )
+    }
+
+    /** Tries the hosts of the enabled sources, all at once. The private cloud may sit in the local network and proves nothing. */
+    private suspend fun internetReachable(): Boolean = withContext(Dispatchers.IO) {
+        val hosts = sourceHosts(repository.db.getSourcePacks().filter { it.enabled }.map { it.sourcesJson })
+        hosts.map { (host, port) ->
+            async { runCatching { Socket().use { it.connect(InetSocketAddress(host, port), PROBE_TIMEOUT_MS) } }.isSuccess }
+        }.awaitAll().any { it }
     }
 
     private fun waitForNetwork() {
@@ -837,6 +924,7 @@ class PlaybackController(
         }
         networkWait = callback
         runCatching { cm.registerDefaultNetworkCallback(callback) }.onFailure { networkWait = null }
+        _state.update { it.copy(waitingForNetwork = networkWait != null) }
         networkWaitExpiry = scope.launch {
             delay((since + NETWORK_WAIT_LIMIT_MS - now).coerceAtLeast(0L))
             if (networkWait === callback) cancelNetworkWait()
@@ -848,10 +936,12 @@ class PlaybackController(
         networkWaitExpiry = null
         val callback = networkWait ?: return
         networkWait = null
+        _state.update { it.copy(waitingForNetwork = false) }
         runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
     }
 
     private fun stopWaitingForNetwork() {
+        probeJob?.cancel()
         unregisterNetworkWait()
         networkWaitSince = null
         preparedOnly = false
@@ -966,6 +1056,7 @@ class PlaybackController(
             ctrl.seekTo(targetPos)
         }
         persistSnapshot()
+        com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
     }
 
     fun skipToNext() = select { ctrl ->
@@ -986,24 +1077,41 @@ class PlaybackController(
         }
     }
 
-    fun skipToPrevious() = select { ctrl ->
+    /** With [restart] a song that has played for a while starts over first: buttons do that, a swipe does not. */
+    fun skipToPrevious(restart: Boolean = true) = select { ctrl ->
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
         if (ctrl.mediaItemCount == 0) return@select
-        if (ctrl.currentPosition.coerceAtLeast(0L) > PREVIOUS_RESTART_THRESHOLD_MS) {
+        if (previousRestartsSong(ctrl.currentPosition, restart)) {
             ctrl.seekTo(0L)
             _state.update { it.copy(positionMs = 0L) }
             start(ctrl)
             return@select
         }
-        if (ctrl.hasPreviousMediaItem()) {
+        val heard = previouslyHeardIndex()
+        if (heard != null) {
+            ctrl.seekTo(heard, 0L)
+        } else if (ctrl.hasPreviousMediaItem()) {
             ctrl.seekToPreviousMediaItem()
         } else if (_state.value.playMode == PlayMode.REPEAT_ALL) {
             ctrl.seekTo(ctrl.mediaItemCount - 1, 0L)
         } else {
             ctrl.seekTo(0, 0L)
         }
+        reconcileCurrent(ctrl)
         start(ctrl)
+    }
+
+    /**
+     * Shuffle: the song really heard before this one, once. After picking a song or a reshuffle the order says
+     * something else. Also used by the notification and headsets, through the service.
+     */
+    internal fun previouslyHeardIndex(): Int? {
+        val st = _state.value
+        if (st.playMode != PlayMode.SHUFFLE) return null
+        val index = history.popIndex(st.queue.map { it.identityKey }, st.currentIndex) ?: return null
+        goingBackTo = st.queue[index].identityKey
+        return index
     }
 
     // --- P01: Play Mode ---
@@ -1038,6 +1146,8 @@ class PlaybackController(
         sleepTimer.startAfterTracks(count, fadeOut)
     }
 
+    fun extendSleepTimer() = sleepTimer.extend()
+
     fun setSleepTimerFadeOut(enabled: Boolean) {
         sleepTimer.setFadeOutEnabled(enabled)
     }
@@ -1050,16 +1160,29 @@ class PlaybackController(
 
     fun setPlaybackSpeed(speed: Float, preservePitch: Boolean = _state.value.preservePitch) {
         val clamped = clampPlaybackSpeed(speed)
+        val long = hasOwnSpeed(_state.value.durationMs)
+        if (long) longAudioSpeed = clamped else globalSpeed = clamped
         _state.update { it.copy(playbackSpeed = clamped, preservePitch = preservePitch) }
         withConnectedController { applyPlaybackParameters(it, clamped, preservePitch) }
         scope.launch(writes + storageErrors) {
-            repository.db.putState(KEY_PLAYBACK_SPEED, clamped.toString())
+            repository.db.putState(if (long) KEY_LONG_AUDIO_SPEED else KEY_PLAYBACK_SPEED, clamped.toString())
             repository.db.putState(KEY_PRESERVE_PITCH, preservePitch.toString())
         }
     }
 
     fun resetPlaybackSpeed() {
         setPlaybackSpeed(1.0f, preservePitch = true)
+    }
+
+    private fun speedFor(durationMs: Long): Float = if (hasOwnSpeed(durationMs)) longAudioSpeed else globalSpeed
+
+    /** Audiobooks and podcasts keep their own speed, songs share one. */
+    private fun useSpeedOf(ctrl: MediaController, durationMs: Long) {
+        if (durationMs <= 0L) return
+        val speed = speedFor(durationMs)
+        if (speed == _state.value.playbackSpeed) return
+        _state.update { it.copy(playbackSpeed = speed) }
+        applyPlaybackParameters(ctrl, speed, _state.value.preservePitch)
     }
 
     private fun applyPlaybackParameters(ctrl: MediaController, speed: Float, preservePitch: Boolean) {
@@ -1154,6 +1277,10 @@ class PlaybackController(
         onFavoriteStateRefreshNeeded?.invoke()
     }
 
+    fun refreshFavorite() {
+        onFavoriteStateRefreshNeeded?.invoke()
+    }
+
     internal suspend fun isTrackFavorite(identityKey: String): Boolean =
         withContext(Dispatchers.IO) { identityKey in repository.db.getFavoriteKeys() }
 
@@ -1196,6 +1323,7 @@ class PlaybackController(
                 // A move alone can keep the previous random successor.
                 val item = ctrl.getMediaItemAt(from)
                 ctrl.removeMediaItem(from)
+                nextInsertions += target to 1
                 ctrl.addMediaItem(target, item)
                 _state.update {
                     it.copy(
@@ -1221,8 +1349,10 @@ class PlaybackController(
                         queueTotalDurationMs = queue.totalDurationMs(),
                     )
                 }
-                if (from < 0) ctrl.addMediaItem(target, buildMediaItem(track))
-                else ctrl.moveMediaItem(from, target)
+                if (from < 0) {
+                    nextInsertions += target to 1
+                    ctrl.addMediaItem(target, buildMediaItem(track))
+                } else ctrl.moveMediaItem(from, target)
             }
             if (now || old.isEmpty()) playIndex(ctrl, target)
             else notice("已安排下一首播放")
@@ -1248,6 +1378,7 @@ class PlaybackController(
                 )
             }
             result.removedIndices.asReversed().forEach(ctrl::removeMediaItem)
+            nextInsertions += result.currentIndex + 1 to result.inserted.size
             ctrl.addMediaItems(result.currentIndex + 1, result.inserted.map(::buildMediaItem))
             if (old.isEmpty()) playIndex(ctrl, 0)
             persistSnapshot()
@@ -1437,6 +1568,7 @@ class PlaybackController(
                 queue = emptyList(),
                 currentIndex = -1,
                 isPlaying = false,
+                isActive = false,
                 isBuffering = false,
                 positionMs = 0L,
                 durationMs = 0L,
@@ -1588,6 +1720,7 @@ class PlaybackController(
         _state.update {
             it.copy(
                 isPlaying = false,
+                isActive = false,
                 isBuffering = false,
                 errorMessage = message,
                 recoveryHint = recoveryHint,
@@ -1659,10 +1792,8 @@ class PlaybackController(
                 if (now - lastSavedAt > 5000L) {
                     lastSavedAt = now
                     persistSnapshot()
-                    val snapshot = _state.value
-                    scope.launch(Dispatchers.IO) {
-                        com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, snapshot)
-                    }
+                    saveLongAudioProgressForCurrent()
+                    com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
                 }
                 delay(progressIntervalMs(screenVisible, overlayVisible))
             }
@@ -1675,6 +1806,9 @@ class PlaybackController(
             if (remote.isNotEmpty()) repository.db.upsertTracks(remote)
         }
     }
+
+    /** Whether this insertion is a 「下一首播放」 rather than songs added to the end. Each one is asked for once. */
+    internal fun takeNextInsertion(index: Int, count: Int): Boolean = nextInsertions.remove(index to count)
 
     /** The system sets the restored queue a second time when it resumes playback. Shuffle it the same way. */
     internal fun keepShuffleOrder(timeline: Timeline) {
@@ -1738,7 +1872,7 @@ class PlaybackController(
         controller = null
         old?.release()
         streams.clear(cancel = true)
-        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+        _state.update { it.copy(isPlaying = false, isActive = false, isBuffering = false) }
     }
 
     companion object {
@@ -1748,10 +1882,11 @@ class PlaybackController(
 
         private const val FADE_IN_DURATION_MS = 220L
         private const val FADE_OUT_DURATION_MS = 180L
-        private const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
+        private const val PROBE_TIMEOUT_MS = 3_000
         private const val LONG_AUDIO_INITIAL_POS_THRESHOLD_MS = 5_000L
 
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
+        private const val KEY_LONG_AUDIO_SPEED = "playback_speed_long"
         private const val KEY_PRESERVE_PITCH = "playback_preserve_pitch"
         private const val KEY_FADE_ON_PLAY_PAUSE = "fade_on_play_pause"
 
@@ -1837,9 +1972,58 @@ internal fun playTapAction(
     else -> PlayTap.PAUSE
 }
 
-/** Offline: stop on this song. Otherwise the song itself is at fault and is skipped. */
-internal fun countsAsOffline(connected: Boolean, validated: Boolean, networkError: Boolean): Boolean =
-    !connected || (networkError && !validated)
+/**
+ * Offline: stop on this song. Otherwise the song itself is at fault and is skipped. [reachable] is the result of a
+ * connection attempt on a network the system could not verify.
+ */
+internal fun countsAsOffline(connected: Boolean, validated: Boolean, networkError: Boolean, reachable: Boolean): Boolean =
+    !connected || (networkError && !validated && !reachable)
+
+private val HTTP_ORIGIN = Regex("""(https?):(?:\\?/){2}([A-Za-z0-9.-]+)(?::(\d{1,5}))?""")
+
+/** Hosts and ports named in the source documents, a few are enough to tell whether the network works. */
+internal fun sourceHosts(documents: List<String>, limit: Int = 4): List<Pair<String, Int>> =
+    documents.asSequence().flatMap { HTTP_ORIGIN.findAll(it) }.mapNotNull { match ->
+        val (scheme, host, port) = match.destructured
+        val number = port.toIntOrNull() ?: if (scheme == "https") 443 else 80
+        (host to number).takeIf { number in 1..65535 }
+    }.distinct().take(limit).toList()
+
+private const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
+
+internal fun previousRestartsSong(positionMs: Long, restart: Boolean): Boolean =
+    restart && positionMs > PREVIOUS_RESTART_THRESHOLD_MS
+
+internal const val LONG_AUDIO_MS = 15 * 60_000L
+
+internal fun hasOwnSpeed(durationMs: Long): Boolean = durationMs >= LONG_AUDIO_MS
+
+/** The songs really heard, newest last. */
+internal class PlayHistory(private val limit: Int = 50) {
+    private val keys = ArrayDeque<String>()
+
+    fun push(key: String) {
+        keys += key
+        if (keys.size > limit) keys.removeFirst()
+    }
+
+    /** Takes songs off until one is in [queue] and not the one at [current]. */
+    fun popIndex(queue: List<String>, current: Int): Int? {
+        while (true) {
+            val index = queue.indexOf(keys.removeLastOrNull() ?: return null)
+            if (index >= 0 && index != current) return index
+        }
+    }
+}
+
+/**
+ * The order for the next round of shuffle, made when its last song starts so it can be preloaded. Null while the
+ * round still has songs to go.
+ */
+internal fun nextRoundOrder(order: IntArray, current: Int, random: Random = Random.Default): IntArray? {
+    if (order.size < 3 || order.last() != current) return null
+    return order.copyOf(order.size - 1).apply { shuffle(random) } + current
+}
 
 /** Word-by-word lyrics need smooth updates only while someone can see them. */
 internal fun progressIntervalMs(screenVisible: Boolean, overlayVisible: Boolean): Long = when {

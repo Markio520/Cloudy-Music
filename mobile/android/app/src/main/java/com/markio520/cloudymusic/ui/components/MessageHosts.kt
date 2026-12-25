@@ -1,15 +1,18 @@
 package com.markio520.cloudymusic.ui.components
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateListOf
@@ -31,7 +34,11 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
  * Where short messages are drawn. A bottom sheet is a window of its own above the page, so every open
  * [CloudySheet] registers here and only the topmost one shows the message; without a sheet the page does.
  */
-class MessageHosts(val snackbar: SnackbarHostState = SnackbarHostState()) {
+class MessageHosts(
+    val snackbar: SnackbarHostState = SnackbarHostState(),
+    /** A second button some messages get, next to their own one. */
+    val secondAction: (message: String) -> Pair<String, () -> Unit>? = { null },
+) {
     private val sheets = mutableStateListOf<Any>()
 
     fun enter(sheet: Any) {
@@ -51,7 +58,7 @@ val LocalMessageHosts = staticCompositionLocalOf<MessageHosts?> { null }
 /** The page's own message host; stays quiet while a sheet covers the page. */
 @Composable
 fun PageMessages(hosts: MessageHosts, modifier: Modifier = Modifier) {
-    if (hosts.isTop(null)) SnackbarHost(hosts.snackbar, modifier) { CloudyMessage(it) }
+    if (hosts.isTop(null)) SnackbarHost(hosts.snackbar, modifier) { CloudyMessage(it, hosts) }
 }
 
 /** Floats the current message just above the sheet it is placed in, so it never covers the sheet's buttons. */
@@ -76,7 +83,7 @@ internal fun SheetMessages() {
         }
     }
     Popup(popupPositionProvider = above) {
-        SnackbarHost(hosts.snackbar, Modifier.padding(horizontal = 24.dp)) { CloudyMessage(it) }
+        SnackbarHost(hosts.snackbar, Modifier.padding(horizontal = 24.dp)) { CloudyMessage(it, hosts) }
     }
 }
 
@@ -85,9 +92,25 @@ internal fun messageOffset(sheetTop: Int, windowWidth: Int, message: IntSize, ga
     IntOffset((windowWidth - message.width) / 2, (sheetTop - gap - message.height).coerceAtLeast(gap))
 
 @Composable
-private fun CloudyMessage(data: SnackbarData) {
+private fun CloudyMessage(data: SnackbarData, hosts: MessageHosts) {
     val c = CloudyTheme.colors
-    if (data.visuals.actionLabel != null) {
+    val label = data.visuals.actionLabel
+    val second = if (label != null) hosts.secondAction(data.visuals.message) else null
+    if (second != null) {
+        Snackbar(
+            action = {
+                Row {
+                    TextButton(onClick = { data.dismiss(); second.second() }) {
+                        Text(second.first, color = SnackbarDefaults.actionColor)
+                    }
+                    TextButton(onClick = data::performAction) {
+                        Text(label.orEmpty(), color = SnackbarDefaults.actionColor)
+                    }
+                }
+            },
+            actionOnNewLine = true,
+        ) { Text(data.visuals.message) }
+    } else if (label != null) {
         Snackbar(snackbarData = data)
     } else {
         Surface(

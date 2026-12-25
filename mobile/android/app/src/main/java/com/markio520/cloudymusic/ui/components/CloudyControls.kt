@@ -89,6 +89,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
 import com.markio520.cloudymusic.ui.theme.applySheetBars
+import androidx.compose.runtime.derivedStateOf
+import kotlin.math.roundToInt
+import com.markio520.cloudymusic.ui.theme.CloudyColors
+import com.markio520.cloudymusic.ui.theme.buildCloudyColors
 import kotlinx.coroutines.launch
 
 /**
@@ -636,7 +640,8 @@ fun CloudySwitch(
  */
 @Composable
 fun CloudyScrubBar(
-    value: Float,
+    /** 0..1, read while drawing: a moving position does not recompose anything. */
+    value: () -> Float,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
     modifier: Modifier = Modifier,
@@ -654,15 +659,22 @@ fun CloudyScrubBar(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "scrubThumb",
     )
-    val clamped = value.coerceIn(0f, 1f)
+    val current by rememberUpdatedState(value)
+    val spoken by remember { derivedStateOf { (current().coerceIn(0f, 1f) * 200).roundToInt() / 200f } }
 
     Canvas(
         modifier = modifier
-            .height(26.dp)
+            // 48dp to touch, 26dp in the layout.
+            .layout { measurable, constraints ->
+                val touch = 48.dp.roundToPx()
+                val height = 26.dp.roundToPx()
+                val placeable = measurable.measure(constraints.copy(minHeight = touch, maxHeight = touch))
+                layout(placeable.width, height) { placeable.place(0, (height - touch) / 2) }
+            }
             .semantics {
                 contentDescription = "播放进度"
                 if (stateText.isNotEmpty()) stateDescription = stateText
-                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+                progressBarRangeInfo = ProgressBarRangeInfo(spoken, 0f..1f)
                 setProgress { target ->
                     change(target.coerceIn(0f, 1f))
                     finished()
@@ -705,7 +717,7 @@ fun CloudyScrubBar(
         val startX = r
         val endX = (size.width - r).coerceAtLeast(startX + 1f)
         val trackW = endX - startX
-        val activeX = startX + trackW * clamped
+        val activeX = startX + trackW * current().coerceIn(0f, 1f)
 
         // Inactive track
         drawRoundRect(

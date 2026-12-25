@@ -93,6 +93,9 @@ class MusicInsights(
     private val feedback = PrivateFmEngine()
     private val _canUndo = MutableStateFlow(false)
     val canUndo = _canUndo.asStateFlow()
+    /** Whose song was just disliked, as long as that can be undone: offered as 少推这位歌手. */
+    var dislikedArtist: String = ""
+        private set
     val feedbackMessage: String? get() = feedback.peekLastUndo()?.label?.takeIf { canUndo.value }
     private val _daily = MutableStateFlow<List<RecommendedTrack>>(emptyList())
     val daily = _daily.asStateFlow()
@@ -104,7 +107,6 @@ class MusicInsights(
     val prefs = _prefs.asStateFlow()
     private val loaded = kotlinx.coroutines.CompletableDeferred<Unit>()
     private val ready get() = loaded.isCompleted
-    private var batch = 0
     private var dailyJob: Job? = null
     private var expiryJob: Job? = null
     private var lastCheck = 0L
@@ -155,16 +157,17 @@ class MusicInsights(
         }
     }
 
-    private fun updateDaily(refresh: Int = 0) {
+    private fun updateDaily(nextBatch: Boolean = false) {
         if (!ready) return
         dailyJob?.cancel()
         expiryJob?.cancel()
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toString()
-        if (dailyDate != today) batch = 0
         val ui = vm.ui.value
         val config = prefs.value
+        val batch = config.batchOn(today) + if (nextBatch) 1 else 0
+        val refresh = if (nextBatch) batch else 0
         dailyJob = scope.launch {
             val items = withContext(Dispatchers.Default) {
                 stableDaily(ui.pool(), ui.favoriteKeys, stats.value.forRecommendations(), config, today, refresh, now)
@@ -174,7 +177,7 @@ class MusicInsights(
             dailyZone = zone
             nextCheck = nextRecommendationCheck(items, now, zone)
             _daily.value = items
-            save(RecommendationEngine.recordDailyHistory(prefs.value, today, items))
+            save(RecommendationEngine.recordDailyHistory(prefs.value, today, items, batch = batch))
             expiryJob = scope.launch {
                 delay((nextCheck - System.currentTimeMillis()).coerceAtLeast(1L))
                 updateDaily()
@@ -187,7 +190,7 @@ class MusicInsights(
         if (now < lastCheck || now >= nextCheck || ZoneId.systemDefault() != dailyZone) updateDaily()
     }
 
-    fun refreshDaily() = updateDaily(++batch)
+    fun refreshDaily() = updateDaily(nextBatch = true)
 
     private suspend fun pickFm(queue: List<TrackItem>, index: Int): List<TrackItem> {
         val ui = vm.ui.value
@@ -227,12 +230,14 @@ class MusicInsights(
     fun dislike(track: TrackItem) {
         if (!ready || track.identityKey in prefs.value.dislikedTrackKeys) return
         val (updated, undo) = feedback.dislikeTrack(track)
+        dislikedArtist = track.artist.takeUnless { RecommendationEngine.isArtistReduced(it, updated.reducedArtists) }.orEmpty()
         applyFeedback(updated, undo.label)
     }
 
     fun reduceArtist(artist: String) {
         if (!ready || artist.isBlank() || RecommendationEngine.isArtistReduced(artist, prefs.value.reducedArtists)) return
         val (updated, undo) = feedback.reduceArtist(artist)
+        dislikedArtist = ""
         applyFeedback(updated, undo.label)
     }
 

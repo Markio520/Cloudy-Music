@@ -112,13 +112,12 @@ fun PlayerMoreBottomSheet(
     onStartSleepAfterCurrent: (Boolean) -> Unit,
     onStartSleepAfterTracks: (Int, Boolean) -> Unit,
     onToggleSleepFade: (Boolean) -> Unit,
+    onExtendSleepTimer: () -> Unit,
     onCancelSleepTimer: () -> Unit,
     onSetSpeed: (Float, Boolean) -> Unit,
     onResetSpeed: () -> Unit,
     onBindLocalLyrics: () -> Unit,
     onUnbindLocalLyrics: () -> Unit,
-    onAdjustLyricOffset: (Long) -> Unit,
-    onResetLyricOffset: () -> Unit,
     onSetLyricFontScale: (Float) -> Unit,
     onSetLyricDisplayMode: (LyricDisplayMode) -> Unit,
     onRefetchLyrics: () -> Unit,
@@ -140,6 +139,10 @@ fun PlayerMoreBottomSheet(
     onSelectAudioQuality: (AudioQualityPreference) -> Unit = {},
     onShareTrack: () -> Unit = {},
     onSetKaraokeStyle: (KaraokeStyle) -> Unit = {},
+    onSetLyricsCentered: (Boolean) -> Unit = {},
+    /** Opens the small 时间偏移 bar of the player instead of this sheet. */
+    onOpenOffsetBar: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
     floatingLyrics: FloatingLyricsConfig = FloatingLyricsConfig(),
     hasOverlayPermission: Boolean = false,
     onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
@@ -316,6 +319,7 @@ fun PlayerMoreBottomSheet(
                         onStartAfterCurrent = onStartSleepAfterCurrent,
                         onStartAfterTracks = onStartSleepAfterTracks,
                         onToggleFade = onToggleSleepFade,
+                        onExtend = onExtendSleepTimer,
                         onCancel = onCancelSleepTimer,
                     )
                 }
@@ -341,8 +345,11 @@ fun PlayerMoreBottomSheet(
                             onBindLocalLyrics()
                         },
                         onUnbindLocal = onUnbindLocalLyrics,
-                        onAdjustOffset = onAdjustLyricOffset,
-                        onResetOffset = onResetLyricOffset,
+                        onOpenOffset = {
+                            onDismiss()
+                            onOpenOffsetBar()
+                        },
+                        onSetCentered = onSetLyricsCentered,
                         onSetFontScale = onSetLyricFontScale,
                         onSetDisplayMode = onSetLyricDisplayMode,
                         onSetKaraokeStyle = onSetKaraokeStyle,
@@ -366,6 +373,7 @@ fun PlayerMoreBottomSheet(
                 }
 
                 PlayerMoreSubPanel.EQUALIZER -> {
+                    androidx.compose.runtime.LaunchedEffect(Unit) { onOpenEqualizer() }
                     EqualizerPanelContent(
                         state = audioEffects,
                         onBack = { panel = PlayerMoreSubPanel.MENU },
@@ -476,8 +484,9 @@ private fun SystemVolumeRow() {
                 level = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
             }
         }
-        context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, observer)
-        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+        // Some systems refuse this. The slider then only misses changes made with the volume keys.
+        runCatching { context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, observer) }
+        onDispose { runCatching { context.contentResolver.unregisterContentObserver(observer) } }
     }
     fun apply(fraction: Float) {
         val target = (fraction * max).roundToInt().coerceIn(0, max)
@@ -529,6 +538,7 @@ private fun SleepTimerPanelContent(
     onStartAfterCurrent: (Boolean) -> Unit,
     onStartAfterTracks: (Int, Boolean) -> Unit,
     onToggleFade: (Boolean) -> Unit,
+    onExtend: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val c = CloudyTheme.colors
@@ -546,7 +556,10 @@ private fun SleepTimerPanelContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(state.summaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
+            Text(state.summaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.accent, modifier = Modifier.weight(1f))
+            if (state.mode == SleepTimerMode.DURATION) {
+                TextButton(onClick = onExtend) { Text("+${SleepTimerManager.EXTEND_MINUTES} 分钟", color = c.accent) }
+            }
             TextButton(onClick = onCancel) { Text("取消定时", color = c.accent) }
         }
     }
@@ -716,8 +729,8 @@ private fun LyricsManagePanelContent(
     onBack: () -> Unit,
     onBindLocal: () -> Unit,
     onUnbindLocal: () -> Unit,
-    onAdjustOffset: (Long) -> Unit,
-    onResetOffset: () -> Unit,
+    onOpenOffset: () -> Unit,
+    onSetCentered: (Boolean) -> Unit,
     onSetFontScale: (Float) -> Unit,
     onSetDisplayMode: (LyricDisplayMode) -> Unit,
     onSetKaraokeStyle: (KaraokeStyle) -> Unit,
@@ -769,22 +782,29 @@ private fun LyricsManagePanelContent(
         }
     }
 
-    // Offset
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            modifier = Modifier.align(Alignment.CenterVertically),
-            text = "时间偏移：${if (offsetMs >= 0) "+" else ""}${"%.1f".format(offsetMs / 1000.0)} 秒",
-            fontSize = 13.5.sp,
-            color = c.inkPrimary,
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = { onAdjustOffset(-500L) }) { Text("提前0.5s", color = c.accent) }
-            TextButton(onClick = { onResetOffset() }) { Text("重置", color = c.inkSecondary) }
-            TextButton(onClick = { onAdjustOffset(500L) }) { Text("延后0.5s", color = c.accent) }
+    Text("对齐", fontSize = 13.sp, color = c.inkSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(false to "靠左", true to "居中").forEach { (centered, label) ->
+            val active = prefs.centered == centered
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (active) c.accent else c.hoverVeil)
+                    .clickable { onSetCentered(centered) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
+            }
         }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpenOffset),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("时间偏移", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
+        Text("%+.1f 秒".format(offsetMs / 1000.0), fontSize = 13.5.sp, color = c.inkSecondary)
+        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
     }
 
     // Font scale

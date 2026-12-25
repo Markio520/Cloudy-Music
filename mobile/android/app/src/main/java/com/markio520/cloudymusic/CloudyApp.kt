@@ -18,6 +18,7 @@ import com.markio520.cloudymusic.data.local.asKeyValueStore
 import com.markio520.cloudymusic.data.stats.ListeningLedgerStore
 import com.markio520.cloudymusic.playback.CloudyMediaButtonReceiver
 import com.markio520.cloudymusic.playback.PlaybackController
+import com.markio520.cloudymusic.ui.components.trimSceneCaches
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,13 @@ class CloudyApp : Application(), ImageLoaderFactory {
         private set
 
     val startTheme by lazy { com.markio520.cloudymusic.ui.theme.StartTheme(this) }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val low = level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE
+        if (!low && level < TRIM_MEMORY_UI_HIDDEN) return
+        trimSceneCaches(all = low) // Coil trims its own cache.
+    }
 
     override fun onCreate() {
         super.onCreate()

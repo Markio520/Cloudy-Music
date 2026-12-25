@@ -24,7 +24,6 @@ object CloudyAutoBrowseTree {
     const val PREFIX_ALBUM = "cloudy_auto_al:"
     const val PREFIX_TRACK = "cloudy_auto_tr:"
     private const val PREFIX_LISTED = "cloudy_auto_in:"
-    private const val LIST_LIMIT = 200
 
     fun buildRootItem(): MediaItem = browsableItem(
         id = ROOT_ID,
@@ -32,7 +31,7 @@ object CloudyAutoBrowseTree {
         mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
     )
 
-    fun getChildren(repo: CloudyRepository, parentId: String): List<MediaItem> {
+    fun getChildren(repo: CloudyRepository, parentId: String, page: Int, pageSize: Int): List<MediaItem> {
         return when {
             parentId == ROOT_ID -> listOf(
                 browsableItem(NODE_LOCAL, "本地音乐", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
@@ -42,7 +41,7 @@ object CloudyAutoBrowseTree {
                 browsableItem(NODE_ARTISTS, "歌手", MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS),
                 browsableItem(NODE_ALBUMS, "专辑", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
             )
-            parentId == NODE_PLAYLISTS -> repo.db.getPlaylists().map { pl ->
+            parentId == NODE_PLAYLISTS -> pageOf(repo.db.getPlaylists(), page, pageSize).map { pl ->
                 browsableItem(
                     id = "$PREFIX_PLAYLIST${pl.id}",
                     title = pl.name,
@@ -51,11 +50,14 @@ object CloudyAutoBrowseTree {
                 )
             }
             parentId == NODE_ARTISTS -> {
-                repo.db.getAllLocalTracks()
-                    .groupBy { it.artist.ifBlank { "未知歌手" } }
-                    .entries
-                    .sortedByDescending { it.value.size }
-                    .take(100)
+                pageOf(
+                    repo.db.getAllLocalTracks()
+                        .groupBy { it.artist.ifBlank { "未知歌手" } }
+                        .entries
+                        .sortedByDescending { it.value.size },
+                    page,
+                    pageSize,
+                )
                     .map { (artist, list) ->
                         browsableItem(
                             id = "$PREFIX_ARTIST$artist",
@@ -66,11 +68,14 @@ object CloudyAutoBrowseTree {
                     }
             }
             parentId == NODE_ALBUMS -> {
-                repo.db.getAllLocalTracks()
-                    .groupBy { it.album.ifBlank { "未知专辑" } }
-                    .entries
-                    .sortedByDescending { it.value.size }
-                    .take(100)
+                pageOf(
+                    repo.db.getAllLocalTracks()
+                        .groupBy { it.album.ifBlank { "未知专辑" } }
+                        .entries
+                        .sortedByDescending { it.value.size },
+                    page,
+                    pageSize,
+                )
                     .map { (album, list) ->
                         browsableItem(
                             id = "$PREFIX_ALBUM$album",
@@ -80,7 +85,7 @@ object CloudyAutoBrowseTree {
                         )
                     }
             }
-            else -> listTracks(repo, parentId).take(LIST_LIMIT).map { track ->
+            else -> pageOf(listTracks(repo, parentId), page, pageSize).map { track ->
                 playableItem(track).buildUpon().setMediaId(listedId(parentId, track.identityKey)).build()
             }
         }
@@ -179,4 +184,14 @@ object CloudyAutoBrowseTree {
             .setMediaMetadata(meta)
             .build()
     }
+}
+
+/** Clients that do not page ask for everything at once. The system cuts such an answer to its size limit anyway. */
+private const val UNPAGED_LIMIT = 1_000
+
+internal fun <T> pageOf(items: List<T>, page: Int, pageSize: Int): List<T> {
+    if (pageSize <= 0 || pageSize == Int.MAX_VALUE) return items.take(UNPAGED_LIMIT)
+    val start = page.coerceAtLeast(0).toLong() * pageSize
+    if (start >= items.size) return emptyList()
+    return items.subList(start.toInt(), minOf(start + pageSize, items.size.toLong()).toInt())
 }

@@ -63,7 +63,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -411,18 +410,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             }
         }
         viewModelScope.launch {
-            combine(
-                playback.state,
-                _ui.map { it.favoriteKeys }.distinctUntilChanged(),
-            ) { st, favKeys ->
-                st to (st.currentTrack?.identityKey in favKeys)
-            }
-                .distinctUntilChangedBy { (st, fav) ->
-                    Triple(st.currentTrack?.identityKey, st.isPlaying, fav)
-                }
-                .collect { (st, fav) ->
-                    com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateAllWidgets(app, st, fav)
-                }
+            // The heart in the notification and the widgets.
+            _ui.map { it.favoriteKeys }.distinctUntilChanged().collect { playback.refreshFavorite() }
         }
         viewModelScope.launch {
             combine(sceneStore.selection, sceneStore.userImages) { sel, imgs -> sel to imgs }.collect { (sel, imgs) ->
@@ -2211,10 +2200,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         persistLyricsPrefs(next)
     }
 
-    fun resetTrackLyricOffset(identityKey: String) {
-        val next = _ui.value.lyricsPrefs.resetOffset(identityKey)
-        persistLyricsPrefs(next)
-        showMessage("已恢复默认歌词时间偏移")
+    fun setLyricsCentered(centered: Boolean) {
+        persistLyricsPrefs(_ui.value.lyricsPrefs.copy(centered = centered))
     }
 
     fun setLyricFontScale(scale: Float) {

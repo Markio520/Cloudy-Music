@@ -1,7 +1,5 @@
 package com.markio520.cloudymusic.playback
 
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
@@ -71,11 +69,12 @@ data class AudioEffectState(
  * Manages native Android [Equalizer], [BassBoost], and stereo channel balance,
  * persisting user settings into kv_state without modifying SQLite schema.
  */
-class AudioEffectManager(
+class AudioEffectManager internal constructor(
     private val getState: (key: String, default: String) -> String,
     private val putState: (key: String, value: String) -> Unit,
     scope: CoroutineScope? = null,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val units: AudioEffectUnits = DeviceEffectUnits,
 ) {
     // As saved, with the band count of this device's equalizer. The state shows five bands until one is attached.
     private var savedLevels: List<Int> = if (scope == null) readSavedLevels() else emptyList()
@@ -84,8 +83,11 @@ class AudioEffectManager(
 
     @Volatile
     private var userModified = false
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
+    private var equalizer: EqualizerUnit? = null
+    private var bassBoost: BassBoostUnit? = null
+
+    // The system refused or took the equalizer away, as opposed to a device that has none.
+    private var worthRetrying = false
     private var balanceSink: ((Float) -> Unit)? = null
 
     init {
@@ -135,72 +137,55 @@ class AudioEffectManager(
             _state.update { it.copy(audioSessionId = 0) }
             return
         }
-        if (audioSessionId == _state.value.audioSessionId && (equalizer != null || !_state.value.supported)) {
+        if (audioSessionId == _state.value.audioSessionId && !worthRetrying) {
             applyCurrentSettingsToHardware()
             return
         }
         releaseHardware()
+        worthRetrying = false
 
-        var eqSupported = false
-        var bassSupported = false
-        var reason: String? = null
-        var minMb = DEFAULT_MIN_BAND_MB
-        var maxMb = DEFAULT_MAX_BAND_MB
-        var hardwareBands: List<EqualizerBand> = _state.value.bands
-
-        val eqResult = runCatching {
-            val eq = Equalizer(0, audioSessionId)
-            val range = eq.bandLevelRange
-            if (range != null && range.size >= 2) {
-                minMb = range[0].toInt()
-                maxMb = range[1].toInt()
-            }
-            val count = eq.numberOfBands.toInt().coerceAtLeast(0)
-            if (count <= 0) {
-                eq.release()
-                throw UnsupportedOperationException("No equalizer bands available")
-            }
-            val current = _state.value
-            val desiredLevels = resolveBandLevelsForHardware(current, count, minMb, maxMb)
-            hardwareBands = List(count) { idx ->
-                val centerHz = (eq.getCenterFreq(idx.toShort()) / 1000).coerceAtLeast(1)
-                EqualizerBand(
-                    index = idx,
-                    centerFreqHz = centerHz,
-                    levelMb = desiredLevels[idx],
-                    minLevelMb = minMb,
-                    maxLevelMb = maxMb,
-                )
-            }
-            equalizer = eq
-            eqSupported = true
+        val eq = try {
+            units.equalizer(audioSessionId) { granted -> onControlChanged(audioSessionId, granted) }
+        } catch (_: UnsupportedOperationException) {
+            null
+        } catch (_: Exception) {
+            worthRetrying = true
+            null
         }
-        if (eqResult.isFailure) {
-            reason = "当前设备音频驱动不支持原生均衡器"
-        }
-
-        runCatching {
-            val bb = BassBoost(0, audioSessionId)
-            if (bb.strengthSupported) {
-                bassBoost = bb
-                bassSupported = true
-            } else {
-                bb.release()
-            }
-        }
-
-        _state.update {
-            it.copy(
-                supported = eqSupported,
-                bassBoostSupported = bassSupported,
-                unsupportedReason = reason,
-                bands = hardwareBands,
-                minBandLevelMb = minMb,
-                maxBandLevelMb = maxMb,
+        val bass = runCatching { units.bassBoost(audioSessionId) }.getOrNull()
+        equalizer = eq
+        bassBoost = bass
+        _state.update { current ->
+            val levels = eq?.let { resolveBandLevelsForHardware(current, it.centerFreqsHz.size, it.minMb, it.maxMb) }
+            current.copy(
+                supported = eq != null,
+                bassBoostSupported = bass != null,
+                unsupportedReason = when {
+                    eq != null -> null
+                    worthRetrying -> "均衡器暂时被占用，重新播放会再试"
+                    else -> "当前设备音频驱动不支持原生均衡器"
+                },
+                bands = eq?.centerFreqsHz?.mapIndexed { idx, freq ->
+                    EqualizerBand(idx, freq, levels!![idx], minLevelMb = eq.minMb, maxLevelMb = eq.maxMb)
+                } ?: current.bands,
+                minBandLevelMb = eq?.minMb ?: DEFAULT_MIN_BAND_MB,
+                maxBandLevelMb = eq?.maxMb ?: DEFAULT_MAX_BAND_MB,
                 audioSessionId = audioSessionId,
             )
         }
         applyCurrentSettingsToHardware()
+    }
+
+    /** Another try after the system refused: on a new output, when playback starts and when the panel opens. */
+    fun retryIfRefused() {
+        if (worthRetrying) attachToAudioSession(_state.value.audioSessionId)
+    }
+
+    private fun onControlChanged(session: Int, granted: Boolean) {
+        if (session != _state.value.audioSessionId) return
+        // Taken by another app: build it anew at the next chance. Given back: the other app's settings are still in it.
+        worthRetrying = !granted
+        if (granted) applyCurrentSettingsToHardware()
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -306,11 +291,11 @@ class AudioEffectManager(
         equalizer?.let { eq ->
             runCatching {
                 eq.enabled = st.enabled
-                val bandCount = eq.numberOfBands.toInt()
+                val bandCount = eq.centerFreqsHz.size
                 st.bands.forEachIndexed { idx, band ->
                     if (idx < bandCount) {
                         val clamped = clampBandLevel(band.levelMb, st.minBandLevelMb, st.maxBandLevelMb)
-                        eq.setBandLevel(idx.toShort(), clamped.toShort())
+                        eq.setLevel(idx, clamped)
                     }
                 }
             }
@@ -318,7 +303,7 @@ class AudioEffectManager(
         bassBoost?.let { bb ->
             runCatching {
                 bb.enabled = st.enabled && st.bassBoostStrength > 0
-                bb.setStrength(clampBassBoost(st.bassBoostStrength).toShort())
+                bb.setStrength(clampBassBoost(st.bassBoostStrength))
             }
         }
     }
@@ -389,8 +374,8 @@ class AudioEffectManager(
 }
 
 /**
- * Lightweight stereo PCM-16 / PCM-Float channel balance processor for ExoPlayer.
- * Passes through untouched when balance == 0f or audio is not 2-channel 16-bit/float PCM.
+ * Loudness and channel balance for 16-bit and float PCM with up to eight channels. Balance applies to stereo
+ * only. Passes through untouched when neither changes anything.
  */
 @UnstableApi
 internal class ChannelBalanceAudioProcessor(
@@ -412,7 +397,7 @@ internal class ChannelBalanceAudioProcessor(
     }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        val supported = inputAudioFormat.channelCount in 1..2 &&
+        val supported = inputAudioFormat.channelCount in 1..8 &&
             (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
         onSupportChanged?.invoke(supported && inputAudioFormat.channelCount == 2)
         if (!supported) {
@@ -435,17 +420,16 @@ internal class ChannelBalanceAudioProcessor(
         }
         val (leftGain, rightGain) = channelGainsForBalance(currentBalance)
         val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        val channels = inputAudioFormat.channelCount
         val frames = remaining / inputAudioFormat.bytesPerFrame
         // Ramp changes over ~20ms independently of player volume (sleep timer and pause fades).
         val ramp = 1f / (inputAudioFormat.sampleRate / 50).coerceAtLeast(1)
         repeat(frames) {
             currentGain += (gain - currentGain).coerceIn(-ramp, ramp)
-            if (isFloat) {
-                out.putFloat((inputBuffer.float * leftGain * currentGain).coerceIn(-1f, 1f))
-                if (stereo) out.putFloat((inputBuffer.float * rightGain * currentGain).coerceIn(-1f, 1f))
-            } else {
-                out.putShort(scalePcm16(inputBuffer.short, leftGain * currentGain))
-                if (stereo) out.putShort(scalePcm16(inputBuffer.short, rightGain * currentGain))
+            for (channel in 0 until channels) {
+                val factor = currentGain * if (channel == 0) leftGain else rightGain
+                if (isFloat) out.putFloat((inputBuffer.float * factor).coerceIn(-1f, 1f))
+                else out.putShort(scalePcm16(inputBuffer.short, factor))
             }
         }
         if (inputBuffer.hasRemaining()) {

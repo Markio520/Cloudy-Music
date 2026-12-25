@@ -43,7 +43,16 @@ data class RecommendationPreferences(
     val dislikedTrackKeys: Set<String> = emptySet(),
     val reducedArtists: Set<String> = emptySet(),
     val recentDailyHistory: Map<String, List<String>> = emptyMap(),
-)
+    /** The day [shownToday] and [dailyBatch] belong to. */
+    val shownDate: String = "",
+    /** Everything the daily list showed on that day, longest ago first. */
+    val shownToday: List<String> = emptyList(),
+    /** How often 换一批 was used on that day. */
+    val dailyBatch: Int = 0,
+) {
+    fun shownOn(day: String): List<String> = if (shownDate == day) shownToday else emptyList()
+    fun batchOn(day: String): Int = if (shownDate == day) dailyBatch else 0
+}
 
 /**
  * Undo token returned after a Private FM negative feedback action.
@@ -360,26 +369,17 @@ object RecommendationEngine {
         val profile = buildAffinityProfile(allTracks, favoriteKeys, playStats, prefs, dateKey)
         val safeBatch = batchIndex.coerceAtLeast(0)
 
-        // When user taps "换一批" (batchIndex > 0), softly deprioritize tracks shown in the
-        // immediately preceding batches of the same day so each batch feels genuinely fresh.
-        val previousBatchKeys = if (safeBatch > 0 && eligible.size > limit) {
-            collectPreviousBatchKeys(
-                eligible = eligible,
-                favoriteKeys = favoriteKeys,
-                playStats = playStats,
-                prefs = prefs,
-                profile = profile,
-                dateKey = dateKey,
-                batchIndex = safeBatch,
-                limit = limit,
-                nowMs = nowMs,
-            )
-        } else {
-            emptySet()
+        // Tracks not shown today come first. Once they run out, those shown longest ago fill up.
+        val shown = prefs.shownOn(dateKey)
+        val shownKeys = shown.toSet()
+        val unseen = eligible.filter { it.identityKey !in shownKeys }
+        val candidates = if (unseen.size >= limit) unseen else {
+            val byKey = eligible.associateBy { it.identityKey }
+            unseen + shown.mapNotNull { byKey[it] }.take(limit - unseen.size)
         }
 
         return selectDailyBatch(
-            eligible = eligible,
+            eligible = candidates,
             favoriteKeys = favoriteKeys,
             playStats = playStats,
             prefs = prefs,
@@ -388,7 +388,6 @@ object RecommendationEngine {
             batchIndex = safeBatch,
             limit = limit,
             nowMs = nowMs,
-            previousBatchKeys = previousBatchKeys,
         )
     }
 
@@ -401,6 +400,7 @@ object RecommendationEngine {
         dateKey: String,
         tracks: List<RecommendedTrack>,
         maxDays: Int = MAX_HISTORY_DAYS,
+        batch: Int = prefs.batchOn(dateKey),
     ): RecommendationPreferences {
         if (tracks.isEmpty()) return prefs
         val updated = LinkedHashMap(prefs.recentDailyHistory)
@@ -409,38 +409,13 @@ object RecommendationEngine {
             .sortedByDescending { it.key }
             .take(maxDays.coerceAtLeast(1))
             .associate { it.key to it.value }
-        return prefs.copy(recentDailyHistory = trimmed)
-    }
-
-    private fun collectPreviousBatchKeys(
-        eligible: List<TrackItem>,
-        favoriteKeys: Set<String>,
-        playStats: Map<String, TrackPlayStats>,
-        prefs: RecommendationPreferences,
-        profile: AffinityProfile,
-        dateKey: String,
-        batchIndex: Int,
-        limit: Int,
-        nowMs: Long,
-    ): Set<String> {
-        val seen = HashSet<String>()
-        val lookbackStart = (batchIndex - 2).coerceAtLeast(0)
-        for (prev in lookbackStart until batchIndex) {
-            val prevBatch = selectDailyBatch(
-                eligible = eligible,
-                favoriteKeys = favoriteKeys,
-                playStats = playStats,
-                prefs = prefs,
-                profile = profile,
-                dateKey = dateKey,
-                batchIndex = prev,
-                limit = limit,
-                nowMs = nowMs,
-                previousBatchKeys = seen,
-            )
-            prevBatch.forEach { seen.add(it.track.identityKey) }
-        }
-        return seen
+        val keys = updated.getValue(dateKey)
+        return prefs.copy(
+            recentDailyHistory = trimmed,
+            shownDate = dateKey,
+            shownToday = prefs.shownOn(dateKey) - keys.toSet() + keys,
+            dailyBatch = batch,
+        )
     }
 
     private fun selectDailyBatch(
@@ -453,7 +428,6 @@ object RecommendationEngine {
         batchIndex: Int,
         limit: Int,
         nowMs: Long,
-        previousBatchKeys: Set<String>,
     ): List<RecommendedTrack> {
         val rng = Random(stableHash64("daily:$dateKey:$batchIndex"))
         val jitterScale = if (prefs.personalizedEnabled) 6.5 else 20.0
@@ -467,9 +441,8 @@ object RecommendationEngine {
                 profile = profile,
                 nowMs = nowMs,
             )
-            val prevPenalty = if (track.identityKey in previousBatchKeys) -24.0 else 0.0
             val jitter = rng.nextDouble() * jitterScale
-            base.copy(score = base.score + prevPenalty + jitter)
+            base.copy(score = base.score + jitter)
         }.sortedWith(compareByDescending<RecommendedTrack> { it.score }.thenBy { it.track.identityKey })
 
         val targetCount = min(limit, scored.size)
@@ -577,6 +550,9 @@ object RecommendationEngine {
             historyObj.put(date, JSONArray(keys))
         }
         root.put("recentDailyHistory", historyObj)
+        root.put("shownDate", prefs.shownDate)
+        root.put("shownToday", JSONArray(prefs.shownToday))
+        root.put("dailyBatch", prefs.dailyBatch)
         return root.toString()
     }
 
@@ -629,6 +605,9 @@ object RecommendationEngine {
                 dislikedTrackKeys = disliked,
                 reducedArtists = reduced,
                 recentDailyHistory = history,
+                shownDate = root.optString("shownDate"),
+                shownToday = root.optJSONArray("shownToday")?.let { arr -> List(arr.length()) { arr.getString(it) } }.orEmpty(),
+                dailyBatch = root.optInt("dailyBatch"),
             )
         }.getOrElse { RecommendationPreferences() }
     }

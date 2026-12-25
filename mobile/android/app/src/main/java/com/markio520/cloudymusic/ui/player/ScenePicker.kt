@@ -33,16 +33,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.markio520.cloudymusic.data.scene.BuiltinScenes
 import com.markio520.cloudymusic.data.scene.SceneKind
 import com.markio520.cloudymusic.data.scene.SceneSelection
@@ -282,7 +284,7 @@ private fun BuiltinThumb(id: String) {
 
 /**
  * 跟随封面: the current cover, blurred, with the sharp cover small in the middle. Without a cover
- * (or below API 31, where Modifier.blur is a no-op) the cover palette is drawn as soft glows instead.
+ * the cover palette is drawn as soft glows instead.
  */
 @Composable
 private fun CoverFollowThumb(coverUri: String?, palette: AmbientPalette?) {
@@ -300,11 +302,14 @@ private fun CoverFollowThumb(coverUri: String?, palette: AmbientPalette?) {
         contentAlignment = Alignment.Center,
     ) {
         if (hasCover) {
+            // Decoded tiny and scaled up: soft on every Android version.
+            val context = LocalContext.current
             AsyncImage(
-                model = coverUri,
+                model = remember(coverUri) { ImageRequest.Builder(context).data(coverUri).size(16).build() },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(16.dp),
+                filterQuality = FilterQuality.High,
+                modifier = Modifier.fillMaxSize(),
             )
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
             CoverArt(coverUri = coverUri.orEmpty(), size = 44.dp, cornerRadius = CloudyCorners.Small, seed = "cover")

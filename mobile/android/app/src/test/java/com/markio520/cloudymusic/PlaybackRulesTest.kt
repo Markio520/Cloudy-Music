@@ -104,10 +104,11 @@ class PlaybackRulesTest {
 
     @Test
     fun onlyALostConnectionStopsTheQueue() {
-        assertTrue(countsAsOffline(connected = false, validated = false, networkError = false))
-        assertTrue(countsAsOffline(connected = true, validated = false, networkError = true))
-        assertFalse("单首失败应跳过", countsAsOffline(connected = true, validated = true, networkError = true))
-        assertFalse(countsAsOffline(connected = true, validated = false, networkError = false))
+        assertTrue(countsAsOffline(connected = false, validated = false, networkError = false, reachable = false))
+        assertTrue(countsAsOffline(connected = true, validated = false, networkError = true, reachable = false))
+        assertFalse("单首失败应跳过", countsAsOffline(connected = true, validated = true, networkError = true, reachable = false))
+        assertFalse(countsAsOffline(connected = true, validated = false, networkError = false, reachable = false))
+        assertFalse("系统说未验证但连得上，也是这首歌的问题", countsAsOffline(connected = true, validated = false, networkError = true, reachable = true))
     }
 
     @Test

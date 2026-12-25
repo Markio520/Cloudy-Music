@@ -12,7 +12,6 @@ import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
 import java.io.FileInputStream
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
@@ -611,39 +610,8 @@ object ReplayGainEngine {
     private const val MIN_PREAMP_DB = -12.0f
     private const val MAX_PREAMP_DB = 12.0f
 
-    private val vorbisRegex = Regex(
-        pattern = "(REPLAYGAIN_(?:TRACK|ALBUM)_(?:GAIN|PEAK))=([+-]?\\d+(?:\\.\\d+)?(?:\\s*dB)?)",
-        option = RegexOption.IGNORE_CASE,
-    )
-
-    /**
-     * Parses ReplayGain tags from raw ID3v2 (TXXX frames) and/or Vorbis Comment bytes.
-     */
-    fun parseReplayGainFromBytes(bytes: ByteArray): ReplayGainInfo {
-        if (bytes.isEmpty()) return ReplayGainInfo()
-
-        val found = mutableMapOf<String, String>()
-
-        // 1. Parse ID3v2 TXXX frames when present
-        parseId3v2Txxx(bytes, found)
-
-        // 2. Scan Vorbis Comment style KEY=VALUE pairs (FLAC / OGG / Opus)
-        val latin1 = String(bytes, StandardCharsets.ISO_8859_1)
-        for (match in vorbisRegex.findAll(latin1)) {
-            val key = match.groupValues[1].uppercase(Locale.ROOT)
-            val value = match.groupValues[2].trim()
-            if (key !in found) {
-                found[key] = value
-            }
-        }
-
-        return ReplayGainInfo(
-            trackGainDb = parseDb(found["REPLAYGAIN_TRACK_GAIN"]),
-            trackPeak = parsePeak(found["REPLAYGAIN_TRACK_PEAK"]),
-            albumGainDb = parseDb(found["REPLAYGAIN_ALBUM_GAIN"]),
-            albumPeak = parsePeak(found["REPLAYGAIN_ALBUM_PEAK"]),
-        )
-    }
+    /** Loudness tags of a file held in memory, see [ReplayGainReader]. */
+    fun parseReplayGainFromBytes(bytes: ByteArray): ReplayGainInfo = ReplayGainReader.read(ArrayAudioBytes(bytes))
 
     /**
      * Computes a safe linear gain multiplier with anti-clipping protection and boost cap
@@ -694,95 +662,6 @@ object ReplayGainEngine {
     }
 
     private fun dbToLinear(db: Float): Float = 10.0.pow(db.toDouble() / 20.0).toFloat()
-
-    private fun parseDb(raw: String?): Float? {
-        if (raw.isNullOrBlank()) return null
-        val cleaned = raw.trim().replace("dB", "", ignoreCase = true).trim()
-        return cleaned.toFloatOrNull()?.takeIf { !it.isNaN() && !it.isInfinite() }
-    }
-
-    private fun parsePeak(raw: String?): Float? {
-        if (raw.isNullOrBlank()) return null
-        return raw.trim().toFloatOrNull()?.takeIf { !it.isNaN() && !it.isInfinite() && it > 0f }
-    }
-
-    private fun parseId3v2Txxx(bytes: ByteArray, out: MutableMap<String, String>) {
-        if (bytes.size < 10) return
-        if (bytes[0] != 'I'.code.toByte() || bytes[1] != 'D'.code.toByte() || bytes[2] != '3'.code.toByte()) {
-            return
-        }
-        val majorVersion = bytes[3].toInt() and 0xFF
-        if (majorVersion != 3 && majorVersion != 4) return
-
-        val tagSize = ((bytes[6].toInt() and 0x7F) shl 21) or
-            ((bytes[7].toInt() and 0x7F) shl 14) or
-            ((bytes[8].toInt() and 0x7F) shl 7) or
-            (bytes[9].toInt() and 0x7F)
-        val endOffset = minOf(bytes.size, 10 + tagSize)
-        var pos = 10
-
-        while (pos + 10 <= endOffset) {
-            val frameId = String(bytes, pos, 4, StandardCharsets.ISO_8859_1)
-            if (frameId.all { it == '\u0000' }) break
-            val frameSize = if (majorVersion == 4) {
-                ((bytes[pos + 4].toInt() and 0x7F) shl 21) or
-                    ((bytes[pos + 5].toInt() and 0x7F) shl 14) or
-                    ((bytes[pos + 6].toInt() and 0x7F) shl 7) or
-                    (bytes[pos + 7].toInt() and 0x7F)
-            } else {
-                ((bytes[pos + 4].toInt() and 0xFF) shl 24) or
-                    ((bytes[pos + 5].toInt() and 0xFF) shl 16) or
-                    ((bytes[pos + 6].toInt() and 0xFF) shl 8) or
-                    (bytes[pos + 7].toInt() and 0xFF)
-            }
-            pos += 10
-            if (frameSize <= 0 || frameSize > endOffset - pos) break
-
-            if (frameId == "TXXX" && frameSize > 2) {
-                val encoding = bytes[pos].toInt() and 0xFF
-                val payload = bytes.copyOfRange(pos + 1, pos + frameSize)
-                decodeTxxxPayload(encoding, payload)?.let { (desc, value) ->
-                    val normalizedKey = desc.trim().uppercase(Locale.ROOT)
-                    if (normalizedKey.startsWith("REPLAYGAIN_")) {
-                        out[normalizedKey] = value.trim()
-                    }
-                }
-            }
-            pos += frameSize
-        }
-    }
-
-    private fun decodeTxxxPayload(encoding: Int, payload: ByteArray): Pair<String, String>? {
-        return when (encoding) {
-            0, 3 -> {
-                val charset = if (encoding == 3) StandardCharsets.UTF_8 else StandardCharsets.ISO_8859_1
-                val nullIdx = payload.indexOf(0.toByte())
-                if (nullIdx <= 0 || nullIdx >= payload.lastIndex) return null
-                val desc = String(payload, 0, nullIdx, charset)
-                val value = String(payload, nullIdx + 1, payload.size - nullIdx - 1, charset)
-                    .trimEnd('\u0000')
-                desc to value
-            }
-            1, 2 -> {
-                val charset = if (encoding == 1) StandardCharsets.UTF_16 else StandardCharsets.UTF_16BE
-                var split = -1
-                var i = 0
-                while (i + 1 < payload.size) {
-                    if (payload[i] == 0.toByte() && payload[i + 1] == 0.toByte()) {
-                        split = i
-                        break
-                    }
-                    i += 2
-                }
-                if (split <= 0 || split + 2 >= payload.size) return null
-                val desc = String(payload, 0, split, charset)
-                val value = String(payload, split + 2, payload.size - split - 2, charset)
-                    .trimEnd('\u0000')
-                desc to value
-            }
-            else -> null
-        }
-    }
 }
 
 // =============================================================================

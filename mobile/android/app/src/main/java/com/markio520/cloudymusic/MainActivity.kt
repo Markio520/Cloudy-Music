@@ -214,7 +214,13 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             lyrics = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
         }
     }
-    val messages = remember { MessageHosts() }
+    val messages = remember {
+        MessageHosts { message ->
+            val artist = viewModel.music.dislikedArtist
+            if (artist.isBlank() || message != viewModel.music.feedbackMessage) null
+            else "少推这位歌手" to { viewModel.music.reduceArtist(artist) }
+        }
+    }
 
     var showAddMusic by rememberSaveable { mutableStateOf(false) }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
@@ -1077,7 +1083,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             LaunchedEffect(currentTrack != null, isPrimaryPage) {
                 val hints = context.getSharedPreferences("hints", android.content.Context.MODE_PRIVATE)
                 if (currentTrack != null && isPrimaryPage && !hints.getBoolean("capsule", false)) {
-                    viewModel.showMessage("点封面展开播放页，长按可播放或暂停")
+                    viewModel.showMessage("点封面播放，播放中点它展开播放页，长按暂停")
                     hints.edit().putBoolean("capsule", true).apply()
                 }
             }
@@ -1092,14 +1098,14 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     selectedTab = ui.selectedTab,
                     currentTrack = currentTrack,
                     isPlaying = playback.isPlaying,
+                    isActive = playback.isActive,
                     progress = currentProgress,
                     onSelectTab = viewModel::selectTab,
+                    onAddMusic = { showAddMusic = true },
                     onTogglePlay = viewModel.playback::togglePlayPause,
                     onOpenPlayer = {
-                        if (currentTrack == null) showAddMusic = true else {
-                            playerOrigin = discBounds
-                            viewModel.openPlayer()
-                        }
+                        playerOrigin = discBounds
+                        viewModel.openPlayer()
                     },
                     onDiscBounds = { discBounds = it },
                 )
@@ -1168,6 +1174,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
 
             // Full-Screen Immersive `onDark` Now Playing Overlay
             // Expands out of the disc / mini player; drag down (or back) shrinks it back into it.
+            var lyricOffsetBar by remember(ui.isPlayerExpanded) { mutableStateOf(false) }
             com.markio520.cloudymusic.ui.player.PlayerExpandHost(
                 visible = ui.isPlayerExpanded && currentTrack != null,
                 source = playerOrigin,
@@ -1176,7 +1183,20 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             ) {
                 NowPlayingScreen(
                     dragState = playerDrag,
-                    playback = playbackNow.value,
+                    playback = playback,
+                    position = { playbackNow.value.positionMs },
+                    onOpenAlbum = {
+                        viewModel.closePlayer()
+                        viewModel.openAlbum(it.album, it.artist)
+                    },
+                    onOpenArtist = {
+                        viewModel.closePlayer()
+                        viewModel.openArtist(it.artist)
+                    },
+                    onLyricMessage = viewModel::showMessage,
+                    offsetBar = lyricOffsetBar,
+                    onAdjustOffset = { delta -> currentTrack?.let { viewModel.adjustTrackLyricOffset(it.identityKey, delta) } },
+                    onCloseOffsetBar = { lyricOffsetBar = false },
                     isFavorite = currentTrack != null && currentTrack.identityKey in ui.favoriteKeys,
                     defaultStage = ui.stageStyle,
                     swipeToSkip = ui.swipeToSkip,
@@ -1186,7 +1206,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onCycleStageStyle = viewModel::cycleStageStyle,
                     onTogglePlay = viewModel.playback::togglePlayPause,
                     onNext = viewModel.playback::skipToNext,
-                    onPrevious = viewModel.playback::skipToPrevious,
+                    onPrevious = { bySwipe -> viewModel.playback.skipToPrevious(restart = !bySwipe) },
                     onSeek = viewModel.playback::seekTo,
                     onCyclePlayMode = viewModel::cyclePlayMode,
                     onToggleFavorite = viewModel::toggleFavorite,
@@ -1223,6 +1243,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onStartSleepAfterCurrent = viewModel.playback::startSleepTimerAfterCurrentTrack,
                     onStartSleepAfterTracks = viewModel.playback::startSleepTimerAfterTracks,
                     onToggleSleepFade = viewModel.playback::setSleepTimerFadeOut,
+                    onExtendSleepTimer = viewModel.playback::extendSleepTimer,
                     onCancelSleepTimer = viewModel.playback::cancelSleepTimer,
                     onSetSpeed = viewModel.playback::setPlaybackSpeed,
                     onResetSpeed = viewModel.playback::resetPlaybackSpeed,
@@ -1231,8 +1252,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         localLyricsPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                     },
                     onUnbindLocalLyrics = { viewModel.unbindLocalLyrics(currentTrack) },
-                    onAdjustLyricOffset = { delta -> viewModel.adjustTrackLyricOffset(currentTrack.identityKey, delta) },
-                    onResetLyricOffset = { viewModel.resetTrackLyricOffset(currentTrack.identityKey) },
+                    onSetLyricsCentered = viewModel::setLyricsCentered,
+                    onOpenOffsetBar = { lyricOffsetBar = true },
+                    onOpenEqualizer = viewModel.playback.audioEffects::retryIfRefused,
                     onSetLyricFontScale = viewModel::setLyricFontScale,
                     onSetLyricDisplayMode = viewModel::setLyricDisplayMode,
                     onRefetchLyrics = { viewModel.refetchTrackLyrics(currentTrack) },

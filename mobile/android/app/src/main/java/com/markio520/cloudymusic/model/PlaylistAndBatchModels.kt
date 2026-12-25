@@ -582,6 +582,8 @@ data class LyricsUserPrefs(
     val trackOffsetsMs: Map<String, Long> = emptyMap(),
     val boundLocalLyricsUri: Map<String, String> = emptyMap(),
     val karaokeStyle: KaraokeStyle = KaraokeStyle.LARGE,
+    /** Lyric lists: centred instead of left aligned. */
+    val centered: Boolean = false,
 ) {
     fun offsetFor(identityKey: String): Long = trackOffsetsMs[identityKey] ?: 0L
 
@@ -625,6 +627,7 @@ data class LyricsUserPrefs(
         put("fontScale", fontScale.toDouble())
         put("displayMode", displayMode.name)
         put("karaokeStyle", karaokeStyle.name)
+        put("centered", centered)
         put("trackOffsetsMs", JSONObject().apply {
             trackOffsetsMs.forEach { (k, v) -> if (k.isNotBlank() && v != 0L) put(k, v) }
         })
@@ -677,10 +680,17 @@ data class LyricsUserPrefs(
                     trackOffsetsMs = offsets,
                     boundLocalLyricsUri = bound,
                     karaokeStyle = karaokeStyle,
+                    centered = obj.optBoolean("centered"),
                 )
             }.getOrDefault(LyricsUserPrefs())
         }
     }
+}
+
+/** Index of the line sung at [positionMs], -1 before the first one. */
+internal fun lyricIndexAt(lines: List<LyricLine>, positionMs: Long): Int {
+    val next = lines.indexOfFirst { it.startMs > positionMs }
+    return if (next < 0) lines.lastIndex else next - 1
 }
 
 /**

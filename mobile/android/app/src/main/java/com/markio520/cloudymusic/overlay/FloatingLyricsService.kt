@@ -1,38 +1,58 @@
 package com.markio520.cloudymusic.overlay
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.Service
 import android.app.AppOpsManager
-import android.text.TextUtils
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
-import com.markio520.cloudymusic.model.effectiveLyricPositionMs
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.PathParser
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.data.local.CloudyDatabase
+import com.markio520.cloudymusic.model.effectiveLyricPositionMs
+import com.markio520.cloudymusic.model.lyricIndexAt
+import com.markio520.cloudymusic.playback.PlaybackUiState
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -139,21 +159,137 @@ object FloatingLyricsPermission {
     }
 }
 
+/** What the window shows, with the time the line takes, so that a long one can move along with it. */
+internal data class FloatingLine(
+    val primary: String,
+    val secondary: String,
+    val startMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playing: Boolean = false,
+)
+
+internal fun floatingLine(state: PlaybackUiState, config: FloatingLyricsConfig, offsetMs: Long): FloatingLine? {
+    val track = state.currentTrack ?: return null
+    if (config.hideWhenPaused && !state.isPlaying) return null
+    val lyrics = state.lyrics
+    val index = lyricIndexAt(lyrics, effectiveLyricPositionMs(state.positionMs, offsetMs))
+    val line = lyrics.getOrNull(index)
+    val next = lyrics.getOrNull(index + 1)
+    return FloatingLine(
+        primary = line?.text?.takeIf { it.isNotBlank() } ?: track.title,
+        secondary = when {
+            !config.twoLines -> ""
+            line == null -> track.artist
+            config.showTranslation && line.translation.isNotBlank() -> line.translation
+            else -> next?.text.orEmpty()
+        },
+        startMs = line?.startMs ?: 0L,
+        durationMs = when {
+            line == null -> 0L
+            line.endMs > line.startMs -> line.endMs - line.startMs
+            next != null -> (next.startMs - line.startMs).coerceAtLeast(0L)
+            else -> 0L
+        },
+        playing = state.isPlaying,
+    )
+}
+
+/** Shows the start of a line for a moment, moves evenly and stands at its end. */
+internal fun lineShift(overflowPx: Int, fraction: Float): Int =
+    (overflowPx * ((fraction - 0.15f) / 0.7f).coerceIn(0f, 1f)).toInt()
+
 /**
- * Lightweight, permission-gated desktop floating lyrics overlay service.
- * Stops cleanly when disabled, permission is revoked, or app exits.
+ * One lyric line. Wider than the window, it moves within the time it is sung; without a time it wraps.
+ */
+@SuppressLint("ViewConstructor", "AppCompatCustomView")
+private class LineView(context: Context, private val maxWidthPx: Int) : TextView(context) {
+    private var motion: ValueAnimator? = null
+
+    init {
+        maxWidth = maxWidthPx
+    }
+
+    fun show(line: String, elapsedMs: Long, durationMs: Long, playing: Boolean) {
+        motion?.cancel()
+        motion = null
+        val overflow = (paint.measureText(line) - (maxWidthPx - paddingLeft - paddingRight)).toInt()
+        val moves = overflow > 0 && durationMs > 0L && ValueAnimator.areAnimatorsEnabled()
+        maxLines = if (overflow > 0 && !moves) 2 else 1
+        ellipsize = if (moves) null else TextUtils.TruncateAt.END
+        setHorizontallyScrolling(moves)
+        gravity = if (moves) Gravity.START else Gravity.CENTER
+        text = line
+        scrollTo(0, 0)
+        if (!moves) return
+        fun at(fraction: Float) = scrollTo(lineShift(overflow, fraction), 0)
+        at(elapsedMs.toFloat() / durationMs)
+        if (playing) motion = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = null
+            addUpdateListener { at(it.animatedFraction) }
+            start()
+            currentPlayTime = elapsedMs.coerceIn(0L, durationMs)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        motion?.cancel()
+        super.onDetachedFromWindow()
+    }
+}
+
+/** The app's line icons for views, which cannot use the Compose ones. */
+private class LineIcon(data: String, private val filled: Boolean) : Drawable() {
+    private val source = PathParser.createPathFromPathData(data)
+    private val path = Path()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun onBoundsChange(bounds: Rect) {
+        val scale = bounds.width() / 24f
+        paint.strokeWidth = 1.8f * scale
+        source.transform(Matrix().apply { setScale(scale, scale); postTranslate(bounds.left.toFloat(), bounds.top.toFloat()) }, path)
+    }
+
+    override fun draw(canvas: Canvas) = canvas.drawPath(path, paint)
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    companion object {
+        fun previous() = LineIcon("M19.5 5.6v12.8a1 1 0 0 1-1.55.83l-9.4-6.4a1 1 0 0 1 0-1.66l9.4-6.4a1 1 0 0 1 1.55.83zM6.5 5H4.7a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h1.8a.7.7 0 0 0 .7-.7V5.7a.7.7 0 0 0-.7-.7z", true)
+        fun next() = LineIcon("M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83zM17.5 5h1.8a.7.7 0 0 1 .7.7v12.6a.7.7 0 0 1-.7.7h-1.8a.7.7 0 0 1-.7-.7V5.7a.7.7 0 0 1 .7-.7z", true)
+        fun play() = LineIcon("M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z", true)
+        fun pause() = LineIcon("M7 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1zM14 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1z", true)
+        fun lock() = LineIcon("M6 10.5h12v9.5H6zM8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5", false)
+        fun close() = LineIcon("M6.5 6.5l11 11M17.5 6.5l-11 11", false)
+    }
+}
+
+/**
+ * Lightweight, permission-gated desktop floating lyrics overlay service. A tap brings up the controls. Locked, the
+ * window lets touches through and is unlocked from its notification or the app. Stops when disabled, when the
+ * permission is revoked, and with playback once the app has been swiped away.
  */
 class FloatingLyricsService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var windowManager: WindowManager? = null
     private var overlayView: LinearLayout? = null
-    private var primaryText: TextView? = null
-    private var secondaryText: TextView? = null
+    private var primaryText: LineView? = null
+    private var secondaryText: LineView? = null
+    private var controls: LinearLayout? = null
+    private var playButton: ImageView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var config: FloatingLyricsConfig = FloatingLyricsConfig()
 
     private var displayJob: Job? = null
+    private var controlsJob: Job? = null
     private val permissionsChanged = AppOpsManager.OnOpChangedListener { _, _ ->
         if (!FloatingLyricsPermission.canDrawOverlays(this)) stopSelf()
     }
@@ -162,46 +298,32 @@ class FloatingLyricsService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as CloudyApp
+        val unlock = intent?.action == ACTION_UNLOCK
         displayJob?.cancel()
         displayJob = scope.launch {
-            config = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
+            config = withContext(Dispatchers.IO) {
+                val saved = FloatingLyricsConfig.load(app.repository.db)
+                if (unlock && saved.locked) saved.copy(locked = false).also { FloatingLyricsConfig.save(app.repository.db, it) } else saved
+            }
             if (!config.enabled || !FloatingLyricsPermission.canDrawOverlays(this@FloatingLyricsService)) {
                 stopSelf()
                 return@launch
             }
             ensureOverlayAttached()
             applyConfigToView()
+            showUnlockNotice()
             val view = overlayView ?: return@launch
-            var offsetKey: String? = null
-            var offset = 0L
-            app.playback.state.map { st ->
-                val track = st.currentTrack ?: return@map null
-                if (config.hideWhenPaused && !st.isPlaying) return@map null
-                if (offsetKey != track.identityKey) {
-                    offsetKey = track.identityKey
-                    offset = withContext(Dispatchers.IO) {
-                        app.repository.loadLyricsPrefs().offsetFor(track.identityKey)
-                    }
-                }
-                val pos = effectiveLyricPositionMs(st.positionMs, offset)
-                val lyrics = st.lyrics
-                val index = lyrics.binarySearchBy(pos) { it.startMs }.let { if (it < 0) -it - 2 else it }
-                val line = lyrics.getOrNull(index)
-                val primary = line?.text?.takeIf { it.isNotBlank() } ?: track.title
-                val secondary = when {
-                    !config.twoLines -> ""
-                    line == null -> track.artist
-                    config.showTranslation && line.translation.isNotBlank() -> line.translation
-                    else -> lyrics.getOrNull(index + 1)?.text.orEmpty()
-                }
-                primary to secondary
-            }.distinctUntilChanged().collectLatest { lines ->
-                view.visibility = if (lines == null) View.GONE else View.VISIBLE
-                if (lines != null) {
-                    primaryText?.text = lines.first
-                    secondaryText?.text = lines.second
-                    secondaryText?.visibility = if (lines.second.isNotBlank()) View.VISIBLE else View.GONE
-                }
+            val prefs = app.repository.lyricsPrefs.onSubscription { emit(withContext(Dispatchers.IO) { app.repository.loadLyricsPrefs() }) }
+            combine(app.playback.state, prefs) { st, lyricsPrefs ->
+                val offset = lyricsPrefs.offsetFor(st.currentTrack?.identityKey.orEmpty())
+                floatingLine(st, config, offset) to effectiveLyricPositionMs(st.positionMs, offset)
+            }.distinctUntilChangedBy { it.first }.collect { (line, position) ->
+                view.visibility = if (line == null) View.GONE else View.VISIBLE
+                if (line == null) return@collect
+                primaryText?.show(line.primary, position - line.startMs, line.durationMs, line.playing)
+                secondaryText?.show(line.secondary, position - line.startMs, line.durationMs, line.playing)
+                secondaryText?.visibility = if (line.secondary.isNotBlank()) View.VISIBLE else View.GONE
+                showPlaying(line.playing)
             }
         }
         return START_NOT_STICKY
@@ -219,6 +341,66 @@ class FloatingLyricsService : Service() {
     private fun clampY(y: Int): Int = y.coerceIn(0,
         (resources.displayMetrics.heightPixels - (overlayView?.height ?: 140)).coerceAtLeast(0))
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun showPlaying(playing: Boolean) {
+        playButton?.apply {
+            setImageDrawable(if (playing) LineIcon.pause() else LineIcon.play())
+            contentDescription = if (playing) "暂停" else "播放"
+        }
+    }
+
+    private fun save(change: FloatingLyricsConfig) {
+        config = change
+        val db = (application as CloudyApp).repository.db
+        scope.launch(Dispatchers.IO) { FloatingLyricsConfig.save(db, change) }
+    }
+
+    /** Shows the buttons for a while, or puts them away. */
+    private fun toggleControls(show: Boolean = controls?.visibility != View.VISIBLE) {
+        controlsJob?.cancel()
+        controls?.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) controlsJob = scope.launch {
+            delay(CONTROLS_MS)
+            controls?.visibility = View.GONE
+        }
+    }
+
+    private fun buildControls(): LinearLayout {
+        val playback = (application as CloudyApp).playback
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        fun button(icon: Drawable, label: String, action: () -> Unit) = ImageView(this).apply {
+            setImageDrawable(icon)
+            contentDescription = label
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnClickListener {
+                toggleControls(show = true)
+                action()
+            }
+            row.addView(this, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        button(LineIcon.previous(), "上一首") { playback.skipToPrevious() }
+        playButton = button(LineIcon.play(), "播放") { playback.togglePlayPause() }
+        button(LineIcon.next(), "下一首") { playback.skipToNext() }
+        button(LineIcon.lock(), "锁定悬浮歌词") {
+            save(config.copy(locked = true))
+            toggleControls(show = false)
+            applyConfigToView()
+            showUnlockNotice()
+        }
+        button(LineIcon.close(), "关闭悬浮歌词") {
+            val db = (application as CloudyApp).repository.db
+            scope.launch {
+                withContext(Dispatchers.IO) { FloatingLyricsConfig.save(db, config.copy(enabled = false)) }
+                stopSelf()
+            }
+        }
+        return row
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun ensureOverlayAttached() {
         if (overlayView != null) return
@@ -226,40 +408,24 @@ class FloatingLyricsService : Service() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            val density = resources.displayMetrics.density
-            setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             background = GradientDrawable().apply {
-                cornerRadius = 12 * density
+                cornerRadius = dp(12).toFloat()
                 setColor(Color.argb(170, 18, 18, 22))
             }
         }
-        val pText = TextView(this).apply {
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val sText = TextView(this).apply {
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
+        val lineWidth = resources.displayMetrics.run { minOf(widthPixels, heightPixels) } - dp(28 + 24)
+        val pText = LineView(this, lineWidth)
+        val sText = LineView(this, lineWidth)
         container.addView(pText)
         container.addView(sText)
+        container.addView(buildControls().also { controls = it })
 
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            if (config.locked) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
-            flags,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            windowFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -269,29 +435,28 @@ class FloatingLyricsService : Service() {
 
         var initialY = 0
         var touchStartY = 0f
+        var dragged = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        container.setOnClickListener { toggleControls() }
+        container.contentDescription = "悬浮歌词"
         container.setOnTouchListener { _, event ->
-            if (config.locked) return@setOnTouchListener false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialY = params.y
                     touchStartY = event.rawY
-                    true
+                    dragged = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.y = clampY(initialY + (event.rawY - touchStartY).toInt())
-                    runCatching { wm.updateViewLayout(container, params) }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    config = config.copy(posY = params.y)
-                    val app = application as CloudyApp
-                    scope.launch(Dispatchers.IO) {
-                        FloatingLyricsConfig.save(app.repository.db, config)
+                    val distance = event.rawY - touchStartY
+                    if (abs(distance) > slop) dragged = true
+                    if (dragged) {
+                        params.y = clampY(initialY + distance.toInt())
+                        runCatching { wm.updateViewLayout(container, params) }
                     }
-                    true
                 }
-                else -> false
+                MotionEvent.ACTION_UP -> if (dragged) save(config.copy(posY = params.y)) else container.performClick()
             }
+            true
         }
 
         runCatching {
@@ -304,6 +469,10 @@ class FloatingLyricsService : Service() {
             stopSelf()
         }
     }
+
+    private fun windowFlags(): Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        if (config.locked) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0
 
     private fun windowAlpha(): Float = config.windowAlpha(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -324,15 +493,37 @@ class FloatingLyricsService : Service() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, (config.fontSizeSp - 2.5f).coerceAtLeast(11f))
             setTextColor(Color.argb(210, Color.red(parsedColor), Color.green(parsedColor), Color.blue(parsedColor)))
         }
-        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            if (config.locked) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0
+        params.flags = windowFlags()
         params.y = clampY(config.posY)
         runCatching { windowManager?.updateViewLayout(view, params) }
     }
 
+    /** A locked window takes no touches, so the way back is a notification. */
+    private fun showUnlockNotice() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!config.locked) return manager.cancel(UNLOCK_ID)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "悬浮歌词", NotificationManager.IMPORTANCE_LOW))
+        val unlock = PendingIntent.getService(
+            this,
+            UNLOCK_ID,
+            Intent(this, FloatingLyricsService::class.java).setAction(ACTION_UNLOCK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        manager.notify(
+            UNLOCK_ID,
+            Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setContentTitle("悬浮歌词已锁定")
+                .setOngoing(true)
+                .setContentIntent(unlock)
+                .addAction(Notification.Action.Builder(null as Icon?, "解锁", unlock).build())
+                .build(),
+        )
+    }
+
+    /** Swiped away while music plays: the lyrics stay as long as the playback service does, which stops them. */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopSelf()
+        if (!(application as CloudyApp).playback.state.value.isPlaying) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -344,11 +535,19 @@ class FloatingLyricsService : Service() {
     override fun onDestroy() {
         (application as CloudyApp).playback.overlayVisible = false
         getSystemService(AppOpsManager::class.java).stopWatchingMode(permissionsChanged)
+        getSystemService(NotificationManager::class.java).cancel(UNLOCK_ID)
         overlayView?.let { v -> runCatching { windowManager?.removeView(v) } }
         overlayView = null
         primaryText = null
         secondaryText = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val ACTION_UNLOCK = "com.markio520.cloudymusic.overlay.UNLOCK"
+        const val CHANNEL = "floating_lyrics"
+        const val UNLOCK_ID = 1003
+        const val CONTROLS_MS = 4_000L
     }
 }

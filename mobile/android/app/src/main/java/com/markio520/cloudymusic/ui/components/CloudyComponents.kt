@@ -49,6 +49,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import kotlin.math.roundToInt
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
@@ -745,11 +747,28 @@ fun IndexedTrackRow(
     }
 }
 
+internal enum class DiscAction(val label: String) {
+    ADD_MUSIC("添加音乐"),
+    PLAY("播放"),
+    PAUSE("暂停"),
+    EXPAND("展开播放页"),
+}
+
+/**
+ * Tap and long press of the disc: a tap does what the disc shows (＋, ▶ or the turning cover), a long press the
+ * other thing. [active] includes loading, so a second tap while a song loads does not stop it again.
+ */
+internal fun discActions(hasTrack: Boolean, active: Boolean): Pair<DiscAction, DiscAction?> = when {
+    !hasTrack -> DiscAction.ADD_MUSIC to null
+    active -> DiscAction.EXPAND to DiscAction.PAUSE
+    else -> DiscAction.PLAY to DiscAction.EXPAND
+}
+
 /**
  * Final-design bottom navigation (10-迷你播放与导航): a floating glass capsule with five slots —
  * 首页 / 音乐库 / [now-playing disc + progress ring] / 搜索 / 我的.
- * The disc expands the player on tap and toggles playback on long press; when paused it dims and
- * shows ▶; with no track it becomes an "添加音乐" button.
+ * The disc does what it shows, see [discActions]; when paused it dims and shows ▶; with no track it
+ * becomes an "添加音乐" button.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -757,8 +776,11 @@ fun CapsuleBottomBar(
     selectedTab: MainTab,
     currentTrack: TrackItem?,
     isPlaying: Boolean,
+    /** Playing or loading: a tap on play has already been taken. */
+    isActive: Boolean,
     progress: () -> Float,
     onSelectTab: (MainTab) -> Unit,
+    onAddMusic: () -> Unit,
     onTogglePlay: () -> Unit,
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
@@ -772,6 +794,14 @@ fun CapsuleBottomBar(
     // 20 s per turn while playing, holds while paused, still when system animations are off.
     val angle = rememberDiscRotation(isPlaying && hasCover, key = coverUri)
     val ringState = animatedProgress(progress)
+    val (tap, longPress) = discActions(currentTrack != null, isActive)
+    val run = { action: DiscAction ->
+        when (action) {
+            DiscAction.ADD_MUSIC -> onAddMusic()
+            DiscAction.PLAY, DiscAction.PAUSE -> onTogglePlay()
+            DiscAction.EXPAND -> onOpenPlayer()
+        }
+    }
 
     Row(
         modifier = modifier
@@ -810,40 +840,45 @@ fun CapsuleBottomBar(
                     .clip(CircleShape)
                     .background(if (currentTrack == null) c.accentSoft else Color(0xFF1A1B22))
                     .combinedClickable(
-                        onClickLabel = if (currentTrack == null) "添加音乐" else "展开播放页",
-                        onClick = onOpenPlayer,
-                        onLongClickLabel = if (isPlaying) "暂停" else "继续播放",
-                        onLongClick = if (currentTrack != null) onTogglePlay else null,
-                    ),
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClickLabel = tap.label,
+                        onClick = { run(tap) },
+                        onLongClickLabel = longPress?.label,
+                        onLongClick = longPress?.let { { run(it) } },
+                    )
+                    .semantics {
+                        contentDescription = if (currentTrack == null) "添加音乐"
+                        else "${currentTrack.title}，${if (isActive) "播放中" else "已暂停"}"
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 when {
                     currentTrack == null -> Icon(
                         CloudyIcons.Add,
-                        contentDescription = "添加音乐",
+                        contentDescription = null,
                         tint = c.accent,
                         modifier = Modifier.size(20.dp),
                     )
                     hasCover -> AsyncImage(
                         model = coverUri,
-                        contentDescription = "当前歌曲封面",
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
                         onError = { coverFailed = true },
                         modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = angle.value },
                     )
                     else -> Icon(
                         Icons.Rounded.MusicNote,
-                        contentDescription = "${currentTrack.title} · ${if (isPlaying) "播放中" else "已暂停"} · 展开播放页",
+                        contentDescription = null,
                         tint = Color.White.copy(alpha = 0.8f),
                         modifier = Modifier.size(22.dp),
                     )
                 }
-                if (currentTrack != null && !isPlaying) {
+                if (currentTrack != null && !isActive) {
                     Box(
                         modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(CloudyIcons.Play, contentDescription = "已暂停", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Icon(CloudyIcons.Play, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
             }

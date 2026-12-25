@@ -71,7 +71,7 @@ class PlaybackAndQueueTest {
                 onSetVolume = { volume = it },
                 onGetVolume = { volume },
                 nowMs = { now },
-                tickIntervalMs = 60_000L, // drive deterministically via tick()
+                tickMs = { _, _ -> 60_000L }, // drive deterministically via tick()
             )
             manager.startDuration(minutes = 1, fadeOut = true)
             assertTrue(manager.state.value.active)
@@ -118,7 +118,7 @@ class PlaybackAndQueueTest {
                 onSetVolume = { volume = it },
                 onGetVolume = { volume },
                 nowMs = { now },
-                tickIntervalMs = 60_000L,
+                tickMs = { _, _ -> 60_000L },
             )
             manager.startDuration(minutes = 1, fadeOut = true)
             now += 55_000L
@@ -352,35 +352,18 @@ class PlaybackAndQueueTest {
 
     // --- S04: Bluetooth & Headset Policy ---
 
+    // Pausing itself is ExoPlayer's setHandleAudioBecomingNoisy. While waiting for the network nothing plays, so the
+    // app has to end the wait: the song must never come back through the speaker.
     @Test
-    fun bluetoothHeadsetDisconnectPausesAndNeverAutoResumes() {
-        var playing = true
-        var pauseCalls = 0
-
-        val monitor = HeadsetDisconnectPolicy(
-            isPlaying = { playing },
-            onForcePause = {
-                playing = false
-                pauseCalls++
-            },
-        )
-
-        // Disconnect while playing -> pauses.
-        monitor.handleAudioRouteEvent(AudioRouteEvent.BLUETOOTH_A2DP_DISCONNECTED)
-        assertEquals(1, pauseCalls)
-        assertFalse(playing)
-
-        // Already paused -> nothing to do.
-        monitor.handleAudioRouteEvent(AudioRouteEvent.WIRED_HEADSET_UNPLUGGED)
-        assertEquals(1, pauseCalls)
-
-        playing = true
-        monitor.handleAudioRouteEvent(AudioRouteEvent.BECOMING_NOISY)
-        assertEquals(2, pauseCalls)
-        playing = true
-        monitor.handleAudioRouteEvent(AudioRouteEvent.WIRED_HEADSET_UNPLUGGED)
-        assertEquals(3, pauseCalls)
-        assertFalse(playing)
+    fun unpluggingEndsTheNetworkWaitOnlyForTheOutputInUse() {
+        val wired = listOf(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        val bluetooth = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        assertTrue(currentOutputRemoved(AudioOutputDeviceType.WIRED_HEADSET, wired))
+        assertTrue(currentOutputRemoved(AudioOutputDeviceType.BLUETOOTH, bluetooth))
+        assertFalse("正用蓝牙听，拔掉没在用的有线耳机不算", currentOutputRemoved(AudioOutputDeviceType.BLUETOOTH, wired))
+        assertFalse(currentOutputRemoved(AudioOutputDeviceType.WIRED_HEADSET, bluetooth))
+        assertFalse(currentOutputRemoved(AudioOutputDeviceType.SPEAKER, wired))
+        assertFalse(currentOutputRemoved(AudioOutputDeviceType.WIRED_HEADSET, listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)))
     }
 
     @Test

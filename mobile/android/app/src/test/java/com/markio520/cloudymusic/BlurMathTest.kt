@@ -61,8 +61,7 @@ class BlurMathTest {
         // Top ~30% stays sharp; the light blur is fully in by 50%, the strong one by 66%.
         val near = SceneGradients.homeBlurMaskNear
         val far = SceneGradients.homeBlurMaskFar
-        val single = SceneGradients.homeBlurMask
-        for (mask in listOf(near, far, single)) {
+        for (mask in listOf(near, far)) {
             assertEquals(0f, SceneGradients.alphaAt(mask, 0f), 1e-4f)
             assertEquals(0f, SceneGradients.alphaAt(mask, 0.30f), 1e-4f)
             assertEquals(1f, SceneGradients.alphaAt(mask, 0.9f), 1e-4f)
@@ -73,8 +72,7 @@ class BlurMathTest {
         assertEquals(0f, SceneGradients.alphaAt(far, 0.40f), 1e-4f)
         assertEquals(0.5f, SceneGradients.alphaAt(far, 0.53f), 0.01f)
         assertEquals(1f, SceneGradients.alphaAt(far, 0.66f), 1e-4f)
-        assertEquals(0.5f, SceneGradients.alphaAt(single, 0.47f), 0.01f)
-        for (stops in listOf(near, far, single, SceneGradients.homeShadeBand, SceneGradients.homeTint(false), SceneGradients.homeTint(true), SceneGradients.playerShade)) {
+        for (stops in listOf(near, far, SceneGradients.homeShadeBand, SceneGradients.homeTint(false), SceneGradients.homeTint(true), SceneGradients.playerShade)) {
             assertEquals(stops.map { it.position }.sorted(), stops.map { it.position })
             assertTrue(stops.all { it.position in 0f..1f })
         }

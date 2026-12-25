@@ -121,7 +121,6 @@
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_NEXT" />
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_PREV" />
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_TOGGLE_FAV" />
-                <action android:name="com.markio520.cloudymusic.action.PLAYBACK_STATE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -138,7 +137,6 @@
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_NEXT" />
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_PREV" />
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_TOGGLE_FAV" />
-                <action android:name="com.markio520.cloudymusic.action.PLAYBACK_STATE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -155,7 +153,6 @@
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_NEXT" />
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_PREV" />
                 <action android:name="com.markio520.cloudymusic.widget.ACTION_WIDGET_TOGGLE_FAV" />
-                <action android:name="com.markio520.cloudymusic.action.PLAYBACK_STATE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -200,6 +197,13 @@
         <service
             android:name=".overlay.FloatingLyricsService"
             android:exported="false" />
+
+        <!-- N01: Covers of local songs for Android Auto, readable only where the app grants it -->
+        <provider
+            android:name=".playback.ArtworkProvider"
+            android:authorities="${applicationId}.artwork"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- N03: FileProvider for sharing exported playlists, reports, and backups -->
         <provider

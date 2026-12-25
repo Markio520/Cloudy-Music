@@ -36,7 +36,7 @@ class SleepTimerManager(
     private val onSetVolume: (Float) -> Unit,
     private val onGetVolume: () -> Float = { 1.0f },
     private val nowMs: () -> Long = { monotonicNowMs() },
-    private val tickIntervalMs: Long = 250L,
+    private val tickMs: (remainingMs: Long, fadeOut: Boolean) -> Long = ::sleepTimerTickMs,
 ) {
     private val _state = MutableStateFlow(SleepTimerState())
     val state: StateFlow<SleepTimerState> = _state.asStateFlow()
@@ -60,6 +60,16 @@ class SleepTimerManager(
             fadeOutEnabled = fadeOut,
             summaryText = formatSleepTimerSummary(SleepTimerMode.DURATION, durationMs, 0),
         )
+        startCountdownLoop()
+    }
+
+    /** More time for the running countdown, or a new one. */
+    fun extend(minutes: Int = EXTEND_MINUTES) {
+        val current = _state.value
+        if (!current.active || current.mode != SleepTimerMode.DURATION) return startDuration(minutes)
+        restoreVolumeIfFading()
+        timerJob?.cancel()
+        endTimeMs = minOf(endTimeMs + minutes * 60_000L, nowMs() + MAX_MINUTES * 60_000L)
         startCountdownLoop()
     }
 
@@ -174,7 +184,7 @@ class SleepTimerManager(
         timerJob = scope.launch {
             while (isActive) {
                 if (tick(nowMs())) break
-                delay(tickIntervalMs)
+                delay(tickMs(endTimeMs - nowMs(), _state.value.fadeOutEnabled))
             }
         }
     }
@@ -198,12 +208,20 @@ class SleepTimerManager(
 
     companion object {
         val PRESET_MINUTES = listOf(10, 15, 30, 45, 60, 90)
+        const val EXTEND_MINUTES = 10
         const val FADE_OUT_WINDOW_MS = 10_000L
         const val MIN_MINUTES = 1
         const val MAX_MINUTES = 720
         const val MIN_TRACKS = 1
         const val MAX_TRACKS = 99
     }
+}
+
+/** Until the shown time changes by a second. The fade at the end needs finer steps. */
+internal fun sleepTimerTickMs(remainingMs: Long, fadeOut: Boolean): Long = when {
+    remainingMs <= 0L -> 1L
+    fadeOut && remainingMs <= SleepTimerManager.FADE_OUT_WINDOW_MS -> minOf(250L, remainingMs)
+    else -> (remainingMs - 1) % 1_000L + 1
 }
 
 private fun monotonicNowMs(): Long =

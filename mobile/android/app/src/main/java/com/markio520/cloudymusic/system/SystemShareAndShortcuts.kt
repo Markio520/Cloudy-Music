@@ -108,12 +108,7 @@ object SystemShareAndShortcuts {
         if (content.isBlank()) return Result.failure(IllegalArgumentException("歌单导出内容为空"))
         return runCatching {
             require(extension.lowercase() in setOf("m3u8", "csv", "json", "m3u")) { "不支持的歌单格式" }
-            val dir = File(context.cacheDir, "shared_exports").apply { mkdirs() }
-            // Keep shared_exports clean of stale temporary files older than 24h.
-            val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
-            dir.listFiles()?.forEach { f ->
-                if (f.lastModified() < cutoff) f.delete()
-            }
+            val dir = exportDir(context)
             val safeName = playlistName.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").ifBlank { "cloudy_playlist" }
             val outFile = File.createTempFile("${safeName.take(48)}-pl-", ".$extension", dir)
             outFile.writeText(content, Charsets.UTF_8)
@@ -127,6 +122,30 @@ object SystemShareAndShortcuts {
             }
             context.startActivity(Intent.createChooser(intent, "分享歌单文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+    }
+
+    /** The folder for shared files, without those older than a day. */
+    private fun exportDir(context: Context): File {
+        val dir = File(context.cacheDir, "shared_exports").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
+        dir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) f.delete()
+        }
+        return dir
+    }
+
+    /** Hands a picture to the system share sheet. Writes a file: not for the main thread. */
+    fun shareImage(context: Context, image: android.graphics.Bitmap, title: String): Result<Unit> = runCatching {
+        val file = File.createTempFile("lyrics-", ".png", exportDir(context))
+        file.outputStream().use { check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        val uri = FileProvider.getUriForFile(context, context.packageName + FILE_PROVIDER_SUFFIX, file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(title, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /**

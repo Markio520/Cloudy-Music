@@ -2,11 +2,11 @@ package com.markio520.cloudymusic.ui.components
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin stack blur used on API 28–30, where `RenderEffect` is unavailable and
- * `Modifier.blur` is a no-op. Works on ARGB ints (each channel blurred independently) with
+ * Pure-Kotlin stack blur, the same on every Android version. Works on ARGB ints (each channel blurred independently) with
  * clamped edges, so borders never fade to transparent. Kept free of Android types for JVM tests.
  */
 object StackBlur {
@@ -110,10 +110,6 @@ object SceneGradients {
     val homeBlurMaskFar: List<SceneStop> =
         listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.40f, 0.66f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
 
-    /** Single-layer mask for the API 28–30 fallback (one pre-blurred copy): 32% → 62%. */
-    val homeBlurMask: List<SceneStop> =
-        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.32f, 0.62f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
-
     /** Soft shade behind the 每日推荐 line (≈32% of the height) so white text stays legible. */
     val homeShadeBand: List<SceneStop> =
         eased(0.18f, 0.31f, 0f, 0.16f) + eased(0.31f, 0.50f, 0.16f, 0f).drop(1)
@@ -157,7 +153,7 @@ object SceneGradients {
     }
 }
 
-/** Sizing helpers for the API 28–30 downscale + stack-blur fallback. */
+/** Sizing helpers for downscale + stack blur. */
 object BlurMath {
     /** Strong frosted blur (design: 26px blur, saturate 1.3). */
     const val HOME_BLUR_DP = 26f
@@ -169,6 +165,8 @@ object BlurMath {
     /** Dark mode: every layer's RGB is scaled by this, so the photo dims evenly and keeps its hue. */
     const val DARK_DIM = 0.62f
     const val FALLBACK_DOWNSCALE = 8
+    /** A stack blur needs this much more radius to look as soft as the system blur the design was tuned with. */
+    const val STACK_BLUR_GAIN = 1.4f
 
     /** Size of the small working bitmap (at least 1×1). */
     fun downscaledSize(width: Int, height: Int, factor: Int = FALLBACK_DOWNSCALE): Pair<Int, Int> {
@@ -191,5 +189,115 @@ object BlurMath {
             ir, ig, ib + s, 0f, 0f,
             0f, 0f, 0f, 1f, 0f,
         )
+    }
+}
+
+/** How light a picture is from top to bottom: one sRGB value (0..1) per row, that of its lighter parts. */
+class SceneLightness(internal val rows: FloatArray) {
+    fun between(from: Float, to: Float): Float {
+        if (rows.isEmpty()) return 0f
+        val first = (from * rows.size).toInt().coerceIn(0, rows.lastIndex)
+        val last = (to * rows.size).toInt().coerceIn(first, rows.lastIndex)
+        return (first..last).maxOf { rows[it] }
+    }
+
+    companion object {
+        /** Text may stand anywhere in a row, so the lighter pixels count, not the average. */
+        private const val PERCENTILE = 0.9f
+        private const val ROWS = 48
+
+        /** [pixels] are ARGB; only what a centred crop to [aspect] (width / height) shows is looked at. */
+        fun of(pixels: IntArray, width: Int, height: Int, aspect: Float): SceneLightness {
+            val w = minOf(width, (height * aspect).roundToInt().coerceAtLeast(1))
+            val h = minOf(height, (width / aspect).roundToInt().coerceAtLeast(1))
+            val left = (width - w) / 2
+            val top = (height - h) / 2
+            val count = minOf(ROWS, h)
+            return SceneLightness(
+                FloatArray(count) { row ->
+                    val values = ArrayList<Float>()
+                    for (y in top + h * row / count until top + h * (row + 1) / count) {
+                        for (x in left until left + w) values += toSrgb(luminance(pixels[y * width + x]))
+                    }
+                    values.sort()
+                    values[(values.lastIndex * PERCENTILE).roundToInt()]
+                },
+            )
+        }
+
+        internal fun luminance(argb: Int): Float {
+            fun linear(channel: Int): Float {
+                val s = (channel and 0xFF) / 255f
+                return if (s <= 0.04045f) s / 12.92f else ((s + 0.055f) / 1.055f).pow(2.4f)
+            }
+            return 0.2126f * linear(argb shr 16) + 0.7152f * linear(argb shr 8) + 0.0722f * linear(argb)
+        }
+
+        internal fun toSrgb(linear: Float): Float =
+            if (linear <= 0.0031308f) linear * 12.92f else 1.055f * linear.pow(1 / 2.4f) - 0.055f
+    }
+}
+
+/**
+ * Black added behind white text on light pictures, so that it reaches 4.5:1 (large text 3:1). Dark pictures get
+ * none and keep the look of the design.
+ */
+object SceneShade {
+    const val TEXT_CONTRAST = 4.5f
+    const val LARGE_TEXT_CONTRAST = 3f
+
+    private const val FADE = 0.09f
+
+    private class Band(val from: Float, val to: Float, val contrast: Float)
+
+    /** Status bar and greeting; 每日推荐. */
+    private val home = listOf(Band(0f, 0.09f, LARGE_TEXT_CONTRAST), Band(0.34f, 0.42f, TEXT_CONTRAST))
+
+    /** Title and artist; the lyric; the controls. */
+    private val player = listOf(
+        Band(0.03f, 0.11f, TEXT_CONTRAST),
+        Band(0.15f, 0.36f, TEXT_CONTRAST),
+        Band(0.80f, 0.97f, TEXT_CONTRAST),
+    )
+
+    fun extra(lightness: SceneLightness, mode: SceneMode, dark: Boolean): List<SceneStop> {
+        val bands = if (mode == SceneMode.HOME) home else player
+        val shades = bands.map { band ->
+            val picture = lightness.between(band.from, band.to) * if (mode == SceneMode.HOME && dark) BlurMath.DARK_DIM else 1f
+            (0..4).maxOf { step ->
+                val at = band.from + (band.to - band.from) * step / 4
+                val shade = if (mode == SceneMode.HOME) SceneGradients.alphaAt(SceneGradients.homeShadeBand, at) else SceneGradients.alphaAt(SceneGradients.playerShade, at)
+                val top = if (mode == SceneMode.HOME && at < 0.16f) SceneGradients.alphaAt(SceneGradients.homeTint(dark), at) else 0f
+                // The light wash over the lower part comes on top and lightens what is behind the text further.
+                val wash = if (mode == SceneMode.HOME && at > 0.3f && !dark) SceneGradients.alphaAt(SceneGradients.homeTint(dark), at) else 0f
+                val through = (1 - shade) * (1 - top)
+                if (needed(picture, through, band.contrast) == 0f) 0f
+                else needed(picture * through * (1 - wash) + wash, 1f, band.contrast)
+            }
+        }
+        if (shades.all { it == 0f }) return emptyList()
+        fun black(alpha: Float) = (alpha * 255).roundToInt().toLong() shl 24
+        val stops = ArrayList<SceneStop>()
+        bands.forEachIndexed { i, band ->
+            if (i == 0 && band.from > 0f) stops += SceneStop(0f, black(shades[i]))
+            // Far apart, the picture between two texts stays clear.
+            val gap = if (i == 0) 0f else band.from - bands[i - 1].to
+            if (gap > 2 * FADE) {
+                stops += SceneStop(bands[i - 1].to + FADE, 0L)
+                stops += SceneStop(band.from - FADE, 0L)
+            }
+            stops += SceneStop(band.from, black(shades[i]))
+            stops += SceneStop(band.to, black(shades[i]))
+        }
+        if (mode == SceneMode.HOME) stops += SceneStop(bands.last().to + FADE, 0L)
+        if (stops.last().position < 1f) stops += SceneStop(1f, stops.last().argb)
+        return stops
+    }
+
+    /** Alpha of black over a picture of sRGB value [picture], of which existing shades let [through] pass. */
+    internal fun needed(picture: Float, through: Float, contrast: Float): Float {
+        val allowed = SceneLightness.toSrgb(1.05f / contrast - 0.05f)
+        val now = picture * through
+        return if (now <= allowed) 0f else 1f - allowed / now
     }
 }

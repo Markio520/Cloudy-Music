@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.system.Os
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -17,7 +18,10 @@ import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.overlay.FloatingLyricsPermission
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import java.io.File
+import java.io.FileInputStream
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** The headphones or Bluetooth output among [types], or the speaker when there is none. */
 internal fun audioOutputOf(types: List<Int>): AudioOutputDeviceType = when {
@@ -28,6 +32,26 @@ internal fun audioOutputOf(types: List<Int>): AudioOutputDeviceType = when {
     else -> AudioOutputDeviceType.SPEAKER
 }
 
+/** Only unplugging what is in use matters: a wired headset may go while the sound comes from Bluetooth. */
+internal fun currentOutputRemoved(current: AudioOutputDeviceType, removed: List<Int>): Boolean =
+    current != AudioOutputDeviceType.SPEAKER && audioOutputOf(removed) == current
+
+/** Volumes of the song going out and the one coming in, equally loud together from start to end. */
+internal fun crossfadeVolumes(fraction: Float): Pair<Float, Float> {
+    val angle = fraction.coerceIn(0f, 1f) * (Math.PI / 2).toFloat()
+    return cos(angle) to sin(angle)
+}
+
+/** Loudness tags by file and its last change, so that a song coming round again is not read again. */
+internal class LoudnessCache(private val limit: Int = 256) {
+    private val known = object : LinkedHashMap<String, ReplayGainInfo>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, ReplayGainInfo>) = size > limit
+    }
+
+    fun get(key: String, read: () -> ReplayGainInfo): ReplayGainInfo =
+        synchronized(known) { known[key] } ?: read().also { synchronized(known) { known[key] = it } }
+}
+
 /** Binds the live decoder, audio route and local overlap player to the service lifecycle. */
 @UnstableApi
 internal class PlaybackAudioBridge(
@@ -35,18 +59,26 @@ internal class PlaybackAudioBridge(
     private val scope: CoroutineScope,
     private val player: ExoPlayer,
     private val processor: ChannelBalanceAudioProcessor,
+    private val newPlayer: (ChannelBalanceAudioProcessor) -> ExoPlayer,
 ) : Player.Listener {
     private val manager = app.getSystemService(AudioManager::class.java)
-    private val uri = MutableStateFlow<Uri?>(null)
+    private val item = MutableStateFlow<MediaItem?>(null)
+    private val loudness = LoudnessCache()
+    private var profile: DeviceAudioProfile? = null
+    private var balance = 0f
+    private var output = AudioOutputDeviceType.SPEAKER
     private val playing = MutableStateFlow(false)
     private var incoming: ExoPlayer? = null
+    private var incomingProcessor: ChannelBalanceAudioProcessor? = null
+    private var handover: Job? = null
+    private var handingOver = false // Set before the job starts, whose first steps run at once.
     private var originalVolume: Float? = null
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = refreshRoute()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
             // Nothing plays while waiting for the network, so the system does not announce the unplugging itself.
             // The song must not come back through the speaker.
-            if (audioOutputOf(removed.map { it.type }) != AudioOutputDeviceType.SPEAKER) app.playback.cancelNetworkWait()
+            if (currentOutputRemoved(output, removed.map { it.type })) app.playback.cancelNetworkWait()
             refreshRoute()
         }
     }
@@ -57,15 +89,11 @@ internal class PlaybackAudioBridge(
         scope.launch {
             val pro = withContext(Dispatchers.IO) { app.proAudio }
             refreshRoute()
-            val profile = combine(pro.activeDeviceType, pro.deviceProfiles) { device, _ -> pro.getDeviceProfile(device) }
-            profile.combine(uri) { p, source -> p to source }.distinctUntilChanged().collectLatest { (p, source) ->
-                if (p.replayGainMode == ReplayGainMode.OFF || source == null) {
-                    processor.setReplayGain(1f)
-                } else {
-                    val tags = withContext(Dispatchers.IO) { readGain(source) }
-                    processor.setReplayGain(ReplayGainEngine.computeLinearGain(tags, p.replayGainMode, p.preampDb, p.preventClipping))
+            combine(pro.activeDeviceType, pro.deviceProfiles) { device, _ -> pro.getDeviceProfile(device) }
+                .combine(item) { p, item -> p to item }.distinctUntilChanged().collectLatest { (p, item) ->
+                    profile = p
+                    processor.setReplayGain(gainOf(item, p))
                 }
-            }
         }
         scope.launch {
             val pro = withContext(Dispatchers.IO) { app.proAudio }
@@ -89,31 +117,43 @@ internal class PlaybackAudioBridge(
             } else emptyList()
         }.getOrDefault(emptyList()).ifEmpty { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type } }
         val device = audioOutputOf(types)
+        // Another output means another chance for an equalizer the system refused before.
+        if (device != output) app.playback.audioEffects.retryIfRefused()
+        output = device
         scope.launch(Dispatchers.IO) { app.proAudio.setActiveDevice(device) }
     }
 
-    private fun readGain(source: Uri): ReplayGainInfo = runCatching {
-        val input = when (source.scheme) {
-            "content" -> app.contentResolver.openInputStream(source)
-            "file" -> File(requireNotNull(source.path)).inputStream()
-            else -> null
-        } ?: return ReplayGainInfo()
-        input.use {
-            val bytes = ByteArray(256 * 1024)
-            var offset = 0
-            while (offset < bytes.size) {
-                val n = it.read(bytes, offset, bytes.size - offset)
-                if (n <= 0) break
-                offset += n
+    fun setBalance(value: Float) {
+        balance = value
+        processor.setBalance(value)
+        incomingProcessor?.setBalance(value)
+    }
+
+    private suspend fun gainOf(item: MediaItem?, profile: DeviceAudioProfile): Float {
+        if (item == null || profile.replayGainMode == ReplayGainMode.OFF) return 1f
+        // Streams carry no tags to read without loading them twice.
+        val file = app.playback.localFileOf(item)
+        val tags = if (file == null) ReplayGainInfo() else withContext(Dispatchers.IO) { readGain(file) }
+        return ReplayGainEngine.computeLinearGain(tags, profile.replayGainMode, profile.preampDb, profile.preventClipping)
+    }
+
+    private fun readGain(file: Uri): ReplayGainInfo = runCatching {
+        requireNotNull(app.contentResolver.openFileDescriptor(file, "r")).use { descriptor ->
+            val stat = Os.fstat(descriptor.fileDescriptor)
+            loudness.get("$file|${stat.st_mtime}|${stat.st_size}") {
+                FileInputStream(descriptor.fileDescriptor).channel.use { ReplayGainReader.read(FileAudioBytes(it)) }
             }
-            ReplayGainEngine.parseReplayGainFromBytes(bytes.copyOf(offset))
         }
     }.getOrDefault(ReplayGainInfo())
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        // Taking over from the incoming player loads for a moment. That is not a pause.
+        if (!isPlaying && handingOver && player.playWhenReady && player.playbackState == Player.STATE_BUFFERING &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) return
         playing.value = isPlaying
         if (isPlaying) {
             refreshRoute()
+            app.playback.audioEffects.retryIfRefused()
             scope.launch {
                 val config = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
                 if (config.enabled) FloatingLyricsPermission.syncService(app, config)
@@ -123,12 +163,10 @@ internal class PlaybackAudioBridge(
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val next = incoming
-        val played = if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && next != null &&
-            next.currentMediaItem?.mediaId == mediaItem?.mediaId) next.currentPosition else 0L
-        releaseIncoming()
-        if (played > 0) player.seekTo(played)
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && next != null && next.isPlaying &&
+            next.currentMediaItem?.mediaId == mediaItem?.mediaId) takeOver(next) else releaseIncoming()
         app.playback.streamInfo.value = null
-        uri.value = mediaItem?.localConfiguration?.uri
+        item.value = mediaItem
     }
 
     override fun onTracksChanged(tracks: Tracks) {
@@ -159,10 +197,11 @@ internal class PlaybackAudioBridge(
         val remain = player.duration - player.currentPosition
         val window = config.crossfadeDurationMs.toLong()
         val playback = app.playback
+        if (handingOver) return 60L
         if (!player.isPlaying || next == null || current == null || current.mediaId == next.mediaId ||
             player.repeatMode == Player.REPEAT_MODE_ONE || playback.sleepTimerState.value.active ||
             playback.isFading() || player.duration < window * 2 ||
-            remain > window + 1000 || remain <= 0 || !isLocal(current) || !isLocal(next) ||
+            remain > window + 1000 || remain <= 0 || !playback.hasLocalFile(current) || !playback.hasLocalFile(next) ||
             (config.albumGaplessEnabled && !current.mediaMetadata.albumTitle.isNullOrBlank() &&
                 current.mediaMetadata.albumTitle == next.mediaMetadata.albumTitle &&
                 current.mediaMetadata.artist == next.mediaMetadata.artist)
@@ -172,7 +211,13 @@ internal class PlaybackAudioBridge(
         }
         if (incoming?.currentMediaItem?.mediaId != next.mediaId) {
             releaseIncoming()
-            incoming = ExoPlayer.Builder(app).build().apply {
+            val own = ChannelBalanceAudioProcessor()
+            own.setBalance(balance)
+            profile?.let { p -> scope.launch { own.setReplayGain(gainOf(next, p)) } }
+            incomingProcessor = own
+            incoming = newPlayer(own).apply {
+                // One session, so the equalizer covers both.
+                audioSessionId = player.audioSessionId
                 setAudioAttributes(player.audioAttributes, false)
                 setHandleAudioBecomingNoisy(true)
                 volume = 0f
@@ -187,21 +232,54 @@ internal class PlaybackAudioBridge(
         val fraction = 1f - (remain.toFloat() / window).coerceIn(0f, 1f)
         preview.playbackParameters = player.playbackParameters
         if (!preview.playWhenReady) preview.play()
-        preview.volume = fraction * base
-        player.volume = (1f - fraction) * base
+        val (outgoing, coming) = crossfadeVolumes(fraction)
+        preview.volume = coming * base
+        player.volume = outgoing * base
         return 40L
     }
 
-    private fun isLocal(item: MediaItem): Boolean = when (item.localConfiguration?.uri?.scheme) {
-        "file", "content" -> true
-        else -> false
+    /**
+     * The player has reached the song that [next] is already playing. It catches up in silence, then the two swap
+     * volumes, so nothing is heard of the jump.
+     */
+    private fun takeOver(next: ExoPlayer) {
+        val base = originalVolume ?: player.volume
+        player.volume = 0f
+        next.volume = base
+        handover?.cancel()
+        handingOver = true
+        handover = scope.launch {
+            var lead = HANDOVER_LEAD_MS
+            for (attempt in 1..HANDOVER_TRIES) {
+                player.seekTo(next.currentPosition + lead)
+                val ready = withTimeoutOrNull(HANDOVER_WAIT_MS) {
+                    while (player.playbackState != Player.STATE_READY) delay(5L)
+                }
+                if (ready == null || !next.isPlaying) break
+                val ahead = player.currentPosition - next.currentPosition
+                if (abs(ahead) <= HANDOVER_TOLERANCE_MS) break
+                lead -= ahead
+            }
+            for (step in 1..HANDOVER_STEPS) {
+                val part = step.toFloat() / HANDOVER_STEPS
+                player.volume = base * part
+                next.volume = base * (1f - part)
+                delay(HANDOVER_STEP_MS)
+            }
+            releaseIncoming()
+        }
     }
 
     private fun releaseIncoming() {
+        handingOver = false
+        handover?.cancel()
+        handover = null
+        incomingProcessor = null
         val old = incoming ?: return
         incoming = null
         old.release()
-        originalVolume?.let { if (!app.playback.sleepTimer.isFadingOut()) player.volume = it }
+        // A pause fade or the sleep timer has the volume in hand.
+        originalVolume?.let { if (!app.playback.sleepTimer.isFadingOut() && !app.playback.isFading()) player.volume = it }
         originalVolume = null
     }
 
@@ -209,5 +287,14 @@ internal class PlaybackAudioBridge(
         player.removeListener(this)
         manager.unregisterAudioDeviceCallback(devices)
         releaseIncoming()
+    }
+
+    private companion object {
+        const val HANDOVER_LEAD_MS = 200L
+        const val HANDOVER_WAIT_MS = 1_500L
+        const val HANDOVER_TOLERANCE_MS = 40L
+        const val HANDOVER_TRIES = 3
+        const val HANDOVER_STEPS = 6
+        const val HANDOVER_STEP_MS = 10L
     }
 }

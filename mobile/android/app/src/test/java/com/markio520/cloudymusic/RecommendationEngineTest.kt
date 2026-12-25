@@ -124,6 +124,31 @@ class RecommendationEngineTest {
     }
 
     @Test
+    fun changingTheBatchShowsEverythingBeforeAnythingComesBack() {
+        val day = "2026-12-23"
+        val pool = (1..100).map { track("t$it", artist = "a${it % 9}") }
+        // Loved and often played songs score far above the rest and used to come back again and again.
+        val hearts = (1..25).map { "t$it" }.toSet()
+        var prefs = RecommendationPreferences()
+        val shown = mutableListOf<String>()
+        val batches = (0..4).map { batch ->
+            val items = stableDaily(pool, hearts, emptyMap(), prefs, day, batch)
+            // As after a restart.
+            prefs = RecommendationEngine.deserializePreferences(
+                RecommendationEngine.serializePreferences(RecommendationEngine.recordDailyHistory(prefs, day, items, batch = batch)),
+            )
+            assertEquals(batch, prefs.batchOn(day))
+            items.map { it.track.identityKey }.also { shown += it }
+        }
+        assertEquals(100, shown.distinct().size)
+        // All seen: those shown longest ago return first.
+        val again = stableDaily(pool, hearts, emptyMap(), prefs, day, 5).map { it.track.identityKey }
+        assertEquals(batches[0].toSet(), again.toSet())
+        assertEquals(0, prefs.batchOn("2026-12-24"))
+        assertTrue(prefs.shownOn("2026-12-24").isEmpty())
+    }
+
+    @Test
     fun recommendationBridgeUsesEffectivePlaysWithoutLosingSkipSignals() {
         val event = com.markio520.cloudymusic.data.stats.ListeningEvent(
             id = "a", identityKey = "track", title = "song", artist = "artist",
@@ -252,11 +277,13 @@ class RecommendationEngineTest {
             batchIndex = 0,
             limit = 12,
         )
+        // What was shown is recorded and no longer computed again.
+        val afterBatch0 = RecommendationEngine.recordDailyHistory(prefs, "2026-12-23", batch0)
         val batch1 = RecommendationEngine.generateDailyRecommendations(
             allTracks = library,
             favoriteKeys = setOf("t1", "t2"),
             playStats = emptyMap(),
-            prefs = prefs,
+            prefs = afterBatch0,
             dateKey = "2026-12-23",
             batchIndex = 1,
             limit = 12,
@@ -265,7 +292,7 @@ class RecommendationEngineTest {
             allTracks = library,
             favoriteKeys = setOf("t1", "t2"),
             playStats = emptyMap(),
-            prefs = prefs,
+            prefs = afterBatch0,
             dateKey = "2026-12-23",
             batchIndex = 1,
             limit = 12,
@@ -274,7 +301,7 @@ class RecommendationEngineTest {
         val keys0 = batch0.map { it.track.identityKey }.toSet()
         val keys1 = batch1.map { it.track.identityKey }.toSet()
         assertNotEquals("Manual refresh batch should differ from batch 0", keys0, keys1)
-        assertTrue("Overlap between batch 0 and batch 1 should be small", keys0.intersect(keys1).size < 6)
+        assertTrue("Batch 1 repeats nothing while there are unseen songs", keys0.intersect(keys1).isEmpty())
         assertEquals("Same batchIndex must remain deterministic", batch1.map { it.track.identityKey }, batch1Again.map { it.track.identityKey })
     }
 

@@ -39,10 +39,11 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -50,6 +51,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
+import coil.size.Scale
 import com.markio520.cloudymusic.data.scene.BuiltinScenes
 import com.markio520.cloudymusic.data.scene.SceneSource
 import kotlin.math.max
@@ -69,8 +71,9 @@ enum class SceneMode { HOME, PLAYER }
  * - PLAYER: image + black gradient; a followed cover is fully blurred (covers are small and would
  *   look soft when stretched).
  *
- * Blur uses RenderEffect on API 31+ (non low-RAM). On API 28–30 (where `Modifier.blur` does nothing)
- * a downscaled copy is stack-blurred once per source and cached, and shown through one longer mask.
+ * The blurred copies are made once per source from a downscaled bitmap and cached; drawing a frame only
+ * moves and scales finished pictures. Own pictures and covers that are too light for the white text get
+ * just enough extra shade behind it ([SceneShade]).
  * [dynamic] adds a slow ~30s Ken Burns pan/zoom, skipped when system animations are off.
  */
 @Composable
@@ -86,27 +89,20 @@ fun SceneBackground(
     BoxWithConstraints(modifier.fillMaxSize().background(if (mode == SceneMode.PLAYER || dark) Color(0xFF101114) else Color(0xFFE9EEF3))) {
         val widthPx = max(1, constraints.maxWidth.takeIf { constraints.hasBoundedWidth } ?: 1080)
         val heightPx = max(1, constraints.maxHeight.takeIf { constraints.hasBoundedHeight } ?: 2400)
-        val useRenderEffect = remember { supportsRenderEffectBlur(context) }
-        val blurPx = with(density) { BlurMath.HOME_BLUR_DP.dp.toPx() }
-        val nearBlurPx = with(density) { BlurMath.HOME_BLUR_NEAR_DP.dp.toPx() }
         val fullBlur = mode == SceneMode.PLAYER && source is SceneSource.Cover
-        val needsBlur = mode == SceneMode.HOME || fullBlur
 
         // Keeps the previous scene until the next one is decoded, so changing scene / track is a true
         // cross-fade instead of fading through the empty background.
         var layers by remember { mutableStateOf<SceneLayers?>(null) }
-        LaunchedEffect(source.key, widthPx, heightPx, needsBlur, useRenderEffect) {
+        LaunchedEffect(source.key, widthPx, heightPx) {
             layers = withContext(Dispatchers.Default) {
                 val sharp = loadSceneBitmap(context, source, widthPx, heightPx) ?: return@withContext null
-                val blurred = if (needsBlur && !useRenderEffect) {
-                    SceneBlurCache.blurredCopy(source.key, sharp, widthPx, heightPx, density.density)
-                } else null
-                SceneLayers(source.key, sharp, blurred)
+                SceneBlurCache.layers(source, sharp, widthPx, heightPx, density.density)
             }
         }
         // API 28–30: hand the pre-blurred home scene to the glass above (no live backdrop blur there).
         val sink = LocalSceneFallbackSink.current
-        val fallback = if (mode == SceneMode.HOME) layers?.blurred else null
+        val fallback = if (mode == SceneMode.HOME) layers?.far else null
         DisposableEffect(sink, fallback) {
             sink?.fallbackScene = fallback
             onDispose { if (sink != null && sink.fallbackScene === fallback) sink.fallbackScene = null }
@@ -127,24 +123,20 @@ fun SceneBackground(
         Crossfade(targetState = layers, animationSpec = Motion.tween(Motion.PLAYER), label = "scene") { current ->
             if (current == null) return@Crossfade
             Box(Modifier.fillMaxSize()) {
+                // An extremely wide or tall picture is not blown up to cover everything; its blur fills the rest.
+                if (fullBlur || current.capped) BlurLayer(current.far, blurFilter, motion, mask = null)
                 if (!fullBlur) {
                     Image(
                         bitmap = current.sharp,
                         contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                        contentScale = SceneCrop,
                         colorFilter = sharpFilter,
                         modifier = Modifier.fillMaxSize().then(motion),
                     )
                 }
-                when {
-                    fullBlur -> BlurLayer(current.blurred ?: current.sharp, blurFilter, motion, mask = null,
-                        radiusPx = if (current.blurred == null) blurPx * 1.6f else 0f)
-                    mode == SceneMode.HOME && current.blurred != null ->
-                        BlurLayer(current.blurred, blurFilter, motion, SceneGradients.homeBlurMask, radiusPx = 0f)
-                    mode == SceneMode.HOME -> {
-                        BlurLayer(current.sharp, blurFilter, motion, SceneGradients.homeBlurMaskNear, radiusPx = nearBlurPx)
-                        BlurLayer(current.sharp, blurFilter, motion, SceneGradients.homeBlurMaskFar, radiusPx = blurPx)
-                    }
+                if (mode == SceneMode.HOME) {
+                    BlurLayer(current.near, blurFilter, motion, SceneGradients.homeBlurMaskNear)
+                    BlurLayer(current.far, blurFilter, motion, SceneGradients.homeBlurMaskFar)
                 }
             }
         }
@@ -156,30 +148,31 @@ fun SceneBackground(
             }
             SceneMode.PLAYER -> Box(Modifier.fillMaxSize().background(SceneGradients.playerShade.toBrush()))
         }
+        val extraShade = remember(layers, mode, dark) { layers?.lightness?.let { SceneShade.extra(it, mode, dark) }.orEmpty() }
+        if (extraShade.isNotEmpty()) Box(Modifier.fillMaxSize().background(extraShade.toBrush()))
     }
 }
 
-/** A blurred copy of the scene shown through a vertical [mask] (DstIn); [radiusPx] 0 = already blurred. */
+/** A blurred copy of the scene shown through a vertical [mask] (DstIn). */
 @Composable
-private fun BlurLayer(bitmap: ImageBitmap, filter: ColorFilter, motion: Modifier, mask: List<SceneStop>?, radiusPx: Float) {
+private fun BlurLayer(bitmap: ImageBitmap, filter: ColorFilter, motion: Modifier, mask: List<SceneStop>?) {
     val brush = remember(mask) { mask?.toBrush() }
     Box(
         Modifier
             .fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .then(if (brush != null) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier)
             .drawWithContent {
                 drawContent()
                 if (brush != null) drawRect(brush, blendMode = BlendMode.DstIn)
             },
     ) {
-        val blurModifier = if (radiusPx > 0f) Modifier.graphicsLayer { renderEffect = blurRenderEffect(radiusPx) } else Modifier
         Image(
             bitmap = bitmap,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             colorFilter = filter,
             filterQuality = FilterQuality.Low,
-            modifier = Modifier.fillMaxSize().then(motion).then(blurModifier),
+            modifier = Modifier.fillMaxSize().then(motion),
         )
     }
 }
@@ -187,9 +180,28 @@ private fun BlurLayer(bitmap: ImageBitmap, filter: ColorFilter, motion: Modifier
 private fun dimMatrix() = ColorMatrix().apply { setToScale(BlurMath.DARK_DIM, BlurMath.DARK_DIM, BlurMath.DARK_DIM, 1f) }
 
 @Immutable
-private class SceneLayers(val key: String, val sharp: ImageBitmap, val blurred: ImageBitmap?) {
-    override fun equals(other: Any?) = other is SceneLayers && other.key == key && other.sharp === sharp && other.blurred === blurred
+private class SceneLayers(
+    val key: String,
+    val sharp: ImageBitmap,
+    val near: ImageBitmap,
+    val far: ImageBitmap,
+    /** The picture does not cover the view even at [MAX_SCENE_SCALE]. */
+    val capped: Boolean,
+    /** Null for the built-in scenes, which are drawn for the white text. */
+    val lightness: SceneLightness?,
+) {
+    override fun equals(other: Any?) = other is SceneLayers && other.key == key && other.sharp === sharp && other.far === far
     override fun hashCode() = key.hashCode()
+}
+
+private const val MAX_SCENE_SCALE = 3f
+
+/** ContentScale.Crop up to [MAX_SCENE_SCALE]. */
+private val SceneCrop = object : ContentScale {
+    override fun computeScaleFactor(srcSize: Size, dstSize: Size): ScaleFactor {
+        val scale = ContentScale.Crop.computeScaleFactor(srcSize, dstSize).scaleX.coerceAtMost(MAX_SCENE_SCALE)
+        return ScaleFactor(scale, scale)
+    }
 }
 
 fun List<SceneStop>.toBrush(): Brush = Brush.verticalGradient(
@@ -216,13 +228,7 @@ private fun rememberKenBurns(enabled: Boolean): Modifier {
     }
 }
 
-private fun blurRenderEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        android.graphics.RenderEffect.createBlurEffect(radiusPx, radiusPx, android.graphics.Shader.TileMode.CLAMP)
-            .asComposeRenderEffect()
-    } else null
-
-/** Live blur (scenes and glass alike): API 31+, not on low-RAM devices. */
+/** Live blur behind glass: API 31+, not on low-RAM devices. */
 internal fun supportsRenderEffectBlur(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -247,6 +253,8 @@ object BuiltinSceneAssets {
     private val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
+
+    fun clear() = cache.evictAll()
 
     /** Full scene, subsampled by a power of two while still covering [widthPx]×[heightPx]. Null if the asset is missing. */
     fun scene(context: Context, id: String, widthPx: Int, heightPx: Int): ImageBitmap? {
@@ -280,25 +288,53 @@ private suspend fun loadWithCoil(context: Context, data: Any, widthPx: Int, heig
     val request = ImageRequest.Builder(context)
         .data(data)
         .size(widthPx, heightPx)
+        .scale(Scale.FILL)
         .precision(Precision.INEXACT)
         .allowHardware(false)
         .build()
     val result = context.imageLoader.execute(request) as? SuccessResult ?: return null
     val bitmap = (result.drawable as? BitmapDrawable)?.bitmap ?: return null
-    return bitmap.asImageBitmap()
+    return visiblePart(bitmap, widthPx, heightPx).asImageBitmap()
 }
 
-/** API 28–30 fallback: downscale by 8, stack-blur in Kotlin, cache by source + target size. */
+/** What a centred crop to the view shows. A panorama would otherwise keep several screens in memory. */
+private fun visiblePart(bitmap: Bitmap, viewW: Int, viewH: Int): Bitmap {
+    val scale = max(viewW.toFloat() / bitmap.width, viewH.toFloat() / bitmap.height)
+    val w = (viewW / scale).roundToInt().coerceIn(1, bitmap.width)
+    val h = (viewH / scale).roundToInt().coerceIn(1, bitmap.height)
+    if (w == bitmap.width && h == bitmap.height) return bitmap
+    return Bitmap.createBitmap(bitmap, (bitmap.width - w) / 2, (bitmap.height - h) / 2, w, h)
+}
+
+/** Frees the pictures kept for scenes: the blurred ones when the app is left, all of them when memory runs short. */
+internal fun trimSceneCaches(all: Boolean) {
+    SceneBlurCache.clear()
+    if (all) BuiltinSceneAssets.clear()
+}
+
+/** Downscale by 8, stack-blur in Kotlin with two strengths, cache by source + target size. */
 private object SceneBlurCache {
-    private val cache = object : LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    private class Blurred(val near: ImageBitmap, val far: ImageBitmap, val lightness: SceneLightness)
+
+    private val cache = object : LruCache<String, Blurred>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Blurred) = value.far.width * value.far.height * 8
     }
 
-    fun blurredCopy(key: String, sharp: ImageBitmap, viewW: Int, viewH: Int, density: Float): ImageBitmap {
-        val cacheKey = "$key@${viewW}x$viewH"
+    fun clear() = cache.evictAll()
+
+    fun layers(source: SceneSource, sharp: ImageBitmap, viewW: Int, viewH: Int, density: Float): SceneLayers {
+        val cropScale = max(viewW.toFloat() / sharp.width, viewH.toFloat() / sharp.height)
+        val blurred = blurred(source, sharp, cropScale, viewW, viewH, density)
+        return SceneLayers(
+            source.key, sharp, blurred.near, blurred.far, cropScale > MAX_SCENE_SCALE,
+            blurred.lightness.takeUnless { source is SceneSource.Builtin },
+        )
+    }
+
+    private fun blurred(source: SceneSource, sharp: ImageBitmap, cropScale: Float, viewW: Int, viewH: Int, density: Float): Blurred {
+        val cacheKey = "${source.key}@${viewW}x$viewH"
         cache.get(cacheKey)?.let { return it }
         // Scale the whole source so that, cropped like the sharp layer, it is 1/8 of the view.
-        val cropScale = max(viewW.toFloat() / sharp.width, viewH.toFloat() / sharp.height)
         val (w, h) = BlurMath.downscaledSize(
             (sharp.width * cropScale).roundToInt().coerceAtLeast(1),
             (sharp.height * cropScale).roundToInt().coerceAtLeast(1),
@@ -307,9 +343,13 @@ private object SceneBlurCache {
             .let { if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false) }
         val pixels = IntArray(w * h)
         small.getPixels(pixels, 0, w, 0, 0, w, h)
-        val blurred = StackBlur.blur(pixels, w, h, BlurMath.fallbackRadius(BlurMath.HOME_BLUR_DP, density))
-        val out = Bitmap.createBitmap(blurred, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
-        cache.put(cacheKey, out)
-        return out
+        fun blur(dp: Float): ImageBitmap {
+            val out = StackBlur.blur(pixels, w, h, BlurMath.fallbackRadius(dp * BlurMath.STACK_BLUR_GAIN, density))
+            return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        // Covers are only seen fully blurred, and are small: a little softer than photos.
+        val far = blur(if (source is SceneSource.Cover) BlurMath.HOME_BLUR_DP * 1.6f else BlurMath.HOME_BLUR_DP)
+        return Blurred(blur(BlurMath.HOME_BLUR_NEAR_DP), far, SceneLightness.of(pixels, w, h, viewW.toFloat() / viewH))
+            .also { cache.put(cacheKey, it) }
     }
 }

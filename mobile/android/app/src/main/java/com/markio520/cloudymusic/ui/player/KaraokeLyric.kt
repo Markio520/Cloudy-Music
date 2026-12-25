@@ -1,25 +1,40 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import com.markio520.cloudymusic.core.LyricLine
+import com.markio520.cloudymusic.core.LyricWord
+import kotlinx.coroutines.flow.collectLatest
 
 /** One animated unit of a karaoke line: a CJK character, a Latin word, or a space. */
 data class KaraokeUnit(
@@ -223,24 +238,55 @@ object KaraokeTiming {
  * Never runs more than 400 ms ahead of the last reported position (stalls, buffering).
  */
 @Composable
-fun rememberSmoothLyricPosition(positionMs: Long, isPlaying: Boolean, speed: Float): State<Long> {
-    val state = remember { mutableLongStateOf(positionMs) }
-    LaunchedEffect(positionMs, isPlaying, speed) {
-        val current = state.longValue
-        // Small backward corrections are absorbed to keep the animation monotonic.
-        val base = if (isPlaying && current > positionMs && current - positionMs < 150L) current else positionMs
-        state.longValue = base
-        if (!isPlaying) return@LaunchedEffect
-        var startNanos = -1L
-        while (true) {
-            withFrameNanos { now ->
-                if (startNanos < 0L) startNanos = now
-                val elapsed = ((now - startNanos) / 1_000_000L * speed.coerceIn(0.25f, 4f)).toLong()
-                state.longValue = base + elapsed.coerceAtMost(400L)
+fun rememberSmoothLyricPosition(position: () -> Long, isPlaying: Boolean, speed: Float): State<Long> {
+    val now by rememberUpdatedState(position)
+    val state = remember { mutableLongStateOf(position()) }
+    LaunchedEffect(isPlaying, speed) {
+        snapshotFlow { now() }.collectLatest { positionMs ->
+            val current = state.longValue
+            // Small backward corrections are absorbed to keep the animation monotonic.
+            val base = if (isPlaying && current > positionMs && current - positionMs < 150L) current else positionMs
+            state.longValue = base
+            if (!isPlaying) return@collectLatest
+            var startNanos = -1L
+            while (true) {
+                withFrameNanos { frame ->
+                    if (startNanos < 0L) startNanos = frame
+                    val elapsed = ((frame - startNanos) / 1_000_000L * speed.coerceIn(0.25f, 4f)).toLong()
+                    state.longValue = base + elapsed.coerceAtMost(400L)
+                }
             }
         }
     }
     return state
+}
+
+/** How much of [word] is sung at [positionMs], 0..1. */
+internal fun wordProgress(word: LyricWord, positionMs: Long): Float =
+    ((positionMs - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
+
+/** 流光 with the animation off: the words light up one after the other. Only the drawing reads [position]. */
+@Composable
+internal fun SweptLine(line: LyricLine, position: State<Long>, style: TextStyle, accent: Color) {
+    var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
+    val ends = remember(line) { line.words.runningFold(0) { end, word -> end + word.text.length }.drop(1) }
+    Text(
+        text = remember(line) { line.words.joinToString("") { it.text } },
+        style = style,
+        color = Color.White.copy(alpha = 0.34f),
+        onTextLayout = { layout = it },
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            val shown = layout ?: return@drawWithContent
+            line.words.forEachIndexed { i, word ->
+                val sung = wordProgress(word, position.value)
+                if (sung <= 0f || word.text.isEmpty()) return@forEachIndexed
+                clipPath(shown.getPathForRange(ends[i] - word.text.length, ends[i])) {
+                    drawText(shown, color = lerp(accent, Color.White, sung))
+                }
+            }
+        },
+    )
 }
 
 /** Lines a karaoke lyric may take before it is shrunk (same limit as plain lyrics). */
@@ -267,6 +313,7 @@ fun KaraokeLine(
     modifier: Modifier = Modifier,
     dimAlpha: Float = 0.28f,
     fadeOutWhenSung: Boolean = true,
+    centered: Boolean = false,
 ) {
     val units = remember(line, nextStartMs) { KaraokeTiming.units(line, nextStartMs) }
     val seed = line.startMs
@@ -289,7 +336,8 @@ fun KaraokeLine(
         }
     }
     FlowRow(
-        modifier = Modifier.graphicsLayer {
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
+        modifier = (if (centered) Modifier.fillMaxWidth() else Modifier).graphicsLayer {
             alpha = if (fadeOutWhenSung) KaraokeTiming.lineAlpha(line, units, nextStartMs, position.value) else 1f
         },
     ) {

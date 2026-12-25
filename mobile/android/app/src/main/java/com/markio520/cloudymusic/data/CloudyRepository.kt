@@ -453,8 +453,15 @@ class CloudyRepository(private val context: Context) {
             db.getState(com.markio520.cloudymusic.model.LyricsUserPrefs.KV_KEY, ""),
         )
 
+    /** Every saved change, for screens and windows that are already open. */
+    internal val lyricsPrefs = kotlinx.coroutines.flow.MutableSharedFlow<com.markio520.cloudymusic.model.LyricsUserPrefs>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+
     fun saveLyricsPrefs(prefs: com.markio520.cloudymusic.model.LyricsUserPrefs) {
         db.putState(com.markio520.cloudymusic.model.LyricsUserPrefs.KV_KEY, prefs.toJson())
+        lyricsPrefs.tryEmit(prefs)
     }
 
     suspend fun duplicatePlaylist(sourceId: String, newName: String): PlaylistItem = withContext(Dispatchers.IO) {

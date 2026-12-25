@@ -10,6 +10,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -220,21 +221,26 @@ fun Modifier.glass(shape: Shape, style: GlassStyle, source: Backdrop? = null): M
     this
         .cssShadow(shape, style.shadows)
         .then(if (backdrop != null) Modifier.onGloballyPositioned { screenPos = it.positionOnScreen() } else Modifier)
-        .drawBehind {
+        .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
             val path = Path().apply { addOutline(outline) }
+            val radius = style.blur.toPx() / 2f // CSS blur(r) is a Gaussian with sigma r/2
+            val margin = (radius * 3f).roundToInt()
+            val blurSize = IntSize(size.width.roundToInt() + margin * 2, size.height.roundToInt() + margin * 2)
+            blurLayer?.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+            blurLayer?.colorFilter = saturationFilter(style.saturation)
+            // The layer refers to the page's layer: it follows the page and is only recorded again when the pane moves.
+            var recordedAt = Offset.Unspecified
+            onDrawBehind {
             var showedBackdrop = false
             if (backdrop != null) {
                 val offset = backdrop.origin - screenPos
                 if (blurLayer != null && backdrop.recorded) {
-                    val radius = style.blur.toPx() / 2f // CSS blur(r) is a Gaussian with sigma r/2
-                    val margin = (radius * 3f).roundToInt()
-                    val w = size.width.roundToInt() + margin * 2
-                    val h = size.height.roundToInt() + margin * 2
-                    blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
-                    blurLayer.colorFilter = saturationFilter(style.saturation)
-                    blurLayer.record(IntSize(w, h)) {
-                        translate(offset.x + margin, offset.y + margin) { drawLayer(backdrop.layer) }
+                    if (recordedAt != offset) {
+                        blurLayer.record(blurSize) {
+                            translate(offset.x + margin, offset.y + margin) { drawLayer(backdrop.layer) }
+                        }
+                        recordedAt = offset
                     }
                     clipPath(path) { translate(-margin.toFloat(), -margin.toFloat()) { drawLayer(blurLayer) } }
                     showedBackdrop = true
@@ -256,6 +262,7 @@ fun Modifier.glass(shape: Shape, style: GlassStyle, source: Backdrop? = null): M
             if (style.edge.alpha > 0f) {
                 val stroke = style.edgeWidth.toPx()
                 clipPath(path) { drawOutline(outline, style.edge, style = Stroke(stroke * 2f)) }
+            }
             }
         }
 }

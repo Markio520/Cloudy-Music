@@ -20,6 +20,7 @@ object CloudyIcons {
     val Search: ImageVector by lazy { strokeIcon("Search", "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20.5 20.5 16 16") }
     val Mine: ImageVector by lazy { strokeIcon("Mine", "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.5 20.5a7.5 7.5 0 0 1 15 0") }
     val Add: ImageVector by lazy { strokeIcon("Add", "M12 5v14M5 12h14") }
+    val Copy: ImageVector by lazy { strokeIcon("Copy", "M9 9h11v11H9zM5.5 15H4V4h11v1.5") }
     val Play: ImageVector by lazy {
         fillIcon("Play", "M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z")
     }
@@ -88,6 +89,9 @@ object CloudyIcons {
     val Repeat: ImageVector by lazy { strokeIcon("Repeat", "M17 3l3 3-3 3M4 11v-1a4 4 0 0 1 4-4h12M7 21l-3-3 3-3M20 13v1a4 4 0 0 1-4 4H4") }
     val Next: ImageVector by lazy {
         fillIcon("Next", "M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83zM17.5 5h1.8a.7.7 0 0 1 .7.7v12.6a.7.7 0 0 1-.7.7h-1.8a.7.7 0 0 1-.7-.7V5.7a.7.7 0 0 1 .7-.7z")
+    }
+    val Previous: ImageVector by lazy {
+        fillIcon("Previous", "M19.5 5.6v12.8a1 1 0 0 1-1.55.83l-9.4-6.4a1 1 0 0 1 0-1.66l9.4-6.4a1 1 0 0 1 1.55.83zM6.5 5H4.7a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h1.8a.7.7 0 0 0 .7-.7V5.7a.7.7 0 0 0-.7-.7z")
     }
     val Wave: ImageVector by lazy { strokeIcon("Wave", "M3 12h1.5M7 8.5v7M11 5v14M15 8v8M19 10.5v3M21 12h0") }
     val Timer: ImageVector by lazy { strokeIcon("Timer", "M12 7.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM12 11v3l2 1.5M9.5 3h5") }
