@@ -202,13 +202,11 @@ class DownloadControlTest {
         repeat(5) { cache.setLimitMb(200 + it) }
         assertTrue(disk === cache.disk)
         assertEquals("after", read(cache, "after"))
-        disk.shutdown()
 
         val reopened = open()
         assertEquals("after", read(reopened, "after"))
         assertNull(read(reopened, "before"))
         assertEquals(204L * 1024 * 1024, reopened.disk.maxSize)
-        reopened.disk.shutdown()
     }
 
     private fun put(cache: CoverCache, key: String) {

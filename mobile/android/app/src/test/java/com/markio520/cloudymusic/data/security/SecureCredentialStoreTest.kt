@@ -2,7 +2,7 @@ package com.markio520.cloudymusic.data.security
 
 import com.markio520.cloudymusic.core.ApprovalPollOutcome
 import com.markio520.cloudymusic.core.CloudDevice
-import com.markio520.cloudymusic.core.PairOutcome
+import com.markio520.cloudymusic.core.DevicePairingInvite
 import com.markio520.cloudymusic.core.PendingApprovalMeta
 import com.markio520.cloudymusic.ui.PendingLoginContext
 import java.security.InvalidKeyException
@@ -123,7 +123,7 @@ class SecureCredentialStoreTest {
             CloudDevice("https://cloud.invalid", "SECRET", "library"),
             approval,
             ApprovalPollOutcome("approved", token = "SECRET"),
-            PairOutcome("https://cloud.invalid/#SECRET", "SECRET", 1),
+            DevicePairingInvite("https://cloud.invalid/#SECRET", "SECRET", 1),
             PendingLoginContext("https://cloud.invalid", "me", "SECRET", approvalMeta = approval),
         ).forEach { assertFalse("$it", "SECRET" in "$it") }
     }
