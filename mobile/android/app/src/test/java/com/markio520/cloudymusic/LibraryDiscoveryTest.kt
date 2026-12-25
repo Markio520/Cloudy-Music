@@ -50,7 +50,8 @@ class LibraryDiscoveryTest {
             TrackItem("local:ms:5", "E", "白鸟乐队", album = "潮汐", coverUri = "file:///c3"),
         )
         val byName = com.markio520.cloudymusic.ui.screens.libraryArtists(tracks, byName = true)
-        assertEquals(listOf("周南", "白鸟乐队", "未知歌手"), byName.map { it.name })
+        // Filed by pinyin: 白 before 周.
+        assertEquals(listOf("白鸟乐队", "周南", "未知歌手"), byName.map { it.name })
         val birds = byName.first { it.name == "白鸟乐队" }
         assertEquals(3, birds.tracks.size)
         assertEquals(2, birds.albumCount)

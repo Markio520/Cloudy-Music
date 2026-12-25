@@ -380,18 +380,11 @@ data class PlaylistImportRecord(
         failedCount = items.count { it.status == ImportTrackStatus.FAILED },
     )
 
-    /**
-     * Rows are listed and edited by id, so a repeated or missing one gets a new id. Records of the first
-     * versions named the placeholder of a waiting row only in its id, `playlist:row:song`.
-     */
+    /** Rows are listed and edited by id, so a repeated or missing one gets a new id. */
     fun withUniqueIds(): PlaylistImportRecord {
         val seen = hashSetOf<String>()
-        return copy(items = items.map { item ->
-            val named = item.id.takeIf { item.songKey == null && it.startsWith("$playlistId:") }
-                ?.removePrefix("$playlistId:")?.substringAfter(':', "")?.ifBlank { null }
-            val row = if (named == null) item else item.copy(placeholderKey = named)
-            if (row.id.isNotBlank() && seen.add(row.id)) row else row.copy(id = newImportRowId())
-        })
+        val rows = items.map { if (it.id.isNotBlank() && seen.add(it.id)) it else it.copy(id = newImportRowId()) }
+        return if (rows.indices.all { rows[it] === items[it] }) this else copy(items = rows)
     }
 
     fun toJson(): JSONObject = JSONObject().apply {

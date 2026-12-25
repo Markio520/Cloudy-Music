@@ -919,7 +919,8 @@ class CloudyDatabaseTest {
         val waiting = TrackItem(identityKey = "import:w", title = "没有音频", artist = "歌手", sourceId = "import", sourceKey = "w")
         val playlist = repo.commitPlaylistImport("歌单", file.copy(tracks = file.tracks + waiting)) {
             record(it.id, 0).copy(items = file.tracks.map(::item) + ImportTrackRecord(id = "${it.id}:4:import:w",
-                rawTitle = "没有音频", rawArtist = "歌手", status = ImportTrackStatus.PENDING, matchedIdentityKey = ""))
+                rawTitle = "没有音频", rawArtist = "歌手", status = ImportTrackStatus.PENDING, matchedIdentityKey = "",
+                placeholderKey = waiting.identityKey))
         }
         suspend fun saved() = repo.loadPlaylistImportRecords()!!.records.getValue(playlist.id)
         suspend fun keys() = repo.getPlaylistTracks(playlist.id).map { it.identityKey }
@@ -1051,7 +1052,7 @@ class CloudyDatabaseTest {
         val placeholder = TrackItem(identityKey = "import:x", title = "稻香", artist = "周杰伦", sourceId = "import", sourceKey = "imp-x")
         val playlist = repo.commitPlaylistImport("歌单", ImportPlan(listOf(placeholder), 0, 0)) {
             record(it.id, 0).copy(items = listOf(ImportTrackRecord(id = "${it.id}:0:import:x", rawTitle = "稻香", rawArtist = "周杰伦",
-                status = ImportTrackStatus.PENDING, matchedIdentityKey = "")))
+                status = ImportTrackStatus.PENDING, matchedIdentityKey = "", placeholderKey = placeholder.identityKey)))
         }
         val manual = scanned(7)
         repo.addTracksToPlaylist(playlist.id, listOf(manual))

@@ -28,6 +28,8 @@ import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.data.local.CategorySortFilterPrefs
+import com.markio520.cloudymusic.data.local.LibrarySortField
 import com.markio520.cloudymusic.model.importRecord
 import com.markio520.cloudymusic.ui.screens.LibraryScreen
 import com.markio520.cloudymusic.ui.screens.PlaylistDetailScreen
@@ -86,13 +88,14 @@ class LibraryPagesTest {
     @Test
     fun aLongLibraryHasLettersAndFindsThePlayingSong() {
         val many = (0 until 80).map { song("t$it", "${'A' + it % 26} 歌 $it", "歌手") }
-        show { Library(MainUiState(libraryReady = true, localTracks = many), "t79") }
+        val byTitle = CategorySortFilterPrefs(LibrarySortField.TITLE, ascending = true)
+        show { Library(MainUiState(libraryReady = true, localTracks = many, categorySortFilter = mapOf("songs" to byTitle)), "t25") }
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("按首字母跳转").fetchSemanticsNodes().isNotEmpty() }
         screen.shot("曲库-歌曲")
         compose.onNodeWithContentDescription("定位正在播放").performClick()
         screen.settle()
         screen.shot("曲库-定位")
-        compose.onNode(hasText("B 歌 79", substring = true)).assertIsDisplayed()
+        compose.onNode(hasText("Z 歌 25", substring = true)).assertIsDisplayed()
     }
 
     @Test

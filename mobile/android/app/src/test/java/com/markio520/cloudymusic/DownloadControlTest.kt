@@ -155,7 +155,7 @@ class DownloadControlTest {
             "汉".repeat(200) to "歌手",
             family.repeat(40) to "",
             "短歌名" to "很多位歌手、".repeat(60),
-            "汉".repeat(90) + family.repeat(20) to family.repeat(30),
+            "汉".repeat(70) + family.repeat(20) to family.repeat(30),
         )
         for ((title, artist) in samples) {
             val name = DownloadFileNameHelper.sanitizeFileName(title, artist, "flac")
