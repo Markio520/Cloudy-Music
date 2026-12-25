@@ -5,6 +5,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.markio520.cloudymusic.data.audio.DeviceAudioProfile
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -66,8 +67,10 @@ data class AudioEffectState(
 )
 
 /**
- * Manages native Android [Equalizer], [BassBoost], and stereo channel balance,
- * persisting user settings into kv_state without modifying SQLite schema.
+ * Drives the system [Equalizer], [BassBoost] and the channel balance. The settings themselves belong to the profile
+ * of an output device, read and written through [getState] and [putState], see [effectValue]; [reload] reads them
+ * again when the output changes. Without a [scope] and a session it only edits: the panel does that for a device
+ * that is not in use, showing the bands of [layout].
  */
 class AudioEffectManager internal constructor(
     private val getState: (key: String, default: String) -> String,
@@ -75,10 +78,11 @@ class AudioEffectManager internal constructor(
     scope: CoroutineScope? = null,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val units: AudioEffectUnits = DeviceEffectUnits,
+    private val layout: AudioEffectState = AudioEffectState(),
 ) {
     // As saved, with the band count of this device's equalizer. The state shows five bands until one is attached.
     private var savedLevels: List<Int> = if (scope == null) readSavedLevels() else emptyList()
-    private val _state = MutableStateFlow(if (scope == null) loadInitialState() else AudioEffectState())
+    private val _state = MutableStateFlow(if (scope == null) loadInitialState() else layout)
     val state: StateFlow<AudioEffectState> = _state.asStateFlow()
 
     @Volatile
@@ -121,6 +125,15 @@ class AudioEffectManager internal constructor(
                 }
             }
         }
+    }
+
+    /** The settings now come from somewhere else (another output, or the profile was reset): take them over. */
+    fun reload() {
+        userModified = true // What is read now is newer than what may still be loading.
+        savedLevels = readSavedLevels()
+        _state.update { loadInitialState(it) }
+        applyCurrentSettingsToHardware()
+        applyBalanceToSink()
     }
 
     fun bindChannelBalanceSink(sink: ((Float) -> Unit)?) {
@@ -314,25 +327,25 @@ class AudioEffectManager internal constructor(
         balanceSink?.invoke(effective)
     }
 
-    private fun loadInitialState(): AudioEffectState {
+    private fun loadInitialState(layout: AudioEffectState = this.layout): AudioEffectState {
         val enabled = getState(KEY_FX_ENABLED, "false") == "true"
         val preset = AudioEffectPreset.fromStorage(getState(KEY_FX_PRESET, AudioEffectPreset.FLAT.name))
         val bass = clampBassBoost(getState(KEY_FX_BASS_STRENGTH, "0").toIntOrNull() ?: 0)
         val balance = clampChannelBalance(getState(KEY_FX_BALANCE, "0.0").toFloatOrNull() ?: 0f)
         val savedLevels = readSavedLevels()
-        val baseBands = defaultEqualizerBands()
+        val baseBands = layout.bands.map { it.copy(levelMb = 0) }
         val bands = when {
             preset != AudioEffectPreset.CUSTOM && savedLevels.isEmpty() -> {
-                val mapped = mapPresetGainsToBandCount(preset.gainsMb, baseBands.size, DEFAULT_MIN_BAND_MB, DEFAULT_MAX_BAND_MB)
+                val mapped = mapPresetGainsToBandCount(preset.gainsMb, baseBands.size, layout.minBandLevelMb, layout.maxBandLevelMb)
                 baseBands.mapIndexed { idx, b -> b.copy(levelMb = mapped[idx]) }
             }
             savedLevels.isNotEmpty() -> {
-                val mapped = mapPresetGainsToBandCount(savedLevels, baseBands.size, DEFAULT_MIN_BAND_MB, DEFAULT_MAX_BAND_MB)
+                val mapped = mapPresetGainsToBandCount(savedLevels, baseBands.size, layout.minBandLevelMb, layout.maxBandLevelMb)
                 baseBands.mapIndexed { idx, b -> b.copy(levelMb = mapped[idx]) }
             }
             else -> baseBands
         }
-        return AudioEffectState(
+        return layout.copy(
             enabled = enabled,
             preset = preset,
             bands = bands,
@@ -371,6 +384,25 @@ class AudioEffectManager internal constructor(
         const val KEY_FX_BASS_STRENGTH = "fx_bass_strength"
         const val KEY_FX_BALANCE = "fx_balance"
     }
+}
+
+/** The setting stored under one of [AudioEffectManager]'s keys, as this profile has it. */
+internal fun DeviceAudioProfile.effectValue(key: String, default: String): String = when (key) {
+    AudioEffectManager.KEY_FX_ENABLED -> fxEnabled.toString()
+    AudioEffectManager.KEY_FX_PRESET -> eqPresetName
+    AudioEffectManager.KEY_FX_BAND_LEVELS -> eqBandLevelsMb.joinToString(",")
+    AudioEffectManager.KEY_FX_BASS_STRENGTH -> bassBoostStrength.toString()
+    AudioEffectManager.KEY_FX_BALANCE -> channelBalance.toString()
+    else -> default
+}
+
+internal fun DeviceAudioProfile.withEffectValue(key: String, value: String): DeviceAudioProfile = when (key) {
+    AudioEffectManager.KEY_FX_ENABLED -> copy(fxEnabled = value == "true")
+    AudioEffectManager.KEY_FX_PRESET -> copy(eqPresetName = value)
+    AudioEffectManager.KEY_FX_BAND_LEVELS -> copy(eqBandLevelsMb = parseBandLevels(value))
+    AudioEffectManager.KEY_FX_BASS_STRENGTH -> copy(bassBoostStrength = value.toIntOrNull() ?: 0)
+    AudioEffectManager.KEY_FX_BALANCE -> copy(channelBalance = value.toFloatOrNull() ?: 0f)
+    else -> this
 }
 
 /**

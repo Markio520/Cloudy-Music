@@ -89,6 +89,8 @@ internal class PlaybackAudioBridge(
         scope.launch {
             val pro = withContext(Dispatchers.IO) { app.proAudio }
             refreshRoute()
+            // Equalizer, bass and balance are kept per output.
+            launch { pro.activeDeviceType.collect { app.playback.audioEffects.reload() } }
             combine(pro.activeDeviceType, pro.deviceProfiles) { device, _ -> pro.getDeviceProfile(device) }
                 .combine(item) { p, item -> p to item }.distinctUntilChanged().collectLatest { (p, item) ->
                     profile = p

@@ -100,6 +100,7 @@ fun ProAudioControlSheet(
     onDisableDeviceEffects: (AudioOutputDeviceType) -> Unit,
     onResetDeviceProfile: (AudioOutputDeviceType) -> Unit,
     onUpdatePlaybackConfig: (AdvancedPlaybackConfig) -> Unit,
+    equalizer: @Composable () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
 
@@ -274,6 +275,9 @@ fun ProAudioControlSheet(
                     )
                 }
             }
+
+            // Equalizer, bass and balance of the same device
+            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) { equalizer() }
 
             // H03: Crossfade, Gapless & Long Audio Resume
             GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {

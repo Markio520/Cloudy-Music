@@ -192,7 +192,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     val playbackNow = viewModel.playbackState.collectAsState()
     val playback by remember { androidx.compose.runtime.derivedStateOf { playbackNow.value.copy(positionMs = 0L) } }
     val sleepTimer by viewModel.sleepTimerState.collectAsState()
-    val audioEffects by viewModel.audioEffectState.collectAsState()
     val downloadTasks by viewModel.downloadTasks.collectAsState()
     val downloadedKeys by viewModel.downloadedKeys.collectAsState()
     val context = LocalContext.current
@@ -1233,7 +1232,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     track = currentTrack,
                     playback = playback,
                     sleepTimer = sleepTimer,
-                    audioEffects = audioEffects,
                     lyricsPrefs = ui.lyricsPrefs,
                     isDownloaded = currentTrack.identityKey in downloadedKeys,
                     initialPanel = playerMorePanel!!,
@@ -1254,17 +1252,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onUnbindLocalLyrics = { viewModel.unbindLocalLyrics(currentTrack) },
                     onSetLyricsCentered = viewModel::setLyricsCentered,
                     onOpenOffsetBar = { lyricOffsetBar = true },
-                    onOpenEqualizer = viewModel.playback.audioEffects::retryIfRefused,
+                    onOpenAudioEffects = { audioPanel = true },
                     onSetLyricFontScale = viewModel::setLyricFontScale,
                     onSetLyricDisplayMode = viewModel::setLyricDisplayMode,
                     onRefetchLyrics = { viewModel.refetchTrackLyrics(currentTrack) },
                     onCopyLyricsFeedback = viewModel::showMessage,
-                    onToggleEqEnabled = viewModel.playback.audioEffects::setEnabled,
-                    onSelectEqPreset = viewModel.playback.audioEffects::selectPreset,
-                    onSetEqBand = viewModel.playback.audioEffects::setBandLevel,
-                    onSetBassBoost = viewModel.playback.audioEffects::setBassBoostStrength,
-                    onSetChannelBalance = viewModel.playback.audioEffects::setChannelBalance,
-                    onResetEq = viewModel.playback.audioEffects::resetToDefault,
                     onDownloadTrack = { viewModel.downloadTrack(currentTrack) },
                     onAddToPlaylist = { trackToAddToPlaylist = currentTrack },
                     sceneName = com.markio520.cloudymusic.ui.player.sceneLabel(ui.scene),

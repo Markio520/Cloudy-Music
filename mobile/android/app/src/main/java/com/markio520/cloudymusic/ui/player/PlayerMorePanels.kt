@@ -64,8 +64,6 @@ import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.formatLyricsForCopy
-import com.markio520.cloudymusic.playback.AudioEffectPreset
-import com.markio520.cloudymusic.playback.AudioEffectState
 import com.markio520.cloudymusic.playback.PlaybackController
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.playback.SleepTimerManager
@@ -84,7 +82,6 @@ enum class PlayerMoreSubPanel {
     SLEEP_TIMER,
     SPEED,
     LYRICS,
-    EQUALIZER,
     STAGE_STYLE,
     QUALITY,
 }
@@ -102,7 +99,6 @@ fun PlayerMoreBottomSheet(
     track: TrackItem,
     playback: PlaybackUiState,
     sleepTimer: SleepTimerState,
-    audioEffects: AudioEffectState,
     lyricsPrefs: LyricsUserPrefs,
     isDownloaded: Boolean,
     initialPanel: PlayerMoreSubPanel = PlayerMoreSubPanel.MENU,
@@ -123,12 +119,7 @@ fun PlayerMoreBottomSheet(
     onRefetchLyrics: () -> Unit,
     onCopyLyricsFeedback: (String) -> Unit,
     /** Result of the last action; repeated inside the lyrics panel, which covers the snackbar. */
-    onToggleEqEnabled: (Boolean) -> Unit,
-    onSelectEqPreset: (AudioEffectPreset) -> Unit,
-    onSetEqBand: (Int, Int) -> Unit,
-    onSetBassBoost: (Int) -> Unit,
-    onSetChannelBalance: (Float) -> Unit,
-    onResetEq: () -> Unit,
+    onOpenAudioEffects: () -> Unit,
     onDownloadTrack: () -> Unit,
     onAddToPlaylist: () -> Unit,
     sceneName: String = "",
@@ -142,7 +133,6 @@ fun PlayerMoreBottomSheet(
     onSetLyricsCentered: (Boolean) -> Unit = {},
     /** Opens the small 时间偏移 bar of the player instead of this sheet. */
     onOpenOffsetBar: () -> Unit = {},
-    onOpenEqualizer: () -> Unit = {},
     floatingLyrics: FloatingLyricsConfig = FloatingLyricsConfig(),
     hasOverlayPermission: Boolean = false,
     onUpdateFloatingLyrics: (FloatingLyricsConfig) -> Unit = {},
@@ -225,7 +215,10 @@ fun PlayerMoreBottomSheet(
                             onDismiss()
                             onAddToPlaylist()
                         }
-                        QuickTile(CloudyIcons.Wave, "音效") { panel = PlayerMoreSubPanel.EQUALIZER }
+                        QuickTile(CloudyIcons.Wave, "音效") {
+                            onDismiss()
+                            onOpenAudioEffects()
+                        }
                         QuickTile(CloudyIcons.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭") {
                             panel = PlayerMoreSubPanel.SLEEP_TIMER
                         }
@@ -369,20 +362,6 @@ fun PlayerMoreBottomSheet(
                         hasOverlayPermission = hasOverlayPermission,
                         onUpdate = onUpdateFloatingLyrics,
                         onRequestPermission = onRequestOverlayPermission,
-                    )
-                }
-
-                PlayerMoreSubPanel.EQUALIZER -> {
-                    androidx.compose.runtime.LaunchedEffect(Unit) { onOpenEqualizer() }
-                    EqualizerPanelContent(
-                        state = audioEffects,
-                        onBack = { panel = PlayerMoreSubPanel.MENU },
-                        onToggleEnabled = onToggleEqEnabled,
-                        onSelectPreset = onSelectEqPreset,
-                        onSetBand = onSetEqBand,
-                        onSetBassBoost = onSetBassBoost,
-                        onSetBalance = onSetChannelBalance,
-                        onReset = onResetEq,
                     )
                 }
             }
@@ -911,129 +890,6 @@ private fun LyricChipRow(title: String, chips: List<Pair<String, Boolean>>, onCl
                     Text(label, fontSize = 12.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun EqualizerPanelContent(
-    state: AudioEffectState,
-    onBack: () -> Unit,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSelectPreset: (AudioEffectPreset) -> Unit,
-    onSetBand: (Int, Int) -> Unit,
-    onSetBassBoost: (Int) -> Unit,
-    onSetBalance: (Float) -> Unit,
-    onReset: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    SubPanelHeader("音效与均衡器", onBack = onBack)
-
-    if (!state.supported && !state.balanceSupported) {
-        Text(
-            text = state.unsupportedReason.orEmpty().ifBlank { "当前设备不支持原生均衡器音效" },
-            fontSize = 13.sp,
-            color = c.inkMuted,
-        )
-        return
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("启用音效", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onReset) { Text("恢复默认", color = c.accent) }
-            CloudySwitch(checked = state.enabled, onCheckedChange = onToggleEnabled)
-        }
-    }
-
-    if (state.supported) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AudioEffectPreset.entries.filter { it != AudioEffectPreset.CUSTOM }.forEach { preset ->
-                val active = state.preset == preset
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (active) c.accent else c.hoverVeil)
-                        .clickable(enabled = state.enabled) { onSelectPreset(preset) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text(preset.label, fontSize = 12.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
-                }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            state.bands.forEach { band ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(band.freqLabel, fontSize = 11.5.sp, color = c.inkSecondary, modifier = Modifier.width(56.dp))
-                    CloudySlider(
-                        value = band.levelMb.toFloat(),
-                        onValueChange = { onSetBand(band.index, it.roundToInt()) },
-                        valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
-                        enabled = state.enabled,
-                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                    )
-                    Text(
-                        text = "${band.levelMb / 100}dB",
-                        fontSize = 11.sp,
-                        color = c.inkMuted,
-                        modifier = Modifier.width(42.dp),
-                    )
-                }
-            }
-        }
-    } else if (!state.unsupportedReason.isNullOrBlank()) {
-        Text(state.unsupportedReason.orEmpty(), fontSize = 12.sp, color = c.inkMuted)
-    }
-
-    if (state.bassBoostSupported) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("低音增强", fontSize = 13.sp, color = c.inkPrimary, modifier = Modifier.width(68.dp))
-            CloudySlider(
-                value = state.bassBoostStrength.toFloat(),
-                onValueChange = { onSetBassBoost(it.roundToInt()) },
-                valueRange = 0f..1000f,
-                enabled = state.enabled,
-                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-            )
-            Text("${state.bassBoostStrength / 10}%", fontSize = 11.5.sp, color = c.inkMuted, modifier = Modifier.width(40.dp))
-        }
-    }
-
-    if (state.balanceSupported) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("声道平衡", fontSize = 13.sp, color = c.inkPrimary, modifier = Modifier.width(68.dp))
-            CloudySlider(
-                value = state.channelBalance,
-                onValueChange = onSetBalance,
-                valueRange = -1f..1f,
-                enabled = state.enabled,
-                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-            )
-            val label = when {
-                state.channelBalance < -0.05f -> "左"
-                state.channelBalance > 0.05f -> "右"
-                else -> "中"
-            }
-            Text(label, fontSize = 11.5.sp, color = c.inkMuted, modifier = Modifier.width(30.dp))
         }
     }
 }

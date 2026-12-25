@@ -194,10 +194,11 @@ class PlaybackController(
     )
 
     val audioEffects: AudioEffectManager = AudioEffectManager(
-        getState = { key, default -> repository.db.getState(key, default) },
+        getState = { key, default -> proAudioProvider()?.getDeviceProfile()?.effectValue(key, default) ?: default },
         putState = { key, value ->
-            scope.launch(writes + storageErrors) {
-                repository.db.putState(key, value)
+            proAudioProvider()?.let { pro ->
+                val device = pro.activeDeviceType.value // The one in use when the change was made.
+                scope.launch(writes + storageErrors) { pro.editDeviceProfile(device) { it.withEffectValue(key, value) } }
             }
         },
         scope = scope,
@@ -901,7 +902,7 @@ class PlaybackController(
 
     /** Tries the hosts of the enabled sources, all at once. The private cloud may sit in the local network and proves nothing. */
     private suspend fun internetReachable(): Boolean = withContext(Dispatchers.IO) {
-        val hosts = sourceHosts(repository.db.getSourcePacks().filter { it.enabled }.map { it.sourcesJson })
+        val hosts = sourceHosts(repository.db.getSourcePacks().filter { it.enabled }.map { it.childrenJson })
         hosts.map { (host, port) ->
             async { runCatching { Socket().use { it.connect(InetSocketAddress(host, port), PROBE_TIMEOUT_MS) } }.isSuccess }
         }.awaitAll().any { it }
@@ -1981,7 +1982,7 @@ internal fun countsAsOffline(connected: Boolean, validated: Boolean, networkErro
 
 private val HTTP_ORIGIN = Regex("""(https?):(?:\\?/){2}([A-Za-z0-9.-]+)(?::(\d{1,5}))?""")
 
-/** Hosts and ports named in the source documents, a few are enough to tell whether the network works. */
+/** Hosts and ports named in the sources of the installed packs, a few are enough to tell whether the network works. */
 internal fun sourceHosts(documents: List<String>, limit: Int = 4): List<Pair<String, Int>> =
     documents.asSequence().flatMap { HTTP_ORIGIN.findAll(it) }.mapNotNull { match ->
         val (scheme, host, port) = match.destructured

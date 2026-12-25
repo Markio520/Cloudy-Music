@@ -586,6 +586,8 @@ data class DeviceAudioProfile(
     val deviceType: AudioOutputDeviceType,
     val fxEnabled: Boolean = false,
     val eqPresetName: String = "FLAT",
+    /** The bands as last set, with the band count of the equalizer they were set on. */
+    val eqBandLevelsMb: List<Int> = emptyList(),
     val bassBoostStrength: Int = 0,
     val channelBalance: Float = 0f,
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
@@ -1158,6 +1160,12 @@ class ProAudioManager(private val store: KeyValueStore) {
     fun getDeviceProfile(deviceType: AudioOutputDeviceType = _activeDeviceType.value): DeviceAudioProfile =
         _deviceProfiles.value[deviceType] ?: DeviceAudioProfile.defaultFor(deviceType)
 
+    /** Changes what [change] touches and nothing else, also when the panel and the player write at once. */
+    @Synchronized
+    fun editDeviceProfile(deviceType: AudioOutputDeviceType, change: (DeviceAudioProfile) -> DeviceAudioProfile) =
+        updateDeviceProfile(change(getDeviceProfile(deviceType)))
+
+    @Synchronized
     fun updateDeviceProfile(profile: DeviceAudioProfile) {
         val sanitized = profile.copy(
             bassBoostStrength = profile.bassBoostStrength.coerceIn(0, 1000),
@@ -1225,6 +1233,7 @@ class ProAudioManager(private val store: KeyValueStore) {
                     deviceType = type,
                     fxEnabled = p.optBoolean("fxEnabled", false),
                     eqPresetName = p.optString("eqPresetName", "FLAT"),
+                    eqBandLevelsMb = p.optString("eqBandLevelsMb", "").split(',').mapNotNull { it.toIntOrNull() },
                     bassBoostStrength = p.optInt("bassBoostStrength", 0).coerceIn(0, 1000),
                     channelBalance = p.optDouble("channelBalance", 0.0).toFloat().coerceIn(-1f, 1f),
                     replayGainMode = ReplayGainMode.fromStorage(p.optString("replayGainMode", "OFF")),
@@ -1244,6 +1253,7 @@ class ProAudioManager(private val store: KeyValueStore) {
                 JSONObject().apply {
                     put("fxEnabled", p.fxEnabled)
                     put("eqPresetName", p.eqPresetName)
+                    put("eqBandLevelsMb", p.eqBandLevelsMb.joinToString(","))
                     put("bassBoostStrength", p.bassBoostStrength)
                     put("channelBalance", p.channelBalance.toDouble())
                     put("replayGainMode", p.replayGainMode.name)

@@ -1,5 +1,14 @@
 package com.markio520.cloudymusic.ui
 
+import org.robolectric.shadows.ShadowDialog
+import com.markio520.cloudymusic.ui.screens.ProAudioControlSheet
+import com.markio520.cloudymusic.ui.screens.EqualizerContent
+import com.markio520.cloudymusic.playback.AudioEffectState
+import com.markio520.cloudymusic.data.audio.DeviceAudioProfile
+import com.markio520.cloudymusic.data.audio.AudioOutputDeviceType
+import com.markio520.cloudymusic.data.audio.AdvancedPlaybackConfig
+import androidx.compose.ui.test.performScrollTo
+import androidx.activity.ComponentDialog
 import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -62,6 +71,32 @@ class ShellPagesTest {
 
     private fun scrollTo(text: String) = compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
 
+    /** The one audio panel both Settings and the player open: loudness and the equalizer of one output. */
+    @Test
+    fun oneAudioPanelHoldsLoudnessAndEqualizer() {
+        var disabled: AudioOutputDeviceType? = null
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                ProAudioControlSheet(
+                    activeDeviceType = AudioOutputDeviceType.SPEAKER,
+                    selectedDeviceProfile = DeviceAudioProfile.defaultFor(AudioOutputDeviceType.SPEAKER),
+                    playbackConfig = AdvancedPlaybackConfig(), onDismiss = {}, onSelectDeviceProfile = {},
+                    onUpdateDeviceProfile = {}, onDisableDeviceEffects = { disabled = it }, onResetDeviceProfile = {},
+                    onUpdatePlaybackConfig = {},
+                    equalizer = {
+                        EqualizerContent(AudioEffectState(supported = true, bassBoostSupported = true, enabled = true), {}, {}, { _, _ -> }, {}, {})
+                    },
+                )
+            }
+        }
+        screen.settle()
+        screen.shot("音效面板", (ShadowDialog.getLatestDialog() as ComponentDialog).window!!.decorView)
+        compose.onNodeWithText("响度平衡 (ReplayGain)").assertExists()
+        compose.onNodeWithText("均衡器").assertExists()
+        compose.onNodeWithText("一键关闭音效").performScrollTo().performClick()
+        assertEquals(AudioOutputDeviceType.SPEAKER, disabled)
+    }
+
     @Test
     fun settingsOpenTheSceneAndFade() {
         compose.setContent { Settings() }
@@ -107,7 +142,7 @@ class ShellPagesTest {
             CloudyMusicTheme(ThemePreference.LIGHT) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     Box(Modifier.fillMaxSize().background(CloudyTheme.colors.background)) {
-                        if (bar) CapsuleBottomBar(MainTab.HOME, track, false, { 0.3f }, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
+                        if (bar) CapsuleBottomBar(MainTab.HOME, track, false, false, { 0.3f }, {}, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
                         else FloatingMiniPlayer(track, false, { 0.3f }, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
                     }
                 }

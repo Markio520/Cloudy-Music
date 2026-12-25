@@ -14,6 +14,10 @@ import com.markio520.cloudymusic.data.audio.VerifiedQualityTier
 import com.markio520.cloudymusic.data.local.KeyValueStore
 import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.playback.AudioEffectManager
+import com.markio520.cloudymusic.playback.AudioEffectPreset
+import com.markio520.cloudymusic.playback.effectValue
+import com.markio520.cloudymusic.playback.withEffectValue
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
@@ -287,6 +291,61 @@ class ProAudioManagerTest {
             DeviceAudioProfile.defaultFor(AudioOutputDeviceType.BLUETOOTH),
             reloaded.getDeviceProfile(AudioOutputDeviceType.BLUETOOTH),
         )
+    }
+
+    /** The equalizer as the app wires it: its settings are the profile of the output in use. */
+    private fun effectsOf(pro: ProAudioManager) = AudioEffectManager(
+        getState = { key, default -> pro.getDeviceProfile().effectValue(key, default) },
+        putState = { key, value -> pro.editDeviceProfile(pro.activeDeviceType.value) { it.withEffectValue(key, value) } },
+    )
+
+    @Test
+    fun equalizerAndCustomBandsFollowTheOutputDevice() {
+        val store = InMemoryKvStore()
+        val pro = ProAudioManager(store)
+        val effects = effectsOf(pro)
+        effects.setEnabled(true)
+        effects.setBandLevel(0, 600)
+        effects.setBassBoostStrength(300)
+
+        pro.setActiveDevice(AudioOutputDeviceType.BLUETOOTH)
+        effects.reload()
+        assertFalse(effects.state.value.enabled)
+        assertEquals(0, effects.state.value.bands.first().levelMb)
+        assertEquals(0, effects.state.value.bassBoostStrength)
+        effects.setEnabled(true)
+        effects.selectPreset(AudioEffectPreset.ROCK)
+
+        pro.setActiveDevice(AudioOutputDeviceType.SPEAKER)
+        effects.reload()
+        assertEquals(AudioEffectPreset.CUSTOM, effects.state.value.preset)
+        assertEquals(600, effects.state.value.bands.first().levelMb)
+        assertEquals(300, effects.state.value.bassBoostStrength)
+
+        // And after a restart.
+        val again = ProAudioManager(store)
+        assertEquals(600, effectsOf(again).state.value.bands.first().levelMb)
+        again.setActiveDevice(AudioOutputDeviceType.BLUETOOTH)
+        assertEquals(AudioEffectPreset.ROCK, effectsOf(again).state.value.preset)
+    }
+
+    @Test
+    fun turningEffectsOffTurnsOffEveryOne() {
+        val pro = ProAudioManager(InMemoryKvStore())
+        val effects = effectsOf(pro)
+        var balance = 0f
+        effects.bindChannelBalanceSink { balance = it }
+        effects.setEnabled(true)
+        effects.setChannelBalance(0.5f)
+        pro.editDeviceProfile(AudioOutputDeviceType.SPEAKER) { it.copy(replayGainMode = ReplayGainMode.TRACK) }
+        assertEquals(0.5f, balance)
+
+        pro.disableProfileEffects(AudioOutputDeviceType.SPEAKER)
+        effects.reload()
+
+        assertFalse(effects.state.value.enabled) // Equalizer and bass boost follow this switch.
+        assertEquals(0f, balance)
+        assertEquals(ReplayGainMode.OFF, pro.getDeviceProfile(AudioOutputDeviceType.SPEAKER).replayGainMode)
     }
 
     // =========================================================================
