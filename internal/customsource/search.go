@@ -338,13 +338,13 @@ func (m *Manager) SearchProgressFor(ctx context.Context, sourceID, q string, pro
 	}
 	count := len(jobs)
 	if sourceID != "" && matched == 0 {
-		return nil, errors.New("no matching source enabled")
+		return nil, errNoSource
 	}
 	if searchable == 0 {
 		return nil, errors.New("no searchable sources")
 	}
 	if count == 0 {
-		return nil, errors.New("sources temporarily unavailable")
+		return nil, ErrCooling
 	}
 	close(jobs)
 	for range min(4, count) {
@@ -357,7 +357,7 @@ func (m *Manager) SearchProgressFor(ctx context.Context, sourceID, q string, pro
 				if !m.available(s.ID()) {
 					// The source may have been cooled while this request was
 					// queued; report it as unavailable without hitting upstream.
-					ch <- reply{i, nil, errors.New("sources temporarily unavailable")}
+					ch <- reply{i, nil, ErrCooling}
 					continue
 				}
 				sub, stop := context.WithTimeout(all, m.deadline(s))
@@ -370,10 +370,10 @@ func (m *Manager) SearchProgressFor(ctx context.Context, sourceID, q string, pro
 						// this worker waited for its throttle slot; never issue
 						// an upstream request during cooldown.
 						stop()
-						ch <- reply{i, nil, errors.New("sources temporarily unavailable")}
+						ch <- reply{i, nil, ErrCooling}
 						continue
 					}
-					tracks, err = s.Search(sub, strings.TrimSpace(q))
+					tracks, err = m.search(sub, s, strings.TrimSpace(q))
 				}
 				if sub.Err() != nil {
 					err = sub.Err()

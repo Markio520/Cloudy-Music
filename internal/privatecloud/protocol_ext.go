@@ -51,6 +51,9 @@ type OrderBatch struct {
 	Records []OrderRecord `json:"records,omitempty"`
 }
 
+// Validate reports why the song cannot be part of a playlist order.
+func (s OrderSong) Validate() error { return validSongKey(s.Source, s.Key) }
+
 func validSongKey(source, key string) error {
 	if source == "" || key == "" {
 		return errors.New("曲目缺少来源标识或来源内键")

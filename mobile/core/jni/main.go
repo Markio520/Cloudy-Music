@@ -1,25 +1,28 @@
-//go:build android && cgo
+//go:build cgo && (android || jnihost)
 
+// The jnihost tag builds the same bridge for a desktop JVM, to check it
+// without a device.
 package main
 
 /*
 #include <jni.h>
-#include <stdlib.h>
 
-static const char* jniGetUTF(JNIEnv* env, jstring s) {
-    if (s == NULL) return NULL;
-    return (*env)->GetStringUTFChars(env, s, NULL);
+// Any call below can leave an exception pending, out of memory above all.
+// Nothing else may be called then; returning to Java throws it.
+static jsize lengthOf(JNIEnv* env, jbyteArray a) {
+    return a == NULL ? 0 : (*env)->GetArrayLength(env, a);
 }
 
-static void jniReleaseUTF(JNIEnv* env, jstring s, const char* c) {
-    if (s != NULL && c != NULL) {
-        (*env)->ReleaseStringUTFChars(env, s, c);
-    }
+static int copyIn(JNIEnv* env, jbyteArray a, jsize n, void* out) {
+    (*env)->GetByteArrayRegion(env, a, 0, n, (jbyte*)out);
+    return !(*env)->ExceptionCheck(env);
 }
 
-static jstring jniNewUTF(JNIEnv* env, const char* c) {
-    if (c == NULL) return (*env)->NewStringUTF(env, "");
-    return (*env)->NewStringUTF(env, c);
+static jbyteArray copyOut(JNIEnv* env, const void* data, jsize n) {
+    jbyteArray a = (*env)->NewByteArray(env, n);
+    if (a == NULL) return NULL;
+    (*env)->SetByteArrayRegion(env, a, 0, n, (const jbyte*)data);
+    return (*env)->ExceptionCheck(env) ? NULL : a;
 }
 */
 import "C"
@@ -29,29 +32,40 @@ import (
 	"github.com/Markio520/Cloudy-Music/mobile/core"
 )
 
+func bytesOf(env *C.JNIEnv, a C.jbyteArray) ([]byte, bool) {
+	n := C.lengthOf(env, a)
+	if n == 0 {
+		return nil, true
+	}
+	b := make([]byte, int(n))
+	return b, C.copyIn(env, a, n, unsafe.Pointer(&b[0])) != 0
+}
+
 //export Java_com_markio520_cloudymusic_core_NativeBridge_nativeInvoke
 func Java_com_markio520_cloudymusic_core_NativeBridge_nativeInvoke(
 	env *C.JNIEnv,
-	_ C.jclass,
-	jMethod C.jstring,
-	jPayload C.jstring,
-) C.jstring {
-	cMethod := C.jniGetUTF(env, jMethod)
-	cPayload := C.jniGetUTF(env, jPayload)
-	method := ""
-	if cMethod != nil {
-		method = C.GoString(cMethod)
-		C.jniReleaseUTF(env, jMethod, cMethod)
+	cls C.jclass,
+	id C.jlong,
+	jMethod C.jbyteArray,
+	jPayload C.jbyteArray,
+) C.jbyteArray {
+	var none C.jbyteArray
+	method, ok := bytesOf(env, jMethod)
+	if !ok {
+		return none
 	}
-	payload := ""
-	if cPayload != nil {
-		payload = C.GoString(cPayload)
-		C.jniReleaseUTF(env, jPayload, cPayload)
+	payload, ok := bytesOf(env, jPayload)
+	if !ok {
+		return none
 	}
-	out := core.Invoke(method, payload)
-	cOut := C.CString(out)
-	defer C.free(unsafe.Pointer(cOut))
-	return C.jniNewUTF(env, cOut)
+	// Never empty: InvokeCall always answers with an envelope.
+	out := core.InvokeCall(int64(id), string(method), payload)
+	return C.copyOut(env, unsafe.Pointer(&out[0]), C.jsize(len(out)))
+}
+
+//export Java_com_markio520_cloudymusic_core_NativeBridge_nativeCancel
+func Java_com_markio520_cloudymusic_core_NativeBridge_nativeCancel(env *C.JNIEnv, cls C.jclass, id C.jlong) {
+	core.Cancel(int64(id))
 }
 
 func main() {}

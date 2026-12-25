@@ -3,6 +3,7 @@ package songmatch
 
 import (
 	"context"
+	"github.com/Markio520/Cloudy-Music/internal/hanzi"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"slices"
 	"strings"
@@ -230,7 +231,7 @@ func compareTitles(a, b string) int {
 	if a == b {
 		return exactTitleScore
 	}
-	a, b = simplify(a), simplify(b)
+	a, b = hanzi.Simplify(a), hanzi.Simplify(b)
 	if a == b {
 		return exactTitleScore
 	}

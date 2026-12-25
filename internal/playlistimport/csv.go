@@ -35,6 +35,8 @@ var csvColumns = map[string]string{
 	"歌单名": "playlist", "歌单": "playlist", "歌单名称": "playlist",
 	"playlist": "playlist", "playlistname": "playlist",
 
+	"路径": "path", "文件": "path", "path": "path", "file": "path", "filename": "path",
+
 	// 明确忽略的列：序号、曲序、封面、试听地址等——它们不参与解析，也不当表头用。
 	"序号": "ignore", "曲序": "ignore", "顺序": "ignore", "编号": "ignore", "排名": "ignore",
 	"#": "ignore", "no": "ignore", "index": "ignore", "tracknumber": "ignore",
@@ -89,6 +91,7 @@ func ParseCSV(input string) (Preview, error) {
 	if err := tableToPreview(&p, rows, tableOptions{
 		rawSep:       ",",
 		skipBlankRow: false,
+		unquote:      true,
 		noHeaderWarn: "CSV 没有表头，按 歌名, 歌手, 专辑, 时长 的列序解析",
 	}); err != nil {
 		return p, err

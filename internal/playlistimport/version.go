@@ -21,7 +21,7 @@ var versionWords = map[string]string{
 
 // VersionTags 找出标题里的版本词，返回规范化的标记（去重、排序）。
 func VersionTags(s string) []string {
-	low := strings.ToLower(s)
+	low := strings.ToLower(narrow(s))
 	seen := map[string]bool{}
 	// 英文词按词边界看（live 不能匹配 deliver）。
 	tokens := strings.FieldsFunc(low, func(r rune) bool {

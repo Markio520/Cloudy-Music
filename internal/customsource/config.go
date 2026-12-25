@@ -127,6 +127,31 @@ func New(cfg Config, logf func(string, ...any)) (*Manager, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
+	m, err := newManager(cfg, logf)
+	if err != nil {
+		return nil, err
+	}
+	for i, spec := range cfg.Sources {
+		if !spec.Enabled {
+			continue
+		}
+		s, err := registeredSource(spec)
+		if err != nil {
+			return nil, fmt.Errorf("source %d: %w", i+1, err)
+		}
+		m.sources = append(m.sources, s)
+		if spec.TimeoutMS > 0 {
+			m.limits[s.ID()] = time.Duration(spec.TimeoutMS) * time.Millisecond
+		}
+	}
+	if len(m.sources) == 0 {
+		return nil, nil
+	}
+	return m, nil
+}
+
+// newManager has cfg's options and no sources yet.
+func newManager(cfg Config, logf func(string, ...any)) (*Manager, error) {
 	if err := cfg.checkOptions(); err != nil {
 		return nil, err
 	}
@@ -148,22 +173,6 @@ func New(cfg Config, logf func(string, ...any)) (*Manager, error) {
 	}
 	if cfg.LogEnabled {
 		m.logf = logf
-	}
-	for i, spec := range cfg.Sources {
-		if !spec.Enabled {
-			continue
-		}
-		s, err := registeredSource(spec)
-		if err != nil {
-			return nil, fmt.Errorf("source %d: %w", i+1, err)
-		}
-		m.sources = append(m.sources, s)
-		if spec.TimeoutMS > 0 {
-			m.limits[s.ID()] = time.Duration(spec.TimeoutMS) * time.Millisecond
-		}
-	}
-	if len(m.sources) == 0 {
-		return nil, nil
 	}
 	return m, nil
 }

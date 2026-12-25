@@ -40,7 +40,7 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 			sub, cancel := context.WithTimeout(all, m.deadline(s))
 			epoch := m.beginHealth(s.ID())
 			err := m.waitSearch(sub, s)
-			if errors.Is(err, errSourceCooling) || (err == nil && !m.available(s.ID())) {
+			if errors.Is(err, ErrCooling) || (err == nil && !m.available(s.ID())) {
 				// Cooled while this request waited for its throttle slot.
 				cooling = true
 				cancel()
@@ -48,7 +48,7 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 			}
 			if err == nil {
 				var hits []Track
-				hits, err = s.Search(sub, t.Title)
+				hits, err = m.search(sub, s, t.Title)
 				if err == nil && sub.Err() != nil {
 					err = sub.Err()
 				}
@@ -75,7 +75,7 @@ func (m *Manager) RecheckDownload(ctx context.Context, t Track) (Track, error) {
 	}
 	if len(t.Candidates) == 0 {
 		if cooling && ctx.Err() == nil {
-			return Track{}, errors.New("sources temporarily unavailable")
+			return Track{}, ErrCooling
 		}
 		return Track{}, errors.New("catalogue no longer permits download")
 	}

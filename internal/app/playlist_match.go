@@ -175,7 +175,7 @@ func (a *app) playlistImportBuildPlan(positions []int) *playlistImportMatchPlan 
 		e := playlistimport.Entry{Pos: r.Pos, Title: r.Title, Artists: append([]string(nil), r.Artists...),
 			Album: r.Album, DurationMS: r.DurationMS, SourceID: r.SourceID, SourceKey: r.SourceKey}
 		plan.entries[pos] = e
-		if key := playlistimport.Fold(e.Title); key != "" {
+		if key := playlistimport.TitleKey(e.Title); key != "" {
 			if hits := localByTitle[key]; len(hits) > 0 {
 				plan.local[pos] = hits
 			}
@@ -217,7 +217,7 @@ func (a *app) playlistImportLocalIndex(playlist int64) map[string][]customsource
 		if t.SourceID == "" || t.SourceKey == "" || t.SourceID == playlistImportSourceID {
 			return
 		}
-		titleKey := playlistimport.Fold(t.Name)
+		titleKey := playlistimport.TitleKey(t.Name)
 		if titleKey == "" {
 			return
 		}
@@ -254,7 +254,7 @@ func (a *app) playlistImportLocalIndex(playlist int64) map[string][]customsource
 
 // playlistImportLocalHits 是“先本地”的单条查询入口（保留给直接调用方与测试）。
 func (a *app) playlistImportLocalHits(playlist int64, e playlistimport.Entry) []customsource.Track {
-	key := playlistimport.Fold(e.Title)
+	key := playlistimport.TitleKey(e.Title)
 	if key == "" {
 		return nil
 	}

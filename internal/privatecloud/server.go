@@ -717,7 +717,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleProfile(w, r, hash)
 		return
 	case "/v1/order":
-		if !s.admitSync(w, r, hash, 2<<20) {
+		if !s.admitSync(w, r, hash, MaxSyncRequest) {
 			return
 		}
 		defer s.releaseSync()
@@ -731,7 +731,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleExtras(w, r, hash)
 		return
 	case "/v1/sync":
-		if !s.admitSync(w, r, hash, 2<<20) {
+		if !s.admitSync(w, r, hash, MaxSyncRequest) {
 			return
 		}
 		defer s.releaseSync()
@@ -741,7 +741,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var b Batch
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxSyncRequest))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF || b.After < 0 || len(b.Changes) > 100 {
 		w.WriteHeader(400)

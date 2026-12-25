@@ -195,9 +195,9 @@ func TestSearchBackoffRecoveryAndSuccessReset(t *testing.T) {
 	if _, err := m.Search(t.Context(), "song"); err == nil {
 		t.Fatal("search succeeded while source was failing")
 	}
-	m.mu.Lock()
-	h := m.health[id]
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	h := m.book().sources[id]
+	m.book().mu.Unlock()
 	if h.failures != 1 || h.until.IsZero() || m.available(id) {
 		t.Fatalf("failure was not cooled down: %+v available=%v", h, m.available(id))
 	}
@@ -212,9 +212,9 @@ func TestSearchBackoffRecoveryAndSuccessReset(t *testing.T) {
 	if _, err := m.Search(t.Context(), "song"); err != nil {
 		t.Fatalf("recovered search: %v", err)
 	}
-	m.mu.Lock()
-	h = m.health[id]
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	h = m.book().sources[id]
+	m.book().mu.Unlock()
 	if h.failures != 0 || !h.until.IsZero() || !m.available(id) {
 		t.Fatalf("success did not reset health: %+v", h)
 	}
@@ -263,9 +263,9 @@ func TestCanceledSearchDoesNotCoolSource(t *testing.T) {
 		t.Fatal("search did not stop")
 	}
 	id := m.sources[0].ID()
-	m.mu.Lock()
-	h := m.health[id]
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	h := m.book().sources[id]
+	m.book().mu.Unlock()
 	if h.failures != 0 || !m.available(id) {
 		t.Fatalf("canceled request punished source: %+v", h)
 	}
@@ -293,9 +293,9 @@ func TestSearchTimeoutCoolsSource(t *testing.T) {
 		t.Fatalf("timeout search: %v", err)
 	}
 	id := m.sources[0].ID()
-	m.mu.Lock()
-	h := m.health[id]
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	h := m.book().sources[id]
+	m.book().mu.Unlock()
 	if h.failures != 1 || m.available(id) {
 		t.Fatalf("timeout was not recorded: %+v available=%v", h, m.available(id))
 	}

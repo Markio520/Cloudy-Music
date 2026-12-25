@@ -37,6 +37,15 @@ type Device struct {
 	Base, Token, Library string
 }
 
+// MaxSyncRequest is the largest body /v1/sync and /v1/order read.
+const MaxSyncRequest = 2 << 20
+
+// MaxOrderUpdates is how many playlist orders one /v1/order request carries.
+const MaxOrderUpdates = 64
+
+// maxSongText bounds a song's title, artist and album together, in bytes.
+const maxSongText = 4096
+
 func ID() string             { var b [24]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func digest(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
 func validID(v string) bool  { _, err := hex.DecodeString(v); return len(v) == 48 && err == nil }
@@ -97,7 +106,7 @@ func (c Change) Validate() error {
 				return fmt.Errorf("来源键或元数据含控制字符")
 			}
 		}
-		if len(s.Artist)+len(s.Title)+len(s.Album) > 4096 || s.Duration < 0 {
+		if len(s.Artist)+len(s.Title)+len(s.Album) > maxSongText || s.Duration < 0 {
 			return fmt.Errorf("曲目元数据过长或时长无效")
 		}
 	default:
@@ -110,6 +119,48 @@ func (c Change) Validate() error {
 // change enters the pending queue) and the server (before it stores a batch).
 // It returns a readable reason so callers can tell the listener what is wrong.
 func ValidateChange(c Change) error { return c.Validate() }
+
+// CleanChange repairs the display fields of a song change so that a recording
+// with an odd tag still syncs: control characters become spaces, bidirectional
+// marks go, long names are shortened. The source, key and playlist name are
+// left alone: changing those would make it another song or rename the list.
+func CleanChange(c Change) Change {
+	if c.Kind != "add" && c.Kind != "remove" {
+		return c
+	}
+	s := &c.Song
+	s.Title, s.Artist, s.Album = cleanText(s.Title), cleanText(s.Artist), cleanText(s.Album)
+	if len(s.Title)+len(s.Artist)+len(s.Album) > maxSongText {
+		s.Title = cutText(s.Title, maxSongText/2)
+		s.Artist = cutText(s.Artist, maxSongText/4)
+		s.Album = cutText(s.Album, maxSongText/4)
+	}
+	s.Duration = max(s.Duration, 0)
+	return c
+}
+
+func cleanText(v string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		switch {
+		case unicode.In(r, unicode.Bidi_Control):
+			return -1
+		case unicode.IsControl(r):
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(v, "")))
+}
+
+// cutText keeps at most n bytes of v, on a rune boundary.
+func cutText(v string, n int) string {
+	if len(v) <= n {
+		return v
+	}
+	for n > 0 && !utf8.RuneStart(v[n]) {
+		n--
+	}
+	return strings.TrimSpace(v[:n])
+}
 
 func (c Change) valid() bool { return c.Validate() == nil }
 

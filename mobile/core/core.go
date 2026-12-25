@@ -4,20 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
 	"github.com/Markio520/Cloudy-Music/internal/model"
-	"github.com/Markio520/Cloudy-Music/internal/playlistimport"
 	"github.com/Markio520/Cloudy-Music/internal/privatecloud"
-	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
@@ -32,9 +28,19 @@ type Envelope struct {
 	Meta  any             `json:"meta,omitempty"`
 }
 
-// Invoke dispatches a JSON-encoded command to the shared Cloudy Music Go core.
-// Every call is self-contained, panic-safe, and returns a UTF-8 JSON Envelope.
-func Invoke(method, payload string) (result string) {
+// callTimeout bounds one call. Requests to a source or the cloud have shorter
+// limits of their own.
+const callTimeout = 20 * time.Second
+
+// Invoke runs one command that cannot be canceled. See InvokeCall.
+func Invoke(method, payload string) string {
+	return string(InvokeCall(0, method, []byte(payload)))
+}
+
+// InvokeCall dispatches a JSON-encoded command to the shared Cloudy Music Go
+// core and returns a UTF-8 JSON Envelope. It never panics. Cancel with the
+// same id, unless that is 0, ends the call early with code "cancelled".
+func InvokeCall(id int64, method string, payload []byte) (result []byte) {
 	defer func() {
 		if r := recover(); r != nil {
 			result = marshalEnvelope(Envelope{
@@ -45,15 +51,19 @@ func Invoke(method, payload string) (result string) {
 		}
 	}()
 
-	raw := []byte(strings.TrimSpace(payload))
+	raw := bytes.TrimSpace(payload)
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
+	defer calls.start(id, cancel)()
 
 	data, err := dispatch(ctx, strings.TrimSpace(method), raw)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return marshalEnvelope(Envelope{OK: false, Code: "cancelled", Error: "已取消"})
+	}
 	if err != nil {
 		return marshalError(err)
 	}
@@ -64,15 +74,27 @@ func Invoke(method, payload string) (result string) {
 	return marshalEnvelope(Envelope{OK: true, Data: encoded})
 }
 
-func marshalEnvelope(e Envelope) string {
+func marshalEnvelope(e Envelope) []byte {
 	b, err := json.Marshal(e)
 	if err != nil {
-		return `{"ok":false,"code":"encode_error","error":"failed to encode response"}`
+		return []byte(`{"ok":false,"code":"encode_error","error":"failed to encode response"}`)
 	}
-	return string(b)
+	return b
 }
 
-func marshalError(err error) string {
+// codedError is an error whose code the Android side acts on.
+type codedError struct{ code, message string }
+
+func (e *codedError) Error() string { return e.message }
+
+func marshalError(err error) []byte {
+	var coded *codedError
+	if errors.As(err, &coded) {
+		return marshalEnvelope(Envelope{OK: false, Code: coded.code, Error: coded.message})
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return marshalEnvelope(Envelope{OK: false, Code: "timeout", Error: "请求超时，请稍后重试"})
+	}
 	var limitErr *privatecloud.DeviceLimitError
 	if errors.As(err, &limitErr) {
 		return marshalEnvelope(Envelope{
@@ -156,11 +178,19 @@ func dispatch(ctx context.Context, method string, raw []byte) (any, error) {
 		return handleTrackIdentity(raw)
 	case "playlist.parse":
 		return handlePlaylistParse(raw)
+	case "playlist.match":
+		return handlePlaylistMatch(ctx, raw)
+	case "text.decode":
+		return handleTextDecode(raw)
+	case "track.read_tags":
+		return handleReadTags(raw)
 
 	case "cloud.new_id":
 		return map[string]string{"id": privatecloud.ID()}, nil
-	case "cloud.validate_change":
-		return handleValidateChange(raw)
+	case "cloud.new_ids":
+		return handleNewIDs(raw)
+	case "cloud.check_changes":
+		return handleCheckChanges(raw)
 	case "cloud.pair":
 		return handleCloudPair(ctx, raw)
 	case "cloud.login":
@@ -216,6 +246,13 @@ func dispatch(ctx context.Context, method string, raw []byte) (any, error) {
 		return handleSourceSearch(ctx, raw)
 	case "source.resolve":
 		return handleSourceResolve(ctx, raw)
+	case "source.resolve_download":
+		return handleSourceResolveDownload(ctx, raw)
+	case "source.status":
+		return handleSourceStatus(raw)
+	case "source.reset_status":
+		sourceSets.forgive()
+		return map[string]bool{"reset": true}, nil
 	case "source.lyrics":
 		return handleSourceLyrics(ctx, raw)
 
@@ -251,6 +288,7 @@ type lyricsLineDTO struct {
 
 func handleLyricsParse(raw []byte) (any, error) {
 	var req struct {
+		Text        string `json:"text"`
 		LRC         string `json:"lrc"`
 		Translation string `json:"translation"`
 		YRC         string `json:"yrc"`
@@ -258,7 +296,15 @@ func handleLyricsParse(raw []byte) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, errors.New("歌词参数解析失败")
 	}
-	lines := lyrics.Build(req.LRC, req.Translation, req.YRC)
+	// Text is lyrics of an unknown kind, as a file or a source gives them: what
+	// kind is told here only. The parts of a source that sends them apart
+	// are put together by Build.
+	var lines []lyrics.Line
+	if req.Text != "" {
+		lines = lyrics.FromText(req.Text)
+	} else {
+		lines = lyrics.Build(req.LRC, req.Translation, req.YRC)
+	}
 	out := make([]lyricsLineDTO, 0, len(lines))
 	for _, l := range lines {
 		dto := lyricsLineDTO{
@@ -281,7 +327,7 @@ func handleLyricsParse(raw []byte) (any, error) {
 		}
 		out = append(out, dto)
 	}
-	return map[string]any{"lines": out}, nil
+	return map[string]any{"lines": out, "plain": lyrics.IsPlain(lines)}, nil
 }
 
 // --- Track Identity ---
@@ -303,23 +349,6 @@ func handleTrackIdentity(raw []byte) (any, error) {
 	return map[string]string{"identityKey": tr.IdentityKey()}, nil
 }
 
-// --- Playlist Import ---
-
-func handlePlaylistParse(raw []byte) (any, error) {
-	var req struct {
-		Input string `json:"input"`
-		Name  string `json:"name"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("歌单导入参数解析失败")
-	}
-	preview, err := playlistimport.ParseWithName(req.Input, req.Name)
-	if err != nil {
-		return nil, err
-	}
-	return preview, nil
-}
-
 // --- Private Cloud ---
 
 type deviceDTO struct {
@@ -334,17 +363,6 @@ func (d deviceDTO) toDevice() privatecloud.Device {
 		Token:   strings.TrimSpace(d.Token),
 		Library: strings.TrimSpace(d.Library),
 	}
-}
-
-func handleValidateChange(raw []byte) (any, error) {
-	var ch privatecloud.Change
-	if err := json.Unmarshal(raw, &ch); err != nil {
-		return nil, errors.New("变更数据格式错误")
-	}
-	if err := privatecloud.ValidateChange(ch); err != nil {
-		return nil, err
-	}
-	return map[string]bool{"valid": true}, nil
 }
 
 func handleCloudPair(ctx context.Context, raw []byte) (any, error) {
@@ -616,29 +634,6 @@ func handleCloudExchange(ctx context.Context, raw []byte) (any, error) {
 	})
 }
 
-func handleCloudExchangeOrder(ctx context.Context, raw []byte) (any, error) {
-	var req struct {
-		Device  deviceDTO                  `json:"device"`
-		After   int64                      `json:"after"`
-		Updates []privatecloud.OrderUpdate `json:"updates"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("排序同步参数解析失败")
-	}
-	batch, supported, err := req.Device.toDevice().ExchangeOrder(ctx, privatecloud.OrderBatch{
-		After:   req.After,
-		Updates: req.Updates,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"supported": supported,
-		"after":     batch.After,
-		"records":   batch.Records,
-	}, nil
-}
-
 func handleCloudExchangeExtras(ctx context.Context, raw []byte) (any, error) {
 	var req struct {
 		Device  deviceDTO                `json:"device"`
@@ -728,171 +723,7 @@ func handleCloudPreviewRestore(ctx context.Context, raw []byte) (any, error) {
 	}, nil
 }
 
-// --- Declarative Sources (Explicitly excludes Windows LX Script Engine) ---
-
-type sourcePreviewDTO struct {
-	ID           string                      `json:"id"`
-	Version      string                      `json:"version"`
-	Format       int                         `json:"format"`
-	Origin       string                      `json:"origin"`
-	Permissions  []string                    `json:"permissions"`
-	Fingerprint  string                      `json:"fingerprint"`
-	Subscription string                      `json:"subscription,omitempty"`
-	Sources      []customsource.SourceConfig `json:"sources"`
-}
-
-func buildPreviewDTO(p sourcepack.Preview) (sourcePreviewDTO, error) {
-	sources := make([]customsource.SourceConfig, 0, len(p.Sources))
-	for _, child := range p.Sources {
-		sc := child.Source
-		if strings.EqualFold(sc.Type, "lx") || sc.HasScriptData() {
-			return sourcePreviewDTO{}, errors.New("Android 端仅支持声明式音源，不支持 Windows 专属 LX 脚本引擎")
-		}
-		sources = append(sources, sc)
-	}
-	if len(sources) == 0 {
-		return sourcePreviewDTO{}, errors.New("音源包内没有可用的声明式音源")
-	}
-	origin := p.Origin
-	if origin == "" && len(p.Sources) > 0 {
-		origin = p.Sources[0].Origin
-	}
-	perms := p.Permissions
-	if len(perms) == 0 && len(p.Sources) > 0 {
-		perms = p.Sources[0].Permissions
-	}
-	return sourcePreviewDTO{
-		ID:           p.ID,
-		Version:      p.Version,
-		Format:       p.Format,
-		Origin:       origin,
-		Permissions:  perms,
-		Fingerprint:  p.Fingerprint,
-		Subscription: p.Subscription,
-		Sources:      sources,
-	}, nil
-}
-
-func handleSourcePreviewURL(ctx context.Context, raw []byte) (any, error) {
-	var req struct {
-		URL string `json:"url"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("订阅地址参数解析失败")
-	}
-	p, err := sourcepack.Fetch(ctx, strings.TrimSpace(req.URL))
-	if err != nil {
-		return nil, err
-	}
-	return buildPreviewDTO(p)
-}
-
-func handleSourcePreviewBytes(raw []byte) (any, error) {
-	var req struct {
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("音源包内容解析失败")
-	}
-	p, err := sourcepack.Parse([]byte(req.Content))
-	if err != nil {
-		return nil, err
-	}
-	return buildPreviewDTO(p)
-}
-
-func buildDeclarativeManager(sources []customsource.SourceConfig, quality string) (*customsource.Manager, error) {
-	cfg := customsource.DefaultConfig()
-	cfg.Enabled = true
-	cfg.TimeoutMS = 8000
-	cfg.TotalTimeoutMS = 14000
-	// Match the desktop high-quality mode for sources that support it.
-	if quality == "high" {
-		cfg.PreferHiRes, cfg.PreferLossy = false, true
-		cfg.MinKbps, cfg.MinAACKbps = 320, 256
-	}
-	for _, sc := range sources {
-		if strings.EqualFold(sc.Type, "lx") || sc.HasScriptData() {
-			return nil, errors.New("Android 端不支持 Windows 专属 LX 脚本音源")
-		}
-		sc.Enabled = true
-		cfg.Sources = append(cfg.Sources, sc)
-	}
-	if len(cfg.Sources) == 0 {
-		return nil, errors.New("尚未启用任何声明式音源")
-	}
-	return customsource.New(cfg, nil)
-}
-
-func handleSourceSearch(ctx context.Context, raw []byte) (any, error) {
-	var req struct {
-		Query   string                      `json:"query"`
-		Sources []customsource.SourceConfig `json:"sources"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("搜索参数解析失败")
-	}
-	mgr, err := buildDeclarativeManager(req.Sources, "")
-	if err != nil {
-		return nil, err
-	}
-	tracks, err := mgr.Search(ctx, strings.TrimSpace(req.Query))
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"tracks": tracks}, nil
-}
-
-func handleSourceResolve(ctx context.Context, raw []byte) (any, error) {
-	var req struct {
-		Track   customsource.Track          `json:"track"`
-		Sources []customsource.SourceConfig `json:"sources"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("解析播放地址参数失败")
-	}
-	mgr, err := buildDeclarativeManager(req.Sources, req.Track.Quality)
-	if err != nil {
-		return nil, err
-	}
-	var resolved customsource.Result
-	err = mgr.Try(ctx, req.Track, func(_ context.Context, r customsource.Result) error {
-		if strings.TrimSpace(r.URL) == "" {
-			return errors.New("音源未返回可播放地址")
-		}
-		resolved = r
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"url":          resolved.URL,
-		"format":       resolved.Format,
-		"size":         resolved.Size,
-		"durationMs":   resolved.DurationMS,
-		"sourceName":   resolved.SourceName,
-		"downloadable": resolved.Downloadable,
-	}, nil
-}
-
-func handleSourceLyrics(ctx context.Context, raw []byte) (any, error) {
-	var req struct {
-		Track   customsource.Track          `json:"track"`
-		Sources []customsource.SourceConfig `json:"sources"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("歌词请求参数失败")
-	}
-	mgr, err := buildDeclarativeManager(req.Sources, "")
-	if err != nil {
-		return nil, err
-	}
-	text := mgr.Lyrics(ctx, req.Track)
-	return map[string]string{"lrc": text}, nil
-}
-
-// --- Download Helpers & Playlist Export ---
+// --- Download Helpers ---
 
 func handleDownloadSafeFilename(raw []byte) (any, error) {
 	var req struct {
@@ -977,100 +808,4 @@ func handleDownloadValidateHeader(raw []byte) (any, error) {
 		"format": format,
 		"reason": reason,
 	}, nil
-}
-
-func handlePlaylistExport(raw []byte) (any, error) {
-	var req struct {
-		Name   string `json:"name"`
-		Format string `json:"format"`
-		Tracks []struct {
-			Title      string `json:"title"`
-			Artist     string `json:"artist"`
-			Album      string `json:"album"`
-			DurationMs int64  `json:"durationMs"`
-			URI        string `json:"uri"`
-			SourceID   string `json:"sourceId"`
-			SourceKey  string `json:"sourceKey"`
-		} `json:"tracks"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, errors.New("歌单导出参数解析失败")
-	}
-	format := strings.ToLower(strings.TrimSpace(req.Format))
-	switch format {
-	case "m3u8":
-		var b strings.Builder
-		b.WriteString("#EXTM3U\n")
-		if name := strings.TrimSpace(req.Name); name != "" {
-			b.WriteString("#PLAYLIST:")
-			b.WriteString(strings.ReplaceAll(strings.ReplaceAll(name, "\r", " "), "\n", " "))
-			b.WriteString("\n")
-		}
-		count, skipped := 0, 0
-		for _, t := range req.Tracks {
-			u := strings.TrimSpace(t.URI)
-			if u == "" {
-				skipped++
-				continue
-			}
-			sec := t.DurationMs / 1000
-			if sec < 0 {
-				sec = 0
-			}
-			artist := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(t.Artist), "\r", " "), "\n", " ")
-			title := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(t.Title), "\r", " "), "\n", " ")
-			b.WriteString(fmt.Sprintf("#EXTINF:%d,%s - %s\n%s\n", sec, artist, title, u))
-			count++
-		}
-		return map[string]any{
-			"content":   b.String(),
-			"mimeType":  "audio/x-mpegurl",
-			"extension": "m3u8",
-			"count":     count,
-			"skipped":   skipped,
-		}, nil
-	case "csv":
-		var buf bytes.Buffer
-		buf.WriteString("\xEF\xBB\xBF")
-		w := csv.NewWriter(&buf)
-		_ = w.Write([]string{"Title", "Artist", "Album", "DurationMs", "SourceId", "SourceKey", "URI"})
-		for _, t := range req.Tracks {
-			_ = w.Write([]string{
-				t.Title,
-				t.Artist,
-				t.Album,
-				fmt.Sprintf("%d", t.DurationMs),
-				t.SourceID,
-				t.SourceKey,
-				t.URI,
-			})
-		}
-		w.Flush()
-		return map[string]any{
-			"content":   buf.String(),
-			"mimeType":  "text/csv",
-			"extension": "csv",
-			"count":     len(req.Tracks),
-			"skipped":   0,
-		}, nil
-	case "json":
-		doc := map[string]any{
-			"name":    req.Name,
-			"version": 1,
-			"tracks":  req.Tracks,
-		}
-		out, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"content":   string(out),
-			"mimeType":  "application/json",
-			"extension": "json",
-			"count":     len(req.Tracks),
-			"skipped":   0,
-		}, nil
-	default:
-		return nil, fmt.Errorf("不支持的导出格式: %s", req.Format)
-	}
 }

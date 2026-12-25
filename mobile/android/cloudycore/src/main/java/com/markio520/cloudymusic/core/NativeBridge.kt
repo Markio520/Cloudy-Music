@@ -1,44 +1,45 @@
 package com.markio520.cloudymusic.core
 
-/**
- * Low-level JNI bridge into Go's shared core (`libcloudycore.so`).
- * All payloads and return values are UTF-8 JSON strings.
- */
-object NativeBridge {
+/** What carries calls to the Go core. Payloads and replies are UTF-8 JSON. */
+interface CoreTransport {
+    fun invoke(callId: Long, method: String, payload: ByteArray): ByteArray
+
+    /** Ends the call [callId] early, from any thread, before or while it runs. */
+    fun cancel(callId: Long)
+}
+
+/** JNI bridge into Go's shared core (`libcloudycore.so`). */
+object NativeBridge : CoreTransport {
     @Volatile
     private var loaded = false
 
-    @Volatile
-    private var loadError: Throwable? = null
-
-    fun ensureLoaded() {
+    private fun ensureLoaded() {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
             try {
                 System.loadLibrary("cloudycore")
                 loaded = true
-            } catch (t: Throwable) {
-                loadError = t
-                throw IllegalStateException("无法加载 Cloudy Go 共享核心库 (libcloudycore.so): ${t.message}", t)
+            } catch (t: LinkageError) {
+                throw IllegalStateException("核心组件没有装好，请重新安装 Cloudy", t)
             }
         }
     }
 
-    fun isAvailable(): Boolean {
-        return try {
-            ensureLoaded()
-            true
-        } catch (_: Throwable) {
-            false
-        }
+    override fun invoke(callId: Long, method: String, payload: ByteArray): ByteArray {
+        ensureLoaded()
+        return nativeInvoke(callId, method.toByteArray(), payload)
     }
 
-    fun invoke(method: String, payloadJson: String = "{}"): String {
-        ensureLoaded()
-        return nativeInvoke(method, payloadJson)
+    override fun cancel(callId: Long) {
+        if (loaded) nativeCancel(callId)
     }
+
+    // Byte arrays, not strings: JNI's own strings are a modified UTF-8 that
+    // spells emoji and NUL differently from the Go side.
+    @JvmStatic
+    private external fun nativeInvoke(callId: Long, method: ByteArray, payload: ByteArray): ByteArray
 
     @JvmStatic
-    private external fun nativeInvoke(method: String, payloadJson: String): String
+    private external fun nativeCancel(callId: Long)
 }

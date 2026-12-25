@@ -2,6 +2,7 @@ package playlistimport
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 )
@@ -34,7 +35,7 @@ var (
 		"album", "al", "albumname", "albumtitle", "专辑", "专辑名", "专辑名称",
 	}
 	jsonSourceKeys = []string{
-		"source", "platform", "vendor", "service", "平台", "来源",
+		"source", "sourceid", "platform", "vendor", "service", "平台", "来源",
 	}
 	jsonKeyKeys = []string{
 		"sourcekey", "trackid", "songid", "id", "key", "songmid", "mid", "trackuri", "uri",
@@ -68,6 +69,9 @@ func ParseJSON(input string) (Preview, error) {
 	if err := dec.Decode(&root); err != nil {
 		return p, err
 	}
+	if m, ok := root.(map[string]any); ok && m["format"] == ExportFormatName {
+		return parseOwnJSON(s)
+	}
 	name, items := jsonFindTracks(root, 0)
 	if items == nil {
 		return p, errNoEntries
@@ -84,6 +88,59 @@ func ParseJSON(input string) (Preview, error) {
 	}
 	if skipped > 0 {
 		p.Warnings = append(p.Warnings, "JSON 里有 "+itoa(skipped)+" 项不是曲目对象，已跳过")
+	}
+	if len(p.Entries) == 0 {
+		return p, errNoEntries
+	}
+	capEntries(&p)
+	annotate(&p)
+	return p, nil
+}
+
+// ExportFormatName 是本应用导出的 JSON 歌单里 format 的值。
+const ExportFormatName = "cloudy-playlist"
+
+// ExportVersion 是本应用导出的 JSON 歌单版本。
+const ExportVersion = 1
+
+// ExportDocument 是本应用导出的 JSON 歌单。导入时逐字段还原，不走别名猜测。
+type ExportDocument struct {
+	Format  string        `json:"format"`
+	Version int           `json:"version"`
+	Name    string        `json:"name"`
+	Tracks  []ExportTrack `json:"tracks"`
+}
+
+// ExportTrack 是导出歌单里的一首歌。Path 是可带走的相对路径，可空。
+type ExportTrack struct {
+	Title      string   `json:"title"`
+	Artists    []string `json:"artists,omitempty"`
+	Album      string   `json:"album,omitempty"`
+	DurationMS int64    `json:"durationMs,omitempty"`
+	SourceID   string   `json:"sourceId,omitempty"`
+	SourceKey  string   `json:"sourceKey,omitempty"`
+	Path       string   `json:"path,omitempty"`
+}
+
+func parseOwnJSON(s string) (Preview, error) {
+	p := Preview{Format: FormatJSON}
+	var doc ExportDocument
+	if err := json.Unmarshal([]byte(s), &doc); err != nil {
+		return p, err
+	}
+	if doc.Version > ExportVersion {
+		return p, errors.New("这份歌单由更新的版本导出，请先升级")
+	}
+	p.Name = strings.TrimSpace(doc.Name)
+	for _, t := range doc.Tracks {
+		e := Entry{
+			Title: strings.TrimSpace(t.Title), Artists: t.Artists, Album: strings.TrimSpace(t.Album),
+			DurationMS: max(t.DurationMS, 0), SourceID: t.SourceID, SourceKey: t.SourceKey, Path: t.Path,
+		}
+		if raw, err := json.Marshal(t); err == nil {
+			e.Raw = truncateRunes(string(raw), 160)
+		}
+		p.Entries = append(p.Entries, e)
 	}
 	if len(p.Entries) == 0 {
 		return p, errNoEntries
@@ -173,8 +230,9 @@ func entryFromJSONItem(item any) (Entry, bool) {
 		if text == "" {
 			return Entry{}, false
 		}
-		title, artists := splitTXTLine(text)
-		return Entry{Title: title, Artists: artists, Raw: truncateRunes(text, 160)}, true
+		e := readTextLine(text)
+		e.Raw = truncateRunes(text, 160)
+		return e, true
 	case map[string]any:
 		norm := jsonNormMap(t)
 		// Spotify API 的 saved-tracks 项是 {"added_at":..., "track": {...}} 包一层。

@@ -104,23 +104,31 @@ func (m Manifest) validate() error {
 		return errors.New("仅支持同源网络权限")
 	}
 	s := m.Source
+	if s.Type == "lx" || s.HasScriptData() {
+		return errors.New("音源包不能带 LX 脚本，脚本音源请在电脑端单独导入")
+	}
 	if m.Origin == "" || origin(s.Endpoint) != m.Origin || s.SearchEndpoint != "" && origin(s.SearchEndpoint) != m.Origin || s.HealthEndpoint != "" && origin(s.HealthEndpoint) != m.Origin {
 		return errors.New("音源接口须使用同源 HTTPS 或本机回环 HTTP")
 	}
 	if strings.ContainsFunc(s.Name+s.Description, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) {
 		return errors.New("音源名称和说明不能含控制字符")
 	}
-	if s.HasScriptData() || s.Enabled || s.Icon != "" || len(s.Name) > 160 || len(s.Description) > 1024 || (s.Type != "http" && s.Type != "mapped") || (s.Mapping != nil && (s.Mapping.Bearer || s.Type != "mapped")) {
+	if s.Enabled || s.Icon != "" || len(s.Name) > 160 || len(s.Description) > 1024 || (s.Type != "http" && s.Type != "mapped") || (s.Mapping != nil && (s.Mapping.Bearer || s.Type != "mapped")) {
 		return errors.New("音源包仅允许默认停用、无凭据和图标的 HTTP 或 mapped 音源")
 	}
 	return customsource.ValidateSource(s)
 }
 
+var errTooLarge = errors.New("音源包超过 1 MB")
+
 func decode(data []byte, out any) error {
+	if len(data) > MaxSize {
+		return errTooLarge
+	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if len(data) > MaxSize || !utf8.Valid(data) || d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
-		return errors.New("音源包 JSON 无效、超长或含未知字段")
+	if !utf8.Valid(data) || d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("音源包 JSON 无效或含未知字段")
 	}
 	return nil
 }
@@ -200,6 +208,9 @@ func read(r io.Reader, sub string) (Preview, error) {
 	}
 	return verify(b, sub)
 }
+
+// Raw is the signed package itself, to keep and verify again before each use.
+func (p Preview) Raw() []byte { return p.raw }
 
 // Parse validates a package received over an authenticated transport.
 func Parse(raw []byte) (Preview, error) { return verify(raw, "") }
@@ -352,8 +363,11 @@ func fetchImportWithClient(ctx context.Context, rawURL string, client *http.Clie
 		return nil, fmt.Errorf("订阅请求失败 HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxSize+1))
-	if err != nil || len(data) > MaxSize {
-		return nil, errors.New("读取失败或文件超过 1 MiB")
+	if err != nil {
+		return nil, errors.New("下载音源包时连接中断")
+	}
+	if len(data) > MaxSize {
+		return nil, errTooLarge
 	}
 	return data, nil
 }

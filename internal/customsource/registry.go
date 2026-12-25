@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -130,6 +131,76 @@ type health struct {
 	until, next time.Time
 }
 
+// healthBook holds what is known of each source. Managers built from the same
+// sources with different options share one, see WithOptions.
+type healthBook struct {
+	mu      sync.Mutex
+	sources map[string]health
+}
+
+func (m *Manager) book() *healthBook {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.health == nil {
+		m.health = &healthBook{sources: map[string]health{}}
+	}
+	return m.health
+}
+
+// WithOptions returns a manager of the same sources with cfg's quality and
+// time limits instead of m's. Both see the same cooldowns.
+func (m *Manager) WithOptions(cfg Config) (*Manager, error) {
+	out, err := newManager(cfg, m.logf)
+	if err != nil {
+		return nil, err
+	}
+	out.sources, out.limits, out.health = m.sources, m.limits, m.book()
+	return out, nil
+}
+
+// SourceStatus is one source as the listener's list shows it.
+type SourceStatus struct {
+	ID, Name string
+	// Until is when a source that keeps failing is asked again; zero when it
+	// is available.
+	Until time.Time
+}
+
+// Status lists the sources in order.
+func (m *Manager) Status() []SourceStatus {
+	if m == nil {
+		return nil
+	}
+	book := m.book()
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	out := make([]SourceStatus, 0, len(m.sources))
+	for _, s := range m.sources {
+		st := SourceStatus{ID: s.ID(), Name: s.Name()}
+		if until := book.sources[s.ID()].until; time.Now().Before(until) {
+			st.Until = until
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// Forgive forgets every failure, for when the fault was this device's own
+// connection and that is back.
+func (m *Manager) Forgive() {
+	book := m.book()
+	book.mu.Lock()
+	for id, h := range book.sources {
+		h.failures, h.until = 0, time.Time{}
+		book.sources[id] = h
+	}
+	book.mu.Unlock()
+	m.mu.Lock()
+	clear(m.failed)
+	clear(m.missing)
+	m.mu.Unlock()
+}
+
 const (
 	defaultBackoffBase     = 15 * time.Second
 	maxBackoff             = 10 * time.Minute
@@ -159,15 +230,13 @@ func (m *Manager) failureDelay(failures int, err error) time.Duration {
 func (m *Manager) record(id string, err error) {
 	// A local cooldown skip is not an upstream failure: recording it would
 	// extend the very cooldown that caused it.
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, errSourceCooling)) {
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, ErrCooling)) {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.health == nil {
-		m.health = map[string]health{}
-	}
-	h := m.health[id]
+	book := m.book()
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	h := book.sources[id]
 	if err == nil {
 		h.failures = 0
 		h.until = time.Time{}
@@ -187,31 +256,30 @@ func (m *Manager) record(id string, err error) {
 			}
 		}
 	}
-	m.health[id] = h
+	book.sources[id] = h
 }
 
 // beginHealth snapshots the source's failure generation before a request.
 // A late success may only clear the health record if no newer failure was
 // recorded while the request was in flight.
 func (m *Manager) beginHealth(id string) uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.health[id].epoch
+	book := m.book()
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	return book.sources[id].epoch
 }
 
 func (m *Manager) recordSuccess(id string, epoch uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.health[id]
+	book := m.book()
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	h := book.sources[id]
 	if h.epoch != epoch {
 		return
 	}
-	if m.health == nil {
-		m.health = map[string]health{}
-	}
 	h.failures = 0
 	h.until = time.Time{}
-	m.health[id] = h
+	book.sources[id] = h
 }
 
 // sourceFailure separates service-wide failures (rate limit, server error,
@@ -221,7 +289,7 @@ func sourceFailure(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, errSourceCooling) {
+	if errors.Is(err, ErrCooling) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -249,38 +317,38 @@ func sourceFailure(err error) bool {
 }
 
 func (m *Manager) available(id string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return !time.Now().Before(m.health[id].until)
+	book := m.book()
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	return !time.Now().Before(book.sources[id].until)
 }
 
-// errSourceCooling means the source was cooled while a request waited for its
-// search slot. It is a local skip, never an upstream failure.
-var errSourceCooling = errors.New("sources temporarily unavailable")
+// ErrCooling means nothing was asked because the source keeps failing and is
+// left alone for a while, or was cooled while a request waited for its search
+// slot. It is a local skip, never an upstream failure.
+var ErrCooling = errors.New("sources temporarily unavailable")
 
 func (m *Manager) waitSearch(ctx context.Context, s Source) error {
 	interval := 150 * time.Millisecond
 	if d, ok := s.(Described); ok && d.Descriptor().IntervalMS > 0 {
 		interval = time.Duration(d.Descriptor().IntervalMS) * time.Millisecond
 	}
+	book := m.book()
 	for {
-		m.mu.Lock()
-		if m.health == nil {
-			m.health = map[string]health{}
-		}
-		h := m.health[s.ID()]
+		book.mu.Lock()
+		h := book.sources[s.ID()]
 		wait := time.Until(h.next)
 		if wait <= 0 {
 			// The slot is granted now: re-check the cooldown in the same lock so
 			// a 429 recorded while this request waited is never bypassed.
 			if time.Now().Before(h.until) {
-				m.mu.Unlock()
-				return errSourceCooling
+				book.mu.Unlock()
+				return ErrCooling
 			}
 			h.next = time.Now().Add(interval)
-			m.health[s.ID()] = h
+			book.sources[s.ID()] = h
 		}
-		m.mu.Unlock()
+		book.mu.Unlock()
 		if wait <= 0 {
 			return ctx.Err()
 		}

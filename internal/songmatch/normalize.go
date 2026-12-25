@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Markio520/Cloudy-Music/internal/hanzi"
 )
 
 type version uint8
@@ -93,7 +95,7 @@ func bracketTail(s string) int {
 }
 
 func versionMarks(note string) version {
-	note = simplify(strings.ToLower(note))
+	note = hanzi.Simplify(strings.ToLower(note))
 	var versions version
 	if liveWord.MatchString(note) || strings.Contains(note, "现场") {
 		versions |= live
@@ -134,7 +136,7 @@ func artistSet(credit []string) []string {
 	var names []string
 	for _, name := range credit {
 		if name = fold(name); name != "" {
-			names = append(names, simplify(name))
+			names = append(names, hanzi.Simplify(name))
 		}
 	}
 	slices.Sort(names)
@@ -176,14 +178,5 @@ func fold(s string) string {
 			return -1
 		}
 		return unicode.ToLower(r)
-	}, s)
-}
-
-func simplify(s string) string {
-	return strings.Map(func(r rune) rune {
-		if simple, ok := traditional[r]; ok {
-			return simple
-		}
-		return r
 	}, s)
 }

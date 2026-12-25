@@ -71,9 +71,9 @@ func TestSearchFallbackRechecksAfterThrottleWait(t *testing.T) {
 	}, 400}
 	m := Manager{sources: []Source{s}, timeout: 3 * time.Second, total: 4 * time.Second}
 	// Reserve the throttle slot without issuing a request.
-	m.mu.Lock()
-	m.health = map[string]health{"s": {next: time.Now().Add(400 * time.Millisecond)}}
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	m.book().sources["s"] = health{next: time.Now().Add(400 * time.Millisecond)}
+	m.book().mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		done <- m.Try(t.Context(), Track{SourceID: "gone", Key: "1", Title: "One", Artists: []string{"A"}, DurationMS: 180000}, func(context.Context, Result) error { return nil })
@@ -102,9 +102,9 @@ func TestRecheckDownloadCooledDuringThrottleWait(t *testing.T) {
 		return []Track{{Key: "1", Title: "One", Downloadable: true}}, nil
 	}, 400}
 	m := Manager{sources: []Source{s}, timeout: 3 * time.Second, total: 4 * time.Second}
-	m.mu.Lock()
-	m.health = map[string]health{"s": {next: time.Now().Add(400 * time.Millisecond)}}
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	m.book().sources["s"] = health{next: time.Now().Add(400 * time.Millisecond)}
+	m.book().mu.Unlock()
 	tr := Track{SourceID: "s", Key: "1", Title: "One", Downloadable: true, Candidates: []Candidate{{SourceID: "s", Key: "1", Downloadable: true}}}
 	done := make(chan error, 1)
 	go func() {

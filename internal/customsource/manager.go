@@ -13,7 +13,8 @@ import (
 	"time"
 )
 
-// Manager is an immutable source snapshot. mu protects recent results, health and cooldowns.
+// Manager is an immutable source snapshot. mu protects recent results and
+// cooldowns of songs; health has a lock of its own, for it can be shared.
 type Manager struct {
 	searchGen       uint64
 	recent          []Track
@@ -22,7 +23,7 @@ type Manager struct {
 	minAACKbps      int
 	rejectUnknown   bool
 	preferLossy     bool
-	health          map[string]health
+	health          *healthBook
 	sources         []Source
 	preferHiRes     bool
 	disableFailover bool
@@ -59,7 +60,7 @@ func (m *Manager) Check(ctx context.Context, report func(string, error)) error {
 		}
 		attempt, cancel := context.WithTimeout(ctx, m.deadline(source))
 		epoch := m.beginHealth(source.ID())
-		err := source.Check(attempt)
+		err := m.guarded(func() error { return source.Check(attempt) })
 		if attempt.Err() != nil {
 			err = attempt.Err()
 		}
@@ -89,7 +90,7 @@ func (m *Manager) Try(ctx context.Context, track Track, open func(context.Contex
 // individual service returning the file. A failed save must not block playback.
 func (m *Manager) TryDownload(ctx context.Context, track Track, open func(context.Context, Result) error) error {
 	if !track.Downloadable {
-		return errors.New("track is unavailable for download")
+		return errDownloadDenied
 	}
 	return m.try(ctx, track, true, open)
 }
@@ -116,10 +117,14 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		c Candidate
 	}
 	var choices []attemptSpec
-	coolingSkipped := false
+	coolingSkipped, refused := false, false
 	for i, source := range m.sources {
 		id := source.ID()
-		if !supports(source, CapResolve) || download && !supports(source, CapDownload) {
+		if !supports(source, CapResolve) {
+			continue
+		}
+		if download && !supports(source, CapDownload) {
+			refused = refused || id == track.SourceID
 			continue
 		}
 		resolvers++
@@ -141,7 +146,9 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			choices = append(choices, attemptSpec{i, track.asCandidate(id)})
 		} else {
 			for _, c := range track.Candidates {
-				if c.SourceID == id && (!download || c.Downloadable) {
+				if c.SourceID == id && download && !c.Downloadable {
+					refused = true
+				} else if c.SourceID == id {
 					choices = append(choices, attemptSpec{i, c})
 					break
 				}
@@ -156,9 +163,12 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 	}
 	if len(choices) == 0 && (download || m.disableFailover || track.PinnedSource != "" || track.Title == "" || len(track.Artists) == 0) {
 		if coolingSkipped {
-			return errors.New("sources temporarily unavailable")
+			return ErrCooling
 		}
-		return settle(errors.New("no matching source enabled"))
+		if download && refused {
+			return errDownloadDenied
+		}
+		return settle(errNoSource)
 	}
 	slices.SortStableFunc(choices, func(a, b attemptSpec) int { return m.score(b.c) - m.score(a.c) })
 	origTitle, origArtists := track.Title, track.Artists
@@ -194,7 +204,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 		q := m.candidateQuery(track, c, download)
 		attempt, cancel := context.WithTimeout(all, m.deadline(source))
 		epoch := m.beginHealth(source.ID())
-		r, err := source.Resolve(attempt, q)
+		r, err := m.resolve(attempt, source, q)
 		m.applyQuality(&r, source.Name())
 		r.SourceID = id
 		openFailed := false
@@ -202,7 +212,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			err = errors.New("preview unavailable")
 		}
 		if err == nil && download && !r.Downloadable {
-			err = errors.New("source did not authorize download")
+			err = errSourceDenied
 		}
 		if err == nil && attempt.Err() == nil {
 			// Errors from the stream may include its signed URL.
@@ -258,7 +268,7 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 			return nil
 		}
 		if len(choices) == 0 && coolingSkipped && errors.Is(fbErr, errNoFallbackSources) {
-			return errors.New("sources temporarily unavailable")
+			return ErrCooling
 		}
 		if last == nil {
 			last = fbErr
@@ -275,11 +285,40 @@ func (m *Manager) try(ctx context.Context, track Track, download bool, open func
 	}
 	if last == nil {
 		if coolingSkipped {
-			return errors.New("sources temporarily unavailable")
+			return ErrCooling
 		}
-		last = errors.New("no matching source enabled")
+		last = errNoSource
 	}
 	return settle(last)
+}
+
+var (
+	errDownloadDenied = errors.New("track is unavailable for download")
+	errSourceDenied   = errors.New("source did not authorize download")
+	errNoSource       = errors.New("no matching source enabled")
+)
+
+// DownloadProblem sorts why TryDownload could not get a song.
+type DownloadProblem int
+
+const (
+	// DownloadMissing: the source answered and does not have the song.
+	DownloadMissing DownloadProblem = iota
+	// DownloadDenied: the catalogue or the source does not allow saving it.
+	DownloadDenied
+	// DownloadUnavailable: the source could not be asked; try again later.
+	DownloadUnavailable
+)
+
+// DownloadProblemOf classifies an error of TryDownload.
+func DownloadProblemOf(err error) DownloadProblem {
+	switch {
+	case errors.Is(err, errDownloadDenied), errors.Is(err, errSourceDenied):
+		return DownloadDenied
+	case errors.Is(err, ErrCooling), !songFailure(err) && !errors.Is(err, errNoSource):
+		return DownloadUnavailable
+	}
+	return DownloadMissing
 }
 
 // ErrNoAudio matches a failure to play a song that every source answered for:
@@ -340,10 +379,12 @@ func (m *Manager) candidateQuery(q Track, c Candidate, download bool) Track {
 	if q.Quality == "" && m.preferHiRes {
 		q.Quality = "hires"
 	}
+	// A download asks for just what the listener chose for the file.
+	small := download && q.Quality == "high"
 	if q.Quality != "hires" {
 		q.Quality = "lossless"
 	}
-	if !download && m.minKbps > 0 && (m.preferLossy || strings.EqualFold(c.Codec, "mp3") || strings.EqualFold(c.Codec, "aac") || strings.EqualFold(c.Codec, "m4a")) {
+	if small || !download && m.minKbps > 0 && (m.preferLossy || strings.EqualFold(c.Codec, "mp3") || strings.EqualFold(c.Codec, "aac") || strings.EqualFold(c.Codec, "m4a")) {
 		q.Quality = "high"
 	}
 	return q
@@ -456,7 +497,7 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 				unsure.Store(true)
 				return
 			}
-			tracks, err := src.Search(sctx, query)
+			tracks, err := m.search(sctx, src, query)
 			if err != nil {
 				unsure.Store(true)
 				if !parentCanceled(ctx) {
@@ -490,14 +531,14 @@ func (m *Manager) trySearchFallback(ctx context.Context, base Track, tried map[s
 			return ctx.Err()
 		}
 		if !m.available(f.src.ID()) {
-			last = errors.New("sources temporarily unavailable")
+			last = ErrCooling
 			unsure.Store(true)
 			continue
 		}
 		q := m.candidateQuery(base, f.track.asCandidate(f.src.ID()), false)
 		attempt, cancel := context.WithTimeout(ctx, m.deadline(f.src))
 		epoch := m.beginHealth(f.src.ID())
-		r, err := f.src.Resolve(attempt, q)
+		r, err := m.resolve(attempt, f.src, q)
 		m.applyQuality(&r, f.src.Name())
 		if err == nil && r.Preview {
 			err = errors.New("preview unavailable")

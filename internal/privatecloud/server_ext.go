@@ -54,9 +54,9 @@ WHERE token_hash=? AND disabled=0`, cutoff, hash).Scan(
 
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string) {
 	var in OrderBatch
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxSyncRequest))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.After < 0 || len(in.Updates) > 64 {
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.After < 0 || len(in.Updates) > MaxOrderUpdates {
 		w.WriteHeader(400)
 		return
 	}

@@ -37,7 +37,7 @@ func txtHasSeparator(s string) bool {
 	if strings.Contains(s, "\t") {
 		return true
 	}
-	n := strings.ToLower(collapseSpaces(s))
+	n := collapseSpaces(s)
 	if strings.Contains(n, " by ") {
 		return true
 	}
@@ -112,8 +112,9 @@ func trimTXTNumberPrefix(s string) string {
 }
 
 // splitTXTLine 拆一行 TXT：歌名在前，歌手在后。
-// 支持 `歌名 - 歌手`、`歌名 – 歌手`、`歌名 — 歌手`、`歌名\t歌手`、`歌名 by 歌手`。
-// 不做“歌手 - 歌名”的猜测（那是 M3U 的约定，TXT 导出用歌名在前的常见写法）。
+// 支持 `歌名 - 歌手`、`歌名 – 歌手`、`歌名 — 歌手`、`歌名\t歌手`；没有连字符时
+// 才看小写的 `歌名 by 歌手`（“Stand By Me” 是歌名）。
+// 不做“歌手 - 歌名”的猜测：其他读法放进 Alternates，由曲库来判断。
 func splitTXTLine(line string) (string, []string) {
 	if i := strings.Index(line, "\t"); i > 0 {
 		title := collapseSpaces(line[:i])
@@ -124,16 +125,7 @@ func splitTXTLine(line string) (string, []string) {
 		return title, SplitArtists(rest)
 	}
 	norm := collapseSpaces(line)
-	low := strings.ToLower(norm)
-	if i := strings.Index(low, " by "); i > 0 {
-		title := strings.TrimSpace(norm[:i])
-		rest := strings.TrimSpace(norm[i+len(" by "):])
-		if rest == "" {
-			return title, nil
-		}
-		return title, SplitArtists(rest)
-	}
-	for _, sep := range []string{" - ", " – ", " — "} {
+	for _, sep := range append(spacedDashes[:3:3], " by ") {
 		if i := strings.Index(norm, sep); i > 0 {
 			title := strings.TrimSpace(norm[:i])
 			rest := strings.TrimSpace(norm[i+len(sep):])
@@ -169,8 +161,8 @@ func ParseTXT(input string) (Preview, error) {
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		title, artists := splitTXTLine(text)
-		e := Entry{Title: title, Artists: artists, Raw: truncateRunes(line, 160)}
+		e := readTextLine(text)
+		e.Raw = truncateRunes(line, 160)
 		p.Entries = append(p.Entries, e)
 	}
 	if len(p.Entries) == 0 {

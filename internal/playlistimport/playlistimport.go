@@ -9,6 +9,8 @@ import (
 	"errors"
 	"strings"
 	"unicode"
+
+	"github.com/Markio520/Cloudy-Music/internal/hanzi"
 )
 
 // Format 是输入文本的形式。
@@ -34,6 +36,18 @@ type Entry struct {
 	SourceID   string   `json:"sourceId,omitempty"`  // 平台名（可空）
 	SourceKey  string   `json:"sourceKey,omitempty"` // 原平台曲目 id（可空）
 	Raw        string   `json:"raw,omitempty"`       // 原文截断
+	// Path 是文件里写的地址或相对路径原文，只用来和本地歌曲的文件名比对，
+	// 绝不读取、绝不请求。
+	Path string `json:"path,omitempty"`
+	// Alternates 是同一行文字的其他读法（歌手在前、整行都是歌名等）。
+	// 解析时不猜，匹配曲库时逐个打分，见 MatchLibrary。
+	Alternates []Reading `json:"alternates,omitempty"`
+}
+
+// Reading 是一行文字的一种「歌名 + 歌手」读法。
+type Reading struct {
+	Title   string   `json:"title"`
+	Artists []string `json:"artists,omitempty"`
 }
 
 // Duplicate 是一组相同的原始条目（按原序位置报告，条目本身不删）。
@@ -198,6 +212,19 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
+// narrow 把全角字母、数字和标点变成半角。
+func narrow(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '！' && r <= '～' {
+			return r - 0xfee0
+		}
+		return r
+	}, s)
+}
+
+// matchFold 是匹配用的归一化：Fold 之外繁体、简体也当作一样。
+func matchFold(s string) string { return hanzi.Simplify(Fold(s)) }
+
 // Fold 归一化比较用的文本：NFKC（在全角/半角归一里手写）、小写、去掉空白。
 func Fold(s string) string {
 	var b strings.Builder
@@ -213,25 +240,6 @@ func Fold(s string) string {
 		b.WriteRune(unicode.ToLower(r))
 	}
 	return b.String()
-}
-
-// SplitArtists 把一串歌手名拆成数组（“/”“、”“;”“&” 等分隔）。
-func SplitArtists(s string) []string {
-	fields := strings.FieldsFunc(s, func(r rune) bool {
-		switch r {
-		case '/', '、', ';', '；', '&', '，', ',':
-			return true
-		}
-		return false
-	})
-	var out []string
-	for _, f := range fields {
-		f = strings.TrimSpace(f)
-		if f != "" {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 var errEmptyInput = errors.New("空输入")

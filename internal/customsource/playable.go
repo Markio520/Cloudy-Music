@@ -31,7 +31,7 @@ func (m *Manager) SearchPlayableFor(ctx context.Context, sourceID, query string,
 		sources[s.ID()] = s
 	}
 	if sourceID != "" && len(sources) == 0 {
-		return nil, errors.New("no matching source enabled")
+		return nil, errNoSource
 	}
 	gen := m.beginSearch()
 	all, cancel := context.WithTimeout(ctx, m.total)
@@ -39,13 +39,15 @@ func (m *Manager) SearchPlayableFor(ctx context.Context, sourceID, query string,
 	updates := make(chan []Track)
 	finished := make(chan error, 1)
 	go func() {
-		_, err := m.SearchProgressFor(all, sourceID, query, func(tracks []Track) {
-			select {
-			case updates <- tracks:
-			case <-all.Done():
-			}
+		finished <- m.guarded(func() error {
+			_, err := m.SearchProgressFor(all, sourceID, query, func(tracks []Track) {
+				select {
+				case updates <- tracks:
+				case <-all.Done():
+				}
+			})
+			return err
 		})
-		finished <- err
 	}()
 
 	// A later reply may add a duration to an untagged recording. Check that
@@ -133,7 +135,7 @@ func (m *Manager) SearchPlayableFor(ctx context.Context, sourceID, query string,
 					defer stop()
 					epoch := m.beginHealth(c.SourceID)
 					q := m.candidateQuery(t, c, false)
-					r, err := s.Resolve(attempt, q)
+					r, err := m.resolve(attempt, s, q)
 					name := r.SourceName
 					if name == "" {
 						name = s.Name()
@@ -146,7 +148,10 @@ func (m *Manager) SearchPlayableFor(ctx context.Context, sourceID, query string,
 					openFailed := false
 					// The opener verifies decoded duration against r.DurationMS. Check resolver metadata against the catalogue first.
 					if err == nil && !r.Preview && (r.DurationMS == 0 || matchingDuration(r.DurationMS, t.DurationMS)) && attempt.Err() == nil {
-						ms, err = open(attempt, r)
+						err = m.guarded(func() (err error) {
+							ms, err = open(attempt, r)
+							return err
+						})
 						if err != nil {
 							openFailed = true
 						}

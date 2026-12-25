@@ -1,24 +1,50 @@
 package com.markio520.cloudymusic.core
 
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 data class OrderSong(val source: String, val key: String)
 data class OrderUpdate(val id: String, val list: String, val songs: List<OrderSong>)
 data class OrderRecord(val list: String, val songs: List<OrderSong>)
-data class OrderExchange(val supported: Boolean, val after: Long, val records: List<OrderRecord>)
+/** An order the cloud cannot take, with the reason. */
+data class BlockedOrder(val id: String, val reason: String)
+
+/** [used] is how many of the given updates went out or were blocked, null when it was all of them. */
+data class OrderExchange(
+    val supported: Boolean,
+    val after: Long,
+    val records: List<OrderRecord>,
+    val used: Int? = null,
+    val blocked: List<BlockedOrder> = emptyList(),
+)
+
+/** [change] as it can be uploaded, or the [reason] why it cannot. */
+data class CheckedChange(val change: CloudChange, val reason: String = "")
 
 /**
  * High-level Kotlin facade over the Cloudy Music Go shared core (`libcloudycore.so`).
- * All I/O and CPU-heavy parsing runs on [Dispatchers.IO].
+ * Every call runs off the caller's thread and can be cancelled.
  */
 object CloudyCore {
 
-    internal var invoker: (String, String) -> String = { method, payload ->
-        NativeBridge.invoke(method, payload)
-    }
+    /** Replaced in tests; the app always goes through [NativeBridge]. */
+    @Volatile
+    var transport: CoreTransport = NativeBridge
+
+    private val callIds = AtomicLong()
+
+    // A call holds its thread until the core answers, for as long as a source or
+    // the cloud takes. The limit keeps them from using up the threads others need.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val dispatcher = Dispatchers.IO.limitedParallelism(8)
 
     private fun <T> parseEnvelope(raw: String, parser: (JSONObject) -> T): CoreResult<T> {
         return try {
@@ -61,16 +87,43 @@ object CloudyCore {
         }
     }
 
+    /**
+     * One call to the core. Cancelling the coroutine returns at once and ends the
+     * work behind it, network requests included.
+     */
     private suspend fun <T> call(
         method: String,
-        payload: JSONObject = JSONObject(),
+        payload: JSONObject.() -> Unit = {},
         parser: (JSONObject) -> T,
-    ): CoreResult<T> = withContext(Dispatchers.IO) {
-        try {
-            val raw = invoker(method, payload.toString())
-            parseEnvelope(raw, parser)
+    ): CoreResult<T> = withContext(dispatcher) {
+        val body = try {
+            JSONObject().apply(payload).toString().toByteArray()
+        } catch (e: JSONException) {
+            return@withContext CoreResult(ok = false, error = "请求内容有误", code = "bad_request")
+        }
+        val raw = try {
+            send(method, body)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
-            CoreResult(ok = false, error = t.message ?: "核心调用失败", code = "bridge_error")
+            return@withContext CoreResult(ok = false, error = t.message ?: "核心调用失败", code = "bridge_error")
+        }
+        parseEnvelope(raw.decodeToString(), parser)
+    }
+
+    private suspend fun send(method: String, body: ByteArray): ByteArray {
+        val carrier = transport
+        val id = callIds.incrementAndGet()
+        return suspendCancellableCoroutine { waiting ->
+            // The core is blocking, so it runs on a thread of its own while this
+            // coroutine stays free to be cancelled.
+            val work = Runnable {
+                if (!waiting.isActive) return@Runnable
+                val reply = runCatching { carrier.invoke(id, method, body) }
+                waiting.resumeWith(reply)
+            }
+            waiting.invokeOnCancellation { carrier.cancel(id) }
+            dispatcher.dispatch(waiting.context, work)
         }
     }
 
@@ -84,41 +137,72 @@ object CloudyCore {
         it.optString("version", "1.0.0")
     }
 
-    suspend fun parseLyrics(
-        lrc: String = "",
-        translation: String = "",
-        yrc: String = "",
-    ): CoreResult<List<LyricLine>> {
-        val req = JSONObject().apply {
+    /** The text of a file, whether it is UTF-8, UTF-16 or GBK. */
+    suspend fun decodeText(bytes: ByteArray): CoreResult<String> =
+        call("text.decode", { put("base64", bytes.toBase64()) }) { it.optString("text") }
+
+    /**
+     * Reads lyrics of any kind: LRC, word-timed LRC, YRC or plain text, with a
+     * translation on the same time stamps. What kind [text] is, is told here only.
+     */
+    suspend fun parseLyrics(text: String): CoreResult<ParsedLyrics> =
+        call("lyrics.parse", { put("text", text) }, ::parseLyricsReply)
+
+    /** For a source that sends the original, the translation and the word times apart. */
+    suspend fun parseLyrics(lrc: String, translation: String, yrc: String): CoreResult<ParsedLyrics> {
+        val req: JSONObject.() -> Unit = {
             put("lrc", lrc)
             put("translation", translation)
             put("yrc", yrc)
         }
-        return call("lyrics.parse", req) { data ->
-            val arr = data.optJSONArray("lines") ?: JSONArray()
-            List(arr.length()) { i ->
-                val obj = arr.getJSONObject(i)
-                val wordsArr = obj.optJSONArray("words")
-                val words = if (wordsArr != null) {
-                    List(wordsArr.length()) { j ->
-                        val w = wordsArr.getJSONObject(j)
-                        LyricWord(
-                            text = w.optString("text", ""),
-                            startMs = w.optLong("startMs", 0L),
-                            endMs = w.optLong("endMs", 0L),
-                        )
-                    }
-                } else emptyList()
-                LyricLine(
-                    startMs = obj.optLong("startMs", 0L),
-                    endMs = obj.optLong("endMs", 0L),
-                    text = obj.optString("text", ""),
-                    translation = obj.optString("translation", ""),
-                    roman = obj.optString("roman", ""),
-                    timed = obj.optBoolean("timed", false),
-                    words = words,
-                )
-            }
+        return call("lyrics.parse", req, ::parseLyricsReply)
+    }
+
+    private fun parseLyricsReply(data: JSONObject): ParsedLyrics {
+        val arr = data.optJSONArray("lines") ?: JSONArray()
+        val lines = List(arr.length()) { i ->
+            val obj = arr.getJSONObject(i)
+            val wordsArr = obj.optJSONArray("words")
+            val words = if (wordsArr != null) {
+                List(wordsArr.length()) { j ->
+                    val w = wordsArr.getJSONObject(j)
+                    LyricWord(
+                        text = w.optString("text", ""),
+                        startMs = w.optLong("startMs", 0L),
+                        endMs = w.optLong("endMs", 0L),
+                    )
+                }
+            } else emptyList()
+            LyricLine(
+                startMs = obj.optLong("startMs", 0L),
+                endMs = obj.optLong("endMs", 0L),
+                text = obj.optString("text", ""),
+                translation = obj.optString("translation", ""),
+                roman = obj.optString("roman", ""),
+                timed = obj.optBoolean("timed", false),
+                words = words,
+            )
+        }
+        return ParsedLyrics(lines, data.optBoolean("plain"))
+    }
+
+    /** The tags of an open file. [fd] stays open and stays the caller's. */
+    suspend fun readTrackTags(fd: Int, fileName: String): CoreResult<TrackTags> {
+        val req: JSONObject.() -> Unit = {
+            put("fd", fd)
+            put("fileName", fileName)
+        }
+        return call("track.read_tags", req) { data ->
+            TrackTags(
+                title = data.optString("title"),
+                artist = data.optString("artist"),
+                albumArtist = data.optString("albumArtist"),
+                album = data.optString("album"),
+                durationMs = data.optLong("durationMs"),
+                track = data.optInt("track"),
+                disc = data.optInt("disc"),
+                lyrics = data.optString("lyrics"),
+            )
         }
     }
 
@@ -127,7 +211,7 @@ object CloudyCore {
         sourceKey: String = "",
         localPath: String = "",
     ): CoreResult<String> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("sourceId", sourceId)
             put("sourceKey", sourceKey)
             put("localPath", localPath)
@@ -136,49 +220,116 @@ object CloudyCore {
     }
 
     suspend fun parsePlaylistImport(input: String, name: String = ""): CoreResult<PlaylistImportPreview> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("input", input)
             put("name", name)
         }
-        return call("playlist.parse", req) { data ->
-            val entriesArr = data.optJSONArray("entries") ?: JSONArray()
-            val entries = List(entriesArr.length()) { i ->
-                val e = entriesArr.getJSONObject(i)
-                val artArr = e.optJSONArray("artists") ?: JSONArray()
-                val artists = List(artArr.length()) { j -> artArr.optString(j, "") }.filter { it.isNotBlank() }
-                PlaylistImportEntry(
-                    pos = e.optInt("pos", i + 1),
-                    title = e.optString("title", ""),
-                    artists = artists,
-                    album = e.optString("album", ""),
-                    durationMs = e.optLong("durationMs", 0L),
-                    sourceId = e.optString("sourceId", ""),
-                    sourceKey = e.optString("sourceKey", ""),
-                )
-            }
-            val dupArr = data.optJSONArray("duplicates") ?: JSONArray()
-            var dupCount = 0
-            for (i in 0 until dupArr.length()) {
-                dupCount += dupArr.getJSONObject(i).optInt("count", 0)
-            }
-            val missArr = data.optJSONArray("missing") ?: JSONArray()
-            val warnArr = data.optJSONArray("warnings") ?: JSONArray()
-            val warnings = List(warnArr.length()) { i -> warnArr.optString(i, "") }.filter { it.isNotBlank() }
-            PlaylistImportPreview(
-                name = data.optString("name", name.ifBlank { "导入歌单" }),
-                format = data.optString("format", "txt"),
-                entries = entries,
-                duplicateCount = dupCount,
-                missingCount = missArr.length(),
-                warnings = warnings,
+        return call("playlist.parse", req) { parsePlaylistReply(it, name) }
+    }
+
+    /** Reads a playlist file as it is on disk, xlsx and GBK text included. */
+    suspend fun parsePlaylistFile(bytes: ByteArray, fileName: String, name: String = ""): CoreResult<PlaylistImportPreview> {
+        val req: JSONObject.() -> Unit = {
+            put("base64", bytes.toBase64())
+            put("fileName", fileName)
+            put("name", name)
+        }
+        return call("playlist.parse", req) { parsePlaylistReply(it, name) }
+    }
+
+    private fun parsePlaylistReply(data: JSONObject, name: String): PlaylistImportPreview {
+        val entries = data.optJSONArray("entries").mapObjects { e ->
+            PlaylistImportEntry(
+                pos = e.optInt("pos"),
+                title = e.optString("title"),
+                artists = e.optJSONArray("artists").strings(),
+                album = e.optString("album"),
+                durationMs = e.optLong("durationMs"),
+                sourceId = e.optString("sourceId"),
+                sourceKey = e.optString("sourceKey"),
+                path = e.optString("path"),
+                raw = e.optString("raw"),
+                alternates = e.optJSONArray("alternates").mapObjects {
+                    TitleReading(it.optString("title"), it.optJSONArray("artists").strings())
+                },
             )
+        }
+        val repeated = data.optJSONArray("duplicates").mapObjects { d ->
+            val at = d.optJSONArray("positions") ?: JSONArray()
+            List(at.length()) { at.getInt(it) }
+        }
+        val missing = data.optJSONArray("missing").mapObjects { it.optInt("pos") }
+        return PlaylistImportPreview(
+            name = data.optString("name").ifBlank { name.ifBlank { "导入歌单" } },
+            format = data.optString("format", "txt"),
+            entries = entries,
+            duplicateCount = data.optJSONArray("duplicates").mapObjects { it.optInt("count") }.sum(),
+            missingCount = missing.size,
+            warnings = data.optJSONArray("warnings").strings(),
+            repeatedPositions = repeated,
+            missingPositions = missing,
+        )
+    }
+
+    /**
+     * Finds each entry of an import among [tracks], by one set of rules for title,
+     * artists, versions, length and file name. The result has one item per entry.
+     */
+    suspend fun matchPlaylist(
+        entries: List<PlaylistImportEntry>,
+        tracks: List<LibrarySong>,
+    ): CoreResult<List<PlaylistMatch>> {
+        val req: JSONObject.() -> Unit = {
+            put("entries", JSONArray().apply {
+                for (e in entries) put(JSONObject().apply {
+                    put("title", e.title)
+                    put("artists", JSONArray(e.artists))
+                    put("album", e.album)
+                    put("durationMs", e.durationMs)
+                    put("sourceId", e.sourceId)
+                    put("sourceKey", e.sourceKey)
+                    put("path", e.path)
+                    put("alternates", JSONArray().apply {
+                        for (r in e.alternates) put(JSONObject().put("title", r.title).put("artists", JSONArray(r.artists)))
+                    })
+                })
+            })
+            put("tracks", JSONArray().apply {
+                for (t in tracks) put(JSONObject().apply {
+                    put("sourceId", t.sourceId)
+                    put("sourceKey", t.sourceKey)
+                    put("title", t.title)
+                    put("artist", t.artist)
+                    put("album", t.album)
+                    put("durationMs", t.durationMs)
+                    put("path", t.path)
+                })
+            })
+        }
+        return call("playlist.match", req) { data ->
+            data.optJSONArray("matches").mapObjects { m ->
+                val found = m.optJSONArray("tracks") ?: JSONArray()
+                PlaylistMatch(m.optString("status"), List(found.length()) { found.getInt(it) }, m.optInt("reading"))
+            }
         }
     }
 
+    private fun ByteArray.toBase64(): String = Base64.getEncoder().encodeToString(this)
+
+    private fun JSONArray?.strings(): List<String> =
+        if (this == null) emptyList() else List(length()) { optString(it) }.filter { it.isNotBlank() }
+
+    private fun <T> JSONArray?.mapObjects(read: (JSONObject) -> T): List<T> =
+        if (this == null) emptyList() else List(length()) { read(getJSONObject(it)) }
+
     suspend fun newCloudId(): CoreResult<String> = call("cloud.new_id") { it.optString("id", "") }
 
+    /** [count] new ids at once, for changes that belong together. */
+    suspend fun newCloudIds(count: Int): CoreResult<List<String>> =
+        call("cloud.new_ids", { put("count", count) }) { it.optJSONArray("ids").strings() }
+
     suspend fun pair(invite: String, deviceName: String): CoreResult<PairOutcome> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("invite", invite)
             put("deviceName", deviceName)
             put("platform", "android")
@@ -205,7 +356,7 @@ object CloudyCore {
         password: String,
         deviceName: String,
     ): CoreResult<CloudDevice> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("base", base)
             put("username", username)
             put("password", password)
@@ -222,7 +373,7 @@ object CloudyCore {
     }
 
     suspend fun pollApproval(base: String, pollToken: String): CoreResult<ApprovalPollOutcome> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("base", base)
             put("pollToken", pollToken)
         }
@@ -256,7 +407,7 @@ object CloudyCore {
     )
 
     suspend fun accountInfo(device: CloudDevice): CoreResult<AccountProfile> {
-        val req = JSONObject().apply { put("device", device.toJson()) }
+        val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
         return call("cloud.account_info", req) { data ->
             val pendArr = data.optJSONArray("pendingApprovals") ?: JSONArray()
             val pending = List(pendArr.length()) { i -> parseApproval(pendArr.getJSONObject(i)) }
@@ -281,7 +432,7 @@ object CloudyCore {
     }
 
     suspend fun updateNickname(device: CloudDevice, nickname: String): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("nickname", nickname)
         }
@@ -294,7 +445,7 @@ object CloudyCore {
         password: String,
         nickname: String = "",
     ): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("username", username)
             put("password", password)
@@ -308,7 +459,7 @@ object CloudyCore {
         currentPassword: String,
         newPassword: String,
     ): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("currentPassword", currentPassword)
             put("newPassword", newPassword)
@@ -322,7 +473,7 @@ object CloudyCore {
         resetCode: String,
         newPassword: String,
     ): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("base", base)
             put("username", username)
             put("resetCode", resetCode)
@@ -332,7 +483,7 @@ object CloudyCore {
     }
 
     suspend fun myDevices(device: CloudDevice): CoreResult<List<AuthorizedDevice>> {
-        val req = JSONObject().apply { put("device", device.toJson()) }
+        val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
         return call("cloud.my_devices", req) { data ->
             val arr = data.optJSONArray("devices") ?: JSONArray()
             List(arr.length()) { i ->
@@ -351,7 +502,7 @@ object CloudyCore {
     }
 
     suspend fun renameDevice(device: CloudDevice, hash: String, name: String): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("hash", hash)
             put("name", name)
@@ -360,7 +511,7 @@ object CloudyCore {
     }
 
     suspend fun removeDevice(device: CloudDevice, hash: String): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("hash", hash)
         }
@@ -368,7 +519,7 @@ object CloudyCore {
     }
 
     suspend fun inviteDevice(device: CloudDevice): CoreResult<DevicePairingInvite> {
-        val req = JSONObject().apply { put("device", device.toJson()) }
+        val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
         return call("cloud.invite_device", req) { data ->
             DevicePairingInvite(
                 link = data.optString("Link", data.optString("link", "")),
@@ -379,12 +530,12 @@ object CloudyCore {
     }
 
     suspend fun logout(device: CloudDevice): CoreResult<Boolean> {
-        val req = JSONObject().apply { put("device", device.toJson()) }
+        val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
         return call("cloud.logout", req) { it.optBoolean("loggedOut", true) }
     }
 
     suspend fun resolveApproval(device: CloudDevice, approvalId: String, approve: Boolean): CoreResult<Boolean> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("approvalId", approvalId)
             put("approve", approve)
@@ -397,7 +548,7 @@ object CloudyCore {
         requestedLimit: Int,
         reason: String,
     ): CoreResult<ApprovalRequestInfo> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("requestedLimit", requestedLimit)
             put("reason", reason)
@@ -412,7 +563,7 @@ object CloudyCore {
         requestedLimit: Int,
         reason: String,
     ): CoreResult<ApprovalRequestInfo> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("base", base)
             put("username", username)
             put("password", password)
@@ -427,66 +578,62 @@ object CloudyCore {
         after: Long,
         changes: List<CloudChange>,
     ): CoreResult<ExchangeOutcome> {
-        val arr = JSONArray()
+        val req: JSONObject.() -> Unit = {
+            put("device", device.toJson())
+            put("after", after)
+            put("changes", changesToJson(changes))
+        }
+        return call("cloud.exchange", req) { data ->
+            val changes = data.optJSONArray("Changes") ?: JSONArray()
+            ExchangeOutcome(data.optLong("After", after), List(changes.length()) { parseChange(changes.getJSONObject(it)) })
+        }
+    }
+
+    /** Repairs what can be repaired in the names of songs and says why the cloud would refuse the rest. */
+    suspend fun checkChanges(changes: List<CloudChange>): CoreResult<List<CheckedChange>> =
+        call("cloud.check_changes", { put("changes", changesToJson(changes)) }) { data ->
+            val results = data.getJSONArray("results")
+            List(results.length()) { i ->
+                val r = results.getJSONObject(i)
+                CheckedChange(parseChange(r.getJSONObject("change")), r.optString("reason"))
+            }
+        }
+
+    private fun changesToJson(changes: List<CloudChange>) = JSONArray().apply {
         for (c in changes) {
-            arr.put(JSONObject().apply {
+            put(JSONObject().apply {
                 put("ID", c.id)
                 put("Kind", c.kind)
                 put("List", c.list)
                 if (c.name.isNotEmpty()) put("Name", c.name)
-                if (c.song != null) {
+                c.song?.let { song ->
                     put("Song", JSONObject().apply {
-                        put("Source", c.song.source)
-                        put("Key", c.song.key)
-                        put("Title", c.song.title)
-                        put("Artist", c.song.artist)
-                        put("Album", c.song.album)
-                        put("Duration", c.song.duration)
+                        put("Source", song.source)
+                        put("Key", song.key)
+                        put("Title", song.title)
+                        put("Artist", song.artist)
+                        put("Album", song.album)
+                        put("Duration", song.duration)
                     })
                 }
             })
         }
-        val req = JSONObject().apply {
-            put("device", device.toJson())
-            put("after", after)
-            put("changes", arr)
-        }
-        return call("cloud.exchange", req) { data ->
-            val outArr = data.optJSONArray("Changes") ?: JSONArray()
-            val list = List(outArr.length()) { i ->
-                val c = outArr.getJSONObject(i)
-                val s = c.optJSONObject("Song")
-                val song = if (s != null && s.optString("Key", "").isNotEmpty()) {
-                    CloudSong(
-                        source = s.optString("Source", ""),
-                        key = s.optString("Key", ""),
-                        title = s.optString("Title", ""),
-                        artist = s.optString("Artist", ""),
-                        album = s.optString("Album", ""),
-                        duration = s.optLong("Duration", 0L),
-                    )
-                } else null
-                CloudChange(
-                    id = c.optString("ID", ""),
-                    kind = c.optString("Kind", ""),
-                    list = c.optString("List", ""),
-                    name = c.optString("Name", ""),
-                    song = song,
-                )
-            }
-            ExchangeOutcome(
-                after = data.optLong("After", after),
-                changes = list,
-            )
-        }
     }
+
+    private fun parseChange(c: JSONObject) = CloudChange(
+        id = c.optString("ID", ""),
+        kind = c.optString("Kind", ""),
+        list = c.optString("List", ""),
+        name = c.optString("Name", ""),
+        song = parseCloudSong(c.optJSONObject("Song")),
+    )
 
     suspend fun exchangeOrder(
         device: CloudDevice,
         after: Long,
         updates: List<OrderUpdate>,
     ): CoreResult<OrderExchange> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("after", after)
             put("updates", JSONArray().apply {
@@ -502,13 +649,17 @@ object CloudyCore {
         }
         return call("cloud.exchange_order", req) { data ->
             val records = data.optJSONArray("records") ?: JSONArray()
-            OrderExchange(data.getBoolean("supported"), data.optLong("after", after), List(records.length()) { i ->
+            val blocked = data.optJSONArray("blocked") ?: JSONArray()
+            val exchanged = OrderExchange(data.getBoolean("supported"), data.optLong("after", after), List(records.length()) { i ->
                 val rec = records.getJSONObject(i)
                 val songs = rec.optJSONArray("songs") ?: JSONArray()
                 OrderRecord(rec.getString("list"), List(songs.length()) { j ->
                     val s = songs.getJSONObject(j)
                     OrderSong(s.getString("source"), s.getString("key"))
                 })
+            })
+            exchanged.copy(used = data.optInt("used", updates.size), blocked = List(blocked.length()) { i ->
+                blocked.getJSONObject(i).let { BlockedOrder(it.getString("id"), it.getString("reason")) }
             })
         }
     }
@@ -599,6 +750,7 @@ object CloudyCore {
                 glassPanels = p.optBoolean("GlassPanels", p.optBoolean("glassPanels", false)),
                 lyricTrans = p.optBoolean("LyricTrans", p.optBoolean("lyricTrans", true)),
                 lyricBlur = p.optBoolean("LyricBlur", p.optBoolean("lyricBlur", false)),
+                lyricDisplayMode = p.optString("LyricDisplayMode"),
             )
         }
         val srcArr = obj.optJSONArray("Sources") ?: obj.optJSONArray("sources")
@@ -634,7 +786,7 @@ object CloudyCore {
         items: List<CloudExtraUploadItem> = emptyList(),
         cursors: Map<String, Long> = emptyMap(),
     ): CoreResult<CloudExtrasOutcome> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("after", after)
             put("items", JSONArray().apply {
@@ -657,7 +809,7 @@ object CloudyCore {
     }
 
     suspend fun loadProfile(device: CloudDevice): CoreResult<CloudProfileOutcome> {
-        val req = JSONObject().apply { put("device", device.toJson()) }
+        val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
         return call("cloud.load_profile", req) { data ->
             CloudProfileOutcome(
                 supported = data.optBoolean("supported", false),
@@ -680,6 +832,7 @@ object CloudyCore {
                     put("GlassPanels", p.glassPanels)
                     put("LyricTrans", p.lyricTrans)
                     put("LyricBlur", p.lyricBlur)
+                    if (p.lyricDisplayMode.isNotEmpty()) put("LyricDisplayMode", p.lyricDisplayMode)
                 })
             }
             profile.sources?.let { list ->
@@ -699,7 +852,7 @@ object CloudyCore {
                 })
             }
         }
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("device", device.toJson())
             put("profile", profileJson)
         }
@@ -712,7 +865,7 @@ object CloudyCore {
     }
 
     suspend fun previewRestore(device: CloudDevice): CoreResult<CloudRestorePreview> {
-        val req = JSONObject().apply { put("device", device.toJson()) }
+        val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
         return call("cloud.preview_restore", req) { data ->
             CloudRestorePreview(
                 library = data.optString("library", device.library),
@@ -724,98 +877,121 @@ object CloudyCore {
         }
     }
 
-    private fun parseSourcePreview(data: JSONObject): SourcePackPreview {
-        val permsArr = data.optJSONArray("permissions") ?: JSONArray()
-        val perms = List(permsArr.length()) { i -> permsArr.optString(i, "") }.filter { it.isNotBlank() }
-        val sourcesArr = data.optJSONArray("sources") ?: JSONArray()
-        val names = List(sourcesArr.length()) { i ->
-            sourcesArr.getJSONObject(i).optString("name", "未命名音源")
-        }
-        return SourcePackPreview(
-            id = data.optString("id", ""),
-            version = data.optString("version", ""),
-            format = data.optInt("format", 1),
-            origin = data.optString("origin", ""),
-            permissions = perms,
-            fingerprint = data.optString("fingerprint", ""),
-            subscription = data.optString("subscription", ""),
-            sourcesJson = sourcesArr.toString(),
-            sourceNames = names,
-        )
+    private fun parseSourcePreview(data: JSONObject) = SourcePackPreview(
+        id = data.optString("id"),
+        version = data.optString("version"),
+        format = data.optInt("format", 1),
+        origin = data.optString("origin"),
+        permissions = data.optJSONArray("permissions").strings(),
+        fingerprint = data.optString("fingerprint"),
+        subscription = data.optString("subscription"),
+        document = data.getString("raw"),
+        children = data.optJSONArray("sources").mapObjects { c ->
+            SourcePackChild(
+                id = c.optString("id"),
+                sourceId = c.optString("sourceId"),
+                name = c.optString("name").ifBlank { "未命名音源" },
+                origin = c.optString("origin"),
+                permissions = c.optJSONArray("permissions").strings(),
+                codecs = c.optJSONArray("codecs").strings(),
+            )
+        },
+    )
+
+    suspend fun previewSourceUrl(url: String): CoreResult<SourcePackPreview> =
+        call("source.preview_url", { put("url", url) }, ::parseSourcePreview)
+
+    /** Also what checks a stored package again: pass its [SourcePackPreview.document]. */
+    suspend fun previewSourceBytes(content: String): CoreResult<SourcePackPreview> =
+        call("source.preview_bytes", { put("content", content) }, ::parseSourcePreview)
+
+    private fun packsJson(packs: List<SourcePackSpec>) = JSONArray().apply {
+        for (p in packs) put(JSONObject().put("raw", p.document).put("disabled", JSONArray(p.disabledChildren.sorted())))
     }
 
-    suspend fun previewSourceUrl(url: String): CoreResult<SourcePackPreview> {
-        val req = JSONObject().apply { put("url", url) }
-        return call("source.preview_url", req) { parseSourcePreview(it) }
-    }
-
-    suspend fun previewSourceBytes(content: String): CoreResult<SourcePackPreview> {
-        val req = JSONObject().apply { put("content", content) }
-        return call("source.preview_bytes", req) { parseSourcePreview(it) }
-    }
-
-    suspend fun searchDeclarativeSources(
-        query: String,
-        sourcesJsonArray: String,
-    ): CoreResult<List<RemoteTrack>> {
-        val req = JSONObject().apply {
+    suspend fun searchSources(query: String, packs: List<SourcePackSpec>): CoreResult<List<RemoteTrack>> {
+        val req: JSONObject.() -> Unit = {
             put("query", query)
-            put("sources", JSONArray(sourcesJsonArray))
+            put("packs", packsJson(packs))
         }
         return call("source.search", req) { data ->
-            val arr = data.optJSONArray("tracks") ?: JSONArray()
-            List(arr.length()) { i ->
-                val tr = arr.getJSONObject(i)
-                val artArr = tr.optJSONArray("artists") ?: JSONArray()
-                val artists = List(artArr.length()) { j -> artArr.optString(j, "") }.filter { it.isNotBlank() }
+            data.optJSONArray("tracks").mapObjects { tr ->
                 RemoteTrack(
-                    id = tr.optLong("id", 0L),
-                    sourceId = tr.optString("sourceId", ""),
-                    key = tr.optString("key", ""),
-                    title = tr.optString("title", ""),
-                    artists = artists,
-                    album = tr.optString("album", ""),
-                    durationMs = tr.optLong("durationMs", 0L),
-                    coverUrl = tr.optString("coverUrl", ""),
-                    codec = tr.optString("codec", ""),
-                    bitrate = tr.optInt("bitrate", 0),
+                    id = tr.optLong("id"),
+                    sourceId = tr.optString("sourceId"),
+                    key = tr.optString("key"),
+                    title = tr.optString("title"),
+                    artists = tr.optJSONArray("artists").strings(),
+                    album = tr.optString("album"),
+                    durationMs = tr.optLong("durationMs"),
+                    coverUrl = tr.optString("coverUrl"),
+                    codec = tr.optString("codec"),
+                    bitrate = tr.optInt("bitrate"),
+                    downloadable = tr.optBoolean("downloadable"),
                     rawJson = tr.toString(),
                 )
             }
         }
     }
 
-    suspend fun resolveDeclarativeStream(
+    /** An address to play [trackJson] from, of another source when its own has none. */
+    suspend fun resolveSourceStream(
         trackJson: String,
-        sourcesJsonArray: String,
+        packs: List<SourcePackSpec>,
         quality: String = "lossless",
+    ): CoreResult<ResolvedStream> = resolveSource("source.resolve", trackJson, packs, quality)
+
+    /**
+     * An address to save [trackJson] from, always the recording itself. Codes:
+     * `download_denied` the source does not allow it, `source_unavailable` try
+     * later, `not_found` the source has no file for it.
+     */
+    suspend fun resolveSourceDownload(
+        trackJson: String,
+        packs: List<SourcePackSpec>,
+        quality: String = "lossless",
+    ): CoreResult<ResolvedStream> = resolveSource("source.resolve_download", trackJson, packs, quality)
+
+    private suspend fun resolveSource(
+        method: String,
+        trackJson: String,
+        packs: List<SourcePackSpec>,
+        quality: String,
     ): CoreResult<ResolvedStream> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("track", JSONObject(trackJson).put("quality", quality))
-            put("sources", JSONArray(sourcesJsonArray))
+            put("packs", packsJson(packs))
         }
-        return call("source.resolve", req) { data ->
+        return call(method, req) { data ->
             ResolvedStream(
-                url = data.optString("url", ""),
-                format = data.optString("format", ""),
-                size = data.optLong("size", 0L),
-                durationMs = data.optLong("durationMs", 0L),
-                sourceName = data.optString("sourceName", ""),
-                downloadable = data.optBoolean("downloadable", false),
+                url = data.optString("url"),
+                format = data.optString("format"),
+                size = data.optLong("size"),
+                durationMs = data.optLong("durationMs"),
+                sourceName = data.optString("sourceName"),
+                downloadable = data.optBoolean("downloadable"),
             )
         }
     }
 
-    suspend fun fetchDeclarativeLyrics(
-        trackJson: String,
-        sourcesJsonArray: String,
-    ): CoreResult<String> {
-        val req = JSONObject().apply {
+    suspend fun fetchSourceLyrics(trackJson: String, packs: List<SourcePackSpec>): CoreResult<String> {
+        val req: JSONObject.() -> Unit = {
             put("track", JSONObject(trackJson))
-            put("sources", JSONArray(sourcesJsonArray))
+            put("packs", packsJson(packs))
         }
-        return call("source.lyrics", req) { it.optString("lrc", "") }
+        return call("source.lyrics", req) { it.optString("lrc") }
     }
+
+    /** Which sources are being left alone after failing, and until when. */
+    suspend fun sourceStatus(packs: List<SourcePackSpec>): CoreResult<List<SourceStatus>> =
+        call("source.status", { put("packs", packsJson(packs)) }) { data ->
+            data.optJSONArray("sources").mapObjects { s ->
+                SourceStatus(s.optString("id"), s.optString("name"), s.optLong("retryAt"))
+            }
+        }
+
+    /** Asks every source again at once, for when this device's own network is back. */
+    suspend fun resetSourceStatus(): CoreResult<Unit> = call("source.reset_status") { }
 
     suspend fun safeDownloadFilename(
         title: String,
@@ -823,7 +999,7 @@ object CloudyCore {
         album: String = "",
         ext: String = "mp3",
     ): CoreResult<String> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("title", title)
             put("artist", artist)
             put("album", album)
@@ -833,7 +1009,7 @@ object CloudyCore {
     }
 
     suspend fun validateAudioHeader(headerBase64: String): CoreResult<AudioHeaderValidation> {
-        val req = JSONObject().apply { put("headerBase64", headerBase64) }
+        val req: JSONObject.() -> Unit = { put("headerBase64", headerBase64) }
         return call("download.validate_header", req) { data ->
             AudioHeaderValidation(
                 valid = data.optBoolean("valid", false),
@@ -848,7 +1024,7 @@ object CloudyCore {
         format: String,
         tracks: List<ExportTrackPayload>,
     ): CoreResult<PlaylistExportResult> {
-        val req = JSONObject().apply {
+        val req: JSONObject.() -> Unit = {
             put("name", name)
             put("format", format)
             put("tracks", JSONArray().apply {
@@ -858,7 +1034,7 @@ object CloudyCore {
                         put("artist", t.artist)
                         put("album", t.album)
                         put("durationMs", t.durationMs)
-                        put("uri", t.uri)
+                        put("path", t.path)
                         put("sourceId", t.sourceId)
                         put("sourceKey", t.sourceKey)
                     })
@@ -871,7 +1047,6 @@ object CloudyCore {
                 mimeType = data.optString("mimeType", "text/plain"),
                 extension = data.optString("extension", format),
                 count = data.optInt("count", 0),
-                skipped = data.optInt("skipped", 0),
             )
         }
     }

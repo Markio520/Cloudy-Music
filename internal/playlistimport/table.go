@@ -7,6 +7,7 @@ type tableOptions struct {
 	rawSep       string // 拼 Raw 用的分隔符
 	skipBlankRow bool   // 整行全空时直接跳过（表格文件里的空行）
 	noHeaderWarn string // 没有可识别表头时的警告文案
+	unquote      bool   // 去掉导出时为防表格公式加的单引号，见 QuoteCSVText
 }
 
 // tableToPreview 把已经读成二维表的行转成条目：首行若是可识别表头就按表头取列，
@@ -45,7 +46,11 @@ func tableToPreview(p *Preview, rows [][]string, opt tableOptions) error {
 		if !ok || i < 0 || i >= len(row) {
 			return ""
 		}
-		return strings.TrimSpace(row[i])
+		v := strings.TrimSpace(row[i])
+		if rest, ok := strings.CutPrefix(v, "'"); ok && opt.unquote && startsFormula(rest) {
+			return strings.TrimSpace(rest)
+		}
+		return v
 	}
 	for n := start; n < len(rows); n++ {
 		row := rows[n]
@@ -64,6 +69,7 @@ func tableToPreview(p *Preview, rows [][]string, opt tableOptions) error {
 			Album:     at(row, "album"),
 			SourceID:  at(row, "source"),
 			SourceKey: at(row, "key"),
+			Path:      at(row, "path"),
 			Raw:       truncateRunes(strings.Join(row, opt.rawSep), 160),
 		}
 		if a := at(row, "artists"); a != "" {
@@ -92,4 +98,18 @@ func rowBlank(row []string) bool {
 		}
 	}
 	return true
+}
+
+// startsFormula 判断表格软件会不会把这格当公式。
+func startsFormula(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && strings.IndexByte("=+-@", s[0]) >= 0
+}
+
+// QuoteCSVText 给会被表格当成公式的文字前面加一个单引号，导入 CSV 时去掉。
+func QuoteCSVText(s string) string {
+	if startsFormula(s) {
+		return "'" + s
+	}
+	return s
 }

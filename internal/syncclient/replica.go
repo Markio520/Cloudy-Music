@@ -910,29 +910,6 @@ func ReorderSharedList(l *SharedList, remote []cloud.OrderSong) {
 	l.Songs = reordered
 }
 
-// maxOrderBatchBytes stays under the server's 2 MiB request limit, leaving
-// room for the batch around the updates.
-const maxOrderBatchBytes = 2<<20 - 4096
-
-func orderUpdateSize(u cloud.OrderUpdate) int {
-	b, err := json.Marshal(u)
-	if err != nil {
-		return 0
-	}
-	return len(b) + 1
-}
-
-// orderBatchLen is how many leading updates fit in one request.
-func orderBatchLen(updates []cloud.OrderUpdate) int {
-	size := 0
-	for i, u := range updates[:min(64, len(updates))] {
-		if size += orderUpdateSize(u); i > 0 && size > maxOrderBatchBytes {
-			return i
-		}
-	}
-	return min(64, len(updates))
-}
-
 // FilterOrderSongs filters songs to those present in keep ("source\x00key").
 func FilterOrderSongs(songs []cloud.OrderSong, keep map[string]bool) []cloud.OrderSong {
 	out := make([]cloud.OrderSong, 0, len(songs))

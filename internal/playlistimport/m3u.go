@@ -1,8 +1,12 @@
 package playlistimport
 
 import (
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ParseM3U8 解析 M3U/M3U8 文本（.m3u 与 .m3u8 同一实现）：`#EXTM3U`、
@@ -14,7 +18,9 @@ import (
 // 无法从语法上区分，一律按同一约定解析（不在这个包里猜）。分隔符取第一个
 // ` - `/` – `/` — `；没有分隔符时整串就是歌名、歌手为空。
 //
-// 地址行只被当作文本记在 Raw 里——绝不读取、绝不请求。
+// 没有标题的地址行用文件名当标题（fillFromPath）。
+//
+// 地址行只被当作文本记在 Path 和 Raw 里——绝不读取、绝不请求。
 func ParseM3U8(input string) (Preview, error) {
 	s := normalizeNewlines(input)
 	s = strings.TrimPrefix(s, "\ufeff")
@@ -61,13 +67,7 @@ func ParseM3U8(input string) (Preview, error) {
 			if n := parseDuration(dur, false, true); n > 0 {
 				e.DurationMS = n
 			}
-			if e.Title != "" {
-				var artist string
-				artist, e.Title = splitExtinfTitle(e.Title)
-				if artist != "" {
-					e.Artists = SplitArtists(artist)
-				}
-			}
+			e.readArtistFirst(e.Title)
 			pending = e
 			continue
 		case strings.HasPrefix(line, "#"):
@@ -76,13 +76,14 @@ func ParseM3U8(input string) (Preview, error) {
 		}
 		// 非注释行：地址或路径（只存文本）。
 		if pending != nil {
-			pending.Raw = truncateRunes(line, 160)
+			pending.fillFromPath(line)
 			p.Entries = append(p.Entries, *pending)
 			pending = nil
 			continue
 		}
-		// 没有 #EXTINF 的地址行：算一条缺标题的条目。
-		p.Entries = append(p.Entries, Entry{Raw: truncateRunes(line, 160)})
+		var e Entry
+		e.fillFromPath(line)
+		p.Entries = append(p.Entries, e)
 	}
 	if pending != nil {
 		// 结尾只有 #EXTINF 没有地址行：仍作为一条条目。
@@ -91,6 +92,82 @@ func ParseM3U8(input string) (Preview, error) {
 	capEntries(&p)
 	annotate(&p)
 	return p, nil
+}
+
+// readArtistFirst 按「歌手 - 歌名」读一段标题文字，并附上其他读法。
+func (e *Entry) readArtistFirst(text string) {
+	artist, title := splitExtinfTitle(text)
+	e.Title, e.Artists = title, SplitArtists(artist)
+	e.Alternates = alternateReadings(text, e.Title, e.Artists)
+}
+
+// maxPathBytes 是保留的地址原文上限；更长的不是本地文件路径。
+const maxPathBytes = 4096
+
+// fillFromPath 记下地址行；还没有标题时从文件名里取。
+func (e *Entry) fillFromPath(line string) {
+	e.Raw = truncateRunes(line, 160)
+	if len(line) <= maxPathBytes {
+		e.Path = line
+	}
+	if e.Title == "" {
+		if name := trimTrackNumber(PathStem(line)); strings.IndexFunc(name, unicode.IsLetter) >= 0 {
+			e.readArtistFirst(name)
+		}
+	}
+}
+
+// PathParts 把地址拆成各级目录和文件名：认 Windows、Unix 路径和 URI，解开 %XX，
+// 去掉网址参数。文档 URI 的 “primary:Music/a.mp3” 只留路径部分。
+func PathParts(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if scheme, rest, ok := strings.Cut(s, "://"); ok && !strings.ContainsAny(scheme, `/\`) {
+		s = rest
+		if i := strings.IndexAny(s, "?#"); i >= 0 {
+			s = s[:i]
+		}
+		if v, err := url.PathUnescape(s); err == nil {
+			s = v
+		}
+	} else if v, err := url.PathUnescape(s); err == nil && utf8.ValidString(v) {
+		// 不少播放器在相对路径里也写 %20；解不开的按原文。
+		s = v
+	}
+	var out []string
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
+		part = strings.TrimSpace(part[len(volumeRe.FindString(part)):])
+		if part != "" && part != "." && part != ".." {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// volumeRe 认出盘符和文档 URI 里的存储卷（primary:、1A2B-3C4D:）。
+var volumeRe = regexp.MustCompile(`^(?i:[a-z]|primary|home|raw|[0-9a-f]{4}-[0-9a-f]{4}):`)
+
+// PathStem 是地址里的文件名，去掉扩展名。
+func PathStem(raw string) string {
+	parts := PathParts(raw)
+	if len(parts) == 0 {
+		return ""
+	}
+	name := parts[len(parts)-1]
+	if i := strings.LastIndexByte(name, '.'); i > 0 && len(name)-i <= 6 && !strings.ContainsAny(name[i:], " -") {
+		name = name[:i]
+	}
+	return strings.TrimSpace(name)
+}
+
+var trackNumberRe = regexp.MustCompile(`^\d{1,3}(?:[-.]\d{1,3})?(?:\s*[.、)）_]\s*|\s+-\s+|\s+)`)
+
+// trimTrackNumber 去掉文件名开头的曲目编号：“01 - ”“01. ”“1-02 ”“07_”。
+// 去掉后什么都不剩时保留原样（歌名就是数字）。
+func trimTrackNumber(name string) string {
+	if rest := strings.TrimSpace(name[len(trackNumberRe.FindString(name)):]); rest != "" {
+		return rest
+	}
+	return name
 }
 
 // splitExtinfTitle 按常见的 `歌手 - 歌名` 约定拆开 EXTINF 的标题文字。
@@ -147,8 +224,10 @@ func ParseShare(input string) (Preview, error) {
 			continue
 		}
 		e := Entry{Raw: truncateRunes(line, 160)}
-		title, artists := splitShareLine(text)
-		e.Title, e.Artists = title, artists
+		e.Title, e.Artists = splitShareLine(text)
+		if !strings.Contains(text, "《") {
+			e.Alternates = alternateReadings(text, e.Title, e.Artists)
+		}
 		p.Entries = append(p.Entries, e)
 	}
 	if p.Name == "" {

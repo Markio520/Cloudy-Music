@@ -56,11 +56,15 @@ var pureParseAllowlist = map[string]bool{
 	"io":            true,
 	"net/url":       true, // 只做 URL 文本解析（links.go），绝不请求
 	"regexp":        true,
+	"slices":        true,
 	"sort":          true,
 	"strconv":       true,
 	"strings":       true,
 	"unicode":       true,
 	"unicode/utf8":  true,
+
+	// 同样纯：只有一张繁体到简体的字表。
+	"github.com/Markio520/Cloudy-Music/internal/hanzi": true,
 }
 
 // pureParseAllowPrefixes 是允许的库族前缀（纯压缩算法）。

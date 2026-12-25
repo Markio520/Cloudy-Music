@@ -29,7 +29,11 @@ func (m *Manager) Lyrics(ctx context.Context, track Track) string {
 				continue
 			}
 			sub, stop := context.WithTimeout(ctx, min(m.deadline(s), 4*time.Second))
-			text, err := p.Lyrics(sub, Track{Key: c.Key, Title: track.Title, Artists: track.Artists, DurationMS: track.DurationMS})
+			var text string
+			err := m.guarded(func() (err error) {
+				text, err = p.Lyrics(sub, Track{Key: c.Key, Title: track.Title, Artists: track.Artists, DurationMS: track.DurationMS})
+				return err
+			})
 			valid := err == nil && sub.Err() == nil && strings.TrimSpace(text) != ""
 			stop()
 			if valid {

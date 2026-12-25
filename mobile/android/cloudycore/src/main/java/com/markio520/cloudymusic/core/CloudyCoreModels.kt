@@ -43,6 +43,20 @@ data class LyricLine(
     val words: List<LyricWord> = emptyList(),
 )
 
+/** [plain] lyrics have no times: show them as text, without highlight or seeking. */
+data class ParsedLyrics(val lines: List<LyricLine>, val plain: Boolean)
+
+data class TrackTags(
+    val title: String,
+    val artist: String,
+    val albumArtist: String,
+    val album: String,
+    val durationMs: Long,
+    val track: Int,
+    val disc: Int,
+    val lyrics: String,
+)
+
 data class CloudDevice(
     val base: String,
     val token: String,
@@ -140,6 +154,17 @@ data class ExchangeOutcome(
     val changes: List<CloudChange>,
 )
 
+/** One source of a package. [sourceId] is the sourceId of the songs it finds. */
+data class SourcePackChild(
+    val id: String,
+    val sourceId: String,
+    val name: String,
+    val origin: String,
+    val permissions: List<String>,
+    val codecs: List<String>,
+)
+
+/** A verified package. [document] is the signed original, the only thing worth storing. */
 data class SourcePackPreview(
     val id: String,
     val version: String,
@@ -148,9 +173,15 @@ data class SourcePackPreview(
     val permissions: List<String>,
     val fingerprint: String,
     val subscription: String,
-    val sourcesJson: String, // JSON array of customsource.SourceConfig
-    val sourceNames: List<String>,
+    val document: String,
+    val children: List<SourcePackChild>,
 )
+
+/** An installed, enabled package as calls take it; the core verifies [document] again. */
+data class SourcePackSpec(val document: String, val disabledChildren: Set<String> = emptySet())
+
+/** [retryAt] is Unix milliseconds, 0 for a source that is available. */
+data class SourceStatus(val id: String, val name: String, val retryAt: Long)
 
 data class RemoteTrack(
     val id: Long,
@@ -163,6 +194,8 @@ data class RemoteTrack(
     val coverUrl: String,
     val codec: String,
     val bitrate: Int,
+    val downloadable: Boolean,
+    /** The song as the core gave it, other sources included; pass it back whole. */
     val rawJson: String,
 )
 
@@ -175,6 +208,9 @@ data class ResolvedStream(
     val downloadable: Boolean,
 )
 
+/** Another way to read a line whose title and artists cannot be told apart for sure. */
+data class TitleReading(val title: String, val artists: List<String>)
+
 data class PlaylistImportEntry(
     val pos: Int,
     val title: String,
@@ -183,6 +219,9 @@ data class PlaylistImportEntry(
     val durationMs: Long,
     val sourceId: String,
     val sourceKey: String,
+    val path: String = "",
+    val raw: String = "",
+    val alternates: List<TitleReading> = emptyList(),
 )
 
 data class PlaylistImportPreview(
@@ -192,7 +231,29 @@ data class PlaylistImportPreview(
     val duplicateCount: Int,
     val missingCount: Int,
     val warnings: List<String>,
+    /** The [PlaylistImportEntry.pos] of entries that are the same song, group by group. */
+    val repeatedPositions: List<List<Int>> = emptyList(),
+    /** The pos of entries without a title. */
+    val missingPositions: List<Int> = emptyList(),
 )
+
+/** A song of this device's library to match an import against. */
+data class LibrarySong(
+    val sourceId: String,
+    val sourceKey: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val path: String = "",
+)
+
+/**
+ * [status] is `matched` (one song, certain), `pending` (the listener picks among
+ * [tracks]) or `unmatched`. [tracks] are indexes into the list given, best first;
+ * [reading] is 0 for the entry as written, n for its nth alternate.
+ */
+data class PlaylistMatch(val status: String, val tracks: List<Int>, val reading: Int)
 
 data class AudioHeaderValidation(
     val valid: Boolean,
@@ -205,7 +266,6 @@ data class PlaylistExportResult(
     val mimeType: String,
     val extension: String,
     val count: Int,
-    val skipped: Int,
 )
 
 data class ExportTrackPayload(
@@ -213,7 +273,8 @@ data class ExportTrackPayload(
     val artist: String,
     val album: String,
     val durationMs: Long,
-    val uri: String,
+    /** Where another player can find the file; content:// addresses are left out. */
+    val path: String,
     val sourceId: String,
     val sourceKey: String,
 )
@@ -256,7 +317,12 @@ data class CloudExtrasOutcome(
     val progress: CloudProgressExtra? = null,
     val queue: CloudQueueExtra? = null,
     val lyricOffset: CloudLyricOffsetExtra? = null,
+    /** By kind, for what came from the cloud. */
+    val origin: Map<String, CloudExtraOrigin> = emptyMap(),
 )
+
+/** How many seconds ago the cloud took something and whether this phone had sent it. */
+data class CloudExtraOrigin(val ageSeconds: Long, val own: Boolean)
 
 data class CloudProfilePreferences(
     val appearance: String = "",
@@ -268,6 +334,8 @@ data class CloudProfilePreferences(
     val glassPanels: Boolean = false,
     val lyricTrans: Boolean = true,
     val lyricBlur: Boolean = false,
+    /** original, translation, bilingual or roman. Empty when the cloud only has [lyricTrans]. */
+    val lyricDisplayMode: String = "",
 )
 
 data class CloudProfileChild(

@@ -72,18 +72,20 @@ func SourceRank(order map[string]int, sourceID string) int {
 	return len(order) + 1
 }
 
+// TitleKey 是按歌名找候选用的键：全半角、大小写、空格和繁简都不区分。
+func TitleKey(title string) string { return matchFold(title) }
+
 // ScoreCandidate 给一个候选打分；ok=false 表示这条候选必须拒绝
 // （同名异人、不同版本、时长差出 2 秒）。
 func ScoreCandidate(e Entry, c MatchCandidate) (int, bool) {
-	if Fold(e.Title) == "" || Fold(e.Title) != Fold(c.Title) {
+	if t := matchFold(e.Title); t == "" || t != matchFold(c.Title) {
 		return 0, false
 	}
 	if VersionKey(e.Title) != VersionKey(c.Title) {
 		return 0, false
 	}
-	eArtists := FoldSet(e.Artists)
-	cArtists := FoldSet(c.Artists)
-	if len(eArtists) > 0 && len(cArtists) > 0 && !equalStrings(eArtists, cArtists) {
+	credit := compareArtists(e.Artists, c.Artists)
+	if credit == creditDifferent {
 		return 0, false
 	}
 	if e.DurationMS > 0 && c.DurationMS > 0 {
@@ -96,10 +98,13 @@ func ScoreCandidate(e Entry, c MatchCandidate) (int, bool) {
 		return 1000, true
 	}
 	score := 50
-	if len(eArtists) > 0 && len(cArtists) > 0 {
+	switch credit {
+	case creditSame:
 		score += 20
+	case creditPartial:
+		score += 5
 	}
-	if e.Album != "" && c.Album != "" && Fold(e.Album) == Fold(c.Album) {
+	if e.Album != "" && c.Album != "" && matchFold(e.Album) == matchFold(c.Album) {
 		score += 10
 	}
 	if e.DurationMS > 0 && c.DurationMS > 0 {
@@ -173,8 +178,8 @@ func Classify(e Entry, candidates []MatchCandidate, srcOrder map[string]int) (st
 	}
 	var groups []recGroup
 	for _, c := range accepted {
-		baseKey := Fold(c.Title) + "\x00" + strings.Join(FoldSet(c.Artists), "\x00") + "\x00" + VersionKey(c.Title)
-		alb := Fold(c.Album)
+		baseKey := matchFold(c.Title) + "\x00" + lettersOnly(artistKeys(c.Artists)) + "\x00" + VersionKey(c.Title)
+		alb := matchFold(c.Album)
 		placed := false
 		for i := range groups {
 			g := &groups[i]
@@ -221,13 +226,15 @@ func Classify(e Entry, candidates []MatchCandidate, srcOrder map[string]int) (st
 		return StatusPending, accepted
 	}
 	// 唯一一个录音，但歌手的证据要在两边都有（否则只是同名，交用户确认）。
-	eArtists := FoldSet(e.Artists)
-	strong := len(eArtists) > 0
+	// 只对上一部分歌手时，还要时长也对得上。
+	strong := true
 	for _, c := range accepted {
-		cArtists := FoldSet(c.Artists)
-		if len(cArtists) == 0 || !equalStrings(eArtists, cArtists) {
+		switch compareArtists(e.Artists, c.Artists) {
+		case creditSame:
+		case creditPartial:
+			strong = strong && e.DurationMS > 0 && c.DurationMS > 0
+		default:
 			strong = false
-			break
 		}
 	}
 	for i := range accepted {

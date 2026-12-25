@@ -263,11 +263,12 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 	if preview.ID != "cloudy-demo-http" || len(preview.Sources) != 1 {
 		t.Fatalf("unexpected preview: %+v", preview)
 	}
+	packs := []packSpec{{Raw: preview.Raw}}
 
 	// Search declarative source
 	searchEnv := mustInvoke(t, "source.search", map[string]any{
-		"query":   "夜曲",
-		"sources": preview.Sources,
+		"query": "夜曲",
+		"packs": packs,
 	})
 	if !searchEnv.OK || !strings.Contains(string(searchEnv.Data), "夜曲") {
 		t.Fatalf("source.search failed: %+v", searchEnv)
@@ -280,7 +281,7 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 	for _, quality := range []string{"lossless", "high"} {
 		track := found.Tracks[0]
 		track.Quality = quality
-		res := mustInvoke(t, "source.resolve", map[string]any{"track": track, "sources": preview.Sources})
+		res := mustInvoke(t, "source.resolve", map[string]any{"track": track, "packs": packs})
 		if !res.OK {
 			t.Fatalf("source.resolve (%s): %s", quality, res.Error)
 		}
@@ -294,15 +295,18 @@ func TestDeclarativeSourceVerifySearchAndRejectLX(t *testing.T) {
 		}
 	}
 
-	// Reject LX script source explicitly
-	lxEnv := mustInvoke(t, "source.search", map[string]any{
-		"query": "test",
-		"sources": []customsource.SourceConfig{
-			{Name: "LX", Type: "lx", Script: "globalThis.lx = {}"},
-		},
-	})
-	if lxEnv.OK || !strings.Contains(lxEnv.Error, "LX") {
-		t.Fatalf("expected LX rejection, got %+v", lxEnv)
+	// Script sources are refused with a reason, however they are dressed.
+	manifest.Source.Type, manifest.Source.Script = "lx", "globalThis.lx = {}"
+	payload, _ = json.Marshal(manifest)
+	if _, err := sourcepack.Sign(payload, priv); err == nil || !strings.Contains(err.Error(), "LX") {
+		t.Fatalf("expected LX rejection, got %v", err)
+	}
+	// Loose settings are not a package: only what was signed runs.
+	if env := mustInvoke(t, "source.search", map[string]any{"query": "x", "packs": []packSpec{{Raw: `{"name":"x"}`}}}); env.OK {
+		t.Fatalf("unsigned source accepted: %+v", env)
+	}
+	if env := mustInvoke(t, "source.search", map[string]any{"query": "x"}); env.Code != "no_sources" {
+		t.Fatalf("no sources: %+v", env)
 	}
 }
 
@@ -335,8 +339,8 @@ func TestDownloadHelpersAndPlaylistExport(t *testing.T) {
 
 	// Playlist export M3U8, CSV, JSON
 	tracks := []map[string]any{
-		{"title": "Blue, \"Live\"", "artist": "Singer", "album": "Alb", "durationMs": 120000, "uri": "content://media/1", "sourceId": "local", "sourceKey": "ms:1"},
-		{"title": "Pending", "artist": "Unknown", "album": "", "durationMs": 0, "uri": "", "sourceId": "import", "sourceKey": "p1"},
+		{"title": "Blue, \"Live\"", "artist": "Singer", "album": "Alb", "durationMs": 120000, "path": "content://media/1", "sourceId": "local", "sourceKey": "ms:1"},
+		{"title": "Pending", "artist": "Unknown", "album": "", "durationMs": 0, "path": "Music/pending.mp3", "sourceId": "import", "sourceKey": "p1"},
 	}
 	for _, format := range []string{"m3u8", "csv", "json"} {
 		expEnv := mustInvoke(t, "playlist.export", map[string]any{"name": "My List", "format": format, "tracks": tracks})
@@ -346,12 +350,12 @@ func TestDownloadHelpersAndPlaylistExport(t *testing.T) {
 		var out struct {
 			Content string
 			Count   int
-			Skipped int
 		}
 		if err := json.Unmarshal(expEnv.Data, &out); err != nil {
 			t.Fatal(err)
 		}
-		if format == "m3u8" && (out.Count != 1 || out.Skipped != 1 || !strings.Contains(out.Content, "#EXTM3U")) {
+		if format == "m3u8" && (out.Count != 2 || strings.Contains(out.Content, "content://") ||
+			!strings.Contains(out.Content, "#EXTINF:120,Singer - Blue") || !strings.Contains(out.Content, "\nMusic/pending.mp3\n")) {
 			t.Fatalf("unexpected m3u8 export: %+v", out)
 		}
 		if format == "csv" && (out.Count != 2 || !strings.Contains(out.Content, `"Blue, ""Live"""`)) {

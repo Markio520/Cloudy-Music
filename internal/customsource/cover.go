@@ -59,13 +59,13 @@ func (m *Manager) CoverFor(ctx context.Context, sourceID, key, title, artist str
 			sub, cancel := m.coverContext(ctx, s)
 			epoch := m.beginHealth(sourceID)
 			err := m.waitSearch(sub, s)
-			if errors.Is(err, errSourceCooling) || (err == nil && !m.available(sourceID)) {
+			if errors.Is(err, ErrCooling) || (err == nil && !m.available(sourceID)) {
 				cancel()
 				break
 			}
 			var tracks []Track
 			if err == nil {
-				tracks, err = s.Search(sub, q)
+				tracks, err = m.search(sub, s, q)
 				if err == nil && sub.Err() != nil {
 					err = sub.Err()
 				}

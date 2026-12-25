@@ -410,9 +410,9 @@ func TestRecheckDownloadHonorsCooldown(t *testing.T) {
 		t.Fatalf("second recheck: err=%v searches=%d before=%d", err, searches.Load(), before)
 	}
 	reject.Store(false)
-	fresh.mu.Lock()
-	fresh.health["s"] = health{}
-	fresh.mu.Unlock()
+	fresh.book().mu.Lock()
+	fresh.book().sources["s"] = health{}
+	fresh.book().mu.Unlock()
 	got, err := fresh.RecheckDownload(t.Context(), tr)
 	if err != nil || len(got.Candidates) != 1 || searches.Load() != before+1 || !fresh.available("s") {
 		t.Fatalf("recovered recheck: %+v err=%v searches=%d available=%v", got, err, searches.Load(), fresh.available("s"))

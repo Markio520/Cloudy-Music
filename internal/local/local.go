@@ -147,26 +147,32 @@ func Read(path string) (*Song, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ReadFrom(path, f, info.Size())
+}
+
+// ReadFrom is Read for a song opened by the caller, size bytes long; path
+// gives its format and, where its tags say nothing, its name.
+func ReadFrom(path string, f io.ReaderAt, size int64) (*Song, error) {
 	s := &Song{Path: path}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".mp3":
-		readMP3(f, info.Size(), s)
+		readMP3(f, size, s)
 	case ".flac":
-		readFLAC(f, info.Size(), s)
+		readFLAC(f, size, s)
 	case ".wav":
-		readWAV(f, info.Size(), s)
+		readWAV(f, size, s)
 	case ".m4a", ".m4b":
-		readMP4(f, info.Size(), s)
+		readMP4(f, size, s)
 	case ".aac":
-		readADTS(f, info.Size(), s)
+		readADTS(f, size, s)
 	case ".dsf":
-		readDSF(f, info.Size(), s)
+		readDSF(f, size, s)
 	case ".dff":
-		readDFF(f, info.Size(), s)
+		readDFF(f, size, s)
 	case ".aif", ".aiff", ".aifc":
-		readAIFF(f, info.Size(), s)
+		readAIFF(f, size, s)
 	case ".wma":
-		readWMA(f, info.Size(), s)
+		readWMA(f, size, s)
 	default:
 		return nil, fmt.Errorf("local: %s is not a song the player plays", path)
 	}

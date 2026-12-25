@@ -55,9 +55,9 @@ func TestSearchSlotWaitRespectsNewCooldown(t *testing.T) {
 		t.Fatal("local skip cleared the cooldown")
 	}
 	// A skipped wait must not be recorded as a fresh failure either.
-	m.mu.Lock()
-	failures := m.health["p"].failures
-	m.mu.Unlock()
+	m.book().mu.Lock()
+	failures := m.book().sources["p"].failures
+	m.book().mu.Unlock()
 	if failures != 1 {
 		t.Fatalf("local skip changed failure count to %d, want 1", failures)
 	}

@@ -265,18 +265,22 @@ func TestFormatsM3UBothOrders(t *testing.T) {
 }
 
 func TestFormatsM3UNoCommaFormAndEmptyTitle(t *testing.T) {
-	input := "#EXTM3U\n#EXTINF:180 周杰伦 - 晴天\n/a.mp3\n#EXTINF:-1,\n/b.mp3\n"
+	input := "#EXTM3U\n#EXTINF:180 周杰伦 - 晴天\n/a.mp3\n#EXTINF:-1,\n/b.mp3\n#EXTINF:-1,\ncontent://media/external/audio/media/42\n"
 	p, err := ParseM3U8(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Count() != 2 {
+	if p.Count() != 3 {
 		t.Fatalf("count %d", p.Count())
 	}
 	if p.Entries[0].Title != "晴天" || p.Entries[0].Artists[0] != "周杰伦" || p.Entries[0].DurationMS != 180000 {
 		t.Fatalf("e0 = %+v", p.Entries[0])
 	}
-	if p.MissingCount() != 1 || p.Missing[0].Pos != 2 {
+	// 标题空着时用文件名；地址里只有编号的仍算缺标题。
+	if p.Entries[1].Title != "b" || p.Entries[1].Path != "/b.mp3" {
+		t.Fatalf("e1 = %+v", p.Entries[1])
+	}
+	if p.MissingCount() != 1 || p.Missing[0].Pos != 3 {
 		t.Fatalf("missing %+v", p.Missing)
 	}
 }
