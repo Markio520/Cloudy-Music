@@ -1220,6 +1220,18 @@ class CloudyRepository(private val context: Context) {
         SourcePackSpec(pack.document, disabled)
     }
 
+    /** Ids of the enabled packages none of whose sources can be asked now, after failing again and again. */
+    suspend fun unavailableSourcePacks(): Set<String> = withContext(Dispatchers.IO) {
+        val waiting = CloudyCore.sourceStatus(enabledSources()).data.orEmpty()
+            .filter { it.retryAt > System.currentTimeMillis() }.mapTo(hashSetOf()) { it.id }
+        if (waiting.isEmpty()) return@withContext emptySet()
+        db.getSourcePacks().filter { it.enabled }.filter { pack ->
+            val children = JSONArray(pack.childrenJson)
+            (0 until children.length()).map(children::getJSONObject)
+                .filter { it.optBoolean("enabled", true) }.all { it.getString("sourceId") in waiting }
+        }.mapTo(hashSetOf()) { it.id }
+    }
+
     suspend fun searchDeclarativeSources(query: String): CoreResult<List<RemoteTrack>> = withContext(Dispatchers.IO) {
         CloudyCore.searchSources(query, enabledSources())
     }

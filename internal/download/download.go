@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -358,13 +357,12 @@ func FileName(tr model.Track, ext string) string {
 	if title == "" {
 		title = "未知歌曲"
 	}
-	name := clean(artist) + " - " + clean(title)
-	name = strings.Trim(name, " ._")
-	if name == "" || name == " - " {
+	ext = strings.TrimPrefix(strings.ToLower(clean(strings.TrimSpace(ext))), ".")
+	name := strings.Trim(nameOf(clean(artist), clean(title), stemRoom(ext)), " ._")
+	if name == "" || name == "-" {
 		name = "未知歌曲"
 	}
-	name = guardReservedName(truncate(name, 120))
-	ext = strings.TrimPrefix(strings.ToLower(clean(strings.TrimSpace(ext))), ".")
+	name = guardReservedName(name)
 	return name + "." + ext
 }
 
@@ -374,13 +372,12 @@ func LyricFileName(tr model.Track, part, ext string) string {
 	if title == "" {
 		title = "未知歌曲"
 	}
-	title = guardReservedName(truncate(title, 100))
 	part = strings.Trim(clean(strings.TrimSpace(part)), " ._")
-	ext = strings.TrimPrefix(strings.ToLower(clean(strings.TrimSpace(ext))), ".")
-	stem := title
 	if part != "" {
-		stem = title + "-" + part
+		part = "-" + part
 	}
+	ext = strings.TrimPrefix(strings.ToLower(clean(strings.TrimSpace(ext))), ".")
+	stem := guardReservedName(stemRoom(ext).less(part).cut(title)) + part
 	stem = guardReservedName(stem)
 	return stem + "." + ext
 }
@@ -398,16 +395,6 @@ func clean(name string) string {
 		}
 		return r
 	}, name)
-}
-
-// truncate keeps at most n runes, so a long title does not pass what a file
-// system takes.
-func truncate(name string, n int) string {
-	if utf8.RuneCountInString(name) <= n {
-		return name
-	}
-	runes := []rune(name)
-	return strings.TrimRight(string(runes[:n]), " .")
 }
 
 func extensionOf(raw string) string {

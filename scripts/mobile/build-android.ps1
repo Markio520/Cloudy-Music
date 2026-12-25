@@ -5,6 +5,9 @@
     [switch]$SkipTests
 )
 
+# Android 15 设备可能用 16 KB 内存页，64 位库的各段必须按 16 KB 对齐才能加载。
+$goLdflags = "-s -w -extldflags=-Wl,-z,max-page-size=16384"
+
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -68,16 +71,18 @@ try {
 
         $env:GOARCH = "arm64"
         $env:CC = $ndkClangArm64
-        & $GoExe build -trimpath -ldflags="-s -w" -buildmode=c-shared -o (Join-Path $jniDirArm64 "libcloudycore.so") ./core/jni
+        & $GoExe build -trimpath -ldflags="$goLdflags" -buildmode=c-shared -o (Join-Path $jniDirArm64 "libcloudycore.so") ./core/jni
         if ($LASTEXITCODE -ne 0) { throw "编译 arm64 libcloudycore.so 失败" }
 
         $env:GOARCH = "amd64"
         $env:CC = $ndkClangX86
-        & $GoExe build -trimpath -ldflags="-s -w" -buildmode=c-shared -o (Join-Path $jniDirX86 "libcloudycore.so") ./core/jni
+        & $GoExe build -trimpath -ldflags="$goLdflags" -buildmode=c-shared -o (Join-Path $jniDirX86 "libcloudycore.so") ./core/jni
         if ($LASTEXITCODE -ne 0) { throw "编译 x86_64 libcloudycore.so 失败" }
     } finally {
         $env:CGO_ENABLED, $env:GOOS, $env:GOARCH, $env:CC = $prevCgo, $prevOs, $prevArch, $prevCc
     }
+    & $GoExe run ./tools/elfalign (Join-Path $outRoot "jniLibs")
+    if ($LASTEXITCODE -ne 0) { throw "libcloudycore.so 没有按 16 KB 对齐" }
 } finally {
     Pop-Location
 }
@@ -96,6 +101,15 @@ $aarSrc = Join-Path $gradleOut "cloudycore\outputs\aar\cloudycore-release.aar"
 $apkSrc = Join-Path $gradleOut "app\outputs\apk\debug\app-debug.apk"
 if (-not (Test-Path $aarSrc)) { throw "未生成 AAR: $aarSrc" }
 if (-not (Test-Path $apkSrc)) { throw "未生成 APK: $apkSrc" }
+
+# 包里还有别的库带来的 .so，连同它们在 APK 中的位置一起检查。
+Push-Location $mobileDir
+try {
+    & $GoExe run ./tools/elfalign $apkSrc $aarSrc
+    if ($LASTEXITCODE -ne 0) { throw "安装包里的原生库没有按 16 KB 对齐" }
+} finally {
+    Pop-Location
+}
 
 $aarDst = Join-Path $deliverDir "cloudycore-arm64-v8a.aar"
 $apkDst = Join-Path $deliverDir "CloudyMusic-android-debug.apk"

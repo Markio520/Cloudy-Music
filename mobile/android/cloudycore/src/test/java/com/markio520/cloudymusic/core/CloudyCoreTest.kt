@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -199,8 +200,9 @@ class CloudyCoreTest {
     fun emojiAndNulReachTheCoreUnchanged() = runBlocking {
         val title = "a\u0000b 😀 𠮷"
         answer { _, payload ->
-            JSONObject().put("ok", true).put("data", JSONObject().put("text", JSONObject(payload).getString("text"))).toString()
-                .replace("\"text\"", "\"lines\":[{\"text\"").replace("}}", "}],\"plain\":true}}")
+            val line = JSONObject().put("text", JSONObject(payload).getString("text"))
+            JSONObject().put("ok", true)
+                .put("data", JSONObject().put("plain", true).put("lines", JSONArray().put(line))).toString()
         }
         val res = CloudyCore.parseLyrics(title)
         assertEquals(title, res.data?.lines?.single()?.text)

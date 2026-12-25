@@ -57,10 +57,10 @@ func (l Layout) RelPath(tr model.Track, ext string) string {
 			continue
 		}
 		if f := fill(seg, tr, true); f != "" {
-			parts = append(parts, guardReservedName(truncate(f, 60)))
+			parts = append(parts, guardReservedName(room{60, nameBytes}.cut(f)))
 		}
 	}
-	parts = append(parts, guardReservedName(truncate(file, 120))+"."+ext)
+	parts = append(parts, guardReservedName(stemRoom(ext).cut(file))+"."+ext)
 	rel := filepath.Join(parts...)
 	if !isSafeRelPath(rel) || utf8.RuneCountInString(rel) > maxRel {
 		return FileName(tr, ext)

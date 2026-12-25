@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +82,7 @@ fun SourcesScreen(
     onPreviewSourceUrl: (String) -> Unit,
     onConfirmInstallSource: () -> Unit,
     onDismissSourcePreview: () -> Unit,
+    onRefreshStatus: () -> Unit,
     onToggleSourcePack: (String, Boolean) -> Unit,
     onDeleteSourcePack: (String) -> Unit,
     onBrowseSources: (() -> Unit)? = null,
@@ -92,6 +94,8 @@ fun SourcesScreen(
     var urlInput by remember { mutableStateOf("https://") }
     var deletePackTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var scopeMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ui.sourcePacks) { onRefreshStatus() }
 
     Box(
         modifier = Modifier
@@ -122,7 +126,7 @@ fun SourcesScreen(
                         Box {
                             GroupRow(
                                 title = pack.name,
-                                subtitle = "v${pack.version} · ${pack.origin}",
+                                subtitle = if (pack.enabled && pack.id in ui.unavailableSourcePacks) "暂时不可用 · v${pack.version}" else "v${pack.version} · ${pack.origin}",
                                 leading = {
                                     IconTile(
                                         icon = CloudyIcons.Globe,

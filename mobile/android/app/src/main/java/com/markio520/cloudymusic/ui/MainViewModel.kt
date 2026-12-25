@@ -168,6 +168,8 @@ data class MainUiState(
     val pendingLoginContext: PendingLoginContext? = null,
     // Declarative Sources
     val sourcePacks: List<InstalledSourcePack> = emptyList(),
+    /** Packages that are left alone for a while because they keep failing. */
+    val unavailableSourcePacks: Set<String> = emptySet(),
     val sourcePreview: SourcePackPreview? = null,
     val isSourceBusy: Boolean = false,
     // Playlist Import
@@ -1502,6 +1504,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val packs = repo.getSourcePacks()
             if (_ui.value.sourcePacks != packs) playback.invalidateResolvedStreams()
             _ui.update { it.copy(sourcePacks = packs) }
+        }
+    }
+
+    fun refreshSourceStatus() {
+        viewModelScope.launch {
+            val unavailable = repo.unavailableSourcePacks()
+            _ui.update { it.copy(unavailableSourcePacks = unavailable) }
         }
     }
 

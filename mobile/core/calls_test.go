@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,7 @@ func decodeEnvelope(t *testing.T, raw []byte) Envelope {
 func TestCancelEndsACall(t *testing.T) {
 	arrived, gone := make(chan struct{}, 1), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // The server only sees the caller leave once this is read.
 		arrived <- struct{}{}
 		<-r.Context().Done()
 		close(gone)

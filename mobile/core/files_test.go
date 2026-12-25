@@ -94,6 +94,7 @@ func TestTagsOfABorrowedDescriptor(t *testing.T) {
 	uslt := append([]byte{3, 'c', 'h', 'i', 0}, "[00:01.00]你好"...)
 	frame := append([]byte{'U', 'S', 'L', 'T', 0, 0, 0, byte(len(uslt)), 0, 0}, uslt...)
 	data := append([]byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, byte(len(frame))}, frame...)
+	data = append(data, make([]byte, 64)...) // Where the audio would be.
 	path := filepath.Join(t.TempDir(), "x")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)

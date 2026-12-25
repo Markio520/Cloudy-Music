@@ -998,6 +998,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onPreviewSourceUrl = viewModel::previewSourceUrl,
                         onConfirmInstallSource = viewModel::confirmInstallSourcePack,
                         onDismissSourcePreview = viewModel::dismissSourcePreview,
+                        onRefreshStatus = viewModel::refreshSourceStatus,
                         onToggleSourcePack = viewModel::toggleSourcePack,
                         onDeleteSourcePack = viewModel::deleteSourcePack,
                         onBrowseSources = { viewModel.openOverlay(AppOverlay.LIBRARY_SOURCES) },
