@@ -23,9 +23,9 @@ import (
 // Loading, preloading and refreshing a restored song must stay offline without a service, even with a matching cached ID.
 func TestIndependentOffline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		oldURL, oldLyrics, oldCover, oldMore, oldTransport := source.stream, source.lyrics, fetchCover, MoreWords, http.DefaultTransport
+		oldURL, oldLyrics, oldMore, oldTransport := source.stream, source.lyrics, MoreWords, http.DefaultTransport
 		defer func() {
-			source.stream, source.lyrics, fetchCover, MoreWords, http.DefaultTransport = oldURL, oldLyrics, oldCover, oldMore, oldTransport
+			source.stream, source.lyrics, MoreWords, http.DefaultTransport = oldURL, oldLyrics, oldMore, oldTransport
 		}()
 		source.stream = func(context.Context, int64, string) (*model.Stream, error) {
 			t.Error("native URL lookup")
@@ -35,7 +35,6 @@ func TestIndependentOffline(t *testing.T) {
 			t.Error("native lyrics")
 			return LyricTexts{}, context.Canceled
 		}
-		fetchCover = func(model.Track) ([]byte, error) { t.Error("native cover"); return nil, context.Canceled }
 		MoreWords = func(model.Track) []lyrics.Line { t.Error("external lyrics"); return nil }
 		http.DefaultTransport = navigationTransport(func(r *http.Request) (*http.Response, error) {
 			t.Errorf("unexpected request to %s", r.URL.Host)
@@ -43,6 +42,7 @@ func TestIndependentOffline(t *testing.T) {
 		})
 		tr := model.Track{ID: 7, CustomLyrics: "[00:01]line", Album: model.Album{PicURL: "https://example.invalid/cover"}}
 		p, ch := navigationPlayer(t, []model.Track{tr})
+		p.fetchCover = func(model.Track) ([]byte, error) { t.Error("native cover"); return nil, context.Canceled }
 		p.Independent = true
 		p.LocalFile = func(model.Track) string { t.Error("legacy ID match"); return "" }
 		cacheNavigationTrack(t, p, tr.ID)

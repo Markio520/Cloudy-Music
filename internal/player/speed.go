@@ -166,13 +166,7 @@ func (p *Player) SetPodcastSpeed(speed float64) {
 
 	gen := p.gen
 	checked, _ := p.stream.(*checkedStream)
-	out.OnEnd(func() {
-		p.post(func() {
-			if gen == p.gen && p.out == out {
-				p.finish(checked)
-			}
-		})
-	})
+	p.watchOutputEnd(gen, pd, checked)
 	p.watchDone = make(chan struct{})
 	p.watchEnd(gen, out, p.heard(p.track.Length()), p.watchDone)
 

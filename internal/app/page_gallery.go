@@ -184,15 +184,16 @@ func (a *app) deletePageImage(path string) {
 	} else {
 		a.changed()
 	}
-	if isKeptPageImage(path) {
+	if a.isKeptPageImage(path) {
 		os.Remove(path) // at once: 撤销删除 may write it back
 	}
 }
 
 // isKeptPageImage says path is a copy the app keeps, which it may delete,
 // not a picture of the listener's own.
-func isKeptPageImage(path string) bool {
-	return strings.HasPrefix(filepath.Base(path), pageImageName+"-")
+func (a *app) isKeptPageImage(path string) bool {
+	return a.settings.path != "" && filepath.Dir(path) == filepath.Dir(a.settings.path) &&
+		strings.HasPrefix(filepath.Base(path), pageImageName+"-")
 }
 
 // keepPageImage copies the picture at from into the app's data, under a

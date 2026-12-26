@@ -59,6 +59,33 @@ func TestOwnCoverForSong(t *testing.T) {
 	}
 }
 
+func TestOwnCoverIndexSurvivesInterruptedReset(t *testing.T) {
+	a := newTestApp()
+	dir := t.TempDir()
+	a.settings.path = filepath.Join(dir, "settings.json")
+	a.lib.index = filepath.Join(dir, "local-music.json")
+	a.lib.indexLoaded = true
+	path := filepath.Join(dir, "example.wav")
+	key := ownSongKey(path)
+	orig := filepath.Join(dir, "original.png")
+	a.setLibrary([]download.Item{{Path: path, Track: model.Track{ID: -1, Name: "A", Album: model.Album{PicURL: orig}}}})
+	if err := a.setOwnCover(key, path, testPNG(t), ".png"); err != nil {
+		t.Fatal(err)
+	}
+	chosen := a.lib.items[0].Track.Album.PicURL
+	if chosen == orig || !a.ownsCoverCopy(key, chosen) {
+		t.Fatal("lost the custom artwork")
+	}
+	// Simulate a crash after resetting the cover but before either music
+	// index can be written again. Keep the previous snapshot on disk.
+	a.lib.indexLoaded = false
+	a.resetOwnCover(key, path)
+	recovered, err := a.libraryStore().Load()
+	if err != nil || len(recovered) != 1 || recovered[0].Track.Album.PicURL != orig {
+		t.Fatalf("the previous music index no longer points to the original cover: %+v %v", recovered, err)
+	}
+}
+
 // A playlist's chosen cover is the one it shows everywhere.
 func TestOwnCoverForPlaylist(t *testing.T) {
 	a := newTestApp()

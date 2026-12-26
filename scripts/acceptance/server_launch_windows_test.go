@@ -179,8 +179,10 @@ func checkManagerOnPrivateDesktop(t *testing.T) {
 	if err := windows.GetExitCodeProcess(manager, &exit); err != nil || exit != 0 {
 		t.Fatal("manager did not exit successfully")
 	}
-	if _, err := os.Stat(filepath.Join(cache, "Cloudy Server", "data", "server.sqlite")); !os.IsNotExist(err) {
-		t.Fatal("opening manager unexpectedly initialized a server library")
+	for _, base := range []string{cache, a.profile} {
+		if _, err := os.Stat(filepath.Join(base, "Cloudy Server", "data", "server.sqlite")); !os.IsNotExist(err) {
+			t.Fatal("opening manager unexpectedly initialized a server library")
+		}
 	}
 	fmt.Fprintln(log, "manager closed; no server library created")
 }

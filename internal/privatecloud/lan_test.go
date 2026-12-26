@@ -33,6 +33,21 @@ func lanTest(t *testing.T, adapters []LANAdapter) {
 
 var loopbackAdapter = []LANAdapter{{Name: "eth", IP: "127.0.0.1", Gateway: true}}
 
+func TestLANDiscoveryStopsOnCancellation(t *testing.T) {
+	lanTest(t, loopbackAdapter)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Cancel after the socket has been opened, without sending a broadcast.
+	discoveryTargets = func(string) []netip.Addr {
+		cancel()
+		return nil
+	}
+	start := time.Now()
+	if got := discover(ctx, "19763", "127.0.0.1"); len(got) != 0 || time.Since(start) >= lanSearchTime/2 {
+		t.Fatalf("discovery after cancellation: %v, %s", got, time.Since(start))
+	}
+}
+
 func startLANServer(t *testing.T, dir string) *Server {
 	t.Helper()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", LAN: true})
@@ -121,9 +136,6 @@ func TestLANWrongFingerprintIsRefusedBeforeAnyRequest(t *testing.T) {
 }
 
 func TestLANServerIsFoundAgainByFingerprintAfterAddressChange(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("uses a second loopback address")
-	}
 	lanTest(t, loopbackAdapter)
 	s := startLANServer(t, t.TempDir())
 	link, err := s.Invite()
@@ -297,7 +309,7 @@ func TestLANWebInvitationHasQRButNoTypedCode(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.admin.renderCodeDialog(w, "csrf", "/admin/members", "添加设备", "", p.Code, p.Link, "二维码", "", p.Expires)
 	page := w.Body.String()
-	if !strings.Contains(page, "data:image/png") || !strings.Contains(page, ">https://192.168.1.5:") {
+	if !strings.Contains(page, "data:image/png") || !strings.Contains(page, ">https://192.168.1.5:") || !strings.Contains(page, "扫码或粘贴完整链接") {
 		t.Fatal("LAN invitation without QR or address")
 	}
 	if strings.Contains(page, `<div class="code">`) {

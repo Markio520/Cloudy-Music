@@ -13,22 +13,22 @@ import (
 func gaplessPlayer(t *testing.T) (*Player, chan func()) {
 	t.Helper()
 	quietNavigation(t)
-	oldCover := fetchCover
-	fetchCover = func(model.Track) ([]byte, error) { return nil, errors.New("no cover") }
-	t.Cleanup(func() { fetchCover = oldCover })
 	source.stream = func(context.Context, int64, string) (*model.Stream, error) {
 		return nil, errors.New("songs come from the cache")
 	}
 	p, ch := navigationPlayer(t, []model.Track{{ID: 1, Duration: 60000}, {ID: 2, Duration: 60000}})
+	p.fetchCover = func(model.Track) ([]byte, error) { return nil, errors.New("no cover") }
 	cacheNavigationTrack(t, p, 1)
 	cacheNavigationTrack(t, p, 2)
 	// What closes later — a preload, a tail — closes before the cache goes.
 	t.Cleanup(func() {
+		// Invalidate pending nearEnd callbacks before draining the main
+		// queue. Otherwise they can reopen the discarded cache entry.
+		p.stopClose(true)
 		if n := p.pre; n != nil {
 			p.pre = nil
 			n.discard()
 		}
-		p.cutTail()
 		for end := time.Now().Add(400 * time.Millisecond); time.Now().Before(end); {
 			select {
 			case fn := <-ch:

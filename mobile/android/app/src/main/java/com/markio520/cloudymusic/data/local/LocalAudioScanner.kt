@@ -35,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okio.Buffer
+import okio.buffer
+import okio.source
 
 /**
  * Offline-first local audio scanner supporting:
@@ -50,6 +52,9 @@ object LocalAudioScanner {
     private const val ARTWORK_FRAGMENT = "cloudy-audio-cover"
 
     private const val FOLDER_COVER = "$ARTWORK_FRAGMENT:folder:"
+
+    // Coil caches successful images only. Remember confirmed misses briefly across recycled rows.
+    internal val missingArtwork = MissingArtwork()
 
     /** [folderCover] is the picture next to the song, for songs without one inside. */
     private fun artworkUri(uri: Uri, folderCover: Uri? = null): String =
@@ -67,6 +72,7 @@ object LocalAudioScanner {
             val cover = folderCover ?: albumCover
             val side = artworkSide((options.size.width as? Dimension.Pixels)?.px)
             return Fetcher {
+                if (missingArtwork.contains(data.toString())) throw java.io.IOException("音频没有嵌入封面")
                 val context = options.context
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val thumbnail = runCatching {
@@ -84,9 +90,17 @@ object LocalAudioScanner {
                     if (cover == null) throw e else null
                 } finally {
                     runCatching { retriever.release() }
-                } ?: cover?.let { picture -> context.contentResolver.openInputStream(picture)?.use { it.readBytes() } }
-                    ?: throw java.io.IOException("音频没有嵌入封面")
-                SourceResult(ImageSource(Buffer().write(art), context), null, DataSource.DISK)
+                }
+                val source = when {
+                    art != null -> Buffer().write(art)
+                    cover != null -> context.contentResolver.openInputStream(cover)?.source()?.buffer()
+                        ?: throw java.io.IOException("无法读取文件夹封面")
+                    else -> {
+                        missingArtwork.record(data.toString())
+                        throw java.io.IOException("音频没有嵌入封面")
+                    }
+                }
+                SourceResult(ImageSource(source, context), null, DataSource.DISK)
             }
         }
     }
@@ -220,6 +234,7 @@ object LocalAudioScanner {
         known: Map<String, TrackItem> = emptyMap(),
     ): SourceListing = withContext(Dispatchers.IO) {
         check(hasAudioPermission(context))
+        missingArtwork.clear()
         val ready = mutableListOf<TrackItem>()
         val pending = mutableListOf<PendingFile>()
         val names = hashMapOf<String, String>()
@@ -446,6 +461,7 @@ object LocalAudioScanner {
         systemPlaces: Set<String> = emptySet(),
     ): SourceListing = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
+        missingArtwork.clear()
         val root = treeUri.toString()
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val ready = mutableListOf<TrackItem>()

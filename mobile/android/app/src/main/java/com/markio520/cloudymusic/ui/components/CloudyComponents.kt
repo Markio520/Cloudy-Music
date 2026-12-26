@@ -294,7 +294,8 @@ fun <T> DesktopSegmentedControl(
                             role = androidx.compose.ui.semantics.Role.Tab,
                             onClick = { onSelect(value) },
                         )
-                        .padding(horizontal = if (icons[value] != null) 9.dp else 12.dp),
+                        // Equal-width tabs already share all available space. Keep it for their labels.
+                        .padding(horizontal = if (fill) 1.dp else if (icons[value] != null) 9.dp else 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     val icon = icons[value]
@@ -305,10 +306,12 @@ fun <T> DesktopSegmentedControl(
                         Icon(icon, contentDescription = label.ifBlank { null }, tint = ink, modifier = Modifier.size(14.dp))
                     } else Text(
                         text = label,
+                        modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
                         fontSize = CloudyType.Control,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         color = ink,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = if (fill) 2 else 1,
                     )
                 }
             }
@@ -389,6 +392,9 @@ fun AnimatedEqBars(
 
 private val EqStillHeights = floatArrayOf(0.55f, 0.9f, 0.7f, 0.45f)
 
+// Taking abs before the remainder would leave Int.MIN_VALUE negative.
+internal fun coverSeedIndex(seed: String): Int = abs(seed.hashCode() % artGradientSeedsLight.size)
+
 private val artGradientSeedsLight = listOf(
     listOf(Color(0xFFF7E2E5), Color(0xFFEBC3CA)),
     listOf(Color(0xFFE3ECFA), Color(0xFFC9DCF5)),
@@ -408,6 +414,11 @@ private val artGradientSeedsDark = listOf(
 )
 
 @Composable
+private fun rememberMissingCover(coverUri: String) = remember(coverUri) {
+    mutableStateOf(coverUri.isBlank() || com.markio520.cloudymusic.data.local.LocalAudioScanner.missingArtwork.contains(coverUri))
+}
+
+@Composable
 fun CoverArt(
     coverUri: String,
     size: Dp,
@@ -419,7 +430,7 @@ fun CoverArt(
     val shape = RoundedCornerShape(cornerRadius)
     val paletteList = if (c.isDark) artGradientSeedsDark else artGradientSeedsLight
     val gradColors = if (seed.isNotBlank()) {
-        paletteList[abs(seed.hashCode()) % paletteList.size]
+        paletteList[coverSeedIndex(seed)]
     } else {
         listOf(c.surfaceElevated, c.accent.copy(alpha = if (c.isDark) 0.22f else 0.16f))
     }
@@ -432,13 +443,13 @@ fun CoverArt(
             .border(0.5.dp, c.hairline, shape),
         contentAlignment = Alignment.Center,
     ) {
-        var failed by remember(coverUri) { mutableStateOf(false) }
-        if (coverUri.isNotBlank() && !failed) {
+        var missing by rememberMissingCover(coverUri)
+        if (!missing) {
             AsyncImage(
                 model = coverUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                onError = { failed = true },
+                onError = { missing = true },
                 modifier = Modifier.matchParentSize(),
             )
         } else {
@@ -940,16 +951,18 @@ fun AlbumGalleryCard(
                 .clip(RoundedCornerShape(CloudyCorners.Card))
                 .background(
                     Brush.linearGradient(
-                        (if (c.isDark) artGradientSeedsDark else artGradientSeedsLight)[abs(title.hashCode()) % artGradientSeedsLight.size],
+                        (if (c.isDark) artGradientSeedsDark else artGradientSeedsLight)[coverSeedIndex(title)],
                     ),
                 )
                 .border(0.5.dp, c.hairline, RoundedCornerShape(CloudyCorners.Card)),
         ) {
-            if (coverUri.isNotBlank()) {
+            var missing by rememberMissingCover(coverUri)
+            if (!missing) {
                 AsyncImage(
                     model = coverUri,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
+                    onError = { missing = true },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {

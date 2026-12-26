@@ -155,38 +155,74 @@ func MergeLocalAndRemote[T any](
 	getPath func(T) string,
 	matchText func(T) string,
 ) (merged []T, localCount int) {
+	var index CatalogSearch[T]
+	return index.Merge(query, localSlices, remote, getPath, matchText)
+}
+
+// CatalogSearch reuses folded text for immutable library and download
+// snapshots. Reset it when either input changes. No remote results or
+// query-specific selections survive a call.
+type CatalogSearch[T any] struct {
+	rows []catalogRow[T]
+}
+
+type catalogRow[T any] struct {
+	item *T
+	path string
+	text string
+}
+
+func (index *CatalogSearch[T]) Merge(query string, localSlices [][]T, remote []T,
+	getPath func(T) string, matchText func(T) string) ([]T, int) {
 	needle := strings.ToLower(strings.TrimSpace(query))
-	totalCap := len(remote)
+	total := 0
 	for _, items := range localSlices {
-		totalCap += len(items)
+		total += len(items)
 	}
-	result := make([]T, 0, totalCap)
-	appendLocal := func() int {
-		before := len(result)
-		seen := make(map[string]bool)
+	// The unfiltered library needs no text index or extra selection pass.
+	if needle == "" {
+		result := make([]T, len(remote), len(remote)+total)
+		copy(result, remote)
+		seen := make(map[string]bool, total)
 		for _, items := range localSlices {
 			for _, item := range items {
 				p := getPath(item)
 				if !LosslessPath(p) || seen[p] {
 					continue
 				}
-				if needle != "" && !strings.Contains(strings.ToLower(matchText(item)), needle) {
-					continue
-				}
 				seen[p] = true
 				result = append(result, item)
 			}
 		}
-		return len(result) - before
+		return result, len(result) - len(remote)
 	}
-	if needle != "" {
-		localCount = appendLocal()
-		result = append(result, remote...)
-	} else {
-		result = append(result, remote...)
-		localCount = appendLocal()
+	if index.rows == nil {
+		index.rows = make([]catalogRow[T], 0, total)
+		for _, items := range localSlices {
+			for i := range items {
+				path := getPath(items[i])
+				if LosslessPath(path) {
+					index.rows = append(index.rows, catalogRow[T]{&items[i], path, strings.ToLower(matchText(items[i]))})
+				}
+			}
+		}
 	}
-	return result, localCount
+	// Deduplicate after matching: two records of a file may have different
+	// metadata. Copy only the matching tracks, with exact result capacity.
+	var hits []*T
+	seen := make(map[string]bool)
+	for _, row := range index.rows {
+		if strings.Contains(row.text, needle) && !seen[row.path] {
+			seen[row.path] = true
+			hits = append(hits, row.item)
+		}
+	}
+	result := make([]T, len(hits)+len(remote))
+	for i, item := range hits {
+		result[i] = *item
+	}
+	copy(result[len(hits):], remote)
+	return result, len(hits)
 }
 
 // BuildFilteredQueue builds a playback queue from items matching include,

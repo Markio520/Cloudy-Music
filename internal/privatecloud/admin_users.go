@@ -43,8 +43,14 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(DisplayBase(base)))
 		// A QR code is for another device, which cannot use this computer's own address.
 		if isLoopbackBase(base) {
-			fmt.Fprintf(&b, `<div class="note">%s当前地址仅限本机访问</div>`, adminIcon("warn"))
+			fmt.Fprintf(&b, `<div class="note">%s<strong>当前地址仅限本机访问</strong></div>`, adminIcon("warn"))
+			if !strings.Contains(link, "#reset-") {
+				b.WriteString(`<p class="connect-help">添加手机或其他电脑，请先在服务端开启局域网访问或配置外部 HTTPS 地址，再生成新邀请。</p>`)
+			}
 		} else if image, e := qr.Encode(link, qr.M); e == nil {
+			if Pinned(link) {
+				b.WriteString(`<p class="connect-help">连接同一网络，扫码或粘贴完整链接。仅输入地址无法验证服务器证书。</p>`)
+			}
 			fmt.Fprintf(&b, `<div class="qr"><img alt="%s" src="data:image/png;base64,%s"></div>`, html.EscapeString(qrAlt), base64.StdEncoding.EncodeToString(image.PNG()))
 		}
 		fmt.Fprintf(&b, `<div class="link">%s<span>%s</span></div>`, adminIcon("link"), html.EscapeString(link))

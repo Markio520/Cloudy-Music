@@ -288,7 +288,7 @@ func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
 	}
 	b.Background(animColorCtx(c, b, "bg", fill))
 	if bg == chipLight || bg == chipDark {
-		b.Border(1, chipEdge(bg)).Shadow(0, 4, 14, -6, ui.RGBA(0, 0, 0, 0.18))
+		b.Border(1, chipEdge(bg)).Shadow(0, 3, 12, -5, ui.RGBA(0, 0, 0, 0.12))
 	}
 	if contextMotion(c) == motionFull {
 		pose := ui.Pose{}
@@ -350,17 +350,16 @@ func (a *app) coverBitmap(box ui.Element, hold bool, url string, px, fallbackPx 
 
 // cover shows an artwork, or a placeholder of the same size while it loads.
 func (a *app) cover(c *ui.Context, url string, px int, size, radius float32) ui.Element {
-	return a.coverBox(c, nil, url, px, size, radius)
+	return a.coverBox(c, nil, url, px, size, radius, a.pal.hover, a.pal.faint)
 }
 
 // trackCover shows a song's cover and keeps its last displayed image while a
 // replacement URL for the same song loads.
 func (a *app) trackCover(c *ui.Context, tr *model.Track, px int, size, radius float32) ui.Element {
-	return a.coverBox(c, a.trackCoverIdentity(tr), tr.Album.PicURL, px, size, radius)
+	return a.coverBox(c, a.trackCoverIdentity(tr), tr.Album.PicURL, px, size, radius, a.pal.hover, a.pal.faint)
 }
 
-func (a *app) coverBox(c *ui.Context, key any, url string, px int, size, radius float32) ui.Element {
-	p := a.pal
+func (a *app) coverBox(c *ui.Context, key any, url string, px int, size, radius float32, fill, note ui.Color) ui.Element {
 	if key != nil {
 		c = c.Key(key)
 	}
@@ -368,11 +367,11 @@ func (a *app) coverBox(c *ui.Context, key any, url string, px int, size, radius 
 	bmp := a.coverBitmap(box, key != nil, url, px, 0)
 	in := artIn(box, bmp)
 	if in < 1 {
-		box.Background(p.hover)
+		box.Background(fill)
 	}
 	box.Children(func() {
 		if in < 1 {
-			ui.Icon(c, iconNote).Size(size*0.3, size*0.3).TextColor(p.faint).Opacity(1 - in)
+			ui.Icon(c, iconNote).Size(size*0.3, size*0.3).TextColor(note).Opacity(1 - in)
 		}
 		artImage(c, bmp, radius, in)
 	})

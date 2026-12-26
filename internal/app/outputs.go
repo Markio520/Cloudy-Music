@@ -22,6 +22,20 @@ type outputList struct {
 	at   time.Time
 }
 
+// Devices, removable disks and the local service may have changed while
+// asleep. Invalidate stale discoveries without starting or seeking playback.
+func (a *app) refreshAfterWake() {
+	if a.quitting {
+		return
+	}
+	a.outputList = outputList{}
+	a.privateCloud.localServer.checkedAt = time.Time{}
+	if a.lib.loaded {
+		a.syncLibraryWatchers(a.settings.LocalFolders)
+	}
+	a.redraw()
+}
+
 // outputs lists the outputs, at most once every few seconds.
 func (a *app) outputs() []audio.Output {
 	if time.Since(a.outputList.at) > 3*time.Second {

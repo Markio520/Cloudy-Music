@@ -37,6 +37,13 @@ func launchServer() error {
 func launchBundledServer(dir string) error {
 	return serverbundle.WithVerified(dir, func() error {
 		cmd := exec.Command(filepath.Join(dir, serverProgram))
+		if isolatedProfile {
+			data, ok := defaultCloudServerDir()
+			if !ok || os.Getenv("CLOUDY_MCP_PROFILE") == "" {
+				return errors.New("隔离测试缺少服务端数据目录")
+			}
+			cmd.Args = append(cmd.Args, "-dir", data)
+		}
 		cmd.Env = childEnvironment()
 		cmd.Dir = dir
 		if e := cmd.Start(); e != nil {

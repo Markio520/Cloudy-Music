@@ -622,6 +622,14 @@ func Run() error {
 			a.releaseHidden(false)
 		})
 		a.listenForDrops()
+		a.opened.start(a.playOpenedFiles)
+		mygo.Power.OnSuspend(func() {
+			// Snapshot on the UI thread, leave I/O to the session writer.
+			if !a.quitting && a.restored {
+				a.saveSession()
+			}
+		})
+		mygo.Power.OnResume(a.refreshAfterWake)
 		a.watchQuiet()
 		a.noteVersion(mygo.App.Version())
 		a.scheduleUpdateCheck(12 * time.Second)
@@ -631,6 +639,11 @@ func Run() error {
 		}
 		a.scanDownloadsSoon()
 		a.applyTray()
+		// A Linux login without a tray host would leave no visible entry
+		// point. An explicit background launch must remain hidden.
+		if runtime.GOOS == "linux" && startHidden && a.tray == nil && !isolatedProfile && !hasArg(os.Args, "--hidden") {
+			a.showMain()
+		}
 		a.syncDock()
 		a.applyDeskLyrics()
 		mygo.Screen.OnDisplaysChanged(func() {
@@ -706,6 +719,7 @@ func (a *app) cleanupOnQuit() {
 		return
 	}
 	a.cleanedUp = true
+	a.opened.stop()
 
 	// Out of full screen before the window's state is kept, or the next run
 	// opens in it.

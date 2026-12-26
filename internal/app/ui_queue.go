@@ -148,11 +148,11 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			row.Opacity(0.4)
 		}
 		row.Children(func() {
-			a.cover(c, tr.Album.PicURL, 96, coverSize, 8)
+			a.coverBox(c, nil, tr.Album.PicURL, 96, coverSize, 8, look.hover, look.artist)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				name := ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
+				name := ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine().Tooltip(tr.Name)
 				if playing && !look.dark {
-					name.TextColor(a.pal.accent)
+					name.TextColor(a.pal.playingInk())
 				}
 				a.artistLinks(c, tr, look.artist, look.text).FontSize(12.5).SingleLine()
 			})
@@ -379,7 +379,7 @@ func (a *app) queuePlaylist(id int64) {
 // it was as it was taken out: under the pointer, its ✕ showing.
 func (a *app) queueGhost(c *ui.Context, tr *model.Track, look queueLook, rowH, coverSize float32) {
 	ui.Row(c).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Background(look.hover).Children(func() {
-		a.cover(c, tr.Album.PicURL, 96, coverSize, 8)
+		a.coverBox(c, nil, tr.Album.PicURL, 96, coverSize, 8, look.hover, look.artist)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
 			a.artistLinks(c, tr, look.artist, look.text).FontSize(12.5).SingleLine()

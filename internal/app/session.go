@@ -46,6 +46,9 @@ func (a *app) saveSession() {
 func (a *app) writer() *sessionWriter {
 	if a.sessionIO == nil {
 		a.sessionIO = &sessionWriter{}
+		// Restore can finish before the first asynchronous write. Keep the
+		// on-disk state so a failed clear is retried during shutdown.
+		a.sessionIO.Seed(a.savedSession, a.resume.saved)
 	}
 	return a.sessionIO
 }

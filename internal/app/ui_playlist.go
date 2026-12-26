@@ -72,6 +72,9 @@ type plView struct {
 	rowsItems           []int
 	rowsTrackRow        []int
 	rowsGroupRow        []int
+	locatedKey          trackKey
+	locatedAt           int
+	located             bool
 }
 
 // albumGroup is an album's songs, together in a list sorted by album: from
@@ -509,8 +512,8 @@ func (a *app) pageArt() string {
 	case pageDownloads:
 		return a.downloadArtURL()
 	case pageLocal:
-		if covers := listCovers(a.lib.tracks); len(covers) > 0 {
-			return covers[0]
+		if a.lib.firstCover != "" {
+			return a.lib.firstCover
 		}
 	default:
 		return ""
@@ -547,6 +550,9 @@ func firstArtist(tr *model.Track) string {
 
 // longTime says how long a list plays.
 func longTime(d time.Duration) string {
+	if d > 0 && d < time.Minute {
+		return fmt.Sprintf("%d 秒", max(1, int(d/time.Second)))
+	}
 	m := int(d.Round(time.Minute) / time.Minute)
 	if m < 60 {
 		return fmt.Sprintf("%d 分钟", m)

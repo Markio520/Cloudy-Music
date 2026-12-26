@@ -137,6 +137,7 @@ func TestPageGallery(t *testing.T) {
 	a.settings = defaultSettings()
 	a.motion = motionOff
 	dir := t.TempDir()
+	a.settings.path = filepath.Join(dir, "settings.json")
 	keep := func(name string) pageImageItem {
 		path := filepath.Join(dir, pageImageName+"-"+name+".png")
 		b, _ := os.ReadFile(redPicture(t, 8, 8))

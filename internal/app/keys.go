@@ -135,9 +135,7 @@ func (a *app) pauseKeys(on bool) {
 		return
 	}
 	a.keys.paused = on
-	for _, it := range a.keys.items {
-		it.SetEnabled(!on)
-	}
+	a.syncMenuKeys()
 	if !on {
 		a.applyGlobalKeys()
 		return
@@ -146,6 +144,18 @@ func (a *app) pauseKeys(on bool) {
 		unregisterShortcut(key)
 	}
 	a.keys.held = nil
+}
+
+// Native menu accelerators are dispatched before the text field sees the
+// key. Leave word navigation (line navigation on macOS) to the editor.
+func (a *app) syncMenuKeys() {
+	for _, it := range a.keys.items {
+		arrow := it.Accelerator == "CmdOrCtrl+Left" || it.Accelerator == "CmdOrCtrl+Right"
+		enabled := !a.keys.paused && !(arrow && a.editing)
+		if it.IsEnabled() != enabled {
+			it.SetEnabled(enabled)
+		}
+	}
 }
 
 // toggleHides reports whether the shortcut that shows or hides the window
@@ -336,9 +346,18 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 			a.settings.save()
 		}
 	}
+	// The three groups normally span 412 DIP. Center them across the
+	// cover and its margins in compact layouts, leaving the lyrics clear
+	// even at the 280 DIP minimum cover column (50 DIP overhang per side).
+	gap, wordWidth := float32(10), float32(44)
+	if set >= lyricToolsAll && at.W < 412 {
+		gap, wordWidth = 4, 40
+		at.X -= max(0, 380-at.W) / 2
+		at.W = max(at.W, 380)
+	}
 	// Show the tools with the page controls, without a separate hover target.
 	bar := ui.Row(c.Key("lyric-tools")).Absolute().Left(at.X).Top(at.Y-8).Width(at.W).Padding(8, 0, 8, 0).
-		Justify(ui.Center).Gap(10).AlignItems(ui.Center).Label("歌词调整")
+		Justify(ui.Center).Gap(gap).AlignItems(ui.Center).Label("歌词调整")
 	a.npReveal(bar, a.npPointer || bar.FocusWithin()).Children(func() {
 		group := func(key string, chips func()) {
 			ui.Row(c.Key(key)).Height(32).Padding(2).Radius(999).AlignItems(ui.Center).
@@ -387,20 +406,20 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) 
 		// of lyrics with times.
 		if set >= lyricToolsAll {
 			group("time", func() {
-				chip("earlier", "歌词提前 0.1 秒", 44, false, func() { move(100) }, word("提前", 13))
+				chip("earlier", "歌词提前 0.1 秒", wordWidth, false, func() { move(100) }, word("提前", 13))
 				precision := 1
 				if shift%100 != 0 {
 					precision = 2
 				}
 				value := chip("reset", "恢复歌词时间", 52, shift != 0, func() { move(-shift) }, number(fmt.Sprintf("%+.*fs", precision, float64(shift)/1000)))
 				a.lyricWheelOn(value, "滚动滚轮微调歌词时间，点击复位", func(n int) { move(n * 10) })
-				chip("later", "歌词延后 0.1 秒", 44, false, func() { move(-100) }, word("延后", 13))
+				chip("later", "歌词延后 0.1 秒", wordWidth, false, func() { move(-100) }, word("延后", 13))
 			})
 			// What shows under each line: the one or the other (1.4.0).
 			group("under", func() {
 				at := a.lyricUnder()
 				for i, l := range lyricUnderLabels {
-					b := chip("under-"+l, "原文下方显示"+l, 44, i == at, func() { a.setLyricUnder(i) }, word(l, 13))
+					b := chip("under-"+l, "原文下方显示"+l, wordWidth, i == at, func() { a.setLyricUnder(i) }, word(l, 13))
 					if i == at {
 						b.Background(white.Alpha(0.14))
 					}

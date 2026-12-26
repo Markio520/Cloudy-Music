@@ -54,10 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
@@ -182,23 +185,28 @@ fun EnhancedQueueSheet(
     onCyclePlayMode: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = queueInitialIndex(playback.currentIndex))
+    val queueState = rememberLazyListState(initialFirstVisibleItemIndex = queueInitialIndex(playback.currentIndex))
     var mode by rememberSaveable { mutableStateOf(QueueMode.LIST) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
-    var selectedKeys by remember { mutableStateOf(setOf<String>()) } // Row keys: a repeated song is selected row by row.
+    var selectedKeys by remember(playback.queue) { mutableStateOf(setOf<String>()) }
     var confirmClearAction by remember { mutableStateOf<String?>(null) } // "all" | "others" | "played"
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var saveName by rememberSaveable { mutableStateOf("当前队列") }
 
-    val rows = remember(playback.queue, query) {
-        val q = query.trim()
+    // Keep the full queue and its scroll position while narrowing the visible results.
+    val allRows = remember(playback.queue) {
         val keys = queueRowKeys(playback.queue)
-        playback.queue.mapIndexedNotNull { i, item ->
-            QueueRow(keys[i], i, item).takeIf { q.isEmpty() || item.title.contains(q, true) || item.artist.contains(q, true) }
+        playback.queue.mapIndexed { i, item -> QueueRow(keys[i], i, item) }
+    }
+    val q = query.trim()
+    val rows = remember(allRows, q) {
+        if (q.isEmpty()) allRows else allRows.filter {
+            it.track.title.contains(q, true) || it.track.artist.contains(q, true)
         }
     }
+    val listState = if (q.isEmpty()) queueState else rememberLazyListState()
     val reorder = rememberReorderState(rows, listState, key = { it.key }) { from, to -> onMoveItem(rows[from].index, rows[to].index) }
     val seenUndo = remember { playback.queueUndo?.id }
     var undoShown by remember { mutableStateOf(false) }
@@ -225,7 +233,7 @@ fun EnhancedQueueSheet(
         },
     ) {
         // With large type the buttons take their own line, so the title is not squeezed.
-        val largeType = LocalDensity.current.fontScale > 1.15f
+        val separateActions = LocalDensity.current.fontScale > 1.15f || LocalConfiguration.current.screenWidthDp < 400
         val headerButtons: @Composable () -> Unit = {
             if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
                 PlayModeChip(playback.playMode, onCyclePlayMode)
@@ -244,25 +252,33 @@ fun EnhancedQueueSheet(
             Column(Modifier.weight(1f)) {
                 Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
                 Text(
-                    queueSummary(playback.queue.size, playback.queueTotalDurationMs),
-                    fontSize = 12.sp, color = c.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    if (q.isEmpty()) queueSummary(playback.queue.size, playback.queueTotalDurationMs)
+                    else "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首",
+                    fontSize = 12.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!largeType) headerButtons()
+            if (!separateActions) headerButtons()
             if (mode != QueueMode.LIST) {
                 TextButton(onClick = toList) { Text("完成", color = c.accent) }
             } else if (playback.queue.isNotEmpty()) {
+                if (!searching) {
+                    IconButton(onClick = { searching = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
+                    }
+                }
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.MoreHoriz, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
                 }
             }
         }
 
-        if (largeType) {
+        if (separateActions && mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 24.dp, bottom = 4.dp), Arrangement.End) { headerButtons() }
         }
 
         if (searching && playback.queue.isNotEmpty()) {
+            val searchField = remember { FocusRequester() }
+            LaunchedEffect(Unit) { searchField.requestFocus() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -283,7 +299,7 @@ fun EnhancedQueueSheet(
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.inkPrimary),
                         cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(searchField),
                     )
                 }
                 IconButton(
@@ -299,16 +315,24 @@ fun EnhancedQueueSheet(
         }
 
         if (mode == QueueMode.BATCH) {
+            val hiddenCount = remember(rows, selectedKeys) {
+                if (q.isEmpty()) 0 else selectedKeys.size - rows.count { it.key in selectedKeys }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("已选 ${selectedKeys.size} 首", fontSize = 13.sp, color = c.inkSecondary)
+                Column(Modifier.weight(1f)) {
+                    Text("已选 ${selectedKeys.size} 首", fontSize = 13.sp, color = c.inkSecondary)
+                    if (hiddenCount > 0) {
+                        Text("含筛选外 $hiddenCount 首", fontSize = 12.sp, color = c.inkSecondary)
+                    }
+                }
                 TextButton(
                     enabled = selectedKeys.isNotEmpty(),
                     onClick = {
-                        onRemoveRows(rows.filter { it.key in selectedKeys }.mapTo(HashSet()) { it.index })
+                        onRemoveRows(allRows.filter { it.key in selectedKeys }.mapTo(HashSet()) { it.index })
                         toList()
                     },
                 ) {
@@ -381,7 +405,7 @@ fun EnhancedQueueSheet(
                                 Text(
                                     text = item.artist,
                                     fontSize = 12.sp,
-                                    color = c.inkMuted,
+                                    color = c.inkSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

@@ -4,6 +4,7 @@ import com.markio520.cloudymusic.data.decodeText
 import com.markio520.cloudymusic.data.local.FileResult
 import com.markio520.cloudymusic.data.local.ManagedScanResult
 import com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata
+import com.markio520.cloudymusic.data.local.MissingArtwork
 import com.markio520.cloudymusic.data.local.PendingFile
 import com.markio520.cloudymusic.data.local.ScanConfig
 import com.markio520.cloudymusic.data.local.ScanProgress
@@ -27,6 +28,7 @@ import com.markio520.cloudymusic.data.local.unplayableContainer
 import com.markio520.cloudymusic.data.unusedGrants
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.screens.scanButtonLabel
+import com.markio520.cloudymusic.ui.components.coverSeedIndex
 import java.nio.charset.Charset
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -43,6 +45,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryScanTest {
+    @Test
+    fun missingCoversExpireEvictAndResetOnScan() {
+        var now = 0L
+        val cache = MissingArtwork { now }
+        repeat(512) { cache.record("song$it") }
+        assertTrue(cache.contains("song0"))
+        cache.record("song512")
+        assertFalse(cache.contains("song1"))
+        now = 29_999_999_999L
+        assertTrue(cache.contains("song0"))
+        now++
+        assertFalse(cache.contains("song0"))
+        cache.record("song0")
+        cache.clear()
+        assertFalse(cache.contains("song0"))
+    }
+
+    @Test
+    fun coverSeedCannotIndexBeforeTheFirstGradient() {
+        assertEquals(Int.MIN_VALUE, "polygenelubricants".hashCode())
+        assertEquals(2, coverSeedIndex("polygenelubricants"))
+        assertEquals(1, coverSeedIndex("a"))
+    }
+
     private fun song(n: Int) = TrackItem("local:ms:$n", "歌$n", "歌手")
 
     @Test

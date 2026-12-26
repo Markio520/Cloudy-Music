@@ -14,9 +14,12 @@ import (
 // they come: one at a time, a launch each, which the single instance hands
 // on. Those that come together play together.
 type openedFiles struct {
-	mu    sync.Mutex
-	paths []string
-	timer *time.Timer
+	mu              sync.Mutex
+	paths           []string
+	timer           *time.Timer
+	generation      uint64
+	deliver         func([]string)
+	loading, closed bool
 }
 
 // openedTogether is how long after one opened song the next still comes
@@ -27,38 +30,80 @@ const openedTogether = 400 * time.Millisecond
 // the app runs, it hears those it was launched with too.
 func (a *app) listenForOpenedFiles() {
 	a.opened = &openedFiles{}
-	mygo.App.OnOpenFile(func(path string) {
-		o := a.opened
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		o.paths = append(o.paths, path)
-		if o.timer == nil {
-			o.timer = time.AfterFunc(openedTogether, a.playOpenedFiles)
-		} else {
-			o.timer.Reset(openedTogether)
-		}
-	})
+	mygo.App.OnOpenFile(a.opened.add)
 }
 
-// playOpenedFiles plays the songs opened, once the window is there to.
-func (a *app) playOpenedFiles() {
-	o := a.opened
+func (o *openedFiles) add(path string) {
 	o.mu.Lock()
-	if a.win == nil {
-		o.timer.Reset(openedTogether)
+	defer o.mu.Unlock()
+	if !o.closed && path != "" {
+		o.paths = append(o.paths, path)
+		o.schedule()
+	}
+}
+
+// Start only after the main window and player have been initialized.
+// A file-open notification can precede the application's ready callback.
+func (o *openedFiles) start(deliver func([]string)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.closed {
+		o.deliver = deliver
+		o.schedule()
+	}
+}
+
+func (o *openedFiles) schedule() {
+	if o.deliver == nil || o.loading || len(o.paths) == 0 {
+		return
+	}
+	if o.timer != nil {
+		o.timer.Stop()
+	}
+	o.generation++
+	gen := o.generation
+	o.timer = time.AfterFunc(openedTogether, func() { o.flush(gen) })
+}
+
+func (o *openedFiles) flush(gen uint64) {
+	o.mu.Lock()
+	// Stop does not wait for a callback already racing a later notification.
+	if gen != o.generation || o.timer == nil {
 		o.mu.Unlock()
 		return
 	}
-	paths := o.paths
-	o.paths, o.timer = nil, nil
+	paths, deliver := o.paths, o.deliver
+	o.paths, o.timer, o.loading = nil, nil, true
 	o.mu.Unlock()
+	deliver(paths)
+	o.mu.Lock()
+	o.loading = false
+	o.schedule()
+	o.mu.Unlock()
+}
+
+func (o *openedFiles) stop() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.timer != nil {
+		o.timer.Stop()
+	}
+	o.closed, o.timer, o.paths, o.deliver = true, nil, nil, nil
+}
+
+func (a *app) playOpenedFiles(paths []string) {
 	art := ""
 	if cache, err := mygo.App.Path(mygo.PathCache); err == nil {
 		art = filepath.Join(cache, "local-covers")
 	}
 	tracks, other := droppedTracks(paths, art)
 	a.post(func() {
-		a.playOpened(tracks, other)
+		if !a.quitting {
+			a.playOpened(tracks, other)
+		}
 	})
 }
 

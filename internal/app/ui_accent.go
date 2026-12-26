@@ -56,9 +56,7 @@ func accentFor(c ui.Color, dark bool) ui.Color {
 	return ui.Oklch(float32(l), float32(min(ch, 0.2)), float32(h))
 }
 
-// inkOnAccent returns the words to write on an accent: dark ones where the
-// accent is light enough to need them, and white otherwise.
-func inkOnAccent(accent ui.Color) ui.Color {
+func relativeLuminance(c ui.Color) float64 {
 	linear := func(v uint8) float64 {
 		x := float64(v) / 255
 		if x <= .04045 {
@@ -66,10 +64,28 @@ func inkOnAccent(accent ui.Color) ui.Color {
 		}
 		return math.Pow((x+.055)/1.055, 2.4)
 	}
-	// Compare the two actual contrast ratios, including dark ink luminance.
-	lum := func(c ui.Color) float64 { return .2126*linear(c.R) + .7152*linear(c.G) + .0722*linear(c.B) }
-	l := lum(accent) + .05
-	if l/(lum(ui.Hex("#1F1E1D"))+.05) > 1.05/l {
+	return .2126*linear(c.R) + .7152*linear(c.G) + .0722*linear(c.B)
+}
+
+// A playing song sits on a wash of its own accent, with extra light near
+// the level bars. Deepen or lift only its title, preserving the chosen hue.
+func (p palette) playingInk() ui.Color {
+	bg := relativeLuminance(p.bg.Mix(p.accent, 0.24)) + .05
+	for i := range 10 {
+		ink := p.accent.Mix(p.text, float32(i)/10)
+		l := relativeLuminance(ink) + .05
+		if max(l, bg) >= 4.5*min(l, bg) {
+			return ink
+		}
+	}
+	return p.text
+}
+
+// inkOnAccent returns the words to write on an accent: dark ones where the
+// accent is light enough to need them, and white otherwise.
+func inkOnAccent(accent ui.Color) ui.Color {
+	l := relativeLuminance(accent) + .05
+	if l/(relativeLuminance(ui.Hex("#1F1E1D"))+.05) > 1.05/l {
 		return ui.Hex("#1F1E1D")
 	}
 	return white

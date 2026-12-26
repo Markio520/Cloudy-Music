@@ -105,6 +105,7 @@ func (w *window) activePage() int {
 func (w *window) selectPage(i int) {
 	w.help = false
 	w.hasReturn = false
+	w.returnMember, w.returnQuery, w.returnInviting = "", "", false
 	w.page = i
 	w.resetSelection()
 	w.autoOpened, w.memberQuery = false, ""
@@ -118,7 +119,11 @@ func (w *window) selectPage(i int) {
 
 func (w *window) openHelpShortcut() {
 	from := w.activePage()
+	member, query, inviting := w.selected, w.memberQuery, w.inviting
 	w.selectPage(pageHelp)
+	if from == pagePeople {
+		w.returnMember, w.returnQuery, w.returnInviting = member, query, inviting
+	}
 	if from != pageHelp {
 		w.help = true
 		w.hasReturn = true
@@ -131,7 +136,17 @@ func (w *window) returnFromHelp() {
 	if !w.hasReturn {
 		target = pageOverview
 	}
+	member, query, inviting := w.returnMember, w.returnQuery, w.returnInviting
 	w.selectPage(target)
+	if target == pagePeople && w.online {
+		w.memberQuery = query
+		if u, ok := w.memberByID(member); ok && !w.busy {
+			w.openMember(u)
+		}
+		if inviting {
+			w.openInviteForm()
+		}
+	}
 }
 
 // Between the compact top navigation and this width, labels give way to icons.

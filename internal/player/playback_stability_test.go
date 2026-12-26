@@ -555,7 +555,11 @@ func TestCushionWaitEndsOnJump(t *testing.T) {
 }
 
 func TestRestoreSanitizesNegativeRepeatAndPosition(t *testing.T) {
-	p := NewIsolated(func(fn func()) { fn() })
+	// Production posts results back to the player thread. Running them
+	// inline on the loader goroutine races the assertions and Clear.
+	posts := make(chan func(), 8)
+	p := NewIsolated(func(fn func()) { posts <- fn })
+	p.Independent = true
 	ok := p.Restore(Session{
 		Queue:    []model.Track{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}},
 		Order:    []int{0, 1},
@@ -572,6 +576,14 @@ func TestRestoreSanitizesNegativeRepeatAndPosition(t *testing.T) {
 	}
 	if pos := p.Position(); pos != 0 {
 		t.Fatalf("negative Position became %v, want 0", pos)
+	}
+	for p.loading || !p.lyricsLoaded {
+		select {
+		case fn := <-posts:
+			fn()
+		case <-time.After(3 * time.Second):
+			t.Fatal("restore did not finish loading")
+		}
 	}
 }
 

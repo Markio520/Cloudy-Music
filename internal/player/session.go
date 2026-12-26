@@ -67,12 +67,13 @@ type SessionWriteJob struct {
 // single background goroutine, coalescing superseded snapshots so callers
 // never block on JSON marshaling or atomic disk I/O.
 type SessionWriter struct {
-	mu          sync.Mutex
-	cond        *sync.Cond
-	running     bool
-	pending     *SessionWriteJob
-	lastSession string
-	lastResume  string
+	mu             sync.Mutex
+	cond           *sync.Cond
+	running        bool
+	writingSession bool
+	pending        *SessionWriteJob
+	lastSession    string
+	lastResume     string
 }
 
 func (w *SessionWriter) ensureCond() {
@@ -97,7 +98,7 @@ func (w *SessionWriter) HasSavedSession(mainSaved string) bool {
 		return true
 	}
 	w.mu.Lock()
-	has := w.lastSession != "" || (w.pending != nil && w.pending.HasSession)
+	has := w.lastSession != "" || w.writingSession || (w.pending != nil && w.pending.HasSession)
 	w.mu.Unlock()
 	return has
 }
@@ -105,6 +106,11 @@ func (w *SessionWriter) HasSavedSession(mainSaved string) bool {
 // Enqueue schedules job for background persistence, coalescing with any
 // not-yet-started pending job.
 func (w *SessionWriter) Enqueue(job SessionWriteJob) {
+	if job.HasSession {
+		// Tracks have been filtered for persistence by the caller, but
+		// queue edits can still mutate the live play order in place.
+		job.Snapshot.Order = slices.Clone(job.Snapshot.Order)
+	}
 	w.mu.Lock()
 	w.ensureCond()
 	if w.pending != nil {
@@ -144,6 +150,7 @@ func (w *SessionWriter) drain() {
 			return
 		}
 		w.pending = nil
+		w.writingSession = job.HasSession
 		lastSession, lastResume := w.lastSession, w.lastResume
 		w.mu.Unlock()
 
@@ -175,6 +182,7 @@ func (w *SessionWriter) drain() {
 		w.mu.Lock()
 		w.lastResume = nextResume
 		w.lastSession = nextSession
+		w.writingSession = false
 		w.mu.Unlock()
 	}
 }

@@ -78,7 +78,7 @@ func (w *window) deployment(k *kit) {
 			}
 		})
 		if w.editingBase {
-			k.row("服务器根地址", "留空则仅本机可用", func() {
+			k.row("服务器根地址", "仅在跨网络访问时填写", func() {
 				k.input("remote-base", "服务器根地址", "https://music.example.com", &w.baseDraft, 230, false)
 			})
 			base, err := remoteBase(strings.TrimSpace(w.baseDraft))

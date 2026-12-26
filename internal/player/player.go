@@ -105,6 +105,8 @@ type Player struct {
 	// the track it is of.
 	cover   []byte
 	coverOf int64
+	// Optional legacy artwork provider. Set before use, like LocalFile.
+	fetchCover func(model.Track) ([]byte, error)
 
 	track  *model.Track
 	out    *audio.Player
@@ -131,6 +133,7 @@ type Player struct {
 	err         string
 	gen         int // counts loads, to drop the results of stale ones
 	cancelCover context.CancelFunc
+	coverGen    int
 	cancelLoad  context.CancelFunc // stops a load that is no longer selected
 	retryTimer  *time.Timer
 	retries     int // reconnections for the current selection
@@ -1200,35 +1203,43 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 	p.announce(&t, nil)
 	p.refill()
 
-	// What the preload has in already shows at once.
-	if pre != nil {
+	// A size change only invalidates the preloaded artwork, not the audio.
+	art := pre
+	if art != nil && art.coverSize != CoverSize.Load() {
+		if art.cancelCover != nil {
+			art.cancelCover()
+		}
+		art = nil
+	}
+	if art != nil {
 		select {
-		case <-pre.art:
-			if pre.coverErr == nil {
-				p.announce(&t, pre.cover)
+		case <-art.art:
+			if art.coverErr == nil {
+				p.announce(&t, art.cover)
 			}
 		default:
 		}
 	}
 	if p.coverOf != t.ID || p.cover == nil {
+		coverGen := p.coverGen
 		var coverCtx context.Context
-		if pre != nil {
-			p.cancelCover = pre.cancelCover
+		if art != nil {
+			p.cancelCover = art.cancelCover
 		} else {
 			coverCtx, p.cancelCover = context.WithCancel(context.Background())
 		}
 		go func() {
 			var cover []byte
 			var err error
-			if pre != nil {
-				<-pre.art
-				cover, err = pre.cover, pre.coverErr
+			if art != nil {
+				<-art.art
+				cover, err = art.cover, art.coverErr
 			} else {
 				cover, err = p.trackCover(coverCtx, t)
 			}
 			if err == nil {
 				p.post(func() {
-					if gen == p.gen {
+					if gen == p.gen && coverGen == p.coverGen {
 						p.announce(&t, cover)
 						if p.Changed != nil {
 							p.Changed()
@@ -1381,14 +1392,7 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 	}
 	p.fade.attach(p.out, level)
 	p.applyGain()
-	out := p.out
-	out.OnEnd(func() {
-		p.post(func() {
-			if gen == p.gen && p.out == out {
-				p.finish(checked)
-			}
-		})
-	})
+	p.watchOutputEnd(gen, pd, checked)
 	var start time.Duration
 	if p.pending > 0 {
 		start = p.heard(p.pending)
@@ -1409,6 +1413,19 @@ func (p *Player) opened(gen int, t model.Track, info *model.Stream, s stream, er
 	p.watchDone = make(chan struct{})
 	p.watchEnd(gen, p.out, p.heard(t.Length()), p.watchDone)
 	p.sync()
+}
+
+// Each output has its own decoder, including after a speed change. The
+// voice retained by MyGo's runtime cleanup also holds this listener. If
+// it captures its audio.Player, that output can never become unreachable.
+func (p *Player) watchOutputEnd(gen int, pd *playerDecoder, checked *checkedStream) {
+	p.out.OnEnd(func() {
+		p.post(func() {
+			if gen == p.gen && p.outDec == pd {
+				p.finish(checked)
+			}
+		})
+	})
 }
 
 // open opens track t's audio at level: kept in the cache, or else
@@ -1632,17 +1649,14 @@ func (p *Player) cloudSong() bool {
 	return p.track != nil && p.track.Privilege != nil && p.track.Privilege.Cs
 }
 
-// Requality loads what plays again from where it is, playing or paused as
-// it is, for the level Quality returns now to take at once rather than
-// from the next track on (#60). Its lyrics stay as they are meanwhile. A
-// song played from a file has one level: it plays on.
 // RefreshCover fetches the cover of what plays again, at CoverSize, and
 // shows the system that one.
 func (p *Player) RefreshCover() {
 	if p.track == nil {
 		return
 	}
-	t, gen := *p.track, p.gen
+	p.coverGen++
+	t, gen, coverGen := *p.track, p.gen, p.coverGen
 	if p.cancelCover != nil {
 		p.cancelCover()
 	}
@@ -1655,13 +1669,17 @@ func (p *Player) RefreshCover() {
 			return
 		}
 		p.post(func() {
-			if gen == p.gen {
+			if gen == p.gen && coverGen == p.coverGen {
 				p.announce(&t, cover)
 			}
 		})
 	}()
 }
 
+// Requality loads what plays again from where it is, playing or paused as
+// it is, for the level Quality returns now to take at once rather than
+// from the next track on (#60). Its lyrics stay as they are meanwhile. A
+// song played from a file has one level: it plays on.
 func (p *Player) Requality() {
 	if p.track == nil || p.track.LocalPath != "" || p.at < 0 || p.at >= len(p.order) {
 		return

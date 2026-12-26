@@ -1,6 +1,6 @@
 # Cloudy Android 客户端构建与使用指南（第四阶段）
 
-2026-12-23 更新 · Android 客户端采用 **Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer / MediaLibraryService）+ Go 共享核心（`libcloudycore.so` / `:cloudycore` AAR）** 原生架构，开发工具链与依赖缓存统一位于 `D:\AndroidEnv\`，构建输出归档于 `build/mobile/android/`。
+2026-12-26 更新 · Android 客户端采用 **Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer / MediaLibraryService）+ Go 共享核心（`libcloudycore.so` / `:cloudycore` AAR）** 原生架构，开发工具链与依赖缓存统一位于 `D:\AndroidEnv\`，构建输出归档于 `build/mobile/android/`。
 
 ## 1. 架构与共享核心边界
 
@@ -29,7 +29,7 @@
 
 - 音乐库再点底部「发现」或用系统返回可回到发现首页。切回音乐库保留分类、排序和筛选。最近听过的专辑按最近记录展示，「全部」沿用同一集合。
 - 点歌默认「按场景」：歌单、专辑、歌手和歌曲列表里点歌会把这一列换成播放队列；搜索结果和最近播放里点歌只插播，原队列保留。设置「单击歌曲时」可改为一律插播或一律替换列表。「下一首播放」会移动队列中已有的歌曲。点击专辑会打开曲库中同专辑的完整集合。只想搜索本机时，在漏斗里选「仅本地」。
-- 迷你条可直接打开队列，关闭后回原页面。小屏输入时迷你条暂时收起。点封面临时查看歌词，按返回回到先前舞台。默认舞台在「外观与设置」里选择。
+- 迷你条可直接打开队列，关闭后回原页面。点队列页眉的放大镜即可输入歌名或歌手，筛选时显示匹配数。批量管理保留跨关键词选择并标出筛选外已选数量，移除后可撤销。小屏输入时迷你条暂时收起。点封面临时查看歌词，按返回回到先前舞台。默认舞台在「外观与设置」里选择。
 - **导入歌单**可选「粘贴文字」或「从文件导入」。文字每行一首「歌名 - 歌手」，也可贴别的应用分享出的歌单文字。链接只识别，不读取链接里的歌单（需要各家在线服务）。
 - 导入文件时可以修改名称。「生成歌单」会新建歌单，预览显示原始行数、去重及待匹配数。待匹配歌曲计入歌单，整单播放时跳过。匹配歌名时忽略大小写、空格和全角半角。可先添加对应音频再重新导入，匹配到的歌会替换待匹配条目。从歌单移出过的歌，重新导入时不会加回，完成后会提示有几首；手动加回后恢复正常。重新导入失败时，原歌单保持不变。空歌单点「添加歌曲」从本地选择，已添加的目标会标明。
 - 歌单筛选只影响「播放结果」。调序前退出筛选，移动后自动保存。返回键先结束调序、多选或筛选。批量移出歌单后可撤销。「复制完整歌单为 M3U8 文本」复制完整列表中有地址的曲目到剪贴板，跳过无可用地址项，不创建文件。
@@ -50,16 +50,19 @@
 - **播放页 → 更多 → 专业播放与书签**。查看已核验的编码与音质、调整响度和过渡、设置 A-B 循环和书签。歌曲菜单可绑定歌词、编辑标签或分享。标签优先保存在应用内，写回限经授权的兼容可写 MP3，内容 URI 不直接写回。
 - **外观与设置**可搜索悬浮歌词、下载、同步、音效等设置。悬浮歌词默认关闭，单击可切歌、暂停、锁定或关闭，锁定后从通知解锁。导入歌单、音源包和歌词的单次读取上限分别为 16、1、2 MiB。分享 CSV 时去除媒体地址和来源键。音效在设置和播放页打开的是同一个面板，均衡器、低音增强、声道平衡和响度按扬声器、有线耳机、蓝牙分别保存。
 
-## 2. 当前验证状态（实事求是）
+## 2. 当前验证状态
 
-| 项目 | 状态 | 说明 |
+2026-12-26 本地候选版为 1.0.0（versionCode 1）。[专项验收记录](../testing/android-quality-20261226.md)列出缺陷编号、复现方法、截图、帧耗时与后台资源。仅在本机生成 [Debug APK](../../build/evidence/quality-20261226/android/final-candidate/CloudyMusic-android-debug.apk) 与 [双架构 AAR](../../build/evidence/quality-20261226/android/final-candidate/cloudycore-arm64-v8a.aar)，沿用调试签名，未发布。归档位于 build 目录，未随 Git 分发。
+
+| 项目 | 本轮证据 | 边界 |
 |---|---|---|
-| Go 共享核心（`mobile/core`、`mobile/client`） | **已实现 + 已自动化测试** | 10 项主机单测（逐字歌词、歌单导入与 M3U8/CSV/JSON 导出、安全文件名与音频头魔数校验、曲目标识、私人云配对/同步/账号设备、声明式音源验签/搜索与 LX 拦截）与 `go vet` 全部通过 |
-| Android 原生共享库（`libcloudycore.so`） | **已编译通过** | NDK 27.2 交叉编译 `arm64-v8a` 与 `x86_64` 双架构通过（stripped） |
-| `:cloudycore` AAR 与 `:app` Debug APK | **已编译通过 + 已自动化测试** | 第三轮 `20261223-133314-938`。应用 141 项与共享库 7 项 JVM 测试通过，后者由 Gradle 复用。v2 调试签名，包内两种架构的原生库逐一比对一致 |
-| 第二轮完整功能开发与三轮 UI 精修 | **已代码落地 + 已编译通过 + 已自动化测试** | 完成四种独立播放模式、定时关闭、0.5×~2.0× 倍速与保音调、播放失败恢复、增强队列管理（调序/搜队列/清空撤销/存为歌单）、独立下载与缓存管理（许可校验/断点续传/魔数校验/缓存隔离）、本地文件夹层级浏览/扫描管理/8 维排序筛选/真实音频详情/曲库维护、批量操作、歌单高级管理与导入管理及真正文件导出、最近播放日期分组与撤销、歌词管理与原生音效均衡器、系统文件打开与 3 尺寸桌面小组件 |
-| Android 15 模拟器 | **部分实测** | CloudyReview35 使用合成曲库复验本地七种格式、断网、推荐与统计、旋转与大字体。临时 Cloudy Server 对接 Windows 共享客户端与 Android 测试包。CloudyPreview 已保留数据升级并从原图标启动。逐项见[第三轮清单](../testing/android-round3-checklist.md)，本机记录在 `build/tests/android-round3-20261223/report.md` |
-| 真机安装与 L2/L3 实机场景 | **待真机实测** | 当前宿主机无已连接 ARM64 Android 真机；物理耳机/蓝牙、真机息屏定时、蜂窝网络切换、真机均衡器与无缝切歌听感、厂商桌面小组件适配待真机实测 |
+| Go 共享核心 | mobile/core、mobile/client 的测试和 vet 通过，elfalign 工具测试通过 | 桌面专用凭据实现未编入 Android |
+| APK 与 AAR | arm64-v8a、x86_64 原生库逐一比对一致，包内 10 个 64 位原生库通过 16 KB 对齐检查，APK v2 调试签名通过 | ARM64 仅编译、检查，未在真机启动 |
+| JVM | app 531 项、cloudycore 12 项全部通过，无跳过；共享库 12 项由 Gradle 复用本轮结果。含 6 项经本机回环服务的互通测试 | JVM 客户端与回环服务不能替代双物理机验证 |
+| Android 15 x86_64 | 独立模拟器使用 128 首合成 WAV，验证系统媒体键、队列搜索、深色大字体、无封面专辑、通知栏及 30 分钟后台播放 | 31 次采样均在播放，不能认定长时无泄漏；滑动测量仍有严重卡顿，不能据此认定整体流畅度提升 |
+| 待真机 | 未连接 ARM64 手机 | 耳机与蓝牙、来电与音频焦点、锁屏控制、蜂窝切换、真机息屏定时、均衡器与无缝切歌听感、厂商小组件和悬浮岛仍需复验 |
+
+2026-12-23 的七格式播放、离线、跨端同步、旋转及旧包回归保留在[第三轮清单](../testing/android-round3-checklist.md)。这些结果只对应当时构建。本轮各阶段证据对应的 APK 摘要见专项记录。
 
 ## 3. 一键复现构建（零 C 盘占用）
 
@@ -94,10 +97,11 @@ CLOUDY_UPDATE_PUBLIC_KEY=
 ## 4. 真机安装与 L2/L3 验收清单
 
 ```powershell
-D:\AndroidEnv\sdk\platform-tools\adb.exe devices
-$apk = Get-ChildItem .\build\mobile\android\deliverables -Recurse -Filter CloudyMusic-android-debug.apk |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-D:\AndroidEnv\sdk\platform-tools\adb.exe install -r $apk.FullName
+D:\AndroidEnv\sdk\platform-tools\adb.exe devices -l
+$apk = Get-Item .\build\evidence\quality-20261226\android\final-candidate\CloudyMusic-android-debug.apk
+Get-FileHash $apk.FullName -Algorithm SHA256
+# 仅在已确认的隔离测试设备上安装，替换示例序列号。
+D:\AndroidEnv\sdk\platform-tools\adb.exe -s "测试设备序列号" install -r $apk.FullName
 ```
 
 1. **离线冷启动与本地播放**：断网打开应用，在「音乐库」授权扫描本地音频或通过 SAF 选择 FLAC/WAV/MP3，验证播放/暂停、拖动进度、通知栏与锁屏控制、拔出耳机自动暂停、切换黑胶/极简封面与逐字歌词、杀进程重进后队列与进度恢复。

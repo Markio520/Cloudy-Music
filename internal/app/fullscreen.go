@@ -45,7 +45,7 @@ func (a *app) hideMain() {
 	}
 }
 
-// fullHintFor is how long the bubble under the button says F11 is there,
+// fullHintFor is how long the bubble beside the button says F11 is there,
 // the first time Now Playing opens after the app starts.
 const fullHintFor = 5 * time.Second
 
@@ -62,12 +62,15 @@ func (a *app) npCloseButton(c *ui.Context, shown bool) {
 // close chevron joins them. A first-use hint points to the full screen button.
 func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 	now := c.Now()
-	if a.fullHintAt.IsZero() {
+	// The queue's add and clear controls occupy the hint's first row.
+	// Save the first-use tip for a pane where it cannot mask those actions.
+	allowHint := a.npPane != paneQueue
+	if allowHint && a.fullHintAt.IsZero() {
 		a.fullHintAt = now
 	}
 	full := a.isNpFull()
 	hint := false
-	if left := fullHintFor - now.Sub(a.fullHintAt); left > 0 && !full {
+	if left := fullHintFor - now.Sub(a.fullHintAt); allowHint && left > 0 && !full {
 		hint = true
 		c.After(left)
 	}
@@ -101,13 +104,27 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 		}
 	})
 	if hint {
-		// Under the full screen button, left of the settings.
-		ui.Row(c.Key("full-hint")).Absolute().Top(height-2).Right(right-8+npTopButton+npTopGap).Height(30).PaddingX(12).Radius(999).AlignItems(ui.Center).
-			Background(ui.RGBA(0, 0, 0, 0.55)).Border(0.5, white.Alpha(0.16)).PassThrough().
-			Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: -6}, Exit: &ui.Motion{Y: -6}}).
-			Children(func() {
-				ui.Text(c, "按 F11 全屏，Esc 退出").FontSize(12.5).TextColor(white.Alpha(0.92)).SingleLine()
+		// Keep the tip in the title strip, clear of the first lyric and
+		// of the centered close button even on a narrow, zoomed window.
+		gap := right + 2*(npTopButton+npTopGap) + 6
+		if groupClose {
+			gap += 22 + 16 + npTopGap
+		}
+		width, _ := c.Size()
+		label := "按 F11 全屏，Esc 退出"
+		if !groupClose && width/2-gap < 180 {
+			label = "F11 全屏"
+		}
+		if groupClose || width/2-gap >= 108 {
+			tip := ui.Row(c.Key("full-hint")).Absolute().Top(max(0, (height-28)/2)).Right(gap).Height(28).PaddingX(12).Radius(999).AlignItems(ui.Center).
+				Background(ui.RGBA(0, 0, 0, 0.55)).Border(0.5, white.Alpha(0.16)).PassThrough()
+			if a.motion == motionFull {
+				tip.Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: -6}, Exit: &ui.Motion{Y: -6}})
+			}
+			tip.Children(func() {
+				ui.Text(c, label).FontSize(12.5).TextColor(white.Alpha(0.92)).SingleLine()
 			})
+		}
 	}
 }
 

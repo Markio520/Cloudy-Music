@@ -203,6 +203,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			items = append(items, i)
 		}
 		v.rowsValid = true
+		v.located = false
 		v.rowsRoute = a.route
 		v.rowsTracksOf, v.rowsTracksN = tracksPtr, len(tracks)
 		v.rowsGroupsOf, v.rowsGroupsN = groupsPtr, len(groups)
@@ -311,7 +312,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		ui.Column(c).Grow(3).Basis(0).MinWidth(0).Gap(3).Children(func() {
 			name := p.text
 			if playing {
-				name = p.accent
+				name = p.playingInk()
 			}
 			spans := []ui.Span{{Text: tr.Name, Weight: 600, Color: name}}
 			titleTip := tr.Name

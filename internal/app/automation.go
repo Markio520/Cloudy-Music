@@ -521,8 +521,14 @@ func (a *app) automationAction(req automationRequest) error {
 		if id != tr.ID {
 			return errors.New("set_liked id does not match the current track")
 		}
-		if a.isLiked(tr) != *req.Enabled {
-			a.toggleLike(tr)
+		// The window can still be showing the snapshot from before an
+		// earlier request. Submit the desired state, never a second toggle.
+		kind := "remove"
+		if *req.Enabled {
+			kind = "add"
+		}
+		if !a.tryChangeLibrary(libraryCommand{kind: kind, id: likedCollection, tracks: []model.Track{*tr}}) {
+			return errors.New("local library busy or unavailable")
 		}
 	case "set_play_mode":
 		name, _ := req.Args["mode"].(string)

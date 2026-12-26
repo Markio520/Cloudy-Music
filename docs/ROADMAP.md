@@ -1,8 +1,10 @@
 # Cloudy Music 开发总计划 · Windows + 私人云 + Android 优先
 
-2026-12-22 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心架构](architecture/shared-core.md)、[桌面优先设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
+2026-12-26 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心架构](architecture/shared-core.md)、[桌面优先设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
 
-**第零阶段（目录规范化）、第一阶段（共享核心抽离）、第二阶段（Windows 功能完善与体验优化）、第三阶段（私人云、家庭账号与服务端完善）及第 0～3 阶段全局缺陷排查、样式交互统一与性能优化收口已完成本地交付与验收（宿主机受限项已如实标注）。按 2026-12-22 最新路线确认，当前已进入第四阶段（Android 客户端开发与精修）；Linux、macOS 桌面适配延后至第五阶段，iOS 与 iPadOS 继续暂缓。** 桌面端保留 Go 与 MyGo，Android 端采用 Kotlin + Jetpack Compose + Media3 + Go 共享核心。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。
+**第零阶段（目录规范化）、第一阶段（共享核心抽离）、第二阶段（Windows 功能完善与体验优化）、第三阶段（私人云、家庭账号与服务端完善）及第 0～3 阶段全局缺陷排查、样式交互统一与性能优化收口已完成本地交付与验收（宿主机受限项已如实标注）。按 2026-12-26 本轮授权，第四阶段 Android 继续精修，第五阶段 Linux、macOS 桌面适配已经启动。iOS 与 iPadOS 仍暂缓。** 桌面端保留 Go 与 MyGo，Android 端采用 Kotlin + Jetpack Compose + Media3 + Go 共享核心。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。
+
+本轮 Windows、Android、服务端与四架构桌面结论见[全平台质量复验与交接](testing/quality-20261226.md)。已交付候选与未验项目分别列明，既有 A～L 门槛不变。
 
 ## 正式阶段交付计划（第零阶段～第六阶段）
 
@@ -12,11 +14,11 @@
 | **第一阶段 · 共享核心抽离与架构整理** | 已完成 | 修复历史跨平台构建与格式问题；新建 `internal/library`、`internal/recommend`、`internal/history`、`internal/syncclient` 四个零 `mygo` 共享核心包；强化 `internal/local`、`playlistimport`、`customsource`、`download`、`player/session.go`；消除 `ui_private_cloud.go` 直接 SQL 依赖；后续全局精修补齐 XLSX/DFF/路径穿越安全边界、大库 $O(N)$ 写入、统一原子写与曲目标识闭环 | 交付 [共享核心架构](architecture/shared-core.md) 与 [第一阶段验收报告](testing/phase-1-report.md)；`internal/app` 业务代码减少 4,209 行；全部共享核心包保持零 `mygo` 依赖独立单测全绿 |
 | **第二阶段 · Windows 功能完善与体验优化** | 已完成 | 完成 P2-01～P2-12 体检修复（21 项缺陷）及后续全局精修：根治 WinMF AAC 丢帧、播客调速时长冻结、FLAC 畸形帧、6 套账号弹窗退场空指针、歌单匹配 $O(N\times M)$ 冻结、重导删歌失效、桥接孤儿进程/无界 Stderr、退出泄漏 ONNX 子进程与全局 WinEventHook、33 MB 托盘整屏截屏、全站 `faint>muted` 倒挂、歌曲行 Hover 横跳与暂停空闲唤醒；完成 5k/100k 大曲库与 UI 守卫全绿验收 | 交付 [问题台账](testing/phase-2-audit.md)、[性能对比](testing/phase-2-performance.md)、[第二阶段验收报告](testing/phase-2-report.md)、[Windows 使用指南](desktop/windows-guide.md) 及最终合并候选包 `build/release/phase0-3-final-20261222-01/`；`internal/app` 8 分片 **974 通过、63 跳过、0 失败**（总 1,037 项），全量跨平台编译通过 |
 | **第三阶段 · 私人云与服务端完善** | 本地收尾验收完成（受限项已标注） | 完成 P3-01～P3-34（含家庭账号、默认 2 台上限、三级审批、降额保护、14 条 `/v1/*` 路由、8 位个人密码、一次性重置码）及全局深度收口：根治服务端递归 `dbRW.RLock` 死锁、唯一 SQLite 连接泄漏、未认证 `touchDeviceSeen` DoS、6 位邀请码限流绕过与客户端 30 秒空闲轮询冲毁手动备份；三端（桌面端 / Windows 原生管理器 / 零脚本液态玻璃网页后台）完成按钮语义、WCAG AA 对比度、底部防遮挡 Toast、2×4 窄窗导航、4 卡 KPI、纯 CSS Switch 与 14 路由反代模板统一 | 交付 [问题台账](testing/phase-3-audit.md)、[服务端性能实测](testing/phase-3-performance.md)、[第三阶段验收报告](testing/phase-3-report.md)、[第三阶段收尾独立复核](testing/phase-3-final-review.md)、全套 `docs/server/` 与 `docs/deployment/` 手册及第 0～3 阶段最终候选包 `build/release/phase0-3-final-20261222-01/`（Windows 26/26、安装器/便携/Player 16/16 一致、Linux `amd64`/`arm64` `tarpack -verify` 通过、`latest-ui/` 全新实拍）；最终独占多进程合计工作集峰值 **81,723,392 B**、私有内存峰值 **56,442,880 B**（均 ≤ 100,000,000 B）；全仓 56 非 `app` 包与 `internal/app` 8 分片 **974/63/0** 全绿；载荷与实包验收 **75/75 PASS**；真实双物理机、Linux/Docker/NAS 实机运行、24h 长稳、2C2G 参考机、Windows Sandbox 向导、`-race` 与商业签名受宿主机环境限制已明确标为待验证 |
-| **第四阶段 · Android 客户端开发与精修** | 第三轮本地调试包已交付，部分验收待补 | 保持 Kotlin + Jetpack Compose + Media3 + Go AAR，追加本地推荐、听歌统计、智能集合、跨设备接续、专业音频、系统集成及界面精修。[逐项验收](testing/android-round3-checklist.md) | 双架构 APK 与 AAR 见 `build/mobile/android/deliverables/20261223-133314-938/`。移动 Go 10 项、JVM 148 项通过，Android 15 x86_64 模拟器覆盖安装、七格式播放和 Windows Go 客户端隔离互通已测。ARM64、物理音频设备、车机、长时稳定性和双机界面接续仍待验 |
-| **第五阶段 · Linux、macOS 桌面适配（延后）** | 暂缓 | Android 端交付后再立项推进。复用一套 MyGo 桌面界面，补齐音频输出、补充解码、媒体控制、文件访问、凭据保护（Secret Service / Keychain）、安装分发，按平台单独评估 LX 脚本隔离 | 各平台交付可运行包，记录系统、架构、支持格式与限制。在目标系统实测本地和授权音源播放、拖动、自然结束、重启及同步 |
+| **第四阶段 · Android 客户端开发与精修** | 双 ABI 调试候选已交付，物理设备待验 | Kotlin、Compose、Media3、Go AAR。补齐队列、暂停定位、小屏、无图专辑和封面缓存 | [本轮记录](testing/android-quality-20261226.md)。543 项 JVM 测试，API 35 模拟器后台 30 分钟和跨端恢复已测，帧尾延迟、真机和实际设备切换仍需验证 |
+| **第五阶段 · Linux、macOS 桌面适配** | 已提前启动，部分完成 | 一套 Go 和 MyGo，新增监听、文件打开、密钥环、可选解码、唤醒刷新与打包验证 | [平台矩阵](architecture/platform-matrix.md)和[构建说明](../scripts/desktop/README.md)。四架构交叉构建与静态验包已过，目标系统安装、播放、控制、同步及长稳待测 |
 | **第六阶段 · 多端正式版交付与 iOS/iPadOS 评估（延后）** | 暂缓 | 已交付平台复测主要听歌流程、大库、长稳、真实网络、迁移、更新与回退；复核安全、签名、分发、使用说明和下载页。同步评估 iOS/iPadOS 音频、SQLite 与分发成本 | 各已交付平台独立验收，发布阻断项清零，限制写入发行说明。按 K 完成预览和发布确认后进入维护 |
 
-第一阶段即可用相同的 WAV、FLAC 样本做 Linux 和 macOS 最小基础兼容性验证，尽早发现平台差异。完整适配放在第四阶段。桌面双机同步、权限和恢复测试继续进行，不等移动端。
+第一阶段即可用相同的 WAV、FLAC 样本做 Linux 和 macOS 最小基础兼容性验证，尽早发现平台差异。本轮已按第五阶段启动桌面适配。桌面双机同步、权限和恢复测试继续进行，不等移动端。
 
 每批代码改动保留可运行版本和回退办法，记录已验证、失败和跳过的项目。优先处理数据丢失、权限越界、崩溃和无法播放的问题。已有功能先复验，避免重复开发。
 
@@ -29,7 +31,7 @@
    - [x] **共享核心抽离**　第一阶段已完成 `internal/library`、`recommend`、`history`、`syncclient` 等共享包抽离与跨平台编译修复。
    - [x] **功能**　第二阶段已完成添加音乐、搜索、播放、收藏、歌单、下载、推荐/FM、歌词封面与系统集成全面体检与 21 项缺陷修复。
    - [x] **性能**　第二阶段已完成冷/暖启动、空闲、播放、30 次切歌、100 次检索与 5,000/100,000 路径大曲库实测对照，修复下载队列分配与逐字歌词热路径。
-   - [ ] **跨平台**　已核对 Windows 专属依赖并通过 Linux/macOS/Android 交叉编译与 `go vet`；Linux/macOS 实机运行按总计划留至第四阶段。
+   - [ ] **跨平台**　已核对 Windows 专属依赖并通过 Linux/macOS/Android 交叉编译与 `go vet`；Linux/macOS 实机运行按第五阶段逐项验收。
    - [x] **界面**　第二阶段已核查深浅色与窄宽窗渲染，修复设置深色模式 `motionOff` 对比度与跑马灯行为并留存修复后截图（过期的旧截图已清理）。
 
 每批交付均记录涉及文件、复现条件、现象与预期、影响平台、验收方法和证据位置，并将实测结论写入[进度台账](progress.md)。
@@ -172,7 +174,7 @@ K 提前准备 E9 所用安装包，J 的安全与数据检查贯穿各阶段。
 
 ## L · 跨平台
 
-Linux Server 属于阶段 3，Android 客户端（L2/L3）已提前至阶段 4 优先交付，Linux 与 macOS 桌面播放器延后至阶段 5，iOS 与 iPadOS 留到阶段 6 评估。
+Linux Server 属于阶段 3，Android 客户端（L2/L3）已提前至阶段 4 优先交付，Linux 与 macOS 桌面播放器已启动阶段 5，iOS 与 iPadOS 留到阶段 6 评估。
 
 | 子项 | 任务 | 通过条件 |
 |---|---|---|
@@ -187,4 +189,4 @@ Linux Server 属于阶段 3，Android 客户端（L2/L3）已提前至阶段 4 �
 - **可供熟人试用**：单机本地或导入兼容来源可听歌，E2 双机、E3 隔离和 E4 简配完成，有可回退测试包。
 - **Windows 完整版**：A～K 对应的 Windows 项全部通过，普通用户、家庭管理员、独立服务器用户三条路径都无需开发者代操作。P0 缺陷、数据风险、权限问题和硬性资源超限清零。剩余非阻断限制写入发行说明。
 - **Windows + Android 完整双端版**：Windows 桌面、独立 Cloudy Server 与 Android 移动端按阶段 2～4 验收通过，双向同步、离线独立与多设备授权闭环可用，列明实测系统、架构、安装包和功能限制。
-- **全平台桌面版（延后）**：Linux、macOS 按阶段 5 验收通过后纳入多端正式发布矩阵。
+- **全平台桌面版（适配中）**：Linux、macOS 按阶段 5 验收通过后纳入多端正式发布矩阵。

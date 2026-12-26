@@ -286,9 +286,14 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// to itself: words over words can't be read, however clear the glass.
 	width := size.x
 	left := max(Sides.x, 1.0)
- right := max(Sides.y, 1.0)
- under := max(1.0-smoothstep(left*0.85,left+10.0,pos.x), 0.7*smoothstep(width-right-10.0,width-right*0.85,pos.x))
- // A pane's words are all over it: the veil lies over all of it, thin
+	right := max(Sides.y, 1.0)
+	under := max(1.0-smoothstep(left*0.85,left+10.0,pos.x), 0.7*smoothstep(width-right-10.0,width-right*0.85,pos.x))
+	// The compositor would otherwise blend the sharp list text back
+	// through the blurred title and tools on a translucent window.
+	if Surface == 0.0 && max(Sides.x, Sides.y) > 0.0 {
+		alpha = max(alpha, 0.985*smoothstep(0.0, 0.68, under))
+	}
+	// A pane's words are all over it: the veil lies over all of it, thin
 	// over what is calm and thick over what is busy.
 	veil := Ink.a * under * mix(0.6, 1.1, density)
 	if Surface > 0.0 {
@@ -361,9 +366,11 @@ func (g barGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 			tint = ui.RGBA(0, 0, 0, alpha)
 		}
 		if g.translucent && !g.surface {
-			// The native backdrop can still show through on software rendering.
-			p.Fill(box, tint, radii[0])
-			p.Stroke(box, tint.Mix(white.Alpha(0.24), 0.65), radii[0], 1)
+			// Without a backdrop blur, list text would show through the song
+			// title and scrubber. Keep a subtle amount of the chosen glass.
+			base := barBase(g.dark).Alpha(lerp(0.995, 0.95, clamp01(g.clear)))
+			p.Fill(box, base, radii[0])
+			p.Stroke(box, base.Mix(white.Alpha(0.24), 0.65), radii[0], 1)
 		} else {
 			glass.Paint(p, box, radii[0], glass.Glass{Tint: tint})
 		}

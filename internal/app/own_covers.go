@@ -8,14 +8,19 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 	"github.com/Markio520/Cloudy-Music/internal/download"
+	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
@@ -36,6 +41,7 @@ type ownCover struct {
 type ownCovers struct {
 	loaded bool
 	m      map[string]ownCover
+	err    error
 }
 
 func ownPlaylistKey(id int64) string { return fmt.Sprintf("playlist:%d", id) }
@@ -65,7 +71,12 @@ func (a *app) ownCoverMap() map[string]ownCover {
 		oc.m = map[string]ownCover{}
 		if path := a.ownCoversFile(); path != "" {
 			if b, err := os.ReadFile(path); err == nil {
-				json.Unmarshal(b, &oc.m)
+				oc.err = json.Unmarshal(b, &oc.m)
+				if oc.err != nil {
+					oc.m = nil // do not publish a partially decoded map
+				}
+			} else if !os.IsNotExist(err) {
+				oc.err = err
 			}
 		}
 		if oc.m == nil {
@@ -75,16 +86,79 @@ func (a *app) ownCoverMap() map[string]ownCover {
 	return oc.m
 }
 
-func (a *app) saveOwnCovers() {
-	path := a.ownCoversFile()
-	if path == "" {
-		return
+// Retry a failed read only on an explicit edit. Never replace an unreadable
+// index with the empty map used to keep the rest of the library usable.
+func (a *app) editOwnCovers() (map[string]ownCover, error) {
+	if a.ownCovers.err != nil {
+		a.ownCovers = ownCovers{}
 	}
-	b, err := json.MarshalIndent(a.ownCoverMap(), "", "  ")
-	if err == nil {
-		os.MkdirAll(filepath.Dir(path), 0o700)
-		writeFileAtomic(path, b, 0o600)
+	m := a.ownCoverMap()
+	if a.ownCovers.err != nil {
+		return nil, fmt.Errorf("无法读取自选封面记录，已保留原文件")
 	}
+	return maps.Clone(m), nil
+}
+
+// Publish the new index before retiring the old copy. A path restored from
+// another device may point outside this profile and must never be removed.
+func (a *app) saveOwnCovers(next map[string]ownCover, key string) error {
+	b, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.WriteFile(a.ownCoversFile(), b, 0600); err != nil {
+		return err
+	}
+	old := a.ownCovers.m[key]
+	a.ownCovers.m = next
+	if !a.ownsCoverCopy(key, old.Path) {
+		return nil
+	}
+	pathKey := downloadPathKey(old.Path)
+	referencesOld := func(path string) bool {
+		return path != "" && downloadPathKey(path) == pathKey
+	}
+	if referencesOld(old.Orig) {
+		return nil
+	}
+	for _, other := range next {
+		if referencesOld(other.Path) || referencesOld(other.Orig) {
+			return nil
+		}
+	}
+	_ = os.Remove(old.Path)
+	return nil
+}
+
+// Only retire regular copies named by setOwnCover. A common prefix alone
+// does not identify a picture created by this app.
+func (a *app) ownsCoverCopy(key, path string) bool {
+	if path == "" || filepath.Clean(path) != path || filepath.Dir(path) != a.ownCoversDir() {
+		return false
+	}
+	name, ok := strings.CutPrefix(filepath.Base(path), ownCoverPrefix(key))
+	ext := filepath.Ext(name)
+	if !ok || ext != ".jpg" && ext != ".png" {
+		return false
+	}
+	stamp := strings.TrimSuffix(name, ext)
+	ns, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil || len(stamp) != 19 || ns <= 0 || stamp != strconv.FormatInt(ns, 10) {
+		return false
+	}
+	// A restored cover directory may itself be a link or junction.
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !dir.IsDir() {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func ownCoverPrefix(key string) string {
+	h := fnv.New64a()
+	h.Write([]byte(key))
+	return fmt.Sprintf("%x-", h.Sum64())
 }
 
 // useOwnCovers has playlists show the covers chosen for them.
@@ -110,6 +184,71 @@ func (a *app) applyOwnCovers(items []download.Item) {
 	}
 }
 
+// Keep only the original image in a reusable scan or index snapshot.
+// The display override has its own atomic index. Retiring its private copy
+// must not break an older, still valid music index after a failed write.
+func (a *app) originalCovers(items []download.Item) []download.Item {
+	if len(items) == 0 {
+		return items
+	}
+	covers := a.ownCoverMap()
+	if len(covers) == 0 {
+		return items
+	}
+	copied := false
+	for i := range items {
+		pic := items[i].Track.Album.PicURL
+		if pic == "" || !strings.Contains(pic, "own-covers") {
+			continue
+		}
+		if oc, ok := covers[ownSongKey(items[i].Path)]; ok && oc.Path == pic {
+			if !copied {
+				items = slices.Clone(items)
+				copied = true
+			}
+			items[i].Track.Album.PicURL = oc.Orig
+		}
+	}
+	return items
+}
+
+// Older indexes stored the displayed copy. If a reset was interrupted
+// after that copy was retired, recover only its embedded image. Keep the
+// cached track metadata and avoid probing unrelated paths from an index.
+// Called on the scanner's private slice, off the window thread.
+func recoverRetiredCovers(items []download.Item, ownDir, artDir string) bool {
+	if ownDir == "" || artDir == "" {
+		return false
+	}
+	changed := false
+	for i := range items {
+		it := &items[i]
+		pic := it.Track.Album.PicURL
+		if !strings.HasPrefix(pic, ownDir) || filepath.Dir(pic) != ownDir ||
+			!strings.HasPrefix(filepath.Base(pic), ownCoverPrefix(ownSongKey(it.Path))) {
+			continue
+		}
+		if _, err := os.Stat(pic); !os.IsNotExist(err) {
+			continue
+		}
+		info, err := os.Stat(it.Path)
+		if err != nil || !info.Mode().IsRegular() || !local.Playable(filepath.Ext(it.Path)) {
+			continue
+		}
+		song, err := local.Read(it.Path)
+		if err != nil {
+			continue
+		}
+		cover := downloadCover(*song, artDir)
+		if cover == "" && len(song.Picture) > 0 {
+			continue // Keep the recovery hint if the artwork cache is unwritable.
+		}
+		it.Track.Album.PicURL = cover
+		changed = true
+	}
+	return changed
+}
+
 // hasOwnCover reports whether the listener chose the cover under key.
 func (a *app) hasOwnCover(key string) bool {
 	_, ok := a.ownCoverMap()[key]
@@ -130,9 +269,17 @@ func ownCoverImage(path string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(b))
-	if err != nil {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || format != "jpeg" && format != "png" {
 		return nil, "", fmt.Errorf("无法读取这张图片，请选择 PNG 或 JPG")
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxArtworkPixels/cfg.Height {
+		return nil, "", fmt.Errorf("图片分辨率过高，请先缩小图片")
+	}
+	// A valid header can outlive truncated pixel data. Check the complete
+	// image off the UI thread before replacing the previous good copy.
+	if _, err := decodeImage(b); err != nil {
+		return nil, "", fmt.Errorf("图片数据损坏，请选择其他图片")
 	}
 	ext := ".jpg"
 	if format == "png" {
@@ -184,24 +331,27 @@ func (a *app) setOwnCover(key, songPath string, b []byte, ext string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	h := fnv.New64a()
-	h.Write([]byte(key))
-	// A new name each time: the cover cache keeps pictures by their path.
-	path := filepath.Join(dir, fmt.Sprintf("%x-%d%s", h.Sum64(), time.Now().UnixNano(), ext))
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	m, err := a.editOwnCovers()
+	if err != nil {
 		return err
 	}
-	m := a.ownCoverMap()
+	// A new name each time: the cover cache keeps pictures by their path.
+	path := filepath.Join(dir, fmt.Sprintf("%s%d%s", ownCoverPrefix(key), time.Now().UnixNano(), ext))
+	if err := atomicfile.WriteFile(path, b, 0o600); err != nil {
+		return err
+	}
 	was, had := m[key]
 	oc := ownCover{Path: path}
 	if had {
-		os.Remove(was.Path)
 		oc.Orig = was.Orig
 	} else if songPath != "" {
 		oc.Orig = a.songCoverNow(songPath)
 	}
 	m[key] = oc
-	a.saveOwnCovers()
+	if err := a.saveOwnCovers(m, key); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
 	a.ownCoversChanged(songPath)
 	return nil
 }
@@ -209,23 +359,30 @@ func (a *app) setOwnCover(key, songPath string, b []byte, ext string) error {
 // resetOwnCover gives back the cover under key that NetEase or the file
 // had.
 func (a *app) resetOwnCover(key, songPath string) {
-	m := a.ownCoverMap()
+	m, err := a.editOwnCovers()
+	if err != nil {
+		a.toast = "恢复原封面失败，已保留原记录"
+		return
+	}
 	oc, ok := m[key]
 	if !ok {
 		return
 	}
 	delete(m, key)
-	os.Remove(oc.Path)
-	a.saveOwnCovers()
+	if err := a.saveOwnCovers(m, key); err != nil {
+		a.toast = "恢复原封面失败，已保留当前封面"
+		return
+	}
 	a.updateSongCovers(songPath, &oc.Orig)
 	a.toast = "已恢复原封面"
 }
 
 // songCoverNow is the cover the song at path shows, before the listener's.
 func (a *app) songCoverNow(path string) string {
+	key := downloadPathKey(path)
 	for _, items := range [][]download.Item{a.dl.items, a.lib.items} {
 		for _, it := range items {
-			if downloadPathKey(it.Path) == downloadPathKey(path) {
+			if downloadPathKey(it.Path) == key {
 				return it.Track.Album.PicURL
 			}
 		}

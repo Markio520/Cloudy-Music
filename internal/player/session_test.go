@@ -4,11 +4,55 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
+
+func TestSessionWriterFreezesPlayOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	order := []int{2, 1, 0}
+	// Hold the queued job until the user has edited the live queue.
+	w := SessionWriter{running: true}
+	w.Enqueue(SessionWriteJob{HasSession: true, SessionPath: path, Snapshot: PlaybackSession{
+		Session: Session{Order: order, Queue: []model.Track{{ID: 1}, {ID: 2}, {ID: 3}}},
+	}})
+	_ = slices.Delete(order, 1, 2)
+	w.drain()
+	got, _, err := LoadPlaybackSession(path)
+	if err != nil || !slices.Equal(got.Order, []int{2, 1, 0}) {
+		t.Fatalf("saved order %v, err %v", got.Order, err)
+	}
+}
+
+func TestSessionWriterClearDuringFirstSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	var w SessionWriter
+	w.Enqueue(SessionWriteJob{HasSession: true, SessionPath: path, Snapshot: PlaybackSession{
+		Session: Session{Queue: make([]model.Track, 1000)},
+	}})
+	defer w.Wait()
+	for {
+		w.mu.Lock()
+		taken := w.pending == nil
+		w.mu.Unlock()
+		if taken {
+			break
+		}
+		runtime.Gosched()
+	}
+	if !w.HasSavedSession("") {
+		t.Fatal("queue clear would skip removal while the first save is in progress")
+	}
+	w.Enqueue(SessionWriteJob{RemoveSession: true, SessionPath: path})
+	w.Wait()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("cleared session left on disk: %v", err)
+	}
+}
 
 func TestSessionSaveLoadRemoveAndCorruptRecovery(t *testing.T) {
 	dir := t.TempDir()

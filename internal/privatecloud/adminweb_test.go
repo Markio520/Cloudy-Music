@@ -851,7 +851,7 @@ func TestAdminWebLayout(t *testing.T) {
 	}
 
 	first := expect("", `id="flash-dismiss"`, `for="flash-dismiss"`, "已保存新成员默认策略", "<span>成员</span>", "<span>在线设备</span>", "<span>同步数据</span>", "<span>上次备份</span><b>—</b>",
-		"<h2>待处理 1</h2>", ">允许</button>", ">拒绝</button>", "设备上限 2 → 4", "新增书房播放器", "版本", "磁盘可用", "内存 · CPU 时间", `action="/admin/logout"`, `href="/admin/defaults"`, `href="/admin/security"`)
+		"<h2>待处理 1</h2>", ">允许</button>", ">拒绝</button>", "设备上限 2 → 4", "新增书房播放器", "版本", "磁盘可用", ">Go 堆内存</div>", ">累计 CPU 时间</div>", `action="/admin/logout"`, `href="/admin/defaults"`, `href="/admin/security"`)
 	if strings.Contains(first, "开始使用") {
 		t.Error("onboarding shown although members exist")
 	}

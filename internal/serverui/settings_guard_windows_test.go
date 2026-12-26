@@ -6,10 +6,35 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 )
+
+func TestSettingsSaveDuringBriefRead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manager.json")
+	cfg := settings{Port: "19763"}
+	if err := os.WriteFile(path, cfg.encoded(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A status refresh can still be reading manager.json at publication time.
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	time.AfterFunc(30*time.Millisecond, func() { done <- f.Close() })
+	next := settings{Port: "29763"}
+	err = cfg.version().save(dir, next)
+	if closeErr := <-done; closeErr != nil || err != nil {
+		t.Fatal(closeErr, err)
+	}
+	if got, err := load(dir); err != nil || got != next {
+		t.Fatalf("saved settings = %+v, %v", got, err)
+	}
+}
 
 func TestSetupConflictAfterRefresh(t *testing.T) {
 	dir := t.TempDir()

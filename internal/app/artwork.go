@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -352,24 +353,15 @@ func loadArtVia(disk *artDisk, url string, backdrop bool) (*artwork, error) {
 // decodes. A normal 8K square album scan still fits the pixel safety limit.
 const maxArtworkPixels = 8192 * 8192
 
-var largeArtworkSlots = make(chan struct{}, 2)
-
-func reserveArtwork(b []byte, target int) (func(), error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(stillCover(b)))
+func reserveArtwork(b []byte, _ int) (func(), error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(stillCover(b)))
 	if err != nil {
 		return nil, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxArtworkPixels/cfg.Height {
 		return nil, errors.New("cover exceeds pixel limit")
 	}
-	// Ordinary JPEG row thumbnails need a smaller temporary buffer.
-	// Keep them parallel only when the decoded frame itself stays within 2 MP.
-	smallRow := format == "jpeg" && target > 0 && target <= 160 && cfg.Width*cfg.Height <= 2<<20
-	if cfg.Width*cfg.Height > 2<<20 && !smallRow {
-		largeArtworkSlots <- struct{}{}
-		return func() { <-largeArtworkSlots }, nil
-	}
-	return func() {}, nil
+	return coverfile.ReserveLarge(context.Background(), cfg.Width*cfg.Height)
 }
 
 // artOf makes the artwork of b, the bytes of the picture at url.

@@ -90,8 +90,7 @@ func (s *WindowsSecretStore) SaveDevice(dir string, d cloud.Device) error {
 	if err != nil || !ok || got != d {
 		return errors.New("系统凭据保护回读校验失败，已保留原凭据文件")
 	}
-	_ = os.Remove(filepath.Join(dir, LegacyDeviceFile))
-	return nil
+	return removeLegacyDevice(dir)
 }
 
 // ReadProtectedDeviceOnly reads and decrypts a protected device envelope at path
@@ -149,7 +148,6 @@ func (s *WindowsSecretStore) LoadDevice(dir string) (cloud.Device, bool, error) 
 }
 
 // ClearDevice removes both the protected and legacy device credential files.
-func (s *WindowsSecretStore) ClearDevice(dir string) {
-	_ = os.Remove(filepath.Join(dir, ProtectedDeviceFile))
-	_ = os.Remove(filepath.Join(dir, LegacyDeviceFile))
+func (s *WindowsSecretStore) ClearDevice(dir string) error {
+	return removeDeviceFiles(dir)
 }

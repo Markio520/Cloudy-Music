@@ -3,9 +3,43 @@ package local
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// Playback asks for the lyrics even when it has already loaded the cover.
+func BenchmarkFLACLyricsWithCover(b *testing.B) {
+	var pic, comment bytes.Buffer
+	writeBE(&pic, 3)
+	writeBE(&pic, 10)
+	pic.WriteString("image/jpeg")
+	pic.Write(make([]byte, 20))
+	writeBE(&pic, 4<<20)
+	pic.Write(make([]byte, 4<<20))
+	const text = "LYRICS=[00:01.00]A"
+	writeLE(&comment, 0)
+	writeLE(&comment, 1)
+	writeLE(&comment, uint32(len(text)))
+	comment.WriteString(text)
+	data := append([]byte("fLaC"), flacBlock(0, false, make([]byte, 34))...)
+	data = append(data, flacBlock(6, false, pic.Bytes())...)
+	data = append(data, flacBlock(4, true, comment.Bytes())...)
+	path := filepath.Join(b.TempDir(), "封面 #1.flac")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		b.Fatal(err)
+	}
+	if song, err := Read(path); err != nil || len(song.Picture) != 4<<20 {
+		b.Fatal("missing artwork", err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := LyricsOf(path); got != "[00:01.00]A" {
+			b.Fatalf("missing lyrics after picture block: %q", got)
+		}
+	}
+}
 
 func id3Tag(frames ...[]byte) []byte {
 	body := bytes.Join(frames, nil)

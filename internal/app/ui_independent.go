@@ -307,7 +307,11 @@ func (a *app) independentContent(c *ui.Context) {
 		req = &a.catalog.listing
 	case pageSearch:
 		title = "全局搜索 · " + r.query
-		tracks = a.filterCatalogBySource(a.catalogTracks(r.query), a.catalog.filter)
+		tracks = a.catalogTracks(r.query)
+		// The local scope already excludes remote results at the merge.
+		if a.catalog.filter != "local" {
+			tracks = a.filterCatalogBySource(tracks, a.catalog.filter)
+		}
 		req = &a.catalog.searching
 		empty = "没有找到匹配的歌曲"
 		if a.catalog.filter == "" && a.pl.CustomSources.Load() == nil {
@@ -349,7 +353,17 @@ func (a *app) independentContent(c *ui.Context) {
 		a.localPage(c)
 		return
 	}
+	if len(tracks) == 0 && len(a.settings.LocalFolders) > 0 &&
+		(r.page == pageHome || r.page == pageSearch && (a.catalog.filter == "local" || a.catalog.filter == "") && req.cancel == nil) &&
+		(!a.lib.loaded || a.lib.scanning != 0) {
+		a.libraryLoading(c)
+		return
+	}
 	if r.page == pageHome && len(tracks) == 0 {
+		if a.lib.err != "" && req.cancel == nil && !a.sources.loading && a.pl.CustomSources.Load() == nil && len(a.settings.LocalFolders) > 0 {
+			a.localEmpty(c, "本地音乐暂时不可用", a.localEmptyMessage())
+			return
+		}
 		a.emptyCatalog(c)
 		return
 	}

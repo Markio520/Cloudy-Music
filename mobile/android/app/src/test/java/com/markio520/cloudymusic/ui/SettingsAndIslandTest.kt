@@ -9,8 +9,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,6 +23,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.model.AccentPreset
@@ -30,6 +39,7 @@ import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.overlay.FloatingStyle
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.system.AppIcon
+import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
 import com.markio520.cloudymusic.ui.screens.CustomAccentSheet
 import com.markio520.cloudymusic.ui.screens.DesktopLyricsScreen
@@ -142,14 +152,18 @@ class SettingsAndIslandTest {
             assertTrue("$dark $custom", contrastRatio(c.accent, c.background) >= 4.5)
         }
         val repo = CloudyRepository(app)
-        assertEquals(AccentPreset.CUSTOM.swatchHex, repo.getCustomAccent())
-        repo.setCustomAccent(0xFF123456)
-        assertEquals(0xFF123456, repo.getCustomAccent())
-        assertTrue(repo.getSourceFailover())
-        repo.setSourceFailover(false)
-        assertFalse(repo.getSourceFailover())
-        repo.setAudioQualityPreference(AudioQualityPreference.HIRES_FIRST)
-        assertEquals(AudioQualityPreference.HIRES_FIRST, repo.getAudioQualityPreference())
+        try {
+            assertEquals(AccentPreset.CUSTOM.swatchHex, repo.getCustomAccent())
+            repo.setCustomAccent(0xFF123456)
+            assertEquals(0xFF123456, repo.getCustomAccent())
+            assertTrue(repo.getSourceFailover())
+            repo.setSourceFailover(false)
+            assertFalse(repo.getSourceFailover())
+            repo.setAudioQualityPreference(AudioQualityPreference.HIRES_FIRST)
+            assertEquals(AudioQualityPreference.HIRES_FIRST, repo.getAudioQualityPreference())
+        } finally {
+            repo.db.close()
+        }
     }
 
     @Test
@@ -199,7 +213,8 @@ class SettingsAndIslandTest {
         // A serif from this machine: easy to tell from the default in the screenshot.
         val font = File("/usr/share/fonts").walk().firstOrNull {
             it.name in setOf("DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "DejaVuSansMono.ttf")
-        }
+        } ?: System.getenv("WINDIR")?.let { File(it, "Fonts/times.ttf").takeIf(File::isFile) }
+            ?: File("/System/Library/Fonts/Supplemental/Times New Roman.ttf").takeIf(File::isFile)
         assumeTrue("no font on this machine", font != null)
         assertTrue(font!!.inputStream().use { prefs.importFont(font.name, it) })
         assertEquals(font.name, prefs.fontName)
@@ -281,6 +296,56 @@ class SettingsAndIslandTest {
         screen.settle()
         compose.onNodeWithText("确认").performClick()
         assertTrue(cleared)
+    }
+
+    @Test
+    @Config(sdk = [35], application = Application::class, qualifiers = "zh-rCN-w320dp-h640dp-xhdpi", fontScale = 1.3f)
+    fun narrowLibraryTabsKeepEveryCharacter() {
+        val labels = listOf("歌曲", "专辑", "歌手", "歌单", "文件夹")
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.DARK) {
+                DesktopSegmentedControl(
+                    labels.map { it to it }, labels.first(), {}, Modifier.padding(horizontal = 20.dp), fill = true,
+                )
+            }
+        }
+        screen.settle()
+        labels.forEach { label ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertFalse(label, layouts.single().hasVisualOverflow)
+        }
+    }
+
+    @Test
+    fun queueRemovalIncludesSelectionsFromOtherSearchResults() {
+        var removed = emptySet<Int>()
+        val tracks = listOf("夜航", "秋日", "星光").map { TrackItem(it, it, "合成", uri = "file:///$it") }
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                EnhancedQueueSheet(
+                    PlaybackUiState(queue = tracks, currentIndex = 0, currentTrack = tracks.first()),
+                    {}, {}, {}, { _, _ -> }, { removed = it }, {}, {}, {}, {}, {},
+                )
+            }
+        }
+        screen.settle()
+        compose.onNodeWithContentDescription("搜索队列").performClick()
+        screen.settle()
+        compose.onNode(hasSetTextAction()).assertIsFocused().performTextReplacement("秋")
+        compose.onNodeWithText("匹配 1 首 · 共 3 首").assertIsDisplayed()
+        compose.onNodeWithContentDescription("队列操作").performClick()
+        screen.settle()
+        compose.onNodeWithText("批量管理").performClick()
+        screen.settle()
+        compose.onNodeWithText("秋日").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("星")
+        compose.onNodeWithText("星光").performClick()
+        compose.onNodeWithText("已选 2 首").assertIsDisplayed()
+        compose.onNodeWithText("含筛选外 1 首").assertIsDisplayed()
+        compose.onNodeWithText("批量移除").performClick()
+        assertEquals(setOf(1, 2), removed)
     }
 
     /** 130%, the largest size the settings offer, on a narrow screen. */

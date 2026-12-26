@@ -21,6 +21,7 @@ func (a *app) editor(e ui.Element) ui.Element {
 }
 
 func (a *app) view(c *ui.Context) {
+	wasEditing := a.editing
 	a.editing = false
 	if !a.settingsView.open || a.settingsView.tab != settingsHome {
 		a.privateCloud.account.password = ""
@@ -197,6 +198,9 @@ func (a *app) view(c *ui.Context) {
 
 	a.menuOverlay(c)
 	a.shortcuts(c)
+	if wasEditing != a.editing {
+		a.syncMenuKeys()
+	}
 	editing := a.editing || a.sources.open || a.library.edit.open || a.playlistImport.open
 	blocked := a.dialogsUp > 0 || a.menu.open || a.volumeOpen || a.pageGallery.open
 	if !editing && a.keys.setup.recording == "" {

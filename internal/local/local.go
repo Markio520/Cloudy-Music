@@ -4,6 +4,7 @@ package local
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -45,11 +46,12 @@ type Song struct {
 	Lyrics string
 
 	pictureType byte
+	skipPicture bool
 }
 
 // LyricsOf returns the lyrics the tags of the song at path carry, or "".
 func LyricsOf(path string) string {
-	s, err := Read(path)
+	s, err := read(path, true)
 	if err != nil {
 		return ""
 	}
@@ -98,23 +100,8 @@ func PathsWithErrors(dir string, unavailable func(string, error)) ([]string, err
 	// for mixed-case libraries. Keep one sort key per entry instead.
 	type entry struct{ path, key string }
 	var files []entry
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if path == dir {
-				return err
-			}
-			if unavailable != nil {
-				unavailable(path, err)
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if Playable(filepath.Ext(path)) {
-			files = append(files, entry{path, strings.ToLower(path)})
-		}
-		return nil
+	err := WalkAudioFiles(context.Background(), dir, unavailable, func(path string, _ fs.DirEntry) {
+		files = append(files, entry{path, strings.ToLower(path)})
 	})
 	if err != nil {
 		return nil, err
@@ -135,9 +122,36 @@ func PathsWithErrors(dir string, unavailable func(string, error)) ([]string, err
 	return paths, nil
 }
 
+// WalkAudioFiles visits each audio file as it is found. A caller that sorts
+// by metadata can reuse the directory entry without building a path list.
+func WalkAudioFiles(ctx context.Context, dir string, unavailable func(string, error), visit func(string, fs.DirEntry)) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
+		}
+		if err != nil {
+			if path == dir {
+				return err
+			}
+			if unavailable != nil {
+				unavailable(path, err)
+			}
+			return nil
+		}
+		if !d.IsDir() && Playable(filepath.Ext(path)) {
+			visit(path, d)
+		}
+		return nil
+	})
+}
+
 // Read returns the song at path, MP3 or FLAC, with the fallbacks its name
 // gives where its tags say nothing.
 func Read(path string) (*Song, error) {
+	return read(path, false)
+}
+
+func read(path string, skipPicture bool) (*Song, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -147,13 +161,17 @@ func Read(path string) (*Song, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ReadFrom(path, f, info.Size())
+	return readFrom(path, f, info.Size(), skipPicture)
 }
 
 // ReadFrom is Read for a song opened by the caller, size bytes long; path
 // gives its format and, where its tags say nothing, its name.
 func ReadFrom(path string, f io.ReaderAt, size int64) (*Song, error) {
-	s := &Song{Path: path}
+	return readFrom(path, f, size, false)
+}
+
+func readFrom(path string, f io.ReaderAt, size int64, skipPicture bool) (*Song, error) {
+	s := &Song{Path: path, skipPicture: skipPicture}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".mp3":
 		readMP3(f, size, s)
@@ -559,7 +577,7 @@ func cutDescription(b []byte, enc byte) ([]byte, bool) {
 }
 
 func setPicture(s *Song, typ byte, mime string, data []byte) {
-	if len(data) == 0 {
+	if s.skipPicture || len(data) == 0 {
 		return
 	}
 	// The front cover is the one to show, wherever the tag puts it.
@@ -721,7 +739,7 @@ func readFLAC(r io.ReaderAt, size int64, s *Song) {
 		if n < 0 || n > size-(off+4) {
 			return
 		}
-		if n > 0 && (typ == 0 || typ == 4 || typ == 6) {
+		if n > 0 && (typ == 0 || typ == 4 || typ == 6 && !s.skipPicture) {
 			if n > 16<<20 {
 				return
 			}

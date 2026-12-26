@@ -16,10 +16,10 @@ import (
 // start of its sound in "SSND".
 func readAIFFHeader(dl *download, off int64) (wavFormat, error) {
 	be := binary.BigEndian
-	if !dl.waitAt(off, 12) {
+	head := pcmHeaderBytes(dl, off, 12)
+	if head == nil {
 		return wavFormat{}, io.ErrUnexpectedEOF
 	}
-	head := dl.peek(off, 12)
 	kind := string(head[8:12])
 	if string(head[:4]) != "FORM" || kind != "AIFF" && kind != "AIFC" {
 		return wavFormat{}, errors.New("aiff: not an AIFF file")
@@ -28,18 +28,21 @@ func readAIFFHeader(dl *download, off int64) (wavFormat, error) {
 	var haveComm bool
 	f.bigEndian = true
 	for at := off + 12; ; {
-		if !dl.waitAt(at, 8) {
+		c := pcmHeaderBytes(dl, at, 8)
+		if c == nil {
 			return wavFormat{}, errors.New("aiff: no sound chunk")
 		}
-		c := dl.peek(at, 8)
 		id, n := string(c[:4]), int64(be.Uint32(c[4:8]))
 		body := at + 8
 		switch id {
 		case "COMM":
-			if n < 18 || n > 1<<10 || !dl.waitAt(body, n) {
+			if haveComm || n < 18 || n > 1<<10 {
 				return wavFormat{}, errors.New("aiff: bad common chunk")
 			}
-			b := dl.peek(body, int(n))
+			b := pcmHeaderBytes(dl, body, int(n))
+			if b == nil {
+				return wavFormat{}, io.ErrUnexpectedEOF
+			}
 			f.channels = int(int16(be.Uint16(b[0:2])))
 			f.valid = int(int16(be.Uint16(b[6:8])))
 			// Checked as a float: a broken one may not fit an int.
@@ -69,10 +72,14 @@ func readAIFFHeader(dl *download, off int64) (wavFormat, error) {
 			f.signed8 = true
 			haveComm = true
 		case "SSND":
-			if !haveComm || !dl.waitAt(body, 8) {
+			if !haveComm {
 				return wavFormat{}, errors.New("aiff: sound before its format")
 			}
-			skip := int64(be.Uint32(dl.peek(body, 4)))
+			b := pcmHeaderBytes(dl, body, 8)
+			if b == nil {
+				return wavFormat{}, io.ErrUnexpectedEOF
+			}
+			skip := int64(be.Uint32(b))
 			start := body + 8 + skip
 			n -= 8 + skip
 			if size := dl.totalSize(); size > 0 && (n <= 0 || start+n > size) {

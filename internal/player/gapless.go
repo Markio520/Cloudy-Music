@@ -45,6 +45,7 @@ type preload struct {
 	art         chan struct{}
 	cover       []byte
 	coverErr    error
+	coverSize   int32
 	cancelCover context.CancelFunc
 
 	// How the song begins, measured for a smart transition into it, known
@@ -119,6 +120,7 @@ func (p *Player) startPreload(at int) {
 		n.failedAt = time.Now()
 	}()
 	coverCtx, cancelCover := context.WithCancel(context.Background())
+	n.coverSize = CoverSize.Load()
 	n.cancelCover = cancelCover
 	go func() {
 		defer cancelCover()
@@ -173,6 +175,7 @@ func (p *Player) level() string {
 type lyricsLoad struct {
 	done   chan struct{}
 	lines  []lyrics.Line
+	own    bool
 	cancel context.CancelFunc
 }
 
@@ -187,14 +190,23 @@ func (p *Player) startLyrics(t model.Track) *lyricsLoad {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	l.cancel = cancel
 	m := p.CustomSources.Load()
+	// Snapshot providers on the player thread. A reload may replace them
+	// while this request is still reading the previous selection.
+	own, of, independent := OwnLyrics, source.lyrics, p.Independent
 	go func() {
 		defer cancel()
 		defer close(l.done)
-		if p.Independent {
-			l.lines = IndependentLyrics(ctx, t, m)
+		if own != nil {
+			if lines := own(t); len(lines) > 0 {
+				l.lines, l.own = lines, true
+				return
+			}
+		}
+		if independent {
+			l.lines = independentLyrics(ctx, t, m)
 			return
 		}
-		l.lines = fetchLyrics(t)
+		l.lines, _ = providerLyrics(t, of)
 	}()
 	return l
 }
@@ -204,6 +216,10 @@ func IndependentLyrics(ctx context.Context, t model.Track, m *customsource.Manag
 	if lines := ownLyrics(t); len(lines) > 0 {
 		return lines
 	}
+	return independentLyrics(ctx, t, m)
+}
+
+func independentLyrics(ctx context.Context, t model.Track, m *customsource.Manager) []lyrics.Line {
 	if lines := fileLyrics(t); len(lines) > 0 {
 		return lines
 	}
@@ -222,6 +238,7 @@ func (p *Player) showLyrics(t model.Track, from *lyricsLoad) {
 	p.currentLyrics = from
 	p.lyricsGen++
 	gen, load := p.gen, p.lyricsGen
+	moreWords, independent := MoreWords, p.Independent
 	show := func(lines []lyrics.Line, tell bool) {
 		p.post(func() {
 			if gen != p.gen || load != p.lyricsGen {
@@ -247,13 +264,13 @@ func (p *Player) showLyrics(t model.Track, from *lyricsLoad) {
 		if !shown {
 			show(lines, again)
 		}
-		if p.Independent {
+		if independent || from.own || moreWords == nil {
 			return
 		}
 		if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
 			// Lyrics found of another song or version are left out:
 			// their words and existing translations would not agree (#221).
-			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
+			if more := moreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
 				show(lyrics.KeepTranslations(more, lines), true)
 			}
 		}
@@ -284,6 +301,10 @@ func FetchLyrics(t model.Track, of func(id int64) (LyricTexts, error)) ([]lyrics
 	if lines := ownLyrics(t); len(lines) > 0 {
 		return lines, nil
 	}
+	return providerLyrics(t, of)
+}
+
+func providerLyrics(t model.Track, of func(id int64) (LyricTexts, error)) ([]lyrics.Line, error) {
 	if lines := lyrics.FromText(t.CustomLyrics); len(lines) > 0 {
 		return lines, nil
 	}
@@ -339,14 +360,14 @@ var MoreWords func(t model.Track) []lyrics.Line
 // wantsMoreWords reports whether lines of t are timed only by line, their
 // words running at one pace, and so worth looking for elsewhere.
 func wantsMoreWords(t model.Track, lines []lyrics.Line) bool {
-	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines) && len(ownLyrics(t)) == 0
+	return t.ID > 0 && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines)
 }
 
 // wantsFoundLyrics reports whether t, a song of the listener's cloud drive
 // with no lyrics in the catalog or the drive, is
 // worth looking for elsewhere by its name, artists and length.
 func wantsFoundLyrics(t model.Track, lines []lyrics.Line) bool {
-	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) == 0 && t.Privilege != nil && t.Privilege.Cs
+	return t.ID > 0 && t.ProgramID == 0 && len(lines) == 0 && t.Privilege != nil && t.Privilege.Cs
 }
 
 func anyTimed(lines []lyrics.Line) bool {
@@ -368,11 +389,6 @@ func init() { CoverSize.Store(600) }
 // coverURL is where the cover of t for the media controls is, at CoverSize.
 func coverURL(t model.Track) string {
 	return cover.Sized(t.Album.PicURL, int(CoverSize.Load()))
-}
-
-// fetchCover fetches a track's cover; tests keep it off the network.
-var fetchCover = func(t model.Track) ([]byte, error) {
-	return cover.Fetch(coverURL(t))
 }
 
 // watchEnd tells nearEnd, while out plays its last stretch, how much of it

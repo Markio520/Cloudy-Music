@@ -2,6 +2,7 @@
 package cover
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,45 @@ import (
 	"strconv"
 	"strings"
 )
+
+var largeSlots = make(chan struct{}, 2)
+var hugeSlot = make(chan struct{}, 1)
+
+// ReserveLarge shares the full-size decode budget between desktop views
+// and media controls. A 4096-square image needs 64 MiB of RGBA before
+// scaling. Admit only one such image, leaving room for ordinary covers.
+func ReserveLarge(ctx context.Context, pixels int) (release func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if pixels <= 2<<20 {
+		return func() {}, nil
+	}
+	// Acquire the narrower gate first. Waiting for a huge image must
+	// never occupy the remaining slot for smaller images.
+	huge := pixels >= 16<<20
+	if huge {
+		select {
+		case hugeSlot <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case largeSlots <- struct{}{}:
+		return func() {
+			<-largeSlots
+			if huge {
+				<-hugeSlot
+			}
+		}, nil
+	case <-ctx.Done():
+		if huge {
+			<-hugeSlot
+		}
+		return nil, ctx.Err()
+	}
+}
 
 // Sized marks local artwork for downsampling without rewriting signed URLs.
 func Sized(pic string, n int) string {

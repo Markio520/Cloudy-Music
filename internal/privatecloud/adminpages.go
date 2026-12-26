@@ -238,7 +238,7 @@ func (a *adminServer) overviewView(csrf string) (adminView, *adminViewError) {
 		b.WriteString(`<h2>开始使用</h2>` + emptyCard("users", "还没有成员", `<div><a class="btn p" href="/admin/members#invite">`+adminIcon("plus")+`邀请成员</a></div>`))
 	}
 	cpu, disk := splitAdminResources(m.Resources)
-	fmt.Fprintf(&b, `<h2>服务</h2><div class="card"><div class="row"><div class="t">版本</div><span class="val">%s · 协议 %s</span></div><div class="row"><div class="t">磁盘可用</div><span class="val">%s</span></div><div class="row"><div class="t">内存 · CPU 时间</div><span class="val">%.2f MB · %s</span></div>`,
+	fmt.Fprintf(&b, `<h2>服务</h2><div class="card"><div class="row"><div class="t">版本</div><span class="val">%s · 协议 %s</span></div><div class="row"><div class="t">磁盘可用</div><span class="val">%s</span></div><div class="row"><div class="t">Go 堆内存</div><span class="val">%.2f MB</span></div><div class="row"><div class="t">累计 CPU 时间</div><span class="val">%s</span></div>`,
 		m.Version, m.Protocol, html.EscapeString(disk), float64(m.HeapBytes)/1e6, html.EscapeString(cpu))
 	// The bottom tabs have no room for these two.
 	b.WriteString(`<a class="row only-m" href="/admin/defaults"><div class="t">默认策略</div>` + chevron() + `</a>` +

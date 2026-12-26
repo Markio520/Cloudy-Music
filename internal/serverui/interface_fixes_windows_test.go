@@ -210,7 +210,7 @@ func TestDeviceSlotsAndLocalPairing(t *testing.T) {
 		},
 	}
 	tt := testerFor(w, 1040, 900)
-	for _, want := range []string{"未命名设备 a04b11", "Windows · 2 天前在线", "手机", "Android", "配置外网"} {
+	for _, want := range []string{"未命名设备 a04b11", "Windows · 2 天前在线", "手机", "Android", "设置设备连接"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}

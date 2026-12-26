@@ -101,6 +101,12 @@ func (t *Track) Explicit() bool { return t.Mark&markExplicit != 0 }
 
 // ArtistNames joins the track's artists as the credits read.
 func (t *Track) ArtistNames() string {
+	switch len(t.Artists) {
+	case 0:
+		return ""
+	case 1:
+		return t.Artists[0].Name
+	}
 	names := make([]string, len(t.Artists))
 	for i, a := range t.Artists {
 		names[i] = a.Name

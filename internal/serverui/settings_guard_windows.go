@@ -103,7 +103,18 @@ func (v settingsVersion) saveBytes(dir string, data []byte) error {
 		}
 		return windows.MoveFile(from, to)
 	}
-	return os.Rename(path, dst)
+	// A status refresh can briefly hold the old file without FILE_SHARE_DELETE.
+	// Retry the atomic replacement, checking for external edits each time.
+	for retry := 0; ; retry++ {
+		err = os.Rename(path, dst)
+		if retry == 5 || (!errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond << retry)
+		if err = v.check(dir); err != nil {
+			return err
+		}
+	}
 }
 
 func (w *window) settingsConflict() bool {

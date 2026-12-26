@@ -1426,6 +1426,9 @@ func (s *mp3Stream) Len() int64      { return s.frames }
 
 func (s *mp3Stream) Read(dst []float32) (int, error) {
 	n := len(dst) / 2 * 4
+	if n == 0 {
+		return 0, nil
+	}
 	if cap(s.buf) < n {
 		s.buf = make([]byte, n)
 	}
@@ -1467,6 +1470,7 @@ func (s *mp3Stream) Read(dst []float32) (int, error) {
 const preroll = 4 * 1152
 
 func (s *mp3Stream) SetPosition(frame int64) error {
+	frame = max(0, frame)
 	off := s.start
 	skip := min(frame, preroll)
 	if k, ok := s.frameOf(frame); frame > preroll && ok {
@@ -1562,7 +1566,11 @@ func findFrame(dl *download, off int64) int64 {
 		if !dl.waitAt(off, 4) {
 			return off
 		}
-		size := frameSize(w.at(off, 4))
+		h := w.at(off, 4)
+		if len(h) < 4 {
+			return off
+		}
+		size := frameSize(h)
 		if size > 0 {
 			dl.waitAt(off+int64(size), 4)
 			next := w.at(off+int64(size), 4)

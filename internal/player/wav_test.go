@@ -154,6 +154,43 @@ func TestWAVLongerThanItIs(t *testing.T) {
 	}
 }
 
+func TestRF64LengthCannotOverflowFileSize(t *testing.T) {
+	src := wavFile(2, 16, false, false, 8000)
+	chunk := make([]byte, 36)
+	copy(chunk, "ds64")
+	binary.LittleEndian.PutUint32(chunk[4:], 28)
+	binary.LittleEndian.PutUint64(chunk[16:], math.MaxInt64)
+	b := append(src[:12:12], chunk...)
+	b = append(b, src[12:]...)
+	copy(b, "RF64")
+	binary.LittleEndian.PutUint32(b[4:], math.MaxUint32)
+	binary.LittleEndian.PutUint32(b[bytes.Index(b, []byte("data"))+4:], math.MaxUint32)
+	s := openWAVFile(t, b)
+	if s.Len() != 8000 {
+		t.Fatalf("RF64 length %d, want 8000 frames", s.Len())
+	}
+}
+
+func BenchmarkWAVSeekAndRead(b *testing.B) {
+	s, err := openWAVStream(downloaded(wavFile(2, 24, false, false, 48000)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	buf := make([]float32, 512)
+	b.ReportAllocs()
+	var at int64
+	for b.Loop() {
+		at = (at + 1013) % (s.Len() - 256)
+		if err := s.SetPosition(at); err != nil {
+			b.Fatal(err)
+		}
+		if n, err := s.Read(buf); err != nil || n != len(buf) {
+			b.Fatal(n, err)
+		}
+	}
+}
+
 // A WAV of compressed samples (ADPCM here) is one the player cannot
 // decode: it is skipped, not fetched again and again.
 func TestCompressedWAVSkipped(t *testing.T) {
@@ -177,6 +214,45 @@ func TestCompressedWAVSkipped(t *testing.T) {
 // A WAV's second decoder, for loudness, leaves the one playing open.
 func TestSharedWAVLeavesPlaybackOpen(t *testing.T) {
 	checkSharedPlayback(t, wavFile(2, 16, false, false, 44100), 1000)
+}
+
+// The size from Stat may already be stale when the header is read.
+func TestPCMFileShrankAfterOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		chunk string
+		data  []byte
+		read  func(*download, int64) (wavFormat, error)
+	}{
+		{"wav", "data", wavFile(2, 16, false, false, 8000), readWAVHeader},
+		{"aiff", "SSND", aiffFile(2, 16, "NONE", 8000), readAIFFHeader},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := os.CreateTemp(t.TempDir(), "短文件 #*.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dl := opened(f, int64(len(tc.data)))
+			defer dl.Close()
+			end := bytes.Index(tc.data, []byte(tc.chunk))
+			for _, n := range []int{0, 12, 22, end + 4, end + 7} {
+				if _, err := f.WriteAt(tc.data[:n], 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tc.read(dl, 0); err == nil {
+					t.Errorf("accepted %d-byte header", n)
+				}
+			}
+			if tc.name == "aiff" {
+				if _, err := f.WriteAt(tc.data[:end+8], 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tc.read(dl, 0); err == nil {
+					t.Error("accepted missing SSND offset")
+				}
+			}
+		})
+	}
 }
 
 // A WAV of the listener's folder opens where it is, as lossless.
@@ -232,6 +308,16 @@ func TestBrokenPCMHeaderRefused(t *testing.T) {
 	b := aiffFile(2, 16, "NONE", 8000)
 	be.PutUint16(b[bytes.Index(b, []byte("COMM"))+8:], 0x7fff)
 	cases["aiff channels"] = b
+	// A second format chunk must not inherit the float flag from the
+	// first: a subsequent 16-bit sample would be read as four bytes.
+	duplicate := func(order binary.ByteOrder, floats, pcm []byte) []byte {
+		end := 20 + int(order.Uint32(floats[16:20]))
+		out := append(floats[:end:end], pcm[12:]...)
+		order.PutUint32(out[4:8], uint32(len(out)-8))
+		return out
+	}
+	cases["wav conflicting formats"] = duplicate(le, wavFile(1, 32, true, false, 8000), wavFile(1, 16, false, false, 8000))
+	cases["aifc conflicting formats"] = duplicate(be, aiffFile(1, 32, "fl32", 8000), aiffFile(1, 16, "NONE", 8000))
 	for name, b := range cases {
 		if err := open(name+".bin", b); err == nil || !unplayable(err) {
 			t.Errorf("%s: %v, want it skipped as unplayable", name, err)

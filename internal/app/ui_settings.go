@@ -1566,7 +1566,7 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				chosen = choices[i]
 			}
 		}
-		k.row("系统媒体封面", "系统媒体控件和读取它的壁纸、小组件拿到的封面：标准 600 像素，高清 1080 像素；原图最清晰，但每首歌要多下载几 MB", func() {
+		k.row("系统媒体封面", "系统媒体控件、壁纸和小组件使用的封面。标准最长边 600 像素，高清 1080 像素，原图保留原始分辨率", func() {
 			k.choose("media-cover", "系统媒体封面清晰度", chosen, choices, func(i int) {
 				s.MediaCover = sizes[i]
 				a.changed()

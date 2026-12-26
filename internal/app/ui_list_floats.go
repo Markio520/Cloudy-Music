@@ -3,12 +3,35 @@ package app
 import (
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/egoist/mygo/ui"
 )
 
 // listFloatAway is how many rows a list is scrolled past before its button
 // back to the top shows.
 const listFloatAway = 12
+
+// The floating button and the highlighted row must agree, even for local
+// files and catalog entries sharing an ID. Reuse the current row snapshot
+// instead of walking a large library on every playing frame.
+func (a *app) playingTrackRow(cur *model.Track) int {
+	v := &a.plView
+	key := keyOfTrack(cur)
+	if !v.located || v.locatedKey != key || v.locatedAt >= len(a.shownTracks) ||
+		v.locatedAt >= 0 && keyOfTrack(&a.shownTracks[v.locatedAt]) != key {
+		v.locatedKey, v.locatedAt, v.located = key, -1, true
+		for i := range a.shownTracks {
+			if keyOfTrack(&a.shownTracks[i]) == key {
+				v.locatedAt = i
+				break
+			}
+		}
+	}
+	if v.locatedAt < 0 || v.locatedAt >= len(a.trackRow) {
+		return -1
+	}
+	return a.trackRow[v.locatedAt]
+}
 
 // listFloats are the two small round buttons at the lower right of a list
 // of songs, over the rows: back to the top, once scrolled well away from
@@ -45,13 +68,8 @@ func (a *app) listFloats(c *ui.Context, bottom float32, grid bool) {
 	top := first > listFloatAway
 	locate := -1
 	if cur := a.pl.Current(); cur != nil && !grid {
-		for i, tr := range a.shownTracks {
-			if tr.ID == cur.ID && i < len(a.trackRow) {
-				if row := a.trackRow[i]; row < first || row > last {
-					locate = row
-				}
-				break
-			}
+		if row := a.playingTrackRow(cur); row < first || row > last {
+			locate = row
 		}
 	}
 	if !top && locate < 0 {
@@ -62,7 +80,7 @@ func (a *app) listFloats(c *ui.Context, bottom float32, grid bool) {
 		float := func(key string, label string, icon *ui.SVG, turn float32) ui.Element {
 			b := actionBase(c.Key(key)).Size(40, 40).Center().Radius(999).TextColor(p.text.Alpha(0.8)).
 				Label(label).Tooltip(label)
-			a.pane(b, 20, false).Shadow(0, 4, 14, -4, ui.RGBA(0, 0, 0, 0.3))
+			a.pane(b, 20, false).Shadow(0, 3, 12, -4, p.cardShade)
 			if b.Hovered() {
 				b.TextColor(p.text)
 			}

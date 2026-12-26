@@ -180,11 +180,17 @@ func dialPinned(ctx context.Context, pin, addr string) (net.Conn, error) {
 	if first == nil {
 		return conn, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, first
 	}
 	for _, ip := range discover(ctx, port, host) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		next := net.JoinHostPort(ip, port)
 		if next == current {
 			continue
@@ -193,6 +199,9 @@ func dialPinned(ctx context.Context, pin, addr string) (net.Conn, error) {
 			lanFound.Store(key, next)
 			return conn, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return nil, first
 }
@@ -228,6 +237,9 @@ var discoveryTargets = func(last string) []netip.Addr {
 
 // discover returns the local addresses of Cloudy servers listening on port.
 func discover(ctx context.Context, port, last string) []string {
+	if ctx.Err() != nil {
+		return nil
+	}
 	number, err := net.LookupPort("udp", port)
 	if err != nil {
 		return nil
@@ -237,7 +249,13 @@ func discover(ctx context.Context, port, last string) []string {
 		return nil
 	}
 	defer conn.Close()
+	// A canceled connection attempt must also wake a blocked discovery read.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	for _, ip := range discoveryTargets(last) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		_, _ = conn.WriteToUDPAddrPort([]byte(lanQuery), netip.AddrPortFrom(ip, uint16(number)))
 	}
 	deadline := time.Now().Add(lanSearchTime)

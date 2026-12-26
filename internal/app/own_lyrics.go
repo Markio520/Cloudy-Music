@@ -4,14 +4,15 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"log"
 	"os"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
 
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
@@ -100,11 +101,7 @@ func (a *app) ownLyricsActions(t model.Track) []menuAction {
 	}
 	acts := []menuAction{{label: "使用本地歌词文件", icon: iconLyrics, do: func() { a.pickOwnLyrics(t) }}}
 	if a.hasOwnLyrics(t) {
-		back := "恢复在线歌词"
-
-		back = "移除自选歌词"
-
-		acts = append(acts, menuAction{label: back, icon: iconBack, do: func() { a.dropOwnLyrics(t) }})
+		acts = append(acts, menuAction{label: "移除自选歌词", icon: iconBack, do: func() { a.dropOwnLyrics(t) }})
 	}
 	return acts
 }
@@ -144,7 +141,7 @@ func keepOwnLyrics(dir string, t model.Track, from string) (string, bool) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "保存歌词失败：" + err.Error(), false
 	}
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+	if err := atomicfile.WriteFile(path, []byte(text), 0o600); err != nil {
 		return "保存歌词失败：" + err.Error(), false
 	}
 	return "已使用本地歌词：" + t.Name, true

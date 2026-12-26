@@ -13,15 +13,21 @@ import (
 )
 
 type localCloudServer struct {
-	online      bool
-	checking    bool
-	checkedAt   time.Time
-	dir         string
-	status      cloud.LocalStatus
-	adminUserID string
+	online    bool
+	checking  bool
+	checkedAt time.Time
+	dir       string
 }
 
 func defaultCloudServerDir() (string, bool) {
+	// An isolated player's companion must never see the user's location
+	// override, control socket or service, even on the same Windows account.
+	if profile := os.Getenv("CLOUDY_MCP_PROFILE"); profile != "" {
+		if !filepath.IsAbs(profile) {
+			return "", false
+		}
+		return filepath.Join(profile, "Cloudy Server", "data"), true
+	}
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return "", false
@@ -45,28 +51,14 @@ func probeLocalCloudServer() localCloudServer {
 	if !ok {
 		return localCloudServer{checkedAt: time.Now()}
 	}
-	status, online, err := cloud.CallLocalStatus(dir)
+	_, online, err := cloud.CallLocalStatus(dir)
 	if !online || err != nil {
 		return localCloudServer{checkedAt: time.Now()}
 	}
-	var adminID string
-	if users, ok, err := cloud.LocalUsers(dir); ok && err == nil {
-		for _, u := range users {
-			if u.Admin && !u.Disabled {
-				adminID = u.ID
-				break
-			}
-		}
-		if adminID == "" && len(users) > 0 && !users[0].Disabled {
-			adminID = users[0].ID
-		}
-	}
 	return localCloudServer{
-		online:      true,
-		checkedAt:   time.Now(),
-		dir:         dir,
-		status:      status,
-		adminUserID: adminID,
+		online:    true,
+		checkedAt: time.Now(),
+		dir:       dir,
 	}
 }
 
@@ -87,7 +79,7 @@ func (a *app) openLocalCloud() {
 
 func (a *app) ensureLocalServerChecked() {
 	s := &a.privateCloud
-	if s.localServer.checking || s.device.Token != "" {
+	if s.localServer.checking || s.device.Token != "" || a.win == nil && !s.requestLocalPreview {
 		return
 	}
 	if !s.localServer.checkedAt.IsZero() && time.Since(s.localServer.checkedAt) < 5*time.Second {
@@ -124,30 +116,20 @@ func (a *app) connectLocalCloudServer(dir string) {
 		return
 	}
 	srvDir := s.localServer.dir
-	userID := s.localServer.adminUserID
 	if srvDir == "" {
 		return
 	}
 	a.cloudJob(func(ctx context.Context, n *privateCloudState) error {
-		var p cloud.Pairing
-		var ok bool
-		var err error
-		if userID != "" {
-			p, ok, err = cloud.LocalInviteUser(srvDir, userID)
-		} else {
-			users, uok, uerr := cloud.LocalUsers(srvDir)
-			if !uok || uerr != nil || len(users) == 0 {
-				return errors.New("无法读取本机 Cloudy Server 用户列表")
-			}
-			target := users[0].ID
-			for _, u := range users {
-				if u.Admin && !u.Disabled {
-					target = u.ID
-					break
-				}
-			}
-			p, ok, err = cloud.LocalInviteUser(srvDir, target)
+		// Query membership only after an explicit connection request.
+		users, ok, err := cloud.LocalUsers(srvDir)
+		if !ok || err != nil {
+			return errors.New("无法读取本机 Cloudy Server 用户列表")
 		}
+		target := localAdminID(users)
+		if target == "" {
+			return errors.New("未找到可用的管理员账号，请使用成员邀请连接")
+		}
+		p, ok, err := cloud.LocalInviteUser(srvDir, target)
 		if !ok || err != nil {
 			if err != nil {
 				return err
@@ -158,4 +140,13 @@ func (a *app) connectLocalCloudServer(dir string) {
 		n.code = nil
 		return n.pair(ctx, dir, p.Link)
 	})
+}
+
+func localAdminID(users []cloud.User) string {
+	for _, u := range users {
+		if u.Admin && !u.Disabled && u.ID != "" {
+			return u.ID
+		}
+	}
+	return ""
 }

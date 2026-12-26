@@ -313,6 +313,11 @@ func (w *window) peoplePane(k *kit, p palette) {
 	c := k.ctx()
 	width, _ := c.Size()
 	two := width >= twoPaneWidth
+	if w.opening != "" {
+		if _, exists := w.memberByID(w.opening); !exists {
+			w.resetSelection()
+		}
+	}
 	u, chosen := w.memberByID(w.selected)
 	if w.space.ID != "" {
 		u, chosen = w.space, true
@@ -359,6 +364,10 @@ func (w *window) peoplePane(k *kit, p palette) {
 			w.memberDetails(k, u, detail)
 		case w.opening != "":
 			w.memberPlaceholder(k)
+		default:
+			ui.Box(c).Grow(1).Center().Children(func() {
+				ui.Text(c, "选择成员，查看设备和权限").FontSize(14).TextColor(p.muted)
+			})
 		}
 	})
 }
@@ -734,7 +743,7 @@ func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width floa
 	}
 	addLabel := "添加设备"
 	if !remote {
-		addLabel = "配置外网"
+		addLabel = "设置设备连接"
 	}
 	if winW, _ := c.Size(); width < 300 || winW < 600 {
 		k.card(func() {
@@ -767,7 +776,7 @@ func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width floa
 				}
 			})
 			if !remote {
-				k.foot("当前仅启用本机访问，添加其他设备前请先配置外部 HTTPS 地址。")
+				k.foot(w.connectionHint())
 			}
 		}
 		return
@@ -805,7 +814,11 @@ func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width floa
 			ui.Icon(c, iconPlus).Size(18, 18).TextColor(ink)
 			ui.Text(c, addLabel).FontSize(13.5).FontWeight(600).TextColor(ink).SingleLine()
 			if !remote {
-				ui.Text(c, "当前仅启用本机访问").FontSize(11.5).TextColor(p.muted).SingleLine()
+				hint := "当前仅启用本机访问"
+				if w.LAN {
+					hint = "请检查局域网网卡"
+				}
+				ui.Text(c, hint).FontSize(12).TextColor(p.muted).SingleLine()
 			}
 		})
 		if b.Clicked() {

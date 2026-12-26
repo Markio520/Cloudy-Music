@@ -68,8 +68,16 @@ func (w *window) invitation(k *kit) {
 	}
 	// A QR code is for another device, which cannot use this computer's own address.
 	if localLink(w.invite.Link) {
-		note("当前地址仅限本机访问")
+		ui.Text(c, "当前地址仅限本机访问").FontSize(13).FontWeight(500).TextColor(p.warn)
+		note("添加手机或其他电脑，请先设置局域网或外部地址")
+		if k.action("invite-connection", "设置连接方式", iconExternal, w.busy, false).Clicked() {
+			w.openHelpShortcut()
+			return
+		}
 	} else {
+		if cloud.Pinned(w.invite.Link) {
+			note("连接同一网络，扫码或粘贴完整链接")
+		}
 		ui.Box(c).Size(164, 164).Radius(14).Background(white).Center().Shrink(0).Children(func() {
 			ui.Image(c, w.code).Size(150, 150).Label("邀请二维码")
 		})
@@ -171,12 +179,12 @@ func (w *window) inviteForm(k *kit) {
 			})
 		})
 		if !hasBase {
-			k.footWarn("当前仅本机可用；如需跨设备加入，请开启局域网访问或配置外部 HTTPS 地址。")
+			k.footWarn(w.connectionHint())
 		}
 		ui.Row(c).Gap(8).Margin(12, 0, 0, 0).Justify(ui.End).Wrap().Children(func() {
-			if !hasBase && k.action("setup-remote", "配置外网", iconExternal, w.busy, false).Clicked() {
-				w.inviting = false
+			if !hasBase && k.action("setup-remote", "设置连接方式", iconExternal, w.busy, false).Clicked() {
 				w.openHelpShortcut()
+				return
 			}
 			if k.action("invite-cancel", "取消", nil, false, false).Clicked() {
 				w.inviting = false

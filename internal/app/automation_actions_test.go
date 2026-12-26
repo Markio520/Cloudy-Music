@@ -128,6 +128,29 @@ func TestAutomationIndependentLike(t *testing.T) {
 	}
 }
 
+func TestAutomationSetLikedWhileWritesPending(t *testing.T) {
+	for _, wants := range [][]bool{{true, true}, {true, false}, {true, true, false, false}, {true, false, true}} {
+		path := filepath.Join(t.TempDir(), "library.sqlite")
+		a, next := openTestLibrary(t, path)
+		next()
+		song := model.Track{ID: -7, Name: "合成", LocalPath: "synthetic.wav"}
+		a.pl.Cue([]model.Track{song})
+		// No UI callback has run when the next request arrives.
+		for _, want := range wants {
+			if err := a.automationAction(automationRequest{Action: "set_liked", ID: song.ID, Enabled: &want}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.flushLibrary()
+		reopen, load := openTestLibrary(t, path)
+		load()
+		if got := reopen.isLiked(&song); got != wants[len(wants)-1] || len(reopen.localLikes()) > 1 {
+			t.Fatalf("requests %v, persisted %v", wants, got)
+		}
+		reopen.flushLibrary()
+	}
+}
+
 // The mode follows the player in both directions and invalid commands leave it alone.
 func TestAutomationPlayMode(t *testing.T) {
 	a := newTestApp()

@@ -1,9 +1,10 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,12 +17,14 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/local"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // localScanStats records what a library scan found and why files or folders
 // were skipped, so the UI can explain empty or partial results clearly.
 type localScanStats struct {
 	totalFound       int
+	reused           int
 	skippedFormat    int
 	skippedCorrupt   int
 	offlineFolders   int
@@ -59,6 +62,8 @@ type localLibrary struct {
 	indexLoaded bool
 	items       []download.Item
 	tracks      []model.Track // items as the player queues them
+	totalBytes  int64
+	firstCover  string
 	loaded      bool
 	err         string
 	stats       localScanStats
@@ -67,6 +72,7 @@ type localLibrary struct {
 	// scanGen the last begun; scanned says how far it has read.
 	scanning, scanGen int
 	scanned           *scanCount
+	cancelScan        context.CancelFunc
 	index             string            // where the index is kept
 	artDir            string            // where the covers of the files are kept
 	watchers          map[string]func() // active folder watchers keyed by downloadPathKey
@@ -112,15 +118,25 @@ func (a *app) loadLibrary(scan bool) {
 // setLibrary shows items, sorted as the downloads are: newest first.
 func (a *app) setLibrary(items []download.Item) {
 	sortDownloads(items)
+	a.publishLibrary(items)
+}
+
+func (a *app) publishLibrary(items []download.Item) {
 	a.applyOwnCovers(items)
 	a.lib.items = items
+	a.lib.totalBytes, a.lib.firstCover = 0, ""
 	tracks := make([]model.Track, 0, len(items))
 	for _, it := range items {
+		a.lib.totalBytes += it.Size
+		if a.lib.firstCover == "" {
+			a.lib.firstCover = it.Track.Album.PicURL
+		}
 		tr := it.Track
 		tr.LocalPath, tr.Privilege, tr.Fee, tr.ProgramID, tr.Reason = it.Path, nil, 0, 0, ""
 		tracks = append(tracks, tr)
 	}
 	a.lib.tracks = tracks
+	a.catalog.dropMerged()
 	a.noteLocalFiles()
 }
 
@@ -216,6 +232,7 @@ func (a *app) dropLibraryWatch(key string) {
 // stopLibraryWatch stops all active directory watchers and invalidates any
 // pending watcher registrations.
 func (a *app) stopLibraryWatch() {
+	a.cancelLibraryScan()
 	a.lib.watchGen++
 	if a.lib.changed != nil {
 		a.lib.changed.Stop()
@@ -228,16 +245,30 @@ func (a *app) stopLibraryWatch() {
 	a.lib.watchers = nil
 }
 
+// A scan can finish on a worker before its UI callback is delivered. Invalidate
+// both so a canceled or superseded scan cannot replace the last good index.
+func (a *app) cancelLibraryScan() {
+	if a.lib.cancelScan != nil {
+		a.lib.cancelScan()
+		a.lib.cancelScan = nil
+		a.lib.scanGen++
+		a.lib.scanning, a.lib.scanned = 0, nil
+	}
+}
+
 // scanLibraryLater reads the folders away from the window.
 func (a *app) scanLibraryLater() {
 	if a.quitting {
 		return
 	}
+	a.cancelLibraryScan()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.lib.cancelScan = cancel
 	a.lib.scanGen++
 	gen := a.lib.scanGen
 	dirs := slices.Clone(a.settings.LocalFolders)
 	a.syncLibraryWatchers(dirs)
-	indexed := a.lib.snapshot()
+	indexed := a.originalCovers(a.lib.snapshot())
 	store := a.libraryStore()
 	loadIndex := !a.lib.indexLoaded
 	var offline []download.Item
@@ -246,20 +277,32 @@ func (a *app) scanLibraryLater() {
 	count := &scanCount{}
 	a.lib.scanned = count
 	art := a.libraryArt()
+	ownDir := a.ownCoversDir()
+	recovered := false
 	run := func() ([]download.Item, error) {
 		if loadIndex {
-			indexed, loadErr = store.Load()
+			indexed, loadErr = store.LoadContext(ctx)
+			if loadErr == nil && ctx.Err() == nil {
+				recovered = recoverRetiredCovers(indexed, ownDir, art)
+			}
 		}
-		return scanLibraryWithStats(dirs, indexed, art, &offline, &stats, func(n, all int) {
+		items, err := scanLibraryWithStats(ctx, dirs, indexed, art, &offline, &stats, func(n, all int) {
 			count.all.Store(int64(all))
 			count.done.Store(int64(n))
 		})
+		if ctx.Err() == nil {
+			sortDownloads(items)
+		}
+		return items, err
 	}
 	finish := func(items []download.Item, err error) {
+		defer cancel()
 		if a.quitting || gen != a.lib.scanGen {
 			return // quitting, other folders, or another scan, since
 		}
-		a.lib.scanning = 0
+		a.lib.scanning, a.lib.scanned, a.lib.cancelScan = 0, nil, nil
+		unchanged := err == nil && loadErr == nil && len(items) > 0 &&
+			len(items) == len(indexed) && stats.reused == len(items) && a.lib.err == "" && len(a.lib.offline) == 0
 		a.lib.stats = stats
 		a.lib.err = ""
 		if err != nil {
@@ -278,12 +321,14 @@ func (a *app) scanLibraryLater() {
 		}
 		a.lib.offline = offline
 		a.lib.indexLoaded = true
-		a.setLibrary(items)
+		if loadIndex || !unchanged {
+			a.publishLibrary(items)
+		}
 		if loadErr != nil && err != nil {
 			// A partial scan cannot safely reconstruct an unreadable index.
 			a.lib.indexLoaded = false
 			a.lib.err = "音乐索引和部分文件暂时无法读取，请检查连接或权限后重新扫描。"
-		} else {
+		} else if !unchanged || recovered {
 			a.saveLibraryIndex()
 		}
 		if a.lib.manualScan {
@@ -335,7 +380,7 @@ func (a *app) saveLibraryIndex() {
 		return
 	}
 	store := a.libraryStore()
-	items := a.lib.snapshot()
+	items := a.originalCovers(a.lib.snapshot())
 	const msg = "无法保存本地音乐索引，请检查磁盘空间和写入权限。"
 	if a.win == nil {
 		if store.Save(items) != nil {
@@ -371,11 +416,18 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 }
 
 func scanLibraryWithOffline(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, progress func(int, int)) ([]download.Item, error) {
-	return scanLibraryWithStats(dirs, indexed, artDir, offline, nil, progress)
+	return scanLibraryWithStats(context.Background(), dirs, indexed, artDir, offline, nil, progress)
 }
 
-func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, stats *localScanStats, progress func(int, int)) ([]download.Item, error) {
-	type candidate struct{ path, key string }
+func scanLibraryWithStats(ctx context.Context, dirs []string, indexed []download.Item, artDir string, offline *[]download.Item, stats *localScanStats, progress func(int, int)) ([]download.Item, error) {
+	type candidate struct {
+		path, key string
+		size      int64
+		at        time.Time
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	paths := make([]candidate, 0, len(indexed))
 	var failed error
 	unavailable := map[string]bool{}
@@ -397,7 +449,43 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 	seen := make(map[string]bool, len(indexed))
 	seenSkipped := map[string]bool{}
 	for _, dir := range dirs {
-		found, err := local.PathsWithErrors(dir, walkFailure)
+		err := local.WalkAudioFiles(ctx, dir, walkFailure, func(p string, d fs.DirEntry) {
+			if independent && !losslessPath(p) {
+				if key := downloadPathKey(p); !seenSkipped[key] {
+					seenSkipped[key] = true
+					if stats != nil {
+						stats.skippedFormat++
+					}
+				}
+				return
+			}
+			key := downloadPathKey(p)
+			if seen[key] {
+				return
+			}
+			var info fs.FileInfo
+			var err error
+			if d.Type()&fs.ModeSymlink != 0 {
+				info, err = os.Stat(p)
+			} else {
+				info, err = d.Info()
+			}
+			if err != nil {
+				walkFailure(p, err)
+				if stats != nil && !errors.Is(err, os.ErrPermission) {
+					stats.skippedCorrupt++
+				}
+				return
+			}
+			if !info.Mode().IsRegular() {
+				return
+			}
+			seen[key] = true
+			paths = append(paths, candidate{p, key, info.Size(), info.ModTime()})
+		})
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			noteFailure(dir, err)
 			if stats != nil {
@@ -407,28 +495,15 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 					stats.offlineFolders++
 				}
 			}
-			continue
-		}
-		for _, p := range found {
-			if independent && !losslessPath(p) {
-				if key := downloadPathKey(p); !seenSkipped[key] {
-					seenSkipped[key] = true
-					if stats != nil {
-						stats.skippedFormat++
-					}
-				}
-				continue
-			}
-			if key := downloadPathKey(p); !seen[key] {
-				seen[key] = true
-				paths = append(paths, candidate{p, key})
-			}
 		}
 	}
 	var byPath map[string]*download.Item
 	if len(paths) > 0 {
 		byPath = make(map[string]*download.Item, len(indexed))
 		for i := range indexed {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			it := &indexed[i]
 			byPath[downloadPathKey(it.Path)] = it
 		}
@@ -439,25 +514,18 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 		if progress != nil && n%16 == 0 {
 			progress(n, len(paths))
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			noteFailure(path, err)
-			if stats != nil {
-				if errors.Is(err, os.ErrPermission) {
-					stats.permissionErrors++
-				} else {
-					stats.skippedCorrupt++
-				}
-			}
-			delete(seen, item.key)
-			continue
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if it, ok := byPath[item.key]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
+		if it, ok := byPath[item.key]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == item.size && it.At.Equal(item.at) {
 			cached := *it
 			cached.Path = path
 			out = append(out, cached)
 			if stats != nil {
 				stats.totalFound++
+				if it.Path == path {
+					stats.reused++
+				}
 			}
 			continue
 		}
@@ -474,14 +542,14 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 			delete(seen, item.key)
 			continue
 		}
-		if s.Duration == 0 && losslessPath(path) && (info.Size() == 0 || !validLosslessHeader(path)) {
+		if s.Duration == 0 && losslessPath(path) && (item.size == 0 || !validLosslessHeader(path)) {
 			if stats != nil {
 				stats.skippedCorrupt++
 			}
 			delete(seen, item.key)
 			continue
 		}
-		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true, Keyed: true, Grouped: true})
+		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: item.size, At: item.at, Numbered: true, Keyed: true, Grouped: true})
 		if stats != nil {
 			stats.totalFound++
 		}
@@ -494,6 +562,9 @@ func scanLibraryWithStats(dirs []string, indexed []download.Item, artDir string,
 	if offline != nil && len(unavailable) > 0 {
 		var keep []int
 		for i := range indexed {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			key := downloadPathKey(indexed[i].Path)
 			if seen[key] {
 				continue
@@ -688,7 +759,7 @@ func (a *app) loadLibraryLater() {
 	if len(a.settings.LocalFolders) == 0 {
 		return
 	}
-	time.AfterFunc(3*time.Second, func() {
+	time.AfterFunc(250*time.Millisecond, func() {
 		a.post(func() {
 			if a.quitting {
 				return

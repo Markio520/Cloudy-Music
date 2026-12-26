@@ -55,10 +55,12 @@ type window struct {
 	dir, exe                                string
 	settings
 	state
-	page                 int
-	hasReturn            bool
-	returnPage           int
-	proxyOpen, guideOpen bool
+	page                      int
+	hasReturn                 bool
+	returnPage                int
+	returnMember, returnQuery string
+	returnInviting            bool
+	proxyOpen, guideOpen      bool
 	appearance
 	appearancePath                  string
 	help, opaque                    bool
@@ -519,6 +521,7 @@ func (w *window) updateState(next state) {
 	}
 	if w.online != next.online || w.status.Library != next.status.Library {
 		w.resetSelection()
+		w.returnMember, w.returnQuery, w.returnInviting = "", "", false
 		w.autoOpened = false
 	}
 	if w.preview.Path != "" {

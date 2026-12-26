@@ -4,6 +4,7 @@
 package syncclient
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -11,11 +12,10 @@ import (
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 )
 
-// ProtectedDeviceFile is the DPAPI-protected device credential file on Windows.
+// ProtectedDeviceFile contains the platform-protected device credential.
 const ProtectedDeviceFile = "cloud-device.protected"
 
-// LegacyDeviceFile is the plaintext JSON device credential file (0600 on
-// non-Windows, and legacy migration source on Windows).
+// LegacyDeviceFile is the former plaintext JSON device credential file.
 const LegacyDeviceFile = "cloud-device.json"
 
 // SecretStore abstracts local credential protection and private-cloud device
@@ -23,9 +23,31 @@ const LegacyDeviceFile = "cloud-device.json"
 type SecretStore interface {
 	LoadDevice(dir string) (cloud.Device, bool, error)
 	SaveDevice(dir string, d cloud.Device) error
-	ClearDevice(dir string)
+	ClearDevice(dir string) error
 	Protect(plain []byte) ([]byte, error)
 	Unprotect(cipher []byte) ([]byte, error)
+}
+
+// ErrLegacyDevice indicates that the new protected file is intact but the
+// old copy still requires cleanup. It is unsafe to report a full migration.
+var ErrLegacyDevice = errors.New("设备授权已保护，旧凭据文件未能移除，请检查目录权限")
+
+func removeLegacyDevice(dir string) error {
+	if err := os.Remove(filepath.Join(dir, LegacyDeviceFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ErrLegacyDevice
+	}
+	return nil
+}
+
+// Remove the legacy copy first. Otherwise a failed disconnect could restore
+// an old authorization from it the next time the player opens.
+func removeDeviceFiles(dir string) error {
+	for _, name := range []string{LegacyDeviceFile, ProtectedDeviceFile} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // WriteFileAtomic writes data to a temporary file in the same directory,

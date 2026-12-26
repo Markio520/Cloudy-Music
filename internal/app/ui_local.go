@@ -22,7 +22,7 @@ func (a *app) localPage(c *ui.Context) {
 	}
 	tracks := a.lib.tracks
 	if scanning, _, _ := a.scanningLibrary(); scanning && len(tracks) == 0 {
-		a.centered(c, a.libraryScanText(c), nil)
+		a.libraryLoading(c)
 		return
 	}
 	if len(tracks) == 0 {
@@ -53,9 +53,39 @@ func (a *app) libraryScanText(c *ui.Context) string {
 	_, done, all := a.scanningLibrary()
 	c.After(300 * time.Millisecond)
 	if all == 0 {
-		return "正在读取文件夹…"
+		return "正在读取本地音乐…"
 	}
-	return fmt.Sprintf("正在读取文件夹 %d/%d", done, all)
+	return fmt.Sprintf("正在扫描 %d / %d 首", done, all)
+}
+
+func (a *app) libraryLoading(c *ui.Context) {
+	top, bottom := a.insets(c)
+	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Children(func() {
+		a.emptyState(c, iconFolder, a.libraryScanText(c), "", func() {
+			if a.lib.scanning != 0 {
+				a.libraryScanButton(c, true)
+			}
+		})
+	})
+}
+
+func (a *app) libraryScanButton(c *ui.Context, words bool) {
+	if a.lib.scanning != 0 {
+		if a.wordPill(c.Key("stop-scan"), iconX, "停止扫描", words).Clicked() {
+			a.cancelLibraryScan()
+			a.lib.manualScan = false
+			if len(a.lib.tracks) == 0 {
+				a.lib.err = "扫描已停止，可重新扫描。"
+			}
+			a.say("local-scan", "已停止扫描，原有记录已保留")
+			a.redraw()
+		}
+		return
+	}
+	if a.wordPill(c.Key("rescan"), iconReload, "重新扫描", words).Clicked() {
+		a.lib.manualScan = true
+		a.scanLibraryLater()
+	}
 }
 
 // localEmpty says why the page lists nothing, and what to do.
@@ -72,10 +102,7 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 			}
 			if len(a.settings.LocalFolders) > 0 {
 				a.localFoldersButton(c, true)
-				if pillButton(c.Key("rescan"), iconReload, "重新扫描", a.chip(), p.text).Clicked() {
-					a.lib.manualScan = true
-					a.scanLibraryLater()
-				}
+				a.libraryScanButton(c, true)
 			}
 		})
 	})
@@ -85,12 +112,7 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 // songs, what it says, and what plays it or changes its folders.
 func (a *app) localHeader(c *ui.Context) {
 	tracks := a.lib.tracks
-	var size int64
-
-	for _, it := range a.lib.items {
-		size += it.Size
-	}
-	meta := fmt.Sprintf("%s · %d 个文件夹 · FLAC / WAV", sizeText(size), len(a.settings.LocalFolders))
+	meta := fmt.Sprintf("%s · %d 个文件夹 · FLAC / WAV", sizeText(a.lib.totalBytes), len(a.settings.LocalFolders))
 	if scanning, _, _ := a.scanningLibrary(); scanning {
 		meta += " · " + a.libraryScanText(c)
 	}
@@ -98,25 +120,12 @@ func (a *app) localHeader(c *ui.Context) {
 	if warn == "" {
 		warn = a.lib.stats.summary(len(a.lib.offline) > 0)
 	}
-	covers := listCovers(tracks)
-	cover := ""
-	if len(covers) > 0 {
-		cover = covers[0]
-	}
 	a.listHeader(c, listHead{
 		title: "本地音乐", meta: meta, warn: warn,
-		cover: cover, tracks: tracks,
-		buttons: func(c *ui.Context, words bool) { a.localFoldersButton(c, words) },
-		more: func() [][]menuAction {
-			return [][]menuAction{{
-				{label: "重新扫描", icon: iconReload, do: func() {
-					a.lib.manualScan = true
-					a.scanLibraryLater()
-					if scanning, _, _ := a.scanningLibrary(); scanning {
-						a.say("local-scan", "正在重新读取本地音乐…")
-					}
-				}},
-			}}
+		cover: a.lib.firstCover, tracks: tracks,
+		buttons: func(c *ui.Context, words bool) {
+			a.localFoldersButton(c, words)
+			a.libraryScanButton(c, words)
 		},
 	})
 }

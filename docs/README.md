@@ -2,6 +2,8 @@
 
 欢迎来到 Cloudy Music 文档中心。本页是项目全部文档的统一入口，按「项目定位 → 开发规划 → 架构与规范 → 专项手册 → 测试与交付 → 历史交接」组织。
 
+**2026-12-26 本地候选**（报告中的 build 目录和验收附件仅在构建机器上可用）　[全平台交接与体验入口](testing/quality-20261226.md) · [Windows](testing/windows-visual-20261226.md) · [Android](testing/android-quality-20261226.md) · [Cloudy Server](testing/server-quality-20261226.md) · [桌面跨平台](architecture/platform-matrix.md)
+
 ## 1. 快速了解项目
 
 - **项目是什么**：独立维护的本地无损音乐播放器，Windows 端基于 Go 与 MyGo，当前优先完善 Android 客户端。播放器可完全离线独立运行，私人云（Cloudy Server）始终可选。详见 [最终产品形态](product-scope.md) 与仓库根目录 [README.md](../README.md)。

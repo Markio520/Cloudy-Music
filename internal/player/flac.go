@@ -211,6 +211,7 @@ func (s *flacStream) decode(f *frame.Frame) {
 // half a second early, and halves the bytes between instead when the last
 // one moved the same side, or found no frame.
 func (s *flacStream) SetPosition(target int64) error {
+	target = max(0, target)
 	total := int64(s.info.NSamples)
 	size := s.dl.totalSize()
 	if size <= 0 {
@@ -242,7 +243,7 @@ func (s *flacStream) SetPosition(target int64) error {
 			halve, side = side == -1, -1
 		}
 	}
-	s.r = bufio.NewReaderSize(&downloadReader{d: s.dl, pos: loOff, rebuffer: s.dl.parent == nil}, 64<<10)
+	s.r.Reset(&downloadReader{d: s.dl, pos: loOff, rebuffer: s.dl.parent == nil})
 	s.pos, s.skip, s.pend = target, target-lo, s.pend[:0]
 	return nil
 }
@@ -257,6 +258,9 @@ func (s *flacStream) frameAfter(off, end int64) (int64, int64, bool) {
 			return 0, 0, false
 		}
 		b := w.at(off, 2)
+		if len(b) < 2 {
+			return 0, 0, false
+		}
 		if b[0] != 0xff || b[1]&0xfe != 0xf8 {
 			continue
 		}

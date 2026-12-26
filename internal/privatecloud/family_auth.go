@@ -114,7 +114,6 @@ type approvedDeviceGrant struct {
 	Device  string // hash of Token
 	Library string
 	Expires int64
-	Claimed bool // Token was handed out and cleared, first use is still awaited
 }
 
 func initializeFamilyAuth(db *sql.DB) error {
@@ -711,9 +710,16 @@ func (s *Server) touchDeviceSeen(hash string) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	if s.db != nil {
-		_, _ = s.db.Exec(`INSERT INTO device_meta(hash,platform,created_at,last_seen_at)
+		_, err := s.db.Exec(`INSERT INTO device_meta(hash,platform,created_at,last_seen_at)
 SELECT token_hash, '', ?, ? FROM devices WHERE token_hash=?
 ON CONFLICT(hash) DO UPDATE SET last_seen_at=excluded.last_seen_at`, now, now, hash)
+		if err != nil {
+			// A failed first write must not suppress the next proof of use.
+			a.seenMu.Lock()
+			delete(a.lastSeen, hash)
+			a.seenMu.Unlock()
+			return
+		}
 		// Recorded while the clock was ahead; those devices would stay online.
 		_, _ = s.db.Exec("UPDATE device_meta SET last_seen_at=?1 WHERE last_seen_at>?1+60", now)
 	}
@@ -815,13 +821,18 @@ func (s *Server) cleanupExpiredApprovalsTx(tx *sql.Tx, owner string, now int64) 
 		}
 	}
 
-	var rows *sql.Rows
-	var err error
+	// A claimed token may never reach the client. The first authenticated
+	// request sets last_seen_at. Keep the claim deadline in SQLite so a
+	// rollback or restart cannot lose the only record of an unused device.
+	query := `SELECT id, issued_device_hash, resolved_at, status, expires_at FROM approval_requests
+WHERE kind='device_auth' AND (status='approved' OR (status='claimed' AND EXISTS
+ (SELECT 1 FROM device_meta WHERE hash=issued_device_hash AND last_seen_at=0)))`
+	var args []any
 	if owner != "" {
-		rows, err = tx.Query(`SELECT id, issued_device_hash, resolved_at FROM approval_requests WHERE owner=? AND kind='device_auth' AND status='approved'`, owner)
-	} else {
-		rows, err = tx.Query(`SELECT id, issued_device_hash, resolved_at FROM approval_requests WHERE kind='device_auth' AND status='approved'`)
+		query += " AND owner=?"
+		args = append(args, owner)
 	}
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return err
 	}
@@ -829,11 +840,13 @@ func (s *Server) cleanupExpiredApprovalsTx(tx *sql.Tx, owner string, now int64) 
 		id         string
 		issuedHash string
 		resolvedAt int64
+		status     string
+		expiresAt  int64
 	}
 	var approved []approvedRow
 	for rows.Next() {
 		var r approvedRow
-		if err := rows.Scan(&r.id, &r.issuedHash, &r.resolvedAt); err != nil {
+		if err := rows.Scan(&r.id, &r.issuedHash, &r.resolvedAt, &r.status, &r.expiresAt); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -850,19 +863,20 @@ func (s *Server) cleanupExpiredApprovalsTx(tx *sql.Tx, owner string, now int64) 
 	a := &s.accounts
 	a.invitations.Lock()
 	var stale []approvedRow
+	for _, r := range approved {
+		grant, exists := a.approvedTokens[r.id]
+		expired := !exists || grant.Expires <= now || (r.resolvedAt > 0 && r.resolvedAt+approvedTokenTTLSec <= now)
+		if r.status == "claimed" {
+			expired = r.expiresAt <= now || (exists && grant.Expires <= now)
+		}
+		if expired {
+			stale = append(stale, r)
+			delete(a.approvedTokens, r.id)
+		}
+	}
 	for k, v := range a.approvedTokens {
 		if v.Expires <= now {
 			delete(a.approvedTokens, k)
-			if v.Claimed {
-				stale = append(stale, approvedRow{id: k, issuedHash: v.Device})
-			}
-		}
-	}
-	for _, r := range approved {
-		grant, exists := a.approvedTokens[r.id]
-		if !exists || grant.Expires <= now || (r.resolvedAt > 0 && r.resolvedAt+approvedTokenTTLSec <= now) {
-			delete(a.approvedTokens, r.id)
-			stale = append(stale, r)
 		}
 	}
 	a.invitations.Unlock()
@@ -1073,7 +1087,7 @@ WHERE ar.id=?`, approvalID).Scan(&kind, &owner, &status, &scope, &deviceName, &p
 				return err
 			}
 		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO device_meta(hash,platform,created_at,last_seen_at) VALUES(?,?,?,?)`, keyHash, platform, now, now); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO device_meta(hash,platform,created_at,last_seen_at) VALUES(?,?,?,0)`, keyHash, platform, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE approval_requests SET status='approved', issued_device_hash=?, resolved_at=?, resolved_by=? WHERE id=?`, keyHash, now, resolvedBy, approvalID); err != nil {
@@ -1650,7 +1664,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 					}
 					return ApprovalPollResult{Status: ApprovalStatusExpired}, nil
 				}
-				if _, err := tx.Exec(`UPDATE approval_requests SET status='claimed' WHERE id=? AND status='approved'`, id); err != nil {
+				if _, err := tx.Exec(`UPDATE approval_requests SET status='claimed', expires_at=? WHERE id=? AND status='approved'`, now+approvedTokenTTLSec, id); err != nil {
 					return ApprovalPollResult{}, err
 				}
 				if err := tx.Commit(); err != nil {
@@ -1659,7 +1673,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 				// If this answer is lost the device never appears; remember it
 				// so that its place in the device limit is freed again.
 				a.invitations.Lock()
-				a.approvedTokens[id] = approvedDeviceGrant{Device: grant.Device, Expires: now + approvedTokenTTLSec, Claimed: true}
+				a.approvedTokens[id] = approvedDeviceGrant{Device: grant.Device, Expires: now + approvedTokenTTLSec}
 				a.invitations.Unlock()
 				return ApprovalPollResult{
 					Status:  ApprovalStatusApproved,

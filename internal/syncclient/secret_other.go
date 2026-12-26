@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!linux || android) && (!darwin || ios)
 
 package syncclient
 
@@ -12,10 +12,7 @@ import (
 )
 
 // FileSecretStore persists private-cloud device credentials with 0600 file
-// permissions on non-Windows platforms.
-//
-// TODO(Phase 4): integrate Linux Secret Service (D-Bus) and macOS Keychain
-// for device tokens and encrypted library login secrets.
+// permissions on platforms outside the three desktop builds.
 type FileSecretStore struct{}
 
 // DefaultSecretStore returns the non-Windows FileSecretStore.
@@ -49,13 +46,11 @@ func (s *FileSecretStore) LoadDevice(dir string) (cloud.Device, bool, error) {
 }
 
 // ClearDevice removes dir/cloud-device.json.
-func (s *FileSecretStore) ClearDevice(dir string) {
-	_ = os.Remove(filepath.Join(dir, LegacyDeviceFile))
+func (s *FileSecretStore) ClearDevice(dir string) error {
+	return removeDeviceFiles(dir)
 }
 
 // Protect refuses to fall back to plaintext on platforms without a key store.
-//
-// TODO(Phase 4): implement with Linux Secret Service / macOS Keychain.
 func (s *FileSecretStore) Protect([]byte) ([]byte, error) {
 	return nil, errors.New("本平台请使用系统环境凭据")
 }

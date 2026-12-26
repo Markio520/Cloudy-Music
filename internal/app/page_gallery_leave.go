@@ -135,7 +135,7 @@ func (a *app) startPageDelete(it pageImageItem, dotW float32, now time.Time) {
 		a.choosePageImage("")
 		l.wasChosen = true
 	}
-	if isKeptPageImage(it.Path) {
+	if a.isKeptPageImage(it.Path) {
 		l.read = make(chan []byte, 1)
 		go func() {
 			b, _ := os.ReadFile(it.Path)
@@ -192,8 +192,8 @@ func (a *app) undoPageDelete(now time.Time) {
 		return
 	}
 	g.undo = nil
-	if isKeptPageImage(u.item.Path) {
-		if u.data == nil || os.WriteFile(u.item.Path, u.data, 0o644) != nil {
+	if a.isKeptPageImage(u.item.Path) {
+		if u.data == nil || restorePageCopy(u.item.Path, u.data) != nil {
 			a.toast = "没能恢复这张图片"
 			return
 		}
@@ -209,6 +209,22 @@ func (a *app) undoPageDelete(now time.Time) {
 	}
 	g.leave = &pageLeave{item: u.item, at: now, back: true, dotW: 24}
 	a.redraw()
+}
+
+// Another file may already have taken this name during the undo window.
+func restorePageCopy(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }
 
 // pageSlotShift is how far the card at place j of the grid, cols across,

@@ -45,36 +45,60 @@ func (p *Player) placeNext(tracks []model.Track) int {
 	if p.track != nil {
 		cur = QueueIdentity(p.track)
 	}
-	placed := 0
-	var picked []int // queue indices, in the order asked
-	seen := map[QueueKey]bool{}
-	for _, t := range tracks {
-		key := QueueIdentity(&t)
-		if key == cur || seen[key] {
+	// Index only the requested keys. Scanning backwards keeps the first
+	// queue entry when a playlist contains the same song more than once.
+	requested := make(map[QueueKey]int, len(tracks))
+	for i := range tracks {
+		if key := QueueIdentity(&tracks[i]); key != cur {
+			requested[key] = -1
+		}
+	}
+	if len(requested) == 0 {
+		return 0
+	}
+	for k := len(p.queue) - 1; k >= 0; k-- {
+		key := QueueIdentity(&p.queue[k])
+		if _, ok := requested[key]; ok {
+			requested[key] = k
+		}
+	}
+	picked := make([]int, 0, len(requested))
+	var moving []bool
+	for i := range tracks {
+		t := &tracks[i]
+		key := QueueIdentity(t)
+		k, ok := requested[key]
+		if !ok {
 			continue
 		}
-		seen[key] = true
-		k := slices.IndexFunc(p.queue, func(q model.Track) bool { return QueueIdentity(&q) == key })
+		delete(requested, key)
 		if k < 0 {
-			p.queue = append(p.queue, t)
+			p.queue = append(p.queue, *t)
 			k = len(p.queue) - 1
-		} else if pos := slices.Index(p.order, k); pos >= 0 {
+		} else {
 			if t.PinnedSource != "" {
-				p.queue[k] = t
+				p.queue[k] = *t
 			}
-			p.order = slices.Delete(p.order, pos, pos+1)
-			if pos < p.at {
+			if moving == nil {
+				moving = make([]bool, len(p.queue))
+			}
+			moving[k] = true
+		}
+		picked = append(picked, k)
+	}
+	if moving != nil {
+		kept, at := p.order[:0], p.at
+		for pos, k := range p.order {
+			if !moving[k] {
+				kept = append(kept, k)
+			} else if pos < at {
 				p.at--
 			}
 		}
-		picked = append(picked, k)
-		placed++
-	}
-	if placed == 0 {
-		return 0
+		p.order = kept
 	}
 	p.order = slices.Insert(p.order, p.at+1, picked...)
-	return placed
+	return len(picked)
 }
 
 // PlayNow plays t at once, put right after the track that was playing,

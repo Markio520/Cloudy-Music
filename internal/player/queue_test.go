@@ -46,6 +46,40 @@ func TestPlayNext(t *testing.T) {
 	}
 }
 
+func TestPlaceNextShuffledDuplicates(t *testing.T) {
+	p := queued(2, 1, 2, 3, 4, 1, 5)
+	p.order = []int{4, 3, 2, 1, 0, 5}
+	n := p.placeNext([]model.Track{
+		{ID: 4, PinnedSource: "first"}, {ID: 9}, {ID: 1}, {ID: 3},
+		{ID: 4, PinnedSource: "second"}, {ID: 9}, {ID: 2},
+	})
+	if n != 4 || p.at != 1 || p.queue[3].PinnedSource != "first" ||
+		!slices.Equal(p.order, []int{4, 2, 3, 6, 0, 1, 5}) {
+		t.Fatalf("placed %d at %d, order %v, pin %q", n, p.at, p.order, p.queue[3].PinnedSource)
+	}
+}
+
+func BenchmarkPlaceNextBatch(b *testing.B) {
+	const size = 10000
+	p := &Player{queue: make([]model.Track, size), order: make([]int, size), at: size / 2}
+	tracks := make([]model.Track, size)
+	for i := range p.queue {
+		p.queue[i].ID = int64(i + 1)
+		tracks[size-1-i] = p.queue[i]
+	}
+	p.track = &p.queue[p.at]
+	b.ReportAllocs()
+	for b.Loop() {
+		p.at = size / 2
+		for i := range p.order {
+			p.order[i] = i
+		}
+		if n := p.placeNext(tracks); n != size-1 || p.at != 0 || p.order[0] != size/2 {
+			b.Fatal("lost current track or queue items")
+		}
+	}
+}
+
 // Removing a song keeps the one playing; the song playing cannot go.
 func TestRemoveAt(t *testing.T) {
 	p := queued(2, 1, 2, 3, 4)

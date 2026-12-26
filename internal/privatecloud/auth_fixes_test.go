@@ -363,6 +363,79 @@ func TestLostApprovalAnswerFreesPlace(t *testing.T) {
 	push(t, used, 0)
 }
 
+// A failed write or a restart must not turn an unused grant into a permanent device.
+func TestUnusedDeviceGrantRecovery(t *testing.T) {
+	for _, failure := range []string{"rollback", "write-error", "restart", "used-before-restart"} {
+		t.Run(failure, func(t *testing.T) {
+			dir := t.TempDir()
+			s := startPlain(t, Options{Dir: dir})
+			d, info := addMember(t, s, "new-member", MemberInviteOptions{ApprovalMode: ApprovalDevice})
+			var pending *PendingApprovalError
+			if _, err := Login(t.Context(), s.Base, "new-member", "right-pass", "手机"); !errors.As(err, &pending) {
+				t.Fatal(err)
+			}
+			if err := d.ResolveDeviceApproval(t.Context(), pending.ApprovalID, true); err != nil {
+				t.Fatal(err)
+			}
+			p, err := PollDeviceApproval(t.Context(), s.Base, pending.PollToken)
+			if err != nil || p.Token == "" {
+				t.Fatal("claim", err)
+			}
+			devices, err := s.UserDeviceDetails(info.UserID)
+			if err != nil || len(devices) != 2 || devices[1].Online {
+				t.Fatal("a reserved place must not count as an online device", err)
+			}
+			want := 1
+			if failure == "used-before-restart" {
+				push(t, Device{Base: s.Base, Token: p.Token, Library: p.Library}, 0)
+				want = 2
+			}
+			now := time.Now().Unix() + approvedTokenTTLSec + 1
+			cleanup := func(commit bool) error {
+				s.dbRW.RLock()
+				defer s.dbRW.RUnlock()
+				tx, err := s.db.Begin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if err := s.cleanupExpiredApprovalsTx(tx, info.UserID, now); err != nil {
+					return err
+				}
+				if commit {
+					return tx.Commit()
+				}
+				return nil
+			}
+			switch failure {
+			case "rollback":
+				if err := cleanup(false); err != nil {
+					t.Fatal(err)
+				}
+			case "write-error":
+				if _, err := s.db.Exec("CREATE TEMP TRIGGER fail_free BEFORE DELETE ON devices BEGIN SELECT RAISE(ABORT,'write failed'); END"); err != nil {
+					t.Fatal(err)
+				}
+				if err := cleanup(true); err == nil || !strings.Contains(err.Error(), "write failed") {
+					t.Fatal("write failure not exercised", err)
+				}
+				if _, err := s.db.Exec("DROP TRIGGER fail_free"); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				s.Close()
+				s = startPlain(t, Options{Dir: dir})
+			}
+			if err := cleanup(true); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.UserDeviceDetails(info.UserID); err != nil || len(got) != want {
+				t.Fatalf("devices = %d, want %d, err = %v", len(got), want, err)
+			}
+		})
+	}
+}
+
 // AUTH-07.
 func TestTrustedBrowserHasOwnLoginLimit(t *testing.T) {
 	const pass, addr = "pw", "192.0.2.1:9"

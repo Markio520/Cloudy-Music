@@ -182,6 +182,7 @@ func (a *app) loadDownloads(scan bool) {
 	if a.win == nil {
 		// Deterministic synchronous pruning in headless tests.
 		items = existingDownloads(items)
+		recoverRetiredCovers(items, a.ownCoversDir(), a.libraryArt())
 		sortDownloads(items)
 		a.dl.items = items
 		a.noteDownloads()
@@ -204,8 +205,10 @@ func (a *app) pruneDownloadsLater(snapshot []download.Item) {
 	if len(snapshot) == 0 {
 		return
 	}
-	gen := a.dl.scanGen
+	gen, revision := a.dl.scanGen, a.dl.rev
+	ownDir, artDir := a.ownCoversDir(), a.libraryArt()
 	go func() {
+		recovered := recoverRetiredCovers(snapshot, ownDir, artDir)
 		var missing map[string]bool
 		for _, it := range snapshot {
 			if _, err := os.Stat(it.Path); err != nil {
@@ -215,20 +218,26 @@ func (a *app) pruneDownloadsLater(snapshot []download.Item) {
 				missing[downloadPathKey(it.Path)] = true
 			}
 		}
-		if len(missing) == 0 {
+		if len(missing) == 0 && !recovered {
 			return
 		}
 		a.post(func() {
 			if gen != a.dl.scanGen {
 				return
 			}
-			kept := make([]download.Item, 0, len(a.dl.items))
-			for _, it := range a.dl.items {
+			source := a.dl.items
+			if recovered && revision == a.dl.rev {
+				source = snapshot
+			} else if len(missing) == 0 {
+				return
+			}
+			kept := make([]download.Item, 0, len(source))
+			for _, it := range source {
 				if !missing[downloadPathKey(it.Path)] {
 					kept = append(kept, it)
 				}
 			}
-			if len(kept) == len(a.dl.items) {
+			if len(kept) == len(a.dl.items) && !(recovered && revision == a.dl.rev) {
 				return
 			}
 			a.dl.items = kept
@@ -483,8 +492,10 @@ func sortDownloads(items []download.Item) {
 // downloadPathKey compares paths as the system does: Windows ignores case,
 // the others do not.
 func downloadPathKey(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	if !filepath.IsAbs(path) {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 	}
 	path = filepath.Clean(path)
 	if runtime.GOOS == "windows" {
@@ -504,7 +515,7 @@ func pathWithin(dir, path string) bool {
 
 // saveDownloads keeps the index, and says whether it could.
 func (a *app) saveDownloads() error {
-	return a.downloadStore().Save(persistentDownloadItems(a.dl.items))
+	return a.downloadStore().Save(persistentDownloadItems(a.originalCovers(a.dl.items)))
 }
 
 // downloadTracks are the downloaded songs as the player queues them: each
@@ -570,6 +581,7 @@ func (a *app) downloadDuration() time.Duration {
 // started from.
 func (a *app) noteDownloads() {
 	a.dl.rev++
+	a.catalog.dropMerged()
 	a.applyOwnCovers(a.dl.items)
 	files := downloadIndex(a.dl.items)
 	a.dl.files.Store(files)

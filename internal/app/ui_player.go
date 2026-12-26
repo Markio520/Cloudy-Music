@@ -756,7 +756,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	a.barBox = bar.LayoutBounds()
 	if floats {
 		bar.Left(glassBarSide).Right(glassBarSide).Bottom(glassBarFoot).Height(glassH).Padding(0, 20, 0, glassBarInset).
-			Radius(glassH/2).Shadow(0, 6, 24, -6, ui.RGBA(0, 0, 0, 0.3))
+			Radius(glassH/2).Shadow(0, 4, 20, -5, p.cardShade)
 		if liquid {
 			material := a.barMaterial(p.dark)
 			if g, ok := material.(barGlass); ok {

@@ -16,6 +16,7 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/diag"
 	"github.com/Markio520/Cloudy-Music/internal/player"
+	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 )
 
 // The editor owns a draft. Playback sees only a validated snapshot after its
@@ -65,10 +66,6 @@ func (a *app) initSources() {
 		return
 	}
 	s.path = filepath.Join(filepath.Dir(path), "custom-sources.json")
-	s.credentials, s.credentialErr = readLibraryLogins(s.path)
-	if s.credentialErr == nil && len(s.credentials) > 0 {
-		s.credentialErr = publishLogins(s.credentials)
-	}
 	a.loadInitialSources()
 }
 
@@ -98,6 +95,16 @@ func (a *app) loadSources(ready chan struct{}) {
 	s.loading = true
 	path, post := s.path, s.post
 	go func() {
+		// Unlocking a system keyring can involve a user prompt. Keep the
+		// window and local playback responsive while loading source logins.
+		var credentials []libraryLogin
+		var credentialErr error
+		if ready != nil {
+			credentials, credentialErr = readLibraryLogins(path)
+			if credentialErr == nil && len(credentials) > 0 {
+				credentialErr = publishLogins(credentials)
+			}
+		}
 		cfg, err := readSources(path)
 		if errors.Is(err, os.ErrNotExist) {
 			cfg, err = customsource.DefaultConfig(), nil
@@ -108,6 +115,7 @@ func (a *app) loadSources(ready chan struct{}) {
 		post(func() {
 			if ready != nil {
 				defer close(ready)
+				s.credentials, s.credentialErr = credentials, credentialErr
 			}
 			s.loading, s.invalid = false, err != nil
 			previous := s.runtimeConfig()
@@ -211,6 +219,9 @@ func (a *app) saveSourceChange(cfg customsource.Config, notice string, enabling 
 	if update && s.credentialErr != nil {
 		s.saving = false
 		s.message, s.failed = "无法解密原凭据，已保留原文件", true
+		if errors.Is(s.credentialErr, syncclient.ErrKeyringUnavailable) {
+			s.message = syncclient.ErrKeyringUnavailable.Error()
+		}
 		return
 	}
 	previous := s.credentials
@@ -249,6 +260,9 @@ func (a *app) saveSourceChange(cfg customsource.Config, notice string, enabling 
 			if err != nil {
 				if s.open {
 					s.message, s.failed = "保存失败，请检查文件大小和目录写入权限", true
+					if errors.Is(err, syncclient.ErrKeyringUnavailable) {
+						s.message = syncclient.ErrKeyringUnavailable.Error()
+					}
 				} else {
 					a.say("sources", "保存音源失败，已保留上次的配置")
 				}

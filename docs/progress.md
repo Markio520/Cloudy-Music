@@ -1,6 +1,16 @@
 # Cloudy 进度与验收台账
 
-快照日期 2026-12-25 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+快照日期 2026-12-26 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+
+## 2026-12-26 全平台质量复验、R3 本地候选与第五阶段启动
+
+[本轮报告与 20 项决策](testing/quality-20261226.md) · [Windows 操作与截图](testing/windows-visual-20261226.md) · [播放长测](testing/playback-soak-20261226.md) · [Android](testing/android-quality-20261226.md) · [服务端](testing/server-quality-20261226.md) · [双向互通](testing/cloud-interop-20261226.md) · [平台矩阵](architecture/platform-matrix.md)
+
+- main 基线 159131d，候选构建与测量使用提交前的工作树快照。本轮本机目录为 build/evidence/quality-20261226、build/performance/quality-20261226。Windows 体验入口为 build/windows-candidate-20261226-quality-r3，Android 最终调试包在 android/final-candidate 下。名称、版本、标识与授权边界不变。
+- Windows 11 x64、Go 1.27.5、i5-13600KF。合成音频、临时库、回环服务、隔离窗口。R1 旧音频输出在结束回调中被持有，70 分钟末次 GC 后 875 MiB，R2 70 分钟同负载 19 MiB。R3 独立 38 分钟 212 次自然结束，2,336 项检查成功，末次 GC 后 18 MiB。8 分片、全库 vet、MyGo vet 与 13 项实包均通过，环境跳过另列。R3 冻结后发现旧缓存二次中断显示缺图，追加源码修复在相同三组故障注入全部通过，未改写原包。另建 build/windows-candidate-20261226-compat 通过包校验和短测，未重复长测。
+- Android 15 模拟器双 ABI 包实装的是 x86_64，JVM 543 项通过。后台播放 30 分钟，31 次均在播放。封面提取重复失败减少，卡顿率和 P99 仍不稳定。R3 Windows 与 Android 仓库层/JNI 回环实测 4 项均通过。双物理机、真实音频输出和网络切换待验。
+- 服务端两用户四设备，65 分钟 15,552 次交换和 4 次在线备份校验通过。另测同刻全进程合计工作集 80,162,816 B、私有提交 51,064,832 B，满足本机双门槛。参考机、独立网关、24 小时长稳仍需补测。
+- Linux 和 macOS amd64、arm64 在 Windows 上完成 R3 交叉构建、执行权限与包结构检查。产物在 build/desktop/linux/quality-20261226-r3 和 build/desktop/macos/quality-20261226-r3。无目标机运行结论。原阶段归档保留，未签发或发布软件。下一轮以包含兼容修补的同一份源码为基线，统一构建并重新核对各平台产物。
 
 ## 2026-12-25 合入安卓完整补丁并重新构建（本地提交 b6dfda0，未推送）
 

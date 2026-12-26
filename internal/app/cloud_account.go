@@ -412,7 +412,13 @@ func (a *app) logoutAccount(dir string) {
 				a.afterCloudBusy()
 				return
 			}
-			clearProtectedDevice(dir)
+			if err := clearProtectedDevice(dir); err != nil {
+				a.markCloudRevoked()
+				s.resetDisconnected(1)
+				s.lastError = "服务器已撤销授权，本机凭据文件未能移除，请检查目录权限"
+				a.say("cloud", s.lastError)
+				return
+			}
 			s.resetDisconnected(1)
 			a.say("cloud", "已退出并撤销本机授权")
 		})

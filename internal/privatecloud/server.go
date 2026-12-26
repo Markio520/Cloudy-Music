@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -361,7 +360,7 @@ func (s *Server) releaseMemNow() {
 		_, _ = s.db.Exec("PRAGMA shrink_memory")
 	}
 	s.dbRW.RUnlock()
-	runtime.GC()
+	// FreeOSMemory already runs a full GC before returning unused pages.
 	debug.FreeOSMemory()
 	s.lastFree.Store(time.Now().UnixMilli())
 }

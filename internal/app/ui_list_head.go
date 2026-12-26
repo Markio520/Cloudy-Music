@@ -64,8 +64,15 @@ func (a *app) listHeader(c *ui.Context, h listHead) {
 			if h.hint != "" {
 				ui.Text(c, h.hint).FontSize(12.5).TextColor(p.muted).Margin(10, 0, 0, 0)
 			} else if !a.rowsBatchActive() {
-				tight := playlistTight(a.pageWidth(c))
-				buttons, _ := a.headRow(c, a.pageWidth(c), tight)
+				// These headers have at most four actions and one optional
+				// thumbnail. A playlist's stacked-cover breakpoint hid labels
+				// even on wide windows when there was no thumbnail.
+				width := a.pageWidth(c)
+				if h.cover != "" {
+					width -= listCoverSize + 24
+				}
+				tight := width < 620
+				buttons, _ := a.headRow(c, width, tight)
 				a.loadedIn(buttons, 2)
 				buttons.Children(func() {
 					shown := a.listShown(h.tracks)

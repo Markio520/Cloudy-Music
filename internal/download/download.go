@@ -73,6 +73,14 @@ func indexReserveHint(size, offset int64) int {
 
 // Load returns the songs the index lists; a missing index is no songs.
 func (s Store) Load() ([]Item, error) {
+	return s.LoadContext(context.Background())
+}
+
+// LoadContext never publishes a prefix if the scan was superseded.
+func (s Store) LoadContext(ctx context.Context) ([]Item, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(s.Path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -96,6 +104,9 @@ func (s Store) Load() ([]Item, error) {
 		}
 		items = make([]Item, 0, int(min(size/320, indexLoadSample)))
 		for d.More() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			// Reserve once, and only if another row follows the valid sample.
 			// An explicit allocation keeps the hint below the hard cap.
 			if len(items) == indexLoadSample && size > 0 {

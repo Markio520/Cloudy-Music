@@ -19,6 +19,7 @@ func galleryWith(t *testing.T, names ...string) (*app, *ui.Tester, []pageImageIt
 	a := newTestApp()
 	a.settings = defaultSettings()
 	dir := t.TempDir()
+	a.settings.path = filepath.Join(dir, "settings.json")
 	red := redPicture(t, 8, 8)
 	var items []pageImageItem
 	for _, name := range names {
@@ -193,6 +194,7 @@ func TestPageGalleryDeleteFrames(t *testing.T) {
 		a.settings = defaultSettings()
 		a.motion = motionFull
 		tmp := t.TempDir()
+		a.settings.path = filepath.Join(tmp, "settings.json")
 		var items []pageImageItem
 		for _, name := range []string{"backdrops.jpg", "cover-colors.jpg", "settings.jpg", "backdrops.jpg"} {
 			p := galleryFixture(t, tmp, fmt.Sprintf("%s-%d.jpg", pageImageName, len(items)), len(items)%3)

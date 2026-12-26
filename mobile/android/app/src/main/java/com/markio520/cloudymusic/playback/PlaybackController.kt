@@ -244,6 +244,20 @@ class PlaybackController(
             ) {
                 reconcileCurrent(ctrl)
             }
+            // No ticker runs while paused. A system seek (including "previous" to restart)
+            // still changes the position of the same item without a media-item transition.
+            if (!ctrl.playWhenReady && events.contains(Player.EVENT_POSITION_DISCONTINUITY) &&
+                !events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && current(ctrl) != null
+            ) {
+                val position = ctrl.currentPosition.coerceAtLeast(0L)
+                if (_state.value.positionMs != position) {
+                    listenTracker.onSeek(position)
+                    _state.update { it.copy(positionMs = position) }
+                    persistSnapshot()
+                    saveLongAudioProgressForCurrent()
+                    com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
+                }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {

@@ -23,6 +23,62 @@ func TestFrameSize(t *testing.T) {
 	}
 }
 
+func TestSeekSourceShrank(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "shrunk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl := opened(f, 100)
+	defer dl.Close()
+	if off := findFrame(dl, 0); off != 0 {
+		t.Errorf("MP3 scanned %d bytes beyond the file", off)
+	}
+	s := &flacStream{dl: dl}
+	if _, _, ok := s.frameAfter(0, 100); ok {
+		t.Fatal("found a nonexistent FLAC frame")
+	}
+}
+
+func TestFLACSeekBeforeStartUnknownLength(t *testing.T) {
+	b, err := os.ReadFile("testdata/seek.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := openFLACStream(downloaded(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.info.NSamples = 0
+	if err := s.SetPosition(-1); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Read(make([]float32, 32)); n != 32 || err != nil || s.pos != 16 {
+		t.Fatalf("first read: n=%d, pos=%d, err=%v", n, s.pos, err)
+	}
+}
+
+func TestMP3ShortBufferAfterSeek(t *testing.T) {
+	b, err := os.ReadFile("testdata/seek.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := openMP3Stream(downloaded(b), 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetPosition(100); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Read(make([]float32, 1)); n != 0 || err != nil {
+		t.Fatalf("short read: %d, %v", n, err)
+	}
+	if n, err := s.Read(make([]float32, 32)); n != 32 || err != nil || s.pos != 116 {
+		t.Fatalf("first read: n=%d, pos=%d, err=%v", n, s.pos, err)
+	}
+}
+
 // decodeAll decodes the whole of a song from its start.
 func decodeAll(t *testing.T, b []byte) []float32 {
 	t.Helper()

@@ -757,9 +757,7 @@ func (a *app) cloudSettings(k *settingsKit) {
 				k.helpRow("退出并释放本机名额", "需要连接服务器，保留本地音乐。", func() { k.confirm("cloud-logout", "退出登录", s.busy, func() { a.logoutAccount(dir) }) })
 				k.helpRow("仅断开本机，保留名额", "清除本机凭据，仍可在其他授权设备管理名额。", func() {
 					k.confirm("cloud-disconnect", "断开", s.busy, func() {
-						clearProtectedDevice(dir)
-						s.resetDisconnected(s.mode)
-						a.say("cloud", "已断开本机连接，服务器仍保留设备授权")
+						a.disconnectLocalDevice(dir)
 					})
 				})
 			})
@@ -803,6 +801,17 @@ func (a *app) cloudSettings(k *settingsKit) {
 		})
 		a.serverSettings(k)
 	})
+}
+
+func (a *app) disconnectLocalDevice(dir string) {
+	s := &a.privateCloud
+	if err := clearProtectedDevice(dir); err != nil {
+		s.lastError = "未能移除本机凭据，连接已保留。请检查目录权限后重试"
+		a.say("cloud", s.lastError)
+		return
+	}
+	s.resetDisconnected(s.mode)
+	a.say("cloud", "已断开本机连接，服务器仍保留设备授权")
 }
 
 func (a *app) cloudButton(k *settingsKit, key, label, desc, action string, fn func()) {
@@ -1108,8 +1117,7 @@ func (a *app) cloudSyncRows(k *settingsKit, dir string) {
 		if r := s.pendingResume; r != nil {
 			desc := fmt.Sprintf("%s · %s", r.Song.Title, clock(time.Duration(r.PositionMS)*time.Millisecond))
 			k.stateRow("另一台设备的播放进度", desc, func() {
-				if k.button("cloud-confirm-resume", "确认续播", nil, s.busy, false).Clicked() {
-					a.confirmRemoteResume(*r)
+				if k.button("cloud-confirm-resume", "确认续播", nil, s.busy, false).Clicked() && a.confirmRemoteResume(*r) {
 					s.pendingResume = nil
 				}
 			})
@@ -1285,12 +1293,9 @@ func (a *app) completeCloudBind() {
 		a.say("cloud", "已开启自动同步")
 	}
 	if s.pendingDir != "" {
-		if err := a.settings.saveNow(); err != nil || saveProtectedDevice(s.pendingDir, s.device) != nil {
-			s.lastError = "曲库已合并，未能保存设备授权。请检查目录权限后重新配对"
-			a.say("cloud", s.lastError)
-		}
+		dir := s.pendingDir
 		s.pendingDir = ""
-		a.invalidateSavedCredCache()
+		a.persistCloudBinding(dir)
 	}
 	// The bind is confirmed: a revocation recorded for this library is over,
 	// and automatic sync resumes per the listener's choice.
@@ -1298,6 +1303,46 @@ func (a *app) completeCloudBind() {
 	if a.settings.CloudAutoSync {
 		a.scheduleAutoSyncPoll()
 	}
+}
+
+// Desktop keyrings can block on an unlock prompt. The cloud controls stay
+// busy until the save finishes so a disconnect cannot race the new file.
+func (a *app) persistCloudBinding(dir string) {
+	s := &a.privateCloud
+	d, gen := s.device, s.gen
+	finish := func(err error) {
+		a.invalidateSavedCredCache()
+		if err == nil {
+			return
+		}
+		s.lastError = "曲库已合并，未能保存设备授权。请检查目录权限后重新配对"
+		if errors.Is(err, syncclient.ErrLegacyDevice) {
+			s.lastError = err.Error()
+		} else if errors.Is(err, syncclient.ErrKeyringUnavailable) {
+			s.lastError = "曲库已合并，未能保存设备授权。" + syncclient.ErrKeyringUnavailable.Error()
+		}
+		a.say("cloud", s.lastError)
+	}
+	if err := a.settings.saveNow(); err != nil {
+		finish(err)
+		return
+	}
+	if runtime.GOOS == "windows" || a.win == nil {
+		finish(saveProtectedDevice(dir, d))
+		return
+	}
+	s.busy = true
+	go func() {
+		err := saveProtectedDevice(dir, d)
+		a.cloudPost(func() {
+			if !s.owns(d, gen) {
+				return
+			}
+			s.busy = false
+			finish(err)
+			a.afterCloudBusy()
+		})
+	}()
 }
 
 // autoRestoreCloudDevice reloads the protected device credential saved by an
@@ -1308,17 +1353,42 @@ func (a *app) completeCloudBind() {
 // manual "恢复上次连接" path.
 func (a *app) autoRestoreCloudDevice() {
 	a.settings.normalizeAutoSync()
-	if a.privateCloud.device.Token != "" || !a.settings.CloudAutoSync {
+	s := &a.privateCloud
+	if s.busy || s.device.Token != "" || !a.settings.CloudAutoSync {
 		return
 	}
 	dir, err := a.cloudDataDir()
 	if err != nil {
 		return
 	}
-	d, ok, err := loadProtectedDevice(dir)
+	if runtime.GOOS == "windows" || a.win == nil {
+		a.resumeCloudDevice(loadProtectedDevice(dir))
+		return
+	}
+	gen := s.gen
+	s.busy = true
+	go func() {
+		d, ok, err := loadProtectedDevice(dir)
+		a.cloudPost(func() {
+			if gen != s.gen {
+				return
+			}
+			s.busy = false
+			a.resumeCloudDevice(d, ok, err)
+		})
+	}()
+}
+
+func (a *app) resumeCloudDevice(d cloud.Device, ok bool, err error) {
+	if a.quitting || a.privateCloud.device.Token != "" || !a.settings.CloudAutoSync {
+		return
+	}
 	if err != nil {
 		log.Println("cloud credential:", err)
 		a.privateCloud.lastError = "读不到这台设备的连接凭据，自动同步已停止。本机歌曲仍在，请重新连接"
+		if errors.Is(err, syncclient.ErrKeyringUnavailable) || errors.Is(err, syncclient.ErrLegacyDevice) {
+			a.privateCloud.lastError = err.Error()
+		}
 		a.say("cloud", a.privateCloud.lastError)
 		return
 	}
@@ -1921,6 +1991,51 @@ func (a *app) trackFromCloudSong(s cloud.Song) model.Track {
 	}
 }
 
+// A device-file key is the opaque identity ShareSong sent, never a source
+// candidate or a path supplied by the other device. Scan once per queue.
+func (a *app) cloudPlaybackTracks(songs []cloud.Song) ([]model.Track, bool) {
+	tracks := make([]model.Track, len(songs))
+	missing := make(map[string][]int)
+	for i, song := range songs {
+		if song.Source == "device-file" {
+			missing[song.Key] = append(missing[song.Key], i)
+		} else {
+			tracks[i] = a.trackFromCloudSong(song)
+		}
+	}
+	if len(missing) == 0 {
+		return tracks, true
+	}
+	lists := [][]model.Track{a.pl.Queue(), a.localLikes(), a.localRecent(), a.lib.tracks, a.downloadTracks(), a.catalog.tracks}
+	for _, pl := range a.localPlaylists() {
+		lists = append(lists, pl.Tracks)
+	}
+	for _, list := range lists {
+		for i := range list {
+			tr := &list[i]
+			if tr.LocalPath == "" {
+				continue
+			}
+			key := syncclient.ShareSong(*tr).Key
+			if positions := missing[key]; len(positions) != 0 {
+				info, err := os.Stat(tr.LocalPath)
+				if err != nil || !info.Mode().IsRegular() {
+					continue
+				}
+				for _, pos := range positions {
+					tracks[pos] = *tr
+				}
+				delete(missing, key)
+				if len(missing) == 0 {
+					return tracks, true
+				}
+			}
+		}
+	}
+	a.say("cloud", "本机找不到对应的音频文件，已保留当前队列和播放进度")
+	return nil, false
+}
+
 func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
 	if a.privateCloud.extraSyncedHash == nil {
 		a.privateCloud.extraSyncedHash = make(map[string]string)
@@ -1933,18 +2048,25 @@ func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
 		a.keepCloudExtras()
 		return
 	}
-	tracks := make([]model.Track, 0, len(q.Songs))
-	order := make([]int, 0, len(q.Songs))
-	for i, sg := range q.Songs {
-		tracks = append(tracks, a.trackFromCloudSong(sg))
-		order = append(order, i)
+	tracks, ok := a.cloudPlaybackTracks(q.Songs)
+	if !ok {
+		return
+	}
+	order := make([]int, len(tracks))
+	for i := range order {
+		order[i] = i
 	}
 	defer a.keepCloudExtras()
 	at := q.Index
 	if at < 0 || at >= len(tracks) {
 		at = 0
 	}
-	if a.pl.Restore(player.Session{Queue: tracks, Order: order, At: at}) {
+	session := player.Session{Queue: tracks, Order: order, At: at}
+	if cur := a.pl.Current(); cur != nil && cur.LocalPath != "" && cur.LocalPath == tracks[at].LocalPath {
+		// The remote position only applies after the listener confirms.
+		session.Position = a.pl.Position().Milliseconds()
+	}
+	if a.pl.Restore(session) {
 		a.saveSession()
 		a.privateCloud.extraSyncedHash["queue"] = extraPayloadHash(cloud.QueueExtra{Songs: q.Songs, Index: at})
 		delete(a.privateCloud.extraDirty, "queue")
@@ -2101,14 +2223,18 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 	}
 }
 
-func (a *app) confirmRemoteResume(p cloud.ProgressExtra) {
-	tr := a.trackFromCloudSong(p.Song)
+func (a *app) confirmRemoteResume(p cloud.ProgressExtra) bool {
+	tracks, ok := a.cloudPlaybackTracks([]cloud.Song{p.Song})
+	if !ok {
+		return false
+	}
 	a.markCloudExtraDirty("queue")
-	a.pl.PlayNow(tr)
+	a.pl.PlayNow(tracks[0])
 	if p.PositionMS > 0 {
 		a.pl.Seek(time.Duration(p.PositionMS) * time.Millisecond)
 	}
 	a.say("cloud", "已按确认位置续播")
+	return true
 }
 
 func previewCloud(device cloud.Device) (string, error) {

@@ -229,6 +229,25 @@ internal fun artworkSide(requested: Int?): Int = when {
     else -> 128
 }
 
+/** A short lifetime allows for media edited outside the app. No files, bitmaps or contexts are retained. */
+internal class MissingArtwork(private val now: () -> Long = System::nanoTime) {
+    private val misses = LinkedHashMap<String, Long>(64, 0.75f, true)
+
+    @Synchronized fun contains(uri: String): Boolean {
+        val at = misses[uri] ?: return false
+        if (now() - at < 30_000_000_000L) return true
+        misses.remove(uri)
+        return false
+    }
+
+    @Synchronized fun record(uri: String) {
+        misses[uri] = now()
+        if (misses.size > 512) misses.remove(misses.keys.first())
+    }
+
+    @Synchronized fun clear() = misses.clear()
+}
+
 internal val FOLDER_COVER_NAMES = listOf("cover", "folder", "front")
 
 /** The picture a folder of songs keeps for all of them. */

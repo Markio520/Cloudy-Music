@@ -37,8 +37,8 @@ func loadProtectedDevice(dir string) (cloud.Device, bool, error) {
 	return windowsSecretStore().LoadDevice(dir)
 }
 
-func clearProtectedDevice(dir string) {
-	windowsSecretStore().ClearDevice(dir)
+func clearProtectedDevice(dir string) error {
+	return windowsSecretStore().ClearDevice(dir)
 }
 
 func encodeLibraryLogins(b []byte) ([]byte, error) { return syncclient.DefaultSecretStore().Protect(b) }

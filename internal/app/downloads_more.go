@@ -8,6 +8,7 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/download"
+	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
@@ -134,24 +135,37 @@ func songKeys(ids []int64) []string {
 	return keys
 }
 
-// removeDownload deletes a downloaded song, and once it is gone what was
-// written beside it: its lyrics. A song in use by another program stays, and
-// its lyrics with it.
-func removeDownload(path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+// Delete only inside the active download folder, even when a saved path
+// predates a folder change or a subfolder was replaced by a junction.
+func removeDownload(root *os.Root, path string) error {
+	rel, err := filepath.Rel(root.Name(), path)
+	if err != nil || !filepath.IsLocal(rel) || !local.Playable(filepath.Ext(rel)) {
+		return errOutsideDownloads
+	}
+	info, err := root.Lstat(rel)
+	if os.IsNotExist(err) {
+		// Forget the missing entry, but leave a separately added .lrc alone.
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	os.Remove(download.LyricsPath(path))
-	return nil
-}
-
-// dropEmptyDirs takes away the folders a deleted song left empty, up to
-// root, the download folder: laid out in folders of its artist or album
-// (#83), they would stay behind. A folder with anything in it stays.
-func dropEmptyDirs(root, path string) {
-	for dir := filepath.Dir(path); pathWithin(root, dir) && downloadPathKey(dir) != downloadPathKey(root); dir = filepath.Dir(dir) {
-		if os.Remove(dir) != nil {
-			return
+	if !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	if err := root.Remove(rel); err != nil {
+		return err
+	}
+	lrc := download.LyricsPath(rel)
+	if info, err := root.Lstat(lrc); err == nil && info.Mode().IsRegular() {
+		_ = root.Remove(lrc)
+	}
+	// Remove only empty album/artist directories under the same root.
+	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
+		info, err := root.Lstat(dir)
+		if err != nil || !info.IsDir() || root.Remove(dir) != nil {
+			break
 		}
 	}
+	return nil
 }

@@ -19,6 +19,7 @@ type wavStream struct {
 	wavFormat       // what the header says of the sound
 	frames    int64 // in all
 	r         *bufio.Reader
+	input     downloadReader
 	pos       int64 // the frame Read returns next
 	raw       []byte
 	spec      *spectrum
@@ -61,14 +62,25 @@ const (
 	wavExtensible = 0xfffe
 )
 
+// waitAt tracks the known extent. A local file may have shrunk, or an
+// ahead range changed, before peek actually reads the chunk.
+func pcmHeaderBytes(dl *download, off int64, n int) []byte {
+	if dl.waitAt(off, int64(n)) {
+		if b := dl.peek(off, n); len(b) == n {
+			return b
+		}
+	}
+	return nil
+}
+
 // readWAVHeader reads the chunks of the WAV at off, from "RIFF" (or
 // "RF64") to the start of its "data".
 func readWAVHeader(dl *download, off int64) (wavFormat, error) {
 	le := binary.LittleEndian
-	if !dl.waitAt(off, 12) {
+	head := pcmHeaderBytes(dl, off, 12)
+	if head == nil {
 		return wavFormat{}, io.ErrUnexpectedEOF
 	}
-	head := dl.peek(off, 12)
 	riff := string(head[:4])
 	if riff != "RIFF" && riff != "RF64" && riff != "BW64" || string(head[8:12]) != "WAVE" {
 		return wavFormat{}, errors.New("wav: not a WAV file")
@@ -77,22 +89,29 @@ func readWAVHeader(dl *download, off int64) (wavFormat, error) {
 	var haveFmt bool
 	var big int64 // the size of "data" from RF64's "ds64", which then says 0xffffffff
 	for at := off + 12; ; {
-		if !dl.waitAt(at, 8) {
+		c := pcmHeaderBytes(dl, at, 8)
+		if c == nil {
 			return wavFormat{}, errors.New("wav: no data chunk")
 		}
-		c := dl.peek(at, 8)
 		id, n := string(c[:4]), int64(le.Uint32(c[4:8]))
 		body := at + 8
 		switch id {
 		case "ds64":
-			if n >= 16 && dl.waitAt(body, 16) {
-				big = int64(le.Uint64(dl.peek(body+8, 8)))
+			if n >= 16 {
+				b := pcmHeaderBytes(dl, body, 16)
+				if b == nil {
+					return wavFormat{}, io.ErrUnexpectedEOF
+				}
+				big = int64(le.Uint64(b[8:]))
 			}
 		case "fmt ":
-			if n < 16 || n > 1<<10 || !dl.waitAt(body, n) {
+			if haveFmt || n < 16 || n > 1<<10 {
 				return wavFormat{}, errors.New("wav: bad format chunk")
 			}
-			b := dl.peek(body, int(n))
+			b := pcmHeaderBytes(dl, body, int(n))
+			if b == nil {
+				return wavFormat{}, io.ErrUnexpectedEOF
+			}
 			tag := le.Uint16(b[0:2])
 			f.channels = int(le.Uint16(b[2:4]))
 			f.rate = int(le.Uint32(b[4:8]))
@@ -130,7 +149,7 @@ func readWAVHeader(dl *download, off int64) (wavFormat, error) {
 			// A WAV written as it was recorded, or cut short, can say more
 			// than there is (or 0xffffffff, or 0): the file's end is the
 			// sound's.
-			if size := dl.totalSize(); size > 0 && (n == 0 || body+n > size) {
+			if size := dl.totalSize(); size > 0 && (n == 0 || n > size-body) {
 				f.truncated = n > 0 && n != 0xffffffff
 				n = size - body
 			}
@@ -165,7 +184,12 @@ func (s *wavStream) format() (rate, bits int) { return s.rate, s.valid }
 func (s *wavStream) seek(frame int64) {
 	s.pos = frame
 	at := s.start + frame*int64(s.align)
-	s.r = bufio.NewReaderSize(&downloadReader{d: s.dl, pos: at, rebuffer: s.dl.parent == nil}, 64<<10)
+	s.input = downloadReader{d: s.dl, pos: at, rebuffer: s.dl.parent == nil}
+	if s.r == nil {
+		s.r = bufio.NewReaderSize(&s.input, 64<<10)
+	} else {
+		s.r.Reset(&s.input)
+	}
 }
 
 func (s *wavStream) Read(dst []float32) (int, error) {

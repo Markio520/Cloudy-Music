@@ -1,7 +1,10 @@
 package serverui
 
 import (
+	"image/png"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,8 +12,72 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestInvitationConnectionGuidance(t *testing.T) {
+	for _, mode := range []string{"local", "lan"} {
+		t.Run(mode, func(t *testing.T) {
+			w := &window{
+				dir:      t.TempDir(),
+				settings: settings{Port: "19763"},
+				state:    state{online: true, users: []cloud.User{{ID: "u1", Name: "小雨", DeviceLimit: 2}}},
+				page:     pagePeople, selected: "u1", memberQuery: "小雨",
+			}
+			link := "http://127.0.0.1:19763#123456"
+			if mode == "lan" {
+				w.LAN, w.status.LANAddr = true, "192.168.1.5:19763"
+				link = "https://" + w.status.LANAddr + "/pin/" + strings.Repeat("A", 43) + "#123456"
+			}
+			var err error
+			w.code, err = inviteBitmap(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.invite = cloud.Pairing{Code: "123456", Link: link, Expires: time.Now().Add(5 * time.Minute).Unix()}
+			tt := testerFor(w, 880, 620)
+			if mode == "lan" {
+				tt.SetDark(true)
+				tt.SetSize(510, 450)
+				tt.SetScale(2)
+			}
+			tt.Frame()
+			if dir := os.Getenv("CLOUDY_SERVER_SHOTS"); dir != "" {
+				f, err := os.Create(filepath.Join(dir, "invite-"+mode+".png"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := png.Encode(f, tt.Image()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "lan" {
+				if !tt.HasText("邀请二维码") || !tt.HasText("连接同一网络，扫码或粘贴完整链接") || tt.HasText("复制配对码") {
+					t.Fatal(tt.Texts())
+				}
+				return
+			}
+			if !tt.HasText("复制配对码") || tt.HasText("邀请二维码") {
+				t.Fatal(tt.Texts())
+			}
+			if err := tt.Click("设置连接方式"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if w.activePage() != pageHelp || w.code != nil || !tt.HasText("局域网访问") {
+				t.Fatal(tt.Texts())
+			}
+			if err := tt.Click("返回"); err != nil {
+				t.Fatal(err)
+			}
+			if w.activePage() != pagePeople || w.memberQuery != "小雨" || w.opening != "u1" {
+				t.Fatal("member context lost")
+			}
+		})
+	}
+}
+
 func TestMemberPanesDialogsAndMissingAddress(t *testing.T) {
 	w := &window{
+		dir:      t.TempDir(),
 		settings: settings{Port: "19763"},
 		state:    state{online: true, users: []cloud.User{{ID: "u1", Name: "小雨", DeviceLimit: 2}}},
 		page:     pagePeople,
@@ -37,7 +104,7 @@ func TestMemberPanesDialogsAndMissingAddress(t *testing.T) {
 	}
 
 	// Without an external address the add slot leads to its configuration.
-	if err := tt.Click("配置外网"); err != nil {
+	if err := tt.Click("设置设备连接"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

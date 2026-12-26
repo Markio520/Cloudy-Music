@@ -13,7 +13,19 @@ import (
 var lanAdapters = cloud.LANAdapters
 
 // reachable reports whether invitations carry an address other devices can use.
-func (w *window) reachable() bool { return w.LAN || strings.TrimSpace(w.Base) != "" }
+func (w *window) reachable() bool {
+	if w.LAN {
+		return w.status.LANAddr != ""
+	}
+	return strings.TrimSpace(w.Base) != ""
+}
+
+func (w *window) connectionHint() string {
+	if w.LAN {
+		return cloud.ErrNoLANAddress.Error()
+	}
+	return "当前仅本机可用。同一网络请开启局域网访问，跨网络请配置外部 HTTPS 地址。"
+}
 
 // localLink reports a link that only this computer can open.
 func localLink(link string) bool {

@@ -130,7 +130,7 @@ func readMP4(r io.ReaderAt, size int64, s *Song) {
 			if kind == 14 {
 				mime = "image/png"
 			}
-			if s.Picture == nil {
+			if !s.skipPicture && s.Picture == nil {
 				s.Picture, s.PictureMIME = append([]byte(nil), v...), mime
 			}
 		}

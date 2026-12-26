@@ -3,8 +3,8 @@ package app
 import (
 	"errors"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"io/fs"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 type downloadDelete struct {
@@ -38,6 +39,11 @@ func (a *app) confirmDeleteDownload(tr model.Track) {
 	}
 	if path == "" {
 		a.toast = "没有找到这首歌的本地文件"
+		a.redraw()
+		return
+	}
+	if !a.inDownloads(path) {
+		a.toast = "文件不在当前下载文件夹，已保留"
 		a.redraw()
 		return
 	}
@@ -143,17 +149,24 @@ func (a *app) removeDownloads(paths []string, done func(removed map[string]bool,
 	a.offWindow(func() func() {
 		removed := make(map[string]bool, len(paths))
 		var kept []error
+		folder, openErr := os.OpenRoot(root)
+		if openErr == nil {
+			defer folder.Close()
+		}
 		for _, path := range paths {
 			key := downloadPathKey(path)
 			if key == playing {
 				kept = append(kept, errDownloadPlaying)
 				continue
 			}
-			if err := removeDownload(path); err != nil {
+			if openErr != nil {
+				kept = append(kept, openErr)
+				continue
+			}
+			if err := removeDownload(folder, path); err != nil {
 				kept = append(kept, err)
 				continue
 			}
-			dropEmptyDirs(root, path)
 			removed[key] = true
 		}
 		return func() {
@@ -201,12 +214,15 @@ func (a *app) offWindow(work func() func()) {
 }
 
 var errDownloadPlaying = errors.New("正在播放")
+var errOutsideDownloads = errors.New("不属于当前下载文件夹中的音频")
 
 // deleteReason says why a file could not be deleted.
 func deleteReason(err error) string {
 	switch {
 	case errors.Is(err, errDownloadPlaying):
 		return "正在播放"
+	case errors.Is(err, errOutsideDownloads):
+		return errOutsideDownloads.Error()
 	case fileInUse(err):
 		return "文件正被占用"
 	case errors.Is(err, fs.ErrPermission):

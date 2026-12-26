@@ -57,7 +57,7 @@ class UiPrefs(private val context: Context) {
             }
             isFontFile(part)
         }.getOrDefault(false)
-        if (!ok || !part.renameTo(fontFile)) {
+        if (!ok || !installFont(part, fontFile)) {
             part.delete()
             return false
         }
@@ -68,6 +68,22 @@ class UiPrefs(private val context: Context) {
     fun useSystemFont() {
         fontFile.delete()
         prefs.edit().remove("font_name").apply()
+    }
+}
+
+// A native font reader can keep the validated file mapped (notably on Windows hosts).
+// Never copy straight over the working font, even if the first rename was refused.
+private fun installFont(part: File, target: File): Boolean {
+    if (part.renameTo(target)) return true
+    val staged = File(target.path + ".new")
+    return try {
+        part.copyTo(staged, overwrite = true)
+        staged.renameTo(target)
+    } catch (_: java.io.IOException) {
+        false
+    } finally {
+        staged.delete()
+        part.delete()
     }
 }
 

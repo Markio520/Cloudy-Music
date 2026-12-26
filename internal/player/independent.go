@@ -5,18 +5,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"image"
-	_ "image/jpeg"
-	_ "image/png"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"math"
 	"net/http"
 	"os"
 	"time"
 
+	"golang.org/x/image/draw"
+
+	"github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
 	"github.com/Markio520/Cloudy-Music/internal/local"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // SourcesChanged runs on the main thread after publishing the new manager.
@@ -205,17 +208,73 @@ func decodeSource(ctx context.Context, s stream) (int64, error) {
 
 // trackCover never sends a restored URL to an origin outside the active library.
 func (p *Player) trackCover(ctx context.Context, t model.Track) ([]byte, error) {
-	if !p.Independent {
-		return fetchCover(t)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if t.LocalPath != "" {
+	var b []byte
+	var err error
+	switch {
+	case !p.Independent && p.fetchCover != nil:
+		b, err = p.fetchCover(t)
+	case !p.Independent:
+		b, err = cover.Fetch(coverURL(t))
+	case t.LocalPath != "":
 		song, err := local.Read(t.LocalPath)
 		if err != nil {
 			return nil, err
 		}
-		return song.Picture, nil
+		b = song.Picture
+	default:
+		b, err = p.FetchSourceCover(ctx, t.Album.PicURL, 0)
 	}
-	return p.FetchSourceCover(ctx, t.Album.PicURL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return mediaArtwork(ctx, b, int(CoverSize.Load()))
+}
+
+// Scale only the copy sent to system media controls. The source URL may
+// be signed and the original artwork is also used by the library.
+func mediaArtwork(ctx context.Context, b []byte, size int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if size <= 0 || len(b) == 0 {
+		return b, nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || max(cfg.Width, cfg.Height) <= size {
+		return b, nil
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > (8192*8192)/cfg.Height {
+		return nil, errors.New("cover exceeds pixel limit")
+	}
+	release, err := cover.ReserveLarge(ctx, cfg.Width*cfg.Height)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	src, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	long := max(cfg.Width, cfg.Height)
+	w, h := max(1, cfg.Width*size/long), max(1, cfg.Height*size/long)
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	var out bytes.Buffer
+	if dst.Opaque() {
+		err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 92})
+	} else {
+		err = png.Encode(&out, dst)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), ctx.Err()
 }
 
 // FetchSourceCover shares the resolver, cancellation and image limits used

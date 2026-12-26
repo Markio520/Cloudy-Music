@@ -148,9 +148,9 @@ try {
         New-Item -ItemType Directory -Force -Path $webDir | Out-Null
 
         $browser = @(
+            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
             "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
         ) | Where-Object { Test-Path $_ } | Select-Object -First 1
         if (-not $browser) { throw 'Edge/Chrome headless browser not found' }
 
@@ -250,7 +250,7 @@ p_srv = subprocess.Popen([
     '-admin-password-file', str(pw_file), '-log-stdout',
 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 p_br = subprocess.Popen([
-    browser, '--headless=new', '--disable-gpu', '--no-sandbox',
+    browser, '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--force-device-scale-factor=1', f'--remote-debugging-port={cdp_port}',
     f'--user-data-dir={profile}', 'about:blank',
 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -303,7 +303,11 @@ try:
             if ws.call('Runtime.evaluate', {'expression': 'document.readyState', 'returnByValue': True}).get('result', {}).get('value') == 'complete': break
             time.sleep(0.1)
         time.sleep(0.2)
-    def js(e): return ws.call('Runtime.evaluate', {'expression': e, 'returnByValue': True}).get('result', {}).get('value')
+    def js(e):
+        result = ws.call('Runtime.evaluate', {'expression': e, 'returnByValue': True})
+        if 'exceptionDetails' in result:
+            raise RuntimeError("Browser action failed on the admin page")
+        return result.get('result', {}).get('value')
     def snap(name, w, h, theme='light', full=False):
         ws.call('Emulation.setEmulatedMedia', {'features': [{'name': 'prefers-color-scheme', 'value': theme}]})
         ws.call('Emulation.setDeviceMetricsOverride', {'width': w, 'height': h, 'deviceScaleFactor': 1, 'mobile': (w <= 500)})
@@ -319,6 +323,7 @@ try:
         (out_dir / name).write_bytes(base64.b64decode(ws.call('Page.captureScreenshot', params)['data']))
     base = f'http://127.0.0.1:{admin_port}'
     nav(f'{base}/admin')
+    assert js('!!document.querySelector("input[name=password]")'), 'Login form missing'
     snap('login-light-1366x768.png', 1366, 768, 'light')
     snap('login-dark-1366x768.png', 1366, 768, 'dark')
     snap('login-light-360x800.png', 360, 800, 'light')
@@ -326,6 +331,7 @@ try:
     js(f'document.querySelector("input[name=password]").value={json.dumps(pw)};document.querySelector("form").submit();')
     time.sleep(0.8)
     nav(f'{base}/admin/members')
+    assert js(r'!!document.querySelector("form[action=\"/admin/users\"]")'), 'Login did not reach member management'
     js("(() => { const f = [...document.querySelectorAll('form')].find(x => (x.getAttribute('action')||'').endsWith('/admin/users')); f.querySelector('input[name=name]').value='family-demo'; f.submit(); })()")
     time.sleep(0.8)
     nav(f'{base}/admin/backups')
@@ -347,8 +353,10 @@ try:
     snap('security-light-1366x768.png', 1366, 768, 'light', True)
     snap('security-dark-360x800.png', 360, 800, 'dark', True)
     nav(f'{base}/admin/members')
+    assert js('document.body.innerText.includes("family-demo")'), 'Member was not created'
     js("(() => { const f = [...document.querySelectorAll('form')].find(x => (x.getAttribute('action')||'').endsWith('/admin/invite')); if (f) f.submit(); })()")
     time.sleep(0.8)
+    assert js('!!document.querySelector(".dlg .link")'), 'Device invitation missing'
     snap('invite-qr-light-1366x768.png', 1366, 768, 'light', False)
     snap('invite-qr-dark-360x800.png', 360, 800, 'dark', True)
 finally:

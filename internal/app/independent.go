@@ -43,6 +43,7 @@ type independentCatalog struct {
 	last                                       *model.Track
 	wasPlaying                                 bool
 	results                                    []model.Track
+	localSearch                                customsource.CatalogSearch[model.Track]
 	cachedRemote, cachedFiles, cachedDownloads *model.Track
 	cachedQuery, cachedFilter                  string
 	sizes                                      [3]int
@@ -57,6 +58,13 @@ type catalogRequest struct {
 	scope     string
 	failed    bool
 	rejected  map[[2]string]bool
+}
+
+// Release old library snapshots even when their page is not visible.
+func (c *independentCatalog) dropMerged() {
+	c.localSearch = customsource.CatalogSearch[model.Track]{}
+	c.cachedFiles, c.cachedDownloads, c.cachedRemote = nil, nil, nil
+	c.results, c.original = nil, nil
 }
 
 func (r *catalogRequest) clear() {
@@ -89,7 +97,8 @@ func (a *app) sourcesChanged() {
 	cat.filter = ""
 	cat.listing.clear()
 	cat.searching.clear()
-	cat.tracks, cat.matches, cat.results = nil, nil, nil
+	cat.tracks, cat.matches = nil, nil
+	cat.dropMerged()
 	if a.win == nil {
 		return
 	}
@@ -194,6 +203,9 @@ func (a *app) loadIndependent(r route) {
 	}
 	switch r.page {
 	case pageSearch:
+		if len(a.settings.LocalFolders) > 0 && (a.catalog.filter == "" || a.catalog.filter == "local") {
+			a.loadLibrary(false)
+		}
 		a.queryCatalog(r.query)
 	case pageLocal:
 		a.loadLibrary(false)
@@ -358,10 +370,14 @@ func (a *app) catalogTracks(query string) []model.Track {
 	if c.results != nil && c.cachedRemote == firstTrack(remote) && c.cachedFiles == firstTrack(files) && c.cachedDownloads == firstTrack(downloads) && c.cachedQuery == query && c.cachedFilter == filterKey && c.sizes == sizes {
 		return c.results
 	}
+	if c.cachedFiles != firstTrack(files) || c.cachedDownloads != firstTrack(downloads) ||
+		c.sizes[1] != len(files) || c.sizes[2] != len(downloads) {
+		c.localSearch = customsource.CatalogSearch[model.Track]{}
+	}
 	c.cachedRemote, c.cachedFiles, c.cachedDownloads = firstTrack(remote), firstTrack(files), firstTrack(downloads)
 	c.cachedQuery, c.cachedFilter, c.sizes = query, filterKey, sizes
 	c.original = nil
-	result, localCount := customsource.MergeLocalAndRemote(
+	result, localCount := c.localSearch.Merge(
 		query,
 		[][]model.Track{files, downloads},
 		remote,

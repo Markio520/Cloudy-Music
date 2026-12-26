@@ -1344,7 +1344,7 @@ func (g *lyricGlide) step(c *ui.Context, s *ui.ScrollState) float32 {
 // among the others: a click plays one there, and the list stays as it is.
 func (a *app) queuePane(c *ui.Context) {
 	a.queueRows(c, &a.queueList, &a.queueAt, queueLook{
-		text: white, head: white.Alpha(0.5), artist: white.Alpha(0.55), time: white.Alpha(0.4),
+		text: white, head: white.Alpha(0.76), artist: white.Alpha(0.72), time: white.Alpha(0.68),
 		on: white.Alpha(0.12), hover: white.Alpha(0.08), pill: white.Alpha(0.1), dark: true,
 	}, 58, 42)
 }
