@@ -3,6 +3,8 @@
 param(
     [string]$SevenZip = '',
     [string]$Candidate = 'build/windows-candidate',
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')]
+    [string]$Batch,
     [switch]$InventoryOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -182,7 +184,16 @@ if ($digests['Server/Cloudy-Server.exe'] -ne $digests['Server/Cloudy Server.exe'
 Assert-ZipInventory "$root/Portable/Cloudy-Music-Portable.zip" $player 'Player' $digests
 Assert-ZipInventory "$root/Server/Cloudy-Server-Windows.zip" $files 'Server' $digests
 $SevenZip = Resolve-SevenZip $SevenZip
-$work = New-Item -ItemType Directory -Force "build/temp/验收 隔离 $([guid]::NewGuid())"
+$scratch = Resolve-FullPath 'build/temp' $PWD.Path
+if ($Batch) { $scratch = Join-Path $scratch $Batch }
+foreach ($dir in (Join-Path $PWD.Path 'build'), (Join-Path $PWD.Path 'build/temp'), $scratch) {
+    if ((Test-Path -LiteralPath $dir) -and ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Linked inventory staging directory: $dir"
+    }
+}
+$workPath = [IO.Path]::GetFullPath((Join-Path $scratch "验收 隔离 $([guid]::NewGuid())"))
+New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+$work = New-Item -ItemType Directory -Path $workPath
 Expand-Archive -LiteralPath "$root/Portable/Cloudy-Music-Portable.zip" -DestinationPath "$work/便携"
 Expand-Archive -LiteralPath "$root/Server/Cloudy-Server-Windows.zip" -DestinationPath "$work/独立服务"
 & $SevenZip x "$root/Installer/Cloudy-Music-Setup.exe" "-o$work/安装内容" -y | Out-Null
@@ -248,6 +259,11 @@ if ($LASTEXITCODE -ne 0) { throw "server measure failed with exit code $LASTEXIT
         }
     }
     if ($work -and (Test-Path -LiteralPath $work.FullName)) {
+        if ((Resolve-Path -LiteralPath $work.FullName).ProviderPath -ne $workPath -or
+            [IO.Path]::GetDirectoryName($workPath) -ne $scratch -or
+            ((Get-Item -LiteralPath $workPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected candidate inventory directory'
+        }
         Remove-Item -LiteralPath $work.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

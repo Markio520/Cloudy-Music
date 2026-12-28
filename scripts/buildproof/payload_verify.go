@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,53 +173,48 @@ func collectFiles(root string) (map[string]string, error) {
 	return result, nil
 }
 
-func extractZipArchive(zipPath, destDir string) error {
+// Read the original ZIP entries, before a filesystem could collapse duplicate
+// names, case variations, backslashes or other aliases. Only exact names from
+// the already verified loose payload are allowed.
+func verifyPayloadZip(zipPath, label string, expected map[string]string) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return fmt.Errorf("open zip %s: %w", zipPath, err)
 	}
 	defer zr.Close()
 
-	cleanDest := filepath.Clean(destDir)
+	remaining := maps.Clone(expected)
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
+		want, ok := remaining[f.Name]
+		if !ok {
+			return fmt.Errorf("%s unexpected or duplicate member %q", label, f.Name)
 		}
-		name := filepath.ToSlash(f.Name)
-		if strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
-			return fmt.Errorf("invalid zip member path %q in %s", f.Name, zipPath)
-		}
-		target := filepath.Join(cleanDest, filepath.FromSlash(name))
-		if !strings.HasPrefix(filepath.Clean(target), cleanDest+string(os.PathSeparator)) {
-			return fmt.Errorf("zip path escapes destination %q in %s", f.Name, zipPath)
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-			return err
+		delete(remaining, f.Name)
+		// Check both UNIX type and Windows directory/device/reparse attributes,
+		// regardless of the creator OS declared by the ZIP header.
+		kind := (f.ExternalAttrs >> 16) & 0xf000
+		if !f.Mode().IsRegular() || (kind != 0 && kind != 0x8000) || f.ExternalAttrs&0x450 != 0 || f.UncompressedSize64 == 0 {
+			return fmt.Errorf("%s invalid member type or empty file: %q", label, f.Name)
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		n, copyErr := io.Copy(out, rc)
-		closeErr := out.Close()
-		rcCloseErr := rc.Close()
+		h := sha256.New()
+		_, copyErr := io.Copy(h, rc)
+		closeErr := rc.Close()
 		if copyErr != nil {
-			return copyErr
+			return fmt.Errorf("%s read %s: %w", label, f.Name, copyErr)
 		}
 		if closeErr != nil {
 			return closeErr
 		}
-		if rcCloseErr != nil {
-			return rcCloseErr
+		if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want) {
+			return fmt.Errorf("%s payload hash mismatch for %s", label, f.Name)
 		}
-		if n == 0 {
-			return fmt.Errorf("empty zip member %q in %s", f.Name, zipPath)
-		}
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("%s missing %d required members", label, len(remaining))
 	}
 	return nil
 }
@@ -245,62 +241,55 @@ func verifyExactInventory(label string, required []string, actual map[string]str
 }
 
 func verifyServerSumsFile(manifestPath string, actualHashes map[string]string, prefix string) error {
-	info, err := os.Stat(manifestPath)
-	if err != nil {
-		return fmt.Errorf("stat server manifest %s: %w", manifestPath, err)
+	expected := map[string]string{}
+	for _, f := range serverPayloadFiles {
+		if f != "SHA256SUMS.txt" {
+			key := f
+			if prefix != "" {
+				key = prefix + "/" + f
+			}
+			expected[f] = actualHashes[key]
+		}
 	}
-	if info.Size() == 0 || info.Size() > 4096 {
-		return fmt.Errorf("invalid server manifest size for %s: %d", manifestPath, info.Size())
+	return verifyManifest(manifestPath, "server", expected)
+}
+
+// Match each line to a known file, never use a path supplied by the manifest
+// to read the filesystem. Only the root list uses Windows path separators.
+func verifyManifest(manifestPath, label string, expected map[string]string) error {
+	info, err := os.Lstat(manifestPath)
+	if err != nil {
+		return fmt.Errorf("stat %s manifest %s: %w", label, manifestPath, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 4096 {
+		return fmt.Errorf("invalid %s manifest type or size for %s", label, manifestPath)
 	}
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return fmt.Errorf("read server manifest %s: %w", manifestPath, err)
+		return err
 	}
-	text := string(raw)
-	if strings.HasSuffix(text, "\r\n") {
-		text = strings.TrimSuffix(text, "\r\n")
-	} else {
-		text = strings.TrimSuffix(text, "\n")
-	}
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-
-	remaining := map[string]bool{}
-	for _, f := range serverPayloadFiles {
-		if f != "SHA256SUMS.txt" {
-			remaining[f] = true
-		}
-	}
-
-	for _, line := range lines {
+	text := strings.TrimSuffix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	remaining := maps.Clone(expected)
+	for _, line := range strings.Split(text, "\n") {
 		m := sha256LinePattern.FindStringSubmatch(line)
 		if m == nil {
 			return fmt.Errorf("malformed line in %s: %q", manifestPath, line)
 		}
-		wantHash := strings.ToLower(m[1])
 		name := m[2]
-		if !remaining[name] {
+		if label == "root" {
+			name = strings.ReplaceAll(name, "\\", "/")
+		}
+		gotHash, ok := remaining[name]
+		if !ok {
 			return fmt.Errorf("unexpected or duplicate entry %q in %s", name, manifestPath)
 		}
 		delete(remaining, name)
-		key := name
-		if prefix != "" {
-			key = prefix + "/" + name
-		}
-		gotHash, ok := actualHashes[key]
-		if !ok {
-			return fmt.Errorf("missing file %q referenced by %s", name, manifestPath)
-		}
-		if !strings.EqualFold(gotHash, wantHash) {
-			return fmt.Errorf("server manifest digest mismatch for %s in %s: manifest=%s actual=%s", name, manifestPath, wantHash, gotHash)
+		if !strings.EqualFold(gotHash, m[1]) {
+			return fmt.Errorf("%s manifest digest mismatch for %s in %s", label, name, manifestPath)
 		}
 	}
 	if len(remaining) > 0 {
-		var missing []string
-		for k := range remaining {
-			missing = append(missing, k)
-		}
-		sort.Strings(missing)
-		return fmt.Errorf("server manifest %s missing entries: %s", manifestPath, strings.Join(missing, ", "))
+		return fmt.Errorf("%s manifest %s missing %d entries", label, manifestPath, len(remaining))
 	}
 	return nil
 }
@@ -349,59 +338,47 @@ func verifyCandidatePayload(root string, opts payloadVerifyOptions) error {
 		return err
 	}
 
-	// Create an isolated temporary workspace for extracting ZIPs and NSIS installer.
+	// Require all 26 root entries, including both packages, before extraction.
+	rootHashes := map[string]string{}
+	for name, hash := range playerHashes {
+		rootHashes["Player/"+name] = hash
+	}
+	for name, hash := range serverHashes {
+		rootHashes["Server/"+name] = hash
+	}
+	for dir, name := range map[string]string{"Portable": "Cloudy-Music-Portable.zip", "Installer": "Cloudy-Music-Setup.exe"} {
+		files, err := collectFiles(filepath.Join(absRoot, dir))
+		if err != nil {
+			return err
+		}
+		if err := verifyExactInventory(dir, []string{name}, files); err != nil {
+			return err
+		}
+		rootHashes[dir+"/"+name] = files[name]
+	}
+	if err := verifyManifest(filepath.Join(absRoot, "SHA256SUMS.txt"), "root", rootHashes); err != nil {
+		return err
+	}
+
+	// 4–5. Verify archive contents directly without writing any ZIP member.
+	if err := verifyPayloadZip(filepath.Join(absRoot, "Portable", "Cloudy-Music-Portable.zip"), "portable zip", playerHashes); err != nil {
+		return err
+	}
+	serverZipHashes := map[string]string{}
+	for _, f := range serverPayloadFiles {
+		serverZipHashes[f] = serverHashes[f]
+	}
+	if err := verifyPayloadZip(filepath.Join(serverDir, "Cloudy-Server-Windows.zip"), "server zip", serverZipHashes); err != nil {
+		return err
+	}
+
+	// 6. Extract the NSIS payload using 7-Zip, without executing the installer.
+	installerPath := filepath.Join(absRoot, "Installer", "Cloudy-Music-Setup.exe")
 	tmpDir, err := os.MkdirTemp("", "cloudy-payload-verify-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
-
-	// 4. Verify Portable/Cloudy-Music-Portable.zip.
-	portableZip := filepath.Join(absRoot, "Portable", "Cloudy-Music-Portable.zip")
-	if _, err := sha256File(portableZip); err != nil {
-		return fmt.Errorf("check Portable/Cloudy-Music-Portable.zip: %w", err)
-	}
-	portableExtract := filepath.Join(tmpDir, "portable")
-	if err := extractZipArchive(portableZip, portableExtract); err != nil {
-		return fmt.Errorf("extract Portable/Cloudy-Music-Portable.zip: %w", err)
-	}
-	portableHashes, err := collectFiles(portableExtract)
-	if err != nil {
-		return fmt.Errorf("inspect extracted portable zip: %w", err)
-	}
-	if err := verifyExactInventory("Portable/Cloudy-Music-Portable.zip", playerRequired, portableHashes); err != nil {
-		return err
-	}
-	for _, rel := range playerRequired {
-		if !strings.EqualFold(portableHashes[rel], playerHashes[rel]) {
-			return fmt.Errorf("portable zip payload hash mismatch for %s", rel)
-		}
-	}
-
-	// 5. Verify Server/Cloudy-Server-Windows.zip.
-	serverZip := filepath.Join(absRoot, "Server", "Cloudy-Server-Windows.zip")
-	serverZipExtract := filepath.Join(tmpDir, "server-zip")
-	if err := extractZipArchive(serverZip, serverZipExtract); err != nil {
-		return fmt.Errorf("extract Server/Cloudy-Server-Windows.zip: %w", err)
-	}
-	serverZipHashes, err := collectFiles(serverZipExtract)
-	if err != nil {
-		return fmt.Errorf("inspect extracted server zip: %w", err)
-	}
-	if err := verifyExactInventory("Server/Cloudy-Server-Windows.zip", serverPayloadFiles, serverZipHashes); err != nil {
-		return err
-	}
-	for _, f := range serverPayloadFiles {
-		if !strings.EqualFold(serverZipHashes[f], playerHashes["Server/"+f]) {
-			return fmt.Errorf("server zip payload hash mismatch for %s", f)
-		}
-	}
-
-	// 6. Extract and verify Installer/Cloudy-Music-Setup.exe.
-	installerPath := filepath.Join(absRoot, "Installer", "Cloudy-Music-Setup.exe")
-	if _, err := sha256File(installerPath); err != nil {
-		return fmt.Errorf("check Installer/Cloudy-Music-Setup.exe: %w", err)
-	}
 	installerExtract := filepath.Join(tmpDir, "installer")
 	if err := os.MkdirAll(installerExtract, 0755); err != nil {
 		return err
@@ -434,52 +411,14 @@ func verifyCandidatePayload(root string, opts payloadVerifyOptions) error {
 			return fmt.Errorf("installer payload hash mismatch for %s", rel)
 		}
 	}
-	var unexpected []string
+	for name := range nsisAllowedExtras {
+		if _, ok := installerHashes[name]; !ok {
+			return fmt.Errorf("installer missing required plugin: %s", name)
+		}
+	}
 	for rel := range installerHashes {
-		if reqSet[rel] || nsisAllowedExtras[rel] || strings.HasPrefix(rel, "$PLUGINSDIR/") {
-			continue
-		}
-		unexpected = append(unexpected, rel)
-	}
-	if len(unexpected) > 0 {
-		sort.Strings(unexpected)
-		return fmt.Errorf("installer contains unexpected files: %s", strings.Join(unexpected, ", "))
-	}
-
-	// 7. If top-level SHA256SUMS.txt exists, verify every listed entry matches disk.
-	rootManifest := filepath.Join(absRoot, "SHA256SUMS.txt")
-	if _, err := os.Stat(rootManifest); err == nil {
-		if err := verifyRootManifest(absRoot, rootManifest); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func verifyRootManifest(absRoot, manifestPath string) error {
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return err
-	}
-	text := strings.TrimSpace(string(raw))
-	if text == "" {
-		return fmt.Errorf("empty root manifest %s", manifestPath)
-	}
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	for _, line := range lines {
-		m := sha256LinePattern.FindStringSubmatch(line)
-		if m == nil {
-			return fmt.Errorf("malformed line in root SHA256SUMS.txt: %q", line)
-		}
-		wantHash := strings.ToLower(m[1])
-		rel := filepath.ToSlash(m[2])
-		full := filepath.Join(absRoot, filepath.FromSlash(rel))
-		gotHash, err := sha256File(full)
-		if err != nil {
-			return fmt.Errorf("root SHA256SUMS.txt entry %s: %w", rel, err)
-		}
-		if !strings.EqualFold(gotHash, wantHash) {
-			return fmt.Errorf("root SHA256SUMS.txt digest mismatch for %s", rel)
+		if !reqSet[rel] && !nsisAllowedExtras[rel] {
+			return fmt.Errorf("installer contains unexpected file: %s", rel)
 		}
 	}
 	return nil

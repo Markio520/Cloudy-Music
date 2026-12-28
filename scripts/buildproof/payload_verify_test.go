@@ -121,6 +121,7 @@ func buildTestCandidate(t *testing.T, spec testCandidateSpec) string {
 	}
 	writeZipFile(t, filepath.Join(root, "Installer", "Cloudy-Music-Setup.exe"), installerMap)
 
+	writeTestRootManifest(t, root)
 	return root
 }
 

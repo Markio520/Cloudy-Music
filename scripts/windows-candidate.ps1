@@ -3,6 +3,8 @@
 # Pass -AllowWorkingTreeSnapshot for pre-commit verification using a clean isolated snapshot.
 param(
     [string]$Output = 'build/windows-candidate',
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')]
+    [string]$Batch,
     [switch]$AllowWorkingTreeSnapshot,
     [string]$SevenZip = ''
 )
@@ -18,6 +20,8 @@ $env:CGO_ENABLED = '0'
 $env:GIT_NO_REPLACE_OBJECTS = '1'
 $env:MYGO_SIGNER = $null
 $env:MYGO_SIGN_SETTINGS = $null
+$env:MYGO_LDFLAGS = $null
+$env:MYGO_INSPECTOR = $null
 $env:MYGO_UPDATER_PRIVATE_KEY = $null
 $env:MYGO_UPDATER_DELTA_FEEDS = $null
 $env:GOARCH = 'amd64'
@@ -63,6 +67,9 @@ function Test-SnapshotExcluded([string]$RelativeSlashPath) {
     if ($norm -eq 'build' -or $norm.StartsWith('build/', [StringComparison]::OrdinalIgnoreCase)) { return $true }
     if ($norm.StartsWith('resources/windows-amd64/Server/', [StringComparison]::OrdinalIgnoreCase)) { return $true }
     $leaf = [IO.Path]::GetFileName($norm)
+    if ($leaf -match '(?i)\.(pfx|p12|pem|key|seed|jks|keystore|cloudysource|cloudybridge|apk|aar)$' -or
+        $leaf -in @('release.properties', 'local.properties', 'custom-sources.json', 'cloud-device.json') -or
+        ($leaf -like '.env*' -and $leaf -notlike '*.example')) { throw 'Private or generated file in candidate input' }
     if ($leaf -like '*.sqlite' -or $leaf -like '*.sqlite-*' -or $leaf -like '*.db' -or $leaf -like '*.log') { return $true }
     return $false
 }
@@ -70,10 +77,26 @@ function Test-SnapshotExcluded([string]$RelativeSlashPath) {
 Set-Location (Resolve-FullPath '..' $PSScriptRoot)
 $repoRoot = $PWD.Path
 $dest = Resolve-FullPath $Output $repoRoot
+if (Test-Path -LiteralPath $dest) {
+    if (-not (Test-Path -LiteralPath $dest -PathType Container) -or
+        (Get-Item -LiteralPath $dest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        (Get-ChildItem -LiteralPath $dest -Force | Select-Object -First 1)) {
+        throw "Candidate output must be a new or empty directory: $dest"
+    }
+}
 $rev = (& git rev-parse HEAD).Trim()
 Assert-LastExitCode 'git rev-parse HEAD'
 
-$stage = New-Item -ItemType Directory -Force (Join-Path $repoRoot "build/temp/pack-$([guid]::NewGuid())")
+$scratch = Join-Path $repoRoot 'build/temp'
+if ($Batch) { $scratch = Join-Path $scratch $Batch }
+$stagePath = [IO.Path]::GetFullPath((Join-Path $scratch "pack-$([guid]::NewGuid())"))
+foreach ($dir in (Join-Path $repoRoot 'build'), (Join-Path $repoRoot 'build/temp'), $scratch) {
+    if ((Test-Path -LiteralPath $dir) -and ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Linked candidate staging directory: $dir"
+    }
+}
+New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+$stage = New-Item -ItemType Directory -Path $stagePath
 $srcDir = Join-Path $stage.FullName 'src'
 $sourceZip = Join-Path $stage.FullName 'source.zip'
 $changedFilesPath = Join-Path $stage.FullName 'changed-files.txt'
@@ -101,7 +124,12 @@ try {
             $srcPath = Join-Path $repoRoot ($norm.Replace('/', '\'))
             if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) { continue }
             $item = Get-Item -LiteralPath $srcPath -Force
-            if ($item.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Device)) { continue }
+            if ($item.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Device)) {
+                throw "Unexpected non-regular file: $norm"
+            }
+            for ($parent = $item.Directory; $parent -and $parent.FullName -ne $repoRoot; $parent = $parent.Parent) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked input directory: $norm" }
+            }
             $dstPath = Join-Path $srcDir ($norm.Replace('/', '\'))
             $dstParent = [IO.Path]::GetDirectoryName($dstPath)
             if (-not (Test-Path -LiteralPath $dstParent)) {
@@ -119,6 +147,14 @@ try {
 
     Push-Location -LiteralPath $srcDir
     try {
+        $config = Get-Content -LiteralPath 'mygo.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($config.updates -or $config.windows.certificate -or $config.windows.signCommand -or $config.resources) {
+            throw 'Unsigned candidates require the public resource list and no signing or update settings.'
+        }
+        $inputs = Get-ChildItem -LiteralPath $srcDir -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
+            $path = (Get-RelativePathCompat $srcDir $_.FullName).Replace('\', '/')
+            "$((Get-FileHash -LiteralPath $_.FullName).Hash)  $path"
+        }
         $env:GOTOOLCHAIN = 'go' + (Get-Content -LiteralPath '.go-version' -Raw).Trim()
         $goVersion = (& go env GOVERSION).Trim()
         Assert-LastExitCode 'go env GOVERSION'
@@ -144,7 +180,7 @@ try {
         Write-AsciiFile (Join-Path $server.FullName 'SHA256SUMS.txt') (($serverSumLines -join "`r`n") + "`r`n")
 
         $distDir = Join-Path $stage.FullName 'dist'
-        & go tool mygo build -platform windows/amd64 -o $distDir
+        & go tool mygo build -platform windows/amd64 -o $distDir -skip-build-command
         Assert-LastExitCode 'go tool mygo build'
 
         $appExe = Get-ChildItem -LiteralPath $distDir -Filter 'Cloudy Music.exe' -Recurse -File | Select-Object -First 1
@@ -162,12 +198,10 @@ try {
 
         foreach ($name in 'Player', 'Server', 'Installer', 'Portable') {
             $subDir = Join-Path $dest $name
-            if (Test-Path -LiteralPath $subDir) {
-                Remove-Item -LiteralPath $subDir -Recurse -Force
-            }
-            New-Item -ItemType Directory -Force -Path $subDir | Out-Null
+            New-Item -ItemType Directory -Path $subDir | Out-Null
         }
         New-Item -ItemType Directory -Force -Path (Join-Path $dest 'Evidence') | Out-Null
+        Write-Utf8NoBom (Join-Path $dest 'Evidence/source-inputs.sha256') (($inputs -join "`n") + "`n")
 
         if ($AllowWorkingTreeSnapshot) {
             $revLines = @(
@@ -201,7 +235,6 @@ try {
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         function New-StandardZip([string]$SourceDir, [string]$ZipPath) {
-            if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
             $zip = [IO.Compression.ZipFile]::Open($ZipPath, [IO.Compression.ZipArchiveMode]::Create)
             try {
                 foreach ($f in Get-ChildItem -LiteralPath $SourceDir -File -Recurse | Sort-Object FullName) {
@@ -269,11 +302,7 @@ try {
         }
         Write-Utf8NoBom $manifest (($manifestLines -join "`r`n") + "`r`n")
         $targetManifest = Join-Path $dest 'SHA256SUMS.txt'
-        if (Test-Path -LiteralPath $targetManifest -PathType Leaf) {
-            [IO.File]::Replace($manifest, $targetManifest, $null)
-        } else {
-            [IO.File]::Move($manifest, $targetManifest)
-        }
+        [IO.File]::Move($manifest, $targetManifest)
 
         # Automatically verify the staged candidate, ZIPs, and NSIS installer internal payload.
         $verifyArgs = @('run', './scripts/buildproof', '-verify-candidate', $dest)
@@ -287,6 +316,11 @@ try {
     }
 } finally {
     if ($stage -and (Test-Path -LiteralPath $stage.FullName)) {
+        if ((Resolve-Path -LiteralPath $stage.FullName).ProviderPath -ne $stagePath -or
+            [IO.Path]::GetDirectoryName($stagePath) -ne $scratch -or
+            ((Get-Item -LiteralPath $stagePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected candidate staging directory'
+        }
         Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
