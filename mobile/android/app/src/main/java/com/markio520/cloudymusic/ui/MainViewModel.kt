@@ -215,6 +215,8 @@ data class MainUiState(
     val consentSaveFailed: Boolean = false,
     val accountProfile: AccountProfile? = null,
     val myDevices: List<AuthorizedDevice> = emptyList(),
+    val removingDevices: Set<String> = emptySet(),
+    val resolvingApprovals: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val isCloudBusy: Boolean = false,
     val lastSyncAt: Long = 0L,
@@ -346,9 +348,48 @@ data class MainUiState(
 
     fun disconnected() = copy(
         cloudDevice = null, accountProfile = null, myDevices = emptyList(), deviceInvite = null,
+        removingDevices = emptySet(), resolvingApprovals = emptySet(),
         pendingLoginContext = null, firstJoinPrompt = null, isSyncing = false,
         lastSyncAt = 0, lastSyncSummary = null, syncConflicts = emptyList(),
     )
+}
+
+/** A single decision owns its row until the server answers. A later connection owns a new set of rows. */
+internal class DeviceAction(private val owner: Binding, private val id: String, private val approval: Boolean) {
+    private fun available(ui: MainUiState): Boolean {
+        if (owner.device == null || !owner.matches(ui.cloudDevice, ui.cloudVersion) || ui.isCloudBusy || id.isBlank()) return false
+        return if (approval) {
+            id !in ui.resolvingApprovals && ui.accountProfile?.pendingApprovals.orEmpty().any { it.id == id }
+        } else {
+            id !in ui.removingDevices && ui.accountProfile?.allowSelfRemove != false &&
+                ui.myDevices.any { it.hash == id && !it.current }
+        }
+    }
+
+    fun begin(state: MutableStateFlow<MainUiState>): Boolean = available(state.getAndUpdate { ui ->
+        when {
+            !available(ui) -> ui
+            approval -> ui.copy(resolvingApprovals = ui.resolvingApprovals + id)
+            else -> ui.copy(removingDevices = ui.removingDevices + id)
+        }
+    })
+
+    fun finish(state: MutableStateFlow<MainUiState>, success: Boolean) {
+        state.update { ui ->
+            if (!owner.matches(ui.cloudDevice, ui.cloudVersion)) return@update ui
+            if (approval) {
+                val profile = ui.accountProfile
+                ui.copy(
+                    resolvingApprovals = ui.resolvingApprovals - id,
+                    accountProfile = if (!success || profile == null) profile else
+                        profile.copy(pendingApprovals = profile.pendingApprovals.filterNot { it.id == id }),
+                )
+            } else ui.copy(
+                removingDevices = ui.removingDevices - id,
+                myDevices = if (success) ui.myDevices.filterNot { it.hash == id } else ui.myDevices,
+            )
+        }
+    }
 }
 
 // Callbacks can outlive the UI that displayed them, including while a second notice
@@ -1800,15 +1841,40 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     suspend fun renameDevice(hash: String, name: String) =
         submitCloudChange("设备名称已更新", refresh = true) { repo.renameDevice(it, hash, name.trim()) }
 
-    fun removeDevice(hash: String) {
+    fun removeDevice(hash: String, version: Long) =
+        submitDeviceAction(hash, version, approval = false, successMessage = "已移除该设备授权") {
+            repo.removeDevice(it, hash)
+        }
+
+    fun resolveApproval(approvalId: String, approve: Boolean, version: Long) =
+        submitDeviceAction(approvalId, version, approval = true,
+            successMessage = if (approve) "已允许该设备接入" else "已拒绝该设备请求",
+        ) { repo.resolveDeviceApproval(it, approvalId, approve) }
+
+    private fun submitDeviceAction(
+        id: String,
+        version: Long,
+        approval: Boolean,
+        successMessage: String,
+        request: suspend (Binding) -> CoreResult<Boolean>,
+    ) {
         val owner = cloudOwner()
+        if (owner.version != version) return
+        val edit = DeviceAction(owner, id, approval)
+        if (!edit.begin(_ui)) return
         viewModelScope.launch {
-            val res = repo.removeDevice(owner, hash)
-            if (!owner.isCurrent()) return@launch
-            if (res.ok) {
-                showMessage("已移除该设备授权")
-                refreshCloudProfile()
-            } else showMessage(res.error)
+            var success = false
+            try {
+                val result = request(owner)
+                if (!owner.isCurrent()) return@launch
+                success = result.ok && result.data == true
+                if (success) {
+                    showMessage(successMessage)
+                    refreshCloudProfile()
+                } else showMessage(result.error.ifBlank { "操作未完成，请刷新后重试" })
+            } finally {
+                edit.finish(_ui, success)
+            }
         }
     }
 
@@ -1827,18 +1893,6 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun dismissDeviceInvite() {
         inviteJob?.cancel()
         _ui.update { it.copy(deviceInvite = null) }
-    }
-
-    fun resolveApproval(approvalId: String, approve: Boolean) {
-        val owner = cloudOwner()
-        viewModelScope.launch {
-            val res = repo.resolveDeviceApproval(owner, approvalId, approve)
-            if (!owner.isCurrent()) return@launch
-            if (res.ok) {
-                showMessage(if (approve) "已允许该设备接入" else "已拒绝该设备请求")
-                refreshCloudProfile()
-            } else showMessage(res.error)
-        }
     }
 
     suspend fun logoutCloud(): String? = viewModelScope.outliveForm({ error: String? -> error?.let(::showMessage) }) {

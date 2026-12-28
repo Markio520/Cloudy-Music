@@ -33,6 +33,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -375,6 +376,7 @@ fun CloudyTrackActionSheet(
  * the buttons stay visible. Swiping down or back calls [onDismissRequest]; [onSecondary] is the left
  * button when it means something else than closing.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun CloudyDialog(
     title: String,
@@ -421,12 +423,12 @@ fun CloudyDialog(
                     },
                 content = content,
             )
-            // Borrow 6 dp on each side of the action row for independent 48 dp targets.
+            // Keep the confirmation intact even when the two labels no longer fit side by side.
             Spacer(Modifier.height(16.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (dismissLabel != null) {
                     CloudySecondaryButton(
@@ -434,7 +436,6 @@ fun CloudyDialog(
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = onSecondary,
                     )
-                    Spacer(Modifier.width(10.dp))
                 }
                 CloudyPrimaryButton(
                     label = confirmLabel,
@@ -572,7 +573,8 @@ fun CloudyPrimaryButton(
 @Composable
 fun CloudySecondaryButton(
     label: String,
-    onClick: () -> Unit,
+    /** Null if the whole card already handles this button's action. */
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
@@ -581,16 +583,16 @@ fun CloudySecondaryButton(
     val c = CloudyTheme.colors
     val fg = when {
         !enabled -> c.inkMuted
-        isDanger -> c.danger
+        isDanger -> c.dangerInk
         else -> c.inkPrimary
     }
     Row(
         modifier = modifier
-            .pressScale(enabled)
+            .pressScale(enabled && onClick != null)
             .heightIn(min = 36.dp)
             .clip(CircleShape)
             .background(if (isDanger) c.dangerSoft else if (c.isDark) Color(0x14FFFFFF) else Color(0x0E000000))
-            .clickable(enabled = enabled, onClick = onClick)
+            .then(if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick))
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -615,7 +617,8 @@ fun CloudySecondaryButton(
 @Composable
 fun CloudySwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    /** Null when a containing row already owns the toggle and its accessibility role. */
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -636,12 +639,14 @@ fun CloudySwitch(
             .height(26.dp)
             .clip(CircleShape)
             .drawBehind { drawRect(trackColor) }
-            .toggleable(
-                value = checked,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
+            .then(
+                if (onCheckedChange == null) Modifier else Modifier.toggleable(
+                    value = checked,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                ),
             )
             .padding(2.dp),
         contentAlignment = Alignment.CenterStart,

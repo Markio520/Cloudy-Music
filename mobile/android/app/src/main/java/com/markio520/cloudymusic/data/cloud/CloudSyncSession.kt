@@ -299,7 +299,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         } while (true)
         val remote = CloudyCore.previewRestore(device).checked()
         return Coordinator.buildFirstConnectPreview(
-            db.getFavoriteKeys().size, counts.favorites.size, db.getPlaylists().size, counts.playlists.size,
+            db.getFavoriteLinks().size, counts.favorites.size, db.getPlaylists().size, counts.playlists.size,
             db.getAllLocalTracks().size, remote.extras.history?.songs?.size ?: 0,
             remote.extras.progress != null, remote.profile?.preferences != null, Coordinator.loadScopePrefs(store),
         )
@@ -312,9 +312,9 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         // Store IDs only inside this device's database, never in a portable profile.
         commitScopeChange(expected, prefs) {
             val lists = JSONArray()
-            if (prefs.syncFavorites && current.favoritesCount > 0) lists.put(listSnapshot("我喜欢", db.getFavoriteTracks()))
+            if (prefs.syncFavorites && current.favoritesCount > 0) lists.put(listSnapshot("我喜欢", db.getFavoriteLinkTracks()))
             if (prefs.syncPlaylists) db.getPlaylists().forEach {
-                lists.put(listSnapshot(it.name, db.getPlaylistTracks(it.id)))
+                lists.put(listSnapshot(it.name, db.getPlaylistLinks(it.id)))
             }
             db.putState("cloud_pre_merge", lists.toString())
             db.putState("cloud_member", device.library)
@@ -336,7 +336,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
 
     fun saveConflict(id: String, kind: String) {
         val playlist = db.getPlaylists().firstOrNull { it.id == id } ?: return
-        val local = listSnapshot(playlist.name, db.getPlaylistTracks(id))
+        val local = listSnapshot(playlist.name, db.getPlaylistLinks(id))
         val record = ConflictCopyRecord(java.util.UUID.randomUUID().toString(), playlist.name,
             "已保存同步前的本机歌曲与顺序", kind, id, local.toString(), "{}", System.currentTimeMillis())
         Coordinator.saveConflictCopy(filesDir, store, record)
@@ -358,26 +358,36 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         }
     }
 
-    fun snapshot(library: Boolean = false): PersonalBackupSnapshot = Coordinator.createBackupSnapshot(
-        PersonalBackupPreferences(
-            appearance = repo.getThemePreference().name,
-            accentPreset = repo.getAccentPreset().name,
-            accentCustom = repo.getCustomAccent(),
-            surfaceMaterial = repo.getSurfaceMaterial().name,
-            stageStyle = repo.getPlayerStageStyle().name,
-            audioQuality = repo.getAudioQualityPreference().name,
-            swipeToSkip = repo.getSwipeToSkip(),
-            lyricTrans = repo.loadLyricsPrefs().displayMode in setOf(LyricDisplayMode.BILINGUAL, LyricDisplayMode.TRANSLATION),
-            lyricDisplayMode = repo.loadLyricsPrefs().displayMode.name,
-            fadeOnPlayPause = db.getState("fade_on_play_pause", "true") == "true",
-        ),
-        Coordinator.loadScopePrefs(store), db.getSourcePacks(), repo.defaultDeviceName(),
-        if (library) repo.backupLibrary() else null,
-    )
+    fun snapshot(library: Boolean = false): PersonalBackupSnapshot =
+        if (library) db.writableDatabase.transaction(exclusive = false) { readSnapshot(true) }
+        else readSnapshot(false)
 
-    fun restore(json: String, scope: BackupRestoreScope, expected: Long = connectionVersion) {
+    private fun readSnapshot(library: Boolean): PersonalBackupSnapshot {
+        val display = repo.loadLyricsPrefs().displayMode
+        return Coordinator.createBackupSnapshot(
+            PersonalBackupPreferences(
+                appearance = repo.getThemePreference().name,
+                accentPreset = repo.getAccentPreset().name,
+                accentCustom = repo.getCustomAccent(),
+                surfaceMaterial = repo.getSurfaceMaterial().name,
+                stageStyle = repo.getPlayerStageStyle().name,
+                audioQuality = repo.getAudioQualityPreference().name,
+                swipeToSkip = repo.getSwipeToSkip(),
+                lyricTrans = display in setOf(LyricDisplayMode.BILINGUAL, LyricDisplayMode.TRANSLATION),
+                lyricDisplayMode = display.name,
+                fadeOnPlayPause = db.getState("fade_on_play_pause", "true") == "true",
+            ),
+            Coordinator.loadScopePrefs(store), db.getSourcePacks(), repo.defaultDeviceName(),
+            if (library) repo.backupLibrary() else null,
+        )
+    }
+
+    fun restore(json: String, scope: BackupRestoreScope, expected: Long = connectionVersion): RestoreResult {
         requireConnection(expected)
-        val result = Coordinator.restoreWithRollback(filesDir, snapshot(library = true), json, scope) { target, selected ->
+        var committedLyrics: LyricsUserPrefs? = null
+        val result = Coordinator.restoreWithRollback(
+            filesDir, snapshot(library = true), json, scope, transactionalApply = true,
+        ) { target, selected ->
             commitScopeChange(expected, target.syncScope.takeIf { selected.restoreSyncScope }) {
                 if (selected.restoreLibrary) target.library?.let { repo.mergeBackup(it, sameIds = !confirmed) }
                 if (selected.restorePreferences) with(target.preferences) {
@@ -392,22 +402,27 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
                     db.putState("fade_on_play_pause", fadeOnPlayPause.toString())
                     val mode = if (lyricDisplayMode.isNotBlank()) LyricDisplayMode.fromStorage(lyricDisplayMode)
                         else if (lyricTrans) LyricDisplayMode.BILINGUAL else LyricDisplayMode.ORIGINAL
-                    repo.saveLyricsPrefs(lyrics.copy(displayMode = mode))
+                    val next = lyrics.copy(displayMode = mode)
+                    db.putState(LyricsUserPrefs.KV_KEY, next.toJson())
+                    committedLyrics = next
                 }
                 if (selected.restoreSources) {
                     val installed = db.getSourcePacks().associateBy { it.id }
                     for (source in target.portableSources) {
-                        if (installed[source.id]?.fingerprint != source.fingerprint) continue
-                        db.setSourcePackEnabled(source.id, source.enabled)
-                        repo.setSourceChildren(source.id, source.children)
+                        val pack = installed[source.id]
+                        if (pack == null || pack.fingerprint != source.fingerprint ||
+                            !repo.restoreSourceState(pack, source.enabled, source.children)
+                        ) throw CloudSyncFailure("本机音源已改变或无法写入，请重新预览")
                     }
                 }
             }
         }
         if (!result.ok) throw CloudSyncFailure(result.error)
+        committedLyrics?.let { repo.lyricsPrefs.tryEmit(it) }
+        return result
     }
 
-    fun restoreProfile(profile: CloudProfile, scope: BackupRestoreScope, expected: Long = connectionVersion) {
+    fun restoreProfile(profile: CloudProfile, scope: BackupRestoreScope, expected: Long = connectionVersion): RestoreResult {
         requireConnection(expected)
         val current = snapshot()
         val preferences = profile.preferences
@@ -415,11 +430,11 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
             preferences = preferences?.let(current.preferences::withCloud) ?: current.preferences,
             portableSources = profile.sources.orEmpty().map { PortableSourceRef(it.id, it.fingerprint, it.enabled, it.children) },
         )
-        restore(Coordinator.serializeBackupSnapshot(target), scope.copy(
+        return restore(Coordinator.serializeBackupSnapshot(target), scope.copy(
             restoreSyncScope = false,
             restoreLibrary = false,
             restorePreferences = scope.restorePreferences && preferences != null,
-            restoreSources = scope.restoreSources && profile.sources != null,
+            restoreSources = scope.restoreSources && !profile.sources.isNullOrEmpty(),
         ), expected)
     }
 

@@ -988,6 +988,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 }
 
                 AppOverlay.PRIVATE_CLOUD -> {
+                    val displayedConnection = ui.cloudVersion
                     PrivateCloudScreen(
                         cloud = cloud,
                         ui = ui,
@@ -1004,10 +1005,10 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onDismissFirstJoin = viewModel::dismissFirstJoinPrompt,
                         onChangePassword = viewModel::changePassword,
                         onRenameDevice = viewModel::renameDevice,
-                        onRemoveDevice = viewModel::removeDevice,
+                        onRemoveDevice = { viewModel.removeDevice(it, displayedConnection) },
                         onGenerateDeviceInvite = viewModel::generateDeviceInvite,
                         onDismissDeviceInvite = viewModel::dismissDeviceInvite,
-                        onResolveApproval = viewModel::resolveApproval,
+                        onResolveApproval = { id, allow -> viewModel.resolveApproval(id, allow, displayedConnection) },
                         onSubmitQuotaRequest = viewModel::submitQuotaRequest,
                         onCancelPendingLogin = viewModel::cancelPendingLogin,
                         onLogout = viewModel::logoutCloud,

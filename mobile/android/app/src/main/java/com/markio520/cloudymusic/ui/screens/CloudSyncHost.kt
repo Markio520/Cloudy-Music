@@ -242,7 +242,7 @@ class CloudActions internal constructor(
     fun restore(entry: LocalBackupEntry?, selection: BackupRestoreScope) = runTask {
         val previewed = snapshot
         val previewEntry = selected
-        withContext(writes) {
+        val result = withContext(writes) {
             if (entry != null) {
                 val json = File(entry.filePath).readText()
                 if (entry != previewEntry || Coordinator.parseBackupSnapshot(json) != previewed) {
@@ -262,14 +262,30 @@ class CloudActions internal constructor(
         selected = null
         snapshot = null
         remote = null
-        vm.reloadCloudPreferences()
-        if (entry != null && selection.restoreLibrary) vm.refreshLibrary()
-        if (selection.restorePreferences) vm.playback.setFadeOnPlayPause(withContext(writes) {
-            repo.db.getState("fade_on_play_pause", "true") == "true"
-        })
-        refreshFiles()
+        message = afterRestore(result.skippedSources) {
+            vm.reloadCloudPreferences()
+            if (entry != null && selection.restoreLibrary) vm.refreshLibrary()
+            if (selection.restorePreferences) vm.playback.setFadeOnPlayPause(withContext(writes) {
+                repo.db.getState("fade_on_play_pause", "true") == "true"
+            })
+            refreshFiles()
+            refresh()
+        }
+    }
+}
+
+/** A refresh failure after commit must not prompt a second restore. */
+internal suspend fun afterRestore(skippedSources: Int, refresh: suspend () -> Unit): String {
+    val message = if (skippedSources > 0) {
+        "已恢复可用配置，跳过 ${skippedSources} 个与本机不匹配的音源"
+    } else "已恢复所选配置"
+    return try {
         refresh()
-        message = "已恢复所选配置"
+        message
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        "$message。页面刷新未完成，请重新打开查看"
     }
 }
 
@@ -384,7 +400,12 @@ fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudAction
                 onSelectLocalBackup = actions::selectFile,
                 onConfirmRestoreLocal = actions::restore,
                 onConfirmRestoreCloud = { actions.restore(null, it) },
-                onDismissPreview = { actions.selected = null; actions.snapshot = null },
+                onDismissPreview = {
+                    if (!actions.busy) {
+                        actions.selected = null
+                        actions.snapshot = null
+                    }
+                },
             )
         }
     }

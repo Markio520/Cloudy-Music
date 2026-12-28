@@ -575,9 +575,12 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         .use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
 
     fun getFavoriteLinkTracks(): List<TrackItem> {
-        val visible = getFavoriteTracks().associateBy { it.identityKey }
+        val visible = getFavoriteTracks()
+        val order = favoriteOrder()
+        if (order.size == visible.size) return visible
+        val byKey = visible.associateBy { it.identityKey }
         val hidden = hiddenTracks()
-        return favoriteOrder().mapNotNull { visible[it] ?: hidden[it] }
+        return order.mapNotNull { byKey[it] ?: hidden[it] }
     }
 
     /** Arranges the favorites. [pendingId] marks an order of the user that still has to reach the cloud. */
@@ -1117,6 +1120,14 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
         return out
+    }
+
+    internal fun restoreSourceState(id: String, fingerprint: String, enabled: Boolean, childrenJson: String): Boolean {
+        val cv = ContentValues().apply {
+            put("enabled", if (enabled) 1 else 0)
+            put("children_json", childrenJson)
+        }
+        return writableDatabase.update("source_packs", cv, "id = ? AND fingerprint = ?", arrayOf(id, fingerprint)) == 1
     }
 
     fun setSourcePackEnabled(id: String, enabled: Boolean) {

@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -75,6 +80,7 @@ import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.IconTile
 import com.markio520.cloudymusic.ui.components.PlainIconButton
+import com.markio520.cloudymusic.core.AuthorizedDevice
 import com.markio520.cloudymusic.data.cloud.ConflictCopyRecord
 import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
 import com.markio520.cloudymusic.ui.player.formatPlayerTime
@@ -132,18 +138,19 @@ fun PrivateCloudScreen(
     var showPasswordDialog by rememberSaveable { mutableStateOf(false) }
     var showQuotaDialog by rememberSaveable { mutableStateOf(false) }
     var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
-    var confirmRemoveHash by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDeviceTarget by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
-    var discardCopy by remember(cloud) { mutableStateOf<ConflictCopyRecord?>(null) }
+    var discardCopy by remember(cloud, ui.accountProfile?.userId, conflictCopies) { mutableStateOf<ConflictCopyRecord?>(null) }
     discardCopy?.let { record ->
         CloudyDialog(
             title = "不再保留「${record.title}」？",
             subtitle = "这份副本会从本机删除，歌单不受影响。",
-            onDismissRequest = { discardCopy = null },
+            onDismissRequest = { if (discardCopy === record) discardCopy = null },
             confirmLabel = "不再保留",
             onConfirm = {
-                discardCopy = null
-                cloud.discardCopy(record)
+                if (discardCopy === record) {
+                    discardCopy = null
+                    cloud.discardCopy(record)
+                }
             },
         ) {}
     }
@@ -156,7 +163,6 @@ fun PrivateCloudScreen(
         showQuotaDialog = false
         showLogoutConfirm = false
         renameDeviceTarget = null
-        confirmRemoveHash = null
     }
 
     Box(
@@ -202,61 +208,7 @@ fun PrivateCloudScreen(
             } else {
                 val profile = ui.accountProfile
                 item {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(c.emerald.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = c.emerald, modifier = Modifier.size(24.dp))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = profile?.nickname?.ifBlank { profile.username }?.ifBlank { "已配对设备" } ?: "已连接私人云",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = c.inkPrimary,
-                                    )
-                                    if (profile?.admin == true) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(c.accentSoft)
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        ) {
-                                            Text("管理员", style = MaterialTheme.typography.labelSmall, color = c.accent)
-                                        }
-                                    }
-                                }
-                                Text(displayBase(ui.cloudDevice.base), style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        val lastSync = maxOf(cloud.status.lastSyncAtMs, ui.lastSyncAt)
-                        val syncLabel = if (!cloud.confirmed) "尚未同步" else if (lastSync > 0L) {
-                            "上次同步：${SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(lastSync))}"
-                        } else "尚未同步"
-                        Text(syncLabel, style = MaterialTheme.typography.labelMedium, color = c.inkMuted)
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CloudyPrimaryButton(
-                                label = if (ui.isSyncing || cloud.busy) "处理中…" else if (cloud.confirmed) "立即双向同步" else "预览合并",
-                                icon = Icons.Rounded.Sync,
-                                enabled = !ui.isSyncing && !cloud.busy,
-                                onClick = syncAction,
-                                modifier = Modifier.weight(1f),
-                            )
-                            CloudySecondaryButton(
-                                label = "刷新状态",
-                                onClick = onRefreshProfile,
-                            )
-                        }
-                    }
+                    ConnectedCloudIdentity(ui, cloud.confirmed, cloud.busy, cloud.status.lastSyncAtMs, syncAction, onRefreshProfile)
                 }
 
                 cloud.continuation?.let { info ->
@@ -306,59 +258,7 @@ fun PrivateCloudScreen(
                 // C05: Sync Conflict Copies (recoverable without data loss)
                 if (conflictCopies.isNotEmpty()) {
                     item(key = "conflict_copies_card") {
-                        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "同步冲突副本 (${conflictCopies.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = c.inkPrimary,
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            conflictCopies.forEach { record ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                                        .background(c.surfaceElevated)
-                                        .padding(12.dp),
-                                ) {
-                                    Text(
-                                        text = record.title.ifBlank { "冲突副本" },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = c.inkPrimary,
-                                    )
-                                    if (record.summary.isNotBlank()) {
-                                        Text(
-                                            text = record.summary,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = c.inkSecondary,
-                                            modifier = Modifier.padding(top = 2.dp),
-                                        )
-                                    }
-                                    if (record.createdAtMs > 0L) {
-                                        Text(
-                                            text = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(record.createdAtMs)),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.inkMuted,
-                                            modifier = Modifier.padding(top = 2.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        CloudySecondaryButton(
-                                            label = if (record.resolved) "再次恢复" else "恢复为新歌单",
-                                            icon = Icons.Rounded.Restore,
-                                            onClick = { cloud.restoreCopy(record) },
-                                        )
-                                        CloudySecondaryButton(label = "不再保留", onClick = { discardCopy = record })
-                                    }
-                                }
-                            }
-                        }
+                        ConnectedCloudCopies(conflictCopies, cloud::restoreCopy, { discardCopy = it })
                     }
                 }
 
@@ -385,168 +285,22 @@ fun PrivateCloudScreen(
                 val pendingApprovals = profile?.pendingApprovals.orEmpty()
                 if (pendingApprovals.isNotEmpty()) {
                     item {
-                        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                            Text("待确认的新设备登录 (${pendingApprovals.size})", style = MaterialTheme.typography.titleMedium, color = c.warn)
-                            Spacer(Modifier.height(10.dp))
-                            pendingApprovals.forEach { req ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                                        .background(c.surfaceElevated)
-                                        .padding(12.dp),
-                                ) {
-                                    Text(
-                                        "${req.deviceName.ifBlank { "新设备" }} · ${req.platform.ifBlank { "未知平台" }}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = c.inkPrimary,
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        CloudyPrimaryButton(
-                                            label = "允许",
-                                            onClick = { onResolveApproval(req.id, true) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        CloudySecondaryButton(
-                                            label = "拒绝",
-                                            isDanger = true,
-                                            onClick = { onResolveApproval(req.id, false) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                            }
-                        }
+                        ConnectedCloudApprovals(ui, onResolveApproval)
                     }
                 }
 
                 item {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                        Text("我的账号", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
-                        Spacer(Modifier.height(8.dp))
-                        if (profile != null) {
-                            val quotaText = if (profile.deviceLimit > 0) {
-                                "${profile.deviceCount} / ${profile.deviceLimit} 台已授权（当前在线 ${profile.onlineCount} 台）"
-                            } else {
-                                "${profile.deviceCount} 台已授权（不限额度）"
-                            }
-                            Text("设备额度：$quotaText", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                            if (profile.deviceLimit > 0 && profile.deviceCount > profile.deviceLimit) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "已超出设备上限",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.warn,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CloudySecondaryButton(label = "修改昵称", onClick = { showNicknameDialog = true }, modifier = Modifier.weight(1f))
-                            CloudySecondaryButton(
-                                label = if (profile?.hasPassword == true) "修改密码" else "补设密码",
-                                icon = Icons.Rounded.Key,
-                                onClick = { showPasswordDialog = true },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CloudySecondaryButton(
-                                label = "添加新设备",
-                                icon = Icons.Rounded.AddLink,
-                                onClick = onGenerateDeviceInvite,
-                                modifier = Modifier.weight(1f),
-                            )
-                            CloudySecondaryButton(label = "申请提额", onClick = { showQuotaDialog = true }, modifier = Modifier.weight(1f))
-                        }
-                    }
+                    ConnectedCloudAccount(
+                        ui, { showNicknameDialog = true }, { showPasswordDialog = true },
+                        onGenerateDeviceInvite, { showQuotaDialog = true },
+                    )
                 }
 
                 item {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("我的设备 (${ui.myDevices.size})", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        if (ui.myDevices.isEmpty()) {
-                            Text("暂无设备", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                        } else {
-                            ui.myDevices.forEach { dev ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 5.dp)
-                                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                                        .background(c.surfaceElevated)
-                                        .padding(12.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(if (dev.online) c.emerald else c.inkMuted),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = dev.name.ifBlank { "未命名设备" },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = c.inkPrimary,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (dev.current) {
-                                            Text("本机", style = MaterialTheme.typography.labelSmall, color = c.accent)
-                                        }
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "${dev.platform.ifBlank { "通用设备" }} · ${if (dev.online) "在线" else "离线"}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.inkSecondary,
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        CloudySecondaryButton(
-                                            label = "改名",
-                                            onClick = { renameDeviceTarget = dev.hash to dev.name },
-                                        )
-                                        if (!dev.current && (profile?.allowSelfRemove != false)) {
-                                            if (confirmRemoveHash == dev.hash) {
-                                                CloudyPrimaryButton(
-                                                    label = "确认移除",
-                                                    isDanger = true,
-                                                    onClick = {
-                                                        confirmRemoveHash = null
-                                                        onRemoveDevice(dev.hash)
-                                                    },
-                                                )
-                                                CloudySecondaryButton(label = "取消", onClick = { confirmRemoveHash = null })
-                                            } else {
-                                                CloudySecondaryButton(
-                                                    label = "移除授权",
-                                                    isDanger = true,
-                                                    onClick = { confirmRemoveHash = dev.hash },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        CloudySecondaryButton(
-                            label = "退出私人云",
-                            icon = Icons.AutoMirrored.Rounded.Logout,
-                            isDanger = true,
-                            onClick = { showLogoutConfirm = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    ConnectedCloudDevices(
+                        ui, { hash, name -> renameDeviceTarget = hash to name }, onRemoveDevice,
+                        { showLogoutConfirm = true },
+                    )
                 }
             }
         }
@@ -1113,5 +867,372 @@ internal fun CloudPairingSection(
                 Text("凭据加密保存在本机", style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ConnectedCloudIdentity(
+    ui: MainUiState,
+    confirmed: Boolean,
+    busy: Boolean,
+    statusLastSync: Long,
+    syncAction: () -> Unit,
+    onRefreshProfile: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val profile = ui.accountProfile
+    val device = ui.cloudDevice ?: return
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(c.emerald.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = c.emerald, modifier = Modifier.size(24.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = profile?.nickname?.ifBlank { profile.username }?.ifBlank { "已配对设备" } ?: "已连接私人云",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = c.inkPrimary,
+                    )
+                    if (profile?.admin == true) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(c.accentSoft)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("管理员", style = MaterialTheme.typography.labelSmall, color = c.accentInk)
+                        }
+                    }
+                }
+                Text(displayBase(device.base), style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val lastSync = maxOf(statusLastSync, ui.lastSyncAt)
+        val syncLabel = if (!confirmed) "尚未同步" else if (lastSync > 0L) {
+            "上次同步：${SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(lastSync))}"
+        } else "尚未同步"
+        Text(syncLabel, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+        Spacer(Modifier.height(12.dp))
+        SyncActionRow(equalButtons = true, leading = { button ->
+            CloudyPrimaryButton(
+                label = if (ui.isSyncing || busy) "处理中…" else if (confirmed) "立即双向同步" else "预览合并",
+                icon = Icons.Rounded.Sync,
+                enabled = !ui.isSyncing && !busy,
+                onClick = syncAction,
+                modifier = button,
+            )
+        }, action = { button ->
+            CloudySecondaryButton(label = "刷新状态", onClick = onRefreshProfile, modifier = button)
+        })
+    }
+}
+
+@Composable
+internal fun ConnectedCloudCopies(
+    conflictCopies: List<ConflictCopyRecord>,
+    onRestore: (ConflictCopyRecord) -> Unit,
+    onDiscard: (ConflictCopyRecord) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "同步冲突副本 (${conflictCopies.size})",
+                style = MaterialTheme.typography.titleMedium,
+                color = c.inkPrimary,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        conflictCopies.forEach { record ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(CloudyCorners.Card))
+                    .background(c.surfaceElevated)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = record.title.ifBlank { "冲突副本" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.inkPrimary,
+                )
+                if (record.summary.isNotBlank()) {
+                    Text(
+                        text = record.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.inkSecondary,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                if (record.createdAtMs > 0L) {
+                    Text(
+                        text = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(record.createdAtMs)),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkMuted,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                SyncActionRow(equalButtons = true, leading = { button ->
+                    CloudySecondaryButton(
+                        label = if (record.resolved) "再次恢复" else "恢复为新歌单",
+                        icon = Icons.Rounded.Restore,
+                        onClick = { onRestore(record) },
+                        modifier = button,
+                    )
+                }, action = { button ->
+                    CloudySecondaryButton(label = "不再保留", onClick = { onDiscard(record) }, modifier = button)
+                })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ConnectedCloudApprovals(
+    ui: MainUiState,
+    onResolveApproval: (String, Boolean) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val pendingApprovals = ui.accountProfile?.pendingApprovals.orEmpty()
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+        Text("待确认的新设备登录 (${pendingApprovals.size})", style = MaterialTheme.typography.titleMedium, color = c.warn)
+        Spacer(Modifier.height(10.dp))
+        pendingApprovals.forEach { req ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(CloudyCorners.Card))
+                    .background(c.surfaceElevated)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    "${req.deviceName.ifBlank { "新设备" }} · ${req.platform.ifBlank { "未知平台" }}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.inkPrimary,
+                )
+                Spacer(Modifier.height(10.dp))
+                val resolving = req.id in ui.resolvingApprovals
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CloudyPrimaryButton(
+                        label = "允许",
+                        enabled = !resolving,
+                        onClick = { onResolveApproval(req.id, true) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    )
+                    CloudySecondaryButton(
+                        label = "拒绝",
+                        enabled = !resolving,
+                        isDanger = true,
+                        onClick = { onResolveApproval(req.id, false) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    )
+                }
+                if (resolving) Text("处理中…", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+internal fun ConnectedCloudAccount(
+    ui: MainUiState,
+    onNickname: () -> Unit,
+    onPassword: () -> Unit,
+    onGenerateDeviceInvite: () -> Unit,
+    onQuota: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val profile = ui.accountProfile
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+        Text("我的账号", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+        Spacer(Modifier.height(8.dp))
+        if (profile != null) {
+            val quotaText = if (profile.deviceLimit > 0) {
+                "${profile.deviceCount} / ${profile.deviceLimit} 台已授权（当前在线 ${profile.onlineCount} 台）"
+            } else {
+                "${profile.deviceCount} 台已授权（不限额度）"
+            }
+            Text("设备额度：$quotaText", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+            if (profile.deviceLimit > 0 && profile.deviceCount > profile.deviceLimit) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "已超出设备上限",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.warn,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        SyncActionRow(equalButtons = true, leading = { button ->
+            CloudySecondaryButton(label = "修改昵称", onClick = onNickname, modifier = button)
+        }, action = { button ->
+            CloudySecondaryButton(
+                label = if (profile?.hasPassword == true) "修改密码" else "补设密码",
+                icon = Icons.Rounded.Key,
+                onClick = onPassword,
+                modifier = button,
+            )
+        })
+        Spacer(Modifier.height(8.dp))
+        SyncActionRow(equalButtons = true, leading = { button ->
+            CloudySecondaryButton(
+                label = "添加新设备",
+                icon = Icons.Rounded.AddLink,
+                onClick = onGenerateDeviceInvite,
+                modifier = button,
+            )
+        }, action = { button ->
+            CloudySecondaryButton(label = "申请提额", onClick = onQuota, modifier = button)
+        })
+    }
+}
+
+/** A confirmation belongs to a single press and a single authorization, not just a device hash. */
+private class DeviceRemoval(val device: AuthorizedDevice) {
+    fun matches(current: AuthorizedDevice) =
+        current.hash == device.hash && current.createdAt == device.createdAt && current.name == device.name
+}
+
+@Composable
+internal fun ConnectedCloudDevices(
+    ui: MainUiState,
+    onRename: (String, String) -> Unit,
+    onRemoveDevice: (String) -> Unit,
+    onLogoutRequest: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val profile = ui.accountProfile
+    val removalState = remember(ui.cloudDevice, ui.cloudVersion, profile?.userId, profile?.currentDeviceHash) {
+        mutableStateOf<DeviceRemoval?>(null)
+    }
+    var removal by removalState
+    DisposableEffect(removalState) {
+        onDispose { removalState.value = null }
+    }
+    // An authorization can change in the same frame as the first tap, before a confirmation
+    // button has even entered composition. Invalidate the request at the card, not the button.
+    val pending = removal
+    if (pending != null && (profile?.allowSelfRemove == false ||
+        pending.device.hash in ui.removingDevices || ui.myDevices.none { !it.current && pending.matches(it) })
+    ) {
+        SideEffect { if (removal === pending) removal = null }
+    }
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("我的设备 (${ui.myDevices.size})", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+        }
+        Spacer(Modifier.height(10.dp))
+        if (ui.myDevices.isEmpty()) {
+            Text("暂无设备", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+        } else {
+            ui.myDevices.forEach { dev ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(CloudyCorners.Card))
+                        .background(c.surfaceElevated)
+                        .padding(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = dev.name.ifBlank { "未命名设备" },
+                            style = MaterialTheme.typography.titleMedium.copy(lineBreak = LineBreak.Heading),
+                            color = c.inkPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (dev.current) {
+                            Text("本机", style = MaterialTheme.typography.labelSmall, color = c.accentInk)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier.size(8.dp).clip(CircleShape)
+                                .background(if (dev.online) c.emerald else c.inkMuted),
+                        )
+                        Text(
+                            text = "${dev.platform.ifBlank { "通用设备" }} · ${if (dev.online) "在线" else "离线"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.inkSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val removing = dev.hash in ui.removingDevices
+                    val canRemove = !dev.current && profile?.allowSelfRemove != false
+                    val request = removal?.takeIf { !removing && canRemove && it.matches(dev) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CloudySecondaryButton(
+                            label = "改名",
+                            enabled = !removing,
+                            onClick = {
+                                removal = null
+                                onRename(dev.hash, dev.name)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                        if (canRemove) {
+                            // A repeated tap hits Cancel. The destructive action has its own row.
+                            CloudySecondaryButton(
+                                label = if (request == null) "移除授权" else "取消",
+                                enabled = !removing,
+                                isDanger = request == null,
+                                onClick = {
+                                    if (request == null) removal = DeviceRemoval(dev)
+                                    else if (removal === request) removal = null
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                    if (removing) Text("处理中…", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                    if (request != null) {
+                        Spacer(Modifier.height(8.dp))
+                        CloudyPrimaryButton(
+                            label = "确认移除",
+                            isDanger = true,
+                            onClick = {
+                                if (removal === request) {
+                                    removal = null
+                                    onRemoveDevice(dev.hash)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        CloudySecondaryButton(
+            label = "退出私人云",
+            icon = Icons.AutoMirrored.Rounded.Logout,
+            isDanger = true,
+            onClick = {
+                removal = null
+                onLogoutRequest()
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        )
     }
 }

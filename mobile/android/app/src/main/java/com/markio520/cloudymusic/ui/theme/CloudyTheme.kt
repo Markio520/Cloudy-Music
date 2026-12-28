@@ -107,8 +107,8 @@ fun inkOnAccent(accent: Color): Color {
 }
 
 /** Coloured small text on the corresponding tinted action chip and plain page. */
-private fun actionInk(color: Color, surface: Color, dark: Boolean): Color {
-    val behind = color.copy(alpha = 0.14f).compositeOver(surface)
+private fun actionInk(color: Color, surface: Color, dark: Boolean, tint: Float = 0.14f): Color {
+    val behind = color.copy(alpha = tint).compositeOver(surface)
     val target = if (dark) Color.White else Color.Black
     for (step in 0..25) {
         val candidate = lerp(color, target, step / 25f)
@@ -187,6 +187,11 @@ fun buildCloudyColors(
         SurfaceMaterial.LIQUID -> if (isDark) Color(0xE016161A) else Color(0xE0FFFFFF)
     }
 
+    // Danger actions also sit on raised device rows. Use the less contrasting of the two surfaces.
+    val danger = Color(0xFFE5484D)
+    val dangerAlpha = if (isDark) 0.18f else 0.12f
+    val card = cardBg.compositeOver(bgBreath)
+    val dangerSurface = if ((lum(card) > lum(paneBreath)) == isDark) card else paneBreath
     return CloudyColors(
         isDark = isDark,
         material = material,
@@ -208,8 +213,8 @@ fun buildCloudyColors(
         inkSecondary = if (isDark) Color(0xADEBEBF5) else Color(0xBD3C3C43),
         inkMuted = if (isDark) Color(0x80EBEBF5) else Color(0x943C3C43),
         accent = accent,
-        accentInk = actionInk(accent, cardBg.compositeOver(bgBreath), isDark),
-        dangerInk = actionInk(Color(0xFFE5484D), cardBg.compositeOver(bgBreath), isDark),
+        accentInk = actionInk(accent, card, isDark),
+        dangerInk = actionInk(danger, dangerSurface, isDark, maxOf(0.14f, dangerAlpha)),
         accentBright = accentBright,
         accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.10f),
         accentGlow = accent.copy(alpha = if (isDark) 0.34f else 0.24f),
@@ -222,8 +227,8 @@ fun buildCloudyColors(
         vinylGold = if (isDark) Color(0xFFE8C684) else Color(0xFF8C5F11),
         emerald = if (isDark) Color(0xFF30A46C) else Color(0xFF18794E),
         warn = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309),
-        danger = Color(0xFFE5484D),
-        dangerSoft = Color(0xFFE5484D).copy(alpha = if (isDark) 0.18f else 0.12f),
+        danger = danger,
+        dangerSoft = danger.copy(alpha = dangerAlpha),
         heart = accent,
         tileBlue = if (isDark) Color(0x333D7BD9) else Color(0x213D7BD9),
         tileGreen = if (isDark) Color(0x3330A46C) else Color(0x1F18794E),

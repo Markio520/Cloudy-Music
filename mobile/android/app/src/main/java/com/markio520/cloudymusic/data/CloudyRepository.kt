@@ -1594,7 +1594,7 @@ class CloudyRepository(private val context: Context) {
 
     /** Favorites and every playlist, the songs as the cloud knows them. */
     internal fun backupLibrary(): List<BackupList> {
-        val likes = BackupList(LIKES, "我喜欢的音乐", songs = db.getFavoriteTracks().map(::cloudSong))
+        val likes = BackupList(LIKES, "我喜欢的音乐", songs = db.getFavoriteLinkTracks().map(::cloudSong))
         return listOf(likes) + db.getPlaylists().map { p ->
             BackupList(p.id, p.name, p.description, p.pinnedAt, db.getPlaylistLinks(p.id).map(::cloudSong))
         }
@@ -1616,7 +1616,7 @@ class CloudyRepository(private val context: Context) {
         for (list in lists) {
             val tracks = list.songs.mapNotNull(::track).distinctBy { it.identityKey }
             if (list.id == LIKES) {
-                val before = db.getFavoriteTracks().map { it.identityKey }
+                val before = db.getFavoriteLinkTracks().map { it.identityKey }
                 val added = tracks.filterNot { db.isLinked(LIKES, it.identityKey) }
                 db.upsertTracks(added.filter { db.getTrack(it.identityKey) == null && db.hiddenTrack(it.identityKey) == null })
                 added.forEach { setLiked(it, true) }
@@ -1716,16 +1716,13 @@ class CloudyRepository(private val context: Context) {
         pack
     }
 
-    /**
-     * What the pack with this [id] has a switch for: the sources that are off, and the order. Sources of
-     * the pack that [children] does not name stay as they are, at the end.
-     */
-    internal fun setSourceChildren(id: String, children: List<CloudProfileChild>) {
-        val pack = db.getSourcePacks().firstOrNull { it.id == id } ?: return
+    /** Restore the switches and order together. Unmentioned sources keep their state at the end. */
+    internal fun restoreSourceState(pack: InstalledSourcePack, enabled: Boolean, children: List<CloudProfileChild>): Boolean {
         val rows = JSONArray(pack.childrenJson)
         val byId = (0 until rows.length()).map(rows::getJSONObject).associateBy { it.getString("id") }
         val named = children.distinctBy { it.id }.mapNotNull { c -> byId[c.id]?.put("enabled", c.enabled) }
-        db.upsertSourcePack(pack.copy(childrenJson = JSONArray(named + (byId.values - named.toSet())).toString()))
+        val order = JSONArray(named + (byId.values - named.toSet())).toString()
+        return db.restoreSourceState(pack.id, pack.fingerprint, enabled, order)
     }
 
     suspend fun getSourcePacks(): List<InstalledSourcePack> = withContext(Dispatchers.IO) { db.getSourcePacks() }

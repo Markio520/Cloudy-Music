@@ -355,13 +355,21 @@ data class BackupRestoreScope(
     val restoreLibrary: Boolean = true,
 ) {
     fun hasAnySelected(): Boolean = restorePreferences || restoreSyncScope || restoreSources || restoreLibrary
+
+    /** An empty user playlist is meaningful. An empty favorites list has nothing to merge. */
+    internal fun availableIn(backup: PersonalBackupSnapshot): BackupRestoreScope = copy(
+        restoreSources = restoreSources && backup.portableSources.isNotEmpty(),
+        restoreLibrary = restoreLibrary && backup.library.orEmpty().any { it.id != LIKES || it.songs.isNotEmpty() },
+    )
 }
 
 data class RestoreResult(
     val ok: Boolean,
     val rollbackFile: File? = null,
+    /** The parsed source of the restore. Membership in this snapshot does not imply the field was selected. */
     val restoredSnapshot: PersonalBackupSnapshot? = null,
     val error: String = "",
+    val skippedSources: Int = 0,
 )
 
 // =============================================================================
@@ -1082,6 +1090,7 @@ object CloudSyncCoordinator {
         targetBackupJson: String,
         scope: BackupRestoreScope = BackupRestoreScope(),
         nowMs: Long = System.currentTimeMillis(),
+        transactionalApply: Boolean = false,
         apply: (PersonalBackupSnapshot, BackupRestoreScope) -> Unit,
     ): RestoreResult {
         if (!scope.hasAnySelected()) {
@@ -1100,6 +1109,19 @@ object CloudSyncCoordinator {
             return RestoreResult(ok = false, error = "解析备份失败: ${err.message ?: "格式错误"}")
         }
 
+        // Restrict both writes to what this preview can change. Keep the complete recovery point on disk.
+        val requested = scope.availableIn(parsedTarget)
+        val installed = if (requested.restoreSources) currentSnapshot.portableSources.associateBy { it.id } else emptyMap()
+        val matches = if (requested.restoreSources) parsedTarget.portableSources.filter {
+            installed[it.id]?.fingerprint == it.fingerprint
+        } else emptyList()
+        val skipped = if (requested.restoreSources) parsedTarget.portableSources.size - matches.size else 0
+        val selected = requested.copy(restoreSources = matches.isNotEmpty())
+        if (!selected.hasAnySelected()) {
+            val reason = if (skipped > 0) "本机没有匹配的音源，请确认已安装同一发布者的对应音源包" else "没有可恢复的内容，请重新选择"
+            return RestoreResult(ok = false, error = reason)
+        }
+
         val currentJson = serializeBackupSnapshot(currentSnapshot)
         val rollbackFile = runCatching {
             createLocalRestorePoint(
@@ -1113,14 +1135,26 @@ object CloudSyncCoordinator {
         }
 
         return try {
-            apply(parsedTarget, scope)
+            apply(if (selected.restoreSources) parsedTarget.copy(portableSources = matches) else parsedTarget, selected)
             RestoreResult(
                 ok = true,
                 rollbackFile = rollbackFile,
                 restoredSnapshot = parsedTarget,
+                skippedSources = skipped,
             )
         } catch (t: Throwable) {
-            val rollback = runCatching { apply(currentSnapshot, scope) }
+            // A failed SQLite transaction rolls back its own writes. Replaying an earlier snapshot
+            // as a new merge could recreate unrelated playlists changed after it was taken.
+            if (transactionalApply) {
+                val reason = (t as? CloudSyncFailure)?.message ?: "请检查存储空间后重试"
+                return RestoreResult(ok = false, rollbackFile = rollbackFile, error = "恢复未完成，已保留恢复点。$reason")
+            }
+            val rollback = runCatching {
+                val original = if (selected.restoreSources) {
+                    currentSnapshot.copy(portableSources = matches.map { installed.getValue(it.id) })
+                } else currentSnapshot
+                apply(original, selected)
+            }
             RestoreResult(
                 ok = false,
                 rollbackFile = rollbackFile,
