@@ -1,25 +1,27 @@
 # Cloudy Music 桌面架构与共享核心
 
-2026-12-26 更新 · [共享核心架构](shared-core.md) · [平台矩阵和实机清单](platform-matrix.md) · [开发总计划](../ROADMAP.md)
+2026-12-27 更新 · [共享核心架构](shared-core.md) · [平台矩阵和实机清单](platform-matrix.md) · [开发总计划](../ROADMAP.md)
 
 Windows、Linux、macOS 共用 Go 业务核心和 MyGo 桌面界面。第四阶段 Android 已采用 Kotlin + Jetpack Compose、AndroidX Media3 和 Go AAR，此前做过隔离模拟器验证，本批只做离屏和自动化。按 2026-12-26 授权，第五阶段 Linux 与 macOS 适配已启动。iOS、iPadOS 暂缓。[产品边界](../product-scope.md) 保持不变，播放器可完全离线使用，Cloudy Server 可选并独立部署，网页只用于管理。
 
+当系统没有提供托盘，Windows 和 Linux 登录启动会显示主窗口，明确要求后台启动的命令除外。关闭行为与设置说明按本次会话的实际托盘状态显示。macOS 以菜单栏或程序坞作为返回路径。Linux 和 macOS 通过系统选择输出设备。桌面共享界面的主机离屏结果不能证明上述系统集成在目标平台可用。
+
 ## 一、桌面候选怎么使用
 
-Windows x64 验收沿用[既有指南](../testing/acceptance.md)。Linux 和 macOS 的当前桌面批次为 `ready-20261227-053839`。四个架构都已在 Windows 主机交叉构建，读取过二进制架构、包内资源和执行位，尚未在目标系统启动、播放或安装。**验包通过只说明交付文件符合检查项。**
+Windows x64 验收沿用[既有指南](../testing/acceptance.md)。Linux 和 macOS 的当前桌面批次为 `polish-20261227-112042`。四个架构都已在 Windows 主机交叉构建，读取过二进制架构、包内资源和执行位，尚未在目标系统启动、播放或安装。**验包通过只说明交付文件符合检查项。**
 
 | 目标 | 候选目录（相对仓库根） | 首次体验 |
 |---|---|---|
-| Linux x64 | `build/desktop/linux/ready-20261227-053839/linux-amd64/` | 选择 `linux-amd64.tar.gz` 结尾的包或 `_amd64.deb` |
-| Linux ARM64 | `build/desktop/linux/ready-20261227-053839/linux-arm64/` | 选择 `linux-arm64.tar.gz` 结尾的包或 `_arm64.deb` |
-| macOS Apple Silicon | `build/desktop/macos/ready-20261227-053839/darwin-arm64/` | 使用 `cloudy-music-1.0.0-darwin-arm64.zip` |
-| macOS Intel | `build/desktop/macos/ready-20261227-053839/darwin-amd64/` | 使用 `cloudy-music-1.0.0-darwin-amd64.zip` |
+| Linux x64 | `build/desktop/linux/polish-20261227-112042/linux-amd64/` | 选择 `linux-amd64.tar.gz` 结尾的包或 `_amd64.deb` |
+| Linux ARM64 | `build/desktop/linux/polish-20261227-112042/linux-arm64/` | 选择 `linux-arm64.tar.gz` 结尾的包或 `_arm64.deb` |
+| macOS Apple Silicon | `build/desktop/macos/polish-20261227-112042/darwin-arm64/` | 使用 `cloudy-music-1.0.0-darwin-arm64.zip` |
+| macOS Intel | `build/desktop/macos/polish-20261227-112042/darwin-amd64/` | 使用 `cloudy-music-1.0.0-darwin-amd64.zip` |
 
 1. 对照架构目录的 `SHA256SUMS.txt` 核对文件。Linux 可解压对应 tar 后运行 `./cloudy-music`；需要在用户目录安装时，将 tar 与同目录的 `install.sh` 放在一起运行 `sh install.sh`。Debian 包是另一种安装方式。用户级安装需要可写的 HOME，会替换 `~/.local/cloudy-music.app`，请用隔离账号。将 `XDG_DATA_HOME` 留空或设为绝对路径，菜单项由安装器改写后注册。两种安装使用同一桌面项标识，不要混装或手动复制未改写的 `.desktop`。
 2. macOS 要求 13.0 或更高版本，优先传输 ZIP，解压得到 `Cloudy Music.app`，避免直接跨文件系统复制时丢失执行位。新候选的 Apple Silicon 程序只有 Go 链接器产生的临时签名元数据，Intel 程序无签名。没有 Developer ID 签名、公证或 DMG。若系统拦截启动，记录原因，保留系统安全策略。
 3. 先用全新隔离配置离线打开合成 WAV、FLAC，验证队列、暂停、定位和自然结束。再验证已授权来源与私人云，分别记录输出设备、音频格式、冷暖启动、恢复和退出回收。不要用真实私人曲库验证删除、重命名或迁移。
 
-构建方法见 [scripts/desktop](../../scripts/desktop/README.md)。当前冻结范围与归档记录见[本轮交接](../testing/readiness-20261226.md)。目录扫描、拖入与文件管理器打开共用取消机制，退出会使未完成的批次失效。底层已提交的系统读取或排序仍需先返回。Windows 固定异步通知请求及缓冲区直到完成或取消排空，macOS 释放无效订阅，Linux 不接受远程主机的 file URI。
+构建方法见 [scripts/desktop](../../scripts/desktop/README.md)。当前冻结范围与归档记录见[本轮交接](../testing/polish-20261227.md)。目录扫描、拖入与文件管理器打开共用取消机制，退出会使未完成的批次失效。底层已提交的系统读取或排序仍需先返回。Windows 固定异步通知请求及缓冲区直到完成或取消排空，macOS 释放无效订阅，Linux 不接受远程主机的 file URI。
 
 以下保留历史归属。R3 的输入清单、各架构构建及独立验包、`internal/app`、`internal/player` 和 `internal/syncclient` 交叉静态检查、六个包的摘要集中在 `build/evidence/quality-20261226-r3/platform/`。版本号、应用标识和正式图标源保持原样。旧批次 `quality-20261226-r2` 的包与证据仍在对应 R2 目录，保留作回归对照。
 

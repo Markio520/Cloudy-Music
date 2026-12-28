@@ -2,7 +2,7 @@
 
 ## 本批未提交快照的离线复核
 
-`ready-20261227-053839` 的候选位于 `build/release/ready-20261227-053839/windows-x64/`。主仓基线为 `ea3d92d`，包含本地未提交修改。`Evidence/source-inputs.sha256` 保存快照输入，`revision.txt` 和 `build-info.json` 标记 `working-tree-snapshot`。核对 26 个载荷、内外两份 Server 清单、两份 ZIP 和安装器解包内容。只检查安装器字节。复核流程保留正式升级门槛。见[综合交接](readiness-20261226.md)。
+`polish-20261227-112042` 的候选位于 `build/release/polish-20261227-112042-r8/windows-x64/`。主仓基线为 `ea3d92d`，包含本地未提交修改。`Evidence/source-inputs.sha256` 保存快照输入，`revision.txt` 和 `build-info.json` 标记 `working-tree-snapshot`。核对 26 个载荷、内外两份 Server 清单、两份 ZIP 和安装器解包内容。只检查安装器字节。复核流程保留正式升级门槛。见[综合交接](polish-20261227.md)。
 
 ~~~powershell
 $batch = "local-$(Get-Date -Format yyyyMMdd-HHmmss)"

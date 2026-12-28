@@ -8,11 +8,11 @@
 
 ## 1. 部署包构成与获取
 
-本地未发布候选位于 `build/server/linux/ready-20261227-053839/`。从仓库根使用 `scripts/server/linux/build-linux-packages.ps1 -Batch <新批次>`，生成两个独立归档。脚本先比对目标架构、程序身份、固定文件集合和组合许可，通过后才移入交付目录。后续可在同版源码根目录复验。
+本地未发布候选位于 `build/server/linux/polish-20261227-112042/`。从仓库根使用 `scripts/server/linux/build-linux-packages.ps1 -Batch <新批次>`，生成两个独立归档。脚本先比对目标架构、程序身份、固定文件集合和组合许可，通过后才移入交付目录。后续可在同版源码根目录复验。
 
 ~~~powershell
-go run ./scripts/server/linux/tarpack -verify build/server/linux/ready-20261227-053839/cloudy-server-linux-amd64.tar.gz -arch amd64
-go run ./scripts/server/linux/tarpack -verify build/server/linux/ready-20261227-053839/cloudy-server-linux-arm64.tar.gz -arch arm64
+go run ./scripts/server/linux/tarpack -verify build/server/linux/polish-20261227-112042/cloudy-server-linux-amd64.tar.gz -arch amd64
+go run ./scripts/server/linux/tarpack -verify build/server/linux/polish-20261227-112042/cloudy-server-linux-arm64.tar.gz -arch arm64
 ~~~
 
 严格检查读取两份 ELF 与 Go 构建信息、归档根目录、权限、九个载荷和一份清单，组合 LICENSE 保留 AGPL 与署名。省略 `-arch` 只执行通用归档检查。以下实际安装与服务命令属于后续独立验收，本轮未执行。

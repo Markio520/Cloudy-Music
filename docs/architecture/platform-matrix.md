@@ -1,6 +1,6 @@
 # Cloudy Music 跨平台兼容性与风险矩阵
 
-2026-12-26 更新 · [桌面架构与验证方法](desktop-first.md) · [开发总计划](../ROADMAP.md) · [进度台账](../progress.md)
+2026-12-27 更新 · [桌面架构与验证方法](desktop-first.md) · [开发总计划](../ROADMAP.md) · [进度台账](../progress.md)
 
 当前路线是第四阶段 Android、第五阶段 Linux 和 macOS 桌面适配。按 12 月 26 日的授权，第五阶段已提前启动。iOS 和 iPadOS 不在本轮范围。Cloudy Server 单独部署、单独验收。
 
@@ -8,7 +8,7 @@
 
 ## 1. 平台与交付等级
 
-**本批 `ready-20261227-053839`** 的源码、自动化、产出和实测逐目标分列在[本轮交接](../testing/readiness-20261226.md)。Windows x64、Android 双 ABI、两种 Linux 桌面与两种 macOS 桌面、Windows 及 Linux 独立服务端均未进行本轮成品运行或安装。系统能力按[下一轮实测清单](../testing/readiness-live-20261226.md)分机验证。平台入口仍为 Go + MyGo 桌面、原生 Android、独立 Cloudy Server，版本和协议标识保持不变。
+**本批 `polish-20261227-112042`** 的源码、自动化、产出和实测逐目标分列在[本轮交接](../testing/polish-20261227.md)。Windows x64、Android 双 ABI、两种 Linux 桌面与两种 macOS 桌面、Windows 及 Linux 独立服务端均未进行本轮成品运行或安装。系统能力按[下一轮实测清单](../testing/polish-live-20261227.md)分机验证。平台入口仍为 Go + MyGo 桌面、原生 Android、独立 Cloudy Server，版本和协议标识保持不变。
 
 ### 历史平台记录 · R3 及其同期 Android
 

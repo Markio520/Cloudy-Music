@@ -1,10 +1,12 @@
 # Cloudy Music 开发总计划 · Windows + 私人云 + Android 优先
 
-2026-12-26 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心架构](architecture/shared-core.md)、[桌面优先设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
+2026-12-28 更新 · 本文是后续开发的唯一排期入口。第零阶段至第六阶段规定正式交付顺序，原有 A～L 编号继续用于专项任务和验收记录。参阅[文档导航](README.md)、[产品形态](product-scope.md)、[目录规范](architecture/directory-standard.md)、[共享核心架构](architecture/shared-core.md)、[桌面优先设计](architecture/desktop-first.md)、[第一阶段抽离清单](architecture/core-extraction-plan.md)、[跨平台矩阵](architecture/platform-matrix.md)和[进度台账](progress.md)。
 
-**第零阶段（目录规范化）、第一阶段（共享核心抽离）、第二阶段（Windows 功能完善与体验优化）、第三阶段（私人云、家庭账号与服务端完善）及第 0～3 阶段全局缺陷排查、样式交互统一与性能优化收口已完成本地交付与验收（宿主机受限项已如实标注）。按 2026-12-26 本轮授权，第四阶段 Android 继续精修，第五阶段 Linux、macOS 桌面适配已经启动。iOS 与 iPadOS 仍暂缓。** 桌面端保留 Go 与 MyGo，Android 端采用 Kotlin + Jetpack Compose + Media3 + Go 共享核心。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。
+**第零阶段（目录规范化）、第一阶段（共享核心抽离）、第二阶段（Windows 功能完善与体验优化）、第三阶段（私人云、家庭账号与服务端完善）及第 0～3 阶段全局缺陷排查、样式交互统一与性能优化收口已完成本地交付与验收（宿主机受限项已如实标注）。按 2026-12-26 至 27 日的授权，第四阶段 Android 继续精修，第五阶段 Linux、macOS 桌面适配已经启动。iOS 与 iPadOS 仍暂缓。** 桌面端保留 Go 与 MyGo，Android 端采用 Kotlin + Jetpack Compose + Media3 + Go 共享核心。每次改功能时持续遵守共享核心边界，保持播放器离线可用、私人云可选。
 
-本次以 `ea3d92d` 为交接起点，第四阶段优先处理万级曲库、封面、交互和后台播放，同时复核桌面、共享核心、跨端同步及独立服务端。第五阶段推进至主机侧自动化、交叉构建和归档复核。详见[候选交接](testing/readiness-20261226.md)与[实测清单](testing/readiness-live-20261226.md)。现有 A～L 门槛继续适用。各平台实测、正式签名、升级验证和发布均未在本批执行。
+**2026-12-27 进展**　已在上一轮未提交源码上继续第四、五阶段。Android 复核首页和播放页、队列取消、下载与成员隔离。再查大字备份预览、暂缺曲目收藏、恢复事务和设备撤权。12 月 28 日补查搜索说明、定时关闭、横屏歌词卡片、相邻歌单操作和通知重试。十万首离线夹具与真机扫描分开验收。桌面复核最窄工作区、歌单快照和系统入口。共享层用固定历史、合成 PCM 和五档曲库做对照。沿用原 A～L 验收门槛，工程复核与真实运行分别记录。详见[产品精修交接](testing/polish-20261227.md)、[十条日常流程](testing/polish-flows-20261227.md)和[后续实测](testing/polish-live-20261227.md)。阶段验收与正式发布须另外满足实测条件。
+
+上轮以 `ea3d92d` 为交接起点，第四阶段优先处理万级曲库、封面、交互和后台播放，同时复核桌面、共享核心、跨端同步及独立服务端。第五阶段推进至主机侧自动化、交叉构建和归档复核。详见[候选交接](testing/readiness-20261226.md)与[实测清单](testing/readiness-live-20261226.md)。现有 A～L 门槛继续适用。各平台实测、正式签名、升级验证和发布均未在本批执行。
 
 上一轮 R3、Windows 兼容补验和 Android 模拟器结论见[历史质量复验与交接](testing/quality-20261226.md)。
 

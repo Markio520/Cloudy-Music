@@ -2,7 +2,9 @@
 
 欢迎来到 Cloudy Music 文档中心。本页是项目全部文档的统一入口，按「项目定位 → 开发规划 → 架构与规范 → 专项手册 → 测试与交付 → 历史交接」组织。
 
-**2026-12-26 新一轮未发布候选**　[全平台离线验收与构件索引](testing/readiness-20261226.md) · [下一轮实测清单](testing/readiness-live-20261226.md)。本机入口为 `build/release/ready-20261227-053839/index.html`。本批所有目标均未实测。
+**2026-12-27 · Cloudy 产品体验精修**　[九个目标与构件](testing/polish-20261227.md) · [用户流程](testing/polish-flows-20261227.md) · [三轮视觉对照](testing/polish-visual-20261227.md) · [微基准](testing/polish-performance-20261227.md) · [问题与证据](testing/polish-issues-20261227.md) · [后续实测](testing/polish-live-20261227.md)。本机选包和图集入口为 `build/release/polish-20261227-112042-r8/index.html`。当前仅供离线工程复核，所有平台均待实测。
+
+**2026-12-26 上轮未发布候选**　[全平台离线验收与构件索引](testing/readiness-20261226.md) · [下一轮实测清单](testing/readiness-live-20261226.md)。本机入口为 `build/release/ready-20261227-053839/index.html`。本批所有目标均未实测。
 
 **2026-12-26 上一轮 R3 与兼容补验**（报告中的 build 目录和验收附件仅在构建机器上可用）　[全平台交接与体验入口](testing/quality-20261226.md) · [Windows](testing/windows-visual-20261226.md) · [Android](testing/android-quality-20261226.md) · [Cloudy Server](testing/server-quality-20261226.md) · [桌面跨平台](architecture/platform-matrix.md)
 

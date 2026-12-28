@@ -6,7 +6,11 @@
 
 共享核心继续负责可移植曲目身份、同步窗口与文件元数据。`internal/local` 提供可取消的目录遍历与逐段读取，原入口仍保留。`internal/syncclient` 按播放顺序构造含当前曲目的队列窗口。`internal/privatecloud` 负责校验可传输字段和审批领取。凭据后端按目标系统选择，移动端保留 Keystore 边界。MyGo 的窗口、托盘、监听生命周期与 Media3 的系统控制仍分别放在各平台。
 
-Android JNI 编译依赖从 `mobile/core/jni` 按目标架构、Android NDK 和 c-shared 模式枚举。清单中出现同目录的桌面源文件不能证明这些文件已链接。两种架构分别核对 ELF、JNI 导出、对齐与 AAR、APK 内的实际字节。详见[本轮交接](../testing/readiness-20261226.md)。
+本轮在 `internal/library` 增加拖动顺序的事务校验。窗口传入操作前的有序标识和新顺序，只允许当前行的完整排列，写回保留库内最新元数据。导入歌单重复曲目按出现次序处理。推荐中的专辑归属同时参考专辑名和歌手，Android 有系统专辑标识时优先按该标识分组。Go 与 Android 使用不同的候选池和排序实现，指标分别见[性能与质量对照](../testing/polish-performance-20261227.md)。
+
+移动模块也用于离线宿主测试。Darwin 的系统凭据适配依赖 purego，`mobile/go.mod` 和 `mobile/go.sum` 采用主模块既有的 v0.11.1 及校验值。Darwin 双架构的移动测试包完成交叉链接，不代表实际调用过系统凭据服务。
+
+Android JNI 编译依赖从 `mobile/core/jni` 按目标架构、Android NDK 和 c-shared 模式枚举。清单中出现同目录的桌面源文件不能证明这些文件已链接。两种架构分别核对 ELF、JNI 导出、对齐与 AAR、APK 内的实际字节。详见[本轮交接](../testing/polish-20261227.md)。
 
 ## 1. 架构分层与依赖方向
 
