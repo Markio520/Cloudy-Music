@@ -140,13 +140,16 @@ func ReadLedger(baseDir string, uid int64) ([]ListenEntry, int64) {
 	var plays []ListenEntry
 	have := map[PlayID]bool{}
 	var old []string
+	complete := true
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
+			complete = false
 			continue
 		}
 		var week []ListenEntry
 		if json.Unmarshal(b, &week) != nil {
+			complete = false
 			continue
 		}
 		if !IsWeekFile(filepath.Base(f)) {
@@ -160,7 +163,9 @@ func ReadLedger(baseDir string, uid int64) ([]ListenEntry, int64) {
 		}
 	}
 	SortPlays(plays)
-	if len(old) > 0 {
+	// Migration replaces Sunday files. A partial read must never overwrite
+	// an unreadable destination or remove the original Monday files.
+	if complete && len(old) > 0 {
 		MoveWeeks(baseDir, uid, plays, old)
 	}
 	return plays, meta.Since

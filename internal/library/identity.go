@@ -120,12 +120,13 @@ func PersistentTrack(t model.Track) model.Track {
 // IdentitySeen reports whether any stable identity of t is in seen and, if
 // not, adds all of them.
 func IdentitySeen(seen map[string]bool, t *model.Track) bool {
-	for _, k := range t.IdentityKeys() {
+	keys := t.IdentityKeys()
+	for _, k := range keys {
 		if seen[k] {
 			return true
 		}
 	}
-	for _, k := range t.IdentityKeys() {
+	for _, k := range keys {
 		seen[k] = true
 	}
 	return false

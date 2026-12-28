@@ -161,10 +161,22 @@ func ReorderPlaylist(tx *sql.Tx, id int64, tracks []model.Track) error {
 }
 
 // RelinkTrack rewrites every entry matching oldTrack across all playlists to
-// target while preserving per-row user overrides and avoiding duplicates.
+// target while preserving per-row user overrides and imported repetitions.
 func RelinkTrack(tx *sql.Tx, oldTrack, target model.Track) error {
 	newTrack := PersistentTrack(target)
-	rows, err := tx.Query("SELECT seq,playlist,track FROM entries")
+	newKey := newTrack.IdentityKey()
+	if newKey == "" {
+		return errors.New("无法识别要换到的歌曲")
+	}
+	hasImported, err := TableHasColumn(tx, "entries", "imported")
+	if err != nil {
+		return err
+	}
+	query := "SELECT seq,playlist,track,0 FROM entries"
+	if hasImported {
+		query = "SELECT seq,playlist,track,imported FROM entries"
+	}
+	rows, err := tx.Query(query)
 	if err != nil {
 		return err
 	}
@@ -172,18 +184,20 @@ func RelinkTrack(tx *sql.Tx, oldTrack, target model.Track) error {
 		seq      int64
 		playlist int64
 		cur      model.Track
+		imported bool
 	}
 	var edits []rowEdit
 	for rows.Next() {
 		var seq, pid int64
 		var raw []byte
-		if sErr := rows.Scan(&seq, &pid, &raw); sErr != nil {
+		var imported bool
+		if sErr := rows.Scan(&seq, &pid, &raw, &imported); sErr != nil {
 			rows.Close()
 			return sErr
 		}
 		var cur model.Track
 		if json.Unmarshal(raw, &cur) == nil && cur.SameRecording(&oldTrack) {
-			edits = append(edits, rowEdit{seq: seq, playlist: pid, cur: cur})
+			edits = append(edits, rowEdit{seq: seq, playlist: pid, cur: cur, imported: imported})
 		}
 	}
 	if rErr := rows.Err(); rErr != nil {
@@ -191,33 +205,43 @@ func RelinkTrack(tx *sql.Tx, oldTrack, target model.Track) error {
 		return rErr
 	}
 	rows.Close()
-	newKey := newTrack.IdentityKey()
 	for _, ed := range edits {
-		merged := MergeRelinkTrack(ed.cur, newTrack)
 		var dupSeq int64
 		var dupRaw []byte
-		dupErr := tx.QueryRow("SELECT seq,track FROM entries WHERE playlist=? AND track_key=? AND seq<>?", ed.playlist, newKey, ed.seq).Scan(&dupSeq, &dupRaw)
+		// Imported rows are positional. Repeated tracks can have distinct
+		// overrides and their entry_seq links must keep pointing at each row.
+		dupErr := sql.ErrNoRows
+		if !ed.imported {
+			dupErr = tx.QueryRow("SELECT seq,track FROM entries WHERE playlist=? AND track_key=? AND seq<>?", ed.playlist, newKey, ed.seq).Scan(&dupSeq, &dupRaw)
+		}
 		if dupErr == nil {
 			var dupTrack model.Track
-			if json.Unmarshal(dupRaw, &dupTrack) == nil {
-				preserved := MergeRelinkTrack(ed.cur, dupTrack)
-				if pb, mErr := json.Marshal(preserved); mErr == nil {
-					if _, err = tx.Exec("UPDATE entries SET track=? WHERE seq=?", pb, dupSeq); err != nil {
-						return err
-					}
-				}
+			if err := json.Unmarshal(dupRaw, &dupTrack); err != nil {
+				return err
 			}
-			_, err = tx.Exec("DELETE FROM entries WHERE seq=?", ed.seq)
-		} else if errors.Is(dupErr, sql.ErrNoRows) {
-			b, mErr := json.Marshal(merged)
-			if mErr != nil {
-				return mErr
+			if !dupTrack.SameRecording(&newTrack) {
+				return errors.New("歌单中已有的歌曲标识不一致")
 			}
-			_, err = tx.Exec("UPDATE entries SET track_key=?, track=? WHERE seq=?", newKey, b, ed.seq)
-		} else {
+			pb, err := json.Marshal(MergeRelinkTrack(ed.cur, dupTrack))
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec("UPDATE entries SET track=? WHERE seq=?", pb, dupSeq); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("DELETE FROM entries WHERE seq=?", ed.seq); err != nil {
+				return err
+			}
+			continue
+		}
+		if !errors.Is(dupErr, sql.ErrNoRows) {
 			return dupErr
 		}
+		b, err := json.Marshal(MergeRelinkTrack(ed.cur, newTrack))
 		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE entries SET track_key=?, track=? WHERE seq=?", newKey, b, ed.seq); err != nil {
 			return err
 		}
 	}

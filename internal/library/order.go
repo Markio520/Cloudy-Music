@@ -100,18 +100,25 @@ func PickerCandidates(existing *model.Playlist, groups ...[]model.Track) []model
 			seen[existing.Tracks[i].IdentityKey()] = true
 		}
 	}
-	var out []model.Track
+	// Grow a list of references, then copy each selected track just once.
+	var selected []*model.Track
 	for _, group := range groups {
 		for i := range group {
-			tr := group[i]
+			tr := &group[i]
 			k := tr.IdentityKey()
-			if seen[k] || IdentitySeen(seen, &tr) {
+			if seen[k] || IdentitySeen(seen, tr) {
 				continue
 			}
-			MarkIdentity(seen, &tr)
 			seen[k] = true
-			out = append(out, tr)
+			selected = append(selected, tr)
 		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	out := make([]model.Track, len(selected))
+	for i, tr := range selected {
+		out[i] = *tr
 	}
 	return out
 }

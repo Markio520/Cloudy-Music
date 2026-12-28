@@ -2,6 +2,7 @@ package recommend
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -160,6 +161,10 @@ func (f *FMState) Candidates(in DailyInput, seedOffset int) []model.Track {
 	}
 	opts.Day += 17 + seedOffset
 	opts.ExcludeKeys = f.Seen
+	if len(in.ExcludeKeys) > 0 {
+		opts.ExcludeKeys = maps.Clone(in.ExcludeKeys)
+		maps.Copy(opts.ExcludeKeys, f.Seen)
+	}
 	if opts.Limit <= 0 {
 		opts.Limit = 40
 	}
@@ -288,11 +293,13 @@ func (f *FMState) Ensure(in FMEnsureInput) (needSearch bool) {
 		daily = in.BuildDaily()
 	}
 	next := f.Candidates(daily, f.Gen)
-	if keepCurrent != nil && IsPlayableCandidate(keepCurrent, daily.EnabledSources, daily.StrictLossless) {
+	if keepCurrent != nil && IsPlayableCandidate(keepCurrent, daily.EnabledSources, daily.StrictLossless) &&
+		!hasAnyKey(daily.ExcludeKeys, keepCurrent.IdentityKeys()) && !daily.ExcludeKeys[TrackRecKey(keepCurrent)] {
+		currentKey := TrackRecKey(keepCurrent)
 		filtered := make([]model.Track, 0, len(next)+1)
 		filtered = append(filtered, *keepCurrent)
 		for _, tr := range next {
-			if !tr.SameRecording(keepCurrent) {
+			if !tr.SameRecording(keepCurrent) && TrackRecKey(&tr) != currentKey {
 				filtered = append(filtered, tr)
 			}
 		}

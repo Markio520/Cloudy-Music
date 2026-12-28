@@ -205,6 +205,25 @@ func RankDailyTracks(in DailyInput) []model.Track {
 	return tracks
 }
 
+// A title such as "精选" is shared by unrelated albums. An explicit album
+// artist keeps guests on the same release, otherwise use the main performer.
+type albumKey struct{ title, artist string }
+
+func affinityAlbum(t *model.Track, primary string) albumKey {
+	title := NormText(t.Album.Name)
+	if title == "" || title == "未知专辑" || title == "unknownalbum" {
+		return albumKey{}
+	}
+	artist := NormText(t.Album.TagArtist)
+	if artist == "" || artist == "未知歌手" || artist == "unknownartist" {
+		artist = primary
+	}
+	if artist == "" || artist == "未知歌手" || artist == "unknownartist" {
+		return albumKey{}
+	}
+	return albumKey{title, artist}
+}
+
 // RankDaily ranks candidate tracks using likes-first affinity, bounded recent
 // history, negative feedback, deterministic daily rotation, recording-level
 // deduplication, and artist diversity interleaving.
@@ -219,14 +238,13 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 	}
 
 	unknownArtist := NormText("未知歌手")
-	unknownAlbum := NormText("未知专辑")
 
 	likedKeys := make(map[string]bool)
 	likedArtistWeight := make(map[string]int)
 	likedArtistCount := make(map[string]int)
 	likedArtistLabel := make(map[string]string)
-	likedAlbumWeight := make(map[string]int)
-	likedAlbumTitle := make(map[string]string)
+	likedAlbumWeight := make(map[albumKey]int)
+	likedAlbumTitle := make(map[albumKey]string)
 	likedDurations := make(map[string][]int64)
 
 	for i := range in.Likes {
@@ -256,7 +274,11 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 				likedDurations[norm] = append(likedDurations[norm], s.Duration)
 			}
 		}
-		if alb := NormText(s.Album.Name); alb != "" && alb != unknownAlbum {
+		primary := ""
+		if len(s.Artists) > 0 {
+			primary = NormText(s.Artists[0].Name)
+		}
+		if alb := affinityAlbum(s, primary); alb.title != "" {
 			likedAlbumWeight[alb] = min(likedAlbumWeight[alb]+12, 24)
 			if likedAlbumTitle[alb] == "" {
 				likedAlbumTitle[alb] = s.Name
@@ -304,7 +326,8 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 
 	hasLikes := len(in.Likes) > 0
 	type pick struct {
-		t       model.Track
+		t       *model.Track
+		reason  string
 		primary string
 		score   int
 		tie     uint64
@@ -323,9 +346,9 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 
 	for _, songs := range allGroups {
 		for i := range songs {
-			s := songs[i]
+			s := &songs[i]
 			totalRaw++
-			if !IsPlayableCandidate(&s, in.EnabledSources, in.StrictLossless) {
+			if !IsPlayableCandidate(s, in.EnabledSources, in.StrictLossless) {
 				continue
 			}
 			idKeys := s.IdentityKeys()
@@ -340,7 +363,7 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 			if len(normArtists) > 0 {
 				primary = normArtists[0]
 			}
-			rk := trackRecKeyWithPrimary(&s, primary)
+			rk := trackRecKeyWithPrimary(s, primary)
 			if seenRec[rk] {
 				continue
 			}
@@ -389,7 +412,7 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 				}
 				albScore := 0
 				albRef := ""
-				if alb := NormText(s.Album.Name); alb != "" {
+				if alb := affinityAlbum(s, primary); alb.title != "" {
 					if w := likedAlbumWeight[alb]; w > 0 {
 						albScore = w
 						albRef = likedAlbumTitle[alb]
@@ -402,7 +425,7 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 						if diff < 0 {
 							diff = -diff
 						}
-						if ld > 0 && diff*4 <= ld {
+						if ld > 0 && diff <= ld/4 {
 							durBonus = 2
 							break
 						}
@@ -447,8 +470,7 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 			// Bounded daily rotation jitter so daily picks refresh across days
 			// without overriding strong likes or negative-feedback penalties.
 			score += int(hash % 7)
-			s.Reason = reason
-			picks = append(picks, pick{t: s, primary: primary, score: score, tie: hash, already: isLiked})
+			picks = append(picks, pick{t: s, reason: reason, primary: primary, score: score, tie: hash, already: isLiked})
 		}
 	}
 
@@ -508,7 +530,9 @@ func RankDaily(in DailyInput) ([]model.Track, DailyMetrics) {
 			}
 		}
 		used[chosen] = true
-		out = append(out, selected[chosen].t)
+		t := *selected[chosen].t
+		t.Reason = selected[chosen].reason
+		out = append(out, t)
 		lastArtist = selected[chosen].primary
 	}
 
