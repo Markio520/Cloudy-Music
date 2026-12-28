@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/bridgecomponent"
 )
@@ -59,6 +60,19 @@ func manifestName(m bridgecomponent.Manifest) string {
 // Staging is repeatable only for byte-identical, regular files. In
 // particular, a version collision must not silently keep another signer.
 func staged(path string, want []byte) (bool, error) {
+	// On Windows another publisher's move can make the completed file
+	// visible just before the system releases its sharing lock. Recheck
+	// the entire file, including identity, after a short bounded wait.
+	for wait := 5 * time.Millisecond; ; wait *= 2 {
+		ok, err := checkStaged(path, want)
+		if !sharingViolation(err) || wait > 160*time.Millisecond {
+			return ok, err
+		}
+		time.Sleep(wait)
+	}
+}
+
+func checkStaged(path string, want []byte) (bool, error) {
 	fi, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
