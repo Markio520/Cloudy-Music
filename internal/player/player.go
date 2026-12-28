@@ -814,7 +814,9 @@ func (p *Player) resume(restartAtEnd bool) {
 	out := p.out
 	p.playing = true
 	if !p.seeking && !out.Playing() {
-		if d := p.streamDuration(); restartAtEnd && d > 0 && p.Position() >= d-time.Second {
+		// A paused position inside the last second is still a valid
+		// position, even when the entire clip is shorter than a second.
+		if d := p.streamDuration(); restartAtEnd && d > 0 && p.Position() >= d {
 			out.Seek(0)
 		}
 		out.Play()
@@ -1594,7 +1596,10 @@ func (p *Player) Restore(s Session) bool {
 	}
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.normalizeMode()
-	p.loadSkipping(s.At, 0, false, time.Duration(max(s.Position, 0))*time.Millisecond, 1)
+	if s.Position < 0 || s.Position > math.MaxInt64/int64(time.Millisecond) {
+		s.Position = 0
+	}
+	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond, 1)
 	return true
 }
 
@@ -1630,7 +1635,7 @@ func (p *Player) finish(s *checkedStream) {
 		if !hadOut && s != nil {
 			s.Close()
 		}
-		if cachePath != "" && filepath.Dir(cachePath) == p.Cache.Dir() {
+		if cachePath != "" && filepath.Dir(cachePath) == filepath.Clean(p.Cache.Dir()) {
 			p.Cache.remove(cachePath)
 		}
 		if p.retryLoad(0, 1, err) {

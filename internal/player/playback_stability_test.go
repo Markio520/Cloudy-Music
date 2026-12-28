@@ -275,6 +275,26 @@ func TestMP3ConsecutiveID3AndFooterOpenCleanly(t *testing.T) {
 // unknownLenSilence is a decoder with unknown length (Len == -1).
 type unknownLenSilence struct{}
 
+type shortSilence struct{ silence }
+
+func (shortSilence) Len() int64 { return 38400 } // 800 ms at 48 kHz
+
+func TestResumeSubsecondTrack(t *testing.T) {
+	p := NewIsolated(func(func()) {})
+	p.Cue([]model.Track{{ID: 1, Duration: 800}})
+	out := audio.NewPlayer(shortSilence{})
+	defer out.Close()
+	out.SetVolume(0)
+	p.Attach(out)
+	p.fade.attach(out, 1)
+	p.playing = false
+	p.Seek(400 * time.Millisecond)
+	p.TogglePlay()
+	if pos := p.Position(); pos < 390*time.Millisecond {
+		t.Fatalf("paused subsecond audio restarted at %v", pos)
+	}
+}
+
 func (unknownLenSilence) SampleRate() int               { return 48000 }
 func (unknownLenSilence) Channels() int                 { return 2 }
 func (unknownLenSilence) Len() int64                    { return -1 }

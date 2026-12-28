@@ -2,6 +2,7 @@ package player
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,18 @@ import (
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
+
+func TestRestoreOverflowPositionKeepsQueuePaused(t *testing.T) {
+	p := NewIsolated(func(func()) {})
+	p.Independent = true
+	defer p.Clear()
+	if !p.Restore(Session{Queue: []model.Track{{ID: 1}, {ID: 2}}, Order: []int{1, 0}, Position: math.MaxInt64}) {
+		t.Fatal("lost a valid queue")
+	}
+	if p.Position() != 0 || p.Playing() || p.Current().ID != 2 {
+		t.Fatal("invalid restored playback", p.Position(), p.Playing(), p.Current())
+	}
+}
 
 func TestSessionWriterFreezesPlayOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.json")

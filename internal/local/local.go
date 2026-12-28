@@ -51,7 +51,7 @@ type Song struct {
 
 // LyricsOf returns the lyrics the tags of the song at path carry, or "".
 func LyricsOf(path string) string {
-	s, err := read(path, true)
+	s, err := read(context.Background(), path, true)
 	if err != nil {
 		return ""
 	}
@@ -96,18 +96,26 @@ func Paths(dir string) ([]string, error) {
 // PathsWithErrors also reports inaccessible descendants so callers can
 // distinguish a temporary read failure from a deliberately removed file.
 func PathsWithErrors(dir string, unavailable func(string, error)) ([]string, error) {
+	return PathsContext(context.Background(), dir, unavailable)
+}
+
+// PathsContext preserves Paths' ordering and never returns a canceled prefix.
+func PathsContext(ctx context.Context, dir string, unavailable func(string, error)) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Case folding a full path on every sort comparison was expensive
 	// for mixed-case libraries. Keep one sort key per entry instead.
 	type entry struct{ path, key string }
 	var files []entry
-	err := WalkAudioFiles(context.Background(), dir, unavailable, func(path string, _ fs.DirEntry) {
+	err := WalkAudioFiles(ctx, dir, unavailable, func(path string, _ fs.DirEntry) {
 		files = append(files, entry{path, strings.ToLower(path)})
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(files) == 0 {
-		return nil, nil
+	if len(files) == 0 || ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].key != files[j].key {
@@ -115,6 +123,9 @@ func PathsWithErrors(dir string, unavailable func(string, error)) ([]string, err
 		}
 		return files[i].path < files[j].path
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	paths := make([]string, len(files))
 	for i := range files {
 		paths[i] = files[i].path
@@ -148,10 +159,31 @@ func WalkAudioFiles(ctx context.Context, dir string, unavailable func(string, er
 // Read returns the song at path, MP3 or FLAC, with the fallbacks its name
 // gives where its tags say nothing.
 func Read(path string) (*Song, error) {
-	return read(path, false)
+	return ReadContext(context.Background(), path)
 }
 
-func read(path string, skipPicture bool) (*Song, error) {
+// ReadContext checks cancellation between metadata reads. A filesystem
+// request already in progress still has to return.
+func ReadContext(ctx context.Context, path string) (*Song, error) {
+	return read(ctx, path, false)
+}
+
+type contextReaderAt struct {
+	ctx context.Context
+	r   io.ReaderAt
+}
+
+func (r contextReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.ReadAt(p, off)
+}
+
+func read(ctx context.Context, path string, skipPicture bool) (*Song, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -161,7 +193,16 @@ func read(path string, skipPicture bool) (*Song, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readFrom(path, f, info.Size(), skipPicture)
+	if ctx.Done() == nil {
+		return readFrom(path, f, info.Size(), skipPicture)
+	}
+	song, err := readFrom(path, contextReaderAt{ctx, f}, info.Size(), skipPicture)
+	// Tolerant tag parsers fall back to the filename on read errors.
+	// Cancellation must never publish that fallback as a successful read.
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+	return song, err
 }
 
 // ReadFrom is Read for a song opened by the caller, size bytes long; path

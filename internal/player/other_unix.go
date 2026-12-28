@@ -3,6 +3,7 @@
 package player
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,7 +42,7 @@ func systemAudioTools() (probe, decoder string) {
 func openOther(dl *download, _ int64, format string) (stream, error) {
 	probe, decoder := systemAudioTools()
 	if probe == "" {
-		return nil, &UnsupportedError{Format: format}
+		return nil, fmt.Errorf("%w，请安装系统版 FFmpeg 和 FFprobe 后重试", &UnsupportedError{Format: format})
 	}
 	return openFFmpeg(dl, format, probe, decoder)
 }

@@ -1,6 +1,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -8,6 +9,29 @@ import (
 	"path/filepath"
 	"testing"
 )
+
+func TestCanceledPathsAndMetadataReads(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.WAV")
+	writeFile(t, path, wavOf())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader := contextReaderAt{ctx, bytes.NewReader([]byte("RIFF"))}
+	var data [2]byte
+	if _, err := reader.ReadAt(data[:], 0); err != nil || string(data[:]) != "RI" {
+		t.Fatal("failed first read", err)
+	}
+	cancel()
+	if n, err := reader.ReadAt(data[:], 2); n != 0 || !errors.Is(err, context.Canceled) || string(data[:]) != "RI" {
+		t.Fatalf("read after cancellation: %d %q %v", n, data, err)
+	}
+	if paths, err := PathsContext(ctx, dir, nil); paths != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("canceled listing published paths", paths, err)
+	}
+	if song, err := ReadContext(ctx, path); song != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("canceled read published a song", song, err)
+	}
+}
 
 func TestWalkAudioFilesStopsBetweenEntries(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
