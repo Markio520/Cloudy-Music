@@ -242,7 +242,7 @@ fun ProAudioControlSheet(
                     Text(
                         text = String.format(Locale.US, "%+.1f dB", selectedDeviceProfile.preampDb),
                         style = MaterialTheme.typography.labelMedium,
-                        color = c.accent,
+                        color = c.accentInk,
                     )
                 }
                 CloudySlider(
@@ -302,7 +302,7 @@ fun ProAudioControlSheet(
                     Text(
                         text = if (playbackConfig.crossfadeDurationMs == 0) "关闭" else "${crossfadeSec.roundToInt()} 秒",
                         style = MaterialTheme.typography.labelMedium,
-                        color = c.accent,
+                        color = c.accentInk,
                     )
                 }
                 CloudySlider(
@@ -575,7 +575,7 @@ private fun DuplicateGroupCard(
                 Text(
                     text = group.category.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = c.accent,
+                    color = c.accentInk,
                 )
             }
             Text(

@@ -570,7 +570,7 @@ internal fun LibraryScreen(
                                     }.joinToString(" · "),
                                     fontSize = CloudyType.Small,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = c.accent,
+                                    color = c.accentInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
@@ -955,7 +955,7 @@ internal fun LibraryScreen(
                                         Text(
                                             text = field.label + if (active) (if (prefs.ascending) " ↑" else " ↓") else "",
                                             fontSize = CloudyType.Secondary,
-                                            color = if (active) c.accent else c.inkPrimary,
+                                            color = if (active) c.accentInk else c.inkPrimary,
                                         )
                                     }
                                 }
@@ -1046,7 +1046,7 @@ private fun LetterBar(letters: List<Char>, onLetter: (Int) -> Unit, modifier: Mo
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (index == active) c.accent else c.inkMuted,
+                color = if (index == active) c.accentInk else c.inkMuted,
                 modifier = Modifier.padding(vertical = 1.dp).clearAndSetSemantics {},
             )
         }

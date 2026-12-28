@@ -267,7 +267,7 @@ fun EnhancedQueueSheet(
             }
             if (!separateActions) headerButtons()
             if (mode != QueueMode.LIST) {
-                TextButton(onClick = toList) { Text("完成", color = c.accent) }
+                TextButton(onClick = toList, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成", color = c.accentInk) }
             } else if (playback.queue.isNotEmpty()) {
                 if (!searching) {
                     IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
@@ -344,13 +344,14 @@ fun EnhancedQueueSheet(
                     }
                 }
                 TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
                     enabled = selectedKeys.isNotEmpty(),
                     onClick = {
                         onRemoveRows(allRows.filter { it.key in selectedKeys }.mapTo(HashSet()) { it.index })
                         toList()
                     },
                 ) {
-                    Text("批量移除", color = if (selectedKeys.isEmpty()) c.inkMuted else c.accent)
+                    Text("批量移除", color = if (selectedKeys.isEmpty()) c.inkMuted else c.accentInk)
                 }
             }
         }
@@ -366,7 +367,7 @@ fun EnhancedQueueSheet(
                     color = c.inkSecondary,
                 )
                 if (playback.queue.isEmpty() && playback.queueUndo != null) {
-                    TextButton(onClick = onUndo) { Text("撤销清空", color = c.accent) }
+                    TextButton(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) { Text("撤销清空", color = c.accentInk) }
                 }
             }
         } else {
@@ -417,7 +418,7 @@ fun EnhancedQueueSheet(
                                     text = item.title,
                                     fontSize = 15.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) c.accent else c.inkPrimary,
+                                    color = if (active) c.accentInk else c.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -459,7 +460,7 @@ fun EnhancedQueueSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                TextButton(onClick = onUndo) { Text("撤销", color = c.accent) }
+                TextButton(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) { Text("撤销", color = c.accentInk) }
             }
         }
     }

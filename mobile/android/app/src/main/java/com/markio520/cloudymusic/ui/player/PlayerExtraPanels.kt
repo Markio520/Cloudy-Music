@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,26 +82,29 @@ internal fun SwitchLine(title: String, checked: Boolean, onChange: (Boolean) -> 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LyricColorLine(selected: LyricColor, onSelect: (LyricColor) -> Unit) {
     val c = CloudyTheme.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("当前行颜色", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        LyricColor.entries.forEach { color ->
-            Box(
-                Modifier.size(44.dp).clip(CircleShape)
-                    .selectable(selected = color == selected, role = Role.RadioButton) { onSelect(color) }
-                    .semantics { contentDescription = "歌词颜色：${color.label}" },
-                contentAlignment = Alignment.Center,
-            ) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("当前行颜色", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.align(Alignment.CenterVertically))
+        Row {
+            LyricColor.entries.forEach { color ->
                 Box(
-                    Modifier.size(34.dp)
-                        .border(2.dp, if (color == selected) c.accent else Color.Transparent, CircleShape)
-                        .padding(4.dp)
-                        .clip(CircleShape)
-                        .background(Color(color.argb))
-                        .border(0.5.dp, c.inkMuted, CircleShape),
-                )
+                    Modifier.size(48.dp).clip(CircleShape)
+                        .selectable(selected = color == selected, role = Role.RadioButton) { onSelect(color) }
+                        .semantics { contentDescription = "歌词颜色：${color.label}" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(34.dp)
+                            .border(2.dp, if (color == selected) c.accent else Color.Transparent, CircleShape)
+                            .padding(4.dp)
+                            .clip(CircleShape)
+                            .background(Color(color.argb))
+                            .border(0.5.dp, c.inkMuted, CircleShape),
+                    )
+                }
             }
         }
     }
@@ -115,7 +120,7 @@ internal fun LinkLine(title: String, subtitle: String = "", checked: Boolean = f
         Column(Modifier.weight(1f)) {
             Text(
                 title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = if (checked) c.accent else c.inkPrimary,
+                color = if (checked) c.accentInk else c.inkPrimary,
             )
             if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.sp, color = c.inkSecondary, maxLines = 2)
         }
@@ -147,8 +152,8 @@ internal fun RingtonePanelContent(onBack: () -> Unit, onSet: (RingtoneKind) -> U
         Text("需要先在系统页面里允许 Cloudy「修改系统设置」，回来后即可设置。", fontSize = 12.5.sp, color = c.inkSecondary)
         TextButton(onClick = {
             refused = runCatching { context.startActivity(Ringtones.permissionIntent(context)) }.isFailure
-        }) { Text("去授权", color = c.accent) }
-        if (refused) Text("打不开授权页，请到系统设置的应用权限里开启。", fontSize = 12.5.sp, color = c.accent)
+        }) { Text("去授权", color = c.accentInk) }
+        if (refused) Text("打不开授权页，请到系统设置的应用权限里开启。", fontSize = 12.5.sp, color = c.accentInk)
     }
 }
 
@@ -181,7 +186,9 @@ internal fun LyricVersionsPanelContent(
             singleLine = true,
             modifier = Modifier.weight(1f),
         )
-        TextButton(onClick = { asked = query to asked.second + 1 }) { Text("搜索", color = c.accent) }
+        TextButton(onClick = { asked = query to asked.second + 1 }, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("搜索", color = c.accentInk)
+        }
     }
     val versions = found
     when {

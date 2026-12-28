@@ -1012,7 +1012,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onSubmitQuotaRequest = viewModel::submitQuotaRequest,
                         onCancelPendingLogin = viewModel::cancelPendingLogin,
                         onLogout = viewModel::logoutCloud,
-                        onDismissConflict = viewModel::dismissConflict,
+                        onDismissConflict = { viewModel.dismissConflict(it, displayedConnection) },
                     )
                 }
 

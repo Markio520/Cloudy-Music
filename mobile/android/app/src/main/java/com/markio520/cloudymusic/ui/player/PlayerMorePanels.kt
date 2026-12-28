@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -594,10 +598,11 @@ internal fun SubPanelHeader(title: String, onBack: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
-        TextButton(onClick = onBack) { Text("返回", color = c.accent) }
+        TextButton(onClick = onBack) { Text("返回", color = c.accentInk) }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SleepTimerPanelContent(
     state: SleepTimerState,
@@ -615,20 +620,30 @@ internal fun SleepTimerPanelContent(
 
     SubPanelHeader("定时关闭", onBack = onBack)
     if (state.active) {
-        Row(
+        // Measure the timer as a whole. Keep the actions together below it when
+        // the current font would otherwise leave only a few digits on each line.
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(CloudyCorners.Small))
                 .background(c.accent.copy(alpha = 0.12f))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(state.summaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.accent, modifier = Modifier.weight(1f))
-            if (state.mode == SleepTimerMode.DURATION) {
-                TextButton(onClick = onExtend) { Text("+${SleepTimerManager.EXTEND_MINUTES} 分钟", color = c.accent) }
+            Text(
+                state.summaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                color = c.accentInk, modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            Row {
+                if (state.mode == SleepTimerMode.DURATION) {
+                    TextButton(onClick = onExtend, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("+${SleepTimerManager.EXTEND_MINUTES} 分钟", color = c.accentInk)
+                    }
+                }
+                TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("取消定时", color = c.accentInk)
+                }
             }
-            TextButton(onClick = onCancel) { Text("取消定时", color = c.accent) }
         }
     }
 
@@ -644,6 +659,7 @@ internal fun SleepTimerPanelContent(
                     .clip(CircleShape)
                     .background(c.hoverVeil)
                     .clickable { onStartMinutes(mins, state.fadeOutEnabled) }
+                    .heightIn(min = 48.dp).wrapContentHeight()
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 Text("${mins} 分钟", fontSize = 13.sp, color = c.inkPrimary)
@@ -669,7 +685,7 @@ internal fun SleepTimerPanelContent(
                 val mins = customMinutes.toIntOrNull() ?: return@TextButton
                 if (mins > 0) onStartMinutes(mins, state.fadeOutEnabled)
             },
-        ) { Text("确定", color = c.accent) }
+        ) { Text("确定", color = c.accentInk) }
     }
 
     Row(
@@ -682,6 +698,7 @@ internal fun SleepTimerPanelContent(
                 .clip(RoundedCornerShape(CloudyCorners.Small))
                 .background(if (state.mode == SleepTimerMode.AFTER_CURRENT_TRACK) c.accent.copy(alpha = 0.15f) else c.hoverVeil)
                 .clickable { onStartAfterCurrent(state.fadeOutEnabled) }
+                .heightIn(min = 48.dp).wrapContentHeight()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Text("播完当前歌曲后停止", fontSize = 13.sp, color = c.inkPrimary)
@@ -702,11 +719,12 @@ internal fun SleepTimerPanelContent(
             modifier = Modifier.weight(1f),
         )
         TextButton(
+            modifier = Modifier.heightIn(min = 48.dp),
             onClick = {
                 val cnt = trackCountText.toIntOrNull() ?: return@TextButton
                 if (cnt > 0) onStartAfterTracks(cnt, state.fadeOutEnabled)
             },
-        ) { Text("设首数", color = c.accent) }
+        ) { Text("设首数", color = c.accentInk) }
     }
 
     Row(
@@ -719,6 +737,7 @@ internal fun SleepTimerPanelContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeedPanelContent(
     speed: Float,
@@ -730,18 +749,20 @@ private fun SpeedPanelContent(
     val c = CloudyTheme.colors
     SubPanelHeader("播放速度", onBack = onBack)
 
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "${"%.2f".format(speed)}×",
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
-            color = c.accent,
+            color = c.accentInk,
+            modifier = Modifier.align(Alignment.CenterVertically),
         )
-        TextButton(onClick = onReset) { Text("恢复正常速度 (1.0×)", color = c.accent) }
+        TextButton(onClick = onReset, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("恢复正常速度 (1.0×)", color = c.accentInk)
+        }
     }
 
     CloudySlider(
@@ -765,7 +786,8 @@ private fun SpeedPanelContent(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(if (selected) c.accent else c.hoverVeil)
-                    .clickable { onSetSpeed(preset, preservePitch) }
+                    .selectable(selected, role = Role.RadioButton) { onSetSpeed(preset, preservePitch) }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
@@ -815,13 +837,13 @@ private fun LyricsManagePanelContent(
 
     SubPanelHeader("歌词管理", onBack = onBack)
 
-    // Display mode: 原文 / 翻译 / 音译 / 双语
+    // Keep these four choices on the sheet's vertical scroll axis, even after
+    // jumping back from the export actions. Wrap at large font sizes.
     Text("显示内容", fontSize = 13.sp, color = c.inkSecondary)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         LyricDisplayMode.entries.forEach { mode ->
             val active = prefs.displayMode == mode
@@ -829,7 +851,8 @@ private fun LyricsManagePanelContent(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(if (active) c.accent else c.hoverVeil)
-                    .clickable { onSetDisplayMode(mode) }
+                    .selectable(active, role = Role.RadioButton) { onSetDisplayMode(mode) }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(mode.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
@@ -856,7 +879,8 @@ private fun LyricsManagePanelContent(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(if (active) c.accent else c.hoverVeil)
-                    .clickable { onSetKaraokeStyle(style) }
+                    .selectable(active, role = Role.RadioButton) { onSetKaraokeStyle(style) }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
                 Text(style.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
@@ -874,7 +898,8 @@ private fun LyricsManagePanelContent(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(if (active) c.accent else c.hoverVeil)
-                    .clickable { onSetCentered(centered) }
+                    .selectable(active, role = Role.RadioButton) { onSetCentered(centered) }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
                 Text(label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
@@ -911,13 +936,13 @@ private fun LyricsManagePanelContent(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TextButton(onClick = onBindLocal) { Text("选择本地歌词", color = c.accent) }
+        TextButton(onClick = onBindLocal) { Text("选择本地歌词", color = c.accentInk) }
         if (hasBound) {
             TextButton(onClick = onUnbindLocal) { Text("解除绑定", color = c.inkSecondary) }
         }
-        TextButton(onClick = onRefetch) { Text("重新匹配", color = c.accent) }
+        TextButton(onClick = onRefetch, modifier = Modifier.heightIn(min = 48.dp)) { Text("重新匹配", color = c.accentInk) }
         if (playback.lyrics.isNotEmpty()) {
-            TextButton(onClick = onExport) { Text("导出为 .lrc", color = c.accent) }
+            TextButton(onClick = onExport, modifier = Modifier.heightIn(min = 48.dp)) { Text("导出为 .lrc", color = c.accentInk) }
         }
         TextButton(onClick = onCopy) {
             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = c.inkPrimary)

@@ -472,7 +472,7 @@ fun UserAvatar(
                 text = remember(name) { avatarInitial(name).ifBlank { "我" } },
                 fontSize = (size.value * 0.42f).sp,
                 fontWeight = FontWeight.Bold,
-                color = if (onScene) c.accentOnSolid else c.accent,
+                color = if (onScene) c.accentOnSolid else c.accentInk,
             )
         }
     }

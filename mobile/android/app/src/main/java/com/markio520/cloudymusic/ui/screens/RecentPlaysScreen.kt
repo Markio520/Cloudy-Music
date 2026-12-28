@@ -282,7 +282,7 @@ fun RecentPlaysScreen(
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.labelMedium,
-                        color = c.accent,
+                        color = c.accentInk,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = { pruneNotice = null }, modifier = Modifier.size(48.dp)) {

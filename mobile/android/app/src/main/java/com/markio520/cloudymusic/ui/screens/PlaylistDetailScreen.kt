@@ -396,7 +396,7 @@ fun PlaylistDetailScreen(
 
             val addEntry = addEntry(isEditable, tracks.size, reorderMode)
             if (addEntry == AddEntry.ROW) item(key = "pd_add") {
-                Text("添加歌曲", color = c.accent, fontSize = CloudyType.Body, modifier = Modifier.fillMaxWidth()
+                Text("添加歌曲", color = c.accentInk, fontSize = CloudyType.Body, modifier = Modifier.fillMaxWidth()
                     .clickable { adding = true }.padding(horizontal = 20.dp, vertical = 18.dp))
             }
             // One action bar: ▶ 播放全部 left, small icons right; 调序 / 多选 live in ⋯ (design 15).
@@ -412,10 +412,11 @@ fun PlaylistDetailScreen(
                             text = "完成调序",
                             fontSize = CloudyType.Action,
                             fontWeight = FontWeight.SemiBold,
-                            color = c.accent,
+                            color = c.accentInk,
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable { reorderMode = false }
+                                .heightIn(min = 48.dp).wrapContentHeight()
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     } else {
@@ -813,7 +814,8 @@ fun PlaylistDetailScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.inkPrimary,
                         )
-                        Text("重新选择目标", color = c.accent, modifier = Modifier.clickable { targetId = null }.padding(vertical = 12.dp))
+                        Text("重新选择目标", color = c.accentInk, modifier = Modifier.clickable { targetId = null }
+                            .heightIn(min = 48.dp).wrapContentHeight().padding(vertical = 12.dp))
                     }
                 }
             }
@@ -898,7 +900,7 @@ fun PlaylistDetailScreen(
                     }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(option.label, Modifier.weight(1f), fontSize = CloudyType.Body, color = if (sort == option) c.accent else c.inkPrimary)
+                    Text(option.label, Modifier.weight(1f), fontSize = CloudyType.Body, color = if (sort == option) c.accentInk else c.inkPrimary)
                     if (sort == option) Icon(CloudyIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
                 }
             }
@@ -959,7 +961,7 @@ private fun AddSongsPage(
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             androidx.compose.material3.TextButton(onClick = { onAdd(songs) }, enabled = songs.isNotEmpty()) {
                 Text(if (songs.isEmpty()) "添加" else "添加 ${songs.size}", fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold,
-                    color = if (songs.isEmpty()) c.inkMuted else c.accent)
+                    color = if (songs.isEmpty()) c.inkMuted else c.accentInk)
             }
         }
         CloudyTextField(

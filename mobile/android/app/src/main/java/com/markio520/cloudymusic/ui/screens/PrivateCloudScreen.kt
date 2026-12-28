@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,6 +49,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,7 +72,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -85,6 +91,7 @@ import com.markio520.cloudymusic.data.cloud.ConflictCopyRecord
 import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
 import com.markio520.cloudymusic.ui.player.formatPlayerTime
 import androidx.compose.ui.text.style.TextOverflow
+import com.markio520.cloudymusic.model.SyncConflictNotice
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -264,21 +271,11 @@ fun PrivateCloudScreen(
 
                 if (ui.syncConflicts.isNotEmpty()) {
                     items(ui.syncConflicts, key = { it.id }) { notice ->
-                        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(notice.summary, style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, modifier = Modifier.weight(1f))
-                                Text(
-                                    text = "知道了",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = c.accent,
-                                    modifier = Modifier.clickable { onDismissConflict(notice.id) }.padding(4.dp),
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(notice.detail, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                        }
+                        ConnectedConflictNotice(
+                            notice = notice,
+                            dismissing = notice.id in ui.dismissingConflicts,
+                            onDismissConflict = onDismissConflict,
+                        )
                     }
                 }
 
@@ -1234,5 +1231,51 @@ internal fun ConnectedCloudDevices(
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         )
+    }
+}
+
+@Composable
+internal fun ConnectedConflictNotice(
+    notice: SyncConflictNotice,
+    dismissing: Boolean = false,
+    onDismissConflict: (Long) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val doubleTapTimeout = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    // Block a second tap before the parent publishes its in-flight state. A failed request
+    // returning to idle resets this interval immediately, independently of every other id.
+    var nextTapAt by remember(notice.id, dismissing) { mutableLongStateOf(0L) }
+    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                notice.summary, style = MaterialTheme.typography.titleMedium.copy(lineBreak = LineBreak.Heading),
+                color = c.inkPrimary, modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .semantics { if (dismissing) stateDescription = "处理中" }
+                    .clickable(enabled = !dismissing, role = Role.Button, onClickLabel = "关闭「${notice.summary}」通知") {
+                        val now = SystemClock.uptimeMillis()
+                        if (now >= nextTapAt) {
+                            nextTapAt = now + doubleTapTimeout
+                            onDismissConflict(notice.id)
+                        }
+                    }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "知道了",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (dismissing) c.inkSecondary else c.accentInk,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(notice.detail, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
     }
 }

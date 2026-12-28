@@ -473,7 +473,7 @@ private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, dis
                             text = if (isToday) "今天" else WEEKDAY_SHORT[pt.date.dayOfWeek.value - 1],
                             fontSize = 11.5.sp,
                             fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isToday) c.accent else c.inkMuted,
+                            color = if (isToday) c.accentInk else c.inkMuted,
                         )
                     }
                 }
@@ -715,7 +715,7 @@ private fun ArtistRankRow(
             Text(
                 text = remember(entry.artist) { avatarInitial(entry.artist, uppercase = true) },
                 style = MaterialTheme.typography.titleMedium,
-                color = c.accent,
+                color = c.accentInk,
             )
         }
         Spacer(Modifier.width(10.dp))
@@ -806,7 +806,7 @@ private fun RankIndexLabel(rank: Int) {
             text = rank.toString(),
             fontSize = CloudyType.Value,
             fontWeight = if (rank <= 3) FontWeight.Bold else FontWeight.Normal,
-            color = if (rank <= 3) c.accent else c.inkMuted,
+            color = if (rank <= 3) c.accentInk else c.inkMuted,
         )
     }
 }

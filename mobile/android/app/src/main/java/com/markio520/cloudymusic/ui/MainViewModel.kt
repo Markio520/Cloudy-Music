@@ -222,6 +222,7 @@ data class MainUiState(
     val lastSyncAt: Long = 0L,
     val lastSyncSummary: SyncSummary? = null,
     val syncConflicts: List<SyncConflictNotice> = emptyList(),
+    val dismissingConflicts: Set<Long> = emptySet(),
     val deviceInvite: DevicePairingInvite? = null,
     val firstJoinPrompt: PairOutcome? = null,
     val pendingLoginContext: PendingLoginContext? = null,
@@ -346,12 +347,50 @@ data class MainUiState(
         activePlaylist = null, activePlaylistTracks = emptyList(), activeCollection = null, detailsBelow = emptyList(),
     )
 
+    // Credentials may fail to save after local sync consent has already been reset.
+    // In-flight actions from that connection can no longer complete on this one.
+    internal fun finishCloudChange(version: Long): MainUiState {
+        if (version == cloudVersion) return copy(isCloudBusy = false)
+        // Keep the local device as a route to retry logout, never its previous invitation.
+        return disconnected().copy(isCloudBusy = false, cloudDevice = cloudDevice, cloudVersion = version)
+    }
+
     fun disconnected() = copy(
         cloudDevice = null, accountProfile = null, myDevices = emptyList(), deviceInvite = null,
         removingDevices = emptySet(), resolvingApprovals = emptySet(),
         pendingLoginContext = null, firstJoinPrompt = null, isSyncing = false,
-        lastSyncAt = 0, lastSyncSummary = null, syncConflicts = emptyList(),
+        lastSyncAt = 0, lastSyncSummary = null, syncConflicts = emptyList(), dismissingConflicts = emptySet(),
     )
+}
+
+internal suspend fun MutableStateFlow<MainUiState>.acknowledgeConflict(
+    owner: Binding,
+    id: Long,
+    onFailure: () -> Unit,
+    dismiss: suspend () -> List<SyncConflictNotice>?,
+) {
+    fun eligible(ui: MainUiState) = owner.device != null && owner.matches(ui.cloudDevice, ui.cloudVersion) &&
+        !ui.isCloudBusy && id !in ui.dismissingConflicts && ui.syncConflicts.any { it.id == id }
+    val previous = getAndUpdate { ui ->
+        if (eligible(ui)) ui.copy(dismissingConflicts = ui.dismissingConflicts + id) else ui
+    }
+    if (!eligible(previous)) return
+    var remaining: List<SyncConflictNotice>? = null
+    try {
+        remaining = dismiss()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        if (owner.matches(value.cloudDevice, value.cloudVersion)) onFailure()
+    } finally {
+        update { ui ->
+            if (!owner.matches(ui.cloudDevice, ui.cloudVersion)) ui
+            else ui.copy(
+                dismissingConflicts = ui.dismissingConflicts - id,
+                syncConflicts = remaining ?: ui.syncConflicts,
+            )
+        }
+    }
 }
 
 /** A single decision owns its row until the server answers. A later connection owns a new set of rows. */
@@ -1557,7 +1596,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 settingsLoaded.join()
                 work()
             } finally {
-                _ui.update { it.copy(isCloudBusy = false, cloudVersion = repo.cloud.connectionVersion) }
+                _ui.update { it.finishCloudChange(repo.cloud.connectionVersion) }
             }
         }
     }
@@ -1694,7 +1733,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                                 showMessage("新设备授权已通过")
                             } else showMessage(saved.error.ifBlank { "未能保存授权，请重新登录" })
                         } finally {
-                            _ui.update { it.copy(isCloudBusy = false, cloudVersion = repo.cloud.connectionVersion) }
+                            _ui.update { it.finishCloudChange(repo.cloud.connectionVersion) }
                         }
                         break
                     }
@@ -1913,16 +1952,22 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 null
             }
         } finally {
-            _ui.update { it.copy(isCloudBusy = false, cloudVersion = repo.cloud.connectionVersion) }
+            _ui.update { it.finishCloudChange(repo.cloud.connectionVersion) }
         }
     }
 
-    fun dismissConflict(id: Long) {
-        if (_ui.value.syncConflicts.none { it.id == id }) return
+    fun dismissConflict(id: Long, displayedVersion: Long) {
         val owner = cloudOwner()
+        if (owner.version != displayedVersion) return
         viewModelScope.launch {
-            repo.dismissConflictNotice(id, owner)
-            if (owner.isCurrent()) refreshLibrary()
+            _ui.acknowledgeConflict(owner, id, onFailure = {
+                if (owner.isCurrent()) showMessage("未能关闭通知，请检查存储空间后重试")
+            }) {
+                // Serialize with the library's notice read without loading every song again.
+                libraryReads.withLock {
+                    repo.dismissConflictNotice(id, owner)?.takeIf { owner.isCurrent() }
+                }
+            }
         }
     }
 

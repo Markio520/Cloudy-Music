@@ -152,7 +152,7 @@ fun SourcesScreen(
                     }
                     GroupRow(
                         title = "导入音源包…",
-                        titleColor = if (ui.isSourceBusy) c.inkMuted else c.accent,
+                        titleColor = if (ui.isSourceBusy) c.inkMuted else c.accentInk,
                         titleWeight = FontWeight.SemiBold,
                         leading = { Icon(CloudyIcons.Add, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
                         chevron = false,
@@ -162,7 +162,7 @@ fun SourcesScreen(
                     )
                     GroupRow(
                         title = "添加订阅链接…",
-                        titleColor = if (ui.isSourceBusy) c.inkMuted else c.accent,
+                        titleColor = if (ui.isSourceBusy) c.inkMuted else c.accentInk,
                         titleWeight = FontWeight.SemiBold,
                         leading = { Icon(CloudyIcons.Link, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
                         chevron = false,

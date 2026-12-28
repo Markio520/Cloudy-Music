@@ -1680,13 +1680,20 @@ class CloudyRepository(private val context: Context) {
     }
 
     suspend fun getConflictNotices(): List<SyncConflictNotice> = withContext(Dispatchers.IO) { cloud.currentConflictNotices() }
-    internal suspend fun dismissConflictNotice(id: Long, owner: Binding) = withContext(Dispatchers.IO) {
-        db.writableDatabase.transaction {
-            if (owner.version == cloud.connectionVersion && cloud.currentConflictNotices().any { it.id == id }) {
-                db.dismissConflictNotice(id)
+    internal suspend fun dismissConflictNotice(id: Long, owner: Binding): List<SyncConflictNotice>? =
+        withContext(Dispatchers.IO) {
+            db.writableDatabase.transaction {
+                val member = owner.device?.library
+                if (member.isNullOrBlank() || owner.version != cloud.connectionVersion ||
+                    db.getState("cloud_member") != member
+                ) return@transaction null
+                val visible = cloud.currentConflictNotices()
+                if (visible.none { it.id == id }) return@transaction visible
+                check(db.dismissConflictNotice(id) == 1)
+                // Refill the bounded page, still applying the current member's notice ranges.
+                cloud.currentConflictNotices()
             }
         }
-    }
     fun getLastSyncTimestamp(): Long = db.getState("last_sync_at", "0").toLongOrNull() ?: 0L
 
     // --- Declarative Sources (Excludes Windows LX Script Engine) ---

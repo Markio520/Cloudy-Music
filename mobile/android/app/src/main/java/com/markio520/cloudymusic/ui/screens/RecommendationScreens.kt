@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -627,18 +628,17 @@ private fun PrefSwitchRow(
 @Composable
 private fun RestoreChipButton(onClick: () -> Unit) {
     val c = CloudyTheme.colors
-    Surface(
-        modifier = Modifier
-            .clip(CircleShape)
-            .border(1.dp, c.hairline, CircleShape)
-            .clickable(onClick = onClick),
-        color = c.surfaceElevated,
+    Box(
+        Modifier.clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .sizeIn(minHeight = 48.dp, minWidth = 48.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "恢复",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = c.accent,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            color = c.accentInk,
+            modifier = Modifier.clip(CircleShape).background(c.surfaceElevated)
+                .border(1.dp, c.hairline, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
 }

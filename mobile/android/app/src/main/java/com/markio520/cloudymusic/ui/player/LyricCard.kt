@@ -16,6 +16,7 @@ import android.text.TextUtils
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -109,6 +111,7 @@ internal fun LyricCardSheet(
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("歌词卡片", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
             TextButton(
+                modifier = Modifier.heightIn(min = 48.dp),
                 enabled = card != null && !sharing,
                 onClick = {
                     val image = card ?: return@TextButton
@@ -119,35 +122,43 @@ internal fun LyricCardSheet(
                         if (shared.isSuccess) onDismiss() else onFailed()
                     }
                 },
-            ) { Text("分享", color = if (card != null && !sharing) c.accent else c.inkMuted) }
+            ) { Text("分享", color = if (card != null && !sharing) c.accentInk else c.inkMuted) }
         }
-        Box(Modifier.fillMaxWidth().height(230.dp).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
-            card?.let { Image(it.asImageBitmap(), "卡片预览", Modifier.clip(RoundedCornerShape(10.dp))) }
-        }
-        LazyColumn(
-            state = rememberLazyListState(initialFirstVisibleItemIndex = (from - 1).coerceAtLeast(0)),
-            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).padding(top = 10.dp),
-        ) {
-            itemsIndexed(lines) { index, line ->
-                val text = shownLyricText(line, displayMode)
-                if (text.isBlank()) return@itemsIndexed
-                val selected = index in chosen
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .toggleable(
-                            value = selected,
-                            enabled = selected || chosen.size < MAX_CARD_LINES,
-                            role = Role.Checkbox,
-                            onValueChange = { chosen = toggleCardLine(chosen, index) },
-                        )
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(text, fontSize = 14.sp, color = if (selected) c.inkPrimary else c.inkSecondary, modifier = Modifier.weight(1f))
-                    if (selected) Icon(CloudyIcons.Check, null, tint = c.accent, modifier = Modifier.size(18.dp))
+        // In a short landscape sheet the old fixed preview consumed the entire list.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val sideBySide = maxWidth >= 480.dp && maxHeight < 360.dp
+            val previewHeight = minOf(230.dp, if (sideBySide) maxHeight else maxHeight * 0.5f)
+            val previewWidth = if (sideBySide) minOf(maxWidth * 0.42f, previewHeight + 40.dp) else maxWidth
+            Box(Modifier.width(previewWidth).height(previewHeight).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+                card?.let { Image(it.asImageBitmap(), "卡片预览", Modifier.clip(RoundedCornerShape(10.dp))) }
+            }
+            LazyColumn(
+                state = rememberLazyListState(initialFirstVisibleItemIndex = (from - 1).coerceAtLeast(0)),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = if (sideBySide) previewWidth else 0.dp, top = if (sideBySide) 0.dp else previewHeight)
+                    .heightIn(max = 260.dp).padding(top = 10.dp),
+            ) {
+                itemsIndexed(lines) { index, line ->
+                    val text = shownLyricText(line, displayMode)
+                    if (text.isBlank()) return@itemsIndexed
+                    val selected = index in chosen
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = selected,
+                                enabled = selected || chosen.size < MAX_CARD_LINES,
+                                role = Role.Checkbox,
+                                onValueChange = { chosen = toggleCardLine(chosen, index) },
+                            )
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(text, fontSize = 14.sp, color = if (selected) c.inkPrimary else c.inkSecondary, modifier = Modifier.weight(1f))
+                        if (selected) Icon(CloudyIcons.Check, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }

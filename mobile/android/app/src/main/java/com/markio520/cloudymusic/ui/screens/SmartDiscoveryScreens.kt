@@ -429,7 +429,7 @@ private fun AutoSmartPlaylistCard(
         Text(
             text = "$trackCount 首歌曲",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (trackCount > 0) c.accent else c.inkMuted,
+            color = if (trackCount > 0) c.accentInk else c.inkMuted,
         )
     }
 }
@@ -684,7 +684,7 @@ internal fun CustomSmartPlaylistEditorDialog(
                                     Text(
                                         text = option.label,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (active) c.accent else c.inkSecondary,
+                                        color = if (active) c.accentInk else c.inkSecondary,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     )
                                 }
@@ -721,7 +721,7 @@ internal fun CustomSmartPlaylistEditorDialog(
                                     Text(
                                         text = "$cap 首",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (active) c.accent else c.inkSecondary,
+                                        color = if (active) c.accentInk else c.inkSecondary,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     )
                                 }
@@ -750,7 +750,7 @@ internal fun CustomSmartPlaylistEditorDialog(
                             Text(
                                 text = "当前匹配 ${previewTracks.size} 首歌曲",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = c.accent,
+                                color = c.accentInk,
                             )
                         }
                     }
@@ -971,7 +971,7 @@ fun SmartPlaylistDetailScreen(
                                         Text(
                                             text = badgeLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = c.accent,
+                                            color = c.accentInk,
                                         )
                                     }
                                 }

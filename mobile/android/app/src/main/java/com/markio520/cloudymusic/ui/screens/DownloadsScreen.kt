@@ -953,7 +953,7 @@ private fun CacheManagementContent(
                                 text = label,
                                 fontSize = CloudyType.Secondary,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) c.accent else c.inkPrimary,
+                                color = if (active) c.accentInk else c.inkPrimary,
                             )
                         }
                     }

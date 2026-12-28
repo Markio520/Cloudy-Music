@@ -466,7 +466,7 @@ private fun RecentRow(
             Text(
                 text = track.title.ifBlank { "未知曲目" },
                 fontSize = 15.sp,
-                color = if (isCurrent) c.accent else ink,
+                color = if (isCurrent) c.accentInk else ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,13 +86,19 @@ fun LazyListScope.libraryPlaylistItems(
     if (reorder != null) {
         item(key = "pl_order_header") {
             PlaylistGroupHeader("调整顺序") {
-                Text(
-                    "完成",
-                    Modifier.clip(CircleShape).clickable { onReorder(false) }.padding(horizontal = 10.dp, vertical = 6.dp),
-                    color = CloudyTheme.colors.accent,
-                    fontSize = CloudyType.Action,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Box(
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(CircleShape).clickable(role = Role.Button) { onReorder(false) }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "完成",
+                        color = CloudyTheme.colors.accentInk,
+                        fontSize = CloudyType.Action,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
         items(reorder.items, key = { "pl_${it.id}" }, contentType = { "playlist" }) { pl -> PlaylistOrderRow(pl, reorder, reorderRow(reorder, "pl_${pl.id}")) }
@@ -126,24 +134,25 @@ fun LazyListScope.libraryPlaylistItems(
 private fun PlaylistGroupHeader(text: String, actions: @Composable () -> Unit = {}) {
     val c = CloudyTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 20.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 8.dp).heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = text,
+            modifier = Modifier.weight(1f),
             fontSize = CloudyType.Secondary,
             fontWeight = FontWeight.SemiBold,
             color = c.inkSecondary,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
+        Row(verticalAlignment = Alignment.CenterVertically) { actions() }
     }
 }
 
 @Composable
 private fun HeaderButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.size(28.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick),
+        modifier = Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = label, tint = CloudyTheme.colors.inkSecondary, modifier = Modifier.size(18.dp))

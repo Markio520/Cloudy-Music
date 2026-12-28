@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -78,6 +79,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -400,15 +403,13 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("最近搜索", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = c.inkSecondary)
-                            Text(
-                                text = "清空",
-                                fontSize = CloudyType.Control,
-                                color = c.inkSecondary,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onClearHistory)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
+                            Box(
+                                Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClearHistory)
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("清空", fontSize = CloudyType.Control, color = c.inkSecondary)
+                            }
                         }
                     }
                     items(ui.searchHistory, key = { "hist_$it" }) { term ->
@@ -483,7 +484,7 @@ fun SearchScreen(
                             fontSize = CloudyType.Badge,
                             lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = c.accent,
+                            color = c.accentInk,
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(c.accentSoft)
@@ -495,10 +496,10 @@ fun SearchScreen(
                                 SearchScope.ALL -> localCount
                                 SearchScope.REMOTE -> "在线音源"
                             },
+                            style = androidx.compose.material3.LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
                             fontSize = CloudyType.Secondary,
                             color = c.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -509,18 +510,20 @@ fun SearchScreen(
                     if (suggestions.isNotEmpty()) {
                         item(key = "search_suggestions") {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 items(suggestions, key = { "sug_$it" }) { sug ->
                                     Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(c.segTrack)
-                                            .clickable { onQueryChange(sug) }
-                                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onQueryChange(sug) }
+                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(sug, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1)
+                                        Text(
+                                            sug, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1,
+                                            modifier = Modifier.clip(CircleShape).background(c.segTrack)
+                                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                                        )
                                     }
                                 }
                             }
@@ -688,7 +691,7 @@ fun SearchScreen(
                                     ) {
                                         CoverArt(coverUri = hit.artist.coverUri, size = 64.dp, cornerRadius = 32.dp, seed = hit.artist.name)
                                         Text(
-                                            text = highlightAnnotated(hit.artist.name, hit.nameHighlights, c.accent),
+                                            text = highlightAnnotated(hit.artist.name, hit.nameHighlights, c.accentInk),
                                             fontSize = CloudyType.Secondary,
                                             color = c.inkPrimary,
                                             maxLines = 1,
@@ -724,7 +727,7 @@ fun SearchScreen(
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        text = highlightAnnotated(hit.playlist.name, hit.nameHighlights, c.accent),
+                                        text = highlightAnnotated(hit.playlist.name, hit.nameHighlights, c.accentInk),
                                         fontSize = CloudyType.Body,
                                         color = c.inkPrimary,
                                         maxLines = 1,
@@ -756,7 +759,7 @@ fun SearchScreen(
                                     ) {
                                         Icon(Icons.Rounded.Folder, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
                                         Text(
-                                            text = highlightAnnotated(hit.folderName, hit.nameHighlights, c.accent),
+                                            text = highlightAnnotated(hit.folderName, hit.nameHighlights, c.accentInk),
                                             fontSize = CloudyType.Secondary,
                                             color = c.inkPrimary,
                                             maxLines = 1,
@@ -938,7 +941,7 @@ private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .then(if (onMore != null) Modifier.clickable(onClick = onMore) else Modifier)
+                    .then(if (onMore != null) Modifier.clickable(role = Role.Button, onClick = onMore).heightIn(min = 48.dp) else Modifier)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -993,11 +996,11 @@ private fun HighlightedSearchTrackRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = highlightAnnotated(track.title, hit.titleHighlights, c.accent),
+                    text = highlightAnnotated(track.title, hit.titleHighlights, c.accentInk),
                     fontSize = CloudyType.Body,
                     lineHeight = 21.sp,
                     fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isPlaying) c.accent else c.inkPrimary,
+                    color = if (isPlaying) c.accentInk else c.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -1009,10 +1012,10 @@ private fun HighlightedSearchTrackRow(
                 }
             }
             val metaAnnotated = buildAnnotatedString {
-                append(highlightAnnotated(track.artist.ifBlank { "未知歌手" }, hit.artistHighlights, c.accent))
+                append(highlightAnnotated(track.artist.ifBlank { "未知歌手" }, hit.artistHighlights, c.accentInk))
                 if (track.album.isNotBlank()) {
                     append(" · ")
-                    append(highlightAnnotated(track.album, hit.albumHighlights, c.accent))
+                    append(highlightAnnotated(track.album, hit.albumHighlights, c.accentInk))
                 }
             }
             Text(
@@ -1027,7 +1030,7 @@ private fun HighlightedSearchTrackRow(
                 Text(
                     text = "歌词：${hit.lyricsSnippet}",
                     fontSize = CloudyType.Small,
-                    color = c.accent.copy(alpha = 0.86f),
+                    color = c.accentInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

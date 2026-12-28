@@ -494,7 +494,7 @@ private fun ImportRecordItemRow(
                             text = "已锁定",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = c.accent,
+                            color = c.accentInk,
                         )
                     }
                 }

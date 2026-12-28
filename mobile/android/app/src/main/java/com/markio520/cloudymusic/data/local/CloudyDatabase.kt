@@ -1077,9 +1077,8 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return out
     }
 
-    fun dismissConflictNotice(id: Long) {
+    fun dismissConflictNotice(id: Long): Int =
         writableDatabase.delete("sync_conflicts", "id = ?", arrayOf(id.toString()))
-    }
 
     // --- Declarative Source Packs ---
 
