@@ -4,15 +4,12 @@ package main
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"debug/elf"
-	"debug/macho"
-	"encoding/binary"
+	_ "embed"
 	"encoding/json"
-	"encoding/xml"
 	"flag"
 	"fmt"
 	"image/png"
@@ -21,6 +18,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,6 +28,10 @@ import (
 type appConfig struct {
 	Name, Slug, Version, Identifier string
 	MacOS                           struct{ MinimumSystemVersion string }
+	FileAssociations                []struct {
+		Ext                  []string
+		Name, MIMEType, Role string
+	}
 }
 
 func must(err error) {
@@ -66,6 +68,16 @@ func fileDigest(path string) string {
 
 const sums = "SHA256SUMS.txt"
 
+//go:embed install.sh.tmpl
+var installerTemplate string
+
+func (c appConfig) installer(arch, sum string) []byte {
+	safe := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	check(safe.MatchString(c.Slug) && safe.MatchString(c.Version), "invalid installer metadata")
+	return []byte(strings.NewReplacer("@SLUG@", c.Slug, "@VERSION@", c.Version,
+		"@ARCH@", arch, "@SHA256@", sum).Replace(strings.ReplaceAll(installerTemplate, "\r\n", "\n")))
+}
+
 func main() {
 	log.SetFlags(0)
 	batch := flag.String("batch", "", "candidate batch")
@@ -92,11 +104,17 @@ func main() {
 		check(os.IsNotExist(err), "destination already exists or is inaccessible: %s", dest)
 		dir, err = os.MkdirTemp(temp, "candidate-"+*target+"-")
 		must(err)
+		must(regularTree(raw))
 		must(os.CopyFS(dir, os.DirFS(raw)))
 	}
+	must(regularTree(dir))
 	res := map[string]string{}
-	for _, name := range strings.Fields(string(read("scripts/signedupdate/resources.txt"))) {
-		check(fs.ValidPath(name) && filepath.IsLocal(name), "invalid resource: %s", name)
+	for line := range strings.Lines(string(read("scripts/signedupdate/resources.txt"))) {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		check(validName(name) && res[name] == "", "invalid or duplicate resource: %s", name)
 		res[name] = fileDigest(filepath.Join("resources", name))
 	}
 	stem := c.Slug + "-" + c.Version + "-" + *target
@@ -116,6 +134,7 @@ func main() {
 			must(out.Close())
 			must(in.Close())
 			normalizeDeb(filepath.Join(raw, deb), filepath.Join(dir, deb), "opt/"+c.Slug+"/"+c.Slug)
+			must(os.WriteFile(filepath.Join(dir, "install.sh"), c.installer(arch, fileDigest(filepath.Join(dir, archive))), 0755))
 		}
 		c.verifyLinux(dir, arch, archive, deb, res)
 	} else {
@@ -136,7 +155,9 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if rel != sums {
+		if rel == sums {
+			check(*verify, "candidate contains a pre-existing manifest")
+		} else {
 			count++
 			check(d.Type().IsRegular(), "unexpected special file %s", rel)
 			fmt.Fprintf(&manifest, "%s  %s\n", fileDigest(path), filepath.ToSlash(rel))
@@ -155,31 +176,77 @@ func main() {
 	fmt.Printf("Verified package contents: %s (target OS not executed)\n", dest)
 }
 
+func regularTree(dir string) error {
+	return filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return fmt.Errorf("unexpected special file %s", name)
+		}
+		return nil
+	})
+}
+
+func requireDirs(want map[string]string) {
+	for file := range want {
+		for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+			want[dir] = ""
+		}
+	}
+}
+
 // Verify the archive itself, independently from the loose executable. Match
 // each member to its unpacked counterpart, allowing no extra files or links.
 func member(name string, mode fs.FileMode, src io.Reader, exe string, want map[string]string) {
-	name = strings.TrimSuffix(strings.TrimPrefix(name, "./"), "/")
-	check(fs.ValidPath(name) && filepath.IsLocal(name), "unexpected member name %q", name)
+	must(verifyMember(name, mode, src, exe, want))
+	fmt.Printf("%04o  %s\n", mode.Perm(), name)
+}
+
+func verifyMember(name string, mode fs.FileMode, src io.Reader, exe string, want map[string]string) error {
+	name = strings.TrimPrefix(name, "./")
 	if mode.IsDir() {
-		check(mode.Perm() == 0755, "invalid directory permissions: %s", name)
-		return
+		name = strings.TrimSuffix(name, "/")
+		hash, ok := want[name]
+		if !validName(name) || !ok || hash != "" || mode != fs.ModeDir|0755 {
+			return fmt.Errorf("unexpected directory or invalid permissions: %s", name)
+		}
+		if n, err := io.Copy(io.Discard, src); n != 0 || err != nil {
+			return fmt.Errorf("unexpected directory payload: %s", name)
+		}
+		delete(want, name)
+		return nil
+	}
+	if !validName(name) {
+		return fmt.Errorf("unexpected member name %q", name)
 	}
 	perm := fs.FileMode(0644)
 	if name == exe {
 		perm = 0755
 	}
-	check(mode.IsRegular() && mode == perm, "invalid permissions %s %v", name, mode)
+	if !mode.IsRegular() || mode != perm {
+		return fmt.Errorf("invalid permissions %s %v", name, mode)
+	}
 	hash, ok := want[name]
-	check(ok, "unexpected or duplicate member %s", name)
+	if !ok || hash == "" {
+		return fmt.Errorf("unexpected or duplicate member %s", name)
+	}
 	if hash == "256" || hash == "512" {
 		img, err := png.Decode(src)
-		must(err)
-		check(fmt.Sprint(img.Bounds().Dx()) == hash && img.Bounds().Dx() == img.Bounds().Dy(), "invalid desktop icon")
+		if err != nil || fmt.Sprint(img.Bounds().Dx()) != hash || img.Bounds().Dx() != img.Bounds().Dy() {
+			return fmt.Errorf("invalid desktop icon: %s", name)
+		}
 	} else {
-		check(digest(src) == hash, "payload mismatch: %s", name)
+		h := sha256.New()
+		if _, err := io.Copy(h, src); err != nil {
+			return err
+		}
+		if fmt.Sprintf("%x", h.Sum(nil)) != hash {
+			return fmt.Errorf("payload mismatch: %s", name)
+		}
 	}
 	delete(want, name)
-	fmt.Printf("%04o  %s\n", mode.Perm(), name)
+	return nil
 }
 
 func inspectTar(src io.Reader, visit func(*tar.Header, io.Reader)) {
@@ -196,8 +263,7 @@ func inspectTar(src io.Reader, visit func(*tar.Header, io.Reader)) {
 		check(h.Typeflag == tar.TypeReg || h.Typeflag == tar.TypeDir, "unexpected tar member %s", h.Name)
 		visit(h, r)
 	}
-	_, err = io.Copy(io.Discard, gz)
-	must(err)
+	must(finishTar(gz))
 }
 
 func (c appConfig) verifyLinux(dir, arch, archive, deb string, res map[string]string) {
@@ -206,15 +272,28 @@ func (c appConfig) verifyLinux(dir, arch, archive, deb string, res map[string]st
 	must(err)
 	defer f.Close()
 	cpu := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[arch]
-	check(f.Class == elf.ELFCLASS64 && f.Machine == cpu && (f.Type == elf.ET_EXEC || f.Type == elf.ET_DYN), "wrong ELF architecture")
+	check(f.Class == elf.ELFCLASS64 && f.Data == elf.ELFDATA2LSB && f.Machine == cpu && (f.Type == elf.ET_EXEC || f.Type == elf.ET_DYN), "wrong ELF architecture")
+	loader := map[string]string{"amd64": "/lib64/ld-linux-x86-64.so.2", "arm64": "/lib/ld-linux-aarch64.so.1"}[arch]
+	found := false
+	for _, prog := range f.Progs {
+		if prog.Type != elf.PT_INTERP {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(prog.Open(), 256))
+		must(err)
+		check(!found && string(b) == loader+"\x00", "wrong ELF interpreter: %q", b)
+		found = true
+	}
+	check(found, "missing ELF interpreter")
 	fmt.Printf("Linux %s %s %s\n", f.Class, f.Machine, f.Type)
 	entry := c.Slug + ".desktop"
 	desktop := string(read(file(entry)))
-	for _, line := range []string{"Name=" + c.Name, "Exec=" + c.Slug + " %U", "Icon=" + c.Slug, "MimeType=audio/wav;audio/flac;", "Terminal=false"} {
-		check(slices.Contains(strings.Split(desktop, "\n"), line), "missing desktop line: %s", line)
+	check(strings.HasPrefix(desktop, "[Desktop Entry]\n") && !strings.Contains(desktop, "\n["), "unexpected desktop group")
+	for _, line := range []string{"Type=Application", "Name=" + c.Name, "Exec=" + c.Slug + " %U", "Icon=" + c.Slug, "MimeType=audio/wav;audio/flac;", "Terminal=false"} {
+		key, _, _ := strings.Cut(line, "=")
+		check(slices.Contains(strings.Split(desktop, "\n"), line) && strings.Count(desktop, "\n"+key+"=") == 1, "missing or duplicate desktop line: %s", line)
 	}
-	sh := string(read(file("install.sh")))
-	check(strings.HasPrefix(sh, "#!/bin/sh\n") && strings.Contains(sh, "releases=''\n"), "not an offline installer")
+	check(bytes.Equal(read(file("install.sh")), c.installer(arch, fileDigest(file(archive)))), "installer does not match this archive")
 	want := maps.Clone(res)
 	want[c.Slug] = fileDigest(file(c.Slug))
 	want[entry] = digest(strings.NewReader(desktop))
@@ -236,6 +315,8 @@ func (c appConfig) verifyLinux(dir, arch, archive, deb string, res map[string]st
 	tgz, err := os.Open(file(archive))
 	must(err)
 	defer tgz.Close()
+	requireDirs(want)
+	requireDirs(debWant)
 	inspectTar(tgz, func(h *tar.Header, r io.Reader) { member(h.Name, h.FileInfo().Mode(), r, c.Slug, want) })
 	check(len(want) == 0, "missing archive files: %v", want)
 	debMembers(read(file(deb)), func(name string, _ []byte, data []byte) {
@@ -244,16 +325,20 @@ func (c appConfig) verifyLinux(dir, arch, archive, deb string, res map[string]st
 			check(string(data) == "2.0\n", "invalid Debian format")
 		case "control.tar.gz":
 			control := ""
+			seen := map[string]bool{}
 			inspectTar(bytes.NewReader(data), func(h *tar.Header, r io.Reader) {
-				check(h.Name == "./control" || h.Name == "./md5sums", "unexpected Debian control member %s", h.Name)
+				check((h.Name == "./control" || h.Name == "./md5sums") && !seen[h.Name] && h.Typeflag == tar.TypeReg && h.Mode == 0644, "unexpected Debian control member %s", h.Name)
+				seen[h.Name] = true
 				if h.Name == "./control" {
 					b, err := io.ReadAll(r)
 					must(err)
 					control = string(b)
 				}
 			})
-			for _, line := range []string{"Package: " + c.Slug, "Architecture: " + arch, "Version: " + c.Version} {
-				check(slices.Contains(strings.Split(control, "\n"), line), "wrong Debian metadata: %s", line)
+			check(len(seen) == 2, "missing Debian control member")
+			for _, line := range []string{"Package: " + c.Slug, "Architecture: " + arch, "Version: " + c.Version, "Depends: libgtk-3-0 | libgtk-3-0t64"} {
+				key, _, _ := strings.Cut(line, ":")
+				check(slices.Contains(strings.Split(control, "\n"), line) && strings.Count("\n"+control, "\n"+key+":") == 1, "wrong Debian metadata: %s", line)
 			}
 			fmt.Print(control)
 		case "data.tar.gz":
@@ -261,106 +346,4 @@ func (c appConfig) verifyLinux(dir, arch, archive, deb string, res map[string]st
 			check(len(debWant) == 0, "missing deb files: %v", debWant)
 		}
 	})
-}
-
-func (c appConfig) verifyMac(dir, arch, archive, exe string, res map[string]string) {
-	file := func(name string) string { return filepath.Join(dir, name) }
-	f, err := macho.Open(file(exe))
-	must(err)
-	defer f.Close()
-	cpu := map[string]macho.Cpu{"amd64": macho.CpuAmd64, "arm64": macho.CpuArm64}[arch]
-	check(f.Magic == macho.Magic64 && f.Cpu == cpu && f.Type == macho.TypeExec, "wrong Mach-O architecture")
-	status := "unsigned (no LC_CODE_SIGNATURE)"
-	for _, load := range f.Loads {
-		raw := load.Raw()
-		if len(raw) < 16 || f.ByteOrder.Uint32(raw) != 0x1d { // LC_CODE_SIGNATURE
-			continue
-		}
-		off, size := f.ByteOrder.Uint32(raw[8:]), f.ByteOrder.Uint32(raw[12:])
-		check(size >= 36 && size <= 16<<20, "unexpected embedded signature size")
-		bin, err := os.Open(file(exe))
-		must(err)
-		blob := make([]byte, size)
-		_, err = bin.ReadAt(blob, int64(off))
-		must(bin.Close())
-		must(err)
-		check(linkerAdHoc(blob), "unexpected signing metadata; only unsigned or linker ad hoc candidates allowed")
-		status = "ad hoc (Go linker, no identity)"
-	}
-	fmt.Printf("Mach-O %s %s, %s; metadata only, no Developer ID signing or notarization\n", f.Cpu, f.Type, status)
-	base := c.Name + ".app/Contents/"
-	plist := read(file(base + "Info.plist"))
-	d := xml.NewDecoder(bytes.NewReader(plist))
-	values := map[string]string{}
-	key := ""
-	for {
-		t, err := d.Token()
-		if err == io.EOF {
-			break
-		}
-		must(err)
-		if start, ok := t.(xml.StartElement); ok && (start.Name.Local == "key" || start.Name.Local == "string") {
-			var text string
-			must(d.DecodeElement(&text, &start))
-			if start.Name.Local == "key" {
-				key = text
-			} else {
-				values[key] = text
-				key = ""
-			}
-		}
-	}
-	for k, v := range map[string]string{"CFBundleName": c.Name, "CFBundleExecutable": c.Name, "CFBundleIdentifier": c.Identifier,
-		"CFBundleVersion": c.Version, "CFBundleShortVersionString": c.Version, "CFBundleIconFile": "AppIcon.icns", "LSMinimumSystemVersion": c.MacOS.MinimumSystemVersion} {
-		check(values[k] == v, "invalid %s: %s", k, values[k])
-	}
-	fmt.Printf("Identifier %s, version %s, minimum macOS %s\n", c.Identifier, c.Version, c.MacOS.MinimumSystemVersion)
-	icon := read(file(base + "Resources/AppIcon.icns"))
-	check(len(icon) > 8 && string(icon[:4]) == "icns" && int(binary.BigEndian.Uint32(icon[4:])) == len(icon), "invalid icns")
-	sizes := map[string]int{"ic11": 32, "ic12": 64, "ic07": 128, "ic13": 256, "ic08": 256, "ic14": 512, "ic09": 512, "ic10": 1024}
-	for b := icon[8:]; len(b) > 0; {
-		check(len(b) >= 8, "truncated icns chunk")
-		id, n := string(b[:4]), int(binary.BigEndian.Uint32(b[4:]))
-		check(n > 8 && n <= len(b), "invalid icns length")
-		cfg, err := png.DecodeConfig(bytes.NewReader(b[8:n]))
-		must(err)
-		check(cfg.Width == sizes[id] && cfg.Height == sizes[id], "wrong icon size %s", id)
-		delete(sizes, id)
-		b = b[n:]
-	}
-	check(len(sizes) == 0, "incomplete icon: %v", sizes)
-	want := map[string]string{exe: fileDigest(file(exe))}
-	for _, name := range []string{"Info.plist", "PkgInfo", "Resources/AppIcon.icns"} {
-		want[base+name] = fileDigest(file(base + name))
-	}
-	for path, hash := range res {
-		name := base + "Resources/" + path
-		check(fileDigest(file(name)) == hash, "resource mismatch: %s", name)
-		want[name] = hash
-	}
-	z, err := zip.OpenReader(file(archive))
-	must(err)
-	defer z.Close()
-	for _, f := range z.File {
-		r, err := f.Open()
-		must(err)
-		member(f.Name, f.Mode(), r, exe, want)
-		must(r.Close())
-	}
-	check(len(want) == 0, "missing bundle files: %v", want)
-}
-
-// Match the single CodeDirectory emitted by cmd/internal/codesign. This is
-// a packaging metadata check; the target OS still has to verify the binary.
-func linkerAdHoc(blob []byte) bool {
-	be := binary.BigEndian
-	if len(blob) < 36 || be.Uint32(blob) != 0xfade0cc0 || be.Uint32(blob[8:]) != 1 || be.Uint32(blob[12:]) != 0 {
-		return false
-	}
-	off := be.Uint32(blob[16:])
-	if off < 20 || uint64(off)+16 > uint64(len(blob)) {
-		return false
-	}
-	cd := blob[off:]
-	return be.Uint32(cd) == 0xfade0c02 && be.Uint32(cd[12:]) == 0x20002
 }

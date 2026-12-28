@@ -14,6 +14,25 @@ import (
 	"strings"
 )
 
+// A candidate is built and inspected on different operating systems.
+// Reject drive prefixes and backslash aliases even on Unix.
+func validName(name string) bool {
+	return name != "." && fs.ValidPath(name) && filepath.IsLocal(name) &&
+		!strings.ContainsAny(name, ":\\\x00\r\n")
+}
+
+// Go's tar reader stops before gzip's checksum and any appended payload.
+func finishTar(in io.Reader) error {
+	n, err := io.Copy(io.Discard, in)
+	if err != nil {
+		return err
+	}
+	if n != 0 {
+		return fmt.Errorf("unexpected tar trailer (%d bytes)", n)
+	}
+	return nil
+}
+
 // Windows does not expose Unix executable bits. Correct only tar metadata,
 // keeping MyGo's filenames, payloads, desktop registration and control data.
 func normalizeTar(src io.Reader, dst io.Writer, executable string) error {
@@ -24,6 +43,7 @@ func normalizeTar(src io.Reader, dst io.Writer, executable string) error {
 	defer in.Close()
 	out := gzip.NewWriter(dst)
 	tr, tw := tar.NewReader(in), tar.NewWriter(out)
+	seen := map[string]bool{}
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -32,10 +52,14 @@ func normalizeTar(src io.Reader, dst io.Writer, executable string) error {
 		if err != nil {
 			return err
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "./"), "/")
-		if !fs.ValidPath(name) || h.Typeflag != tar.TypeDir && h.Typeflag != tar.TypeReg {
+		name := strings.TrimPrefix(h.Name, "./")
+		if h.Typeflag == tar.TypeDir {
+			name = strings.TrimSuffix(name, "/")
+		}
+		if !validName(name) || seen[name] || h.Typeflag != tar.TypeDir && h.Typeflag != tar.TypeReg {
 			return fmt.Errorf("unexpected archive entry %q", h.Name)
 		}
+		seen[name] = true
 		h.Mode = 0644
 		if h.Typeflag == tar.TypeDir || name == executable {
 			h.Mode = 0755
@@ -47,7 +71,7 @@ func normalizeTar(src io.Reader, dst io.Writer, executable string) error {
 			return err
 		}
 	}
-	if _, err := io.Copy(io.Discard, in); err != nil {
+	if err := finishTar(in); err != nil {
 		return err
 	}
 	if err := tw.Close(); err != nil {
@@ -60,18 +84,33 @@ func normalizeTar(src io.Reader, dst io.Writer, executable string) error {
 // The first two members are passed through byte for byte. The data member
 // changes size because its executable mode changes.
 func debMembers(data []byte, visit func(name string, header, body []byte)) {
-	check(bytes.HasPrefix(data, []byte("!<arch>\n")), "invalid deb magic")
+	must(walkDeb(data, visit))
+}
+
+func walkDeb(data []byte, visit func(name string, header, body []byte)) error {
+	if !bytes.HasPrefix(data, []byte("!<arch>\n")) {
+		return fmt.Errorf("invalid deb magic")
+	}
 	data = data[8:]
 	for _, name := range []string{"debian-binary", "control.tar.gz", "data.tar.gz"} {
-		check(len(data) >= 60 && bytes.Equal(data[58:60], []byte{96, 10}) &&
-			strings.TrimSpace(string(data[:16])) == name, "invalid deb member %s", name)
+		if len(data) < 60 || !bytes.Equal(data[58:60], []byte{96, 10}) ||
+			strings.TrimSpace(string(data[:16])) != name {
+			return fmt.Errorf("invalid deb member %s", name)
+		}
 		n, err := strconv.Atoi(strings.TrimSpace(string(data[48:58])))
-		must(err)
-		check(n >= 0 && n <= len(data)-60 && n+n%2 <= len(data)-60, "truncated deb member %s", name)
+		if err != nil || n < 0 || n > len(data)-60 || n+n%2 > len(data)-60 {
+			return fmt.Errorf("invalid deb member length %s", name)
+		}
+		if n%2 != 0 && data[60+n] != '\n' {
+			return fmt.Errorf("invalid deb member padding %s", name)
+		}
 		visit(name, data[:60], data[60:60+n])
 		data = data[60+n+n%2:]
 	}
-	check(len(data) == 0, "unexpected deb trailer")
+	if len(data) != 0 {
+		return fmt.Errorf("unexpected deb trailer")
+	}
+	return nil
 }
 
 func normalizeDeb(src, dst, executable string) {

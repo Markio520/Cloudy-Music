@@ -11,7 +11,13 @@ pwsh -NoProfile -File scripts/desktop/build-candidates.ps1 -Batch desktop-local-
 
 如需分步操作，`-Mode Stage` 建立快照并运行 MyGo，`-Mode Resume` 使用原快照重试指定目标的 MyGo 构建，`-Mode Assemble` 从已有原始输出打包并校验，`-Mode Verify` 对现有候选重新验包。源码有修改时重新建批次。验包时保留同版本 `mygo.json` 和资源清单、字体、许可、图标。
 
-## 体验入口
+## 可重复复验的物料
+
+新批次在 `build/evidence/<批次>/platform/` 中保留 `snapshot.sha256`（源码、嵌入资源、品牌原图）、`tools.sha256`（打包器与模板）、每个目标的 `raw-<目标>.sha256` 及 `candidate-<目标>.sha256`。最后一份核对候选自身 `SHA256SUMS.txt`。`-Mode Verify` 需要同版工作树、Git 文件列表、前两份摘要、目标清单摘要及完整候选，按内容识别新增、移除或修改的输入。重新组包还需原始目录和暂存快照。任一输入变化请用新批次。
+
+Linux 的 `install.sh` 绑定同批同架构 tar.gz 的摘要。后续在目标系统以普通用户运行，检查 Linux 主机、架构、绝对 HOME 和菜单归属。先复制并验证归档，再暂存并替换程序和菜单，失败尝试回退。保留用户数据。不要混装 deb 与用户级版本。macOS 校验还检查 plist 唯一字段、ICNS 各图层、最低系统版本、处理器类型和 ZIP 内权限。
+
+## 体验入口（需要后续实测）
 
 - Linux 位于 `build/desktop/linux/<批次>/linux-<架构>/`。将对应 `.tar.gz` 与同目录 `install.sh` 一起复制到 Linux，在该目录运行 `sh install.sh` 进行用户级安装。也可解压后直接运行 `./cloudy-music`。Debian 系发行版另有 `.deb`。安装方式二选一。Windows 交叉构建的原始包会丢失执行位，脚本已统一将包内程序设为 `0755`，资源设为 `0644`，并逐件核对归档内容。
 - macOS 位于 `build/desktop/macos/<批次>/darwin-<架构>/`。优先传输 ZIP，在目标机用归档工具解压 `Cloudy Music.app`，保留可执行权限。Windows 主机无 Xcode 图标编译工具，MyGo 使用原版 PNG 生成 ICNS。未使用 Developer ID 签名或公证，系统安全策略可能阻止启动。

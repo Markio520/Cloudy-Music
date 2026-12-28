@@ -1,0 +1,122 @@
+#!/bin/sh
+# Offline, per-user Cloudy Music installation. Use the matching archive.
+set -eu
+name='@SLUG@'
+version='@VERSION@'
+arch='@ARCH@'
+expected='@SHA256@'
+
+fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+usage() { printf 'Usage: sh install.sh [ARCHIVE | --uninstall]\n'; }
+[ "$#" -le 1 ] || { usage >&2; exit 2; }
+case "${1:-}" in
+	-h|--help) usage; exit 0 ;;
+	--uninstall) ;;
+	-*) usage >&2; exit 2 ;;
+esac
+[ "$(uname -s)" = Linux ] || fail 'Linux only'
+uid=$(id -u) || fail 'cannot determine user'
+[ "$uid" != 0 ] || fail 'run as your normal user, without sudo'
+case "$(uname -m):$arch" in
+	x86_64:amd64|amd64:amd64|aarch64:arm64|arm64:arm64) ;;
+	*) fail "wrong architecture, this installer requires Linux $arch" ;;
+esac
+case "${HOME:-}" in
+	/*) ;;
+	*) fail 'HOME must be an absolute path' ;;
+esac
+case "${XDG_DATA_HOME:-}" in
+	/*) data=$XDG_DATA_HOME ;;
+	*) data=$HOME/.local/share ;;
+esac
+app="$HOME/.local/$name.app"
+menu="$data/applications"
+entry="$menu/$name.desktop"
+link="$HOME/.local/bin/$name"
+# The desktop Exec key quotes the entire absolute executable path. Never
+# emit unescaped desktop field codes or shell metacharacters in that path.
+[ "$(printf '%s' "$app" | tr -d '"$%\\\140\r\n\t')" = "$app" ] ||
+	fail 'HOME cannot be represented safely in a desktop entry'
+
+mkdir -p "$HOME/.local"
+lock="$HOME/.local/.$name.install.lock"
+mkdir "$lock" || fail "another installation may be active, check $lock"
+work=
+staged_entry=
+committed=no
+cleanup() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	if [ -n "$work" ]; then
+		if [ "$committed" = no ]; then
+			if [ -n "$staged_entry" ] && [ ! -d "$work/new" ] && [ -d "$app" ]; then
+				mv -T "$app" "$work/new" || fail "cannot roll back, check $work"
+			fi
+			if [ -d "$work/old" ]; then
+				mv -T "$work/old" "$app" || fail "restore the previous application from $work/old"
+			fi
+		fi
+		rm -rf "$work"
+	fi
+	if [ -n "$staged_entry" ]; then rm -f "$staged_entry"; fi
+	rmdir "$lock"
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+[ ! -L "$app" ] || fail "will not replace a symbolic link: $app"
+if [ -e "$app" ]; then
+	[ -f "$app/$name" ] && [ -f "$app/$name.desktop" ] ||
+		fail "unrecognized application directory: $app"
+	for dir in "$data" "${XDG_CONFIG_HOME:-}" "${XDG_CACHE_HOME:-}"; do
+		case "$dir/" in "$app/"*) fail "move user data outside $app first" ;; esac
+	done
+fi
+if [ -e "$entry" ] || [ -L "$entry" ]; then
+	[ ! -L "$entry" ] && [ -f "$entry" ] && grep -Fxq "Exec=\"$app/$name\" %U" "$entry" ||
+		fail "will not replace an unrelated desktop entry: $entry"
+fi
+
+work=$(mktemp -d "$HOME/.local/.$name.XXXXXXXX")
+if [ "${1:-}" = --uninstall ]; then
+	[ -d "$app" ] || fail "not installed in $app"
+	mv -T "$app" "$work/old"
+	trap '' HUP INT TERM
+	rm -f "$entry"
+	committed=yes
+	echo 'Cloudy Music uninstalled. Your settings, library and music are unchanged.'
+else
+	archive=${1:-"$(dirname -- "$0")/$name-$version-linux-$arch.tar.gz"}
+	[ -f "$archive" ] || fail "missing archive: $archive"
+	# Extract only the private copy whose exact bytes were verified.
+	cp -- "$archive" "$work/archive"
+	sum=$(sha256sum <"$work/archive") || fail 'sha256sum required'
+	[ "${sum%% *}" = "$expected" ] || fail "use the matching, intact Linux $arch archive"
+	mkdir "$work/new"
+	tar -xzf "$work/archive" -C "$work/new"
+	[ -x "$work/new/$name" ] && [ -f "$work/new/$name.png" ] || fail 'incomplete application'
+	mkdir -p "$menu"
+	staged_entry=$(mktemp "$menu/.$name.XXXXXXXX")
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			"Exec=$name %U") line="Exec=\"$app/$name\" %U" ;;
+			"Icon=$name") line="Icon=$app/$name.png" ;;
+		esac
+		printf '%s\n' "$line"
+	done <"$work/new/$name.desktop" >"$staged_entry"
+	chmod 0644 "$staged_entry"
+	if [ -d "$app" ]; then mv -T "$app" "$work/old"; fi
+	mv -T "$work/new" "$app"
+	trap '' HUP INT TERM
+	mv -T "$staged_entry" "$entry"
+	committed=yes
+	echo 'Cloudy Music installed. Open it from the applications menu.'
+fi
+# The transaction is complete. Database refresh is optional.
+trap - HUP INT TERM
+if [ -L "$link" ] && [ "$(readlink "$link")" = "$app/$name" ]; then
+	rm -f "$link" || echo "Could not remove the old shortcut: $link" >&2
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+	update-desktop-database "$menu" || echo 'Log out and back in to refresh the menu.' >&2
+fi
