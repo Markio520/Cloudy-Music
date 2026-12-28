@@ -229,9 +229,15 @@ internal fun artworkSide(requested: Int?): Int = when {
     else -> 128
 }
 
+internal fun artworkSide(width: Int?, height: Int?): Int = artworkSide(
+    if (width == null) height else if (height == null) width else maxOf(width, height),
+)
+
 /** A short lifetime allows for media edited outside the app. No files, bitmaps or contexts are retained. */
 internal class MissingArtwork(private val now: () -> Long = System::nanoTime) {
     private val misses = LinkedHashMap<String, Long>(64, 0.75f, true)
+    @Volatile var generation = 0L
+        private set
 
     @Synchronized fun contains(uri: String): Boolean {
         val at = misses[uri] ?: return false
@@ -240,12 +246,16 @@ internal class MissingArtwork(private val now: () -> Long = System::nanoTime) {
         return false
     }
 
-    @Synchronized fun record(uri: String) {
+    @Synchronized fun record(uri: String, started: Long = generation) {
+        if (started != generation) return
         misses[uri] = now()
         if (misses.size > 512) misses.remove(misses.keys.first())
     }
 
-    @Synchronized fun clear() = misses.clear()
+    @Synchronized fun clear() {
+        generation++
+        misses.clear()
+    }
 }
 
 internal val FOLDER_COVER_NAMES = listOf("cover", "folder", "front")

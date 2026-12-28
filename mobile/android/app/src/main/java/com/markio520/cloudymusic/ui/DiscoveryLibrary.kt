@@ -2,6 +2,9 @@ package com.markio520.cloudymusic.ui
 
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.data.discovery.*
+import com.markio520.cloudymusic.model.AlbumSummary
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.mediaStoreAlbumId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -9,7 +12,13 @@ import kotlinx.coroutines.launch
 
 sealed interface MusicPage {
     data class Artist(val name: String) : MusicPage
-    data class Album(val name: String, val artist: String) : MusicPage
+    data class Album(val name: String, val artist: String, val mediaAlbumId: Long? = null) : MusicPage {
+        constructor(summary: AlbumSummary) : this(summary.name, summary.artist, summary.tracks.firstOrNull()?.mediaStoreAlbumId())
+        constructor(detail: AlbumDetailModel) : this(detail.title, detail.albumArtist, detail.key.removePrefix("album:media:").toLongOrNull())
+        constructor(track: TrackItem) : this(track.album, track.artist, track.mediaStoreAlbumId()?.takeIf {
+            track.album.isNotBlank() && track.album != "未知专辑"
+        })
+    }
     data class Auto(val type: AutoSmartPlaylistType) : MusicPage
     data class Custom(val id: String) : MusicPage
 }
@@ -45,14 +54,14 @@ class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel
 
     // Ignore unrelated changes (typing, navigation and snackbars) when rebuilding the index.
     private val library = vm.ui.distinctUntilChanged { a, b ->
-        a.localTracks === b.localTracks && a.favoriteTimes === b.favoriteTimes &&
+        a.localTracks === b.localTracks && a.favoriteTimes === b.favoriteTimes && a.favoriteKeys === b.favoriteKeys &&
             a.recentEntries === b.recentEntries && a.playlists === b.playlists &&
             a.mediaStoreExtra === b.mediaStoreExtra
     }
-    val context = combine(library, vm.music.stats, vm.music.daily, vm.downloadedKeys) { ui, stats, daily, downloads ->
+    val context = combine(library, vm.music.stats, vm.music.daily, vm.downloadedKeys, app.proAudio.tagOverrides) {
+            ui, stats, daily, downloads, tags ->
         val recent = ui.recentEntries.associate { it.first.identityKey to it.second }
         val metadata = ui.mediaStoreExtra
-        val tags = app.proAudio.tagOverrides.value
         val byId = ui.localTracks.associate { track ->
             val id = track.identityKey
             val entry = stats[id]

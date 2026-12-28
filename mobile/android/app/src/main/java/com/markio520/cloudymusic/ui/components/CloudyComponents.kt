@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.onSizeChanged
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,7 +66,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -85,7 +86,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.R
 import com.markio520.cloudymusic.ui.MainTab
@@ -255,7 +260,7 @@ fun <T> DesktopSegmentedControl(
     }
     val density = LocalDensity.current
     // 24dp normally; grows with large system fonts instead of cutting the labels.
-    var rowHeight by remember { mutableStateOf(0) }
+    var rowHeight by remember { mutableIntStateOf(0) }
     Box(
         modifier = modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
@@ -414,8 +419,24 @@ private val artGradientSeedsDark = listOf(
 )
 
 @Composable
-private fun rememberMissingCover(coverUri: String) = remember(coverUri) {
-    mutableStateOf(coverUri.isBlank() || com.markio520.cloudymusic.data.local.LocalAudioScanner.missingArtwork.contains(coverUri))
+internal fun rememberMissingCover(coverUri: String): androidx.compose.runtime.MutableState<Boolean> {
+    val missing = remember(coverUri) {
+        mutableStateOf(coverUri.isBlank() || LocalAudioScanner.missingArtwork.contains(coverUri))
+    }
+    // A permission may be restored in Settings. Don't retry on the observer's initial RESUME.
+    if (missing.value && coverUri.isNotBlank() && !LocalAudioScanner.missingArtwork.contains(coverUri)) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(lifecycle, coverUri) {
+            var paused = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) paused = true
+                if (event == Lifecycle.Event.ON_RESUME && paused) missing.value = false
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
+    return missing
 }
 
 @Composable
@@ -435,22 +456,21 @@ fun CoverArt(
         listOf(c.surfaceElevated, c.accent.copy(alpha = if (c.isDark) 0.22f else 0.16f))
     }
 
+    var missing by rememberMissingCover(coverUri)
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
-            .background(Brush.linearGradient(gradColors))
+            .background(Brush.linearGradient(gradColors), shape)
             .border(0.5.dp, c.hairline, shape),
         contentAlignment = Alignment.Center,
     ) {
-        var missing by rememberMissingCover(coverUri)
         if (!missing) {
             AsyncImage(
                 model = coverUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onError = { missing = true },
-                modifier = Modifier.matchParentSize(),
+                modifier = Modifier.matchParentSize().clip(shape),
             )
         } else {
             Icon(
@@ -592,8 +612,7 @@ fun TrackRow(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .clip(RoundedCornerShape(CloudyCorners.Small))
-                        .background(Color.Black.copy(alpha = 0.35f)),
+                        .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(CloudyCorners.Small)),
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedEqBars(isPlaying = isActuallyPlaying, color = Color.White, barCount = 3, maxHeight = 14.dp)
@@ -851,7 +870,7 @@ fun FloatingMiniPlayer(
             .heightIn(min = 60.dp)
             .glass(CircleShape, glassPane())
             .clip(CircleShape)
-            .clickable(onClick = onOpenPlayer)
+            .clickable(onClickLabel = "打开播放页", onClick = onOpenPlayer)
             .padding(start = 4.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -875,8 +894,7 @@ fun FloatingMiniPlayer(
                     .size(44.dp)
                     .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) }
                     .graphicsLayer { rotationZ = angle.value }
-                    .clip(CircleShape)
-                    .background(Color(0xFF1A1B22)),
+                    .background(Color(0xFF1A1B22), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 CoverArt(coverUri = track.coverUri, size = 44.dp, cornerRadius = 22.dp)
@@ -900,7 +918,7 @@ fun FloatingMiniPlayer(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onTogglePlay, modifier = Modifier.size(44.dp)) {
+        IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (isPlaying) CloudyIcons.Pause else CloudyIcons.Play,
                 contentDescription = if (isPlaying) "暂停" else "播放",
@@ -908,7 +926,7 @@ fun FloatingMiniPlayer(
                 modifier = Modifier.size(20.dp),
             )
         }
-        IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
+        IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = CloudyIcons.Next,
                 contentDescription = "下一首",
@@ -916,7 +934,7 @@ fun FloatingMiniPlayer(
                 modifier = Modifier.size(20.dp),
             )
         }
-        IconButton(onClick = onOpenQueue, modifier = Modifier.size(44.dp)) {
+        IconButton(onClick = onOpenQueue, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = CloudyIcons.Playlist,
                 contentDescription = "队列",

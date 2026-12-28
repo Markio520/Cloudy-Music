@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -152,6 +154,14 @@ fun SettingsScreen(
 ) {
     val c = CloudyTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val leaveSearchOrPage = {
+        if (searchQuery.isNotEmpty()) {
+            searchQuery = ""
+            focus.clearFocus()
+        } else onBack()
+    }
+    androidx.activity.compose.BackHandler(enabled = searchQuery.isNotEmpty(), onBack = leaveSearchOrPage)
     var showStageMenu by rememberSaveable { mutableStateOf(false) }
     var showQualityMenu by rememberSaveable { mutableStateOf(false) }
     var showAccentPicker by rememberSaveable { mutableStateOf(false) }
@@ -177,12 +187,12 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets()
-                .navigationBarsPadding(),
+                .navigationBarsPadding().imePadding(),
             contentPadding = PaddingValues(bottom = 36.dp),
         ) {
             item(key = "head") {
                 Column {
-                    PageTopBar(onBack = onBack)
+                    PageTopBar(onBack = leaveSearchOrPage)
                     PageTitle("设置")
                     SettingsSearchField(
                         value = searchQuery,
@@ -447,14 +457,14 @@ fun SettingsScreen(
     }
 }
 
-/** 40dp pill search field (mock `.field`). */
+/** Keep a full search touch target even when the field is empty. */
 @Composable
 private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
             .background(c.hoverVeil.copy(alpha = if (c.isDark) 0.08f else 0.055f))
             .padding(start = 14.dp, end = 6.dp),
@@ -472,11 +482,11 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary),
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索设置" },
             )
         }
         if (value.isNotEmpty()) {
-            IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(48.dp)) {
                 Icon(CloudyIcons.Close, contentDescription = "清空搜索", tint = c.inkMuted, modifier = Modifier.size(15.dp))
             }
         }

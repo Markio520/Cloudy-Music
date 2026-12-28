@@ -40,6 +40,7 @@
     <application
         android:name=".CloudyApp"
         android:allowBackup="false"
+        android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -59,6 +60,10 @@
             android:launchMode="singleTop"
             android:configChanges="screenSize|screenLayout|smallestScreenSize|orientation|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- S01: Open audio files from file manager -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

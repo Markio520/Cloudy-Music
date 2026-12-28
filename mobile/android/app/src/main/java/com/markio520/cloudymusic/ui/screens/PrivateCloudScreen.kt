@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -62,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.HorizontalDivider
@@ -73,6 +76,9 @@ import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.IconTile
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.data.cloud.ConflictCopyRecord
+import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
+import com.markio520.cloudymusic.ui.player.formatPlayerTime
+import androidx.compose.ui.text.style.TextOverflow
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -249,6 +255,18 @@ fun PrivateCloudScreen(
                                 onClick = onRefreshProfile,
                             )
                         }
+                    }
+                }
+
+                cloud.continuation?.let { info ->
+                    item(key = "cloud_continuation") {
+                        ContinuationPrompt(
+                            info = info,
+                            busy = cloud.busy || ui.isSyncing,
+                            onContinue = cloud::continuePlayback,
+                            onSearch = { cloud.findSong(it.song) },
+                            onDismiss = cloud::dismissContinuation,
+                        )
                     }
                 }
 
@@ -744,6 +762,61 @@ fun PrivateCloudScreen(
     }
 }
 
+/** A confirmation belongs to this exact offer, never to a later sync result. */
+@Composable
+internal fun ContinuationPrompt(
+    info: RemoteContinuationInfo,
+    busy: Boolean,
+    onContinue: (RemoteContinuationInfo) -> Unit,
+    onSearch: (RemoteContinuationInfo) -> Unit,
+    onDismiss: (RemoteContinuationInfo) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    var confirm by remember(info) { mutableStateOf(false) }
+    val title = info.song.title.ifBlank { "未知歌曲" }
+    val position = formatPlayerTime(info.positionMs)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("跨设备续播 · $position", style = MaterialTheme.typography.labelLarge, color = c.inkSecondary)
+        Text(
+            listOf(title, info.song.artist).filter { it.isNotBlank() }.joinToString(" · "),
+            style = MaterialTheme.typography.titleMedium, color = c.inkPrimary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        if (info.needsRematch) {
+            Text("本机未找到这首歌，搜索不会改动当前队列。", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CloudyPrimaryButton(
+                label = if (info.needsRematch) "搜索歌曲" else "在本机续播",
+                onClick = { if (info.needsRematch) onSearch(info) else confirm = true },
+                modifier = Modifier.weight(1f), enabled = !busy,
+            )
+            CloudySecondaryButton("忽略", { onDismiss(info) }, enabled = !busy)
+        }
+    }
+    if (confirm) {
+        CloudyDialog(
+            title = "替换队列并续播？",
+            onDismissRequest = { confirm = false },
+            confirmLabel = "确认续播",
+            confirmEnabled = !busy,
+            onConfirm = {
+                if (confirm && !busy) {
+                    confirm = false
+                    onContinue(info)
+                }
+            },
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "从 $position 继续播放《$title》。使用本机可播放的曲目替换当前队列，找不到当前歌曲时保留原队列。",
+                    style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary,
+                )
+            }
+        }
+    }
+}
+
 /** Password keyboard: no suggestions, no learning. */
 internal fun passwordKeyboard(imeAction: ImeAction = ImeAction.Done) =
     KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = imeAction)
@@ -836,27 +909,32 @@ private fun PairCodeField(value: String, imeAction: ImeAction, onDone: () -> Uni
         onValueChange = { input -> onValueChange(if (input.contains("://")) input.trim() else input.filter { it.isDigit() }.take(6)) },
         singleLine = true,
         keyboardOptions = loginKeyboard(KeyboardType.Number, imeAction),
-        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
-        decorationBox = {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                repeat(6) { i ->
-                    val active = focused && i == value.length.coerceAtMost(5)
-                    val shape = RoundedCornerShape(CloudyCorners.Card)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .clip(shape)
-                            .background(c.surface)
-                            .border(if (active) 1.5.dp else 0.5.dp, if (active) c.accent else c.hairline, shape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = value.getOrNull(i)?.toString().orEmpty(),
-                            fontSize = CloudyType.PageTitle,
-                            fontWeight = FontWeight.Bold,
-                            color = c.inkPrimary,
-                        )
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = "6 位配对码" },
+        decorationBox = { input ->
+            Box(Modifier.fillMaxWidth()) {
+                // Keep the real editor mounted for focus, IME and accessibility. The cells draw its value.
+                Box(Modifier.matchParentSize().alpha(0f)) { input() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(6) { i ->
+                        val active = focused && i == value.length.coerceAtMost(5)
+                        val shape = RoundedCornerShape(CloudyCorners.Card)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .clip(shape)
+                                .background(c.surface)
+                                .border(if (active) 1.5.dp else 0.5.dp, if (active) c.accent else c.hairline, shape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = value.getOrNull(i)?.toString().orEmpty(),
+                                fontSize = CloudyType.PageTitle,
+                                fontWeight = FontWeight.Bold,
+                                color = c.inkPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -928,8 +1006,11 @@ internal fun CloudPairingSection(
                 val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
                 val isLink = inviteInput.contains("://")
                 val canPair = !isBusy && (isLink || (shortCode && serverUrl.isNotBlank()))
-                val pair = { onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim()) }
-                val submitPair = { keyboard?.hide(); if (canPair) pair() }
+                val pair = {
+                    keyboard?.hide()
+                    onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim())
+                }
+                val submitPair = { if (canPair) pair() }
                 PairCodeField(value = inviteInput, imeAction = if (isLink) ImeAction.Done else ImeAction.Next, onDone = submitPair, onValueChange = { inviteInput = it })
                 val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
                 var nothingToPaste by remember { mutableStateOf(false) }
@@ -964,8 +1045,11 @@ internal fun CloudPairingSection(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                val canLogin = !isBusy && serverUrl.isNotBlank() && usernameInput.isNotBlank()
-                val login = { onLogin(serverUrl, usernameInput, passwordInput) }
+                val canLogin = !isBusy && serverUrl.isNotBlank() && passwordError(usernameInput, passwordInput) == null
+                val login = {
+                    keyboard?.hide()
+                    onLogin(serverUrl, usernameInput, passwordInput)
+                }
                 CloudyTextField(
                     value = baseUrlInput,
                     onValueChange = { baseUrlInput = it },
@@ -986,8 +1070,11 @@ internal fun CloudPairingSection(
                     placeholder = "个人密码（至少 8 位）",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = passwordKeyboard(),
-                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); if (canLogin) login() }),
+                    keyboardActions = KeyboardActions(onDone = { if (canLogin) login() }),
                 )
+                if (passwordInput.isNotEmpty() && passwordError(null, passwordInput) != null) {
+                    Text("请输入至少 8 位密码", style = MaterialTheme.typography.bodyMedium, color = c.danger)
+                }
                 CloudyPrimaryButton(
                     label = if (isBusy) "登录中…" else "登录并授权此设备",
                     enabled = canLogin,
@@ -1002,8 +1089,8 @@ internal fun CloudPairingSection(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenReset(serverUrl, usernameInput) }
-                        .padding(vertical = 4.dp, horizontal = 6.dp),
+                        .clickable(enabled = !isBusy) { onOpenReset(serverUrl, usernameInput) }
+                        .padding(vertical = 12.dp, horizontal = 6.dp),
                 )
             }
             Row(

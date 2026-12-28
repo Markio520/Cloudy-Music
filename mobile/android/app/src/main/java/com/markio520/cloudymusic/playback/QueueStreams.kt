@@ -20,7 +20,8 @@ internal class QueueStreams(
     private val downloaded: suspend (TrackItem) -> String? = { null },
     private val resolve: suspend (TrackItem) -> ResolvedStream?,
 ) {
-    private val requests = LinkedHashMap<String, Deferred<ResolvedStream?>>(8, 0.75f, true)
+    private data class Lookup(val stream: ResolvedStream, val local: Boolean)
+    private val requests = LinkedHashMap<String, Deferred<Lookup?>>(8, 0.75f, true)
     private val localFiles = HashMap<String, String>()
     private val brokenFiles = HashMap<String, String>()
     /** The source that gave the last address of a song, and those whose address did not play. */
@@ -31,11 +32,19 @@ internal class QueueStreams(
         if (track.rawSourceJson.isBlank()) return null
         val request = synchronized(requests) {
             requests.getOrPut(track.identityKey) {
-                if (requests.size >= 8) requests.remove(requests.keys.first())
+                if (requests.size >= 8) {
+                    val eldest = requests.keys.first()
+                    requests.remove(eldest)
+                    localFiles.remove(eldest)
+                    usedSources.remove(eldest)
+                }
                 scope.async {
                     try {
-                        localFile(track) ?: resolve(track)?.takeIf { it.url.isNotBlank() }?.also {
-                            synchronized(requests) { usedSources[track.identityKey] = it.sourceId }
+                        val file = downloaded(track).orEmpty()
+                        if (file.isNotBlank() && synchronized(requests) { brokenFiles[track.identityKey] != file }) {
+                            Lookup(ResolvedStream(file, "", 0, 0, "", false), local = true)
+                        } else {
+                            resolve(track)?.takeIf { it.url.isNotBlank() }?.let { Lookup(it, local = false) }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -45,29 +54,28 @@ internal class QueueStreams(
                 }
             }
         }
-        val stream = try {
+        val result = try {
             request.await()
         } catch (e: CancellationException) {
             // The request was dropped, or this caller was: only the second one goes on as a cancellation.
             currentCoroutineContext().ensureActive()
             null
         }
-        if (stream == null) {
-            synchronized(requests) { requests.remove(track.identityKey, request) }
-        }
-        return stream
-    }
-
-    private suspend fun localFile(track: TrackItem): ResolvedStream? {
-        val url = downloaded(track).orEmpty()
+        // A retired loader can finish its own read. It no longer owns the fallback state,
+        // even if a new lookup of the exact same track has already finished.
+        val key = track.identityKey
         synchronized(requests) {
-            if (url.isBlank() || brokenFiles[track.identityKey] == url) {
-                localFiles.remove(track.identityKey)
-                return null
+            if (requests[key] === request) {
+                localFiles.remove(key)
+                usedSources.remove(key)
+                when {
+                    result == null -> requests.remove(key)
+                    result.local -> localFiles[key] = result.stream.url
+                    else -> usedSources[key] = result.stream.sourceId
+                }
             }
-            localFiles[track.identityKey] = url
         }
-        return ResolvedStream(url, "", 0, 0, "", false)
+        return result?.stream
     }
 
     /** The song failed to play. True when that was its downloaded file: the next request goes online. */
@@ -80,7 +88,8 @@ internal class QueueStreams(
 
     /** The file was deleted: the next request goes online, without waiting for it to fail. */
     fun forgetLocalFile(key: String) = synchronized(requests) {
-        if (localFiles.remove(key) != null) requests.remove(key)
+        localFiles.remove(key)
+        requests.remove(key)
         Unit
     }
 
@@ -108,18 +117,29 @@ internal class QueueStreams(
 
     fun clear(cancel: Boolean = false) {
         synchronized(requests) {
-            if (cancel) requests.values.forEach { it.cancel() }
+            val retired = if (cancel) requests.values.toList() else emptyList()
             requests.clear()
             localFiles.clear()
             brokenFiles.clear()
             usedSources.clear()
             skippedSources.clear()
+            retired.forEach { it.cancel() }
         }
     }
 }
 
 internal fun List<TrackItem>.sameQueue(other: List<TrackItem>): Boolean =
     this === other || size == other.size && indices.all { this[it].identityKey == other[it].identityKey }
+
+/** A continuation may point at the same library row after relinking its local file. */
+internal fun List<TrackItem>.samePlaybackMedia(other: List<TrackItem>): Boolean =
+    this === other || size == other.size && indices.all { i ->
+        val old = this[i]
+        val next = other[i]
+        old.identityKey == next.identityKey && old.uri == next.uri && old.rawSourceJson == next.rawSourceJson &&
+            old.startMs == next.startMs && old.endMs == next.endMs && old.sourceId == next.sourceId &&
+            old.sourceKey == next.sourceKey
+    }
 
 // Keep the relative shuffled order, placing "play next" insertions in order behind
 // the previous item in the unshuffled queue.

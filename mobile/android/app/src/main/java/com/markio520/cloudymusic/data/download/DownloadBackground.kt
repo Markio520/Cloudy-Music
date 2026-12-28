@@ -122,12 +122,15 @@ class DownloadBackground internal constructor(private val context: Context, priv
     }
 }
 
-@RequiresApi(34)
 class DownloadJobService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var updates: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        // JobService itself exists on all supported versions. User-initiated
+        // transfer notifications are only available from Android 14.
+        if (Build.VERSION.SDK_INT < 34) return false
+        updates?.cancel()
         val downloads = (application as CloudyApp).downloadManager
         setNotification(params, DownloadBackground.NOTIFICATION_ID,
             downloadNotification(this, downloadWork(downloads.tasks.value)), JOB_END_NOTIFICATION_POLICY_REMOVE)
@@ -143,6 +146,7 @@ class DownloadJobService : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         updates?.cancel()
+        if (Build.VERSION.SDK_INT < 34) return false
         if (params.stopReason != JobParameters.STOP_REASON_USER) return true
         (application as CloudyApp).downloadManager.pauseAllActive()
         return false

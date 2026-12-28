@@ -52,6 +52,7 @@ object CloudyAutoBrowseTree {
             parentId == NODE_ARTISTS -> {
                 pageOf(
                     repo.db.getAllLocalTracks()
+                        .filter { it.playable }
                         .groupBy { it.artist.ifBlank { "未知歌手" } }
                         .entries
                         .sortedByDescending { it.value.size },
@@ -70,6 +71,7 @@ object CloudyAutoBrowseTree {
             parentId == NODE_ALBUMS -> {
                 pageOf(
                     repo.db.getAllLocalTracks()
+                        .filter { it.playable }
                         .groupBy { it.album.ifBlank { "未知专辑" } }
                         .entries
                         .sortedByDescending { it.value.size },
@@ -92,18 +94,18 @@ object CloudyAutoBrowseTree {
     }
 
     private fun listTracks(repo: CloudyRepository, parentId: String): List<TrackItem> = when {
-        parentId == NODE_LOCAL -> repo.db.getAllLocalTracks()
+        parentId == NODE_LOCAL -> repo.db.getAllLocalTracks().filter { it.playable }
         parentId == NODE_FAVORITES -> repo.db.getFavoriteTracks().filter { it.playable }
         parentId == NODE_RECENT -> repo.db.getRecentTracks(100).filter { it.playable }
         parentId.startsWith(PREFIX_PLAYLIST) ->
             repo.db.getPlaylistTracks(parentId.removePrefix(PREFIX_PLAYLIST)).filter { it.playable }
         parentId.startsWith(PREFIX_ARTIST) -> {
             val artist = parentId.removePrefix(PREFIX_ARTIST)
-            repo.db.getAllLocalTracks().filter { it.artist.ifBlank { "未知歌手" }.equals(artist, ignoreCase = true) }
+            repo.db.getAllLocalTracks().filter { it.playable && it.artist.ifBlank { "未知歌手" }.equals(artist, ignoreCase = true) }
         }
         parentId.startsWith(PREFIX_ALBUM) -> {
             val album = parentId.removePrefix(PREFIX_ALBUM)
-            repo.db.getAllLocalTracks().filter { it.album.ifBlank { "未知专辑" }.equals(album, ignoreCase = true) }
+            repo.db.getAllLocalTracks().filter { it.playable && it.album.ifBlank { "未知专辑" }.equals(album, ignoreCase = true) }
         }
         else -> emptyList()
     }
@@ -122,6 +124,13 @@ object CloudyAutoBrowseTree {
 
     class Selection(val tracks: List<TrackItem>, val index: Int)
 
+    /** Keep the requested row's identity and position when earlier entries have disappeared. */
+    internal fun playableSelection(requested: List<TrackItem?>, index: Int): Selection {
+        if (requested.getOrNull(index)?.playable != true) return Selection(emptyList(), 0)
+        val before = requested.subList(0, index).count { it?.playable == true }
+        return Selection(requested.mapNotNull { it?.takeIf(TrackItem::playable) }, before)
+    }
+
     /** The queue for one tapped song or one voice request. Empty when nothing matches. */
     fun selection(repo: CloudyRepository, mediaId: String, query: String): Selection {
         if (query.isNotBlank()) return Selection(searchLibrary(repo, query), 0)
@@ -134,20 +143,23 @@ object CloudyAutoBrowseTree {
 
     fun searchTracks(repo: CloudyRepository, query: String): List<MediaItem> = searchLibrary(repo, query).map { playableItem(it) }
 
-    private fun searchLibrary(repo: CloudyRepository, query: String): List<TrackItem> {
+    private fun searchLibrary(repo: CloudyRepository, query: String): List<TrackItem> =
+        if (query.isBlank()) emptyList() else searchPlayable(repo.db.getAllLocalTracks(), query)
+
+    internal fun searchPlayable(tracks: List<TrackItem>, query: String): List<TrackItem> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        return repo.db.getAllLocalTracks()
+        return tracks.asSequence().filter { it.playable }
             .filter { t ->
                 t.title.contains(q, ignoreCase = true) ||
                     t.artist.contains(q, ignoreCase = true) ||
                     t.album.contains(q, ignoreCase = true)
             }
-            .take(50)
+            .take(50).toList()
     }
 
     fun resolveTrackItem(repo: CloudyRepository, mediaId: String): TrackItem? {
-        return repo.db.getTrack(parseTrackId(mediaId).second)
+        return repo.db.getTrack(parseTrackId(mediaId).second)?.takeIf { it.playable }
     }
 
     private fun browsableItem(

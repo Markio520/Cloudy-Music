@@ -5,6 +5,7 @@ package com.markio520.cloudymusic.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import com.markio520.cloudymusic.model.BatchSelectionState
 import com.markio520.cloudymusic.ui.components.BatchActionBar
 import com.markio520.cloudymusic.ui.components.BatchActionBarSpace
@@ -87,6 +88,7 @@ import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainUiState
+import com.markio520.cloudymusic.ui.MusicPage
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
@@ -136,7 +138,7 @@ fun SearchScreen(
     onRequestAddToPlaylist: (TrackItem) -> Unit,
     onOpenTrackActions: ((TrackItem) -> Unit)? = null,
     onOpenArtist: (String) -> Unit = {},
-    onOpenAlbumDetail: ((String, String) -> Unit)? = null,
+    onOpenAlbumDetail: ((MusicPage.Album) -> Unit)? = null,
     onOpenPlaylist: (PlaylistItem) -> Unit = {},
     onOpenFolder: (String) -> Unit = {},
     discoveryContext: DiscoveryContext,
@@ -164,14 +166,9 @@ fun SearchScreen(
     var sortBy by rememberSaveable { mutableStateOf(SearchSortBy.RELEVANCE) }
     var qualityFilter by rememberSaveable { mutableStateOf(SearchQualityFilter.ALL) }
     var sourceFilter by rememberSaveable { mutableStateOf(SearchSourceFilter.ALL) }
-    var showAllTracks by rememberSaveable { mutableStateOf(false) }
-
     val q = ui.searchQuery.trim()
-    var showAllPlaylists by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(q) {
-        showAllTracks = false
-        showAllPlaylists = false
-    }
+    var showAllTracks by rememberSaveable(q, ui.searchScope) { mutableStateOf(false) }
+    var showAllPlaylists by rememberSaveable(q, ui.searchScope) { mutableStateOf(false) }
     val canSubmit = q.isNotEmpty() && !ui.isSearching
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
@@ -179,47 +176,59 @@ fun SearchScreen(
         onSearchSubmit()
     }
 
-    // The previous results stay on screen until the next ones are ready; null = nothing searched yet.
-    val enhanced by androidx.compose.runtime.produceState<com.markio520.cloudymusic.data.discovery.EnhancedSearchResult?>(
-        null, q, discoveryContext, sortBy, qualityFilter, sourceFilter, ui.searchScope,
-    ) {
-        if (q.isEmpty() || ui.searchScope == SearchScope.REMOTE) {
-            value = null
-        } else {
-            kotlinx.coroutines.delay(150)
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                SmartDiscoveryEngine.searchEnhanced(
-                    query = q, context = discoveryContext, sortBy = sortBy,
-                    qualityFilter = qualityFilter, sourceFilter = sourceFilter,
-                )
-            }
+    val searchingLocal = q.isNotEmpty() && ui.searchScope != SearchScope.REMOTE
+    val local = if (searchingLocal) {
+        rememberProjection(q, SnapshotRef(discoveryContext), sortBy, qualityFilter, sourceFilter, debounceMs = 150L) {
+            val result = SmartDiscoveryEngine.searchEnhanced(
+                query = q, context = discoveryContext, sortBy = sortBy,
+                qualityFilter = qualityFilter, sourceFilter = sourceFilter,
+            )
+            val hits = result.tracks.uniqueRows { it.track.identityKey }
+            result.copy(tracks = hits) to hits.map { it.track }
+        }
+    } else null
+    val remote = if (ui.searchScope == SearchScope.LOCAL || q.isEmpty()) emptyList() else {
+        rememberRows(ui.remoteSearchResults.size, SnapshotRef(ui.remoteSearchResults)) {
+            ui.remoteSearchResults.uniqueRows { it.identityKey }
         }
     }
-
-    val browse by androidx.compose.runtime.produceState<SearchBrowseStats?>(null, ui.localTracks, discoveryContext) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { searchBrowseStats(ui.localTracks, discoveryContext) }
-    }
+    val remoteTracks = remote.orEmpty()
+    val browse = if (q.isEmpty()) {
+        rememberProjection(SnapshotRef(ui.localTracks), SnapshotRef(discoveryContext)) {
+            searchBrowseStats(ui.localTracks, discoveryContext)
+        }
+    } else null
     val enabledSourcesCount = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
     val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter != SearchQualityFilter.ALL || sourceFilter != SearchSourceFilter.ALL
 
     // Multi-select covers every song found, local and online, in the order shown.
-    var batch by remember { mutableStateOf(BatchSelectionState()) }
-    val selectable = remember(enhanced, ui.remoteSearchResults, ui.searchScope, q) {
-        if (q.isEmpty()) emptyList() else {
-            val local = if (ui.searchScope == SearchScope.REMOTE) emptyList() else enhanced?.tracks.orEmpty().map { it.track }
-            val remote = if (ui.searchScope == SearchScope.LOCAL) emptyList() else ui.remoteSearchResults
-            (local + remote).distinctBy { it.identityKey }
+    var batch by remember(q, ui.searchScope) { mutableStateOf(BatchSelectionState()) }
+    val localTracks = local?.second.orEmpty()
+    val pending = (searchingLocal && local == null) || remote == null
+    val selection = when {
+        !batch.active || pending -> null
+        localTracks.isEmpty() -> remoteTracks
+        remoteTracks.isEmpty() -> localTracks
+        else -> rememberRows(localTracks.size + remoteTracks.size, SnapshotRef(localTracks), SnapshotRef(remoteTracks)) {
+            (localTracks + remoteTracks).uniqueRows { it.identityKey }
         }
     }
-    LaunchedEffect(q, ui.searchScope) { batch = batch.exit() }
-    LaunchedEffect(selectable) { if (batch.active) batch = batch.pruneToVisible(selectable).state }
+    val selectable = selection.orEmpty()
+    LaunchedEffect(SnapshotRef(selection)) {
+        if (batch.active && selection != null) batch = batch.pruneToVisible(selection).state
+    }
     BackHandler(enabled = batch.active) { batch = batch.exit() }
     val enterBatch = {
         keyboard?.hide()
         onResultUsed()
         batch = batch.enter()
     }
-    val listState = rememberLazyListState()
+    val resultState = rememberSaveable(q, ui.searchScope, sortBy, qualityFilter, sourceFilter, saver = LazyListState.Saver) { LazyListState() }
+    val listState = when {
+        batch.active -> rememberLazyListState()
+        pending -> remember { LazyListState() }
+        else -> resultState
+    }
     val swipes = rememberSwipeReveal(listState)
 
     Box(
@@ -239,7 +248,8 @@ fun SearchScreen(
         ) {
             if (batch.active) {
                 item(key = "batch_title") { SearchSectionTitle("选择歌曲") }
-                items(selectable, key = { "pick_${it.identityKey}" }) { track ->
+                if (selection == null) item { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                items(selectable, key = { "pick_${it.identityKey}" }, contentType = { "pick" }) { track ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = track.identityKey in batch.selectedKeys,
@@ -446,7 +456,7 @@ fun SearchScreen(
                 }
 
             } else {
-                val localResults = enhanced
+                val localResults = local?.first
                 // Scope banner (design 14): what was searched and whether anything left the device.
                 item(key = "scope_banner") {
                     val localCount = localResults?.let { it.tracks.size + it.artists.size + it.albums.size + it.playlists.size + it.folders.size }
@@ -527,7 +537,7 @@ fun SearchScreen(
                                     .clickable {
                                         onResultUsed()
                                         if (bestArtist != null) onOpenArtist(bestArtist.artist.name)
-                                        else if (onOpenAlbumDetail != null) onOpenAlbumDetail(bestAlbum!!.album.title, bestAlbum.album.albumArtist)
+                                        else if (onOpenAlbumDetail != null) onOpenAlbumDetail(MusicPage.Album(bestAlbum!!.album))
                                     }
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -584,10 +594,11 @@ fun SearchScreen(
                             )
                         }
                     } else {
-                        val shown = if (showAllTracks) localResults.tracks else localResults.tracks.take(3)
-                        items(shown, key = { h -> "search_loc_${h.track.identityKey}" }) { hit ->
+                        val shown = if (showAllTracks) localResults.tracks.size else minOf(3, localResults.tracks.size)
+                        items(shown, key = { "search_loc_${localTracks[it].identityKey}" }, contentType = { "local" }) { index ->
+                            val hit = localResults.tracks[index]
                             SwipeSongRow(
-                                key = hit.track.identityKey,
+                                key = "local_${hit.track.identityKey}",
                                 reveal = swipes,
                                 isFavorite = hit.track.identityKey in ui.favoriteKeys,
                                 onPlayNext = { onPlayNext(hit.track) },
@@ -601,7 +612,7 @@ fun SearchScreen(
                                     isFavorite = hit.track.identityKey in ui.favoriteKeys,
                                     onClick = {
                                         onResultUsed()
-                                        onTapResult(localResults.tracks.map { it.track }, localResults.tracks.indexOf(hit))
+                                        onTapResult(localTracks, index)
                                     },
                                     onToggleFavorite = { onToggleFavorite(hit.track) },
                                     onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
@@ -631,7 +642,7 @@ fun SearchScreen(
                                         onClick = {
                                             onResultUsed()
                                             if (onOpenAlbumDetail != null) {
-                                                onOpenAlbumDetail(alb.title, alb.albumArtist)
+                                                onOpenAlbumDetail(MusicPage.Album(alb))
                                             } else {
                                                 onOpenAlbum(
                                                     AlbumSummary(
@@ -652,7 +663,7 @@ fun SearchScreen(
                     }
 
                     // Other matching artists (the first one is the best match above).
-                    val otherArtists = localResults.artists.drop(1)
+                    val otherArtists = localResults.artists.let { it.subList(minOf(1, it.size), it.size) }
                     if (otherArtists.isNotEmpty()) {
                         item(key = "search_artists") {
                             SearchSectionTitle("歌手", more = "${localResults.artists.size} 位")
@@ -692,7 +703,7 @@ fun SearchScreen(
                                 onMore = if (more) ({ showAllPlaylists = true }) else null,
                             )
                         }
-                        items(if (showAllPlaylists) localResults.playlists else localResults.playlists.take(6), key = { "spl_${it.playlist.id}" }) { hit ->
+                        items(if (showAllPlaylists) localResults.playlists else localResults.playlists.take(6), key = { "spl_${it.playlist.id}" }, contentType = { "playlist" }) { hit ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -770,18 +781,18 @@ fun SearchScreen(
                     item(key = "remote_header") {
                         SearchSectionTitle(
                             when {
-                                ui.isSearching -> "正在搜索在线音源"
+                                ui.isSearching || remote == null -> "正在搜索在线音源"
                                 ui.searchError != null -> "在线搜索失败"
                                 !ui.submitted -> "在线音源"
-                                ui.remoteSearchResults.isEmpty() -> "在线没有匹配歌曲"
+                                remoteTracks.isEmpty() -> "在线没有匹配歌曲"
                                 else -> "在线音源"
                             },
-                            more = if (ui.remoteSearchResults.isNotEmpty() && !ui.isSearching) "${ui.remoteSearchResults.size} 首" else null,
-                            onSelect = enterBatch.takeIf { ui.remoteSearchResults.isNotEmpty() && !ui.isSearching },
+                            more = if (remoteTracks.isNotEmpty() && !ui.isSearching) "${remoteTracks.size} 首" else null,
+                            onSelect = enterBatch.takeIf { remoteTracks.isNotEmpty() && !ui.isSearching },
                         )
                     }
 
-                    if (ui.isSearching) {
+                    if (ui.isSearching || remote == null) {
                         items(4) { TrackRowSkeleton() }
                     }
 
@@ -797,10 +808,10 @@ fun SearchScreen(
                                 Text(ui.searchError, fontSize = CloudyType.Secondary, color = c.inkSecondary)
                             }
                         }
-                    } else if (ui.remoteSearchResults.isNotEmpty()) {
-                        itemsIndexed(ui.remoteSearchResults, key = { _, t -> "search_rem_${t.identityKey}" }) { index, track ->
+                    } else if (remoteTracks.isNotEmpty()) {
+                        itemsIndexed(remoteTracks, key = { _, t -> "search_rem_${t.identityKey}" }, contentType = { _, _ -> "remote" }) { index, track ->
                             SwipeSongRow(
-                                key = track.identityKey,
+                                key = "remote_${track.identityKey}",
                                 reveal = swipes,
                                 isFavorite = track.identityKey in ui.favoriteKeys,
                                 onPlayNext = { onPlayNext(track) },
@@ -812,7 +823,7 @@ fun SearchScreen(
                                     isPlaying = track.identityKey == currentPlayingKey,
                                     isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
                                     isFavorite = track.identityKey in ui.favoriteKeys,
-                                    onClick = { onTapResult(ui.remoteSearchResults, index) },
+                                    onClick = { onTapResult(remoteTracks, index) },
                                     onToggleFavorite = { onToggleFavorite(track) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToPlaylist = { onRequestAddToPlaylist(track) },
@@ -824,8 +835,8 @@ fun SearchScreen(
                 }
             }
         }
-        if (batch.active) {
-            val picked = batch.orderedSelected(selectable)
+        if (batch.active && selection != null) {
+            val picked = remember(batch, SnapshotRef(selectable)) { batch.orderedSelected(selectable) }
             fun done(action: (List<TrackItem>) -> Unit) {
                 action(picked)
                 batch = batch.exit()
@@ -857,8 +868,8 @@ private data class SearchBrowseStats(val artistCount: Int, val albumCount: Int, 
 private fun searchBrowseStats(tracks: List<TrackItem>, context: DiscoveryContext): SearchBrowseStats {
     val artists = tracks.flatMapTo(hashSetOf()) { SmartDiscoveryEngine.splitArtists(it.artist) }.size
     val albums = tracks.albumsMatching(tracks).size
-    val folders = context.tracks.map { context.folderOf(it) }.filter { it.isNotBlank() }.distinct().size
-    val covers = tracks.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4)
+    val folders = context.tracks.asSequence().map { context.folderOf(it) }.filter { it.isNotBlank() }.distinct().count()
+    val covers = tracks.previewCovers()
     return SearchBrowseStats(artists, albums, folders, covers)
 }
 

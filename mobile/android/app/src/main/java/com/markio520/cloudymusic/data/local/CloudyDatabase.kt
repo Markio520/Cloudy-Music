@@ -368,12 +368,18 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     /** Songs by key, in the order of [keys]. A repeated key comes back as often, an unknown one is left out. */
     fun getTracks(keys: List<String>): List<TrackItem> {
+        val found = tracksByKey(keys, linked = true)
+        return keys.mapNotNull { found[it] }
+    }
+
+    private fun tracksByKey(keys: List<String>, linked: Boolean): Map<String, TrackItem> {
         val found = hashMapOf<String, TrackItem>()
         for (part in keys.distinct().chunked(QUERY_KEYS)) {
-            queryTracks("SELECT * FROM tracks WHERE identity_key IN (${part.joinToString { "?" }})", part.toTypedArray())
-                .associateByTo(found) { it.identityKey }
+            val rows = queryTracksOn(readableDatabase,
+                "SELECT * FROM tracks WHERE identity_key IN (${part.joinToString { "?" }})", part.toTypedArray())
+            (if (linked) withLinkedFiles(rows) else rows).associateByTo(found) { it.identityKey }
         }
-        return keys.mapNotNull { found[it] }
+        return found
     }
 
     /**
@@ -410,11 +416,14 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
      */
     fun linkForeignSongs() {
         val here = getAllLocalTracks()
-        val present = here.mapTo(hashSetOf()) { it.identityKey }
-        val links = linkedSongs().filterValues { it in present }
+        val present = here.associateBy { it.identityKey }
+        val links = linkedSongs()
         val foreign = queryTracksOn(
             readableDatabase, "SELECT * FROM tracks WHERE uri = '' AND source_id IN ('local', 'device-file')", emptyArray(),
-        ).filter { it.identityKey !in links && it.title.isNotBlank() && it.durationMs > 0L }
+        ).filter { song ->
+            song.title.isNotBlank() && song.durationMs > 0L &&
+                present[links[song.identityKey]]?.let { sameLinkedFile(song, it) } != true
+        }
         if (foreign.isEmpty()) return
         fun name(t: TrackItem) = normalizeTrackKeyPart(t.title) to normalizeTrackKeyPart(t.artist)
         val files = here.groupBy(::name)
@@ -464,15 +473,25 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun queryTracks(sql: String, args: Array<String>): List<TrackItem> =
         withLinkedFiles(queryTracksOn(readableDatabase, sql, args))
 
+    // A MediaStore row or a folder URI can be reused after deleting a file.
+    // A persistent alias must not quietly start playing a different recording.
+    private fun sameLinkedFile(song: TrackItem, file: TrackItem): Boolean =
+        file.isLocal && file.uri.isNotBlank() && file.playable &&
+            normalizeTrackKeyPart(song.title) == normalizeTrackKeyPart(file.title) &&
+            normalizeTrackKeyPart(song.artist) == normalizeTrackKeyPart(file.artist) &&
+            (song.durationMs <= 0 || file.durationMs > 0 && abs(file.durationMs - song.durationMs) <= SAME_LENGTH_MS)
+
     /** Fills in the file of songs that play a recording of this phone. */
     private fun withLinkedFiles(tracks: List<TrackItem>): List<TrackItem> {
         if (tracks.all { it.playable }) return tracks
         val links = linkedSongs()
         val wanted = tracks.mapNotNull { if (it.playable) null else links[it.identityKey] }
         if (wanted.isEmpty()) return tracks
-        val files = getTracks(wanted).associateBy { it.identityKey }
+        // Resolve exactly one hop. Old or corrupt cyclic links have no physical file.
+        val files = tracksByKey(wanted, linked = false)
         return tracks.map { t ->
             val file = (if (t.playable) null else files[links[t.identityKey]]) ?: return@map t
+            if (!sameLinkedFile(t, file)) return@map t
             t.copy(
                 uri = file.uri, coverUri = t.coverUri.ifBlank { file.coverUri }, format = file.format,
                 bitrateKbps = file.bitrateKbps, sampleRateHz = file.sampleRateHz, lyricsText = t.lyricsText.ifBlank { file.lyricsText },
@@ -1122,7 +1141,8 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     /** Rewrites only what follows the first difference. */
     private fun SQLiteDatabase.saveQueue(keys: List<String>) {
         val saved = queueKeys()
-        val same = saved.zip(keys).takeWhile { (a, b) -> a == b }.size
+        var same = 0
+        while (same < saved.size && same < keys.size && saved[same] == keys[same]) same++
         if (same < saved.size) delete("play_queue", "position >= ?", arrayOf(same.toString()))
         for (index in same until keys.size) {
             val cv = ContentValues().apply {
@@ -1135,6 +1155,11 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     fun queueKeys(): List<String> = readableDatabase.rawQuery("SELECT identity_key FROM play_queue ORDER BY position", null)
         .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+
+    /** All three values are tiny. Never put a corrupt, unbounded settings row in the cursor window. */
+    internal fun queueState(): Map<String, String> = readableDatabase.rawQuery(
+        "SELECT k, v FROM kv_state WHERE k IN ('last_index','last_pos_ms','last_play_mode') AND length(v) <= 64", null,
+    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
 
     /** Whether a saved queue has at least one song that can still be played. Never opens the database. */
     fun hasResumableQueue(): Boolean = resumable.exists()

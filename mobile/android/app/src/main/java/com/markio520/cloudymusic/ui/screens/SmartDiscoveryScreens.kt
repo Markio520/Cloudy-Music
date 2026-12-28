@@ -74,6 +74,7 @@ import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
 import com.markio520.cloudymusic.data.discovery.CustomSmartPlaylist
 import com.markio520.cloudymusic.data.discovery.DiscoveryContext
 import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
+import com.markio520.cloudymusic.ui.rememberLoaded
 import com.markio520.cloudymusic.data.discovery.SmartMatchMode
 import com.markio520.cloudymusic.data.discovery.SmartRule
 import com.markio520.cloudymusic.data.discovery.SmartRuleField
@@ -96,6 +97,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.markio520.cloudymusic.ui.icons.rounded.Person
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -134,8 +136,8 @@ fun SmartPlaylistsHubScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
-    val autoResolved by androidx.compose.runtime.produceState<Map<AutoSmartPlaylistType, List<TrackItem>>>(emptyMap(), context) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+    val autoResolved by rememberLoaded<Map<AutoSmartPlaylistType, List<TrackItem>>>(emptyMap(), SnapshotRef(context)) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             SmartDiscoveryEngine.resolveAllAutoSmartPlaylists(context, Int.MAX_VALUE)
         }
     }
@@ -304,22 +306,20 @@ fun SmartPlaylistsHubScreen(
                     }
                 }
             } else {
-                items(customPlaylists, key = { it.id }) { custom ->
-                    val matchedTracks by androidx.compose.runtime.produceState<List<TrackItem>>(emptyList(), custom, context) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            SmartDiscoveryEngine.evaluateCustomSmartPlaylist(custom, context)
-                        }
+                items(customPlaylists, key = { "custom_${it.id}" }, contentType = { "smart" }) { custom ->
+                    val matchedTracks = rememberProjection(custom, SnapshotRef(context)) {
+                        SmartDiscoveryEngine.evaluateCustomSmartPlaylist(custom, context)
                     }
                     CustomSmartPlaylistRowCard(
                         playlist = custom,
-                        matchedCount = matchedTracks.size,
+                        matchedCount = matchedTracks?.size,
                         onOpen = { onOpenCustomPlaylist(custom) },
                         onEdit = {
                             editingPlaylist = custom
                             showCreateDialog = true
                         },
                         onSaveAsRegular = {
-                            onSaveAsRegularPlaylist(custom.name, matchedTracks)
+                            if (matchedTracks != null) onSaveAsRegularPlaylist(custom.name, matchedTracks)
                         },
                         onDelete = { deletingPlaylist = custom },
                     )
@@ -437,7 +437,7 @@ private fun AutoSmartPlaylistCard(
 @Composable
 private fun CustomSmartPlaylistRowCard(
     playlist: CustomSmartPlaylist,
-    matchedCount: Int,
+    matchedCount: Int?,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
     onSaveAsRegular: () -> Unit,
@@ -485,14 +485,14 @@ private fun CustomSmartPlaylistRowCard(
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "${playlist.matchMode.label} · ${playlist.rules.size} 条条件 · $matchedCount 首匹配",
+                    text = "${playlist.matchMode.label} · ${playlist.rules.size} 条条件 · " + (matchedCount?.let { "$it 首匹配" } ?: "正在匹配"),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onSaveAsRegular, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onSaveAsRegular, enabled = matchedCount != null, modifier = Modifier.size(34.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.SaveAlt,
                     contentDescription = "保存为普通歌单",
@@ -552,13 +552,11 @@ internal fun CustomSmartPlaylistEditorDialog(
         maxCount = maxCount,
         createdAtMs = initial?.createdAtMs ?: context.nowMs,
     )
-    val previewTracks = androidx.compose.runtime.key(draftPlaylist, context) {
-        androidx.compose.runtime.produceState<List<TrackItem>>(emptyList()) {
-            kotlinx.coroutines.delay(100)
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                SmartDiscoveryEngine.evaluateCustomSmartPlaylist(draftPlaylist, context)
-            }
-        }.value
+    val previewTracks by rememberLoaded<List<TrackItem>>(emptyList(), draftPlaylist, SnapshotRef(context)) {
+        kotlinx.coroutines.delay(100)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            SmartDiscoveryEngine.evaluateCustomSmartPlaylist(draftPlaylist, context)
+        }
     }
 
     CloudySheet(onDismiss = onDismiss) {
@@ -896,8 +894,11 @@ fun SmartPlaylistDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
-    val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
-    val heroCover = remember(tracks) { tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty() }
+    val header = rememberRows(tracks.size, SnapshotRef(tracks)) {
+        tracks.sumOf { it.durationMs.coerceAtLeast(0L) } to tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri
+    }
+    val totalDurationMs = header?.first
+    val heroCover = header?.second.orEmpty()
 
     Box(
         modifier = modifier
@@ -995,7 +996,7 @@ fun SmartPlaylistDetailScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "${tracks.size} 首歌曲 · 总时长 ${formatTotalDuration(totalDurationMs)}",
+                                text = "${tracks.size} 首歌曲" + (totalDurationMs?.let { " · 总时长 ${formatTotalDuration(it)}" } ?: ""),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = c.inkMuted,
                             )
@@ -1039,7 +1040,7 @@ fun SmartPlaylistDetailScreen(
                     )
                 }
             } else {
-                itemsIndexed(tracks, key = { _, t -> t.identityKey }) { index, track ->
+                itemsIndexed(tracks, key = { _, t -> t.identityKey }, contentType = { _, _ -> "song" }) { index, track ->
                     val playing = track.identityKey == currentTrackId
                     IndexedTrackRow(
                         index = index,
@@ -1091,30 +1092,34 @@ fun ArtistDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
-    var selectedTab by remember(artist.name) { mutableStateOf(ArtistDetailTab.ALL_TRACKS) }
+    var selectedTab by rememberSaveable(artist.name) { mutableStateOf(ArtistDetailTab.ALL_TRACKS) }
     var showMenu by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val songsState = rememberLazyListState()
+    val albumsState = rememberLazyListState()
+    val favoritesState = rememberLazyListState()
+    val listState = when (selectedTab) {
+        ArtistDetailTab.ALL_TRACKS -> songsState
+        ArtistDetailTab.ALBUMS -> albumsState
+        ArtistDetailTab.FAVORITES -> favoritesState
+    }
     val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 420)
     val hasPhoto = artist.coverUri.isNotBlank()
     val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
 
-    @Composable
-    fun Rows(list: List<TrackItem>, prefix: String) {
-        list.forEach { track ->
-            androidx.compose.runtime.key("${prefix}_${track.identityKey}") {
-                val playing = track.identityKey == currentTrackId
-                TrackRow(
-                    track = track,
-                    isPlaying = playing,
-                    isActuallyPlaying = playing && isActuallyPlaying,
-                    isFavorite = track.identityKey in favoriteIds,
-                    onClick = { onPlayTrack(track, list) },
-                    onToggleFavorite = { onToggleFavorite(track) },
-                    onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
-                    onMoreClick = { onMore(track) },
-                    onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                )
-            }
+    fun androidx.compose.foundation.lazy.LazyListScope.songs(list: List<TrackItem>, prefix: String) {
+        items(list, key = { "${prefix}_${it.identityKey}" }, contentType = { "song" }) { track ->
+            val playing = track.identityKey == currentTrackId
+            TrackRow(
+                track = track,
+                isPlaying = playing,
+                isActuallyPlaying = playing && isActuallyPlaying,
+                isFavorite = track.identityKey in favoriteIds,
+                onClick = { onPlayTrack(track, list) },
+                onToggleFavorite = { onToggleFavorite(track) },
+                onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
+                onMoreClick = { onMore(track) },
+                onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+            )
         }
     }
 
@@ -1223,20 +1228,7 @@ fun ArtistDetailScreen(
                             )
                         }
                     } else {
-                        items(artist.tracks, key = { "all_${it.identityKey}" }) { track ->
-                            val playing = track.identityKey == currentTrackId
-                            TrackRow(
-                                track = track,
-                                isPlaying = playing,
-                                isActuallyPlaying = playing && isActuallyPlaying,
-                                isFavorite = track.identityKey in favoriteIds,
-                                onClick = { onPlayTrack(track, artist.tracks) },
-                                onToggleFavorite = { onToggleFavorite(track) },
-                                onPlayNext = onPlayNext?.let { cb -> { cb(track) } },
-                                onMoreClick = { onMore(track) },
-                                onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                            )
-                        }
+                        songs(artist.tracks, "all")
                     }
                 }
 
@@ -1249,15 +1241,19 @@ fun ArtistDetailScreen(
                             )
                         }
                     } else {
-                        val rows = artist.albums.chunked(2)
-                        items(rows, key = { row -> row.joinToString("_") { it.key } }) { row ->
+                        items(
+                            count = (artist.albums.size + 1) / 2,
+                            key = { "artist-album_" + artist.albums[it * 2].key },
+                            contentType = { "album-grid" },
+                        ) { row ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                row.forEach { album ->
+                                for (i in row * 2 until minOf(artist.albums.size, row * 2 + 2)) {
+                                    val album = artist.albums[i]
                                     val sub = buildString {
                                         if (album.year > 0) append("${album.year} · ")
                                         append("${album.trackCount} 首")
@@ -1270,7 +1266,7 @@ fun ArtistDetailScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                if (row.size == 1) {
+                                if (row * 2 + 1 == artist.albums.size) {
                                     Spacer(Modifier.weight(1f))
                                 }
                             }
@@ -1287,7 +1283,7 @@ fun ArtistDetailScreen(
                             )
                         }
                     } else {
-                        item(key = "fav_rows") { Column { Rows(artist.favoriteTracks, "fav") } }
+                        songs(artist.favoriteTracks, "fav")
                     }
                 }
 
@@ -1359,19 +1355,22 @@ fun AlbumDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
-    val allTracks = remember(album) { album.allTracks }
+    val discs = remember(SnapshotRef(album.discGroups)) { album.discGroups.entries.sortedBy { it.key } }
+    val allTracks = remember(SnapshotRef(discs)) { discs.singleOrNull()?.value ?: discs.flatMap { it.value } }
     val multiDisc = album.discGroups.size > 1
     val listState = rememberLazyListState()
     val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 120)
     var showMenu by remember { mutableStateOf(false) }
     val artistLinked = !album.isUnknown && !album.isCompilation
-    val bestBadge = remember(allTracks) {
-        val badges = allTracks.mapNotNull { it.listBadge() }
-        when {
-            "Hi-Res" in badges -> "Hi-Res"
-            "SQ" in badges -> "SQ"
-            else -> null
+    val bestBadge = remember(SnapshotRef(allTracks)) {
+        var found: String? = null
+        for (track in allTracks) {
+            when (track.listBadge()) {
+                "Hi-Res" -> return@remember "Hi-Res"
+                "SQ" -> found = "SQ"
+            }
         }
+        found
     }
 
     Box(
@@ -1453,7 +1452,7 @@ fun AlbumDetailScreen(
                     )
                 }
             } else {
-                album.discGroups.entries.sortedBy { it.key }.forEach { (discNum, discTracks) ->
+                discs.forEach { (discNum, discTracks) ->
                     if (multiDisc) {
                         item(key = "disc_header_$discNum") {
                             Row(
@@ -1484,7 +1483,7 @@ fun AlbumDetailScreen(
                         }
                     }
 
-                    itemsIndexed(discTracks, key = { _, t -> "disc_${discNum}_${t.identityKey}" }) { index, track ->
+                    itemsIndexed(discTracks, key = { _, t -> "disc_${discNum}_${t.identityKey}" }, contentType = { _, _ -> "song" }) { index, track ->
                         val playing = track.identityKey == currentTrackId
                         IndexedTrackRow(
                             index = index,

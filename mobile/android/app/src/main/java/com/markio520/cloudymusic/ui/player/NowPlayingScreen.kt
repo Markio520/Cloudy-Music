@@ -31,6 +31,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.key
+import com.markio520.cloudymusic.ui.components.rememberMissingCover
+import com.markio520.cloudymusic.ui.components.sceneMask
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -58,7 +69,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,12 +80,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -212,8 +219,8 @@ fun NowPlayingScreen(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPosition by remember { mutableFloatStateOf(0f) }
+    var isScrubbing by remember(track.identityKey) { mutableStateOf(false) }
+    var scrubPosition by remember(track.identityKey) { mutableFloatStateOf(0f) }
 
     val dragOffsetY = dragState.offset
     val dragOffsetX = remember { Animatable(0f) }
@@ -413,12 +420,15 @@ fun NowPlayingScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    VinylStage(
-                                        coverUri = track.coverUri,
-                                        isPlaying = playback.isPlaying,
-                                        onTap = { lyricsOpen = true },
-                                    )
-                                    if (!short) {
+                                    // Reserve the lyric's full line before measuring the disc.
+                                    Box(Modifier.weight(1f, fill = false)) {
+                                        VinylStage(
+                                            coverUri = track.coverUri,
+                                            isPlaying = playback.isPlaying,
+                                            onTap = { lyricsOpen = true },
+                                        )
+                                    }
+                                    if (!short && currentLyric.isNotBlank()) {
                                         Spacer(Modifier.height(18.dp))
                                         Text(
                                             text = currentLyric,
@@ -426,7 +436,6 @@ fun NowPlayingScreen(
                                             color = Color.White.copy(alpha = 0.74f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            textAlign = TextAlign.Center,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .clickable { lyricsOpen = true }
@@ -465,7 +474,9 @@ fun NowPlayingScreen(
             if (offsetBar) LyricOffsetBar(offset, onAdjustOffset, onCloseOffsetBar)
             Box {
             PlayerBottomControls(
-                modifier = Modifier.alpha(chromeAlpha),
+                modifier = Modifier.alpha(chromeAlpha).then(if (controlsHidden) Modifier.clearAndSetSemantics {} else Modifier),
+                short = short,
+                songKey = track.identityKey,
                 enabled = !controlsHidden,
                 isPrivateFm = isPrivateFm,
                 playModeIcon = playModeIcon(playback.playMode),
@@ -518,7 +529,7 @@ fun NowPlayingScreen(
         if (short) {
             Row(content.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(0.46f)) { stage() }
-                Column(Modifier.weight(0.54f), verticalArrangement = Arrangement.Center) {
+                Column(Modifier.weight(0.54f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
                     topBar()
                     Spacer(Modifier.height(8.dp))
                     bottom()
@@ -596,13 +607,13 @@ private fun PlayerTopBar(
     onSongMenu: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(
             onClick = onDismiss,
             enabled = chromeAlpha > 0.5f,
-            modifier = Modifier.size(44.dp).alpha(chromeAlpha),
+            modifier = Modifier.size(48.dp).alpha(chromeAlpha),
         ) {
             Icon(CloudyIcons.ChevronDown, "收起播放页", tint = Color.White, modifier = Modifier.size(22.dp))
         }
@@ -630,7 +641,7 @@ private fun PlayerTopBar(
         IconButton(
             onClick = onMore,
             enabled = chromeAlpha > 0.5f,
-            modifier = Modifier.size(44.dp).alpha(chromeAlpha),
+            modifier = Modifier.size(48.dp).alpha(chromeAlpha),
         ) {
             Icon(CloudyIcons.More, "更多播放选项", tint = Color.White, modifier = Modifier.size(22.dp))
         }
@@ -645,6 +656,7 @@ private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, o
             .padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
             .clip(RoundedCornerShape(CloudyCorners.Small))
             .background(Color(0xCC2B1418))
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(start = 12.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -676,12 +688,14 @@ private fun PlaybackErrorBanner(message: String, hint: String?, accent: Color, o
 /**
  * Bottom rows (08 / 12). Row 1: left 播放模式 + 加到歌单 (FM: 不喜欢 + 加到歌单), right 红心 + 播放队列
  * (FM: 红心 + 下载). Row 2: time · thin progress · total · previous (not in FM) · pause ·
- * next. On narrow screens the times shrink, the buttons do not. Long-press 播放模式 for the list.
+ * next. On narrow screens transport keys have their own row. Long-press 播放模式 for the list.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlayerBottomControls(
     modifier: Modifier,
+    short: Boolean,
+    songKey: String,
     enabled: Boolean,
     isPrivateFm: Boolean,
     playModeIcon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -707,13 +721,13 @@ private fun PlayerBottomControls(
     onPrevious: () -> Unit,
 ) {
     val soft = Color.White.copy(alpha = 0.88f)
-    // Design 08: the block sits 44dp above the screen bottom (gesture area included).
-    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 36.dp)) {
+    // Measure the controls column itself: in landscape this can be half the screen.
+    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = if (short) 0.dp else 36.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (isPrivateFm) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .combinedClickable(
                             enabled = enabled,
@@ -729,7 +743,7 @@ private fun PlayerBottomControls(
             } else {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .combinedClickable(
                             enabled = enabled,
@@ -765,38 +779,39 @@ private fun PlayerBottomControls(
                 BarIcon(CloudyIcons.Playlist, "播放队列", soft, enabled, onOpenQueue)
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360
+        val progress: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
             val timeStyle = MaterialTheme.typography.labelMedium.copy(
-                fontSize = if (narrow) 10.sp else 11.5.sp, fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified, color = Color.White.copy(alpha = 0.8f),
+                fontSize = 11.5.sp, fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified, color = Color.White.copy(alpha = 0.8f),
             )
             // Changes once a second, and only here.
             val elapsed by remember(positionText) { derivedStateOf(positionText) }
             Text(elapsed, style = timeStyle, modifier = Modifier.widthIn(min = 30.dp), maxLines = 1, softWrap = false)
-            CloudyScrubBar(
-                value = fraction,
-                onValueChange = { if (enabled) onScrub(it) },
-                onValueChangeFinished = { if (enabled) onScrubFinished() },
-                inactiveColor = Color.White.copy(alpha = 0.3f),
-                activeColor = Color.White,
-                stateText = "$elapsed / $durationText",
-                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-            )
-            Text(durationText, style = timeStyle.copy(textAlign = TextAlign.End), modifier = Modifier.widthIn(min = 30.dp), maxLines = 1, softWrap = false)
-            Spacer(Modifier.width(if (isPrivateFm) 10.dp else 6.dp))
+            key(songKey) {
+                CloudyScrubBar(
+                    value = fraction,
+                    onValueChange = { if (enabled) onScrub(it) },
+                    onValueChangeFinished = { if (enabled) onScrubFinished() },
+                    inactiveColor = Color.White.copy(alpha = 0.3f),
+                    activeColor = Color.White,
+                    stateText = "$elapsed / $durationText",
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                )
+            }
+            Box(Modifier.widthIn(min = 30.dp), contentAlignment = Alignment.CenterEnd) {
+                Text(durationText, style = timeStyle, maxLines = 1, softWrap = false)
+            }
+        }
+        val transport: @Composable () -> Unit = {
             if (!isPrivateFm) {
                 Box(
-                    modifier = Modifier.padding(end = 4.dp).size(width = 32.dp, height = 40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onPrevious),
+                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onPrevious),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(CloudyIcons.Previous, "上一首", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
             Box(
-                modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onTogglePlay),
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onTogglePlay),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -807,10 +822,26 @@ private fun PlayerBottomControls(
                 )
             }
             Box(
-                modifier = Modifier.padding(start = 4.dp).size(width = 32.dp, height = 40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onNext),
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onNext),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(CloudyIcons.Next, "下一首", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val buttons = if (isPrivateFm) 96.dp else 144.dp
+            val clocks = (if (durationText.length >= 7) 118.dp else 72.dp) * LocalDensity.current.fontScale
+            if (maxWidth < buttons + clocks + 100.dp) {
+                Column {
+                    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) { progress() }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { transport() }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    progress()
+                    Spacer(Modifier.width(8.dp))
+                    transport()
+                }
             }
         }
     }
@@ -825,7 +856,7 @@ private fun BarIcon(
     onClick: () -> Unit,
     iconModifier: Modifier = Modifier,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
         Icon(icon, description, tint = tint, modifier = iconModifier.size(20.dp))
     }
 }
@@ -886,7 +917,7 @@ private fun SceneLyricHeadline(
             // covers the whole stage and a tap on empty space opens the lyrics instead of hiding the controls (08b).
             .wrapContentHeight(Alignment.Top)
             .padding(start = 28.dp, end = 28.dp, top = if (compact) 12.dp else 92.dp)
-            .clickable(interactionSource = noTap, indication = null, onClick = onOpenLyrics),
+            .clickable(interactionSource = noTap, indication = null, onClickLabel = "展开歌词", onClick = onOpenLyrics),
     ) {
         when {
             lines.isEmpty() -> Text("纯音乐，请欣赏", style = subStyle)
@@ -991,7 +1022,7 @@ private fun VinylStage(
     )
 
     androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onTap),
+        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "展开歌词", onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         val diameter = minOf(maxWidth, maxHeight, 282.dp)
@@ -1046,9 +1077,11 @@ private fun VinylStage(
                             .border(2.dp, Color.White.copy(alpha = 0.16f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (coverUri.isNotBlank()) {
+                        var missing by rememberMissingCover(coverUri)
+                        if (!missing) {
                             AsyncImage(
                                 model = coverUri,
+                                onError = { missing = true },
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -1142,12 +1175,7 @@ private fun ImmersiveLyricsView(
     var menuFor by remember(lines) { mutableStateOf<Int?>(null) }
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
-    var lastUserScrollAt by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) lastUserScrollAt = System.currentTimeMillis()
-    }
-
+    // A programmatic scroll must never start the manual browsing timeout.
     // Everything is sharp while the listener is looking through the list, and for a moment after.
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var browsing by remember { mutableStateOf(false) }
@@ -1161,8 +1189,8 @@ private fun ImmersiveLyricsView(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Top padding puts the item scrolled to at ~38% height, so the current line sits near the center.
         val leadPadding = maxHeight * 0.38f
-        LaunchedEffect(current) {
-            if (current >= 0 && System.currentTimeMillis() - lastUserScrollAt > 3500L) {
+        LaunchedEffect(current, dragged, browsing) {
+            if (current >= 0 && !dragged && !browsing) {
                 listState.animateScrollToItem(current)
             }
         }
@@ -1171,19 +1199,14 @@ private fun ImmersiveLyricsView(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures(onTap = { onTapEmpty() }) }
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            (if (sceneStyle) 0.12f else 0.15f) to Color.Black,
-                            (if (sceneStyle) 0.82f else 0.85f) to Color.Black,
-                            1.0f to Color.Transparent,
-                        ),
-                        blendMode = BlendMode.DstIn,
+                .sceneMask(remember(sceneStyle) {
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        (if (sceneStyle) 0.12f else 0.15f) to Color.Black,
+                        (if (sceneStyle) 0.82f else 0.85f) to Color.Black,
+                        1.0f to Color.Transparent,
                     )
-                },
+                }),
             contentPadding = PaddingValues(
                 start = if (sceneStyle) 22.dp else 14.dp,
                 end = if (sceneStyle) 22.dp else 14.dp,
@@ -1203,7 +1226,7 @@ private fun ImmersiveLyricsView(
                             onLongClickLabel = "复制或分享这句",
                             onLongClick = { menuFor = index },
                         ) {
-                            lastUserScrollAt = 0L
+                            browsing = false
                             onSeek(line.startMs)
                         }
                         .then(

@@ -7,15 +7,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.markio520.cloudymusic.data.discovery.*
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainViewModel
 import com.markio520.cloudymusic.ui.MusicPage
+import com.markio520.cloudymusic.ui.rememberLoaded
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun SmartHub(vm: MainViewModel, bottomContentPadding: androidx.compose.ui.unit.Dp) {
@@ -38,48 +42,54 @@ fun MusicDetail(
     onMore: (TrackItem) -> Unit, onAdd: (TrackItem) -> Unit, onAddAll: (List<TrackItem>) -> Unit,
     bottomContentPadding: androidx.compose.ui.unit.Dp,
 ) {
-    val context by vm.discovery.context.collectAsState()
+    val context = vm.discovery.context.collectAsState().value
     // The 最近播放 list keeps the queue like the other places showing recent plays.
     val recent = (page as? MusicPage.Auto)?.type == AutoSmartPlaylistType.RECENT_PLAYED
     val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.tapSong(list, list.indexOf(track), keepsQueue = recent) }
     val shuffle: (List<TrackItem>) -> Unit = { vm.playTracks(it.shuffled(), 0) }
     val playAll: (List<TrackItem>) -> Unit = { vm.playTracks(it, 0) }
-    val album: (AlbumDetailModel) -> Unit = { vm.openAlbum(it.title, it.albumArtist) }
+    val album: (AlbumDetailModel) -> Unit = { vm.openMusicPage(MusicPage.Album(it)) }
     key(page) {
         when (page) {
             is MusicPage.Artist -> {
-                val data by produceState<ArtistDetailModel?>(null, context) {
-                    value = withContext(Dispatchers.Default) { SmartDiscoveryEngine.buildArtistDetail(page.name, context) }
+                val data by rememberLoaded<ArtistDetailModel?>(null, page, SnapshotRef(context)) {
+                    withContext(Dispatchers.Default) { SmartDiscoveryEngine.buildArtistDetail(page.name, context) }
                 }
-                data?.let {
+                MusicContent(data) {
                     ArtistDetailScreen(
                         it, current, playing, context.favoriteIds, vm::closeOverlay, playAll, shuffle, onAddAll,
                         play, vm::toggleFavorite, album, vm::playNext, onAdd, onMore,
                         bottomContentPadding = bottomContentPadding,
                     )
-                } ?: MusicLoading()
+                }
             }
             is MusicPage.Album -> {
-                val data by produceState<AlbumDetailModel?>(null, context) {
+                val emptyLibrary = remember(vm) {
+                    vm.ui.map { it.libraryReady && it.localTracks.isEmpty() }.distinctUntilChanged()
+                }.collectAsState(false).value
+                val data by rememberLoaded<AlbumDetailModel?>(null, vm, page, SnapshotRef(context), emptyLibrary) {
                     if (context.tracks.isEmpty()) {
-                        if (vm.ui.value.libraryReady && vm.ui.value.localTracks.isEmpty()) {
+                        if (emptyLibrary && vm.ui.value.libraryReady && vm.ui.value.localTracks.isEmpty()) {
                             vm.showMessage("本机暂无此专辑的歌曲")
                             vm.closeOverlay()
                         }
-                        return@produceState
+                        return@rememberLoaded null
                     }
-                    value = withContext(Dispatchers.Default) {
-                        SmartDiscoveryEngine.buildAlbumDetailByTitleAndArtist(page.name, page.artist, context)
+                    val detail = withContext(Dispatchers.Default) {
+                        SmartDiscoveryEngine.buildAlbumDetailByTitleAndArtist(page.name, page.artist, context, page.mediaAlbumId)
                     }
-                    if (value == null) {
+                    if (detail == null && vm.ui.value.localTracks === context.tracks) {
                         vm.showMessage("本机没有匹配的专辑")
                         vm.closeOverlay()
                     }
+                    detail
                 }
-                data?.let { detail ->
+                MusicContent(data) { detail ->
                     AlbumDetailScreen(
                         detail, current, playing, context.favoriteIds,
-                        isAlbumFavorited = detail.allTracks.all { context.isFavorite(it) },
+                        isAlbumFavorited = remember(SnapshotRef(detail), SnapshotRef(context)) {
+                            detail.discGroups.values.all { disc -> disc.all { context.isFavorite(it) } }
+                        },
                         onBack = vm::closeOverlay, onOpenArtist = vm::openArtist, onPlayAlbum = playAll,
                         onToggleFavoriteAlbum = { vm.batchSmartToggleFavorite(it.allTracks) },
                         onDownloadAlbum = { vm.downloadTracks(it.allTracks) },
@@ -87,7 +97,7 @@ fun MusicDetail(
                         onOpenRelatedAlbum = album, onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
                         bottomContentPadding = bottomContentPadding,
                     )
-                } ?: MusicLoading()
+                }
             }
             is MusicPage.Auto, is MusicPage.Custom -> {
                 val auto = (page as? MusicPage.Auto)?.type
@@ -99,13 +109,13 @@ fun MusicDetail(
                     MusicLoading()
                 } else {
                     var editing by rememberSaveable { mutableStateOf(false) }
-                    val tracks by produceState<List<TrackItem>?>(null, context, custom) {
-                        value = withContext(Dispatchers.Default) {
+                    val tracks by rememberLoaded<List<TrackItem>?>(null, page, SnapshotRef(context), custom) {
+                        withContext(Dispatchers.Default) {
                             if (auto != null) SmartDiscoveryEngine.resolveAutoSmartPlaylist(auto, context, Int.MAX_VALUE)
                             else SmartDiscoveryEngine.evaluateCustomSmartPlaylist(requireNotNull(custom), context)
                         }
                     }
-                    tracks?.let {
+                    MusicContent(tracks) {
                         SmartPlaylistDetailScreen(
                             title = auto?.title ?: custom!!.name,
                             subtitle = auto?.subtitle ?: "动态匹配 · " + custom!!.matchMode.label,
@@ -117,7 +127,7 @@ fun MusicDetail(
                             onEditRules = if (custom != null) ({ editing = true }) else null,
                             bottomContentPadding = bottomContentPadding,
                         )
-                    } ?: MusicLoading()
+                    }
                     if (editing && custom != null) CustomSmartPlaylistEditorDialog(
                         initial = custom,
                         context = context,
@@ -135,6 +145,13 @@ fun MusicDetail(
             }
         }
     }
+}
+
+/** A refresh clears actionable rows while loading, but keeps this page's saved tab and scroll position. */
+@Composable
+private fun <T : Any> MusicContent(data: T?, content: @Composable (T) -> Unit) {
+    val saved = rememberSaveableStateHolder()
+    if (data == null) MusicLoading() else saved.SaveableStateProvider("detail") { content(data) }
 }
 
 @Composable

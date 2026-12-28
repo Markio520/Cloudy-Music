@@ -36,7 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import com.markio520.cloudymusic.ui.rememberLoaded
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -556,9 +556,9 @@ private fun ManualMatchCandidateDialog(
     onSelectCandidate: (TrackItem) -> Unit,
 ) {
     val c = CloudyTheme.colors
-    var query by rememberSaveable(item.id) { mutableStateOf(item.rawTitle) }
-    val suggested by produceState(emptyList<TrackItem>(), item.id) { value = suggest(item) }
-    val candidates = remember(query, libraryTracks, suggested) {
+    var query by rememberSaveable(item.id, item.rawTitle) { mutableStateOf(item.rawTitle) }
+    val suggested by rememberLoaded(emptyList<TrackItem>(), item, libraryTracks, suggest) { suggest(item) }
+    val candidates = remember(query, item.rawTitle, libraryTracks, suggested) {
         val q = query.trim()
         val similar = if (q == item.rawTitle.trim()) suggested else emptyList()
         (similar.asSequence() + libraryTracks.asSequence().filter { it.playable }.filter {

@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui
 
 import android.Manifest
+import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,7 +31,8 @@ fun AskForDownloadNotifications(downloading: Boolean) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(downloading) {
         if (!downloading || asked) return@LaunchedEffect
-        if (NotificationAccess.current(context) == NotificationAccess.CAN_ASK && !NotificationAccess.refusedBefore(activity)) {
+        if (Build.VERSION.SDK_INT >= 33 && NotificationAccess.current(context) == NotificationAccess.CAN_ASK &&
+            !NotificationAccess.refusedBefore(activity)) {
             asked = true
             ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -58,7 +60,7 @@ fun DownloadNotificationRow() {
             title = "下载通知",
             value = "开启",
             onClick = {
-                if (access == NotificationAccess.CAN_ASK) {
+                if (Build.VERSION.SDK_INT >= 33 && access == NotificationAccess.CAN_ASK) {
                     refusedBefore = NotificationAccess.refusedBefore(activity)
                     ask.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {

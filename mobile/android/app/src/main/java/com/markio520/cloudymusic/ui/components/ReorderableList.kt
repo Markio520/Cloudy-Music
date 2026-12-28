@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -89,7 +91,8 @@ class ReorderState<T : Any> internal constructor(
 ) {
     private var source = emptyList<T>()
     private var places = emptyMap<Any, Int>()
-    var items by mutableStateOf(emptyList<T>())
+    // An acknowledged move often equals the preview, but must replace its identity for start().
+    var items by mutableStateOf(emptyList<T>(), referentialEqualityPolicy())
         private set
     internal var draggedKey by mutableStateOf<Any?>(null)
         private set
@@ -100,6 +103,7 @@ class ReorderState<T : Any> internal constructor(
     internal var onMove: (Int, Int) -> Unit = { _, _ -> }
 
     internal fun sync(next: List<T>) {
+        if (next == source) return
         if (draggedKey != null) job?.cancel()
         draggedKey = null
         source = next
@@ -130,6 +134,7 @@ class ReorderState<T : Any> internal constructor(
         // The previous move has not reached the caller's list yet.
         if (draggedKey != null || items !== source) return false
         top = (row(key) ?: return false).offset.toFloat()
+        job?.cancel() // A previous delayed rollback must never overwrite a new gesture.
         releasedKey = null
         draggedKey = key
         job = scope.launch {
@@ -167,9 +172,14 @@ class ReorderState<T : Any> internal constructor(
         show(items.moved(from, to))
     }
 
-    internal fun release() {
-        val key = draggedKey ?: return
+    internal fun finish(key: Any, completed: Boolean) {
+        if (draggedKey != key) return
         job?.cancel()
+        if (!completed) {
+            draggedKey = null
+            show(source)
+            return
+        }
         val offset = translation(key)
         draggedKey = null
         val from = source.indexOfFirst { keyOf(it) == key }
@@ -178,7 +188,7 @@ class ReorderState<T : Any> internal constructor(
         releasedKey = key
         releasedOffset = offset
         job = scope.launch {
-            animate(offset, 0f, animationSpec = Motion.tween(Motion.QUICK)) { value, _ -> releasedOffset = value }
+            if (offset != 0f) animate(offset, 0f, animationSpec = Motion.tween(Motion.QUICK)) { value, _ -> releasedOffset = value }
             releasedKey = null
             delay(SETTLE_MS)
             if (items !== source) show(source)
@@ -186,6 +196,7 @@ class ReorderState<T : Any> internal constructor(
     }
 
     internal fun moveBy(key: Any, delta: Int): Boolean {
+        if (draggedKey != null || items !== source) return false
         val from = source.indexOfFirst { keyOf(it) == key }
         if (from < 0 || from + delta !in source.indices) return false
         onMove(from, from + delta)
@@ -204,12 +215,14 @@ fun <T : Any> rememberReorderState(
 ): ReorderState<T> {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val state = remember(listState) {
-        with(density) { ReorderState(listState, scope, key, edge = 56.dp.toPx(), speed = 900.dp.toPx()) }
-    }
     val latest by rememberUpdatedState(onMove)
-    remember(state) { state.onMove = { from, to -> latest(from, to) } }
-    remember(state, items) { state.sync(items) }
+    val state = remember(listState, density.density) {
+        with(density) { ReorderState(listState, scope, key, edge = 56.dp.toPx(), speed = 900.dp.toPx()) }.also { created ->
+            created.onMove = { from, to -> latest(from, to) }
+            created.sync(items)
+        }
+    }
+    SideEffect { state.sync(items) }
     return state
 }
 
@@ -246,14 +259,15 @@ fun ReorderHandle(state: ReorderState<*>, key: Any, modifier: Modifier = Modifie
                     val down = awaitFirstDown()
                     down.consume()
                     if (!state.start(key)) return@awaitEachGesture
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    var completed = false
                     try {
-                        drag(down.id) { change ->
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        completed = drag(down.id) { change ->
                             state.dragBy(change.positionChange().y)
                             change.consume()
                         }
                     } finally {
-                        state.release()
+                        state.finish(key, completed)
                     }
                 }
             },

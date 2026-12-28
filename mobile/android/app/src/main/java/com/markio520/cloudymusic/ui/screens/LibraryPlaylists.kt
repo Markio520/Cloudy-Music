@@ -69,8 +69,7 @@ fun rememberPlaylistEditState() = remember { PlaylistEditState() }
  * 音乐库 → 歌单 segment (design 07): 我喜欢的音乐, then 我创建的 (small + on the header creates a playlist) and 导入的.
  */
 fun LazyListScope.libraryPlaylistItems(
-    playlists: List<PlaylistItem>,
-    importedIds: Set<String>,
+    groups: Pair<List<PlaylistItem>, List<PlaylistItem>>,
     favoriteCount: Int,
     edit: PlaylistEditState,
     onOpenFavorites: () -> Unit,
@@ -78,7 +77,7 @@ fun LazyListScope.libraryPlaylistItems(
     onPinPlaylist: ((PlaylistItem) -> Unit)?,
     sort: PlaylistSort,
     onSort: (PlaylistSort) -> Unit,
-    /** Set while the order is being changed; its items are [playlists]. */
+    /** Set while the order is being changed; its items are in saved order. */
     reorder: ReorderState<PlaylistItem>?,
     onReorder: (Boolean) -> Unit,
 ) {
@@ -94,11 +93,10 @@ fun LazyListScope.libraryPlaylistItems(
                 )
             }
         }
-        items(reorder.items, key = { "pl_${it.id}" }) { pl -> PlaylistOrderRow(pl, reorder, reorderRow(reorder, "pl_${pl.id}")) }
+        items(reorder.items, key = { "pl_${it.id}" }, contentType = { "playlist" }) { pl -> PlaylistOrderRow(pl, reorder, reorderRow(reorder, "pl_${pl.id}")) }
         return
     }
-    val created = playlists.filterNot { it.id in importedIds }
-    val imported = playlists.filter { it.id in importedIds }
+    val (created, imported) = groups
     item(key = "pl_favorites") {
         PlaylistEntryRow(
             title = "我喜欢的音乐",
@@ -111,16 +109,16 @@ fun LazyListScope.libraryPlaylistItems(
     }
     item(key = "pl_created_header") {
         PlaylistGroupHeader("我创建的 · ${created.size}") {
-            if (playlists.size > 1) PlaylistSortButton(sort, onSort, onReorder)
+            if (created.size + imported.size > 1) PlaylistSortButton(sort, onSort, onReorder)
             // Small + (owner request): replaces the former 「新建歌单…」 row.
             HeaderButton(CloudyIcons.Add, "新建歌单") { edit.creating = true }
         }
     }
-    items(created, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
+    items(created, key = { "pl_${it.id}" }, contentType = { "playlist" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
     // 导入的: only when there is something to show; importing itself lives in the header + menu.
     if (imported.isNotEmpty()) {
         item(key = "pl_imported_header") { PlaylistGroupHeader("导入的 · ${imported.size}") }
-        items(imported, key = { "pl_${it.id}" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
+        items(imported, key = { "pl_${it.id}" }, contentType = { "playlist" }) { pl -> PlaylistRow(pl, edit, onOpenPlaylist, onPinPlaylist) }
     }
 }
 

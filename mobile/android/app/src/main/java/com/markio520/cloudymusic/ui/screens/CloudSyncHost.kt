@@ -42,6 +42,8 @@ class CloudActions internal constructor(
         private set
     var history by mutableStateOf(emptyList<CloudSong>())
         internal set
+    var continuation by mutableStateOf<RemoteContinuationInfo?>(null)
+        internal set
     var preview by mutableStateOf<FirstConnectPreview?>(null)
     var backupOpen by mutableStateOf(false)
     var busy by mutableStateOf(false)
@@ -116,8 +118,9 @@ class CloudActions internal constructor(
 
     fun autoSync() {
         if (automatic?.isActive == true || device == null || vm.ui.value.isSyncing) return
+        val requested = prefs
         automatic = scope.launch {
-            val result = repo.syncWithCloud()
+            val result = repo.syncWithCloud(automaticFor = device, requestedScope = requested)
             if (device != vm.ui.value.cloudDevice) return@launch
             refresh()
             if (result.code == "unauthorized" || result.code == "credential_error") vm.refreshCloudProfile()
@@ -143,6 +146,38 @@ class CloudActions internal constructor(
         vm.setSearchScope(SearchScope.LOCAL)
         vm.updateSearchQuery(song.title)
         vm.openSearch()
+    }
+
+    fun dismissContinuation(info: RemoteContinuationInfo) {
+        session.continuation.compareAndSet(info, null)
+    }
+
+    fun continuePlayback(info: RemoteContinuationInfo) = runTask {
+        val currentDevice = device ?: return@runTask
+        val scopeAtClick = prefs
+        if (!confirmed || !scopeAtClick.syncProgress && !scopeAtClick.syncQueue) return@runTask
+        val revision = vm.playback.controlRevision
+        val state = vm.playbackState.value
+        val controller = vm.playback.awaitConnected()
+        if (controller == null) {
+            vm.showMessage("暂时无法连接播放器，已保留本机队列，请重试")
+            return@runTask
+        }
+        val packs = vm.ui.value.sourcePacks
+        val sources = packs.filter { it.enabled }.flatMapTo(hashSetOf()) { it.sourceIds }
+        val plan = withContext(Dispatchers.IO) {
+            info.localQueue(repo.db.getAllTracks().filterNot { it.sourceMissing(sources) })?.takeIf {
+                repo.canResume(it.tracks[it.index]) && repo.stillConnected(currentDevice, scopeAtClick)
+            }
+        }
+        val now = vm.playbackState.value
+        if (plan == null || !controller.isConnected || currentDevice != vm.ui.value.cloudDevice || scopeAtClick != prefs ||
+            packs != vm.ui.value.sourcePacks || revision != vm.playback.controlRevision || !canApplyContinuation(state, now) ||
+            !session.continuation.compareAndSet(info, null)) {
+            vm.showMessage("曲目或同步状态已变化，已保留本机队列，请重新同步")
+            return@runTask
+        }
+        vm.playTracksFrom(plan.tracks, plan.index, "cloud", info.positionMs)
     }
 
     fun restoreCopy(record: ConflictCopyRecord) = runTask {
@@ -216,17 +251,21 @@ class CloudActions internal constructor(
 }
 
 /** Changes with everything other devices should learn about. The position only counts while paused. */
-internal data class PlaybackMark(val song: String?, val playing: Boolean, val queue: List<TrackItem>, val position: Long)
+internal data class PlaybackMark(val song: String?, val index: Int, val playing: Boolean, val queue: List<TrackItem>, val position: Long)
 
 internal fun playbackMark(state: PlaybackUiState) = PlaybackMark(
-    state.currentTrack?.identityKey, state.isPlaying, state.queue,
-    if (state.isPlaying) -1L else state.positionMs / 10_000L,
+    state.currentTrack?.identityKey, state.currentIndex, state.isPlaying, state.queue,
+    if (state.isPlaying) -1L else state.positionMs,
 )
+
+internal fun canApplyContinuation(before: PlaybackUiState, now: PlaybackUiState): Boolean =
+    before.queue === now.queue && before.isActive == now.isActive && before.waitingForNetwork == now.waitingForNetwork &&
+        playbackMark(before) == playbackMark(now)
 
 private const val PULL_EVERY_MS = 5 * 60_000L
 
 @Composable
-fun CloudSyncHost(viewModel: MainViewModel, ui: MainUiState): CloudActions = key(ui.cloudDevice) {
+fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudActions = key(ui.cloudDevice) {
     val app = LocalContext.current.applicationContext as CloudyApp
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -255,18 +294,23 @@ fun CloudSyncHost(viewModel: MainViewModel, ui: MainUiState): CloudActions = key
             }
         }
         LaunchedEffect(session) { session.history.collect { actions.history = it } }
+        LaunchedEffect(session) { session.continuation.collect { actions.continuation = it } }
         if (actions.confirmed && actions.prefs.autoSyncEnabled) {
             LaunchedEffect(owner, actions.prefs) {
                 owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     val network = app.repository.network
                     fun usable() = network.now().let { it.online && (it.wifi || !actions.prefs.wifiOnlySync) }
-                    val connectivity = network.state.map { usable() }.distinctUntilChanged()
+                    val connectivity = network.state.map {
+                        if (it.online && (it.wifi || !actions.prefs.wifiOnlySync)) it.network else null
+                    }.distinctUntilChanged()
                     launch {
-                        connectivity.drop(1).filter { it }.collect { actions.networkIsBack() }
+                        connectivity.drop(1).filterNotNull().collect { actions.networkIsBack() }
                     }
                     // Changes of other devices only come when asked for.
                     val clock = flow {
                         while (true) {
+                            // A failed system callback registration must not freeze the offline state.
+                            network.now()
                             emit(Unit)
                             delay(PULL_EVERY_MS)
                         }
@@ -280,12 +324,12 @@ fun CloudSyncHost(viewModel: MainViewModel, ui: MainUiState): CloudActions = key
                     }.distinctUntilChanged()
                     combine(connectivity, library, playback, snapshotFlow { actions.status.nextRetryAtMs }, clock) {
                             online, _, _, retry, _ -> online to retry
-                    }.collectLatest { (online, retry) ->
+                    }.collectLatest { (online, _) ->
                         delay(2500)
                         actions.refresh()
-                        if (!online || actions.status.isStopped) return@collectLatest
-                        delay((retry - System.currentTimeMillis()).coerceIn(0L, 1_800_000L))
-                        if (!usable()) return@collectLatest
+                        if (online == null || actions.status.isStopped) return@collectLatest
+                        delay((actions.status.nextRetryAtMs - System.currentTimeMillis()).coerceIn(0L, 1_800_000L))
+                        if (!usable() || actions.status.isStopped) return@collectLatest
                         if (actions.confirmed && actions.prefs.autoSyncEnabled && !viewModel.ui.value.isSyncing) {
                             actions.autoSync()
                         }

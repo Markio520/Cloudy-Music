@@ -3,9 +3,11 @@ package com.markio520.cloudymusic.playback
 import com.markio520.cloudymusic.core.ResolvedStream
 import com.markio520.cloudymusic.model.TrackItem
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -18,6 +20,70 @@ class QueueStreamsTest {
     private val track = TrackItem("src:1:a:42", "歌曲", "歌手", sourceId = "a", rawSourceJson = "{}")
 
     private fun stream(url: String) = ResolvedStream(url, "FLAC", 0, 0, "test", false)
+
+    @Test
+    fun lateUninterruptibleResolutionCannotRestoreMetadataAfterRelease() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<ResolvedStream>()
+        val streams = QueueStreams(this) {
+            started.complete(Unit)
+            withContext(NonCancellable) { reply.await() }
+        }
+        val loader = async { streams.get(track) }
+        started.await()
+        streams.clear(cancel = true)
+        reply.complete(stream("old").copy(sourceId = "retired"))
+        assertNull(loader.await())
+        assertFalse(streams.skipSource(track.identityKey))
+        assertNull(streams.localFileOf(track.identityKey))
+    }
+
+    @Test
+    fun evictingAReadAlsoRetiresItsFileAndSourceMetadata() = runTest {
+        val streams = QueueStreams(this, downloaded = { if (it.identityKey == "0") "content://test/0" else null }) {
+            stream("remote").copy(sourceId = "test-source")
+        }
+        repeat(10) { streams.get(track.copy(identityKey = it.toString())) }
+        assertNull(streams.localFileOf("0"))
+        assertFalse(streams.skipSource("1"))
+        assertTrue(streams.skipSource("9"))
+    }
+
+    @Test
+    fun retiredSourceCannotReplaceTheCurrentRetryTarget() = runTest {
+        val lookup = CompletableDeferred<ResolvedStream>()
+        val started = CompletableDeferred<Unit>()
+        val streams = QueueStreams(this) {
+            if (started.complete(Unit)) lookup.await() else stream("new").copy(sourceId = "new")
+        }
+        val retired = async { streams.get(track) }
+        started.await()
+        streams.invalidate(track.identityKey)
+        assertEquals("new", streams.get(track)?.sourceId)
+        lookup.complete(stream("old").copy(sourceId = "old"))
+        assertEquals("old", retired.await()?.sourceId)
+        assertTrue(streams.skipSource(track.identityKey))
+        assertEquals(setOf("new"), streams.skippedSources(track.identityKey))
+    }
+
+    @Test
+    fun retiringADownloadDuringLookupCannotRepublishItsFile() = runTest {
+        val lookup = CompletableDeferred<String>()
+        val started = CompletableDeferred<Unit>()
+        val streams = QueueStreams(this, downloaded = {
+            if (started.complete(Unit)) lookup.await() else null
+        }) { stream("remote") }
+        val old = async { streams.get(track) }
+        started.await()
+        streams.forgetLocalFile(track.identityKey)
+        val fresh = async { streams.get(track) }
+        yield()
+        lookup.complete("content://test/old")
+        old.await()
+        assertEquals("remote", fresh.await()?.url)
+        assertNull(streams.localFileOf(track.identityKey))
+        assertFalse(streams.skipLocalFile(track.identityKey))
+    }
 
     @Test
     fun concurrentLoaderAndTransitionShareOneRequestAndRefreshAfterExpiry() = runTest {
@@ -101,6 +167,17 @@ class QueueStreamsTest {
         streams.invalidate(track.identityKey)
         assertEquals("https://example.invalid/3", streams.get(track)?.url)
         assertFalse(streams.skipLocalFile(track.identityKey))
+    }
+
+    @Test
+    fun confirmedContinuationOnlyReusesTheSameMediaAndCueBoundaries() {
+        val local = track.copy(uri = "content://test/old", rawSourceJson = "")
+        val queue = listOf(local, track)
+        assertTrue(queue.samePlaybackMedia(listOf(local.copy(title = "new title"), track)))
+        assertFalse(queue.samePlaybackMedia(listOf(local.copy(uri = "content://test/new"), track)))
+        assertFalse(queue.samePlaybackMedia(listOf(local.copy(startMs = 5_000L), track)))
+        assertFalse(queue.samePlaybackMedia(listOf(local.copy(endMs = 5_000L), track)))
+        assertFalse(queue.samePlaybackMedia(listOf(local, track.copy(rawSourceJson = "{ }"))))
     }
 
     @Test

@@ -41,7 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -195,10 +197,10 @@ fun AnimatedContentTransitionScope<*>.navTransform(direction: NavDirection, redu
 
 /** Pressed feedback for buttons / tiles / cards: scales to 0.96 with a spring while a finger is down. */
 fun Modifier.pressScale(enabled: Boolean = true): Modifier = if (!enabled) this else composed {
-    val reduce = LocalReduceMotion.current
+    if (LocalReduceMotion.current) return@composed this
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduce) Motion.PRESS_SCALE else 1f,
+        targetValue = if (pressed) Motion.PRESS_SCALE else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "pressScale",
     )
@@ -223,26 +225,22 @@ fun Modifier.pressScale(enabled: Boolean = true): Modifier = if (!enabled) this 
  * turning off gives a small dip. Nothing happens on first composition.
  */
 fun Modifier.heartBounce(liked: Boolean): Modifier = composed {
-    val reduce = LocalReduceMotion.current
-    val scale = remember { Animatable(1f) }
+    if (LocalReduceMotion.current) return@composed this
+    val factor = remember { Animatable(1f) }
     var previous by remember { mutableStateOf(liked) }
     LaunchedEffect(liked) {
         if (previous == liked) return@LaunchedEffect
         previous = liked
-        if (reduce) {
-            scale.snapTo(1f)
-            return@LaunchedEffect
-        }
         if (liked) {
-            scale.animateTo(1.3f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
+            factor.animateTo(1.3f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
         } else {
-            scale.animateTo(0.82f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
+            factor.animateTo(0.82f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
         }
-        scale.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = Spring.StiffnessMediumLow))
+        factor.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = Spring.StiffnessMediumLow))
     }
-    graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
+    drawWithContent {
+        val value = factor.value
+        if (value == 1f) drawContent() else scale(value) { this@drawWithContent.drawContent() }
     }
 }
 
@@ -275,11 +273,13 @@ fun rememberStaggerGate(): StaggerGate {
  */
 fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = composed {
     val reduce = stillDecor()
-    val delayMs = remember { gate.delayFor(index, reduce) }
-    if (delayMs == null) return@composed this
+    val delayMs = remember(gate) { gate.delayFor(index, reduce) } ?: return@composed this
+    var finished by remember(gate) { mutableStateOf(false) }
+    if (finished) return@composed this
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(Motion.STAGGER_ITEM_MS, delayMs, Motion.Decelerate))
+    LaunchedEffect(gate, reduce) {
+        if (!reduce) progress.animateTo(1f, tween(Motion.STAGGER_ITEM_MS, delayMs, Motion.Decelerate))
+        finished = true
     }
     val rise = with(LocalDensity.current) { 12.dp.toPx() }
     graphicsLayer {
@@ -322,6 +322,7 @@ fun animatedProgress(progress: () -> Float): androidx.compose.runtime.State<Floa
     val value = remember { Animatable(progress().coerceIn(0f, 1f)) }
     LaunchedEffect(still) {
         androidx.compose.runtime.snapshotFlow { latest().coerceIn(0f, 1f) }.collectLatest { target ->
+            if (value.value == target) return@collectLatest
             if (still) value.snapTo(target)
             else value.animateTo(target, tween(Motion.PLAYER, easing = androidx.compose.animation.core.LinearEasing))
         }

@@ -142,6 +142,7 @@ class PlaybackController(
         _state.update { it.copy(errorMessage = "本地记录读写失败，请检查设备存储空间", recoveryHint = "请清理设备存储空间后重试") }
     }
     private var controller: MediaController? = null
+    private var playerListener: Player.Listener? = null
     private var connection: CompletableDeferred<MediaController>? = null
     private var connectJob: Job? = null
     private var selectionJob: Job? = null
@@ -163,12 +164,14 @@ class PlaybackController(
     private var leavingKey: String? = null // No longer in the library: leaves the queue once it has finished playing.
     private var pendingShuffle: Pair<List<String>, IntArray>? = null
     private var longAudioResumedKey: String? = null
+    private var explicitStart: Pair<Int, String>? = null
     private var networkWait: Job? = null
     private var networkWaitExpiry: Job? = null
     private var networkWaitSince: Long? = null // Kept across retries until playback runs or the user acts.
     private var probeJob: Job? = null
     private var preparedOnly = false // Loaded after the network came back, but only the user may start it.
-    private var savedQueue: List<TrackItem>? = null // Only touched on [writes].
+    private val snapshots = PlaybackSnapshotWriter(repository::savePlaybackSnapshot)
+    private val pendingResume = PendingResume(CoroutineScope(scope.coroutineContext + storageErrors))
 
     private val history = PlayHistory()
     private var goingBackTo: String? = null
@@ -182,6 +185,17 @@ class PlaybackController(
     /** Set by the activity and the floating lyrics: how fine the position updates need to be. */
     var screenVisible = false
     var overlayVisible = false
+
+    /** Main-thread invalidation token for asynchronous actions such as a voice lookup.
+     * Advance on intent, before a connection wait or pause fade can delay the player event.
+     * A command and its Media3 acknowledgement may both advance it. Only compare equality.
+     */
+    internal var controlRevision = 0L
+        private set
+
+    internal fun notePlaybackControl() {
+        controlRevision++
+    }
 
     private val listenTracker = EffectiveListenTracker(
         clockMs = { android.os.SystemClock.elapsedRealtime() },
@@ -209,6 +223,7 @@ class PlaybackController(
     val sleepTimer: SleepTimerManager = SleepTimerManager(
         scope = scope,
         onPausePlayback = {
+            notePlaybackControl()
             fadeJob?.cancel()
             stopWaitingForNetwork()
             controller?.pause()
@@ -230,9 +245,11 @@ class PlaybackController(
 
     internal var onFavoriteStateRefreshNeeded: (() -> Unit)? = null
 
-    private val playerListener = object : Player.Listener {
+    // A listener belongs to exactly one connection. Media3 can deliver a pending event
+    // after it was removed and a new controller has already restored the same item.
+    private fun listenerFor(ctrl: MediaController) = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            val ctrl = controller ?: return
+            if (controller !== ctrl || player !== ctrl) return
             val active = ctrl.runsOrLoads()
             if (_state.value.isActive != active) _state.update { it.copy(isActive = active) }
             if (events.containsAny(
@@ -244,15 +261,21 @@ class PlaybackController(
             ) {
                 reconcileCurrent(ctrl)
             }
-            // No ticker runs while paused. A system seek (including "previous" to restart)
-            // still changes the position of the same item without a media-item transition.
-            if (!ctrl.playWhenReady && events.contains(Player.EVENT_POSITION_DISCONTINUITY) &&
+            if (events.containsAny(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) {
+                val mode = playModeFromPlayer(ctrl.shuffleModeEnabled, ctrl.repeatMode)
+                if (_state.value.playMode != mode) {
+                    _state.update { it.copy(playMode = mode) }
+                    persistSnapshot()
+                }
+            }
+            // Paused and suppressed players have no progress ticker. A system seek
+            // must also supersede a pending audiobook resume at the very beginning.
+            if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) &&
                 !events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && current(ctrl) != null
             ) {
-                val position = ctrl.currentPosition.coerceAtLeast(0L)
-                if (_state.value.positionMs != position) {
-                    listenTracker.onSeek(position)
-                    _state.update { it.copy(positionMs = position) }
+                val previous = _state.value.positionMs
+                if (capturePosition(ctrl) && previous != _state.value.positionMs) {
+                    listenTracker.onSeek(_state.value.positionMs)
                     persistSnapshot()
                     saveLongAudioProgressForCurrent()
                     com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
@@ -260,8 +283,24 @@ class PlaybackController(
             }
         }
 
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (controller !== ctrl || reason != Player.DISCONTINUITY_REASON_SEEK) return
+            if (oldPosition.mediaItem != null) notePlaybackControl()
+            if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
+                oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId
+            ) {
+                cancelResumeForCurrent()
+                if (newPosition.positionMs in 0L until LONG_AUDIO_INITIAL_POS_THRESHOLD_MS) {
+                    current(ctrl)?.takeIf { it.identityKey == newPosition.mediaItem?.mediaId }
+                        ?.let { clearLongAudioBookmark(it, _state.value.durationMs) }
+                }
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            val isBuffering = controller?.playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
+            if (controller !== ctrl || ctrl.isPlaying != isPlaying) return
+            val isBuffering = ctrl.playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
             listenTracker.onPlaybackStateChanged(isPlaying = isPlaying, isBuffering = isBuffering)
             if (isPlaying) {
                 if (!listenTracker.hasActiveTrack) {
@@ -278,16 +317,23 @@ class PlaybackController(
             } else {
                 _state.update { it.copy(isPlaying = false) }
                 tickerJob?.cancel()
-                saveLongAudioProgressForCurrent()
-                persistSnapshot()
+                if (capturePosition(ctrl)) {
+                    saveLongAudioProgressForCurrent()
+                    persistSnapshot()
+                }
             }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            val ctrl = controller ?: return
+            if (controller !== ctrl || ctrl.playWhenReady != playWhenReady) return
+            notePlaybackControl()
             if (playWhenReady) {
                 preparedOnly = false
                 if (networkWait != null) stopWaitingForNetwork() // Started by a headset or the notification.
+            } else if (fadeJob?.isActive == true) {
+                // A system pause must not leave a delayed fade that pauses a later headset play.
+                fadeJob?.cancel()
+                if (!sleepTimer.isFadingOut()) ctrl.volume = 1f
             }
             val track = current(ctrl) ?: return
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
@@ -304,11 +350,11 @@ class PlaybackController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            val ctrl = controller
-            val duration = ctrl?.duration?.takeIf { it > 0 }
+            if (controller !== ctrl || ctrl.playbackState != playbackState) return
+            val duration = ctrl.duration.takeIf { it > 0 }
             val isBuffering = playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
             listenTracker.onPlaybackStateChanged(
-                isPlaying = ctrl?.isPlaying == true,
+                isPlaying = ctrl.isPlaying,
                 isBuffering = isBuffering,
             )
             _state.update {
@@ -317,38 +363,45 @@ class PlaybackController(
                     durationMs = duration ?: it.durationMs,
                 )
             }
-            if (playbackState == Player.STATE_READY && ctrl != null) {
+            if (playbackState == Player.STATE_READY) {
                 current(ctrl)?.let { track ->
                     useSpeedOf(ctrl, duration ?: track.durationMs)
                     maybeRestoreLongAudioResume(ctrl, track)
                 }
             }
-            if (playbackState == Player.STATE_ENDED) {
+            if (playbackState == Player.STATE_ENDED && capturePosition(ctrl)) {
                 listenTracker.onTrackCompleted()
                 saveLongAudioProgressForCurrent()
+                persistSnapshot()
                 sleepTimer.onTrackCompleted()
-                dropFinished(ctrl?.let(::current)?.identityKey)
+                dropFinished(current(ctrl)?.identityKey)
             }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val ctrl = controller ?: return
+            if (controller !== ctrl) return
             if (mediaItem == null || mediaItem.mediaId != ctrl.currentMediaItem?.mediaId) return
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+            val completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-            ) {
+            if (completed) {
                 listenTracker.onTrackCompleted()
                 if (sleepTimer.onTrackCompleted()) {
                     ctrl.pause()
                 }
             }
-            transition(ctrl)
+            transition(ctrl, completedPrevious = completed)
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) dropFinished(mediaItem.mediaId)
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val ctrl = controller ?: return
+            if (controller !== ctrl || ctrl.playerError == null) return
             val track = current(ctrl) ?: return
+            if (!mayRecover(ctrl)) {
+                streamJob?.cancel()
+                val (message, hint) = classifyPlaybackError(track, error.errorCode, error.message)
+                fail(message, hint)
+                return
+            }
             // Refresh a signed/temporary URL once. Preparing again reopens the same
             // Media3 item through the resolver and retains the current position.
             // A downloaded file that does not play falls back to the online song, which keeps its own retry.
@@ -403,19 +456,21 @@ class PlaybackController(
                 check(ctrl.isConnected)
                 controller = ctrl
                 nextInsertions.clear()
-                ctrl.addListener(playerListener)
+                playerListener = listenerFor(ctrl).also(ctrl::addListener)
                 if (ctrl.mediaItemCount > 0) {
                     transition(ctrl, reconnecting = true)
                     if (ctrl.isPlaying) startTicker()
                 }
                 ready.complete(ctrl)
             } catch (e: Exception) {
-                client?.release()
                 if (connection === ready) {
+                    if (client === controller) playerListener?.let { client?.removeListener(it) }
+                    playerListener = null
                     connection = null
                     controller = null
                     fail("播放服务连接失败，请重试", "请稍后重试或重新打开应用")
                 }
+                client?.release()
                 ready.completeExceptionally(e)
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
             }
@@ -423,7 +478,8 @@ class PlaybackController(
     }
 
     private suspend fun restore(ctrl: MediaController) {
-        val (prefs, recordingEnabled) = withContext(Dispatchers.IO) {
+        // Drain queued position and preference writes before a reconnect reads the database.
+        val (prefs, recordingEnabled) = withContext(writes) {
             proAudioProvider() // Load persisted profiles before the first transition, off main.
             loadPersistedPrefs() to (listeningLedgerProvider()?.isRecordingEnabled ?: true)
         }
@@ -554,7 +610,7 @@ class PlaybackController(
         val ready = connection ?: return
         scope.launch {
             runCatching { ready.await() }.onSuccess { connected ->
-                if (connected.isConnected) action(connected)
+                if (controller === connected && connected.isConnected) action(connected)
             }
         }
     }
@@ -562,13 +618,15 @@ class PlaybackController(
     // All commands await the same connection. Only the last selection made during
     // startup can take effect, without a fixed delay or a second service binding.
     private fun select(command: (MediaController) -> Unit) {
+        notePlaybackControl()
         selectionJob?.cancel()
-        if (controller == null) _state.update { it.copy(isBuffering = true, errorMessage = null, recoveryHint = null) }
         connect()
         val ready = connection ?: return
+        if (controller == null) _state.update { it.copy(isBuffering = true, errorMessage = null, recoveryHint = null) }
         selectionJob = scope.launch {
             try {
-                command(ready.await())
+                val connected = ready.await()
+                if (controller === connected && connected.isConnected) command(connected)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -577,18 +635,35 @@ class PlaybackController(
         }
     }
 
-    /** [onReplaced] runs when this took the place of another queue, which [undoLastQueueChange] brings back. */
-    fun playQueue(tracks: List<TrackItem>, startIndex: Int = 0, onReplaced: () -> Unit = {}) {
+    /**
+     * [onReplaced] runs when this took the place of another queue, which [undoLastQueueChange] brings back.
+     * A confirmed [startPositionMs], even zero, takes precedence over an audiobook bookmark.
+     */
+    fun playQueue(
+        tracks: List<TrackItem>,
+        startIndex: Int = 0,
+        startPositionMs: Long? = null,
+        onReplaced: () -> Unit = {},
+    ) {
         if (tracks.isEmpty()) return
         val index = startIndex.coerceIn(tracks.indices)
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
         select { ctrl ->
             val st = _state.value
-            if (ctrl.mediaItemCount == tracks.size && st.queue.sameQueue(tracks)) {
-                playIndex(ctrl, index)
+            val position = tracks[index].confirmedStartPosition(startPositionMs)
+            explicitStart = position?.let { index to tracks[index].identityKey }
+            if (position != null) {
+                cancelResumeForCurrent()
+                if (position < LONG_AUDIO_INITIAL_POS_THRESHOLD_MS) clearLongAudioBookmark(tracks[index], tracks[index].durationMs)
+            }
+            val reuse = ctrl.mediaItemCount == tracks.size &&
+                (if (position == null) st.queue.sameQueue(tracks) else st.queue.samePlaybackMedia(tracks))
+            if (reuse) {
+                playIndex(ctrl, index, position)
             } else {
                 val queue = tracks.toList()
+                if (position != null) streams.clear()
                 val replaced = st.queue.isNotEmpty()
                 if (replaced) rememberForUndo("已替换播放列表", currentLost = true) else forgetUndo()
                 queueSource = st.playSource
@@ -597,15 +672,18 @@ class PlaybackController(
                 _state.update {
                     it.copy(
                         queue = queue,
+                        currentTrack = if (position != null && queue[index].identityKey == it.currentTrack?.identityKey) {
+                            queue[index]
+                        } else it.currentTrack,
                         queueTotalDurationMs = queue.totalDurationMs(),
                         errorMessage = null,
                         recoveryHint = null,
                     )
                 }
-                ctrl.setMediaItems(queue.map(::buildMediaItem), index, 0L)
+                ctrl.setMediaItems(queue.map(::buildMediaItem), index, position ?: 0L)
                 applyPlayMode(ctrl, st.playMode)
                 applyPlaybackParameters(ctrl, st.playbackSpeed, st.preservePitch)
-                start(ctrl)
+                start(ctrl, restartEnded = position == null)
                 if (replaced) onReplaced()
             }
         }
@@ -619,13 +697,13 @@ class PlaybackController(
         }
     }
 
-    private fun playIndex(ctrl: MediaController, index: Int) {
-        ctrl.seekTo(index, 0L)
+    private fun playIndex(ctrl: MediaController, index: Int, position: Long? = null) {
+        ctrl.seekTo(index, position ?: 0L)
         reconcileCurrent(ctrl)
-        start(ctrl)
+        start(ctrl, restartEnded = position == null)
     }
 
-    private fun start(ctrl: MediaController, withFade: Boolean = false) {
+    private fun start(ctrl: MediaController, withFade: Boolean = false, restartEnded: Boolean = true) {
         if (ctrl.mediaItemCount == 0) {
             _state.update { it.copy(isBuffering = false) }
             return
@@ -639,7 +717,7 @@ class PlaybackController(
                 current(ctrl)?.let { streams.invalidate(it.identityKey) }
             }
             ctrl.prepare()
-        } else if (ctrl.playbackState == Player.STATE_ENDED) {
+        } else if (restartEnded && ctrl.playbackState == Player.STATE_ENDED) {
             if (_state.value.playMode == PlayMode.SEQUENTIAL && ctrl.currentMediaItemIndex >= ctrl.mediaItemCount - 1) {
                 ctrl.seekTo(0, 0L)
                 reconcileCurrent(ctrl)
@@ -736,10 +814,35 @@ class PlaybackController(
         _state.update { it.copy(queue = tracks, queueTotalDurationMs = tracks.totalDurationMs()) }
     }
 
+    internal fun applyExternalEdit(ids: List<String>, additions: List<TrackItem>, index: Int) {
+        val st = _state.value
+        val queue = externalQueueOrder(st.queue, additions, ids) ?: return
+        if (st.queue.sameQueue(queue) || queue.isNotEmpty() && index !in queue.indices) return
+        forgetUndo()
+        if (queue.isEmpty()) return emptyQueue(clearPlayer = false)
+        val current = queue[index]
+        prepareExternalQueue(queue)
+        if (st.currentTrack?.identityKey == current.identityKey) {
+            _state.update { it.copy(currentIndex = index) }
+            persistSnapshot()
+        } else {
+            // The controller may still be receiving this edit. Its next event also reconciles.
+            controller?.takeIf { it.currentMediaItem?.mediaId == current.identityKey }?.let(::reconcileCurrent)
+        }
+    }
+
     private fun current(ctrl: MediaController): TrackItem? =
         _state.value.queue.getOrNull(ctrl.currentMediaItemIndex)?.takeIf {
             it.identityKey == ctrl.currentMediaItem?.mediaId
         }
+
+    private fun capturePosition(ctrl: MediaController): Boolean {
+        val updated = _state.value.atPlayerPosition(
+            ctrl.currentMediaItemIndex, ctrl.currentMediaItem?.mediaId, ctrl.currentPosition,
+        ) ?: return false
+        _state.value = updated
+        return true
+    }
 
     // A move followed by a seek can finish on the same numeric index.
     // Media3 may coalesce the callbacks. Compare mediaId as well as position.
@@ -753,11 +856,15 @@ class PlaybackController(
         }
     }
 
-    private fun transition(ctrl: MediaController, reconnecting: Boolean = false) {
+    private fun transition(ctrl: MediaController, reconnecting: Boolean = false, completedPrevious: Boolean = false) {
         val track = current(ctrl) ?: return
         val previousState = _state.value
         val previousTrack = previousState.currentTrack
-        if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
+        if (completedPrevious && previousTrack != null) {
+            // A fast audiobook can finish more than the bookmark margin past the last tick.
+            // Clear before a repeat reads the same track again on the serial dispatcher.
+            clearLongAudioBookmark(previousTrack, previousState.durationMs)
+        } else if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
             saveLongAudioProgress(previousTrack, previousState.positionMs, previousState.durationMs)
         }
         if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
@@ -772,9 +879,12 @@ class PlaybackController(
         // A source left out for a song gets another chance the next time it is played.
         previousTrack?.identityKey?.takeIf { it != track.identityKey }?.let(streams::forgetSkippedSources)
         recorded = reconnecting && ctrl.isPlaying
-        if (!reconnecting) {
-            longAudioResumedKey = null
-        }
+        pendingResume.cancel()
+        // A surviving service, saved queue or confirmed cloud position already owns the position.
+        val confirmed = explicitStart == (ctrl.currentMediaItemIndex to track.identityKey)
+        explicitStart = null
+        val repeating = completedPrevious && previousTrack?.identityKey == track.identityKey
+        longAudioResumedKey = if (reconnecting || confirmed || repeating) track.identityKey else null
         val isBuffering = ctrl.playbackState == Player.STATE_BUFFERING
         listenTracker.onTrackStarted(
             track = track,
@@ -820,7 +930,7 @@ class PlaybackController(
         _state.update { it.copy(isBuffering = true) }
         streamJob = scope.launch {
             val stream = streams.get(track)
-            if (!isActive || current(ctrl)?.identityKey != track.identityKey) return@launch
+            if (!isActive || controller !== ctrl || current(ctrl)?.identityKey != track.identityKey) return@launch
             if (stream == null) {
                 // On the initial load while ExoPlayer is actively loading via ResolvingDataSource,
                 // let ResolvingDataSource -> onPlayerError own the single retry and failure path
@@ -839,7 +949,7 @@ class PlaybackController(
                 }
                 return@launch
             }
-            if (retry) ctrl.prepare()
+            if (retry && mayRecover(ctrl)) ctrl.prepare()
             _state.update {
                 it.copy(
                     durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: stream.durationMs.takeIf { d -> d > 0 } ?: it.durationMs,
@@ -856,6 +966,7 @@ class PlaybackController(
         recoveryHint: String,
         networkError: Boolean,
     ) {
+        if (!mayRecover(ctrl)) return fail(message, recoveryHint)
         if (lastHandledFailureTrackKey == track.identityKey) return
         lastHandledFailureTrackKey = track.identityKey
         if (track.usesRemoteStream()) {
@@ -867,7 +978,10 @@ class PlaybackController(
                 _state.update { it.copy(isBuffering = true) }
                 probeJob = scope.launch {
                     val reachable = internetReachable()
-                    if (current(ctrl)?.identityKey != track.identityKey || lastHandledFailureTrackKey != track.identityKey) return@launch
+                    if (!isActive || controller !== ctrl || current(ctrl)?.identityKey != track.identityKey ||
+                        lastHandledFailureTrackKey != track.identityKey
+                    ) return@launch
+                    if (!mayRecover(ctrl)) return@launch fail(message, recoveryHint)
                     if (countsAsOffline(network.online, network.validated, networkError, reachable)) stopForNetwork(ctrl, track)
                     else giveUpOn(ctrl, message, recoveryHint)
                 }
@@ -889,13 +1003,6 @@ class PlaybackController(
     }
 
     private fun giveUpOn(ctrl: MediaController, message: String, recoveryHint: String) {
-        if (preparedOnly) {
-            // Nothing was playing: do not move on to another song by itself.
-            preparedOnly = false
-            ctrl.stop()
-            fail(message, recoveryHint)
-            return
-        }
         consecutiveFailureCount++
         val queueSize = _state.value.queue.size
         if (shouldAutoSkipAfterFailure(consecutiveFailureCount, queueSize, ctrl.hasNextMediaItem(), ctrl.repeatMode)) {
@@ -936,7 +1043,7 @@ class PlaybackController(
         // Started only once it is stored: a usable network ends the wait at once.
         val wait = scope.launch(start = CoroutineStart.LAZY) {
             repository.network.state.first { it.online && (it.validated || it.network != failedOn) }
-            onNetworkBack(since)
+            if (isActive && networkWait === coroutineContext[Job]) onNetworkBack(since)
         }
         networkWait = wait
         _state.update { it.copy(waitingForNetwork = networkWait != null) }
@@ -967,14 +1074,24 @@ class PlaybackController(
 
     /** Ends the wait and says so. The song stays where it is until the user starts it. */
     internal fun cancelNetworkWait() {
-        if (networkWait == null) return
+        // A headset can disappear while the failed player's connectivity probe or
+        // URL refresh is still pending, before there is a network subscription.
+        if (networkWait == null) {
+            val ctrl = controller ?: return
+            if (probeJob?.isActive != true && !(ctrl.playerError != null && streamJob?.isActive == true)) return
+            streamJob?.cancel()
+            stopWaitingForNetwork()
+            ctrl.pause()
+            fail("播放已暂停", "点播放继续")
+            return
+        }
         stopWaitingForNetwork()
         _state.update { if (it.errorMessage == null) it else it.copy(recoveryHint = "已停止等待网络，点播放继续") }
     }
 
     private fun onNetworkBack(since: Long) {
         val process = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
-        when (networkBackAction(SystemClock.elapsedRealtime() - since, Build.VERSION.SDK_INT, process.importance, wasPlaying = !preparedOnly)) {
+        when (networkBackAction(SystemClock.elapsedRealtime() - since, Build.VERSION.SDK_INT, process.importance, wasPlaying = !preparedOnly && !inCall())) {
             NetworkBack.EXPIRED -> cancelNetworkWait()
             NetworkBack.RESUME -> {
                 unregisterNetworkWait()
@@ -1008,8 +1125,8 @@ class PlaybackController(
         streams.invalidate(track.identityKey)
         _state.update { it.copy(errorMessage = null, recoveryHint = null, isBuffering = true) }
         if (track.usesRemoteStream()) {
-            resolveCurrent(ctrl, track, retry = true)
             ctrl.play()
+            resolveCurrent(ctrl, track, retry = true)
         } else {
             ctrl.prepare()
             ctrl.play()
@@ -1048,31 +1165,37 @@ class PlaybackController(
         }
     }
 
+    private fun inCall(): Boolean =
+        context.getSystemService(AudioManager::class.java)?.mode.let { it != null && it != AudioManager.MODE_NORMAL }
+
+    private fun mayRecover(ctrl: MediaController): Boolean =
+        !preparedOnly && canRecoverPlayback(ctrl.playWhenReady, ctrl.playbackSuppressionReason, inCall())
+
     private fun playTap(ctrl: MediaController): PlayTap = playTapAction(
         playWhenReady = ctrl.playWhenReady,
         failed = ctrl.playerError != null,
         playbackState = ctrl.playbackState,
         suppressed = ctrl.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
-        inCall = context.getSystemService(AudioManager::class.java)?.mode.let { it != null && it != AudioManager.MODE_NORMAL },
+        inCall = inCall(),
     )
 
     fun seekTo(positionMs: Long) {
-        val duration = controller?.duration?.takeIf { it > 0L }
-            ?: _state.value.durationMs.takeIf { it > 0L }
-        val clamped = if (duration != null) {
-            positionMs.coerceIn(0L, duration)
-        } else {
-            positionMs.coerceAtLeast(0L)
-        }
-        listenTracker.onSeek(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        notePlaybackControl()
+        val requested = _state.value
         withConnectedController { ctrl ->
-            val targetDuration = ctrl.duration.takeIf { it > 0L } ?: duration
-            val targetPos = if (targetDuration != null) clamped.coerceIn(0L, targetDuration) else clamped
+            if (requested.currentTrack == null || requested.currentIndex != ctrl.currentMediaItemIndex ||
+                requested.currentTrack.identityKey != current(ctrl)?.identityKey
+            ) return@withConnectedController
+            val duration = ctrl.duration.takeIf { it > 0L } ?: requested.durationMs.takeIf { it > 0L }
+            val targetPos = positionMs.coerceIn(0L, duration ?: Long.MAX_VALUE)
+            cancelResumeForCurrent()
+            listenTracker.onSeek(targetPos)
+            _state.update { it.copy(positionMs = targetPos) }
             ctrl.seekTo(targetPos)
+            persistSnapshot()
+            saveLongAudioProgressForCurrent()
+            com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
         }
-        persistSnapshot()
-        com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
     }
 
     fun skipToNext() = select { ctrl ->
@@ -1133,9 +1256,11 @@ class PlaybackController(
     // --- P01: Play Mode ---
 
     fun setPlayMode(mode: PlayMode) {
-        _state.update { it.copy(playMode = mode) }
-        withConnectedController { applyPlayMode(it, mode) }
-        persistSnapshot()
+        withConnectedController {
+            applyPlayMode(it, mode)
+            _state.update { state -> state.copy(playMode = mode) }
+            persistSnapshot()
+        }
     }
 
     fun cyclePlayMode() {
@@ -1234,18 +1359,30 @@ class PlaybackController(
 
     // --- H03: Long Audio Resume ---
 
+    private fun clearLongAudioBookmark(track: TrackItem, durationMs: Long) {
+        scope.launch(writes + storageErrors) {
+            val manager = proAudioProvider() ?: return@launch
+            val duration = durationMs.takeIf { it > 0 } ?: track.durationMs
+            if (manager.longAudioProgressStore.shouldTrack(duration, manager.playbackConfig.value)) {
+                manager.longAudioProgressStore.clearProgress(track.identityKey)
+            }
+        }
+    }
+
     private fun saveLongAudioProgressForCurrent() {
         val st = _state.value
         val track = st.currentTrack ?: return
-        val pos = (controller?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
-        val dur = controller?.duration?.takeIf { it > 0L } ?: st.durationMs
+        val ctrl = controller?.takeIf { it.isConnected && st.currentIndex == it.currentMediaItemIndex &&
+            track.identityKey == it.currentMediaItem?.mediaId }
+        val pos = (ctrl?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
+        val dur = ctrl?.duration?.takeIf { it > 0L } ?: st.durationMs
         saveLongAudioProgress(track, pos, dur)
     }
 
     private fun saveLongAudioProgress(track: TrackItem, positionMs: Long, durationMs: Long) {
         val effectiveDuration = durationMs.takeIf { it > 0L } ?: track.durationMs
         if (effectiveDuration <= 0L) return
-        scope.launch(writes) {
+        scope.launch(writes + storageErrors) {
             val manager = proAudioProvider() ?: return@launch
             val config = manager.playbackConfig.value
             if (manager.longAudioProgressStore.shouldTrack(effectiveDuration, config)) {
@@ -1259,14 +1396,19 @@ class PlaybackController(
         }
     }
 
+    private fun cancelResumeForCurrent() {
+        pendingResume.cancel()
+        longAudioResumedKey = _state.value.currentTrack?.identityKey
+    }
+
     private fun maybeRestoreLongAudioResume(ctrl: MediaController, track: TrackItem) {
         if (longAudioResumedKey == track.identityKey) return
         val effectiveDuration = ctrl.duration.takeIf { it > 0L } ?: track.durationMs
         if (effectiveDuration <= 0L) return
         longAudioResumedKey = track.identityKey
         if (ctrl.currentPosition >= LONG_AUDIO_INITIAL_POS_THRESHOLD_MS) return
-        scope.launch {
-            val resumePos = withContext(Dispatchers.IO) {
+        pendingResume.read(load = {
+            withContext(writes) {
                 val manager = proAudioProvider() ?: return@withContext null
                 val config = manager.playbackConfig.value
                 if (!manager.longAudioProgressStore.shouldTrack(effectiveDuration, config)) {
@@ -1274,9 +1416,8 @@ class PlaybackController(
                 }
                 manager.longAudioProgressStore.getResumePosition(track.identityKey, config)
             }
-            if (resumePos != null &&
-                resumePos > 0L &&
-                current(ctrl)?.identityKey == track.identityKey &&
+        }) { resumePos ->
+            if (controller === ctrl && current(ctrl)?.identityKey == track.identityKey &&
                 ctrl.currentPosition < LONG_AUDIO_INITIAL_POS_THRESHOLD_MS
             ) {
                 listenTracker.onSeek(resumePos)
@@ -1454,6 +1595,7 @@ class PlaybackController(
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val st = _state.value
         val reordered = reorderQueue(st.queue, st.currentIndex, fromIndex, toIndex) ?: return
+        notePlaybackControl()
         forgetUndo()
         _state.update {
             it.copy(
@@ -1521,6 +1663,7 @@ class PlaybackController(
     /** The one way rows leave the queue. Without an [undoLabel] the change cannot be taken back. */
     private fun removeRows(rows: List<Int>, undoLabel: String?) {
         if (rows.isEmpty()) return
+        notePlaybackControl()
         val st = _state.value
         val result = removeRowsAt(st.queue, st.currentIndex, rows.toSet())
         val removedCurrent = st.currentIndex in rows
@@ -1564,7 +1707,9 @@ class PlaybackController(
         persistSnapshot()
     }
 
-    private fun emptyQueue() {
+    private fun emptyQueue(clearPlayer: Boolean = true) {
+        explicitStart = null
+        pendingResume.cancel()
         stopWaitingForNetwork()
         saveLongAudioProgressForCurrent()
         listenTracker.finalizeCurrent(completed = false, explicitSkip = false)
@@ -1573,7 +1718,7 @@ class PlaybackController(
         tickerJob?.cancel()
         fadeJob?.cancel()
         leavingKey = null
-        controller?.let { ctrl ->
+        if (clearPlayer) controller?.let { ctrl ->
             ctrl.pause()
             ctrl.stop()
             ctrl.clearMediaItems()
@@ -1805,6 +1950,11 @@ class PlaybackController(
             while (isActive) {
                 val ctrl = controller ?: break
                 reconcileCurrent(ctrl)
+                if (current(ctrl) == null) {
+                    // The queue is being edited. Wait for the matching Media3 timeline.
+                    delay(progressIntervalMs(screenVisible, overlayVisible))
+                    continue
+                }
                 val isBuffering = ctrl.playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
                 listenTracker.onPlaybackStateChanged(isPlaying = ctrl.isPlaying, isBuffering = isBuffering)
                 val pos = ctrl.currentPosition.coerceAtLeast(0L)
@@ -1814,9 +1964,8 @@ class PlaybackController(
                         durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: it.durationMs,
                     )
                 }
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastSavedAt > 5000L) {
-                    lastSavedAt = now
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastSavedAt > 5_000L) {
                     persistSnapshot()
                     saveLongAudioProgressForCurrent()
                     com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
@@ -1864,26 +2013,21 @@ class PlaybackController(
 
     private fun persistSnapshot() {
         val st = _state.value
-        scope.launch(writes + storageErrors) {
-            // Position saves run every few seconds. Write the queue only when it differs.
-            val changed = savedQueue?.let { it !== st.queue && !it.sameQueue(st.queue) } ?: true
-            repository.savePlaybackSnapshot(
-                queueKeys = if (changed) st.queue.map { it.identityKey } else null,
-                index = st.currentIndex.coerceAtLeast(0),
-                positionMs = st.positionMs,
-                mode = st.playMode,
-            )
-            savedQueue = st.queue
-        }
+        lastSavedAt = SystemClock.elapsedRealtime()
+        scope.launch(writes + storageErrors) { snapshots.save(st) }
     }
 
     fun release() {
+        notePlaybackControl()
+        explicitStart = null
+        pendingResume.cancel()
         stopWaitingForNetwork()
-        if (controller != null) {
+        controller?.let { ctrl ->
+            if (ctrl.isConnected) capturePosition(ctrl)
             saveLongAudioProgressForCurrent()
             persistSnapshot()
         }
-        listenTracker.finalizeCurrent(completed = false, explicitSkip = false)
+        if (listenTracker.hasActiveTrack) listenTracker.finalizeCurrent(completed = false, explicitSkip = false)
         sleepTimer.cancel()
         selectionJob?.cancel()
         streamJob?.cancel()
@@ -1893,11 +2037,13 @@ class PlaybackController(
         connection?.cancel()
         connection = null
         connectJob?.cancel()
-        controller?.removeListener(playerListener)
+        playerListener?.let { controller?.removeListener(it) }
+        playerListener = null
         val old = controller
         controller = null
         old?.release()
         streams.clear(cancel = true)
+        streamInfo.value = null
         _state.update { it.copy(isPlaying = false, isActive = false, isBuffering = false) }
     }
 

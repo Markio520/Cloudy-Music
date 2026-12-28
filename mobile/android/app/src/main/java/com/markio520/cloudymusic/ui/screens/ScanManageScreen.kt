@@ -104,7 +104,7 @@ fun ScanManageScreen(
     /** Folders with songs and how many: the choices for 排除的文件夹. */
     folderChoices: List<Pair<String, Int>> = emptyList(),
     trackCount: Int = 0,
-    losslessCount: Int = 0,
+    losslessCount: Int? = 0,
     onOpenDuplicates: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
@@ -145,7 +145,8 @@ fun ScanManageScreen(
                             IconTile(CloudyIcons.Phone, c.accentSoft, size = 44.dp, iconSize = 22.dp, corner = 14.dp, tint = c.accent)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = "%,d 首 · %,d 首无损".format(trackCount, losslessCount),
+                                    text = if (losslessCount == null) "%,d 首 · 正在统计".format(trackCount)
+                                        else "%,d 首 · %,d 首无损".format(trackCount, losslessCount),
                                     fontSize = CloudyType.Section,
                                     fontWeight = FontWeight.Bold,
                                     color = c.inkPrimary,
@@ -317,13 +318,15 @@ fun ScanManageScreen(
                 onValueChange = { excludedInput = it },
                 placeholder = "文件夹名称或路径",
             )
-            val choices = remember(folderChoices, excludedInput, config.excludedFolders) {
+            val query = excludedInput.trim()
+            val choices = rememberRows(folderChoices.size, SnapshotRef(folderChoices), query, config.excludedFolders) {
                 folderChoices.filter { (path, _) ->
-                    path.contains(excludedInput.trim(), ignoreCase = true) && !LibraryManager.isFolderExcluded(path, config.excludedFolders)
+                    path.contains(query, ignoreCase = true) && !LibraryManager.isFolderExcluded(path, config.excludedFolders)
                 }
             }
+            if (choices == null || losslessCount == null) Text("正在查找文件夹…", color = c.inkSecondary)
             LazyColumn(Modifier.weight(1f, fill = false)) {
-                items(choices, key = { it.first }) { (path, count) ->
+                items(choices.orEmpty(), key = { it.first }, contentType = { "folder" }) { (path, count) ->
                     val picked = path in excludedPicks
                     Row(
                         Modifier.fillMaxWidth()

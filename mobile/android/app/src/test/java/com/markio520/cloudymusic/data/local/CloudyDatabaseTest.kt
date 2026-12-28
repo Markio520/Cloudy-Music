@@ -13,6 +13,7 @@ import com.markio520.cloudymusic.core.CloudExtrasOutcome
 import com.markio520.cloudymusic.core.CloudHistoryExtra
 import com.markio520.cloudymusic.core.CloudLyricOffsetExtra
 import com.markio520.cloudymusic.core.CloudProgressExtra
+import com.markio520.cloudymusic.core.CloudQueueExtra
 import com.markio520.cloudymusic.core.CloudSong
 import com.markio520.cloudymusic.core.CoreResult
 import com.markio520.cloudymusic.core.ExchangeOutcome
@@ -24,6 +25,7 @@ import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.data.cloud.CloudLibrary
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
+import com.markio520.cloudymusic.data.cloud.CloudSyncFailure
 import com.markio520.cloudymusic.data.sameRecording
 import com.markio520.cloudymusic.data.cloud.syncPlayback
 import com.markio520.cloudymusic.model.ImportPlan
@@ -231,6 +233,50 @@ class CloudyDatabaseTest {
         repo.db.replaceMediaStoreTracks(listOf(scanned(1)))
         assertTrue(repo.db.getTrack(foreign.identityKey)!!.playable)
         assertEquals(listOf("local:ms:1"), repo.db.getAllLocalTracks().map { it.identityKey })
+    }
+
+    @Test
+    fun borrowedFileLinksRejectReusedUrisAndCycles() {
+        val db = open()
+        val audio = scanned(1).copy(durationMs = 60_000L)
+        val foreign = audio.copy(identityKey = "src:11:device-file:a", sourceId = "device-file", sourceKey = "a", uri = "")
+        val second = foreign.copy(identityKey = "src:11:device-file:b", sourceKey = "b")
+        db.upsertTracks(listOf(audio, foreign, second))
+        db.linkSong(foreign.identityKey, audio.identityKey)
+        assertEquals(audio.uri, db.getTrack(foreign.identityKey)?.uri)
+        for (changed in listOf(audio.copy(title = "不同曲目"), audio.copy(artist = "另一位"), audio.copy(durationMs = 93_000L))) {
+            db.upsertTracks(listOf(changed))
+            assertFalse(db.getTrack(foreign.identityKey)!!.playable)
+        }
+        val replacement = audio.copy(identityKey = "local:ms:2", sourceKey = "ms:2", uri = "content://media/2")
+        db.upsertTracks(listOf(replacement))
+        db.linkForeignSongs()
+        assertEquals(replacement.uri, db.getTrack(foreign.identityKey)?.uri)
+        db.linkSong(foreign.identityKey, second.identityKey)
+        db.linkSong(second.identityKey, foreign.identityKey)
+        assertFalse(db.getTrack(foreign.identityKey)!!.playable)
+        assertFalse(db.getTrack(second.identityKey)!!.playable)
+    }
+
+    @Test
+    fun queueAndPositionAreOneReadAndMissingSelectionCannotBeShared() = runBlocking {
+        val repo = repository()
+        val items = listOf(track("a"), track("b"))
+        repo.db.upsertTracks(items)
+        repo.savePlaybackSnapshot(listOf("a", "gone", "b"), 1, 15_000L, PlayMode.REPEAT_ALL)
+        val database = repo.db.writableDatabase
+        val offset = database.statements.size
+        val local = repo.loadPlaybackSnapshot()!!
+        val reads = database.statements.drop(offset)
+        assertEquals("BEGIN", reads.first())
+        assertEquals("COMMIT", reads.last())
+        assertEquals("b", local.queue[local.index].identityKey)
+        assertEquals(0L, local.positionMs)
+        assertNull(repo.loadPlaybackSnapshot(requireSavedSelection = true))
+        repo.savePlaybackSnapshot(null, 2, 0L, PlayMode.REPEAT_ALL)
+        val shared = repo.loadPlaybackSnapshot(requireSavedSelection = true)!!
+        assertEquals(1, shared.index)
+        assertEquals(0L, shared.positionMs)
     }
 
     @Test
@@ -736,6 +782,9 @@ class CloudyDatabaseTest {
                 progress = news("progress")?.let {
                     CloudProgressExtra(song(it.getJSONObject("song")), it.getLong("positionMs"), it.getLong("updatedAt"), it.optString("deviceName"))
                 },
+                queue = news("queue")?.let {
+                    CloudQueueExtra(songs(it), it.getInt("index"), it.getLong("positionMs"), it.getLong("updatedAt"))
+                },
                 lyricOffset = if (news("lyric_offset") == null) null else CloudLyricOffsetExtra(offsets(), 0L),
                 origin = origins.mapValues { (_, o) -> CloudExtraOrigin((System.currentTimeMillis() - o.first) / 1000, o.second) },
             ))
@@ -845,6 +894,100 @@ class CloudyDatabaseTest {
         repo.syncPlayback(server, CloudSyncScopePrefs(syncLyricOffsets = true))
         assertEquals(mapOf("demo\u0000a" to 100, "demo\u0000b" to 500, "demo\u0000elsewhere" to 300), server.offsets())
         assertEquals(100L, repo.loadLyricsPrefs().offsetFor("src:4:demo:a"))
+    }
+
+    @Test
+    fun ownReplyAfterTimeoutDoesNotAcknowledgeNewEdits() = runBlocking {
+        val prefs = CloudSyncScopePrefs(syncHistory = true, syncProgress = true, syncQueue = true)
+        val repo = repository()
+        val server = PlaybackCloud()
+        val tracks = listOf(online("one"), online("two"))
+        repo.db.putState("cloud_bound_at", "1")
+        repo.db.upsertTracks(tracks)
+        val keys = tracks.map { it.identityKey }
+        repo.savePlaybackSnapshot(keys, 0, 4200, PlayMode.SEQUENTIAL)
+        repo.recordRecentPlay(keys.first())
+        var lost = false
+        try {
+            repo.cloud.syncPlayback(repo, device, prefs, connected = { true }, check = ::allFine) { after, items ->
+                server.exchange(after, items)
+                CoreResult(false, code = "timeout")
+            }
+        } catch (failure: CloudSyncFailure) {
+            assertEquals("timeout", failure.code)
+            lost = true
+        }
+        assertTrue(lost)
+        assertEquals(3L, server.version)
+        repo.savePlaybackSnapshot(keys + keys.first(), 2, 6800, PlayMode.SEQUENTIAL)
+        repo.recordRecentPlay(keys.last())
+        repo.syncPlayback(server, prefs)
+        val payload = server.payload("queue")
+        assertEquals(3, payload.getJSONArray("songs").length())
+        assertEquals(2, payload.getInt("index"))
+        assertEquals(6800L, payload.getLong("positionMs"))
+        assertEquals(6800L, server.payload("progress").getLong("positionMs"))
+        assertEquals(2, server.payload("history").getJSONArray("songs").length())
+        assertEquals(6L, server.version)
+        assertNull(repo.cloud.continuation.value)
+        repo.syncPlayback(server, prefs)
+        assertEquals(6L, server.version)
+    }
+
+    @Test
+    fun aRejectedCurrentTrackNeverLendsItsTimeToANeighbour() = runBlocking {
+        val repo = repository()
+        val tracks = listOf(online("one"), online("reject"), online("two"))
+        repo.db.upsertTracks(tracks)
+        repo.db.putState("cloud_bound_at", "1")
+        repo.cloud.playbackTouched()
+        val prefs = CloudSyncScopePrefs(syncProgress = true, syncQueue = true)
+        val server = PlaybackCloud()
+        suspend fun sync(index: Int) {
+            repo.savePlaybackSnapshot(tracks.map { it.identityKey }, index, 314, PlayMode.SEQUENTIAL)
+            repo.cloud.syncPlayback(repo, device, prefs, connected = { true }, check = { rows ->
+                CoreResult(true, rows.map { CheckedChange(it, if (it.song?.key == "reject") "unsupported" else "") })
+            }) { after, items -> server.exchange(after, items) }
+        }
+        sync(1)
+        assertEquals(0L, server.version)
+        sync(2)
+        assertEquals(2L, server.version)
+        val queue = server.payload("queue")
+        assertEquals(1, queue.getInt("index"))
+        assertEquals("two", queue.getJSONArray("songs").getJSONObject(1).getString("key"))
+        assertEquals(314, queue.getInt("positionMs"))
+    }
+
+    @Test
+    fun changingMemberDuringStorageFailureStopsReadOnlyRetry() = runBlocking {
+        val repo = repository()
+        val mine = online("mine")
+        repo.db.upsertTracks(listOf(mine))
+        repo.db.putState("cloud_bound_at", "1")
+        repo.recordRecentPlay(mine.identityKey)
+        var connected = true
+        var calls = 0
+        repo.cloud.syncPlayback(repo, device, CloudSyncScopePrefs(syncHistory = true),
+            connected = { connected }, check = ::allFine) { _, items ->
+            calls++
+            assertTrue(items.isNotEmpty())
+            connected = false
+            CoreResult(false, code = "storage_full")
+        }
+        assertEquals(1, calls)
+        assertEquals("{}", repo.db.getState("cloud_optional", "{}"))
+    }
+
+    @Test
+    fun importedRowsCannotHideDeviceRevocation() = runBlocking {
+        val repo = repository()
+        val prefs = CloudSyncScopePrefs()
+        val failure = runCatching {
+            repo.syncImports(device, prefs, { _, _, _, _ -> CoreResult(false, code = "unauthorized") }) { _, _ -> true }
+        }.exceptionOrNull()
+        assertEquals("unauthorized", (failure as? CloudSyncFailure)?.code)
+        assertTrue(repo.db.getState("cloud_imports_cursor").isEmpty())
     }
 
     @Test

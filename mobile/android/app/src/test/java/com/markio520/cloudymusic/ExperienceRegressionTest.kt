@@ -59,6 +59,16 @@ class ExperienceRegressionTest {
         assertTrue(unknown.albumsMatching(unknown).isEmpty())
     }
 
+    @Test fun coverRevisionsLeaveAlbumsAndNamesakesSeparate() {
+        val old = blue.copy(coverUri = "content://media/external/audio/media/1#cloudy-audio-cover:701")
+        val fresh = amber.copy(artist = "Other", coverUri = "content://media/external/audio/media/2#cloudy-audio-cover:701;v=200")
+        val different = green.copy(coverUri = "content://media/external/audio/media/3#cloudy-audio-cover:702;v=200")
+        val library = listOf(old, fresh, different)
+        assertEquals(listOf(old, fresh), library.albumsMatching(listOf(fresh)).single().tracks)
+        assertEquals(listOf(different), library.albumsMatching(listOf(different)).single().tracks)
+        assertEquals(2, library.albumsMatching(library).size)
+    }
+
     @Test fun onlyACertainMatchIsTakenAndTheRestWaitsForTheUser() {
         val live = blue.copy(identityKey = "live", title = "晴天(Live)", artist = "周杰伦")
         val source = file(line(1, "晴天 （ＬＩＶＥ）"), line(2, "晴天"))

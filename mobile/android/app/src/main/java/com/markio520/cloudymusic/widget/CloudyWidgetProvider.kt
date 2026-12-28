@@ -342,7 +342,7 @@ object CloudyWidgetUpdater {
         // 播放 / 暂停按钮（无曲目时直接绑定 Activity PendingIntent，规避 Android 10+ 后台 Receiver BAL 拦截）
         views.setImageViewResource(
             R.id.widget_btn_play_pause,
-            if (state.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            if (state.playing) R.drawable.widget_pause else R.drawable.widget_play,
         )
         views.setOnClickPendingIntent(
             R.id.widget_btn_play_pause,

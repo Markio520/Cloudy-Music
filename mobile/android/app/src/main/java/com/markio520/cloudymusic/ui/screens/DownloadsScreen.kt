@@ -44,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -85,9 +86,22 @@ import com.markio520.cloudymusic.ui.components.PlainIconButton
 import androidx.compose.ui.graphics.Brush
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.listSaver
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 internal enum class DownloadsTab { ACTIVE, COMPLETED, CACHE }
+
+/** A result belongs only to this visit to the page and the last click made there. */
+@Composable
+internal fun <T> rememberDownloadClick(open: suspend (T) -> Unit): (T) -> Unit {
+    val scope = rememberCoroutineScope()
+    val current by rememberUpdatedState(open)
+    var pending by remember { mutableStateOf<Job?>(null) }
+    return { item ->
+        pending?.cancel()
+        pending = scope.launch { current(item) }
+    }
+}
 
 /** The list page last shown and, on top of it, the cache page. */
 internal data class DownloadsPages(
@@ -112,11 +126,24 @@ internal data class DownloadsPages(
 /** The one action for the whole list, next to its summary. */
 internal enum class ListAction(val label: String) { PAUSE("全部暂停"), RESUME("全部继续"), RETRY("全部重试") }
 
-internal fun listAction(statuses: List<DownloadStatus>): ListAction? = when {
-    statuses.any { it == DownloadStatus.DOWNLOADING || it == DownloadStatus.QUEUED } -> ListAction.PAUSE
-    statuses.count { it == DownloadStatus.FAILED } > 1 -> ListAction.RETRY
-    statuses.any { it == DownloadStatus.PAUSED } -> ListAction.RESUME
-    else -> null
+internal fun listAction(statuses: List<DownloadStatus>): ListAction? = listAction(statuses) { it }
+
+private inline fun <T> listAction(items: List<T>, status: (T) -> DownloadStatus): ListAction? {
+    var failures = 0
+    var paused = false
+    for (item in items) {
+        when (status(item)) {
+            DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> return ListAction.PAUSE
+            DownloadStatus.FAILED -> failures++
+            DownloadStatus.PAUSED -> paused = true
+            DownloadStatus.COMPLETED -> Unit
+        }
+    }
+    return when {
+        failures > 1 -> ListAction.RETRY
+        paused -> ListAction.RESUME
+        else -> null
+    }
 }
 
 private enum class CacheClearTarget(val title: String, val detail: String) {
@@ -133,7 +160,7 @@ fun DownloadsScreen(
     downloadManager: DownloadManager,
     onBack: () -> Unit,
     onPickDownloadFolder: () -> Unit,
-    onPlayDownloadedTrack: (DownloadTask) -> Unit,
+    onPlayDownloadedTrack: suspend (DownloadTask) -> Unit,
     bottomContentPadding: Dp = 0.dp,
     /** Shown above the running downloads (「下载通知 · 开启」). */
     notice: @Composable () -> Unit = {},
@@ -144,10 +171,6 @@ fun DownloadsScreen(
     val cacheStats by downloadManager.cacheStats.collectAsState()
     val mobileDataPrompt by downloadManager.mobileDataPrompt.collectAsState()
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        downloadManager.scanCacheStats()
-    }
 
     DownloadsScreen(
         tasks = tasks,
@@ -196,7 +219,7 @@ fun DownloadsScreen(
     onResumeAllPaused: () -> Unit,
     onDeleteRecordOnly: (String) -> Unit,
     onDeleteRecordAndFile: (String) -> Unit,
-    onPlayDownloadedTrack: (DownloadTask) -> Unit,
+    onPlayDownloadedTrack: suspend (DownloadTask) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onSelectQuality: (DownloadQuality) -> Unit,
     onPickDownloadFolder: () -> Unit,
@@ -226,8 +249,12 @@ fun DownloadsScreen(
     var pendingCacheClear by rememberSaveable { mutableStateOf<CacheClearTarget?>(null) }
 
     // Mock 21: failed tasks stay in the 下载中 list (red line, tap to retry); no separate tab.
-    val activeTasks = remember(tasks) { tasks.filter { it.isActive || it.status == DownloadStatus.FAILED } }
-    val completedTasks = remember(tasks) { tasks.filter { it.status == DownloadStatus.COMPLETED } }
+    val (activeTasks, completedTasks) = remember(SnapshotRef(tasks)) {
+        tasks.partition { it.status != DownloadStatus.COMPLETED }
+    }
+    val completedBytes = remember(SnapshotRef(completedTasks)) { completedTasks.sumOf { it.totalBytes.coerceAtLeast(0L) } }
+    val activeState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val completedState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     LaunchedEffect(currentTab) {
         onRefreshCacheStats()
@@ -276,6 +303,7 @@ fun DownloadsScreen(
             when (currentTab) {
                 DownloadsTab.ACTIVE -> {
                     ActiveDownloadsContent(
+                        state = activeState,
                         tasks = activeTasks,
                         onPauseTask = onPauseTask,
                         onResumeTask = onResumeTask,
@@ -290,8 +318,9 @@ fun DownloadsScreen(
                 }
                 DownloadsTab.COMPLETED -> {
                     CompletedDownloadsContent(
+                        state = completedState,
                         tasks = completedTasks,
-                        onPlayTrack = onPlayDownloadedTrack,
+                        onPlayTrack = rememberDownloadClick(onPlayDownloadedTrack),
                         onRequestDelete = { task -> deleteTaskId = task.id },
                         modifier = Modifier.weight(1f),
                     )
@@ -311,7 +340,7 @@ fun DownloadsScreen(
             // 手机存储 strip pinned above the mini player (mock 21); 管理 opens the cache tools.
             if (currentTab != DownloadsTab.CACHE) {
                 StorageStrip(
-                    downloadedBytes = completedTasks.sumOf { it.totalBytes.coerceAtLeast(0L) },
+                    downloadedBytes = completedBytes,
                     cacheBytes = cacheStats.totalCacheBytes,
                     onManage = { pages = pages.openCache() },
                 )
@@ -333,7 +362,7 @@ fun DownloadsScreen(
         )
     }
 
-    tasks.firstOrNull { it.id == deleteTaskId }?.let { task ->
+    deleteTaskId?.let { id -> tasks.firstOrNull { it.id == id } }?.let { task ->
         CloudyDialog(
             title = "删除已下载曲目",
             subtitle = "${task.title} · ${task.artist}",
@@ -357,7 +386,7 @@ fun DownloadsScreen(
         }
     }
 
-    tasks.firstOrNull { it.id == deleteFileTaskId }?.let { task ->
+    deleteFileTaskId?.let { id -> tasks.firstOrNull { it.id == id } }?.let { task ->
         CloudyDialog(
             title = "确认永久删除本地文件？",
             subtitle = "删除后无法撤销。",
@@ -507,6 +536,7 @@ private fun MobileDataPromptCard(
 
 @Composable
 private fun ActiveDownloadsContent(
+    state: androidx.compose.foundation.lazy.LazyListState,
     tasks: List<DownloadTask>,
     onPauseTask: (String) -> Unit,
     onResumeTask: (String) -> Unit,
@@ -515,8 +545,8 @@ private fun ActiveDownloadsContent(
     onDeleteRecord: (String) -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
-    wifiOnly: Boolean = false,
     modifier: Modifier = Modifier,
+    wifiOnly: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     if (tasks.isEmpty()) {
@@ -528,10 +558,11 @@ private fun ActiveDownloadsContent(
         return
     }
 
-    val action = listAction(tasks.map { it.status })
+    val action = remember(SnapshotRef(tasks)) { listAction(tasks) { it.status } }
 
-    val remaining = tasks.sumOf { (it.totalBytes - it.downloadedBytes).coerceAtLeast(0L) }
+    val remaining = remember(SnapshotRef(tasks)) { tasks.sumOf { (it.totalBytes - it.downloadedBytes).coerceAtLeast(0L) } }
     LazyColumn(
+        state = state,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
     ) {
@@ -563,7 +594,7 @@ private fun ActiveDownloadsContent(
                 }
         }
 
-        items(tasks, key = { it.id }) { task ->
+        items(tasks, key = { it.id }, contentType = { "download" }) { task ->
             ActiveTaskCard(
                 task = task,
                 onPause = { onPauseTask(task.id) },
@@ -669,6 +700,7 @@ private fun ActiveTaskCard(
 
 @Composable
 private fun CompletedDownloadsContent(
+    state: androidx.compose.foundation.lazy.LazyListState,
     tasks: List<DownloadTask>,
     onPlayTrack: (DownloadTask) -> Unit,
     onRequestDelete: (DownloadTask) -> Unit,
@@ -685,10 +717,11 @@ private fun CompletedDownloadsContent(
     }
 
     LazyColumn(
+        state = state,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 8.dp),
     ) {
-        items(tasks, key = { it.id }) { task ->
+        items(tasks, key = { it.id }, contentType = { "download" }) { task ->
             Column(
                 Modifier
                     .fillMaxWidth()

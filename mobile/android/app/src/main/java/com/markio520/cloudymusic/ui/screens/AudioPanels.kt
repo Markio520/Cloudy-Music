@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
 import kotlin.math.roundToInt
+import com.markio520.cloudymusic.ui.rememberLoaded
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CloudySlider
@@ -51,9 +52,9 @@ fun ProAudioPanel(onDismiss: () -> Unit) {
     val player by playback.state.collectAsState()
     val track = player.currentTrack
     var selected by remember(device) { mutableStateOf(device) }
-    val verified by produceState<VerifiedAudioInfo?>(null, track?.identityKey, track?.uri) {
-        value = null
-        if (track != null) value = withContext(Dispatchers.IO) {
+    val verified by rememberLoaded<VerifiedAudioInfo?>(null, app, track) {
+        if (track == null) return@rememberLoaded null
+        withContext(Dispatchers.IO) {
             RealAudioProbe.probeUri(app, track.uri, app.repository.getAudioQualityPreference())
         }
     }
@@ -102,8 +103,8 @@ fun ProAudioPanel(onDismiss: () -> Unit) {
 
 @Composable
 fun SmartDuplicates(tracks: List<TrackItem>, onBack: () -> Unit, onPreview: (TrackItem) -> Unit, onRemove: (List<TrackItem>) -> Unit) {
-    val groups by produceState<List<SmartDuplicateGroup>>(emptyList(), tracks) {
-        value = withContext(Dispatchers.Default) { SmartDuplicateAnalyzer.analyze(tracks) }
+    val groups by rememberLoaded<List<SmartDuplicateGroup>>(emptyList(), tracks) {
+        withContext(Dispatchers.Default) { SmartDuplicateAnalyzer.analyze(tracks) }
     }
     SmartDuplicateManagerScreen(groups, onBack, { _, _, removed -> onRemove(removed) }, onRemove, onPreview)
 }

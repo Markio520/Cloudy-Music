@@ -195,6 +195,7 @@ fun DailyRecommendScreen(
                 itemsIndexed(
                     items = recommendations,
                     key = { _, item -> item.track.identityKey },
+                    contentType = { _, _ -> "recommendation" },
                 ) { index, item ->
                     RecommendedTrackRow(
                         modifier = Modifier.staggerIn(staggerGate, index),
@@ -285,8 +286,8 @@ fun RecommendationPrefsScreen(
     val c = CloudyTheme.colors
     var showResetDialog by remember { mutableStateOf(false) }
 
-    val sortedDisliked = remember(prefs.dislikedTrackKeys) { prefs.dislikedTrackKeys.sorted() }
-    val sortedReducedArtists = remember(prefs.reducedArtists) { prefs.reducedArtists.sorted() }
+    val sortedDisliked = rememberRows(prefs.dislikedTrackKeys.size, SnapshotRef(prefs.dislikedTrackKeys)) { prefs.dislikedTrackKeys.sorted() }
+    val sortedReducedArtists = rememberRows(prefs.reducedArtists.size, SnapshotRef(prefs.reducedArtists)) { prefs.reducedArtists.sorted() }
 
     Box(
         modifier = Modifier
@@ -367,13 +368,15 @@ fun RecommendationPrefsScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "不喜欢的歌曲 (${sortedDisliked.size})",
+                                text = "不喜欢的歌曲 (${prefs.dislikedTrackKeys.size})",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = c.inkPrimary,
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        if (sortedDisliked.isEmpty()) {
+                        if (sortedDisliked == null) {
+                            androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                        } else if (sortedDisliked.isEmpty()) {
                             Text(
                                 text = "暂无标记不喜欢的歌曲",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -436,13 +439,15 @@ fun RecommendationPrefsScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "减少推荐的歌手 (${sortedReducedArtists.size})",
+                                text = "减少推荐的歌手 (${prefs.reducedArtists.size})",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = c.inkPrimary,
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        if (sortedReducedArtists.isEmpty()) {
+                        if (sortedReducedArtists == null) {
+                            androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                        } else if (sortedReducedArtists.isEmpty()) {
                             Text(
                                 text = "暂无减少推荐的歌手",
                                 style = MaterialTheme.typography.bodyMedium,

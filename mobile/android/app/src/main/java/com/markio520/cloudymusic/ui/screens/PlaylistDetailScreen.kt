@@ -101,8 +101,11 @@ internal fun addEntry(isEditable: Boolean, songs: Int, reordering: Boolean): Add
 
 /** The picked songs in the order they were picked, without those the playlist already has. */
 internal fun songsToAdd(choices: List<TrackItem>, picked: Collection<String>, present: Set<String>): List<TrackItem> {
-    val byKey = choices.associateBy { it.identityKey }
-    return picked.distinct().filter { it !in present }.mapNotNull(byKey::get)
+    return songsToAdd(choices.associateBy { it.identityKey }, picked, present)
+}
+
+internal fun songsToAdd(byKey: Map<String, TrackItem>, picked: Collection<String>, present: Set<String>): List<TrackItem> {
+    return picked.asSequence().distinct().filter { it !in present }.mapNotNull(byKey::get).toList()
 }
 
 /** Songs offered by 「添加歌曲」 for the typed text; one row per song. */
@@ -112,6 +115,17 @@ internal fun filterSongChoices(choices: List<TrackItem>, query: String): List<Tr
         .filter { q.isEmpty() || it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true) }
         .distinctBy { it.identityKey }
         .toList()
+}
+
+internal class PlaylistRows(val tracks: List<TrackItem>) {
+    val keys = com.markio520.cloudymusic.ui.player.queueRowKeys(tracks)
+}
+
+internal fun playlistRows(sorted: List<TrackItem>, query: String): PlaylistRows {
+    val q = query.trim()
+    return PlaylistRows(if (q.isEmpty()) sorted else sorted.filter {
+        it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true)
+    })
 }
 
 private data class PlaylistTransfer(val moving: Boolean, val songs: List<TrackItem>)
@@ -174,8 +188,13 @@ fun PlaylistDetailScreen(
     val c = CloudyTheme.colors
     val isEditable = playlist != null
     val title = playlist?.name ?: collection?.title ?: "歌单详情"
+    val header = rememberRows(tracks.size, SnapshotRef(tracks)) {
+        tracks.previewCovers() to tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
+    }
+    val headerCovers = header?.first.orEmpty()
+    val totalLength = header?.second ?: 0L
     val coverUri = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
-        ?: playlist?.coverUri?.ifBlank { tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty() }
+        ?: playlist?.coverUri?.ifBlank { headerCovers.firstOrNull().orEmpty() }
         ?: collection?.coverUri.orEmpty()
     val subtitle = collection?.subtitle ?: "${tracks.size} 首"
 
@@ -183,7 +202,7 @@ fun PlaylistDetailScreen(
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var reorderMode by rememberSaveable { mutableStateOf(false) }
     var batchState by remember(playlist?.id, collection?.id) { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
-    var transfer by remember(playlist?.id, tracks, filterQuery) { mutableStateOf<PlaylistTransfer?>(null) }
+    var transfer by remember(playlist?.id, SnapshotRef(tracks), filterQuery) { mutableStateOf<PlaylistTransfer?>(null) }
     var showDescDialog by rememberSaveable { mutableStateOf(false) }
     var descText by rememberSaveable(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
     var adding by rememberSaveable(playlist?.id) { mutableStateOf(false) }
@@ -198,43 +217,41 @@ fun PlaylistDetailScreen(
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var renameText by rememberSaveable(title) { mutableStateOf(title) }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
-    var dedupCount by remember(playlist?.id) { mutableStateOf(0) }
+    var dedupCount by remember(playlist?.id) { androidx.compose.runtime.mutableIntStateOf(0) }
 
     var sort by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(ListSort.SAVED) }
     var descending by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(false) }
     var choosingSort by rememberSaveable { mutableStateOf(false) }
-    val playCounts = if (sort != ListSort.PLAY_COUNT || playStats == null) emptyMap() else {
-        val stats by playStats.collectAsState()
-        remember(stats) { stats.mapValues { it.value.effectivePlayCount } }
-    }
-    val visibleTracks = remember(tracks, filterQuery, sort, descending, playCounts) {
-        val q = filterQuery.trim()
-        val sorted = tracks.sortedForView(sort, descending, playCounts)
-        if (q.isEmpty()) sorted else {
-            sorted.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    it.artist.contains(q, ignoreCase = true) ||
-                    it.album.contains(q, ignoreCase = true)
-            }
+    val stats = if (sort == ListSort.PLAY_COUNT && playStats != null) playStats.collectAsState().value else emptyMap()
+    // Changing the query must not restart sorting, and a pending sort must not expose the old order to Save.
+    val sorted = if (sort == ListSort.SAVED && !descending) tracks else {
+        rememberRows(maxOf(tracks.size, stats.size), SnapshotRef(tracks), sort, descending, SnapshotRef(stats)) {
+            tracks.sortedForView(sort, descending, stats.mapValues { it.value.effectivePlayCount })
         }
     }
-
-    // Keys follow the song, not its position, so reordering or removing does not rebuild every row below.
-    val rowKeys = remember(visibleTracks) { com.markio520.cloudymusic.ui.player.queueRowKeys(visibleTracks) }
-
-    androidx.compose.runtime.LaunchedEffect(visibleTracks, batchState.active) {
-        if (batchState.active) {
-            batchState = batchState.pruneToVisible(visibleTracks).state
-        }
+    val rows = sorted?.let {
+        rememberRows(it.size, SnapshotRef(it), filterQuery.trim()) { playlistRows(it, filterQuery) }
+    }
+    val visibleTracks = rows?.tracks.orEmpty()
+    val rowKeys = rows?.keys.orEmpty()
+    androidx.compose.runtime.LaunchedEffect(rows, batchState.active) {
+        if (batchState.active && rows != null) batchState = batchState.pruneToVisible(visibleTracks).state
     }
 
-    val listState = rememberLazyListState()
-    val orderRows = remember(visibleTracks) { rowKeys.zip(visibleTracks) }
+    val normalState = rememberSaveable(playlist?.id, collection?.id, saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
+    val listState = when {
+        showSearch -> rememberLazyListState()
+        rows == null -> remember { androidx.compose.foundation.lazy.LazyListState() }
+        else -> normalState
+    }
     val swipes = com.markio520.cloudymusic.ui.components.rememberSwipeReveal(listState)
-    val reorder = rememberReorderState(orderRows, listState, key = { it.first }) { from, to -> onMoveTrack?.invoke(from, to) }
+    val reorder = if (reorderMode && filterQuery.isBlank() && rows != null) {
+        val orderRows = remember(rows) { rowKeys.zip(visibleTracks) }
+        rememberReorderState(orderRows, listState, key = { it.first }) { from, to -> onMoveTrack?.invoke(from, to) }
+    } else null
     val collapsed = rememberCollapsedTitle(listState, headerItems = if (showSearch) 2 else 1, thresholdPx = 120)
-    val headerCovers = remember(tracks) { tracks.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4) }
-    val totalLength = remember(tracks) { tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
     val metaLine = if (playlist != null) {
         buildString {
             append("${tracks.size} 首")
@@ -403,14 +420,16 @@ fun PlaylistDetailScreen(
                     }
                 }
             }
-            if (visibleTracks.isEmpty()) {
+            if (rows == null) {
+                items(3) { com.markio520.cloudymusic.ui.components.TrackRowSkeleton() }
+            } else if (visibleTracks.isEmpty()) {
                 item(key = "pd_empty") {
                     EmptyStateView(
                         title = if (filterQuery.isNotBlank()) "未找到匹配曲目" else "列表暂无歌曲",
                     )
                 }
             } else {
-                if (reorderMode && filterQuery.isBlank()) itemsIndexed(reorder.items, key = { _, row -> row.first }) { idx, (key, track) ->
+                if (reorder != null) itemsIndexed(reorder.items, key = { _, row -> row.first }, contentType = { _, _ -> "reorder" }) { idx, (key, track) ->
                     Row(reorderRow(reorder, key), verticalAlignment = Alignment.CenterVertically) {
                         IndexedTrackRow(
                             index = idx,
@@ -426,7 +445,7 @@ fun PlaylistDetailScreen(
                         )
                         ReorderHandle(reorder, key, Modifier.padding(end = 8.dp))
                     }
-                } else itemsIndexed(visibleTracks, key = { idx, _ -> rowKeys[idx] }) { idx, track ->
+                } else itemsIndexed(visibleTracks, key = { idx, _ -> rowKeys[idx] }, contentType = { _, _ -> "song" }) { idx, track ->
                     val checked = track.identityKey in batchState.selectedKeys
                     Row(
                         modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
@@ -478,7 +497,7 @@ fun PlaylistDetailScreen(
         }
 
         if (batchState.active && visibleTracks.isNotEmpty()) {
-            val selectedOrdered = batchState.orderedSelected(visibleTracks)
+            val selectedOrdered = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
             com.markio520.cloudymusic.ui.components.BatchActionBar(
                 selectedCount = selectedOrdered.size,
                 totalVisibleCount = visibleTracks.size,
@@ -563,7 +582,7 @@ fun PlaylistDetailScreen(
                             },
                         )
                     }
-                    if ((sort != ListSort.SAVED || descending) && filterQuery.isBlank() && onSaveOrder != null) {
+                    if ((sort != ListSort.SAVED || descending) && filterQuery.isBlank() && rows != null && onSaveOrder != null) {
                         CloudyMenuItem(
                             label = "按此顺序保存",
                             icon = CloudyIcons.Check,
@@ -688,7 +707,7 @@ fun PlaylistDetailScreen(
                             },
                         )
                     }
-                    if (onRequestExportSheet != null && tracks.isNotEmpty()) {
+                    if (onRequestExportSheet != null && rows != null && tracks.isNotEmpty()) {
                         CloudyMenuItem(
                             label = "导出歌单 (M3U8/CSV/JSON)",
                             icon = Icons.Rounded.ContentCopy,
@@ -881,7 +900,7 @@ fun PlaylistDetailScreen(
         AddSongsPage(
             title = "添加到「$title」",
             choices = choices,
-            present = remember(tracks) { tracks.mapTo(hashSetOf()) { it.identityKey } },
+            existing = tracks,
             bottomContentPadding = bottomContentPadding,
             onAdd = { songs -> onAddSongs(songs) { adding = false } },
             onClose = { adding = false },
@@ -894,7 +913,7 @@ fun PlaylistDetailScreen(
 private fun AddSongsPage(
     title: String,
     choices: List<TrackItem>,
-    present: Set<String>,
+    existing: List<TrackItem>,
     bottomContentPadding: Dp,
     onAdd: (List<TrackItem>) -> Unit,
     onClose: () -> Unit,
@@ -902,8 +921,13 @@ private fun AddSongsPage(
     val c = CloudyTheme.colors
     var query by rememberSaveable { mutableStateOf("") }
     var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val matches = remember(choices, query) { filterSongChoices(choices, query) }
-    val songs = remember(choices, picked, present) { songsToAdd(choices, picked, present) }
+    val index = rememberRows(choices.size + existing.size, SnapshotRef(choices), SnapshotRef(existing)) {
+        choices.associateBy { it.identityKey } to existing.mapTo(hashSetOf()) { it.identityKey }
+    }
+    val present = index?.second.orEmpty()
+    val results = rememberRows(choices.size, SnapshotRef(choices), query.trim()) { filterSongChoices(choices, query) }
+    val matches = if (index == null) emptyList() else results.orEmpty()
+    val songs = remember(SnapshotRef(index), picked) { songsToAdd(index?.first.orEmpty(), picked, present) }
     androidx.activity.compose.BackHandler(onBack = onClose)
     Column(
         Modifier
@@ -930,7 +954,7 @@ private fun AddSongsPage(
             leadingIcon = CloudyIcons.Search,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
         )
-        if (matches.isEmpty()) EmptyStateView(title = if (choices.isEmpty()) "曲库为空" else "未找到匹配曲目")
+        if (results != null && index != null && matches.isEmpty()) EmptyStateView(title = if (choices.isEmpty()) "曲库为空" else "未找到匹配曲目")
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = bottomContentPadding)) {
             itemsIndexed(matches, key = { _, song -> song.identityKey }) { _, song ->
                 val added = song.identityKey in present

@@ -34,7 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import com.markio520.cloudymusic.ui.rememberLoaded
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -88,11 +88,14 @@ internal fun LyricCardSheet(
     val c = CloudyTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var chosen by remember { mutableStateOf(setOf(from)) }
+    var chosen by remember(track.identityKey, lines, from) {
+        mutableStateOf(if (from in lines.indices) setOf(from) else emptySet())
+    }
     var sharing by remember { mutableStateOf(false) }
-    val card by produceState<Bitmap?>(null, chosen, palette) {
+    val card by rememberLoaded<Bitmap?>(null, context, track, lines, displayMode, chosen, palette) {
+        if (chosen.isEmpty()) return@rememberLoaded null
         val text = chosen.sorted().map { shownLyricText(lines[it], displayMode) }
-        value = try {
+        try {
             val cover = cardCover(context, track.coverUri)
             withContext(Dispatchers.Default) { drawLyricCard(text, track, cover, palette) }
         } catch (e: CancellationException) {

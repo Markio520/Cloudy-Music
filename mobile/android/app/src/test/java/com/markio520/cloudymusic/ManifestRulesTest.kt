@@ -2,7 +2,9 @@ package com.markio520.cloudymusic
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -20,6 +22,7 @@ class ManifestRulesTest {
 
     @Test
     fun nothingMovesToAnotherPhone() {
+        assertEquals(0, app.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
         val all = setOf(
             "root", "file", "database", "sharedpref", "external",
             "device_root", "device_file", "device_database", "device_sharedpref",
@@ -36,6 +39,15 @@ class ManifestRulesTest {
             }
         }
         assertEquals(mapOf("cloud-backup" to all, "device-transfer" to all), excluded)
+    }
+
+    @Test
+    fun localVoiceSearchResolvesToTheMainActivity() {
+        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+            .addCategory(Intent.CATEGORY_DEFAULT)
+            .setPackage(app.packageName)
+        val activity = app.packageManager.resolveActivity(intent, 0)?.activityInfo
+        assertEquals(MainActivity::class.java.name, activity?.name)
     }
 
     @Test

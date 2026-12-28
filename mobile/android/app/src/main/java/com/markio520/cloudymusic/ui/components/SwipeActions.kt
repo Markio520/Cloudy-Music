@@ -20,12 +20,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -50,11 +53,15 @@ class SwipeRevealState {
 @Composable
 fun rememberSwipeReveal(listState: LazyListState): SwipeRevealState {
     val state = remember { SwipeRevealState() }
-    LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) state.openKey = null }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { if (it) state.openKey = null }
+    }
     return state
 }
 
 private val SwipeActionWidth = 64.dp
+
+internal fun swipeNeedsSettle(offset: Float, target: Float, dragging: Boolean) = !dragging && offset != target
 
 /**
  * A song row swiped left shows 下一首 / 加歌单 / 喜欢 over its right end; the song stays readable.
@@ -77,21 +84,30 @@ fun SwipeSongRow(
 ) {
     val c = CloudyTheme.colors
     val full = with(LocalDensity.current) { (SwipeActionWidth * 3 + endInset).toPx() }
-    var offset by remember(key) { mutableFloatStateOf(if (reveal.openKey == key) -full else 0f) }
+    val revealed by remember(reveal, key) { derivedStateOf { reveal.openKey == key } }
+    val target = if (enabled && revealed) -full else 0f
+    var offset by remember(key) { mutableFloatStateOf(target) }
     var dragging by remember(key) { mutableStateOf(false) }
-    var settle by remember(key) { mutableStateOf(0) }
-    val open = enabled && reveal.openKey == key
-    LaunchedEffect(open, dragging, settle) {
-        if (!dragging) animate(offset, if (open) -full else 0f) { value, _ -> offset = value }
+    val reduce = LocalReduceMotion.current
+    val settle by remember(key, target, enabled) {
+        derivedStateOf { swipeNeedsSettle(offset, target, enabled && dragging) }
     }
-    LaunchedEffect(enabled) { if (!enabled && reveal.openKey == key) reveal.openKey = null }
+    if (settle) LaunchedEffect(key, target, reduce) {
+        if (reduce) offset = target
+        else animate(offset, target) { value, _ -> offset = value }
+    }
+    if (!enabled && (revealed || dragging)) SideEffect {
+        dragging = false
+        if (reveal.openKey == key) reveal.openKey = null
+    }
     fun run(action: () -> Unit) {
+        // An action can still be drawn for a few frames while its row closes.
+        if (!enabled || reveal.openKey != key) return
         reveal.openKey = null
         action()
     }
     Box(
         modifier
-            .clipToBounds()
             .draggable(
                 state = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-full, 0f) },
                 orientation = Orientation.Horizontal,
@@ -104,15 +120,15 @@ fun SwipeSongRow(
                     val toOpen = if (velocity > FlingSpeed) false else velocity < -FlingSpeed || offset < -full * 0.4f
                     reveal.openKey = if (toOpen) key else null
                     dragging = false
-                    settle++
                 },
             ),
     ) {
         content()
-        if (offset < 0f) {
+        val showActions by remember(key) { derivedStateOf { offset < 0f } }
+        if (showActions) {
             // While open a tap on what shows of the row only closes it.
             Box(Modifier.matchParentSize().clickable(onClickLabel = "收起快捷操作") { reveal.openKey = null })
-            Box(Modifier.matchParentSize()) {
+            Box(Modifier.matchParentSize().clipToBounds()) {
                 Row(
                     Modifier
                         .align(Alignment.CenterEnd)

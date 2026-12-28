@@ -8,6 +8,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,7 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import com.markio520.cloudymusic.ui.rememberLoaded
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +86,8 @@ data class MineWeekStats(
     val streakDays: Int,
     val dailyMs: List<Long>,
 )
+
+private val EmptyWeek = MineWeekStats(0L, 0L, 0, emptyList())
 
 /** Builds [MineWeekStats] from the listening ledger with the same rules as 听歌统计 (effective plays only). */
 fun buildMineWeekStats(
@@ -156,8 +160,10 @@ fun MineScreen(
     val cloudConnected = ui.cloudDevice != null
     val profile = ui.accountProfile
     val enabledSources = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
-    val week by produceState(buildMineWeekStats(emptyList()), listeningEvents) {
-        value = withContext(Dispatchers.Default) { buildMineWeekStats(listeningEvents) }
+    val zone = ZoneId.systemDefault()
+    val today = java.time.LocalDate.now(zone)
+    val week by rememberLoaded(EmptyWeek, listeningEvents, zone, today) {
+        withContext(Dispatchers.Default) { buildMineWeekStats(listeningEvents, zoneId = zone) }
     }
 
     Box(
@@ -246,7 +252,7 @@ fun MineScreen(
                                 modifier = Modifier.padding(top = 2.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = c.inkSecondary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -255,19 +261,21 @@ fun MineScreen(
                 }
             }
 
-            // 2×2 quick tiles: solid coloured square + white glyph, label and count on one line.
+            // Keep both tiles in a row equally tall when a count needs its own line.
             item(key = "tiles") {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        MineQuickTile("我喜欢", ui.favoriteTracks.size, CloudyIcons.HeartFilled, MineTileColors.Red, onOpenFavorites, Modifier.weight(1f))
-                        MineQuickTile("最近播放", ui.recentTracks.size, CloudyIcons.Clock, MineTileColors.Amber, onOpenRecent, Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        MineQuickTile("本地音乐", ui.localTracks.size, CloudyIcons.Phone, MineTileColors.Teal, onOpenLocal, Modifier.weight(1f))
-                        MineQuickTile("已下载", downloadedCount, CloudyIcons.Download, MineTileColors.Blue, onOpenDownloaded, Modifier.weight(1f))
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                    val maxCount = maxOf(ui.favoriteTracks.size, ui.recentTracks.size, ui.localTracks.size, downloadedCount)
+                    val tileContent = (maxWidth - 12.dp) / 2 - 28.dp
+                    val stacked = tileContent < (if (maxCount >= 1000) 138.dp else 110.dp) * LocalDensity.current.fontScale
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            MineQuickTile("我喜欢", ui.favoriteTracks.size, CloudyIcons.HeartFilled, MineTileColors.Red, onOpenFavorites, stacked, Modifier.weight(1f))
+                            MineQuickTile("最近播放", ui.recentTracks.size, CloudyIcons.Clock, MineTileColors.Amber, onOpenRecent, stacked, Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            MineQuickTile("本地音乐", ui.localTracks.size, CloudyIcons.Phone, MineTileColors.Teal, onOpenLocal, stacked, Modifier.weight(1f))
+                            MineQuickTile("已下载", downloadedCount, CloudyIcons.Download, MineTileColors.Blue, onOpenDownloaded, stacked, Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -352,6 +360,7 @@ private fun MineQuickTile(
     icon: ImageVector,
     color: Color,
     onClick: () -> Unit,
+    stacked: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
@@ -359,7 +368,7 @@ private fun MineQuickTile(
     Column(
         modifier = modifier
             .pressScale()
-            .height(84.dp)
+            .heightIn(min = 84.dp)
             .clip(shape)
             .background(c.surface)
             .border(0.5.dp, c.hairline, shape)
@@ -368,23 +377,26 @@ private fun MineQuickTile(
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         IconTile(icon, color, size = 30.dp)
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val label = "%,d 首".format(count)
+        val name: @Composable (Modifier) -> Unit = {
             Text(
-                text = title,
-                modifier = Modifier.alignByBaseline(),
-                fontSize = CloudyType.Body,
-                fontWeight = FontWeight.SemiBold,
-                color = c.inkPrimary,
-                maxLines = 1,
+                title, modifier = it, fontSize = CloudyType.Body, fontWeight = FontWeight.SemiBold,
+                color = c.inkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "%,d 首".format(count),
-                modifier = Modifier.alignByBaseline(),
-                fontSize = CloudyType.Secondary,
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        }
+        val total: @Composable (Modifier) -> Unit = {
+            Text(label, modifier = it, fontSize = CloudyType.Secondary, color = c.inkSecondary)
+        }
+        if (stacked) {
+            Column(Modifier.padding(top = 4.dp)) {
+                name(Modifier)
+                total(Modifier)
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                name(Modifier.alignByBaseline())
+                total(Modifier.alignByBaseline())
+            }
         }
     }
 }

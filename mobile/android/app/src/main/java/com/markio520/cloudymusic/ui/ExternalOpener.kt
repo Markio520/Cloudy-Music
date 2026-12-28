@@ -1,7 +1,9 @@
 package com.markio520.cloudymusic.ui
 
+import android.app.SearchManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.lifecycle.SavedStateHandle
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.data.ExternalAudioCopies
@@ -14,6 +16,8 @@ import com.markio520.cloudymusic.data.externalUris
 import com.markio520.cloudymusic.data.readDocument
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.SearchScope
+import com.markio520.cloudymusic.playback.CloudyAutoBrowseTree
 import com.markio520.cloudymusic.system.SystemShareAndShortcuts as Sharing
 import com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +25,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun mediaSearchQuery(intent: Intent): String? {
+    if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return null
+    return intent.getStringExtra(SearchManager.QUERY)?.trim()?.takeIf {
+        it.length in 1..256 && it.none(Char::isISOControl)
+    }
+}
 
 /** Files, shortcuts and widget taps that arrive as intents. Lives with the ViewModel, so a page restart loses none. */
 class ExternalOpener(
@@ -30,6 +41,7 @@ class ExternalOpener(
     private val saved: SavedStateHandle,
 ) {
     private var launchTaken = false
+    private var searchGeneration = 0L
     private val copies = ExternalAudioCopies.of(app)
 
     /** The intent the page was started with; a recreated page hands the same one over again. */
@@ -51,8 +63,32 @@ class ExternalOpener(
     }
 
     private suspend fun route(intent: Intent) {
+        val request = ++searchGeneration
         if (intent.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false)) return vm.openPlayerWhenRestored()
         when (val action = intent.action) {
+            MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> {
+                val query = mediaSearchQuery(intent)
+                if (query == null) {
+                    vm.setSearchScope(SearchScope.LOCAL)
+                    vm.updateSearchQuery("")
+                    vm.openSearch()
+                    return
+                }
+                // The intent contributes text only. Resolve against the consented local
+                // library, without opening supplied locations or contacting a service.
+                val revision = vm.playback.controlRevision
+                val controller = vm.playback.awaitConnected()
+                if (request != searchGeneration || revision != vm.playback.controlRevision) return
+                if (controller == null) return vm.showMessage("暂时无法连接播放器，已保留当前队列")
+                val before = vm.playbackState.value
+                val hits = withContext(Dispatchers.IO) { CloudyAutoBrowseTree.selection(app.repository, "", query).tracks }
+                if (request != searchGeneration || revision != vm.playback.controlRevision || !controller.isConnected) return
+                val now = vm.playbackState.value
+                if (before.queue !== now.queue || before.currentIndex != now.currentIndex || before.isActive != now.isActive ||
+                    !before.isPlaying && before.positionMs != now.positionMs) return
+                if (hits.isEmpty()) vm.showMessage("本机未找到可播放的歌曲，已保留当前队列")
+                else vm.playTracksFrom(hits, 0, "search")
+            }
             Sharing.ACTION_SHORTCUT_SEARCH -> vm.openSearch()
             Sharing.ACTION_SHORTCUT_FAVORITES, Sharing.ACTION_SHORTCUT_RECENT,
             Sharing.ACTION_SHORTCUT_FM, Sharing.ACTION_SHORTCUT_PLAYLIST,

@@ -92,8 +92,8 @@ fun BlurredCoverBackdrop(
             .height(height + statusTop)
             .clipToBounds(),
     ) {
-        var failed by remember(coverUri) { mutableStateOf(false) }
-        if (coverUri.isNotBlank() && !failed) {
+        var failed by rememberMissingCover(coverUri)
+        if (!failed) {
             // Dark covers in the light theme (and the reverse) are shown fainter so the header text stays readable.
             var average by remember(coverUri) { mutableStateOf<Color?>(null) }
             val shownAlpha = average?.let { readableBackdropAlpha(it, c, alpha) } ?: 0f
@@ -141,8 +141,11 @@ internal fun readableBackdropAlpha(cover: Color, c: com.markio520.cloudymusic.ui
     return alpha.coerceAtLeast(0f)
 }
 
-private fun averageColor(drawable: android.graphics.drawable.Drawable): Color {
-    val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return Color.Gray
+internal fun averageColor(drawable: android.graphics.drawable.Drawable): Color {
+    // Coil may reuse a larger player bitmap. Bound the main-thread colour sample to the requested 32px.
+    val source = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return Color.Gray
+    val bitmap = if (source.width <= 32 && source.height <= 32) source else
+        android.graphics.Bitmap.createScaledBitmap(source, minOf(source.width, 32), minOf(source.height, 32), true)
     val pixels = IntArray(bitmap.width * bitmap.height)
     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
     if (pixels.isEmpty()) return Color.Gray
@@ -160,7 +163,7 @@ private fun averageColor(drawable: android.graphics.drawable.Drawable): Color {
 /** True once the list has scrolled past its first [headerItems] items (title moves into the top bar). */
 @Composable
 fun rememberCollapsedTitle(state: LazyListState, headerItems: Int = 1, thresholdPx: Int = 0): Boolean {
-    val collapsed by remember(state, headerItems) {
+    val collapsed by remember(state, headerItems, thresholdPx) {
         derivedStateOf {
             state.firstVisibleItemIndex >= headerItems ||
                 (state.firstVisibleItemIndex == headerItems - 1 && state.firstVisibleItemScrollOffset > thresholdPx)

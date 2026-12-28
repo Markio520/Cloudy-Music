@@ -124,6 +124,16 @@ class ShellPagesTest {
     }
 
     @Test
+    fun backFromASettingSearchClearsTheFilterFirst() {
+        compose.setContent { Settings() }
+        compose.onNode(hasSetTextAction()).performTextInput("换场景")
+        compose.onNodeWithText("私人云").assertDoesNotExist()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        screen.settle()
+        compose.onNodeWithText("私人云").assertIsDisplayed()
+    }
+
+    @Test
     fun aboutShowsTheOfficialIcon() {
         compose.setContent {
             CloudyMusicTheme(ThemePreference.LIGHT) {

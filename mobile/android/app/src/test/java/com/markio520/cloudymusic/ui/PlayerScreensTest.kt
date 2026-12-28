@@ -2,6 +2,13 @@ package com.markio520.cloudymusic.ui
 
 import android.app.Application
 import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import com.markio520.cloudymusic.ui.player.LyricCardSheet
+import com.markio520.cloudymusic.model.LyricDisplayMode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -184,5 +191,85 @@ class PlayerScreensTest {
         compose.onNodeWithText("晴天").performClick()
         compose.onNodeWithText("歌曲信息").performClick()
         assertEquals(listOf("歌手 歌手0", "专辑 专辑", "信息 晴天"), opened)
+    }
+
+    @Test
+    fun automaticLyricMovementDoesNotLockOutTheNextJump() {
+        val lines = List(42) { LyricLine(it * 1_000L, (it + 1) * 1_000L, "第 $it 句", timed = true) }
+        val paused = playback.copy(lyrics = lines)
+        var position by mutableStateOf(0L)
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.DARK) {
+                NowPlayingScreen(
+                    playback = paused, position = { position }, isFavorite = false,
+                    defaultStage = PlayerStageStyle.LYRICS, swipeToSkip = true,
+                    ambient = CoverPaletteExtractor.fallbackFor("sim"),
+                    onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                    onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {},
+                    onToggleFavorite = {}, onAddToPlaylist = {},
+                    lyricsPrefs = com.markio520.cloudymusic.model.LyricsUserPrefs(wholeLine = true),
+                )
+            }
+        }
+        screen.settle()
+        for (index in listOf(15, 37, 2)) {
+            position = index * 1_000L
+            screen.settle()
+            compose.onNodeWithText("第 $index 句").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun swipingOneQueueRowRemovesItOnceAndOffersUndo() {
+        var state by mutableStateOf(playback.copy(queueUndo = null))
+        val removed = mutableListOf<Int>()
+        var undoCount = 0
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.DARK) {
+                EnhancedQueueSheet(
+                    state, {}, {}, { index ->
+                        removed += index
+                        state = state.copy(queue = tracks.filterIndexed { i, _ -> i != index }, queueUndo = QueueUndo("已移除 1 首", 5L))
+                    }, { _, _ -> }, {}, {}, {}, {}, {
+                        undoCount++
+                        state = playback.copy(queueUndo = null)
+                    }, {},
+                )
+            }
+        }
+        screen.settle()
+        compose.onNodeWithText(tracks[1].title).performTouchInput { swipeLeft() }
+        screen.settle()
+        assertEquals(listOf(1), removed)
+        compose.onNodeWithText(tracks[1].title).assertDoesNotExist()
+        compose.onNodeWithText("撤销").performClick()
+        screen.settle()
+        assertEquals(1, undoCount)
+        compose.onNodeWithText(tracks[1].title).assertIsDisplayed()
+    }
+
+    @Test
+    fun shortenedLyricsCannotShareThePreviousCard() {
+        var lines by mutableStateOf(playback.lyrics)
+        var failed = false
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                LyricCardSheet(
+                    tracks.first(), lines, 1, LyricDisplayMode.ORIGINAL,
+                    CoverPaletteExtractor.fallbackFor("sim"), onFailed = { failed = true }, onDismiss = {},
+                )
+            }
+        }
+        fun awaitPreview() = compose.waitUntil(5_000L) { described("卡片预览") == 1 }
+        awaitPreview()
+        compose.onNodeWithText("分享").assertIsEnabled()
+        lines = listOf(LyricLine(0, 60_000, "替换后的第一句", timed = true))
+        screen.settle()
+        compose.onNodeWithContentDescription("卡片预览").assertDoesNotExist()
+        compose.onNodeWithText("分享").assertIsNotEnabled()
+        compose.onNodeWithText("替换后的第一句").performClick()
+        awaitPreview()
+        compose.onNodeWithText("分享").assertIsEnabled()
+        assertEquals(false, failed)
     }
 }

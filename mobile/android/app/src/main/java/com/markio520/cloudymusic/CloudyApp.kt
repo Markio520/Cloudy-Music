@@ -70,6 +70,7 @@ class CloudyApp : Application(), ImageLoaderFactory {
         trimSceneCaches(all = low) // Coil trims its own cache.
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         MovedLibrary.check(this)

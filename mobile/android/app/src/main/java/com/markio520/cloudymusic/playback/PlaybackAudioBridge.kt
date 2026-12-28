@@ -34,7 +34,7 @@ internal fun audioOutputOf(types: List<Int>): AudioOutputDeviceType = when {
 
 /** Only unplugging what is in use matters: a wired headset may go while the sound comes from Bluetooth. */
 internal fun currentOutputRemoved(current: AudioOutputDeviceType, removed: List<Int>): Boolean =
-    current != AudioOutputDeviceType.SPEAKER && audioOutputOf(removed) == current
+    current != AudioOutputDeviceType.SPEAKER && removed.any { audioOutputOf(listOf(it)) == current }
 
 /** Volumes of the song going out and the one coming in, equally loud together from start to end. */
 internal fun crossfadeVolumes(fraction: Float): Pair<Float, Float> {
@@ -72,13 +72,16 @@ internal class PlaybackAudioBridge(
     private var incomingProcessor: ChannelBalanceAudioProcessor? = null
     private var handover: Job? = null
     private var handingOver = false // Set before the job starts, whose first steps run at once.
+    private var handoverSeekMs: Long? = null
     private var originalVolume: Float? = null
+    private var closed = false
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = refreshRoute()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            if (closed) return
             // Nothing plays while waiting for the network, so the system does not announce the unplugging itself.
             // The song must not come back through the speaker.
-            if (currentOutputRemoved(output, removed.map { it.type })) app.playback.cancelNetworkWait()
+            if (currentOutputRemoved(output, removed.filter { it.isSink }.map { it.type })) app.playback.cancelNetworkWait()
             refreshRoute()
         }
     }
@@ -112,6 +115,7 @@ internal class PlaybackAudioBridge(
     }
 
     private fun refreshRoute() {
+        if (closed) return
         val types = runCatching {
             if (Build.VERSION.SDK_INT >= 33) {
                 val media = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
@@ -122,7 +126,10 @@ internal class PlaybackAudioBridge(
         // Another output means another chance for an equalizer the system refused before.
         if (device != output) app.playback.audioEffects.retryIfRefused()
         output = device
-        scope.launch(Dispatchers.IO) { app.proAudio.setActiveDevice(device) }
+        scope.launch {
+            val pro = withContext(Dispatchers.IO) { app.proAudio }
+            if (!closed && output == device) pro.setActiveDevice(device)
+        }
     }
 
     fun setBalance(value: Float) {
@@ -158,9 +165,27 @@ internal class PlaybackAudioBridge(
             app.playback.audioEffects.retryIfRefused()
             scope.launch {
                 val config = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
-                if (config.enabled) FloatingLyricsPermission.syncService(app, config)
+                if (!closed && player.isPlaying && config.enabled) FloatingLyricsPermission.syncService(app, config)
             }
         } else releaseIncoming()
+    }
+
+    // Handover temporarily buffers the main player while the overlap player is audible.
+    // A pause, call or error then need not produce another onIsPlayingChanged(false).
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (closed || !handingOver) return
+        if (!keepPlaybackService(player.playWhenReady, player.mediaItemCount, player.playbackState) ||
+            player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        ) {
+            playing.value = false
+            releaseIncoming()
+        }
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (reason != Player.DISCONTINUITY_REASON_SEEK || incoming == null) return
+        // The seek issued inside a transition can itself be dispatched after seekTo returns.
+        if (handingOver && handoverSeekMs == newPosition.positionMs) handoverSeekMs = null else releaseIncoming()
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -253,7 +278,9 @@ internal class PlaybackAudioBridge(
         handover = scope.launch {
             var lead = HANDOVER_LEAD_MS
             for (attempt in 1..HANDOVER_TRIES) {
-                player.seekTo(next.currentPosition + lead)
+                val target = (next.currentPosition + lead).coerceAtLeast(0L)
+                handoverSeekMs = target
+                player.seekTo(target)
                 val ready = withTimeoutOrNull(HANDOVER_WAIT_MS) {
                     while (player.playbackState != Player.STATE_READY) delay(5L)
                 }
@@ -274,6 +301,7 @@ internal class PlaybackAudioBridge(
 
     private fun releaseIncoming() {
         handingOver = false
+        handoverSeekMs = null
         handover?.cancel()
         handover = null
         incomingProcessor = null
@@ -286,6 +314,8 @@ internal class PlaybackAudioBridge(
     }
 
     fun close() {
+        if (closed) return
+        closed = true
         player.removeListener(this)
         manager.unregisterAudioDeviceCallback(devices)
         releaseIncoming()

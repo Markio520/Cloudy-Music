@@ -9,7 +9,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -91,19 +90,16 @@ object CloudyShadows {
  * every supported API level (28+).
  */
 fun Modifier.cssShadow(shape: Shape, vararg shadows: CssShadow): Modifier =
-    if (shadows.isEmpty()) this else drawBehind { drawCssShadows(shape, shadows.asList()) }
+    cssShadow(shape, shadows.asList())
 
 fun Modifier.cssShadow(shape: Shape, shadows: List<CssShadow>): Modifier =
-    if (shadows.isEmpty()) this else drawBehind { drawCssShadows(shape, shadows) }
-
-private fun DrawScope.drawCssShadows(shape: Shape, shadows: List<CssShadow>) {
-    val own = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawCssShadows)) }
-    clipPath(own, ClipOp.Difference) {
-        for (s in shadows) {
+    if (shadows.isEmpty()) this else drawWithCache {
+        val own = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+        val layers = shadows.mapNotNull { s ->
             val spread = s.spread.toPx()
             val w = size.width + spread * 2
             val h = size.height + spread * 2
-            if (w <= 0f || h <= 0f) continue
+            if (w <= 0f || h <= 0f) return@mapNotNull null
             val outline = shape.createOutline(Size(w, h), layoutDirection, this)
             // CSS blur radius B is a Gaussian with sigma B/2; Skia maps a shadow-layer radius r to sigma 0.57735r+0.5.
             val sigma = s.blur.toPx() / 2f
@@ -114,15 +110,21 @@ private fun DrawScope.drawCssShadows(shape: Shape, shadows: List<CssShadow>) {
                 color = android.graphics.Color.TRANSPARENT
                 setShadowLayer(radius, s.offsetX.toPx(), s.offsetY.toPx(), s.color.toArgb())
             }
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                canvas.translate(-spread, -spread)
-                canvas.drawOutline(outline, paint)
-                canvas.restore()
+            Triple(spread, outline, paint)
+        }
+        onDrawBehind {
+            clipPath(own, ClipOp.Difference) {
+                drawIntoCanvas { canvas ->
+                    for ((spread, outline, paint) in layers) {
+                        canvas.save()
+                        canvas.translate(-spread, -spread)
+                        canvas.drawOutline(outline, paint)
+                        canvas.restore()
+                    }
+                }
             }
         }
     }
-}
 
 /** Page content recorded once per frame so glass panes can show it blurred. */
 @Stable

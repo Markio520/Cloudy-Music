@@ -19,6 +19,9 @@ import com.markio520.cloudymusic.data.readDocumentText
 import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.ScanQueue
 import com.markio520.cloudymusic.data.local.scanMessage
+import com.markio520.cloudymusic.data.download.downloadCounts
+import com.markio520.cloudymusic.data.download.downloadedLibrary
+import com.markio520.cloudymusic.data.download.sameCompletedDownloads
 import android.app.Application
 import android.os.Bundle
 import android.net.Uri
@@ -362,6 +365,11 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     val sleepTimerState = playback.sleepTimerState
     val audioEffectState = playback.audioEffectState
     val downloadTasks = downloadManager.tasks
+    // Byte and speed updates only concern the downloads page. Counts are the
+    // only values that can affect the rest of the app.
+    internal val downloadCounts = downloadTasks.map { it.downloadCounts() }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), downloadTasks.value.downloadCounts())
     val downloadedKeys = downloadManager.downloadedTrackKeys
 
     private val _ui = MutableStateFlow(
@@ -390,6 +398,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     private var searchJob: Job? = null
     private var refreshJob: Job? = null
     private var playlistJob: Job? = null
+    private var recentRead: Job? = null
+    private var favoriteRead: Job? = null
     private var createJob: Job? = null
     /** Playlists that are gone from the pages but can still be brought back. */
     private val deletedPlaylists = mutableSetOf<String>()
@@ -820,11 +830,13 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }.onSuccess { mediaStoreRead = true }.getOrDefault(_ui.value.mediaStoreExtra)
 
     private fun refreshRecents() {
-        viewModelScope.launch { libraryReads.withLock { readRecents() } }
+        recentRead?.cancel()
+        recentRead = viewModelScope.launch { libraryReads.withLock { readRecents() } }
     }
 
     private fun refreshFavorites() {
-        viewModelScope.launch { libraryReads.withLock { readFavorites() } }
+        favoriteRead?.cancel()
+        favoriteRead = viewModelScope.launch { libraryReads.withLock { readFavorites() } }
     }
 
     private suspend fun readRecents() {
@@ -867,6 +879,35 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             val added = repo.importSafAudio(uris)
             refreshLibrary()
             showMessage("已导入 ${added.size} 首本地音频")
+        }
+    }
+
+    suspend fun openDownloads(taskId: String? = null) {
+        val before = _ui.value
+        val revision = playback.controlRevision
+        val tasks = downloadTasks.value
+        val found = withContext(Dispatchers.Default) {
+            downloadedLibrary(tasks, before.localTracks, taskId)
+        }
+        var checked = tasks
+        while (checked !== downloadTasks.value) {
+            checked = downloadTasks.value
+            if (!withContext(Dispatchers.Default) { tasks.sameCompletedDownloads(checked) }) return
+        }
+        val now = _ui.value
+        if (before.selectedTab != now.selectedTab || before.overlayStack !== now.overlayStack ||
+            now.localTracks !== before.localTracks || now.isPlayerExpanded != before.isPlayerExpanded) return
+        if (taskId != null) {
+            if (revision != playback.controlRevision) return
+            if (found.index >= 0) tapSong(found.tracks, found.index)
+            else showMessage("未能定位已下载文件，请先扫描本地曲库")
+        } else if (found.tracks.isEmpty()) {
+            openOverlay(AppOverlay.DOWNLOADS)
+        } else {
+            openVirtualCollection(
+                id = "virtual_downloaded", title = "已下载",
+                subtitle = "${found.tracks.size} 首已下载到本机", tracks = found.tracks,
+            )
         }
     }
 
@@ -923,7 +964,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         playTracksFrom(tracks, index, source)
     }
 
-    fun playTracksFrom(tracks: List<TrackItem>, index: Int, source: String) {
+    fun playTracksFrom(tracks: List<TrackItem>, index: Int, source: String, startPositionMs: Long? = null) {
         if (tracks.isEmpty()) return
         val available = tracks.filter { it.playable }
         if (available.isEmpty()) return showMessage("这些歌都放不了，播放队列没有变")
@@ -931,7 +972,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         val skipped = if (available.size != tracks.size) "已跳过 ${tracks.size - available.size} 首放不了的歌曲" else ""
         if (skipped.isNotEmpty()) showMessage(skipped)
         playback.setPlaySource(source)
-        playback.playQueue(available, tracks.take(index.coerceAtLeast(0)).count { it.playable }) {
+        playback.playQueue(available, tracks.take(index.coerceAtLeast(0)).count { it.playable }, startPositionMs) {
             showUndoable(listOf("已替换播放列表", skipped).filter { it.isNotEmpty() }.joinToString("，"), ::undoLastQueueChange)
         }
     }
@@ -1562,7 +1603,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 showMessage("同步完成：上传 ${sum.pushed} 项，拉取 ${sum.pulled} 项")
             } else {
                 if (res.code == "unauthorized") refreshCloudProfile()
-                if ((res.data?.pulled ?: 0) > 0) refreshLibrary()
+                if (res.data?.let { it.pulled > 0 || it.importsChanged } == true) refreshLibrary()
                 showMessage(res.error.ifBlank { "同步失败" })
             }
         }

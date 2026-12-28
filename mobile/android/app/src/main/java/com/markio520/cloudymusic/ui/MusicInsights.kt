@@ -29,13 +29,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private fun MainUiState.pool() = (localTracks + favoriteTracks + recentTracks)
-    .filter { it.playable }.distinctBy { it.identityKey }
+private fun MainUiState.pool() = sequenceOf(localTracks, favoriteTracks, recentTracks).flatten()
+    .filter { it.playable }.distinctBy { it.identityKey }.toList()
 
 internal fun fmExclusions(pool: List<TrackItem>, queue: List<TrackItem>, index: Int): Set<String> {
-    val upcoming = queue.drop(index).mapTo(hashSetOf()) { it.identityKey }
+    val position = index.coerceIn(0, queue.size)
+    val upcoming = queue.subList(position, queue.size).mapTo(hashSetOf()) { it.identityKey }
     // With a small library, recycle only once the queue reaches its last song.
-    val recent = queue.take(index).takeLast(20).mapTo(hashSetOf()) { it.identityKey }
+    val recent = queue.subList((position - 20).coerceAtLeast(0), position).mapTo(hashSetOf()) { it.identityKey }
     val avoid = upcoming + recent
     return if (queue.lastIndex == index && pool.none { it.identityKey !in avoid }) upcoming else avoid
 }

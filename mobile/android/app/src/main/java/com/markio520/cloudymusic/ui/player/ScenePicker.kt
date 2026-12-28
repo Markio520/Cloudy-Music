@@ -32,7 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import com.markio520.cloudymusic.ui.rememberLoaded
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -274,8 +274,8 @@ private fun SceneTile(
 @Composable
 private fun BuiltinThumb(id: String) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(null, id) {
-        value = withContext(Dispatchers.IO) { BuiltinSceneAssets.thumb(context, id) }
+    val bitmap by rememberLoaded<ImageBitmap?>(null, context, id) {
+        withContext(Dispatchers.IO) { BuiltinSceneAssets.thumb(context, id) }
     }
     Box(Modifier.fillMaxSize().background(CloudyTheme.colors.segTrack)) {
         bitmap?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }

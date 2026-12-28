@@ -15,9 +15,82 @@ import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator as Coordinator
 
 internal fun CloudSong.portableId() = "$source\u0000$key"
 
+internal data class ContinuationQueue(val tracks: List<TrackItem>, val index: Int)
+
+/**
+ * Recheck the identity at confirmation time. A rescan may have removed or replaced the
+ * file while the prompt was open. Only the confirmed row may use the preview's match.
+ * Other rows need an exact portable identity; unavailable neighbours are simply omitted.
+ */
+internal fun RemoteContinuationInfo.localQueue(library: List<TrackItem>): ContinuationQueue? {
+    val preview = matchedLocalTrack ?: return null
+    val current = Coordinator.matchLocalTrack(song, library) ?: return null
+    if (current.identityKey != preview.identityKey || current.uri != preview.uri ||
+        current.title != preview.title || current.artist != preview.artist || current.durationMs != preview.durationMs ||
+        current.startMs != preview.startMs || current.endMs != preview.endMs) return null
+    if (queueSongs.isEmpty()) return ContinuationQueue(listOf(current), 0)
+    if (queueSongs.getOrNull(queueIndex)?.portableId() != song.portableId()) return null
+    val wanted = queueSongs.mapTo(hashSetOf()) { it.source to it.key }
+    val byKey = hashMapOf<Pair<String, String>, TrackItem>()
+    for (track in library) {
+        if (!track.playable) continue
+        val id = track.sourceId to track.sourceKey
+        if (id in wanted) byKey.putIfAbsent(id, track)
+        if (track.originKey.isNotEmpty()) {
+            val origin = track.originSource to track.originKey
+            if (origin in wanted) byKey[origin] = track
+        }
+    }
+    var index = 0
+    val tracks = buildList {
+        for ((i, row) in queueSongs.withIndex()) {
+            if (i == queueIndex) index = size
+            if (row.portableId() == song.portableId()) add(current)
+            else byKey[row.source to row.key]?.let { track ->
+                if (Coordinator.matchLocalTrack(row, listOf(track)) != null) add(track)
+            }
+        }
+    }
+    return ContinuationQueue(tracks, index)
+}
+
 private fun CloudExtraUploadItem.signature(): String {
     val content = JSONObject(payloadJson).apply { remove("updatedAt") }.toString()
     return java.util.Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(content.toByteArray()))
+}
+
+// A stale cursor can return the previous write of this very device. Ownership
+// alone is not an acknowledgement of edits made after losing that reply.
+private fun CloudExtrasOutcome.echo(item: CloudExtraUploadItem): Boolean? {
+    val received = when (item.kind) {
+        "progress" -> progress?.let {
+            Coordinator.buildProgressExtraItem(it.song, it.positionMs, it.deviceName, it.updatedAt)
+        }
+        "queue" -> queue?.let {
+            Coordinator.buildQueueExtraItem(it.songs, it.index, it.positionMs, it.updatedAt)
+        }
+        "history" -> history?.let {
+            val songs = JSONArray()
+            it.songs.forEach { song -> songs.put(Coordinator.cloudSongToJson(song)) }
+            CloudExtraUploadItem("history", it.updatedAt, JSONObject().put("songs", songs).toString())
+        }
+        else -> null
+    } ?: return null
+    return received.signature() == item.signature()
+}
+
+/** Keep the selected occurrence, including for repeated songs and unusually long Unicode tags. */
+internal fun queueWindow(songs: List<CloudSong>, index: Int, position: Long, now: Long): CloudExtraUploadItem {
+    require(index in songs.indices)
+    var size = minOf(500, songs.size)
+    while (true) {
+        val start = (index - (size - 1) / 2).coerceIn(0, songs.size - size)
+        val item = Coordinator.buildQueueExtraItem(songs.subList(start, start + size), index - start, position, now)
+        // Match the per-item payload ceiling in privatecloud.ValidateExtra.
+        if (item.payloadJson.toByteArray().size <= 256 * 1024) return item
+        if (size == 1) throw CloudSyncFailure("当前曲目信息过长，播放队列已保留在本机")
+        size /= 2
+    }
 }
 
 private const val OFFSETS = "offsets"
@@ -81,34 +154,51 @@ private suspend fun CloudSyncSession.exchangePlayback(
     val after = if (rereading) 0L else version.optLong("after")
     val boundAt = db.getState("cloud_bound_at").toLongOrNull() ?: 0L
     val uploads = mutableListOf<CloudExtraUploadItem>()
-    val recent = db.getRecentTracksWithTimestamps(100).filter { it.second >= boundAt }
-    val playback = if (prefs.syncProgress || prefs.syncQueue) repo.loadPlaybackSnapshot() else null
+    val sending = upload && !rereading
+    val recent = if (sending && prefs.syncHistory) db.getRecentTracksWithTimestamps(100).filter { it.second >= boundAt }
+        else emptyList()
+    val playback = if (sending && (prefs.syncProgress || prefs.syncQueue) &&
+        db.getState("cloud_local_playback_at").toLongOrNull()?.let { it >= boundAt } == true) {
+        repo.loadPlaybackSnapshot(requireSavedSelection = true)
+    } else null
     // One song the cloud refuses would fail the whole request: leave it out.
-    val listed = (if (prefs.syncHistory) recent.map { it.first } else emptyList()) + playback?.queue.orEmpty()
-    val checks = check(listed.map(repo::cloudSong).distinctBy { it.portableId() }.map {
-        CloudChange(id = newSyncId(), kind = "add", list = LIKES, song = it)
-    }).checked()
-    val fine = checks.filter { it.reason.isEmpty() }.mapNotNull { it.change.song }.associateBy { it.portableId() }
-    fun songOf(track: TrackItem): CloudSong? = fine[repo.cloudSong(track).portableId()]
+    val listed = recent.asSequence().map { it.first } + when {
+        playback == null -> emptySequence()
+        prefs.syncQueue -> playback.queue.asSequence()
+        else -> sequenceOf(playback.queue[playback.index])
+    }
+    val identities = hashMapOf<String, String>()
+    val fine = hashMapOf<String, CloudSong>()
+    val seen = hashSetOf<String>()
+    val unique = listed.filter { it.identityKey !in identities }.map { track ->
+        repo.cloudSong(track).also { identities[track.identityKey] = it.portableId() }
+    }.filter { seen.add(it.portableId()) }
+    for (chunk in unique.chunked(256)) {
+        val checked = check(chunk.map { CloudChange(id = newSyncId(), kind = "add", list = LIKES, song = it) }).checked()
+        if (checked.size != chunk.size) throw CloudSyncFailure("同步检查未完成，已保留本机队列")
+        for (row in checked) if (row.reason.isEmpty()) row.change.song?.let { fine[it.portableId()] = it }
+    }
+    fun songOf(track: TrackItem): CloudSong? = identities[track.identityKey]?.let(fine::get)
     if (prefs.syncHistory && recent.isNotEmpty()) {
         val songs = JSONArray()
         for ((track, _) in recent) songOf(track)?.let { songs.put(Coordinator.cloudSongToJson(it)) }
         val data = JSONObject().put("songs", songs).put("updatedAt", now)
         uploads += CloudExtraUploadItem("history", now, data.toString())
     }
-    if (playback != null && db.getState("cloud_local_playback_at").toLongOrNull()?.let { it >= boundAt } == true) {
+    if (playback != null) {
         val current = songOf(playback.queue[playback.index])
         if (prefs.syncProgress && current != null) {
             uploads += Coordinator.buildProgressExtraItem(current, playback.positionMs, repo.defaultDeviceName(), now)
         }
-        if (prefs.syncQueue) {
-            val before = playback.queue.take(playback.index).mapNotNull(::songOf)
-            val songs = before + playback.queue.drop(playback.index).mapNotNull(::songOf)
-            val start = (before.size - 249).coerceIn(0, (songs.size - 500).coerceAtLeast(0))
-            val part = songs.drop(start).take(500)
-            if (part.isNotEmpty()) uploads += Coordinator.buildQueueExtraItem(
-                part, (before.size - start).coerceAtMost(part.lastIndex), playback.positionMs, now,
-            )
+        if (prefs.syncQueue && current != null) {
+            // A rejected current item must never lend its position to its next (or previous) neighbour.
+            val songs = ArrayList<CloudSong>()
+            var index = 0
+            playback.queue.forEachIndexed { i, track ->
+                if (i == playback.index) index = songs.size
+                songOf(track)?.let(songs::add)
+            }
+            uploads += queueWindow(songs, index, playback.positionMs, now)
         }
     }
     val alternate by lazy { db.alternateTrackKeys() }
@@ -140,6 +230,7 @@ private suspend fun CloudSyncSession.exchangePlayback(
     val storageFull = result.code == STORAGE_FULL && changed.isNotEmpty()
     if (storageFull) {
         // No space for this device's data. Still receive what the others left.
+        if (!connected()) return false
         changed = emptyList()
         result = exchange(after, changed)
     }
@@ -154,11 +245,12 @@ private suspend fun CloudSyncSession.exchangePlayback(
         PLAYBACK_KINDS.forEach(version::remove)
     }
     val response = result.checked()
-    if (!response.supported) throw CloudSyncFailure("当前服务器不支持扩展同步")
+    if (!response.supported) throw CloudSyncFailure("当前服务器不支持扩展同步，请更新服务器或关闭相应同步项", "unsupported")
     if (!connected()) return false
-    val local by lazy { db.getAllTracks().filter(TrackItem::playable) }
+    val local by lazy { db.getAllTracks() }
     val received = System.currentTimeMillis()
-    fun foreign(kind: String) = response.origin[kind]?.own != true
+    val echoes = changed.mapNotNull { item -> response.echo(item)?.let { item.kind to it } }.toMap()
+    fun foreign(kind: String) = response.origin[kind]?.own != true && echoes[kind] != true
     // Ages come from the server's clock alone, so a wrong clock on either device does not matter.
     fun takenAt(kind: String) = received - (response.origin[kind]?.ageSeconds ?: 0L) * 1000
     val progress = response.progress?.takeIf { prefs.syncProgress && foreign("progress") }?.copy(updatedAt = takenAt("progress"))
@@ -166,14 +258,13 @@ private suspend fun CloudSyncSession.exchangePlayback(
     // The cloud kept what another device had sent. Send ours again, unless that is newer.
     val playedAt = db.getState("cloud_local_playback_at").toLongOrNull() ?: 0L
     val refused = buildSet {
-        for (item in changed) when (item.kind) {
-            "history" -> if (response.history != null && foreign(item.kind)) add(item.kind)
-            "progress" -> if (progress != null && takenAt(item.kind) < playedAt) add(item.kind)
-            "queue" -> if (queue != null && takenAt(item.kind) < playedAt) add(item.kind)
+        for (item in changed) {
+            if (echoes[item.kind] != false) continue
+            if (response.origin[item.kind]?.own == true || item.kind == "history" || takenAt(item.kind) < playedAt) {
+                add(item.kind)
+            }
         }
     }
-    if (!rereading && (progress != null || queue != null)) continuation.value = Coordinator.resolveRemoteContinuation(progress, queue, local)
-    if (prefs.syncHistory) response.history?.let { history.value = it.songs }
     var waiting = false
     db.writableDatabase.transaction {
         if (prefs.syncLyricOffsets) {
@@ -199,6 +290,13 @@ private suspend fun CloudSyncSession.exchangePlayback(
         changed.filter { it.kind !in refused && it.kind != "lyric_offset" }.forEach { version.put(it.kind, it.signature()) }
         db.putState("cloud_optional", version.put("after", response.after).toString())
     }
+    if (!connected()) return false
+    if (putBack || !rereading && (response.progress != null || response.queue != null)) {
+        val p = progress?.takeUnless { "progress" in refused }
+        val q = queue?.takeUnless { "queue" in refused }
+        continuation.value = if (putBack || p == null && q == null) null else Coordinator.resolveRemoteContinuation(p, q, local)
+    }
+    if (prefs.syncHistory && "history" !in refused) response.history?.let { history.value = it.songs }
     if (storageFull) throw CloudSyncFailure(STORAGE_FULL_MESSAGE, STORAGE_FULL)
     return upload && (rereading || waiting || refused.isNotEmpty())
 }

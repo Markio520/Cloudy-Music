@@ -11,6 +11,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.SheetValue
@@ -613,7 +615,7 @@ fun CloudySwitch(
             .width(44.dp)
             .height(26.dp)
             .clip(CircleShape)
-            .background(trackColor)
+            .drawBehind { drawRect(trackColor) }
             .toggleable(
                 value = checked,
                 interactionSource = remember { MutableInteractionSource() },
@@ -626,7 +628,7 @@ fun CloudySwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = knobOffset)
+                .offset { IntOffset(knobOffset.roundToPx(), 0) }
                 .size(22.dp)
                 .cssShadow(CircleShape, CloudyShadows.Knob)
                 .clip(CircleShape)

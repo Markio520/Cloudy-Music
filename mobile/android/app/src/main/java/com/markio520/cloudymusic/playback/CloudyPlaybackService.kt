@@ -46,6 +46,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -67,12 +68,20 @@ private const val RESTORE_POLL_MS = 20L
 class CloudyPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
+    @androidx.annotation.OptIn(UnstableApi::class)
     private var audioBridge: PlaybackAudioBridge? = null
+    private var detachPlayerListener: (() -> Unit)? = null
+    private var favoriteRefresh: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val gate = PlaybackServiceGate()
+
+    // A browser can create this service before consent. Leave onCreate to Media3 and
+    // allocate the player only on a consented session request or service command.
+    private fun ensurePlayback(): Boolean =
+        gate.ensureStarted((application as CloudyApp).consent.isAccepted, ::initializePlayback)
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    override fun onCreate() {
-        super.onCreate()
+    private fun initializePlayback() {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -160,6 +169,24 @@ class CloudyPlaybackService : MediaLibraryService() {
         }
 
         val libraryCallback = object : MediaLibrarySession.Callback {
+            private val additions = mutableMapOf<MediaSession.ControllerInfo, MutableList<TrackItem>>()
+
+            override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+                additions.remove(controller)
+                super.onDisconnected(session, controller)
+            }
+
+            override fun onPlayerInteractionFinished(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                playerCommands: Player.Commands,
+            ) {
+                if (controller.uid == applicationInfo.uid || !playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
+                val tracks = additions.remove(controller).orEmpty()
+                val ids = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+                playback.applyExternalEdit(ids, tracks, player.currentMediaItemIndex)
+            }
+
             override fun onConnect(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
@@ -186,9 +213,8 @@ class CloudyPlaybackService : MediaLibraryService() {
                 if (customCommand.customAction == CUSTOM_COMMAND_TOGGLE_FAVORITE) {
                     serviceScope.launch {
                         val toggled = playback.toggleCurrentFavoriteFromService(player.currentMediaItem)
-                        if (toggled != null) {
-                            updateNotificationCustomLayout(toggled.second)
-                            showInWidgets(player, toggled.second)
+                        if (toggled != null && toggled.first.identityKey == player.currentMediaItem?.mediaId) {
+                            refreshFavoriteAndWidget(playback, player)
                         }
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -283,9 +309,9 @@ class CloudyPlaybackService : MediaLibraryService() {
                         val key = if (query.isNotBlank()) {
                             CloudyAutoBrowseTree.searchTracks(repository, query).firstOrNull()?.mediaId
                         } else item.mediaId
-                        key?.let { CloudyAutoBrowseTree.resolveTrackItem(repository, it) }?.takeIf { it.playable }
+                        key?.let { CloudyAutoBrowseTree.resolveTrackItem(repository, it) }
                     }
-                    externalQueue(requested).toMutableList()
+                    externalQueue(requested, addingFor = controller).toMutableList()
                 }
             }
 
@@ -299,13 +325,13 @@ class CloudyPlaybackService : MediaLibraryService() {
                 if (controller.uid == applicationInfo.uid && mediaItems.all { it.localConfiguration != null }) {
                     return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
                 }
+                playback.notePlaybackControl()
                 return serviceScope.future(Dispatchers.IO) {
                     val item = mediaItems.singleOrNull()
                     val selection = if (item == null) {
-                        CloudyAutoBrowseTree.Selection(
-                            mediaItems.mapNotNull { CloudyAutoBrowseTree.resolveTrackItem(repository, it.mediaId) }
-                                .filter { it.playable },
-                            startIndex.coerceAtLeast(0),
+                        CloudyAutoBrowseTree.playableSelection(
+                            mediaItems.map { CloudyAutoBrowseTree.resolveTrackItem(repository, it.mediaId) },
+                            if (startIndex == C.INDEX_UNSET) 0 else startIndex,
                         )
                     } else {
                         CloudyAutoBrowseTree.selection(repository, item.mediaId, item.requestMetadata.searchQuery.orEmpty())
@@ -314,7 +340,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                     if (selection.tracks.isEmpty()) throw UnsupportedOperationException("没有找到匹配的歌曲")
                     MediaSession.MediaItemsWithStartPosition(
                         externalQueue(selection.tracks),
-                        selection.index.coerceAtMost(selection.tracks.lastIndex),
+                        selection.index,
                         startPositionMs,
                     )
                 }
@@ -327,9 +353,13 @@ class CloudyPlaybackService : MediaLibraryService() {
                 intent: Intent,
             ): Boolean {
                 val key = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                if (key?.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) playback.notePlaybackControl()
                 if (key?.action == KeyEvent.ACTION_DOWN &&
                     (key.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || key.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)
-                ) playback.cancelNetworkWait()
+                ) {
+                    headsetClicks.cancel()
+                    playback.cancelNetworkWait()
+                }
                 // Media3 takes the third click for a first one and pauses. Without a queue it still has to restore one.
                 if (key?.action == KeyEvent.ACTION_DOWN && player.mediaItemCount > 0 &&
                     controllerInfo.controllerVersion == MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION &&
@@ -361,11 +391,19 @@ class CloudyPlaybackService : MediaLibraryService() {
                 )
             }
 
-            private suspend fun externalQueue(requested: List<TrackItem>): List<MediaItem> {
+            private suspend fun externalQueue(
+                requested: List<TrackItem>,
+                addingFor: MediaSession.ControllerInfo? = null,
+            ): List<MediaItem> {
                 val tracks = app.proAudio.applyTagOverrides(requested)
                 if (tracks.isNotEmpty()) {
                     withContext(Dispatchers.Main.immediate) {
-                        playback.prepareExternalQueue(tracks)
+                        if (addingFor == null) {
+                            playback.prepareExternalQueue(tracks)
+                        } else if (addingFor.uid != applicationInfo.uid) {
+                            additions.getOrPut(addingFor) { mutableListOf() }.addAll(tracks)
+                        }
+                        Unit
                     }
                 }
                 return tracks.map { track ->
@@ -391,7 +429,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             .setBitmapLoader(CacheBitmapLoader(ArtworkBitmapLoader(this, serviceScope)))
             .build()
 
-        player.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
                 val order = playback.onServicePlaylistChanged(timeline) ?: return
@@ -426,11 +464,14 @@ class CloudyPlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) headsetClicks.cancel()
                 if (playWhenReady && !playback.sleepTimer.isFadingOut() && !playback.isFading() && player.volume == 0f) {
                     player.volume = 1.0f
                 }
             }
-        })
+        }
+        player.addListener(listener)
+        detachPlayerListener = { player.removeListener(listener) }
 
         playback.onFavoriteStateRefreshNeeded = {
             refreshFavoriteAndWidget(playback, player)
@@ -458,7 +499,8 @@ class CloudyPlaybackService : MediaLibraryService() {
     }
 
     private fun refreshFavoriteAndWidget(playback: PlaybackController, player: Player) {
-        serviceScope.launch {
+        favoriteRefresh?.cancel()
+        favoriteRefresh = serviceScope.launch {
             val mediaId = player.currentMediaItem?.mediaId.orEmpty()
             val isFav = if (mediaId.isNotBlank()) playback.isTrackFavorite(mediaId) else false
             if (mediaId != player.currentMediaItem?.mediaId.orEmpty()) return@launch
@@ -488,6 +530,10 @@ class CloudyPlaybackService : MediaLibraryService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!ensurePlayback()) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_EXTEND_SLEEP_TIMER) {
             (application as? CloudyApp)?.playback?.extendSleepTimer()
         }
@@ -496,23 +542,32 @@ class CloudyPlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         // Media resumption / Android Auto may bind before first-run consent: refuse until it is given.
-        if ((application as? CloudyApp)?.consent?.isAccepted == false) return null
-        return mediaLibrarySession
+        return if (ensurePlayback()) mediaLibrarySession else null
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        (application as? CloudyApp)?.playback?.cancelNetworkWait()
+        if (mediaLibrarySession == null) {
+            stopSelf()
+            return
+        }
+        val playback = (application as? CloudyApp)?.playback
+        playback?.cancelNetworkWait()
         val player = mediaLibrarySession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+        if (player == null || !keepPlaybackService(player.playWhenReady, player.mediaItemCount, player.playbackState)) {
+            // stopSelf alone does not unbind our application-scoped controller.
+            playback?.release()
             stopSelf()
         }
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
     override fun onDestroy() {
+        gate.close()
+        detachPlayerListener?.invoke()
+        detachPlayerListener = null
         audioBridge?.close()
         audioBridge = null
-        val playback = (application as? CloudyApp)?.playback
+        val playback = if (mediaLibrarySession != null) (application as? CloudyApp)?.playback else null
         playback?.onFavoriteStateRefreshNeeded = null
         playback?.audioEffects?.release()
         // Swiped away earlier, the lyrics window stayed for the music only.

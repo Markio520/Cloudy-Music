@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cloudy</string>
+    <string name="widget_open">轻触打开</string>
+    <string name="widget_open_player">轻触打开播放器</string>
+    <string name="widget_previous">上一首</string>
+    <string name="widget_next">下一首</string>
+    <string name="widget_toggle">播放或暂停</string>
+    <string name="widget_like">喜欢</string>
+    <string name="widget_unlike">取消喜欢</string>
+    <string name="widget_heart_outline" translatable="false">♡</string>
+    <string name="widget_heart_filled" translatable="false">♥</string>
     <string name="shortcut_search_short">搜索</string>
     <string name="shortcut_search_long">快速搜索音乐</string>
     <string name="shortcut_favorites_short">我喜欢</string>

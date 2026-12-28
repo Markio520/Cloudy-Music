@@ -255,17 +255,16 @@ object LibraryManager {
     // L01: Folder Tree Browsing
     // -------------------------------------------------------------------------
 
+    // Strip aliases that can occur in file URIs and previously stored folder names.
+    // These are input spellings only. Never use them to locate storage on the device.
+    private val storagePrefixes = listOf("storage/emulated/0/", "sdcard/")
+
     fun normalizeFolderPath(raw: String): String {
         var cleaned = raw.trim().replace('\\', '/')
         if (cleaned.startsWith("file://", ignoreCase = true)) {
-            cleaned = cleaned.removePrefix("file://").removePrefix("FILE://")
+            cleaned = cleaned.substring("file://".length)
         }
-        val storagePrefixes = listOf(
-            "/storage/emulated/0/",
-            "storage/emulated/0/",
-            "/sdcard/",
-            "sdcard/",
-        )
+        cleaned = cleaned.trimStart('/')
         for (prefix in storagePrefixes) {
             if (cleaned.startsWith(prefix, ignoreCase = true)) {
                 cleaned = cleaned.substring(prefix.length)
@@ -302,7 +301,10 @@ object LibraryManager {
 
         // 1. file:// URI or plain filesystem path
         if (uri.startsWith("file://", ignoreCase = true) || uri.startsWith("/")) {
-            val decoded = decodeUrlSafe(uri.removePrefix("file://").removePrefix("FILE://"))
+            // A plain filesystem path already contains the literal folder name.
+            val decoded = if (uri.startsWith("/")) uri else {
+                decodeUrlSafe(uri.substring("file://".length).substringBefore('?').substringBefore('#'))
+            }
             val withoutFile = decoded.substringBeforeLast('/', "")
             return normalizeFolderPath(withoutFile)
         }
@@ -1182,6 +1184,7 @@ object LibraryManager {
     }
 
     private fun decodeUrlSafe(value: String): String = runCatching {
-        URLDecoder.decode(value, "UTF-8")
+        // URI path segments are not form fields. A literal plus is part of the name.
+        URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
     }.getOrDefault(value)
 }

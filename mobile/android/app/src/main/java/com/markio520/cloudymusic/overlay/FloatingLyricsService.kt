@@ -150,11 +150,7 @@ enum class FloatingStyle(val label: String, val capsule: Long) {
 
 object FloatingLyricsPermission {
     fun canDrawOverlays(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Settings.canDrawOverlays(context)
-        } else {
-            true
-        }
+        return Settings.canDrawOverlays(context)
     }
 
     fun buildPermissionIntent(context: Context): Intent {

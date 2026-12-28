@@ -47,7 +47,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,8 +92,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 internal enum class RankingTab(val label: String) {
     TRACKS("歌曲"),
@@ -118,8 +115,7 @@ internal class ListeningReportState {
 internal fun ListeningStatsScreen(
     state: ListeningReportState,
     events: List<ListeningEvent>,
-    allTracks: List<TrackItem>,
-    favoriteTimes: Map<String, Long>,
+    trackIndex: Map<String, TrackItem>?,
     isRecordingEnabled: Boolean,
     readFailed: Boolean,
     onBack: () -> Unit,
@@ -145,29 +141,28 @@ internal fun ListeningStatsScreen(
     var deleteTrack by remember { mutableStateOf<ListeningEvent?>(null) }
     var deleteRange by remember { mutableStateOf<Pair<Long, Long>?>(null) }
 
-    val trackIndex = remember(allTracks) { allTracks.associateBy { it.identityKey } }
-    val albumCoverIndex = remember(allTracks) {
-        allTracks.filter { it.album.isNotBlank() && it.coverUri.isNotBlank() }
-            .associate { (it.album.trim() to it.artist.trim()) to it.coverUri }
-    }
+    val albumCoverIndex = if (selectedRankTab == RankingTab.ALBUMS && trackIndex != null) {
+        rememberRows(trackIndex.size, SnapshotRef(trackIndex)) {
+            trackIndex.values.asSequence().filter { it.album.isNotBlank() && it.coverUri.isNotBlank() }
+                .associate { (it.album.trim() to it.artist.trim()) to it.coverUri }
+        }.orEmpty()
+    } else emptyMap()
 
-    val report by produceState(
-        ListeningLedgerStore.buildPeriodReport(emptyList(), StatsPeriod.Last7Days),
-        events, selectedPeriod, selectedRankBy,
-    ) {
-        val period = selectedPeriod
-        val rankBy = selectedRankBy
-        value = withContext(Dispatchers.Default) {
-            ListeningLedgerStore.buildPeriodReport(events, period, rankBy)
-        }
-    }
-    // Same-length window right before the selected one, for「比上周多 …」.
-    val previousReport by produceState<PeriodReport?>(null, events, report.rangeStartMs, report.rangeEndMs) {
+    val period = selectedPeriod
+    val rankBy = selectedRankBy
+    val summary = rememberProjection(SnapshotRef(events), period, rankBy) {
+        val report = ListeningLedgerStore.buildPeriodReport(events, period, rankBy)
         val start = report.rangeStartMs
         val end = report.rangeEndMs
-        value = if (end <= start) null else withContext(Dispatchers.Default) {
+        val distinct = events.asSequence()
+            .filter { it.isEffectivePlay() && it.startedAtMs in start..end }
+            .map { it.identityKey }
+            .toSet().size
+        // Publish the matching comparison window with its report, even after a rapid period switch.
+        val previous = if (end <= start) null else {
             ListeningLedgerStore.buildPeriodReport(events, StatsPeriod.Custom(start - (end - start + 1), start - 1))
         }
+        Triple(report, previous, distinct)
     }
     Box(
         modifier = modifier
@@ -177,7 +172,7 @@ internal fun ListeningStatsScreen(
         TopMistWash()
 
         LazyColumn(
-            state = state.list,
+            state = if (summary == null || trackIndex == null) remember { LazyListState() } else state.list,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets()
@@ -219,13 +214,14 @@ internal fun ListeningStatsScreen(
             }
 
             item(key = "summary") {
-                PeriodSummaryCard(report = report, previous = previousReport, events = events)
+                if (summary == null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                else PeriodSummaryCard(summary.first, summary.second, summary.third)
             }
 
             // 最常听 (mock 20): category switch on the right of the title.
             item(key = "rankings") {
-                RankingSectionCard(
-                    report = report,
+                if (summary != null && trackIndex != null) RankingSectionCard(
+                    report = summary.first,
                     selectedTab = selectedRankTab,
                     trackIndex = trackIndex,
                     albumCoverIndex = albumCoverIndex,
@@ -326,11 +322,11 @@ internal fun ListeningStatsScreen(
     }
 
     if (chooseTrack) {
-        val recent = remember(events) { events.asReversed().distinctBy { it.identityKey } }
+        val recent = rememberRows(events.size, SnapshotRef(events)) { events.asReversed().distinctBy { it.identityKey } }.orEmpty()
         var filter by remember { mutableStateOf("") }
-        val matches = remember(filter, recent) {
-            recent.filter { it.title.contains(filter, true) || it.artist.contains(filter, true) }
-        }
+        val matches = rememberRows(recent.size, filter, SnapshotRef(recent)) {
+            if (filter.isEmpty()) recent else recent.filter { it.title.contains(filter, true) || it.artist.contains(filter, true) }
+        }.orEmpty()
         CloudyDialog(
             title = "选择要清理的歌曲",
             onDismissRequest = { chooseTrack = false },
@@ -417,17 +413,11 @@ private val WEEKDAY_SHORT = listOf("一", "二", "三", "四", "五", "六", "�
  * 有效播放 / 听过的歌 / 连续收听.
  */
 @Composable
-private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, events: List<ListeningEvent>) {
+private fun PeriodSummaryCard(report: PeriodReport, previous: PeriodReport?, distinct: Int) {
     val c = CloudyTheme.colors
     val zone = remember { ZoneId.systemDefault() }
     val startDate = remember(report.rangeStartMs) { java.time.Instant.ofEpochMilli(report.rangeStartMs).atZone(zone).toLocalDate() }
     val endDate = remember(report.rangeEndMs) { java.time.Instant.ofEpochMilli(report.rangeEndMs).atZone(zone).toLocalDate() }
-    val distinct = remember(events, report.rangeStartMs, report.rangeEndMs) {
-        events.asSequence()
-            .filter { it.isEffectivePlay() && it.startedAtMs in report.rangeStartMs..report.rangeEndMs }
-            .map { it.identityKey }
-            .toSet().size
-    }
     val streak = remember(report.dailyTrend) {
         report.dailyTrend.asReversed().dropWhile { it.durationMs <= 0L && it.date == LocalDate.now() }
             .takeWhile { it.durationMs > 0L }.size
@@ -583,14 +573,14 @@ private fun RankingSectionCard(
                         title = "暂无歌曲排行",
                     )
                 } else {
-                    val queueTracks = remember(report.topTracks, trackIndex) {
+                    val queueTracks = remember(report.topTracks, SnapshotRef(trackIndex)) {
                         report.topTracks.map { entry ->
                             trackIndex[entry.identityKey] ?: entry.toFallbackTrackItem()
                         }
                     }
                     Column(Modifier.padding(horizontal = 0.dp)) {
                         report.topTracks.forEachIndexed { idx, entry ->
-                            val resolved = trackIndex[entry.identityKey] ?: entry.toFallbackTrackItem()
+                            val resolved = queueTracks[idx]
                             TrackRankRow(
                                 rank = idx + 1,
                                 entry = entry,

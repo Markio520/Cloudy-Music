@@ -26,6 +26,12 @@ internal class HeadsetClicks(
         }
     }
 
+    fun cancel() {
+        wait?.cancel()
+        wait = null
+        clicks = 0
+    }
+
     private fun finish() {
         val count = clicks
         clicks = 0

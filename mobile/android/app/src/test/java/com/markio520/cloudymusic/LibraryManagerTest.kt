@@ -78,6 +78,18 @@ class LibraryManagerTest {
     // =========================================================================
 
     @Test
+    fun folderNamesDistinguishLiteralPathsFromUriEncoding() {
+        fun folder(uri: String) = LibraryManager.resolveTrackFolderPath(track("local:1", "A", uri = uri))
+        assertEquals("Music/A+B", folder("FiLe:///storage/emulated/0/Music/A+B/song.flac?next=/other"))
+        assertEquals("Music/A+B", folder("file:///sdcard/Music/A%2BB/song.flac"))
+        assertEquals("Music/A+B", folder("content://files/document/primary%3AMusic%2FA+B%2Fsong.flac"))
+        assertEquals("Music/A B", folder("file:///storage/emulated/0/Music/A%20B/song.flac"))
+        assertEquals("Music/A%20B", folder("/storage/emulated/0/Music/A%20B/song.flac"))
+        assertEquals("Music/A+B", LibraryManager.normalizeFolderPath("FiLe:///sdcard/Music/A+B/"))
+        assertEquals("sdcard2/Music", LibraryManager.normalizeFolderPath("/sdcard2/Music/"))
+    }
+
+    @Test
     fun buildFolderTree_buildsHierarchyCountsAndNavigation() {
         val t1 = track(
             id = "local:ms:1",

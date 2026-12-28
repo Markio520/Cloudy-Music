@@ -41,7 +41,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Cloudy"
+                android:text="@string/app_name"
                 android:textColor="@color/widget_accent"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -53,7 +53,7 @@
                 android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Cloudy"
+                android:text="@string/app_name"
                 android:textColor="@color/widget_ink"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -65,7 +65,7 @@
                 android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="轻触打开播放器"
+                android:text="@string/widget_open_player"
                 android:textColor="@color/widget_ink_secondary"
                 android:textSize="12sp" />
 
@@ -81,11 +81,10 @@
                     android:layout_width="34dp"
                     android:layout_height="34dp"
                     android:background="@android:color/transparent"
-                    android:contentDescription="上一首"
+                    android:contentDescription="@string/widget_previous"
                     android:padding="6dp"
                     android:scaleType="fitCenter"
-                    android:src="@android:drawable/ic_media_previous"
-                    android:tint="@color/widget_ink" />
+                    android:src="@drawable/widget_previous" />
 
                 <ImageButton
                     android:id="@+id/widget_btn_play_pause"
@@ -94,31 +93,29 @@
                     android:layout_marginStart="8dp"
                     android:layout_marginEnd="8dp"
                     android:background="@drawable/widget_cloudy_btn_bg"
-                    android:contentDescription="播放或暂停"
+                    android:contentDescription="@string/widget_toggle"
                     android:padding="9dp"
                     android:scaleType="fitCenter"
-                    android:src="@android:drawable/ic_media_play"
-                    android:tint="#FFFFFF" />
+                    android:src="@drawable/widget_play" />
 
                 <ImageButton
                     android:id="@+id/widget_btn_next"
                     android:layout_width="34dp"
                     android:layout_height="34dp"
                     android:background="@android:color/transparent"
-                    android:contentDescription="下一首"
+                    android:contentDescription="@string/widget_next"
                     android:padding="6dp"
                     android:scaleType="fitCenter"
-                    android:src="@android:drawable/ic_media_next"
-                    android:tint="@color/widget_ink" />
+                    android:src="@drawable/widget_next" />
 
                 <TextView
                     android:id="@+id/widget_btn_fav"
                     android:layout_width="36dp"
                     android:layout_height="34dp"
                     android:layout_marginStart="10dp"
-                    android:contentDescription="喜欢"
+                    android:contentDescription="@string/widget_like"
                     android:gravity="center"
-                    android:text="♡"
+                    android:text="@string/widget_heart_outline"
                     android:textColor="@color/widget_ink_secondary"
                     android:textSize="20sp" />
 
@@ -127,9 +124,9 @@
                     android:layout_width="36dp"
                     android:layout_height="34dp"
                     android:layout_marginStart="10dp"
-                    android:contentDescription="取消喜欢"
+                    android:contentDescription="@string/widget_unlike"
                     android:gravity="center"
-                    android:text="♥"
+                    android:text="@string/widget_heart_filled"
                     android:textColor="@color/widget_accent"
                     android:textSize="20sp"
                     android:visibility="gone" />

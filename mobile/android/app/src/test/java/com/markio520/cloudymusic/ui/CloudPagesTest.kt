@@ -1,6 +1,18 @@
 package com.markio520.cloudymusic.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextReplacement
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
+import com.markio520.cloudymusic.ui.screens.ContinuationPrompt
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
@@ -95,5 +107,85 @@ class CloudPagesTest {
         compose.onNodeWithText("收藏与歌单").performClick()
         compose.onNodeWithText("保存当前状态并恢复").performClick()
         assertEquals(BackupRestoreScope(restoreLibrary = false), scope)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h640dp-port-mdpi", fontScale = 1.3f)
+    fun continuationAlwaysRequiresTheCurrentOfferAndConfirmation() {
+        val song = CloudSong("sim", "1", "合成曲目", "合成演奏者", "", 100_000L)
+        val local = TrackItem("sim", song.title, song.artist, uri = "file:///sim.wav")
+        val first = RemoteContinuationInfo(song, 35_000L, 1L, "合成设备", listOf(song), 0, local)
+        var offer by mutableStateOf(first)
+        var busy by mutableStateOf(false)
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.DARK) {
+                Column(Modifier.fillMaxSize().background(CloudyTheme.colors.background).padding(20.dp)) {
+                    ContinuationPrompt(offer, busy, { actions += "play ${it.positionMs}" }, { actions += "search" }, { actions += "ignore" })
+                }
+            }
+        }
+        compose.onNodeWithText("跨设备续播 · 0:35").assertIsDisplayed()
+        compose.onNodeWithText("在本机续播").performClick()
+        screen.settle()
+        screen.shot("D-continue-320-dark-130", ShadowDialog.getLatestDialog().window!!.decorView)
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("在本机续播").performClick()
+        offer = first.copy(positionMs = 47_000L)
+        screen.settle()
+        compose.onNodeWithText("确认续播").assertDoesNotExist()
+        assertEquals(emptyList<String>(), actions)
+        compose.onNodeWithText("在本机续播").performClick()
+        busy = true
+        compose.onNodeWithText("确认续播").assertIsNotEnabled()
+        busy = false
+        compose.onNodeWithText("确认续播").performClick()
+        assertEquals(listOf("play 47000"), actions)
+        offer = first.copy(matchedLocalTrack = null)
+        screen.settle()
+        compose.onNodeWithText("在本机续播").assertDoesNotExist()
+        compose.onNodeWithText("搜索歌曲").performClick()
+        compose.onNodeWithText("忽略").performClick()
+        assertEquals(listOf("play 47000", "search", "ignore"), actions)
+    }
+
+    @Test
+    fun shortPasswordAndBusyStateCannotSubmit() {
+        var calls = 0
+        var busy by mutableStateOf(false)
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                CloudPairingSection(busy, {}, {}, { _, _, _ -> calls++ }, { _, _ -> })
+            }
+        }
+        compose.onNodeWithText("账号登录").performClick()
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performTextReplacement("cloud.invalid")
+        fields[1].performTextReplacement("sim")
+        fields[2].performTextReplacement("short")
+        compose.onNodeWithText("请输入至少 8 位密码").assertIsDisplayed()
+        compose.onNodeWithText("登录并授权此设备").assertIsNotEnabled()
+        fields[2].performTextReplacement("synthetic-only")
+        busy = true
+        compose.onNodeWithText("登录中…").assertIsNotEnabled()
+        assertEquals(0, calls)
+        busy = false
+        compose.onNodeWithText("登录并授权此设备").performClick()
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun digitCellsKeepARealEditorAndRequireAnAddress() {
+        val submissions = mutableListOf<String>()
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                CloudPairingSection(false, {}, { submissions += it }, { _, _, _ -> }, { _, _ -> })
+            }
+        }
+        compose.onNodeWithContentDescription("6 位配对码").performClick().assertIsFocused().performTextInput("342816")
+        compose.onNodeWithText("确认配对").assertIsNotEnabled()
+        compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("cloud.invalid")
+        compose.onNodeWithText("确认配对").performClick()
+        assertEquals(listOf("https://cloud.invalid#342816"), submissions)
     }
 }

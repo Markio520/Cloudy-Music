@@ -582,7 +582,8 @@ object CloudSyncCoordinator {
         val safeDuration = track.durationMs.coerceAtLeast(0L)
 
         // A download is still the online song everywhere else.
-        if (track.originSource.isNotBlank() && track.originKey.isNotBlank()) {
+        if (track.originSource.isNotBlank() && track.originKey.isNotBlank() &&
+            !containsPathOrUrlOrCredential(track.originSource) && !containsPathOrUrlOrCredential(track.originKey)) {
             return CloudSong(track.originSource, track.originKey, safeTitle, safeArtist, safeAlbum, safeDuration)
         }
 
@@ -638,22 +639,17 @@ object CloudSyncCoordinator {
         queue: CloudQueueExtra?,
         localTracks: List<TrackItem>,
     ): RemoteContinuationInfo? {
-        val sanitizedQueue = queue?.songs.orEmpty().map { sanitizeIncomingCloudSong(it) }
-        val safeQueueIndex = if (sanitizedQueue.isEmpty()) {
-            0
-        } else {
-            (queue?.index ?: 0).coerceIn(0, sanitizedQueue.lastIndex)
+        // Queue and progress are independently optional. Never combine a position with
+        // another song, including when a delayed reply names a previous queue.
+        val validQueue = queue?.takeIf { it.index in it.songs.indices }
+        val latest = progress?.takeIf { validQueue == null || it.updatedAt >= validQueue.updatedAt }
+        val primarySong = sanitizeIncomingCloudSong(latest?.song ?: validQueue?.let { it.songs[it.index] } ?: return null)
+        val sameQueue = validQueue?.takeIf {
+            sanitizeIncomingCloudSong(it.songs[it.index]).portableId() == primarySong.portableId()
         }
-
-        val primarySong = when {
-            progress != null -> sanitizeIncomingCloudSong(progress.song)
-            sanitizedQueue.isNotEmpty() -> sanitizedQueue[safeQueueIndex]
-            else -> return null
-        }
-
-        val positionMs = (progress?.positionMs ?: queue?.positionMs ?: 0L).coerceAtLeast(0L)
-        val updatedAtMs = maxOf(progress?.updatedAt ?: 0L, queue?.updatedAt ?: 0L)
-        val deviceName = stripCredentials(progress?.deviceName.orEmpty()).trim()
+        val positionMs = (latest?.positionMs ?: sameQueue?.positionMs ?: 0L).coerceAtLeast(0L)
+        val updatedAtMs = latest?.updatedAt ?: sameQueue?.updatedAt ?: 0L
+        val deviceName = stripCredentials(latest?.deviceName.orEmpty()).trim()
 
         val matched = matchLocalTrack(primarySong, localTracks)
 
@@ -662,14 +658,22 @@ object CloudSyncCoordinator {
             positionMs = positionMs,
             updatedAtMs = if (updatedAtMs in 1..9_999_999_999L) updatedAtMs * 1000 else updatedAtMs,
             deviceName = deviceName,
-            queueSongs = sanitizedQueue,
-            queueIndex = safeQueueIndex,
+            queueSongs = sameQueue?.songs.orEmpty().map(::sanitizeIncomingCloudSong),
+            queueIndex = sameQueue?.index ?: 0,
             matchedLocalTrack = matched,
         )
     }
 
     internal fun matchLocalTrack(song: CloudSong, localTracks: List<TrackItem>): TrackItem? {
         if (localTracks.isEmpty()) return null
+        // A cloud device-file key identifies a particular file. The database may
+        // already have linked that row to a local URI. A namesake is insufficient.
+        if (song.source == "device-file") return localTracks.firstOrNull {
+            it.sourceId == song.source && it.sourceKey == song.key && it.playable && it.uri.isNotBlank()
+        }
+        localTracks.firstOrNull {
+            it.originSource == song.source && it.originKey == song.key && it.playable
+        }?.let { return it }
 
         // 1. Direct portable source/key match (never match raw foreign filesystem paths).
         if (!song.key.startsWith("meta:") && !containsPathOrUrlOrCredential(song.key)) {
@@ -693,12 +697,11 @@ object CloudSyncCoordinator {
         }
         if (candidates.isEmpty()) return null
 
-        if (song.duration > 0L) {
-            candidates.firstOrNull { track ->
-                track.durationMs > 0L && abs(track.durationMs - song.duration) <= DURATION_MATCH_TOLERANCE_MS
-            }?.let { return it }
-        }
-        return candidates.firstOrNull { song.duration <= 0L || it.durationMs <= 0L }
+        val timed = if (song.duration > 0L) candidates.filter { track ->
+            track.durationMs > 0L && abs(track.durationMs - song.duration) <= DURATION_MATCH_TOLERANCE_MS
+        } else emptyList()
+        if (timed.isNotEmpty()) return timed.singleOrNull()
+        return candidates.singleOrNull { song.duration <= 0L || it.durationMs <= 0L }
     }
 
     fun buildProgressExtraItem(

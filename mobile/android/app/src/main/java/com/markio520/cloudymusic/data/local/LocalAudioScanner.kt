@@ -19,13 +19,10 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
-import android.util.Size
 import coil.size.Dimension
 import coil.decode.DataSource
-import coil.decode.ImageSource
 import coil.fetch.DrawableResult
 import coil.fetch.Fetcher
-import coil.fetch.SourceResult
 import coil.ImageLoader
 import coil.request.Options
 import com.markio520.cloudymusic.model.TrackItem
@@ -34,9 +31,6 @@ import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okio.Buffer
-import okio.buffer
-import okio.source
 
 /**
  * Offline-first local audio scanner supporting:
@@ -51,56 +45,37 @@ object LocalAudioScanner {
     private const val MEDIA_URI = "content://media/"
     private const val ARTWORK_FRAGMENT = "cloudy-audio-cover"
 
-    private const val FOLDER_COVER = "$ARTWORK_FRAGMENT:folder:"
-
-    // Coil caches successful images only. Remember confirmed misses briefly across recycled rows.
+    private const val FOLDER_COVER = ":folder:"
     internal val missingArtwork = MissingArtwork()
+    private val requests = ArtworkRequests<android.graphics.Bitmap>()
 
-    /** [folderCover] is the picture next to the song, for songs without one inside. */
-    private fun artworkUri(uri: Uri, folderCover: Uri? = null): String =
-        uri.buildUpon().fragment(if (folderCover == null) ARTWORK_FRAGMENT else "$FOLDER_COVER$folderCover").build().toString()
+    /** Version only the image model. The original audio URI, album id and track identity stay intact. */
+    internal fun artworkUri(uri: Uri, version: String, folderCover: Uri? = null, albumId: Long = 0L): String =
+        buildString {
+            append(uri.buildUpon().fragment(ARTWORK_FRAGMENT).build())
+            if (albumId > 0) append(":$albumId")
+            append(";v=$version")
+            if (folderCover != null) append(FOLDER_COVER).append(Uri.encode(folderCover.toString()))
+        }
 
     // Fetch on demand through Coil so scans do not decode thousands of images.
     class ArtworkFetcherFactory : Fetcher.Factory<Uri> {
         override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
-            if (data.scheme != "content" || data.fragment?.substringBefore(':') != ARTWORK_FRAGMENT) return null
+            val fragment = data.fragment ?: return null
+            val model = fragment.substringBefore(FOLDER_COVER).substringBefore(";v=")
+            if (data.scheme != "content" || model.substringBefore(':') != ARTWORK_FRAGMENT) return null
             val uri = data.buildUpon().fragment(null).build()
-            val folderCover = data.fragment?.takeIf { it.startsWith(FOLDER_COVER) }?.removePrefix(FOLDER_COVER)?.let(Uri::parse)
+            val folderCover = fragment.substringAfter(FOLDER_COVER, "").takeIf { it.isNotEmpty() }?.let(Uri::parse)
             // Before Android 10 the system kept one picture per album, which may come from the folder.
-            val albumCover = data.fragment?.substringAfter("$ARTWORK_FRAGMENT:", "")?.toLongOrNull()
+            val albumCover = model.substringAfter(':', "").toLongOrNull()
                 ?.takeIf { Build.VERSION.SDK_INT < Build.VERSION_CODES.Q }?.let { ContentUris.withAppendedId(albumArtUri, it) }
-            val cover = folderCover ?: albumCover
-            val side = artworkSide((options.size.width as? Dimension.Pixels)?.px)
+            val side = artworkSide((options.size.width as? Dimension.Pixels)?.px, (options.size.height as? Dimension.Pixels)?.px)
             return Fetcher {
-                if (missingArtwork.contains(data.toString())) throw java.io.IOException("音频没有嵌入封面")
-                val context = options.context
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val thumbnail = runCatching {
-                        context.contentResolver.loadThumbnail(uri, Size(side, side), null)
-                    }.getOrNull()
-                    if (thumbnail != null) {
-                        return@Fetcher DrawableResult(BitmapDrawable(context.resources, thumbnail), true, DataSource.DISK)
-                    }
+                val key = data.toString()
+                val bitmap = requests.load(key, side) {
+                    readArtwork(options.context, key, uri, folderCover ?: albumCover, side)
                 }
-                val retriever = MediaMetadataRetriever()
-                val art = try {
-                    retriever.setDataSource(context, uri)
-                    retriever.embeddedPicture
-                } catch (e: RuntimeException) {
-                    if (cover == null) throw e else null
-                } finally {
-                    runCatching { retriever.release() }
-                }
-                val source = when {
-                    art != null -> Buffer().write(art)
-                    cover != null -> context.contentResolver.openInputStream(cover)?.source()?.buffer()
-                        ?: throw java.io.IOException("无法读取文件夹封面")
-                    else -> {
-                        missingArtwork.record(data.toString())
-                        throw java.io.IOException("音频没有嵌入封面")
-                    }
-                }
-                SourceResult(ImageSource(source, context), null, DataSource.DISK)
+                DrawableResult(BitmapDrawable(options.context.resources, bitmap), true, DataSource.DISK)
             }
         }
     }
@@ -235,6 +210,7 @@ object LocalAudioScanner {
     ): SourceListing = withContext(Dispatchers.IO) {
         check(hasAudioPermission(context))
         missingArtwork.clear()
+        val scanTime = System.currentTimeMillis()
         val ready = mutableListOf<TrackItem>()
         val pending = mutableListOf<PendingFile>()
         val names = hashMapOf<String, String>()
@@ -257,6 +233,7 @@ object LocalAudioScanner {
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.SIZE,
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -267,6 +244,7 @@ object LocalAudioScanner {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection.add(MediaStore.Audio.Media.BITRATE)
+            projection.add(MediaStore.MediaColumns.GENERATION_MODIFIED)
         }
         val effectiveMinMs = minDurationMs.coerceAtLeast(0L)
         var short = 0
@@ -288,6 +266,7 @@ object LocalAudioScanner {
             val mimeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
             val addedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
             val modifiedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+            val sizeCol = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
             val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
             } else -1
@@ -301,7 +280,11 @@ object LocalAudioScanner {
             val bitrateCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 c.getColumnIndex(MediaStore.Audio.Media.BITRATE)
             } else -1
+            val generationCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                c.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED)
+            } else -1
             while (c.moveToNext()) {
+                ensureActive()
                 val durationMs = c.getLong(durCol).coerceAtLeast(0L)
                 val folderPath = when {
                     relPathCol >= 0 -> c.getString(relPathCol).orEmpty()
@@ -328,9 +311,14 @@ object LocalAudioScanner {
                 val rawAlbum = c.getString(albumCol).orEmpty()
                 val album = if (rawAlbum == "<unknown>") "" else rawAlbum
                 val albumId = c.getLong(albumIdCol)
-                val coverUri = if (albumId > 0) "${artworkUri(contentUri)}:$albumId" else artworkUri(contentUri)
+                val modified = c.getLong(modifiedCol)
+                val generation = if (generationCol >= 0) c.getLong(generationCol) else 0L
+                val bytes = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
+                val version = if (modified <= 0 && generation <= 0) "scan$scanTime" else "$modified.$generation.$bytes"
+                val coverUri = artworkUri(contentUri, version, albumId = albumId)
                 val mime = c.getString(mimeCol).orEmpty()
-                val cached = index.cached(contentUri.toString(), c.getLong(modifiedCol) * 1000L)
+                val cached = index.cached(contentUri.toString(), modified * 1000L)
+                    ?.takeIf { ";v=" !in it.coverUri || it.coverUri == coverUri }
                 val earlier = cached ?: known[contentUri.toString()]
                 val addedSec = c.getLong(addedCol)
                 val track = TrackItem(
@@ -371,10 +359,16 @@ object LocalAudioScanner {
 
     /** Null for an empty or broken file. */
     suspend fun importSafUri(context: Context, uri: Uri): TrackItem? = withContext(Dispatchers.IO) {
-        runCatching { readSaf(context, uri) }.getOrNull()
+        try {
+            readSaf(context, uri, artworkUri(uri, System.currentTimeMillis().toString()))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    private fun readSaf(context: Context, uri: Uri): TrackItem? {
+    private fun readSaf(context: Context, uri: Uri, coverUri: String): TrackItem? {
         val resolver = context.contentResolver
         var displayName = ""
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -382,13 +376,13 @@ object LocalAudioScanner {
         }
         if (displayName.isBlank() && uri.scheme == "file") displayName = uri.lastPathSegment.orEmpty()
         val mime = resolver.getType(uri).orEmpty()
-        val retriever = MediaMetadataRetriever()
         var title = ""
         var artist = ""
         var album = ""
         var durationMs = 0L
         var bitrateKbps = 0
         val probe = probe(context, uri) ?: return null
+        val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, uri)
             title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty()
@@ -396,7 +390,9 @@ object LocalAudioScanner {
             album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             bitrateKbps = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0) / 1000
-        } catch (_: Throwable) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: RuntimeException) {
             // Fall back to filename metadata.
         } finally {
             runCatching { retriever.release() }
@@ -414,7 +410,7 @@ object LocalAudioScanner {
             album = album,
             durationMs = durationMs,
             uri = uri.toString(),
-            coverUri = artworkUri(uri),
+            coverUri = coverUri,
             sourceId = "local",
             sourceKey = "saf:${deviceTag(context)}:$keyHash",
             bitrateKbps = bitrateKbps,
@@ -462,6 +458,7 @@ object LocalAudioScanner {
     ): SourceListing = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         missingArtwork.clear()
+        val scanTime = System.currentTimeMillis()
         val root = treeUri.toString()
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val ready = mutableListOf<TrackItem>()
@@ -472,7 +469,9 @@ object LocalAudioScanner {
         var excluded = 0
         val sheetPlaces = hashSetOf<String>()
         var leftToSystem = 0
-        class Document(val uri: Uri, val name: String, val modifiedMs: Long)
+        class Document(val uri: Uri, val name: String, val modifiedMs: Long, val bytes: Long) {
+            val version get() = if (modifiedMs <= 0) "scan$scanTime" else "$modifiedMs.$bytes"
+        }
 
         fun text(doc: Document): String = runCatching {
             resolver.openInputStream(doc.uri)?.use { it.readDocumentText(LYRICS_LIMIT) }
@@ -487,6 +486,7 @@ object LocalAudioScanner {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_SIZE,
             )
             val audio = mutableListOf<Document>()
             val lyrics = hashMapOf<String, Document>()
@@ -498,7 +498,9 @@ object LocalAudioScanner {
                 ?: error("无法读取授权目录")
             cursor.use { c ->
                 val modified = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val size = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 while (c.moveToNext()) {
+                    ensureActive()
                     val docId = c.getString(0) ?: continue
                     val name = c.getString(1).orEmpty()
                     val mime = c.getString(2).orEmpty()
@@ -507,7 +509,7 @@ object LocalAudioScanner {
                         continue
                     }
                     val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    val doc = Document(uri, name, if (modified >= 0) c.getLong(modified) else 0)
+                    val doc = Document(uri, name, if (modified >= 0) c.getLong(modified) else 0, if (size >= 0) c.getLong(size) else 0)
                     when {
                         name.endsWith(".lrc", ignoreCase = true) -> {
                             lyrics[name.substringBeforeLast('.').lowercase()] = doc
@@ -527,6 +529,7 @@ object LocalAudioScanner {
             }
             val cover = covers.minByOrNull { FOLDER_COVER_NAMES.indexOf(it.name.substringBeforeLast('.').lowercase()) }
             for (doc in audio) {
+                ensureActive()
                 val key = doc.uri.toString()
                 if (skipFolder) {
                     excluded++
@@ -544,20 +547,20 @@ object LocalAudioScanner {
                 val stamps = listOfNotNull(doc, lrc, sheet, cover).map { it.modifiedMs }
                 val changed = if (stamps.any { it == 0L }) 0L else stamps.max()
                 val before = known[key].orEmpty()
+                val coverUri = artworkUri(doc.uri, "${doc.version}.${cover?.version ?: "none"}", cover?.uri)
                 val cached = before.takeIf { it.isNotEmpty() && index.cached(key, changed) != null }
-                    ?.takeIf { cover == null || FOLDER_COVER in Uri.decode(it.first().coverUri) }
+                    ?.takeIf { ";v=" !in it.first().coverUri || it.first().coverUri == coverUri }
                     ?.takeIf { (sheet != null) == (it.first().startMs > 0 || it.first().endMs > 0 || it.size > 1) }
                 if (cached != null) {
                     if (cached.sumOf { it.durationMs } < config.minDurationSec * 1000L) {
                         short++
                         filteredUris.add(key)
-                    } else ready += cached.map { it.copy(scanRoot = root) }
+                    } else ready += cached.map { it.copy(scanRoot = root, coverUri = coverUri) }
                     continue
                 }
                 pending += PendingFile(null) {
-                    val result = readOr(null) { FileResult.Songs(listOfNotNull(readSaf(context, doc.uri))) }
+                    val result = readOr(null) { FileResult.Songs(listOfNotNull(readSaf(context, doc.uri, coverUri))) }
                     val song = (result as? FileResult.Songs)?.tracks?.singleOrNull()
-                        ?.let { if (cover == null) it else it.copy(coverUri = artworkUri(doc.uri, cover.uri)) }
                     val parts = song?.let { sheet?.let(::text)?.let(::parseCue)?.let { cue -> cue.entries.firstOrNull { it.key.equals(doc.name, true) } ?: cue.entries.singleOrNull() }?.value }
                     when {
                         song == null && before.isNotEmpty() && result === FileResult.Broken -> FileResult.Songs(before)

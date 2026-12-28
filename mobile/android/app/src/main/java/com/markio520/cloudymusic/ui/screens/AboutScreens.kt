@@ -26,9 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import com.markio520.cloudymusic.ui.rememberLoaded
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -266,7 +266,7 @@ fun UpdateProgressDialog(progress: UpdateInstallProgress, onClose: () -> Unit) {
 @Composable
 private fun rememberDoc(doc: BundledDoc): String? {
     val context = LocalContext.current
-    val text by produceState<String?>(null, doc) { value = BundledDocs.read(context, doc) }
+    val text by rememberLoaded<String?>(null, context, doc) { BundledDocs.read(context, doc) }
     return text
 }
 
@@ -281,12 +281,12 @@ fun LicensesRoute(onBack: () -> Unit) {
 @Composable
 fun LicensesScreen(licenseText: String?, creditsText: String?, onBack: () -> Unit) {
     val c = CloudyTheme.colors
-    var tab by rememberSaveable { mutableStateOf(0) }
-    val licenseBlocks by produceState<List<DocBlock>>(emptyList(), licenseText) {
-        value = licenseText?.let { t -> withContext(Dispatchers.Default) { DocText.reflowPlain(t).map { DocBlock.Paragraph(it) } } }.orEmpty()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val licenseBlocks by rememberLoaded<List<DocBlock>>(emptyList(), licenseText) {
+        licenseText?.let { t -> withContext(Dispatchers.Default) { DocText.reflowPlain(t).map { DocBlock.Paragraph(it) } } }.orEmpty()
     }
-    val creditBlocks by produceState<List<DocBlock>>(emptyList(), creditsText) {
-        value = creditsText?.let { t -> withContext(Dispatchers.Default) { DocText.parseMarkdown(t) } }.orEmpty()
+    val creditBlocks by rememberLoaded<List<DocBlock>>(emptyList(), creditsText) {
+        creditsText?.let { t -> withContext(Dispatchers.Default) { DocText.parseMarkdown(t) } }.orEmpty()
     }
     AboutFrame {
         Column(Modifier.fillMaxSize()) {

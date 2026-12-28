@@ -150,8 +150,11 @@ fun DiscoverScreen(
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         // With nothing to recommend yet the picture steps back so 导入 is on the first screen.
         val heroGap = (maxHeight * (if (libraryEmpty) 0.2f else HERO_TOP_FRACTION) - statusTop - HEADER_HEIGHT).coerceAtLeast(24.dp)
-        // 4 tiles + 3 × 13dp gaps inside 20dp side padding: 83dp on a 412dp-wide screen.
-        val tileSize = ((maxWidth - 40.dp - 39.dp) / 4).coerceIn(56.dp, 110.dp)
+        // Keep all four 13sp labels on one line at 320dp / 130%, without shrinking text.
+        val tightTiles = maxWidth < 320.dp * LocalDensity.current.fontScale
+        val tileInset = if (tightTiles) 12.dp else 20.dp
+        val gap = if (tightTiles) 6.dp else 13.dp
+        val tileSize = ((maxWidth - tileInset * 2 - gap * 3) / 4).coerceIn(56.dp, 110.dp)
 
         LazyColumn(
             modifier = Modifier.fillMaxSize().statusBarsPadding().sideInsets(),
@@ -161,7 +164,7 @@ fun DiscoverScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(HEADER_HEIGHT)
+                        .heightIn(min = HEADER_HEIGHT)
                         .then(longPressScene)
                         .padding(start = 20.dp, end = 20.dp, top = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -207,8 +210,8 @@ fun DiscoverScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 34.dp),
-                        horizontalArrangement = Arrangement.spacedBy(13.dp),
+                            .padding(start = tileInset, end = tileInset, top = 34.dp),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
                     ) {
                         val tilePx = with(LocalDensity.current) { tileSize.toPx() }
                         EntryTile(Modifier.weight(1f), tileSize, "我喜欢", tileCountLabel(counts.favorites), ink, sub, onOpenFavorites) {
@@ -410,9 +413,12 @@ private fun EntryTile(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = ink,
-            maxLines = 1,
+            lineHeight = 20.sp,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 7.dp),
+            modifier = Modifier.padding(top = 7.dp).heightIn(
+                min = with(LocalDensity.current) { if (size < 53.dp * fontScale) 40.sp.toDp() else 0.dp },
+            ),
         )
         Text(text = meta, fontSize = 11.5.sp, color = sub, maxLines = 1)
     }

@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.ui
 
 import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
 import com.markio520.cloudymusic.model.PlaylistItem
+import com.markio520.cloudymusic.model.SearchScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -43,6 +44,27 @@ class SavedNavigationTest {
         val after = st.throughRestart()
         assertEquals(listOf(AppOverlay.DAILY), after.overlayStack)
         assertNull(after.activeCollection)
+    }
+
+    @Test
+    fun sameAlbumTitlesKeepTheirLocalMediaIdsAcrossRestoration() {
+        val pages = listOf(null, 31L, 47L, 0L, -2L).map { MusicPage.Album("同名", "同艺人", it) }
+        val before = MainUiState(overlayStack = pages.map { AppOverlay.MUSIC_DETAIL }, musicPages = pages)
+        assertEquals(pages.take(3) + listOf(pages.first(), pages.first()), before.throughRestart().musicPages)
+        val legacy = """{"tab":"HOME","pages":[{"page":"MUSIC_DETAIL","album":"同名","by":"同艺人"}]}"""
+        assertEquals(listOf(pages.first()), MainUiState().restoreNavigation(legacy).musicPages)
+    }
+
+    @Test
+    fun localOnlySearchStaysLocalWhenThePageReturns() {
+        val saved = MainUiState(searchQuery = "本机", searchScope = SearchScope.LOCAL).push(AppOverlay.SEARCH)
+        val after = saved.throughRestart()
+        assertEquals(SearchScope.LOCAL, after.searchScope)
+        assertEquals("本机", after.searchQuery)
+        assertEquals(saved.overlayStack, after.overlayStack)
+        val legacy = """{"tab":"HOME","search":"旧状态","pages":[]}"""
+        assertEquals("旧状态", MainUiState().restoreNavigation(legacy).searchQuery)
+        assertEquals(SearchScope.LOCAL, saved.restoreNavigation(legacy).searchScope)
     }
 
     @Test

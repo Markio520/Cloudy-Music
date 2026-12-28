@@ -11,6 +11,7 @@ import com.markio520.cloudymusic.data.stats.ListeningPlaySources
 import com.markio520.cloudymusic.data.stats.StatsExportFormat
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainViewModel
+import com.markio520.cloudymusic.ui.MainUiState
 import java.time.LocalDate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -23,13 +24,21 @@ private fun currentPlayback(vm: MainViewModel): Pair<String?, Boolean> {
     return changes.collectAsState(null to false).value
 }
 
-@Composable
-private fun insightTracks(vm: MainViewModel): List<TrackItem> {
-    val ui by vm.ui.collectAsState()
-    return remember(ui.localTracks, ui.favoriteTracks, ui.recentTracks) {
-        (ui.localTracks + ui.favoriteTracks + ui.recentTracks).distinctBy { it.identityKey }
+/** Resolve each identity once, preferring library metadata over favorites and history. */
+internal fun insightTracks(ui: MainUiState): Map<String, TrackItem> {
+    val tracks = linkedMapOf<String, TrackItem>()
+    for (source in listOf(ui.localTracks, ui.favoriteTracks, ui.recentTracks)) {
+        for (track in source) tracks.putIfAbsent(track.identityKey, track)
     }
+    return tracks
 }
+
+@Composable
+private fun rememberInsightTracks(ui: MainUiState): Map<String, TrackItem>? =
+    rememberRows(
+        ui.localTracks.size + ui.favoriteTracks.size + ui.recentTracks.size,
+        SnapshotRef(ui.localTracks), SnapshotRef(ui.favoriteTracks), SnapshotRef(ui.recentTracks),
+    ) { insightTracks(ui) }
 
 @Composable
 fun DailyRoute(
@@ -72,11 +81,12 @@ fun DailyRoute(
 
 @Composable
 fun PreferencesRoute(vm: MainViewModel) {
-    val tracks = insightTracks(vm)
+    val ui by vm.ui.collectAsState()
+    val tracks = rememberInsightTracks(ui)
     val config by vm.music.prefs.collectAsState()
     RecommendationPrefsScreen(
         prefs = config,
-        trackLookup = remember(tracks) { tracks.associateBy { it.identityKey } },
+        trackLookup = tracks.orEmpty(),
         onBack = vm::closeOverlay,
         onTogglePersonalized = { vm.music.changePrefs(config.copy(personalizedEnabled = it)) },
         onToggleRecordBehavior = vm.music::setRecording,
@@ -88,7 +98,6 @@ fun PreferencesRoute(vm: MainViewModel) {
 
 @Composable
 fun StatsRoute(vm: MainViewModel, onArtist: (String) -> Unit, onAlbum: (String, String) -> Unit) {
-    val tracks = insightTracks(vm)
     val ledger by vm.music.ledger.collectAsState()
     val ui by vm.ui.collectAsState()
     val json = rememberLauncherForActivityResult(CreateDocument(StatsExportFormat.JSON.mimeType)) {
@@ -100,8 +109,7 @@ fun StatsRoute(vm: MainViewModel, onArtist: (String) -> Unit, onAlbum: (String, 
     ListeningStatsScreen(
         state = vm.music.reportState,
         events = ledger.events,
-        allTracks = tracks,
-        favoriteTimes = ui.favoriteTimes,
+        trackIndex = rememberInsightTracks(ui),
         isRecordingEnabled = ledger.recordingEnabled,
         readFailed = ledger.readFailed,
         onBack = vm::closeOverlay,

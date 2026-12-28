@@ -1,6 +1,9 @@
 package com.markio520.cloudymusic.ui.player
 
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.runtime.key
 import com.markio520.cloudymusic.model.PlayMode
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
@@ -191,7 +194,7 @@ fun EnhancedQueueSheet(
     var query by rememberSaveable { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
     var selectedKeys by remember(playback.queue) { mutableStateOf(setOf<String>()) }
-    var confirmClearAction by remember { mutableStateOf<String?>(null) } // "all" | "others" | "played"
+    var confirmClearAction by remember(playback.queue, playback.currentIndex) { mutableStateOf<String?>(null) } // "all" | "others" | "played"
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var saveName by rememberSaveable { mutableStateOf("当前队列") }
 
@@ -206,7 +209,7 @@ fun EnhancedQueueSheet(
             it.track.title.contains(q, true) || it.track.artist.contains(q, true)
         }
     }
-    val listState = if (q.isEmpty()) queueState else rememberLazyListState()
+    val listState = if (q.isEmpty()) queueState else key(q) { rememberLazyListState() }
     val reorder = rememberReorderState(rows, listState, key = { it.key }) { from, to -> onMoveItem(rows[from].index, rows[to].index) }
     val seenUndo = remember { playback.queueUndo?.id }
     var undoShown by remember { mutableStateOf(false) }
@@ -233,7 +236,7 @@ fun EnhancedQueueSheet(
         },
     ) {
         // With large type the buttons take their own line, so the title is not squeezed.
-        val separateActions = LocalDensity.current.fontScale > 1.15f || LocalConfiguration.current.screenWidthDp < 400
+        val separateActions = LocalDensity.current.fontScale > 1.15f || LocalConfiguration.current.screenWidthDp < 440
         val headerButtons: @Composable () -> Unit = {
             if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
                 PlayModeChip(playback.playMode, onCyclePlayMode)
@@ -262,11 +265,11 @@ fun EnhancedQueueSheet(
                 TextButton(onClick = toList) { Text("完成", color = c.accent) }
             } else if (playback.queue.isNotEmpty()) {
                 if (!searching) {
-                    IconButton(onClick = { searching = true }, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
                         Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
                     }
                 }
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.MoreHoriz, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
                 }
             }
@@ -283,7 +286,7 @@ fun EnhancedQueueSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 4.dp)
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = 48.dp)
                     .clip(CircleShape)
                     .background(c.hoverVeil)
                     .padding(horizontal = 12.dp),
@@ -299,7 +302,8 @@ fun EnhancedQueueSheet(
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.inkPrimary),
                         cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth().focusRequester(searchField),
+                        modifier = Modifier.fillMaxWidth().focusRequester(searchField)
+                            .semantics { contentDescription = "按歌名或歌手搜索队列" },
                     )
                 }
                 IconButton(
@@ -307,7 +311,7 @@ fun EnhancedQueueSheet(
                         query = ""
                         searching = false
                     },
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(CloudyIcons.Close, contentDescription = "关闭搜索", tint = c.inkMuted, modifier = Modifier.size(15.dp))
                 }
@@ -373,7 +377,11 @@ fun EnhancedQueueSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 58.dp)
-                                .clickable {
+                                .semantics {
+                                    if (active) stateDescription = "当前曲目"
+                                    if (mode == QueueMode.BATCH) selected = checked
+                                }
+                                .clickable(enabled = mode != QueueMode.REORDER) {
                                     when (mode) {
                                         QueueMode.BATCH -> selectedKeys =
                                             if (checked) selectedKeys - key else selectedKeys + key
@@ -519,6 +527,7 @@ private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, modifier: M
     val remove by rememberUpdatedState(onRemove)
     var offset by remember { mutableFloatStateOf(0f) }
     var width by remember { mutableIntStateOf(0) }
+    var removing by remember { mutableStateOf(false) }
     val drag = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-width.toFloat(), 0f) }
     Box(
         modifier = modifier
@@ -526,20 +535,25 @@ private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, modifier: M
             .clipToBounds()
             .onSizeChanged { width = it.width }
             .semantics {
-                if (enabled) {
+                if (enabled && !removing) {
                     customActions = listOf(CustomAccessibilityAction("从队列移除") { remove(); true })
                 }
             }
             .draggable(
                 state = drag,
                 orientation = Orientation.Horizontal,
-                enabled = enabled,
+                enabled = enabled && !removing,
                 onDragStopped = { velocity ->
                     val gone = shouldRemoveOnSwipe(offset, width.toFloat(), velocity, fling)
-                    animate(offset, if (gone) -width.toFloat() else 0f) { v, _ -> offset = v }
-                    if (gone) {
-                        remove()
-                        offset = 0f
+                    if (gone) removing = true
+                    try {
+                        animate(offset, if (gone) -width.toFloat() else 0f) { v, _ -> offset = v }
+                        if (gone) remove()
+                    } finally {
+                        if (gone) {
+                            offset = 0f
+                            removing = false
+                        }
                     }
                 },
             ),

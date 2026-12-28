@@ -145,6 +145,32 @@ data class SyncSummary(
     val importsChanged: Boolean = false,
 )
 
+private fun String.stopsAuthorization() = this == "unauthorized" || this == "credential_error" || this == "account_denied"
+
+// Library transactions are already committed. Additional steps cannot undo them.
+// Preserve the summary so both manual and background sync refresh those rows.
+internal suspend fun finishLibrarySync(
+    library: CoreResult<SyncSummary>,
+    imports: suspend () -> Boolean,
+    optional: suspend (upload: Boolean) -> Unit,
+): CoreResult<SyncSummary> {
+    var summary = library.data ?: return library
+    if (!library.ok && library.code != STORAGE_FULL) return library
+    return try {
+        if (library.ok && imports()) summary = summary.copy(importsChanged = true)
+        optional(library.ok)
+        library.copy(data = summary)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: CloudSyncFailure) {
+        if (!library.ok && !e.code.stopsAuthorization()) library
+        else CoreResult(false, data = summary, error = e.message.orEmpty(), code = e.code)
+    } catch (_: Exception) {
+        if (!library.ok) library
+        else CoreResult(false, data = summary, error = "附加同步中断，已保留曲库更新和未提交操作")
+    }
+}
+
 /**
  * Central offline-first repository coordinating:
  * - Local SQLite library (tracks, favorites, playlists, recent plays)
@@ -179,6 +205,24 @@ class CloudyRepository(private val context: Context) {
     fun defaultDeviceName(): String {
         val model = Build.MODEL?.trim().orEmpty()
         return if (model.isNotBlank()) "Android · $model".take(40) else "Cloudy Android"
+    }
+
+    /** Only local rows can supply the URI. Never open an address from the sync payload. */
+    internal fun canResume(track: TrackItem): Boolean {
+        if (!track.playable) return false
+        if (track.rawSourceJson.isNotBlank() && track.sourceId != "device-file") return true
+        val uri = Uri.parse(track.uri)
+        return try {
+            when (uri.scheme) {
+                "content" -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } == true
+                "file" -> uri.path?.let { java.io.File(it).run { isFile && canRead() } } == true
+                else -> false
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     // --- Preferences ---
@@ -831,17 +875,22 @@ class CloudyRepository(private val context: Context) {
     fun hasResumableQueue(): Boolean =
         db.hasResumableQueue()
 
-    suspend fun loadPlaybackSnapshot(): PlaybackSnapshot? = withContext(Dispatchers.IO) {
-        val keys = db.queueKeys()
-        val tracks = db.getTracks(keys)
-        if (tracks.isEmpty()) return@withContext null
-        val known = tracks.mapTo(hashSetOf()) { it.identityKey }
-        val savedIndex = (db.getState("last_index", "0").toIntOrNull() ?: 0).coerceAtLeast(0)
-        val idx = keys.take(savedIndex).count { it in known }.coerceAtMost(tracks.lastIndex)
-        val pos = if (keys.getOrNull(savedIndex) in known) db.getState("last_pos_ms", "0").toLongOrNull() ?: 0L else 0L
-        val mode = runCatching { PlayMode.valueOf(db.getState("last_play_mode", PlayMode.SEQUENTIAL.name)) }
-            .getOrDefault(PlayMode.SEQUENTIAL)
-        PlaybackSnapshot(tracks, idx, pos, mode)
+    suspend fun loadPlaybackSnapshot(requireSavedSelection: Boolean = false): PlaybackSnapshot? = withContext(Dispatchers.IO) {
+        // The background writer can replace the queue while a sync or restoration is reading it.
+        db.readableDatabase.transaction(exclusive = false) {
+            val keys = db.queueKeys()
+            val tracks = db.getTracks(keys)
+            if (tracks.isEmpty()) return@transaction null
+            val state = db.queueState()
+            val known = tracks.mapTo(hashSetOf()) { it.identityKey }
+            val savedIndex = state["last_index"]?.toIntOrNull() ?: -1
+            val selected = keys.getOrNull(savedIndex) in known
+            if (requireSavedSelection && !selected) return@transaction null
+            val idx = keys.asSequence().take(savedIndex.coerceAtLeast(0)).count { it in known }.coerceAtMost(tracks.lastIndex)
+            val pos = if (selected) state["last_pos_ms"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L else 0L
+            val mode = PlayMode.entries.firstOrNull { it.name == state["last_play_mode"] } ?: PlayMode.SEQUENTIAL
+            PlaybackSnapshot(tracks, idx, pos, mode)
+        }
     }
 
     // --- Private Cloud & Family Auth ---
@@ -972,28 +1021,33 @@ class CloudyRepository(private val context: Context) {
     /** Merges the whole library with the cloud again, then syncs as usual. Nothing is removed on either side. */
     suspend fun restartSync(): CoreResult<SyncSummary> = syncWithCloud(restart = true)
 
-    suspend fun syncWithCloud(restart: Boolean = false): CoreResult<SyncSummary> = syncLock.withLock {
+    suspend fun syncWithCloud(
+        restart: Boolean = false,
+        automaticFor: CloudDevice? = null,
+        requestedScope: CloudSyncScopePrefs? = null,
+    ): CoreResult<SyncSummary> = syncLock.withLock {
         withCloudDevice { dev ->
             val prefs = CloudSyncCoordinator.loadScopePrefs(db)
+            if (automaticFor != null) {
+                // The job may have waited for a manual request which revoked the device.
+                val status = CloudSyncCoordinator.loadAutoSyncStatus(db)
+                val route = network.now()
+                if (dev != automaticFor || prefs != requestedScope || !prefs.autoSyncEnabled ||
+                    status.isStopped || status.nextRetryAtMs > System.currentTimeMillis() ||
+                    !route.online || prefs.wifiOnlySync && !route.wifi) {
+                    return@withCloudDevice CoreResult(false, error = "已取消过期的自动同步", code = "superseded")
+                }
+            }
             if (!CloudSyncCoordinator.isFirstConnectConfirmed(db.asKeyValueStore())) {
                 return@withCloudDevice CoreResult(false, error = "请先确认首次合并范围", code = "preview_required")
             }
             val res = try {
                 if (restart) cloud.requestRejoin()
-                var library = syncLibrary(dev, prefs)
-                library.data?.takeIf { prefs.syncPlaylists && library.code != STORAGE_FULL && stillConnected(dev, prefs) }?.let {
-                    if (syncImports(dev, prefs)) library = library.copy(data = it.copy(importsChanged = true))
-                }
-                // With data the songs themselves are done, only something after them went wrong.
-                if (library.data != null && stillConnected(dev, prefs)) {
-                    try {
-                        cloud.syncOptional(dev, prefs, upload = library.code != STORAGE_FULL)
-                    } catch (e: CloudSyncFailure) {
-                        // The library result already tells the user what to do.
-                        if (library.ok) throw e
-                    }
-                }
-                library
+                finishLibrarySync(
+                    syncLibrary(dev, prefs),
+                    imports = { prefs.syncPlaylists && stillConnected(dev, prefs) && syncImports(dev, prefs) },
+                    optional = { upload -> if (stillConnected(dev, prefs)) cloud.syncOptional(dev, prefs, upload) },
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudSyncFailure) {
@@ -1005,7 +1059,8 @@ class CloudyRepository(private val context: Context) {
                 try {
                     cloud.recordResult(res)
                 } catch (_: android.database.sqlite.SQLiteException) {
-                    return@withCloudDevice CoreResult(false, error = "无法保存同步状态，请检查本机存储")
+                    return@withCloudDevice if (res.code.stopsAuthorization()) res
+                        else CoreResult(false, data = res.data, error = "无法保存同步状态，请检查本机存储")
                 }
             }
             res
@@ -1028,6 +1083,9 @@ class CloudyRepository(private val context: Context) {
     ): Boolean {
         val sent = db.loadImportRecords().records
         val result = exchange(dev, db.getPlaylists().map { it.id }, sent.mapValues { it.value.manifest() }, db.getState(IMPORTS_CURSOR))
+        if (!result.ok && result.code.stopsAuthorization()) {
+            throw CloudSyncFailure(result.error.ifBlank { "设备授权已失效，请重新登录私人云" }, result.code)
+        }
         val got = result.data?.takeIf { result.ok } ?: return false
         libraryLock.withLock {
             if (!stillConnected(dev, prefs)) return false
@@ -1155,6 +1213,7 @@ class CloudyRepository(private val context: Context) {
         val orders = syncOrders(dev, prefs, include, storageFull, copied, exchangeOrder, stillConnected)
         val total = summary.copy(conflicts = conflicts + (orders.data ?: 0))
         return when {
+            orders.code.stopsAuthorization() -> CoreResult(false, data = total, error = orders.error, code = orders.code)
             orders.code == STORAGE_FULL || storageFull -> CoreResult(false, data = total, error = STORAGE_FULL_MESSAGE, code = STORAGE_FULL)
             !orders.ok -> CoreResult(false, data = total, error = orders.error, code = orders.code)
             else -> CoreResult(true, data = total)
@@ -1280,7 +1339,7 @@ class CloudyRepository(private val context: Context) {
             val batch = res.data
             if (!res.ok || batch == null) return CoreResult(false, error = res.error, code = res.code)
             if (!batch.supported) {
-                if (pending.isNotEmpty()) return CoreResult(false, error = "当前服务端暂不支持同步排序，已保留本机调整")
+                if (pending.isNotEmpty()) return CoreResult(false, error = "当前服务端暂不支持同步排序，已保留本机调整", code = "unsupported")
                 break
             }
             // The core sends as many as fit in one request.

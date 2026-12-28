@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.markio520.cloudymusic.ui.icons.Icons
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.markio520.cloudymusic.model.RecentPlayGroup
 import com.markio520.cloudymusic.model.BatchSelectionState
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.groupRecentPlaysByDate
@@ -64,6 +67,22 @@ import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
+
+internal class RecentRows(val groups: List<RecentPlayGroup>) {
+    val tracks = groups.flatMap { group -> group.items.asSequence().map { it.first } }
+    val keys = com.markio520.cloudymusic.ui.player.queueRowKeys(tracks)
+    val offsets = IntArray(groups.size).also { starts ->
+        for (i in 1 until groups.size) starts[i] = starts[i - 1] + groups[i - 1].items.size
+    }
+}
+
+internal fun recentRows(items: List<Pair<TrackItem, Long>>, query: String): RecentRows {
+    val q = query.trim()
+    val filtered = if (q.isEmpty()) items else items.filter { (track, _) ->
+        track.title.contains(q, true) || track.artist.contains(q, true) || track.album.contains(q, true)
+    }
+    return RecentRows(groupRecentPlaysByDate(filtered))
+}
 
 /**
  * B05 最近播放管理页：
@@ -97,30 +116,21 @@ fun RecentPlaysScreen(
     onOpenTrackActions: ((TrackItem) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
     var batchState by remember { mutableStateOf(BatchSelectionState()) }
     var pruneNotice by remember { mutableStateOf<String?>(null) }
 
-    val filteredItems = remember(recentItems, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) {
-            recentItems
-        } else {
-            recentItems.filter { (track, _) ->
-                track.title.contains(q, ignoreCase = true) ||
-                    track.artist.contains(q, ignoreCase = true) ||
-                    track.album.contains(q, ignoreCase = true)
-            }
-        }
+    val rows = rememberRows(recentItems.size, SnapshotRef(recentItems), searchQuery.trim()) {
+        recentRows(recentItems, searchQuery)
     }
+    val visibleTracks = rows?.tracks.orEmpty()
+    val normalState = rememberLazyListState()
+    val listState = if (searchQuery.isBlank()) normalState else rememberLazyListState()
 
-    val groups = remember(filteredItems) { groupRecentPlaysByDate(filteredItems) }
-    val visibleTracks = remember(groups) { groups.flatMap { g -> g.items.map { it.first } } }
-
-    // 切换搜索筛选后自动剔除隐藏项的选中状态
-    LaunchedEffect(visibleTracks, batchState.active) {
-        if (batchState.active) {
+    // 切换搜索筛选后自动剔除隐藏项的选中状态；计算中不清掉仍可能命中的选择。
+    LaunchedEffect(rows, batchState.active) {
+        if (batchState.active && rows != null) {
             val pruned = batchState.pruneToVisible(visibleTracks)
             if (pruned.prunedCount > 0) {
                 batchState = pruned.state
@@ -174,7 +184,7 @@ fun RecentPlaysScreen(
                     )
                     Text(
                         text = if (searchQuery.isNotBlank()) {
-                            "${filteredItems.size} / ${recentItems.size}"
+                            "${visibleTracks.size} / ${recentItems.size}"
                         } else {
                             "${recentItems.size} 首"
                         },
@@ -196,7 +206,7 @@ fun RecentPlaysScreen(
                         tint = c.danger,
                         onClick = { showClearConfirm = true },
                     )
-                } else if (batchState.active) {
+                } else if (batchState.active && rows != null) {
                     val allSelected = batchState.isAllVisibleSelected(visibleTracks)
                     Text(
                         text = if (allSelected) "取消全选" else "全选当前(${visibleTracks.size})",
@@ -329,7 +339,11 @@ fun RecentPlaysScreen(
             }
 
             // 列表主体
-            if (groups.isEmpty()) {
+            if (rows == null) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                }
+            } else if (rows.groups.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -346,6 +360,7 @@ fun RecentPlaysScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(
                         start = 12.dp,
@@ -355,8 +370,9 @@ fun RecentPlaysScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    groups.forEach { group ->
-                        item(key = "header_${group.dateLabel}") {
+                    rows.groups.forEachIndexed { groupIndex, group ->
+                        val start = rows.offsets[groupIndex]
+                        item(key = "header_${group.dateLabel}", contentType = "day") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -377,10 +393,11 @@ fun RecentPlaysScreen(
                             }
                         }
 
-                        items(
+                        itemsIndexed(
                             items = group.items,
-                            key = { (track, playedAt) -> "${group.dateLabel}_${track.identityKey}_$playedAt" },
-                        ) { (track, _) ->
+                            key = { index, _ -> "recent_${rows.keys[start + index]}" },
+                            contentType = { _, _ -> "song" },
+                        ) { index, (track, _) ->
                             if (batchState.active) {
                                 SelectableRecentRow(
                                     track = track,
@@ -388,19 +405,12 @@ fun RecentPlaysScreen(
                                     onToggle = { batchState = batchState.toggle(track.identityKey) },
                                 )
                             } else {
-                                val indexInVisible = visibleTracks.indexOfFirst { it.identityKey == track.identityKey }
                                 TrackRow(
                                     track = track,
                                     isPlaying = currentPlayingKey == track.identityKey,
                                     isActuallyPlaying = currentPlayingKey == track.identityKey && isPlaying,
                                     isFavorite = track.identityKey in favoriteKeys,
-                                    onClick = {
-                                        if (indexInVisible >= 0) {
-                                            onPlayTrack(visibleTracks, indexInVisible)
-                                        } else {
-                                            onPlayTrack(listOf(track), 0)
-                                        }
-                                    },
+                                    onClick = { onPlayTrack(visibleTracks, start + index) },
                                     onToggleFavorite = { onToggleFavorite(track) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },
@@ -415,8 +425,8 @@ fun RecentPlaysScreen(
             }
 
             // 批量操作底部栏
-            if (batchState.active) {
-                val orderedSelected = batchState.orderedSelected(visibleTracks)
+            if (batchState.active && rows != null) {
+                val orderedSelected = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
                 val hasSelected = orderedSelected.isNotEmpty()
                 Row(
                     modifier = Modifier

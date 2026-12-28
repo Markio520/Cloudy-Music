@@ -9,6 +9,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -16,10 +19,16 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.core.PlaylistImportEntry
 import com.markio520.cloudymusic.data.discovery.DiscoveryContext
+import com.markio520.cloudymusic.data.discovery.ArtistDetailModel
+import com.markio520.cloudymusic.ui.screens.ArtistDetailScreen
 import com.markio520.cloudymusic.data.local.ScanConfig
+import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.data.local.ScanFolderEntry
 import com.markio520.cloudymusic.data.local.ScanProgress
 import com.markio520.cloudymusic.data.local.ScanResultStats
@@ -101,6 +110,107 @@ class LibraryPagesTest {
     }
 
     @Test
+    fun lastSongMenuClearsLocateButton() = verifyLastSongMenu(0.dp, "400")
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h640dp-port-mdpi", fontScale = 1.3f)
+    fun lastSongMenuClearsLocateButtonAboveMiniPlayerAtLargeFont() = verifyLastSongMenu(166.dp, "320-130")
+
+    private fun verifyLastSongMenu(bottom: Dp, variant: String) {
+        val many = List(80) { song("menu-$it", "A 歌 ${it.toString().padStart(2, '0')}", "演唱者") }
+        val byTitle = CategorySortFilterPrefs(LibrarySortField.TITLE, ascending = true)
+        val ui = MainUiState(libraryReady = true, localTracks = many, categorySortFilter = mapOf("songs" to byTitle))
+        val playing = androidx.compose.runtime.mutableStateOf<String?>("menu-40")
+        var opened = ""
+        show { Library(ui, playing.value, bottom = bottom, onMore = { opened = it.identityKey }) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("定位正在播放").fetchSemanticsNodes().isNotEmpty() }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToKey("lib_menu-79")
+        screen.settle()
+        compose.onNodeWithText("A 歌 79").assertIsDisplayed()
+        val locate = compose.onNodeWithContentDescription("定位正在播放").assertIsDisplayed()
+        val more = compose.onAllNodesWithContentDescription("更多操作").onLast().assertIsDisplayed()
+        val button = locate.fetchSemanticsNode().boundsInRoot
+        val menu = more.fetchSemanticsNode().boundsInRoot
+        assertTrue("menu=$menu locate=$button", menu.bottom <= button.top)
+        screen.shot("A-library-last-menu-$variant")
+        more.performTouchInput { click() }
+        assertEquals("menu-79", opened)
+        locate.performTouchInput { click() }
+        screen.settle()
+        compose.onNodeWithText("A 歌 40").assertIsDisplayed()
+        compose.runOnIdle { playing.value = null }
+        list.performScrollToKey("lib_menu-79")
+        screen.settle()
+        compose.onNodeWithContentDescription("定位正在播放").assertDoesNotExist()
+        val unreserved = compose.onAllNodesWithContentDescription("更多操作").onLast().fetchSemanticsNode().boundsInRoot
+        assertTrue("extra footer left behind: $menu -> $unreserved", unreserved.bottom > button.top)
+        println("last menu $variant: menu=$menu locate=$button unreserved=$unreserved opened=$opened")
+    }
+
+    @Test
+    fun switchingSegmentsRestoresThePreviousTenThousandSongPosition() {
+        val many = List(10_000) { song("s$it", "曲目 $it", "演唱者").copy(addedAt = it.toLong()) }
+        val ui = MainUiState(libraryReady = true, localTracks = many, playlists = listOf(playlist))
+        show { Library(ui, null) }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("曲目 9999").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToKey("lib_s99")
+        screen.settle()
+        // The sticky heading can cover the first row. Check its successor.
+        compose.onNodeWithText("曲目 96").assertIsDisplayed()
+        compose.onNodeWithText("歌单").performClick()
+        compose.onNodeWithText("通勤").assertIsDisplayed()
+        compose.onNodeWithText("歌曲").performClick()
+        screen.settle()
+        compose.onNodeWithText("曲目 96").assertIsDisplayed()
+    }
+
+    @Test
+    fun artistFavoritesComposeOnlyTheViewportAndPlayTheTappedSong() {
+        val many = List(10_000) { song("s$it", "收藏曲目 $it", "演唱者") }
+        val favorites = many.mapTo(hashSetOf()) { it.identityKey }
+        val artist = ArtistDetailModel("演唱者", "", many, emptyList(), many, emptyList(), emptyList())
+        var tapped = ""
+        show {
+            ArtistDetailScreen(
+                artist, null, false, favorites, {}, {}, {}, {},
+                { song, list -> assertTrue(many === list); tapped = song.identityKey }, {}, {}, onMore = {},
+            )
+        }
+        compose.onNodeWithText("收藏").performClick()
+        screen.settle()
+        val firstPage = compose.onAllNodesWithText("收藏曲目 ", substring = true).fetchSemanticsNodes().size
+        assertTrue("composed=$firstPage", firstPage in 1..30)
+        println("artist favorites semantic rows on first page=$firstPage / ${many.size}")
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(9996)
+        screen.settle()
+        compose.onNodeWithText("收藏曲目 9998").performClick()
+        assertEquals("s9998", tapped)
+    }
+
+    @Test
+    fun albumsWithTheSameLabelsAndDistinctMediaIdsCanShareOneScreen() {
+        val sameNames = List(4) { i ->
+            song("a$i", "曲目 $i", "演唱者").copy(coverUri = "content://media/external/audio/media/$i#cloudy-audio-cover:${i + 1}")
+        }
+        val ui = MainUiState(libraryReady = true, localTracks = sameNames)
+        val missing = LocalAudioScanner.missingArtwork
+        try {
+            sameNames.forEach { missing.record(it.coverUri) }
+            show { Library(ui, null) }
+            compose.onNodeWithText("专辑").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("4 张专辑").fetchSemanticsNodes().isNotEmpty() }
+            screen.shot("曲库-同名专辑网格")
+            compose.onNodeWithContentDescription("列表").assertIsDisplayed().performClick()
+            screen.settle()
+            assertEquals(4, compose.onAllNodesWithText("演唱者 · 1 首").fetchSemanticsNodes().size)
+            screen.shot("曲库-同名专辑列表")
+        } finally {
+            missing.clear()
+        }
+    }
+
+    @Test
     fun playlistsCanBeSorted() {
         show { Library(MainUiState(libraryReady = true, localTracks = songs, playlists = listOf(playlist, playlist.copy(id = "q", name = "跑步"))), null) }
         compose.onNodeWithText("歌单").performClick()
@@ -115,9 +225,12 @@ class LibraryPagesTest {
         playing: String?,
         onPlay: (List<TrackItem>, Int) -> Unit = { _, _ -> },
         onTap: (List<TrackItem>, Int) -> Unit = { _, _ -> },
+        bottom: Dp = 0.dp,
+        onMore: (TrackItem) -> Unit = {},
     ) = LibraryScreen(
-        ui, playing, playing != null, 0.dp, {}, {}, {}, onPlay, onTapTrack = onTap, onOpenAlbum = {}, onOpenArtistCollection = { _, _ -> },
+        ui, playing, playing != null, bottom, {}, {}, {}, onPlay, onTapTrack = onTap, onOpenAlbum = {}, onOpenArtistCollection = { _, _ -> },
         onOpenSourceCollection = { _, _ -> }, onToggleFavorite = {}, onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {},
+        onOpenTrackActions = onMore,
     )
 
     @Test

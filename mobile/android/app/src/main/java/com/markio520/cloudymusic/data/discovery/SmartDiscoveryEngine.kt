@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.data.discovery
 
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.mediaStoreAlbumId
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.Charset
@@ -1464,14 +1465,19 @@ object SmartDiscoveryEngine {
     fun buildAlbumDetail(
         albumKey: String,
         context: DiscoveryContext,
-    ): AlbumDetailModel? =
-        buildAllAlbums(context).firstOrNull { it.key == albumKey }
+    ): AlbumDetailModel? {
+        val all = buildAllAlbumsInternal(context, includeRelated = false)
+        return all.firstOrNull { it.key == albumKey }?.let { withRelatedAlbums(it, all) }
+    }
 
     fun buildAlbumDetailByTitleAndArtist(
         albumTitle: String,
         albumArtist: String = "",
         context: DiscoveryContext,
+        mediaAlbumId: Long? = null,
     ): AlbumDetailModel? {
+        // If a specific edition disappeared, never silently open a different one with the same labels.
+        if (mediaAlbumId != null) return buildAlbumDetail("album:media:$mediaAlbumId", context)
         val all = buildAllAlbumsInternal(context, includeRelated = false)
         val normTitle = SearchNormalizer.normalize(albumTitle)
         val normArtist = SearchNormalizer.normalize(albumArtist)
@@ -1511,9 +1517,14 @@ object SmartDiscoveryEngine {
         return baseAlbums.map { withRelatedAlbums(it, baseAlbums) }
     }
 
-    private fun albumLabels(key: String, tracks: List<TrackItem>, context: DiscoveryContext): Pair<String, String> {
+    private fun albumLabels(key: String, tracks: List<TrackItem>, context: DiscoveryContext): Triple<String, String, Boolean> {
         val isUnknown = key == "album:unknown"
-        val isCompilation = key.startsWith("album:compilation:")
+        val explicit = tracks.firstNotNullOfOrNull {
+            context.statsOf(it).albumArtist.trim().takeIf { s -> s.isNotEmpty() }
+        }
+        val isCompilation = key.startsWith("album:compilation:") || (key.startsWith("album:media:") &&
+            (SearchNormalizer.normalize(explicit ?: tracks.first().artist) in compilationMarkers ||
+                (explicit == null && tracks.any { it.artist != tracks.first().artist })))
         val title = if (isUnknown) {
             "未知专辑"
         } else {
@@ -1521,27 +1532,17 @@ object SmartDiscoveryEngine {
         }
         val albumArtist = when {
             isUnknown -> "未知歌手"
-            isCompilation -> {
-                val explicit = tracks.firstNotNullOfOrNull {
-                    context.statsOf(it).albumArtist.trim().takeIf { s -> s.isNotEmpty() }
-                }
-                explicit ?: "群星"
-            }
-            else -> {
-                val explicit = tracks.firstNotNullOfOrNull {
-                    context.statsOf(it).albumArtist.trim().takeIf { s -> s.isNotEmpty() }
-                }
-                explicit ?: splitArtists(tracks.first().artist).firstOrNull().orEmpty().ifBlank { "未知歌手" }
-            }
+            explicit != null -> explicit
+            isCompilation -> "群星"
+            else -> splitArtists(tracks.first().artist).firstOrNull().orEmpty().ifBlank { "未知歌手" }
         }
-        return title to albumArtist
+        return Triple(title, albumArtist, isCompilation)
     }
 
     private fun albumDetail(key: String, tracks: List<TrackItem>, context: DiscoveryContext): AlbumDetailModel {
-        val (title, albumArtist) = albumLabels(key, tracks, context)
+        val (title, albumArtist, isCompilation) = albumLabels(key, tracks, context)
         val isUnknown = key == "album:unknown"
-        val isCompilation = key.startsWith("album:compilation:")
-        val year = tracks.map { context.statsOf(it).year }.filter { it > 0 }.maxOrNull() ?: 0
+        val year = tracks.maxOf { context.statsOf(it).year }.coerceAtLeast(0)
         val coverUri = tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty()
         val totalDurationMs = tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
 
@@ -1608,12 +1609,15 @@ object SmartDiscoveryEngine {
     }
 
     fun resolveAlbumKey(track: TrackItem, stats: TrackListeningStats = TrackListeningStats()): String {
-        return albumKey(SearchNormalizer.normalize(track.album), stats) {
+        return albumKey(track, SearchNormalizer.normalize(track.album), stats) {
             SearchNormalizer.normalize(splitArtists(track.artist).firstOrNull().orEmpty())
         }
     }
 
-    private inline fun albumKey(normAlbum: String, stats: TrackListeningStats, primary: () -> String): String {
+    private inline fun albumKey(track: TrackItem, normAlbum: String, stats: TrackListeningStats, primary: () -> String): String {
+        if (track.album.isNotBlank() && track.album != "未知专辑") {
+            track.mediaStoreAlbumId()?.let { return "album:media:$it" }
+        }
         if (normAlbum in unknownAlbumMarkers) return "album:unknown"
         val primaryArtist = SearchNormalizer.normalize(stats.albumArtist).ifBlank { primary() }
         return if (primaryArtist in compilationMarkers) "album:compilation:$normAlbum"
@@ -1664,7 +1668,7 @@ object SmartDiscoveryEngine {
                     if (group.tracks.lastOrNull() !== track) group.tracks.add(track)
                 }
                 val album = field(track.album)
-                val key = albumKey(album.normalized, context.statsOf(track)) { groups.first().name.normalized }
+                val key = albumKey(track, album.normalized, context.statsOf(track)) { groups.first().name.normalized }
                 grouped.getOrPut(key) { ArrayList(1) }.add(track)
                 suggest(track.album, 70)
                 val path = context.folderOf(track)

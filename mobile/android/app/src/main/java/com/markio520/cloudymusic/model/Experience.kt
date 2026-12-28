@@ -229,11 +229,16 @@ internal fun ImportPlan.importRecord(
     ).recalculateCounts()
 }
 
-// Local album art can carry the MediaStore album id. Never group unknown albums together.
+// The image revision and the optional folder fallback do not identify an album.
+internal fun TrackItem.mediaStoreAlbumId(): Long? {
+    if (!coverUri.startsWith("content://media/")) return null
+    return coverUri.substringAfter("#cloudy-audio-cover:", "").substringBefore(";v=").substringBefore(":folder:")
+        .toLongOrNull()?.takeIf { it > 0 }
+}
+
 private fun TrackItem.albumGroup(): String? {
     if (album.isBlank() || album == "未知专辑") return null
-    val mediaId = coverUri.substringAfter("#cloudy-audio-cover:", "").toLongOrNull()
-    if (mediaId != null && mediaId > 0 && coverUri.startsWith("content://media/")) return "media:$mediaId"
+    mediaStoreAlbumId()?.let { return "media:$it" }
     return listOf(album.trim(), artist.trim()).joinToString("\u001f").lowercase()
 }
 

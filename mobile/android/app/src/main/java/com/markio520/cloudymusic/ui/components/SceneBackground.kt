@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
@@ -57,6 +58,8 @@ import com.markio520.cloudymusic.data.scene.SceneSource
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 enum class SceneMode { HOME, PLAYER }
@@ -89,14 +92,14 @@ fun SceneBackground(
     BoxWithConstraints(modifier.fillMaxSize().background(if (mode == SceneMode.PLAYER || dark) Color(0xFF101114) else Color(0xFFE9EEF3))) {
         val widthPx = max(1, constraints.maxWidth.takeIf { constraints.hasBoundedWidth } ?: 1080)
         val heightPx = max(1, constraints.maxHeight.takeIf { constraints.hasBoundedHeight } ?: 2400)
-        val fullBlur = mode == SceneMode.PLAYER && source is SceneSource.Cover
 
         // Keeps the previous scene until the next one is decoded, so changing scene / track is a true
         // cross-fade instead of fading through the empty background.
         var layers by remember { mutableStateOf<SceneLayers?>(null) }
-        LaunchedEffect(source.key, widthPx, heightPx) {
+        LaunchedEffect(source.key, widthPx, heightPx, density.density) {
             layers = withContext(Dispatchers.Default) {
                 val sharp = loadSceneBitmap(context, source, widthPx, heightPx) ?: return@withContext null
+                ensureActive()
                 SceneBlurCache.layers(source, sharp, widthPx, heightPx, density.density)
             }
         }
@@ -107,7 +110,7 @@ fun SceneBackground(
             sink?.fallbackScene = fallback
             onDispose { if (sink != null && sink.fallbackScene === fallback) sink.fallbackScene = null }
         }
-        val motion = rememberKenBurns(dynamic && !stillDecor() && !LocalCoveredByPlayer.current)
+        val motion = Modifier.kenBurns(layers != null && dynamic && !stillDecor() && !LocalCoveredByPlayer.current)
         val dim = dark && mode == SceneMode.HOME
         val sharpFilter = remember(dim) { if (dim) ColorFilter.colorMatrix(dimMatrix()) else null }
         val lightHome = !dark && mode == SceneMode.HOME
@@ -120,11 +123,14 @@ fun SceneBackground(
             )
         }
 
-        Crossfade(targetState = layers, animationSpec = Motion.tween(Motion.PLAYER), label = "scene") { current ->
+        val fade = MotionPolicy.duration(Motion.PLAYER, LocalReduceMotion.current)
+        Crossfade(targetState = layers, animationSpec = Motion.tween(fade), label = "scene") { current ->
             if (current == null) return@Crossfade
+            // The outgoing scene keeps its own treatment while the next image loads and fades in.
+            val fullBlur = mode == SceneMode.PLAYER && current.isCover
             Box(Modifier.fillMaxSize()) {
                 // An extremely wide or tall picture is not blown up to cover everything; its blur fills the rest.
-                if (fullBlur || current.capped) BlurLayer(current.far, blurFilter, motion, mask = null)
+                if (fullBlur || current.capped) BlurLayer(current.far, blurFilter, null, motion)
                 if (!fullBlur) {
                     Image(
                         bitmap = current.sharp,
@@ -135,8 +141,8 @@ fun SceneBackground(
                     )
                 }
                 if (mode == SceneMode.HOME) {
-                    BlurLayer(current.near, blurFilter, motion, SceneGradients.homeBlurMaskNear)
-                    BlurLayer(current.far, blurFilter, motion, SceneGradients.homeBlurMaskFar)
+                    BlurLayer(current.near, blurFilter, SceneGradients.homeBlurMaskNear, motion)
+                    BlurLayer(current.far, blurFilter, SceneGradients.homeBlurMaskFar, motion)
                 }
             }
         }
@@ -155,33 +161,40 @@ fun SceneBackground(
 
 /** A blurred copy of the scene shown through a vertical [mask] (DstIn). */
 @Composable
-private fun BlurLayer(bitmap: ImageBitmap, filter: ColorFilter, motion: Modifier, mask: List<SceneStop>?) {
+private fun BlurLayer(bitmap: ImageBitmap, filter: ColorFilter, mask: List<SceneStop>?, modifier: Modifier = Modifier) {
     val brush = remember(mask) { mask?.toBrush() }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .then(if (brush != null) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier)
-            .drawWithContent {
-                drawContent()
-                if (brush != null) drawRect(brush, blendMode = BlendMode.DstIn)
-            },
-    ) {
+    Box(Modifier.fillMaxSize().then(if (brush != null) Modifier.sceneMask(brush) else Modifier)) {
         Image(
             bitmap = bitmap,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             colorFilter = filter,
             filterQuality = FilterQuality.Low,
-            modifier = Modifier.fillMaxSize().then(motion),
+            modifier = Modifier.fillMaxSize().then(modifier),
         )
     }
 }
+
+/** Software canvases can replay an offscreen RenderNode directly onto its parent. Isolate DstIn there too. */
+internal fun Modifier.sceneMask(brush: Brush): Modifier =
+    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val layer = if (canvas.isHardwareAccelerated) null else canvas.saveLayer(0f, 0f, size.width, size.height, null)
+            try {
+                drawContent()
+                drawRect(brush, blendMode = BlendMode.DstIn)
+            } finally {
+                if (layer != null) canvas.restoreToCount(layer)
+            }
+        }
 
 private fun dimMatrix() = ColorMatrix().apply { setToScale(BlurMath.DARK_DIM, BlurMath.DARK_DIM, BlurMath.DARK_DIM, 1f) }
 
 @Immutable
 private class SceneLayers(
     val key: String,
+    val isCover: Boolean,
     val sharp: ImageBitmap,
     val near: ImageBitmap,
     val far: ImageBitmap,
@@ -209,8 +222,8 @@ fun List<SceneStop>.toBrush(): Brush = Brush.verticalGradient(
 )
 
 @Composable
-private fun rememberKenBurns(enabled: Boolean): Modifier {
-    if (!enabled) return Modifier
+private fun Modifier.kenBurns(enabled: Boolean): Modifier {
+    if (!enabled) return this
     val transition = rememberInfiniteTransition(label = "kenBurns")
     // One way takes 15s, so a full there-and-back cycle is ~30s.
     val t by transition.animateFloat(
@@ -219,7 +232,7 @@ private fun rememberKenBurns(enabled: Boolean): Modifier {
         animationSpec = infiniteRepeatable(tween(15_000, easing = LinearEasing), RepeatMode.Reverse),
         label = "kenBurnsT",
     )
-    return Modifier.graphicsLayer {
+    return graphicsLayer {
         val s = 1.06f + 0.06f * t
         scaleX = s
         scaleY = s
@@ -322,17 +335,17 @@ private object SceneBlurCache {
 
     fun clear() = cache.evictAll()
 
-    fun layers(source: SceneSource, sharp: ImageBitmap, viewW: Int, viewH: Int, density: Float): SceneLayers {
+    suspend fun layers(source: SceneSource, sharp: ImageBitmap, viewW: Int, viewH: Int, density: Float): SceneLayers {
         val cropScale = max(viewW.toFloat() / sharp.width, viewH.toFloat() / sharp.height)
         val blurred = blurred(source, sharp, cropScale, viewW, viewH, density)
         return SceneLayers(
-            source.key, sharp, blurred.near, blurred.far, cropScale > MAX_SCENE_SCALE,
+            source.key, source is SceneSource.Cover, sharp, blurred.near, blurred.far, cropScale > MAX_SCENE_SCALE,
             blurred.lightness.takeUnless { source is SceneSource.Builtin },
         )
     }
 
-    private fun blurred(source: SceneSource, sharp: ImageBitmap, cropScale: Float, viewW: Int, viewH: Int, density: Float): Blurred {
-        val cacheKey = "${source.key}@${viewW}x$viewH"
+    private suspend fun blurred(source: SceneSource, sharp: ImageBitmap, cropScale: Float, viewW: Int, viewH: Int, density: Float): Blurred {
+        val cacheKey = "${source.key}@${viewW}x$viewH/$density"
         cache.get(cacheKey)?.let { return it }
         // Scale the whole source so that, cropped like the sharp layer, it is 1/8 of the view.
         val (w, h) = BlurMath.downscaledSize(
@@ -343,13 +356,17 @@ private object SceneBlurCache {
             .let { if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false) }
         val pixels = IntArray(w * h)
         small.getPixels(pixels, 0, w, 0, 0, w, h)
-        fun blur(dp: Float): ImageBitmap {
+        suspend fun blur(dp: Float): ImageBitmap {
+            currentCoroutineContext().ensureActive()
             val out = StackBlur.blur(pixels, w, h, BlurMath.fallbackRadius(dp * BlurMath.STACK_BLUR_GAIN, density))
             return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
         // Covers are only seen fully blurred, and are small: a little softer than photos.
         val far = blur(if (source is SceneSource.Cover) BlurMath.HOME_BLUR_DP * 1.6f else BlurMath.HOME_BLUR_DP)
         return Blurred(blur(BlurMath.HOME_BLUR_NEAR_DP), far, SceneLightness.of(pixels, w, h, viewW.toFloat() / viewH))
-            .also { cache.put(cacheKey, it) }
+            .also {
+                currentCoroutineContext().ensureActive()
+                cache.put(cacheKey, it)
+            }
     }
 }
