@@ -2,6 +2,10 @@
     [string]$AndroidEnvRoot = "D:\AndroidEnv",
     [string]$GoExe = "D:\AndroidEnv\go\bin\go.exe",
     [string]$GradleBin = "D:\AndroidEnv\gradle-dist\gradle-8.11.1\bin\gradle.bat",
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')]
+    [string]$Batch,
+    [switch]$Offline,
+    [ValidateRange(1, 64)][int]$MaxWorkers = 2,
     [switch]$SkipTests,
     # 正式包：只含 arm64，需要签名密钥和更新公钥（环境变量或 mobile/android/release.properties，见 docs/mobile/android.md）
     [switch]$Release,
@@ -21,7 +25,10 @@ $jniDirArm64 = Join-Path $outRoot "jniLibs\arm64-v8a"
 $jniDirX86 = Join-Path $outRoot "jniLibs\x86_64"
 $deliverDir = Join-Path $outRoot "deliverables"
 # Keep each checksummed delivery intact when another build is archived.
-if (Test-Path -LiteralPath (Join-Path $deliverDir "SHA256SUMS.txt")) {
+if ($Batch) {
+    $deliverDir = Join-Path $deliverDir $Batch
+    if (Test-Path -LiteralPath $deliverDir) { throw "批次已存在，请改用新名称：$deliverDir" }
+} elseif (Test-Path -LiteralPath (Join-Path $deliverDir "SHA256SUMS.txt")) {
     $deliverDir = Join-Path $deliverDir (Get-Date -Format "yyyyMMdd-HHmmss-fff")
 }
 
@@ -37,6 +44,7 @@ $env:TMP = Join-Path $AndroidEnvRoot "tmp"
 $env:GOCACHE = Join-Path $AndroidEnvRoot "go-cache"
 $env:GOMODCACHE = Join-Path $AndroidEnvRoot "go-mod"
 $env:GRADLE_OPTS = "-Duser.home=$AndroidEnvRoot\android-user -Djava.io.tmpdir=$env:TEMP"
+if ($Offline) { $env:GOPROXY = "off" }
 
 New-Item -ItemType Directory -Force $jniDirArm64, $jniDirX86, $deliverDir, $env:TEMP, $env:GOCACHE | Out-Null
 
@@ -60,10 +68,10 @@ Write-Host "=== [1/4] Go Shared Core Tests & Vet ===" -ForegroundColor Cyan
 Push-Location $mobileDir
 try {
     if (-not $SkipTests) {
-        & $GoExe test -count=1 ./core ./client
+        & $GoExe test -count=1 ./core ./client ./tools/...
         if ($LASTEXITCODE -ne 0) { throw "Go 移动端核心测试失败" }
     }
-    & $GoExe vet ./core ./client
+    & $GoExe vet ./core ./client ./tools/...
     if ($LASTEXITCODE -ne 0) { throw "Go vet 检查失败" }
 
     Write-Host "=== [2/4] Cross-Compile libcloudycore.so (arm64-v8a + x86_64) ===" -ForegroundColor Cyan
@@ -96,7 +104,11 @@ $gradleTasks = @(":cloudycore:assembleRelease", ":app:assemble$(if ($Release) { 
 if (-not $SkipTests) {
     $gradleTasks = @(":cloudycore:testDebugUnitTest", ":app:testDebugUnitTest") + $gradleTasks
 }
-& $GradleBin -p $androidDir --no-daemon @gradleTasks
+$gradleOptions = @("--no-daemon", "--max-workers=$MaxWorkers")
+if ($Offline) {
+    $gradleOptions += @("--offline", "--no-parallel", "-Pkotlin.compiler.execution.strategy=in-process")
+}
+& $GradleBin -p $androidDir @gradleOptions @gradleTasks
 if ($LASTEXITCODE -ne 0) { throw "Gradle 构建失败" }
 
 Write-Host "=== [4/4] Archive Deliverables & SHA256SUMS ===" -ForegroundColor Cyan
@@ -109,13 +121,18 @@ if (-not (Test-Path $apkSrc)) { throw "未生成 APK: $apkSrc" }
 # 包里还有别的库带来的 .so，连同它们在 APK 中的位置一起检查。
 Push-Location $mobileDir
 try {
-    & $GoExe run ./tools/elfalign $apkSrc $aarSrc
-    if ($LASTEXITCODE -ne 0) { throw "安装包里的原生库没有按 16 KB 对齐" }
+    if ($Release) {
+        & $GoExe run ./tools/elfalign $apkSrc $aarSrc
+    } else {
+        & $GoExe run ./tools/elfalign -jni (Join-Path $outRoot "jniLibs") $apkSrc $aarSrc
+    }
+    if ($LASTEXITCODE -ne 0) { throw "原生库的 16 KB 对齐、架构或内容核验失败" }
 } finally {
     Pop-Location
 }
 
 $aarDst = Join-Path $deliverDir "cloudycore-arm64-v8a.aar"
+if ($Batch -and !$Release) { $aarDst = Join-Path $deliverDir "cloudycore.aar" }
 $apkDst = Join-Path $deliverDir "CloudyMusic-android-$variant.apk"
 if ($Release) {
     # 只有 arm64、不超过大小上限、签名有效，三样都过才归档；mapping.txt 用来还原崩溃日志，每个版本都要留。
@@ -139,6 +156,15 @@ $sumLines = @(
     (Get-FileHash -Algorithm SHA256 $apkDst),
     (Get-FileHash -Algorithm SHA256 $aarDst)
 ) | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+if ($Batch -and !$Release) {
+    foreach ($abi in "arm64-v8a", "x86_64") {
+        $rel = "jniLibs/$abi/libcloudycore.so"
+        $native = Join-Path $deliverDir $rel
+        New-Item -ItemType Directory -Path (Split-Path $native) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $outRoot $rel) -Destination $native
+        $sumLines += "$((Get-FileHash -LiteralPath $native).Hash.ToLowerInvariant())  $rel"
+    }
+}
 Set-Content -Encoding UTF8 -Path (Join-Path $deliverDir "SHA256SUMS.txt") -Value $sumLines
 
 Write-Host "构建完成！交付目录: $deliverDir" -ForegroundColor Green

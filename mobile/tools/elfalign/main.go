@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -19,13 +20,20 @@ import (
 const pageSize = 16 << 10
 
 func main() {
+	jni := flag.String("jni", "", "compare packaged Cloudy JNI objects to this fresh arm64-v8a and x86_64 build")
+	flag.Parse()
 	checked := 0
 	var problems []error
-	for _, path := range os.Args[1:] {
+	for _, path := range flag.Args() {
 		n, err := check(path)
 		checked += n
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", path, err))
+		}
+	}
+	if *jni != "" {
+		if err := verifyCore(*jni, flag.Args()); err != nil {
+			problems = append(problems, err)
 		}
 	}
 	if checked == 0 && len(problems) == 0 {
