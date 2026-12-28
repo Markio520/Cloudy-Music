@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -64,13 +66,14 @@ import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.EmptyStateView
+import com.markio520.cloudymusic.ui.components.LocalInstalledSources
 import com.markio520.cloudymusic.ui.components.QualityBadge
+import com.markio520.cloudymusic.ui.components.listBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
-import com.markio520.cloudymusic.ui.theme.CloudyType
 
 internal class RecentRows(val groups: List<RecentPlayGroup>) {
     val tracks = groups.flatMap { group -> group.items.asSequence().map { it.first } }
@@ -494,15 +497,15 @@ private fun SelectableRecentRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(CloudyCorners.Card))
-            .background(if (selected) c.accentSoft else c.surface.copy(alpha = 0.45f))
-            .clickable(onClick = onToggle)
+            .background(if (selected) c.accentSoft else c.surface)
+            .toggleable(value = selected, role = Role.Checkbox) { onToggle() }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-            contentDescription = if (selected) "已选中" else "未选中",
-            tint = if (selected) c.accent else c.inkMuted,
+            contentDescription = null,
+            tint = if (selected) c.accentInk else c.inkSecondary,
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(10.dp))
@@ -523,8 +526,10 @@ private fun SelectableRecentRow(
             )
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                QualityBadge(label = track.qualityBadge)
-                Spacer(Modifier.width(6.dp))
+                track.listBadge(LocalInstalledSources.current)?.let { badge ->
+                    QualityBadge(label = badge)
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
                     text = track.artist,
                     style = MaterialTheme.typography.bodyMedium,
@@ -555,7 +560,7 @@ private fun BatchActionItem(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(CloudyCorners.Small))
-            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

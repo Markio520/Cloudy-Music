@@ -335,7 +335,7 @@ fun QualityBadge(
 ) {
     val c = CloudyTheme.colors
     val borderCol = if (onDark) Color.White.copy(alpha = 0.28f) else c.sqBorder
-    val textCol = if (onDark) Color.White.copy(alpha = 0.88f) else c.accent
+    val textCol = if (onDark) Color.White.copy(alpha = 0.88f) else c.accentInk
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
@@ -543,7 +543,7 @@ internal fun TrackTitle(title: String, current: Boolean, badge: String? = null) 
             fontSize = CloudyType.Body,
             lineHeight = 21.sp,
             fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (current) c.accent else c.inkPrimary,
+            color = if (current) c.accentInk else c.inkPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -844,7 +844,7 @@ private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
             fontSize = CloudyType.Badge,
             lineHeight = 14.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = tint,
+            color = if (active) c.accentInk else tint,
             maxLines = 1,
             softWrap = false,
         )
